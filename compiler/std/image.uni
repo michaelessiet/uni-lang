@@ -1,0 +1,920 @@
+//! Images as RGBA pixels, and the PNG format: decoding every kind of PNG into an `Image`, and
+//! encoding an `Image` as PNG. The format is written in Uni; only the compression is zlib's,
+//! through `compress`.
+//!
+//! An `Image` holds 8-bit red, green, blue and alpha for each pixel, not premultiplied, rows
+//! from the top. Decoding gives every PNG in that form: grayscale, truecolour, palettes,
+//! transparency (`tRNS`), bit depths from 1 to 16 (16-bit samples keep their high byte) and
+//! Adam7 interlacing. Gamma and colour-space chunks are read past, not applied.
+//!
+//! `compare` and `diff` tell two images apart with a tolerance, and `check_golden` compares an
+//! image with a PNG file kept as the expected result of a test, as pixel tests do.
+//!
+//! ```uni
+//! var img = image.new(2, 2)
+//! img.set_pixel(1, 0, image.Color { r: 255 })
+//! const png = image.encode_png(img)
+//! const back = image.decode_png(png)?
+//! assert back == img
+//! assert back.pixel(1, 0).r == 255
+//! ```
+import compress
+import fs
+import hash
+import os
+
+/// The most pixels `decode_png` takes unless told otherwise: 64 Mi, as 8192 by 8192, which is
+/// 256 MiB of RGBA.
+pub const MAX_PIXELS: i64 = 67108864
+
+/// A colour of 8-bit red, green, blue and alpha, not premultiplied.
+pub struct Color {
+    pub r: u8 = 0
+    pub g: u8 = 0
+    pub b: u8 = 0
+    pub a: u8 = 255
+}
+
+/// An image: `width` by `height` pixels, each four bytes of `pixels`, red, green, blue and
+/// alpha, not premultiplied, in rows from the top.
+pub struct Image {
+    pub width: i64
+    pub height: i64
+    pub pixels: List<u8>
+
+    /// The colour of the pixel at `x`, `y`; outside the image stops the program.
+    pub fn pixel(self, x: i64, y: i64): Color {
+        self.check(x, y)
+        const at = (y * self.width + x) * 4
+        return Color { r: self.pixels[at], g: self.pixels[at + 1], b: self.pixels[at + 2], a: self.pixels[at + 3] }
+    }
+
+    /// Sets the pixel at `x`, `y`; outside the image stops the program.
+    pub fn set_pixel(mut self, x: i64, y: i64, c: Color) {
+        self.check(x, y)
+        const at = (y * self.width + x) * 4
+        self.pixels[at] = c.r
+        self.pixels[at + 1] = c.g
+        self.pixels[at + 2] = c.b
+        self.pixels[at + 3] = c.a
+    }
+
+    /// Sets every pixel to `c`.
+    pub fn fill(mut self, c: Color) {
+        var i = 0
+        while i < self.pixels.len {
+            self.pixels[i] = c.r
+            self.pixels[i + 1] = c.g
+            self.pixels[i + 2] = c.b
+            self.pixels[i + 3] = c.a
+            i += 4
+        }
+    }
+
+    /// Draws `c` over the pixel at `x`, `y` with `coverage` from 0 to 1 (source over, as
+    /// renderers blend); outside the image does nothing.
+    pub fn blend(mut self, x: i64, y: i64, c: Color, coverage: f64) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height || coverage <= 0 {
+            return
+        }
+        const at = (y * self.width + x) * 4
+        const sa = (c.a as f64 / 255) * (if coverage > 1 { 1.0 } else { coverage })
+        const da = self.pixels[at + 3] as f64 / 255
+        const oa = sa + da * (1 - sa)
+        if oa <= 0 {
+            return
+        }
+        self.pixels[at] = mix_channel(c.r, self.pixels[at], sa, da, oa)
+        self.pixels[at + 1] = mix_channel(c.g, self.pixels[at + 1], sa, da, oa)
+        self.pixels[at + 2] = mix_channel(c.b, self.pixels[at + 2], sa, da, oa)
+        self.pixels[at + 3] = to_byte(oa * 255)
+    }
+
+    fn check(self, x: i64, y: i64) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            panic("pixel {x}, {y} is outside the image of {self.width} by {self.height}")
+        }
+    }
+}
+
+fn to_byte(v: f64): u8 {
+    if v <= 0 {
+        return 0
+    }
+    if v >= 255 {
+        return 255
+    }
+    return (v + 0.5) as u8
+}
+
+fn mix_channel(s: u8, d: u8, sa: f64, da: f64, oa: f64): u8 {
+    return to_byte((s as f64 * sa + d as f64 * da * (1 - sa)) / oa)
+}
+
+/// A `width` by `height` image of one colour, transparent unless `color` is given.
+pub fn new(width: i64, height: i64, color: Color = Color { a: 0 }): Image {
+    if width < 0 || height < 0 {
+        panic("an image cannot be {width} by {height}")
+    }
+    var img = Image { width: width, height: height, pixels: List<u8>.filled(0, width * height * 4) }
+    if color != (Color { a: 0 }) {
+        img.fill(color)
+    }
+    return img
+}
+
+// ---- PNG
+
+const PNG_SIGNATURE: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+const IHDR: i64 = 0x49484452
+const PLTE: i64 = 0x504c5445
+const IDAT: i64 = 0x49444154
+const IEND: i64 = 0x49454e44
+const TRNS: i64 = 0x74524e53
+
+/// What a PNG's header says: its size, the bits of each sample (1, 2, 4, 8 or 16), its colour
+/// type as the format numbers it (0 grayscale, 2 truecolour, 3 palette, 4 grayscale with
+/// alpha, 6 truecolour with alpha) and whether it is interlaced.
+pub struct PngInfo {
+    pub width: i64
+    pub height: i64
+    pub bit_depth: i64
+    pub color_type: i64
+    pub interlaced: bool
+}
+
+/// The colour types `encode_png` writes. `Auto` picks the smallest that keeps every pixel:
+/// grayscale when red, green and blue are equal everywhere, and no alpha when every pixel is
+/// opaque. `Gray` and `GrayAlpha` keep the luma of a colour pixel, `Rgb` and `Gray` drop
+/// alpha.
+pub enum PngColor { Auto, Gray, GrayAlpha, Rgb, Rgba }
+
+fn invalid(at: i64, what: str): Error {
+    return error("invalid PNG at byte {at}: {what}")
+}
+
+fn be32(d: [u8], i: i64): i64 {
+    return (d[i] as i64 << 24) | (d[i + 1] as i64 << 16) | (d[i + 2] as i64 << 8) | d[i + 3] as i64
+}
+
+fn chunk_name(d: [u8], i: i64): String {
+    return String.from_utf8_lossy(d[i..i + 4])
+}
+
+fn channels(color_type: i64): i64 {
+    return match color_type {
+        0 => 1
+        2 => 3
+        3 => 1
+        4 => 2
+        _ => 4
+    }
+}
+
+/// The bytes of one row of `width` pixels, without its filter byte.
+fn row_size(info: PngInfo, width: i64): i64 {
+    return (width * channels(info.color_type) * info.bit_depth + 7) / 8
+}
+
+const PASS_X: [i64; 7] = [0, 4, 0, 2, 0, 1, 0]
+const PASS_Y: [i64; 7] = [0, 0, 4, 0, 2, 0, 1]
+const PASS_DX: [i64; 7] = [8, 8, 4, 4, 2, 2, 1]
+const PASS_DY: [i64; 7] = [8, 8, 8, 4, 4, 2, 2]
+
+fn pass_extent(size: i64, start: i64, step: i64): i64 {
+    if size <= start {
+        return 0
+    }
+    return (size - start + step - 1) / step
+}
+
+/// How many bytes the image data inflates to: each row of each pass with its filter byte.
+fn raw_size(info: PngInfo): i64 {
+    if !info.interlaced {
+        return info.height * (row_size(info, info.width) + 1)
+    }
+    var n = 0
+    for p in 0..7 {
+        const w = pass_extent(info.width, PASS_X[p], PASS_DX[p])
+        const h = pass_extent(info.height, PASS_Y[p], PASS_DY[p])
+        if w > 0 && h > 0 {
+            n += h * (row_size(info, w) + 1)
+        }
+    }
+    return n
+}
+
+fn read_header(data: [u8]): Result<PngInfo> {
+    if data.len < 8 {
+        return invalid(0, "it is too short to be a PNG")
+    }
+    for i in 0..8 {
+        if data[i] != PNG_SIGNATURE[i] {
+            return invalid(i, "the PNG signature is wrong")
+        }
+    }
+    if data.len < 33 {
+        return invalid(8, "the IHDR chunk is cut short")
+    }
+    if be32(data, 12) != IHDR {
+        return invalid(12, "the first chunk is {chunk_name(data, 12)}, not IHDR")
+    }
+    if be32(data, 8) != 13 {
+        return invalid(8, "the IHDR chunk is {be32(data, 8)} bytes, not 13")
+    }
+    if hash.crc32(data[12..29]) as i64 != be32(data, 29) {
+        return invalid(29, "the CRC of chunk IHDR is wrong")
+    }
+    const info = PngInfo { width: be32(data, 16), height: be32(data, 20), bit_depth: data[24] as i64, color_type: data[25] as i64, interlaced: data[28] == 1 }
+    if info.width == 0 || info.height == 0 || info.width > 2147483647 || info.height > 2147483647 {
+        return invalid(16, "the image is {info.width} by {info.height} pixels")
+    }
+    const d = info.bit_depth
+    const fine = match info.color_type {
+        0 => d == 1 || d == 2 || d == 4 || d == 8 || d == 16
+        3 => d == 1 || d == 2 || d == 4 || d == 8
+        2 | 4 | 6 => d == 8 || d == 16
+        _ => return invalid(25, "colour type {info.color_type} does not exist")
+    }
+    if !fine {
+        return invalid(24, "colour type {info.color_type} cannot have bit depth {d}")
+    }
+    if data[26] != 0 {
+        return invalid(26, "compression method {data[26]} does not exist")
+    }
+    if data[27] != 0 {
+        return invalid(27, "filter method {data[27]} does not exist")
+    }
+    if data[28] > 1 {
+        return invalid(28, "interlace method {data[28]} does not exist")
+    }
+    return info
+}
+
+/// What a PNG's header says, without decoding its pixels.
+pub fn png_info(data: [u8]): Result<PngInfo> {
+    return read_header(data)
+}
+
+/// The image in a PNG. It fails for data that is not a valid PNG, with the byte where it
+/// goes wrong, and for an image of more than `max_pixels` pixels (`MAX_PIXELS` unless said
+/// otherwise; 0 for no limit), before the pixels are decompressed.
+pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
+    const info = read_header(data)?
+    if max_pixels > 0 && info.width * info.height > max_pixels {
+        return invalid(16, "the image is {info.width} by {info.height} pixels, more than the limit of {max_pixels}")
+    }
+    var palette = List<u8>.new()
+    var trns = List<u8>.new()
+    var idat = List<u8>.new()
+    var at = 33
+    var seen_idat = false
+    while at < data.len {
+        if data.len - at < 12 {
+            if seen_idat {
+                break
+            }
+            return invalid(at, "a chunk is cut short")
+        }
+        const len = be32(data, at)
+        if len > 2147483647 || data.len - at - 12 < len {
+            if seen_idat {
+                break
+            }
+            return invalid(at, "a chunk of {len} bytes is cut short")
+        }
+        for i in 4..8 {
+            const c = data[at + i]
+            if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+                return invalid(at + 4, "a chunk's type is not four letters")
+            }
+        }
+        const kind = be32(data, at + 4)
+        if hash.crc32(data[at + 4..at + 8 + len]) as i64 != be32(data, at + 8 + len) {
+            return invalid(at + 8 + len, "the CRC of chunk {chunk_name(data, at + 4)} is wrong")
+        }
+        const body = data[at + 8..at + 8 + len]
+        if kind == IEND {
+            break
+        } else if kind == IDAT {
+            idat.extend(body)
+            seen_idat = true
+        } else if kind == PLTE {
+            if len == 0 || len % 3 != 0 || len > 768 {
+                return invalid(at, "the palette is {len} bytes, not 3 for each of 1 to 256 colours")
+            }
+            if palette.len > 0 || seen_idat {
+                return invalid(at, "a palette comes twice or after the image data")
+            }
+            palette.extend(body)
+        } else if kind == TRNS {
+            const ok = match info.color_type {
+                0 => len == 2
+                2 => len == 6
+                3 => palette.len > 0 && len <= palette.len / 3
+                _ => false
+            }
+            // Transparency that does not fit the image is ignored, as libpng does.
+            if ok && !seen_idat {
+                trns.clear()
+                trns.extend(body)
+            }
+        } else if kind == IHDR {
+            return invalid(at, "a second IHDR chunk")
+        } else if data[at + 4] & 32 == 0 {
+            return invalid(at + 4, "chunk {chunk_name(data, at + 4)} is critical and unknown")
+        }
+        at += len + 12
+    }
+    if info.color_type == 3 && palette.len == 0 {
+        return invalid(at, "a palette image has no palette")
+    }
+    if !seen_idat {
+        return invalid(at, "there is no image data")
+    }
+    const want = raw_size(info)
+    var raw = match compress.zlib_decode(idat, max_output: want + 1024) {
+        Ok(r) => r
+        Err(e) => {
+            if e.message.contains("needs zlib") {
+                return e
+            }
+            return error("invalid PNG: the image data cannot be decompressed: {e.message}")
+        }
+    }
+    if raw.len < want {
+        return error("invalid PNG: the image data is {raw.len} bytes, not {want}")
+    }
+    var img = Image { width: info.width, height: info.height, pixels: List<u8>.filled(0, info.width * info.height * 4) }
+    const px = Pixels { palette: palette, trns: trns }
+    if !info.interlaced {
+        unfilter(mut raw, 0, info.height, row_size(info, info.width), bytes_per_pixel(info))?
+        px.rows(info, raw, 0, info.width, info.height, 0, 0, 1, 1, mut img)
+        return img
+    }
+    var start = 0
+    for p in 0..7 {
+        const w = pass_extent(info.width, PASS_X[p], PASS_DX[p])
+        const h = pass_extent(info.height, PASS_Y[p], PASS_DY[p])
+        if w == 0 || h == 0 {
+            continue
+        }
+        const size = row_size(info, w)
+        unfilter(mut raw, start, h, size, bytes_per_pixel(info))?
+        px.rows(info, raw, start, w, h, PASS_X[p], PASS_Y[p], PASS_DX[p], PASS_DY[p], mut img)
+        start += h * (size + 1)
+    }
+    return img
+}
+
+fn bytes_per_pixel(info: PngInfo): i64 {
+    const bits = channels(info.color_type) * info.bit_depth
+    return if bits < 8 { 1 } else { bits / 8 }
+}
+
+/// Undoes the filters of `rows` rows of `size` bytes each, starting at `start`, in place.
+fn unfilter(mut raw: List<u8>, start: i64, rows: i64, size: i64, bpp: i64): Result<void> {
+    var row = start
+    for y in 0..rows {
+        const kind = raw[row]
+        const first = row + 1
+        const above = row - size
+        // The row above, for the first row, is zeros.
+        const has_above = y > 0
+        if kind == 0 {
+            // None.
+        } else if kind == 1 {
+            for i in bpp..size {
+                raw[first + i] = raw[first + i] +% raw[first + i - bpp]
+            }
+        } else if kind == 2 {
+            if has_above {
+                for i in 0..size {
+                    raw[first + i] = raw[first + i] +% raw[above + i]
+                }
+            }
+        } else if kind == 3 {
+            for i in 0..size {
+                const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
+                const up = if has_above { raw[above + i] as i64 } else { 0 }
+                raw[first + i] = raw[first + i] +% ((left + up) / 2) as u8
+            }
+        } else if kind == 4 {
+            for i in 0..size {
+                const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
+                const up = if has_above { raw[above + i] as i64 } else { 0 }
+                const corner = if has_above && i >= bpp { raw[above + i - bpp] as i64 } else { 0 }
+                raw[first + i] = raw[first + i] +% paeth(left, up, corner)
+            }
+        } else {
+            return error("invalid PNG: row {y} has filter type {kind}, which does not exist")
+        }
+        row += size + 1
+    }
+}
+
+fn paeth(a: i64, b: i64, c: i64): u8 {
+    const p = a + b - c
+    const pa = if p > a { p - a } else { a - p }
+    const pb = if p > b { p - b } else { b - p }
+    const pc = if p > c { p - c } else { c - p }
+    if pa <= pb && pa <= pc {
+        return a as u8
+    }
+    if pb <= pc {
+        return b as u8
+    }
+    return c as u8
+}
+
+/// What turns samples into pixels: the palette and the transparency chunk.
+struct Pixels {
+    palette: List<u8>
+    trns: List<u8>
+
+    /// Writes `h` unfiltered rows of `w` pixels, starting at `start` in `raw`, into `img`,
+    /// the first at `x0`, `y0` and the others `dx` and `dy` apart.
+    fn rows(self, info: PngInfo, raw: [u8], start: i64, w: i64, h: i64, x0: i64, y0: i64, dx: i64, dy: i64, mut img: Image) {
+        const size = row_size(info, w)
+        const depth = info.bit_depth
+        const has_key = self.trns.len > 0
+        const key0 = if has_key && info.color_type != 3 { (self.trns[0] as i64 << 8) | self.trns[1] as i64 } else { -1 }
+        const key1 = if has_key && info.color_type == 2 { (self.trns[2] as i64 << 8) | self.trns[3] as i64 } else { -1 }
+        const key2 = if has_key && info.color_type == 2 { (self.trns[4] as i64 << 8) | self.trns[5] as i64 } else { -1 }
+        for y in 0..h {
+            const row = start + y * (size + 1) + 1
+            var out = ((y0 + y * dy) * img.width + x0) * 4
+            const step = dx * 4
+            match info.color_type {
+                6 => {
+                    if depth == 8 {
+                        for x in 0..w {
+                            const s = row + x * 4
+                            img.pixels[out] = raw[s]
+                            img.pixels[out + 1] = raw[s + 1]
+                            img.pixels[out + 2] = raw[s + 2]
+                            img.pixels[out + 3] = raw[s + 3]
+                            out += step
+                        }
+                    } else {
+                        for x in 0..w {
+                            const s = row + x * 8
+                            img.pixels[out] = raw[s]
+                            img.pixels[out + 1] = raw[s + 2]
+                            img.pixels[out + 2] = raw[s + 4]
+                            img.pixels[out + 3] = raw[s + 6]
+                            out += step
+                        }
+                    }
+                }
+                2 => {
+                    const n = if depth == 8 { 3 } else { 6 }
+                    const k = n / 3
+                    for x in 0..w {
+                        const s = row + x * n
+                        var alpha: u8 = 255
+                        if has_key {
+                            const r = if depth == 8 { raw[s] as i64 } else { (raw[s] as i64 << 8) | raw[s + 1] as i64 }
+                            const g = if depth == 8 { raw[s + k] as i64 } else { (raw[s + 2] as i64 << 8) | raw[s + 3] as i64 }
+                            const b = if depth == 8 { raw[s + 2 * k] as i64 } else { (raw[s + 4] as i64 << 8) | raw[s + 5] as i64 }
+                            if r == key0 && g == key1 && b == key2 {
+                                alpha = 0
+                            }
+                        }
+                        img.pixels[out] = raw[s]
+                        img.pixels[out + 1] = raw[s + k]
+                        img.pixels[out + 2] = raw[s + 2 * k]
+                        img.pixels[out + 3] = alpha
+                        out += step
+                    }
+                }
+                4 => {
+                    const n = if depth == 8 { 2 } else { 4 }
+                    for x in 0..w {
+                        const s = row + x * n
+                        const v = raw[s]
+                        img.pixels[out] = v
+                        img.pixels[out + 1] = v
+                        img.pixels[out + 2] = v
+                        img.pixels[out + 3] = raw[s + n / 2]
+                        out += step
+                    }
+                }
+                0 => {
+                    for x in 0..w {
+                        const sample = sample_at(raw, row, x, depth)
+                        const v: u8 = if depth == 16 { (sample >> 8) as u8 } else { scale_sample(sample, depth) }
+                        img.pixels[out] = v
+                        img.pixels[out + 1] = v
+                        img.pixels[out + 2] = v
+                        img.pixels[out + 3] = if sample == key0 { 0 } else { 255 }
+                        out += step
+                    }
+                }
+                _ => {
+                    const colours = self.palette.len / 3
+                    for x in 0..w {
+                        const i = sample_at(raw, row, x, depth)
+                        if i < colours {
+                            img.pixels[out] = self.palette[i * 3]
+                            img.pixels[out + 1] = self.palette[i * 3 + 1]
+                            img.pixels[out + 2] = self.palette[i * 3 + 2]
+                            img.pixels[out + 3] = if i < self.trns.len { self.trns[i] } else { 255 }
+                        } else {
+                            // An index past the palette is opaque black.
+                            img.pixels[out] = 0
+                            img.pixels[out + 1] = 0
+                            img.pixels[out + 2] = 0
+                            img.pixels[out + 3] = 255
+                        }
+                        out += step
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The `x`th sample of a row of one-sample pixels, at any bit depth.
+fn sample_at(raw: [u8], row: i64, x: i64, depth: i64): i64 {
+    if depth == 8 {
+        return raw[row + x] as i64
+    }
+    if depth == 16 {
+        return (raw[row + x * 2] as i64 << 8) | raw[row + x * 2 + 1] as i64
+    }
+    const bit = x * depth
+    const byte = raw[row + bit / 8] as i64
+    const shift = 8 - depth - bit % 8
+    return (byte >> shift) & ((1 << depth) - 1)
+}
+
+fn scale_sample(v: i64, depth: i64): u8 {
+    return match depth {
+        1 => (v * 255) as u8
+        2 => (v * 85) as u8
+        4 => (v * 17) as u8
+        _ => v as u8
+    }
+}
+
+/// The image as a PNG, compressed at zlib's `level` (0 to 9) with a filter chosen for each
+/// row. `color` picks the colour type; `Auto` the smallest that loses nothing. Without zlib
+/// on the system the image data is stored uncompressed, still a valid PNG. An image with no
+/// pixels, which PNG cannot hold, or whose `pixels` are not four bytes for each pixel,
+/// stops the program.
+pub fn encode_png(img: Image, color: PngColor = Auto, level: i64 = 6): List<u8> {
+    if img.width <= 0 || img.height <= 0 {
+        panic("cannot encode an image of {img.width} by {img.height} pixels as PNG")
+    }
+    if img.pixels.len != img.width * img.height * 4 {
+        panic("an image of {img.width} by {img.height} pixels has {img.pixels.len} bytes, not {img.width * img.height * 4}")
+    }
+    const kind = if color == Auto { smallest_color(img) } else { color }
+    const (color_type, n) = match kind {
+        Gray => (0, 1)
+        GrayAlpha => (4, 2)
+        Rgb => (2, 3)
+        _ => (6, 4)
+    }
+    const size = img.width * n
+    var raw = List<u8>.with_capacity(img.height * (size + 1))
+    const zeros = List<u8>.filled(0, size)
+    var prior = List<u8>.filled(0, size)
+    var line = List<u8>.filled(0, size)
+    for y in 0..img.height {
+        const at = y * img.width * 4
+        if n == 4 {
+            // RGBA rows are filtered where they are in the image.
+            const above = if y == 0 { zeros[0..size] } else { img.pixels[at - size..at] }
+            filter_best(img.pixels[at..at + size], above, 4, mut raw)
+            continue
+        }
+        pack_row(img.pixels[at..at + img.width * 4], n, mut line)
+        filter_best(line, if y == 0 { zeros[0..size] } else { prior[0..size] }, n, mut raw)
+        const t = prior
+        prior = line
+        line = t
+    }
+    var out = List<u8>.with_capacity(raw.len / 2 + 64)
+    out.extend(PNG_SIGNATURE)
+    var header = List<u8>.new()
+    push_be32(mut header, img.width)
+    push_be32(mut header, img.height)
+    header.push(8)
+    header.push(color_type as u8)
+    header.push(0)
+    header.push(0)
+    header.push(0)
+    write_chunk(mut out, IHDR, header)
+    const packed = compress.zlib(raw, level: level) ?? stored_zlib(raw)
+    write_chunk(mut out, IDAT, packed)
+    write_chunk(mut out, IEND, List<u8>.new())
+    return out
+}
+
+fn luma(r: u8, g: u8, b: u8): u8 {
+    if r == g && g == b {
+        return r
+    }
+    // Rec. 601, in integers: 0.299, 0.587 and 0.114, rounded.
+    return ((r as i64 * 299 + g as i64 * 587 + b as i64 * 114 + 500) / 1000) as u8
+}
+
+fn smallest_color(img: Image): PngColor {
+    var gray = true
+    var opaque = true
+    var i = 0
+    while i < img.pixels.len && (gray || opaque) {
+        if img.pixels[i] != img.pixels[i + 1] || img.pixels[i] != img.pixels[i + 2] {
+            gray = false
+        }
+        if img.pixels[i + 3] != 255 {
+            opaque = false
+        }
+        i += 4
+    }
+    if gray {
+        return if opaque { Gray } else { GrayAlpha }
+    }
+    return if opaque { Rgb } else { Rgba }
+}
+
+/// One row of RGBA pixels as `n` bytes a pixel: gray, gray and alpha, or RGB.
+fn pack_row(px: [u8], n: i64, mut line: List<u8>) {
+    var o = 0
+    var at = 0
+    while at < px.len {
+        if n == 3 {
+            line[o] = px[at]
+            line[o + 1] = px[at + 1]
+            line[o + 2] = px[at + 2]
+        } else {
+            line[o] = luma(px[at], px[at + 1], px[at + 2])
+            if n == 2 {
+                line[o + 1] = px[at + 3]
+            }
+        }
+        at += 4
+        o += n
+    }
+}
+
+/// Appends the filter type and the filtered bytes of `line`, with the filter whose bytes, read
+/// as signed, add up to the least: libpng's heuristic.
+fn filter_best(line: [u8], prior: [u8], bpp: i64, mut raw: List<u8>) {
+    var best = 0
+    var best_cost = filter_cost(0, line, prior, bpp)
+    for f in 1..5 {
+        const c = filter_cost(f, line, prior, bpp)
+        if c < best_cost {
+            best_cost = c
+            best = f
+        }
+    }
+    raw.push(best as u8)
+    const n = line.len
+    const start = raw.len
+    raw.extend(line)
+    unsafe {
+        match best {
+            0 => {}
+            1 => {
+                for i in bpp..n {
+                    raw.get_unchecked(start + i) = line.get_unchecked(i) -% line.get_unchecked(i - bpp)
+                }
+            }
+            2 => {
+                for i in 0..n {
+                    raw.get_unchecked(start + i) = line.get_unchecked(i) -% prior.get_unchecked(i)
+                }
+            }
+            3 => {
+                for i in 0..n {
+                    const left = if i >= bpp { line.get_unchecked(i - bpp) as i64 } else { 0 }
+                    raw.get_unchecked(start + i) = line.get_unchecked(i) -% ((left + prior.get_unchecked(i) as i64) / 2) as u8
+                }
+            }
+            _ => {
+                for i in 0..n {
+                    const left = if i >= bpp { line.get_unchecked(i - bpp) as i64 } else { 0 }
+                    const corner = if i >= bpp { prior.get_unchecked(i - bpp) as i64 } else { 0 }
+                    raw.get_unchecked(start + i) = line.get_unchecked(i) -% paeth(left, prior.get_unchecked(i) as i64, corner)
+                }
+            }
+        }
+    }
+}
+
+fn cost(v: u8): i64 {
+    return if v < 128 { v as i64 } else { 256 - v as i64 }
+}
+
+/// The sum of the bytes of `line` filtered with filter `f`, read as signed.
+fn filter_cost(f: i64, line: [u8], prior: [u8], bpp: i64): i64 {
+    var sum = 0
+    const n = line.len
+    unsafe {
+        match f {
+            0 => {
+                for i in 0..n {
+                    sum += cost(line.get_unchecked(i))
+                }
+            }
+            1 => {
+                for i in 0..bpp {
+                    sum += cost(line.get_unchecked(i))
+                }
+                for i in bpp..n {
+                    sum += cost(line.get_unchecked(i) -% line.get_unchecked(i - bpp))
+                }
+            }
+            2 => {
+                for i in 0..n {
+                    sum += cost(line.get_unchecked(i) -% prior.get_unchecked(i))
+                }
+            }
+            3 => {
+                for i in 0..bpp {
+                    sum += cost(line.get_unchecked(i) -% (prior.get_unchecked(i) / 2))
+                }
+                for i in bpp..n {
+                    sum += cost(line.get_unchecked(i) -% ((line.get_unchecked(i - bpp) as i64 + prior.get_unchecked(i) as i64) / 2) as u8)
+                }
+            }
+            _ => {
+                for i in 0..bpp {
+                    sum += cost(line.get_unchecked(i) -% prior.get_unchecked(i))
+                }
+                for i in bpp..n {
+                    sum += cost(line.get_unchecked(i) -% paeth(line.get_unchecked(i - bpp) as i64, prior.get_unchecked(i) as i64, prior.get_unchecked(i - bpp) as i64))
+                }
+            }
+        }
+    }
+    return sum
+}
+
+fn push_be32(mut out: List<u8>, v: i64) {
+    out.push(((v >> 24) & 255) as u8)
+    out.push(((v >> 16) & 255) as u8)
+    out.push(((v >> 8) & 255) as u8)
+    out.push((v & 255) as u8)
+}
+
+fn write_chunk(mut out: List<u8>, kind: i64, body: [u8]) {
+    push_be32(mut out, body.len)
+    const start = out.len
+    push_be32(mut out, kind)
+    out.extend(body)
+    push_be32(mut out, hash.crc32(out[start..out.len]) as i64)
+}
+
+/// `data` in the zlib format without compression: stored deflate blocks and the Adler-32.
+fn stored_zlib(data: [u8]): List<u8> {
+    var out = List<u8>.with_capacity(data.len + data.len / 65535 * 5 + 16)
+    out.push(0x78)
+    out.push(0x01)
+    var at = 0
+    while true {
+        const n = if data.len - at > 65535 { 65535 } else { data.len - at }
+        const last = at + n == data.len
+        out.push(if last { 1 } else { 0 })
+        out.push((n & 255) as u8)
+        out.push((n >> 8) as u8)
+        out.push((~n & 255) as u8)
+        out.push(((~n >> 8) & 255) as u8)
+        out.extend(data[at..at + n])
+        at += n
+        if last {
+            break
+        }
+    }
+    var a: i64 = 1
+    var b: i64 = 0
+    for v in data {
+        a = (a + v as i64) % 65521
+        b = (b + a) % 65521
+    }
+    push_be32(mut out, (b << 16) | a)
+    return out
+}
+
+// ---- Comparing images
+
+/// How two images differ: whether they are the same size (when not, nothing else is
+/// compared), how many pixels have a channel that differs by more than the tolerance, and
+/// the largest difference of any channel, from 0 to 255.
+pub struct Comparison {
+    pub same_size: bool
+    pub differing: i64 = 0
+    pub largest: i64 = 0
+    /// The first pixel that differs, in rows from the top: -1, -1 when none does.
+    pub x: i64 = -1
+    pub y: i64 = -1
+
+    /// Whether the images are the same size and at most `max_differing` pixels differ.
+    pub fn is_match(self, max_differing: i64 = 0): bool {
+        return self.same_size && self.differing <= max_differing
+    }
+}
+
+/// Compares two images channel by channel: a pixel differs when one of its channels differs
+/// by more than `tolerance`.
+pub fn compare(a: Image, b: Image, tolerance: i64 = 0): Comparison {
+    if a.width != b.width || a.height != b.height {
+        return Comparison { same_size: false }
+    }
+    var out = Comparison { same_size: true }
+    var i = 0
+    while i < a.pixels.len {
+        var worst = 0
+        for c in 0..4 {
+            const x = a.pixels[i + c] as i64
+            const y = b.pixels[i + c] as i64
+            const d = if x > y { x - y } else { y - x }
+            if d > worst {
+                worst = d
+            }
+        }
+        if worst > out.largest {
+            out.largest = worst
+        }
+        if worst > tolerance {
+            if out.differing == 0 {
+                out.x = (i / 4) % a.width
+                out.y = (i / 4) / a.width
+            }
+            out.differing += 1
+        }
+        i += 4
+    }
+    return out
+}
+
+/// An image that shows where two images differ: pixels that differ by more than `tolerance`
+/// in red, brighter the more they differ, over a faded grey copy of `a`. Where only one of
+/// two images of different sizes has a pixel, it is magenta.
+pub fn diff(a: Image, b: Image, tolerance: i64 = 0): Image {
+    const w = if a.width > b.width { a.width } else { b.width }
+    const h = if a.height > b.height { a.height } else { b.height }
+    var out = new(w, h, Color { r: 255, g: 255, b: 255 })
+    for y in 0..h {
+        for x in 0..w {
+            const in_a = x < a.width && y < a.height
+            const in_b = x < b.width && y < b.height
+            if !in_a || !in_b {
+                out.set_pixel(x, y, Color { r: 255, b: 255 })
+                continue
+            }
+            const p = a.pixel(x, y)
+            const q = b.pixel(x, y)
+            var worst = 0
+            for d in [p.r as i64 - q.r as i64, p.g as i64 - q.g as i64, p.b as i64 - q.b as i64, p.a as i64 - q.a as i64] {
+                const m = if d < 0 { -d } else { d }
+                if m > worst {
+                    worst = m
+                }
+            }
+            if worst > tolerance {
+                out.set_pixel(x, y, Color { r: (128 + worst / 2) as u8 })
+            } else {
+                // A quarter of the pixel's luma over white, so the shapes can still be seen.
+                const v = 255 - (255 - luma(p.r, p.g, p.b) as i64) * (p.a as i64) / 1020
+                out.set_pixel(x, y, Color { r: v as u8, g: v as u8, b: v as u8 })
+            }
+        }
+    }
+    return out
+}
+
+/// Compares `img` with the expected image in the PNG file at `path`, as a pixel test does: it
+/// fails unless they are the same size and at most `max_differing` pixels differ by more than
+/// `tolerance` in a channel. On a failure it writes what was drawn beside the file, as
+/// `NAME.actual.png`, and where they differ, as `NAME.diff.png`. With the environment
+/// variable `UNI_UPDATE_GOLDEN=1`, it writes `img` to `path` instead, and passes.
+@blocking
+pub fn check_golden(img: Image, path: str, tolerance: i64 = 0, max_differing: i64 = 0): Result<void> {
+    if (os.env("UNI_UPDATE_GOLDEN") ?? "") == "1" {
+        fs.write_bytes(path, encode_png(img))?
+        return
+    }
+    const base = if path.ends_with(".png") { path[0..path.len - 4] } else { path }
+    const expected = match fs.read_bytes(path) {
+        Ok(bytes) => decode_png(bytes)?
+        Err(e) => {
+            fs.write_bytes("{base}.actual.png", encode_png(img))?
+            return error("cannot read the golden image {path}: {e.message}; what was drawn is in {base}.actual.png, and UNI_UPDATE_GOLDEN=1 writes it")
+        }
+    }
+    const c = compare(img, expected, tolerance: tolerance)
+    if c.is_match(max_differing: max_differing) {
+        return
+    }
+    fs.write_bytes("{base}.actual.png", encode_png(img))?
+    fs.write_bytes("{base}.diff.png", encode_png(diff(img, expected, tolerance: tolerance)))?
+    if !c.same_size {
+        return error("the image drawn is not {path}: it is {img.width} by {img.height}, and {path} {expected.width} by {expected.height}; the image drawn is in {base}.actual.png, and UNI_UPDATE_GOLDEN=1 makes it the expected one")
+    }
+    return error("the image drawn is not {path}: {c.differing} pixels differ by more than {tolerance} (at most {max_differing} may), by up to {c.largest}, the first at {c.x},{c.y}; the image drawn is in {base}.actual.png, where they differ in {base}.diff.png, and UNI_UPDATE_GOLDEN=1 makes it the expected one")
+}

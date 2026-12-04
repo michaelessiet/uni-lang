@@ -1016,8 +1016,9 @@ impl Coverage {
             compile.arg(format!("-I{}", d.canonicalize().unwrap_or(d.to_path_buf()).display()));
         }
         compile.arg("-c").arg(&c_path).arg("-o").arg(&obj);
+        let native = crate::native_link(l, opts)?;
         let mut link = Command::new(&cc);
-        link.args(crate::c_flags(opts)).arg("--coverage").arg(&obj).arg("-o").arg(&exe);
+        link.args(crate::c_flags(opts)).arg("--coverage").arg(&obj).args(native.link_args()).arg("-o").arg(&exe);
         for lib in &program.c_links {
             link.arg(format!("-l{}", lib));
         }

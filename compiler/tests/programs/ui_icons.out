@@ -1,0 +1,13 @@
+quad 0 0 240 96 fill=#ffffffff
+path 15 15 14 14 #1d1d1fff triangles=108
+path 48 16 12 12 #1d1d1fff triangles=72
+path 81 17 10 10 #6e6e73ff triangles=72
+path 113 19 10 6 #1d1d1fff triangles=51
+path 137 10 23 21 #e5484dff triangles=237
+path 165 9 14 14 #366ffbff triangles=102
+quad 8 46 16 16 fill=#366ffbff radius=4
+path 11 50 10 8 #ffffffff triangles=51
+text 32 44 35 20 #1d1d1fff size=14 "Done"
+
+the paths draw as the golden
+checked: false; paths: 6

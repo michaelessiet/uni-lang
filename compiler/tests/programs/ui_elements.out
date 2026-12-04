@@ -1,45 +1,50 @@
 Picker 0,0 300x400
   Window "Picker" 0,0 300x400
-    Column 0,0 300x276
-      Stack 8,8 284x26
-        Text "Inbox" 8,8 43x26
-        Text "3" 287,20 5x14
-      ListView 8,42 284x112
-        Pressable 8,42 284x28
-          Text "row 0" 12,46 276x18
-        Pressable 8,70 284x28
-          Text "row 1" 12,74 276x18
-        Pressable 8,98 284x28
-          Text "row 2" 12,102 276x18
-        Pressable 8,126 284x28
-          Text "row 3" 12,130 276x18
-      TextField "" (Code) 8,162 284x30
-      TextField "hunter2" (Secret) 8,200 284x30
-      Button "Disabled" 8,238 284x30
-      Popover 90,300 120x34
-        Text "Popover" 98,308 104x18
+    Column 0,0 300x284
+      Stack 8,8 284x28
+        Text "Inbox" 8,8 46x28
+        Text "3" 286,22 6x14
+      ListView 8,44 284x112
+        Pressable 8,44 284x28
+          Text "row 0" 12,48 276x20
+        Pressable 8,72 284x28
+          Text "row 1" 12,76 276x20
+        Pressable 8,100 284x28
+          Text "row 2" 12,104 276x20
+        Pressable 8,128 284x28
+          Text "row 3" 12,132 276x20
+      TextField "" (Code) 8,164 284x32
+      TextField "hunter2" (Secret) 8,204 284x32
+      Button "Disabled" 8,244 284x32
+      Popover 90,300 120x36
+        Text "Popover" 98,308 104x20
 
 quad 0 0 300 400 fill=#ffffffff
-text 12 12 35 18 #1d1d1fff size=14 "Inbox"
-quad 287 20 5 14 fill=#e5484dff radius=6
-text 287 20 5 14 #ffffffff size=10 "3"
-quad 8 42 284 28 fill=#366ffb26
-text 12 46 35 18 #1d1d1fff size=14 "row 0"
-text 12 74 35 18 #1d1d1fff size=14 "row 1"
-text 12 102 35 18 #1d1d1fff size=14 "row 2"
-text 12 130 35 18 #1d1d1fff size=14 "row 3"
-quad 8 162 284 30 fill=#ffffffff border=#d2d2d7ff/1 radius=6
-text 16 168 28 18 #6e6e73ff size=14 "Code"
-quad 8 200 284 30 fill=#ffffffff border=#d2d2d7ff/1 radius=6
-text 16 206 49 18 #1d1d1fff size=14 "•••••••"
-quad 8 238 284 30 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
-text 122 244 56 18 #6e6e73ff size=14 "Disabled"
-shadow 90 300 120 34 radius=12 blur=24 color=#00000033
-quad 90 300 120 34 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
-text 98 308 49 18 #1d1d1fff size=14 "Popover"
+text 12 12 38 20 #1d1d1fff size=14 "Inbox"
+quad 286 22 6 14 fill=#e5484dff radius=6
+text 286 22 6 14 #ffffffff size=10 "3"
+layer clip=8 44 284 112
+quad 8 44 284 28 fill=#366ffb26
+text 12 48 36 20 #1d1d1fff size=14 "row 0"
+text 12 76 36 20 #1d1d1fff size=14 "row 1"
+text 12 104 36 20 #1d1d1fff size=14 "row 2"
+text 12 132 36 20 #1d1d1fff size=14 "row 3"
+end layer
+quad 286 46 4 20 fill=#6e6e7380 radius=2
+quad 8 164 284 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 170 34 20 #6e6e73ff size=14 "Code"
+quad 8 204 284 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 16 210 37 20 #1d1d1fff size=14 "•••••••"
+quad 8 244 284 32 fill=#f5f5f780 border=#d2d2d7ff/1 radius=6
+text 121 250 57 20 #1d1d1f80 size=14 "Disabled"
+shadow 90 300 120 36 radius=12 blur=24 color=#00000033
+layer clip=90 300 120 36 radius=12
+quad 90 300 120 36 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+text 98 308 55 20 #1d1d1fff size=14 "Popover"
+end layer
 
 selected 5; rows built: 4
-row 5 at 130.0, row 0 there: false
+row 5 at 132.0, row 0 there: false
 selected 5, popover open: false
 selected 5
 selected 3
@@ -48,19 +53,23 @@ code sent
 hovered: true
 hovered: false
 quad 0 0 300 400 fill=#1c1c1eff
-text 12 12 35 18 #f5f5f7ff size=14 "Inbox"
-quad 287 20 5 14 fill=#ff6369ff radius=6
-text 287 20 5 14 #ffffffff size=10 "3"
-text 12 46 35 18 #f5f5f7ff size=14 "row 2"
-quad 8 70 284 28 fill=#4c82ff26
-text 12 74 35 18 #f5f5f7ff size=14 "row 3"
-text 12 102 35 18 #f5f5f7ff size=14 "row 4"
-text 12 130 35 18 #f5f5f7ff size=14 "row 5"
-quad 8 162 284 30 fill=#3a3a3cff border=#4c82ffff/2 radius=6
-text 16 168 28 18 #f5f5f7ff size=14 "sent"
-quad 8 200 284 30 fill=#3a3a3cff border=#3a3a3cff/1 radius=6
-text 16 206 49 18 #f5f5f7ff size=14 "•••••••"
-quad 8 238 284 30 fill=#2c2c2eff border=#3a3a3cff/1 radius=6
-text 122 244 56 18 #98989dff size=14 "Disabled"
+text 12 12 38 20 #f5f5f7ff size=14 "Inbox"
+quad 286 22 6 14 fill=#ff6369ff radius=6
+text 286 22 6 14 #ffffffff size=10 "3"
+layer clip=8 44 284 112
+text 12 48 36 20 #f5f5f7ff size=14 "row 2"
+quad 8 72 284 28 fill=#4c82ff26
+text 12 76 36 20 #f5f5f7ff size=14 "row 3"
+text 12 104 36 20 #f5f5f7ff size=14 "row 4"
+text 12 132 36 20 #f5f5f7ff size=14 "row 5"
+end layer
+quad 286 48 4 20 fill=#98989d80 radius=2
+quad 8 164 284 32 fill=#3a3a3cff border=#4c82ffff/2 radius=6
+text 16 170 28 20 #f5f5f7ff size=14 "sent"
+quad 44 170 1 20 fill=#4c82ffff
+quad 8 204 284 32 fill=#3a3a3cff border=#3a3a3cff/1 radius=6
+text 16 210 37 20 #f5f5f7ff size=14 "•••••••"
+quad 8 244 284 32 fill=#2c2c2e80 border=#3a3a3cff/1 radius=6
+text 121 250 57 20 #f5f5f780 size=14 "Disabled"
 
 frames: 0

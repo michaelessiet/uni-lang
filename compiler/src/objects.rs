@@ -183,7 +183,7 @@ fn compile_unit(cc: &str, flags: &[String], rt: &Runtime, c: &Path, out: &Path) 
 
 /// Builds the executable `out` from a program's parts. Errors have been printed when it
 /// returns false.
-pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildOptions) -> bool {
+pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildOptions, native: &[String]) -> bool {
     let cc = crate::cc_of(opts);
     let cc_id = cache::tool_identity(&cc);
     let flags = crate::c_flags(opts);
@@ -282,7 +282,8 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
     for o in objects.iter().flatten() {
         cmd.arg(o);
     }
-    cmd.arg(&rt.object).arg("-o").arg(out).arg("-lm");
+    // Native code (`native.rs`): its objects, then the libraries it needs.
+    cmd.arg(&rt.object).args(native).arg("-o").arg(out).arg("-lm");
     // The runtime's object file holds all of it, TLS included, which loads OpenSSL with `dlopen`.
     if crate::toolchain::target_os(opts) == "linux" {
         cmd.arg("-ldl");

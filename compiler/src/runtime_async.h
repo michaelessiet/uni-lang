@@ -486,8 +486,17 @@ static bool uni_cancel_detached(void) {
 
 /* `task.wait()`, outside async code: blocks until a spawned job has returned. Its result is
  * then taken by the caller, and the handle given up. */
+static void uni_run_loop(uni_task *until, bool top);
+
 static void uni_task_wait(uni_task *t, int line, int col) {
-    if (!t->run_job) uni_trap(line, col, "`wait()` works on tasks from `spawn`");
+    if (!t->run_job) {
+        /* An async task: outside the event loop, on the main thread, the loop runs until it
+         * finishes. Inside the loop it would run the loop again from one of its tasks. */
+        if (uni_is_loop) uni_trap(line, col, "`wait()` on an async task cannot run while async code is running: write `await` in an async function");
+        if (!uni_is_main) uni_trap(line, col, "`wait()` on an async task works only on the main thread, where async tasks run");
+        if (!t->done) uni_run_loop(t, false);
+        return;
+    }
     pthread_mutex_lock(&uni_mu);
     if (!t->job_done && uni_is_worker) {
         uni_workers_waiting++;
@@ -854,7 +863,11 @@ UNI_UNUSED static void uni_dev_loop_reset(void) {
 }
 #endif
 
-static void uni_run(uni_task *main_task) {
+/* The wake pipe and the epoll instance, made once, by the first loop to run. */
+static void uni_loop_init(void) {
+    static bool ready = false;
+    if (ready) return;
+    ready = true;
     int p[2];
     if (pipe(p) == 0) {
         for (int i = 0; i < 2; i++) {
@@ -881,6 +894,14 @@ static void uni_run(uni_task *main_task) {
         const char *sp = getenv("UNI_RUNTIME_STATS");
         if (sp && *sp) uni_stats_path = strdup(sp);
     }
+}
+
+/* Runs tasks until `until` is done: `main`'s task (`top`), which then cancels the detached
+ * tasks and ends the timers, or a task that `wait()` waits for outside async code, which
+ * leaves the others to the next loop. */
+static void uni_run_loop(uni_task *until, bool top) {
+    uni_task *main_task = until;
+    uni_loop_init();
     uni_is_loop = true;
     int steps = 0;
     for (;;) {
@@ -903,7 +924,7 @@ static void uni_run(uni_task *main_task) {
         /* Once `main` is done the detached tasks are cancelled, and only cancelled tasks still
          * run, to free what they hold. */
         if (main_task->done) {
-            if (uni_cancel_detached()) continue;
+            if (top && uni_cancel_detached()) continue;
             break;
         }
         if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
@@ -936,7 +957,12 @@ static void uni_run(uni_task *main_task) {
     }
     uni_is_loop = false;
     if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
+    if (!top) return;
     /* Timers nobody waits for any more. */
     while (uni_timer_count) uni_timer_fire(uni_timer_pop());
     free(uni_timers);
+}
+
+static void uni_run(uni_task *main_task) {
+    uni_run_loop(main_task, true);
 }

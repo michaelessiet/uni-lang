@@ -1,0 +1,115 @@
+// ---- Text editing (section 2.9): what the framework keeps of each text field besides its text,
+// its undo history, and the clipboard.
+
+/// What a text field keeps besides its text, by identity.
+struct FieldState {
+    sel: text.Selection = text.Selection {}
+    /// How far its text is scrolled to keep the caret in view: left in a text field, up in a
+    /// text area.
+    scroll: f64 = 0
+    /// What an input method is composing, shown at the caret.
+    composing: String = ""
+    /// The text it showed when it was last edited or looked at.
+    value: String = ""
+    /// The text and selection before each step of its history, and the steps undone.
+    undo: List<Snapshot> = []
+    redo: List<Snapshot> = []
+    /// What the last step was, and when it was made: typing more, or deleting more, at the
+    /// caret within a second, is part of the same step.
+    group: EditKind? = None
+    group_at: f64 = 0
+    /// Where up and down keep the caret, across lines of different lengths.
+    column: f64? = None
+}
+
+/// A field's text and selection, as a step of its history keeps them.
+struct Snapshot {
+    text: String
+    sel: text.Selection
+}
+
+/// What an edit of a field is, for undo: typing and deleting at the caret are grouped into
+/// one step each; anything else (a paste, a cut, a composition) is a step of its own.
+enum EditKind {
+    Typing
+    Deleting
+    Other
+}
+
+/// The steps of a field's history it keeps, and how long typing continues a step.
+const UNDO_LIMIT: i64 = 200
+const GROUP_MS: f64 = 1000
+
+/// Puts the text before an edit on a field's history, unless the edit continues the step
+/// before it.
+fn record_undo(mut st: FieldState, before: str, kind: EditKind, now: f64) {
+    var continues = false
+    if const g = st.group {
+        continues = kind != Other && g == kind && now - st.group_at < GROUP_MS && st.sel.is_empty()
+    }
+    if !continues {
+        st.undo.push(Snapshot { text: before.copy(), sel: st.sel })
+        if st.undo.len > UNDO_LIMIT {
+            _ = st.undo.remove(0)
+        }
+    }
+    st.redo.clear()
+    st.group = if kind == Other { None } else { Some(kind) }
+    st.group_at = now
+}
+
+/// What a field shows while it is empty: its placeholder, or else its label.
+fn placeholder_of(n: Node): String {
+    if n.detail.len > 0 {
+        return n.detail.copy()
+    }
+    return n.label.copy()
+}
+
+/// The paragraph around byte `offset` of `s`, without its line break: what a triple click
+/// selects in a text area.
+fn paragraph_selection(s: str, offset: i64): text.Selection {
+    var start = char_floor(s, offset)
+    while start > 0 && s[start - 1] != 10 {
+        start -= 1
+    }
+    var end = char_floor(s, offset)
+    while end < s.len && s[end] != 10 {
+        end += 1
+    }
+    return text.Selection { anchor: start, focus: end, upstream: true }
+}
+
+/// A platform's clipboard, which cut and copy write and paste reads. The headless platform's
+/// holds its text in memory; a test may give a window another (`Tester.use_clipboard`).
+pub interface Clipboard {
+    /// The text on the clipboard, if it holds text.
+    fn read_text(self): String?
+    /// Puts `text` on the clipboard, in place of what it held.
+    fn write_text(self, text: str)
+}
+
+struct Clip {
+    text: String? = None
+}
+
+/// A clipboard in memory. Its copies hold the same text, so windows given copies share it.
+pub struct MemoryClipboard implements Clipboard {
+    held: shared mut Clip = shared mut Clip {}
+
+    pub fn read_text(self): String? {
+        if const t = self.held.text {
+            return t.copy()
+        }
+        return None
+    }
+
+    pub fn write_text(self, text: str) {
+        self.held.text = text.copy()
+    }
+}
+
+/// A new, empty clipboard in memory.
+pub fn memory_clipboard(): Box<any Clipboard> {
+    return Box.new(MemoryClipboard {})
+}

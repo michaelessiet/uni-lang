@@ -547,8 +547,12 @@ repeat(3) {                 // trailing block: a closure passed as the last argu
   `db.transaction(async (tx) => { ... return id })` makes `T` the type of `id`. An expected
   `Result` or optional of a type still unknown is taken as a `?` would make it: a plain value
   returned is its success value, and a body that returns only errors or nothing makes it
-  `Result<void>`. Where nothing tells a parameter's type, write it, `(x: i64) => ...`, or
-  write the type arguments out (E0107). <!--§8.2/generic-inference-->
+  `Result<void>`. Among the closures, those whose parameters wait on a type parameter come
+  after those that can tell it, by a parameter's written type or by what they return:
+  `apply(use: (x) => "{x}", make: (n) => n * 2)` with `fn apply<T>(own use: fn(T): String,
+  own make: fn(i64): T)` makes `T` an `i64` from `make` first. <!--§8.2/closure-order--> Where
+  nothing tells a parameter's type, write it, `(x: i64) => ...`, or write the type arguments
+  out (E0107). <!--§8.2/generic-inference-->
 - A `fn` type's parameters may be `mut` or `own`, as a function's are:
   `fn(mut Counter)`, `fn(mut App, own String): bool`. The modes are part of the
   type, and a call through the value follows them as a call to a named function
@@ -1600,6 +1604,61 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
 Packages come from git for now; a registry of short names can be added later
 as one more kind of source. <!--info-->
 
+**Native code.** A package can carry C and C++ code of its own, compiled with
+the program. <!--info-->
+
+```toml
+[native]
+sources = ["c/blur.c", "c/fast.cc", "vendor/zstd/lib/common/*.c"]
+include = ["c/include", "vendor/zstd/lib"]
+defines = ["ZSTD_MULTITHREAD", "LEVEL=3"]
+flags = ["-Wall"]
+cxx_flags = ["-std=c++17"]
+libraries = ["z"]
+
+[native.target.macos]
+frameworks = ["Accelerate"]
+```
+
+```uni
+extern fn blur(pixels: *u8, width: i32, height: i32, radius: f32)
+```
+
+- `[native]` in the `uni.toml` of a program or a package lists C (`.c`), C++
+  (`.cc`, `.cpp`, `.cxx`), Objective-C (`.m`) and Objective-C++ (`.mm`)
+  sources, which are compiled and linked into every program that uses the
+  package: the program itself, or a program that imports one of the package's
+  files. Uni reaches them through `extern fn` and `extern struct` (section 14). <!--§12.1/native-->
+- Paths are relative to the folder of the `uni.toml`, and `*` in a file name
+  matches any text. `include` folders are given to the compiler as `-I`,
+  `defines` as `-D` (`NAME` or `NAME=VALUE`), `flags` to every source and
+  `cxx_flags` to C++ ones; `libraries` are linked with `-l`, or as files when
+  they are paths, and `frameworks` with `-framework`, on Apple's systems only.
+  A source that is missing, a pattern that matches nothing, an unknown key and a
+  value of the wrong type are errors that name the `uni.toml`, before anything
+  is compiled. <!--§12.1/native-keys-->
+- `[native.target.OS]` adds to `[native]` for builds for one system: `linux`,
+  `macos`, `android` or `ios`. <!--§12.1/native-target-->
+- Each source is compiled with the program's C compiler, C++ with the C++
+  compiler that goes with it (`clang++` for `clang`, `g++` for a `gcc`, `zig
+  c++` for `zig cc`, or `UNI_CXX`), and with the program's flags: debug or
+  optimised (an optimised build defines `NDEBUG`), `--sanitize`, `--target`,
+  `--static`, `--profile`, `--cpu native` and `UNI_CFLAGS`, so that the code
+  matches the program it goes into; a release build of it holds no path of the
+  machine either. A source that does not compile stops the build with the
+  compiler's messages. C++ links the C++ standard library unless the table says
+  `cxx_runtime = false`. A static build with musl compiles C++ only with zig,
+  since `musl-gcc` has no C++ compiler. <!--§12.1/native-compile-->
+- The objects are kept in the build cache by compiler, flags, path and text,
+  with the headers each one included, and compiled in parallel: a build compiles
+  only the sources whose text, headers or flags changed, and a program whose Uni
+  and native code did not change is not built at all. <!--§12.1/native-cache-->
+- Modules of the standard library that are built on C libraries compile them
+  the same way, from sources that come with the compiler, so that nothing has to
+  be installed on any target: `font` compiles HarfBuzz and FreeType the first
+  time a program that imports it is built with a compiler and its flags, and
+  `ui` its default font, held in C arrays. <!--§12.1/native-std-->
+
 ## 13. Strings, collections and printing [std]
 
 **Printing.** `print(value)` writes any value and a newline to standard
@@ -1744,12 +1803,15 @@ whose message names the operation, the path and the reason:
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`, written while the program runs and then closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | `Stdio.Inherit`, `Stdio.Piped` or `Stdio.Null` |
 | `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b` |
+| `cmd.new_process_group()`, `cmd.new_session()` | Starts the program as the leader of a process group of its own (`setpgid`), or of a new session (`setsid`) |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking()` | Runs to the end with standard output and error collected apart, read together so that neither fills up; standard input is empty unless given |
 | `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error |
 | `cmd.spawn(): Result<Child>` | Starts it without waiting; each stream is shared unless set |
 | `Output { status, stdout, stderr }`, `o.text()`, `o.error_text()` | The streams as `List<u8>`, and as text with U+FFFD where they are not UTF-8 |
 | `Status { code, signal }`, `s.is_success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |
 | `Child { pid, stdin, stdout, stderr }` | `c.wait()`, `wait_blocking()`, `try_wait()` (`None` while it runs), `kill()`, `signal(number)`, `output()`, `output_blocking()` |
+| `c.is_group_leader()`, `c.signal_group(number)`, `c.kill_group()`, `c.is_group_alive()` | The process group a child started with `new_process_group` or `new_session` leads: signalled whole, even after the child has ended |
+| `c.terminate(grace_ms): Task<Result<Status>>`, `c.terminate_blocking(grace_ms)` | `SIGTERM`, then `SIGKILL` for what is left after `grace_ms` (2000 if left out), to the whole group of a leader; waits and gives how the child ended |
 | `Pipe` | `p.read(max)`, `read_all()`, `read_text()`, `write(text)`, `write_bytes(data)` and their `_blocking` versions, `close()`, `is_open()`, `with_timeout(ms)`; `process.is_timeout(e)` |
 
 | `dev` | <!--§13/dev--> |
@@ -1763,7 +1825,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
-`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore` and `fuzzy` are ordinary Uni source, built into the compiler and
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore`, `diff` and `fuzzy` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -1885,6 +1947,11 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 |---|---|
 | `ignore.rules(text): Rules`, `r.verdict(rel, is_dir): Verdict`, `r.is_ignored(rel, is_dir)` | git's ignore syntax; `enum Verdict { Unmatched, Ignored, Kept }`, the last pattern that matches decides |
 | `ignore.walk(root, Options): Result<List<Entry>>`, `ignore.repository_root(dir): String?` | `@blocking`; `.gitignore` (in a repository), `.ignore`, `.git/info/exclude`, the global file and `Options.exclude`; hidden names unless `Options.hidden`; `Entry { path, rel, kind, size, modified_ms, depth }` |
+
+| `diff` | <!--§13/diff--> |
+|---|---|
+| `diff.patch(text): Patch`, `diff.patches(text): List<Patch>`, `p.to_text()` | Unified diffs as git and `diff -u` write them; never fails. `Patch { header, files }`, `FileDiff { kind, old_path, new_path, old_mode, new_mode, similarity, old_oid, new_oid, binary, hunks, ... }`, `enum Kind { Modified, Added, Deleted, Renamed, Copied }`, `Hunk { old_start, old_lines, new_start, new_lines, section, lines }`, `Line { kind, text, newline }` |
+| `diff.quote_path(prefix, path)`, `diff.unquote(text)` | Paths quoted as git quotes them |
 
 | `fuzzy` | <!--§13/fuzzy--> |
 |---|---|
@@ -2377,7 +2444,7 @@ numbers and fixed strings, a named one written `name: value` as in a call. <!--�
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
-`signal`, `sync`, `watch`, `ignore`, `fuzzy`) at its import, an item marked
+`signal`, `sync`, `watch`, `ignore`, `diff`, `fuzzy`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that
@@ -2719,7 +2786,10 @@ the program was written with, and decides everything else: <!--§19/fmt-->
 
 - Four spaces of indentation for each open block or bracket group; a line
   that continues the one before (after a trailing operator, or starting with
-  `.`, `&&`, `||` or `??`) is indented one more level. <!--§19/fmt-indent-->
+  `.`, `&&`, `||` or `??`) is indented one more level. What a line opens is
+  indented one level past that line, and a line that starts by closing it goes
+  back to that line's indentation, even when arguments go on after the
+  closing bracket: `}, each: (s) => print(s))`. <!--§19/fmt-indent-->
 - One space around binary operators, after `,` and `:`, and inside
   `{ ... }` on one line; none inside `( )`, `[ ]`, generic `< >`,
   `a.{x, y}`, after prefix operators, before `?` and `!` that follow a value,
@@ -3036,8 +3106,12 @@ A handler that streams server-sent events detaches the task that produces
 them. <!--§21/detach-->
 
 **Waiting outside async code.** `task.wait()` blocks the current thread until
-a task from `spawn` finishes and gives its result, so a `main` that is not
-async, a `test` or a worker thread can collect spawned work. It is
+a task finishes and gives its result, so a `main` that is not async, a `test`
+or a worker thread can collect spawned work. A task from `spawn` may be waited
+for on any thread. An async task (started by a closure, since only async code
+calls an `async fn` directly) is waited for on the main thread: the event loop
+runs there until the task finishes, running the other tasks that are ready
+meanwhile, which keep their places for the next loop if they are not done. It is
 `@blocking`; in an async function write `await` instead (E0703). <!--§21/wait-->
 
 **Network I/O.** Sockets never block the event loop: `net` and `http`

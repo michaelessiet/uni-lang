@@ -1,0 +1,83 @@
+// Process groups: a child started in a group of its own is stopped with every program it
+// started. `terminate` asks the group to stop and kills what ignores it after the grace period;
+// a session leads a group too; a child without a group of its own cannot signal one.
+// §13/process
+import process
+import time
+
+/// Whether a process is still running, asked with `ps`. One that has ended but has not been
+/// waited for (a zombie: its parent was killed, and the system's first process waits for it
+/// when it gets to it) is not.
+async fn alive(pid: str): bool {
+    const out = await process.command("ps", ["-o", "stat=", "-p", pid]).stderr(process.Stdio.Null).output()
+    const state = if const o = out.ok() { o.text().trim().copy() } else { "".copy() }
+    return state.len > 0 && !state.starts_with("Z")
+}
+
+/// Starts `script` under `sh` in the way `start` says and reads the line it prints first: the
+/// number of the background program it started.
+async fn start(script: str, session: bool): (process.Child, String) {
+    var cmd = process.command("sh", ["-c", script]).stdout(process.Stdio.Piped)
+    cmd = if session { cmd.new_session() } else { cmd.new_process_group() }
+    const child = cmd.spawn() ?? panic("cannot start sh")
+    var line = String.new()
+    while !line.contains("\n") {
+        const part = await child.stdout.read() ?? panic("cannot read")
+        if part.len == 0 {
+            break
+        }
+        line = "{line}{String.from_utf8_lossy(part)}"
+    }
+    return (child, line.trim().copy())
+}
+
+async fn main() {
+    // A group that stops when asked: the shell and its background `sleep` both end on SIGTERM.
+    const (polite, grandchild) = await start("sleep 30 & echo $!; wait", false)
+    print("leads a group: {polite.is_group_leader()}")
+    print("grandchild running: {await alive(grandchild)}")
+    print("group alive: {polite.is_group_alive()}")
+    const began = time.now_ms()
+    const st = await polite.terminate(5000) ?? panic("terminate failed")
+    print("polite: {st}, quickly: {time.now_ms() - began < 4000}")
+    print("grandchild running after terminate: {await alive(grandchild)}")
+    print("group alive after terminate: {polite.is_group_alive()}")
+
+    // A group that ignores SIGTERM: everything is killed once the grace period is over.
+    const (stubborn, sleeper) = await start("trap '' TERM; sleep 30 & echo $!; wait", false)
+    const t0 = time.now_ms()
+    const st2 = await stubborn.terminate(300) ?? panic("terminate failed")
+    const took = time.now_ms() - t0
+    print("stubborn: {st2}, after the grace period: {took >= 300 && took < 4000}")
+    print("its sleep running after terminate: {await alive(sleeper)}")
+
+    // The leader has ended but its background program has not: the group is still stopped.
+    const (orphaning, orphan) = await start("sleep 30 & echo $!", true)
+    _ = await orphaning.wait()
+    print("orphan running after its leader ended: {await alive(orphan)}")
+    print("group alive without its leader: {orphaning.is_group_alive()}")
+    _ = await orphaning.terminate(2000) ?? panic("terminate failed")
+    print("orphan running after terminate: {await alive(orphan)}")
+
+    // Signalling by hand, and the blocking version.
+    const (manual, kid) = await start("sleep 30 & echo $!; wait", false)
+    manual.kill_group() ?? panic("kill_group failed")
+    print("killed by hand: {await manual.wait() ?? panic("wait failed")}")
+    print("its sleep after kill_group: {await alive(kid)}")
+    const (blocking, sleeping) = await start("trap '' TERM; sleep 30 & echo $!; wait", false)
+    print("blocking: {await spawn(() => blocking.terminate_blocking(200)) ?? panic("terminate failed")}")
+    print("its sleep after terminate_blocking: {await alive(sleeping)}")
+
+    // Without a group of its own a child can only be signalled alone.
+    const plain = process.command("sleep", ["30"]).spawn() ?? panic("cannot start")
+    print("plain leads a group: {plain.is_group_leader()}")
+    match plain.signal_group(15) {
+        Ok(_) => print("signalled our own group"),
+        Err(e) => print("signal_group: {e.message.contains("does not lead a process group")}"),
+    }
+    print("plain: {await plain.terminate(1000) ?? panic("terminate failed")}")
+    // A program that has ended is not signalled again.
+    const quick = process.command("true", []).new_process_group().spawn() ?? panic("cannot start")
+    _ = await quick.wait()
+    print("ended already: {await quick.terminate(100) ?? panic("terminate failed")}")
+}

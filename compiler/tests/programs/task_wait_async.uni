@@ -1,0 +1,75 @@
+// `task.wait()` outside async code runs the event loop until an async task finishes, so a
+// program whose `main` is not async, or a test, can run async work, started by a closure
+// (an async function is called only from async code or a closure). §21/wait
+import time
+
+async fn double_later(n: i64): i64 {
+    await time.sleep(5)
+    return n * 2
+}
+
+async fn sum_of(own values: List<i64>): i64 {
+    var tasks: List<Task<i64>> = []
+    for v in values {
+        tasks.push(double_later(v))
+    }
+    var total = 0
+    while tasks.len > 0 {
+        total += await tasks.remove(0)
+    }
+    return total
+}
+
+async fn produce(out: Channel<String>, count: i64) {
+    for i in 0..count {
+        out.send("item {i}")
+        await time.sleep(1)
+    }
+    out.close()
+}
+
+async fn collect(input: Channel<String>): List<String> {
+    var got: List<String> = []
+    while const s = await input.receive() {
+        got.push(s)
+    }
+    return got
+}
+
+async fn never_finished(log: shared mut List<String>) {
+    defer log.push("cancelled")
+    await time.sleep(100000)
+    log.push("not reached")
+}
+
+fn main() {
+    const later = (n: i64) => double_later(n)
+    print(later(21).wait())
+    const sum = (own values: List<i64>) => sum_of(values)
+    print(sum([1, 2, 3, 4]).wait())
+    // Tasks started together all make progress while one is waited for.
+    const ch = Channel<String>.new()
+    const make = (c: Channel<String>) => produce(c, 3)
+    const take_all = (c: Channel<String>) => collect(c)
+    const producer = make(ch)
+    print(take_all(ch).wait())
+    producer.wait()
+    // A task never waited for is cancelled when it is dropped, its `defer` run.
+    const log = shared mut List<String>.new()
+    const start = (l: shared mut List<String>) => never_finished(l)
+    const t = start(log)
+    print(later(1).wait())
+    t.cancel()
+    print(log)
+    // A closure may give back `time.sleep`'s task, as it may an async function's.
+    const nap = (ms: i64) => time.sleep(ms)
+    nap(1).wait()
+    print("slept")
+    // Spawned work waits as before.
+    print(spawn(() => 6 * 7).wait())
+}
+
+test "a test waits for async work" {
+    const later = (n: i64) => double_later(n)
+    assert later(5).wait() == 10
+}

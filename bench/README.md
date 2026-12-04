@@ -14,6 +14,27 @@ threads) against C, Rust, Go and Python, see [csv/](csv/README.md).
 For the flexbox layout of `std layout` on a 10,101-node tree, beside Yoga on the same tree,
 see [layout/](layout/) and [docs/std/layout.md](../docs/std/layout.md#performance).
 
+For the Unicode text algorithms of `std unicode` (segmentation, line breaking, bidi and script
+runs) over 8 MB of mixed scripts, see [unicode/](unicode/) and
+[docs/std/unicode.md](../docs/std/unicode.md#performance).
+
+For line layout with `std text` (a long paragraph and thousands of labels) and a window of
+3,000 text elements in `ui`, see [text/](text/), [docs/std/text.md](../docs/std/text.md#performance)
+and [docs/std/ui.md](../docs/std/ui.md#tests-and-performance).
+
+For the GPU renderer of `ui` on Mesa's lavapipe (a kitchen sink of every scene command with a
+glass popover, and a window of 3,000 texts), see [render/](render/) and
+[docs/std/ui.md](../docs/std/ui.md#tests-and-performance).
+
+For the frames of `ui`'s widgets (a palette filtering 5,000 commands as a key is typed, the
+wheel over a list of 10,000 rows of their own heights, a menu, views on springs), see
+[ui/](ui/) and [docs/std/ui.md](../docs/std/ui.md#tests-and-performance).
+
+For PNG encoding and decoding in Uni (`std image`, a megapixel interface and noise), see
+[image/](image/) and [docs/std/image.md](../docs/std/image.md#performance); for tessellating
+paths and icons (`std vector`), [vector/](vector/) and
+[docs/std/vector.md](../docs/std/vector.md#performance).
+
 For the language server on a large project, see [lsp/](#the-language-server) below; for
 compile time and memory on large generated projects, [compile/](#compile-time). For the
 standard library under sustained load (the http server and client, the database pools, soak

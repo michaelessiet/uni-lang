@@ -1,0 +1,304 @@
+// ---- Keys (section 2.7): the keymap, which binds keys to named actions in key contexts,
+// actions, and where a key goes.
+
+/// Keys bound to an action, in a key context: `Binding { keys: "cmd-k", action:
+/// "palette::Toggle" }`. `keys` may be a sequence, chords apart: `"cmd-k cmd-s"`. A binding
+/// with a `context` applies while the focus is inside a view of that key context.
+pub struct Binding {
+    pub keys: String
+    pub action: String
+    pub context: String = ""
+}
+
+/// The keys a window binds to named actions (`Window(keymap: ...)`), which the views around the
+/// focus handle with `.on_action`. Among the bindings for a key, those of the innermost key
+/// context win, and among those the one bound last.
+pub struct Keymap {
+    pub bindings: List<Binding> = []
+
+    /// This keymap with `keys` bound to `action`, in `context`, or everywhere.
+    pub fn bind(own self, keys: str, action: str, context: str = ""): Keymap {
+        var k = self
+        k.bindings.push(Binding { keys: keys.copy(), action: action.copy(), context: context.copy() })
+        return k
+    }
+}
+
+/// A keymap from JSON in the form Vitre's and Zed's keymaps take: a list of sections, each
+/// with its `bindings`, from keys to action names, and the key `context` they apply in, if
+/// any: `[{"context": "Palette", "bindings": {"up": "menu::SelectPrevious"}}]`.
+pub fn keymap_from_json(source: str): Result<Keymap> {
+    const doc = json.parse(source)?
+    var map = Keymap {}
+    for i in 0..doc.len() {
+        const section = doc.at(i)
+        const context = section.get("context").as_text() ?? ""
+        match section.get("bindings") {
+            Object(fields) => {
+                for keys, action in fields {
+                    const name = action.as_text() ?? return error("the action bound to \"{keys}\" is not a name")
+                    map.bindings.push(Binding { keys: keys.copy(), action: name, context: context.copy() })
+                }
+            }
+            _ => return error("section {i} of the keymap has no \"bindings\" object")
+        }
+    }
+    return map
+}
+
+/// A named action and the handler of a view that handles it (`.on_action`).
+pub struct ActionBinding<S> {
+    name: String
+    handler: fn(mut S)
+}
+
+/// What a key can reach on the way from the focus out to the window: each element's key
+/// bindings, actions and key context.
+struct Scope {
+    path: String
+    owner: String
+    kind: Kind
+    context: String
+    keys: List<KeySlot>
+    actions: List<KeySlot>
+}
+
+/// The scopes from the root down to the element at `path`, outermost first.
+fn scopes_to(n: Node, path: str, mut out: List<Scope>): bool {
+    out.push(Scope { path: n.path.copy(), owner: n.owner.copy(), kind: n.kind, context: n.context.copy(), keys: n.keys.copy(), actions: n.actions.copy() })
+    if n.path == path {
+        return true
+    }
+    for c in n.children {
+        if under(path, c.path) || c.kind == Component || path.contains("/@") {
+            if scopes_to(c, path, mut out) {
+                return true
+            }
+        }
+    }
+    _ = out.pop()
+    return false
+}
+
+/// Where keys start: the focused element, or else the topmost popover or dialog, or else the
+/// window.
+fn key_scopes(rt: Runtime): List<Scope> {
+    var out: List<Scope> = []
+    var at = rt.focus.copy()
+    if at.len == 0 {
+        at = top_modal(rt) ?? ""
+    }
+    if at.len == 0 || !scopes_to(rt.tree, at, mut out) {
+        out.clear()
+        if rt.tree.children.len > 0 {
+            _ = scopes_to(rt.tree, rt.tree.children[0].path, mut out)
+        }
+    }
+    return out
+}
+
+/// The action the keymap binds `keys` to in `scopes`: the innermost context's binding first,
+/// then those bound everywhere. And whether some binding starts with `keys` and goes on.
+fn keymap_action(rt: Runtime, scopes: [Scope], keys: str): (String?, bool) {
+    const map = rt.keymap ?? return (None, false)
+    var found: String? = None
+    var longer = false
+    const prefix = "{keys} "
+    var i = scopes.len - 1
+    while i >= -1 {
+        const context = if i >= 0 { scopes[i].context.copy() } else { "".copy() }
+        if i < 0 || context.len > 0 {
+            var j = map.bindings.len - 1
+            while j >= 0 {
+                const b = map.bindings[j]
+                if b.context == context {
+                    if b.keys == keys && found == None {
+                        found = b.action.copy()
+                    }
+                    if b.keys.starts_with(prefix) {
+                        longer = true
+                    }
+                }
+                j -= 1
+            }
+        }
+        i -= 1
+    }
+    return (found, longer)
+}
+
+/// How long a key sequence waits for its next key before the keys typed so far run what they
+/// are bound to, if anything.
+const SEQUENCE_MS: f64 = 1000
+
+/// Waits for the next key of a sequence, `action` being what the keys so far are bound to.
+fn wait_for_sequence(mut rt: Runtime, keys: str, action: String?) {
+    rt.pending_keys = keys.copy()
+    rt.pending_action = if const a = action { a.copy() } else { "".copy() }
+    rt.pending_since = rt.now
+}
+
+/// A sequence that waited too long: the keys typed so far run their action.
+fn tick_sequence(mut rt: Runtime) {
+    if rt.pending_keys.len > 0 && rt.now - rt.pending_since >= SEQUENCE_MS {
+        const action = swap_out(mut rt.pending_action, "")
+        rt.pending_keys = ""
+        if action.len > 0 {
+            const scopes = key_scopes(rt)
+            _ = dispatch_action(mut rt, scopes, action)
+        }
+    }
+}
+
+/// Runs the handler of `action` nearest the focus. Whether one handled it.
+fn dispatch_action(mut rt: Runtime, scopes: [Scope], action: str): bool {
+    var i = scopes.len - 1
+    while i >= 0 {
+        for a in scopes[i].actions {
+            if a.chord == action {
+                rt.run_action(scopes[i].owner, a.action)
+                return true
+            }
+        }
+        i -= 1
+    }
+    return false
+}
+
+/// Where a key goes: the menus open, then the keys bound by the views from the focus out, then
+/// the window's keymap, then what the focused element does with keys of its own, then Tab
+/// moving the focus, scrolling, and Escape dismissing the topmost popover or dialog.
+fn route_key(mut rt: Runtime, chord: str) {
+    hide_tooltip(mut rt)
+    const scopes = key_scopes(rt)
+    // The rest of a key sequence; a key that does not go on with it lets the keys before it
+    // run their own action, and then goes where it would have.
+    if rt.pending_keys.len > 0 {
+        const keys = "{rt.pending_keys} {chord}"
+        const before = swap_out(mut rt.pending_action, "")
+        rt.pending_keys = ""
+        const (action, longer) = keymap_action(rt, scopes, keys)
+        if longer {
+            wait_for_sequence(mut rt, keys, action)
+            return
+        }
+        if const a = action {
+            if dispatch_action(mut rt, scopes, a) {
+                return
+            }
+        }
+        if before.len > 0 {
+            _ = dispatch_action(mut rt, scopes, before)
+        }
+    }
+    if rt.menus.len > 0 && menu_key(mut rt, chord) {
+        return
+    }
+    var i = scopes.len - 1
+    while i >= 0 {
+        for k in scopes[i].keys {
+            if k.chord == chord {
+                rt.run_action(scopes[i].owner, k.action)
+                return
+            }
+        }
+        i -= 1
+    }
+    const (action, longer) = keymap_action(rt, scopes, chord)
+    if longer {
+        wait_for_sequence(mut rt, chord, action)
+        return
+    }
+    if const a = action {
+        if dispatch_action(mut rt, scopes, a) {
+            return
+        }
+    }
+    if element_key(mut rt, chord) {
+        return
+    }
+    if chord == "tab" || chord == "shift-tab" {
+        rt.move_focus(chord == "tab")
+        return
+    }
+    if scroll_key(mut rt, chord) {
+        return
+    }
+    if chord == "escape" {
+        if const top = top_modal(rt) {
+            if const n = find(rt.tree, top) {
+                if n.style.dismissable {
+                    rt.run_action(n.owner, n.click)
+                }
+            }
+        }
+    }
+}
+
+/// What the focused element does with a key of its own: a text field edits, a button presses,
+/// a menu button opens its menu, a slider moves. Whether it took the key.
+fn element_key(mut rt: Runtime, chord: str): bool {
+    const f = find(rt.tree, rt.focus) ?? return false
+    if f.style.disabled {
+        return false
+    }
+    const press = chord == "enter" || chord == "space"
+    match f.kind {
+        TextField => {
+            if chord == "enter" {
+                if f.submit >= 0 {
+                    rt.run_action(f.owner, f.submit)
+                    return true
+                }
+                return false
+            }
+            return rt.field_key(f, chord)
+        }
+        TextArea => {
+            if (chord == "cmd-enter" || chord == "ctrl-enter") && f.submit >= 0 {
+                rt.run_action(f.owner, f.submit)
+                return true
+            }
+            return rt.field_key(f, chord)
+        }
+        Button | IconButton | Checkbox | Switch | Radio | Pressable => {
+            if press && f.click >= 0 {
+                rt.run_action(f.owner, f.click)
+                return true
+            }
+        }
+        MenuButton | Select => {
+            if press || chord == "down" {
+                open_menu(mut rt, f, true)
+                return true
+            }
+        }
+        Slider => {
+            const s = f.style
+            const step = if s.step > 0 { s.step } else { (s.max - s.min) / 100 }
+            var v: f64? = None
+            if chord == "right" || chord == "up" {
+                v = s.value + step
+            } else if chord == "left" || chord == "down" {
+                v = s.value - step
+            } else if chord == "pageup" {
+                v = s.value + step * 10
+            } else if chord == "pagedown" {
+                v = s.value - step * 10
+            } else if chord == "home" {
+                v = s.min
+            } else if chord == "end" {
+                v = s.max
+            }
+            if const to = v {
+                const snapped = snap_value(s, to)
+                if snapped != s.value {
+                    rt.run_value(f.owner, f.value_slot, snapped)
+                }
+                return true
+            }
+        }
+        _ => {}
+    }
+    return false
+}

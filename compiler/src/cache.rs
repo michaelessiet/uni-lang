@@ -27,7 +27,7 @@ pub fn enabled() -> bool {
 }
 
 /// A file's size and modification time: enough to tell one build of a tool from another.
-fn identity(path: &Path) -> String {
+pub fn identity(path: &Path) -> String {
     match std::fs::metadata(path) {
         Ok(m) => {
             let t = m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
@@ -94,11 +94,21 @@ pub fn lookup(key: &str) -> Option<PathBuf> {
 }
 
 /// Where to build the executable for a key before `store` puts it in place; `None` when the
-/// cache folder cannot be made.
+/// cache folder cannot be made. It is always named `program`, in a folder of its own: macOS's
+/// linker signs what it writes under the name it writes it as, so a name of the moment would
+/// make two builds of the same program differ.
 pub fn staging(key: &str) -> Option<PathBuf> {
-    let d = dir();
+    let d = dir().join(format!("{}.tmp{}", key, std::process::id()));
     std::fs::create_dir_all(&d).ok()?;
-    Some(d.join(format!("{}.tmp{}", key, std::process::id())))
+    Some(d.join("program"))
+}
+
+/// Removes what was staged for a build that failed or was not stored.
+pub fn discard(staged: &Path) {
+    let _ = std::fs::remove_file(staged);
+    if let Some(d) = staged.parent() {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }
 
 /// Moves a finished executable into the cache and removes the oldest entries beyond the limit.
@@ -106,6 +116,9 @@ pub fn store(staged: &Path, key: &str) -> Option<PathBuf> {
     let d = dir();
     let path = d.join(key);
     std::fs::rename(staged, &path).ok()?;
+    if let Some(folder) = staged.parent() {
+        let _ = std::fs::remove_dir(folder);
+    }
     prune(&d, MAX_ENTRIES);
     Some(path)
 }
@@ -147,6 +160,18 @@ pub fn objects_dir() -> PathBuf {
 /// Where the runtime of debug builds is kept, compiled once for each C compiler and flags.
 pub fn runtime_dir() -> PathBuf {
     dir().join("runtime")
+}
+
+/// Where the object files of native sources are kept (`native.rs`), with the headers each
+/// one included, and the standard library's own native files.
+pub fn native_dir() -> PathBuf {
+    dir().join("native")
+}
+
+/// Removes the oldest native object files beyond the limit, with the list of headers kept
+/// beside each.
+pub fn prune_native() {
+    prune(&native_dir(), MAX_OBJECTS * 2);
 }
 
 /// The object file for a key, if there is one. Using it marks it as recent.
@@ -204,5 +229,6 @@ pub fn clear() -> (usize, u64) {
     walk(&dir(), false, &mut n, &mut bytes);
     walk(&objects_dir(), true, &mut parts, &mut bytes);
     walk(&runtime_dir(), true, &mut parts, &mut bytes);
+    walk(&native_dir(), true, &mut parts, &mut bytes);
     (n, bytes)
 }

@@ -1,0 +1,14 @@
+// math.atan2: the angle of a point in each quadrant and on the axes, in f64 and in f32, with
+// integer literals taken as floats.
+import math
+
+fn main() {
+    for (y, x) in [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0), (0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 0.0)] {
+        print("atan2({y}, {x}) = {math.atan2(y, x) / math.PI:.4} pi")
+    }
+    const a: f32 = 3
+    const b: f32 = 4
+    const r = math.atan2(a, b)
+    print("{r:.5}")
+    print("{math.atan2(1, 2):.6}")
+}

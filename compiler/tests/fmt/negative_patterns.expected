@@ -1,0 +1,23 @@
+// A `-` that starts a line outside brackets is a sign, whatever ended the line before: match
+// arms of negative numbers stay `-1`, and so does a statement. Inside brackets the line goes on,
+// so it is the binary operator. (`uni fmt` wrote `- 2` for the arm below.)
+fn sign(n: i64): str {
+    return match n {
+        1 => "one"
+        -1 => "minus one"
+        -2 | 2 => "two"
+        _ => "other"
+    }
+}
+
+fn main() {
+    var up = 0
+    match up {
+        1 => up += 1
+        -1 => up -= 1
+        _ => {}
+    }
+    const total = (up
+        - 1)
+    print("{sign(-1)} {total}")
+}

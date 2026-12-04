@@ -1,0 +1,19 @@
+diff --git a/moved.txt b/moved here.txt
+similarity index 100%
+rename from moved.txt
+rename to moved here.txt
+diff --git a/edited-move.txt b/renamed.txt
+similarity index 86%
+rename from edited-move.txt
+rename to renamed.txt
+index 1e395f2..01567d3 100644
+--- a/edited-move.txt
++++ b/renamed.txt
+@@ -1,6 +1,6 @@
+ alpha
+ beta
+-gamma
++GAMMA
+ delta
+ epsilon
+ zeta

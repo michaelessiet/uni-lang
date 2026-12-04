@@ -1,0 +1,17 @@
+diff --git a/grows.txt b/grows.txt
+index 8b7de00..37005bc 100644
+--- a/grows.txt
++++ b/grows.txt
+@@ -1 +1,2 @@
+ gets one
++more line
+\ No newline at end of file
+diff --git a/tail.txt b/tail.txt
+index 2802503..f6a2cd8 100644
+--- a/tail.txt
++++ b/tail.txt
+@@ -1 +1 @@
+-no newline at end
+\ No newline at end of file
++no newline at end, still
+\ No newline at end of file

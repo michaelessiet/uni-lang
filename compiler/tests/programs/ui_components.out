@@ -1,31 +1,31 @@
 Library 0,0 400x500
   Window "Library" 0,0 400x500
-    Column 0,0 400x319
-      SearchBox 16,16 368x30
-        Row 16,16 368x30
-          TextField "" (Find a book) 16,16 294x30
-          Button "Search" 318,16 66x30
-      Card 16,58 368x59
-        Column 16,58 368x59
-          Text "Results" 24,66 352x21
-          Text "Nothing yet" 24,91 352x18
-      Line 16,129 368x30
-        Row 16,129 368x30
-          Checkbox "one" 16,129 45x30
-          Button "one clicked 0" 69,129 115x30
-      Line 16,171 368x30
-        Row 16,171 368x30
-          Checkbox "two" 16,171 45x30
-          Button "two clicked 0" 69,171 115x30
-      Line 16,213 368x30
-        Row 16,213 368x30
-          Checkbox "three" 16,213 59x30
-          Button "three clicked 0" 83,213 129x30
-      Middle 16,255 368x48
-        Column 16,255 368x48
-          Text "middle 0" 16,255 368x18
-          Inner 16,273 368x30
-            Button "hit" 16,273 368x30
+    Column 0,0 400x336
+      SearchBox 16,16 368x32
+        Row 16,16 368x32
+          TextField "" (Find a book) 16,16 292x32
+          Button "Search" 315,16 69x32
+      Card 16,60 368x64
+        Column 16,60 368x64
+          Text "Results" 24,68 352x24
+          Text "Nothing yet" 24,96 352x20
+      Line 16,136 368x32
+        Row 16,136 368x32
+          Checkbox "one" 16,136 50x32
+          Button "one clicked 0" 73,136 109x32
+      Line 16,180 368x32
+        Row 16,180 368x32
+          Checkbox "two" 16,180 49x32
+          Button "two clicked 0" 72,180 109x32
+      Line 16,224 368x32
+        Row 16,224 368x32
+          Checkbox "three" 16,224 59x32
+          Button "three clicked 0" 83,224 119x32
+      Middle 16,268 368x52
+        Column 16,268 368x52
+          Text "middle 0" 16,268 368x20
+          Inner 16,288 368x32
+            Button "hit" 16,288 368x32
 
 query: Em
 search box built 3 times, library 0 more
@@ -41,24 +41,24 @@ focus: root/v/0/0/v/1
 focus: root/v/0/0/v/0
 Library 0,0 400x500
   Window "Library" 0,0 400x500
-    Column 0,0 400x235
-      SearchBox 16,16 368x30
-        Row 16,16 368x30
-          TextField "Em" (Find a book) 16,16 294x30
-          Button "Search" 318,16 66x30
-      Card 16,58 368x59
-        Column 16,58 368x59
-          Text "Results" 24,66 352x21
-          Text "Emma" 24,91 352x18
-      Line 16,129 368x30
-        Row 16,129 368x30
-          Checkbox "three" 16,129 59x30
-          Button "three clicked 2" 83,129 129x30
-      Middle 16,171 368x48
-        Column 16,171 368x48
-          Text "middle 7" 16,171 368x18
-          Inner 16,189 368x30
-            Button "hit" 16,189 368x30
+    Column 0,0 400x248
+      SearchBox 16,16 368x32
+        Row 16,16 368x32
+          TextField "Em" (Find a book) 16,16 292x32
+          Button "Search" 315,16 69x32
+      Card 16,60 368x64
+        Column 16,60 368x64
+          Text "Results" 24,68 352x24
+          Text "Emma" 24,96 352x20
+      Line 16,136 368x32
+        Row 16,136 368x32
+          Checkbox "three" 16,136 59x32
+          Button "three clicked 2" 83,136 119x32
+      Middle 16,180 368x52
+        Column 16,180 368x52
+          Text "middle 7" 16,180 368x20
+          Inner 16,200 368x32
+            Button "hit" 16,200 368x32
 
 events: ["on_search(\"rope\")"]
 events: ["on_report(\"middle saw 7\")"]

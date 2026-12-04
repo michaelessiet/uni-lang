@@ -2058,11 +2058,13 @@ impl<'a> Gen<'a> {
             F::SysProcSpawn => result(
                 Some("uni_I64s"),
                 true,
-                format!("uni_sys_proc_spawn({}, {}, {}, {}, {}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], vr, er),
+                format!("uni_sys_proc_spawn({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], vr, er),
             ),
             F::SysProcWait => result(Some("int64_t"), false, format!("uni_sys_proc_wait({}, {}, {})", a[0], vr, er)),
             F::SysProcTryWait => result(Some("int64_t"), false, format!("uni_sys_proc_try_wait({}, {}, {})", a[0], vr, er)),
             F::SysProcKill => result(None, false, format!("uni_sys_proc_kill({}, {}, {})", a[0], a[1], er)),
+            F::SysProcKillGroup => result(None, false, format!("uni_sys_proc_kill_group({}, {}, {})", a[0], a[1], er)),
+            F::SysProcGroupAlive => format!("uni_sys_proc_group_alive({})", a[0]),
             F::SysProcWaitAsync => {
                 let (st, finish, rdrop) = self.net_task(ty);
                 format!(
@@ -6908,6 +6910,16 @@ impl<'a> Gen<'a> {
         // `get_unchecked` (section 14).
         let check = !(self.opts.release && matches!(i.kind, K::Coerce(Coerce::Unchecked, _)));
         let idx = self.expr(i);
+        // An array of literals, as a constant's table, is read where it is kept.
+        if let (K::Array(_), Ty::Array(_, n)) = (&b.kind, &b.ty) {
+            if crate::check::is_static_data(b) {
+                let k = self.static_array(b);
+                if !check {
+                    return format!("({}->a[{}])", k, idx);
+                }
+                return format!("({}->a[uni_check_index({}, INT64_C({}), {})])", k, idx, n, self.loc(span));
+            }
+        }
         let arr = matches!(b.ty, Ty::Array(..));
         let field = if arr { "a" } else { "ptr" };
         // A base held once it is worked out (`in_order`) is worked out before the index.
@@ -7168,11 +7180,9 @@ impl<'a> Gen<'a> {
                 // An array of literals (a constant's, as `NAMES`) is static data, so the slice
                 // may outlive the statement and the function.
                 if matches!(x.kind, K::Array(_)) && crate::check::is_static_data(x) {
-                    let at = self.c_type(&x.ty);
                     let et = self.c_type(elem);
-                    let init = self.static_init(x);
-                    let k = self.fresh_name("k");
-                    return format!("({{ static const {} {} = {}; ({}){{ ({} *){}.a, {} }}; }})", at, k, init, ct, et, k, n);
+                    let k = self.static_array(x);
+                    return format!("(({}){{ ({} *){}->a, {} }})", ct, et, k, n);
                 }
                 // A literal of owned elements is a temporary like any other, dropped after the
                 // statement. Plain values are a temporary of the statement too: a compound
@@ -7295,9 +7305,27 @@ impl<'a> Gen<'a> {
         format!("({{ {} *{} = uni_alloc(sizeof *{}); *{} = {}; ({}){{ .call = {}, .env = {}, .drop = {} }}; }})", fct, e, e, e, v, tct, call, e, drop)
     }
 
+    /// An array of literals, as a constant's table, kept once in the C as static data in a
+    /// function that gives its address: indexing it reads the element where it is, instead of
+    /// copying the whole array into a temporary at each use, and a table used in many places is
+    /// written out once.
+    fn static_array(&mut self, e: &ir::Expr) -> String {
+        let at = self.c_type(&e.ty);
+        let init = self.static_init(e);
+        let mut h = crate::sha256::Sha256::new();
+        h.update(at.as_bytes());
+        h.update(init.as_bytes());
+        let name = format!("uni_static_{}", &h.hex()[..16]);
+        let proto = format!("static const {} *{}(void)", at, name);
+        self.helper(&name, proto, move |_| format!("    static const {} k = {};\n    return &k;\n", at, init));
+        format!("{}()", name)
+    }
+
     /// The C initializer of a value for which `is_static_data` holds.
     fn static_init(&mut self, e: &ir::Expr) -> String {
         match &e.kind {
+            // Plain numbers keep a large table's C short; 64-bit ones keep their suffix.
+            K::Int(n) if matches!(e.ty, Ty::Int(k) if k.bits() <= 32) => n.to_string(),
             K::StrLit(s) => format!("{{ (const uint8_t *){}, {} }}", c_string(s.as_bytes()), s.len()),
             K::Unary(UnOp::Neg, x) => format!("(-{})", self.expr(x)),
             K::Tuple(items) => {
@@ -7592,6 +7620,7 @@ impl<'a> Gen<'a> {
             | Builtin::MathSin
             | Builtin::MathCos
             | Builtin::MathTan
+            | Builtin::MathAtan2
             | Builtin::MathExp
             | Builtin::MathLn
             | Builtin::MathPow
@@ -7606,6 +7635,7 @@ impl<'a> Gen<'a> {
                     Builtin::MathSin => "sin",
                     Builtin::MathCos => "cos",
                     Builtin::MathTan => "tan",
+                    Builtin::MathAtan2 => "atan2",
                     Builtin::MathExp => "exp",
                     Builtin::MathLn => "log",
                     Builtin::MathPow => "pow",

@@ -1,0 +1,298 @@
+// uni: test
+// Milestone U2's demo (docs/proposals/ui.md, section 7.1): the counter, the to-do list and a
+// kitchen sink with every kind of scene command, a blurred glass popover over content among
+// them, drawn with the GPU renderer (`ui.gpu`) on Mesa's lavapipe and compared with golden
+// PNG images. The scene snapshots stay the exact tests; the pixels are a second layer. Without
+// Vulkan the pixel tests pass without looking, unless UNI_REQUIRE_GPU=1;
+// UNI_UPDATE_GOLDEN=1 writes the golden images.
+@experimental import font
+@experimental import ui
+@experimental import ui.gpu
+@experimental import ui.testing
+@experimental import vector
+
+const GOLDEN = "compiler/tests/golden"
+const TESTS = "compiler/tests/fonts"
+
+struct Counter implements ui.Component {
+    count: i64 = 0
+
+    fn view(self): ui.View<Counter> {
+        return Window("Counter", width: 240, height: 110) {
+            Column(gap: 12, padding: 16) {
+                Text("Count: {self.count}", size: 20)
+                Row(gap: 8) {
+                    Button("-", on_click: (mut app) => app.count -= 1)
+                    Button("+", on_click: (mut app) => app.count += 1)
+                }
+            }
+        }
+    }
+}
+
+struct TodoRow implements ui.Component {
+    title: String
+    done: bool
+    on_toggle: ui.Event<void>
+    on_delete: ui.Event<void>
+
+    fn view(self): ui.View<TodoRow> {
+        return Row(gap: 8, align: Center) {
+            Checkbox(self.done, label: self.title, on_toggle: self.on_toggle)
+            Spacer()
+            IconButton(Trash, label: "Delete {self.title}", on_click: self.on_delete)
+        }
+    }
+}
+
+struct Item {
+    id: i64
+    title: String
+    done: bool = false
+}
+
+struct Todo implements ui.Component {
+    items: List<Item> = []
+    draft: String = ""
+    next_id: i64 = 1
+
+    fn add(mut self) {
+        const title = self.draft.trim().copy()
+        if title.len > 0 {
+            self.items.push(Item { id: self.next_id, title: title })
+            self.next_id += 1
+            self.draft = ""
+        }
+    }
+
+    fn toggle(mut self, id: i64) {
+        for mut item in self.items {
+            if item.id == id {
+                item.done = !item.done
+            }
+        }
+    }
+
+    fn delete(mut self, id: i64) {
+        self.items.retain((item) => item.id != id)
+    }
+
+    fn view(self): ui.View<Todo> {
+        const left = self.items.iter().filter((item) => !item.done).count()
+        return Window("To do", width: 320, height: 240) {
+            Column(gap: 12, padding: 16) {
+                Text("To do", style: Title)
+                Row(gap: 8) {
+                    TextField(self.draft, placeholder: "New item", grow: 1,
+                        on_change: (mut app, text) => app.draft = text, on_submit: Todo.add)
+                    Button("Add", on_click: Todo.add)
+                }
+                for item in self.items {
+                    TodoRow(key: item.id, title: item.title, done: item.done,
+                        on_toggle: (mut app) => app.toggle(item.id),
+                        on_delete: (mut app) => app.delete(item.id))
+                }
+                Text("{left} left", color: Muted)
+            }
+        }
+    }
+}
+
+/// A light theme whose popovers let more of what is behind them through, so that the glass
+/// shows.
+fn glassy(): ui.Theme {
+    var t = ui.light()
+    t.popover = ui.Rgba { r: 1, g: 1, b: 1, a: 0.45 }
+    return t
+}
+
+/// Every element that paints: text in styles and spans with lines under and through it and a
+/// colour emoji, the buttons' styles, a checkbox, a switch, icons and a spinner, a text field
+/// scrolled to its caret, a list cut to its box, a faded box, and a glass popover over
+/// coloured stripes.
+struct Sink implements ui.Component {
+    @state note: String = "a note longer than the field it is typed in"
+
+    fn row(self, i: i64): ui.View<Sink> {
+        return Pressable(selected: i == 1, padding: 4, on_click: (mut me) => me.note = "row {i}") {
+            Text("Row {i}")
+        }
+    }
+
+    fn view(self): ui.View<Sink> {
+        const stripes: [ui.Color; 6] = [Accent, Success, Warning, Danger, Primary, Foreground]
+        return Window("Kitchen sink", width: 480, height: 400) {
+            Column(gap: 10, padding: 16) {
+                Text("Kitchen sink", style: Title, weight: Bold)
+                RichText() {
+                    Span("Rich ")
+                    Span("bold", weight: Bold)
+                    Span(", ")
+                    Span("underlined", underline: true)
+                    Span(", ")
+                    Span("struck", strikethrough: true, color: Muted)
+                    Span(" and an emoji 😀")
+                }
+                Row(gap: 8) {
+                    Button("Primary", style: Primary, on_click: (mut me) => me.note = "")
+                    Button("Secondary", on_click: (mut me) => me.note = "")
+                    Button("Ghost", style: Ghost, on_click: (mut me) => me.note = "")
+                    Button("Outline", style: Outline, on_click: (mut me) => me.note = "")
+                    Button("Danger", style: Danger, on_click: (mut me) => me.note = "")
+                }
+                Row(gap: 12, align: Center) {
+                    Checkbox(true, label: "Checked", on_toggle: (mut me) => me.note = "")
+                    Switch(true, label: "On", on_toggle: (mut me) => me.note = "")
+                    IconButton(Star, label: "Star", on_click: (mut me) => me.note = "")
+                    Icon(Folder, label: "Folder", color: Accent)
+                    Spinner()
+                    TextField(self.note, label: "Note", autofocus: true, width: 150, on_change: (mut me, text) => me.note = text)
+                }
+                Divider()
+                Row(gap: 12) {
+                    Column(grow: 1, border: Border, radius: 8) {
+                        ListView(count: 20, row_height: 28, max_height: 84, scroll_to: 1, row: Sink.row)
+                    }
+                    Text("Faded", opacity: 0.5, background: Accent, color: Rgb(1, 1, 1, 1), padding: 8, radius: 8)
+                }
+                Row(gap: 0, height: 72) {
+                    for c in stripes {
+                        Column(grow: 1, background: c) {}
+                    }
+                }
+                Popover(width: 240, top: 270, blur: 12, on_dismiss: (mut me) => me.note = "") {
+                    Text("Glass", weight: Bold)
+                    Text("What is behind is blurred.", style: Caption)
+                }
+            }
+        }
+    }
+}
+
+test "the counter, drawn" {
+    var app = ui.testing.start(Counter {})
+    app.click(role: Button, label: "+")
+    app.expect_png("{GOLDEN}/ui_counter.png")
+}
+
+test "the to-do list, drawn" {
+    var app = ui.testing.start(Todo {})
+    app.type_text(role: TextField, label: "New item", text: "milk\n")
+    app.type_text(role: TextField, label: "New item", text: "bread\n")
+    app.click(role: Checkbox, label: "milk")
+    app.expect_png("{GOLDEN}/ui_todo.png")
+}
+
+test "the kitchen sink: its scene, then drawn" {
+    var app = ui.testing.start(Sink {}, fonts: [font.load("{TESTS}/UniTestColor.ttf")?])
+    app.set_theme(glassy())
+    app.expect_scene("""
+        quad 0 0 480 400 fill=#ffffffff
+        text 16 16 123 28 #1d1d1fff size=20 "Kitchen sink"
+        text 16 54 31 20 #1d1d1fff size=14 "Rich "
+        text 47 54 31 20 #1d1d1fff size=14 "bold"
+        text 78 54 7 20 #1d1d1fff size=14 ", "
+        text 85 54 72 20 #1d1d1fff size=14 "underlined"
+        text 157 54 7 20 #1d1d1fff size=14 ", "
+        text 165 54 40 20 #6e6e73ff size=14 "struck"
+        text 205 54 107 20 #1d1d1fff size=14 " and an emoji 😀"
+        underline 85 70 72 1 #1d1d1fff
+        underline 165 64 40 1 #6e6e73ff
+        quad 16 84 76 32 fill=#366ffbff radius=6
+        text 28 90 52 20 #ffffffff size=14 "Primary"
+        quad 99 84 94 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+        text 112 90 69 20 #1d1d1fff size=14 "Secondary"
+        quad 200 84 64 32 radius=6
+        text 212 90 39 20 #1d1d1fff size=14 "Ghost"
+        quad 271 84 74 32 border=#d2d2d7ff/1 radius=6
+        text 284 90 48 20 #1d1d1fff size=14 "Outline"
+        quad 352 84 74 32 fill=#e5484dff radius=6
+        text 364 90 49 20 #ffffffff size=14 "Danger"
+        quad 16 134 16 16 fill=#366ffbff radius=4
+        path 19 138 10 8 #ffffffff triangles=51
+        text 40 132 56 20 #1d1d1fff size=14 "Checked"
+        quad 108 134 28 16 fill=#366ffbff radius=8
+        quad 122 136 12 12 fill=#ffffffff radius=6
+        text 144 132 20 20 #1d1d1fff size=14 "On"
+        path 181 134 16 15 #1d1d1fff triangles=180
+        path 215 135 16 14 #366ffbff triangles=120
+        path 244 135 14 14 #366ffbff triangles=102
+        quad 271 126 150 32 fill=#ffffffff border=#366ffbff/2 radius=6
+        text 149 132 263 20 #1d1d1fff size=14 "a note longer than the field it is typed in" clip=279 126 134 32
+        quad 412 132 1 20 fill=#366ffbff
+        quad 16 168 448 1 fill=#d2d2d7ff
+        quad 16 179 380 84 border=#d2d2d7ff/1 radius=8
+        layer clip=16 179 380 84
+        text 20 183 40 20 #1d1d1fff size=14 "Row 0"
+        quad 16 207 380 28 fill=#366ffb26
+        text 20 211 40 20 #1d1d1fff size=14 "Row 1"
+        text 20 239 40 20 #1d1d1fff size=14 "Row 2"
+        end layer
+        quad 390 181 4 20 fill=#6e6e7380 radius=2
+        layer opacity=0.50
+        quad 407 179 57 84 fill=#366ffbff radius=8
+        text 415 187 40 20 #ffffffff size=14 "Faded"
+        end layer
+        quad 16 273 75 72 fill=#366ffbff
+        quad 91 273 74 72 fill=#30a46cff
+        quad 165 273 75 72 fill=#f5a524ff
+        quad 240 273 75 72 fill=#e5484dff
+        quad 315 273 74 72 fill=#366ffbff
+        quad 389 273 75 72 fill=#1d1d1fff
+        shadow 120 270 240 53 radius=12 blur=24 color=#00000033
+        backdrop 120 270 240 53 radius=12 blur=12
+        layer clip=120 270 240 53 radius=12
+        quad 120 270 240 53 fill=#ffffff73 border=#d2d2d7ff/1 radius=12
+        text 128 278 37 20 #1d1d1fff size=14 "Glass"
+        text 128 298 144 17 #1d1d1fff size=12 "What is behind is blurred."
+        end layer
+        """)
+    // Batched, with no GPU: 183 primitives in 17 draws, split by the faded box's layer and by
+    // the glass.
+    var frame = gpu.Frame.new(480, 400)
+    ui.draw(app.paint(), mut frame)
+    frame.finish()
+    assert frame.stats.primitives == 183 && frame.stats.draws == 17
+    assert frame.stats.layers == 1 && frame.stats.blurs == 1 && frame.stats.clips == 3 && frame.stats.passes == 8
+    app.expect_png("{GOLDEN}/ui_kitchen_sink.png")
+}
+
+test "every command of a scene, by hand" {
+    var scene = ui.Scene {}
+    const r = ui.Rect { x: 10, y: 10, width: 60, height: 40 }
+    scene.commands.push(Quad(ui.Rect { width: 160, height: 100 }, ui.Rgba { r: 0.96, g: 0.96, b: 0.97 }, None, 0, 0))
+    scene.commands.push(Shadow(r, 8, 16, ui.Rgba { a: 0.4 }))
+    scene.commands.push(Quad(r, ui.Rgba { r: 1, g: 1, b: 1 }, ui.Rgba { r: 0.8, g: 0.8, b: 0.85 }, 1, 8))
+    scene.commands.push(Underline(ui.Rect { x: 16, y: 40, width: 48, height: 1 }, ui.Rgba {}))
+    // An icon: Lucide's star, stroked at 16 pixels.
+    const k = 16.0 / 24
+    const outline = vector.parse_svg_path(ui.symbol_path(Star))?.transform(vector.scale(k, k).then(vector.translate(80, 10)))
+    const star = vector.stroke(outline, style: vector.Stroke { width: 2 * k, join: Round, cap: Round })
+    scene.commands.push(Path(ui.Rect { x: star.bounds.x, y: star.bounds.y, width: star.bounds.width, height: star.bounds.height }, ui.Rgba { b: 1 }, star.vertices))
+    // A triangle with a fringe of coverage 0 a pixel wide along its slanted side.
+    const tri: List<f32> = [100, 60, 1, 150, 60, 1, 100, 90, 1, 150, 60, 1, 151, 61, 0, 100, 90, 1, 100, 90, 1, 151, 61, 0, 101, 91, 0]
+    scene.commands.push(Path(ui.Rect { x: 100, y: 60, width: 51, height: 31 }, ui.Rgba { r: 0.9, g: 0.3, b: 0.1 }, tri))
+    scene.commands.push(Layer(Some(ui.Rect { x: 10, y: 60, width: 60, height: 30 }), 10, 0.6))
+    scene.commands.push(Quad(ui.Rect { x: 0, y: 50, width: 100, height: 50 }, ui.Rgba { g: 0.5, b: 0.3 }, None, 0, 0))
+    scene.commands.push(EndLayer)
+    scene.commands.push(Backdrop(ui.Rect { x: 56, y: 4, width: 48, height: 28 }, 6, 3))
+    assert ui.dump(scene).trim() == """
+        quad 0 0 160 100 fill=#f5f5f7ff
+        shadow 10 10 60 40 radius=8 blur=16 color=#00000066
+        quad 10 10 60 40 fill=#ffffffff border=#ccccd9ff/1 radius=8
+        underline 16 40 48 1 #000000ff
+        path 80 10 16 15 #0000ffff triangles=180
+        path 100 60 51 31 #e64d1aff triangles=3
+        layer clip=10 60 60 30 radius=10 opacity=0.60
+        quad 0 50 100 50 fill=#00804dff
+        end layer
+        backdrop 56 4 48 28 radius=6 blur=3
+        """.trim()
+    if const device = gpu.test_device() {
+        const target = device.target(160, 100)?
+        var frame = gpu.Frame.new(160, 100)
+        ui.draw(scene, mut frame)
+        _ = device.render(mut frame, target)?
+        gpu.expect_png(device.read(target)?, "{GOLDEN}/ui_scene.png")
+    }
+}

@@ -1,0 +1,152 @@
+// How long the widgets of milestone U3 take a frame under `ui.testing`: a palette filtering
+// 5,000 commands as a key is typed, a list of 10,000 rows of their own heights scrolled by the
+// wheel, a menu opened, sixteen views moving on springs, and the whole window drawn on lavapipe.
+// A frame is what the input asks for: the handlers, building the views that changed, layout,
+// and the scene painted. See docs/std/ui.md for the numbers.
+//
+//     uni run --release bench/ui/widgets.uni [ROUNDS]
+
+@experimental import fuzzy
+@experimental import ui
+@experimental import ui.gpu
+@experimental import ui.testing
+
+import os
+import time
+
+/// Milliseconds a round, with two decimals.
+fn per_round(start: i64, rounds: i64): String {
+    const ms = (time.now_ms() - start) as f64 / rounds as f64
+    return "{ms:.2} ms"
+}
+
+struct Bench implements ui.Component {
+    commands: List<String> = []
+    @state query: String = ""
+    @state palette: bool = true
+    @state wide: bool = false
+    @state model: i64 = 0
+
+    fn matching(self): List<i64> {
+        var matcher = fuzzy.matcher(self.query)
+        var found: List<i64> = []
+        for i, c in self.commands {
+            if self.query.len == 0 {
+                found.push(i)
+            } else if const _ = matcher.score(c) {
+                found.push(i)
+            }
+        }
+        return found
+    }
+
+    fn message(self, i: i64): ui.View<Bench> {
+        if i % 4 == 0 {
+            return Column(padding: 6) {
+                Text("Message {i}")
+                Text("with a second line", style: Caption, color: Muted)
+            }
+        }
+        return Text("Message {i}", padding: 6)
+    }
+
+    fn view(self): ui.View<Bench> {
+        const found = self.matching()
+        return Window("Widgets", width: 1024, height: 720) {
+            Row(gap: 16, padding: 16, grow: 1) {
+                Column(gap: 8, width: 320) {
+                    for i in 0..16 {
+                        Row(gap: 8) {
+                            if self.wide {
+                                Spacer()
+                            }
+                            Text("Knob {i}", padding: 4, background: Accent, color: Elevated, radius: 6, key: 100 + i)
+                                .animated()
+                        }
+                    }
+                    Select(self.model, options: ["gpt-5", "claude-opus", "local"], label: "Model",
+                        on_change: (mut me, i) => me.model = i)
+                }
+                ListView(count: 10000, estimated_height: 32, grow: 1, height: 600, key: 1,
+                    row_key: (me, i) => i, row: (me, i) => me.message(i))
+            }
+            if self.palette {
+                Popover(width: 480, top: 40, blur: 24, padding: 0, on_dismiss: (mut me) => me.palette = false) {
+                    TextField(self.query, placeholder: "Search", icon: Search, bordered: false, autofocus: true,
+                        on_change: (mut me, t) => me.query = t)
+                    ListView(count: found.len, row_height: 32, max_height: 256,
+                        row: (me, row) => Text(me.commands[found[row]], padding: 6))
+                }
+            }
+        }
+    }
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    const rounds = if args.len > 1 { i64.parse(args[1])? } else { 40 }
+    var b = Bench {}
+    for i in 0..5000 {
+        b.commands.push("Command number {i} of the palette")
+    }
+    var start = time.now_ms()
+    var app = ui.testing.start(b)
+    _ = app.paint()
+    print("first frame, painted: {per_round(start, 1)}")
+
+    // A key typed into the palette's field, then taken back: the 5,000 commands filtered again.
+    app.enter_text("4")
+    print("typed \"{app.root.query}\": {app.root.matching().len} of 5,000 commands match")
+    app.press("backspace")
+    start = time.now_ms()
+    for _ in 0..rounds {
+        app.enter_text("4")
+        _ = app.paint()
+        app.press("backspace")
+        _ = app.paint()
+    }
+    print("a key typed into the palette, 5,000 commands filtered: {per_round(start, rounds * 2)}")
+    // The palette closed: the wheel reaches the list.
+    app.press("escape")
+
+    start = time.now_ms()
+    for i in 0..rounds {
+        app.scroll(if i % 2 == 0 { 240.0 } else { -200.0 }, key: 1)
+        _ = app.paint()
+    }
+    print("the wheel over 10,000 rows of their own heights: {per_round(start, rounds)}, at {app.scroll_offset(key: 1)} of {app.scroll_extent(key: 1)}")
+
+    app.click(role: Select, label: "Model")
+    print("menu open: {app.exists(role: Menu)}")
+    app.press("escape")
+    start = time.now_ms()
+    for _ in 0..rounds {
+        app.click(role: Select, label: "Model")
+        _ = app.paint()
+        app.press("escape")
+        _ = app.paint()
+    }
+    print("a menu opened or closed: {per_round(start, rounds * 2)}")
+
+    app.root.wide = true
+    app.refresh()
+    start = time.now_ms()
+    var frames = 0
+    while app.is_animating() && frames < 1000 {
+        app.advance(16)
+        _ = app.paint()
+        frames += 1
+    }
+    print("sixteen views on springs: {per_round(start, frames)} a frame, {frames} frames")
+
+    const device = gpu.open(software: true)?
+    _ = device
+    _ = app.render()?
+    start = time.now_ms()
+    for _ in 0..rounds / 4 + 1 {
+        _ = app.render()?
+    }
+    const s = app.render_stats()
+    print("drawn on lavapipe, 1024 by 720: {per_round(start, rounds / 4 + 1)}, {s.primitives} primitives in {s.draws} draws")
+    return
+}

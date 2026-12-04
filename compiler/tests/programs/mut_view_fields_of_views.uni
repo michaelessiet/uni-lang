@@ -1,0 +1,51 @@
+// A mutable view made from a field of another mutable view (a `for mut` element inside a
+// `for mut` element) leaves the other fields of that view free, as it does for a local
+// (SPEC.md section 10.3, "Fields are separate"). It was refused with E0212 before, as if the
+// inner view held all of the outer one.
+// §10.3/fields-separate §10.3/mut-exclusive
+
+struct Glyph {
+    x: f64 = 0
+}
+
+struct Run {
+    shift: f64 = 0
+    ellipsis: bool = false
+    glyphs: List<Glyph> = []
+}
+
+struct Line {
+    runs: List<Run> = []
+    width: f64 = 0
+}
+
+fn main() {
+    var lines = [Line { runs: [Run { shift: 2, glyphs: [Glyph { x: 1 }, Glyph { x: 2 }] }, Run { shift: 5, ellipsis: true, glyphs: [Glyph { x: 3 }] }] }]
+    for mut line in lines {
+        for mut r in line.runs {
+            for mut g in r.glyphs {
+                // `r.shift` and `r.ellipsis` are other fields of `r`, which `g` is not in.
+                g.x += r.shift
+                if r.ellipsis {
+                    g.x += 100
+                }
+            }
+            line.width += r.shift
+        }
+    }
+    for line in lines {
+        for r in line.runs {
+            for g in r.glyphs {
+                print(g.x)
+            }
+        }
+        print(line.width)
+    }
+    // Through a `mut` name too.
+    mut first = lines[0]
+    mut run = first.runs[0]
+    run.shift = 7
+    first.width = 1
+    run.shift += 1
+    print("{lines[0].runs[0].shift} {lines[0].width}")
+}

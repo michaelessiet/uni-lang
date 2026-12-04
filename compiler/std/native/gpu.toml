@@ -1,0 +1,15 @@
+# The native code of `std ui.gpu` (compiler/std/ui/gpu.uni), read as the [native] table of a
+# uni.toml is (SPEC.md section 12.1): gpu.c, the Vulkan backend, with the SPIR-V of the
+# shaders in gpu_shaders.h (written by compiler/std/ui/shaders/build.py), and the Khronos
+# Vulkan headers vendored in compiler/third_party/vulkan. Vulkan itself is loaded with dlopen
+# when a device is opened, so nothing is linked but the dynamic loader. `$third_party` is the
+# folder of vendored sources and `$std` this one, as the build cache holds it.
+[native]
+sources = ["$std/gpu.c"]
+include = ["$third_party/vulkan/include", "$std"]
+
+[native.target.linux]
+libraries = ["dl", "m", "pthread"]
+
+[native.target.android]
+libraries = ["dl", "m"]

@@ -90,6 +90,8 @@ jobs:
           mkdir -p "dist/$NAME"
           cp "compiler/target/${{ matrix.rust }}/release/uni" "dist/$NAME/uni"
           cp LICENSE README.md "dist/$NAME/"
+          # The C and C++ libraries the standard library compiles from source (std font).
+          cp -R compiler/third_party "dist/$NAME/third_party"
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
           cd dist
           if command -v sha256sum > /dev/null; then

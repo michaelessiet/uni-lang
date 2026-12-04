@@ -38,7 +38,7 @@ async fn main() {
     print(await twice(async (n) => {
         await time.sleep(1)
         return n * base + scale.len
-        }, 4))
+    }, 4))
 
     // One line, no parameters, and a result.
     const quick = async () => 7

@@ -1,0 +1,228 @@
+// std vector: transforms, paths and their shapes, flattening within the tolerance, SVG path
+// data (every command, relative and absolute, the number forms, and errors), and the meshes of
+// fills and strokes: their triangle counts, and their ink (coverage summed over the area) beside
+// the area of the shape they draw, for each fill rule, join and cap. Hostile input (NaN,
+// infinities, huge numbers, degenerate shapes) gives a mesh, never a crash.
+@experimental import vector
+import math
+
+fn r(v: f64): String {
+    return "{math.round(v * 1000) / 1000}"
+}
+
+fn pt(p: vector.Point): String {
+    return "({r(p.x)}, {r(p.y)})"
+}
+
+/// The ink of a mesh: its coverage summed over a rectangle around it, in square units.
+fn ink(m: vector.Mesh): f64 {
+    const b = m.bounds
+    const box = vector.Rect { x: b.x - 1, y: b.y - 1, width: b.width + 2, height: b.height + 2 }
+    return m.coverage(box, samples: 400) * box.width * box.height
+}
+
+fn show(what: str, m: vector.Mesh, area: f64) {
+    print("{what}: {m.triangle_count()} triangles, {ink_text(ink(m), area)}")
+}
+
+fn ink_text(got: f64, area: f64): String {
+    const off = if area > 0 { math.abs(got - area) / area * 100 } else { got }
+    return "ink {r(got)} for {r(area)} ({off:.1}% off)"
+}
+
+/// `show` without the number of triangles, for a shape whose points come from `sin` and `cos`:
+/// libms round them differently, so points meant to share a height may not, and the fill is cut
+/// into more or fewer bands. The ink is the same.
+fn show_ink(what: str, m: vector.Mesh, area: f64) {
+    print("{what}: {ink_text(ink(m), area)}")
+}
+
+fn path(d: str): vector.Path {
+    return vector.parse_svg_path(d) ?? vector.Path {}
+}
+
+fn svg(d: str) {
+    match vector.parse_svg_path(d) {
+        Ok(p) => {
+            var steps: List<String> = []
+            for v in p.verbs {
+                steps.push(match v {
+                    MoveTo(x, y) => "M{r(x)},{r(y)}"
+                    LineTo(x, y) => "L{r(x)},{r(y)}"
+                    QuadTo(cx, cy, x, y) => "Q{r(cx)},{r(cy)} {r(x)},{r(y)}"
+                    CubicTo(a, b, c, d2, x, y) => "C{r(a)},{r(b)} {r(c)},{r(d2)} {r(x)},{r(y)}"
+                    Close => "Z"
+                })
+            }
+            print("\"{d}\": {steps.join(" ")}")
+        }
+        Err(e) => print("\"{d}\": {e.message}")
+    }
+}
+
+fn main() {
+    // Transforms.
+    const t = vector.translate(10, 5).then(vector.scale(2, 3))
+    print("translate then scale: {pt(t.apply(vector.Point { x: 1, y: 1 }))}")
+    const turn = vector.rotate(90)
+    print("rotate 90: {pt(turn.apply(vector.Point { x: 1, y: 0 }))}, scale factor {r(vector.scale(2, 8).scale_factor())}")
+    const m = vector.rotate(30).then(vector.scale(2, 0.5)).then(vector.translate(3, -4))
+    const back = m.invert()!.apply(m.apply(vector.Point { x: 7, y: 11 }))
+    print("inverse: {pt(back)}; a flat transform has none: {vector.scale(0, 1).invert() == None}")
+
+    // Paths and bounds.
+    var p = vector.Path {}
+    print("empty: {p.is_empty()}, bounds {p.bounds()}")
+    p.line_to(10, 0)
+    p.close_path()
+    p.line_to(0, 10)
+    print("drawing without a move starts at the pen: {p.verbs.len} verbs, {p.verbs[0]} {p.verbs[3]}")
+    var c = vector.Path {}
+    c.circle(0, 0, 10)
+    const cb = c.bounds()
+    print("circle bounds: {r(cb.x)} {r(cb.y)} {r(cb.width)} {r(cb.height)}")
+    var rr = vector.Path {}
+    rr.rounded_rect(0, 0, 10, 4, 100)
+    print("rounded rect with a radius past half its height: {rr.verbs.len} verbs, bounds {rr.bounds()}")
+
+    // Flattening keeps every point of a curve within the tolerance of it.
+    for tol in [1.0, 0.25, 0.01] {
+        const lines = vector.flatten(c, tolerance: tol)
+        var worst = 0.0
+        const pts = lines[0].points
+        for i in 1..pts.len {
+            // The middle of each chord, against the circle.
+            const mx = (pts[i - 1].x + pts[i].x) / 2
+            const my = (pts[i - 1].y + pts[i].y) / 2
+            worst = math.max(worst, 10 - math.sqrt(mx * mx + my * my))
+        }
+        print("circle of radius 10 at tolerance {tol}: {pts.len} points, closed {lines[0].closed}, chords within tolerance: {worst <= tol}")
+    }
+    // A subpath that is only a move draws nothing; a move then a close is a point.
+    print("lone moves: {vector.flatten(path("M1 1 M2 2 M3 3 Z")).len} polyline")
+
+    // SVG path data.
+    svg("M10 20 L30 40 H50 V60 Z")
+    svg("m10 20 l5 5 h5 v5 z l1 1")
+    svg("M0 0 10 10 20 0")
+    svg("m1 1 2 2 3 3")
+    svg("M0 0 C1 2 3 4 5 6 S9 10 11 12 s1 1 2 2")
+    svg("M0 0 Q5 10 10 0 T20 0 t10 0")
+    svg("M0,0L-1-2.5.5.5e1-1e-1,+3")
+    svg("M0 0 A10 10 0 0 1 20 0")
+    svg("M0 0 a5 5 0 1 0 10 0 a5 5 0 1 0 -10 0")
+    svg("M0 0 a1 1 0 00 1 1")
+    svg("M0 0 A0 5 0 0 1 10 0")
+    svg("M0 0 A1 1 0 0 1 10 0")
+    svg("  M 1 , 2 \n L 3 4  ")
+    svg("")
+    svg("L1 2")
+    svg("Z")
+    svg("M1")
+    svg("M1 2 L3 x")
+    svg("M1 2 Z 3 4")
+    svg("M0 0 A1 1 0 2 1 3 3")
+    svg("M1e999 0")
+    svg("M0 0 \u{e9}")
+
+    // Fills: ink against the area of the shape.
+    var rect = vector.Path {}
+    rect.rect(2, 3, 40, 20)
+    show("rectangle", vector.fill(rect), 800)
+    show("rectangle at scale 4", vector.fill(rect, scale: 4), 800)
+    var circle = vector.Path {}
+    circle.circle(30, 30, 20)
+    show("circle", vector.fill(circle), math.PI * 400)
+    var tri = vector.Path {}
+    tri.move_to(0, 0)
+    tri.line_to(40, 0)
+    tri.line_to(0, 30)
+    tri.close_path()
+    show("triangle", vector.fill(tri), 600)
+    // A concave L: not convex, so it is cut into trapezoids.
+    const l = path("M0 0 H30 V10 H10 V30 H0 Z")
+    show("an L", vector.fill(l), 500)
+    // The pentagram: non-zero fills the pentagon in the middle, even-odd does not.
+    var star = vector.Path {}
+    for i in 0..5 {
+        const q = vector.rotate(i as f64 * 144 - 90).apply(vector.Point { x: 30 })
+        if i == 0 {
+            star.move_to(40 + q.x, 40 + q.y)
+        } else {
+            star.line_to(40 + q.x, 40 + q.y)
+        }
+    }
+    star.close_path()
+    // The pentagram as a star of ten sides, and the pentagon inside it.
+    const inner = 30 * math.sin(18 * math.PI / 180) / math.sin(126 * math.PI / 180)
+    const whole = 5 * 30 * inner * math.sin(36 * math.PI / 180)
+    const pentagon = 2.5 * inner * inner * math.sin(72 * math.PI / 180)
+    show_ink("pentagram, non-zero", vector.fill(star), whole)
+    show_ink("pentagram, even-odd", vector.fill(star, rule: EvenOdd), whole - pentagon)
+    var ring = vector.Path {}
+    ring.circle(30, 30, 20)
+    ring.circle(30, 30, 10)
+    show("ring, even-odd", vector.fill(ring, rule: EvenOdd), math.PI * 300)
+    show("ring, non-zero (both circles the same way)", vector.fill(ring), math.PI * 400)
+    show("square with a hole the other way", vector.fill(path("M0 0H30V30H0Z M10 10V20H20V10Z")), 800)
+    show("two squares that overlap, non-zero", vector.fill(path("M0 0H20V20H0Z M10 10H30V30H10Z")), 700)
+    show("two squares that overlap, even-odd", vector.fill(path("M0 0H20V20H0Z M10 10H30V30H10Z"), rule: EvenOdd), 600)
+    show("bow tie", vector.fill(path("M0 0 L20 20 L20 0 L0 20 Z")), 200)
+
+    // Strokes: ink against the line's area.
+    show("line, butt caps", vector.stroke(path("M0 0 H40"), style: vector.Stroke { width: 4 }), 160)
+    show("line, round caps", vector.stroke(path("M0 0 H40"), style: vector.Stroke { width: 4, cap: Round }), 160 + math.PI * 4)
+    show("line, square caps", vector.stroke(path("M0 0 H40"), style: vector.Stroke { width: 4, cap: Square }), 160 + 16)
+    show("hairline 0.5 wide", vector.stroke(path("M0 0 H40"), style: vector.Stroke { width: 0.5 }), 20)
+    show("diagonal 2 wide", vector.stroke(path("M0 0 L30 40"), style: vector.Stroke { width: 2 }), 100)
+    show("square outline, miter", vector.stroke(path("M0 0H30V30H0Z"), style: vector.Stroke { width: 4 }), 34 * 34 - 26 * 26)
+    show("square outline, bevel", vector.stroke(path("M0 0H30V30H0Z"), style: vector.Stroke { width: 4, join: Bevel }), 34 * 34 - 26 * 26 - 4 * 2)
+    show("square outline, round", vector.stroke(path("M0 0H30V30H0Z"), style: vector.Stroke { width: 4, join: Round }), 34 * 34 - 26 * 26 - 4 * (4 - math.PI))
+    show("circle outline", vector.stroke(circle, style: vector.Stroke { width: 2 }), math.PI * (21 * 21 - 19 * 19))
+    show("round dot", vector.stroke(path("M5 5 Z"), style: vector.Stroke { width: 6, cap: Round }), math.PI * 9)
+    show("square dot", vector.stroke(path("M5 5 Z"), style: vector.Stroke { width: 6, cap: Square }), 36)
+    show("butt dot", vector.stroke(path("M5 5 Z"), style: vector.Stroke { width: 6 }), 0)
+    // A corner sharper than the miter limit is beveled: less ink than with a limit of 100.
+    const sharp = path("M0 40 L5 0 L10 40")
+    print("sharp corner: ink {r(ink(vector.stroke(sharp, style: vector.Stroke { width: 4 })))} with miter limit 4, {r(ink(vector.stroke(sharp, style: vector.Stroke { width: 4, miter_limit: 100 })))} with 100")
+    // A turn back on itself, and a curve tighter than the stroke is wide.
+    show("hairpin", vector.stroke(path("M0 0 H30 H0"), style: vector.Stroke { width: 4, join: Round }), 120 + math.PI * 2)
+    print("tight curve: {vector.stroke(path("M0 0 C 40 0 -20 10 20 10"), style: vector.Stroke { width: 12, join: Round }).triangle_count()} triangles")
+
+    // Coverage never goes past 1, wherever triangles overlap.
+    var most = 0.0
+    const crossed = vector.stroke(path("M0 0 L10 10 L0 10 L10 0 Z"), style: vector.Stroke { width: 3, join: Round }).vertices
+    for i in 0..crossed.len / 3 {
+        most = math.max(most, crossed[i * 3 + 2] as f64)
+    }
+    print("most coverage at a vertex: {r(most)}")
+
+    // Hostile input gives a mesh and stops nothing.
+    for d in ["M0 0 L1e300 1e300 L-1e300 5 Z", "M0 0 L0 0 L0 0 Z", "M0 0 L10 0 L20 0 Z", "M0 0 C0 0 0 0 0 0", "M3 3 A1e300 1e300 0 1 1 4 4"] {
+        const p2 = path(d)
+        // How many triangles depends on rounding far from the origin, so only that there are
+        // whole ones, with coverage in range.
+        var fine = true
+        for mesh in [vector.fill(p2), vector.fill(p2, rule: EvenOdd), vector.stroke(p2, style: vector.Stroke { width: 2, cap: Round, join: Round })] {
+            fine = fine && mesh.vertices.len % 9 == 0 && coverages_valid(mesh)
+        }
+        print("\"{d}\": meshes of whole triangles: {fine}")
+    }
+    var nan = vector.Path {}
+    nan.move_to(0, 0)
+    nan.line_to(0.0 / 0.0, 5)
+    nan.line_to(5, math.INF)
+    nan.cubic_to(1, 2, 0.0 / 0.0, 4, 5, 6)
+    print("NaN and infinity: fill {vector.fill(nan).triangle_count()}, stroke {vector.stroke(nan, style: vector.Stroke { width: 2 }).triangle_count()}, bounds of a NaN-wide stroke {vector.stroke(rect, style: vector.Stroke { width: 0.0 / 0.0 }).bounds}")
+    print("scale 0 is taken as 1: {vector.fill(rect, scale: 0).triangle_count()} triangles")
+}
+
+fn coverages_valid(mesh: vector.Mesh): bool {
+    for i in 0..mesh.vertices.len / 3 {
+        const a = mesh.vertices[i * 3 + 2]
+        if !(a >= 0 && a <= 1) {
+            return false
+        }
+    }
+    return true
+}

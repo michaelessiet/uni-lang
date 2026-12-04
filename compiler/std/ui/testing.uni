@@ -24,13 +24,16 @@
 //! `start` gives a `ui.Tester`: `root` is the component, which handlers change as they would
 //! on screen; `click`, `type_text`, `press` and `move_pointer` send input found by role and
 //! label, by text or by key, and run a frame; `layout()` and `scene()` give the frame as text,
-//! for snapshots (`expect_layout`, `expect_scene`). A component started alone writes down the
-//! events it sends to the parent it does not have, in `events`.
+//! for snapshots (`expect_layout`, `expect_scene`); `render()` draws it with the GPU, and
+//! `expect_png(path)` compares the drawing with a golden image. A component started alone
+//! writes down the events it sends to the parent it does not have, in `events`.
 
+@experimental import font
 import ui
 
 /// Starts `root` alone in a window of its own, without a screen. The window has the size its
-/// view's `Window` gives, unless `width` and `height` are given.
-pub fn start<C: ui.Component>(own root: C, width: f64? = None, height: f64? = None): ui.Tester<C> {
-    return ui.start_test(root, width, height)
+/// view's `Window` gives, unless `width` and `height` are given. Its text is set in the fonts
+/// `ui` comes with and then in `fonts`, the first that has each character.
+pub fn start<C: ui.Component>(own root: C, width: f64? = None, height: f64? = None, own fonts: List<font.Font> = []): ui.Tester<C> {
+    return ui.start_test(root, width, height, fonts)
 }

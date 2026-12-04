@@ -38,9 +38,9 @@ each file says at its top; [ui/ui.uni](ui/ui.uni) sketches what the module still
 | Retained state | The framework keeps components' `@state` and what belongs to the screen (hover, press, focus, scroll offsets, text selection and composition, animations, text layout caches), keyed by an element's position and optional `key:`. |
 | Layout | Flexbox, written in Uni, checked against Yoga as an oracle in tests. |
 | Renderer | One scene format (quads, shadows, paths, underlines, glyph and image sprites, surfaces, backdrop blur), two GPU backends: Metal (macOS, iOS) and Vulkan (Android, and headless Linux on Mesa's software Vulkan). |
-| Text | HarfBuzz shapes everywhere; CoreText rasterises and finds fonts on Apple systems, FreeType elsewhere; SheenBidi for bidirectional text, libunibreak for line breaks. All bound through Uni's C interop. |
+| Text | HarfBuzz shapes everywhere; CoreText rasterises and finds fonts on Apple systems, FreeType elsewhere; bidirectional text, line breaks, grapheme clusters and script runs in Uni (`std unicode`). The C libraries bound through Uni's C interop. |
 | Written in Uni | Element tree, layout, styles, text layout and caches, atlases, scene building, both renderers' logic, animation, theming, widgets, the editor, the terminal, accessibility trees, and the platform layers (through new Objective-C and JNI interop). |
-| Bound from C | HarfBuzz, FreeType, SheenBidi, libunibreak, tree-sitter, md4c, stb_image, libwebp, an SVG rasteriser, the Vulkan loader; Apple frameworks through the Objective-C runtime; the Android NDK. |
+| Bound from C | HarfBuzz, FreeType, tree-sitter, md4c, stb_image, libwebp, an SVG rasteriser, the Vulkan loader; Apple frameworks through the Objective-C runtime; the Android NDK. |
 | Platforms | macOS first (Vitre), then iOS and Android. A headless Linux backend renders to PNG so most of the work is built and tested in Linux CI. |
 | Language work | Seven syntax features (section 5.1): children blocks, implicit members with capitalised constructors, integer literals for floats, `mut` and `own` parameters in function types, and calling a field of function type, each useful beyond UI; component types with call syntax, and `@state` fields; generic interfaces for the messages option. Then Objective-C interop, JNI interop, the event loop as a guest of a platform run loop, main-thread rules, C, C++ and Objective-C sources in packages, `uni build --app`, iOS and Android targets, build-time shaders. |
 | First production test | Rewriting Vitre, today about 108,000 lines of Rust on GPUI, panel by panel (section 7.3). |
@@ -872,7 +872,10 @@ App.run_command, on_close: ...)`, and knows nothing of its query, selection or k
 in the view only while it is open, so its state starts fresh each time it opens, and its exit
 transition still plays. The commands are a `shared` list, so passing them as a prop copies a
 handle, not the list. `ListView` builds only the rows on screen, calling its `row` function with the
-component as a parameter; that function captured `found`, the matches computed for this view.
+component as a parameter; that function captured `found`, the matches computed for this view. The
+file has grown since, with milestone U3, into Vitre's look: rows with icons, shortcuts and a
+chevron under a section header, a borderless search field with its icon, the keyboard footer,
+and keys from a keymap in Vitre's JSON form; the listing above is the design as first written.
 
 #### A reusable component
 
@@ -1409,8 +1412,8 @@ test "the search box reports its query" {
                accessibility tree, tests                         (Uni)
    ui.layout   flexbox                                           (Uni)
    ui.text     fonts, shaping, bidi, line breaking, wrapping,
-               glyph cache and atlas                             (Uni + HarfBuzz, SheenBidi,
-                                                                  libunibreak, FreeType/CoreText)
+               glyph cache and atlas                             (Uni + HarfBuzz,
+                                                                  FreeType/CoreText)
    ui.scene    primitives, layers, batching                      (Uni)
  ─────────────────────────────────────────────────────────────────────
    ui.gpu      Metal backend | Vulkan backend                    (Uni over Metal and Vulkan APIs)
@@ -1477,14 +1480,14 @@ snapshots.
 | Piece | Choice |
 |---|---|
 | Font discovery and fallback | CoreText on macOS and iOS (`CTFontCreateForString` for fallback, system fonts including SF, user-installed fonts); `AFontMatcher` and the system font list on Android (API 29); fontconfig on Linux. Tests use only bundled fonts, so goldens do not depend on the machine |
-| Shaping | HarfBuzz on every platform, so a line shapes the same on macOS, Android and in Linux CI, given the same font |
-| Bidirectional text | SheenBidi (Apache-2.0, C): paragraph levels and runs, reordering per line |
-| Line breaking | libunibreak (zlib licence) for break opportunities and grapheme clusters; wrapping in Uni over shaped advances |
-| Rasterisation | CoreText on Apple systems (so text looks like the platform's: same hinting, weight and gamma), FreeType elsewhere, grayscale antialiasing with subpixel positioning (four horizontal positions per glyph) |
-| Glyph atlas | In Uni: an A8 atlas for glyphs and a BGRA atlas for colour glyphs and images, shelf-packed, grown and evicted by use |
-| Layout cache | Shaped runs keyed by text, font run and size, kept for the frame they were used in and the one before (as GPUI does), so steady-state frames shape nothing |
-| Line layout | A line is runs of glyphs with positions; wrapping, alignment, truncation with ellipsis, tab stops, hit-testing (point to index), caret and selection rectangles, IME underlines, all in Uni |
-| Rich text | Runs with font, weight, style, size, colour, background, underline, strikethrough, and inline boxes for chips and images, as Vitre's inline code chips and mention chips need |
+| Shaping | HarfBuzz on every platform, so a line shapes the same on macOS, Android and in Linux CI, given the same font. *Built*: `std font` ([docs/std/font.md](../std/font.md)) over HarfBuzz 15.2.0 vendored as source, with runs given a byte range, script, direction, language and features, fallback across a list of fonts per run, and the shaping cache below |
+| Bidirectional text | In Uni, `std unicode` (UAX #9): paragraph levels, visual runs and reordering per line, mirroring. *Built*: [docs/std/unicode.md](../std/unicode.md), passing BidiTest.txt and BidiCharacterTest.txt in full |
+| Line breaking | In Uni, `std unicode` (UAX #14 and UAX #29): break opportunities with CSS's tailorings, grapheme clusters, words, sentences, script runs; wrapping in Uni over shaped advances. *Built*, passing Unicode's break tests in full |
+| Rasterisation | CoreText on Apple systems (so text looks like the platform's: same hinting, weight and gamma), FreeType elsewhere, grayscale antialiasing with subpixel positioning (four horizontal positions per glyph). *Built* with FreeType 2.15.0 on every system for now, unhinted, colour from COLR version 0 |
+| Glyph atlas | In Uni: an A8 atlas for glyphs and a BGRA atlas for colour glyphs and images, shelf-packed, grown and evicted by use. *Built*: `font.Atlas` and `font.GlyphCache` |
+| Layout cache | Shaped runs keyed by text, font run and size, kept for the frame they were used in and the one before (as GPUI does), so steady-state frames shape nothing. *Built*: `font.ShapeCache` |
+| Line layout | A line is runs of glyphs with positions; wrapping, alignment, truncation with ellipsis, tab stops, hit-testing (point to index), caret and selection rectangles, IME underlines, all in Uni. *Built*: `std text` ([docs/std/text.md](../std/text.md)): itemizing by script, level and style, fallback by grapheme, greedy wrapping with emergency breaks, truncation, alignment and justification, line heights on the pixel grid, visual order, hit-testing with affinity across direction changes, selection rectangles, moving by graphemes, words and lines; tab stops not yet |
+| Rich text | Runs with font, weight, style, size, colour, background, underline, strikethrough, and inline boxes for chips and images, as Vitre's inline code chips and mention chips need. *Built*: spans with size, weight and slant (choosing the face from the font list), colour, underline and strikethrough, `RichText` and `Span` in `ui`; backgrounds and inline boxes not yet |
 
 ### 3.4 Layout
 
@@ -1649,7 +1652,7 @@ or GPU state leaks between tests.
 |---|---|---|
 | Element tree, frames, identity, retained state, input routing, focus, keymap | All | |
 | Layout | All (flexbox) | Yoga, in one differential test only |
-| Text | Caches, line layout, wrapping, hit-testing, selection, glyph atlas packing | HarfBuzz (shaping), SheenBidi (bidi), libunibreak (breaks), CoreText (Apple raster and fonts), FreeType (raster elsewhere), fontconfig (Linux fonts) |
+| Text | Unicode segmentation, line breaking, bidi and script runs (`std unicode`), caches, line layout, wrapping, hit-testing, selection, glyph atlas packing | HarfBuzz (shaping), CoreText (Apple raster and fonts), FreeType (raster elsewhere), fontconfig (Linux fonts) |
 | Scene and renderer | Scene, batching, atlases, pass structure, both backends' logic | Metal (through Objective-C), Vulkan (C, through the loader) |
 | Shaders | Written once in GLSL | glslang and SPIRV-Cross at build time (section 5.10) |
 | Images | Caching, scaling, atlas upload | stb_image (PNG, JPEG, GIF), libwebp, an SVG rasteriser (plutosvg or nanosvg; section 8) |
@@ -2137,6 +2140,15 @@ target's C compiler, cached per target and flags in the build cache, and linked.
 library's `ui` uses the same mechanism for its vendored libraries, so a program that imports `ui`
 needs no libraries installed, on any target.
 
+**What is built (U1).** As proposed, with `flags`, `cxx_flags`, `libraries` that may be files,
+`*` in source names and `cxx_runtime` added (SPEC.md section 12.1, "Native code";
+[decision 0018](../decisions/0018-native-sources.md); [docs/guide/native-code.md](../guide/native-code.md)).
+C++ uses the C compiler's C++ driver; every source gets the program's flags, so sanitizers,
+cross builds, static builds and release builds reach it; objects are cached by content with
+the headers each read. The standard library's tables use the same syntax, embedded in the
+compiler with paths into `compiler/third_party`, where HarfBuzz and FreeType are vendored
+(about 10 MB of source); `std font` is the first module built on it.
+
 ### 5.8 App bundles and signing: `uni build --app`
 
 `uni build --app` packages a program for its target, from an `[app]` table:
@@ -2365,14 +2377,37 @@ snapshots. *Language*: F1 to F7; native sources in packages (section 5.7) are st
 Yoga test.
 
 **U1: text (Linux).**
-Native sources in packages; HarfBuzz, FreeType, SheenBidi and libunibreak bound; fonts from files;
-shaping cache; line layout, wrapping, truncation, alignment; rich text runs; glyph atlas; hit-testing
-and selection geometry.
+*Built.* Native sources in packages (`[native]` in `uni.toml`, SPEC.md section 12.1,
+[decision 0018](../decisions/0018-native-sources.md)); HarfBuzz and FreeType bound (`std font`,
+[docs/std/font.md](../std/font.md), with fonts from files, memory and collections, shaping,
+fallback, the shaping cache, rendering at subpixel positions and the glyph atlas); the Unicode
+algorithms in Uni (`std unicode`, [docs/std/unicode.md](../std/unicode.md)); line layout,
+wrapping, truncation, alignment, rich text runs, hit-testing and selection geometry (`std text`,
+[docs/std/text.md](../std/text.md)); and `ui` on them ([docs/std/ui.md](../std/ui.md)): text
+elements measured by the layout engine through its `Measure` interface, glyph commands with real
+glyphs and atlas tiles, a default font (Noto Sans, Latin, 58 KB), and text fields with a caret,
+selections, the pointer, the keys, a clipboard and a stand-in for input methods. The demo is
+`compiler/tests/programs/ui_text_gallery.uni`; `ui_text_field.uni` edits fields.
 *Demo*: a text gallery with mixed scripts (Latin, Arabic, Hebrew, CJK, emoji) in the scene snapshot.
 *Tests*: shaping and wrapping snapshots with bundled fonts; bidi conformance from the Unicode test
 files; break opportunities from Unicode's line-break tests.
 
 **U2: the GPU renderer, headless (Linux).**
+*Built*: `ui.gpu` ([docs/std/ui.md](../std/ui.md#the-gpu-renderer-uigpu)), the Vulkan backend,
+loaded with `dlopen` and run on lavapipe in tests and CI; its shaders in GLSL, compiled to
+SPIR-V (embedded) and to MSL (checked in), with a check that they match; quads with borders and
+corners of four radii, analytic shadows, straight and wavy underlines, both sprite kinds from
+the font atlases (dirty tiles uploaded), paths as triangles with a coverage a vertex, layers
+with rounded clips and an opacity, and glass (a separable Gaussian on a halved copy, tinted);
+primitives placed on levels by overlap and batched into instanced draws; read-back, and PNG
+through the `image` module ([docs/std/image.md](../std/image.md)): PNG encoding and decoding
+in Uni, checked against PngSuite, with comparison and diff images for goldens. Paths come from
+the `vector` module ([docs/std/vector.md](../std/vector.md)): path building, SVG path data,
+fills and strokes tessellated into triangles with an antialiasing fringe, and a CPU
+rasteriser for goldens; icons are Lucide's, stroked into `Path` commands. `ui.testing` has
+`render` and `expect_png`, and `ui.run` `UNI_UI_RENDER`. The demo is
+`compiler/tests/programs/ui_render.uni`, `ui_gpu.uni` tests the renderer itself, and
+`bench/render/render.uni` times it.
 The Vulkan backend on lavapipe; GLSL shaders with glslang and SPIRV-Cross (MSL generated and
 checked in, not yet run); quads, shadows, paths, underlines, both sprite kinds, backdrop blur,
 layers and clips; read-back to PNG with an encoder in Uni.
@@ -2390,6 +2425,25 @@ themes from JSON; the accessibility tree; messages with `ui.send` once generic i
 interactive under `ui.testing`, rendered as PNGs in light and dark with Vitre's theme tokens.
 *Tests*: scripted interaction tests found by role and label; accessibility snapshots; time-stepped
 animation snapshots.
+*Built* ([docs/std/ui.md](../std/ui.md)), all but `ui.send`: the module in parts under
+`compiler/std/ui/`. `TextField` (with an icon and without a border) and `TextArea` with
+selections by the pointer and the keys, undo and redo grouped by kind and pause, a clipboard
+behind the `ui.Clipboard` interface, and the input-method stand-in; buttons in five styles and
+three sizes, checkboxes, switches, radios, sliders and selects, drawn as Vitre's; scroll views
+with the wheel, momentum and keys on a clock the test steps, and `ListView` with uniform rows,
+rows of their own heights and anchoring by `row_key`, `anchor: Bottom` following a chat; layers
+for popovers, menus with submenus and keyboard navigation, context menus, modal dialogs that
+trap and give back the focus, and tooltips with their delays; the tab order, focus rings shown
+for the keyboard only, keymaps from JSON with key contexts and sequences, and actions;
+`.animated` on springs with measured sizes, `.transition`, Reduce Motion; `Effect` and `Stream`
+running their tasks on the main thread (on `task.wait()` outside async code,
+[decision 0019](../decisions/0019-wait-for-async-tasks.md)), the stream's `ui.Outlet<T>`
+standing in for a `Channel<T>` until section 5.2 item 2; themes from Vitre's theme file; and the
+accessibility tree with roles, labels, values, states and actions. The demos are
+`compiler/tests/programs/ui_palette.uni` (this palette, grown into Vitre's look) and
+`ui_gallery.uni`, with golden images in Vitre's light and dark themes; `bench/ui/widgets.uni`
+times their frames. Language: closures that can tell a type parameter are checked before those
+waiting on it ([decision 0020](../decisions/0020-closure-inference-order.md)).
 
 **U4: Vitre's building blocks (Linux).**
 The rope, `ui.editor` (selections, multi-cursor, undo, soft wrap, tree-sitter highlighting with a

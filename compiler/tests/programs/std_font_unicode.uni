@@ -1,0 +1,42 @@
+// std font with std unicode, as a line-layout layer will use them (docs/std/font.md, "With
+// `unicode`"): a paragraph cut by script and by bidirectional level, each piece shaped with the
+// fonts for its script in its direction, the pieces drawn in visual order with their advances.
+@experimental import font
+@experimental import unicode
+
+const DIR = "compiler/tests/fonts"
+
+fn main(): Result<void> {
+    const fonts = [font.load("{DIR}/NotoSans-Subset.ttf")?, font.load("{DIR}/NotoSansArabic-Subset.ttf")?]
+    const text = "Hello \u{0645}\u{0631}\u{062d}\u{0628}\u{0627} \u{0628}\u{0627}\u{0644}\u{0639}\u{0627}\u{0644}\u{0645} World!"
+    const scripts = unicode.script_runs(text)
+    const bidi = unicode.bidi(text)
+    var x = 0.0
+    for v in bidi.visual_runs(0, text.len) {
+        const direction: font.Direction = if v.is_rtl() { RightToLeft } else { LeftToRight }
+        // The script runs inside this level run, in visual order.
+        var pieces: List<font.Shaped> = []
+        for s in scripts {
+            const start = if s.start > v.start { s.start } else { v.start }
+            const end = if s.end < v.end { s.end } else { v.end }
+            if start >= end {
+                continue
+            }
+            const run = font.Run { start: start, end: end, script: s.script.tag().copy(), direction: direction }
+            pieces.extend(font.shape_fallback(fonts, text, 16, run: run))
+        }
+        if v.is_rtl() {
+            pieces.reverse()
+        }
+        for p in pieces {
+            var clusters: List<String> = []
+            for g in p.glyphs {
+                clusters.push("{g.cluster}")
+            }
+            print("x {x:.2}: [{p.start}, {p.end}) {p.script} {p.direction}, advance {p.advance:.2}, clusters {clusters.join(" ")}")
+            x += p.advance
+        }
+    }
+    print("line width {x:.2}")
+    return
+}

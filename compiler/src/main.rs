@@ -21,6 +21,7 @@ mod lsp;
 mod modules;
 mod objects;
 mod mono;
+mod native;
 mod moves;
 mod parser;
 mod pkg;
@@ -846,6 +847,20 @@ fn static_warning(l: &Loaded, opts: &BuildOptions) {
     }
 }
 
+/// The native code of a program compiled for these options (`native.rs`), as what goes on its
+/// link command: for builds outside `build`, the coverage build and the host of `uni dev`.
+/// `None` when it failed, which has been said.
+fn native_link(l: &Loaded, opts: &BuildOptions) -> Option<native::Built> {
+    let result = native::collect(&l.mods, toolchain::target_os(opts)).and_then(|n| native::build(&n, opts));
+    match result {
+        Ok(b) => Some(b),
+        Err(e) => {
+            ui::error(&e);
+            None
+        }
+    }
+}
+
 /// Builds a program, or finds it in the build cache. `None` when it has errors, which have
 /// been printed.
 fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
@@ -855,7 +870,31 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     // On macOS the debug information of a `-g` build is a `.dSYM` folder beside the
     // executable, which the cache does not keep.
     let split_debug = opts.debug_info && cfg!(target_os = "macos");
-    let key = if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug { Some(timings::time("cache key", || cache::key(src, &opts.settings(), &cc_of(opts)))) } else { None };
+    // Native code from `[native]` tables and the standard library: its sources and headers are
+    // part of the key, through a fingerprint of their objects (`native.rs`).
+    let natives = match native::collect(&l.mods, toolchain::target_os(opts)) {
+        Ok(n) => n,
+        Err(e) => {
+            ui::error(&e);
+            return None;
+        }
+    };
+    let settings = |natives: &[native::Native]| -> Result<String, String> {
+        if natives.is_empty() {
+            return Ok(opts.settings());
+        }
+        Ok(format!("{} native={}", opts.settings(), native::fingerprint(natives, opts)?))
+    };
+    let mut key = None;
+    if cache::enabled() && l.diags.is_empty() && !imports_c && !split_debug {
+        match settings(&natives) {
+            Ok(s) => key = Some(timings::time("cache key", || cache::key(src, &s, &cc_of(opts)))),
+            Err(e) => {
+                ui::error(&e);
+                return None;
+            }
+        }
+    }
     let started = std::time::Instant::now();
     if let Some(exe) = key.as_deref().and_then(cache::lookup) {
         static_warning(l, opts);
@@ -865,20 +904,38 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     static_warning(l, opts);
     // The C compiler is the slow part; people get a spinner while it runs.
     let _spinner = ui::Spinner::start(&format!("Compiling {}", src.path));
+    let built = if natives.is_empty() {
+        None
+    } else {
+        match timings::time("native", || native::build(&natives, opts)) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                drop(_spinner);
+                ui::error(&e);
+                return None;
+            }
+        }
+    };
+    // The executable is kept under the key its native objects have now that they are built,
+    // which is the key the next build of the same program works out.
+    if key.is_some() && built.is_some() {
+        key = settings(&natives).ok().map(|s| cache::key(src, &s, &cc_of(opts)));
+    }
+    let native_link: Vec<String> = built.as_ref().map(|b| b.link_args()).unwrap_or_default();
     let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false };
     if objects::wanted(&program, opts) {
         // A debug build: a C file per Uni file, each compiled only when its C changed.
         let parts = timings::time("codegen", || codegen::generate_parts(&program, src, &copts));
-        let build = |out: &Path| objects::build(&parts, &program, src, out, opts);
+        let build = |out: &Path| objects::build(&parts, &program, src, out, opts, &native_link);
         if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
             if !build(&staged) {
-                let _ = std::fs::remove_file(&staged);
+                cache::discard(&staged);
                 return None;
             }
             if let Some(exe) = cache::store(&staged, key) {
                 return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
             }
-            let _ = std::fs::remove_file(&staged);
+            cache::discard(&staged);
         }
         let dir = scratch_dir();
         let exe = dir.join("program");
@@ -894,17 +951,19 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
         let dir = dir.canonicalize().unwrap_or(dir.to_path_buf());
         extra.push(format!("-I{}", dir.display()));
     }
+    extra.extend(native_link.iter().cloned());
     for l in &program.c_links {
         extra.push(format!("-l{}", l));
     }
     if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
         if !compile_c(&c, &staged, opts, &extra) {
+            cache::discard(&staged);
             return None;
         }
         if let Some(exe) = cache::store(&staged, key) {
             return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
         }
-        let _ = std::fs::remove_file(&staged);
+        cache::discard(&staged);
     }
     let dir = scratch_dir();
     let exe = dir.join("program");
@@ -934,6 +993,19 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Builds a program and puts the executable at `out`.
 fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     let Some(a) = build(l, opts) else { return false };
+    // A device or a pipe, such as `-o /dev/null`, is written to: moving a file into its place
+    // would replace it (`/dev/null` itself, for root).
+    if std::fs::metadata(out).is_ok_and(|m| !m.is_file() && !m.is_dir()) {
+        let done = std::fs::File::open(&a.exe).and_then(|mut from| {
+            let mut to = std::fs::OpenOptions::new().write(true).open(out)?;
+            std::io::copy(&mut from, &mut to).map(|_| ())
+        });
+        if let Err(e) = done {
+            ui::error(&format!("cannot write {}: {}", out.display(), e));
+            return false;
+        }
+        return true;
+    }
     // Copied beside the target and moved into place, so a running copy is never written over.
     let tmp = out.with_file_name(format!(".{}.tmp{}", out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), std::process::id()));
     let done = std::fs::copy(&a.exe, &tmp).and_then(|_| std::fs::rename(&tmp, out));

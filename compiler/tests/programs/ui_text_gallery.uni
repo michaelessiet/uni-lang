@@ -1,0 +1,84 @@
+// §11.1/call: milestone U1's demo (docs/proposals/ui.md, section 7.1): a text gallery with
+// mixed scripts (Latin, Arabic, Hebrew, Chinese and a colour emoji) in a scene snapshot, set
+// in the default font of `ui` with the test fonts added for the other scripts. Text wraps in
+// its box, aligns, is cut short with an ellipsis, comes in several styles in one paragraph,
+// and lines up by its baseline in a row; the snapshot shows each line of text with its box,
+// and once with every glyph and its tile in the atlases.
+@experimental import font
+@experimental import ui
+@experimental import ui.testing
+
+const TESTS = "compiler/tests/fonts"
+
+struct Gallery implements ui.Component {
+    fn view(self): ui.View<Gallery> {
+        return Window("Text", width: 360, height: 560) {
+            Column(gap: 6, padding: 12) {
+                Text("Text gallery", style: Title, weight: Bold)
+                Text("The quick brown fox jumps over the lazy dog, and keeps running across the page.")
+                Text("مرحبا بالعالم")
+                Text("שלום עולם")
+                Text("你好，世界。汉字")
+                Text("Mixed: Hello مرحبا שלום 你好 😀!")
+                RichText() {
+                    Span("Rich ")
+                    Span("bold", weight: Bold)
+                    Span(", ")
+                    Span("accent", color: Accent)
+                    Span(", ")
+                    Span("underlined", underline: true)
+                    Span(" and ")
+                    Span("struck", strikethrough: true, color: Muted)
+                    Span(" text, ")
+                    Span("large", size: 20)
+                }
+                Text("A line too long to fit is cut short with an ellipsis at its end.", lines: 1)
+                Text("Centred", align: Center, background: Subtle)
+                Text("مرحبا بالعالم مرحبا", align: End, style: Caption)
+                Row(gap: 8, align: Baseline) {
+                    Text("Big", size: 24)
+                    Text("small", size: 12)
+                    Text("😀", size: 16)
+                }
+            }
+        }
+    }
+}
+
+@blocking
+fn test_fonts(): Result<List<font.Font>> {
+    return [
+        font.load("{TESTS}/NotoSansArabic-Subset.ttf")?,
+        font.load("{TESTS}/NotoSansHebrew-Subset.ttf")?,
+        font.load("{TESTS}/NotoSansSC-Subset.otf")?,
+        font.load("{TESTS}/UniTestColor.ttf")?,
+    ]
+}
+
+fn main(): Result<void> {
+    var app = ui.testing.start(Gallery {}, fonts: test_fonts()?)
+    print(app.layout())
+    print(app.scene())
+    // Every glyph of the title, the emoji line and the row of sizes.
+    var detail: List<String> = []
+    var keep = false
+    for line in app.scene(glyphs: true).lines() {
+        if line.starts_with("text ") {
+            keep = line.contains("\"Text gallery\"") || line.contains("Mixed") || line.contains("😀") || line.contains("\"Big\"")
+        } else if !line.starts_with("  ") {
+            keep = false
+        }
+        if keep {
+            detail.push(line.copy())
+        }
+    }
+    print(detail.join("\n"))
+    // Text that does not change is set, shaped and rendered once: a frame that builds every
+    // view again, and its scene, do none of it.
+    const before = app.text_stats()
+    app.refresh()
+    _ = app.scene()
+    const after = app.text_stats()
+    print("again: {after.layouts - before.layouts} layouts, {after.shaped - before.shaped} runs shaped, {after.rendered - before.rendered} glyphs rendered")
+    return
+}

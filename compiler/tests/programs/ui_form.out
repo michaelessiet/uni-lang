@@ -1,16 +1,16 @@
 effects: ["signup"]
 Signup 0,0 400x380
   Window "Sign up" 0,0 400x380
-    Column 0,0 400x226
-      Text "Create an account" 24,24 352x24
-      Field 24,60 352x30
-        Column 24,60 352x30
-          TextField "Ada" (Name) 24,60 352x30
-      Field 24,102 352x30
-        Column 24,102 352x30
-          TextField "ada@example.com" (Email) 24,102 352x30
-      Button "Sign up" 24,144 352x30
-      Spinner 24,186 16x16
+    Column 0,0 400x236
+      Text "Create an account" 24,24 352x28
+      Field 24,64 352x32
+        Column 24,64 352x32
+          TextField "Ada" (Name) 24,64 352x32
+      Field 24,108 352x32
+        Column 24,108 352x32
+          TextField "ada@example.com" (Email) 24,108 352x32
+      Button "Sign up" 24,152 352x32
+      Spinner 24,196 16x16
 
 effects: []
 ok      the form shows problems, then signs up

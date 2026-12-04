@@ -1,0 +1,92 @@
+// std font: fonts from files, from memory and from a collection, their metrics, and shaping
+// snapshots (glyph ids, clusters, advances and offsets) for Latin, Arabic, Hebrew, Devanagari
+// and Chinese with the subsets of Noto fonts in compiler/tests/fonts. The glyph ids are the
+// subsets' own (compiler/tests/fonts/make_fonts.py made them).
+@experimental import font
+import fs
+
+const DIR = "compiler/tests/fonts"
+
+fn show(s: font.Shaped): String {
+    var parts: List<String> = []
+    for g in s.glyphs {
+        var p = "{g.id}@{g.cluster}+{g.x_advance:.2}"
+        if g.x_offset != 0 || g.y_offset != 0 {
+            p = "{p}({g.x_offset:.2},{g.y_offset:.2})"
+        }
+        if g.unsafe_to_break {
+            p = "{p}!"
+        }
+        parts.push(p)
+    }
+    return "{s.script} {s.direction} [{s.start}, {s.end}) advance {s.advance:.2}: {parts.join(" ")}"
+}
+
+fn main(): Result<void> {
+    const latin = font.load("{DIR}/NotoSans-Subset.ttf")?
+    print("{latin.family} / {latin.style}, face {latin.index}, color {latin.has_color}")
+    print(latin.metrics)
+    print("weight {latin.weight}, italic {latin.italic}")
+    const lm = latin.line_metrics(20)
+    print("at 20 px: ascent {lm.ascent:.2}, descent {lm.descent:.2}, gap {lm.line_gap:.2}, line {lm.line_height:.2}")
+    print("A is {latin.glyph_for('A')}, advance {latin.advance(latin.glyph_for('A')!, 20):.2}; has \u{05d0}: {latin.has_char('\u{05d0}')}")
+
+    // Latin: the ffi and fi ligatures, kerning of AV and To, and features.
+    print(show(latin.shape("office AVATAR Tokyo", 16)))
+    print(show(latin.shape("office", 16, run: font.Run { features: [font.Feature { tag: "liga", value: 0 }] })))
+    print(show(latin.shape("AVATAR", 16, run: font.Run { features: [font.parse_feature("-kern")?] })))
+    // Only bytes 2 to 6 are shaped; the rest is context.
+    print(show(latin.shape("office AVATAR", 16, run: font.Run { start: 2, end: 6 })))
+    print(show(font.shape(latin, "", 16)))
+
+    // Arabic: right to left, letters joined, lam and alef as one ligature.
+    const arabic = font.load("{DIR}/NotoSansArabic-Subset.ttf")?
+    const hello = "\u{0645}\u{0631}\u{062d}\u{0628}\u{0627} \u{0628}\u{0627}\u{0644}\u{0639}\u{0627}\u{0644}\u{0645}"
+    print(show(arabic.shape(hello, 20)))
+    print(show(arabic.shape("\u{0644}\u{0627}", 20)))
+    // The second word alone, with the first as context: it still starts a word.
+    print(show(arabic.shape(hello, 20, run: font.Run { start: 11 })))
+    print(show(arabic.shape(hello, 20, run: font.Run { direction: LeftToRight, script: "Arab" })))
+
+    // Hebrew: marks placed on their letters.
+    const hebrew = font.load("{DIR}/NotoSansHebrew-Subset.ttf")?
+    print(show(hebrew.shape("\u{05e9}\u{05b8}\u{05c1}\u{05dc}\u{05d5}\u{05b9}\u{05dd}", 20)))
+
+    // Devanagari: the vowel sign i moved before its consonant, and conjuncts.
+    const deva = font.load("{DIR}/NotoSansDevanagari-Subset.ttf")?
+    print(show(deva.shape("\u{0928}\u{092e}\u{0938}\u{094d}\u{0924}\u{0947}", 20)))
+    print(show(deva.shape("\u{0915}\u{094d}\u{0937}\u{0924}\u{094d}\u{0930}\u{093f}\u{092f}", 20)))
+    print(show(deva.shape("\u{0926}\u{0941}\u{0928}\u{093f}\u{092f}\u{093e}", 20, run: font.Run { language: "hi" })))
+
+    // Chinese, from a CFF-flavoured OpenType font.
+    const cjk = font.load("{DIR}/NotoSansSC-Subset.otf")?
+    print("{cjk.family}: {cjk.metrics.units_per_em} units per em, {cjk.metrics.glyph_count} glyphs")
+    print(show(cjk.shape("\u{4f60}\u{597d}\u{ff0c}\u{4e16}\u{754c}\u{3002}", 16)))
+
+    // What a run marked Auto is shaped as.
+    print(font.guess(hello))
+    print(font.guess("abc \u{05e9}", start: 4))
+    print(font.guess("123"))
+
+    // From memory, and the faces of a collection.
+    const bytes = fs.read_bytes("{DIR}/NotoSansHebrew-Subset.ttf")?
+    const again = font.from_bytes(bytes)?
+    print("{again.family}: {again.id != hebrew.id}")
+    const ttc = fs.read_bytes("{DIR}/TestCollection.ttc")?
+    print("faces: {font.face_count(ttc)} in the collection, {font.face_count(bytes)} in a plain font")
+    for f in font.load_all("{DIR}/TestCollection.ttc")? {
+        print("face {f.index}: {f.family}, {f.metrics.glyph_count} glyphs")
+    }
+    const second = font.load("{DIR}/TestCollection.ttc", index: 1)?
+    print(show(second.shape("\u{05e9}\u{05dc}\u{05d5}\u{05dd}", 20)))
+
+    // Errors.
+    print(font.load("{DIR}/TestCollection.ttc", index: 2).err()!.message)
+    print(font.load("{DIR}/missing.ttf").err()!.message.starts_with("cannot read"))
+    print(font.load("{DIR}/OFL.txt").err()!.message)
+    print(font.from_bytes([]).err()!.message)
+    print(font.parse_feature("not a feature!").err()!.message)
+    const f = font.parse_feature("smcp[3:5]=2")?
+    print("{f.tag} {f.value} {f.start} {f.end}")
+    return
+}

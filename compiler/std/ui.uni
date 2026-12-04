@@ -6,14 +6,23 @@
 //! are its own, kept between builds. `ui.run(App {})` runs a program; `ui.testing` drives one
 //! with scripted input.
 //!
-//! This is milestone U0 of the proposal: there are no fonts yet, so text is a placeholder box
-//! (each character `size / 2` wide, `size + 4` high), and the only platform is the headless
-//! one, which `ui.testing` drives. Layout is the flexbox engine of the `layout` module, which
-//! keeps one tree per window and lays out again only what changed.
+//! This is milestones U0 to U2 of the proposal. Text is set with real fonts by the `text`
+//! module (shaped with HarfBuzz, wrapped, aligned, in bidirectional order) in a default font
+//! that comes with the module, Noto Sans, and any fonts a program adds; the only platform is
+//! the headless one, which `ui.testing` drives. Layout is the flexbox engine of the `layout`
+//! module, which keeps one tree per window, lays out again only what changed, and measures
+//! text through the window's typesetter. A scene is drawn with the GPU by `ui.gpu` (`draw`,
+//! and `Tester.render`), into an image.
 
+@experimental import font
 @experimental import layout
+@experimental import text
+@experimental import vector
+@experimental import ui.gpu
+import json
 import math
 import os
+import time
 
 // ---- Tokens, resolved by the window's theme when it paints (section 2.6).
 
@@ -44,6 +53,11 @@ pub enum TextStyle { Title, Heading, Body, Caption, Code }
 
 pub enum Weight { Regular, Medium, Semibold, Bold }
 
+/// Where the lines of a text go across its box: `Start` and `End` follow the direction of the
+/// text, so `Start` is the left of English and the right of Arabic. `Justify` stretches all
+/// but the last line of each paragraph to the full width.
+pub enum TextAlign { Start, Center, End, Justify }
+
 pub enum Align { Start, Center, End, Stretch, Baseline }
 
 pub enum Justify { Start, Center, End, SpaceBetween, SpaceAround }
@@ -52,12 +66,48 @@ pub enum ButtonStyle { Primary, Secondary, Ghost, Outline, Danger }
 
 pub enum FieldKind { Plain, Email, Password, Number, Search }
 
-pub enum Symbol { Trash, Pencil, Star, Search, Plus, Close, Chevron, Folder, File, Terminal, Globe }
-
+/// Which end of a list stays put: `Bottom` keeps a chat at its newest row while rows are added.
 pub enum Anchor { Top, Bottom }
 
+/// How large a button is: its padding and its text size.
+pub enum ButtonSize { Small, Medium, Large }
+
+/// Where a layer goes: `Top` centred near the top of the window (a palette), `Center` in the
+/// middle (a dialog), `Below` or `Above` the element it is in (a popover from a button), `End`
+/// beside it (a submenu).
+pub enum Placement { Top, Center, Below, Above, End }
+
+/// How a change moves under `.animated`: a spring that may overshoot a little (`Spring`), one
+/// that settles without overshooting (`Smooth`), or a quick one (`Snappy`).
+pub enum Curve { Spring, Smooth, Snappy }
+
+/// How a view enters and leaves under `.transition`.
+pub enum Transition { Fade, Rise, Scale, SlideLeft, SlideRight }
+
 /// What an element is, for tests and screen readers.
-pub enum Role { Button, IconButton, Text, TextField, Checkbox, List, Row, Image, Group, Window }
+pub enum Role {
+    Button
+    IconButton
+    Text
+    TextField
+    TextArea
+    Checkbox
+    Radio
+    Switch
+    Slider
+    Select
+    Menu
+    MenuItem
+    Dialog
+    Tooltip
+    List
+    Row
+    ScrollView
+    Image
+    Progress
+    Group
+    Window
+}
 
 /// A colour with red, green, blue and alpha from 0 to 1.
 pub struct Rgba {
@@ -90,8 +140,24 @@ pub struct Theme {
     pub hover: Rgba = parse_hex("#0000000d")
     pub pressed: Rgba = parse_hex("#0000001f")
     pub shadow: Rgba = parse_hex("#00000033")
-    /// The corners of buttons and fields.
+    /// Text on a `danger` fill.
+    pub on_danger: Rgba = parse_hex("#ffffff")
+    /// The fill of a selected row.
+    pub selected: Rgba = parse_hex("#366ffb26")
+    /// The ring around the element with the keyboard's focus.
+    pub ring: Rgba = parse_hex("#366ffb")
+    /// Behind selected text.
+    pub selection: Rgba = parse_hex("#366ffb40")
+    /// The edge of text fields and other inputs.
+    pub input_border: Rgba = parse_hex("#d2d2d7")
+    /// Laid over the window behind a dialog.
+    pub scrim: Rgba = parse_hex("#00000033")
+    /// A tooltip's fill and text.
+    pub tooltip: Rgba = parse_hex("#1d1d1fe6")
+    pub on_tooltip: Rgba = parse_hex("#ffffff")
+    /// The corners of buttons and fields, and of popovers, menus and dialogs.
     pub radius: f64 = 6
+    pub radius_large: f64 = 12
 }
 
 /// The light theme, which a window has unless it is given another.
@@ -119,6 +185,13 @@ pub fn dark(): Theme {
         hover: parse_hex("#ffffff14"),
         pressed: parse_hex("#ffffff29"),
         shadow: parse_hex("#00000080"),
+        selected: parse_hex("#4c82ff26"),
+        ring: parse_hex("#4c82ff"),
+        selection: parse_hex("#4c82ff40"),
+        input_border: parse_hex("#3a3a3c"),
+        scrim: parse_hex("#00000066"),
+        tooltip: parse_hex("#f5f5f7e6"),
+        on_tooltip: parse_hex("#1d1d1f"),
     }
 }
 
@@ -194,12 +267,23 @@ enum Kind {
     Spacer
     Divider
     Text
+    RichText
+    Span
     Button
     IconButton
     Checkbox
     Switch
     Pressable
     TextField
+    TextArea
+    Slider
+    Select
+    Radio
+    MenuButton
+    Menu
+    MenuItem
+    Dialog
+    Tooltip
     Spinner
     Icon
     Scroll
@@ -220,12 +304,23 @@ fn kind_name(k: Kind): str {
         Spacer => "Spacer"
         Divider => "Divider"
         Text => "Text"
+        RichText => "RichText"
+        Span => "Span"
         Button => "Button"
         IconButton => "IconButton"
         Checkbox => "Checkbox"
         Switch => "Switch"
         Pressable => "Pressable"
         TextField => "TextField"
+        TextArea => "TextArea"
+        Slider => "Slider"
+        Select => "Select"
+        Radio => "Radio"
+        MenuButton => "MenuButton"
+        Menu => "Menu"
+        MenuItem => "MenuItem"
+        Dialog => "Dialog"
+        Tooltip => "Tooltip"
         Spinner => "Spinner"
         Icon => "Icon"
         Scroll => "Scroll"
@@ -262,6 +357,12 @@ struct Style {
     size: f64? = None
     weight: Weight? = None
     color: Color? = None
+    italic: bool = false
+    underline: bool = false
+    strikethrough: bool = false
+    text_align: TextAlign = Start
+    max_lines: i64 = 0
+    wrap: bool = true
     button: ButtonStyle = Secondary
     field: FieldKind = Plain
     symbol: Symbol? = None
@@ -275,7 +376,34 @@ struct Style {
     count: i64 = 0
     first_row: i64 = 0
     offset: f64 = 0
+    /// A button's size; where a layer goes.
+    size_variant: ButtonSize = Medium
+    placement: Placement = Top
+    /// How changes to the element move, and how it enters and leaves.
+    animated: Curve? = None
+    transition: Transition? = None
+    /// A slider's range, step and value.
+    min: f64 = 0
+    max: f64 = 1
+    step: f64 = 0
+    value: f64 = 0
+    /// Whether a click outside a dialog, or Escape, dismisses it.
+    dismissable: bool = true
+    /// The lines a text area shows before it scrolls.
+    rows: i64 = 0
+    /// A list's rows' height before they are measured, and which end of it stays put.
+    estimated: f64 = 0
+    anchor: Anchor = Top
+    /// Takes the focus when this becomes true (`focused:`), as `autofocus` does when it appears.
+    focus_when: bool = false
+    /// The column before a menu item's label, for checks and icons.
+    inset: f64 = 0
+    /// Whether a text field draws its box, or leaves the surface around it to show.
+    bordered: bool = true
 }
+
+/// The size of the icon before a text field's text.
+const FIELD_ICON: f64 = 16
 
 /// The box arguments, as every element takes them.
 fn boxed(padding: f64, padding_x: f64?, padding_y: f64?, width: f64?, height: f64?, min_width: f64?, min_height: f64?, max_width: f64?, max_height: f64?, grow: f64, background: Color?, border: Color?, radius: f64, opacity: f64): Style {
@@ -315,7 +443,11 @@ pub struct KeyBinding<S> {
 struct Rows<S> {
     count: i64
     build: fn(S, i64): View<S>
+    key: RowKey<S>? = None
 }
+
+/// What gives a list's row its identity, from the component and the row's index.
+type RowKey<S> = fn(S, i64): i64
 
 /// An `Effect`, with its result type hidden: `accept` takes a result from where a pointer
 /// points (a `T?`, left `None`), and `apply` hands it to the `then` handler. `size` is the size
@@ -323,7 +455,12 @@ struct Rows<S> {
 struct EffectSlot<S> {
     accept: fn(*void)
     apply: fn(mut S)
+    /// A stream's: applies the values its outlet holds, from where a pointer points.
+    deliver: fn(mut S, *void)
+    /// Starts the task.
+    start: fn(): Running
     size: i64
+    stream: bool = false
 }
 
 struct Pending<T> {
@@ -350,44 +487,59 @@ pub struct View<S> {
     link: Link<S>? = None
     slot: Children? = None
     effect: EffectSlot<S>? = None
+    /// A menu item's shortcut, shown at its end.
+    detail: String = ""
+    /// A slider's handler, given the new value; a select's, given the option chosen.
+    value_change: fn(mut S, own f64)? = None
+    pick: fn(mut S, own i64)? = None
+    options: List<String> = []
+    /// The items of `.context_menu`.
+    menu: List<View<S>> = []
+    tooltip: String = ""
+    actions: List<ActionBinding<S>> = []
+    context: String = ""
+    keymap: Keymap? = None
+    theme: Theme? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
     // `max_height`, `grow`, `background`, `border`, `radius`, `opacity` and `key`.
 
-    /// A window: its children are laid out top to bottom, filling it.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    /// A window: its children are laid out top to bottom, filling it. `theme` gives the values
+    /// of the colour tokens (the light theme otherwise); `keymap` binds keys to named actions
+    /// (`.on_action`), in the key contexts the elements around the focus set (`key_context`).
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = Style { width: width, height: height }
         if const t = theme {
             style.background = Rgb(t.background.r, t.background.g, t.background.b, t.background.a)
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy() }
     }
 
     /// Children top to bottom, `gap` apart.
-    pub fn Column(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    pub fn Column(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.gap = gap
         style.align = align
         style.justify = justify
-        return View<S> { kind: Column, style: style, key: key, keys: on_key, children: children }
+        return View<S> { kind: Column, style: style, key: key, keys: on_key, children: children, context: key_context.copy() }
     }
 
     /// Children side by side, `gap` apart.
-    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.gap = gap
         style.align = align
         style.justify = justify
-        return View<S> { kind: Row, style: style, key: key, keys: on_key, children: children }
+        return View<S> { kind: Row, style: style, key: key, keys: on_key, children: children, context: key_context.copy() }
     }
 
     /// Children on top of each other, the last on top.
-    pub fn Stack(align: Align = Stretch, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    pub fn Stack(align: Align = Stretch, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.align = align
-        return View<S> { kind: Stack, style: style, key: key, keys: on_key, children: children }
+        return View<S> { kind: Stack, style: style, key: key, keys: on_key, children: children, context: key_context.copy() }
     }
 
     /// Takes the space left in a row or column, pushing what follows to the far end.
@@ -400,7 +552,10 @@ pub struct View<S> {
         return View<S> { kind: Divider, style: Style { background: color }, key: key }
     }
 
-    /// Content that may be taller than the space it has. U0 lays it out as a column.
+    /// Content that may be taller than the space it has, laid out as a column and scrolled by
+    /// the wheel, by a fling that slows down as it goes, and by keys (arrows, Page Up and Page
+    /// Down, Home and End) while the focus is inside it or the pointer over it. The element
+    /// with the focus is scrolled into view.
     pub fn Scroll(gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.gap = gap
@@ -409,17 +564,55 @@ pub struct View<S> {
 
     // ---- Content. Text is copied when the view is built; the program's strings stay its own.
 
-    /// Text in a style of the theme (`Title`, `Heading`, `Body`, `Caption`, `Code`).
-    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// Text in a style of the theme (`Title`, `Heading`, `Body`, `Caption`, `Code`), wrapped
+    /// at the width of its box. `align` places its lines; `lines` keeps at most that many,
+    /// the last ending with an ellipsis when the text is cut short; with `wrap: false` its lines
+    /// end only at line breaks in the text, and one too wide for its box is cut short.
+    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         st.text_style = style
         st.size = size
         st.weight = weight
         st.color = color
+        st.italic = italic
+        st.underline = underline
+        st.strikethrough = strikethrough
+        st.text_align = align
+        st.max_lines = lines
+        st.wrap = wrap
         return View<S> { kind: Text, text: text.copy(), style: st, key: key }
     }
 
-    /// A symbol; `label` is what a screen reader says.
+    /// Text in several styles: its children are `Span`s, set one after another as one
+    /// paragraph, each in the text's style with what it changes.
+    ///
+    /// ```uni,ignore
+    /// RichText() {
+    ///     Span("Saved ")
+    ///     Span("report.pdf", weight: Bold, underline: true)
+    ///     Span(" just now", color: Muted)
+    /// }
+    /// ```
+    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        st.text_style = style
+        st.size = size
+        st.weight = weight
+        st.color = color
+        st.text_align = align
+        st.max_lines = lines
+        st.wrap = wrap
+        return View<S> { kind: RichText, style: st, key: key, children: children }
+    }
+
+    /// A piece of a `RichText` in its own style: what it leaves out is the text's.
+    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false): View<S> {
+        const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough }
+        return View<S> { kind: Span, text: text.copy(), style: st }
+    }
+
+    /// A symbol; `label` is what a screen reader says. With an empty `label` it is decoration,
+    /// which a screen reader passes over, as the icon of a row whose text says what it does.
     pub fn Icon(symbol: Symbol, label: str, color: Color? = None, size: f64 = 16, key: i64? = None): View<S> {
         return View<S> { kind: Icon, label: label.copy(), style: Style { symbol: symbol, color: color, width: size, height: size }, key: key }
     }
@@ -431,18 +624,25 @@ pub struct View<S> {
 
     // ---- Controls. Handlers get the component to change; events with a value get the value too.
 
-    /// A button showing `label`, which runs `on_click` when clicked.
-    pub fn Button(label: str, own on_click: fn(mut S), style: ButtonStyle = Secondary, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
-        var st = boxed(padding, padding_x ?? 12, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? 6, opacity)
+    /// A button showing `label`, which runs `on_click` when clicked, or when Enter or Space is
+    /// pressed while it has the focus. `style` is its look (`Primary` for the main action of a
+    /// task, `Secondary`, `Ghost`, `Outline`, `Danger`); `size` its size; `icon` a symbol
+    /// before its label. A disabled button shows its label muted and takes no input.
+    pub fn Button(label: str, own on_click: fn(mut S), style: ButtonStyle = Secondary, size: ButtonSize = Medium, icon: Symbol? = None, disabled: bool = false, focused: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+        const pad = button_padding(size)
+        var st = boxed(padding, padding_x ?? pad.0, padding_y ?? pad.1, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.button = style
         st.disabled = disabled
+        st.size_variant = size
+        st.symbol = icon
+        st.focus_when = focused
         return View<S> { kind: Button, text: label.copy(), label: label.copy(), style: st, key: key, click: on_click }
     }
 
     /// A button showing a symbol. It has no text, so `label`, what a screen reader says, is
     /// required.
     pub fn IconButton(symbol: Symbol, label: str, own on_click: fn(mut S), disabled: bool = false, size: f64 = 28, key: i64? = None): View<S> {
-        return View<S> { kind: IconButton, label: label.copy(), style: Style { symbol: symbol, disabled: disabled, width: size, height: size, radius: 6 }, key: key, click: on_click }
+        return View<S> { kind: IconButton, label: label.copy(), style: Style { symbol: symbol, disabled: disabled, width: size, height: size, radius: -1 }, key: key, click: on_click }
     }
 
     /// A box that is checked or not, with its label beside it.
@@ -455,6 +655,61 @@ pub struct View<S> {
         return View<S> { kind: Switch, text: label.copy(), label: label.copy(), style: Style { checked: on, disabled: disabled }, key: key, click: on_toggle }
     }
 
+    /// A choice among several, shown selected or not, with its label beside it: one of a group
+    /// whose `on_select` handlers each choose their own.
+    pub fn Radio(selected: bool, label: str, own on_select: fn(mut S), disabled: bool = false, key: i64? = None): View<S> {
+        return View<S> { kind: Radio, text: label.copy(), label: label.copy(), style: Style { checked: selected, disabled: disabled }, key: key, click: on_select }
+    }
+
+    /// A value between `min` and `max`, set by dragging its thumb, clicking its track, or keys
+    /// while it has the focus (arrows by `step`, or a hundredth of the range when `step` is 0;
+    /// Page Up and Page Down by ten times that; Home and End to the ends). Each change calls
+    /// `on_change` with the new value, which the handler usually stores.
+    pub fn Slider(value: f64, label: str, own on_change: fn(mut S, own f64), min: f64 = 0, max: f64 = 1, step: f64 = 0, disabled: bool = false, width: f64? = None, grow: f64 = 0, key: i64? = None): View<S> {
+        var st = Style { min: min, max: max, step: step, value: value, disabled: disabled, width: width, grow: grow }
+        if width == None && grow == 0 {
+            st.min_width = Some(160.0)
+        }
+        return View<S> { kind: Slider, label: label.copy(), style: st, key: key, value_change: on_change }
+    }
+
+    /// One of `options`, chosen from a menu that opens below it when it is clicked, or when
+    /// Space, Enter or Down is pressed while it has the focus: `on_change` is given the index
+    /// of the option chosen. `selected` is the index shown, or -1 to show `placeholder`.
+    pub fn Select(selected: i64, options: [String], label: str, own on_change: fn(mut S, own i64), placeholder: str = "Choose…", disabled: bool = false, width: f64? = None, grow: f64 = 0, key: i64? = None): View<S> {
+        var copies: List<String> = []
+        for o in options {
+            copies.push(o.copy())
+        }
+        const shown = if selected >= 0 && selected < options.len { options[selected].copy() } else { placeholder.copy() }
+        var st = boxed(0, 12.0, 6.0, width, None, None, None, None, None, grow, None, None, -1, 1)
+        st.count = selected
+        st.disabled = disabled
+        return View<S> { kind: Select, text: shown, label: label.copy(), style: st, key: key, pick: on_change, options: copies }
+    }
+
+    /// A button that opens a menu of its children (`MenuItem`s and `Divider`s) below it.
+    pub fn MenuButton(label: str, style: ButtonStyle = Secondary, size: ButtonSize = Medium, icon: Symbol? = None, disabled: bool = false, key: i64? = None, own children: List<View<S>> = []): View<S> {
+        const pad = button_padding(size)
+        var st = boxed(0, pad.0, pad.1, None, None, None, None, None, None, 0, None, None, -1, 1)
+        st.button = style
+        st.disabled = disabled
+        st.size_variant = size
+        st.symbol = icon
+        return View<S> { kind: MenuButton, text: label.copy(), label: label.copy(), style: st, key: key, children: children }
+    }
+
+    /// An item of a menu, which runs `on_click` when it is chosen. With children it is a
+    /// submenu instead, which opens beside it. `shortcut` is shown at its end; `checked` shows a
+    /// check before its label.
+    pub fn MenuItem(label: str, own on_click: fn(mut S)? = None, shortcut: str = "", icon: Symbol? = None, checked: bool = false, disabled: bool = false, key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = item_style()
+        st.symbol = icon
+        st.checked = checked
+        st.disabled = disabled
+        return View<S> { kind: MenuItem, text: label.copy(), label: label.copy(), detail: shortcut.copy(), style: st, key: key, click: on_click, children: children }
+    }
+
     /// Any content that can be clicked and shown selected, laid out top to bottom.
     pub fn Pressable(own on_click: fn(mut S), selected: bool = false, gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
@@ -465,13 +720,33 @@ pub struct View<S> {
 
     /// A text field, controlled: it shows `value`, and each edit calls `on_change` with the new
     /// text, which the handler usually stores. Enter calls `on_submit`; leaving it, `on_blur`.
-    pub fn TextField(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", kind: FieldKind = Plain, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
-        var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? 6, opacity)
+    /// `icon` is a symbol before the text, as a search field has; `bordered: false` draws no box,
+    /// for a field on a surface of its own, such as a palette's search field.
+    pub fn TextField(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", kind: FieldKind = Plain, icon: Symbol? = None, bordered: bool = true, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+        var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.field = kind
+        st.bordered = bordered
+        if const symbol = icon {
+            st.symbol = symbol
+            st.padding_left += FIELD_ICON + 8
+        }
         st.autofocus = autofocus
+        st.focus_when = focused
         st.disabled = disabled
         const name = if label.len > 0 { label } else { placeholder }
-        return View<S> { kind: TextField, text: value.copy(), label: name.copy(), style: st, key: key, change: on_change, submit: on_submit, blur: on_blur }
+        return View<S> { kind: TextField, text: value.copy(), label: name.copy(), detail: placeholder.copy(), style: st, key: key, change: on_change, submit: on_submit, blur: on_blur }
+    }
+
+    /// A text field of several lines, `rows` of them tall before it scrolls: Enter starts a new
+    /// line and Cmd-Enter (or Ctrl-Enter) calls `on_submit`. It wraps its text at its width.
+    pub fn TextArea(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", rows: i64 = 3, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+        var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
+        st.autofocus = autofocus
+        st.focus_when = focused
+        st.disabled = disabled
+        st.rows = if rows < 1 { 1 } else { rows }
+        const name = if label.len > 0 { label } else { placeholder }
+        return View<S> { kind: TextArea, text: value.copy(), label: name.copy(), detail: placeholder.copy(), style: st, key: key, change: on_change, submit: on_submit, blur: on_blur }
     }
 
     /// Where a component places the children its parent gave it, in its `children` field.
@@ -481,36 +756,63 @@ pub struct View<S> {
 
     // ---- Lazy content: functions the framework calls later get the component as a parameter.
 
-    /// A long list that builds only the rows it shows, `row_height` each, calling `row` with
-    /// the component and the row's index. `scroll_to` keeps a row in view.
-    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, grow: f64 = 0, key: i64? = None): View<S> {
-        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow }
+    /// A long list that builds only the rows it shows, calling `row` with the component and
+    /// the row's index: rows `row_height` tall, or, with `estimated_height`, rows of their own
+    /// heights, measured as they appear and estimated until then. `row_key` gives each row an
+    /// identity (an id, never the index), which keeps what is on screen in place when rows are
+    /// added or removed above it; `anchor: Bottom` keeps the list at its end while it is there,
+    /// as a chat follows its newest message. `scroll_to` keeps a row in view. The wheel, a
+    /// fling and keys scroll it, as they do a `Scroll`.
+    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, estimated_height: f64? = None, own row_key: RowKey<S>? = None, anchor: Anchor = Top, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, grow: f64 = 0, key: i64? = None): View<S> {
+        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow, anchor: anchor }
         st.first_row = scroll_to ?? -1
-        return View<S> { kind: List, label: "List", style: st, key: key, rows: Rows<S> { count: count, build: row } }
+        st.estimated = estimated_height ?? 0
+        return View<S> { kind: List, label: "List", style: st, key: key, rows: Rows<S> { count: count, build: row, key: row_key } }
     }
 
     // ---- Layers.
 
-    /// A layer over the window, `top` from its top and centred, on a blurred, shadowed
-    /// surface. A click outside it calls `on_dismiss`.
-    pub fn Popover(own on_dismiss: fn(mut S), width: f64? = None, top: f64? = None, blur: f64 = 0, gap: f64 = 0, padding: f64 = 8, own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
-        var st = Style { width: width, top: top, blur: blur, gap: gap, radius: 12, background: Popover }
+    /// A layer over the window on a blurred, shadowed surface: `top` from the window's top and
+    /// centred (`placement: Top`), or below, above or beside the element it is written in. A
+    /// click outside it, or Escape, calls `on_dismiss`. While it is open, Tab keeps the focus
+    /// inside it, and when it closes the focus goes back to where it was.
+    pub fn Popover(own on_dismiss: fn(mut S), width: f64? = None, top: f64? = None, placement: Placement = Top, blur: f64 = 0, gap: f64 = 0, padding: f64 = 8, key_context: str = "", own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = Style { width: width, top: top, blur: blur, gap: gap, radius: -2, background: Popover, placement: placement }
         st.padding_top = padding
         st.padding_bottom = padding
         st.padding_left = padding
         st.padding_right = padding
-        return View<S> { kind: Popover, style: st, key: key, click: on_dismiss, keys: on_key, children: children }
+        return View<S> { kind: Popover, style: st, key: key, click: on_dismiss, keys: on_key, children: children, context: key_context.copy() }
     }
 
-    // ---- Async work: a task started when the element appears with its `key`, and whose result
-    // is given to `then`. U0's headless platform runs no tasks: a test gives the result with
-    // `finish_effect`.
+    /// A modal dialog in the middle of the window, over a scrim that dims the rest: its title
+    /// as a heading, then its children. Nothing behind it takes input while it is open; Tab
+    /// keeps the focus inside it, which goes to its first control when it opens and back where
+    /// it was when it closes. Escape, or a click on the scrim, calls `on_dismiss`, unless it is
+    /// not `dismissable`.
+    pub fn Dialog(title: str, own on_dismiss: fn(mut S), width: f64 = 440, gap: f64 = 12, padding: f64 = 20, blur: f64 = 24, dismissable: bool = true, key_context: str = "", own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = Style { width: width, gap: gap, radius: -2, background: Popover, placement: Center, blur: blur, dismissable: dismissable }
+        st.padding_top = padding
+        st.padding_bottom = padding
+        st.padding_left = padding
+        st.padding_right = padding
+        var kids = children
+        kids.insert(0, View<S>.Text(title, style: Heading))
+        return View<S> { kind: Dialog, label: title.copy(), style: st, key: key, click: on_dismiss, keys: on_key, children: kids, context: key_context.copy() }
+    }
 
+    // ---- Async work: a task started when the element appears with its `key`, cancelled when
+    // it leaves or its key changes. Tasks run on the main thread, taking turns at each `await`;
+    // the headless platform runs them under `ui.run`, and when a test asks (`run_effects`), and a
+    // test may give an effect its result instead (`finish_effect`).
+
+    /// Starts `run`'s task when it first appears with this `key`, and gives its result to
+    /// `then`, on the main thread, as a handler.
     pub fn Effect<K: Hash, T>(key: K, own run: fn(): Task<T>, own then: fn(mut S, own T)): View<S> {
-        _ = run
         const cell = shared mut Pending<T> {}
         const t = shared then
         const into = cell
+        const r = shared run
         const slot = EffectSlot<S> {
             accept: (p) => {
                 unsafe {
@@ -522,7 +824,42 @@ pub struct View<S> {
                     t(mut s, take(mut cell.value)!)
                 }
             },
+            deliver: (mut s, p) => {
+                _ = s
+                _ = p
+            },
+            start: () => start_task(r()),
             size: size_of<T>(),
+        }
+        return View<S> { kind: Effect, text: "{key}", effect: slot }
+    }
+
+    /// Starts `run`'s task when it first appears with this `key`, giving it an outlet to send
+    /// values on; each value sent is given to `each`, in order, on the main thread. Values sent
+    /// together are applied together, before the view is built again.
+    pub fn Stream<K: Hash, T>(key: K, own run: fn(Outlet<T>): Task<void>, own each: fn(mut S, own T)): View<S> {
+        const e = shared each
+        const r = shared run
+        const slot = EffectSlot<S> {
+            accept: (p) => {
+                _ = p
+            },
+            apply: (mut s) => {
+                _ = s
+            },
+            deliver: (mut s, p) => {
+                unsafe {
+                    const items = p as *List<T>
+                    var got = swap_out(mut items.*, [])
+                    got.reverse()
+                    while got.len > 0 {
+                        e(mut s, got.pop()!)
+                    }
+                }
+            },
+            start: () => start_stream(r),
+            size: 0,
+            stream: true,
         }
         return View<S> { kind: Effect, text: "{key}", effect: slot }
     }
@@ -534,6 +871,54 @@ pub struct View<S> {
     pub fn on_key(own self, chord: str, own handler: fn(mut S)): View<S> {
         var v = self
         v.keys.push(KeyBinding<S> { chord: chord.copy(), handler: handler })
+        return v
+    }
+
+    /// Runs `handler` when the window's keymap turns a key into the action `name` while focus
+    /// is inside this view, or when a test or a screen reader asks for it (`dispatch`).
+    pub fn on_action(own self, name: str, own handler: fn(mut S)): View<S> {
+        var v = self
+        v.actions.push(ActionBinding<S> { name: name.copy(), handler: handler })
+        return v
+    }
+
+    /// Names the key context of this view: the keymap's bindings for that context apply while
+    /// focus is inside it (`"Palette"`, `"Editor"`).
+    pub fn key_context(own self, name: str): View<S> {
+        var v = self
+        v.context = name.copy()
+        return v
+    }
+
+    /// Shows `text` in a tooltip after the pointer has rested on this view for a moment.
+    pub fn tooltip(own self, text: str): View<S> {
+        var v = self
+        v.tooltip = text.copy()
+        return v
+    }
+
+    /// A menu of `items` (`MenuItem`s and `Divider`s) that opens where this view is
+    /// right-clicked, or Control-clicked.
+    pub fn context_menu(own self, own items: List<View<S>>): View<S> {
+        var v = self
+        v.menu = items
+        return v
+    }
+
+    /// Makes changes to this view's position, size, opacity and background move on `curve`
+    /// instead of jumping, from what they were to what the new view says. Under Reduce Motion
+    /// they arrive at once.
+    pub fn animated(own self, curve: Curve = Spring): View<S> {
+        var v = self
+        v.style.animated = curve
+        return v
+    }
+
+    /// How this view enters when it appears and leaves when it is gone from the view: a view
+    /// leaving is kept on screen, taking no input, until its transition ends.
+    pub fn transition(own self, kind: Transition): View<S> {
+        var v = self
+        v.style.transition = kind
         return v
     }
 
@@ -680,6 +1065,9 @@ interface Instance {
     fn effect_size(self, slot: i64): i64
     fn accept_effect(self, slot: i64, value: *void)
     fn apply_effect(self, slot: i64)
+    fn set_value(self, slot: i64, value: f64)
+    fn start_effect(self, slot: i64): Running
+    fn deliver(self, slot: i64, at: *void)
 }
 
 struct Holder<C> {
@@ -691,6 +1079,7 @@ struct Table<C> {
     edits: List<fn(mut C, own String)> = []
     links: List<Link<C>> = []
     effects: List<EffectSlot<C>> = []
+    values: List<fn(mut C, own f64)> = []
 }
 
 /// The type-hidden handle of a component: `at` is where the component is, in the box the
@@ -741,6 +1130,7 @@ struct Inst<C> implements Instance {
         self.table.edits.clear()
         self.table.links.clear()
         self.table.effects.clear()
+        self.table.values.clear()
         var inner = Node {}
         unsafe {
             const view = (self.build)(self.at.*)
@@ -799,6 +1189,22 @@ struct Inst<C> implements Instance {
     fn apply_effect(self, slot: i64) {
         unsafe {
             (self.table.effects[slot].apply)(mut self.at.*)
+        }
+    }
+
+    fn set_value(self, slot: i64, value: f64) {
+        unsafe {
+            self.table.values[slot](mut self.at.*, value)
+        }
+    }
+
+    fn start_effect(self, slot: i64): Running {
+        return (self.table.effects[slot].start)()
+    }
+
+    fn deliver(self, slot: i64, at: *void) {
+        unsafe {
+            (self.table.effects[slot].deliver)(mut self.at.*, at)
         }
     }
 }
@@ -871,7 +1277,29 @@ struct Node {
     blur: i64 = -1
     effect: i64 = -1
     keys: List<KeySlot> = []
+    /// The pieces of a `RichText`'s text, each with its own style.
+    spans: List<SpanSpec> = []
     frame: Rect = Rect {}
+    /// A menu item's shortcut; a text field's placeholder.
+    detail: String = ""
+    tooltip: String = ""
+    /// The key context it names, and the actions it handles (`chord` is the action's name).
+    context: String = ""
+    actions: List<KeySlot> = []
+    /// A slider's handler; a select's options, and the handler of the first one (each option
+    /// has its own, in order).
+    value_slot: i64 = -1
+    options: List<String> = []
+    option_slot: i64 = -1
+    /// Whether it has a context menu.
+    has_menu: bool = false
+}
+
+/// A piece of a `RichText`: the bytes `start` to `end` of its text, and what its `Span` gave.
+struct SpanSpec {
+    start: i64
+    end: i64
+    style: Style
 }
 
 struct Lower<S> {
@@ -881,7 +1309,22 @@ struct Lower<S> {
 }
 
 fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
-    var n = Node { kind: v.kind, path: path.copy(), text: v.text, label: v.label, style: v.style, key: v.key, owner: cx.owner.copy() }
+    var n = Node { kind: v.kind, path: path.copy(), text: v.text, label: v.label, style: v.style, key: v.key, owner: cx.owner.copy(), detail: v.detail, tooltip: v.tooltip, context: v.context }
+    if v.value_change != None {
+        cx.table.values.push(take(mut v.value_change)!)
+        n.value_slot = cx.table.values.len - 1
+    }
+    if v.kind == Window {
+        rt.keymap = take(mut v.keymap)
+        rt.window_theme = take(mut v.theme)
+    }
+    lower_actions(v.actions, cx, mut n)
+    if v.menu.len > 0 {
+        n.has_menu = true
+        if menu_open(rt, path) {
+            n.children.push(lower_menu(v.menu, cx, mut rt, path))
+        }
+    }
     if v.click != None {
         cx.table.actions.push(take(mut v.click)!)
         n.click = cx.table.actions.len - 1
@@ -914,46 +1357,70 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
             rt.effects_seen.push(EffectRef { path: path.copy(), key: n.text.copy(), owner: cx.owner.copy(), slot: n.effect })
             return n
         }
+        RichText => {
+            // Its spans become one text, each piece with its style.
+            for c in v.children {
+                if c.kind == Span {
+                    const start = n.text.len
+                    n.text.push(c.text)
+                    n.spans.push(SpanSpec { start: start, end: n.text.len, style: c.style.copy() })
+                }
+            }
+            return n
+        }
         List => {
-            const rows = take(mut v.rows)!
-            const rh = n.style.row_height
-            const count = rows.count
-            const total = count as f64 * rh
-            const viewport = math.min(n.style.height ?? total, n.style.max_height ?? total)
-            var offset = rt.scroll.get(path) ?? 0.0
-            const want = n.style.first_row
-            if want >= 0 {
-                if want as f64 * rh < offset {
-                    offset = want as f64 * rh
-                }
-                if (want + 1) as f64 * rh > offset + viewport {
-                    offset = (want + 1) as f64 * rh - viewport
+            lower_list(take(mut v.rows)!, cx, mut rt, mut n)
+            return n
+        }
+        Select => {
+            // Each option has a handler of its own, which gives the handler its index.
+            if v.pick != None {
+                const h = shared take(mut v.pick)!
+                n.option_slot = cx.table.actions.len
+                for i in 0..v.options.len {
+                    cx.table.actions.push((mut s) => h(mut s, i))
                 }
             }
-            offset = math.max(0.0, math.min(offset, math.max(0.0, total - viewport)))
-            rt.scroll[path.copy()] = offset
-            const first = math.floor(offset / rh) as i64
-            var last = math.ceil((offset + viewport) / rh) as i64
-            if last > count {
-                last = count
+            n.options = v.options
+            if menu_open(rt, path) {
+                n.children.push(option_menu(n))
             }
-            n.style.height = viewport
-            n.style.first_row = first
-            n.style.offset = offset
-            for i in first..last {
-                unsafe {
-                    const row = (rows.build)(cx.at.*, i)
-                    var r = lower(row, cx, mut rt, "{path}/#{i}")
-                    r.style.height = rh
-                    n.children.push(r)
-                }
+            return n
+        }
+        MenuButton | MenuItem => {
+            // A menu's items are built while it is open.
+            n.has_menu = v.children.len > 0
+            if n.has_menu && menu_open(rt, path) {
+                n.children.push(lower_menu(v.children, cx, mut rt, path))
             }
             return n
         }
         _ => {}
     }
-    n.children = lower_children(v.children, cx, mut rt, path)
+    var kids = lower_children(v.children, cx, mut rt, path)
+    // A context menu stays after the children.
+    if n.children.len > 0 {
+        kids.push(n.children.pop()!)
+    }
+    n.children = kids
     return n
+}
+
+/// The layer of a menu whose items are `items`, opened from the element at `path`.
+fn lower_menu<S>(own items: List<View<S>>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
+    var m = menu_node(path, cx.owner)
+    m.children = lower_children(items, cx, mut rt, m.path)
+    inset_items(mut m)
+    return m
+}
+
+fn lower_actions<S>(own actions: List<ActionBinding<S>>, cx: Lower<S>, mut n: Node) {
+    actions.reverse()
+    while actions.len > 0 {
+        const a = actions.pop()!
+        n.actions.push(KeySlot { chord: a.name.copy(), action: cx.table.actions.len })
+        cx.table.actions.push(a.handler)
+    }
 }
 
 fn lower_keys<S>(own keys: List<KeyBinding<S>>, cx: Lower<S>, mut n: Node) {
@@ -1008,13 +1475,155 @@ type Maybe<T> = T?
 // gives every element's node its style, its content's size and its children, removes the nodes
 // of elements that left, and lays out what changed.
 
-/// The placeholder size of a line of text, until there are fonts.
-fn text_size(text: str, size: f64): layout.Size {
-    return layout.Size { width: text.chars().count() as f64 * size / 2, height: size + 4 }
-}
-
 fn font_size(n: Node): f64 {
     return n.style.size ?? style_size(n.style.text_style)
+}
+
+// ---- Text: each window has a typesetter (the `text` module's), which sets every text of the
+// window in its fonts, keeps what it set from frame to frame, and measures the window's texts
+// for the layout engine.
+
+extern fn stdui_default_font(face: i64, len: *i64): *u8
+
+/// The fonts a window sets text in before those a program adds: Noto Sans Regular and Bold,
+/// cut down to the Latin alphabets (Basic Latin, Latin-1, Latin Extended-A) and common
+/// punctuation, about 29 KB each, which come with the module (compiler/third_party/fonts).
+pub fn default_fonts(): List<font.Font> {
+    var out: List<font.Font> = []
+    for face in 0..2 {
+        var n: i64 = 0
+        var p: *u8 = null
+        unsafe {
+            p = stdui_default_font(face, &n)
+        }
+        if n <= 0 {
+            continue
+        }
+        var bytes = List<u8>.filled(0, n)
+        unsafe {
+            for i in 0..n {
+                bytes[i] = p[i]
+            }
+        }
+        if const f = font.from_bytes(bytes).ok() {
+            out.push(f)
+        }
+    }
+    return out
+}
+
+fn font_set(own extra: List<font.Font>): text.Fonts {
+    var fonts = text.Fonts {}
+    for f in default_fonts() {
+        _ = fonts.add(f.copy())
+    }
+    extra.reverse()
+    while extra.len > 0 {
+        _ = fonts.add(extra.pop()!)
+    }
+    return fonts
+}
+
+fn weight_value(w: Weight?): i64 {
+    return match w {
+        Some(Medium) => 500
+        Some(Semibold) => 600
+        Some(Bold) => 700
+        _ => 400
+    }
+}
+
+fn text_align(a: TextAlign): text.Align {
+    return match a {
+        Start => Start
+        Center => Center
+        End => End
+        Justify => Justify
+    }
+}
+
+/// What a text element shows, as the typesetter takes it: its text, its spans' styles and how
+/// its lines are laid out. Colours are left out: they do not change the layout, and are
+/// resolved when the window paints.
+struct TextSpec {
+    text: String
+    spans: List<text.Span>
+    options: text.Options
+}
+
+fn base_style(n: Node): text.Style {
+    return text.Style { size: font_size(n), weight: weight_value(n.style.weight), italic: n.style.italic, color: 0, underline: n.style.underline, strikethrough: n.style.strikethrough }
+}
+
+fn text_spec(n: Node, scale: f64): TextSpec {
+    const base = base_style(n)
+    var spans: List<text.Span> = []
+    if n.kind == RichText && n.spans.len > 0 {
+        for sp in n.spans {
+            var st = base.copy()
+            if const size = sp.style.size {
+                st.size = size
+            }
+            if sp.style.weight != None {
+                st.weight = weight_value(sp.style.weight)
+            }
+            st.italic = st.italic || sp.style.italic
+            st.underline = sp.style.underline
+            st.strikethrough = sp.style.strikethrough
+            spans.push(text.Span { start: sp.start, end: sp.end, style: st })
+        }
+    } else {
+        spans.push(text.Span { start: 0, end: n.text.len, style: base })
+    }
+    const options = text.Options { align: text_align(n.style.text_align), max_lines: n.style.max_lines, wrap: n.style.wrap, scale: scale }
+    return TextSpec { text: n.text.copy(), spans: spans, options: options }
+}
+
+/// The colour of span `span` of a text element.
+fn span_color(theme: Theme, n: Node, span: i64, otherwise: Rgba): Rgba {
+    if n.kind == RichText && span < n.spans.len {
+        if const c = n.spans[span].style.color {
+            return resolve(theme, c)
+        }
+    }
+    if const c = n.style.color {
+        return resolve(theme, c)
+    }
+    return otherwise
+}
+
+/// The window's typesetter, and the text leaves of its layout tree by node, which it measures.
+struct TextSystem implements layout.Measure {
+    setter: text.Typesetter = text.Typesetter { fonts: font_set([]) }
+    specs: Map<i64, TextSpec> = Map<i64, TextSpec>.new()
+    /// Device pixels per logical pixel: baselines are put on the device's pixels.
+    scale: f64 = 1
+    /// The text elements set up to draw at the last paint, by node, until their text
+    /// changes.
+    painted: Map<i64, Painted> = Map<i64, Painted>.new()
+
+    fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
+        _ = height
+        _ = height_mode
+        if !self.specs.contains(node) {
+            return layout.Size { width: 0, height: 0 }
+        }
+        const l = self.set(node, if width_mode == Undefined { None } else { Some(width) })
+        return layout.Size { width: l.width, height: l.height }
+    }
+
+    /// The text of node `node` laid out in `width`.
+    fn set(mut self, node: i64, width: f64?): shared text.Layout {
+        const spec = self.specs[node]
+        var options = spec.options.copy()
+        options.width = width
+        return self.setter.layout_rich(spec.text, spec.spans, options)
+    }
+
+    /// A line of text, as a label shows it.
+    fn line(mut self, s: str, size: f64, weight: i64): shared text.Layout {
+        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { wrap: false, scale: self.scale })
+    }
 }
 
 fn points(v: f64?): layout.Length {
@@ -1069,8 +1678,12 @@ fn box_style(n: Node, stack: Align?): layout.Style {
             l.direction = Row
             l.column_gap = Points(s.gap)
         }
-        Column | Scroll | Pressable | Popover | Window => l.row_gap = Points(s.gap)
-        Checkbox | Switch => {
+        Column | Pressable | Popover | Window | Dialog | Menu | Tooltip => l.row_gap = Points(s.gap)
+        Scroll => {
+            l.row_gap = Points(s.gap)
+            l.overflow = Scroll
+        }
+        Checkbox | Switch | Radio => {
             l.direction = Row
             l.align_items = Center
         }
@@ -1079,6 +1692,11 @@ fn box_style(n: Node, stack: Align?): layout.Style {
         Stack => l.align_items = if s.align == Stretch { Stretch } else { Start }
         List => l.overflow = Scroll
         _ => {}
+    }
+    // A scroll view or list that grows takes its share of the space, not its content's height.
+    if (n.kind == Scroll || n.kind == List) && s.grow > 0 {
+        l.basis = Points(0)
+        l.min_height = Points(0)
     }
     if const a = stack {
         l.position = Absolute
@@ -1109,27 +1727,67 @@ fn box_style(n: Node, stack: Align?): layout.Style {
     return l
 }
 
-/// The size of a leaf's content, from what it shows.
-fn content_size(n: Node): layout.Size? {
+/// The size of a leaf's content, from what it shows. Text elements are measured instead, by
+/// the window's `TextSystem`; labels are one line each.
+fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
     return match n.kind {
-        Text => text_size(n.text, font_size(n))
-        Button => {
-            const t = text_size(n.text, 14)
-            layout.Size { width: t.width, height: t.height }
+        Button | MenuButton => {
+            const t = texts.line(n.text, 14, 400)
+            var w = t.width
+            if n.style.symbol != None {
+                w += if n.text.len > 0 { 22.0 } else { 16.0 }
+            }
+            if n.kind == MenuButton {
+                w += 18
+            }
+            layout.Size { width: w, height: math.max(16.0, t.height) }
         }
         TextField => {
-            const shown = if n.text.len > 0 { text_size(n.text, 14) } else { text_size(n.label, 14) }
+            const shown = texts.line(field_shown(n), 14, 400)
             layout.Size { width: math.max(144.0, shown.width), height: shown.height }
         }
-        Checkbox | Switch => {
-            const t = text_size(n.text, 14)
+        TextArea => {
+            const line = texts.line("Ag", 14, 400)
+            layout.Size { width: 144, height: line.height * n.style.rows as f64 }
+        }
+        Checkbox | Switch | Radio => {
+            const t = texts.line(n.text, 14, 400)
             const box_w = if n.kind == Switch { 28.0 } else { 16.0 }
             layout.Size { width: box_w + 8 + t.width, height: math.max(18.0, t.height) }
+        }
+        Select => {
+            var w = 0.0
+            for o in n.options {
+                w = math.max(w, texts.line(o, 14, 400).width)
+            }
+            const t = texts.line(n.text, 14, 400)
+            layout.Size { width: math.max(w, t.width) + 24, height: t.height }
+        }
+        Slider => layout.Size { width: 0, height: 20 }
+        MenuItem => {
+            const t = texts.line(n.text, 14, 400)
+            var w = n.style.inset + t.width
+            if n.detail.len > 0 {
+                w += 24 + texts.line(n.detail, 12, 400).width
+            }
+            if n.has_menu {
+                w += 24
+            }
+            layout.Size { width: w, height: t.height }
         }
         Spacer => layout.Size { width: 0, height: 0 }
         Divider => layout.Size { width: 1, height: 1 }
         Spinner | Icon | IconButton => layout.Size { width: n.style.width ?? 16, height: n.style.height ?? 16 }
         _ => None
+    }
+}
+
+/// How far a button's label is from its edges, by its size.
+fn button_padding(size: ButtonSize): (f64, f64) {
+    return match size {
+        Small => (8.0, 3.0)
+        Medium => (12.0, 6.0)
+        Large => (16.0, 10.0)
     }
 }
 
@@ -1151,27 +1809,75 @@ struct Boxes {
 
     /// Gives the node of `n` and those under it their styles, contents and children; popovers
     /// are left out, to be laid out as layers of their own, and added to `layers`.
-    fn sync(mut self, n: Node, stack: Align?, mut layers: List<String>): i64 {
+    fn sync(mut self, n: Node, stack: Align?, mut layers: List<String>, mut texts: TextSystem): i64 {
         const id = self.id(n.path)
         self.live.insert(n.path.copy())
         self.tree.set_style(id, box_style(n, stack))
-        if n.children.len == 0 {
-            self.tree.set_content(id, content_size(n))
+        if n.kind == Text || n.kind == RichText {
+            // A measured leaf, laid out again when what it shows changes.
+            const spec = text_spec(n, texts.scale)
+            var changed = true
+            if const old = texts.specs.get(id) {
+                changed = old != spec
+            }
+            if changed {
+                const baseline = texts.setter.layout_rich(spec.text, spec.spans, spec.options).baseline
+                texts.specs[id] = spec
+                _ = texts.painted.remove(id)
+                self.tree.set_baseline(id, baseline)
+                self.tree.mark_dirty(id)
+            }
+            // The element in its place before may have had children: a text has none.
+            self.tree.set_children(id, [])
+            self.tree.set_content(id, None)
+            self.tree.set_measured(id, true)
+            // A context menu on a text is a layer of its own.
+            for c in n.children {
+                if is_layer(c.kind) {
+                    layers.push(c.path.copy())
+                }
+            }
+            return id
+        }
+        if texts.specs.contains(id) {
+            _ = texts.specs.remove(id)
+            _ = texts.painted.remove(id)
+            self.tree.set_baseline(id, None)
+        }
+        self.tree.set_measured(id, false)
+        // A leaf, or an element whose only children are layers (a menu button's menu).
+        const leaf = n.children.iter().all((c) => is_layer(c.kind))
+        if leaf {
+            self.tree.set_children(id, [])
+            self.tree.set_content(id, content_size(n, mut texts))
+        } else {
+            self.tree.set_content(id, None)
         }
         var kids: List<i64> = []
         var first = true
         for i, c in n.children {
-            if c.kind == Popover {
+            if is_layer(c.kind) {
                 layers.push(c.path.copy())
+                continue
+            }
+            if n.kind == Menu && c.kind == Divider {
+                // A menu's dividers keep apart the groups of items.
+                var st = box_style(c, None)
+                st.margin.top = Points(4)
+                st.margin.bottom = Points(4)
+                const k = self.sync(c, None, mut layers, mut texts)
+                self.tree.set_style(k, st)
+                first = false
+                kids.push(k)
                 continue
             }
             // In a stack, the first child takes its place and the others are laid over it.
             const over: Align? = if n.kind == Stack && !first { n.style.align } else { None }
-            var k = self.sync(c, over, mut layers)
+            var k = self.sync(c, over, mut layers, mut texts)
             if n.kind == List && first {
                 // A list shows its rows from the first one built, moved up by the scroll offset.
                 var st = self.tree.style(k)
-                st.margin.top = Points(n.style.first_row as f64 * n.style.row_height - n.style.offset)
+                st.margin.top = Points(-n.style.offset)
                 self.tree.set_style(k, st)
             }
             first = false
@@ -1182,8 +1888,8 @@ struct Boxes {
         return id
     }
 
-    /// Removes the nodes of the elements that left.
-    fn sweep(mut self) {
+    /// Removes the nodes of the elements that left, and their texts.
+    fn sweep(mut self, mut texts: TextSystem) {
         var gone: List<String> = []
         for p in self.ids.keys() {
             if !self.live.contains(p) {
@@ -1192,6 +1898,10 @@ struct Boxes {
         }
         for p in gone {
             const id = self.ids[p]
+            if texts.specs.contains(id) {
+                _ = texts.specs.remove(id)
+                _ = texts.painted.remove(id)
+            }
             self.tree.set_children(id, [])
             self.tree.detach(id)
             self.tree.remove(id)
@@ -1202,14 +1912,16 @@ struct Boxes {
 
     /// Gives `n` and the nodes under it their frames in the window, `x` and `y` being where the
     /// root of their layout tree is.
-    fn place(self, mut n: Node, x: f64, y: f64) {
+    /// The content of a scroll view is moved up by how far it is scrolled (`scroll`).
+    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>) {
         if const id = self.ids.get(n.path) {
             const f = self.tree.absolute_frame(id)
             n.frame = Rect { x: x + f.x, y: y + f.y, width: f.width, height: f.height }
         }
+        const dy = if n.kind == Scroll { scroll.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
-            if c.kind != Popover {
-                self.place(mut c, x, y)
+            if !is_layer(c.kind) {
+                self.place(mut c, x, y - dy, scroll)
             }
         }
     }
@@ -1226,8 +1938,35 @@ pub enum Command {
     Shadow(rect: Rect, radius: f64, blur: f64, color: Rgba)
     /// Blurs what is drawn behind a rectangle.
     Backdrop(rect: Rect, radius: f64, blur: f64)
-    /// A placeholder for a line of glyphs, until there are fonts.
-    Glyphs(rect: Rect, color: Rgba, size: f64, text: String)
+    /// Glyphs of one line of text in one colour: `rect` is the part of the line box they
+    /// cover, `baseline` the line's, `text` what they show (in the order of the text within
+    /// each run, the runs left to right), and `glyphs` each glyph's sprite in the window's
+    /// atlases. Glyphs outside `clip`, when there is one, are not drawn.
+    Glyphs(rect: Rect, baseline: f64, color: Rgba, size: f64, text: String, glyphs: List<GlyphSprite>, clip: Rect?)
+    /// A line under or through text, or under the text an input method is composing.
+    Underline(rect: Rect, color: Rgba)
+    /// Triangles in one colour, as a path's tessellation gives them (a `vector.Mesh`, such as
+    /// an icon): `vertices` holds three numbers a vertex, x, y and the coverage there (0 to 1,
+    /// which antialiases an edge with a fringe of triangles fading out), in logical pixels,
+    /// and three vertices a triangle. `rect` holds them all.
+    Path(rect: Rect, color: Rgba, vertices: List<f32>)
+    /// Starts a layer: what is drawn until its `EndLayer` is cut to `clip`, with corners of
+    /// `radius`, and laid on what is below with `opacity`, as one image.
+    Layer(clip: Rect?, radius: f64, opacity: f64)
+    /// Ends the last layer started.
+    EndLayer
+}
+
+/// A glyph to draw: the font it is of (its `id`) and its number, the device pixel its
+/// bitmap's top left goes on, and where the bitmap is in the window's coverage atlas, or its
+/// colour atlas when `color`.
+pub struct GlyphSprite {
+    pub font: i64
+    pub glyph: u32
+    pub x: i64
+    pub y: i64
+    pub tile: font.Tile
+    pub color: bool
 }
 
 pub struct Scene {
@@ -1251,7 +1990,11 @@ fn rect_text(r: Rect): String {
 }
 
 /// The scene as text, a command a line: stable, readable in a diff, and the same everywhere.
-pub fn dump(scene: Scene): String {
+/// A path shows its bounds, colour and how many triangles it has, not its vertices.
+/// A line of text shows its box, colour, size and text; with `glyphs`, each of its glyphs
+/// follows on a line of its own: its number, where it is drawn and its tile, in the coverage
+/// atlas (`a`) or the colour atlas (`c`).
+pub fn dump(scene: Scene, glyphs: bool = false): String {
     var out: String = ""
     for c in scene.commands {
         match c {
@@ -1269,7 +2012,34 @@ pub fn dump(scene: Scene): String {
             }
             Shadow(r, radius, blur, color) => out.push("shadow {rect_text(r)} radius={px(radius)} blur={px(blur)} color={hex_color(color)}")
             Backdrop(r, radius, blur) => out.push("backdrop {rect_text(r)} radius={px(radius)} blur={px(blur)}")
-            Glyphs(r, color, size, text) => out.push("text {rect_text(r)} {hex_color(color)} size={px(size)} \"{text}\"")
+            Glyphs(r, baseline, color, size, shown, sprites, clip) => {
+                out.push("text {rect_text(r)} {hex_color(color)} size={px(size)} \"{shown}\"")
+                if const box = clip {
+                    out.push(" clip={rect_text(box)}")
+                }
+                if glyphs {
+                    out.push(" baseline={px(baseline)}")
+                    for g in sprites {
+                        const atlas = if g.color { "c" } else { "a" }
+                        out.push("\n  glyph {g.glyph} at {g.x},{g.y} {atlas} {g.tile.x},{g.tile.y} {g.tile.width}x{g.tile.height}")
+                    }
+                }
+            }
+            Underline(r, color) => out.push("underline {rect_text(r)} {hex_color(color)}")
+            Path(r, color, vertices) => out.push("path {rect_text(r)} {hex_color(color)} triangles={vertices.len / 9}")
+            Layer(clip, radius, opacity) => {
+                out.push("layer")
+                if const box = clip {
+                    out.push(" clip={rect_text(box)}")
+                }
+                if radius > 0 {
+                    out.push(" radius={px(radius)}")
+                }
+                if opacity < 1 {
+                    out.push(" opacity={opacity:.2}")
+                }
+            }
+            EndLayer => out.push("end layer")
         }
         out.push("\n")
     }
@@ -1285,6 +2055,82 @@ fn either(a: Rgba?, b: Rgba?): Rgba? {
 
 fn mix(a: Rgba, alpha: f64): Rgba {
     return Rgba { r: a.r, g: a.g, b: a.b, a: a.a * alpha }
+}
+
+// ---- Drawing a scene with the GPU (`ui.gpu`).
+
+fn gpu_color(c: Rgba): gpu.Color {
+    return gpu.Color { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+fn gpu_rect(r: Rect, scale: f64): gpu.Rect {
+    return gpu.Rect { x: r.x * scale, y: r.y * scale, width: r.width * scale, height: r.height * scale }
+}
+
+/// Draws a scene into a frame of the GPU renderer, `scale` device pixels to the logical one.
+/// A translucent path is drawn in a layer of its opacity, so that where its triangles overlap
+/// (as a stroke's do at its joins) it is no darker.
+pub fn draw(scene: Scene, mut frame: gpu.Frame, scale: f64 = 1) {
+    for c in scene.commands {
+        match c {
+            Quad(r, fill, border, bw, radius) => {
+                const f: gpu.Color? = if const x = fill { Some(gpu_color(x)) } else { None }
+                const b: gpu.Color? = if const x = border { Some(gpu_color(x)) } else { None }
+                const w = if border != None { bw * scale } else { 0.0 }
+                frame.quad(gpu_rect(r, scale), f, border: b, widths: gpu.Edges.all(w), radii: gpu.Corners.all(radius * scale))
+            }
+            Shadow(r, radius, blur, color) => frame.shadow(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale, gpu_color(color))
+            Backdrop(r, radius, blur) => frame.backdrop(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale)
+            Glyphs(_, _, color, _, _, sprites, clip) => {
+                if const box = clip {
+                    frame.push_layer(clip: gpu_rect(box, scale))
+                }
+                const ink = gpu_color(color)
+                for g in sprites {
+                    const dest = gpu.Rect { x: g.x as f64, y: g.y as f64, width: g.tile.width as f64, height: g.tile.height as f64 }
+                    if g.color {
+                        frame.color_sprite(dest, g.tile)
+                    } else {
+                        frame.sprite(dest, g.tile, ink)
+                    }
+                }
+                if clip != None {
+                    frame.pop_layer()
+                }
+            }
+            Underline(r, color) => frame.underline(gpu_rect(r, scale), gpu_color(color))
+            Path(r, color, vertices) => {
+                const translucent = color.a < 1
+                if translucent {
+                    frame.push_layer(clip: gpu_rect(Rect { x: r.x - 1, y: r.y - 1, width: r.width + 2, height: r.height + 2 }, scale), opacity: color.a)
+                }
+                const ink = gpu_color(Rgba { r: color.r, g: color.g, b: color.b, a: if translucent { 1.0 } else { color.a } })
+                if scale == 1 {
+                    frame.path(vertices, ink)
+                } else {
+                    var scaled = List<f32>.with_capacity(vertices.len)
+                    for i, v in vertices {
+                        scaled.push(if i % 3 == 2 { v } else { v * scale as f32 })
+                    }
+                    frame.path(scaled, ink)
+                }
+                if translucent {
+                    frame.pop_layer()
+                }
+            }
+            Layer(clip, radius, opacity) => {
+                const box: gpu.Rect? = if const x = clip { Some(gpu_rect(x, scale)) } else { None }
+                frame.push_layer(clip: box, radii: gpu.Corners.all(radius * scale), opacity: opacity)
+            }
+            EndLayer => frame.pop_layer()
+        }
+    }
+}
+
+/// The GPU a window draws with, and the target it draws into, made when it is first drawn.
+struct Renderer {
+    device: gpu.Device
+    target: gpu.Target
 }
 
 // ---- The runtime: the components it keeps, the tree, the element state that belongs to the
@@ -1312,14 +2158,78 @@ struct Runtime {
     hover: String = ""
     pressed: String = ""
     focus: String = ""
-    /// The elements with `autofocus` that were on screen at the last frame.
+    /// Whether the focus moved by the keyboard, so that its ring shows, and whether the scroll
+    /// views around it still have to bring it into view.
+    focus_visible: bool = false
+    reveal: bool = false
+    /// The focus as the last frame left it.
+    settled_focus: String = ""
+    /// The elements with `autofocus`, or whose `focused` was true, at the last frame.
     autofocused: Set<String> = Set<String> {}
     scroll: Map<String, f64> = Map<String, f64> {}
     /// The effects in the view, and those whose results were given: (path, key).
     effects_seen: List<EffectRef> = []
     finished: List<(String, String)> = []
+    /// The tasks the effects and streams in the view started.
+    running: List<Running> = []
     log: shared mut EventLog = shared mut EventLog {}
     frames: i64 = 0
+    /// The window's typesetter and the texts it measures, and the atlases of the glyphs it
+    /// draws.
+    texts: TextSystem = TextSystem {}
+    glyphs: font.GlyphCache = font.GlyphCache {}
+    /// What the framework keeps of each text field besides its text (section 2.9), by
+    /// identity.
+    fields: Map<String, FieldState> = Map<String, FieldState>.new()
+    /// The platform's clipboard: in memory, for the headless platform.
+    clipboard: Box<any Clipboard> = memory_clipboard()
+    /// The text field the pointer is selecting in while it is down, and the slider it drags.
+    dragging: String = ""
+    sliding: String = ""
+    /// Icons tessellated, by name, size, weight and scale factor, at the origin.
+    icons: Map<String, vector.Mesh> = Map<String, vector.Mesh>.new()
+    /// The GPU the window is drawn with, once it is.
+    renderer: Renderer? = None
+    /// What the last frame drawn with the GPU took.
+    rendered: gpu.Stats = gpu.Stats {}
+    /// The clock, in milliseconds: the test's, which moves only when a test advances it.
+    now: f64 = 0
+    /// The platform's Reduce Motion setting: animations arrive at once.
+    reduce_motion: bool = false
+    /// What the window's `keymap` and `theme` arguments gave.
+    keymap: Keymap? = None
+    window_theme: Theme? = None
+    /// The chords of a key sequence typed so far (`"cmd-k"` of `"cmd-k cmd-s"`), what they are
+    /// bound to themselves, and when the last was typed.
+    pending_keys: String = ""
+    pending_action: String = ""
+    pending_since: f64 = 0
+    /// The menus open, the first opened first: a menu button's, a select's or a context menu's,
+    /// then its submenus.
+    menus: List<MenuOpen> = []
+    /// The layers that trap the focus, open at the last frame, and where the focus was before
+    /// each opened.
+    modal_layers: List<String> = []
+    focus_before: Map<String, String> = Map<String, String>.new()
+    /// What each list keeps: its rows' measured heights, and the row its scroll position is
+    /// anchored to.
+    lists: Map<String, ListState> = Map<String, ListState>.new()
+    /// How far each scroll view can scroll; flings in progress, in pixels a second; the scroll
+    /// view clicked last.
+    scroll_max: Map<String, f64> = Map<String, f64>.new()
+    velocity: Map<String, f64> = Map<String, f64>.new()
+    scroll_target: String = ""
+    /// Animations by element, views leaving under a transition, and last frame's elements that
+    /// have one.
+    anims: Map<String, Anim> = Map<String, Anim>.new()
+    ghosts: List<Ghost> = []
+    present: Map<String, Node> = Map<String, Node>.new()
+    /// The tooltip: the element under the pointer that has one, and since when.
+    tip: Tip = Tip {}
+    /// Layers the framework makes itself (the tooltip), laid out and painted after the others.
+    extra: List<Node> = []
+    /// The menus' items highlighted, found while painting.
+    lit: List<String> = []
 
     /// Places a component at `path`: the one kept there, given the new value's props, or the
     /// new one when there was none of its type. Then builds its view.
@@ -1339,34 +2249,52 @@ struct Runtime {
     }
 
     /// Builds what changed: every view from the root's, or only the views of the components
-    /// whose handlers ran, and the components inside them.
+    /// whose handlers ran, and the components inside them. Then starts the effects that
+    /// appeared, moves the focus, and lays out. A list that found it needs other rows after
+    /// measuring its own asks for its component to be built again, at most a few times.
     fn rebuild(mut self) {
-        if !self.built || self.dirty.contains("root") {
-            self.full_build()
-        } else {
-            var done: List<String> = []
-            const dirty = swap_out(mut self.dirty, [])
-            for d in dirty {
-                if done.iter().any((x) => under(d, x)) || !self.instances.contains(d) {
-                    continue
-                }
-                // A component placed among the children its parent gave another is built by
-                // that parent.
-                if d.contains("/@") {
-                    self.full_build()
-                    return
-                }
-                self.build_at(d)
-                done.push(d.copy())
+        // Where the focus was before this frame, which a layer that opens gives back.
+        self.settled_focus = self.focus.copy()
+        var rounds = 0
+        while true {
+            self.build_dirty()
+            self.dirty.clear()
+            self.forget_effects()
+            self.start_effects()
+            self.autofocus()
+            self.layout()
+            track_layers(mut self)
+            rounds += 1
+            if self.dirty.len == 0 || rounds >= 4 {
+                break
             }
         }
-        self.dirty.clear()
-        self.forget_effects()
-        self.autofocus()
-        self.layout()
     }
 
-    /// An element with `autofocus: true` takes the focus when it appears.
+    fn build_dirty(mut self) {
+        if !self.built || self.dirty.contains("root") {
+            self.full_build()
+            return
+        }
+        var done: List<String> = []
+        const dirty = swap_out(mut self.dirty, [])
+        for d in dirty {
+            if done.iter().any((x) => under(d, x)) || !self.instances.contains(d) {
+                continue
+            }
+            // A component placed among the children its parent gave another is built by
+            // that parent.
+            if d.contains("/@") {
+                self.full_build()
+                return
+            }
+            self.build_at(d)
+            done.push(d.copy())
+        }
+    }
+
+    /// An element with `autofocus: true` takes the focus when it appears, and one with
+    /// `focused:` when that becomes true.
     fn autofocus(mut self) {
         var asking: List<String> = []
         autofocus_paths(self.tree, mut asking)
@@ -1432,54 +2360,431 @@ struct Runtime {
         self.effects_seen = seen
     }
 
+    /// Starts the tasks of the effects and streams that appeared, and cancels those of the ones
+    /// that left the view or changed their key.
+    fn start_effects(mut self) {
+        const seen = swap_out(mut self.effects_seen, [])
+        self.running.retain((r) => seen.iter().any((e) => e.path == r.path && e.key == r.key))
+        for e in seen {
+            const started = self.running.iter().any((r) => r.path == e.path && r.key == e.key)
+            const done = self.finished.iter().any((f) => f.0 == e.path && f.1 == e.key)
+            if started || done || !self.instances.contains(e.owner) {
+                continue
+            }
+            var r = self.instances[e.owner].start_effect(e.slot)
+            r.path = e.path.copy()
+            r.key = e.key.copy()
+            self.running.push(r)
+        }
+        self.effects_seen = seen
+    }
+
+    /// The effect in the view at `path` with `key`, if it is still there.
+    fn effect_ref(self, path: str, key: str): EffectRef? {
+        for e in self.effects_seen {
+            if e.path == path && e.key == key {
+                return e.copy()
+            }
+        }
+        return None
+    }
+
+    /// Gives the effects their results and the streams their values: waiting for each task
+    /// to finish when `wait`, or only for those finished. Whether any was given.
+    @blocking
+    fn deliver(mut self, wait: bool): bool {
+        var gave = false
+        var i = 0
+        while i < self.running.len {
+            const path = self.running[i].path.copy()
+            const key = self.running[i].key.copy()
+            const stream = self.running[i].stream
+            const found = self.effect_ref(path, key)
+            if found == None {
+                i += 1
+                continue
+            }
+            const e = found!
+            if wait && self.running[i].task != None {
+                const t = take(mut self.running[i].task)!
+                t.wait()
+            }
+            var finished = true
+            if const t = self.running[i].task {
+                finished = t.is_done()
+            }
+            if !finished && (!stream || !(self.running[i].ready)()) {
+                i += 1
+                continue
+            }
+            // The result, or the values, are where the task left them, which the entry keeps
+            // until they are taken.
+            const at = (self.running[i].at)()
+            const inst = self.instances[e.owner].copy()
+            if stream {
+                inst.deliver(e.slot, at)
+            } else {
+                inst.accept_effect(e.slot, at)
+            }
+            if finished {
+                self.finished.push((path.copy(), key.copy()))
+                _ = self.running.remove(i)
+            } else {
+                i += 1
+            }
+            if !stream {
+                inst.apply_effect(e.slot)
+            }
+            self.settle(e.owner)
+            gave = true
+        }
+        return gave
+    }
+
     fn layout(mut self) {
+        if const t = self.window_theme {
+            self.theme = t
+        }
         if !self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
             const w = self.tree.children[0].style
             self.width = w.width ?? self.width
             self.height = w.height ?? self.height
         }
         var layers: List<String> = []
-        const root = self.boxes.sync(self.tree, None, mut layers)
-        // A popover is a layer of its own, as tall as its content, centred `top` from the top.
+        const root = self.boxes.sync(self.tree, None, mut layers, mut self.texts)
+        // Layers are laid out on their own, outer ones first, each as tall as its content.
         var roots: List<(String, i64)> = []
-        for p in layers {
-            if const pop = find(self.tree, p) {
-                var unused: List<String> = []
-                const id = self.boxes.sync(pop, None, mut unused)
-                var st = self.boxes.tree.style(id)
-                st.width = Points(math.min(pop.style.width ?? 480, self.width))
-                self.boxes.tree.set_style(id, st)
+        var i = 0
+        while i < layers.len {
+            const p = layers[i].copy()
+            if const layer = find(self.tree, p) {
+                var nested: List<String> = []
+                const id = self.boxes.sync(layer, None, mut nested, mut self.texts)
+                size_layer(mut self.boxes, id, layer, self.width)
                 roots.push((p.copy(), id))
+                for q in nested {
+                    layers.push(q.copy())
+                }
             }
+            i += 1
         }
-        self.boxes.sweep()
-        self.boxes.tree.compute(root, width: self.width, height: self.height)
-        self.boxes.place(mut self.tree, 0, 0)
+        self.extra = tooltip_layers(self)
+        var extra_ids: List<i64> = []
+        for e in self.extra {
+            var unused: List<String> = []
+            const id = self.boxes.sync(e, None, mut unused, mut self.texts)
+            var st = self.boxes.tree.style(id)
+            st.max_width = Points(280)
+            self.boxes.tree.set_style(id, st)
+            extra_ids.push(id)
+        }
+        self.boxes.sweep(mut self.texts)
+        self.boxes.tree.compute_with(root, mut self.texts, width: self.width, height: self.height)
+        const laid = self.tree.copy()
+        measure_scrolls(mut self, laid)
+        place_tree(self.boxes, mut self.tree, 0, 0, self.scroll)
+        // Lists measure the rows they built; one whose rows came out other than estimated
+        // moves them so that its anchor row stays where it was, and laid out again.
+        if settle_lists(mut self) {
+            self.boxes.tree.compute_with(root, mut self.texts, width: self.width, height: self.height)
+            place_tree(self.boxes, mut self.tree, 0, 0, self.scroll)
+        }
         for r in roots {
-            self.boxes.tree.compute(r.1, width: self.width)
-            const f = self.boxes.tree.frame(r.1)
             var trail: List<i64> = []
-            if find_path(self.tree, r.0, mut trail) {
-                const top = node_at(self.tree, trail, 0).style.top ?? 64.0
-                place_at(self.boxes, mut self.tree, trail, 0, (self.width - f.width) / 2, top)
+            if !find_path(self.tree, r.0, mut trail) {
+                continue
             }
+            const layer = node_at(self.tree, trail, 0)
+            const auto_width = layer.kind == Menu
+            if auto_width {
+                // A menu is as wide as its items, and at least as wide as a select it opened
+                // from.
+                var st = self.boxes.tree.style(r.1)
+                st.min_width = Points(menu_min_width(self, layer))
+                self.boxes.tree.set_style(r.1, st)
+            }
+            self.boxes.tree.compute_with(r.1, mut self.texts, width: if auto_width { None } else { Some(self.width) })
+            const f = self.boxes.tree.frame(r.1)
+            const at = place_layer(self, layer, trail, f.width, f.height)
+            place_at(self.boxes, mut self.tree, trail, 0, at.0, at.1, self.scroll)
+        }
+        for j, id in extra_ids {
+            self.boxes.tree.compute_with(id, mut self.texts)
+            const f = self.boxes.tree.frame(id)
+            const at = place_tooltip(self, self.extra[j], f.width, f.height)
+            var e = swap_out(mut self.extra[j], Node {})
+            self.boxes.place(mut e, at.0, at.1, self.scroll)
+            self.extra[j] = e
         }
         self.layers = layers
+        if reveal_focus(mut self) {
+            place_tree(self.boxes, mut self.tree, 0, 0, self.scroll)
+            for r in roots {
+                var trail: List<i64> = []
+                if find_path(self.tree, r.0, mut trail) {
+                    const f = node_at(self.tree, trail, 0).frame
+                    place_at(self.boxes, mut self.tree, trail, 0, f.x, f.y, self.scroll)
+                }
+            }
+        }
+        sync_anims(mut self)
         self.frames += 1
+        self.reveal_caret()
+        self.texts.setter.end_frame()
+        self.glyphs.end_frame()
+    }
+
+    // ---- Text fields: the editing state the framework keeps for each, by identity.
+
+    /// The editing state of a field, made to fit the text it shows now: a program that
+    /// changed the text itself (cleared it, or rewrote an edit) leaves the selection where it
+    /// still fits.
+    fn field_state(self, n: Node): FieldState {
+        var st = if const s = self.fields.get(n.path) { s.copy() } else { FieldState { sel: text.Selection.at(n.text.len), value: n.text.copy() } }
+        if st.value != n.text {
+            // A rewrite of the same length (to capitals, say) keeps the selection; other text
+            // the program put there puts the caret at its end.
+            st.sel = if st.value.len == n.text.len { text.Selection { anchor: char_floor(n.text, st.sel.anchor), focus: char_floor(n.text, st.sel.focus) } } else { text.Selection.at(n.text.len) }
+            st.value = n.text.copy()
+            st.composing = ""
+            st.group = None
+        }
+        return st
+    }
+
+    /// A field's text as it is shown, laid out, and where its top left is in the window: one
+    /// line in a text field, scrolled sideways; wrapped at its width in a text area, scrolled
+    /// up and down.
+    fn field_view(mut self, n: Node): FieldView {
+        const st = self.field_state(n)
+        const empty = n.text.len == 0 && st.composing.len == 0
+        const shown = if empty { placeholder_of(n) } else { field_shown_with(n, st) }
+        const inner_x = n.frame.x + n.style.padding_left
+        const inner_w = n.frame.width - n.style.padding_left - n.style.padding_right
+        if n.kind == TextArea {
+            const l = self.texts.setter.layout(shown, text.Style { size: 14, weight: 400 }, text.Options { width: math.max(1.0, inner_w), wrap: true, scale: self.texts.scale })
+            const y = n.frame.y + n.style.padding_top - st.scroll
+            return FieldView { layout: l, x: snap(inner_x), y: snap(y), placeholder: empty }
+        }
+        const l = self.texts.line(shown, 14, 400)
+        var x = inner_x - st.scroll
+        // Right-to-left text starts at the right.
+        if l.lines[0].rtl && l.width < inner_w {
+            x = inner_x + inner_w - l.width
+        }
+        const y = n.frame.y + (n.frame.height - l.height) / 2
+        return FieldView { layout: l, x: snap(x), y: snap(y), placeholder: empty }
+    }
+
+    /// Scrolls the focused field so that its caret is in view.
+    fn reveal_caret(mut self) {
+        const f = find(self.tree, self.focus) ?? return
+        if f.kind != TextField && f.kind != TextArea {
+            return
+        }
+        var st = self.field_state(f)
+        const old_scroll = st.scroll
+        st.scroll = 0
+        self.fields[f.path.copy()] = st.copy()
+        const v = self.field_view(f)
+        if f.kind == TextArea {
+            // Up and down: the caret's line inside the area, keeping the scroll it had where
+            // that already shows it.
+            const inner_h = f.frame.height - f.style.padding_top - f.style.padding_bottom
+            const c = v.layout.caret(if v.placeholder { 0 } else { shown_offset(f, st, st.sel.focus) }, st.sel.upstream)
+            var scroll = old_scroll
+            if c.y < scroll {
+                scroll = c.y
+            }
+            if c.y + c.height > scroll + inner_h {
+                scroll = c.y + c.height - inner_h
+            }
+            st.scroll = math.max(0.0, math.min(scroll, math.max(0.0, v.layout.height - inner_h)))
+            self.fields[f.path.copy()] = st
+            return
+        }
+        const inner_w = f.frame.width - f.style.padding_left - f.style.padding_right
+        if v.placeholder || v.layout.width <= inner_w {
+            return
+        }
+        const c = v.layout.caret(shown_offset(f, st, st.sel.focus), st.sel.upstream)
+        var scroll = 0.0
+        if c.x > inner_w - 1 {
+            scroll = c.x - inner_w + 1
+        }
+        st.scroll = math.max(0.0, math.min(scroll, v.layout.width - inner_w + 1))
+        self.fields[f.path.copy()] = st
+    }
+
+    /// The caret position in a field nearest a point of the window.
+    fn field_hit(mut self, n: Node, x: f64, y: f64): text.Position {
+        const st = self.field_state(n)
+        const v = self.field_view(n)
+        if v.placeholder {
+            return text.Position { offset: 0 }
+        }
+        const p = v.layout.hit(x - v.x, y - v.y)
+        return text.Position { offset: value_offset(n, st, p.offset), upstream: p.upstream }
+    }
+
+    /// Changes a field's text as an edit of it: the field keeps the selection the edit gives,
+    /// and its `on_change` handler is given the text. The text before it goes on the field's
+    /// undo history, as a step of its own unless it continues the typing or deleting before it
+    /// (`kind`), at the caret, within a second.
+    fn apply_edit(mut self, n: Node, own edit: text.Edit, kind: EditKind) {
+        var st = self.field_state(n)
+        if edit.text == n.text {
+            st.sel = edit.selection
+            self.fields[n.path.copy()] = st
+            return
+        }
+        record_undo(mut st, n.text, kind, self.now)
+        st.sel = edit.selection
+        st.value = edit.text.copy()
+        st.composing = ""
+        self.fields[n.path.copy()] = st
+        self.run_edit(n.owner, n.change, edit.text)
+    }
+
+    /// Undoes the last step of a field's history (`redo` false), or redoes the last step
+    /// undone.
+    fn undo_field(mut self, f: Node, redo: bool) {
+        var st = self.field_state(f)
+        const popped = if redo { st.redo.pop() } else { st.undo.pop() }
+        const step = popped ?? return
+        const now = Snapshot { text: f.text.copy(), sel: st.sel }
+        if redo {
+            st.undo.push(now)
+        } else {
+            st.redo.push(now)
+        }
+        st.group = None
+        st.sel = step.sel
+        st.value = step.text.copy()
+        st.composing = ""
+        self.fields[f.path.copy()] = st
+        if step.text != f.text {
+            self.run_edit(f.owner, f.change, step.text.copy())
+        }
+    }
+
+    /// An editing key in the focused text field: moving the caret, selecting, deleting,
+    /// undoing, cutting, copying and pasting. Whether the key was one.
+    fn field_key(mut self, f: Node, chord: str): bool {
+        const k = parse_chord(chord)
+        var st = self.field_state(f)
+        const editable = !f.style.disabled && f.change >= 0
+        const area = f.kind == TextArea
+        // Moves are worked out on the text as shown, which for a password is dots.
+        const word = k.alt || k.ctrl
+        var motion: text.Motion? = None
+        if k.key == "left" {
+            motion = if k.cmd { Some(LineStart) } else if word { Some(WordLeft) } else { Some(Left) }
+        } else if k.key == "right" {
+            motion = if k.cmd { Some(LineEnd) } else if word { Some(WordRight) } else { Some(Right) }
+        } else if k.key == "home" {
+            motion = if k.cmd || k.ctrl { Some(Start) } else { Some(LineStart) }
+        } else if k.key == "end" {
+            motion = if k.cmd || k.ctrl { Some(End) } else { Some(LineEnd) }
+        } else if k.key == "up" {
+            motion = if k.cmd { Some(Start) } else { Some(Up) }
+        } else if k.key == "down" {
+            motion = if k.cmd { Some(End) } else { Some(Down) }
+        }
+        if const m = motion {
+            const v = self.field_view(f)
+            const shown = text.Selection { anchor: shown_offset(f, st, st.sel.anchor), focus: shown_offset(f, st, st.sel.focus), upstream: st.sel.upstream }
+            // Up and down keep to the column the caret started from.
+            const column: f64? = if (m == Up || m == Down) && st.column != None { st.column } else { None }
+            const moved = if v.placeholder { text.Selection {} } else { v.layout.move_selection(shown, m, extend: k.shift, x: column) }
+            if (m == Up || m == Down) && !v.placeholder {
+                if st.column == None {
+                    st.column = v.layout.caret(shown.focus, shown.upstream).x
+                }
+            } else {
+                st.column = None
+            }
+            st.sel = text.Selection { anchor: value_offset(f, st, moved.anchor), focus: value_offset(f, st, moved.focus), upstream: moved.upstream }
+            st.group = None
+            self.fields[f.path.copy()] = st
+            return true
+        }
+        const command = k.cmd || k.ctrl
+        if command && k.key == "a" {
+            st.sel = text.Selection { anchor: 0, focus: f.text.len, upstream: true }
+            st.group = None
+            self.fields[f.path.copy()] = st
+            return true
+        }
+        if command && (k.key == "z" || k.key == "y") {
+            if editable {
+                self.undo_field(f, k.key == "y" || k.shift)
+            }
+            return true
+        }
+        if command && (k.key == "c" || k.key == "x") {
+            if !st.sel.is_empty() && f.style.field != Password {
+                self.clipboard.write_text(f.text[st.sel.start()..st.sel.end()])
+                if k.key == "x" && editable {
+                    self.apply_edit(f, text.replace(f.text, st.sel, ""), Other)
+                }
+            }
+            return true
+        }
+        if command && k.key == "v" {
+            if editable {
+                const got = self.clipboard.read_text() ?? ""
+                // One line in a text field: line breaks pasted become spaces.
+                const pasted = if area { got.replace("\r\n", "\n").replace("\r", "\n") } else { got.replace("\r\n", " ").replace("\n", " ").replace("\r", " ") }
+                self.apply_edit(f, text.replace(f.text, st.sel, pasted), Other)
+            }
+            return true
+        }
+        if k.key == "backspace" && editable {
+            if k.cmd && st.sel.is_empty() {
+                self.apply_edit(f, text.replace(f.text, text.Selection { anchor: 0, focus: st.sel.focus }, ""), Other)
+            } else {
+                self.apply_edit(f, text.delete_backward(f.text, st.sel, word: word), Deleting)
+            }
+            return true
+        }
+        if k.key == "delete" && editable {
+            self.apply_edit(f, text.delete_forward(f.text, st.sel, word: word), Deleting)
+            return true
+        }
+        if area && k.key == "enter" && !command && editable {
+            self.apply_edit(f, text.replace(f.text, st.sel, "\n"), Typing)
+            return true
+        }
+        if k.key == "escape" && st.composing.len > 0 {
+            st.composing = ""
+            self.fields[f.path.copy()] = st
+            return true
+        }
+        return false
+    }
+
+    /// Text typed into the focused field, put in place of what is selected.
+    fn insert_text(mut self, f: Node, s: str, kind: EditKind) {
+        const st = self.field_state(f)
+        self.apply_edit(f, text.replace(f.text, st.sel, s), kind)
     }
 
     // ---- Input from the platform.
 
     /// The node under a point: in the topmost layer that holds it, the deepest one that
-    /// takes input.
+    /// takes input. Behind a dialog nothing does.
     fn hit(self, x: f64, y: f64): String {
         var i = self.layers.len - 1
         while i >= 0 {
             var trail: List<i64> = []
             if find_path(self.tree, self.layers[i], mut trail) {
-                const pop = node_at(self.tree, trail, 0)
-                if pop.frame.contains(x, y) {
-                    return hit_in(pop, x, y) ?? pop.path.copy()
+                const layer = node_at(self.tree, trail, 0)
+                if layer.frame.contains(x, y) {
+                    return hit_in(layer, x, y) ?? layer.path.copy()
+                }
+                if layer.kind == Dialog {
+                    return layer.path.copy()
                 }
             }
             i -= 1
@@ -1491,36 +2796,127 @@ struct Runtime {
         self.pointer_x = x
         self.pointer_y = y
         self.hover = self.hit(x, y)
+        // Dragging in a text field selects; dragging a slider's thumb sets its value.
+        if self.dragging.len > 0 {
+            if const f = find(self.tree, self.dragging) {
+                var st = self.field_state(f)
+                const at = self.field_hit(f, x, y)
+                st.sel = text.Selection { anchor: st.sel.anchor, focus: at.offset, upstream: at.upstream }
+                self.fields[f.path.copy()] = st
+            }
+        }
+        if self.sliding.len > 0 {
+            if const s = find(self.tree, self.sliding) {
+                self.slide_to(s, x)
+            }
+        }
+        hover_menus(mut self)
+        hover_tooltip(mut self)
     }
 
-    fn pointer_down(mut self, x: f64, y: f64) {
+    /// The pointer pressed: with `shift`, as the `count`th click of a quick series (2 for a
+    /// double click), and with the secondary button when `secondary`.
+    fn pointer_down(mut self, x: f64, y: f64, shift: bool = false, count: i64 = 1, secondary: bool = false) {
         self.pointer_move(x, y)
-        // A click outside the topmost popover dismisses it, and goes no further.
-        if self.layers.len > 0 {
-            const top = self.layers[self.layers.len - 1].copy()
-            if !under(self.hover, top) {
-                if const n = find(self.tree, top) {
-                    self.run_action(n.owner, n.click)
+        self.focus_visible = false
+        hide_tooltip(mut self)
+        // A click outside the open menus closes them, and goes no further.
+        if self.menus.len > 0 && !in_menus(self, self.hover) {
+            close_menus(mut self)
+            self.pressed = ""
+            return
+        }
+        // A click outside the topmost popover or dialog dismisses it, and goes no further.
+        if const top = top_modal(self) {
+            if const n = find(self.tree, top) {
+                if !n.frame.contains(x, y) && !in_menus(self, self.hover) {
+                    if n.style.dismissable {
+                        self.run_action(n.owner, n.click)
+                    }
+                    self.pressed = ""
+                    return
                 }
-                self.pressed = ""
-                return
             }
+        }
+        if secondary {
+            open_context_menu(mut self, x, y)
+            self.pressed = ""
+            return
         }
         self.pressed = self.hover.copy()
         const target = self.hover.copy()
-        self.set_focus(focusable_at(self.tree, target))
+        if target.len == 0 || !in_menus(self, target) {
+            self.set_focus(focusable_at(self.tree, target))
+        }
+        self.scroll_target = scroll_at(self.tree, x, y) ?? ""
+        const f = find(self.tree, self.focus) ?? return
+        if self.focus != target {
+            return
+        }
+        if f.kind == Slider && !f.style.disabled {
+            self.sliding = f.path.copy()
+            self.slide_to(f, x)
+            return
+        }
+        // In a text field: a click places the caret, shift-click extends the selection, a
+        // double click selects a word and a triple click the line (in a text area, the
+        // paragraph) or everything; dragging selects.
+        if f.kind != TextField && f.kind != TextArea {
+            return
+        }
+        var st = self.field_state(f)
+        const at = self.field_hit(f, x, y)
+        if count >= 3 && f.kind == TextArea {
+            st.sel = paragraph_selection(f.text, at.offset)
+        } else if count >= 3 || (count == 2 && f.style.field == Password) {
+            st.sel = text.Selection { anchor: 0, focus: f.text.len, upstream: true }
+        } else if count == 2 {
+            st.sel = text.word_selection(f.text, at.offset)
+        } else if shift {
+            st.sel = text.Selection { anchor: st.sel.anchor, focus: at.offset, upstream: at.upstream }
+        } else {
+            st.sel = text.Selection { anchor: at.offset, focus: at.offset, upstream: at.upstream }
+        }
+        st.composing = ""
+        st.group = None
+        st.column = None
+        self.fields[f.path.copy()] = st
+        if count == 1 {
+            self.dragging = f.path.copy()
+        }
     }
 
     fn pointer_up(mut self, x: f64, y: f64) {
         self.pointer_move(x, y)
+        self.dragging = ""
+        self.sliding = ""
         const pressed = swap_out(mut self.pressed, "")
         if pressed.len == 0 || pressed != self.hover {
             return
         }
-        if const n = find(self.tree, pressed) {
-            if !n.style.disabled && n.click >= 0 && n.kind != Popover {
-                self.run_action(n.owner, n.click)
+        const n = find(self.tree, pressed) ?? return
+        if n.style.disabled {
+            return
+        }
+        match n.kind {
+            MenuButton | Select => toggle_menu(mut self, n.path, n.owner)
+            MenuItem => choose_item(mut self, n)
+            Popover | Dialog | Slider => {}
+            _ => {
+                if n.click >= 0 {
+                    self.run_action(n.owner, n.click)
+                }
             }
+        }
+    }
+
+    /// A slider's value at a point of its track, given to its handler.
+    fn slide_to(mut self, s: Node, x: f64) {
+        const track = slider_track(s)
+        const t = if track.width <= 0 { 0.0 } else { math.max(0.0, math.min(1.0, (x - track.x) / track.width)) }
+        const v = snap_value(s.style, s.style.min + t * (s.style.max - s.style.min))
+        if v != s.style.value {
+            self.run_value(s.owner, s.value_slot, v)
         }
     }
 
@@ -1529,6 +2925,15 @@ struct Runtime {
             return
         }
         const was = swap_out(mut self.focus, path.copy())
+        if const f = find(self.tree, path) {
+            if f.kind == TextField || f.kind == TextArea {
+                var st = self.field_state(f)
+                st.sel = text.Selection.at(f.text.len)
+                st.composing = ""
+                st.group = None
+                self.fields[f.path.copy()] = st
+            }
+        }
         if was.len > 0 {
             if const n = find(self.tree, was) {
                 if n.blur >= 0 {
@@ -1540,56 +2945,20 @@ struct Runtime {
 
     /// A key, written as a chord: `"enter"`, `"up"`, `"cmd-k"`, `"shift-tab"`.
     fn key(mut self, chord: str) {
-        // Bindings first, from the focused element out to the window; with nothing focused,
-        // the window's own.
-        const window = if self.tree.children.len > 0 { self.tree.children[0].path.copy() } else { self.tree.path.copy() }
-        var at = if self.focus.len > 0 { self.focus.copy() } else { window }
-        var trail: List<i64> = []
-        if find_path(self.tree, at, mut trail) {
-            var depth = trail.len
-            while depth >= 0 {
-                const n = node_at(self.tree, trail[0..depth], 0)
-                for k in n.keys {
-                    if k.chord == chord {
-                        const owner = n.owner.copy()
-                        const action = k.action
-                        self.run_action(owner, action)
-                        return
-                    }
-                }
-                depth -= 1
-            }
-        }
-        if chord == "tab" || chord == "shift-tab" {
-            self.move_focus(chord == "tab")
-            return
-        }
-        const f = find(self.tree, self.focus) ?? return
-        match f.kind {
-            TextField => {
-                if chord == "enter" && f.submit >= 0 {
-                    self.run_action(f.owner, f.submit)
-                } else if chord == "backspace" && f.text.len > 0 && f.change >= 0 {
-                    const chars: List<char> = f.text.chars().to_list()
-                    var text: String = ""
-                    for i in 0..chars.len - 1 {
-                        text.push_char(chars[i])
-                    }
-                    self.run_edit(f.owner, f.change, text)
-                }
-            }
-            Button | IconButton | Checkbox | Switch | Pressable => {
-                if (chord == "enter" || chord == "space") && f.click >= 0 && !f.style.disabled {
-                    self.run_action(f.owner, f.click)
-                }
-            }
-            _ => {}
-        }
+        route_key(mut self, chord)
     }
 
+    /// Moves the focus to the next element that takes it, or the one before, in the order
+    /// they are in the view; inside the topmost popover or dialog while one is open.
     fn move_focus(mut self, forward: bool) {
         var all: List<String> = []
-        focusables(self.tree, mut all)
+        if const top = top_modal(self) {
+            if const layer = find(self.tree, top) {
+                focusables(layer, mut all)
+            }
+        } else {
+            focusables_outside_layers(self.tree, mut all)
+        }
         if all.len == 0 {
             return
         }
@@ -1601,6 +2970,8 @@ struct Runtime {
         }
         const next = if forward { (i + 1) % all.len } else if i <= 0 { all.len - 1 } else { i - 1 }
         self.set_focus(all[next])
+        self.focus_visible = true
+        self.reveal = true
     }
 
     /// Text typed into the focused field, as if it were typed after what it shows. A line
@@ -1613,12 +2984,40 @@ struct Runtime {
                 continue
             }
             const f = find(self.tree, self.focus) ?? return
-            if f.kind != TextField || f.change < 0 || f.style.disabled {
+            if (f.kind != TextField && f.kind != TextArea) || f.change < 0 || f.style.disabled {
                 return
             }
-            var t = f.text.copy()
-            t.push_char(c)
-            self.run_edit(f.owner, f.change, t)
+            var piece: String = ""
+            piece.push_char(c)
+            self.insert_text(f, piece, Typing)
+            self.rebuild()
+        }
+    }
+
+    /// Text an input method is composing in the focused field: shown at the caret, underlined,
+    /// and not yet part of the field's text. Empty ends the composition without a change.
+    fn compose(mut self, s: str) {
+        const f = find(self.tree, self.focus) ?? return
+        if f.kind != TextField && f.kind != TextArea {
+            return
+        }
+        var st = self.field_state(f)
+        st.composing = s.copy()
+        self.fields[f.path.copy()] = st
+    }
+
+    /// The input method's composition, typed into the field.
+    fn commit_composition(mut self) {
+        const f = find(self.tree, self.focus) ?? return
+        if f.kind != TextField && f.kind != TextArea {
+            return
+        }
+        var st = self.field_state(f)
+        const s = swap_out(mut st.composing, "")
+        st.group = None
+        self.fields[f.path.copy()] = st
+        if s.len > 0 && f.change >= 0 && !f.style.disabled {
+            self.insert_text(f, s, Other)
             self.rebuild()
         }
     }
@@ -1640,6 +3039,15 @@ struct Runtime {
         }
         const inst = self.instances[owner].copy()
         inst.edit(slot, text)
+        self.settle(owner)
+    }
+
+    fn run_value(mut self, owner: str, slot: i64, value: f64) {
+        if slot < 0 || !self.instances.contains(owner) {
+            return
+        }
+        const inst = self.instances[owner].copy()
+        inst.set_value(slot, value)
         self.settle(owner)
     }
 
@@ -1670,7 +3078,7 @@ struct Runtime {
     }
 
     /// Gives the effect with `key` its result, from where `value` points (a `T?`, which it
-    /// leaves `None`), and runs its `then` handler.
+    /// leaves `None`), and runs its `then` handler. Its task, if it started, is cancelled.
     fn finish_effect(mut self, key: str, value: *void, size: i64) {
         var at = -1
         for i, e in self.effects_seen {
@@ -1686,24 +3094,87 @@ struct Runtime {
         if inst.effect_size(e.slot) != size {
             panic("the result given to the effect \"{key}\" is not of the type its task gives")
         }
+        self.running.retain((r) => !(r.path == e.path && r.key == e.key))
         inst.accept_effect(e.slot, value)
         self.finished.push((e.path.copy(), e.key.copy()))
         inst.apply_effect(e.slot)
         self.settle(e.owner)
     }
 
+    /// Moves the clock on by `ms`, a frame at a time: flings slow down, animations move,
+    /// tooltips wait out their delay, and each frame is laid out.
+    fn advance(mut self, ms: f64) {
+        var left = ms
+        while left > 0 {
+            const dt = math.min(left, FRAME_MS)
+            self.now += dt
+            left -= dt
+            tick_scrolls(mut self, dt)
+            tick_anims(mut self, dt)
+            tick_tooltip(mut self)
+            tick_sequence(mut self)
+            self.rebuild()
+        }
+    }
+
     /// The scene of the window as it is now.
-    fn paint(self): Scene {
+    fn paint(mut self): Scene {
         var scene = Scene {}
-        paint_node(self, self.tree, mut scene)
-        for p in self.layers {
-            if const n = find(self.tree, p) {
-                paint_layer(self, n, mut scene)
+        self.lit.clear()
+        // The tree is set aside while painting, which uses the typesetter and the atlases.
+        const tree = swap_out(mut self.tree, Node {})
+        paint_node(mut self, tree, mut scene)
+        const layers = self.layers.copy()
+        for p in layers {
+            if const n = find(tree, p) {
+                paint_layer(mut self, n, mut scene)
             }
         }
+        paint_ghosts(mut self, mut scene)
+        const extra = self.extra.copy()
+        for e in extra {
+            paint_layer(mut self, e, mut scene)
+        }
+        self.tree = tree
         return scene
     }
+
+    /// Opens the GPU the window is drawn with, a software renderer first (so that pixels are
+    /// the same on every machine), unless it is open.
+    fn open_renderer(mut self): Result<void> {
+        if self.renderer == None {
+            const device = gpu.open(software: true)?
+            const target = device.target(1, 1)?
+            self.renderer = Renderer { device: device, target: target }
+        }
+        return
+    }
+
+    /// The window as it is now, drawn with the GPU: its scene drawn into a target of its size
+    /// in device pixels, with the glyphs its atlases gained sent first.
+    fn render(mut self): Result<gpu.Image> {
+        self.open_renderer()?
+        const scene = self.paint()
+        const scale = self.texts.scale
+        const w = math.ceil(self.width * scale) as i64
+        const h = math.ceil(self.height * scale) as i64
+        var r = take(mut self.renderer)!
+        if r.target.width != w || r.target.height != h {
+            r.target = r.device.target(w, h)?
+        }
+        r.device.upload(mut self.glyphs.alpha)?
+        r.device.upload(mut self.glyphs.color)?
+        var frame = gpu.Frame.new(w, h)
+        draw(scene, mut frame, scale: scale)
+        self.rendered = r.device.render(mut frame, r.target)?
+        const image = r.device.read(r.target)?
+        self.renderer = r
+        return image
+    }
 }
+
+/// A frame of the test's clock, at 60 frames a second.
+const FRAME_MS: f64 = 16.666666666666668
 
 fn unmount(own m: Mounted): Box<any Instance> {
     return m.inst
@@ -1775,12 +3246,12 @@ fn put(mut n: Node, trail: [i64], at: i64, own with: Node) {
 }
 
 /// Places the popover at `trail`, whose layout tree has its root at `x`, `y` in the window.
-fn place_at(boxes: Boxes, mut n: Node, trail: [i64], at: i64, x: f64, y: f64) {
+fn place_at(boxes: Boxes, mut n: Node, trail: [i64], at: i64, x: f64, y: f64, scroll: Map<String, f64>) {
     if at >= trail.len {
-        boxes.place(mut n, x, y)
+        boxes.place(mut n, x, y, scroll)
         return
     }
-    place_at(boxes, mut n.children[trail[at]], trail, at + 1, x, y)
+    place_at(boxes, mut n.children[trail[at]], trail, at + 1, x, y, scroll)
 }
 
 fn find(n: Node, path: str): Node? {
@@ -1805,7 +3276,11 @@ fn has_node(n: Node, path: str): bool {
 }
 
 fn takes_input(n: Node): bool {
-    return (n.click >= 0 && n.kind != Popover) || n.kind == TextField
+    return match n.kind {
+        TextField | TextArea | Slider | Select | MenuButton | MenuItem => true
+        Popover | Dialog | Menu | Tooltip => false
+        _ => n.click >= 0
+    }
 }
 
 fn hit_in(n: Node, x: f64, y: f64): String? {
@@ -1815,7 +3290,7 @@ fn hit_in(n: Node, x: f64, y: f64): String? {
     var i = n.children.len - 1
     while i >= 0 {
         const c = n.children[i]
-        if c.kind != Popover {
+        if !is_layer(c.kind) {
             if const p = hit_in(c, x, y) {
                 return p
             }
@@ -1846,7 +3321,7 @@ fn focusable_at(n: Node, path: str): String {
 }
 
 fn autofocus_paths(n: Node, mut out: List<String>) {
-    if n.style.autofocus && focusable(n) {
+    if (n.style.autofocus || n.style.focus_when) && focusable(n) {
         out.push(n.path.copy())
     }
     for c in n.children {
@@ -1854,8 +3329,17 @@ fn autofocus_paths(n: Node, mut out: List<String>) {
     }
 }
 
+/// Whether an element takes the focus, by Tab or a click: controls, and elements with a click
+/// handler, except layers and menus' items, which the menu's keys move between.
 fn focusable(n: Node): bool {
-    return !n.style.disabled && (n.kind == TextField || (n.click >= 0 && n.kind != Popover))
+    if n.style.disabled {
+        return false
+    }
+    return match n.kind {
+        TextField | TextArea | Slider | Select | MenuButton => true
+        Popover | Dialog | Menu | MenuItem | Tooltip => false
+        _ => n.click >= 0
+    }
 }
 
 fn focusables(n: Node, mut out: List<String>) {
@@ -1867,28 +3351,272 @@ fn focusables(n: Node, mut out: List<String>) {
     }
 }
 
-fn paint_layer(rt: Runtime, n: Node, mut scene: Scene) {
-    const r = n.frame
-    scene.commands.push(Shadow(r, n.style.radius, 24, rt.theme.shadow))
-    if n.style.blur > 0 {
-        scene.commands.push(Backdrop(r, n.style.radius, n.style.blur))
+/// A layer: a dialog over a scrim that dims the window, each on a shadow, popovers on a
+/// blurred backdrop, and what each holds inside its rounded corners.
+fn paint_layer(mut rt: Runtime, n: Node, mut scene: Scene) {
+    // A layer coming in or going out (`.transition`) moves and fades whole: its scrim, shadow
+    // and surface with what it holds.
+    if rt.anims.len > 0 {
+        if const moved = animated_node(rt, n) {
+            const (m, opacity) = moved
+            paint_layer_at(mut rt, m, opacity, mut scene)
+            return
+        }
     }
-    paint_node(rt, n, mut scene)
+    paint_layer_at(mut rt, n, 1, mut scene)
 }
 
-fn text_color(rt: Runtime, n: Node, otherwise: Rgba): Rgba {
+fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
+    if opacity <= 0.001 {
+        return
+    }
+    const t = rt.theme.copy()
+    const r = n.frame
+    const radius = corner(t, n.style.radius)
+    const faded = opacity < 1
+    if faded {
+        scene.commands.push(Layer(None, 0, opacity))
+    }
+    if n.kind == Dialog {
+        scene.commands.push(Quad(Rect { x: 0, y: 0, width: rt.width, height: rt.height }, t.scrim, None, 0, 0))
+    }
+    if n.kind == Tooltip {
+        scene.commands.push(Shadow(r, radius, 8, t.shadow))
+    } else {
+        scene.commands.push(Shadow(r, radius, 24, t.shadow))
+    }
+    // A layer being faded is drawn apart from what is behind it, which it cannot blur.
+    if n.style.blur > 0 && !faded {
+        scene.commands.push(Backdrop(r, radius, n.style.blur))
+    }
+    scene.commands.push(Layer(Some(r), radius, 1))
+    paint_plain(mut rt, n, mut scene)
+    scene.commands.push(EndLayer)
+    if faded {
+        scene.commands.push(EndLayer)
+    }
+}
+
+fn text_color(t: Theme, n: Node, otherwise: Rgba): Rgba {
     if const c = n.style.color {
-        return resolve(rt.theme, c)
+        return resolve(t, c)
     }
     return otherwise
 }
 
-fn paint_node(rt: Runtime, n: Node, mut scene: Scene) {
-    const t = rt.theme
+/// A position rounded to the pixel grid.
+fn snap(v: f64): f64 {
+    return math.round(v)
+}
+
+/// The commands that draw a laid-out text with its top left at `x`, `y`: for each line, one
+/// `Glyphs` for each stretch of runs in one span, each glyph with its sprite in the window's
+/// atlases, then the lines under and through spans. `n` is the element, whose spans give the
+/// colours; `color` is the colour of text with none.
+fn paint_text(mut rt: Runtime, n: Node, l: text.Layout, x: f64, y: f64, clip: Rect?, color: Rgba, mut scene: Scene) {
+    const p = set_up_text(mut rt, l, x, y)
+    emit_text(rt.theme, n, p, x, y, clip, color, mut scene)
+}
+
+/// A text ready to draw, where it is drawn: its glyphs' sprites, and the lines through it,
+/// placed from its top left. Kept for each text element from one frame to the next, so that
+/// text that did not change is drawn again with no lookups.
+struct Painted {
+    /// What it was made for: a width, a scale, the fraction of a device pixel its top left
+    /// falls on, and the atlases as they were.
+    width: f64 = 0
+    scale: f64 = 1
+    fraction_x: f64 = 0
+    fraction_y: f64 = 0
+    alpha: i64 = 0
+    color: i64 = 0
+    groups: List<Group> = []
+    lines: List<text.Decoration> = []
+}
+
+/// The glyphs of a stretch of a line in one span: `rect` and `baseline` from the text's top
+/// left, and its sprites from the device pixel that holds it.
+struct Group {
+    rect: Rect
+    baseline: f64
+    span: i64
+    size: f64
+    shown: String
+    sprites: List<GlyphSprite>
+}
+
+/// The sprites of a laid-out text with its top left at `x`, `y`, grouped by line and span.
+fn set_up_text(mut rt: Runtime, l: text.Layout, x: f64, y: f64): Painted {
+    const scale = rt.texts.scale
+    const ox = math.floor(x * scale) as i64
+    const oy = math.floor(y * scale) as i64
+    var out = Painted { scale: scale, fraction_x: x * scale - ox as f64, fraction_y: y * scale - oy as f64 }
+    for line in l.lines {
+        var i = 0
+        while i < line.runs.len {
+            var j = i
+            while j + 1 < line.runs.len && line.runs[j + 1].span == line.runs[i].span {
+                j += 1
+            }
+            var shown: String = ""
+            var sprites: List<GlyphSprite> = []
+            var width = 0.0
+            for k in i..j + 1 {
+                const run = line.runs[k]
+                width += run.width
+                if run.ellipsis {
+                    shown.push("…")
+                } else {
+                    shown.push(l.text[run.start..run.end])
+                }
+                for g in run.glyphs {
+                    const dx = (x + g.x) * scale
+                    const sprite = rt.glyphs.sprite(rt.texts.setter.fonts.get(run.font), g.id, run.size, scale, dx)
+                    if const sp = sprite {
+                        if sp.tile.width > 0 {
+                            const whole = font.subpixel(dx).0
+                            const baseline = math.round((y + g.y) * scale) as i64
+                            sprites.push(GlyphSprite { font: run.font_id, glyph: g.id, x: whole + sp.left - ox, y: baseline - sp.top - oy, tile: sp.tile, color: sp.color })
+                        }
+                    }
+                }
+            }
+            const first = line.runs[i]
+            out.groups.push(Group { rect: Rect { x: first.x, y: line.top, width: width, height: line.height }, baseline: line.baseline, span: first.span, size: first.size, shown: shown, sprites: sprites })
+            i = j + 1
+        }
+    }
+    out.lines = l.decorations()
+    out.alpha = rt.glyphs.alpha.generation
+    out.color = rt.glyphs.color.generation
+    return out
+}
+
+/// The commands of a text set up to draw, with its top left at `x`, `y`.
+fn emit_text(theme: Theme, n: Node, p: Painted, x: f64, y: f64, clip: Rect?, color: Rgba, mut scene: Scene) {
+    // The whole device pixels the sprites move by: the fraction was the same when they were
+    // placed.
+    const ox = math.floor(x * p.scale) as i64
+    const oy = math.floor(y * p.scale) as i64
+    for g in p.groups {
+        var sprites = List<GlyphSprite>.with_capacity(g.sprites.len)
+        for sp in g.sprites {
+            var moved = sp
+            moved.x += ox
+            moved.y += oy
+            sprites.push(moved)
+        }
+        const rect = Rect { x: x + g.rect.x, y: y + g.rect.y, width: g.rect.width, height: g.rect.height }
+        scene.commands.push(Glyphs(rect, y + g.baseline, span_color(theme, n, g.span, color), g.size, g.shown.copy(), sprites, clip))
+    }
+    for d in p.lines {
+        const rect = Rect { x: x + d.rect.x, y: y + d.rect.y, width: d.rect.width, height: d.rect.height }
+        scene.commands.push(Underline(rect, span_color(theme, n, d.span, color)))
+    }
+}
+
+/// A rectangle cut to the part inside another.
+fn clip_rect(a: Rect, to: Rect): Rect? {
+    const x0 = math.max(a.x, to.x)
+    const y0 = math.max(a.y, to.y)
+    const x1 = math.min(a.x + a.width, to.x + to.width)
+    const y1 = math.min(a.y + a.height, to.y + to.height)
+    if x1 <= x0 || y1 <= y0 {
+        return None
+    }
+    return Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
+    // An element moving under `.animated` or `.transition` is drawn where its springs are.
+    if rt.anims.len > 0 {
+        if const moved = animated_node(rt, n) {
+            const (m, opacity) = moved
+            if opacity <= 0.001 {
+                return
+            }
+            const faded = opacity < 1
+            if faded {
+                scene.commands.push(Layer(None, 0, opacity))
+            }
+            paint_plain(mut rt, m, mut scene)
+            if faded {
+                scene.commands.push(EndLayer)
+            }
+            return
+        }
+    }
+    paint_plain(mut rt, n, mut scene)
+}
+
+/// The corners a radius stands for: -1 is the theme's, for controls, and -2 its large one,
+/// for layers.
+fn corner(t: Theme, r: f64): f64 {
+    if r == -1 {
+        return t.radius
+    }
+    if r == -2 {
+        return t.radius_large
+    }
+    return r
+}
+
+/// The ring around the element with the keyboard's focus, outside its edge.
+fn focus_ring(t: Theme, r: Rect, radius: f64, mut scene: Scene) {
+    scene.commands.push(Quad(Rect { x: r.x - 2, y: r.y - 2, width: r.width + 4, height: r.height + 4 }, None, t.ring, 2, radius + 2))
+}
+
+/// A button's fill, label colour and edge, by its style.
+fn button_colors(t: Theme, style: ButtonStyle): (Rgba?, Rgba, Rgba?) {
+    const none: Rgba? = None
+    return match style {
+        Primary => (Some(t.primary), t.on_primary, none)
+        Danger => (Some(t.danger), t.on_danger, none)
+        Ghost => (none, t.foreground, none)
+        Outline => (none, t.foreground, Some(t.input_border))
+        Secondary => (Some(t.surface), t.foreground, Some(t.border))
+    }
+}
+
+/// A label, an icon before it, and a chevron after it, centred in a button.
+fn paint_button_content(mut rt: Runtime, n: Node, color: Rgba, chevron: bool, mut scene: Scene) {
     const r = n.frame
+    const l = rt.texts.line(n.text, 14, 400)
+    var w = l.width
+    const icon = n.style.symbol != None
+    if icon {
+        w += if n.text.len > 0 { 22.0 } else { 16.0 }
+    }
+    if chevron {
+        w += 18
+    }
+    var x = snap(r.x + (r.width - w) / 2)
+    if const symbol = n.style.symbol {
+        paint_icon(mut rt, symbol, Rect { x: x, y: snap(r.y + (r.height - 16) / 2), width: 16, height: 16 }, color, 2, mut scene)
+        x += if n.text.len > 0 { 22.0 } else { 16.0 }
+    }
+    if n.text.len > 0 {
+        paint_text(mut rt, n, l, x, snap(r.y + (r.height - l.height) / 2), None, color, mut scene)
+    }
+    if chevron {
+        paint_icon(mut rt, ChevronDown, Rect { x: x + l.width + 6, y: snap(r.y + (r.height - 12) / 2), width: 12, height: 12 }, color, 2, mut scene)
+    }
+}
+
+/// An element as it is laid out: its own look, then its children; layers are drawn after.
+fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
+    // An element with an opacity is drawn as one image, laid on what is below.
+    const faded = n.style.opacity < 1
+    if faded {
+        scene.commands.push(Layer(None, 0, n.style.opacity))
+    }
+    const t = rt.theme.copy()
+    const r = n.frame
+    const radius = corner(t, n.style.radius)
     const hovered = rt.hover == n.path && !n.style.disabled
     const pressed = rt.pressed == n.path && hovered
     const focused = rt.focus == n.path
+    const ring = focused && rt.focus_visible
     const fill = if const b = n.style.background { Some(resolve(t, b)) } else { None }
     const border = if const b = n.style.border { Some(resolve(t, b)) } else { None }
     match n.kind {
@@ -1896,127 +3624,425 @@ fn paint_node(rt: Runtime, n: Node, mut scene: Scene) {
             const bg = if const b = n.style.background { resolve(t, b) } else { t.background }
             scene.commands.push(Quad(r, bg, None, 0, 0))
         }
-        Text => {
+        Text | RichText => {
             if fill != None || border != None {
-                scene.commands.push(Quad(r, fill, border, 1, n.style.radius))
+                scene.commands.push(Quad(r, fill, border, 1, radius))
             }
-            const size = font_size(n)
-            const ts = text_size(n.text, size)
-            const at = Rect { x: r.x + n.style.padding_left, y: r.y + n.style.padding_top, width: ts.width, height: ts.height }
-            scene.commands.push(Glyphs(at, text_color(rt, n, t.foreground), size, n.text.copy()))
+            // Laid out in the width its box has inside its padding, as it was measured.
+            const id = rt.boxes.ids.get(n.path) ?? -1
+            if id >= 0 && rt.texts.specs.contains(id) {
+                const inner = r.width - n.style.padding_left - n.style.padding_right
+                const x = r.x + n.style.padding_left
+                const y = r.y + n.style.padding_top
+                // Set up again only when its text, its width, where it falls within a pixel or
+                // the atlases changed.
+                var fresh = true
+                if const p = rt.texts.painted.get(id) {
+                    const s = p.scale
+                    fresh = p.width != inner || p.fraction_x != x * s - math.floor(x * s) || p.fraction_y != y * s - math.floor(y * s) || p.alpha != rt.glyphs.alpha.generation || p.color != rt.glyphs.color.generation || s != rt.texts.scale
+                }
+                if fresh {
+                    const l = rt.texts.set(id, inner)
+                    var p = set_up_text(mut rt, l, x, y)
+                    p.width = inner
+                    rt.texts.painted[id] = p
+                }
+                emit_text(t, n, rt.texts.painted[id], x, y, None, t.foreground, mut scene)
+            } else {
+                // A text no longer laid out, as a view leaving under a transition is: set
+                // again for this frame.
+                const inner = r.width - n.style.padding_left - n.style.padding_right
+                const x = r.x + n.style.padding_left
+                const y = r.y + n.style.padding_top
+                const spec = text_spec(n, rt.texts.scale)
+                var options = spec.options.copy()
+                options.width = inner
+                const l = rt.texts.setter.layout_rich(spec.text, spec.spans, options)
+                const p = set_up_text(mut rt, l, x, y)
+                emit_text(t, n, p, x, y, None, t.foreground, mut scene)
+            }
         }
-        Button => {
-            const none: Rgba? = None
-            const (bg, fg, edge) = match n.style.button {
-                Primary => (Some(t.primary), t.on_primary, none)
-                Danger => (Some(t.danger), t.on_primary, none)
-                Ghost => (none, t.foreground, none)
-                Outline => (none, t.foreground, Some(t.border))
-                Secondary => (Some(t.surface), t.foreground, Some(t.border))
+        Button | MenuButton => {
+            const (bg, fg, edge) = button_colors(t, n.style.button)
+            // A disabled button is drawn at half strength.
+            const k = if n.style.disabled { 0.5 } else { 1.0 }
+            var face = either(fill, bg)
+            if const f = face {
+                face = mix(f, k)
             }
-            const edge2 = if focused { Some(t.accent) } else { either(border, edge) }
-            scene.commands.push(Quad(r, either(fill, bg), edge2, if focused { 2.0 } else { 1.0 }, n.style.radius))
-            overlay(rt, n, hovered, pressed, mut scene)
-            const ts = text_size(n.text, 14)
-            const at = Rect { x: r.x + (r.width - ts.width) / 2, y: r.y + (r.height - ts.height) / 2, width: ts.width, height: ts.height }
-            const color = if n.style.disabled { t.muted } else { fg }
-            scene.commands.push(Glyphs(at, color, 14, n.text.copy()))
+            scene.commands.push(Quad(r, face, either(border, edge), 1, radius))
+            overlay(t, n, hovered || (n.kind == MenuButton && menu_open(rt, n.path)), pressed, mut scene)
+            paint_button_content(mut rt, n, mix(fg, k), n.kind == MenuButton, mut scene)
+            if ring {
+                focus_ring(t, r, radius, mut scene)
+            }
         }
         IconButton => {
-            const edge = if focused { Some(t.accent) } else { border }
-            if fill != None || edge != None {
-                scene.commands.push(Quad(r, fill, edge, if focused { 2.0 } else { 1.0 }, n.style.radius))
+            if fill != None || border != None {
+                scene.commands.push(Quad(r, fill, border, 1, radius))
             }
-            overlay(rt, n, hovered, pressed, mut scene)
+            overlay(t, n, hovered, pressed, mut scene)
             const s = Rect { x: r.x + (r.width - 16) / 2, y: r.y + (r.height - 16) / 2, width: 16, height: 16 }
-            scene.commands.push(Glyphs(s, if n.style.disabled { t.muted } else { t.foreground }, 16, symbol_text(n.style.symbol)))
+            if const symbol = n.style.symbol {
+                paint_icon(mut rt, symbol, s, if n.style.disabled { t.muted } else { t.foreground }, 2, mut scene)
+            }
+            if ring {
+                focus_ring(t, r, radius, mut scene)
+            }
         }
-        Icon => scene.commands.push(Glyphs(r, text_color(rt, n, t.foreground), r.height, symbol_text(n.style.symbol)))
-        Checkbox | Switch => {
+        Icon => {
+            if const symbol = n.style.symbol {
+                paint_icon(mut rt, symbol, r, text_color(t, n, t.foreground), 2, mut scene)
+            }
+        }
+        Checkbox | Switch | Radio => {
             const w = if n.kind == Switch { 28.0 } else { 16.0 }
             const b = Rect { x: r.x, y: r.y + (r.height - 16) / 2, width: w, height: 16 }
             const on = n.style.checked
-            const bg = if on { t.accent } else { t.surface }
-            const edge = if focused { t.accent } else { t.border }
-            scene.commands.push(Quad(b, bg, edge, if focused { 2.0 } else { 1.0 }, if n.kind == Switch { 8.0 } else { 4.0 }))
-            overlay(rt, Node { frame: b, style: Style { radius: 4 } }, hovered, pressed, mut scene)
+            const round = if n.kind == Checkbox { 4.0 } else { 8.0 }
+            if n.kind == Radio {
+                scene.commands.push(Quad(b, t.elevated, if on { t.accent } else { t.input_border }, if on { 5.0 } else { 1.0 }, round))
+            } else {
+                scene.commands.push(Quad(b, if on { t.accent } else { t.surface }, if on { None } else { Some(t.input_border) }, 1, round))
+            }
+            overlay(t, Node { frame: b, style: Style { radius: round } }, hovered, pressed, mut scene)
             if n.kind == Switch {
                 const knob = Rect { x: if on { b.x + 14 } else { b.x + 2 }, y: b.y + 2, width: 12, height: 12 }
-                scene.commands.push(Quad(knob, t.elevated, None, 0, 6))
-            } else if on {
-                scene.commands.push(Glyphs(Rect { x: b.x + 2, y: b.y + 1, width: 12, height: 14 }, t.on_primary, 12, "✓"))
+                scene.commands.push(Quad(knob, if on { t.on_primary } else { t.elevated }, if on { None } else { Some(t.input_border) }, 1, 6))
+            } else if n.kind == Checkbox && on {
+                paint_icon(mut rt, Check, Rect { x: b.x + 2, y: b.y + 2, width: 12, height: 12 }, t.on_primary, 3, mut scene)
             }
-            const ts = text_size(n.text, 14)
-            const at = Rect { x: r.x + w + 8, y: r.y + (r.height - ts.height) / 2, width: ts.width, height: ts.height }
-            scene.commands.push(Glyphs(at, if n.style.disabled { t.muted } else { t.foreground }, 14, n.text.copy()))
+            if ring {
+                focus_ring(t, b, round, mut scene)
+            }
+            const l = rt.texts.line(n.text, 14, 400)
+            const color = if n.style.disabled { t.muted } else { t.foreground }
+            paint_text(mut rt, n, l, r.x + w + 8, snap(r.y + (r.height - l.height) / 2), None, color, mut scene)
         }
-        TextField => {
-            const edge = if focused { t.accent } else { border ?? t.border }
-            scene.commands.push(Quad(r, fill ?? t.elevated, edge, if focused { 2.0 } else { 1.0 }, n.style.radius))
-            const shown = if n.text.len > 0 { field_text(n) } else { n.label.copy() }
-            const ts = text_size(shown, 14)
-            const at = Rect { x: r.x + n.style.padding_left, y: r.y + (r.height - ts.height) / 2, width: ts.width, height: ts.height }
-            scene.commands.push(Glyphs(at, if n.text.len > 0 { t.foreground } else { t.muted }, 14, shown))
+        Slider => {
+            const track = slider_track(n)
+            const span = n.style.max - n.style.min
+            const k = if span <= 0 { 0.0 } else { math.max(0.0, math.min(1.0, (n.style.value - n.style.min) / span)) }
+            const x = snap(track.x + track.width * k)
+            const on = if n.style.disabled { t.muted } else { t.accent }
+            scene.commands.push(Quad(track, t.subtle, None, 0, 2))
+            if x > track.x {
+                scene.commands.push(Quad(Rect { x: track.x, y: track.y, width: x - track.x, height: track.height }, on, None, 0, 2))
+            }
+            const thumb = Rect { x: x - 8, y: snap(r.y + r.height / 2 - 8), width: 16, height: 16 }
+            scene.commands.push(Shadow(thumb, 8, 3, t.shadow))
+            scene.commands.push(Quad(thumb, t.elevated, t.input_border, 1, 8))
+            overlay(t, Node { frame: thumb, style: Style { radius: 8 } }, hovered || rt.sliding == n.path, pressed, mut scene)
+            if ring {
+                focus_ring(t, thumb, 8, mut scene)
+            }
+        }
+        Select => {
+            scene.commands.push(Quad(r, fill ?? t.elevated, border ?? t.input_border, 1, radius))
+            overlay(t, n, hovered || menu_open(rt, n.path), pressed, mut scene)
+            const l = rt.texts.line(n.text, 14, 400)
+            const color = if n.style.disabled || n.style.count < 0 { t.muted } else { t.foreground }
+            paint_text(mut rt, n, l, snap(r.x + n.style.padding_left), snap(r.y + (r.height - l.height) / 2), Some(Rect { x: r.x, y: r.y, width: math.max(0.0, r.width - 28), height: r.height }), color, mut scene)
+            paint_icon(mut rt, ChevronsUpDown, Rect { x: r.x + r.width - n.style.padding_right - 12, y: snap(r.y + (r.height - 12) / 2), width: 12, height: 12 }, t.muted, 2, mut scene)
+            if ring {
+                focus_ring(t, r, radius, mut scene)
+            }
+        }
+        TextField | TextArea => {
+            if n.style.bordered {
+                const edge = if focused { t.accent } else { border ?? t.input_border }
+                scene.commands.push(Quad(r, fill ?? t.elevated, edge, if focused { 2.0 } else { 1.0 }, radius))
+            } else if fill != None || border != None {
+                scene.commands.push(Quad(r, fill, border, 1, radius))
+            }
+            if const symbol = n.style.symbol {
+                const at = Rect { x: r.x + n.style.padding_left - FIELD_ICON - 8, y: snap(r.y + (r.height - FIELD_ICON) / 2), width: FIELD_ICON, height: FIELD_ICON }
+                paint_icon(mut rt, symbol, at, t.muted, 2, mut scene)
+            }
+            paint_field(mut rt, n, focused, mut scene)
         }
         Pressable => {
-            const bg = if n.style.selected { Some(mix(t.accent, 0.15)) } else { fill }
+            const bg = if n.style.selected { Some(t.selected) } else { fill }
             if bg != None || border != None {
-                scene.commands.push(Quad(r, bg, border, 1, n.style.radius))
+                scene.commands.push(Quad(r, bg, border, 1, radius))
             }
-            overlay(rt, n, hovered, pressed, mut scene)
+            overlay(t, n, hovered, pressed, mut scene)
+            if ring {
+                focus_ring(t, r, radius, mut scene)
+            }
         }
-        Spinner => scene.commands.push(Quad(r, None, t.accent, 2, r.width / 2))
+        MenuItem => {
+            const lit = rt.lit.contains(n.path) || menu_open(rt, n.path)
+            if lit && !n.style.disabled {
+                scene.commands.push(Quad(r, t.selected, None, 0, radius))
+            }
+            const color = if n.style.disabled { t.muted } else { t.foreground }
+            const x = r.x + n.style.padding_left
+            const icon = Rect { x: x, y: snap(r.y + (r.height - 16) / 2), width: 16, height: 16 }
+            if n.style.checked {
+                paint_icon(mut rt, Check, icon, color, 2, mut scene)
+            } else if const symbol = n.style.symbol {
+                paint_icon(mut rt, symbol, icon, color, 2, mut scene)
+            }
+            const l = rt.texts.line(n.text, 14, 400)
+            paint_text(mut rt, n, l, snap(x + n.style.inset), snap(r.y + (r.height - l.height) / 2), None, color, mut scene)
+            var end = r.x + r.width - n.style.padding_right
+            if n.has_menu {
+                paint_icon(mut rt, ChevronRight, Rect { x: end - 12, y: snap(r.y + (r.height - 12) / 2), width: 12, height: 12 }, t.muted, 2, mut scene)
+                end -= 20
+            }
+            if n.detail.len > 0 {
+                const d = rt.texts.line(n.detail, 12, 400)
+                paint_text(mut rt, n, d, snap(end - d.width), snap(r.y + (r.height - d.height) / 2), None, t.muted, mut scene)
+            }
+        }
+        Spinner => paint_icon(mut rt, LoaderCircle, r, t.accent, 2, mut scene)
         Divider => scene.commands.push(Quad(r, fill ?? t.border, None, 0, 0))
-        Popover => scene.commands.push(Quad(r, fill ?? t.popover, t.border, 1, n.style.radius))
+        Popover | Dialog => scene.commands.push(Quad(r, fill ?? t.popover, t.border, 1, radius))
+        Menu => {
+            scene.commands.push(Quad(r, fill ?? t.popover, t.border, 1, radius))
+            // Its item highlighted by the keys or the pointer: the tree is set aside while
+            // painting, so it is found here, among the items.
+            for m in rt.menus {
+                if "{m.owner}/menu" == n.path {
+                    var i = 0
+                    for c in n.children {
+                        if c.kind == MenuItem {
+                            if i == m.highlight {
+                                rt.lit.push(c.path.copy())
+                            }
+                            i += 1
+                        }
+                    }
+                }
+            }
+        }
+        Tooltip => scene.commands.push(Quad(r, t.tooltip, t.border, 1, radius))
         _ => {
             if fill != None || border != None {
-                scene.commands.push(Quad(r, fill, border, 1, n.style.radius))
+                scene.commands.push(Quad(r, fill, border, 1, radius))
             }
         }
     }
+    // A list and a scroll view show their content inside their box, and a thin scroll bar while
+    // there is more than they show.
+    const clips = n.kind == List || n.kind == Scroll
+    if clips {
+        scene.commands.push(Layer(Some(r), radius, 1))
+    }
     for c in n.children {
-        if c.kind != Popover {
-            paint_node(rt, c, mut scene)
+        if !is_layer(c.kind) {
+            paint_node(mut rt, c, mut scene)
+        }
+    }
+    if clips {
+        scene.commands.push(EndLayer)
+        if const thumb = scroll_thumb(rt, n) {
+            scene.commands.push(Quad(thumb, mix(t.muted, 0.5), None, 0, 2))
+        }
+    }
+    if faded {
+        scene.commands.push(EndLayer)
+    }
+}
+
+/// A text field's text, or its placeholder, inside its padding: the selection behind the
+/// text, the composition underlined, and the caret, while it has the focus. A text area's
+/// lines are wrapped at its width and scrolled up to keep the caret in view.
+fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
+    const t = rt.theme.copy()
+    const r = n.frame
+    const st = rt.field_state(n)
+    const v = rt.field_view(n)
+    const area = n.kind == TextArea
+    const s = n.style
+    const inner = if area { Rect { x: r.x + s.padding_left, y: r.y + s.padding_top, width: r.width - s.padding_left - s.padding_right, height: r.height - s.padding_top - s.padding_bottom } } else { Rect { x: r.x + s.padding_left, y: r.y, width: r.width - s.padding_left - s.padding_right, height: r.height } }
+    const clip: Rect? = if v.layout.width > inner.width || (area && (st.scroll > 0 || v.layout.height > inner.height)) { Some(inner) } else { None }
+    if v.placeholder {
+        paint_text(mut rt, n, v.layout, v.x, v.y, clip, t.muted, mut scene)
+    } else {
+        if focused && !st.sel.is_empty() {
+            for sr in v.layout.selection_rects(shown_offset(n, st, st.sel.start()), shown_offset(n, st, st.sel.end())) {
+                if const c = clip_rect(Rect { x: v.x + sr.x, y: v.y + sr.y, width: sr.width, height: sr.height }, inner) {
+                    scene.commands.push(Quad(c, t.selection, None, 0, 0))
+                }
+            }
+        }
+        paint_text(mut rt, n, v.layout, v.x, v.y, clip, if s.disabled { t.muted } else { t.foreground }, mut scene)
+        if st.composing.len > 0 {
+            // What an input method is composing is underlined, line by line.
+            const at = shown_offset(n, st, st.sel.start())
+            for sr in v.layout.selection_rects(at, at + st.composing.len) {
+                const line = v.layout.lines[v.layout.line_at(sr.y + sr.height / 2)]
+                if const c = clip_rect(Rect { x: v.x + sr.x, y: v.y + line.baseline + 2, width: sr.width, height: 1 }, inner) {
+                    scene.commands.push(Underline(c, t.foreground))
+                }
+            }
+        }
+    }
+    if focused && st.sel.is_empty() && !s.disabled {
+        const offset = if v.placeholder { 0 } else { shown_offset(n, st, st.sel.focus) + st.composing.len }
+        var c = v.layout.caret(offset, st.sel.upstream)
+        if v.placeholder {
+            c.x = if v.layout.lines[0].rtl { v.layout.width } else { 0.0 }
+            c.y = 0
+        }
+        const x = math.max(inner.x, math.min(snap(v.x + c.x), inner.x + inner.width - 1))
+        const caret = Rect { x: x, y: v.y + c.y, width: 1, height: c.height }
+        if const shown = clip_rect(caret, inner) {
+            scene.commands.push(Quad(if area { shown } else { caret }, t.accent, None, 0, 0))
         }
     }
 }
 
-/// What a text field shows: its text, or dots for a password.
-fn field_text(n: Node): String {
-    if n.style.field != Password {
-        return n.text.copy()
+/// A text field's text laid out as shown, and where its top left is.
+struct FieldView {
+    layout: shared text.Layout
+    x: f64
+    y: f64
+    placeholder: bool
+}
+
+/// What a text field shows: its text, or dots for a password, or its placeholder when it is
+/// empty.
+fn field_shown(n: Node): String {
+    if n.text.len == 0 {
+        return placeholder_of(n)
+    }
+    return field_text(n.text, n.style.field == Password)
+}
+
+fn field_text(s: str, password: bool): String {
+    if !password {
+        return s.copy()
     }
     var dots: String = ""
-    for _ in n.text.chars() {
+    for _ in s.chars() {
         dots.push("•")
     }
     return dots
 }
 
-fn overlay(rt: Runtime, n: Node, hovered: bool, pressed: bool, mut scene: Scene) {
+/// What a field shows while it is edited: its text, with what an input method is composing at
+/// the caret.
+fn field_shown_with(n: Node, st: FieldState): String {
+    const password = n.style.field == Password
+    if st.composing.len == 0 {
+        return field_text(n.text, password)
+    }
+    const at = char_floor(n.text, st.sel.start())
+    var out = field_text(n.text[0..at], password)
+    out.push(st.composing)
+    out.push(field_text(n.text[at..n.text.len], password))
+    return out
+}
+
+/// Where an offset of a field's text is in the text as shown: a password's dots are three bytes
+/// each, and the composition comes in at the caret.
+fn shown_offset(n: Node, st: FieldState, offset: i64): i64 {
+    const o = char_floor(n.text, offset)
+    var at = if n.style.field == Password { n.text[0..o].chars().count() * 3 } else { o }
+    if st.composing.len > 0 && o > char_floor(n.text, st.sel.start()) {
+        at += st.composing.len
+    }
+    return at
+}
+
+/// The offset in a field's text of an offset in the text as shown.
+fn value_offset(n: Node, st: FieldState, shown: i64): i64 {
+    var at = shown
+    if st.composing.len > 0 {
+        const c = shown_offset(n, FieldState {}, char_floor(n.text, st.sel.start()))
+        if at > c + st.composing.len {
+            at -= st.composing.len
+        } else if at > c {
+            at = c
+        }
+    }
+    if n.style.field != Password {
+        return char_floor(n.text, at)
+    }
+    var k = at / 3
+    var i = 0
+    while i < n.text.len && k > 0 {
+        i += 1
+        while i < n.text.len && (n.text[i] & 0xC0) == 0x80 {
+            i += 1
+        }
+        k -= 1
+    }
+    return i
+}
+
+/// The start of the character that holds byte `offset` of `s`, or its end.
+fn char_floor(s: str, offset: i64): i64 {
+    if offset >= s.len {
+        return s.len
+    }
+    var i = if offset < 0 { 0 } else { offset }
+    while i > 0 && (s[i] & 0xC0) == 0x80 {
+        i -= 1
+    }
+    return i
+}
+
+/// A chord as its modifiers and its key: `"shift-alt-left"`.
+struct Chord {
+    key: String = ""
+    shift: bool = false
+    alt: bool = false
+    ctrl: bool = false
+    cmd: bool = false
+}
+
+fn parse_chord(chord: str): Chord {
+    var c = Chord {}
+    var rest = chord
+    while const dash = rest.find("-") {
+        if dash == 0 || dash == rest.len - 1 {
+            break
+        }
+        const m = rest[0..dash]
+        if m == "shift" {
+            c.shift = true
+        } else if m == "alt" || m == "option" || m == "opt" {
+            c.alt = true
+        } else if m == "ctrl" || m == "control" {
+            c.ctrl = true
+        } else if m == "cmd" || m == "super" || m == "meta" {
+            c.cmd = true
+        } else {
+            break
+        }
+        rest = rest[dash + 1..rest.len]
+    }
+    c.key = rest.copy()
+    return c
+}
+
+fn overlay(t: Theme, n: Node, hovered: bool, pressed: bool, mut scene: Scene) {
     if pressed {
-        scene.commands.push(Quad(n.frame, rt.theme.pressed, None, 0, n.style.radius))
+        scene.commands.push(Quad(n.frame, t.pressed, None, 0, corner(t, n.style.radius)))
     } else if hovered {
-        scene.commands.push(Quad(n.frame, rt.theme.hover, None, 0, n.style.radius))
+        scene.commands.push(Quad(n.frame, t.hover, None, 0, corner(t, n.style.radius)))
     }
 }
 
-fn symbol_text(s: Symbol?): String {
-    const name = match s {
-        Some(Trash) => "trash"
-        Some(Pencil) => "pencil"
-        Some(Star) => "star"
-        Some(Search) => "search"
-        Some(Plus) => "plus"
-        Some(Close) => "close"
-        Some(Chevron) => "chevron"
-        Some(Folder) => "folder"
-        Some(File) => "file"
-        Some(Terminal) => "terminal"
-        Some(Globe) => "globe"
-        None => "?"
+/// An icon as a path in `r`, its strokes `weight` units of its 24-unit grid wide: tessellated
+/// once for each size and scale factor, and moved into place.
+fn paint_icon(mut rt: Runtime, symbol: Symbol, r: Rect, color: Rgba, weight: f64, mut scene: Scene) {
+    const name = symbol_name(symbol)
+    const key = "{name}/{r.width}x{r.height}/{weight}/{rt.texts.scale}"
+    if !rt.icons.contains(key) {
+        const k = math.min(r.width, r.height) / 24
+        const path = vector.parse_svg_path(symbol_path(symbol)) ?? vector.Path {}
+        const style = vector.Stroke { width: weight * k, join: Round, cap: Round }
+        const at = vector.translate((r.width - 24 * k) / 2, (r.height - 24 * k) / 2)
+        rt.icons[key] = vector.stroke(path.transform(vector.scale(k, k).then(at)), style: style, scale: rt.texts.scale)
     }
-    return "[{name}]"
+    const mesh = rt.icons[key].translate(r.x, r.y)
+    const b = mesh.bounds
+    scene.commands.push(Path(Rect { x: b.x, y: b.y, width: b.width, height: b.height }, color, mesh.vertices))
 }
 
 /// The tree with each node's frame, as text: one node a line, indented under its parent.
@@ -2025,9 +4051,11 @@ fn layout_text(n: Node, depth: i64, mut out: String) {
     var what = kind_name(n.kind).copy()
     match n.kind {
         Component => what = n.label.copy()
-        Text | Button | Checkbox | Switch | Window => what = "{what} \"{n.text}\""
-        TextField => what = "{what} \"{n.text}\" ({n.label})"
+        Text | RichText | Button | Checkbox | Switch | Radio | Window | MenuButton | MenuItem | Tooltip => what = "{what} \"{n.text}\""
+        TextField | TextArea | Select => what = "{what} \"{n.text.replace("\n", "\\n")}\" ({n.label})"
         IconButton | Icon => what = "{what} ({n.label})"
+        Slider => what = "{what} ({n.label}) {number_text(n.style.value)}"
+        Dialog => what = "{what} \"{n.label}\""
         _ => {}
     }
     if const k = n.key {
@@ -2040,17 +4068,41 @@ fn layout_text(n: Node, depth: i64, mut out: String) {
     }
 }
 
+/// What a window's text system has done, for tests and benchmarks: paragraphs laid out and
+/// found in its cache, runs shaped and found, glyphs rendered and found in its atlases.
+pub struct TextStats {
+    pub layouts: i64
+    pub layouts_cached: i64
+    pub shaped: i64
+    pub shapes_cached: i64
+    pub rendered: i64
+    pub glyphs_cached: i64
+}
+
 // ---- Running.
 
-/// Runs a program: builds its view, lays it out and paints the first frame. U0 has only the
-/// headless platform, which takes no input of its own, so `run` returns once the frame is
-/// painted; `ui.testing` drives a program with scripted input instead. With the environment
-/// variable `UNI_UI_DUMP` set to `layout` or `scene`, it prints that frame's layout or scene.
-pub fn run<C: Component>(own app: C) {
+/// Runs a program: builds its view, lays it out and paints the first frame. There is only the
+/// headless platform so far, which takes no input of its own, so `run` returns once the frame
+/// is painted; `ui.testing` drives a program with scripted input instead. Text is set in the
+/// default font and then in `fonts`. With the environment variable `UNI_UI_DUMP` set to
+/// `layout` or `scene`, it prints that frame's layout or scene; with `UNI_UI_RENDER` set to
+/// a file name, it draws the frame with the GPU and writes it there as a PNG image.
+@blocking
+pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     var rt = Runtime {}
+    if fonts.len > 0 {
+        rt.texts.setter = text.Typesetter { fonts: font_set(fonts) }
+    }
     const m = app.ui_instance()
     rt.instances["root"] = m.inst
     rt.rebuild()
+    // With no screen to wait on, the effects and streams run to their ends first.
+    var rounds = 0
+    while rt.running.len > 0 && rounds < 100 {
+        _ = rt.deliver(true)
+        rt.rebuild()
+        rounds += 1
+    }
     const dump_what = os.env("UNI_UI_DUMP") ?? ""
     if dump_what == "layout" {
         var out: String = ""
@@ -2058,6 +4110,16 @@ pub fn run<C: Component>(own app: C) {
         print(out)
     } else if dump_what == "scene" {
         print(dump(rt.paint()))
+    }
+    if const out = os.env("UNI_UI_RENDER") {
+        match rt.render() {
+            Ok(image) => {
+                if const e = image.save_png(out).err() {
+                    eprint("UNI_UI_RENDER: {e.message}")
+                }
+            }
+            Err(e) => eprint("UNI_UI_RENDER: {e.message}")
+        }
     }
 }
 
@@ -2081,7 +4143,7 @@ pub struct Tester<C> {
     /// How many elements match.
     pub fn count(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): i64 {
         var found: List<Node> = []
-        matching(self.rt.tree, role, label, text, key, mut found)
+        matching_all(self.rt, role, label, text, key, mut found)
         return found.len
     }
 
@@ -2109,6 +4171,19 @@ pub struct Tester<C> {
         return self.rt.focus.copy()
     }
 
+    /// The label of the focused element, or `""`.
+    pub fn focused_label(self): String {
+        if const f = find(self.rt.tree, self.rt.focus) {
+            return f.label.copy()
+        }
+        return ""
+    }
+
+    /// The path of an element, its identity, as `focused` gives it.
+    pub fn path_of(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): String {
+        return self.find_one(role, label, text, key, "path_of").path.copy()
+    }
+
     /// Whether the element is under the pointer: it, or the control it is part of.
     pub fn hovered(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): bool {
         return self.rt.hover.len > 0 && under(self.find_one(role, label, text, key, "hovered").path, self.rt.hover)
@@ -2122,11 +4197,30 @@ pub struct Tester<C> {
         self.click_at(f.x + f.width / 2, f.y + f.height / 2)
     }
 
-    /// Presses and releases the pointer at a point of the window.
-    pub fn click_at(mut self, x: f64, y: f64) {
-        self.rt.pointer_down(x, y)
+    /// Presses and releases the pointer at a point of the window: with `shift` held, and as
+    /// the `count`th click of a quick series (2 for a double click, 3 for a triple).
+    pub fn click_at(mut self, x: f64, y: f64, shift: bool = false, count: i64 = 1) {
+        self.rt.pointer_down(x, y, shift: shift, count: count)
         self.frame()
         self.rt.pointer_up(x, y)
+        self.frame()
+    }
+
+    /// Clicks the middle of an element twice, quickly: in a text field, it selects a word.
+    pub fn double_click(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "double_click").frame
+        self.click_at(f.x + f.width / 2, f.y + f.height / 2)
+        self.click_at(f.x + f.width / 2, f.y + f.height / 2, count: 2)
+    }
+
+    /// Presses the pointer at one point, moves it to another and releases it there: in a
+    /// text field, it selects from one to the other.
+    pub fn drag(mut self, from_x: f64, from_y: f64, to_x: f64, to_y: f64) {
+        self.rt.pointer_down(from_x, from_y)
+        self.frame()
+        self.rt.pointer_move(to_x, to_y)
+        self.frame()
+        self.rt.pointer_up(to_x, to_y)
         self.frame()
     }
 
@@ -2141,17 +4235,269 @@ pub struct Tester<C> {
         self.frame()
     }
 
-    /// Clicks a text field, then types `text` into it; a line break presses Enter.
+    /// Clicks a text field, unless it has the focus, then types `text` into it at its caret,
+    /// in place of what is selected; a line break presses Enter.
     pub fn type_text(mut self, role: Role? = None, label: str = "", key: i64? = None, text: str) {
-        self.click(role, label, "", key)
+        const n = self.find_one(role, label, "", key, "type_text")
+        if n.path != self.rt.focus {
+            self.click(role, label, "", key)
+        }
         self.rt.type_text(text)
         self.frame()
     }
 
-    /// Presses a key or a chord: `"enter"`, `"tab"`, `"up"`, `"cmd-k"`, `"backspace"`.
+    /// Types `text` into the focused element, at its caret.
+    pub fn enter_text(mut self, text: str) {
+        self.rt.type_text(text)
+        self.frame()
+    }
+
+    /// Presses a key or a chord: `"enter"`, `"tab"`, `"up"`, `"cmd-k"`, `"backspace"`. In a
+    /// text field: `"left"`, `"right"`, `"home"`, `"end"`, with `shift-` to select, `alt-` or
+    /// `ctrl-` to move by words, `cmd-` to the ends of the line; `"backspace"` and `"delete"`;
+    /// `"cmd-a"`, `"cmd-c"`, `"cmd-x"` and `"cmd-v"` (or with `ctrl-`).
     pub fn press(mut self, chord: str) {
         self.rt.key(chord)
         self.frame()
+    }
+
+    /// Text an input method is composing, shown in the focused field at the caret: the
+    /// stand-in for a platform's input methods until there are platforms.
+    pub fn compose(mut self, text: str) {
+        self.rt.compose(text)
+        self.frame()
+    }
+
+    /// Types the composition into the focused field, as an input method commits it.
+    pub fn commit(mut self) {
+        self.rt.commit_composition()
+        self.frame()
+    }
+
+    /// The selection in the focused text field, in bytes of its text; empty when no field
+    /// has the focus.
+    pub fn selection(self): text.Selection {
+        if const f = find(self.rt.tree, self.rt.focus) {
+            if f.kind == TextField || f.kind == TextArea {
+                return self.rt.field_state(f).sel
+            }
+        }
+        return text.Selection {}
+    }
+
+    /// Where the caret of the focused text field is drawn, in the window.
+    pub fn caret(mut self): Rect {
+        const f = find(self.rt.tree, self.rt.focus) ?? return Rect {}
+        if f.kind != TextField && f.kind != TextArea {
+            return Rect {}
+        }
+        const st = self.rt.field_state(f)
+        const v = self.rt.field_view(f)
+        const c = v.layout.caret(if v.placeholder { 0 } else { shown_offset(f, st, st.sel.focus) }, st.sel.upstream)
+        return Rect { x: v.x + c.x, y: v.y + c.y, width: 1, height: c.height }
+    }
+
+    /// The text on the window's clipboard, which cut and copy write and paste reads: the
+    /// headless platform's, in memory, unless the test gave the window another.
+    pub fn clipboard(self): String {
+        return self.rt.clipboard.read_text() ?? ""
+    }
+
+    pub fn set_clipboard(mut self, text: str) {
+        self.rt.clipboard.write_text(text)
+    }
+
+    /// Gives the window another clipboard, such as one shared with another window.
+    pub fn use_clipboard(mut self, own clipboard: Box<any Clipboard>) {
+        self.rt.clipboard = clipboard
+    }
+
+    /// Ends the input method's composition without typing it.
+    pub fn cancel_composition(mut self) {
+        self.rt.compose("")
+        self.frame()
+    }
+
+    /// Clicks the middle of an element three times, quickly: in a text field, it selects the
+    /// line; in a text area, the paragraph.
+    pub fn triple_click(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "triple_click").frame
+        const x = f.x + f.width / 2
+        const y = f.y + f.height / 2
+        self.click_at(x, y)
+        self.click_at(x, y, count: 2)
+        self.click_at(x, y, count: 3)
+    }
+
+    /// Clicks an element with the secondary button, which opens its context menu.
+    pub fn right_click(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "right_click").frame
+        self.right_click_at(f.x + f.width / 2, f.y + f.height / 2)
+    }
+
+    pub fn right_click_at(mut self, x: f64, y: f64) {
+        self.rt.pointer_down(x, y, secondary: true)
+        self.frame()
+        self.rt.pointer_up(x, y)
+        self.frame()
+    }
+
+    /// Presses the pointer on one element, moves it to the point `to_x`, `to_y` and releases
+    /// it: a slider's thumb, dragged.
+    pub fn drag_to(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None, to_x: f64, to_y: f64) {
+        const f = self.find_one(role, label, text, key, "drag_to").frame
+        self.drag(f.x + f.width / 2, f.y + f.height / 2, to_x, to_y)
+    }
+
+    // ---- Scrolling.
+
+    /// Turns the wheel over an element (or the window's middle) by `dy` pixels, down when
+    /// positive: the innermost scroll view there that can move scrolls.
+    pub fn scroll(mut self, dy: f64, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        var x = self.rt.width / 2
+        var y = self.rt.height / 2
+        if role != None || label.len > 0 || text.len > 0 || key != None {
+            const f = self.find_one(role, label, text, key, "scroll").frame
+            x = f.x + f.width / 2
+            y = f.y + f.height / 2
+        }
+        self.scroll_at(x, y, dy)
+    }
+
+    pub fn scroll_at(mut self, x: f64, y: f64, dy: f64) {
+        self.rt.pointer_move(x, y)
+        wheel(mut self.rt, x, y, dy)
+        self.frame()
+    }
+
+    /// Flings the scroll view under an element at `velocity` pixels a second: it keeps moving,
+    /// slowing down, as the clock advances.
+    pub fn fling(mut self, velocity: f64, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "fling").frame
+        fling(mut self.rt, f.x + f.width / 2, f.y + f.height / 2, velocity)
+        self.frame()
+    }
+
+    /// How far a scroll view or list is scrolled, and how far it can scroll.
+    pub fn scroll_offset(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): f64 {
+        const n = self.find_one(role, label, text, key, "scroll_offset")
+        return self.rt.scroll.get(n.path) ?? 0.0
+    }
+
+    pub fn scroll_extent(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): f64 {
+        const n = self.find_one(role, label, text, key, "scroll_extent")
+        return self.rt.scroll_max.get(n.path) ?? 0.0
+    }
+
+    // ---- The clock, and motion.
+
+    /// Moves the test's clock on by `ms` milliseconds, a frame at a time: animations and
+    /// flings move, tooltips wait out their delays.
+    pub fn advance(mut self, ms: i64) {
+        self.rt.advance(ms as f64)
+        self.events = self.rt.log.entries.copy()
+    }
+
+    /// The test's clock, in milliseconds since the window started.
+    pub fn now(self): f64 {
+        return self.rt.now
+    }
+
+    /// Whether anything is moving: an animation, a transition or a fling.
+    pub fn is_animating(self): bool {
+        return animating(self.rt)
+    }
+
+    /// Advances the clock until nothing moves, at most `timeout_ms` milliseconds. How long it
+    /// took, in milliseconds, in whole frames of the clock.
+    pub fn settle(mut self, timeout_ms: i64 = 10000): f64 {
+        const start = self.rt.now
+        while animating(self.rt) && self.rt.now - start < timeout_ms as f64 {
+            self.rt.advance(FRAME_MS)
+        }
+        self.events = self.rt.log.entries.copy()
+        return self.rt.now - start
+    }
+
+    /// The platform's Reduce Motion setting: with it on, animations arrive at once.
+    pub fn set_reduce_motion(mut self, on: bool) {
+        self.rt.reduce_motion = on
+        self.frame()
+    }
+
+    // ---- Actions and the keymap.
+
+    /// Runs the handler of the action `name` nearest the focus, as a key bound to it would.
+    /// Whether one handled it.
+    pub fn dispatch(mut self, name: str): bool {
+        const scopes = key_scopes(self.rt)
+        const handled = dispatch_action(mut self.rt, scopes, name)
+        self.frame()
+        return handled
+    }
+
+    // ---- Effects and streams.
+
+    /// Runs the tasks of the effects and streams on screen until each has finished, giving
+    /// their results and values to their handlers, and those of the ones that appear as they
+    /// do, a frame after each.
+    @blocking
+    pub fn run_effects(mut self) {
+        var rounds = 0
+        while self.rt.running.len > 0 && rounds < 100 {
+            _ = self.rt.deliver(true)
+            self.frame()
+            rounds += 1
+        }
+    }
+
+    /// Lets the tasks on screen take one turn each, then gives what finished, and the values
+    /// streams sent, to their handlers, and runs a frame.
+    @blocking
+    pub fn step_effects(mut self) {
+        const turn = () => time.sleep(0)
+        turn().wait()
+        _ = self.rt.deliver(false)
+        self.frame()
+    }
+
+    /// How many effects and streams have tasks running.
+    pub fn running(self): i64 {
+        return self.rt.running.len
+    }
+
+    // ---- Accessibility.
+
+    /// What a screen reader is told about the window, as text: one element a line, indented
+    /// under its parent, with its role, label, value, states and actions.
+    pub fn accessibility(self): String {
+        var out: String = ""
+        access_text(access_tree(self.rt), 0, mut out)
+        return out
+    }
+
+    /// Stops the test, showing both, unless the accessibility tree is `want`.
+    pub fn expect_accessibility(self, want: str) {
+        expect_same("accessibility tree", self.accessibility(), want)
+    }
+
+    /// Asks an element to do what a screen reader would: `"press"`, `"focus"`,
+    /// `"increment"`, `"decrement"` or `"dismiss"`.
+    pub fn perform(mut self, action: str, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const n = self.find_one(role, label, text, key, "perform")
+        perform_action(mut self.rt, n, action)
+        self.frame()
+    }
+
+    /// A slider's value.
+    pub fn value_of(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): f64 {
+        return self.find_one(role, label, text, key, "value_of").style.value
+    }
+
+    /// Whether a checkbox, switch or radio is checked, or a row selected.
+    pub fn is_checked(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): bool {
+        const n = self.find_one(role, label, text, key, "is_checked")
+        return n.style.checked || n.style.selected
     }
 
     /// Changes the window's size.
@@ -2201,12 +4547,16 @@ pub struct Tester<C> {
     pub fn layout(self): String {
         var out: String = ""
         layout_text(self.rt.tree, 0, mut out)
+        for e in self.rt.extra {
+            layout_text(e, 0, mut out)
+        }
         return out
     }
 
-    /// The scene: the draw commands of a frame, one a line.
-    pub fn scene(self): String {
-        return dump(self.rt.paint())
+    /// The scene: the draw commands of a frame, one a line; with `glyphs`, each glyph of
+    /// each line of text too.
+    pub fn scene(mut self, glyphs: bool = false): String {
+        return dump(self.rt.paint(), glyphs: glyphs)
     }
 
     /// Stops the test, showing both, unless the layout is `want`.
@@ -2215,8 +4565,51 @@ pub struct Tester<C> {
     }
 
     /// Stops the test, showing both, unless the scene is `want`.
-    pub fn expect_scene(self, want: str) {
+    pub fn expect_scene(mut self, want: str) {
         expect_same("scene", self.scene(), want)
+    }
+
+    /// The window drawn with the GPU (`ui.gpu`), a software renderer such as Mesa's lavapipe
+    /// first, so that it is the same on every machine: RGBA, alpha premultiplied. An error
+    /// where there is no Vulkan.
+    pub fn render(mut self): Result<gpu.Image> {
+        return self.rt.render()
+    }
+
+    /// What the last `render` (or `expect_png`) drew: draw calls, primitives, passes, blurs
+    /// and layers.
+    pub fn render_stats(self): gpu.Stats {
+        return self.rt.rendered
+    }
+
+    /// The scene of the window as it is now, as `scene()` shows it, to draw with `ui.draw`.
+    pub fn paint(mut self): Scene {
+        return self.rt.paint()
+    }
+
+    /// Stops the test unless the window, drawn with the GPU, matches the PNG file at `path`
+    /// (from the current directory): at most `max_differing` pixels may differ by more than
+    /// `tolerance` in a channel. On a mismatch the drawing is written beside the file, its name
+    /// ending in `.actual.png`. With `UNI_UPDATE_GOLDEN=1` the file is written instead. Where
+    /// there is no Vulkan it does nothing, unless `UNI_REQUIRE_GPU=1`, as in CI on Linux.
+    @blocking
+    pub fn expect_png(mut self, path: str, tolerance: i64 = 2, max_differing: i64 = 0) {
+        if self.rt.renderer == None {
+            if const device = gpu.test_device() {
+                const target = match device.target(1, 1) {
+                    Ok(t) => t,
+                    Err(e) => panic("`expect_png` cannot draw the window: {e.message}"),
+                }
+                self.rt.renderer = Renderer { device: device, target: target }
+            } else {
+                return
+            }
+        }
+        const image = match self.rt.render() {
+            Ok(i) => i,
+            Err(e) => panic("`expect_png` cannot draw the window: {e.message}"),
+        }
+        gpu.expect_png(image, path, tolerance: tolerance, max_differing: max_differing)
     }
 
     /// How many times the views of components of type `name` were built, in all: a change to
@@ -2236,9 +4629,16 @@ pub struct Tester<C> {
         return self.rt.frames
     }
 
+    /// What the window's text system has done since it started: text that does not change
+    /// is laid out, shaped and rendered once.
+    pub fn text_stats(self): TextStats {
+        const t = self.rt.texts.setter
+        return TextStats { layouts: t.misses, layouts_cached: t.hits, shaped: t.shapes.misses, shapes_cached: t.shapes.hits, rendered: self.rt.glyphs.rendered, glyphs_cached: self.rt.glyphs.hits }
+    }
+
     fn locate(self, role: Role?, label: str, text: str, key: i64?): Node? {
         var found: List<Node> = []
-        matching(self.rt.tree, role, label, text, key, mut found)
+        matching_all(self.rt, role, label, text, key, mut found)
         if found.len == 0 {
             return None
         }
@@ -2247,7 +4647,7 @@ pub struct Tester<C> {
 
     fn find_one(self, role: Role?, label: str, text: str, key: i64?, what: str): Node {
         var found: List<Node> = []
-        matching(self.rt.tree, role, label, text, key, mut found)
+        matching_all(self.rt, role, label, text, key, mut found)
         if found.len == 0 {
             var shown: List<String> = []
             texts(self.rt.tree, mut shown)
@@ -2258,8 +4658,11 @@ pub struct Tester<C> {
 }
 
 /// Starts `root` alone, as `ui.testing.start` does.
-pub fn start_test<C: Component>(own root: C, width: f64? = None, height: f64? = None): Tester<C> {
+pub fn start_test<C: Component>(own root: C, width: f64? = None, height: f64? = None, own fonts: List<font.Font> = []): Tester<C> {
     var rt = Runtime {}
+    if fonts.len > 0 {
+        rt.texts.setter = text.Typesetter { fonts: font_set(fonts) }
+    }
     if const w = width {
         rt.width = w
         rt.sized = true
@@ -2291,21 +4694,6 @@ fn expect_same(what: str, got: str, want: str) {
     }
 }
 
-fn role_of(k: Kind): Role {
-    return match k {
-        Button => Button
-        IconButton => IconButton
-        Text => Text
-        TextField => TextField
-        Checkbox | Switch => Checkbox
-        List => List
-        Pressable => Row
-        Icon => Image
-        Window => Window
-        _ => Group
-    }
-}
-
 fn describe(role: Role?, label: str, text: str, key: i64?): String {
     var parts: List<String> = []
     if const r = role {
@@ -2324,6 +4712,14 @@ fn describe(role: Role?, label: str, text: str, key: i64?): String {
         return "nothing asked for".copy()
     }
     return parts.join(" and ")
+}
+
+/// The elements of the window that match, the tooltip's too.
+fn matching_all(rt: Runtime, role: Role?, label: str, text: str, key: i64?, mut out: List<Node>) {
+    matching(rt.tree, role, label, text, key, mut out)
+    for e in rt.extra {
+        matching(e, role, label, text, key, mut out)
+    }
 }
 
 fn matching(n: Node, role: Role?, label: str, text: str, key: i64?, mut out: List<Node>) {

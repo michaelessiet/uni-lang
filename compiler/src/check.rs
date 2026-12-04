@@ -881,11 +881,14 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "sqlite_changes") => (F::SysSqliteChanges, vec![I64], I64, false),
         ("sys", "sqlite_last_id") => (F::SysSqliteLastId, vec![I64], I64, false),
         // Child processes: program, arguments, folder, environment changes, whether to start
-        // from an empty environment, and how each of the three streams is connected.
-        ("sys", "proc_spawn") => (F::SysProcSpawn, vec![Ty::Str, strs.clone(), Ty::Str, strs, Ty::Bool, I64, I64, I64], res(Ty::List(Box::new(I64))), false),
+        // from an empty environment, how each of the three streams is connected, and the
+        // process group (0 ours, 1 a new group, 2 a new session).
+        ("sys", "proc_spawn") => (F::SysProcSpawn, vec![Ty::Str, strs.clone(), Ty::Str, strs, Ty::Bool, I64, I64, I64, I64], res(Ty::List(Box::new(I64))), false),
         ("sys", "proc_wait") => (F::SysProcWait, vec![I64], res(I64), true),
         ("sys", "proc_try_wait") => (F::SysProcTryWait, vec![I64], res(I64), false),
         ("sys", "proc_kill") => (F::SysProcKill, vec![I64, I64], res(Ty::Void), false),
+        ("sys", "proc_kill_group") => (F::SysProcKillGroup, vec![I64, I64], res(Ty::Void), false),
+        ("sys", "proc_group_alive") => (F::SysProcGroupAlive, vec![I64], Ty::Bool, false),
         ("sys", "proc_wait_async") => (F::SysProcWaitAsync, vec![I64], task(res(I64)), false),
         ("sys", "proc_collect") => (F::SysProcCollect, vec![I64, bytes.clone(), I64, I64], res(I64), true),
         ("sys", "proc_take") => (F::SysProcTake, vec![I64, I64], Ty::List(Box::new(Ty::Int(IntKind::U8))), false),
@@ -10540,7 +10543,25 @@ impl<'a> Checker<'a> {
             let arg = self.check_arg(&fname, &p_name, p_mode, &p_ty, p_span, a, pre);
             done[i] = Some(self.copy_for_task(f, skip + i, arg, subst));
         }
-        for i in later {
+        // A closure whose parameters wait on a type parameter goes after the closures that can
+        // tell it: `Stream(run: (out) => ..., each: (mut me, line: String) => ...)`.
+        let mut ordered = vec![];
+        let mut left = later;
+        while !left.is_empty() {
+            let pick = left.iter().position(|&i| {
+                let a = slots[i].unwrap();
+                let p_ty = self.fns[f].params[skip + i].ty.clone();
+                !self.closure_waits(a, &p_ty, subst, &own_params)
+            });
+            let i = left.remove(pick.unwrap_or(0));
+            ordered.push(i);
+            if pick.is_none() {
+                // None can be checked yet: the first is, and reports what it waits on.
+                break;
+            }
+        }
+        ordered.extend(left);
+        for i in ordered {
             let a = slots[i].unwrap();
             let p_name = self.fns[f].params[skip + i].name.clone();
             let p_mode = self.fns[f].params[skip + i].mode;
@@ -10632,6 +10653,21 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+    }
+
+    /// Whether closure argument `a` has a parameter with no written type whose expected type
+    /// still waits on a type parameter of the call.
+    fn closure_waits(&self, a: &ast::Arg, p_ty: &Ty, subst: &HashMap<u32, Ty>, own: &[u32]) -> bool {
+        let params = match &a.value.kind {
+            ast::ExprKind::Closure { params, .. } => params,
+            ast::ExprKind::AsyncClosure(c) => match &c.kind {
+                ast::ExprKind::Closure { params, .. } => params,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let Ty::Fn(eps, _, _) = p_ty else { return false };
+        eps.len() == params.len() && params.iter().zip(eps).any(|(p, ep)| p.ty.is_none() && self.unbound(ep, subst, own))
     }
 
     /// Reports each parameter of closure argument `a` that has no written type and whose
@@ -10901,7 +10937,8 @@ impl<'a> Checker<'a> {
                 self.arity_error(&format!("`time.{}`", name.name), n, args.len(), span);
                 return ir::Expr::poison(span);
             }
-            if b == Builtin::Sleep && !self.cur.is_async {
+            // A closure may give back the task, as it may an async function's.
+            if b == Builtin::Sleep && !self.cur.is_async && self.cur.fn_name != "closure" {
                 if self.bad_await {
                     return ir::Expr::poison(span);
                 }
@@ -10963,6 +11000,7 @@ impl<'a> Checker<'a> {
             "sin" => (Builtin::MathSin, 1),
             "cos" => (Builtin::MathCos, 1),
             "tan" => (Builtin::MathTan, 1),
+            "atan2" => (Builtin::MathAtan2, 2),
             "exp" => (Builtin::MathExp, 1),
             "ln" => (Builtin::MathLn, 1),
             "pow" => (Builtin::MathPow, 2),
@@ -13221,7 +13259,7 @@ fn std_exporters(name: &str) -> Vec<&'static str> {
 /// The built-in modules' members worth offering after `math.`, `fs.` and the like.
 fn std_module_members(m: &str) -> &'static [&'static str] {
     match m {
-        "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
+        "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "atan2", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
         "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
         "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
         "os" => &["args", "env", "exit", "cwd", "peak_memory"],

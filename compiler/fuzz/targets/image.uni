@@ -1,0 +1,76 @@
+// Decoding any bytes as PNG. The first byte says how: with bit 0 set, the CRC of every chunk is
+// fixed up first, so damaged chunks reach the code past the checksums; bits 1 to 7 are a limit
+// of pixels, in hundreds (none when 0). An image that decodes must have four bytes a pixel, agree
+// with `png_info`, and come back the same from `encode_png`.
+// dict: IHDR IDAT IEND PLTE tRNS \x89PNG\x0d\x0a\x1a\x0a \x78\x9c \x78\x01 \x00\x00\x00\x0d
+@experimental import image
+import fuzzlib
+import hash
+
+fn be32(d: [u8], i: i64): i64 {
+    return (d[i] as i64 << 24) | (d[i + 1] as i64 << 16) | (d[i + 2] as i64 << 8) | d[i + 3] as i64
+}
+
+/// The bytes with each whole chunk's CRC made right.
+fn fix_crcs(data: [u8]): List<u8> {
+    var out = data.copy()
+    var at = 8
+    while at + 12 <= out.len {
+        const len = be32(out, at)
+        if len > out.len - at - 12 {
+            break
+        }
+        const crc = hash.crc32(out[at + 4..at + 8 + len]) as i64
+        const end = at + 8 + len
+        out[end] = ((crc >> 24) & 255) as u8
+        out[end + 1] = ((crc >> 16) & 255) as u8
+        out[end + 2] = ((crc >> 8) & 255) as u8
+        out[end + 3] = (crc & 255) as u8
+        at = end + 4
+    }
+    return out
+}
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const body = if data[0] & 1 == 1 { fix_crcs(data[1..data.len]) } else { data[1..data.len].copy() }
+    const limit = (data[0] >> 1) as i64 * 100
+    const decoded = if limit > 0 { image.decode_png(body, max_pixels: limit) } else { image.decode_png(body) }
+    match decoded {
+        Ok(img) => {
+            if img.pixels.len != img.width * img.height * 4 {
+                panic("FUZZ: {img.width}x{img.height} with {img.pixels.len} bytes of pixels")
+            }
+            if limit > 0 && img.width * img.height > limit {
+                panic("FUZZ: {img.width}x{img.height} decoded past the limit of {limit} pixels")
+            }
+            match image.png_info(body) {
+                Ok(info) => {
+                    if info.width != img.width || info.height != img.height {
+                        panic("FUZZ: png_info says {info.width}x{info.height}, decoding {img.width}x{img.height}")
+                    }
+                }
+                Err(e) => panic("FUZZ: decoded, but png_info fails: {e.message}")
+            }
+            match image.decode_png(image.encode_png(img)) {
+                Ok(again) => {
+                    if again != img {
+                        panic("FUZZ: encoding and decoding again changed the pixels")
+                    }
+                }
+                Err(e) => panic("FUZZ: the image encoded again does not decode: {e.message}")
+            }
+        }
+        Err(e) => fuzzlib.check_text("decode_png", e.message),
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

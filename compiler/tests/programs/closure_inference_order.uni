@@ -1,0 +1,19 @@
+// A closure whose parameters wait on a type parameter is checked after the closures that can
+// tell it, whatever their order in the call: by what one returns, or by a parameter's written
+// type. §8.2/closure-order
+
+fn apply<T>(own use: fn(T): String, own make: fn(i64): T): String {
+    return use(make(21))
+}
+
+fn feed<T>(own produce: fn(fn(T)), own each: fn(T)) {
+    produce(each)
+}
+
+fn main() {
+    print(apply(use: (x) => "got {x}", make: (n) => n * 2))
+    feed(produce: (give) => {
+        give("one")
+        give("two")
+    }, each: (s: str) => print(s))
+}

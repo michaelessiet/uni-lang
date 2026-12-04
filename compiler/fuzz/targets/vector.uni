@@ -1,0 +1,70 @@
+// Parsing any text as SVG path data, and tessellating what parses: filled by both rules and
+// stroked in a style the first byte picks, then drawn into a small image. Every vertex must be
+// a number and have a coverage from 0 to 1; the mesh's bounds must hold its vertices. Paths of
+// more than 200 steps are only parsed, as tessellation takes time with the crossings of edges.
+// dict: M m L l H h V v C c S s Q q T t A a Z z 0 1 -1 .5 1e3 , \x20
+@experimental import image
+@experimental import vector
+import fuzzlib
+import math
+
+fn check(what: str, m: vector.Mesh) {
+    if m.vertices.len % 9 != 0 {
+        panic("FUZZ: {what} gave {m.vertices.len} numbers, not triangles of three numbers a vertex")
+    }
+    const b = m.bounds
+    for i in 0..m.vertices.len / 3 {
+        const x = m.vertices[i * 3] as f64
+        const y = m.vertices[i * 3 + 1] as f64
+        const alpha = m.vertices[i * 3 + 2]
+        if !(alpha >= 0 && alpha <= 1) {
+            panic("FUZZ: {what} gave a coverage of {alpha}")
+        }
+        if x - x != 0 || y - y != 0 {
+            continue
+        }
+        // Bounds of huge numbers lose their low digits to rounding.
+        const slack = 0.001 * (1 + math.abs(x) + math.abs(y) + math.abs(b.x) + math.abs(b.y) + b.width + b.height)
+        if x < b.x - slack || y < b.y - slack || x > b.x + b.width + slack || y > b.y + b.height + slack {
+            panic("FUZZ: {what} has a vertex at {x}, {y} outside its bounds {b}")
+        }
+    }
+}
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const text = fuzzlib.text(data[1..data.len])
+    const path = match vector.parse_svg_path(text) {
+        Ok(p) => p
+        Err(e) => {
+            fuzzlib.check_text("parse_svg_path", e.message)
+            return
+        }
+    }
+    if path.verbs.len > 200 {
+        return
+    }
+    const pick = data[0] as i64
+    const joins = [vector.Join.Miter, vector.Join.Round, vector.Join.Bevel]
+    const caps = [vector.Cap.Butt, vector.Cap.Round, vector.Cap.Square]
+    const style = vector.Stroke { width: (pick % 7) as f64 * 0.75, join: joins[pick % 3], cap: caps[(pick / 3) % 3], miter_limit: (pick % 5) as f64 + 1 }
+    const scale = if pick & 128 != 0 { 2.0 } else { 1.0 }
+    const fills = vector.fill(path, scale: scale)
+    check("fill", fills)
+    check("even-odd fill", vector.fill(path, rule: EvenOdd, scale: scale))
+    const lines = vector.stroke(path, style: style, scale: scale)
+    check("stroke", lines)
+    var img = image.new(16, 16)
+    vector.draw(mut img, fills, image.Color { r: 255 }, scale: scale)
+    vector.draw(mut img, lines, image.Color { b: 255, a: 128 }, scale: scale)
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

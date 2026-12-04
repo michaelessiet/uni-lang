@@ -448,6 +448,18 @@ pub struct Tree {
         self.mark_dirty(node)
     }
 
+    /// Gives a leaf its own baseline: how far below the top of its content (inside its
+    /// padding and border) it is, as text has the baseline of its first line. A parent that
+    /// aligns its children by their baselines uses it; `None` takes it away, and the leaf's
+    /// baseline is its bottom.
+    pub fn set_baseline(mut self, node: i64, baseline: f64?) {
+        if self.nodes[node].baseline == baseline {
+            return
+        }
+        self.nodes[node].baseline = baseline
+        self.mark_dirty(node)
+    }
+
     /// Asks for `node` and its ancestors to be laid out again, as a measured leaf needs when
     /// its content changes.
     pub fn mark_dirty(mut self, node: i64) {
@@ -457,6 +469,11 @@ pub struct Tree {
             self.nodes[n].layout.flex_basis = undefined()
             n = self.nodes[n].parent
         }
+    }
+
+    /// The baseline a leaf was given with `set_baseline`.
+    pub fn baseline_of(self, node: i64): f64? {
+        return self.nodes[node].baseline
     }
 
     /// Whether `node` changed since it was last laid out.
@@ -677,6 +694,9 @@ pub struct Tree {
             }
         }
         if child < 0 {
+            if const b = self.nodes[n].baseline {
+                return self.nodes[n].layout.padding[TOP] + self.nodes[n].layout.border[TOP] + b
+            }
             return self.nodes[n].layout.measured_h
         }
         return self.baseline(child) + self.pos(child, TOP)
@@ -1905,6 +1925,8 @@ struct Node {
     parent: i64 = -1
     content: Size? = None
     measured: bool = false
+    /// A leaf's baseline below the top of its content, as text has its first line's.
+    baseline: f64? = None
     dirty: bool = false
     layout: Layout = Layout {}
     frame: Frame = Frame {}

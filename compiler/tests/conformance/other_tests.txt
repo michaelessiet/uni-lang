@@ -297,7 +297,7 @@
 §19/no-debug-info compiler/tests/debug.rs compiler/tests/examples.rs
 §19/output compiler/tests/examples.rs
 §19/fmt compiler/tests/examples.rs compiler/tests/fmt/messy.input
-§19/fmt-indent compiler/tests/fmt/messy.input compiler/tests/fmt/leaving.input
+§19/fmt-indent compiler/tests/fmt/messy.input compiler/tests/fmt/leaving.input compiler/tests/fmt/closing_lines.input
 §19/fmt-spaces compiler/tests/fmt/messy.input compiler/tests/fmt/method_type_args.input
 §19/fmt-blank-lines compiler/tests/fmt/messy.input
 §19/fmt-multiline compiler/tests/fmt/multiline_strings.input

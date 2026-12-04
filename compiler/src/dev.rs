@@ -182,7 +182,13 @@ fn compile_unit(l: &Loaded, u: &Unit, c: &codegen::Parts, host: bool, out: &Path
         extra.push(format!("-I{}", dir.canonicalize().unwrap_or(dir.to_path_buf()).display()));
     }
     extra.extend(program.c_links.iter().map(|l| format!("-l{}", l)));
+    // Native code (`native.rs`) goes into the host, whose symbols the libraries reach.
+    let native = if host { crate::native_link(l, &BuildOptions::default()) } else { None };
+    if host && native.is_none() {
+        return false;
+    }
     if host {
+        extra.extend(native.as_ref().map(|n| n.link_args()).unwrap_or_default());
         // The host's symbols (the runtime's state) are what the libraries link against.
         extra.extend(["-DUNI_DEV_HOST".to_string(), "-rdynamic".to_string(), "-ldl".to_string()]);
     } else {

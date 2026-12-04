@@ -1,0 +1,430 @@
+// ---- Scrolling (section 2.5): scroll views and lists, how far each is scrolled and can scroll,
+// the wheel, flings and keys, and lists that build only the rows they show.
+
+/// What a list keeps between frames.
+struct ListState {
+    /// Each row's height as last measured, by its key.
+    heights: Map<i64, f64> = Map<i64, f64>.new()
+    /// The row its scroll position is kept relative to, by key, and how far below that row's
+    /// top the list's top is: rows added, removed or measured above it move nothing on screen.
+    anchor: i64? = None
+    anchor_offset: f64 = 0
+    /// Whether it is scrolled to its end, which a list anchored at its bottom keeps.
+    at_end: bool = true
+    /// How tall it was at the last frame, and the rows it built, by key, with the heights it
+    /// gave them.
+    viewport: f64 = 0
+    built: List<(i64, f64)> = []
+}
+
+/// The rows of a list it shows: each row's key and height, the scroll offset kept to the
+/// anchor row, the rows in view, and the list's height.
+fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) {
+    const path = n.path.copy()
+    const count = rows.count
+    const variable = n.style.estimated > 0
+    const rh = n.style.row_height
+    var ls = if const s = rt.lists.get(path) { s.copy() } else { ListState {} }
+    var keys: List<i64> = []
+    var tops: List<f64> = []
+    var total = 0.0
+    for i in 0..count {
+        var k = i
+        if const key_of = rows.key {
+            unsafe {
+                k = key_of(cx.at.*, i)
+            }
+        }
+        keys.push(k)
+        tops.push(total)
+        total += if variable { ls.heights.get(k) ?? n.style.estimated } else { rh }
+    }
+    var viewport = total
+    if const h = n.style.height {
+        viewport = h
+    } else if n.style.grow > 0 && ls.viewport > 0 {
+        viewport = ls.viewport
+    }
+    if const m = n.style.max_height {
+        viewport = math.min(viewport, m)
+    }
+    const most = math.max(0.0, total - viewport)
+    // Where it was scrolled, kept to its anchor row wherever that row is now.
+    var offset = rt.scroll.get(path) ?? 0.0
+    if const a = ls.anchor {
+        for i, k in keys {
+            if k == a {
+                offset = tops[i] + ls.anchor_offset
+            }
+        }
+    }
+    if n.style.anchor == Bottom && ls.at_end {
+        offset = most
+    }
+    const want = n.style.first_row
+    if want >= 0 && want < count {
+        const top = tops[want]
+        const bottom = top + (if variable { ls.heights.get(keys[want]) ?? n.style.estimated } else { rh })
+        if top < offset {
+            offset = top
+        }
+        if bottom > offset + viewport {
+            offset = bottom - viewport
+        }
+    }
+    offset = math.max(0.0, math.min(offset, most))
+    rt.scroll[path.copy()] = offset
+    rt.scroll_max[path.copy()] = most
+    // The rows in view.
+    var first = 0
+    while first + 1 < count && tops[first + 1] <= offset {
+        first += 1
+    }
+    var last = first
+    while last < count && tops[last] < offset + viewport {
+        last += 1
+    }
+    if count > 0 && last == first {
+        last = first + 1
+    }
+    // The anchor is the row at the top.
+    ls.anchor = if count > 0 { Some(keys[first]) } else { None }
+    ls.anchor_offset = if count > 0 { offset - tops[first] } else { 0.0 }
+    ls.at_end = offset >= most - 0.5
+    ls.built.clear()
+    if n.style.grow == 0 || n.style.height != None {
+        n.style.height = viewport
+    }
+    n.style.first_row = first
+    n.style.offset = if count > 0 { offset - tops[first] } else { 0.0 }
+    for i in first..last {
+        unsafe {
+            const row = (rows.build)(cx.at.*, i)
+            const seg = if rows.key != None || variable { "#{keys[i]}" } else { "#{i}" }
+            var r = lower(row, cx, mut rt, "{path}/{seg}")
+            if !variable {
+                r.style.height = rh
+            }
+            ls.built.push((keys[i], if variable { ls.heights.get(keys[i]) ?? n.style.estimated } else { rh }))
+            n.children.push(r)
+        }
+    }
+    rt.lists[path.copy()] = ls
+}
+
+/// After layout: each list keeps its height and the heights its rows came out at. A list whose
+/// rows were other than it assumed, or whose height changed, is built again, keeping its anchor
+/// row where it was. Whether any list will be.
+fn settle_lists(mut rt: Runtime): bool {
+    var lists: List<Node> = []
+    lists_in(rt.tree, mut lists)
+    var again = false
+    for n in lists {
+        var ls = (rt.lists.get(n.path) ?? continue).copy()
+        var changed = false
+        if n.style.grow > 0 && n.style.height == None && ls.viewport != n.frame.height {
+            changed = true
+        }
+        ls.viewport = n.frame.height
+        if n.style.estimated > 0 {
+            for i, c in n.children {
+                if i >= ls.built.len {
+                    break
+                }
+                const (k, assumed) = ls.built[i]
+                const h = c.frame.height
+                if math.abs(h - assumed) > 0.5 {
+                    changed = true
+                }
+                ls.heights[k] = h
+            }
+        }
+        rt.lists[n.path.copy()] = ls
+        if changed {
+            rt.dirty.push(n.owner.copy())
+            again = true
+        }
+    }
+    _ = again
+    return false
+}
+
+fn lists_in(n: Node, mut out: List<Node>) {
+    if n.kind == List {
+        var shallow = n.copy()
+        out.push(shallow)
+        return
+    }
+    for c in n.children {
+        lists_in(c, mut out)
+    }
+}
+
+/// How far each scroll view can scroll: how far its content reaches below it. Offsets past
+/// that are brought back.
+fn measure_scrolls(mut rt: Runtime, n: Node) {
+    if n.kind == Scroll {
+        const id = rt.boxes.ids.get(n.path) ?? -1
+        if id >= 0 {
+            const f = rt.boxes.tree.absolute_frame(id)
+            var bottom = f.y
+            for c in n.children {
+                if is_layer(c.kind) {
+                    continue
+                }
+                if const cid = rt.boxes.ids.get(c.path) {
+                    const cf = rt.boxes.tree.absolute_frame(cid)
+                    bottom = math.max(bottom, cf.y + cf.height)
+                }
+            }
+            const most = math.max(0.0, bottom + n.style.padding_bottom - (f.y + f.height))
+            rt.scroll_max[n.path.copy()] = most
+            const at = rt.scroll.get(n.path) ?? 0.0
+            if at > most {
+                rt.scroll[n.path.copy()] = most
+            }
+        }
+    }
+    for c in n.children {
+        if !is_layer(c.kind) {
+            measure_scrolls(mut rt, c)
+        }
+    }
+}
+
+/// Gives the elements of the window their frames, the content of each scroll view moved up by
+/// how far it is scrolled.
+fn place_tree(boxes: Boxes, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>) {
+    boxes.place(mut n, x, y, scroll)
+}
+
+/// The innermost scroll view or list under a point, in the topmost layer there.
+fn scroll_at(n: Node, x: f64, y: f64): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const p = scroll_at(c, x, y) {
+                return p
+            }
+        }
+        i -= 1
+    }
+    if (n.kind == Scroll || n.kind == List) && n.frame.contains(x, y) {
+        return n.path.copy()
+    }
+    return None
+}
+
+/// The innermost scroll view or list around the element at `path`, or it.
+fn scroll_around(n: Node, path: str): String? {
+    var found: List<(String, Rect)> = []
+    if path.len == 0 || !scrolls_to(n, path, false, mut found) {
+        return None
+    }
+    if const last = found.pop() {
+        return last.0
+    }
+    return None
+}
+
+/// The scroll views (or lists too, unless `views_only`) from the root down to the element at
+/// `path`, with their frames.
+fn scrolls_to(n: Node, path: str, views_only: bool, mut found: List<(String, Rect)>): bool {
+    const scrolls = n.kind == Scroll || (n.kind == List && !views_only)
+    if scrolls {
+        found.push((n.path.copy(), n.frame))
+    }
+    if n.path == path {
+        return true
+    }
+    for c in n.children {
+        if scrolls_to(c, path, views_only, mut found) {
+            return true
+        }
+    }
+    if scrolls {
+        _ = found.pop()
+    }
+    return false
+}
+
+/// Scrolls the scroll view or list at `path` by `dy`, inside how far it can scroll. Whether it
+/// moved.
+fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
+    const most = rt.scroll_max.get(path) ?? 0.0
+    const at = rt.scroll.get(path) ?? 0.0
+    const to = math.max(0.0, math.min(at + dy, most))
+    if to == at {
+        return false
+    }
+    rt.scroll[path.copy()] = to
+    if const n = find(rt.tree, path) {
+        if n.kind == List {
+            // The list is built again from the new offset, its anchor the row now at its top.
+            if const ls = rt.lists.get(path) {
+                var s = ls.copy()
+                s.anchor = None
+                s.at_end = to >= most - 0.5
+                rt.lists[path.copy()] = s
+            }
+            rt.dirty.push(n.owner.copy())
+        }
+    }
+    return true
+}
+
+/// The wheel turned over a point, by `dy` pixels (down is positive): the innermost scroll view
+/// there that can move takes it, or else the ones around it.
+fn wheel(mut rt: Runtime, x: f64, y: f64, dy: f64) {
+    var at = scroll_at_layers(rt, x, y) ?? return
+    while true {
+        if scroll_by(mut rt, at, dy) {
+            rt.velocity.remove(at)
+            return
+        }
+        const parent = last_slash(at) ?? return
+        at = scroll_around(rt.tree, at[0..parent]) ?? return
+    }
+}
+
+/// The innermost scroll view under a point, in the topmost layer that holds it.
+fn scroll_at_layers(rt: Runtime, x: f64, y: f64): String? {
+    var i = rt.layers.len - 1
+    while i >= 0 {
+        if const layer = find(rt.tree, rt.layers[i]) {
+            if layer.frame.contains(x, y) {
+                return scroll_at(layer, x, y)
+            }
+        }
+        i -= 1
+    }
+    return scroll_at(rt.tree, x, y)
+}
+
+/// A fling: the scroll view under a point keeps moving at `velocity` pixels a second, slowing
+/// down as it goes.
+fn fling(mut rt: Runtime, x: f64, y: f64, velocity: f64) {
+    const at = scroll_at_layers(rt, x, y) ?? return
+    rt.velocity[at.copy()] = velocity
+}
+
+/// How quickly a fling slows down: its speed falls by e every this many milliseconds, as on
+/// iOS.
+const FLING_TIME_MS: f64 = 325
+
+/// A frame of the clock: each fling moves on, slower, and stops at its scroll view's end or
+/// when it has nearly stopped.
+fn tick_scrolls(mut rt: Runtime, dt: f64) {
+    if rt.velocity.len == 0 {
+        return
+    }
+    var done: List<String> = []
+    var moving: List<(String, f64)> = []
+    for p, v in rt.velocity {
+        moving.push((p.copy(), v))
+    }
+    for m in moving {
+        const (p, v) = m.copy()
+        const moved = scroll_by(mut rt, p, v * dt / 1000)
+        const slower = v * math.exp(-dt / FLING_TIME_MS)
+        if !moved || math.abs(slower) < 20 {
+            done.push(p.copy())
+        } else {
+            rt.velocity[p.copy()] = slower
+        }
+    }
+    for p in done {
+        rt.velocity.remove(p)
+    }
+}
+
+/// A key that scrolls: arrows, Page Up and Page Down, Space, Home and End, in the scroll view
+/// around the focus, or the one clicked last, or the one under the pointer. Whether it took
+/// the key.
+fn scroll_key(mut rt: Runtime, chord: str): bool {
+    var at = scroll_around(rt.tree, rt.focus)
+    if at == None && rt.scroll_target.len > 0 && has_node(rt.tree, rt.scroll_target) {
+        at = rt.scroll_target.copy()
+    }
+    if at == None {
+        at = scroll_at_layers(rt, rt.pointer_x, rt.pointer_y)
+    }
+    const p = at ?? return false
+    const n = find(rt.tree, p) ?? return false
+    const page = math.max(40.0, n.frame.height - 40)
+    const most = rt.scroll_max.get(p) ?? 0.0
+    const now = rt.scroll.get(p) ?? 0.0
+    const dy = if chord == "down" {
+        40.0
+    } else if chord == "up" {
+        -40.0
+    } else if chord == "pagedown" || chord == "space" {
+        page
+    } else if chord == "pageup" || chord == "shift-space" {
+        -page
+    } else if chord == "home" || chord == "cmd-up" {
+        -now
+    } else if chord == "end" || chord == "cmd-down" {
+        most - now
+    } else {
+        return false
+    }
+    _ = scroll_by(mut rt, p, dy)
+    return true
+}
+
+/// After the focus moved by the keyboard: each scroll view around the focused element scrolls
+/// as little as brings it into view. Whether any did.
+fn reveal_focus(mut rt: Runtime): bool {
+    if !rt.reveal {
+        return false
+    }
+    rt.reveal = false
+    const f = find(rt.tree, rt.focus) ?? return false
+    var around: List<(String, Rect)> = []
+    if !scrolls_to(rt.tree, rt.focus, true, mut around) {
+        return false
+    }
+    // The element itself, if it is a scroll view, is not scrolled to show itself.
+    if around.len > 0 && around[around.len - 1].0 == rt.focus {
+        _ = around.pop()
+    }
+    var moved = false
+    var r = f.frame
+    var k = around.len - 1
+    while k >= 0 {
+        const (sp, sf) = around[k]
+        const at = rt.scroll.get(sp) ?? 0.0
+        var dy = 0.0
+        if r.y < sf.y {
+            dy = r.y - sf.y
+        } else if r.y + r.height > sf.y + sf.height {
+            dy = math.min(r.y + r.height - (sf.y + sf.height), r.y - sf.y)
+        }
+        if dy != 0 && scroll_by(mut rt, sp, dy) {
+            moved = true
+            const now = rt.scroll.get(sp) ?? 0.0
+            r.y -= now - at
+        }
+        k -= 1
+    }
+    return moved
+}
+
+/// The scroll bar of a scroll view or list that can scroll: a thin thumb at its right edge,
+/// as long as the part shown is of the whole.
+fn scroll_thumb(rt: Runtime, n: Node): Rect? {
+    const most = rt.scroll_max.get(n.path) ?? 0.0
+    if most <= 0.5 {
+        return None
+    }
+    const r = n.frame
+    const at = rt.scroll.get(n.path) ?? 0.0
+    const h = math.max(24.0, r.height * r.height / (r.height + most))
+    const y = r.y + (r.height - h) * (at / most)
+    return Rect { x: r.x + r.width - 6, y: y + 2, width: 4, height: math.max(0.0, h - 4) }
+}

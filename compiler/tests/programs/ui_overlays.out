@@ -1,0 +1,145 @@
+below the button: true, at its left: true
+open false, dialog false
+ok      a popover below its button
+Files 0,0 640x400
+  Window "Files" 0,0 640x400
+    Column 0,0 640x156
+      Row 16,16 608x32
+        MenuButton "File" 16,16 65x32
+          Menu 16,52 180x113
+            MenuItem "New" 20,56 172x32
+            MenuItem "Open Recent" 20,88 172x32
+            Divider 20,124 172x1
+            MenuItem "Delete…" 20,129 172x32
+        Column 88,16 58x32
+          Button "Filter" 88,16 58x32
+        IconButton (Settings) 153,16 28x28
+      Text "notes.txt" 16,60 608x36
+      Button "Delete" 16,108 608x32
+
+dialog: false, menus open: 1
+submenu open: true
+log ["open todo"], menus open: 0
+window "Files"
+  button "File" focusable focused expanded [focus, press]
+    menu "Menu"
+      menu item "New" = "⌘N" highlighted [press]
+      menu item "Open Recent" collapsed [press]
+      menu item "Delete…" [press]
+  button "Filter" focusable [focus, press]
+  button "Settings" focusable [focus, press]
+  text "notes.txt"
+  button "Delete" focusable [focus, press]
+
+quad 0 0 640 400 fill=#ffffffff
+quad 16 16 65 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+quad 16 16 65 32 fill=#0000000d radius=6
+text 28 22 22 20 #1d1d1fff size=14 "File"
+path 58 30 8 5 #1d1d1fff triangles=21
+quad 88 16 58 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 100 22 33 20 #1d1d1fff size=14 "Filter"
+path 160 22 14 16 #1d1d1fff triangles=486
+text 24 68 58 20 #1d1d1fff size=14 "notes.txt"
+quad 16 108 608 32 fill=#e5484dff radius=6
+text 299 114 43 20 #ffffffff size=14 "Delete"
+shadow 16 52 180 113 radius=12 blur=24 color=#00000033
+backdrop 16 52 180 113 radius=12 blur=24
+layer clip=16 52 180 113 radius=12
+quad 16 52 180 113 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+quad 20 56 172 32 fill=#366ffb26 radius=6
+path 30 66 12 12 #1d1d1fff triangles=72
+text 52 62 29 20 #1d1d1fff size=14 "New"
+text 168 64 16 17 #6e6e73ff size=12 "⌘N"
+text 52 94 85 20 #1d1d1fff size=14 "Open Recent"
+path 176 100 5 8 #6e6e73ff triangles=21
+quad 20 124 172 1 fill=#d2d2d7ff
+text 52 135 54 20 #1d1d1fff size=14 "Delete…"
+end layer
+
+dialog: true
+ok      a menu with a submenu, by the pointer
+window "Files"
+  button "File" focusable focused expanded [focus, press]
+    menu "Menu"
+      menu item "New" = "⌘N" [press]
+      menu item "Open Recent" highlighted expanded [press]
+        menu "Menu"
+          menu item "notes.txt" highlighted [press]
+          menu item "todo.txt" [press]
+      menu item "Delete…" disabled
+  button "Filter" focusable [focus, press]
+  button "Settings" focusable [focus, press]
+  text "notes.txt"
+  button "Delete" focusable [focus, press]
+
+log ["open todo"], menus open: 0
+menus after left: 1
+menus after escape: 0, focused: true
+ok      a menu by the keys
+Files 0,0 640x400
+  Window "Files" 0,0 640x400
+    Column 0,0 640x156
+      Row 16,16 608x32
+        MenuButton "File" 16,16 65x32
+        Column 88,16 58x32
+          Button "Filter" 88,16 58x32
+        IconButton (Settings) 153,16 28x28
+      Text "notes.txt" 16,60 608x36
+        Menu 320,78 180x72
+          MenuItem "Rename" 324,82 172x32
+          MenuItem "Duplicate" 324,114 172x32
+      Button "Delete" 16,108 608x32
+
+log ["duplicate"]
+closed by a click outside: true, log ["duplicate"]
+ok      a context menu
+dialog: true, focus on Cancel: true
+after three tabs, still inside: true
+open false
+focus back on the button: true
+quad 0 0 640 400 fill=#ffffffff
+quad 16 16 65 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 28 22 22 20 #1d1d1fff size=14 "File"
+path 58 30 8 5 #1d1d1fff triangles=21
+quad 88 16 58 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 100 22 33 20 #1d1d1fff size=14 "Filter"
+path 160 22 14 16 #1d1d1fff triangles=486
+text 24 68 58 20 #1d1d1fff size=14 "notes.txt"
+quad 16 108 608 32 fill=#e5484dff radius=6
+text 299 114 43 20 #ffffffff size=14 "Delete"
+quad 0 0 640 400 fill=#00000033
+shadow 100 130 440 140 radius=12 blur=24 color=#00000033
+backdrop 100 130 440 140 radius=12 blur=24
+layer clip=100 130 440 140 radius=12
+quad 100 130 440 140 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+text 120 150 134 24 #1d1d1fff size=17 "Delete notes.txt?"
+text 120 186 174 20 #6e6e73ff size=14 "It cannot be brought back."
+quad 354 218 68 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 366 224 44 20 #1d1d1fff size=14 "Cancel"
+quad 429 218 91 32 fill=#e5484dff radius=6
+text 441 224 66 20 #ffffffff size=14 "Delete file"
+end layer
+
+escape: open false
+log ["deleted"], open false
+ok      a dialog traps the focus and gives it back
+after 300 ms: false
+after 550 ms: true
+Files 0,0 640x400
+  Window "Files" 0,0 640x400
+    Column 0,0 640x156
+      Row 16,16 608x32
+        MenuButton "File" 16,16 65x32
+        Column 88,16 58x32
+          Button "Filter" 88,16 58x32
+        IconButton (Settings) 153,16 28x28
+      Text "notes.txt" 16,60 608x36
+      Button "Delete" 16,108 608x32
+Tooltip "Open the settings" 109,50 117x25
+  Text "Open the settings" 117,54 101x17
+
+after a click: false
+back at once: true
+later, waits again: false
+ok      tooltips wait out their delay
+6 passed, 0 failed

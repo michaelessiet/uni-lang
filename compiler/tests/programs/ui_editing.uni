@@ -1,0 +1,146 @@
+// uni: test
+// ui: text editing. A TextField and a multi-line TextArea: selecting with the pointer (drag,
+// double and triple click) and the keyboard (shift, word and line moves), undo and redo with
+// typing grouped into steps, cut, copy and paste through a clipboard behind an interface, and an
+// input method's composition, underlined until it is committed or cancelled.
+@experimental import ui
+@experimental import ui.testing
+
+struct Note implements ui.Component {
+    @state title: String = ""
+    @state body: String = ""
+    @state sent: i64 = 0
+
+    fn view(self): ui.View<Note> {
+        return Window("Note", width: 400, height: 300) {
+            Column(padding: 16, gap: 8) {
+                TextField(self.title, label: "Title", placeholder: "Untitled",
+                    on_change: (mut me, text) => me.title = text)
+                TextArea(self.body, label: "Body", placeholder: "Write something", rows: 3,
+                    on_change: (mut me, text) => me.body = text,
+                    on_submit: (mut me) => me.sent += 1)
+            }
+        }
+    }
+}
+
+test "selecting with the pointer and the keyboard" {
+    var app = ui.testing.start(Note {})
+    app.type_text(role: TextField, label: "Title", text: "hello brave world")
+    // Double click selects a word, triple click the whole line.
+    const f = app.frame_of(role: TextField, label: "Title")
+    app.click_at(f.x + 60, f.y + 16)
+    app.click_at(f.x + 60, f.y + 16, count: 2)
+    print("double click: {app.selection().start()}..{app.selection().end()}")
+    app.triple_click(role: TextField, label: "Title")
+    print("triple click: {app.selection().start()}..{app.selection().end()}")
+    // Dragging selects from where it pressed to where it let go.
+    app.drag(f.x + 9, f.y + 16, f.x + 40, f.y + 16)
+    print("drag: {app.selection().start()}..{app.selection().end()}")
+    // Keys: shift extends, alt moves by words, cmd to the ends of the line.
+    app.press("cmd-left")
+    app.press("alt-shift-right")
+    print("a word: {app.selection().start()}..{app.selection().end()}")
+    app.press("shift-cmd-right")
+    print("to the end: {app.selection().start()}..{app.selection().end()}")
+    app.press("right")
+    app.press("shift-left")
+    app.press("shift-left")
+    print("two back: {app.selection().start()}..{app.selection().end()}")
+}
+
+test "undo and redo, typing grouped into steps" {
+    var app = ui.testing.start(Note {})
+    app.type_text(role: TextField, label: "Title", text: "one")
+    app.enter_text(" two")
+    // A pause ends a step.
+    app.advance(1500)
+    app.enter_text(" three")
+    print(app.root.title)
+    app.press("cmd-z")
+    print("undo: \"{app.root.title}\"")
+    app.press("cmd-z")
+    print("undo: \"{app.root.title}\"")
+    app.press("cmd-shift-z")
+    print("redo: \"{app.root.title}\"")
+    // Deleting is a step of its own, and a new edit forgets what was undone.
+    app.press("backspace")
+    app.press("backspace")
+    print("deleted: \"{app.root.title}\"")
+    app.press("cmd-z")
+    print("undo: \"{app.root.title}\"")
+    app.enter_text("!")
+    app.press("cmd-shift-z")
+    print("nothing to redo: \"{app.root.title}\"")
+}
+
+test "cut, copy and paste through the clipboard" {
+    var app = ui.testing.start(Note {})
+    // Two windows that share a clipboard: copies of a memory clipboard hold the same text.
+    const clipboard = ui.memory_clipboard()
+    var other = ui.testing.start(Note {})
+    app.use_clipboard(clipboard.copy())
+    other.use_clipboard(clipboard)
+    app.type_text(role: TextField, label: "Title", text: "copy me")
+    app.press("cmd-a")
+    app.press("cmd-c")
+    other.type_text(role: TextField, label: "Title", text: ">")
+    other.press("cmd-v")
+    print("pasted in the other window: {other.root.title}")
+    app.press("cmd-x")
+    print("cut: \"{app.root.title}\", clipboard \"{app.clipboard()}\"")
+    // A text field turns line breaks pasted into spaces; a text area keeps them.
+    app.set_clipboard("two\nlines")
+    app.press("cmd-v")
+    print("field: {app.root.title}")
+    app.click(role: TextArea, label: "Body")
+    app.press("cmd-v")
+    print("area: {app.root.body.replace("\n", "|")}")
+}
+
+test "a text area: lines, line moves, Enter and Cmd-Enter" {
+    var app = ui.testing.start(Note {})
+    app.type_text(role: TextArea, label: "Body", text: "first line\nsecond\nthird line here")
+    print(app.root.body.replace("\n", "|"))
+    print("caret at {app.selection().focus}")
+    app.press("up")
+    print("up: {app.selection().focus}")
+    app.press("up")
+    print("up: {app.selection().focus}")
+    app.press("cmd-down")
+    print("cmd-down: {app.selection().focus}")
+    // A triple click selects the paragraph.
+    const f = app.frame_of(role: TextArea, label: "Body")
+    app.click_at(f.x + 20, f.y + 30)
+    app.click_at(f.x + 20, f.y + 30, count: 2)
+    app.click_at(f.x + 20, f.y + 30, count: 3)
+    const s = app.selection()
+    print("paragraph: \"{app.root.body[s.start()..s.end()]}\"")
+    app.press("cmd-enter")
+    print("sent: {app.root.sent}")
+    // More lines than it shows: it scrolls to keep the caret in view.
+    app.press("cmd-down")
+    app.press("end")
+    app.enter_text("\nfour\nfive\nsix")
+    print(app.layout())
+    print(app.scene())
+}
+
+test "an input method's composition" {
+    var app = ui.testing.start(Note {})
+    app.type_text(role: TextField, label: "Title", text: "日本")
+    app.compose("ご")
+    print("composing: \"{app.root.title}\"")
+    print(app.scene())
+    app.compose("ごはん")
+    app.commit()
+    print("committed: \"{app.root.title}\"")
+    app.compose("x")
+    app.cancel_composition()
+    print("cancelled: \"{app.root.title}\"")
+    // Escape cancels a composition too, and undo takes the committed text away in one step.
+    app.compose("y")
+    app.press("escape")
+    app.press("cmd-z")
+    print("undone: \"{app.root.title}\"")
+}

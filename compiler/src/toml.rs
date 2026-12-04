@@ -1,6 +1,6 @@
 //! The part of TOML that `uni.toml` and `uni.lock` use: `[table]`, `[[array of tables]]`,
-//! `key = value` with strings, integers, booleans and inline tables `{ k = "v" }`, and
-//! `#` comments.
+//! `key = value` with strings, integers, booleans, arrays `["a", "b"]` (which may go on over
+//! several lines) and inline tables `{ k = "v" }`, and `#` comments.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +9,7 @@ pub enum Value {
     Str(String),
     Int(i64),
     Bool(bool),
+    Array(Vec<Value>),
     Table(BTreeMap<String, Value>),
 }
 
@@ -44,8 +45,18 @@ pub fn parse(text: &str) -> Result<Doc, String> {
         Array(String),
     }
     let mut cur = Cur::Table(String::new());
-    for (n, raw) in text.lines().enumerate() {
-        let line = strip_comment(raw).trim().to_string();
+    let lines: Vec<&str> = text.lines().collect();
+    let mut at = 0;
+    while at < lines.len() {
+        let n = at;
+        let mut line = strip_comment(lines[at]).trim().to_string();
+        at += 1;
+        // An array that is not closed on its line goes on over the next ones.
+        while open_brackets(&line) > 0 && at < lines.len() {
+            line.push(' ');
+            line.push_str(strip_comment(lines[at]).trim());
+            at += 1;
+        }
         if line.is_empty() {
             continue;
         }
@@ -80,6 +91,27 @@ pub fn parse(text: &str) -> Result<Doc, String> {
         }
     }
     Ok(doc)
+}
+
+/// How many `[` outside strings the value of a `key = value` line leaves open: more than none
+/// means the value goes on over the next line.
+fn open_brackets(line: &str) -> i32 {
+    let Some((_, value)) = line.split_once('=') else { return 0 };
+    let (mut depth, mut in_str, mut escaped) = (0, false, false);
+    for c in value.chars() {
+        match c {
+            '\\' if in_str => {
+                escaped = !escaped;
+                continue;
+            }
+            '"' if !escaped => in_str = !in_str,
+            '[' if !in_str => depth += 1,
+            ']' if !in_str => depth -= 1,
+            _ => {}
+        }
+        escaped = false;
+    }
+    depth
 }
 
 fn unquote_key(k: &str) -> String {
@@ -123,6 +155,26 @@ fn parse_value(s: &str) -> Result<(Value, &str), String> {
         }
         return Err("unterminated string".into());
     }
+    if let Some(mut rest) = s.strip_prefix('[') {
+        let mut items = vec![];
+        loop {
+            rest = rest.trim_start();
+            if let Some(r) = rest.strip_prefix(']') {
+                return Ok((Value::Array(items), r));
+            }
+            if rest.is_empty() {
+                return Err("an array needs a closing `]`".into());
+            }
+            let (v, r) = parse_value(rest)?;
+            items.push(v);
+            rest = r.trim_start();
+            if let Some(r) = rest.strip_prefix(',') {
+                rest = r;
+            } else if !rest.starts_with(']') {
+                return Err("expected `,` or `]` in an array".into());
+            }
+        }
+    }
     if let Some(mut rest) = s.strip_prefix('{') {
         let mut t = BTreeMap::new();
         loop {
@@ -141,7 +193,7 @@ fn parse_value(s: &str) -> Result<(Value, &str), String> {
             }
         }
     }
-    let end = s.find(|c: char| c == ',' || c == '}' || c.is_whitespace()).unwrap_or(s.len());
+    let end = s.find(|c: char| c == ',' || c == '}' || c == ']' || c.is_whitespace()).unwrap_or(s.len());
     let word = &s[..end];
     let v = match word {
         "true" => Value::Bool(true),
@@ -157,4 +209,29 @@ fn parse_value(s: &str) -> Result<(Value, &str), String> {
 /// `"text"` with quotes and backslashes escaped.
 pub fn quote(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(v: &Value) -> Vec<String> {
+        match v {
+            Value::Array(items) => items.iter().map(|i| i.as_str().unwrap().to_string()).collect(),
+            other => panic!("not an array: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn arrays() {
+        let doc = parse("[native]\nsources = [\"a.c\", \"b, ]c.cc\"]\nempty = []\ninclude = [\n    \"inc\", # a comment\n    \"vendor/include\",\n]\nnums = [1, 2]\n[native.target.macos]\nframeworks = [\"Metal\"]\n").unwrap();
+        let t = doc.table("native").unwrap();
+        assert_eq!(strings(&t["sources"]), ["a.c", "b, ]c.cc"]);
+        assert_eq!(strings(&t["empty"]), Vec::<String>::new());
+        assert_eq!(strings(&t["include"]), ["inc", "vendor/include"]);
+        assert_eq!(t["nums"], Value::Array(vec![Value::Int(1), Value::Int(2)]));
+        assert_eq!(strings(&doc.table("native.target.macos").unwrap()["frameworks"]), ["Metal"]);
+        assert!(parse("x = [\"a\"\n").unwrap_err().contains("line 1"));
+        assert!(parse("x = [\"a\" \"b\"]\n").is_err());
+    }
 }

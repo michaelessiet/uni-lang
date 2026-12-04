@@ -1,0 +1,17 @@
+// A line that starts by closing a bracket goes back to the line that opened it, even when
+// arguments go on after it; a level opened on a continued line is indented from that line;
+// and wrapped arguments that end with a block indent the block from the call.
+fn main() {
+    feed(produce: (give) => {
+        give("one")
+    }, each: (s: str) => print(s))
+    const view = Text("notes")
+        .context_menu([
+            MenuItem("Rename"),
+            MenuItem("Duplicate"),
+        ])
+    return Pressable(padding: 8,
+        on_click: (me) => me.run()) {
+        Text("row")
+    }
+}

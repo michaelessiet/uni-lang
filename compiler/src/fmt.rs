@@ -33,10 +33,23 @@ pub fn format(src: &str) -> Result<String, Diagnostic> {
         }
     }
     let text = |i: usize| -> &str { &src[toks[i].span.lo as usize..toks[i].span.hi as usize] };
+    // Whether each token is inside `(` or `[` (innermost), where a line break goes on with the
+    // expression: there `- 1` at the start of a line may be binary, elsewhere it is a new one.
+    let mut in_parens = vec![false; toks.len()];
+    let mut stack: Vec<bool> = vec![];
+    for (i, t) in toks.iter().enumerate() {
+        in_parens[i] = stack.last().copied().unwrap_or(false);
+        if is_open(&t.tok) {
+            stack.push(t.tok != Tok::LBrace);
+        } else if is_close(&t.tok) {
+            stack.pop();
+        }
+    }
 
     let mut out = String::new();
-    // Indentation: one entry per level, holding how many brackets opened it that are still open.
-    let mut levels: Vec<usize> = vec![];
+    // Indentation: one entry per level, holding how many brackets opened it that are still open
+    // and the indentation of the line that opened it.
+    let mut levels: Vec<Level> = vec![];
     // Whether each open `{` was written right after `.` (`import a.{x, y}`): no inner spaces.
     let mut tight_braces: Vec<bool> = vec![];
     let mut prev_line: Option<&Line> = None;
@@ -56,13 +69,21 @@ pub fn format(src: &str) -> Result<String, Diagnostic> {
                 out.push('\n');
             }
         }
-        // Closing brackets at the start of the line belong to the level they close.
+        // Closing brackets at the start of the line belong to the level they close: the line
+        // goes back to the indentation of the line that opened it, even when the level stays
+        // open for brackets after it (`}, each: (s) => print(s))`).
         let mut k = 0;
+        let mut closed_to: Option<usize> = None;
         while k < line.tokens.len() && is_close(&toks[line.tokens[k]].tok) {
+            closed_to = levels.last().map(|l| l.base);
             close_level(&mut levels);
             k += 1;
         }
-        let mut indent = levels.len();
+        let mut indent = match (closed_to, levels.last()) {
+            (Some(base), _) => base,
+            (None, Some(l)) => l.base + 1,
+            (None, None) => 0,
+        };
         if let Some(p) = prev_line {
             let last = *p.tokens.last().unwrap();
             // A line that goes on from the one before, as after a trailing `+` or before `.map(...)`.
@@ -76,11 +97,18 @@ pub fn format(src: &str) -> Result<String, Diagnostic> {
         generic_depth = 0;
         // The tokens of the line, with the spaces between them.
         let mut opened = 0usize;
+        // What a level the line opens is indented from: the line's indentation, or, when the
+        // line closes the level it was indented by (wrapped arguments, then `) {`), that
+        // level's own.
+        let mut base = indent;
         for (n, &i) in line.tokens.iter().enumerate() {
             let t = &toks[i].tok;
             if n > 0 {
                 let p = line.tokens[n - 1];
-                let pp = if p > 0 { Some(&toks[p - 1].tok) } else { None };
+                // The first token of a line outside brackets starts an expression: what ends
+                // the line before does not make a `-` after it binary.
+                let starts = n == 1 && !in_parens[p] && !prev_line.map(|l| lexer::ends_incomplete(&toks[*l.tokens.last().unwrap()].tok)).unwrap_or(false);
+                let pp = if p > 0 && !starts { Some(&toks[p - 1].tok) } else { None };
                 if space_between(&toks, src, p, i, pp, generic_depth, &tight_braces) {
                     if matches!(t, Tok::Comment) {
                         // Keep the gap before a trailing comment, so aligned comments stay aligned.
@@ -107,6 +135,9 @@ pub fn format(src: &str) -> Result<String, Diagnostic> {
                     if opened > 0 {
                         opened -= 1;
                     } else {
+                        if let Some(l) = levels.last() {
+                            base = base.min(l.base);
+                        }
                         close_level(&mut levels);
                     }
                     if *t == Tok::RBrace {
@@ -123,7 +154,7 @@ pub fn format(src: &str) -> Result<String, Diagnostic> {
             }
         }
         if opened > 0 {
-            levels.push(opened);
+            levels.push(Level { open: opened, base });
         }
         out.push('\n');
         prev_line = Some(line);
@@ -164,10 +195,17 @@ fn line_index(src: &str) -> impl Fn(usize) -> usize + '_ {
     }
 }
 
-fn close_level(levels: &mut Vec<usize>) {
+/// A level of indentation: the brackets a line opened that are still open, and that line's
+/// indentation, which what is inside goes one past.
+struct Level {
+    open: usize,
+    base: usize,
+}
+
+fn close_level(levels: &mut Vec<Level>) {
     if let Some(top) = levels.last_mut() {
-        *top -= 1;
-        if *top == 0 {
+        top.open -= 1;
+        if top.open == 0 {
             levels.pop();
         }
     }

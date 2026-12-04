@@ -1,11 +1,13 @@
 // Terminal output streamed into a component with a `Stream` element (docs/proposals/ui.md, section 2.10).
-// It does not check yet: the `Stream` element is not built, since generic code cannot make the
-// `Channel<T>` it needs (section 5.2, item 2); U0's headless platform runs no tasks either.
+// It checks with milestone U3. The task sends on a `ui.Outlet<String>`, a queue the framework
+// drains on the main thread, where the proposal had a `Channel<String>`: generic code cannot make
+// a `Channel<T>` yet (section 5.2, item 2). When it can, the outlet can become a channel.
 @experimental import ui
 import http
 
-// Runs on the event loop beside the interface, sending each chunk on `out`.
-async fn pump(own url: String, own out: Channel<String>) {
+// Runs on the event loop beside the interface, sending each chunk on `out`; the stream ends
+// when the task does.
+async fn pump(own url: String, out: ui.Outlet<String>) {
     const ws = match await http.websocket(url, 5000) {
         Ok(ws) => ws
         Err(_) => return
@@ -18,7 +20,6 @@ async fn pump(own url: String, own out: Channel<String>) {
             Err(_) => break
         }
     }
-    out.close()
 }
 
 struct Session implements ui.Component {
@@ -33,7 +34,7 @@ struct Session implements ui.Component {
                     Text(self.output, style: Code)
                 }
                 Stream(key: self.url, run: (out) => pump(url.copy(), out),
-                    each: (mut app, chunk) => app.output.push(chunk))
+                    each: (mut app, chunk: String) => app.output.push(chunk))
             }
         }
     }

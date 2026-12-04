@@ -1,0 +1,188 @@
+// std vector: fills, strokes, joins, caps, transforms and the ui icons, tessellated and drawn by
+// the CPU rasteriser, against golden PNGs in compiler/tests/vector (UNI_UPDATE_GOLDEN=1 writes
+// them). The tolerance of 1 absorbs a last-bit difference in the C library's sin and cos.
+@experimental import image
+@experimental import ui
+@experimental import vector
+
+const DIR = "compiler/tests/vector"
+fn ink(): image.Color {
+    return image.Color { r: 29, g: 29, b: 31 }
+}
+
+fn blue(): image.Color {
+    return image.Color { r: 54, g: 111, b: 251 }
+}
+
+fn red(): image.Color {
+    return image.Color { r: 220, g: 38, b: 38, a: 160 }
+}
+
+fn white(w: i64, h: i64): image.Image {
+    return image.new(w, h, image.Color { r: 255, g: 255, b: 255 })
+}
+
+@blocking
+fn check(img: image.Image, name: str) {
+    match image.check_golden(img, "{DIR}/{name}.png", tolerance: 1) {
+        Ok(_) => print("{name}: {img.width}x{img.height} as the golden")
+        Err(e) => print("{name}: {e.message}")
+    }
+}
+
+fn star(cx: f64, cy: f64, r: f64): vector.Path {
+    var p = vector.Path {}
+    for i in 0..5 {
+        const t = vector.rotate(i as f64 * 144 - 90)
+        const q = t.apply(vector.Point { x: r })
+        if i == 0 {
+            p.move_to(cx + q.x, cy + q.y)
+        } else {
+            p.line_to(cx + q.x, cy + q.y)
+        }
+    }
+    p.close_path()
+    return p
+}
+
+/// Fills: shapes, curves, the two rules on a self-crossing star and on a ring, a hole drawn
+/// the other way round, overlapping translucent shapes and a transformed path.
+fn fills(): image.Image {
+    var img = white(240, 160)
+    var r = vector.Path {}
+    r.rect(10, 10, 40, 30)
+    vector.draw(mut img, vector.fill(r), ink())
+    var rr = vector.Path {}
+    rr.rounded_rect(60, 10, 50, 30, 10)
+    vector.draw(mut img, vector.fill(rr), blue())
+    var c = vector.Path {}
+    c.circle(140, 25, 16)
+    vector.draw(mut img, vector.fill(c), ink())
+    var e = vector.Path {}
+    e.ellipse(195, 25, 30, 12)
+    vector.draw(mut img, vector.fill(e), blue())
+    // The star: non-zero fills its middle, even-odd leaves it empty.
+    vector.draw(mut img, vector.fill(star(35, 85, 28)), ink())
+    vector.draw(mut img, vector.fill(star(100, 85, 28), rule: EvenOdd), ink())
+    // A ring: two circles the same way round, even-odd; and a hole drawn the other way, non-zero.
+    var ring = vector.Path {}
+    ring.circle(165, 85, 26)
+    ring.circle(165, 85, 14)
+    vector.draw(mut img, vector.fill(ring, rule: EvenOdd), blue())
+    var hole = vector.Path {}
+    hole.rect(200, 60, 32, 50)
+    hole.move_to(208, 70)
+    hole.line_to(208, 100)
+    hole.line_to(224, 100)
+    hole.line_to(224, 70)
+    hole.close_path()
+    vector.draw(mut img, vector.fill(hole), ink())
+    // Curves and an arc, translucent over the others.
+    var curve = vector.Path {}
+    curve.move_to(10, 150)
+    curve.quad_to(40, 100, 70, 150)
+    curve.cubic_to(80, 120, 110, 160, 120, 130)
+    curve.arc_to(20, 20, 0, false, true, 150, 150)
+    curve.close_path()
+    vector.draw(mut img, vector.fill(curve), red())
+    // A transformed square: turned, scaled and moved.
+    var sq = vector.Path {}
+    sq.rect(-10, -10, 20, 20)
+    const t = vector.rotate(30).then(vector.scale(1.5, 0.8)).then(vector.translate(195, 140))
+    vector.draw(mut img, vector.fill(sq.transform(t)), blue())
+    return img
+}
+
+/// Strokes: the three joins on a sharp and a gentle corner, the three caps, the miter limit, a
+/// closed path, curves, widths from a quarter of a pixel to twelve, and a dot.
+fn strokes(): image.Image {
+    var img = white(300, 200)
+    var x = 10.0
+    for join in [vector.Join.Miter, vector.Join.Round, vector.Join.Bevel] {
+        var p = vector.Path {}
+        p.move_to(x, 60)
+        p.line_to(x + 20, 15)
+        p.line_to(x + 40, 60)
+        p.line_to(x + 75, 45)
+        vector.draw(mut img, vector.stroke(p, style: vector.Stroke { width: 8, join: join }), ink())
+        x += 95
+    }
+    var y = 85.0
+    for cap in [vector.Cap.Butt, vector.Cap.Round, vector.Cap.Square] {
+        var p = vector.Path {}
+        p.move_to(20, y)
+        p.line_to(120, y)
+        vector.draw(mut img, vector.stroke(p, style: vector.Stroke { width: 10, cap: cap }), ink())
+        // Where the line ends, for comparison.
+        var m = vector.Path {}
+        m.move_to(20, y - 9)
+        m.line_to(20, y + 9)
+        m.move_to(120, y - 9)
+        m.line_to(120, y + 9)
+        vector.draw(mut img, vector.stroke(m, style: vector.Stroke { width: 1 }), red())
+        y += 25
+    }
+    // A miter limit of 4 (SVG's) cuts the sharpest corner, 10 keeps it.
+    for (lim, x0) in [(4.0, 140.0), (10.0, 175.0)] {
+        var p = vector.Path {}
+        p.move_to(x0, 160)
+        p.line_to(x0 + 12, 85)
+        p.line_to(x0 + 24, 160)
+        vector.draw(mut img, vector.stroke(p, style: vector.Stroke { width: 5, miter_limit: lim }), blue())
+    }
+    // A closed triangle (no caps) and a circle.
+    var tri = vector.Path {}
+    tri.move_to(220, 95)
+    tri.line_to(285, 95)
+    tri.line_to(252, 150)
+    tri.close_path()
+    vector.draw(mut img, vector.stroke(tri, style: vector.Stroke { width: 6, join: Round }), ink())
+    var c = vector.Path {}
+    c.circle(252, 175, 15)
+    vector.draw(mut img, vector.stroke(c, style: vector.Stroke { width: 3 }), blue())
+    // Widths from a quarter pixel to twelve, on a curve.
+    var wx = 10.0
+    for w in [0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 12.0] {
+        var p = vector.Path {}
+        p.move_to(wx, 195)
+        p.cubic_to(wx + 5, 165, wx + 10, 195, wx + 15, 170)
+        vector.draw(mut img, vector.stroke(p, style: vector.Stroke { width: w, cap: Round, join: Round }), ink())
+        wx += 18
+    }
+    // A subpath of one point, with round and square caps.
+    var dot = vector.Path {}
+    dot.move_to(150, 190)
+    dot.close_path()
+    vector.draw(mut img, vector.stroke(dot, style: vector.Stroke { width: 8, cap: Round }), red())
+    vector.draw(mut img, vector.stroke(dot.transform(vector.translate(20, 0)), style: vector.Stroke { width: 8, cap: Square }), red())
+    return img
+}
+
+/// Every icon at 16 pixels, at 16 pixels with a scale factor of 2 (32 device pixels), and at
+/// 24 pixels, in three panels.
+fn icons(): image.Image {
+    const all = ui.symbols()
+    const cols = 10
+    const rows = (all.len + cols - 1) / cols
+    var img = white(cols * (24 + 48 + 32) + 16, rows * 40 + 8)
+    for i, s in all {
+        const p = vector.parse_svg_path(ui.symbol_path(s)) ?? vector.Path {}
+        const col = (i % cols) as f64
+        const row = (i / cols) as f64
+        // Size, scale factor, and the top left of the icon in device pixels.
+        for (size, scale, x, y) in [(16.0, 1.0, 4 + col * 24, 4 + row * 40 + 8), (16.0, 2.0, 248 + col * 48, 4 + row * 40), (24.0, 1.0, 740 + col * 32, 4 + row * 40 + 4)] {
+            const k = size / 24
+            const placed = p.transform(vector.scale(k, k).then(vector.translate(x / scale, y / scale)))
+            const m = vector.stroke(placed, style: vector.Stroke { width: 2 * k, join: Round, cap: Round }, scale: scale)
+            vector.draw(mut img, m, ink(), scale: scale)
+        }
+    }
+    return img
+}
+
+@blocking
+fn main() {
+    check(fills(), "fills")
+    check(strokes(), "strokes")
+    check(icons(), "icons")
+}

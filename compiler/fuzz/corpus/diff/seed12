@@ -1,0 +1,28 @@
+diff --git "a/a\tb.txt" "b/a\tb.txt"
+new file mode 100644
+index 0000000..8cc35a3
+--- /dev/null
++++ "b/a\tb.txt"
+@@ -0,0 +1 @@
++tab
+diff --git "a/back\\slash.txt" "b/back\\slash.txt"
+new file mode 100644
+index 0000000..64b315f
+--- /dev/null
++++ "b/back\\slash.txt"
+@@ -0,0 +1 @@
++bs
+diff --git "a/say \"hi\".txt" "b/say \"hi\".txt"
+new file mode 100644
+index 0000000..bca70f3
+--- /dev/null
++++ "b/say \"hi\".txt"	
+@@ -0,0 +1 @@
++q
+diff --git "a/t\303\251st.txt" "b/t\303\251st.txt"
+new file mode 100644
+index 0000000..3316fa0
+--- /dev/null
++++ "b/t\303\251st.txt"
+@@ -0,0 +1 @@
++tést

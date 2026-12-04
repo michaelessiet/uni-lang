@@ -128,6 +128,24 @@ fn main() {
     }
     print("gallery overflowed: {tree.overflowed(gallery)}")
 
+    // A row aligned by baselines: leaves with their own baselines, as text has its first
+    // line's, below the top of their content.
+    var row = layout.Tree {}
+    const line = row.add(layout.Style { direction: Row, align_items: Baseline, padding: All(Points(4)) })
+    const big = row.add_child(line, layout.Style { width: Points(40), height: Points(30) })
+    const small = row.add_child(line, layout.Style { width: Points(30), height: Points(14), padding: layout.Edges { top: Points(2) } })
+    const plain = row.add_child(line, layout.Style { width: Points(10), height: Points(10) })
+    row.set_baseline(big, 24)
+    row.set_baseline(small, 9)
+    row.compute(line)
+    print("-- by baselines (24, 2 + 9, and a bottom of 10)")
+    show(row, "big", big)
+    show(row, "small", small)
+    show(row, "plain", plain)
+    row.set_baseline(small, None)
+    row.compute(line)
+    show(row, "small with none", small)
+
     tree.clear()
     print("cleared: {tree.len()} nodes")
 }

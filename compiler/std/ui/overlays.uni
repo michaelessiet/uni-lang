@@ -1,0 +1,556 @@
+// ---- Layers (section 2.10): popovers, dialogs, menus and tooltips, each laid out on its own
+// over the window, where the element it belongs to places it.
+
+/// Whether elements of a kind are layers of their own, laid out apart from their parents.
+fn is_layer(k: Kind): bool {
+    return k == Popover || k == Dialog || k == Menu || k == Tooltip
+}
+
+/// A menu open: the element it opened from (a menu button, a select, a submenu's item, or an
+/// element with a context menu), the component whose view has it, its item highlighted by the
+/// keyboard or the pointer, and, for a context menu, where it was opened.
+struct MenuOpen {
+    owner: String
+    component: String
+    highlight: i64 = -1
+    context: bool = false
+    x: f64 = 0
+    y: f64 = 0
+}
+
+/// Whether the menu of the element at `path` is open.
+fn menu_open(rt: Runtime, path: str): bool {
+    return rt.menus.iter().any((m) => m.owner == path)
+}
+
+/// The node of a menu opened from the element at `path`, before its items.
+fn menu_node(path: str, owner: str): Node {
+    // Glass, as every floating surface: what is behind it is blurred.
+    var st = Style { radius: -2, background: Popover, min_width: 180.0, blur: 24 }
+    st.padding_top = 4
+    st.padding_bottom = 4
+    st.padding_left = 4
+    st.padding_right = 4
+    return Node { kind: Menu, path: "{path}/menu", owner: owner.copy(), label: "Menu", style: st }
+}
+
+/// The style of a menu's item.
+fn item_style(): Style {
+    var st = Style { radius: -1 }
+    st.padding_top = 6
+    st.padding_bottom = 6
+    st.padding_left = 8
+    st.padding_right = 8
+    return st
+}
+
+/// The menu of a select: an item for each option, the one chosen checked.
+fn option_menu(n: Node): Node {
+    var m = menu_node(n.path, n.owner)
+    for i, o in n.options {
+        var st = item_style()
+        st.checked = i == n.style.count
+        st.inset = 24
+        const click = if n.option_slot >= 0 { n.option_slot + i } else { -1 }
+        m.children.push(Node { kind: MenuItem, path: "{m.path}/{i}", owner: n.owner.copy(), text: o.copy(), label: o.copy(), style: st, click: click })
+    }
+    return m
+}
+
+/// Gives a menu's items a column for checks and icons when one of them has either.
+fn inset_items(mut m: Node) {
+    var some = false
+    for c in m.children {
+        if c.kind == MenuItem && (c.style.checked || c.style.symbol != None) {
+            some = true
+        }
+    }
+    if some {
+        for mut c in m.children {
+            c.style.inset = 24
+        }
+    }
+}
+
+/// Opens the menu of a menu button or select, closing others; `keyboard` highlights its first
+/// item (a select's, the option chosen).
+fn open_menu(mut rt: Runtime, n: Node, keyboard: bool) {
+    close_menus(mut rt)
+    var m = MenuOpen { owner: n.path.copy(), component: n.owner.copy() }
+    if n.kind == Select && n.style.count >= 0 {
+        m.highlight = n.style.count
+    } else if keyboard {
+        m.highlight = 0
+    }
+    rt.menus.push(m)
+    rt.dirty.push(n.owner.copy())
+}
+
+/// A click on a menu button or a select: opens its menu, or closes it.
+fn toggle_menu(mut rt: Runtime, path: str, owner: str) {
+    if menu_open(rt, path) {
+        close_menus(mut rt)
+        return
+    }
+    const n = find(rt.tree, path) ?? return
+    _ = owner
+    open_menu(mut rt, n, false)
+}
+
+/// Closes the menus open after the first `keep`.
+fn close_menus_after(mut rt: Runtime, keep: i64) {
+    while rt.menus.len > keep {
+        const m = rt.menus.pop()!
+        rt.dirty.push(m.component.copy())
+    }
+}
+
+/// Closes every menu.
+fn close_menus(mut rt: Runtime) {
+    close_menus_after(mut rt, 0)
+}
+
+/// The menu (its index in `rt.menus`) whose items include the element at `path`.
+fn menu_of(rt: Runtime, path: str): i64? {
+    var i = rt.menus.len - 1
+    while i >= 0 {
+        if under(path, "{rt.menus[i].owner}/menu") {
+            return i
+        }
+        i -= 1
+    }
+    return None
+}
+
+/// Whether the element at `path` is in an open menu, or opened one.
+fn in_menus(rt: Runtime, path: str): bool {
+    return path.len > 0 && (menu_of(rt, path) != None || rt.menus.iter().any((m) => m.owner == path))
+}
+
+/// The items of the menu open at `index`.
+fn menu_items(rt: Runtime, index: i64): List<Node> {
+    var out: List<Node> = []
+    if const m = find(rt.tree, "{rt.menus[index].owner}/menu") {
+        for c in m.children {
+            if c.kind == MenuItem {
+                out.push(c.copy())
+            }
+        }
+    }
+    return out
+}
+
+/// An item chosen: a submenu's item opens it; another runs its handler, after the menus close.
+fn choose_item(mut rt: Runtime, n: Node) {
+    if n.style.disabled {
+        return
+    }
+    if n.has_menu {
+        open_submenu(mut rt, n, false)
+        return
+    }
+    close_menus(mut rt)
+    if n.click >= 0 {
+        rt.run_action(n.owner, n.click)
+    }
+}
+
+/// Opens the submenu of the item `n`, closing the menus deeper than the item's.
+fn open_submenu(mut rt: Runtime, n: Node, keyboard: bool) {
+    const level = menu_of(rt, n.path) ?? return
+    if rt.menus.len > level + 1 && rt.menus[level + 1].owner == n.path {
+        return
+    }
+    close_menus_after(mut rt, level + 1)
+    rt.menus.push(MenuOpen { owner: n.path.copy(), component: n.owner.copy(), highlight: if keyboard { 0 } else { -1 } })
+    rt.dirty.push(n.owner.copy())
+}
+
+/// The pointer over a menu's item highlights it, and opens its submenu or closes the deeper
+/// ones.
+fn hover_menus(mut rt: Runtime) {
+    if rt.menus.len == 0 || rt.hover.len == 0 {
+        return
+    }
+    const level = menu_of(rt, rt.hover) ?? return
+    const items = menu_items(rt, level)
+    for i, item in items {
+        if item.path == rt.hover {
+            rt.menus[level].highlight = i
+            if item.has_menu && !item.style.disabled {
+                open_submenu(mut rt, item, false)
+            } else {
+                close_menus_after(mut rt, level + 1)
+            }
+            return
+        }
+    }
+}
+
+/// A key while a menu is open: up and down move the highlight, Enter or Space choose, Right
+/// opens a submenu and Left closes it, Escape closes the menu. Whether it took the key.
+fn menu_key(mut rt: Runtime, chord: str): bool {
+    const level = rt.menus.len - 1
+    const items = menu_items(rt, level)
+    var h = rt.menus[level].highlight
+    if chord == "down" || chord == "up" {
+        if items.len == 0 {
+            return true
+        }
+        const step = if chord == "down" { 1 } else { -1 }
+        var tries = 0
+        while tries < items.len {
+            h = if h < 0 && step < 0 { items.len - 1 } else { (h + step + items.len) % items.len }
+            if !items[h].style.disabled {
+                break
+            }
+            tries += 1
+        }
+        rt.menus[level].highlight = h
+        return true
+    }
+    if chord == "enter" || chord == "space" {
+        if h >= 0 && h < items.len {
+            const item = items[h].copy()
+            if item.has_menu {
+                open_submenu(mut rt, item, true)
+            } else {
+                choose_item(mut rt, item)
+            }
+        }
+        return true
+    }
+    if chord == "right" {
+        if h >= 0 && h < items.len && items[h].has_menu {
+            open_submenu(mut rt, items[h], true)
+        }
+        return true
+    }
+    if chord == "left" {
+        if level > 0 {
+            close_menus_after(mut rt, level)
+        }
+        return true
+    }
+    if chord == "escape" {
+        close_menus_after(mut rt, level)
+        return true
+    }
+    if chord == "tab" || chord == "shift-tab" {
+        close_menus(mut rt)
+        return false
+    }
+    return false
+}
+
+/// The secondary button pressed: opens the context menu of the innermost element under the
+/// point that has one.
+fn open_context_menu(mut rt: Runtime, x: f64, y: f64) {
+    close_menus(mut rt)
+    const n = context_menu_at(rt.tree, x, y) ?? return
+    rt.menus.push(MenuOpen { owner: n.path.copy(), component: n.owner.copy(), context: true, x: x, y: y })
+    rt.dirty.push(n.owner.copy())
+}
+
+fn context_menu_at(n: Node, x: f64, y: f64): Node? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const found = context_menu_at(c, x, y) {
+                return found
+            }
+        }
+        i -= 1
+    }
+    if n.has_menu && n.kind != MenuButton && n.kind != MenuItem && n.frame.contains(x, y) {
+        return n.copy()
+    }
+    return None
+}
+
+/// The topmost popover or dialog, which keeps the focus and is dismissed by a click outside it
+/// or by Escape.
+fn top_modal(rt: Runtime): String? {
+    var i = rt.layers.len - 1
+    while i >= 0 {
+        const p = rt.layers[i]
+        if !p.ends_with("/menu") {
+            return p.copy()
+        }
+        i -= 1
+    }
+    return None
+}
+
+/// The layout of a layer before it is placed: a popover or dialog its width, or the window's
+/// if that is narrower; a menu as wide as its items.
+fn size_layer(mut boxes: Boxes, id: i64, layer: Node, width: f64) {
+    var st = boxes.tree.style(id)
+    if layer.kind == Popover || layer.kind == Dialog {
+        st.width = Points(math.min(layer.style.width ?? 480, width))
+    }
+    st.position = Relative
+    st.margin = layout.Edges {}
+    boxes.tree.set_style(id, st)
+}
+
+/// How wide a menu is at least: as wide as the select it opened from.
+fn menu_min_width(rt: Runtime, layer: Node): f64 {
+    const owner = layer.path[0..layer.path.len - 5]
+    if const n = find(rt.tree, owner) {
+        if n.kind == Select {
+            return math.max(180.0, n.frame.width)
+        }
+    }
+    return 180
+}
+
+/// Where a layer goes, `w` by `h`: a popover where its placement says, a dialog in the middle,
+/// a menu below its button, beside its item, or where it was opened; each kept inside the
+/// window.
+fn place_layer(rt: Runtime, layer: Node, trail: [i64], w: f64, h: f64): (f64, f64) {
+    const parent = node_at(rt.tree, trail[0..trail.len - 1], 0)
+    const p = parent.frame
+    const ww = rt.width
+    const wh = rt.height
+    var x = (ww - w) / 2
+    var y = (wh - h) / 2
+    match layer.kind {
+        Dialog => {}
+        Menu => {
+            var context: MenuOpen? = None
+            for m in rt.menus {
+                if m.owner == parent.path && m.context {
+                    context = m.copy()
+                }
+            }
+            if const m = context {
+                x = m.x
+                y = m.y
+                if x + w > ww - 4 {
+                    x = m.x - w
+                }
+                if y + h > wh - 4 {
+                    y = m.y - h
+                }
+            } else if parent.kind == MenuItem {
+                // A submenu, beside its item, its first item level with it.
+                x = p.x + p.width + 4
+                y = p.y - 4
+                if x + w > ww - 4 {
+                    x = p.x - w - 4
+                }
+                if y + h > wh - 4 {
+                    y = wh - 4 - h
+                }
+            } else {
+                x = p.x
+                y = p.y + p.height + 4
+                if y + h > wh - 4 && p.y - h - 4 >= 4 {
+                    y = p.y - h - 4
+                }
+            }
+        }
+        _ => {
+            match layer.style.placement {
+                Top => y = layer.style.top ?? 64.0
+                Center => {}
+                Below => {
+                    x = p.x
+                    y = p.y + p.height + 4
+                }
+                Above => {
+                    x = p.x
+                    y = p.y - h - 4
+                }
+                End => {
+                    x = p.x + p.width + 4
+                    y = p.y
+                }
+            }
+        }
+    }
+    x = math.max(4.0, math.min(x, ww - w - 4))
+    y = math.max(4.0, math.min(y, wh - h - 4))
+    if w + 8 > ww {
+        x = (ww - w) / 2
+    }
+    return (snap(x), snap(y))
+}
+
+/// What a dialog or popover changes about the focus when it opens and closes: a dialog that
+/// opens takes it, to its first control unless one inside asked for it; Tab keeps it inside;
+/// and when the layer closes, it goes back where it was before.
+fn track_layers(mut rt: Runtime) {
+    var now: List<String> = []
+    for p in rt.layers {
+        if !p.ends_with("/menu") {
+            now.push(p.copy())
+        }
+    }
+    for p in now {
+        if rt.modal_layers.contains(p) {
+            continue
+        }
+        rt.focus_before[p.copy()] = rt.settled_focus.copy()
+        const n = find(rt.tree, p) ?? continue
+        if n.kind == Dialog && !under(rt.focus, p) {
+            var all: List<String> = []
+            focusables(n, mut all)
+            if all.len > 0 {
+                rt.set_focus(all[0])
+            }
+        }
+    }
+    for p in rt.modal_layers {
+        if now.contains(p) {
+            continue
+        }
+        const before = rt.focus_before.remove(p) ?? continue
+        if (rt.focus.len == 0 || under(rt.focus, p)) && before.len > 0 && has_node(rt.tree, before) {
+            rt.focus = before
+        }
+    }
+    rt.modal_layers = now
+}
+
+/// The elements that take the focus, in order, leaving out those in layers.
+fn focusables_outside_layers(n: Node, mut out: List<String>) {
+    if focusable(n) {
+        out.push(n.path.copy())
+    }
+    for c in n.children {
+        if !is_layer(c.kind) {
+            focusables_outside_layers(c, mut out)
+        }
+    }
+}
+
+// ---- Sliders.
+
+/// The track of a slider, which its thumb moves along.
+fn slider_track(n: Node): Rect {
+    const r = n.frame
+    return Rect { x: r.x + 8, y: r.y + r.height / 2 - 2, width: math.max(0.0, r.width - 16), height: 4 }
+}
+
+/// A slider's value moved to its nearest step, inside its range.
+fn snap_value(s: Style, v: f64): f64 {
+    var x = v
+    if s.step > 0 {
+        x = s.min + math.round((x - s.min) / s.step) * s.step
+    }
+    return math.max(s.min, math.min(x, s.max))
+}
+
+// ---- Tooltips.
+
+/// The element under the pointer that has a tooltip, since when, and whether it shows.
+struct Tip {
+    path: String = ""
+    text: String = ""
+    since: f64 = 0
+    shown: bool = false
+    /// Pressing hides it until the pointer leaves; one shown recently makes the next one
+    /// show at once.
+    hidden: bool = false
+    warm_until: f64 = -1
+}
+
+/// How long the pointer rests before a tooltip shows, and how soon after one hides the next
+/// shows at once.
+const TOOLTIP_DELAY_MS: f64 = 500
+const TOOLTIP_WARM_MS: f64 = 300
+
+fn tooltip_at(n: Node, x: f64, y: f64): Node? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const found = tooltip_at(c, x, y) {
+                return found
+            }
+        }
+        i -= 1
+    }
+    if n.tooltip.len > 0 && n.frame.contains(x, y) {
+        return n.copy()
+    }
+    return None
+}
+
+/// The pointer moved: the tooltip of the element now under it waits out its delay.
+fn hover_tooltip(mut rt: Runtime) {
+    var found: Node? = None
+    if rt.layers.len == 0 || top_modal(rt) == None {
+        found = tooltip_at(rt.tree, rt.pointer_x, rt.pointer_y)
+    }
+    const path = if const n = found { n.path.copy() } else { "".copy() }
+    if path == rt.tip.path {
+        return
+    }
+    const was_shown = rt.tip.shown
+    var warm = rt.tip.warm_until
+    if was_shown {
+        warm = rt.now + TOOLTIP_WARM_MS
+    }
+    rt.tip = Tip { path: path, since: rt.now, warm_until: warm }
+    if const n = found {
+        rt.tip.text = n.tooltip.copy()
+        rt.tip.shown = rt.now < warm
+    }
+}
+
+/// A press or a key hides the tooltip until the pointer leaves its element.
+fn hide_tooltip(mut rt: Runtime) {
+    if rt.tip.path.len > 0 {
+        if rt.tip.shown {
+            rt.tip.warm_until = rt.now + TOOLTIP_WARM_MS
+        }
+        rt.tip.shown = false
+        rt.tip.hidden = true
+    }
+}
+
+/// A frame of the clock: the tooltip whose delay is over shows.
+fn tick_tooltip(mut rt: Runtime) {
+    if rt.tip.path.len > 0 && !rt.tip.shown && !rt.tip.hidden && rt.now - rt.tip.since >= TOOLTIP_DELAY_MS {
+        rt.tip.shown = true
+    }
+}
+
+/// The tooltip showing, as a layer of its own.
+fn tooltip_layers(rt: Runtime): List<Node> {
+    if !rt.tip.shown || !has_node(rt.tree, rt.tip.path) {
+        return []
+    }
+    var st = Style { radius: -1, background: Popover }
+    st.padding_top = 4
+    st.padding_bottom = 4
+    st.padding_left = 8
+    st.padding_right = 8
+    const path = "{rt.tip.path}/tooltip"
+    const label = Node { kind: Text, path: "{path}/0", text: rt.tip.text.copy(), style: Style { text_style: Caption, color: rgb_of(rt.theme.on_tooltip) } }
+    return [Node { kind: Tooltip, path: path, text: rt.tip.text.copy(), label: rt.tip.text.copy(), style: st, children: [label] }]
+}
+
+/// Where the tooltip goes: centred below its element, or above it where there is no room.
+fn place_tooltip(rt: Runtime, tip: Node, w: f64, h: f64): (f64, f64) {
+    _ = tip
+    const n = find(rt.tree, rt.tip.path) ?? return (0.0, 0.0)
+    const r = n.frame
+    var x = r.x + (r.width - w) / 2
+    var y = r.y + r.height + 6
+    if y + h > rt.height - 4 {
+        y = r.y - h - 6
+    }
+    x = math.max(4.0, math.min(x, rt.width - w - 4))
+    return (snap(x), snap(y))
+}

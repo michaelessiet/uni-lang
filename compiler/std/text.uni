@@ -1,0 +1,1552 @@
+//! Text laid out in lines: paragraphs of rich text with fonts from a list, shaped, wrapped,
+//! aligned, truncated and ordered for display, and the geometry that editing needs on top:
+//! hit-testing, carets, selections and cursor movement. It is the line layout of the `ui`
+//! module (docs/proposals/ui.md, section 3.3), and usable on its own.
+//!
+//! It puts the two modules under it together, as docs/std/unicode.md describes ("A line layout
+//! layer"): `unicode` cuts a paragraph into runs of one script and one bidirectional level and
+//! finds where lines may break; `font` shapes each run with the first font of a list that has
+//! its characters, through a `ShapeCache`. Lines are filled greedily, break inside a word only
+//! when one word is wider than a line, and are each put in visual order.
+//!
+//! ```uni,ignore
+//! var fonts = text.Fonts {}
+//! fonts.add(font.load("fonts/NotoSans-Regular.ttf")?)
+//! fonts.add(font.load("fonts/NotoSansArabic-Regular.ttf")?)
+//! var setter = text.Typesetter { fonts: fonts }
+//! const l = setter.layout("Hello مرحبا, world", text.Style { size: 16 }, text.Options { width: 120 })
+//! for line in l.lines {
+//!     print("{line.start}..{line.end} at x {line.x}, baseline {line.baseline}")
+//! }
+//! const at = l.offset_at(30, 10)          // the caret position nearest a point
+//! const caret = l.caret(at)               // and where the caret is drawn
+//! ```
+//!
+//! Positions in text are byte offsets, as `unicode` takes them; positions on screen are pixels,
+//! from the top left of the paragraph, y down.
+
+@experimental import font
+@experimental import unicode
+import math
+
+// ---- Fonts
+
+/// The fonts text is set in: families of faces, in the order they were added. A style asks
+/// for a weight and a slant, and is given the face nearest to them from each family, as CSS
+/// matches fonts; the faces chosen, family by family, are the fallback list that each
+/// character takes the first font of that has it.
+pub struct Fonts {
+    faces: List<font.Font> = []
+    /// The family of each face, as an index into `families`.
+    family_of: List<i64> = []
+    families: List<String> = []
+
+    /// Adds a face, of its family or of a new one; its index.
+    pub fn add(mut self, own f: font.Font): i64 {
+        var family = -1
+        for i, name in self.families {
+            if name == f.family {
+                family = i
+            }
+        }
+        if family < 0 {
+            self.families.push(f.family.copy())
+            family = self.families.len - 1
+        }
+        self.faces.push(f)
+        self.family_of.push(family)
+        return self.faces.len - 1
+    }
+
+    /// The face at `index`.
+    pub fn get(self, index: i64): &font.Font {
+        return self.faces[index]
+    }
+
+    /// How many faces there are.
+    pub fn len(self): i64 {
+        return self.faces.len
+    }
+
+    /// The faces to set text of a weight and slant in: the nearest of each family, families
+    /// in the order they were added.
+    pub fn fallback(self, weight: i64, italic: bool): List<i64> {
+        var out: List<i64> = []
+        for family in 0..self.families.len {
+            var best = -1
+            for i in 0..self.faces.len {
+                if self.family_of[i] == family && (best < 0 || closer(self.faces[i], self.faces[best], weight, italic)) {
+                    best = i
+                }
+            }
+            if best >= 0 {
+                out.push(best)
+            }
+        }
+        return out
+    }
+}
+
+/// Whether face `a` is nearer than `b` to a weight and slant, as CSS's font matching ranks
+/// them: the slant first, then the weight, looking heavier first for a weight above 500 and
+/// lighter first for one below 400.
+fn closer(a: font.Font, b: font.Font, weight: i64, italic: bool): bool {
+    if (a.italic == italic) != (b.italic == italic) {
+        return a.italic == italic
+    }
+    return weight_rank(a.weight, weight) < weight_rank(b.weight, weight)
+}
+
+fn weight_rank(have: i64, want: i64): i64 {
+    if have == want {
+        return 0
+    }
+    if want >= 400 && want <= 500 {
+        // Up to 500 first, then lighter, then heavier.
+        if have > want && have <= 500 {
+            return have - want
+        }
+        if have < want {
+            return 1000 + want - have
+        }
+        return 2000 + have - want
+    }
+    if want < 400 {
+        return if have < want { want - have } else { 1000 + have - want }
+    }
+    return if have > want { have - want } else { 1000 + want - have }
+}
+
+// ---- Styles and options
+
+/// How a piece of text is drawn. Size, weight, slant, language and features change how it
+/// is shaped; colour and the lines through it are only drawn, and are the caller's to read
+/// back by the span's index.
+pub struct Style {
+    /// Pixels per em.
+    pub size: f64 = 14
+    /// From 100 to 900: 400 regular, 700 bold.
+    pub weight: i64 = 400
+    pub italic: bool = false
+    /// Red, green, blue and alpha, a byte each, as `0x366ffbff`.
+    pub color: u32 = 0x000000ff
+    pub underline: bool = false
+    pub strikethrough: bool = false
+    /// A BCP 47 language tag, which chooses a font's local forms; empty for none.
+    pub language: String = ""
+    pub features: List<font.Feature> = []
+}
+
+/// Bytes `start` to `end` of a paragraph's text, in one style.
+pub struct Span {
+    pub start: i64
+    pub end: i64
+    pub style: Style
+}
+
+/// Text in several styles, made a piece at a time: `rich.push("bold", Style { weight: 700 })`.
+pub struct Rich {
+    pub text: String = ""
+    pub spans: List<Span> = []
+
+    /// Adds a piece of text in a style.
+    pub fn push(mut self, piece: str, style: Style) {
+        const start = self.text.len
+        self.text.push(piece)
+        self.spans.push(Span { start: start, end: self.text.len, style: style.copy() })
+    }
+}
+
+/// Where lines go across the width: `Start` and `End` follow the paragraph's direction, so
+/// `Start` is the left of English and the right of Arabic. `Justify` stretches the spaces of
+/// every line but the last of a paragraph to the full width.
+pub enum Align {
+    Start
+    End
+    Left
+    Right
+    Center
+    Justify
+}
+
+/// How a paragraph is laid out.
+pub struct Options {
+    /// The width lines wrap at; `None` for no limit.
+    pub width: f64? = None
+    pub align: Align = Start
+    /// The direction of each paragraph: from its first strong character (`Auto`), or given.
+    pub direction: unicode.Direction = Auto
+    /// At most this many lines, 0 for no limit: the last one kept ends with `ellipsis`.
+    pub max_lines: i64 = 0
+    /// What ends text that was cut short: by `max_lines`, or by `width` when lines do not
+    /// wrap. Empty to cut without one.
+    pub ellipsis: String = "…"
+    /// Whether lines wrap at `width`; when they do not, they end only at line breaks in the
+    /// text.
+    pub wrap: bool = true
+    /// The height of each line as a multiple of the size of the text on it; 0 for the
+    /// fonts' own (ascent, descent and line gap).
+    pub line_height: f64 = 0
+    /// Device pixels per unit, to put baselines on the pixel grid: when not 0, the space
+    /// above and below each baseline is rounded up to whole device pixels.
+    pub scale: f64 = 0
+}
+
+// ---- What a layout gives
+
+/// A rectangle, in pixels from the paragraph's top left.
+pub struct Rect {
+    pub x: f64 = 0
+    pub y: f64 = 0
+    pub width: f64 = 0
+    pub height: f64 = 0
+}
+
+/// A glyph placed on a line: drawn at `x` (the pen plus the glyph's offset) on the baseline
+/// at `y`, from the paragraph's top left. `pen` is where the pen was, and `advance` how far
+/// it moved.
+pub struct Glyph {
+    pub id: u32
+    /// The byte offset of the first character it is drawn for.
+    pub cluster: i64
+    pub x: f64
+    pub y: f64
+    pub pen: f64
+    pub advance: f64
+}
+
+/// Glyphs of one font and one span, in visual order (left to right), drawing the bytes
+/// `start` to `end`.
+pub struct GlyphRun {
+    /// The face, as an index into the `Fonts`.
+    pub font: i64
+    /// Its `id`, for caches.
+    pub font_id: i64
+    pub size: f64
+    /// The span whose style it is drawn in.
+    pub span: i64
+    pub start: i64
+    pub end: i64
+    pub rtl: bool
+    /// Its left edge and width.
+    pub x: f64
+    pub width: f64
+    pub glyphs: List<Glyph>
+    /// Whether it is the ellipsis that ends a line cut short.
+    pub ellipsis: bool = false
+    /// Where a line under it and a line through it go (the middle of the line, from the
+    /// paragraph's top), and how thick they are, from the font.
+    pub underline_y: f64 = 0
+    pub underline_thickness: f64 = 1
+    pub strikeout_y: f64 = 0
+    pub strikeout_thickness: f64 = 1
+}
+
+/// A line of a layout: the bytes `start` to `end` of the text, the line break at its end
+/// included, in runs of glyphs in visual order.
+pub struct Line {
+    pub start: i64
+    pub end: i64
+    /// The end of what it shows: before the white space at its end, which hangs past the
+    /// width, and before its line break.
+    pub content_end: i64
+    /// The left of its content after alignment, and its width without the white space at its
+    /// end.
+    pub x: f64
+    pub width: f64
+    /// Its top, its height, and its baseline, from the paragraph's top; how far the text
+    /// reaches above and below the baseline.
+    pub top: f64
+    pub height: f64
+    pub baseline: f64
+    pub ascent: f64
+    pub descent: f64
+    /// Whether its paragraph reads right to left.
+    pub rtl: bool
+    /// Whether it ends at a line break of the text, or is the last.
+    pub hard: bool
+    pub runs: List<GlyphRun>
+    /// Whether it was cut short, and ends with the ellipsis.
+    pub truncated: bool = false
+    /// The end of the white space after its content, before its line break.
+    ws_end: i64 = 0
+}
+
+/// A line under or through a span's text, drawn as a filled rectangle.
+pub struct Decoration {
+    pub rect: Rect
+    pub span: i64
+    pub strikethrough: bool
+}
+
+/// Where a caret is drawn: a line `height` tall at `x`, from `y`, on line `line`.
+pub struct Caret {
+    pub x: f64
+    pub y: f64
+    pub height: f64
+    pub line: i64
+}
+
+/// A paragraph laid out: its lines, its size, and what hit-testing and selection need.
+pub struct Layout {
+    pub text: String
+    /// The spans its styles came from, covering the text.
+    pub spans: List<Span>
+    pub lines: List<Line>
+    /// The width of its widest line, without white space at the ends of lines, and its height.
+    pub width: f64
+    pub height: f64
+    /// The first line's baseline, from the top, for aligning text by its baseline.
+    pub baseline: f64
+    /// Whether text was cut short.
+    pub truncated: bool
+    /// The width it was laid out in, if any.
+    pub limit: f64?
+
+    /// The line at `y`: the first above it, the last below it.
+    pub fn line_at(self, y: f64): i64 {
+        for i, l in self.lines {
+            if y < l.top + l.height {
+                return i
+            }
+        }
+        return self.lines.len - 1
+    }
+
+    /// The line that holds the caret at `offset`. An offset where a wrapped line ends is the
+    /// next line's start, unless `upstream`, when it is the end of the line before.
+    pub fn line_of(self, offset: i64, upstream: bool = false): i64 {
+        var i = 0
+        while i < self.lines.len - 1 && offset >= self.lines[i].end {
+            i += 1
+        }
+        if upstream && i > 0 && offset == self.lines[i].start && !self.lines[i - 1].hard {
+            return i - 1
+        }
+        return i
+    }
+
+    /// The caret position nearest a point: a grapheme boundary, on the side of the grapheme
+    /// the point is nearer, with the affinity that draws the caret on that side.
+    pub fn hit(self, x: f64, y: f64): Position {
+        const li = self.line_at(y)
+        const cells = self.cells(li)
+        if cells.len == 0 {
+            return Position { offset: self.lines[li].start }
+        }
+        if x < cells[0].left {
+            return left_edge(cells[0])
+        }
+        for c in cells {
+            if x < c.right {
+                return if x < (c.left + c.right) / 2 { left_edge(c) } else { right_edge(c) }
+            }
+        }
+        return right_edge(cells[cells.len - 1])
+    }
+
+    /// The offset of the caret position nearest a point, as `hit` finds it.
+    pub fn offset_at(self, x: f64, y: f64): i64 {
+        return self.hit(x, y).offset
+    }
+
+    /// Where the caret at `offset` is drawn: at the leading edge of the grapheme that starts
+    /// there (its left in left-to-right text, its right in right-to-left), or else the
+    /// trailing edge of the one that ends there. With `upstream`, the caret belongs to the
+    /// grapheme before: the trailing edge of the one that ends there comes first, and at the
+    /// end of a wrapped line, it is drawn at the end of that line rather than the start of the
+    /// next.
+    pub fn caret(self, offset: i64, upstream: bool = false): Caret {
+        const li = self.line_of(offset, upstream)
+        const line = self.lines[li]
+        const cells = self.cells(li)
+        const g = gap_of(cells, offset, upstream)
+        var x = if line.rtl { line.x } else { line.x + line.width }
+        if g >= 0 {
+            x = gap_x(cells, g)
+        } else if cells.len == 0 {
+            x = line.x + (if line.rtl { line.width } else { 0.0 })
+        }
+        return Caret { x: x, y: line.top, height: line.height, line: li }
+    }
+
+    /// The rectangles that show the bytes `start` to `end` selected: one for each stretch of
+    /// the selection that is together on screen, so right-to-left text within a selection of
+    /// left-to-right text may give several on one line.
+    pub fn selection_rects(self, start: i64, end: i64): List<Rect> {
+        var out: List<Rect> = []
+        const lo = least(start, end)
+        const hi = most(start, end)
+        if lo == hi {
+            return out
+        }
+        for li, line in self.lines {
+            if line.end <= lo {
+                continue
+            }
+            if line.start >= hi {
+                break
+            }
+            var open = false
+            var left = 0.0
+            var right = 0.0
+            for c in self.cells(li) {
+                if c.start >= lo && c.end <= hi && c.end > c.start {
+                    if open && math.abs(c.left - right) < 0.01 {
+                        right = c.right
+                    } else {
+                        if open {
+                            out.push(Rect { x: left, y: line.top, width: right - left, height: line.height })
+                        }
+                        open = true
+                        left = c.left
+                        right = c.right
+                    }
+                }
+            }
+            if open {
+                out.push(Rect { x: left, y: line.top, width: right - left, height: line.height })
+            }
+        }
+        return out
+    }
+
+    /// Where the caret goes from `at` moved one grapheme to the left or the right on screen,
+    /// which in mixed-direction text is not always the next or previous one in the text: the
+    /// same offset may be drawn in two places where the direction changes, told apart by
+    /// `upstream`. Past the end of a line it goes to the next or previous line.
+    pub fn move_visually(self, at: Position, right: bool): Position {
+        const li = self.line_of(at.offset, at.upstream)
+        const line = self.lines[li]
+        const cells = self.cells(li)
+        var g = gap_of(cells, at.offset, at.upstream)
+        if g < 0 {
+            g = if line.rtl { 0 } else { cells.len }
+        }
+        const target = if right { g + 1 } else { g - 1 }
+        if target < 0 || target > cells.len {
+            // Off the end of the line: forward in the text past the end the paragraph reads
+            // towards, back past the other.
+            const forward = right != line.rtl
+            if forward && li + 1 < self.lines.len {
+                return Position { offset: self.lines[li + 1].start }
+            }
+            if !forward && li > 0 {
+                return Position { offset: self.line_end(li - 1), upstream: true }
+            }
+            return at
+        }
+        // Both edges at the gap are drawn there: the caret takes the edge of the grapheme it
+        // went past.
+        return if right { right_edge(cells[target - 1]) } else { left_edge(cells[target]) }
+    }
+
+    /// Where the caret goes from `at` moved `delta` lines down (up when negative), keeping to
+    /// `x`, or to where it is now; before the first line it goes to the start, after the last
+    /// to the end.
+    pub fn move_lines(self, at: Position, delta: i64, x: f64? = None): Position {
+        const c = self.caret(at.offset, at.upstream)
+        const target = c.line + delta
+        if target < 0 {
+            return Position { offset: 0 }
+        }
+        if target >= self.lines.len {
+            return Position { offset: self.text.len }
+        }
+        const l = self.lines[target]
+        return self.hit(x ?? c.x, l.top + l.height / 2)
+    }
+
+    /// The start of line `line`.
+    pub fn line_start(self, line: i64): i64 {
+        return self.lines[line].start
+    }
+
+    /// Where the caret goes at the end of line `line`: before its line break, or before the
+    /// space a wrapped line ends with.
+    pub fn line_end(self, line: i64): i64 {
+        const l = self.lines[line]
+        if l.hard || line == self.lines.len - 1 {
+            return l.ws_end
+        }
+        return l.content_end
+    }
+
+    /// The selection after a movement of the caret, or of its focus end when `extend`. A
+    /// selection that is not empty collapses to the side moved to. `x` is where up and down
+    /// keep to, as an editor keeps the column a caret started from.
+    pub fn move_selection(self, sel: Selection, motion: Motion, extend: bool = false, x: f64? = None): Selection {
+        const rtl = self.lines.len > 0 && self.lines[0].rtl
+        if !extend && !sel.is_empty() {
+            match motion {
+                Left => return Selection.at(if rtl { sel.end() } else { sel.start() })
+                Right => return Selection.at(if rtl { sel.start() } else { sel.end() })
+                _ => {}
+            }
+        }
+        const at = Position { offset: sel.focus, upstream: sel.upstream }
+        const t = self.text
+        const to = match motion {
+            Left => self.move_visually(at, false)
+            Right => self.move_visually(at, true)
+            WordLeft => Position { offset: if rtl { unicode.next_word_end(t, at.offset) } else { unicode.prev_word_start(t, at.offset) } }
+            WordRight => Position { offset: if rtl { unicode.prev_word_start(t, at.offset) } else { unicode.next_word_end(t, at.offset) } }
+            Up => self.move_lines(at, -1, x)
+            Down => self.move_lines(at, 1, x)
+            LineStart => Position { offset: self.line_start(self.line_of(at.offset, at.upstream)) }
+            LineEnd => Position { offset: self.line_end(self.line_of(at.offset, at.upstream)), upstream: true }
+            Start => Position { offset: 0 }
+            End => Position { offset: t.len, upstream: true }
+        }
+        const anchor = if extend { sel.anchor } else { to.offset }
+        return Selection { anchor: anchor, focus: to.offset, upstream: to.upstream }
+    }
+
+    /// The lines under and through the text of spans that have them, a rectangle for each
+    /// stretch of a line in one span.
+    pub fn decorations(self): List<Decoration> {
+        var out: List<Decoration> = []
+        for line in self.lines {
+            for strike in [false, true] {
+                var open = false
+                var d = Decoration { rect: Rect {}, span: -1, strikethrough: strike }
+                for r in line.runs {
+                    const s = self.spans[r.span].style
+                    const on = if strike { s.strikethrough } else { s.underline }
+                    if !on {
+                        if open {
+                            out.push(d.copy())
+                            open = false
+                        }
+                        continue
+                    }
+                    // Not under the white space that hangs at the end of the line.
+                    var x0 = r.x + r.width
+                    var x1 = r.x
+                    for g in r.glyphs {
+                        if r.ellipsis || g.cluster < line.content_end {
+                            x0 = math.min(x0, g.pen)
+                            x1 = math.max(x1, g.pen + g.advance)
+                        }
+                    }
+                    if x1 <= x0 {
+                        continue
+                    }
+                    const y = if strike { r.strikeout_y } else { r.underline_y }
+                    const h = if strike { r.strikeout_thickness } else { r.underline_thickness }
+                    if open && d.span == r.span && math.abs(d.rect.x + d.rect.width - x0) < 0.01 {
+                        d.rect.width = x1 - d.rect.x
+                        continue
+                    }
+                    if open {
+                        out.push(d.copy())
+                    }
+                    open = true
+                    d = Decoration { rect: Rect { x: x0, y: y - h / 2, width: x1 - x0, height: h }, span: r.span, strikethrough: strike }
+                }
+                if open {
+                    out.push(d)
+                }
+            }
+        }
+        return out
+    }
+
+    /// The graphemes of line `line` in visual order, with their places: what hit-testing and
+    /// carets work from.
+    fn cells(self, line: i64): List<Cell> {
+        var out: List<Cell> = []
+        const l = self.lines[line]
+        for r in l.runs {
+            if r.ellipsis {
+                // The ellipsis stands for what was cut: a caret goes before it.
+                out.push(Cell { start: l.content_end, end: l.content_end, left: r.x, right: r.x + r.width, rtl: r.rtl, ellipsis: true })
+                continue
+            }
+            // The run's clusters, each with its place, then each cut into its graphemes.
+            var starts: List<i64> = []
+            var lefts: List<f64> = []
+            var rights: List<f64> = []
+            for g in r.glyphs {
+                if starts.len > 0 && starts[starts.len - 1] == g.cluster {
+                    rights[rights.len - 1] = math.max(rights[rights.len - 1], g.pen + g.advance)
+                    lefts[lefts.len - 1] = math.min(lefts[lefts.len - 1], g.pen)
+                } else {
+                    starts.push(g.cluster)
+                    lefts.push(g.pen)
+                    rights.push(g.pen + g.advance)
+                }
+            }
+            // A cluster ends where the next one in the text starts.
+            var sorted = starts.copy()
+            sorted.sort_by((a, b) => a < b)
+            for k in 0..starts.len {
+                var lo = 0
+                var hi = sorted.len
+                while lo < hi {
+                    const mid = (lo + hi) / 2
+                    if sorted[mid] <= starts[k] {
+                        lo = mid + 1
+                    } else {
+                        hi = mid
+                    }
+                }
+                const end = if lo < sorted.len { least(sorted[lo], r.end) } else { r.end }
+                self.split_cluster(starts[k], end, lefts[k], rights[k], r.rtl, mut out)
+            }
+        }
+        return out
+    }
+
+    /// A cluster as one cell for each of its graphemes, sharing its width, in visual order.
+    fn split_cluster(self, start: i64, end: i64, left: f64, right: f64, rtl: bool, mut out: List<Cell>) {
+        var bounds: List<i64> = [start]
+        var at = start
+        while at < end {
+            at = least(unicode.next_grapheme_boundary(self.text, at), end)
+            bounds.push(at)
+        }
+        const k = bounds.len - 1
+        if k <= 1 {
+            out.push(Cell { start: start, end: end, left: left, right: right, rtl: rtl })
+            return
+        }
+        const w = (right - left) / (k as f64)
+        for i in 0..k {
+            const j = if rtl { k - 1 - i } else { i }
+            out.push(Cell { start: bounds[j], end: bounds[j + 1], left: left + w * (i as f64), right: left + w * ((i + 1) as f64), rtl: rtl })
+        }
+    }
+}
+
+/// A grapheme on a line: its bytes and its place.
+struct Cell {
+    start: i64
+    end: i64
+    left: f64
+    right: f64
+    rtl: bool
+    ellipsis: bool = false
+}
+
+/// The caret positions at the left of a cell and at its right. The edge where a grapheme
+/// ends belongs to it, upstream; the edge where one starts, downstream.
+fn left_edge(c: Cell): Position {
+    if c.ellipsis {
+        return Position { offset: c.start, upstream: true }
+    }
+    return if c.rtl { Position { offset: c.end, upstream: true } } else { Position { offset: c.start } }
+}
+
+fn right_edge(c: Cell): Position {
+    if c.ellipsis {
+        return Position { offset: c.start, upstream: true }
+    }
+    return if c.rtl { Position { offset: c.start } } else { Position { offset: c.end, upstream: true } }
+}
+
+/// The gap between cells where the caret at `offset` is drawn: gap `k` is left of cell `k`,
+/// and gap `n` right of the last. The leading edge of the grapheme that starts at `offset`,
+/// or else the trailing edge of the one that ends there, or with `upstream` the other way
+/// round; -1 when neither is on the line.
+fn gap_of(cells: [Cell], offset: i64, upstream: bool): i64 {
+    if upstream {
+        const g = trailing_gap(cells, offset)
+        if g >= 0 {
+            return g
+        }
+    }
+    for k, c in cells {
+        if c.start == offset && !c.ellipsis && c.end > c.start {
+            return if c.rtl { k + 1 } else { k }
+        }
+    }
+    return trailing_gap(cells, offset)
+}
+
+fn trailing_gap(cells: [Cell], offset: i64): i64 {
+    for k, c in cells {
+        if c.end == offset && c.end > c.start {
+            return if c.rtl { k } else { k + 1 }
+        }
+    }
+    return -1
+}
+
+fn gap_x(cells: [Cell], gap: i64): f64 {
+    if gap >= cells.len {
+        return cells[cells.len - 1].right
+    }
+    return cells[gap].left
+}
+
+// ---- Selections and editing
+
+/// A caret position: an offset in the text, and whether the caret belongs to the grapheme
+/// before it (`upstream`) or the one after. The two differ on screen where the direction of
+/// the text changes, and at the end of a wrapped line, which is also the start of the next.
+pub struct Position {
+    pub offset: i64
+    pub upstream: bool = false
+}
+
+/// A selection: from `anchor`, where it started, to `focus`, where the caret is, with the
+/// caret's affinity there (`Position`). Empty, it is just the caret.
+pub struct Selection {
+    pub anchor: i64 = 0
+    pub focus: i64 = 0
+    pub upstream: bool = false
+
+    /// The caret at `offset`, with nothing selected.
+    pub fn at(offset: i64): Selection {
+        return Selection { anchor: offset, focus: offset }
+    }
+
+    pub fn start(self): i64 {
+        return least(self.anchor, self.focus)
+    }
+
+    pub fn end(self): i64 {
+        return most(self.anchor, self.focus)
+    }
+
+    pub fn is_empty(self): bool {
+        return self.anchor == self.focus
+    }
+}
+
+/// A movement of the caret: by a grapheme on screen, by a word, by a line, to the ends of a
+/// line or of the text.
+pub enum Motion {
+    Left
+    Right
+    WordLeft
+    WordRight
+    Up
+    Down
+    LineStart
+    LineEnd
+    Start
+    End
+}
+
+/// Text after an edit, and the selection after it.
+pub struct Edit {
+    pub text: String
+    pub selection: Selection
+}
+
+/// Replaces what is selected with `with`, which leaves the caret after it.
+pub fn replace(text: str, sel: Selection, with: str): Edit {
+    const s = clamp(sel.start(), 0, text.len)
+    const e = clamp(sel.end(), s, text.len)
+    var out = String.new()
+    out.push(text[0..s])
+    out.push(with)
+    out.push(text[e..text.len])
+    return Edit { text: out, selection: Selection.at(s + with.len) }
+}
+
+/// What Backspace does: deletes what is selected, or else the grapheme before the caret, or
+/// with `word` back to the start of the word.
+pub fn delete_backward(text: str, sel: Selection, word: bool = false): Edit {
+    if !sel.is_empty() {
+        return replace(text, sel, "")
+    }
+    const to = if word { unicode.prev_word_start(text, sel.focus) } else { unicode.prev_grapheme_boundary(text, sel.focus) }
+    return replace(text, Selection { anchor: to, focus: sel.focus }, "")
+}
+
+/// What Delete does: deletes what is selected, or else the grapheme after the caret, or with
+/// `word` up to the end of the word.
+pub fn delete_forward(text: str, sel: Selection, word: bool = false): Edit {
+    if !sel.is_empty() {
+        return replace(text, sel, "")
+    }
+    const to = if word { unicode.next_word_end(text, sel.focus) } else { unicode.next_grapheme_boundary(text, sel.focus) }
+    return replace(text, Selection { anchor: sel.focus, focus: to }, "")
+}
+
+/// The word around `offset`, as a double click selects it.
+pub fn word_selection(text: str, offset: i64): Selection {
+    const w = unicode.word_at(text, offset)
+    return Selection { anchor: w.start, focus: w.end }
+}
+
+// ---- Laying out
+
+/// A run to shape: bytes `start` to `end` in one face, size, script and level, and the span
+/// whose style it has.
+struct Piece {
+    start: i64
+    end: i64
+    font: i64
+    span: i64
+    level: u8
+    shaped: shared font.Shaped
+    ascent: f64
+    descent: f64
+}
+
+/// Lays out `text` in the styles of `spans`, which cover it in order (what they leave out goes
+/// with the span after it, and the last reaches the end), with `fonts`, shaping through
+/// `shapes`. `Typesetter.layout` keeps layouts too.
+pub fn layout(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options = Options {}): Layout {
+    const cover = covering(text, spans)
+    const bidi = unicode.bidi(text, options.direction)
+    const pieces = itemize(fonts, mut shapes, text, cover, bidi)
+    return set_lines(fonts, mut shapes, text, cover, options, pieces, bidi)
+}
+
+/// The spans, made to cover the whole text in order.
+fn covering(text: str, spans: [Span]): List<Span> {
+    var out: List<Span> = []
+    if spans.len == 0 {
+        out.push(Span { start: 0, end: text.len, style: Style {} })
+        return out
+    }
+    // Each span starts where the one before ended, so that what they leave out goes with the
+    // span after it, and the last ends at the end; their indices stay those given.
+    var at = 0
+    for i, s in spans {
+        const end = if i == spans.len - 1 { text.len } else { clamp(s.end, at, text.len) }
+        out.push(Span { start: at, end: end, style: s.style.copy() })
+        at = end
+    }
+    return out
+}
+
+/// Whether two styles shape alike: everything but colour and lines.
+fn shapes_alike(a: Style, b: Style): bool {
+    return a.size == b.size && a.weight == b.weight && a.italic == b.italic && a.language == b.language && a.features == b.features
+}
+
+/// The text cut into pieces to shape: where the script, the bidi level, or the style's
+/// shaping changes, and then by font, a grapheme at a time.
+fn itemize(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], bidi: unicode.Bidi): List<Piece> {
+    var out: List<Piece> = []
+    if text.len == 0 || fonts.len() == 0 {
+        return out
+    }
+    const scripts = unicode.script_runs(text)
+    var si = 0
+    var span = 0
+    var start = 0
+    while start < text.len {
+        while scripts[si].end <= start {
+            si += 1
+        }
+        while spans[span].end <= start {
+            span += 1
+        }
+        // The item ends where the script, the level or the shaping style changes.
+        var end = scripts[si].end
+        var sp = span
+        while sp + 1 < spans.len && spans[sp].end < end && shapes_alike(spans[sp + 1].style, spans[span].style) {
+            sp += 1
+        }
+        end = least(end, spans[sp].end)
+        const level = bidi.level_at(start)
+        var i = start
+        while i < end {
+            if bidi.level_at(i) != level {
+                end = i
+                break
+            }
+            i += char_len(text, i)
+        }
+        if end <= start {
+            end = start + char_len(text, start)
+        }
+        const style = spans[span].style
+        const tag = scripts[si].script.tag()
+        split_by_font(fonts, mut shapes, text, start, end, span, level, style, tag, mut out)
+        start = end
+    }
+    return out
+}
+
+/// Shapes bytes `start` to `end`, one item, each grapheme with the first font of the style's
+/// fallback list that has its characters, in stretches of one font.
+fn split_by_font(fonts: Fonts, mut shapes: font.ShapeCache, text: str, start: i64, end: i64, span: i64, level: u8, style: Style, script: str, mut out: List<Piece>) {
+    const list = fonts.fallback(style.weight, style.italic)
+    var cur = -1
+    var from = start
+    var at = start
+    while at < end {
+        const next = least(unicode.next_grapheme_boundary(text, at), end)
+        const chosen = choose_font(fonts, list, text, at, next, cur)
+        if cur >= 0 && chosen != cur {
+            out.push(shape_piece(fonts, mut shapes, text, from, at, cur, span, level, style, script))
+            from = at
+        }
+        cur = chosen
+        at = next
+    }
+    if cur >= 0 {
+        out.push(shape_piece(fonts, mut shapes, text, from, end, cur, span, level, style, script))
+    }
+}
+
+/// The font for the grapheme at bytes `start` to `end`: the one before when it has it and the
+/// grapheme is common to scripts (a space, a digit, punctuation), else the first of `list`
+/// with all its characters, else the first with its first character, else the one before or
+/// the first, which draws its missing glyph.
+fn choose_font(fonts: Fonts, list: [i64], text: str, start: i64, end: i64, cur: i64): i64 {
+    const (first, _) = decode(text, start)
+    if cur >= 0 && is_common(first) && covers(fonts.get(cur), text, start, end) {
+        return cur
+    }
+    for f in list {
+        if covers(fonts.get(f), text, start, end) {
+            return f
+        }
+    }
+    for f in list {
+        if fonts.get(f).has_char(first as char) {
+            return f
+        }
+    }
+    if cur >= 0 {
+        return cur
+    }
+    return if list.len > 0 { list[0] } else { 0 }
+}
+
+/// Whether a font has every character of a grapheme that is drawn: joiners, variation
+/// selectors and other characters that are not drawn on their own do not count.
+fn covers(f: font.Font, text: str, start: i64, end: i64): bool {
+    var i = start
+    while i < end {
+        const (c, n) = decode(text, i)
+        if !is_ignorable(c) && !f.has_char(c as char) {
+            return false
+        }
+        i += n
+    }
+    return true
+}
+
+fn is_ignorable(c: u32): bool {
+    return c < 0x20 || c == 0x7F || c == 0x200B || c == 0x200C || c == 0x200D || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E)
+        || (c >= 0x2066 && c <= 0x2069) || c == 0x2028 || c == 0x2029 || c == 0x85 || c == 0xAD || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+        || (c >= 0xE0000 && c <= 0xE0FFF)
+}
+
+/// Whether a character belongs to no script in particular: spaces, digits, punctuation.
+fn is_common(c: u32): bool {
+    if c < 0x80 {
+        return !((c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A))
+    }
+    const s = unicode.script(c as char)
+    return s == unicode.Script.Common || s == unicode.Script.Inherited
+}
+
+fn shape_piece(fonts: Fonts, mut shapes: font.ShapeCache, text: str, start: i64, end: i64, f: i64, span: i64, level: u8, style: Style, script: str): Piece {
+    const face = fonts.get(f)
+    const direction: font.Direction = if level & 1 == 1 { RightToLeft } else { LeftToRight }
+    const run = font.Run { start: start, end: end, script: script.copy(), direction: direction, language: style.language.copy(), features: style.features.copy() }
+    const shaped = shapes.shape(face, text, style.size, run)
+    const m = face.line_metrics(style.size)
+    return Piece { start: start, end: end, font: f, span: span, level: level, shaped: shaped, ascent: m.ascent, descent: m.descent + m.line_gap }
+}
+
+/// How far a glyph moves the pen on a line: control characters, which fonts draw as missing
+/// glyphs, take no room, and a tab four spaces.
+fn advance_of(text: str, g: font.Glyph, size: f64): f64 {
+    const b = text[g.cluster]
+    if b == 9 {
+        return size
+    }
+    if b < 32 || b == 127 || is_break_at(text, g.cluster) {
+        return 0
+    }
+    return g.x_advance
+}
+
+/// Whether the character at `i` is one a line breaks after and that is not drawn.
+fn is_break_at(text: str, i: i64): bool {
+    const b = text[i]
+    if b == 10 || b == 13 || b == 12 || b == 11 {
+        return true
+    }
+    if b == 0xC2 && i + 1 < text.len && text[i + 1] == 0x85 {
+        return true
+    }
+    // U+2028 and U+2029.
+    return b == 0xE2 && i + 2 < text.len && text[i + 1] == 0x80 && (text[i + 2] == 0xA8 || text[i + 2] == 0xA9)
+}
+
+fn is_space_at(text: str, i: i64): bool {
+    const b = text[i]
+    if b == 32 || b == 9 {
+        return true
+    }
+    // U+3000, the ideographic space, and U+00A0 is not one: it does not hang.
+    return b == 0xE3 && i + 2 < text.len && text[i + 1] == 0x80 && text[i + 2] == 0x80
+}
+
+/// A line found by wrapping, before it is set: its bytes, and whether it ends at a line break
+/// of the text.
+struct Found {
+    start: i64
+    end: i64
+    hard: bool
+}
+
+fn set_lines(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options, pieces: [Piece], bidi: unicode.Bidi): Layout {
+    // The advance of the text before each byte.
+    var before = List<f64>.filled(0, text.len + 1)
+    for p in pieces {
+        for g in p.shaped.glyphs {
+            if g.cluster >= 0 && g.cluster < text.len {
+                before[g.cluster + 1] += advance_of(text, g, p.shaped.size)
+            }
+        }
+    }
+    for i in 0..text.len {
+        before[i + 1] += before[i]
+    }
+    // Lines, greedily.
+    const limit = if options.wrap { options.width } else { None }
+    var found: List<Found> = []
+    var s = 0
+    var fit = -1
+    const breaks = unicode.line_breaks(text)
+    var bi = 0
+    while bi < breaks.len {
+        const b = breaks[bi]
+        const ce = content_end(text, s, b.offset)
+        const w = before[ce] - before[s]
+        if const lim = limit {
+            if w > lim + 0.001 && ce > s {
+                if fit > s {
+                    found.push(Found { start: s, end: fit, hard: false })
+                    s = fit
+                    fit = -1
+                    continue
+                }
+                // One word wider than the line: as many graphemes as fit, at least one.
+                var cut = unicode.next_grapheme_boundary(text, s)
+                while cut < ce {
+                    const next = unicode.next_grapheme_boundary(text, cut)
+                    if before[next] - before[s] > lim + 0.001 {
+                        break
+                    }
+                    cut = next
+                }
+                if cut < ce {
+                    found.push(Found { start: s, end: cut, hard: false })
+                    s = cut
+                    fit = -1
+                    continue
+                }
+            }
+        }
+        fit = b.offset
+        if b.mandatory {
+            found.push(Found { start: s, end: b.offset, hard: true })
+            s = b.offset
+            fit = -1
+        }
+        bi += 1
+    }
+    if s < text.len || found.len == 0 || found[found.len - 1].hard {
+        found.push(Found { start: s, end: text.len, hard: true })
+    }
+    // Cut short at `max_lines`.
+    var truncated = false
+    if options.max_lines > 0 && found.len > options.max_lines {
+        truncated = true
+        while found.len > options.max_lines {
+            _ = found.pop()
+        }
+    }
+    var lines: List<Line> = []
+    var top = 0.0
+    var widest = 0.0
+    for i, f in found {
+        var cut_short = truncated && i == found.len - 1
+        var ce = content_end(text, f.start, f.end)
+        // A line that does not wrap is cut short where it is wider than the width.
+        if !options.wrap && !options.ellipsis.is_empty() {
+            if const w = options.width {
+                if before[ce] - before[f.start] > w + 0.001 {
+                    cut_short = true
+                }
+            }
+        }
+        var ellipsis: List<GlyphRun> = []
+        if cut_short && !options.ellipsis.is_empty() {
+            const at_span = span_index(spans, if ce > f.start { ce - 1 } else { f.start })
+            var run = ellipsis_run(fonts, mut shapes, options.ellipsis, spans[at_span].style, at_span)
+            // Back off a grapheme at a time until the ellipsis fits.
+            if const w = options.width {
+                while ce > f.start && before[ce] - before[f.start] + run.width > w + 0.001 {
+                    ce = unicode.prev_grapheme_boundary(text, ce)
+                }
+                ce = content_end(text, f.start, ce)
+            }
+            run.start = ce
+            run.end = ce
+            ellipsis.push(run)
+            truncated = true
+        }
+        const set = set_line(fonts, mut shapes, text, spans, options, pieces, bidi, f.start, if cut_short { ce } else { f.end }, ce, f.hard || i == found.len - 1, top, ellipsis)
+        var line = set
+        if cut_short {
+            line.end = f.end
+            line.truncated = true
+        }
+        top += line.height
+        widest = math.max(widest, line.width)
+        lines.push(line)
+    }
+    // Alignment, now that the width is known.
+    const box = options.width ?? widest
+    for mut line in lines {
+        place_line(mut line, options.align, box, text, options.width != None)
+    }
+    const baseline = if lines.len > 0 { lines[0].baseline } else { 0.0 }
+    return Layout { text: text.copy(), spans: spans.copy(), lines: lines, width: widest, height: top, baseline: baseline, truncated: truncated, limit: options.width }
+}
+
+/// The end of the content of bytes `start` to `end`: before the line breaks and spaces at
+/// its end.
+fn content_end(text: str, start: i64, end: i64): i64 {
+    var e = end
+    while e > start {
+        const p = prev_char(text, e)
+        if is_break_at(text, p) || is_space_at(text, p) {
+            e = p
+        } else {
+            break
+        }
+    }
+    return e
+}
+
+/// The end of the spaces of bytes `start` to `end`: before the line break at its end.
+fn ws_end(text: str, start: i64, end: i64): i64 {
+    var e = end
+    while e > start {
+        const p = prev_char(text, e)
+        if is_break_at(text, p) {
+            e = p
+        } else {
+            break
+        }
+    }
+    return e
+}
+
+fn span_index(spans: [Span], offset: i64): i64 {
+    for i, s in spans {
+        if offset < s.end {
+            return i
+        }
+    }
+    return spans.len - 1
+}
+
+/// The ellipsis, shaped in a style, with the first font that has it.
+fn ellipsis_run(fonts: Fonts, mut shapes: font.ShapeCache, ellipsis: str, style: Style, span: i64): GlyphRun {
+    const list = fonts.fallback(style.weight, style.italic)
+    var chosen = if list.len > 0 { list[0] } else { 0 }
+    var shown = ellipsis
+    var found = false
+    for f in list {
+        if covers(fonts.get(f), ellipsis, 0, ellipsis.len) {
+            chosen = f
+            found = true
+            break
+        }
+    }
+    if !found && ellipsis == "…" {
+        shown = "..."
+    }
+    const face = fonts.get(chosen)
+    const shaped = shapes.shape(face, shown, style.size, font.Run { direction: LeftToRight })
+    var glyphs: List<Glyph> = []
+    var pen = 0.0
+    for g in shaped.glyphs {
+        glyphs.push(Glyph { id: g.id, cluster: 0, x: pen + g.x_offset, y: -g.y_offset, pen: pen, advance: g.x_advance })
+        pen += g.x_advance
+    }
+    return GlyphRun { font: chosen, font_id: face.id, size: style.size, span: span, start: 0, end: 0, rtl: false, x: 0, width: pen, glyphs: glyphs, ellipsis: true }
+}
+
+/// Sets one line: bytes `start` to `end`, showing up to `ce`, at `top`, in visual order from
+/// x 0; `place_line` moves it into place.
+fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options, pieces: [Piece], bidi: unicode.Bidi, start: i64, end: i64, ce: i64, hard: bool, top: f64, own ellipsis: List<GlyphRun>): Line {
+    const shown_end = ws_end(text, start, end)
+    const rtl = bidi.paragraph_level(start) & 1 == 1
+    // How high the line is: the most any piece on it reaches above and below the baseline.
+    var ascent = 0.0
+    var descent = 0.0
+    var seen = false
+    for p in pieces {
+        if p.end > start && p.start < most(shown_end, start + 1) {
+            const (a, d) = extent(p.ascent, p.descent, p.shaped.size, options.line_height)
+            ascent = math.max(ascent, a)
+            descent = math.max(descent, d)
+            seen = true
+        }
+    }
+    if !seen {
+        // An empty line is as high as its style's first font.
+        const style = spans[span_index(spans, start)].style
+        const list = fonts.fallback(style.weight, style.italic)
+        if list.len > 0 {
+            const m = fonts.get(list[0]).line_metrics(style.size)
+            const (a, d) = extent(m.ascent, m.descent + m.line_gap, style.size, options.line_height)
+            ascent = a
+            descent = d
+        }
+    }
+    if options.scale > 0 {
+        ascent = math.ceil(ascent * options.scale - 0.001) / options.scale
+        descent = math.ceil(descent * options.scale - 0.001) / options.scale
+    }
+    const baseline = top + ascent
+    // The runs in visual order.
+    var runs: List<GlyphRun> = []
+    var x = 0.0
+    var content_w = 0.0
+    if shown_end > start {
+        for v in bidi.visual_runs(start, shown_end) {
+            var order: List<i64> = []
+            for k, p in pieces {
+                if p.end > v.start && p.start < v.end {
+                    order.push(k)
+                }
+            }
+            if v.is_rtl() {
+                order.reverse()
+            }
+            for k in order {
+                const p = pieces[k]
+                const lo = most(p.start, v.start)
+                const hi = least(p.end, v.end)
+                const glyphs = line_glyphs(fonts, mut shapes, text, p, lo, hi, start, shown_end)
+                add_runs(fonts, text, spans, p, glyphs, lo, hi, ce, baseline, mut x, mut content_w, mut runs)
+            }
+        }
+    }
+    var width = content_w
+    // The ellipsis ends the line in its direction.
+    for mut e in ellipsis {
+        e.rtl = rtl
+        width += e.width
+    }
+    if ellipsis.len > 0 {
+        const e = ellipsis.pop()!
+        if rtl {
+            runs.insert(0, e)
+        } else {
+            runs.push(e)
+        }
+    }
+    // Put the runs side by side from 0, and the ellipsis's glyphs on the baseline.
+    var pen = 0.0
+    for mut r in runs {
+        const shift = pen - r.x
+        r.x = pen
+        for mut g in r.glyphs {
+            g.x += shift
+            g.pen += shift
+            if r.ellipsis {
+                g.y += baseline
+                g.cluster = ce
+            }
+        }
+        decorate(fonts, mut r, baseline)
+        pen += r.width
+    }
+    return Line { start: start, end: end, content_end: ce, x: 0, width: width, top: top, height: ascent + descent, baseline: baseline, ascent: ascent, descent: descent, rtl: rtl, hard: hard, runs: runs, ws_end: shown_end }
+}
+
+/// How far a piece reaches above and below the baseline: its font's ascent, and descent with
+/// the line gap, or with a line height given, the extra shared out above and below.
+fn extent(ascent: f64, descent: f64, size: f64, line_height: f64): (f64, f64) {
+    if line_height <= 0 {
+        return (ascent, descent)
+    }
+    const extra = (line_height * size - ascent - descent) / 2
+    return (ascent + extra, descent + extra)
+}
+
+/// Where the lines under and through a run go, from its font.
+fn decorate(fonts: Fonts, mut r: GlyphRun, baseline: f64) {
+    const f = fonts.get(r.font)
+    const k = r.size / (f.metrics.units_per_em as f64)
+    const under = if f.metrics.underline_thickness > 0 { (f.metrics.underline_thickness as f64) * k } else { r.size / 14 }
+    const strike = if f.metrics.strikeout_thickness > 0 { (f.metrics.strikeout_thickness as f64) * k } else { under }
+    const under_at = if f.metrics.underline_position != 0 { -(f.metrics.underline_position as f64) * k } else { r.size / 10 }
+    const strike_at = if f.metrics.strikeout_position != 0 { (f.metrics.strikeout_position as f64) * k } else { (f.metrics.x_height as f64) * k / 2 }
+    r.underline_y = baseline + under_at
+    r.underline_thickness = under
+    r.strikeout_y = baseline - strike_at
+    r.strikeout_thickness = strike
+}
+
+/// The glyphs of piece `p` for bytes `lo` to `hi` of a line from `line_start` to `line_end`:
+/// its own, unless the line cuts it where a glyph is unsafe to break before, when that part is
+/// shaped again with the line's text as its context.
+fn line_glyphs(fonts: Fonts, mut shapes: font.ShapeCache, text: str, p: Piece, lo: i64, hi: i64, line_start: i64, line_end: i64): List<font.Glyph> {
+    var out: List<font.Glyph> = []
+    const cut_lo = lo > p.start && unsafe_at(p.shaped.glyphs, lo)
+    const cut_hi = hi < p.end && unsafe_at(p.shaped.glyphs, hi)
+    if (cut_lo && lo == line_start) || (cut_hi && hi == line_end) {
+        const line = text[line_start..line_end]
+        const direction: font.Direction = if p.level & 1 == 1 { RightToLeft } else { LeftToRight }
+        const again = shapes.shape(fonts.get(p.font), line, p.shaped.size, font.Run { start: lo - line_start, end: hi - line_start, script: p.shaped.script.copy(), direction: direction })
+        for g in again.glyphs {
+            var h = g.copy()
+            h.cluster += line_start
+            out.push(h)
+        }
+        return out
+    }
+    for g in p.shaped.glyphs {
+        if g.cluster >= lo && g.cluster < hi {
+            out.push(g.copy())
+        }
+    }
+    return out
+}
+
+fn unsafe_at(glyphs: [font.Glyph], offset: i64): bool {
+    for g in glyphs {
+        if g.cluster == offset {
+            return g.unsafe_to_break
+        }
+    }
+    return false
+}
+
+/// Adds the glyphs of a piece on a line as runs, one for each span they fall in, from `x`.
+fn add_runs(fonts: Fonts, text: str, spans: [Span], p: Piece, glyphs: [font.Glyph], lo: i64, hi: i64, ce: i64, baseline: f64, mut x: f64, mut content_w: f64, mut runs: List<GlyphRun>) {
+    const face = fonts.get(p.font)
+    const rtl = p.level & 1 == 1
+    var cur: GlyphRun? = None
+    for g in glyphs {
+        const s = span_index(spans, g.cluster)
+        const adv = advance_of(text, g, p.shaped.size)
+        if const c = cur {
+            if c.span != s {
+                runs.push(take(mut cur)!)
+            }
+        }
+        if cur == None {
+            cur = GlyphRun { font: p.font, font_id: face.id, size: p.shaped.size, span: s, start: most(lo, spans[s].start), end: least(hi, spans[s].end), rtl: rtl, x: x, width: 0, glyphs: [] }
+        }
+        mut r = cur!
+        r.glyphs.push(Glyph { id: g.id, cluster: g.cluster, x: x + g.x_offset, y: baseline - g.y_offset, pen: x, advance: adv })
+        r.width += adv
+        x += adv
+        if g.cluster < ce {
+            content_w += adv
+        }
+    }
+    if cur != None {
+        runs.push(take(mut cur)!)
+    }
+}
+
+/// Moves a line set from x 0 into place by the alignment, in a box `box` wide; with
+/// `justify`, stretches its spaces to the full width unless it ends a paragraph.
+fn place_line(mut line: Line, align: Align, box: f64, text: str, bounded: bool) {
+    const w = line.width
+    var stretch = 0.0
+    var spaces = 0
+    if align == Justify && !line.hard && !line.truncated && bounded {
+        for r in line.runs {
+            for g in r.glyphs {
+                if g.cluster < line.content_end && text[g.cluster] == 32 && !r.ellipsis {
+                    spaces += 1
+                }
+            }
+        }
+        if spaces > 0 {
+            stretch = (box - w) / (spaces as f64)
+        }
+    }
+    const left = match align {
+        Start | Justify => if line.rtl { box - w } else { 0.0 }
+        End => if line.rtl { 0.0 } else { box - w }
+        Left => 0.0
+        Right => box - w
+        Center => (box - w) / 2
+    }
+    // The white space at the end of the line hangs past it: on the right of left-to-right
+    // text, and on the left of right-to-left.
+    var total = 0.0
+    for r in line.runs {
+        total += r.width
+    }
+    const hang = total - w
+    var shift = if line.rtl { left - hang } else { left }
+    if stretch > 0 {
+        shift = if line.rtl { -hang } else { 0.0 }
+    }
+    var extra = 0.0
+    for mut r in line.runs {
+        r.x += shift + extra
+        var grown = 0.0
+        for mut g in r.glyphs {
+            g.x += shift + extra + grown
+            g.pen += shift + extra + grown
+            if stretch > 0 && g.cluster < line.content_end && text[g.cluster] == 32 && !r.ellipsis {
+                g.advance += stretch
+                grown += stretch
+            }
+        }
+        r.width += grown
+        extra += grown
+    }
+    line.x = if stretch > 0 { 0.0 } else { left }
+    if stretch > 0 {
+        line.width = box
+    }
+}
+
+// ---- The typesetter: layouts kept from frame to frame
+
+/// Lays out paragraphs with a set of fonts, keeping the shaped runs and the layouts it made:
+/// a layout asked for in this frame or the one before is not made again, so text that did
+/// not change costs a lookup. `end_frame` forgets what the frame before did not use.
+pub struct Typesetter {
+    pub fonts: Fonts = Fonts {}
+    pub shapes: font.ShapeCache = font.ShapeCache {}
+    /// Layouts found, and layouts made, since it was made.
+    pub hits: i64 = 0
+    pub misses: i64 = 0
+    current: Map<String, shared Layout> = Map<String, shared Layout>.new()
+    previous: Map<String, shared Layout> = Map<String, shared Layout>.new()
+
+    /// `text` in one style, laid out.
+    pub fn layout(mut self, text: str, style: Style = Style {}, options: Options = Options {}): shared Layout {
+        const spans = [Span { start: 0, end: text.len, style: style.copy() }]
+        return self.layout_rich(text, spans, options)
+    }
+
+    /// `text` in the styles of `spans`, laid out.
+    pub fn layout_rich(mut self, text: str, spans: [Span], options: Options = Options {}): shared Layout {
+        const key = layout_key(text, spans, options)
+        if const l = self.current.get(key) {
+            self.hits += 1
+            return l
+        }
+        if const l = self.previous.remove(key) {
+            self.hits += 1
+            self.current[key] = l
+            return l
+        }
+        self.misses += 1
+        const l = shared layout(self.fonts, mut self.shapes, text, spans, options)
+        self.current[key] = l
+        return l
+    }
+
+    /// Ends a frame: layouts and shaped runs this frame did not use are kept one frame more,
+    /// then forgotten.
+    pub fn end_frame(mut self) {
+        self.previous = take_layouts(mut self.current)
+        self.shapes.end_frame()
+    }
+
+    /// How many layouts it holds.
+    pub fn len(self): i64 {
+        return self.current.len + self.previous.len
+    }
+}
+
+fn take_layouts(mut m: Map<String, shared Layout>): Map<String, shared Layout> {
+    var out = Map<String, shared Layout>.new()
+    for k, v in m {
+        out[k] = v
+    }
+    m.clear()
+    return out
+}
+
+fn layout_key(text: str, spans: [Span], options: Options): String {
+    var key = String.new()
+    const width = if const w = options.width { "{w}" } else { "-" }
+    key.push("{width}|{options.align}|{options.direction}|{options.max_lines}|{options.ellipsis}|{options.wrap}|{options.line_height}|{options.scale}|")
+    for s in spans {
+        const st = s.style
+        key.push("{s.start},{s.end},{st.size},{st.weight},{st.italic},{st.underline},{st.strikethrough},{st.language}")
+        for f in st.features {
+            key.push(",{f.tag}={f.value}[{f.start}:{f.end}]")
+        }
+        key.push(";")
+    }
+    key.push("|")
+    key.push(text)
+    return key
+}
+
+// ---- Small helpers
+
+fn decode(text: str, i: i64): (u32, i64) {
+    const b0 = text[i] as u32
+    if b0 < 0x80 {
+        return (b0, 1)
+    }
+    const n = if b0 >= 0xF0 { 4 } else if b0 >= 0xE0 { 3 } else if b0 >= 0xC0 { 2 } else { 1 }
+    if n == 1 || i + n > text.len {
+        return (0xFFFD, 1)
+    }
+    var c = b0 & (if n == 2 { 0x1F } else if n == 3 { 0x0F } else { 0x07 })
+    for k in 1..n {
+        const b = text[i + k] as u32
+        if b & 0xC0 != 0x80 {
+            return (0xFFFD, 1)
+        }
+        c = (c << 6) | (b & 0x3F)
+    }
+    return (c, n)
+}
+
+fn char_len(text: str, i: i64): i64 {
+    return decode(text, i).1
+}
+
+/// The start of the character before byte `i`.
+fn prev_char(text: str, i: i64): i64 {
+    var p = i - 1
+    while p > 0 && (text[p] & 0xC0) == 0x80 {
+        p -= 1
+    }
+    return p
+}
+
+fn least(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+fn most(a: i64, b: i64): i64 {
+    return if a > b { a } else { b }
+}
+
+fn clamp(x: i64, lo: i64, hi: i64): i64 {
+    return if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// `slot`'s value, leaving `None` there.
+fn take<T>(mut slot: T?): T? {
+    unsafe {
+        const p = &slot
+        const v = read_out(p)
+        p.* = None
+        return v
+    }
+}
+
+fn read_out<T>(p: *T): T {
+    unsafe {
+        return p.*
+    }
+}

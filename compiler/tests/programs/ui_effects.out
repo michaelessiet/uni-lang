@@ -1,0 +1,12 @@
+running: 2, waiting: ["1", "output"], title Loading…
+after a turn: ["line 0"], title Loading…
+after running: ["line 0", "line 1", "line 2", "line 3"], title Document 1, running: 0
+waiting: ["7"]
+title Document 7
+ok      effects and streams run on the main thread
+title Given by the test, waiting: ["output"]
+ok      a test gives an effect its result
+running: 1, log []
+running: 0, log ["stopped"]
+ok      a stream that leaves the view is cancelled
+3 passed, 0 failed

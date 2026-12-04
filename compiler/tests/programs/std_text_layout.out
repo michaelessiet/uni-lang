@@ -1,0 +1,137 @@
+fallback for 400: [0, 2, 3, 4, 5], 700: [1, 2, 3, 4, 5], 600: [1, 2, 3, 4, 5], 300: [0, 2, 3, 4, 5]
+one line: 339.17 x 21.79, baseline 17.10
+  [0, 44) x 0.00 w 339.17 top 0.00 h 21.79 base 17.10 hard "The quick brown fox jumps over the lazy dog."
+    font 0 span 0 ltr x 0.00 w 339.17 44 glyphs "The quick brown fox jumps over the lazy dog."
+wrapped at 120: 112.61 x 87.17, baseline 17.10
+  [0, 10) x 0.00 w 72.05 top 0.00 h 21.79 base 17.10 "The quick"
+    font 0 span 0 ltr x 0.00 w 76.21 10 glyphs "The quick "
+  [10, 20) x 0.00 w 75.44 top 21.79 h 21.79 base 38.90 "brown fox"
+    font 0 span 0 ltr x 0.00 w 79.60 10 glyphs "brown fox "
+  [20, 35) x 0.00 w 112.61 top 43.58 h 21.79 base 60.69 "jumps over the"
+    font 0 span 0 ltr x 0.00 w 116.77 15 glyphs "jumps over the "
+  [35, 44) x 0.00 w 66.59 top 65.38 h 21.79 base 82.48 hard "lazy dog."
+    font 0 span 0 ltr x 0.00 w 66.59 9 glyphs "lazy dog."
+a word wider than the line: 68.74 x 87.17, baseline 17.10
+  [0, 9) x 0.00 w 68.74 top 0.00 h 21.79 base 17.10 "Supercali"
+    font 0 span 0 ltr x 0.00 w 68.74 9 glyphs "Supercali"
+  [9, 21) x 0.00 w 68.24 top 21.79 h 21.79 base 38.90 "fragilistic"
+    font 0 span 0 ltr x 0.00 w 72.40 12 glyphs "fragilistic "
+  [21, 30) x 0.00 w 67.89 top 43.58 h 21.79 base 60.69 "expialido"
+    font 0 span 0 ltr x 0.00 w 67.89 9 glyphs "expialido"
+  [30, 35) x 0.00 w 39.04 top 65.38 h 21.79 base 82.48 hard "cious"
+    font 0 span 0 ltr x 0.00 w 39.04 5 glyphs "cious"
+line breaks: 31.68 x 108.96, baseline 17.10
+  [0, 4) x 0.00 w 28.59 top 0.00 h 21.79 base 17.10 hard "one"
+    font 0 span 0 ltr x 0.00 w 28.59 3 glyphs "one"
+  [4, 10) x 0.00 w 28.03 top 21.79 h 21.79 base 38.90 hard "two"
+    font 0 span 0 ltr x 0.00 w 36.35 5 glyphs "two  "
+  [10, 11) x 0.00 w 0.00 top 43.58 h 21.79 base 60.69 hard ""
+  [11, 16) x 0.00 w 31.68 top 65.38 h 21.79 base 82.48 hard "four"
+    font 0 span 0 ltr x 0.00 w 31.68 4 glyphs "four"
+  [16, 16) x 0.00 w 0.00 top 87.17 h 21.79 base 104.27 hard ""
+CR LF and a tab: 34.82 x 43.58, baseline 17.10
+  [0, 5) x 0.00 w 34.82 top 0.00 h 21.79 base 17.10 hard "a\tb"
+    font 0 span 0 ltr x 0.00 w 34.82 3 glyphs "a\tb"
+  [5, 6) x 0.00 w 7.68 top 21.79 h 21.79 base 38.90 hard "c"
+    font 0 span 0 ltr x 0.00 w 7.68 1 glyphs "c"
+empty: 0.00 x 21.79, baseline 17.10
+  [0, 0) x 0.00 w 0.00 top 0.00 h 21.79 base 17.10 hard ""
+two lines at most: 88.10 x 43.58, baseline 17.10, truncated
+  [0, 10) x 0.00 w 72.05 top 0.00 h 21.79 base 17.10 "The quick"
+    font 0 span 0 ltr x 0.00 w 76.21 10 glyphs "The quick "
+  [10, 20) x 0.00 w 88.10 top 21.79 h 21.79 base 38.90 hard cut "brown fox"
+    font 0 span 0 ltr x 0.00 w 75.44 9 glyphs "brown fox"
+    font 0 span 0 ltr x 75.44 w 12.66 1 glyphs ellipsis
+one line at most, no wrap: 114.67 x 21.79, baseline 17.10, truncated
+  [0, 44) x 0.00 w 114.67 top 0.00 h 21.79 base 17.10 hard cut "The quick bro"
+    font 0 span 0 ltr x 0.00 w 102.02 13 glyphs "The quick bro"
+    font 0 span 0 ltr x 102.02 w 12.66 1 glyphs ellipsis
+cut without an ellipsis: 72.05 x 21.79, baseline 17.10, truncated
+  [0, 10) x 0.00 w 72.05 top 0.00 h 21.79 base 17.10 hard cut "The quick"
+    font 0 span 0 ltr x 0.00 w 72.05 9 glyphs "The quick"
+an ellipsis of three dots: 84.91 x 21.79, baseline 17.10, truncated
+  [0, 10) x 0.00 w 84.91 top 0.00 h 21.79 base 17.10 hard cut "The quick"
+    font 0 span 0 ltr x 0.00 w 72.05 9 glyphs "The quick"
+    font 0 span 0 ltr x 72.05 w 12.86 3 glyphs ellipsis
+Start in 200: 134.26 x 21.79, baseline 17.10
+  [0, 18) x 0.00 w 134.26 top 0.00 h 21.79 base 17.10 hard "Hello there, world"
+    font 0 span 0 ltr x 0.00 w 134.26 18 glyphs "Hello there, world"
+Center in 200: 134.26 x 21.79, baseline 17.10
+  [0, 18) x 32.87 w 134.26 top 0.00 h 21.79 base 17.10 hard "Hello there, world"
+    font 0 span 0 ltr x 32.87 w 134.26 18 glyphs "Hello there, world"
+End in 200: 134.26 x 21.79, baseline 17.10
+  [0, 18) x 65.74 w 134.26 top 0.00 h 21.79 base 17.10 hard "Hello there, world"
+    font 0 span 0 ltr x 65.74 w 134.26 18 glyphs "Hello there, world"
+Right in 200: 134.26 x 21.79, baseline 17.10
+  [0, 18) x 65.74 w 134.26 top 0.00 h 21.79 base 17.10 hard "Hello there, world"
+    font 0 span 0 ltr x 65.74 w 134.26 18 glyphs "Hello there, world"
+justified: 140.10 x 65.38, baseline 17.10
+  [0, 16) x 0.00 w 150.00 top 0.00 h 21.79 base 17.10 "The quick brown"
+    font 0 span 0 ltr x 0.00 w 154.16 16 glyphs "The quick brown "
+  [16, 35) x 0.00 w 150.00 top 21.79 h 21.79 base 38.90 "fox jumps over the"
+    font 0 span 0 ltr x 0.00 w 154.16 19 glyphs "fox jumps over the "
+  [35, 44) x 0.00 w 66.59 top 43.58 h 21.79 base 60.69 hard "lazy dog."
+    font 0 span 0 ltr x 0.00 w 66.59 9 glyphs "lazy dog."
+mixed, ltr: 167.06 x 33.79, baseline 21.98
+  [0, 37) x 0.00 w 167.06 top 0.00 h 33.79 base 21.98 hard "Hello مرحبا بالعالم world"
+    font 0 span 0 ltr x 0.00 w 42.98 6 glyphs "Hello "
+    font 2 span 0 rtl x 42.98 w 77.09 15 glyphs "مرحبا بالعالم"
+    font 0 span 0 ltr x 120.06 w 4.16 1 glyphs " "
+    font 0 span 0 ltr x 124.22 w 42.83 5 glyphs "world"
+mixed, rtl: 167.06 x 33.79, baseline 21.98
+  [0, 37) x 0.00 w 167.06 top 0.00 h 33.79 base 21.98 rtl hard "Hello مرحبا بالعالم world"
+    font 0 span 0 ltr x -0.00 w 42.83 5 glyphs "world"
+    font 2 span 0 rtl x 42.83 w 81.25 16 glyphs "مرحبا بالعالم "
+    font 0 span 0 rtl x 124.08 w 4.16 1 glyphs " "
+    font 0 span 0 ltr x 128.24 w 38.82 5 glyphs "Hello"
+arabic wrapped: 77.09 x 67.58, baseline 21.98
+  [0, 26) x 32.91 w 77.09 top 0.00 h 33.79 base 21.98 rtl "مرحبا بالعالم"
+    font 2 span 0 rtl x 28.75 w 81.25 16 glyphs "مرحبا بالعالم "
+  [26, 51) x 32.91 w 77.09 top 33.79 h 33.79 base 55.78 rtl hard "مرحبا بالعالم"
+    font 2 span 0 rtl x 32.91 w 77.09 15 glyphs "مرحبا بالعالم"
+hebrew aligned to start: 73.55 x 21.76, baseline 17.09
+  [0, 17) x 76.45 w 73.55 top 0.00 h 21.76 base 17.09 rtl hard "שלום עולם"
+    font 3 span 0 rtl x 76.45 w 73.55 9 glyphs "שלום עולם"
+hebrew with ellipsis: 86.21 x 21.76, baseline 17.09, truncated
+  [0, 18) x 13.79 w 86.21 top 0.00 h 21.76 base 17.09 rtl hard cut "שלום עולם"
+    font 0 span 0 rtl x 13.79 w 12.66 1 glyphs ellipsis
+    font 3 span 0 rtl x 26.45 w 73.55 9 glyphs "שלום עולם"
+five scripts: 145.76 x 57.04, baseline 21.98
+  [0, 32) x 0.00 w 145.76 top 0.00 h 33.79 base 21.98 "Hi مرحبا שלום 你好，"
+    font 0 span 0 ltr x 0.00 w 20.14 3 glyphs "Hi "
+    font 3 span 0 rtl x 20.14 w 35.63 4 glyphs "שלום"
+    font 2 span 0 rtl x 55.78 w 37.82 7 glyphs "مرحبا "
+    font 0 span 0 ltr x 93.60 w 4.16 1 glyphs " "
+    font 4 span 0 ltr x 97.76 w 48.00 3 glyphs "你好，"
+  [32, 44) x 0.00 w 55.89 top 33.79 h 23.25 base 52.35 hard "世界 😀!"
+    font 4 span 0 ltr x 0.00 w 35.58 3 glyphs "世界 "
+    font 5 span 0 ltr x 35.58 w 16.00 1 glyphs "😀"
+    font 0 span 0 ltr x 51.58 w 4.30 1 glyphs "!"
+a missing character: 28.42 x 21.79, baseline 17.10
+  [0, 5) x 0.00 w 28.42 top 0.00 h 21.79 base 17.10 hard "aกb"
+    font 0 span 0 ltr x 0.00 w 8.98 1 glyphs "a"
+    font 0 span 0 ltr x 8.98 w 9.60 1 glyphs "ก"
+    font 0 span 0 ltr x 18.58 w 9.84 1 glyphs "b"
+rich: 108.72 x 54.48, baseline 25.66
+  [0, 15) x 0.00 w 108.72 top 0.00 h 32.69 base 25.66 "Small bold big"
+    font 0 span 0 ltr x 0.00 w 33.85 6 glyphs "Small "
+    font 1 span 1 ltr x 33.85 w 39.15 5 glyphs "bold "
+    font 0 span 2 ltr x 73.00 w 35.71 3 glyphs "big"
+    font 0 span 3 ltr x 108.72 w 4.16 1 glyphs " "
+  [15, 21) x 0.00 w 46.16 top 32.69 h 21.79 base 49.79 hard "struck"
+    font 0 span 3 ltr x 0.00 w 46.16 6 glyphs "struck"
+  under span 2: 73.00 27.46 35.71 1.20
+  through span 3: 0.00 44.24 46.16 0.80
+  colour of span 3: ff0000ff
+line height 1.5: 28.59 x 48.00, baseline 18.21
+  [0, 4) x 0.00 w 28.59 top 0.00 h 24.00 base 18.21 "one"
+    font 0 span 0 ltr x 0.00 w 32.75 4 glyphs "one "
+  [4, 7) x 0.00 w 28.03 top 24.00 h 24.00 base 42.21 hard "two"
+    font 0 span 0 ltr x 0.00 w 28.03 3 glyphs "two"
+on the pixel grid: 28.59 x 45.00, baseline 17.50
+  [0, 4) x 0.00 w 28.59 top 0.00 h 22.50 base 17.50 "one"
+    font 0 span 0 ltr x 0.00 w 32.75 4 glyphs "one "
+  [4, 7) x 0.00 w 28.03 top 22.50 h 22.50 base 40.00 hard "two"
+    font 0 span 0 ltr x 0.00 w 28.03 3 glyphs "two"
+cache: 1 found, 1 made
+after two frames: 0 layouts kept

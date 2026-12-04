@@ -1,0 +1,148 @@
+// §11.1/call §11.1/state: editing a `TextField` under `ui.testing` (docs/std/ui.md, "Text
+// fields"): the caret placed by a click, shift-click and drag to select, a double click for a
+// word, moving with the arrows, by words and to the ends, typing in the middle, backspace and
+// delete by grapheme, cut, copy and paste through the headless clipboard, an input method's
+// composition, a field scrolled to keep its caret in view, a password, and the scene with the
+// caret and the selection.
+@experimental import ui
+@experimental import ui.testing
+
+struct Form implements ui.Component {
+    name: String = ""
+    note: String = ""
+    secret: String = ""
+    changes: i64 = 0
+
+    fn view(self): ui.View<Form> {
+        return Window("Form", width: 320, height: 240) {
+            Column(gap: 8, padding: 8) {
+                TextField(self.name, label: "Name", on_change: (mut me, t) => {
+                    me.name = t
+                    me.changes += 1
+                })
+                TextField(self.note, label: "Note", width: 120, on_change: (mut me, t) => me.note = t)
+                TextField(self.secret, label: "Secret", kind: Password, on_change: (mut me, t) => me.secret = t)
+            }
+        }
+    }
+}
+
+fn show(mut app: ui.Tester<Form>, what: str) {
+    const s = app.selection()
+    const caret = app.caret()
+    print("{what}: \"{app.root.name}\" {s.anchor}..{s.focus}, caret at {caret.x:.1}")
+}
+
+/// The x of the caret before byte `offset` of the name, found by moving there with the arrows.
+fn x_of(mut app: ui.Tester<Form>, offset: i64): f64 {
+    app.press("home")
+    for _ in 0..offset {
+        app.press("right")
+    }
+    return app.caret().x
+}
+
+fn main() {
+    var app = ui.testing.start(Form {})
+    app.type_text(label: "Name", text: "hello world")
+    show(mut app, "typed")
+    print("changes: {app.root.changes}")
+
+    // The arrows, by words, to the ends.
+    app.press("left")
+    app.press("left")
+    show(mut app, "left twice")
+    app.press("alt-left")
+    show(mut app, "a word left")
+    app.press("ctrl-right")
+    show(mut app, "a word right")
+    app.press("home")
+    show(mut app, "home")
+    app.press("cmd-right")
+    show(mut app, "cmd-right")
+    app.press("shift-alt-left")
+    show(mut app, "select a word back")
+    app.press("left")
+    show(mut app, "left collapses")
+
+    // Typing in the middle, and deleting.
+    const f = app.frame_of(label: "Name")
+    // A click places the caret: at the start of the text.
+    app.click_at(f.x + 9, f.y + f.height / 2)
+    show(mut app, "click at the start")
+    app.enter_text("Oh, ")
+    show(mut app, "typed at the start")
+    app.press("backspace")
+    app.press("delete")
+    show(mut app, "backspace and delete")
+
+    // Clicking and dragging.
+    const x5 = x_of(mut app, 5)
+    const x9 = x_of(mut app, 9)
+    app.click_at(x5 + 1, f.y + f.height / 2)
+    show(mut app, "click after byte 5")
+    app.click_at(x9 + 1, f.y + f.height / 2, shift: true)
+    show(mut app, "shift-click after byte 9")
+    app.drag(x9 + 1, f.y + 10, x5 + 1, f.y + 10)
+    show(mut app, "drag back to 5")
+    app.click_at(x9 - 2, f.y + 10, count: 2)
+    show(mut app, "double click on a word")
+    app.click_at(x9 - 2, f.y + 10, count: 3)
+    show(mut app, "triple click")
+
+    // The scene: the selection behind the text, then with the caret.
+    app.click_at(x5 + 1, f.y + f.height / 2)
+    app.press("shift-right")
+    app.press("shift-right")
+    print(app.scene())
+    app.press("right")
+    print(app.scene())
+
+    // Cut, copy and paste.
+    app.press("cmd-a")
+    app.press("cmd-c")
+    print("copied \"{app.clipboard()}\"")
+    app.press("end")
+    app.press("alt-backspace")
+    show(mut app, "a word deleted")
+    app.press("cmd-a")
+    app.press("ctrl-x")
+    show(mut app, "cut")
+    print("clipboard \"{app.clipboard()}\"")
+    app.set_clipboard("two\nlines")
+    app.press("cmd-v")
+    show(mut app, "pasted")
+
+    // Graphemes: an accented letter and an emoji are deleted whole.
+    app.press("cmd-a")
+    app.press("backspace")
+    app.enter_text("cafe\u{0301} 😀")
+    show(mut app, "accents and emoji")
+    app.press("backspace")
+    show(mut app, "backspace")
+    app.press("left")
+    app.press("backspace")
+    show(mut app, "left, backspace")
+
+    // An input method composes, then commits.
+    app.compose("ni")
+    print(app.scene())
+    app.commit()
+    show(mut app, "committed")
+
+    // A long note scrolls to keep the caret in view, and is clipped to the field.
+    app.type_text(label: "Note", text: "a note much longer than its field")
+    print(app.scene())
+    app.press("home")
+    print(app.scene())
+
+    // A password shows dots, and is not copied.
+    app.type_text(label: "Secret", text: "hunter2")
+    app.press("shift-home")
+    app.press("cmd-c")
+    print("secret \"{app.root.secret}\", copied \"{app.clipboard()}\", selected {app.selection().anchor}..{app.selection().focus}")
+    app.press("right")
+    app.press("left")
+    app.press("backspace")
+    print("secret after backspace: \"{app.root.secret}\"")
+}

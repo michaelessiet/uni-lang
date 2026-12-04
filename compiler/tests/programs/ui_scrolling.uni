@@ -1,0 +1,137 @@
+// uni: test
+// ui: scrolling. A scroll view moved by the wheel, by a fling that slows down on the test's
+// clock, and by keys; Tab scrolling the focused field into view; a long list that builds only
+// the rows it shows; and lists of rows of their own heights, anchored so that rows added above
+// move nothing on screen, and a chat that follows its newest message.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Message {
+    id: i64
+    text: String
+}
+
+struct Inbox implements ui.Component {
+    @state messages: List<Message> = []
+    @state next: i64 = 0
+    @state chat: List<Message> = []
+
+    fn add_older(mut self, count: i64) {
+        var older: List<Message> = []
+        for i in 0..count {
+            self.next += 1
+            older.push(Message { id: 1000 + self.next, text: "older {self.next}" })
+        }
+        for m in self.messages {
+            older.push(m.copy())
+        }
+        self.messages = older
+    }
+
+    fn row(self, i: i64): ui.View<Inbox> {
+        const m = self.messages[i]
+        // Every third message takes two lines.
+        if m.id % 3 == 0 {
+            return Column(padding: 8) {
+                Text(m.text)
+                Text("and a second line", style: Caption, color: Muted)
+            }
+        }
+        return Text(m.text, padding: 8)
+    }
+
+    fn view(self): ui.View<Inbox> {
+        return Window("Inbox", width: 480, height: 400) {
+            Row(gap: 8, padding: 8, grow: 1) {
+                Scroll(gap: 8, padding: 8, width: 150, height: 200, border: Border, key: 1) {
+                    for i in 0..20 {
+                        Text("Paragraph {i}")
+                    }
+                    TextField("", label: "At the end", on_change: (mut me, text) => _ = text)
+                }
+                ListView(count: self.messages.len, estimated_height: 36, height: 200, grow: 1, key: 2,
+                    row_key: (me, i) => me.messages[i].id,
+                    row: (me, i) => me.row(i))
+                ListView(count: self.chat.len, estimated_height: 36, height: 200, grow: 1, anchor: Bottom, key: 3,
+                    row_key: (me, i) => me.chat[i].id,
+                    row: (me, i) => Text(me.chat[i].text, padding: 8))
+            }
+        }
+    }
+}
+
+fn inbox(): Inbox {
+    var app = Inbox {}
+    for i in 0..30 {
+        app.messages.push(Message { id: i, text: "message {i}" })
+    }
+    for i in 0..5 {
+        app.chat.push(Message { id: i, text: "chat {i}" })
+    }
+    return app
+}
+
+test "the wheel, a fling and keys" {
+    var app = ui.testing.start(inbox())
+    print("can scroll {app.scroll_extent(key: 1)}")
+    app.scroll(120, key: 1)
+    print("wheel: {app.scroll_offset(key: 1)}, Paragraph 5 at {app.frame_of(text: "Paragraph 5").y}")
+    app.scroll(-1000, key: 1)
+    print("back past the top: {app.scroll_offset(key: 1)}")
+    // A fling keeps moving as the clock advances, more slowly each frame, and stops.
+    app.fling(1500, key: 1)
+    var last = 0.0
+    for step in 0..6 {
+        app.advance(100)
+        const now = app.scroll_offset(key: 1)
+        print("{(step + 1) * 100} ms: {math.round(now)} (+{math.round(now - last)})")
+        last = now
+    }
+    app.settle()
+    print("settled at {app.scroll_offset(key: 1)}, moving {app.is_animating()}")
+    // Keys scroll the view under the pointer.
+    app.scroll(-1000, key: 1)
+    app.press("pagedown")
+    print("page down: {app.scroll_offset(key: 1)}")
+    app.press("end")
+    print("end: {app.scroll_offset(key: 1)}")
+    app.press("home")
+    print("home: {app.scroll_offset(key: 1)}")
+    // Tab to the field at the end scrolls it into view.
+    app.press("tab")
+    const f = app.frame_of(role: TextField, label: "At the end")
+    print("field focused at {f.y}..{f.y + f.height}, scrolled to {app.scroll_offset(key: 1)}")
+}
+
+test "a list of rows of their own heights, anchored" {
+    var app = ui.testing.start(inbox())
+    print("rows built: {app.count(text: "and a second line")} two-line, first {app.exists(text: "message 0")}")
+    print("message 3 is {app.frame_of(text: "message 3").y - app.frame_of(text: "message 2").y} below message 2")
+    app.scroll(300, key: 2)
+    const at = app.frame_of(text: "message 12").y
+    print("scrolled {app.scroll_offset(key: 2)}: message 12 at {at}")
+    // Ten older messages arrive above: what is on screen stays where it was.
+    app.root.add_older(10)
+    app.refresh()
+    print("after ten above: message 12 at {app.frame_of(text: "message 12").y}, scrolled {app.scroll_offset(key: 2)}")
+    print(app.accessibility())
+}
+
+test "a chat follows its newest message" {
+    var app = ui.testing.start(inbox())
+    for i in 5..12 {
+        app.root.chat.push(Message { id: i, text: "chat {i}" })
+        app.refresh()
+    }
+    const l = app.frame_of(key: 3)
+    const newest = app.frame_of(text: "chat 11")
+    print("newest at the bottom: {newest.y + newest.height == l.y + l.height}")
+    // Scrolled up, it stays where it is when more arrive.
+    app.scroll(-100, key: 3)
+    const before = app.frame_of(text: "chat 6").y
+    app.root.chat.push(Message { id: 12, text: "chat 12" })
+    app.refresh()
+    print("scrolled up, chat 6 stays: {app.frame_of(text: "chat 6").y == before}, chat 12 shown: {app.exists(text: "chat 12")}")
+    print(app.scene())
+}

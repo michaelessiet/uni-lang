@@ -1,0 +1,68 @@
+// ---- Themes from files (section 2.6): the tokens of a theme file in the form Vitre's and
+// gpui-component's take.
+
+/// The theme of `mode` (`"light"` or `"dark"`) in a theme file of the form Vitre's take:
+/// `{"themes": [{"mode": "light", "radius": 8, "radius.lg": 12, "colors": {"background":
+/// "#fcfcfc", "primary.background": "#1b4ed8", ...}}]}`. Tokens the file leaves out keep the
+/// built-in theme's. Floating surfaces (popovers, menus, dialogs) are glass: `glass` is the
+/// window's glass opacity, and they are 8 points denser, as in Vitre.
+pub fn theme_from_json(source: str, mode: str = "light", glass: f64 = 0.8): Result<Theme> {
+    const doc = json.parse(source)?
+    const themes = doc.get("themes")
+    var index = -1
+    for i in 0..themes.len() {
+        if index < 0 && (themes.at(i).get("mode").as_text() ?? "") == mode {
+            index = i
+        }
+    }
+    if index < 0 {
+        return error("the theme file has no theme whose mode is \"{mode}\"")
+    }
+    const t = themes.at(index)
+    var theme = if mode == "dark" { dark() } else { light() }
+    const colors = t.get("colors")
+    const pick = (name: str, otherwise: Rgba) => {
+        if const hex = colors.get(name).as_text() {
+            return parse_hex(hex)
+        }
+        return otherwise
+    }
+    theme.background = pick("background", theme.background)
+    theme.foreground = pick("foreground", theme.foreground)
+    theme.muted = pick("muted.foreground", theme.muted)
+    theme.primary = pick("primary.background", theme.primary)
+    theme.accent = theme.primary
+    theme.on_primary = pick("primary.foreground", theme.on_primary)
+    theme.danger = pick("danger.background", theme.danger)
+    theme.on_danger = pick("danger.foreground", theme.on_danger)
+    theme.success = pick("success.background", theme.success)
+    theme.warning = pick("warning.background", theme.warning)
+    theme.border = pick("border", theme.border)
+    theme.input_border = pick("input.border", theme.input_border)
+    theme.subtle = pick("accent.background", theme.subtle)
+    theme.selected = theme.subtle
+    theme.surface = pick("secondary.background", theme.surface)
+    theme.ring = pick("ring", theme.ring)
+    theme.selection = pick("selection.background", theme.selection)
+    const popover = pick("popover.background", theme.elevated)
+    theme.elevated = popover
+    theme.popover = with_alpha(popover, math.min(1.0, glass + 0.08))
+    theme.tooltip = theme.popover
+    theme.on_tooltip = pick("popover.foreground", theme.foreground)
+    // Laid over what is under the pointer and what is pressed: the text colour, faintly.
+    theme.hover = with_alpha(theme.foreground, 0.06)
+    theme.pressed = with_alpha(theme.foreground, 0.12)
+    theme.radius = t.get("radius").as_number() ?? theme.radius
+    theme.radius_large = t.get("radius.lg").as_number() ?? theme.radius_large
+    return theme
+}
+
+/// `c` with its alpha replaced by `a`, as glass replaces a surface's alpha.
+fn with_alpha(c: Rgba, a: f64): Rgba {
+    return Rgba { r: c.r, g: c.g, b: c.b, a: a }
+}
+
+/// A colour given directly, as a token.
+fn rgb_of(c: Rgba): Color {
+    return Rgb(c.r, c.g, c.b, c.a)
+}

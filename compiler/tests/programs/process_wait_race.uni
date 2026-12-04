@@ -1,0 +1,21 @@
+// Two waits for one child at once. `terminate` gives up on its first wait when the grace period
+// ends, and waits again after `SIGKILL`; where there are no pidfds (macOS) the first wait still
+// blocks in a worker thread. Whichever wait takes the child, the other must find how it ended.
+// The examples test runs this with `UNI_NO_PIDFD=1` too, to use the worker threads on Linux.
+// §13/process
+import process
+
+async fn main(): Result<void> {
+    var killed = 0
+    for i in 0..40 {
+        var cmd = process.command("sh", ["-c", "trap '' TERM; echo ready; sleep 5"])
+        const child = cmd.stdout(process.Stdio.Piped).new_process_group().spawn()?
+        // Once it has said so, it ignores `SIGTERM`.
+        _ = await child.stdout.read()?
+        const status = await child.terminate(20)?
+        if status.signal == 9 {
+            killed += 1
+        }
+    }
+    print("{killed} of 40 killed by SIGKILL after the grace period")
+}

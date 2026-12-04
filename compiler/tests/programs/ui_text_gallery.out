@@ -1,0 +1,91 @@
+Gallery 0,0 360x560
+  Window "Text" 0,0 360x560
+    Column 0,0 360x404
+      Text "Text gallery" 12,12 336x28
+      Text "The quick brown fox jumps over the lazy dog, and keeps running across the page." 12,46 336x40
+      Text "مرحبا بالعالم" 12,92 336x31
+      Text "שלום עולם" 12,129 336x20
+      Text "你好，世界。汉字" 12,155 336x22
+      Text "Mixed: Hello مرحبا שלום 你好 😀!" 12,183 336x31
+      RichText "Rich bold, accent, underlined and struck text, large" 12,220 336x48
+      Text "A line too long to fit is cut short with an ellipsis at its end." 12,274 336x20
+      Text "Centred" 12,300 336x20
+      Text "مرحبا بالعالم مرحبا" 12,326 336x26
+      Row 12,358 336x34
+        Text "Big" 12,358 37x34
+        Text "small" 56,371 31x17
+        Text "😀" 94,369 16x19
+
+quad 0 0 360 560 fill=#ffffffff
+text 12 12 116 28 #1d1d1fff size=20 "Text gallery"
+text 12 46 329 20 #1d1d1fff size=14 "The quick brown fox jumps over the lazy dog, and "
+text 12 66 206 20 #1d1d1fff size=14 "keeps running across the page."
+text 281 92 67 31 #1d1d1fff size=14 "مرحبا بالعالم"
+text 284 129 64 20 #1d1d1fff size=14 "שלום עולם"
+text 12 155 112 22 #1d1d1fff size=14 "你好，世界。汉字"
+text 12 183 202 31 #1d1d1fff size=14 "Mixed: Hello שלוםمرحبا  你好 😀!"
+text 12 220 31 20 #1d1d1fff size=14 "Rich "
+text 43 220 31 20 #1d1d1fff size=14 "bold"
+text 74 220 7 20 #1d1d1fff size=14 ", "
+text 81 220 43 20 #366ffbff size=14 "accent"
+text 124 220 7 20 #1d1d1fff size=14 ", "
+text 132 220 72 20 #1d1d1fff size=14 "underlined"
+text 204 220 32 20 #1d1d1fff size=14 " and "
+text 236 220 40 20 #6e6e73ff size=14 "struck"
+text 276 220 36 20 #1d1d1fff size=14 " text, "
+text 12 240 48 28 #1d1d1fff size=20 "large"
+underline 132 236 72 1 #1d1d1fff
+underline 236 230 40 1 #6e6e73ff
+text 12 274 333 20 #1d1d1fff size=14 "A line too long to fit is cut short with an ellipsis at…"
+quad 12 300 336 20 fill=#ececf0ff
+text 154 300 52 20 #1d1d1fff size=14 "Centred"
+text 12 326 86 26 #1d1d1fff size=12 "مرحبا بالعالم مرحبا"
+text 12 358 37 34 #1d1d1fff size=24 "Big"
+text 56 371 30 17 #1d1d1fff size=12 "small"
+text 94 369 16 19 #1d1d1fff size=16 "😀"
+
+text 12 12 116 28 #1d1d1fff size=20 "Text gallery" baseline=34
+  glyph 53 at 12,19 a 0,0 12x15
+  glyph 70 at 23,22 a 13,0 11x13
+  glyph 89 at 33,23 a 25,0 13x11
+  glyph 85 at 45,20 a 39,0 9x15
+  glyph 72 at 59,22 a 0,16 12x17
+  glyph 66 at 72,22 a 49,0 11x13
+  glyph 77 at 85,18 a 13,16 4x16
+  glyph 77 at 91,18 a 13,16 4x16
+  glyph 70 at 96,22 a 61,0 11x13
+  glyph 83 at 108,22 a 73,0 9x12
+  glyph 90 at 116,23 a 18,16 12x16
+text 12 183 202 31 #1d1d1fff size=14 "Mixed: Hello שלוםمرحبا  你好 😀!" baseline=203
+  glyph 46 at 13,193 a 498,0 11x10
+  glyph 74 at 25,192 a 91,16 3x11
+  glyph 89 at 28,195 a 26,34 8x8
+  glyph 70 at 36,195 a 101,0 7x9
+  glyph 69 at 44,192 a 252,0 7x12
+  glyph 27 at 53,195 a 0,48 2x9
+  glyph 41 at 60,193 a 0,58 9x10
+  glyph 70 at 70,195 a 358,0 7x9
+  glyph 77 at 78,192 a 232,0 2x11
+  glyph 77 at 82,192 a 95,16 2x11
+  glyph 80 at 85,195 a 154,0 8x9
+  glyph 2 at 97,194 a 3,48 9x9
+  glyph 9 at 106,194 a 443,0 4x9
+  glyph 4 at 110,192 a 448,0 8x11
+  glyph 6 at 118,194 a 10,58 10x10
+  glyph 3 at 132,193 a 98,16 5x11
+  glyph 34 at 137,204 a 14,43 2x2
+  glyph 8 at 135,199 a 156,34 7x5
+  glyph 13 at 140,198 a 164,34 9x6
+  glyph 15 at 147,198 a 13,48 8x9
+  glyph 31 at 153,197 a 136,34 8x7
+  glyph 6 at 164,191 a 104,16 15x14
+  glyph 7 at 179,191 a 120,16 14x14
+  glyph 2 at 197,191 c 0,0 12x12
+  glyph 2 at 211,193 a 135,16 2x11
+text 12 358 37 34 #1d1d1fff size=24 "Big" baseline=384
+  glyph 35 at 14,366 a 0,69 13x18
+  glyph 74 at 29,366 a 14,69 3x18
+  glyph 72 at 35,370 a 0,88 12x20
+text 94 369 16 19 #1d1d1fff size=16 "😀" baseline=384
+  glyph 2 at 95,371 c 0,13 14x13
+again: 0 layouts, 0 runs shaped, 0 glyphs rendered

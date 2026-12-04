@@ -1,0 +1,121 @@
+// uni: test
+// ui: controls. Buttons in their styles and sizes, with icons, and disabled; checkboxes,
+// switches and radios; a slider dragged, clicked and moved by keys; a select opened by a click
+// and by the keyboard. Each found by its role and label.
+@experimental import ui
+@experimental import ui.testing
+
+enum Size { Small, Medium, Large }
+
+struct Settings implements ui.Component {
+    @state saved: i64 = 0
+    @state wifi: bool = true
+    @state sync: bool = false
+    @state size: Size = Medium
+    @state volume: f64 = 0.5
+    @state level: f64 = 3
+    @state theme: i64 = 0
+
+    fn view(self): ui.View<Settings> {
+        return Window("Settings", width: 480, height: 360) {
+            Column(padding: 16, gap: 12) {
+                Row(gap: 8, align: Center) {
+                    Button("Save", style: Primary, icon: Check, on_click: (mut me) => me.saved += 1)
+                    Button("Small", size: Small, on_click: (mut me) => me.saved += 10)
+                    Button("Large", size: Large, style: Outline, on_click: (mut me) => me.saved += 100)
+                    Button("Delete", style: Danger, disabled: true, on_click: (mut me) => me.saved = 0)
+                }
+                Checkbox(self.sync, label: "Sync files", on_toggle: (mut me) => me.sync = !me.sync)
+                Switch(self.wifi, label: "Wi-Fi", on_toggle: (mut me) => me.wifi = !me.wifi)
+                Row(gap: 16) {
+                    Radio(self.size == Small, label: "Small", on_select: (mut me) => me.size = Small)
+                    Radio(self.size == Medium, label: "Medium", on_select: (mut me) => me.size = Medium)
+                    Radio(self.size == Large, label: "Large", on_select: (mut me) => me.size = Large)
+                }
+                Slider(self.volume, label: "Volume", width: 200,
+                    on_change: (mut me, v) => me.volume = v)
+                Slider(self.level, label: "Level", min: 1, max: 5, step: 1, width: 200,
+                    on_change: (mut me, v) => me.level = v)
+                Select(self.theme, options: ["System", "Light", "Dark"], label: "Theme", width: 160,
+                    on_change: (mut me, i) => me.theme = i)
+            }
+        }
+    }
+}
+
+test "buttons" {
+    var app = ui.testing.start(Settings {})
+    app.click(role: Button, label: "Save")
+    app.click(role: Button, label: "Small")
+    app.click(role: Button, label: "Large")
+    // A disabled button takes no input.
+    app.click(role: Button, label: "Delete")
+    print("saved: {app.root.saved}")
+    print("Small {app.frame_of(role: Button, label: "Small").height}, Medium {app.frame_of(role: Button, label: "Save").height}, Large {app.frame_of(role: Button, label: "Large").height}")
+    // A click on a disabled button leaves nothing focused; Tab focuses the first control, and
+    // Enter and Space press the focused button.
+    app.press("tab")
+    app.press("enter")
+    app.press("space")
+    print("saved: {app.root.saved}")
+}
+
+test "checkboxes, switches and radios" {
+    var app = ui.testing.start(Settings {})
+    app.click(role: Checkbox, label: "Sync files")
+    app.click(role: Switch, label: "Wi-Fi")
+    app.click(role: Radio, label: "Large")
+    print("sync {app.root.sync}, wifi {app.root.wifi}, large {app.is_checked(role: Radio, label: "Large")}, medium {app.is_checked(role: Radio, label: "Medium")}")
+    app.press("shift-tab")
+    app.press("space")
+    print("medium after shift-tab and space: {app.root.size == Medium}")
+}
+
+test "sliders: dragged, clicked, and moved by keys" {
+    var app = ui.testing.start(Settings {})
+    const f = app.frame_of(role: Slider, label: "Volume")
+    // The thumb, dragged to the track's end.
+    app.drag_to(role: Slider, label: "Volume", to_x: f.x + f.width + 40, to_y: f.y)
+    print("dragged past the end: {app.value_of(role: Slider, label: "Volume")}")
+    // A click on the track sets the value there.
+    app.click_at(f.x + 8 + (f.width - 16) / 4, f.y + f.height / 2)
+    print("clicked a quarter along: {app.value_of(role: Slider, label: "Volume")}")
+    app.press("right")
+    app.press("right")
+    print("two steps right: {app.root.volume}")
+    app.press("home")
+    print("home: {app.root.volume}")
+    // A slider with a step moves by its steps, and keeps to them when dragged.
+    const g = app.frame_of(role: Slider, label: "Level")
+    app.drag(g.x + 8 + (g.width - 16) / 2, g.y + 10, g.x + 8 + (g.width - 16) * 0.8, g.y + 10)
+    print("level dragged: {app.root.level}")
+    app.press("pageup")
+    print("level page up: {app.root.level}")
+    app.press("left")
+    print("level left: {app.root.level}")
+}
+
+test "a select" {
+    var app = ui.testing.start(Settings {})
+    print("shows {app.text_of(role: Select, label: "Theme")}")
+    app.click(role: Select, label: "Theme")
+    print(app.accessibility())
+    app.click(role: MenuItem, label: "Dark")
+    print("chose {app.root.theme}: {app.text_of(role: Select, label: "Theme")}, menu open {app.exists(role: Menu)}")
+    // From the keyboard: Space opens it on the option chosen, the arrows move, Enter chooses.
+    app.press("space")
+    app.press("up")
+    app.press("enter")
+    print("chose {app.root.theme}: {app.text_of(role: Select, label: "Theme")}")
+    app.press("down")
+    app.press("escape")
+    print("escape keeps {app.root.theme}, menu open {app.exists(role: Menu)}")
+}
+
+test "the scene" {
+    var app = ui.testing.start(Settings {})
+    app.press("tab")
+    app.click(role: Select, label: "Theme")
+    print(app.layout())
+    print(app.scene())
+}

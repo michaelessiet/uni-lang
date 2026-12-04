@@ -1,0 +1,297 @@
+// ---- Accessibility (section 2.12): what a screen reader is told about the window, made from
+// the tree of elements: each element's role, label, value, states and actions. Layout
+// containers without meaning of their own are left out, their children taking their place.
+
+/// An element as a screen reader knows it.
+pub struct AccessNode {
+    pub role: Role
+    pub label: String = ""
+    pub value: String = ""
+    /// `focused`, `focusable`, `disabled`, `checked`, `selected`, `expanded`, `collapsed`,
+    /// `modal`, `highlighted`.
+    pub states: List<String> = []
+    /// What it can be asked to do: `press`, `focus`, `increment`, `decrement`, `dismiss`.
+    pub actions: List<String> = []
+    pub children: List<AccessNode> = []
+}
+
+fn role_name(r: Role): str {
+    return match r {
+        Button => "button"
+        IconButton => "button"
+        Text => "text"
+        TextField => "text field"
+        TextArea => "text area"
+        Checkbox => "checkbox"
+        Radio => "radio"
+        Switch => "switch"
+        Slider => "slider"
+        Select => "pop-up button"
+        Menu => "menu"
+        MenuItem => "menu item"
+        Dialog => "dialog"
+        Tooltip => "tooltip"
+        List => "list"
+        Row => "row"
+        ScrollView => "scroll view"
+        Image => "image"
+        Progress => "progress"
+        Group => "group"
+        Window => "window"
+    }
+}
+
+/// The role of an element of a kind, by which tests and screen readers find it.
+fn role_of(k: Kind): Role {
+    return match k {
+        Button | MenuButton => Button
+        IconButton => IconButton
+        Text | RichText => Text
+        TextField => TextField
+        TextArea => TextArea
+        Checkbox => Checkbox
+        Switch => Switch
+        Radio => Radio
+        Slider => Slider
+        Select => Select
+        Menu => Menu
+        MenuItem => MenuItem
+        Dialog => Dialog
+        Tooltip => Tooltip
+        List => List
+        Pressable => Row
+        Scroll => ScrollView
+        Icon => Image
+        Spinner => Progress
+        Window => Window
+        _ => Group
+    }
+}
+
+/// A number as a screen reader says it: without a fraction when it has none.
+fn number_text(v: f64): String {
+    if v == math.round(v) && math.abs(v) < 1.0e15 {
+        return "{v as i64}"
+    }
+    const r = math.round(v * 100) / 100
+    return "{r}"
+}
+
+/// The accessibility tree of the window: its root, the window, and what it holds; the
+/// tooltip showing comes last.
+fn access_tree(rt: Runtime): List<AccessNode> {
+    var out: List<AccessNode> = []
+    access_into(rt, rt.tree, mut out)
+    if out.len > 0 {
+        for e in rt.extra {
+            access_into(rt, e, mut out[0].children)
+        }
+    }
+    return out
+}
+
+fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
+    match n.kind {
+        Component | Column | Row | Stack | Plain | Spacer | Divider | Effect | Slot | Span => {
+            if n.label.len == 0 || n.kind == Component {
+                for c in n.children {
+                    access_into(rt, c, mut out)
+                }
+                return
+            }
+        }
+        Popover => {
+            for c in n.children {
+                access_into(rt, c, mut out)
+            }
+            return
+        }
+        // An icon without a label is decoration, as the icon of a row whose text says what it is.
+        Icon => {
+            if n.label.len == 0 {
+                return
+            }
+        }
+        _ => {}
+    }
+    var a = AccessNode { role: role_of(n.kind), label: n.label.copy() }
+    var leaf = false
+    const focus = rt.focus == n.path
+    if focusable(n) {
+        a.states.push("focusable")
+        a.actions.push("focus")
+    }
+    if focus {
+        a.states.push("focused")
+    }
+    if n.style.disabled {
+        a.states.push("disabled")
+    }
+    match n.kind {
+        Window => a.label = n.text.copy()
+        Text | RichText => {
+            a.label = n.text.copy()
+            leaf = true
+        }
+        Button | IconButton => {
+            if n.click >= 0 {
+                a.actions.push("press")
+            }
+            leaf = true
+        }
+        MenuButton | Select => {
+            const open = menu_open(rt, n.path)
+            a.states.push(if open { "expanded" } else { "collapsed" })
+            a.actions.push("press")
+            if n.kind == Select {
+                a.value = if n.style.count >= 0 { n.text.copy() } else { "".copy() }
+            }
+        }
+        TextField | TextArea => {
+            a.value = field_text(n.text, n.style.field == Password)
+            if n.detail.len > 0 && n.detail != n.label {
+                a.states.push("placeholder \"{n.detail}\"")
+            }
+            if n.style.field == Password {
+                a.states.push("secure")
+            }
+            leaf = true
+        }
+        Checkbox | Switch | Radio => {
+            a.states.push(if n.style.checked { "checked" } else { "unchecked" })
+            a.actions.push("press")
+            leaf = true
+        }
+        Slider => {
+            a.value = number_text(n.style.value)
+            a.actions.push("increment")
+            a.actions.push("decrement")
+            leaf = true
+        }
+        MenuItem => {
+            if n.style.checked {
+                a.states.push("checked")
+            }
+            if const level = menu_of(rt, n.path) {
+                const items = menu_items(rt, level)
+                for i, item in items {
+                    if item.path == n.path && rt.menus[level].highlight == i {
+                        a.states.push("highlighted")
+                    }
+                }
+            }
+            if n.detail.len > 0 {
+                a.value = n.detail.copy()
+            }
+            if n.has_menu {
+                a.states.push(if menu_open(rt, n.path) { "expanded" } else { "collapsed" })
+            }
+            a.actions.push("press")
+        }
+        Dialog => {
+            a.states.push("modal")
+            if n.style.dismissable {
+                a.actions.push("dismiss")
+            }
+        }
+        Pressable => {
+            // A row is read as the texts inside it.
+            var parts: List<String> = []
+            texts(n, mut parts)
+            if a.label.len == 0 {
+                a.label = parts.join(", ")
+            }
+            if n.style.selected {
+                a.states.push("selected")
+            }
+            a.actions.push("press")
+            leaf = true
+        }
+        Scroll | List => {
+            const most = rt.scroll_max.get(n.path) ?? 0.0
+            if most > 0 {
+                a.value = "{number_text(rt.scroll.get(n.path) ?? 0.0)} of {number_text(most)}"
+            }
+        }
+        Icon | Spinner => leaf = true
+        _ => {}
+    }
+    // A disabled element can be focused by a screen reader, to be read, and do nothing else.
+    if n.style.disabled {
+        a.actions.retain((action) => action == "focus")
+    }
+    for c in n.children {
+        // A control's menu is read after it, as its own element.
+        if leaf && !is_layer(c.kind) {
+            continue
+        }
+        access_into(rt, c, mut a.children)
+    }
+    out.push(a)
+}
+
+/// The accessibility tree as text: one element a line, indented under its parent, with its
+/// role, label, value, states and actions.
+fn access_text(nodes: [AccessNode], depth: i64, mut out: String) {
+    for a in nodes {
+        var line = "  ".repeat(depth)
+        line.push(role_name(a.role))
+        if a.label.len > 0 {
+            line.push(" \"{a.label}\"")
+        }
+        if a.value.len > 0 {
+            // On one line: a text area's line breaks are written `\n`.
+            line.push(" = \"{a.value.replace("\n", "\\n")}\"")
+        }
+        for s in a.states {
+            line.push(" {s}")
+        }
+        if a.actions.len > 0 {
+            line.push(" [{a.actions.join(", ")}]")
+        }
+        out.push(line)
+        out.push("\n")
+        access_text(a.children, depth + 1, mut out)
+    }
+}
+
+/// Does what a screen reader asks of an element: `press`, `focus`, `increment`, `decrement`
+/// or `dismiss`.
+fn perform_action(mut rt: Runtime, n: Node, action: str) {
+    if n.style.disabled && action != "focus" {
+        panic("`perform` cannot {action} a disabled element")
+    }
+    match action {
+        "focus" => rt.set_focus(n.path)
+        "press" => {
+            match n.kind {
+                MenuButton | Select => toggle_menu(mut rt, n.path, n.owner)
+                MenuItem => choose_item(mut rt, n)
+                _ => {
+                    if n.click < 0 {
+                        panic("`perform` cannot press an element that does nothing when pressed")
+                    }
+                    rt.run_action(n.owner, n.click)
+                }
+            }
+        }
+        "increment" | "decrement" => {
+            if n.kind != Slider {
+                panic("only a slider can be asked to {action}")
+            }
+            const s = n.style
+            const step = if s.step > 0 { s.step } else { (s.max - s.min) / 100 }
+            const v = snap_value(s, if action == "increment" { s.value + step } else { s.value - step })
+            if v != s.value {
+                rt.run_value(n.owner, n.value_slot, v)
+            }
+        }
+        "dismiss" => {
+            if (n.kind != Dialog && n.kind != Popover) || !n.style.dismissable {
+                panic("only a popover or a dialog that can be dismissed can be asked to dismiss")
+            }
+            rt.run_action(n.owner, n.click)
+        }
+        _ => panic("no element can be asked to \"{action}\"; the actions are press, focus, increment, decrement and dismiss")
+    }
+}

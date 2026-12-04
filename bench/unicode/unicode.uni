@@ -1,0 +1,113 @@
+// How fast `unicode` segments, breaks and orders a large text of mixed scripts: English, Russian,
+// Arabic, Hebrew, Hindi, Chinese, Japanese, Korean and Thai, with numbers, punctuation and emoji
+// sequences, in paragraphs of about 1.1 KB. See docs/std/unicode.md for the numbers.
+//
+//     uni run --release bench/unicode/unicode.uni [MEGABYTES] [ROUNDS]
+
+@experimental import unicode
+
+import os
+import time
+
+const PARAGRAPH = """
+    The quick brown fox jumps over the lazy dog. It's 3.14 o'clock, isn't it? See https://example.com/a-b_c.
+    Съешь же ещё этих мягких французских булок, да выпей чаю. Цена: 1 234,56 ₽.
+    مرحبا بالعالم، هذا نص تجريبي يحتوي على أرقام ١٢٣ وكلمات عربية (وأقواس).
+    שלום עולם, זהו טקסט לדוגמה עם מספרים 456 ומילים בעברית: "ציטוט".
+    यह एक परीक्षण वाक्य है जिसमें संयुक्ताक्षर क्षत्रिय और द्वार शामिल हैं।
+    这是一个用于测试的中文句子，包含标点符号。我们需要更多的文字！
+    これは日本語のテストです。カタカナとひらがなが混ざっています。
+    한국어 문장도 포함되어 있습니다.
+    ภาษาไทยไม่มีช่องว่างระหว่างคำ
+    Family 👨‍👩‍👧‍👦, flags 🇫🇷🇯🇵, skin tones 👍🏽 and ❤️ hearts.
+    He said "שלום (hello)" and left; العدد 42 كبير.
+    """
+
+fn report(name: str, bytes: i64, rounds: i64, ms: i64, count: i64) {
+    const seconds = if ms <= 0 { 0.001 } else { ms as f64 / 1000 }
+    const rate = (bytes * rounds) as f64 / 1000000 / seconds
+    print("{name:<22} {rate:>8.1} MB/s   ({count} found)")
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    const megabytes = if args.len > 1 { i64.parse(args[1])? } else { 8 }
+    const rounds = if args.len > 2 { i64.parse(args[2])? } else { 3 }
+    var text = String.new()
+    var paragraph = PARAGRAPH.replace("\n", " ")
+    paragraph.push("\n")
+    while text.len < megabytes * 1000000 {
+        text.push(paragraph)
+    }
+    print("{text.len} bytes, {rounds} rounds")
+
+    var start = time.now_ms()
+    var count = 0
+    for _r in 0..rounds {
+        count = unicode.grapheme_count(text)
+    }
+    report("grapheme clusters", text.len, rounds, time.now_ms() - start, count)
+
+    start = time.now_ms()
+    for _r in 0..rounds {
+        count = unicode.word_boundaries(text).len
+    }
+    report("words", text.len, rounds, time.now_ms() - start, count)
+
+    start = time.now_ms()
+    for _r in 0..rounds {
+        count = unicode.sentence_boundaries(text).len
+    }
+    report("sentences", text.len, rounds, time.now_ms() - start, count)
+
+    start = time.now_ms()
+    for _r in 0..rounds {
+        count = unicode.line_breaks(text).len
+    }
+    report("line breaks", text.len, rounds, time.now_ms() - start, count)
+
+    start = time.now_ms()
+    var bidi = unicode.Bidi {}
+    for _r in 0..rounds {
+        bidi.compute(text)
+        count = bidi.paragraphs().len
+    }
+    report("bidi levels", text.len, rounds, time.now_ms() - start, count)
+
+    // Visual runs for lines of about 80 bytes, at line break opportunities.
+    const breaks = unicode.line_breaks(text)
+    start = time.now_ms()
+    for _r in 0..rounds {
+        count = 0
+        var line_start = 0
+        var last = 0
+        for b in breaks {
+            if b.offset - line_start > 80 || b.mandatory {
+                const end = if b.mandatory || last == line_start { b.offset } else { last }
+                count += bidi.visual_runs(line_start, end).len
+                line_start = end
+            }
+            last = b.offset
+        }
+    }
+    report("bidi visual runs", text.len, rounds, time.now_ms() - start, count)
+
+    start = time.now_ms()
+    for _r in 0..rounds {
+        count = unicode.script_runs(text).len
+    }
+    report("script runs", text.len, rounds, time.now_ms() - start, count)
+
+    // Most text has nothing right to left in it, which the bidi algorithm sees at once.
+    var english = String.new()
+    const line = "The quick brown fox jumps over the lazy dog, 123 times (or more).\n"
+    while english.len < text.len {
+        english.push(line)
+    }
+    start = time.now_ms()
+    for _r in 0..rounds {
+        bidi.compute(english)
+        count = bidi.paragraphs().len
+    }
+    report("bidi levels, English", english.len, rounds, time.now_ms() - start, count)
+}

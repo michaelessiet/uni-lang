@@ -325,3 +325,32 @@ fn build_table_in_uni_toml() {
     assert!(text(&out.stderr).contains("`static` is `true` or `false`"), "{}", text(&out.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `-o` naming a device or a pipe writes the program into it, and leaves it in place: moving a
+/// file over it would replace `/dev/null` itself when run as root. A pipe stands in for it.
+#[cfg(unix)]
+#[test]
+fn output_to_a_pipe_writes_into_it() {
+    use std::os::unix::fs::FileTypeExt;
+    if !have("mkfifo") && !on_path("mkfifo") {
+        eprintln!("skipped: mkfifo is missing");
+        return;
+    }
+    let dir = scratch("fifo-out");
+    std::fs::write(dir.join("hello.uni"), HELLO).unwrap();
+    let fifo = dir.join("sink");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let reader = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || std::fs::read(&fifo).unwrap().len())
+    };
+    let out = uni_in(&dir, &["build", "hello.uni", "-o", "sink"]);
+    // Checked before the reader is joined, which would wait for ever on a pipe no one opened.
+    assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo(), "the pipe was replaced");
+    if !out.status.success() {
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo));
+        panic!("{}", text(&out.stderr));
+    }
+    assert!(reader.join().unwrap() > 0, "nothing was written into the pipe");
+    let _ = std::fs::remove_dir_all(&dir);
+}

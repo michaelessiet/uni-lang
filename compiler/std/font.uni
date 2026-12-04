@@ -1,0 +1,1008 @@
+//! Fonts: loading them from files and memory, shaping text with HarfBuzz, rendering glyphs
+//! with FreeType, and packing the rendered glyphs into atlases for a renderer. It is the
+//! bottom of the `ui` module's text (docs/proposals/ui.md, section 3.3), and usable on its own.
+//!
+//! A `Font` is one face of a font file. `font.shape` turns a run of text into positioned
+//! glyphs: a run is a piece of text in one script and one direction, as bidirectional
+//! analysis and line breaking cut a paragraph into, and the text around it is context, so a
+//! run cut out of an Arabic word still joins. `shape_fallback` shapes a run with the first font
+//! of a list that has each character. `ShapeCache` keeps shaped runs from frame to frame;
+//! `Font.render` turns a glyph into a bitmap at a size and a subpixel position; `GlyphCache`
+//! renders each glyph once and packs it into an `Atlas`.
+//!
+//! Sizes are in pixels per em: logical pixels for shaping, device pixels (logical times the
+//! scale factor) for rendering. HarfBuzz and FreeType are compiled from the vendored sources
+//! in compiler/third_party (their licences are there), so nothing needs to be installed.
+//!
+//! ```uni,ignore
+//! const f = font.load("fonts/NotoSans-Regular.ttf")?
+//! const run = f.shape("office", 16)
+//! for g in run.glyphs {
+//!     print("glyph {g.id} at byte {g.cluster}, advance {g.x_advance}")
+//! }
+//! const bitmap = f.render(run.glyphs[0].id, 32)?
+//! print("{bitmap.width}x{bitmap.height}")
+//! ```
+
+import fs
+import math
+
+// ---- The C side (compiler/std/native/font.c), with the layouts it shares.
+
+extern struct CMetrics {
+    units_per_em: i32 = 0
+    ascender: i32 = 0
+    descender: i32 = 0
+    line_gap: i32 = 0
+    cap_height: i32 = 0
+    x_height: i32 = 0
+    underline_position: i32 = 0
+    underline_thickness: i32 = 0
+    glyph_count: i32 = 0
+    has_color: i32 = 0
+    strikeout_position: i32 = 0
+    strikeout_thickness: i32 = 0
+    weight: i32 = 0
+    italic: i32 = 0
+}
+
+extern struct CGlyph {
+    id: u32 = 0
+    cluster: u32 = 0
+    x_advance: i32 = 0
+    y_advance: i32 = 0
+    x_offset: i32 = 0
+    y_offset: i32 = 0
+    flags: u32 = 0
+}
+
+extern struct CFeature {
+    tag: u32 = 0
+    value: u32 = 0
+    start: u32 = 0
+    end: u32 = 0
+}
+
+extern struct CBitmap {
+    width: i32 = 0
+    height: i32 = 0
+    left: i32 = 0
+    top: i32 = 0
+    color: i32 = 0
+    pitch: i32 = 0
+    pixels: *u8 = null
+}
+
+extern fn stdfont_face_count(data: *u8, len: i64): i64
+extern fn stdfont_open(data: *u8, len: i64, index: i64, error: *i32): *void
+extern fn stdfont_close(f: *void)
+extern fn stdfont_serial(f: *void): i64
+extern fn stdfont_metrics_of(f: *void, out: *CMetrics)
+extern fn stdfont_name(f: *void, id: i32, buf: *u8, cap: i64): i64
+extern fn stdfont_glyph_for(f: *void, codepoint: u32, selector: u32): u32
+extern fn stdfont_advance(f: *void, glyph: u32): i32
+extern fn stdfont_parse_feature(text: *u8, len: i64, out: *CFeature): i32
+extern fn stdfont_guess(text: *u8, text_len: i64, start: i64, len: i64, script: *u32, direction: *i32)
+extern fn stdfont_shape(f: *void, text: *u8, text_len: i64, start: i64, len: i64, script: u32, direction: i32, language: *u8, language_len: i64, features: *CFeature, feature_count: i64, count: *i64, script_out: *u32, direction_out: *i32): *CGlyph
+extern fn stdfont_free(p: *void)
+extern fn stdfont_render(f: *void, glyph: u32, size: f64, dx: f64, dy: f64, color: i32, out: *CBitmap): i32
+extern fn stdfont_copy(to: *u8, from: *u8, n: i64)
+
+/// The font's C handle, closed with the last `Font` that holds it.
+struct Face {
+    ptr: *void
+
+    fn drop(mut self) {
+        unsafe {
+            stdfont_close(self.ptr)
+        }
+    }
+}
+
+// ---- Fonts
+
+/// A font's measurements in font units, as its tables give them. `descender` is below the
+/// baseline, so it is negative.
+pub struct Metrics {
+    pub units_per_em: i64 = 1000
+    pub ascender: i64 = 0
+    pub descender: i64 = 0
+    pub line_gap: i64 = 0
+    pub cap_height: i64 = 0
+    pub x_height: i64 = 0
+    pub underline_position: i64 = 0
+    pub underline_thickness: i64 = 0
+    /// Where a line through the text goes, above the baseline, and how thick it is.
+    pub strikeout_position: i64 = 0
+    pub strikeout_thickness: i64 = 0
+    pub glyph_count: i64 = 0
+}
+
+/// A font's measurements at a size, in pixels: `ascent` above the baseline and `descent`
+/// below it (both positive), the gap between lines, and the height of a line, which is their
+/// sum.
+pub struct LineMetrics {
+    pub ascent: f64
+    pub descent: f64
+    pub line_gap: f64
+    pub line_height: f64
+}
+
+/// One face of a font file, ready to shape text and render glyphs. Copies share the face,
+/// which is closed with the last of them.
+pub struct Font {
+    face: shared Face
+    /// A number no other font of this program has, for keys of caches.
+    pub id: i64
+    /// The typographic family (`Noto Sans`) and style (`Regular`) the font names itself.
+    pub family: String
+    pub style: String
+    /// The face's index in its file: 0 unless the file is a collection.
+    pub index: i64
+    pub metrics: Metrics
+    /// Whether some glyphs have colour layers (COLR version 0), which `render` draws in colour.
+    pub has_color: bool
+    /// How heavy the face is, from 100 (thin) to 900 (black): 400 is regular and 700 bold.
+    pub weight: i64 = 400
+    /// Whether it is an italic or oblique face.
+    pub italic: bool = false
+
+    /// The font's measurements at `size` pixels per em.
+    pub fn line_metrics(self, size: f64): LineMetrics {
+        const k = size / (self.metrics.units_per_em as f64)
+        const ascent = (self.metrics.ascender as f64) * k
+        const descent = -(self.metrics.descender as f64) * k
+        const gap = (self.metrics.line_gap as f64) * k
+        return LineMetrics { ascent: ascent, descent: descent, line_gap: gap, line_height: ascent + descent + gap }
+    }
+
+    /// The glyph for a character, or `None` when the font has none.
+    pub fn glyph_for(self, c: char): u32? {
+        var g: u32 = 0
+        unsafe {
+            g = stdfont_glyph_for(self.face.ptr, c as u32, 0)
+        }
+        if g == 0 {
+            return None
+        }
+        return g
+    }
+
+    /// Whether the font has a glyph for a character.
+    pub fn has_char(self, c: char): bool {
+        return self.glyph_for(c) != None
+    }
+
+    /// How far a glyph moves the pen at `size` pixels per em, before any shaping.
+    pub fn advance(self, glyph: u32, size: f64): f64 {
+        var units: i32 = 0
+        unsafe {
+            units = stdfont_advance(self.face.ptr, glyph)
+        }
+        return (units as f64) * size / (self.metrics.units_per_em as f64)
+    }
+
+    /// Shapes `text`, or the part of it `run` names, at `size` pixels per em.
+    pub fn shape(self, text: str, size: f64, run: Run = Run {}): Shaped {
+        return shape_with(self, text, size, run, run.start, run_end(text, run))
+    }
+
+    /// Renders a glyph at `size` device pixels per em, moved right by `x` pixels (a fraction:
+    /// `subpixel` gives the four positions `GlyphCache` uses) and up by `y`, unhinted and
+    /// antialiased. With `color`, a glyph with colour layers comes out in colour.
+    pub fn render(self, glyph: u32, size: f64, x: f64 = 0, y: f64 = 0, color: bool = false): Result<Bitmap> {
+        var b = CBitmap {}
+        var status: i32 = 0
+        unsafe {
+            status = stdfont_render(self.face.ptr, glyph, size, x, y, if color { 1 } else { 0 }, &b)
+        }
+        if status == 3 {
+            return error("cannot render glyph {glyph} of {self.family}: out of memory")
+        }
+        if status != 0 {
+            return error("cannot render glyph {glyph} of {self.family} at size {size}")
+        }
+        const bytes = if b.color != 0 { 4 } else { 1 }
+        const n = (b.width as i64) * (b.height as i64) * bytes
+        var pixels = List<u8>.filled(0, n)
+        unsafe {
+            if n > 0 {
+                stdfont_copy(&pixels[0], b.pixels, n)
+            }
+            stdfont_free(b.pixels)
+        }
+        return Bitmap { width: b.width as i64, height: b.height as i64, left: b.left as i64, top: b.top as i64, color: b.color != 0, pixels: pixels }
+    }
+}
+
+/// How many faces a font file holds: more than one for a collection (`.ttc`, `.otc`).
+pub fn face_count(data: [u8]): i64 {
+    if data.len == 0 {
+        return 0
+    }
+    unsafe {
+        return stdfont_face_count(&data[0], data.len)
+    }
+}
+
+/// Loads face `index` of a font file: TrueType or OpenType, or a collection of them.
+@blocking
+pub fn load(path: str, index: i64 = 0): Result<Font> {
+    const data = fs.read_bytes(path)?
+    return match from_bytes(data, index: index) {
+        Ok(f) => f,
+        Err(e) => error("cannot load {path}: {e.message}"),
+    }
+}
+
+/// Loads face `index` of a font from its bytes, which are copied.
+pub fn from_bytes(data: [u8], index: i64 = 0): Result<Font> {
+    if data.len == 0 {
+        return error("cannot load a font from no bytes")
+    }
+    var code: i32 = 0
+    var ptr: *void = null
+    unsafe {
+        ptr = stdfont_open(&data[0], data.len, index, &code)
+    }
+    if ptr == null {
+        return error(open_error(code, data, index))
+    }
+    var m = CMetrics {}
+    var id: i64 = 0
+    unsafe {
+        stdfont_metrics_of(ptr, &m)
+        id = stdfont_serial(ptr)
+    }
+    const face = shared Face { ptr: ptr }
+    // The typographic family and style where the font has them, else the legacy ones.
+    var family = name_of(ptr, 16)
+    if family.is_empty() {
+        family = name_of(ptr, 1)
+    }
+    var style = name_of(ptr, 17)
+    if style.is_empty() {
+        style = name_of(ptr, 2)
+    }
+    const metrics = Metrics {
+        units_per_em: m.units_per_em as i64,
+        ascender: m.ascender as i64,
+        descender: m.descender as i64,
+        line_gap: m.line_gap as i64,
+        cap_height: m.cap_height as i64,
+        x_height: m.x_height as i64,
+        underline_position: m.underline_position as i64,
+        underline_thickness: m.underline_thickness as i64,
+        strikeout_position: m.strikeout_position as i64,
+        strikeout_thickness: m.strikeout_thickness as i64,
+        glyph_count: m.glyph_count as i64,
+    }
+    const weight = if m.weight > 0 { m.weight as i64 } else { 400 }
+    return Font { face: face, id: id, family: family, style: style, index: index, metrics: metrics, has_color: m.has_color != 0, weight: weight, italic: m.italic != 0 }
+}
+
+/// Every face of a font file, in order: one for a plain font, several for a collection.
+@blocking
+pub fn load_all(path: str): Result<List<Font>> {
+    const data = fs.read_bytes(path)?
+    var fonts: List<Font> = []
+    for i in 0..face_count(data) {
+        match from_bytes(data, index: i) {
+            Ok(f) => fonts.push(f),
+            Err(e) => return error("cannot load {path}: {e.message}"),
+        }
+    }
+    if fonts.len == 0 {
+        return error("cannot load {path}: it is not a font file")
+    }
+    return fonts
+}
+
+fn open_error(code: i32, data: [u8], index: i64): String {
+    if code == 2 {
+        return "the font has no face {index}; it has {face_count(data)}"
+    }
+    if code == 3 {
+        return "out of memory"
+    }
+    return "it is not a font file (TrueType, OpenType or a collection of them)"
+}
+
+fn name_of(ptr: *void, id: i32): String {
+    var len: i64 = 0
+    unsafe {
+        len = stdfont_name(ptr, id, null, 0)
+    }
+    if len <= 0 {
+        return ""
+    }
+    var buf = List<u8>.filled(0, len)
+    unsafe {
+        _ = stdfont_name(ptr, id, &buf[0], len)
+    }
+    return String.from_utf8_lossy(buf)
+}
+
+// ---- Shaping
+
+/// The direction a run is laid out in. `Auto` takes it from the run's script.
+pub enum Direction {
+    Auto
+    LeftToRight
+    RightToLeft
+    TopToBottom
+    BottomToTop
+}
+
+fn direction_code(d: Direction): i32 {
+    return match d {
+        Auto => 0,
+        LeftToRight => 4,
+        RightToLeft => 5,
+        TopToBottom => 6,
+        BottomToTop => 7,
+    }
+}
+
+fn direction_of(code: i32): Direction {
+    return match code {
+        4 => LeftToRight,
+        5 => RightToLeft,
+        6 => TopToBottom,
+        7 => BottomToTop,
+        _ => Auto,
+    }
+}
+
+/// An OpenType feature to turn on or off, or to set to a value (an alternate's number), for
+/// the bytes `start` to `end` of the text, or all of it: `Feature { tag: "liga", value: 0 }`
+/// turns off ligatures, `Feature { tag: "smcp" }` makes small capitals.
+pub struct Feature {
+    pub tag: String
+    pub value: u32 = 1
+    pub start: i64 = 0
+    /// -1 for the end of the text.
+    pub end: i64 = -1
+}
+
+/// Reads a feature written as HarfBuzz and CSS write them: `liga=0`, `-kern`, `+smcp`, `ss01`,
+/// `aalt=2`, or with a range of bytes, `smcp[3:5]`.
+pub fn parse_feature(text: str): Result<Feature> {
+    var f = CFeature {}
+    var ok: i32 = 0
+    if !text.is_empty() {
+        const bytes = text.bytes().to_list()
+        unsafe {
+            ok = stdfont_parse_feature(&bytes[0], bytes.len, &f)
+        }
+    }
+    if ok == 0 {
+        return error("`{text}` is not an OpenType feature, such as `liga=0`, `-kern` or `smcp`")
+    }
+    const end: i64 = if f.end == 4294967295 { -1 } else { f.end as i64 }
+    return Feature { tag: tag_text(f.tag), value: f.value, start: f.start as i64, end: end }
+}
+
+/// A four-letter OpenType tag as a number: `Arab`, `liga`. Shorter text is padded with spaces.
+fn tag_number(text: str): u32 {
+    var n: u32 = 0
+    var i = 0
+    for b in text.bytes() {
+        if i == 4 {
+            break
+        }
+        n = (n << 8) | (b as u32)
+        i += 1
+    }
+    while i < 4 {
+        n = (n << 8) | 32
+        i += 1
+    }
+    return n
+}
+
+/// A tag as text; empty for none (0), as for a run of digits and spaces, which has no script.
+fn tag_text(n: u32): String {
+    var bytes: List<u8> = []
+    if n == 0 {
+        return ""
+    }
+    for shift in [24, 16, 8, 0] {
+        bytes.push(((n >> (shift as u32)) & 255) as u8)
+    }
+    return String.from_utf8_lossy(bytes).trim().copy()
+}
+
+/// What to shape: bytes `start` to `end` of the text (the rest is context that shaping looks
+/// at but does not shape), in one script, direction and language, with features. A
+/// line-layout layer makes one for each piece of a line that bidirectional analysis, the
+/// script and the font keep together.
+pub struct Run {
+    pub start: i64 = 0
+    /// -1 for the end of the text.
+    pub end: i64 = -1
+    /// An ISO 15924 script tag, such as `Latn`, `Arab` or `Deva`; empty to take the script of
+    /// the run's first letter.
+    pub script: String = ""
+    pub direction: Direction = Auto
+    /// A BCP 47 language tag, such as `en`, `ar` or `sr-Latn`, which chooses a font's local
+    /// forms; empty for none.
+    pub language: String = ""
+    pub features: List<Feature> = []
+}
+
+/// A glyph placed by shaping, in pixels at the size shaped. The pen moves by the advances
+/// after drawing the glyph at its offset; offsets and `y_advance` point up, as in fonts.
+pub struct Glyph {
+    pub id: u32
+    /// The byte offset, in the whole text, of the first character this glyph comes from.
+    /// Several glyphs may share one (a character drawn with several), and one glyph may stand
+    /// for several characters (a ligature): the next cluster starts the next character.
+    pub cluster: i64
+    pub x_advance: f64
+    pub y_advance: f64
+    pub x_offset: f64
+    pub y_offset: f64
+    /// Whether text broken just before this glyph must be shaped again: a line may be cut
+    /// here and the two parts reused only where this is `false`.
+    pub unsafe_to_break: bool
+}
+
+/// A shaped run: its glyphs in visual order (left to right, so a right-to-left run's
+/// clusters go down), their total advance, and what it was shaped as.
+pub struct Shaped {
+    pub glyphs: List<Glyph>
+    pub advance: f64
+    /// The bytes of the text that were shaped.
+    pub start: i64
+    pub end: i64
+    pub direction: Direction
+    pub script: String
+    /// The `id` of the font that shaped it.
+    pub font: i64
+    pub size: f64
+}
+
+fn run_end(text: str, run: Run): i64 {
+    if run.end < 0 || run.end > text.len {
+        return text.len
+    }
+    return run.end
+}
+
+fn shape_with(f: Font, text: str, size: f64, run: Run, start: i64, end: i64): Shaped {
+    const lo = clamp(start, 0, text.len)
+    const hi = clamp(end, lo, text.len)
+    var features: List<CFeature> = []
+    for feat in run.features {
+        const fend: u32 = if feat.end < 0 { 4294967295 } else { feat.end as u32 }
+        features.push(CFeature { tag: tag_number(feat.tag), value: feat.value, start: feat.start as u32, end: fend })
+    }
+    const scale = size / (f.metrics.units_per_em as f64)
+    var glyphs: List<Glyph> = []
+    var advance = 0.0
+    var count: i64 = 0
+    var script_out: u32 = 0
+    var direction_out: i32 = 0
+    if text.len > 0 {
+        const bytes = text.bytes().to_list()
+        const language = run.language.bytes().to_list()
+        unsafe {
+            const lang_ptr: *u8 = if language.len > 0 { &language[0] } else { null }
+            const feat_ptr: *CFeature = if features.len > 0 { &features[0] } else { null }
+            const script = if run.script.is_empty() { 0 as u32 } else { tag_number(run.script) }
+            const out = stdfont_shape(f.face.ptr, &bytes[0], bytes.len, lo, hi - lo, script, direction_code(run.direction), lang_ptr, language.len, feat_ptr, features.len, &count, &script_out, &direction_out)
+            for i in 0..count {
+                const g = out[i]
+                const x_advance = (g.x_advance as f64) * scale
+                advance += x_advance
+                glyphs.push(Glyph {
+                    id: g.id,
+                    cluster: g.cluster as i64,
+                    x_advance: x_advance,
+                    y_advance: (g.y_advance as f64) * scale,
+                    x_offset: (g.x_offset as f64) * scale,
+                    y_offset: (g.y_offset as f64) * scale,
+                    unsafe_to_break: (g.flags & 1) != 0,
+                })
+            }
+            stdfont_free(out)
+        }
+    }
+    return Shaped { glyphs: glyphs, advance: advance, start: lo, end: hi, direction: direction_of(direction_out), script: tag_text(script_out), font: f.id, size: size }
+}
+
+/// Shapes `text`, or the part of it `run` names, at `size` pixels per em.
+pub fn shape(f: Font, text: str, size: f64, run: Run = Run {}): Shaped {
+    return f.shape(text, size, run)
+}
+
+/// The direction and script of bytes `start` to `end` of a text, as shaping would take them
+/// for a run marked `Auto`: those of its first letter that has a script.
+pub fn guess(text: str, start: i64 = 0, end: i64 = -1): (Direction, String) {
+    const hi = if end < 0 || end > text.len { text.len } else { end }
+    if text.len == 0 || start >= hi {
+        return (LeftToRight, "Zyyy")
+    }
+    var script: u32 = 0
+    var direction: i32 = 0
+    const bytes = text.bytes().to_list()
+    unsafe {
+        stdfont_guess(&bytes[0], bytes.len, start, hi - start, &script, &direction)
+    }
+    return (direction_of(direction), tag_text(script))
+}
+
+// ---- Fallback
+
+/// Characters that belong with the one before them: combining marks, joiners, variation
+/// selectors and emoji modifiers, which stay in the font of their base when it has them, and
+/// spaces, which do not start a new run. A rough table, until grapheme clusters come from the
+/// `unicode` module.
+fn clings(c: u32): bool {
+    return c == 32 || c == 0x200C || c == 0x200D || (c >= 0x0300 && c <= 0x036F) || (c >= 0x0483 && c <= 0x0489) || (c >= 0x0591 && c <= 0x05C7)
+        || (c >= 0x0610 && c <= 0x061A) || (c >= 0x064B && c <= 0x065F) || c == 0x0670 || (c >= 0x06D6 && c <= 0x06ED) || (c >= 0x0900 && c <= 0x0903)
+        || (c >= 0x093A && c <= 0x094F) || (c >= 0x0951 && c <= 0x0957) || (c >= 0x0962 && c <= 0x0963) || (c >= 0x0981 && c <= 0x0983)
+        || (c >= 0x09BC && c <= 0x09D7) || (c >= 0x0E31 && c <= 0x0E3A) || (c >= 0x0E47 && c <= 0x0E4E) || (c >= 0x1AB0 && c <= 0x1AFF)
+        || (c >= 0x1DC0 && c <= 0x1DFF) || (c >= 0x20D0 && c <= 0x20FF) || (c >= 0xFE00 && c <= 0xFE0F) || (c >= 0xFE20 && c <= 0xFE2F)
+        || (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0xE0100 && c <= 0xE01EF)
+}
+
+/// Shapes a run with a list of fonts: each character goes to the first font that has it
+/// (marks and spaces stay with the font before them when it has them, and a character no
+/// font has goes to the font before it, or the first), and each stretch of characters with
+/// one font is shaped as a run of its own, with the whole text as context and the script,
+/// direction, language and features of `run`. The runs come in the order of the text. A run
+/// from bidirectional analysis has its direction; with `Auto`, each stretch takes the
+/// direction of its own script.
+pub fn shape_fallback(fonts: [Font], text: str, size: f64, run: Run = Run {}): List<Shaped> {
+    var out: List<Shaped> = []
+    if fonts.len == 0 {
+        return out
+    }
+    const lo = clamp(run.start, 0, text.len)
+    const hi = run_end(text, run)
+    // Which font each character goes to, as stretches of bytes.
+    var cur = -1
+    var stretch_start = lo
+    var at = 0
+    for c in text.chars() {
+        const size_of_c = utf8_len(c as u32)
+        const pos = at
+        at += size_of_c
+        if pos < lo || pos >= hi {
+            continue
+        }
+        const code = c as u32
+        var chosen = -1
+        if cur >= 0 && clings(code) && fonts[cur].has_char(c) {
+            chosen = cur
+        } else {
+            for i in 0..fonts.len {
+                if fonts[i].has_char(c) {
+                    chosen = i
+                    break
+                }
+            }
+            if chosen < 0 {
+                chosen = if cur >= 0 { cur } else { 0 }
+            }
+        }
+        if cur < 0 {
+            cur = chosen
+        } else if chosen != cur {
+            out.push(shape_with(fonts[cur], text, size, run, stretch_start, pos))
+            cur = chosen
+            stretch_start = pos
+        }
+    }
+    if cur >= 0 {
+        out.push(shape_with(fonts[cur], text, size, run, stretch_start, hi))
+    }
+    return out
+}
+
+fn utf8_len(c: u32): i64 {
+    if c < 0x80 {
+        return 1
+    }
+    if c < 0x800 {
+        return 2
+    }
+    if c < 0x10000 {
+        return 3
+    }
+    return 4
+}
+
+fn clamp(x: i64, lo: i64, hi: i64): i64 {
+    return if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn least(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+fn most(a: i64, b: i64): i64 {
+    return if a > b { a } else { b }
+}
+
+// ---- The shaping cache
+
+/// Shaped runs kept from frame to frame, by text, font, size and run: a run shaped in this
+/// frame or the one before is not shaped again. `end_frame` forgets what the frame before did
+/// not use, as GPUI's text system does, so steady frames shape nothing and the cache holds
+/// only what is on screen.
+pub struct ShapeCache {
+    current: Map<String, shared Shaped> = Map<String, shared Shaped>.new()
+    previous: Map<String, shared Shaped> = Map<String, shared Shaped>.new()
+    /// Runs found in the cache, and runs shaped, since it was made.
+    pub hits: i64 = 0
+    pub misses: i64 = 0
+
+    /// The shaped run, from the cache or shaped now.
+    pub fn shape(mut self, f: Font, text: str, size: f64, run: Run = Run {}): shared Shaped {
+        const key = cache_key(f.id, text, size, run)
+        if const s = self.current.get(key) {
+            self.hits += 1
+            return s
+        }
+        if const s = self.previous.remove(key) {
+            self.hits += 1
+            self.current[key] = s
+            return s
+        }
+        self.misses += 1
+        const s = shared f.shape(text, size, run)
+        self.current[key] = s
+        return s
+    }
+
+    /// Ends a frame: what this frame did not use is kept one frame more, then forgotten.
+    pub fn end_frame(mut self) {
+        self.previous = take_map(mut self.current)
+    }
+
+    /// How many runs it holds.
+    pub fn len(self): i64 {
+        return self.current.len + self.previous.len
+    }
+}
+
+fn take_map(mut m: Map<String, shared Shaped>): Map<String, shared Shaped> {
+    var out = Map<String, shared Shaped>.new()
+    for k, v in m {
+        out[k] = v
+    }
+    m.clear()
+    return out
+}
+
+fn cache_key(font: i64, text: str, size: f64, run: Run): String {
+    var features = String.new()
+    for f in run.features {
+        features.push("{f.tag}={f.value}[{f.start}:{f.end}],")
+    }
+    return "{font}|{size}|{run.start}|{run.end}|{run.script}|{direction_code(run.direction)}|{run.language}|{features}|{text}"
+}
+
+// ---- Rendering
+
+/// A rendered glyph: `width` by `height` pixels, a byte each (coverage, 0 to 255) or, for a
+/// colour glyph, four (blue, green, red, alpha, premultiplied). It is drawn with its top-left
+/// pixel `left` pixels right of the pen and `top` pixels above the baseline.
+pub struct Bitmap {
+    pub width: i64
+    pub height: i64
+    pub left: i64
+    pub top: i64
+    pub color: bool
+    pub pixels: List<u8>
+
+    /// The bitmap as a plain PGM image (`P2`), its alpha for a colour glyph: for tests and
+    /// looking at a glyph.
+    pub fn pgm(self): String {
+        var out = String.new()
+        out.push("P2\n{self.width} {self.height}\n255\n")
+        const bytes = if self.color { 4 } else { 1 }
+        for y in 0..self.height {
+            var row: List<String> = []
+            for x in 0..self.width {
+                const at = (y * self.width + x) * bytes + bytes - 1
+                row.push("{self.pixels[at]}")
+            }
+            out.push(row.join(" "))
+            out.push("\n")
+        }
+        return out
+    }
+}
+
+/// How many horizontal positions within a pixel a glyph is rendered at.
+pub const SUBPIXEL_STEPS = 4
+
+/// Splits a position in device pixels into the whole pixel a glyph is drawn at and which of
+/// the `SUBPIXEL_STEPS` positions within it, rounding to the nearest.
+pub fn subpixel(x: f64): (i64, i64) {
+    const steps = SUBPIXEL_STEPS as f64
+    var whole = math.floor(x)
+    var step = math.round((x - whole) * steps) as i64
+    if step == SUBPIXEL_STEPS {
+        whole += 1
+        step = 0
+    }
+    return (whole as i64, step)
+}
+
+// ---- Atlases
+
+/// A place in an atlas.
+pub struct Tile {
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub width: i64 = 0
+    pub height: i64 = 0
+}
+
+struct Shelf {
+    y: i64
+    height: i64
+    /// Where the next tile on the shelf goes.
+    x: i64
+}
+
+struct Entry {
+    tile: Tile
+    /// The last frame that asked for it.
+    used: i64
+}
+
+/// A texture's worth of small images, such as glyphs, packed on shelves: rows as tall as
+/// their tallest image, filled left to right. When an image does not fit, the atlas grows,
+/// doubling up to `max_size`; at that size, what the last two frames did not use is taken
+/// out and the rest packed again. A renderer uploads the `dirty` tiles, or everything after
+/// `generation` changes (the atlas grew or was packed again, so tiles moved).
+pub struct Atlas {
+    pub width: i64
+    pub height: i64
+    /// Bytes a pixel: 1 for coverage, 4 for colour.
+    pub bytes_per_pixel: i64
+    pub max_size: i64
+    pub pixels: List<u8>
+    pub generation: i64 = 0
+    pub frame: i64 = 0
+    shelves: List<Shelf> = []
+    entries: Map<String, Entry> = Map<String, Entry>.new()
+    dirty: List<Tile> = []
+
+    /// An empty atlas of `width` by `height` pixels.
+    pub fn new(width: i64, height: i64, bytes_per_pixel: i64 = 1, max_size: i64 = 4096): Atlas {
+        return Atlas { width: width, height: height, bytes_per_pixel: bytes_per_pixel, max_size: most(max_size, most(width, height)), pixels: List<u8>.filled(0, width * height * bytes_per_pixel) }
+    }
+
+    /// The tile of an image put in under `key`, marked as used in this frame.
+    pub fn get(mut self, key: str): Tile? {
+        if self.entries.contains(key) {
+            const frame = self.frame
+            self.entries[key].used = frame
+            return self.entries[key].tile
+        }
+        return None
+    }
+
+    /// Puts in an image of `width` by `height` pixels (rows of `width * bytes_per_pixel`
+    /// bytes) under `key`, and gives its tile; `None` when it cannot fit even in an atlas of
+    /// `max_size`.
+    pub fn insert(mut self, key: str, width: i64, height: i64, pixels: [u8]): Tile? {
+        if const t = self.get(key) {
+            return t
+        }
+        var place = self.find(width, height)
+        while place == None && self.grow() {
+            place = self.find(width, height)
+        }
+        if place == None {
+            self.repack()
+            place = self.find(width, height)
+        }
+        const tile = place?
+        self.write(tile, pixels)
+        self.entries[key.copy()] = Entry { tile: tile, used: self.frame }
+        self.dirty.push(tile)
+        return tile
+    }
+
+    /// How many images it holds.
+    pub fn len(self): i64 {
+        return self.entries.len
+    }
+
+    /// Ends a frame, for eviction by use.
+    pub fn end_frame(mut self) {
+        self.frame += 1
+    }
+
+    /// The tiles written since the last call, to upload.
+    pub fn take_dirty(mut self): List<Tile> {
+        var out: List<Tile> = []
+        for t in self.dirty {
+            out.push(t)
+        }
+        self.dirty.clear()
+        return out
+    }
+
+    /// A place for an image, on the shelf that wastes least height, or on a new shelf. A pixel
+    /// of space is kept between images so that sampling one never reads its neighbour.
+    fn find(mut self, width: i64, height: i64): Tile? {
+        const w = width + 1
+        const h = height + 1
+        if w > self.width || h > self.height {
+            return None
+        }
+        var best = -1
+        for i in 0..self.shelves.len {
+            const s = self.shelves[i]
+            if s.height >= h && s.height <= h + h / 2 + 1 && s.x + w <= self.width {
+                if best < 0 || s.height < self.shelves[best].height {
+                    best = i
+                }
+            }
+        }
+        if best >= 0 {
+            const x = self.shelves[best].x
+            self.shelves[best].x += w
+            return Tile { x: x, y: self.shelves[best].y, width: width, height: height }
+        }
+        var top = 0
+        if const last = self.shelves.last() {
+            top = last.y + last.height
+        }
+        if top + h > self.height {
+            return None
+        }
+        self.shelves.push(Shelf { y: top, height: h, x: w })
+        return Tile { x: 0, y: top, width: width, height: height }
+    }
+
+    fn write(mut self, tile: Tile, pixels: [u8]) {
+        const bpp = self.bytes_per_pixel
+        const row = tile.width * bpp
+        if pixels.len < row * tile.height {
+            return
+        }
+        for y in 0..tile.height {
+            const to = ((tile.y + y) * self.width + tile.x) * bpp
+            const from = y * row
+            for i in 0..row {
+                self.pixels[to + i] = pixels[from + i]
+            }
+        }
+    }
+
+    fn read(self, tile: Tile): List<u8> {
+        const bpp = self.bytes_per_pixel
+        const row = tile.width * bpp
+        var out = List<u8>.with_capacity(row * tile.height)
+        for y in 0..tile.height {
+            const from = ((tile.y + y) * self.width + tile.x) * bpp
+            for i in 0..row {
+                out.push(self.pixels[from + i])
+            }
+        }
+        return out
+    }
+
+    /// Doubles the smaller side, keeping what is packed where it is. False at `max_size`.
+    fn grow(mut self): bool {
+        if self.width >= self.max_size && self.height >= self.max_size {
+            return false
+        }
+        const bpp = self.bytes_per_pixel
+        const new_width = if self.width <= self.height && self.width < self.max_size { least(self.width * 2, self.max_size) } else { self.width }
+        const new_height = if new_width == self.width { least(self.height * 2, self.max_size) } else { self.height }
+        var pixels = List<u8>.filled(0, new_width * new_height * bpp)
+        for y in 0..self.height {
+            for i in 0..self.width * bpp {
+                pixels[y * new_width * bpp + i] = self.pixels[(y * self.width) * bpp + i]
+            }
+        }
+        self.pixels = pixels
+        self.width = new_width
+        self.height = new_height
+        self.generation += 1
+        return true
+    }
+
+    /// Takes out what this frame and the one before did not use, and packs the rest again,
+    /// tallest first.
+    fn repack(mut self) {
+        var kept: List<(String, Tile, List<u8>, i64)> = []
+        for key, e in self.entries {
+            if e.used >= self.frame - 1 {
+                kept.push((key.copy(), e.tile, self.read(e.tile), e.used))
+            }
+        }
+        kept.sort_by((a, b) => a.1.height > b.1.height)
+        self.entries.clear()
+        self.shelves.clear()
+        self.dirty.clear()
+        const size = self.pixels.len
+        self.pixels = List<u8>.filled(0, size)
+        self.generation += 1
+        for k in kept {
+            if const t = self.find(k.1.width, k.1.height) {
+                self.write(t, k.2)
+                self.entries[k.0.copy()] = Entry { tile: t, used: k.3 }
+            }
+        }
+    }
+}
+
+// ---- The glyph cache
+
+/// Where a rendered glyph is: its tile in the coverage atlas, or for a colour glyph in the
+/// colour one, and where to draw it: its top-left corner `left` pixels right of the whole
+/// pixel the pen is on and `top` pixels above the baseline. An empty glyph, such as a space,
+/// has an empty tile.
+pub struct Sprite {
+    pub tile: Tile
+    pub left: i64
+    pub top: i64
+    pub color: bool
+}
+
+/// Where a glyph rendered once is drawn, apart from its tile, which the atlas keeps.
+struct Placement {
+    left: i64
+    top: i64
+    color: bool
+    empty: bool
+}
+
+/// Rendered glyphs packed into two atlases, coverage and colour, rendered once for each font,
+/// glyph, device size and subpixel position.
+pub struct GlyphCache {
+    pub alpha: Atlas = Atlas.new(512, 512, bytes_per_pixel: 1)
+    pub color: Atlas = Atlas.new(256, 256, bytes_per_pixel: 4)
+    /// Glyphs rendered, and glyphs found in an atlas, since it was made.
+    pub rendered: i64 = 0
+    pub hits: i64 = 0
+    placed: Map<String, Placement> = Map<String, Placement>.new()
+
+    /// The sprite of a glyph drawn at `size` logical pixels per em, `scale` device pixels to
+    /// the logical one, at device position `x` (of which only the subpixel step counts); it
+    /// is rendered and packed the first time, and again if an atlas dropped it. `None` when it
+    /// cannot be rendered or packed.
+    pub fn sprite(mut self, f: Font, glyph: u32, size: f64, scale: f64, x: f64): Sprite? {
+        const step = subpixel(x).1
+        const device = size * scale
+        const key = "{f.id}:{glyph}:{device}:{step}"
+        if const p = self.placed.get(key) {
+            if p.empty {
+                self.hits += 1
+                return Sprite { tile: Tile {}, left: p.left, top: p.top, color: p.color }
+            }
+            const found = if p.color { self.color.get(key) } else { self.alpha.get(key) }
+            if const tile = found {
+                self.hits += 1
+                return Sprite { tile: tile, left: p.left, top: p.top, color: p.color }
+            }
+        }
+        const bitmap = f.render(glyph, device, x: (step as f64) / (SUBPIXEL_STEPS as f64), color: f.has_color).ok()?
+        self.rendered += 1
+        const empty = bitmap.width == 0 || bitmap.height == 0
+        var tile = Tile {}
+        if !empty {
+            tile = if bitmap.color { self.color.insert(key, bitmap.width, bitmap.height, bitmap.pixels)? } else { self.alpha.insert(key, bitmap.width, bitmap.height, bitmap.pixels)? }
+        }
+        self.placed[key.copy()] = Placement { left: bitmap.left, top: bitmap.top, color: bitmap.color, empty: empty }
+        return Sprite { tile: tile, left: bitmap.left, top: bitmap.top, color: bitmap.color }
+    }
+
+    /// Ends a frame, for the atlases' eviction by use.
+    pub fn end_frame(mut self) {
+        self.alpha.end_frame()
+        self.color.end_frame()
+    }
+}
