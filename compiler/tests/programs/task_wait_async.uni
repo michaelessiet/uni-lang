@@ -61,6 +61,10 @@ fn main() {
     print(later(1).wait())
     t.cancel()
     print(log)
+    // A closure may give back `time.sleep`'s task, as it may an async function's.
+    const nap = (ms: i64) => time.sleep(ms)
+    nap(1).wait()
+    print("slept")
     // Spawned work waits as before.
     print(spawn(() => 6 * 7).wait())
 }

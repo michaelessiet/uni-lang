@@ -10901,7 +10901,8 @@ impl<'a> Checker<'a> {
                 self.arity_error(&format!("`time.{}`", name.name), n, args.len(), span);
                 return ir::Expr::poison(span);
             }
-            if b == Builtin::Sleep && !self.cur.is_async {
+            // A closure may give back the task, as it may an async function's.
+            if b == Builtin::Sleep && !self.cur.is_async && self.cur.fn_name != "closure" {
                 if self.bad_await {
                     return ir::Expr::poison(span);
                 }
