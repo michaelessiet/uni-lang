@@ -2662,7 +2662,9 @@ one file per source file, each compiled only when its C changes
 Release builds compile with full optimisation (`-O3`), and since a release
 build is one C file the C compiler sees the whole program at once.
 Floating-point contraction is off (`-ffp-contract=off`), which is what section
-6 promises. Debug builds add the checks section 15 leaves out of a release
+6 promises. Every function starts on a 64-byte boundary
+(`-falign-functions=64`), so a hot function's speed does not depend on how much
+code comes before it. Debug builds add the checks section 15 leaves out of a release
 build, and line information that maps back to `.uni` files. <!--§17/release-flags-->
 
 The C-parity rule is enforced by `bench/run.py`: each benchmark kernel is
