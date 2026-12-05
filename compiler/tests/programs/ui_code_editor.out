@@ -1,0 +1,14 @@
+typed: fn main() {⏎    one two⏎    three⏎}, 10 edits
+commented: fn main() {⏎    one two⏎    // three⏎}
+moved up: fn main() {⏎    three⏎    one two⏎}
+two carets: fn main() {⏎    three!⏎    one t!wo⏎}
+line deleted: fn main() {⏎    one t!wo⏎}
+undone twice: fn main() {⏎    three⏎    one two⏎}
+ok      an editor edits its buffer, with several carets and line commands
+double click: fn
+copied: fn
+cmd-d: 1 selections
+ok      the pointer places carets, selects words and adds carets
+scrolled
+ok      an editor scrolls to its caret, and with the wheel
+3 passed, 0 failed

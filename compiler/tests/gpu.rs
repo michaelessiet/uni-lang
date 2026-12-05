@@ -84,19 +84,20 @@ fn ui_run_renders_a_png() {
 // wrote no image.
 #[test]
 fn without_vulkan() {
-    let none = [("UNI_VULKAN_LIBRARY", "/nonexistent/libvulkan.so.1")];
+    // On Apple's systems the backend is Metal unless Vulkan is asked for.
+    let none = [("UNI_VULKAN_LIBRARY", "/nonexistent/libvulkan.so.1"), ("UNI_GPU_BACKEND", "vulkan")];
     // Without UNI_REQUIRE_GPU, which CI sets for the other tests.
-    let out = uni(&["test", "compiler/tests/programs/ui_gpu.uni"], &[none[0], ("UNI_REQUIRE_GPU", "0")]);
+    let out = uni(&["test", "compiler/tests/programs/ui_gpu.uni"], &[none[0], none[1], ("UNI_REQUIRE_GPU", "0")]);
     assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
     assert!(text(&out.stdout).contains("10 passed, 0 failed"), "{}", text(&out.stdout));
 
-    let out = uni(&["test", "compiler/tests/programs/ui_render.uni"], &[none[0], ("UNI_REQUIRE_GPU", "1")]);
+    let out = uni(&["test", "compiler/tests/programs/ui_render.uni"], &[none[0], none[1], ("UNI_REQUIRE_GPU", "1")]);
     let got = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(!out.status.success(), "{}", got);
     assert!(got.contains("this test needs a GPU, and UNI_REQUIRE_GPU=1: cannot open a GPU: no Vulkan library on this machine"), "{}", got);
 
     let png = scratch("none").join("hello.png");
-    let out = uni(&["run", "compiler/tests/gpu/hello.uni"], &[none[0], ("UNI_UI_RENDER", png.to_str().unwrap())]);
+    let out = uni(&["run", "compiler/tests/gpu/hello.uni"], &[none[0], none[1], ("UNI_UI_RENDER", png.to_str().unwrap())]);
     assert!(out.status.success());
     assert_eq!(text(&out.stderr), "UNI_UI_RENDER: cannot open a GPU: no Vulkan library on this machine (libvulkan); install a Vulkan driver, such as Mesa's\n");
     assert!(!png.exists());

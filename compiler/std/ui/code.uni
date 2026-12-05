@@ -1,0 +1,447 @@
+// ---- Editors (section 6.6): an `Editor` element over a buffer of `ui.editor`, which keeps the
+// text, the selections and the history. The element keeps only how far it is scrolled and what
+// an input method is composing; it lays out and draws only the lines in view.
+
+/// The size of an editor's text.
+const EDITOR_SIZE: f64 = 14
+
+struct EditorState {
+    scroll_x: f64 = 0
+    scroll_y: f64 = 0
+    composing: String = ""
+}
+
+/// Where an editor's parts are in the window: its box inside its padding, the gutter's width
+/// at its left, where its text starts before it is scrolled, and how tall a line is.
+struct EditorGeometry {
+    inner: Rect
+    gutter: f64
+    text_x: f64
+    line_height: f64
+    lines: i64
+}
+
+fn editor_geometry(mut rt: Runtime, n: Node, b: editor.Buffer): EditorGeometry {
+    const s = n.style
+    const inner = Rect { x: n.frame.x + s.padding_left, y: n.frame.y + s.padding_top, width: math.max(0.0, n.frame.width - s.padding_left - s.padding_right), height: math.max(0.0, n.frame.height - s.padding_top - s.padding_bottom) }
+    const lines = b.text.line_count()
+    var gutter = 0.0
+    if s.gutter {
+        var digits = "00".copy()
+        var k = lines
+        while k >= 100 {
+            digits.push("0")
+            k /= 10
+        }
+        gutter = rt.texts.line(digits, EDITOR_SIZE, 400).width + 16
+    }
+    const lh = rt.texts.line("Ag", EDITOR_SIZE, 400).height
+    return EditorGeometry { inner: inner, gutter: gutter, text_x: inner.x + gutter, line_height: lh, lines: lines }
+}
+
+fn editor_state(rt: Runtime, n: Node): EditorState {
+    if const st = rt.editors.get(n.path) {
+        return st.copy()
+    }
+    return EditorState {}
+}
+
+/// The offset of the buffer nearest a point of the window.
+fn editor_hit(mut rt: Runtime, n: Node, b: editor.Buffer, x: f64, y: f64): i64 {
+    const g = editor_geometry(mut rt, n, b)
+    const st = editor_state(rt, n)
+    var line = math.floor((y - g.inner.y + st.scroll_y) / g.line_height) as i64
+    if line < 0 {
+        return 0
+    }
+    if line >= g.lines {
+        return b.text.len()
+    }
+    const start = b.text.line_start(line)
+    const l = rt.texts.line(b.text.slice(start, b.text.line_end(line)), EDITOR_SIZE, 400)
+    const p = l.hit(x - g.text_x + st.scroll_x, g.line_height / 2)
+    return start + p.offset
+}
+
+/// Scrolls an editor so that `offset` is in view, with a little room beside it.
+fn editor_reveal(mut rt: Runtime, n: Node, b: editor.Buffer, offset: i64) {
+    const g = editor_geometry(mut rt, n, b)
+    var st = editor_state(rt, n)
+    const line = b.text.line_of(offset)
+    const top = line as f64 * g.line_height
+    if top < st.scroll_y {
+        st.scroll_y = top
+    }
+    if top + g.line_height > st.scroll_y + g.inner.height {
+        st.scroll_y = top + g.line_height - g.inner.height
+    }
+    const start = b.text.line_start(line)
+    const l = rt.texts.line(b.text.slice(start, b.text.line_end(line)), EDITOR_SIZE, 400)
+    const x = l.caret(offset - start, false).x
+    const width = g.inner.width - g.gutter
+    const room = math.min(24.0, width / 4)
+    if x < st.scroll_x + room {
+        st.scroll_x = math.max(0.0, x - room)
+    }
+    if x > st.scroll_x + width - room {
+        st.scroll_x = x - width + room
+    }
+    rt.editors[n.path.copy()] = st
+}
+
+/// After a command: the caret it moved or added brought into view, and the owner told of an
+/// edit.
+fn editor_after(mut rt: Runtime, n: Node, b: editor.Buffer, version: i64, heads: [i64]) {
+    var at = b.selections[0].head
+    for s in b.selections {
+        if !heads.contains(s.head) {
+            at = s.head
+            break
+        }
+    }
+    editor_reveal(mut rt, n, b, at)
+    // The owner's view reads the buffer, so it is built again after an edit, whether or not
+    // there is an `on_change` to run.
+    if b.version != version && rt.instances.contains(n.owner) {
+        if n.edited >= 0 {
+            rt.run_action(n.owner, n.edited)
+        } else {
+            rt.settle(n.owner)
+        }
+    }
+}
+
+fn heads_of(b: editor.Buffer): List<i64> {
+    var out: List<i64> = []
+    for s in b.selections {
+        out.push(s.head)
+    }
+    return out
+}
+
+/// Text typed into an editor, at each caret.
+fn editor_type(mut rt: Runtime, n: Node, s: str) {
+    const b = n.buffer ?? return
+    if n.style.disabled {
+        return
+    }
+    const version = b.version
+    const heads = heads_of(b)
+    b.now = rt.now
+    b.insert(s)
+    editor_after(mut rt, n, b, version, heads)
+}
+
+/// A key in the focused editor. Whether it was one of its own.
+fn editor_key(mut rt: Runtime, n: Node, chord: str): bool {
+    const b = n.buffer ?? return false
+    const k = parse_chord(chord)
+    const editable = !n.style.disabled
+    const command = k.cmd || k.ctrl
+    const word = k.alt || k.ctrl
+    const version = b.version
+    const heads = heads_of(b)
+    b.now = rt.now
+    var es = editor_state(rt, n)
+    if k.key == "escape" {
+        if es.composing.len > 0 {
+            es.composing = ""
+            rt.editors[n.path.copy()] = es
+            return true
+        }
+        if b.selections.len > 1 {
+            b.single()
+            return true
+        }
+        return false
+    }
+    const g = editor_geometry(mut rt, n, b)
+    const page = math.max(1.0, math.floor(g.inner.height / g.line_height) - 1) as i64
+    var handled = true
+    if k.key == "left" {
+        b.move_carets(if k.cmd { LineStart } else if word { WordLeft } else { Left }, k.shift)
+    } else if k.key == "right" {
+        b.move_carets(if k.cmd { LineEnd } else if word { WordRight } else { Right }, k.shift)
+    } else if (k.key == "up" || k.key == "down") && k.cmd && k.alt {
+        b.add_caret_vertically(k.key == "up")
+    } else if (k.key == "up" || k.key == "down") && k.alt && !k.cmd {
+        if editable {
+            b.move_lines(k.key == "up")
+        }
+    } else if k.key == "up" {
+        b.move_carets(if k.cmd { Start } else { Up }, k.shift)
+    } else if k.key == "down" {
+        b.move_carets(if k.cmd { End } else { Down }, k.shift)
+    } else if k.key == "home" {
+        b.move_carets(if command { Start } else { LineStart }, k.shift)
+    } else if k.key == "end" {
+        b.move_carets(if command { End } else { LineEnd }, k.shift)
+    } else if k.key == "pageup" || k.key == "pagedown" {
+        b.move_carets(if k.key == "pageup" { Up } else { Down }, k.shift, lines: page)
+        var st = editor_state(rt, n)
+        const by = page as f64 * g.line_height * (if k.key == "pageup" { -1.0 } else { 1.0 })
+        st.scroll_y = math.max(0.0, math.min(st.scroll_y + by, editor_scroll_max(g)))
+        rt.editors[n.path.copy()] = st
+    } else if command && k.key == "a" {
+        b.select_all()
+    } else if command && (k.key == "z" || k.key == "y") {
+        if editable {
+            if k.key == "y" || k.shift {
+                b.redo()
+            } else {
+                b.undo()
+            }
+        }
+    } else if command && k.key == "c" {
+        const s = b.copied()
+        if s.len > 0 {
+            rt.clipboard.write_text(s)
+        }
+    } else if command && k.key == "x" {
+        if editable {
+            const s = b.cut()
+            if s.len > 0 {
+                rt.clipboard.write_text(s)
+            }
+        }
+    } else if command && k.key == "v" {
+        if editable {
+            const got = rt.clipboard.read_text() ?? ""
+            b.paste(got.replace("\r\n", "\n").replace("\r", "\n"))
+        }
+    } else if command && k.key == "/" {
+        if editable {
+            b.toggle_comment()
+        }
+    } else if command && k.key == "]" {
+        if editable {
+            b.indent_lines()
+        }
+    } else if command && k.key == "[" {
+        if editable {
+            b.outdent_lines()
+        }
+    } else if command && k.shift && k.key == "d" {
+        if editable {
+            b.duplicate_lines()
+        }
+    } else if command && k.shift && k.key == "k" {
+        if editable {
+            b.delete_lines()
+        }
+    } else if command && k.key == "d" {
+        b.select_next()
+    } else if k.key == "tab" && !command {
+        if !editable {
+            return false
+        }
+        var lines = false
+        for s in b.selections {
+            if b.text.line_of(s.start()) != b.text.line_of(s.end()) {
+                lines = true
+            }
+        }
+        if k.shift {
+            b.outdent_lines()
+        } else if lines {
+            b.indent_lines()
+        } else {
+            b.insert(b.indent.copy())
+        }
+    } else if k.key == "enter" && !command {
+        if editable {
+            b.newline()
+        }
+    } else if k.key == "backspace" {
+        if editable {
+            if k.cmd {
+                b.delete_to_line_start()
+            } else {
+                b.backspace(word: word)
+            }
+        }
+    } else if k.key == "delete" {
+        if editable {
+            b.delete_forward(word: word)
+        }
+    } else {
+        handled = false
+    }
+    if handled {
+        editor_after(mut rt, n, b, version, heads)
+    }
+    return handled
+}
+
+/// The pointer pressed in an editor: a click places the caret, Shift-click extends the
+/// selection, Alt-click adds a caret or takes one away, a double click selects a word and a
+/// triple click the line; dragging selects.
+fn editor_press(mut rt: Runtime, n: Node, x: f64, y: f64, shift: bool, alt: bool, count: i64) {
+    const b = n.buffer ?? return
+    var es = editor_state(rt, n)
+    es.composing = ""
+    rt.editors[n.path.copy()] = es
+    const at = editor_hit(mut rt, n, b, x, y)
+    if count >= 3 {
+        const line = b.text.line_of(at)
+        b.select(b.text.line_start(line), b.text.line_start(line + 1))
+    } else if count == 2 {
+        const (start, end) = b.word_at(at)
+        b.select(start, end)
+    } else if alt {
+        b.toggle_caret(at)
+    } else if shift {
+        b.extend_to(at)
+    } else {
+        b.set_caret(at)
+    }
+    if count == 1 && !alt {
+        rt.dragging = n.path.copy()
+    }
+}
+
+fn editor_drag(mut rt: Runtime, n: Node, x: f64, y: f64) {
+    const b = n.buffer ?? return
+    b.extend_to(editor_hit(mut rt, n, b, x, y))
+    editor_reveal(mut rt, n, b, b.selections[0].head)
+}
+
+fn editor_scroll_max(g: EditorGeometry): f64 {
+    return math.max(0.0, g.lines as f64 * g.line_height - g.inner.height)
+}
+
+/// The wheel over an editor scrolls it, while it can move. Whether it did.
+fn editor_wheel(mut rt: Runtime, x: f64, y: f64, dy: f64): bool {
+    const n = find(rt.tree, rt.hit(x, y)) ?? return false
+    if n.kind != Editor {
+        return false
+    }
+    const b = n.buffer ?? return false
+    const g = editor_geometry(mut rt, n, b)
+    var st = editor_state(rt, n)
+    const to = math.max(0.0, math.min(st.scroll_y + dy, editor_scroll_max(g)))
+    if to == st.scroll_y {
+        return false
+    }
+    st.scroll_y = to
+    rt.editors[n.path.copy()] = st
+    return true
+}
+
+/// Where the first caret of an editor is drawn, in the window.
+fn editor_caret(mut rt: Runtime, n: Node): Rect {
+    const b = n.buffer ?? return Rect {}
+    const g = editor_geometry(mut rt, n, b)
+    const st = editor_state(rt, n)
+    const head = b.selections[0].head
+    const line = b.text.line_of(head)
+    const start = b.text.line_start(line)
+    const l = rt.texts.line(b.text.slice(start, b.text.line_end(line)), EDITOR_SIZE, 400)
+    const c = l.caret(head - start, false)
+    return Rect { x: snap(g.text_x - st.scroll_x + c.x), y: g.inner.y + line as f64 * g.line_height - st.scroll_y, width: 1, height: g.line_height }
+}
+
+/// Draws the lines of an editor in view: the line under each caret lit, the selections, the
+/// lines' numbers, the text, what an input method is composing at the first caret, and the
+/// carets.
+fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
+    const b = n.buffer ?? return
+    const t = rt.theme.copy()
+    const g = editor_geometry(mut rt, n, b)
+    var st = editor_state(rt, n)
+    // The buffer may have changed since it scrolled: no further than its end.
+    st.scroll_y = math.min(st.scroll_y, editor_scroll_max(g))
+    rt.editors[n.path.copy()] = st.copy()
+    const lh = g.line_height
+    const area = Rect { x: g.text_x, y: g.inner.y, width: math.max(0.0, g.inner.width - g.gutter), height: g.inner.height }
+    const plain = Node {}
+    const first = math.max(0.0, math.floor(st.scroll_y / lh)) as i64
+    const last = math.min(g.lines as f64, math.ceil((st.scroll_y + g.inner.height) / lh)) as i64
+    const primary = b.selections[0].head
+    for i in first..last {
+        const y = g.inner.y + i as f64 * lh - st.scroll_y
+        const start = b.text.line_start(i)
+        const end = b.text.line_end(i)
+        var shown = b.text.slice(start, end)
+        // What an input method is composing goes in at the first caret.
+        var composed_at = -1
+        if focused && st.composing.len > 0 && primary >= start && primary <= end {
+            composed_at = primary - start
+            var with = shown[0..composed_at].copy()
+            with.push(st.composing)
+            with.push(shown[composed_at..shown.len])
+            shown = with
+        }
+        const l = rt.texts.line(shown, EDITOR_SIZE, 400)
+        const x = g.text_x - st.scroll_x
+        var lit = false
+        for s in b.selections {
+            if s.head >= start && s.head <= end {
+                lit = true
+            }
+        }
+        if focused && lit && b.selections.len == 1 && b.selections[0].is_empty() {
+            scene.commands.push(Quad(Rect { x: g.inner.x, y: y, width: g.inner.width, height: lh }, t.hover, None, 0, 0))
+        }
+        if focused {
+            for s in b.selections {
+                if s.is_empty() || s.end() < start || s.start() > end {
+                    continue
+                }
+                const a = (if s.start() > start { s.start() } else { start }) - start
+                const e = (if s.end() < end { s.end() } else { end }) - start
+                var rects: List<Rect> = []
+                if a < e {
+                    for sr in l.selection_rects(shown_at(a, composed_at, st.composing.len), shown_at(e, composed_at, st.composing.len)) {
+                        rects.push(Rect { x: x + sr.x, y: y, width: sr.width, height: lh })
+                    }
+                }
+                // A selection that goes on past the line's end shows its line break.
+                if s.end() > end {
+                    rects.push(Rect { x: x + l.caret(shown.len, false).x, y: y, width: 6, height: lh })
+                }
+                for r in rects {
+                    if const c = clip_rect(r, area) {
+                        scene.commands.push(Quad(c, t.selection, None, 0, 0))
+                    }
+                }
+            }
+        }
+        if g.gutter > 0 {
+            const number = rt.texts.line("{i + 1}", EDITOR_SIZE, 400)
+            const color = if lit && focused { t.foreground } else { t.muted }
+            paint_text(mut rt, plain, number, snap(g.text_x - 12 - number.width), snap(y), Some(g.inner), color, mut scene)
+        }
+        paint_text(mut rt, plain, l, snap(x), snap(y), Some(area), if n.style.disabled { t.muted } else { t.foreground }, mut scene)
+        if composed_at >= 0 {
+            for sr in l.selection_rects(composed_at, composed_at + st.composing.len) {
+                if const c = clip_rect(Rect { x: x + sr.x, y: y + l.lines[0].baseline + 2, width: sr.width, height: 1 }, area) {
+                    scene.commands.push(Underline(c, t.foreground))
+                }
+            }
+        }
+        if focused && !n.style.disabled {
+            for s in b.selections {
+                if s.head < start || s.head > end {
+                    continue
+                }
+                var at = shown_at(s.head - start, composed_at, st.composing.len)
+                if s.head == primary && composed_at >= 0 {
+                    at = composed_at + st.composing.len
+                }
+                const c = l.caret(at, false)
+                if const shown_caret = clip_rect(Rect { x: snap(x + c.x), y: y, width: 2, height: lh }, area) {
+                    scene.commands.push(Quad(shown_caret, t.accent, None, 0, 0))
+                }
+            }
+        }
+    }
+}
+
+/// Where an offset of a line is in the line as shown, with what is composed at `composed_at`.
+fn shown_at(offset: i64, composed_at: i64, composed: i64): i64 {
+    if composed_at >= 0 && offset > composed_at {
+        return offset + composed
+    }
+    return offset
+}

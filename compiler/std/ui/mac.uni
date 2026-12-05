@@ -1,0 +1,555 @@
+// ---- The macOS platform: `ui.run` in a window of AppKit's, drawn with Metal. The view takes
+// the mouse, the keys and the input method's text; the program's own loop waits for AppKit's
+// events and for the async tasks the effects started, and draws a frame when something
+// changed.
+
+/// What the window's view and delegate share with the loop: the runtime, the device that
+/// draws it, and the text an input method is composing.
+struct Host {
+    rt: Runtime
+    device: shared gpu.Device
+    surface: gpu.Surface? = None
+    window: apple.NSWindow? = None
+    view: apple.NSView? = None
+    title: String = ""
+    marked: String = ""
+    closed: bool = false
+    frame_due: bool = true
+}
+
+/// The view the window shows: it is flipped, so that y grows downward as in the runtime, and
+/// takes the text of input methods.
+objc class UniView: apple.NSView, NSTextInputClient {
+    host: shared mut Host
+
+    fn isFlipped(self): bool {
+        return true
+    }
+
+    fn acceptsFirstResponder(self): bool {
+        return true
+    }
+
+    fn acceptsFirstMouse(self, event: apple.NSEvent?): bool {
+        return true
+    }
+
+    fn mouseDown(self, event: apple.NSEvent) {
+        unsafe {
+            const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
+            const flags = event.modifierFlags()
+            self.host.rt.pointer_down(p.x, p.y, shift: (flags & apple.NS_FLAG_SHIFT) != 0, count: event.clickCount(), secondary: (flags & apple.NS_FLAG_CONTROL) != 0, alt: (flags & apple.NS_FLAG_OPTION) != 0)
+        }
+        changed(self.host)
+    }
+
+    fn rightMouseDown(self, event: apple.NSEvent) {
+        unsafe {
+            const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
+            self.host.rt.pointer_down(p.x, p.y, count: event.clickCount(), secondary: true)
+        }
+        changed(self.host)
+    }
+
+    fn mouseUp(self, event: apple.NSEvent) {
+        self.released(event)
+    }
+
+    fn rightMouseUp(self, event: apple.NSEvent) {
+        self.released(event)
+    }
+
+    fn mouseMoved(self, event: apple.NSEvent) {
+        self.moved(event)
+    }
+
+    fn mouseDragged(self, event: apple.NSEvent) {
+        self.moved(event)
+    }
+
+    fn rightMouseDragged(self, event: apple.NSEvent) {
+        self.moved(event)
+    }
+
+    fn mouseExited(self, event: apple.NSEvent) {
+        self.host.rt.pointer_move(-1, -1)
+        changed(self.host)
+    }
+
+    fn scrollWheel(self, event: apple.NSEvent) {
+        unsafe {
+            const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
+            // A wheel's notches are lines; a trackpad's deltas are points already.
+            var dy = event.scrollingDeltaY()
+            if !event.hasPreciseScrollingDeltas() {
+                dy *= 16
+            }
+            self.host.rt.pointer_move(p.x, p.y)
+            wheel(mut self.host.rt, p.x, p.y, -dy)
+        }
+        changed(self.host)
+    }
+
+    /// A key goes to the runtime as a chord, unless it is text for the focused field (or the
+    /// input method is composing), which goes through the input method to `insertText`.
+    fn keyDown(self, event: apple.NSEvent) {
+        unsafe {
+            const named = special_key(event.keyCode())
+            const flags = event.modifierFlags()
+            const commands = (flags & (apple.NS_FLAG_COMMAND | apple.NS_FLAG_CONTROL)) != 0
+            var typing = self.host.marked.len > 0
+            if !typing && !commands && editing(self.host.rt) {
+                typing = named.len == 0 || named == "space"
+            }
+            if typing {
+                if const ctx = self.object().as_NSView().inputContext() {
+                    if ctx.handleEvent(event) {
+                        changed(self.host)
+                        return
+                    }
+                }
+            }
+            if const chord = chord_of(event, named) {
+                self.host.rt.key(chord)
+            }
+        }
+        changed(self.host)
+    }
+
+    // ---- NSTextInputClient: the input method's side of typing.
+
+    fn insertText_replacementRange(self, text: apple.NSObject, replacement: apple.NSRange) {
+        const s = input_text(text)
+        if self.host.marked.len > 0 {
+            self.host.marked = ""
+            self.host.rt.compose("")
+        }
+        self.host.rt.type_text(s)
+        changed(self.host)
+    }
+
+    fn setMarkedText_selectedRange_replacementRange(self, text: apple.NSObject, selected: apple.NSRange, replacement: apple.NSRange) {
+        const s = input_text(text)
+        self.host.rt.compose(s)
+        self.host.marked = s
+        changed(self.host)
+    }
+
+    fn unmarkText(self) {
+        if self.host.marked.len > 0 {
+            self.host.marked = ""
+            self.host.rt.commit_composition()
+            changed(self.host)
+        }
+    }
+
+    fn hasMarkedText(self): bool {
+        return self.host.marked.len > 0
+    }
+
+    fn markedRange(self): apple.NSRange {
+        if self.host.marked.len == 0 {
+            return apple.NSRange { location: apple.NS_NOT_FOUND, length: 0 }
+        }
+        return apple.NSRange { location: 0, length: utf16_len(self.host.marked) }
+    }
+
+    fn selectedRange(self): apple.NSRange {
+        return apple.NSRange { location: utf16_len(self.host.marked), length: 0 }
+    }
+
+    fn validAttributesForMarkedText(self): apple.NSArray {
+        unsafe {
+            return apple.NSArray.array()
+        }
+    }
+
+    fn attributedSubstringForProposedRange_actualRange(self, range: apple.NSRange, actual: *apple.NSRange): apple.NSAttributedString? {
+        return None
+    }
+
+    fn characterIndexForPoint(self, point: apple.CGPoint): u64 {
+        return apple.NS_NOT_FOUND
+    }
+
+    /// Where the input method puts its candidates: under the caret, in screen coordinates.
+    fn firstRectForCharacterRange_actualRange(self, range: apple.NSRange, actual: *apple.NSRange): apple.CGRect {
+        const c = caret_rect(mut self.host.rt)
+        unsafe {
+            const view = self.object().as_NSView()
+            const in_window = view.convertRect_toView(apple.rect(c.x, c.y, c.width, c.height), None)
+            if const w = view.window() {
+                return w.convertRectToScreen(in_window)
+            }
+            return in_window
+        }
+    }
+
+    /// The input method's commands (`insertNewline:`, `moveLeft:`) while it composes: the
+    /// keys they come from went to the runtime already when it was not composing.
+    fn doCommandBySelector(self, selector: *void) {
+    }
+
+    fn released(self, event: apple.NSEvent) {
+        unsafe {
+            const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
+            self.host.rt.pointer_up(p.x, p.y)
+        }
+        changed(self.host)
+    }
+
+    fn moved(self, event: apple.NSEvent) {
+        unsafe {
+            const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
+            self.host.rt.pointer_move(p.x, p.y)
+        }
+        changed(self.host)
+    }
+}
+
+/// The window's delegate: closing it ends `ui.run`; resizing it, or moving it to a screen of
+/// another scale, lays the view out again and draws it at once, since AppKit's own loop runs
+/// while the window is resized.
+objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
+    host: shared mut Host
+
+    fn windowWillClose(self, note: apple.NSObject) {
+        self.host.closed = true
+    }
+
+    fn windowDidResize(self, note: apple.NSObject) {
+        sync_size(self.host)
+        draw_window(self.host)
+    }
+
+    fn windowDidChangeBackingProperties(self, note: apple.NSObject) {
+        sync_size(self.host)
+        draw_window(self.host)
+    }
+}
+
+/// The system's clipboard.
+struct Pasteboard implements Clipboard {
+    pub fn read_text(self): String? {
+        unsafe {
+            const pb = apple.NSPasteboard.generalPasteboard()
+            const s = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING)) ?? return None
+            return apple.text(s)
+        }
+    }
+
+    pub fn write_text(self, text: str) {
+        unsafe {
+            const pb = apple.NSPasteboard.generalPasteboard()
+            _ = pb.clearContents()
+            _ = pb.setString_forType(apple.ns_string(text), apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING))
+        }
+    }
+}
+
+/// The keys named by their key code rather than the characters they type.
+const KEY_CODES: [u16; 26] = [36, 76, 53, 48, 51, 117, 123, 124, 125, 126, 115, 119, 116, 121, 49, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103]
+const KEY_NAMES: [str; 26] = ["enter", "enter", "escape", "tab", "backspace", "delete", "left", "right", "down", "up", "home", "end", "pageup", "pagedown", "space", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11"]
+
+fn special_key(code: u16): str {
+    var i = 0
+    while i < KEY_CODES.len {
+        if KEY_CODES[i] == code {
+            return KEY_NAMES[i]
+        }
+        i += 1
+    }
+    return ""
+}
+
+/// A key event as a chord, with its modifiers in the order the runtime writes them.
+fn chord_of(event: apple.NSEvent, named: str): String? {
+    unsafe {
+        const flags = event.modifierFlags()
+        var key: String = named.copy()
+        var shift = (flags & apple.NS_FLAG_SHIFT) != 0
+        if key.len == 0 {
+            const s = event.charactersIgnoringModifiers() ?? return None
+            key = apple.text(s).to_lower()
+            if key.len == 0 {
+                return None
+            }
+            // The shifted character is the key: `+`, not `shift-=`.
+            for c in key.chars() {
+                if shift && !(c >= 'a' && c <= 'z') {
+                    shift = false
+                }
+                break
+            }
+        }
+        var out: String = ""
+        if (flags & apple.NS_FLAG_CONTROL) != 0 {
+            out.push("ctrl-")
+        }
+        if (flags & apple.NS_FLAG_OPTION) != 0 {
+            out.push("alt-")
+        }
+        if shift {
+            out.push("shift-")
+        }
+        if (flags & apple.NS_FLAG_COMMAND) != 0 {
+            out.push("cmd-")
+        }
+        out.push(key)
+        return out
+    }
+}
+
+/// The text an input method gives: a string, or an attributed one.
+fn input_text(text: apple.NSObject): String {
+    unsafe {
+        if text.isKindOfClass(apple.NSAttributedString.objc_class()) {
+            return apple.text(apple.NSAttributedString.from_raw(text.raw()).string())
+        }
+        return apple.text(apple.NSString.from_raw(text.raw()))
+    }
+}
+
+fn utf16_len(s: str): u64 {
+    var n: u64 = 0
+    for c in s.chars() {
+        n += if (c as u32) >= 0x10000 { 2 } else { 1 }
+    }
+    return n
+}
+
+/// Whether the focus is on a text field that takes typing.
+fn editing(rt: Runtime): bool {
+    const f = find(rt.tree, rt.focus) ?? return false
+    if f.kind == Editor {
+        return !f.style.disabled
+    }
+    return (f.kind == TextField || f.kind == TextArea) && f.change >= 0 && !f.style.disabled
+}
+
+/// The caret of the focused field, in the window.
+fn caret_rect(mut rt: Runtime): Rect {
+    const f = find(rt.tree, rt.focus) ?? return Rect {}
+    if f.kind == Editor {
+        return editor_caret(mut rt, f)
+    }
+    if f.kind != TextField && f.kind != TextArea {
+        return Rect {}
+    }
+    const st = rt.field_state(f)
+    const v = rt.field_view(f)
+    const c = v.layout.caret(if v.placeholder { 0 } else { shown_offset(f, st, st.sel.focus) }, st.sel.upstream)
+    return Rect { x: v.x + c.x, y: v.y + c.y, width: 1, height: c.height }
+}
+
+/// After input: the view built again, and a frame to draw.
+fn changed(h: shared mut Host) {
+    h.rt.rebuild()
+    h.frame_due = true
+}
+
+/// The view's size and scale, given to the runtime when they changed.
+fn sync_size(h: shared mut Host) {
+    var width = h.rt.width
+    var height = h.rt.height
+    var scale = h.rt.texts.scale
+    unsafe {
+        if const v = h.view {
+            const b = v.bounds()
+            width = b.size.width
+            height = b.size.height
+        }
+        if const w = h.window {
+            scale = w.backingScaleFactor()
+        }
+    }
+    if width == h.rt.width && height == h.rt.height && scale == h.rt.texts.scale {
+        return
+    }
+    h.rt.width = width
+    h.rt.height = height
+    h.rt.texts.scale = scale
+    unsafe {
+        if const s = h.surface {
+            s.layer.setContentsScale(scale)
+        }
+    }
+    h.rt.rebuild()
+    h.frame_due = true
+}
+
+/// Draws the window as it is now in the layer's next drawable.
+fn draw_window(h: shared mut Host) {
+    h.frame_due = false
+    const title = window_title(h.rt)
+    if title != h.title {
+        unsafe {
+            if const w = h.window {
+                w.setTitle(apple.ns_string(title))
+            }
+        }
+        h.title = title
+    }
+    const scale = h.rt.texts.scale
+    const w = math.ceil(h.rt.width * scale) as i64
+    const ht = math.ceil(h.rt.height * scale) as i64
+    if w < 1 || ht < 1 {
+        return
+    }
+    const scene = h.rt.paint()
+    const device = h.device
+    if const e = device.upload(mut h.rt.glyphs.alpha).err() {
+        eprint("ui: {e.message}")
+    }
+    if const e = device.upload(mut h.rt.glyphs.color).err() {
+        eprint("ui: {e.message}")
+    }
+    var frame = gpu.Frame.new(w, ht)
+    draw(scene, mut frame, scale: scale)
+    if const s = h.surface {
+        match device.present(mut frame, s) {
+            Ok(stats) => h.rt.rendered = stats,
+            Err(e) => eprint("ui: {e.message}"),
+        }
+    }
+    h.rt.frames += 1
+}
+
+fn window_title(rt: Runtime): String {
+    if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
+        return rt.tree.children[0].text.copy()
+    }
+    return ""
+}
+
+/// Called by the run loop when another thread has something for the async loop: an event of
+/// the application's own wakes `nextEventMatchingMask`, and the loop turns.
+fn wake_window(watch: *void, flags: u64, info: *void) {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const e = apple.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(apple.NS_EVENT_APPLICATION_DEFINED, apple.CGPoint { x: 0, y: 0 }, 0, 0, 0, None, 0, 0, 0)
+        app.postEvent_atStart(e, false)
+    }
+}
+
+/// The application's menu: Quit, and Close for the window, with their usual keys.
+fn app_menu(): apple.NSMenu {
+    unsafe {
+        const bar = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
+        const item = apple.NSMenuItem.new()
+        bar.addItem(item)
+        const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
+        _ = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string("Close Window"), apple.selector("performClose:"), apple.ns_string("w"))
+        _ = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string("Quit"), apple.selector("terminate:"), apple.ns_string("q"))
+        item.setSubmenu(menu)
+        return bar
+    }
+}
+
+/// Runs a window until it is closed: the runtime given its first build, shown at the size
+/// its `Window` asks for.
+@blocking
+fn run_window(own rt: Runtime): Result<void> {
+    const device = gpu.open()?
+    rt.clipboard = Box.new(Pasteboard {})
+    const h = shared mut Host { rt: rt, device: shared device }
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        _ = app.setActivationPolicy(apple.NS_ACTIVATION_REGULAR)
+        app.setMainMenu(app_menu())
+        app.finishLaunching()
+
+        const style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE | apple.NS_WINDOW_RESIZABLE
+        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(apple.rect(0, 0, h.rt.width, h.rt.height), style, apple.NS_BACKING_BUFFERED, false)
+        window.setReleasedWhenClosed(false)
+        window.setAcceptsMouseMovedEvents(true)
+        window.setContentMinSize(apple.CGSize { width: 120, height: 80 })
+        const view = UniView.new(host: h)
+        const layer = apple.CAMetalLayer.layer()
+        // A layer-hosting view: the layer is given before the view wants one.
+        view.as_NSView().setLayer(layer.as_CALayer())
+        view.as_NSView().setWantsLayer(true)
+        window.setContentView(view.as_NSView())
+        const delegate = UniWindowDelegate.new(host: h)
+        window.setDelegate(delegate.as_NSObject())
+        _ = window.makeFirstResponder(view.as_NSResponder())
+        h.surface = h.device.surface(layer)?
+        h.window = window.copy()
+        h.view = view.as_NSView()
+        h.rt.sized = true
+        sync_size(h)
+        window.center()
+        window.makeKeyAndOrderFront(None)
+        app.activateIgnoringOtherApps(true)
+
+        const watch = apple.watch_fd(__objc<i64>(c"loop:fd"), wake_window)
+        const mode = apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE)
+        var last = time.now_ms()
+        while !h.closed {
+            const pool = apple.push_pool()
+            // The async loop: the tasks that are ready, and what other threads finished.
+            const next = __objc<i64>(c"loop:turn")
+            if watch != null {
+                apple.enable_fd_callbacks(watch)
+            }
+            if h.rt.deliver(false) {
+                h.rt.rebuild()
+                h.frame_due = true
+            }
+            // The clock is the machine's: animations move by the time that passed.
+            const now = time.now_ms()
+            const dt = (now - last) as f64
+            last = now
+            if animating(h.rt) {
+                h.rt.advance(math.min(dt, 100.0))
+                h.frame_due = true
+            } else {
+                h.rt.now += dt
+                const shown = h.rt.tip.shown
+                const keys = h.rt.pending_keys.len
+                tick_tooltip(mut h.rt)
+                tick_sequence(mut h.rt)
+                if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
+                    h.rt.rebuild()
+                    h.frame_due = true
+                }
+            }
+            if h.frame_due {
+                draw_window(h)
+            }
+            // Waits for an event, until the next frame, timer or deadline.
+            var wait = next as f64
+            if animating(h.rt) {
+                wait = FRAME_MS
+            }
+            if h.rt.tip.path.len > 0 && !h.rt.tip.shown && !h.rt.tip.hidden {
+                wait = soonest(wait, TOOLTIP_DELAY_MS - (h.rt.now - h.rt.tip.since))
+            }
+            if h.rt.pending_keys.len > 0 {
+                wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
+            }
+            var until = if wait < 0 { apple.NSDate.distantFuture() } else { apple.NSDate.dateWithTimeIntervalSinceNow(math.max(wait, 0.0) / 1000) }
+            while const e = app.nextEventMatchingMask_untilDate_inMode_dequeue(apple.NS_EVENT_MASK_ANY, until, mode.copy(), true) {
+                if e.event_type() != apple.NS_EVENT_APPLICATION_DEFINED {
+                    app.sendEvent(e)
+                }
+                // The events already waiting, then a frame.
+                until = apple.NSDate.distantPast()
+            }
+            app.updateWindows()
+            apple.pop_pool(pool)
+        }
+        if watch != null {
+            apple.unwatch_fd(watch)
+        }
+    }
+    return
+}
+
+/// The sooner of two waits, where a negative one is no wait at all.
+fn soonest(a: f64, b: f64): f64 {
+    if a < 0 {
+        return math.max(b, 0.0)
+    }
+    return math.max(math.min(a, b), 0.0)
+}

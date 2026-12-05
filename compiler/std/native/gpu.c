@@ -26,6 +26,9 @@
 #include <string.h>
 
 #include "gpu_shaders.h"
+#if defined(__APPLE__)
+#include "gpu_msl.h"
+#endif
 
 #define FUNCTIONS(X)                                                                               \
     X(vkEnumeratePhysicalDevices)                                                                  \
@@ -1126,4 +1129,14 @@ int32_t uni_gpu_read(G *g, T *t, uint8_t *out) {
     if (submit(g)) return -1;
     memcpy(out, g->readback.map, (size_t)bytes);
     return 0;
+}
+
+/* The Metal Shading Language of stage `which`, in build.py's order, for the Metal backend
+ * (compiler/std/ui/metal.uni), which compiles it; null elsewhere than on Apple's systems. */
+const char *uni_gpu_msl(int32_t which) {
+#if defined(__APPLE__)
+    if (which >= 0 && which < (int32_t)(sizeof uni_gpu_msl_sources / sizeof *uni_gpu_msl_sources)) return uni_gpu_msl_sources[which];
+#endif
+    (void)which;
+    return NULL;
 }

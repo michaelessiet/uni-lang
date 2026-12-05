@@ -5,7 +5,7 @@ error[E0137]: `Hello` implements `ui.Component` but has no `view`
      |                         ^^^^^^^^^^^^ add `fn view(self): ui.View<Hello>`, which says what it shows
      |        ----- declared here
      |
-    --> <std>/ui.uni:938:15
+    --> <std>/ui.uni:965:15
      |
- 938 | pub interface Component {
+ 965 | pub interface Component {
      |               --------- `Component` is declared here

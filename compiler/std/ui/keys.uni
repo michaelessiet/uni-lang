@@ -99,10 +99,11 @@ fn key_scopes(rt: Runtime): List<Scope> {
 
 /// The action the keymap binds `keys` to in `scopes`: the innermost context's binding first,
 /// then those bound everywhere. And whether some binding starts with `keys` and goes on.
-fn keymap_action(rt: Runtime, scopes: [Scope], keys: str): (String?, bool) {
+fn keymap_action(rt: Runtime, scopes: [Scope], typed: str): (String?, bool) {
     const map = rt.keymap ?? return (None, false)
     var found: String? = None
     var longer = false
+    const keys = canonical_keys(typed)
     const prefix = "{keys} "
     var i = scopes.len - 1
     while i >= -1 {
@@ -112,10 +113,11 @@ fn keymap_action(rt: Runtime, scopes: [Scope], keys: str): (String?, bool) {
             while j >= 0 {
                 const b = map.bindings[j]
                 if b.context == context {
-                    if b.keys == keys && found == None {
+                    const bound = canonical_keys(b.keys)
+                    if bound == keys && found == None {
                         found = b.action.copy()
                     }
-                    if b.keys.starts_with(prefix) {
+                    if bound.starts_with(prefix) {
                         longer = true
                     }
                 }
@@ -125,6 +127,35 @@ fn keymap_action(rt: Runtime, scopes: [Scope], keys: str): (String?, bool) {
         i -= 1
     }
     return (found, longer)
+}
+
+/// Keys with each chord's modifiers in one order, ctrl, alt, shift, cmd, so that
+/// `"shift-cmd-z"` is bound by `"cmd-shift-z"`.
+fn canonical_keys(keys: str): String {
+    var out: String = ""
+    for chord in keys.split(" ") {
+        if chord.len == 0 {
+            continue
+        }
+        if out.len > 0 {
+            out.push(" ")
+        }
+        const c = parse_chord(chord)
+        if c.ctrl {
+            out.push("ctrl-")
+        }
+        if c.alt {
+            out.push("alt-")
+        }
+        if c.shift {
+            out.push("shift-")
+        }
+        if c.cmd {
+            out.push("cmd-")
+        }
+        out.push(c.key)
+    }
+    return out
 }
 
 /// How long a key sequence waits for its next key before the keys typed so far run what they
@@ -254,6 +285,7 @@ fn element_key(mut rt: Runtime, chord: str): bool {
             }
             return rt.field_key(f, chord)
         }
+        Editor => return editor_key(mut rt, f, chord)
         TextArea => {
             if (chord == "cmd-enter" || chord == "ctrl-enter") && f.submit >= 0 {
                 rt.run_action(f.owner, f.submit)

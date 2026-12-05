@@ -1,0 +1,947 @@
+//! Markdown (docs/proposals/ui.md, section 6.7): a parser of the Markdown that notes and
+//! messages are written in, to a document of blocks whose text is runs of one style each, and
+//! `Markdown`, a component that shows a document. Experimental: write
+//! `@experimental import ui.markdown`.
+//!
+//! The parser reads CommonMark's common forms: ATX and setext headings, paragraphs with soft and
+//! hard line breaks, block quotes, bullet, numbered and task lists (nested by indentation),
+//! fenced code blocks, thematic breaks, and inline code, emphasis, strong emphasis,
+//! strikethrough (`~~`), links, images (shown as their text) and autolinks. Tables, HTML,
+//! reference links and indented code blocks are not read yet: their lines are paragraphs.
+@experimental import ui
+
+// ---- The document.
+
+/// A piece of text set in one style.
+pub struct Run {
+    pub text: String
+    pub strong: bool = false
+    pub emphasis: bool = false
+    pub code: bool = false
+    pub strike: bool = false
+    /// Where it links to, when it is a link's text.
+    pub link: String = ""
+
+    fn same_style(self, o: Run): bool {
+        return self.strong == o.strong && self.emphasis == o.emphasis && self.code == o.code && self.strike == o.strike && self.link == o.link
+    }
+}
+
+pub enum BlockKind {
+    Paragraph
+    Heading
+    /// A fenced code block.
+    Code
+    /// An item of a bullet, numbered or task list.
+    Item
+    /// A thematic break: `---`.
+    Rule
+}
+
+/// A block of a document. Quotes and lists are not blocks of their own: each block says how
+/// deep in quotes it is, and a list item how deep in lists.
+pub struct Block {
+    pub kind: BlockKind = Paragraph
+    pub runs: List<Run> = []
+    /// A heading's level, from 1 to 6.
+    pub level: i64 = 0
+    /// How many quotes it is in.
+    pub quote: i64 = 0
+    /// A list item's depth, 0 in the outermost list, and its number as written (`"3."`), or
+    /// empty for a bullet.
+    pub depth: i64 = 0
+    pub number: String = ""
+    /// A task item (`- [ ] ...`): whether it is ticked, and where the character between its
+    /// brackets is in the source, which ticking it changes.
+    pub task: bool = false
+    pub checked: bool = false
+    pub task_at: i64 = -1
+    /// A code block's text, and the word after its opening fence (its language).
+    pub code: String = ""
+    pub info: String = ""
+}
+
+pub struct Document {
+    pub blocks: List<Block> = []
+}
+
+/// The text of runs, without their styles.
+pub fn plain(runs: [Run]): String {
+    var out = String.new()
+    for r in runs {
+        out.push(r.text)
+    }
+    return out
+}
+
+// ---- Blocks.
+
+fn spaces(s: str): i64 {
+    var i = 0
+    while i < s.len && s[i] == 32 {
+        i += 1
+    }
+    return i
+}
+
+fn is_blank(s: str): bool {
+    for i in 0..s.len {
+        if s[i] != 32 && s[i] != 9 {
+            return false
+        }
+    }
+    return true
+}
+
+fn is_digit(b: u8): bool {
+    return b >= 48 && b <= 57
+}
+
+/// Whether `s` is only `c`, at least `least` of it, with spaces between allowed when `spaced`.
+fn all_of(s: str, c: u8, least: i64, spaced: bool): bool {
+    var n = 0
+    for i in 0..s.len {
+        if s[i] == c {
+            n += 1
+        } else if !(spaced && (s[i] == 32 || s[i] == 9)) {
+            return false
+        }
+    }
+    return n >= least
+}
+
+/// A list item's marker at the start of `s` (after its indentation): how long it is with the
+/// space after it, and its number (empty for a bullet); `None` if `s` does not start one.
+fn list_marker(s: str): (i64, String)? {
+    if s.len == 0 {
+        return None
+    }
+    if s[0] == 45 || s[0] == 42 || s[0] == 43 {
+        if s.len == 1 {
+            return Some((1, String.new()))
+        }
+        if s[1] == 32 || s[1] == 9 {
+            return Some((2, String.new()))
+        }
+        return None
+    }
+    var i = 0
+    while i < s.len && i < 9 && is_digit(s[i]) {
+        i += 1
+    }
+    if i == 0 || i >= s.len || (s[i] != 46 && s[i] != 41) {
+        return None
+    }
+    const number = s[0..i + 1].copy()
+    if i + 1 == s.len {
+        return Some((i + 1, number))
+    }
+    if s[i + 1] == 32 || s[i + 1] == 9 {
+        return Some((i + 2, number))
+    }
+    return None
+}
+
+struct Parser {
+    blocks: List<Block> = []
+    /// The paragraph or list item being read, and its text so far, not yet in `blocks`.
+    open: bool = false
+    current: Block = Block {}
+    raw: String = ""
+    /// The fenced code block being read: its fence, and how far its opening fence was
+    /// indented.
+    in_code: bool = false
+    fence: String = ""
+    fence_indent: i64 = 0
+    /// The indentation of each list the last item was in, outermost first.
+    lists: List<i64> = []
+
+    /// Ends the paragraph or list item being read.
+    fn flush(mut self) {
+        if !self.open {
+            return
+        }
+        var b = swap_block(mut self.current)
+        b.runs = inline(self.raw)
+        self.blocks.push(b)
+        self.raw = ""
+        self.open = false
+    }
+
+    fn push(mut self, own b: Block) {
+        self.flush()
+        self.blocks.push(b)
+    }
+
+    /// Line `line`, which starts at byte `at` of the source.
+    fn line(mut self, line: str, at: i64) {
+        // Quote markers: `>` after at most three spaces, and the space after it.
+        var s = line
+        var offset = at
+        var quote = 0
+        if !self.in_code {
+            while true {
+                const i = spaces(s)
+                if i > 3 || i >= s.len || s[i] != 62 {
+                    break
+                }
+                var skip = i + 1
+                if skip < s.len && s[skip] == 32 {
+                    skip += 1
+                }
+                s = s[skip..s.len]
+                offset += skip
+                quote += 1
+            }
+        } else {
+            quote = self.blocks[self.blocks.len - 1].quote
+            var q = 0
+            while q < quote {
+                const i = spaces(s)
+                if i > 3 || i >= s.len || s[i] != 62 {
+                    break
+                }
+                var skip = i + 1
+                if skip < s.len && s[skip] == 32 {
+                    skip += 1
+                }
+                s = s[skip..s.len]
+                q += 1
+            }
+        }
+        const indent = spaces(s)
+        const rest = s[indent..s.len]
+
+        if self.in_code {
+            if indent <= 3 && rest.starts_with(self.fence) && all_of(rest.trim(), self.fence[0], self.fence.len, false) {
+                self.in_code = false
+                return
+            }
+            var b = self.blocks.pop()!
+            if b.code.len > 0 || b.info.starts_with(" ") {
+                b.code.push("\n")
+            }
+            b.code.push(s[lo(indent, self.fence_indent)..s.len])
+            if b.code.len == 0 {
+                // An empty first line still counts, as a line break before the next.
+                b.info.push(" ")
+            }
+            self.blocks.push(b)
+            return
+        }
+
+        if is_blank(s) {
+            self.flush()
+            return
+        }
+
+        // A fenced code block.
+        if indent <= 3 && (rest.starts_with("```") || rest.starts_with("~~~")) {
+            var n = 0
+            while n < rest.len && rest[n] == rest[0] {
+                n += 1
+            }
+            const info = rest[n..rest.len].trim()
+            if rest[0] != 96 || !info.contains("`") {
+                self.lists.clear()
+                self.push(Block { kind: Code, quote: quote, info: info.copy() })
+                self.in_code = true
+                self.fence = rest[0..n].copy()
+                self.fence_indent = indent
+                return
+            }
+        }
+
+        // A setext heading's underline, under a paragraph.
+        if self.open && self.current.kind == Paragraph && self.current.quote == quote && indent <= 3 {
+            const t = rest.trim()
+            if all_of(t, 61, 1, false) || all_of(t, 45, 1, false) {
+                self.current.kind = Heading
+                self.current.level = if t[0] == 61 { 1 } else { 2 }
+                self.flush()
+                return
+            }
+        }
+
+        // An ATX heading.
+        if indent <= 3 && rest.starts_with("#") {
+            var n = 0
+            while n < rest.len && rest[n] == 35 {
+                n += 1
+            }
+            if n <= 6 && (n == rest.len || rest[n] == 32 || rest[n] == 9) {
+                var text = rest[n..rest.len].trim()
+                // A closing sequence of `#`s goes, when a space is before it.
+                var e = text.len
+                while e > 0 && text[e - 1] == 35 {
+                    e -= 1
+                }
+                if e == 0 {
+                    text = ""
+                } else if e < text.len && (text[e - 1] == 32 || text[e - 1] == 9) {
+                    text = text[0..e].trim()
+                }
+                self.lists.clear()
+                self.push(Block { kind: Heading, level: n, quote: quote, runs: inline(text) })
+                return
+            }
+        }
+
+        // A thematic break.
+        if indent <= 3 && (all_of(rest, 45, 3, true) || all_of(rest, 42, 3, true) || all_of(rest, 95, 3, true)) {
+            self.lists.clear()
+            self.push(Block { kind: Rule, quote: quote })
+            return
+        }
+
+        // A list item.
+        if const m = list_marker(rest) {
+            // Its depth: how many of the lists open are indented less.
+            while self.lists.len > 0 && self.lists[self.lists.len - 1] > indent {
+                _ = self.lists.pop()
+            }
+            if self.lists.len == 0 || self.lists[self.lists.len - 1] < indent {
+                self.lists.push(indent)
+            }
+            self.flush()
+            var content = rest[m.0..rest.len]
+            var content_at = offset + indent + m.0
+            var b = Block { kind: Item, quote: quote, depth: self.lists.len - 1, number: m.1.copy() }
+            const extra = spaces(content)
+            content = content[extra..content.len]
+            content_at += extra
+            if content.len >= 3 && content[0] == 91 && content[2] == 93 && (content[1] == 32 || content[1] == 120 || content[1] == 88) && (content.len == 3 || content[3] == 32) {
+                b.task = true
+                b.checked = content[1] != 32
+                b.task_at = content_at + 1
+                content = content[lo(4, content.len)..content.len]
+            }
+            self.current = b
+            self.raw = content.copy()
+            self.open = true
+            return
+        }
+
+        // More of the paragraph or item being read.
+        if self.open && self.current.quote == quote {
+            self.raw.push("\n")
+            self.raw.push(rest)
+            return
+        }
+
+        // A new paragraph.
+        self.flush()
+        if indent < 2 {
+            self.lists.clear()
+        }
+        self.current = Block { kind: Paragraph, quote: quote }
+        self.raw = rest.copy()
+        self.open = true
+    }
+}
+
+fn swap_block(mut b: Block): Block {
+    var out = Block {}
+    out.kind = b.kind
+    out.runs = b.runs.copy()
+    out.level = b.level
+    out.quote = b.quote
+    out.depth = b.depth
+    out.number = b.number.copy()
+    out.task = b.task
+    out.checked = b.checked
+    out.task_at = b.task_at
+    b = Block {}
+    return out
+}
+
+fn lo(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+/// `source` read as Markdown.
+pub fn document(source: str): Document {
+    var p = Parser {}
+    var start = 0
+    while true {
+        var end = start
+        while end < source.len && source[end] != 10 {
+            end += 1
+        }
+        var line_end = end
+        if line_end > start && source[line_end - 1] == 13 {
+            line_end -= 1
+        }
+        p.line(source[start..line_end], start)
+        if end >= source.len {
+            break
+        }
+        start = end + 1
+    }
+    p.flush()
+    // A code block's text keeps no mark of an empty first line.
+    for mut b in p.blocks {
+        if b.kind == Code {
+            b.info = b.info.trim().copy()
+        }
+    }
+    return Document { blocks: p.blocks }
+}
+
+// ---- Inlines.
+
+enum TokKind {
+    Plain
+    Delim
+    Code
+    Runs
+}
+
+/// A piece of a block's text, while its emphasis is worked out: text, a run of `*`, `_` or `~`
+/// that may open or close emphasis, a code span, or a link's runs. `strong`, `emphasis` and
+/// `strike` count the pairs of delimiters around it.
+struct Tok {
+    kind: TokKind = Plain
+    text: String = ""
+    ch: u8 = 0
+    count: i64 = 0
+    original: i64 = 0
+    opens: bool = false
+    closes: bool = false
+    runs: List<Run> = []
+    strong: i64 = 0
+    emphasis: i64 = 0
+    strike: i64 = 0
+}
+
+fn is_space(b: u8): bool {
+    return b == 32 || b == 9 || b == 10 || b == 13
+}
+
+fn is_punct(b: u8): bool {
+    return (b >= 33 && b <= 47) || (b >= 58 && b <= 64) || (b >= 91 && b <= 96) || (b >= 123 && b <= 126)
+}
+
+fn is_special(b: u8): bool {
+    return b == 92 || b == 10 || b == 96 || b == 42 || b == 95 || b == 126 || b == 91 || b == 33 || b == 60
+}
+
+/// Where the bracket that closes the one at `open` is, past code spans and escapes; -1 if none.
+fn closing_bracket(s: str, open: i64): i64 {
+    var depth = 0
+    var i = open
+    while i < s.len {
+        const c = s[i]
+        if c == 92 {
+            i += 2
+            continue
+        }
+        if c == 96 {
+            var n = 0
+            while i + n < s.len && s[i + n] == 96 {
+                n += 1
+            }
+            const close = code_close(s, i + n, n)
+            i = if close < 0 { i + n } else { close + n }
+            continue
+        }
+        if c == 91 {
+            depth += 1
+        } else if c == 93 {
+            depth -= 1
+            if depth == 0 {
+                return i
+            }
+        }
+        i += 1
+    }
+    return -1
+}
+
+/// Where a run of exactly `n` backticks starts, from `from`; -1 if none.
+fn code_close(s: str, from: i64, n: i64): i64 {
+    var i = from
+    while i < s.len {
+        if s[i] == 96 {
+            var m = 0
+            while i + m < s.len && s[i + m] == 96 {
+                m += 1
+            }
+            if m == n {
+                return i
+            }
+            i += m
+        } else {
+            i += 1
+        }
+    }
+    return -1
+}
+
+/// A link's destination after its text: `(url)` or `(url "title")` from `at`, which is `(`;
+/// the url and where the destination ends, or `None`.
+fn destination(s: str, at: i64): (String, i64)? {
+    if at >= s.len || s[at] != 40 {
+        return None
+    }
+    var depth = 0
+    var i = at
+    while i < s.len {
+        if s[i] == 92 {
+            i += 2
+            continue
+        }
+        if s[i] == 40 {
+            depth += 1
+        } else if s[i] == 41 {
+            depth -= 1
+            if depth == 0 {
+                var url = s[at + 1..i].trim()
+                // A title after the url, in quotes, goes.
+                if const sp = url.find(" ") {
+                    url = url[0..sp]
+                }
+                if url.starts_with("<") && url.ends_with(">") && url.len >= 2 {
+                    url = url[1..url.len - 1]
+                }
+                return Some((url.copy(), i + 1))
+            }
+        }
+        i += 1
+    }
+    return None
+}
+
+/// The inline content of a block, as runs.
+pub fn inline(s: str): List<Run> {
+    var toks = tokens(s)
+    emphasis(mut toks)
+    var out: List<Run> = []
+    for t in toks {
+        match t.kind {
+            Plain => add_run(mut out, t.text, t, false)
+            Code => add_run(mut out, t.text, t, true)
+            Delim => {
+                if t.count > 0 {
+                    var text = String.new()
+                    for _ in 0..t.count {
+                        text.push_char(t.ch as char)
+                    }
+                    add_run(mut out, text, t, false)
+                }
+            }
+            Runs => {
+                for r in t.runs {
+                    var run = r.copy()
+                    run.strong = run.strong || t.strong > 0
+                    run.emphasis = run.emphasis || t.emphasis > 0
+                    run.strike = run.strike || t.strike > 0
+                    push_run(mut out, run)
+                }
+            }
+        }
+    }
+    return out
+}
+
+fn add_run(mut out: List<Run>, text: str, t: Tok, code: bool) {
+    push_run(mut out, Run { text: text.copy(), strong: t.strong > 0, emphasis: t.emphasis > 0, strike: t.strike > 0, code: code })
+}
+
+/// Adds a run, joined to the one before it when they are set alike.
+fn push_run(mut out: List<Run>, own r: Run) {
+    if r.text.len == 0 {
+        return
+    }
+    if out.len > 0 && out[out.len - 1].same_style(r) {
+        out[out.len - 1].text.push(r.text)
+        return
+    }
+    out.push(r)
+}
+
+fn tokens(s: str): List<Tok> {
+    var toks: List<Tok> = []
+    var buf = String.new()
+    var i = 0
+    while i < s.len {
+        const c = s[i]
+        // An escaped punctuation character is itself; a backslash at a line's end breaks it.
+        if c == 92 && i + 1 < s.len && is_punct(s[i + 1]) {
+            buf.push(s[i + 1..i + 2])
+            i += 2
+            continue
+        }
+        if c == 92 && i + 1 < s.len && s[i + 1] == 10 {
+            buf.push("\n")
+            i += 2
+            continue
+        }
+        // A line break: hard after two spaces, otherwise a space.
+        if c == 10 {
+            var hard = false
+            var n = buf.len
+            while n > 0 && buf[n - 1] == 32 {
+                n -= 1
+            }
+            hard = buf.len - n >= 2
+            buf = buf[0..n].copy()
+            buf.push(if hard { "\n" } else { " " })
+            i += 1
+            while i < s.len && s[i] == 32 {
+                i += 1
+            }
+            continue
+        }
+        if c == 96 {
+            var n = 0
+            while i + n < s.len && s[i + n] == 96 {
+                n += 1
+            }
+            const close = code_close(s, i + n, n)
+            if close < 0 {
+                buf.push(s[i..i + n])
+                i += n
+                continue
+            }
+            var code = s[i + n..close].replace("\n", " ")
+            if code.len >= 2 && code[0] == 32 && code[code.len - 1] == 32 && !is_blank(code) {
+                code = code[1..code.len - 1].copy()
+            }
+            flush_text(mut toks, mut buf)
+            toks.push(Tok { kind: Code, text: code })
+            i = close + n
+            continue
+        }
+        if c == 42 || c == 95 || c == 126 {
+            var n = 0
+            while i + n < s.len && s[i + n] == c {
+                n += 1
+            }
+            const before: u8 = if i == 0 { 32 } else { s[i - 1] }
+            const after: u8 = if i + n >= s.len { 32 } else { s[i + n] }
+            const left = !is_space(after) && (!is_punct(after) || is_space(before) || is_punct(before))
+            const right = !is_space(before) && (!is_punct(before) || is_space(after) || is_punct(after))
+            var opens = left
+            var closes = right
+            if c == 95 {
+                opens = left && (!right || is_punct(before))
+                closes = right && (!left || is_punct(after))
+            }
+            flush_text(mut toks, mut buf)
+            toks.push(Tok { kind: Delim, ch: c, count: n, original: n, opens: opens, closes: closes })
+            i += n
+            continue
+        }
+        // A link, or an image, shown as its text.
+        if c == 91 || (c == 33 && i + 1 < s.len && s[i + 1] == 91) {
+            const open = if c == 33 { i + 1 } else { i }
+            const close = closing_bracket(s, open)
+            if close > 0 {
+                if const d = destination(s, close + 1) {
+                    flush_text(mut toks, mut buf)
+                    var runs = inline(s[open + 1..close])
+                    for mut r in runs {
+                        if r.link.len == 0 {
+                            r.link = d.0.copy()
+                        }
+                    }
+                    toks.push(Tok { kind: Runs, runs: runs })
+                    i = d.1
+                    continue
+                }
+            }
+            buf.push(s[i..i + 1])
+            i += 1
+            continue
+        }
+        // An autolink.
+        if c == 60 {
+            var j = i + 1
+            while j < s.len && s[j] != 62 && s[j] != 32 && s[j] != 60 {
+                j += 1
+            }
+            if j < s.len && s[j] == 62 {
+                const url = s[i + 1..j]
+                if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
+                    flush_text(mut toks, mut buf)
+                    var runs: List<Run> = []
+                    runs.push(Run { text: url.copy(), link: url.copy() })
+                    toks.push(Tok { kind: Runs, runs: runs })
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        var j = i + 1
+        while j < s.len && !is_special(s[j]) {
+            j += 1
+        }
+        buf.push(s[i..j])
+        i = j
+    }
+    flush_text(mut toks, mut buf)
+    return toks
+}
+
+fn flush_text(mut toks: List<Tok>, mut buf: String) {
+    if buf.len > 0 {
+        toks.push(Tok { kind: Plain, text: buf.copy() })
+        buf.clear()
+    }
+}
+
+/// Pairs the delimiter runs that close with the nearest before them that open, as CommonMark
+/// does: two of each for strong emphasis, one for emphasis, two tildes for strikethrough. What
+/// is left of a run that pairs with none is text.
+fn emphasis(mut toks: List<Tok>) {
+    for j in 0..toks.len {
+        if toks[j].kind != Delim || !toks[j].closes {
+            continue
+        }
+        while toks[j].count > 0 {
+            var found = -1
+            var i = j - 1
+            while i >= 0 {
+                const o = toks[i]
+                if o.kind == Delim && o.opens && o.ch == toks[j].ch && o.count > 0 {
+                    // A run that both opens and closes pairs only where the lengths, together,
+                    // are not a multiple of three, unless both are.
+                    const both = o.closes || toks[j].opens
+                    if !(both && (o.original + toks[j].original) % 3 == 0 && !(o.original % 3 == 0 && toks[j].original % 3 == 0)) {
+                        found = i
+                        break
+                    }
+                }
+                i -= 1
+            }
+            if found < 0 {
+                break
+            }
+            const ch = toks[j].ch
+            var used = if toks[found].count >= 2 && toks[j].count >= 2 { 2 } else { 1 }
+            if ch == 126 && used < 2 {
+                break
+            }
+            for k in found + 1..j {
+                if ch == 126 {
+                    toks[k].strike += 1
+                } else if used == 2 {
+                    toks[k].strong += 1
+                } else {
+                    toks[k].emphasis += 1
+                }
+                // Openers between the pair can no longer pair with anything after it.
+                if toks[k].kind == Delim {
+                    toks[k].opens = false
+                }
+            }
+            toks[found].count -= used
+            toks[j].count -= used
+        }
+    }
+}
+
+// ---- Showing a document.
+
+/// A document shown as elements: paragraphs and headings as rich text, list items with their
+/// bullets, numbers or checkboxes, quotes with a bar beside them, code blocks on a tinted box,
+/// and rules as dividers. Links are underlined in the accent colour. Ticking a task's box calls
+/// `on_task` with where its box is in `source` (`Block.task_at`), for the owner to change the
+/// text.
+pub struct Markdown implements ui.Component {
+    pub source: String
+    pub on_task: ui.Event<i64>
+
+    fn view(self): ui.View<Markdown> {
+        const doc = document(self.source)
+        return Column(gap: 10) {
+            for b in doc.blocks {
+                quoted(b.quote, block_view(b))
+            }
+        }
+    }
+}
+
+fn quoted(depth: i64, own v: ui.View<Markdown>): ui.View<Markdown> {
+    if depth <= 0 {
+        return v
+    }
+    return Row(gap: 10) {
+        Column(width: 3, background: Border, radius: 1.5)
+        quoted(depth - 1, v)
+    }
+}
+
+fn heading_size(level: i64): f64 {
+    return match level {
+        1 => 26.0
+        2 => 21.0
+        3 => 18.0
+        _ => 16.0
+    }
+}
+
+fn block_view(b: Block): ui.View<Markdown> {
+    return match b.kind {
+        Paragraph => rich(b.runs, 15, b.quote > 0)
+        Heading => RichText(size: heading_size(b.level), weight: Bold) {
+            for r in b.runs {
+                span(r)
+            }
+        }
+        Code => Column(padding: 10, background: Subtle, radius: 6) {
+            Text(b.code, style: Code)
+        }
+        Rule => Divider()
+        Item => item_view(b)
+    }
+}
+
+fn item_view(b: Block): ui.View<Markdown> {
+    const at = b.task_at
+    if b.task {
+        return Row(gap: 8, align: Start) {
+            if b.depth > 0 {
+                Column(width: (20 * b.depth - 8) as f64)
+            }
+            Checkbox(b.checked, label: plain(b.runs), on_toggle: (mut me) => me.on_task(at))
+        }
+    }
+    const marker = if b.number.len > 0 { b.number.copy() } else { "•".copy() }
+    return Row(gap: 8, align: Start) {
+        if b.depth > 0 {
+            Column(width: (20 * b.depth - 8) as f64)
+        }
+        Text(marker, color: Muted, min_width: 14)
+        rich(b.runs, 15, false)
+    }
+}
+
+fn rich(runs: [Run], size: f64, muted: bool): ui.View<Markdown> {
+    return RichText(size: size, color: if muted { Some(Muted) } else { None }, grow: 1) {
+        for r in runs {
+            span(r)
+        }
+    }
+}
+
+fn span(r: Run): ui.View<Markdown> {
+    const weight: ui.Weight? = if r.strong { Some(Bold) } else { None }
+    var color: ui.Color? = None
+    if r.link.len > 0 {
+        color = Some(Accent)
+    } else if r.code {
+        color = Some(Danger)
+    }
+    return Span(r.text, weight: weight, color: color, italic: r.emphasis, underline: r.link.len > 0, strikethrough: r.strike)
+}
+
+// ---- Tests.
+
+/// A document written back as one line a block, its runs marked: `**strong**`, `_emphasis_`,
+/// `` `code` ``, `~~strike~~` and `[text](link)`.
+fn describe(d: Document): String {
+    var out = String.new()
+    for b in d.blocks {
+        for _ in 0..b.quote {
+            out.push("> ")
+        }
+        match b.kind {
+            Paragraph => out.push("p: ")
+            Heading => out.push("h{b.level}: ")
+            Code => out.push("code {b.info}: ")
+            Rule => out.push("---")
+            Item => {
+                for _ in 0..b.depth {
+                    out.push("  ")
+                }
+                out.push(if b.number.len > 0 { b.number.copy() } else { "-".copy() })
+                out.push(" ")
+                if b.task {
+                    out.push(if b.checked { "[x] " } else { "[ ] " })
+                }
+            }
+        }
+        if b.kind == Code {
+            out.push(b.code.replace("\n", "⏎"))
+        }
+        for r in b.runs {
+            var t = r.text.replace("\n", "⏎")
+            if r.code {
+                t = "`{t}`"
+            }
+            if r.strike {
+                t = "~~{t}~~"
+            }
+            if r.emphasis {
+                t = "_{t}_"
+            }
+            if r.strong {
+                t = "**{t}**"
+            }
+            if r.link.len > 0 {
+                t = "[{t}]({r.link})"
+            }
+            out.push(t)
+        }
+        out.push("\n")
+    }
+    return out
+}
+
+test "headings, paragraphs and rules" {
+    const d = document("# Title #\n\nSome *text*\nthat wraps.  \nHard break.\n\nSetext\n---\n\n***\n####### not a heading")
+    assert describe(d) == "h1: Title\np: Some _text_ that wraps.⏎Hard break.\nh2: Setext\n---\np: ####### not a heading\n"
+}
+
+test "emphasis pairs as CommonMark pairs it" {
+    assert describe(document("**strong** and *em* and ***both***")) == "p: **strong** and _em_ and **_both_**\n"
+    assert describe(document("2 * 3 * 4 is not emphasis")) == "p: 2 * 3 * 4 is not emphasis\n"
+    assert describe(document("snake_case_name and _this_")) == "p: snake_case_name and _this_\n"
+    assert describe(document("~~gone~~ and ~one~")) == "p: ~~gone~~ and ~one~\n"
+    assert describe(document("*unclosed **strong**")) == "p: *unclosed **strong**\n"
+    assert describe(document("\\*escaped\\* `*code*`")) == "p: *escaped* `*code*`\n"
+}
+
+test "links, autolinks and images" {
+    assert describe(document("see [the **docs**](https://x.dev/a_(b)) and <https://y.dev>")) == "p: see [the ](https://x.dev/a_(b))[**docs**](https://x.dev/a_(b)) and [https://y.dev](https://y.dev)\n"
+    assert describe(document("![a cat](cat.png \"Cat\") [not a link]")) == "p: [a cat](cat.png) [not a link]\n"
+}
+
+test "lists, nested, numbered and tasks" {
+    const src = "- one\n  more of one\n- two\n  - inner\n    - deeper\n- [ ] todo\n- [x] done\n\n1. first\n2) second\n"
+    const d = document(src)
+    assert describe(d) == "- one more of one\n- two\n  - inner\n    - deeper\n- [ ] todo\n- [x] done\n1. first\n2) second\n"
+    assert src[d.blocks[4].task_at] == 32 && src[d.blocks[5].task_at] == 120
+}
+
+test "quotes and code blocks" {
+    const d = document("> quoted *text*\n> > deeper\n\n```rust\nfn main() \{\n\n    x\n\}\n```\n> ```\n> in a quote\n> ```\n")
+    assert describe(d) == "> p: quoted _text_\n> > p: deeper\ncode rust: fn main() \{⏎⏎    x⏎\}\n> code : in a quote\n"
+}
+
+struct Page implements ui.Component {
+    text: String = "# Notes\n\n- [ ] milk\n- eggs\n\n> a *quote*"
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 300, height: 300) {
+            Markdown(self.text, on_task: (mut me, at: i64) => me.tick(at))
+        }
+    }
+
+    fn tick(mut self, at: i64) {
+        var t = self.text[0..at].copy()
+        t.push(if self.text[at] == 32 { "x" } else { " " })
+        t.push(self.text[at + 1..self.text.len])
+        self.text = t
+    }
+}
+
+test "a document shown, and a task ticked through it" {
+    var t = ui.start_test(Page {})
+    const l = t.layout()
+    assert l.contains("RichText \"Notes\"") && l.contains("Checkbox \"milk\"") && l.contains("RichText \"eggs\"") && l.contains("RichText \"a quote\"")
+    t.click(role: Checkbox, label: "milk")
+    assert t.root.text.contains("- [x] milk")
+}

@@ -1,0 +1,628 @@
+//! Apple's frameworks, as Objective-C classes Uni sends messages to (SPEC.md section 14,
+//! "Objective-C classes"): what Foundation, AppKit, QuartzCore and Metal give a program that
+//! opens a window and draws in it, as `ui` does on macOS. Experimental: write
+//! `@experimental import apple`.
+//!
+//! The classes are declared with `extern objc class`, so a method is a message, sent in
+//! `unsafe`; its name is its selector's, with `_` where the selector has a colon inside it
+//! (`initWithContentRect_styleMask_backing_defer`). Metal's objects are known to Objective-C
+//! by protocols, not classes (`MTLDevice`, `MTLTexture`): they are declared as classes all the
+//! same, which sending them messages needs, and have no class object (`objc_class` traps).
+//! The C functions and the numbers of the enumerations the classes take are here too.
+//!
+//! ```uni,ignore
+//! @experimental import apple
+//!
+//! fn main() {
+//!     unsafe {
+//!         const device = apple.system_default_device() ?? return
+//!         print(apple.text(device.name()))
+//!     }
+//! }
+//! ```
+//!
+//! On other systems the module compiles, and using it traps (`apple.available()` says which).
+
+// ---- Foundation.
+
+/// The root class.
+pub extern objc class NSObject {
+    fn alloc(): NSObject
+    fn new(): NSObject
+    fn init(own self): NSObject
+    fn description(self): NSString
+    fn isEqual(self, other: NSObject?): bool
+    fn hash(self): u64
+    fn isKindOfClass(self, cls: *void): bool
+    fn respondsToSelector(self, sel: *void): bool
+}
+
+@framework("Foundation")
+pub extern objc class NSString: NSObject {
+    fn stringWithUTF8String(text: *u8): NSString
+    fn UTF8String(self): *u8
+    fn length(self): u64
+    fn lengthOfBytesUsingEncoding(self, encoding: u64): u64
+}
+
+@framework("Foundation")
+pub extern objc class NSAttributedString: NSObject {
+    fn string(self): NSString
+}
+
+@framework("Foundation")
+pub extern objc class NSDate: NSObject {
+    fn dateWithTimeIntervalSinceNow(seconds: f64): NSDate
+    fn distantFuture(): NSDate
+    fn distantPast(): NSDate
+}
+
+@framework("Foundation")
+pub extern objc class NSError: NSObject {
+    fn localizedDescription(self): NSString
+    fn code(self): i64
+}
+
+@framework("Foundation")
+pub extern objc class NSArray: NSObject {
+    fn array(): NSArray
+    fn count(self): u64
+    fn objectAtIndex(self, i: u64): NSObject
+}
+
+@framework("Foundation")
+pub extern objc class NSProcessInfo: NSObject {
+    fn processInfo(): NSProcessInfo
+    fn processName(self): NSString
+}
+
+/// UTF-8, as `lengthOfBytesUsingEncoding` takes it.
+pub const NS_UTF8_STRING_ENCODING: u64 = 4
+
+/// A string of Foundation's with `s`'s text.
+pub fn ns_string(s: str): NSString {
+    unsafe {
+        const t = s.to_c()
+        return NSString.stringWithUTF8String(t.ptr)
+    }
+}
+
+/// The text of a Foundation string.
+pub fn text(s: NSString): String {
+    unsafe {
+        const p = s.UTF8String()
+        if p == null {
+            return ""
+        }
+        const n = s.lengthOfBytesUsingEncoding(NS_UTF8_STRING_ENCODING) as i64
+        var bytes = List<u8>.with_capacity(n)
+        var i = 0
+        while i < n {
+            bytes.push(p[i])
+            i += 1
+        }
+        return String.from_utf8_lossy(bytes)
+    }
+}
+
+/// Whether this is one of Apple's systems, where the Objective-C runtime and these frameworks
+/// are.
+pub fn available(): bool {
+    unsafe {
+        return __objc<bool>(c"has:apple")
+    }
+}
+
+/// An autorelease pool, which takes the objects the frameworks autorelease until `pop`: a
+/// loop that sends messages pushes one each turn.
+pub fn push_pool(): *void {
+    unsafe {
+        return __objc<*void>(c"rt:objc_autoreleasePoolPush")
+    }
+}
+
+pub fn pop_pool(pool: *void) {
+    unsafe {
+        __objc<void>(c"rt:objc_autoreleasePoolPop", pool)
+    }
+}
+
+/// The selector named `name`, as a method that takes one (`setAction:`) wants it.
+pub fn selector(name: str): *void {
+    unsafe {
+        const t = name.to_c()
+        return __objc<*void>(c"rt:sel_registerName", t.ptr)
+    }
+}
+
+// ---- Core Graphics and Foundation's structs.
+
+pub extern struct CGPoint {
+    pub x: f64
+    pub y: f64
+}
+
+pub extern struct CGSize {
+    pub width: f64
+    pub height: f64
+}
+
+pub extern struct CGRect {
+    pub origin: CGPoint
+    pub size: CGSize
+}
+
+pub fn rect(x: f64, y: f64, width: f64, height: f64): CGRect {
+    return CGRect { origin: CGPoint { x: x, y: y }, size: CGSize { width: width, height: height } }
+}
+
+/// A range of UTF-16 code units, as Foundation's strings count them.
+pub extern struct NSRange {
+    pub location: u64
+    pub length: u64
+}
+
+/// `NSNotFound`, the location of no range.
+pub const NS_NOT_FOUND: u64 = 9223372036854775807
+
+// ---- Core Foundation's run loop: watching a file descriptor.
+
+/// Calls `callout` on the main thread's run loop, in every mode (as while a window is being
+/// resized), each time `fd` becomes readable, until the watch is released. The callout calls
+/// `enable_fd_callbacks` again to hear of the next time.
+pub fn watch_fd(fd: i64, callout: extern fn(*void, u64, *void)): *void {
+    unsafe {
+        const watch = __objc<*void>(c"rt:CFFileDescriptorCreate@CoreFoundation", null, fd as i32, false, callout, null)
+        if watch == null {
+            return null
+        }
+        enable_fd_callbacks(watch)
+        const source = __objc<*void>(c"rt:CFFileDescriptorCreateRunLoopSource@CoreFoundation", null, watch, 0 as i64)
+        const run_loop = __objc<*void>(c"rt:CFRunLoopGetMain@CoreFoundation")
+        const modes = ns_string("kCFRunLoopCommonModes")
+        __objc<void>(c"rt:CFRunLoopAddSource@CoreFoundation", run_loop, source, modes.raw())
+        __objc<void>(c"rt:CFRelease@CoreFoundation", source)
+        return watch
+    }
+}
+
+/// Asks for the next callout of a watch: Core Foundation turns them off after each.
+pub fn enable_fd_callbacks(watch: *void) {
+    unsafe {
+        // kCFFileDescriptorReadCallBack
+        __objc<void>(c"rt:CFFileDescriptorEnableCallBacks@CoreFoundation", watch, 1 as u64)
+    }
+}
+
+/// Stops a watch and releases it.
+pub fn unwatch_fd(watch: *void) {
+    unsafe {
+        __objc<void>(c"rt:CFFileDescriptorInvalidate@CoreFoundation", watch)
+        __objc<void>(c"rt:CFRelease@CoreFoundation", watch)
+    }
+}
+
+// ---- AppKit.
+
+@framework("AppKit")
+pub extern objc class NSResponder: NSObject {
+}
+
+@framework("AppKit")
+pub extern objc class NSApplication: NSResponder {
+    fn sharedApplication(): NSApplication
+    fn setActivationPolicy(self, policy: i64): bool
+    fn activateIgnoringOtherApps(self, flag: bool)
+    fn finishLaunching(self)
+    fn nextEventMatchingMask_untilDate_inMode_dequeue(self, mask: u64, date: NSDate, mode: NSString, dequeue: bool): NSEvent?
+    fn sendEvent(self, event: NSEvent)
+    fn postEvent_atStart(self, event: NSEvent, at_start: bool)
+    fn updateWindows(self)
+    fn setMainMenu(self, menu: NSMenu)
+    fn terminate(self, sender: NSObject?)
+}
+
+@framework("AppKit")
+pub extern objc class NSScreen: NSObject {
+    fn mainScreen(): NSScreen?
+    fn backingScaleFactor(self): f64
+    fn frame(self): CGRect
+}
+
+@framework("AppKit")
+pub extern objc class NSWindow: NSResponder {
+    fn alloc(): NSWindow
+    fn initWithContentRect_styleMask_backing_defer(own self, rect: CGRect, style: u64, backing: u64, deferred: bool): NSWindow
+    fn setTitle(self, title: NSString)
+    fn center(self)
+    fn makeKeyAndOrderFront(self, sender: NSObject?)
+    fn setContentView(self, view: NSView)
+    fn contentView(self): NSView?
+    fn backingScaleFactor(self): f64
+    fn setReleasedWhenClosed(self, flag: bool)
+    fn setDelegate(self, delegate: NSObject)
+    fn makeFirstResponder(self, responder: NSResponder?): bool
+    fn setAcceptsMouseMovedEvents(self, flag: bool)
+    fn isVisible(self): bool
+    fn close(self)
+    fn windowNumber(self): i64
+    fn setContentMinSize(self, size: CGSize)
+    fn performClose(self, sender: NSObject?)
+    fn convertRectToScreen(self, rect: CGRect): CGRect
+}
+
+@framework("AppKit")
+pub extern objc class NSView: NSResponder {
+    fn alloc(): NSView
+    fn initWithFrame(own self, frame: CGRect): NSView
+    fn setWantsLayer(self, flag: bool)
+    fn setLayer(self, layer: CALayer)
+    fn layer(self): CALayer?
+    fn bounds(self): CGRect
+    fn frame(self): CGRect
+    fn window(self): NSWindow?
+    fn convertPoint_fromView(self, point: CGPoint, view: NSView?): CGPoint
+    fn convertRect_toView(self, rect: CGRect, view: NSView?): CGRect
+    fn inputContext(self): NSTextInputContext?
+    fn setNeedsDisplay(self, flag: bool)
+}
+
+@framework("AppKit")
+pub extern objc class NSEvent: NSObject {
+    @selector("type")
+    fn event_type(self): u64
+    fn locationInWindow(self): CGPoint
+    fn modifierFlags(self): u64
+    fn keyCode(self): u16
+    fn characters(self): NSString?
+    fn charactersIgnoringModifiers(self): NSString?
+    fn clickCount(self): i64
+    fn buttonNumber(self): i64
+    fn scrollingDeltaX(self): f64
+    fn scrollingDeltaY(self): f64
+    fn hasPreciseScrollingDeltas(self): bool
+    fn isARepeat(self): bool
+    fn timestamp(self): f64
+    fn otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(kind: u64, location: CGPoint, flags: u64, time: f64, window: i64, context: NSObject?, subtype: i16, data1: i64, data2: i64): NSEvent
+}
+
+@framework("AppKit")
+pub extern objc class NSTextInputContext: NSObject {
+    fn handleEvent(self, event: NSEvent): bool
+    fn discardMarkedText(self)
+    fn invalidateCharacterCoordinates(self)
+}
+
+@framework("AppKit")
+pub extern objc class NSPasteboard: NSObject {
+    fn generalPasteboard(): NSPasteboard
+    fn clearContents(self): i64
+    fn setString_forType(self, text: NSString, kind: NSString): bool
+    fn stringForType(self, kind: NSString): NSString?
+}
+
+@framework("AppKit")
+pub extern objc class NSMenu: NSObject {
+    fn alloc(): NSMenu
+    fn initWithTitle(own self, title: NSString): NSMenu
+    fn addItem(self, item: NSMenuItem)
+    fn addItemWithTitle_action_keyEquivalent(self, title: NSString, action: *void, key: NSString): NSMenuItem
+}
+
+@framework("AppKit")
+pub extern objc class NSMenuItem: NSObject {
+    fn new(): NSMenuItem
+    fn setSubmenu(self, menu: NSMenu)
+    fn setTarget(self, target: NSObject)
+}
+
+/// The pasteboard's type of plain text (`NSPasteboardTypeString`).
+pub const NS_PASTEBOARD_TYPE_STRING = "public.utf8-plain-text"
+/// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
+pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
+
+/// `NSWindowStyleMask`.
+pub const NS_WINDOW_TITLED: u64 = 1
+pub const NS_WINDOW_CLOSABLE: u64 = 2
+pub const NS_WINDOW_MINIATURIZABLE: u64 = 4
+pub const NS_WINDOW_RESIZABLE: u64 = 8
+/// `NSBackingStoreBuffered`.
+pub const NS_BACKING_BUFFERED: u64 = 2
+/// `NSApplicationActivationPolicyRegular`.
+pub const NS_ACTIVATION_REGULAR: i64 = 0
+/// `NSEventMaskAny`.
+pub const NS_EVENT_MASK_ANY: u64 = 18446744073709551615
+/// `NSEventTypeApplicationDefined`.
+pub const NS_EVENT_APPLICATION_DEFINED: u64 = 15
+/// `NSEventModifierFlags`.
+pub const NS_FLAG_CAPS_LOCK: u64 = 65536
+pub const NS_FLAG_SHIFT: u64 = 131072
+pub const NS_FLAG_CONTROL: u64 = 262144
+pub const NS_FLAG_OPTION: u64 = 524288
+pub const NS_FLAG_COMMAND: u64 = 1048576
+
+// ---- QuartzCore.
+
+@framework("QuartzCore")
+pub extern objc class CALayer: NSObject {
+    fn setContentsScale(self, scale: f64)
+    fn setOpaque(self, flag: bool)
+    fn setFrame(self, frame: CGRect)
+}
+
+@framework("QuartzCore")
+pub extern objc class CAMetalLayer: CALayer {
+    fn layer(): CAMetalLayer
+    fn setDevice(self, device: MTLDevice)
+    fn setPixelFormat(self, format: u64)
+    fn setFramebufferOnly(self, flag: bool)
+    fn setDrawableSize(self, size: CGSize)
+    fn drawableSize(self): CGSize
+    fn nextDrawable(self): CAMetalDrawable?
+    fn setMaximumDrawableCount(self, n: u64)
+    fn setPresentsWithTransaction(self, flag: bool)
+    fn setAllowsNextDrawableTimeout(self, flag: bool)
+}
+
+/// A protocol's object: a drawable of a `CAMetalLayer`.
+pub extern objc class CAMetalDrawable: NSObject {
+    fn texture(self): MTLTexture
+    fn present(self)
+}
+
+// ---- Metal. Its objects but the descriptors are protocols' (see the module's comment).
+
+/// The system's default GPU, or `None` where there is none (or no Metal).
+pub fn system_default_device(): MTLDevice? {
+    unsafe {
+        if !available() {
+            return None
+        }
+        const d = __objc<*void>(c"rt:MTLCreateSystemDefaultDevice@Metal")
+        if d == null {
+            return None
+        }
+        return MTLDevice.from_owned(d)
+    }
+}
+
+pub extern objc class MTLDevice: NSObject {
+    fn name(self): NSString
+    fn newCommandQueue(self): MTLCommandQueue?
+    fn newLibraryWithSource_options_error(self, source: NSString, options: NSObject?, error: **void): MTLLibrary?
+    fn newRenderPipelineStateWithDescriptor_error(self, desc: MTLRenderPipelineDescriptor, error: **void): MTLRenderPipelineState?
+    fn newTextureWithDescriptor(self, desc: MTLTextureDescriptor): MTLTexture?
+    fn newBufferWithBytes_length_options(self, bytes: *void, length: u64, options: u64): MTLBuffer?
+    fn newBufferWithLength_options(self, length: u64, options: u64): MTLBuffer?
+    fn newSamplerStateWithDescriptor(self, desc: MTLSamplerDescriptor): MTLSamplerState?
+    fn hasUnifiedMemory(self): bool
+}
+
+pub extern objc class MTLLibrary: NSObject {
+    fn newFunctionWithName(self, name: NSString): MTLFunction?
+}
+
+pub extern objc class MTLFunction: NSObject {
+}
+
+pub extern objc class MTLCommandQueue: NSObject {
+    fn commandBuffer(self): MTLCommandBuffer
+}
+
+pub extern objc class MTLCommandBuffer: NSObject {
+    fn renderCommandEncoderWithDescriptor(self, desc: MTLRenderPassDescriptor): MTLRenderCommandEncoder
+    fn blitCommandEncoder(self): MTLBlitCommandEncoder
+    fn presentDrawable(self, drawable: CAMetalDrawable)
+    fn commit(self)
+    fn waitUntilCompleted(self)
+    fn waitUntilScheduled(self)
+    fn status(self): u64
+    fn error(self): NSError?
+}
+
+pub extern objc class MTLRenderCommandEncoder: NSObject {
+    fn setRenderPipelineState(self, state: MTLRenderPipelineState)
+    fn setVertexBuffer_offset_atIndex(self, buffer: MTLBuffer, offset: u64, index: u64)
+    fn setFragmentBuffer_offset_atIndex(self, buffer: MTLBuffer, offset: u64, index: u64)
+    fn setVertexBytes_length_atIndex(self, bytes: *void, length: u64, index: u64)
+    fn setFragmentBytes_length_atIndex(self, bytes: *void, length: u64, index: u64)
+    fn setFragmentTexture_atIndex(self, texture: MTLTexture, index: u64)
+    fn setFragmentSamplerState_atIndex(self, sampler: MTLSamplerState, index: u64)
+    fn setViewport(self, viewport: MTLViewport)
+    fn setScissorRect(self, rect: MTLScissorRect)
+    fn drawPrimitives_vertexStart_vertexCount(self, kind: u64, start: u64, count: u64)
+    fn drawPrimitives_vertexStart_vertexCount_instanceCount(self, kind: u64, start: u64, count: u64, instances: u64)
+    fn endEncoding(self)
+}
+
+pub extern objc class MTLBlitCommandEncoder: NSObject {
+    fn synchronizeResource(self, resource: NSObject)
+    fn endEncoding(self)
+}
+
+pub extern objc class MTLRenderPipelineState: NSObject {
+}
+
+pub extern objc class MTLSamplerState: NSObject {
+}
+
+pub extern objc class MTLBuffer: NSObject {
+    fn contents(self): *void
+    fn length(self): u64
+}
+
+pub extern objc class MTLTexture: NSObject {
+    fn width(self): u64
+    fn height(self): u64
+    fn pixelFormat(self): u64
+    fn replaceRegion_mipmapLevel_withBytes_bytesPerRow(self, region: MTLRegion, level: u64, bytes: *void, row_bytes: u64)
+    fn getBytes_bytesPerRow_fromRegion_mipmapLevel(self, bytes: *void, row_bytes: u64, region: MTLRegion, level: u64)
+}
+
+@framework("Metal")
+pub extern objc class MTLRenderPipelineDescriptor: NSObject {
+    fn new(): MTLRenderPipelineDescriptor
+    fn setVertexFunction(self, f: MTLFunction)
+    fn setFragmentFunction(self, f: MTLFunction)
+    fn setVertexDescriptor(self, desc: MTLVertexDescriptor)
+    fn colorAttachments(self): MTLRenderPipelineColorAttachmentDescriptorArray
+}
+
+@framework("Metal")
+pub extern objc class MTLRenderPipelineColorAttachmentDescriptorArray: NSObject {
+    fn objectAtIndexedSubscript(self, i: u64): MTLRenderPipelineColorAttachmentDescriptor
+}
+
+@framework("Metal")
+pub extern objc class MTLRenderPipelineColorAttachmentDescriptor: NSObject {
+    fn setPixelFormat(self, format: u64)
+    fn setBlendingEnabled(self, flag: bool)
+    fn setSourceRGBBlendFactor(self, f: u64)
+    fn setDestinationRGBBlendFactor(self, f: u64)
+    fn setSourceAlphaBlendFactor(self, f: u64)
+    fn setDestinationAlphaBlendFactor(self, f: u64)
+}
+
+@framework("Metal")
+pub extern objc class MTLVertexDescriptor: NSObject {
+    fn vertexDescriptor(): MTLVertexDescriptor
+    fn attributes(self): MTLVertexAttributeDescriptorArray
+    fn layouts(self): MTLVertexBufferLayoutDescriptorArray
+}
+
+@framework("Metal")
+pub extern objc class MTLVertexAttributeDescriptorArray: NSObject {
+    fn objectAtIndexedSubscript(self, i: u64): MTLVertexAttributeDescriptor
+}
+
+@framework("Metal")
+pub extern objc class MTLVertexAttributeDescriptor: NSObject {
+    fn setFormat(self, format: u64)
+    fn setOffset(self, offset: u64)
+    fn setBufferIndex(self, index: u64)
+}
+
+@framework("Metal")
+pub extern objc class MTLVertexBufferLayoutDescriptorArray: NSObject {
+    fn objectAtIndexedSubscript(self, i: u64): MTLVertexBufferLayoutDescriptor
+}
+
+@framework("Metal")
+pub extern objc class MTLVertexBufferLayoutDescriptor: NSObject {
+    fn setStride(self, stride: u64)
+    fn setStepFunction(self, f: u64)
+    fn setStepRate(self, rate: u64)
+}
+
+@framework("Metal")
+pub extern objc class MTLTextureDescriptor: NSObject {
+    fn texture2DDescriptorWithPixelFormat_width_height_mipmapped(format: u64, width: u64, height: u64, mipmapped: bool): MTLTextureDescriptor
+    fn setUsage(self, usage: u64)
+    fn setStorageMode(self, mode: u64)
+}
+
+@framework("Metal")
+pub extern objc class MTLSamplerDescriptor: NSObject {
+    fn new(): MTLSamplerDescriptor
+    fn setMinFilter(self, f: u64)
+    fn setMagFilter(self, f: u64)
+    fn setSAddressMode(self, mode: u64)
+    fn setTAddressMode(self, mode: u64)
+}
+
+@framework("Metal")
+pub extern objc class MTLRenderPassDescriptor: NSObject {
+    fn renderPassDescriptor(): MTLRenderPassDescriptor
+    fn colorAttachments(self): MTLRenderPassColorAttachmentDescriptorArray
+}
+
+@framework("Metal")
+pub extern objc class MTLRenderPassColorAttachmentDescriptorArray: NSObject {
+    fn objectAtIndexedSubscript(self, i: u64): MTLRenderPassColorAttachmentDescriptor
+}
+
+@framework("Metal")
+pub extern objc class MTLRenderPassColorAttachmentDescriptor: NSObject {
+    fn setTexture(self, texture: MTLTexture)
+    fn setLoadAction(self, action: u64)
+    fn setStoreAction(self, action: u64)
+    fn setClearColor(self, color: MTLClearColor)
+}
+
+pub extern struct MTLClearColor {
+    pub red: f64
+    pub green: f64
+    pub blue: f64
+    pub alpha: f64
+}
+
+pub extern struct MTLViewport {
+    pub origin_x: f64
+    pub origin_y: f64
+    pub width: f64
+    pub height: f64
+    pub znear: f64
+    pub zfar: f64
+}
+
+pub extern struct MTLScissorRect {
+    pub x: u64
+    pub y: u64
+    pub width: u64
+    pub height: u64
+}
+
+pub extern struct MTLOrigin {
+    pub x: u64
+    pub y: u64
+    pub z: u64
+}
+
+pub extern struct MTLSize {
+    pub width: u64
+    pub height: u64
+    pub depth: u64
+}
+
+pub extern struct MTLRegion {
+    pub origin: MTLOrigin
+    pub size: MTLSize
+}
+
+/// The region of a 2D texture from (`x`, `y`), `width` by `height`.
+pub fn region(x: i64, y: i64, width: i64, height: i64): MTLRegion {
+    return MTLRegion { origin: MTLOrigin { x: x as u64, y: y as u64, z: 0 }, size: MTLSize { width: width as u64, height: height as u64, depth: 1 } }
+}
+
+/// `MTLPixelFormat`.
+pub const MTL_PIXEL_R8_UNORM: u64 = 10
+pub const MTL_PIXEL_RGBA8_UNORM: u64 = 70
+pub const MTL_PIXEL_BGRA8_UNORM: u64 = 80
+/// `MTLVertexFormatFloat4`.
+pub const MTL_VERTEX_FLOAT4: u64 = 31
+/// `MTLVertexStepFunction`.
+pub const MTL_STEP_PER_VERTEX: u64 = 1
+pub const MTL_STEP_PER_INSTANCE: u64 = 2
+/// `MTLPrimitiveType`.
+pub const MTL_PRIMITIVE_TRIANGLE: u64 = 3
+pub const MTL_PRIMITIVE_TRIANGLE_STRIP: u64 = 4
+/// `MTLLoadAction` and `MTLStoreAction`.
+pub const MTL_LOAD_DONT_CARE: u64 = 0
+pub const MTL_LOAD_LOAD: u64 = 1
+pub const MTL_LOAD_CLEAR: u64 = 2
+pub const MTL_STORE_STORE: u64 = 1
+/// `MTLBlendFactor`.
+pub const MTL_BLEND_ONE: u64 = 1
+pub const MTL_BLEND_ONE_MINUS_SOURCE_ALPHA: u64 = 5
+/// `MTLTextureUsage`.
+pub const MTL_TEXTURE_SHADER_READ: u64 = 1
+pub const MTL_TEXTURE_RENDER_TARGET: u64 = 4
+/// `MTLStorageMode`, and as a buffer's resource option (`MTLResourceStorageModeShared` is 0).
+pub const MTL_STORAGE_SHARED: u64 = 0
+pub const MTL_STORAGE_MANAGED: u64 = 1
+pub const MTL_STORAGE_PRIVATE: u64 = 2
+/// `MTLSamplerMinMagFilterLinear` and `MTLSamplerAddressModeClampToEdge`.
+pub const MTL_FILTER_LINEAR: u64 = 1
+pub const MTL_ADDRESS_CLAMP_TO_EDGE: u64 = 0
+/// `MTLCommandBufferStatusError`.
+pub const MTL_COMMAND_BUFFER_ERROR: u64 = 5
