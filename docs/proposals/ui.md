@@ -2454,6 +2454,20 @@ replaying a recorded sidecar stream, a streamed Markdown message, a diff. *Tests
 scripts with snapshots (including Vitre's line commands and comment toggling, ported from its tests);
 terminal byte-stream snapshots; Markdown render goldens; diff property tests; large-file benchmarks
 (100,000-line file: open, scroll, type).
+*Built in part* ([docs/std/ui.md](../std/ui.md), "Editors" and "Markdown"): the rope and
+`ui.editor` (`compiler/std/ui/editor.uni`), a persistent tree of chunks counting bytes,
+characters, UTF-16 units and lines, and a buffer editing it at any number of selections, with
+undo and redo grouped by kind, anchors that follow edits, and Vitre's line commands (comment
+toggling, indent and outdent, duplicate, move and delete lines, select next); the `Editor`
+element (`compiler/std/ui/code.uni`), which shows a buffer with a gutter, lays out and draws only
+the lines in view, and takes the keys, the pointer (double and triple clicks, Option-click for
+another caret), the clipboard and an input method; and `ui.markdown`, a CommonMark-like parser of
+its own (not md4c) and a `Markdown` component whose task boxes report where they are in the
+source. The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
+tests are `test` blocks in both modules and `compiler/tests/programs/ui_code_editor.uni`. Not yet:
+soft wrap and folds, tree-sitter highlighting, `ui.term`, images other than PNG, the orbs, links
+that can be clicked, italic text (the bundled font has no italic face, and there is no
+synthetic oblique), and the 100,000-line benchmark.
 
 **U5: interop, and a macOS spike (Linux, then a Mac).**
 `extern objc class`, `objc class`, `extern block`, `uni objc-bindgen`, the main-thread rules and the
@@ -2465,6 +2479,19 @@ runner (GitHub's arm64 macOS runners, if they expose a Metal device to the virtu
 must be checked first; otherwise a self-hosted Mac mini).
 *Demo*: the counter in a real macOS window. *Tests*: interop compiler tests on both runtimes; the
 spike as a smoke test in macOS CI.
+*Built*, further than the spike, without the Linux half
+([decision 0022](../decisions/0022-objective-c-classes.md)): `extern objc class` and `objc class`
+(SPEC.md section 14), written out as Uni over one intrinsic; `std apple`, the Foundation, AppKit,
+QuartzCore and Metal classes `ui` uses; the Metal backend (`compiler/std/ui/metal.uni`), every
+pipeline of the Vulkan one from the same shaders, translated to MSL at build time
+(`gpu_msl.h`); and the platform (`compiler/std/ui/mac.uni`): `ui.run` in an AppKit window at the
+screen's scale, its own loop on `nextEventMatchingMask` waking for the effects' tasks, the mouse,
+the wheel, the keys with their modifiers, an input method through `NSTextInputClient`, and
+`NSPasteboard`. `UNI_UI_HEADLESS` keeps the headless loop on a Mac. The tests are
+`compiler/tests/objc.rs` (the programs in `compiler/tests/objc/`, run on macOS, among them a
+window driven by the events a person would cause) and six `objc_*` error tests. Not yet:
+`extern objc protocol`, `extern block`, `objc.Weak`, `uni objc-bindgen`, libobjc2 on Linux,
+`std jni`, and a macOS CI runner.
 
 **U6: Android target and toolchain (Linux).**
 The NDK toolchain in `toolchain.rs`, `uni build --app` for APKs, GameActivity, Vulkan on a real
