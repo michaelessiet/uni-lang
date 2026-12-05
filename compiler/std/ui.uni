@@ -3606,7 +3606,7 @@ fn set_up_text(mut rt: Runtime, l: text.Layout, x: f64, y: f64): Painted {
                 }
                 for g in run.glyphs {
                     const dx = (x + g.x) * scale
-                    const sprite = rt.glyphs.sprite(rt.texts.setter.fonts.get(run.font), g.id, run.size, scale, dx)
+                    const sprite = rt.glyphs.sprite(rt.texts.setter.fonts.get(run.font), g.id, run.size, scale, dx, oblique: run.oblique)
                     if const sp = sprite {
                         if sp.tile.width > 0 {
                             const whole = font.subpixel(dx).0

@@ -85,7 +85,7 @@ extern fn stdfont_parse_feature(text: *u8, len: i64, out: *CFeature): i32
 extern fn stdfont_guess(text: *u8, text_len: i64, start: i64, len: i64, script: *u32, direction: *i32)
 extern fn stdfont_shape(f: *void, text: *u8, text_len: i64, start: i64, len: i64, script: u32, direction: i32, language: *u8, language_len: i64, features: *CFeature, feature_count: i64, count: *i64, script_out: *u32, direction_out: *i32): *CGlyph
 extern fn stdfont_free(p: *void)
-extern fn stdfont_render(f: *void, glyph: u32, size: f64, dx: f64, dy: f64, color: i32, out: *CBitmap): i32
+extern fn stdfont_render(f: *void, glyph: u32, size: f64, dx: f64, dy: f64, skew: f64, color: i32, out: *CBitmap): i32
 extern fn stdfont_copy(to: *u8, from: *u8, n: i64)
 
 /// The font's C handle, closed with the last `Font` that holds it.
@@ -189,12 +189,14 @@ pub struct Font {
 
     /// Renders a glyph at `size` device pixels per em, moved right by `x` pixels (a fraction:
     /// `subpixel` gives the four positions `GlyphCache` uses) and up by `y`, unhinted and
-    /// antialiased. With `color`, a glyph with colour layers comes out in colour.
-    pub fn render(self, glyph: u32, size: f64, x: f64 = 0, y: f64 = 0, color: bool = false): Result<Bitmap> {
+    /// antialiased. With `color`, a glyph with colour layers comes out in colour. `skew` slants
+    /// its outline right, by that much across for each pixel up: `OBLIQUE` for the slant of a
+    /// face drawn italic that has none.
+    pub fn render(self, glyph: u32, size: f64, x: f64 = 0, y: f64 = 0, color: bool = false, skew: f64 = 0): Result<Bitmap> {
         var b = CBitmap {}
         var status: i32 = 0
         unsafe {
-            status = stdfont_render(self.face.ptr, glyph, size, x, y, if color { 1 } else { 0 }, &b)
+            status = stdfont_render(self.face.ptr, glyph, size, x, y, skew, if color { 1 } else { 0 }, &b)
         }
         if status == 3 {
             return error("cannot render glyph {glyph} of {self.family}: out of memory")
@@ -941,6 +943,10 @@ pub struct Atlas {
 
 // ---- The glyph cache
 
+/// The slant of an oblique drawn for italic text in a face that has no italic, as FreeType's
+/// own (about 12 degrees).
+pub const OBLIQUE = 0.2126
+
 /// Where a rendered glyph is: its tile in the coverage atlas, or for a colour glyph in the
 /// colour one, and where to draw it: its top-left corner `left` pixels right of the whole
 /// pixel the pen is on and `top` pixels above the baseline. An empty glyph, such as a space,
@@ -971,13 +977,13 @@ pub struct GlyphCache {
     placed: Map<String, Placement> = Map<String, Placement>.new()
 
     /// The sprite of a glyph drawn at `size` logical pixels per em, `scale` device pixels to
-    /// the logical one, at device position `x` (of which only the subpixel step counts); it
-    /// is rendered and packed the first time, and again if an atlas dropped it. `None` when it
-    /// cannot be rendered or packed.
-    pub fn sprite(mut self, f: Font, glyph: u32, size: f64, scale: f64, x: f64): Sprite? {
+    /// the logical one, at device position `x` (of which only the subpixel step counts),
+    /// slanted with `oblique`; it is rendered and packed the first time, and again if an atlas
+    /// dropped it. `None` when it cannot be rendered or packed.
+    pub fn sprite(mut self, f: Font, glyph: u32, size: f64, scale: f64, x: f64, oblique: bool = false): Sprite? {
         const step = subpixel(x).1
         const device = size * scale
-        const key = "{f.id}:{glyph}:{device}:{step}"
+        const key = if oblique { "{f.id}:{glyph}:{device}:{step}:o" } else { "{f.id}:{glyph}:{device}:{step}" }
         if const p = self.placed.get(key) {
             if p.empty {
                 self.hits += 1
@@ -989,7 +995,7 @@ pub struct GlyphCache {
                 return Sprite { tile: tile, left: p.left, top: p.top, color: p.color }
             }
         }
-        const bitmap = f.render(glyph, device, x: (step as f64) / (SUBPIXEL_STEPS as f64), color: f.has_color).ok()?
+        const bitmap = f.render(glyph, device, x: (step as f64) / (SUBPIXEL_STEPS as f64), color: f.has_color, skew: if oblique { OBLIQUE } else { 0.0 }).ok()?
         self.rendered += 1
         const empty = bitmap.width == 0 || bitmap.height == 0
         var tile = Tile {}

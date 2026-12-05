@@ -286,11 +286,12 @@ static uint8_t *tight(const FT_Bitmap *b, int bytes) {
 }
 
 /* Renders a glyph at `size` device pixels per em, moved right by `dx` and up by `dy` pixels
-   (fractions, for subpixel positions), unhinted and antialiased. With `color`, a glyph with
-   colour layers comes out in colour: premultiplied BGRA, 4 bytes a pixel; otherwise an alpha
-   coverage map, 1 byte a pixel. The pixels are to free with `stdfont_free`. Returns 0, or a
-   code. */
-int32_t stdfont_render(void *p, uint32_t glyph, double size, double dx, double dy, int32_t color, stdfont_bitmap *out) {
+   (fractions, for subpixel positions), unhinted and antialiased, its outline slanted right by
+   `skew` (x moves by `skew` times y above the baseline; 0 for upright). With `color`, a glyph
+   with colour layers comes out in colour: premultiplied BGRA, 4 bytes a pixel; otherwise an
+   alpha coverage map, 1 byte a pixel. Bitmap glyphs are not slanted. The pixels are to free
+   with `stdfont_free`. Returns 0, or a code. */
+int32_t stdfont_render(void *p, uint32_t glyph, double size, double dx, double dy, double skew, int32_t color, stdfont_bitmap *out) {
     stdfont_font *f = p;
     memset(out, 0, sizeof *out);
     if (!(size > 0) || size > 4096) {
@@ -300,7 +301,8 @@ int32_t stdfont_render(void *p, uint32_t glyph, double size, double dx, double d
     int32_t result = 0;
     FT_Error e = FT_Set_Char_Size(f->ft, 0, (FT_F26Dot6)lround(size * 64.0), 72, 72);
     FT_Vector delta = {(FT_Pos)lround(dx * 64.0), (FT_Pos)lround(dy * 64.0)};
-    FT_Set_Transform(f->ft, NULL, &delta);
+    FT_Matrix slant = {0x10000, (FT_Fixed)lround(skew * 65536.0), 0, 0x10000};
+    FT_Set_Transform(f->ft, skew != 0 ? &slant : NULL, &delta);
     FT_Int32 load = FT_LOAD_NO_HINTING | FT_LOAD_TARGET_NORMAL;
     if (e == 0) {
         e = FT_Load_Glyph(f->ft, glyph, color ? (load | FT_LOAD_COLOR) : (load | FT_LOAD_NO_BITMAP));

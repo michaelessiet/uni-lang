@@ -54,7 +54,7 @@ and say whether it is not a font or has no such face.
 | `f.glyph_for(c)`, `f.has_char(c)` | The glyph for a character, as `u32?`; whether there is one |
 | `f.advance(glyph, size)` | How far a glyph moves the pen before shaping |
 | `f.shape(text, size, run:)` | Shapes a run (below); also `font.shape(f, text, size, run:)` |
-| `f.render(glyph, size, x:, y:, color:)` | Renders a glyph (below) |
+| `f.render(glyph, size, x:, y:, color:, skew:)` | Renders a glyph (below) |
 
 ## Shaping
 
@@ -121,9 +121,11 @@ text, hit-testing and selections, on which `ui` sets its text.
 
 ## Rendering
 
-`f.render(glyph, size, x: 0, y: 0, color: false)` renders a glyph at `size` device pixels per
-em (logical size times the scale factor), moved right by `x` and up by `y` pixels, unhinted and
-antialiased. The `Bitmap` is `width` by `height` pixels, one byte each (coverage), or with
+`f.render(glyph, size, x: 0, y: 0, color: false, skew: 0)` renders a glyph at `size` device
+pixels per em (logical size times the scale factor), moved right by `x` and up by `y` pixels,
+unhinted and antialiased, its outline slanted right by `skew` pixels across for each pixel up
+(`font.OBLIQUE`, about 12 degrees as FreeType slants, for italic in a face without one; bitmap
+glyphs are not slanted). The `Bitmap` is `width` by `height` pixels, one byte each (coverage), or with
 `color` and a glyph with colour layers (COLR version 0), four (premultiplied blue, green, red,
 alpha). It is drawn with its top-left pixel `left` pixels right of the pen and `top` pixels
 above the baseline. `bitmap.pgm()` writes it as a plain PGM image, for tests and for looking.
@@ -149,8 +151,8 @@ did not use is taken out and the rest packed again, tallest first.
 | `atlas.take_dirty()` | The tiles written since the last call, to upload |
 | `atlas.pixels`, `width`, `height`, `generation`, `len()` | The texture; `generation` changes when the atlas grew or was packed again, and the renderer uploads all of it |
 
-`GlyphCache` puts the two together for a renderer: `cache.sprite(f, glyph, size, scale, x)`
-renders a glyph once for each font, device size and subpixel step, packs it into the coverage
+`GlyphCache` puts the two together for a renderer: `cache.sprite(f, glyph, size, scale, x,
+oblique: false)` renders a glyph once for each font, device size, subpixel step and slant, packs it into the coverage
 atlas `alpha` (512 by 512 to start) or, in colour, the atlas `color`, and gives a `Sprite`: its
 `tile`, and `left` and `top` from the whole pixel of the pen. A space has an empty tile. A glyph
 an atlas dropped is rendered again when it is next asked for.

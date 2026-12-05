@@ -2466,8 +2466,8 @@ its own (not md4c) and a `Markdown` component whose task boxes report where they
 source and whose links report where they go (through `Span(on_click:)`). The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
 tests are `test` blocks in both modules and `compiler/tests/programs/ui_code_editor.uni`. Not yet:
 folds, tree-sitter highlighting, `ui.term`, images other than PNG, the orbs, links
-reached by the keyboard, italic text (the bundled font has no italic face, and there is no
-synthetic oblique), and the 100,000-line benchmark.
+reached by the keyboard, a true italic face (the bundled font has none, so italic is drawn as
+an oblique of the upright face), and the 100,000-line benchmark.
 
 **U5: interop, and a macOS spike (Linux, then a Mac).**
 `extern objc class`, `objc class`, `extern block`, `uni objc-bindgen`, the main-thread rules and the

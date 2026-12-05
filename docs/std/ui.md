@@ -816,7 +816,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 ## Not yet
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
-write shortcuts in words, and has no italic face, so emphasis is not slanted), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
+write shortcuts in words, and has no italic face, so italic is a slanted oblique of the upright), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; icons are Lucide's alone (an icon of a program's own,
 as path data, waits for `Canvas`). A popover is placed by the element it is written in, not
