@@ -2463,10 +2463,10 @@ element (`compiler/std/ui/code.uni`), which shows a buffer with a gutter, lays o
 the lines in view, wraps long lines as an option (moving by rows), and takes the keys, the pointer (double and triple clicks, Option-click for
 another caret), the clipboard and an input method; and `ui.markdown`, a CommonMark-like parser of
 its own (not md4c) and a `Markdown` component whose task boxes report where they are in the
-source. The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
+source and whose links report where they go (through `Span(on_click:)`). The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
 tests are `test` blocks in both modules and `compiler/tests/programs/ui_code_editor.uni`. Not yet:
 folds, tree-sitter highlighting, `ui.term`, images other than PNG, the orbs, links
-that can be clicked, italic text (the bundled font has no italic face, and there is no
+reached by the keyboard, italic text (the bundled font has no italic face, and there is no
 synthetic oblique), and the 100,000-line benchmark.
 
 **U5: interop, and a macOS spike (Linux, then a Mac).**

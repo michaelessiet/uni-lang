@@ -87,7 +87,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Scroll(gap:, box)` | A column that scrolls when its content is taller than its box; see [below](#scrolling-and-lists) |
 | `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; see "Text" below |
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, box) { Span(...) }` | One paragraph in several styles |
-| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:)` | A piece of a `RichText`, in the text's style with what it changes |
+| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way |
 | `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
 | `IconButton(symbol, label:, on_click:, disabled:, size:)` | `label` is required: a screen reader says it |
@@ -350,11 +350,14 @@ breaks, and inline code, emphasis by CommonMark's rules for pairing delimiters, 
 links, images (as their text), autolinks and escapes; tables, HTML, reference links and
 indented code are paragraphs.
 
-`markdown.Markdown(source, on_task:)` is a component that shows a document: headings in four
-sizes, code on a subtle background, lists with their markers, quotes behind a bar, links in
-the accent colour, underlined. A task's box calls `on_task` with where its box is in the
-source (`Block.task_at`), so the owner can change the text, as
-[`examples/28_notes.uni`](../../examples/28_notes.uni) does.
+`markdown.Markdown(source, on_task:, on_link:)` is a component that shows a document: headings
+in four sizes, code on a subtle background, lists with their markers, quotes behind a bar, links
+in the accent colour, underlined. A task's box calls `on_task` with where its box is in the
+source (`Block.task_at`), so the owner can change the text, and a click on a link calls
+`on_link` with where it goes, for the owner to follow, as
+[`examples/28_notes.uni`](../../examples/28_notes.uni) does: a link to another note's file opens
+that note, and the system opens the others. Links are followed with the pointer; they do not
+take the focus, so the keyboard does not reach them yet.
 
 ## On macOS
 
@@ -825,4 +828,4 @@ as a function giving an optional. The renderer has no gradients, inset shadows, 
 or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
 is built again whenever it ran a handler or its parent was built, even when its props did not
 change. The editor does not
-fold or highlight syntax; Markdown's links cannot be clicked.
+fold or highlight syntax.

@@ -5,7 +5,8 @@
 // Each note is a markdown file in the folder. The left column lists them and finds them; the
 // middle edits the open one with `Editor`, a code editor over a buffer of `ui.editor` that keeps
 // each note's own undo history; the right shows the note as it reads, with `ui.markdown`, and
-// ticking a task there changes its text. Notes are saved as they are typed. Cmd-N starts one.
+// ticking a task there changes its text, and clicking a link to another note's file opens that
+// note (other links open in the browser). Notes are saved as they are typed. Cmd-N starts one.
 //
 // With no arguments it plays a short tour in a scratch folder, headless, which is what the
 // tests check.
@@ -15,6 +16,7 @@
 @experimental import ui.testing
 import fs
 import os
+import process
 
 struct Note {
     /// The file it is kept in, in the folder.
@@ -87,6 +89,8 @@ struct Notes implements ui.Component {
     @state current: i64 = 0
     @state search: String = ""
     @state saved: String = ""
+    /// A link the system is opening.
+    @state opening: String = ""
 
     fn view(self): ui.View<Notes> {
         const note = self.notes[self.current]
@@ -128,10 +132,14 @@ struct Notes implements ui.Component {
                             Effect(key: "{n.file}@{n.on_disk}", run: () => write_note(path, file, version, body), then: (mut me, w: Written) => me.wrote(w))
                         }
                     }
+                    if self.opening.len > 0 {
+                        const url = self.opening.copy()
+                        Effect(key: "open {url}", run: () => open_link(url), then: (mut me, error: String) => me.opened(error))
+                    }
                 }
                 Divider()
                 Scroll(grow: 1, width: 0, padding: 20) {
-                    markdown.Markdown(text, on_task: (mut me, at: i64) => me.tick(at))
+                    markdown.Markdown(text, on_task: (mut me, at: i64) => me.tick(at), on_link: (mut me, to: String) => me.follow(to))
                 }
             }
         }
@@ -184,6 +192,26 @@ struct Notes implements ui.Component {
         self.saved = ""
     }
 
+    /// A link clicked in the preview: one to the file of another note opens that note, and the
+    /// system opens any other.
+    fn follow(mut self, to: String) {
+        for i, n in self.notes {
+            if n.file == to {
+                self.open_note(i)
+                self.search = ""
+                return
+            }
+        }
+        self.opening = to.copy()
+    }
+
+    fn opened(mut self, error: String) {
+        self.opening = ""
+        if error.len > 0 {
+            self.saved = "cannot open the link: {error}"
+        }
+    }
+
     fn wrote(mut self, own w: Written) {
         for i, n in self.notes {
             if n.file == w.file {
@@ -215,6 +243,19 @@ struct Notes implements ui.Component {
         const mark = if b.text.byte(at) == 32 { "x" } else { " " }
         b.apply([editor.Change { start: at, end: at + 1, text: mark.copy() }], Other)
     }
+}
+
+/// Opens a link as the system does, with `xdg-open`, or `open` where there is none (macOS),
+/// and gives what went wrong, or nothing.
+async fn open_link(url: String): String {
+    var status = await process.run("xdg-open", [url])
+    if status.err() != None {
+        status = await process.run("open", [url])
+    }
+    if const e = status.err() {
+        return e.message.copy()
+    }
+    return ""
 }
 
 /// Writes a note's file on a worker thread, so that the window never waits for the disk.
@@ -293,6 +334,7 @@ fn tour(): Result<void> {
     }
     fs.create_dir(dir)?
     fs.write_text("{dir}/plans.md", "# Plans\n\nThe *week* ahead:\n\n1. Ship the **editor**\n2. Write the docs\n\n- [ ] Book the train\n- [x] Answer mail\n")?
+    fs.write_text("{dir}/trip.md", "# Trip\n\nThe 9:12 to Leeds, on Friday.\n")?
     print("notes · a markdown note taker in a window, written in Uni")
     print("Run `uni run examples/28_notes.uni FOLDER` for the window. A tour, headless:\n")
     var t = ui.testing.start(Notes.open(dir)?, width: 1100, height: 700)
@@ -321,6 +363,16 @@ fn tour(): Result<void> {
 
     t.type_text(role: TextField, label: "Search", text: "bank")
     step(mut t, "searching for \"bank\"")
+
+    // The plans link to the trip: a click on the link in the preview opens that note.
+    t.click(text: "Plans")
+    t.click(role: TextArea, label: "Note")
+    t.press("cmd-down")
+    t.enter_text("\n[The trip](trip.md) is booked.\n")
+    t.run_effects()
+    const link = t.frame_of(text: "The trip is booked.")
+    t.click_at(link.x + 10, link.y + link.height / 2)
+    step(mut t, "clicked the link to the trip")
 
     t.run_effects()
     print("── the folder ──")

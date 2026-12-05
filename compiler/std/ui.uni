@@ -614,10 +614,11 @@ pub struct View<S> {
         return View<S> { kind: RichText, style: st, key: key, children: children }
     }
 
-    /// A piece of a `RichText` in its own style: what it leaves out is the text's.
-    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false): View<S> {
+    /// A piece of a `RichText` in its own style: what it leaves out is the text's. With
+    /// `on_click`, a click on its text runs it, as on a link.
+    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, own on_click: fn(mut S)? = None): View<S> {
         const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough }
-        return View<S> { kind: Span, text: text.copy(), style: st }
+        return View<S> { kind: Span, text: text.copy(), style: st, click: on_click }
     }
 
     /// A symbol; `label` is what a screen reader says. With an empty `label` it is decoration,
@@ -1328,11 +1329,13 @@ struct Node {
     edited: i64 = -1
 }
 
-/// A piece of a `RichText`: the bytes `start` to `end` of its text, and what its `Span` gave.
+/// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
+/// its handler for clicks, if it has one.
 struct SpanSpec {
     start: i64
     end: i64
     style: Style
+    click: i64 = -1
 }
 
 struct Lower<S> {
@@ -1396,12 +1399,17 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
             return n
         }
         RichText => {
-            // Its spans become one text, each piece with its style.
-            for c in v.children {
-                if c.kind == Span {
+            // Its spans become one text, each piece with its style and its handler.
+            for i in 0..v.children.len {
+                if v.children[i].kind == Span {
                     const start = n.text.len
-                    n.text.push(c.text)
-                    n.spans.push(SpanSpec { start: start, end: n.text.len, style: c.style.copy() })
+                    n.text.push(v.children[i].text)
+                    var click = -1
+                    if v.children[i].click != None {
+                        cx.table.actions.push(take(mut v.children[i].click)!)
+                        click = cx.table.actions.len - 1
+                    }
+                    n.spans.push(SpanSpec { start: start, end: n.text.len, style: v.children[i].style.copy(), click: click })
                 }
             }
             return n
@@ -2965,6 +2973,12 @@ struct Runtime {
             MenuButton | Select => toggle_menu(mut self, n.path, n.owner)
             MenuItem => choose_item(mut self, n)
             Popover | Dialog | Slider => {}
+            RichText => {
+                const slot = span_click_at(mut self, n, x, y)
+                if slot >= 0 {
+                    self.run_action(n.owner, slot)
+                }
+            }
             _ => {
                 if n.click >= 0 {
                     self.run_action(n.owner, n.click)
@@ -3367,8 +3381,41 @@ fn takes_input(n: Node): bool {
     return match n.kind {
         TextField | TextArea | Editor | Slider | Select | MenuButton | MenuItem => true
         Popover | Dialog | Menu | Tooltip => false
+        RichText => has_span_clicks(n)
         _ => n.click >= 0
     }
+}
+
+fn has_span_clicks(n: Node): bool {
+    for sp in n.spans {
+        if sp.click >= 0 {
+            return true
+        }
+    }
+    return false
+}
+
+/// The handler of the span of a `RichText` whose text is at a point, or -1.
+fn span_click_at(mut rt: Runtime, n: Node, x: f64, y: f64): i64 {
+    if !has_span_clicks(n) {
+        return -1
+    }
+    const spec = text_spec(n, rt.texts.scale)
+    var options = spec.options.copy()
+    options.width = n.frame.width - n.style.padding_left - n.style.padding_right
+    const l = rt.texts.setter.layout_rich(spec.text, spec.spans, options)
+    const px = x - n.frame.x - n.style.padding_left
+    const py = y - n.frame.y - n.style.padding_top
+    for sp in n.spans {
+        if sp.click >= 0 {
+            for r in l.selection_rects(sp.start, sp.end) {
+                if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {
+                    return sp.click
+                }
+            }
+        }
+    }
+    return -1
 }
 
 fn hit_in(n: Node, x: f64, y: f64): String? {
