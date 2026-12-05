@@ -2,7 +2,7 @@ import {styleTags, tags as t} from "@lezer/highlight"
 
 export const uniHighlighting = styleTags({
   "if else match select while for in break continue return await defer": t.controlKeyword,
-  "fn struct enum interface type const var test extern": t.definitionKeyword,
+  "fn struct enum interface type const var test extern objc class": t.definitionKeyword,
   "import pkg c link": t.moduleKeyword,
   "pub export mut own shared weak unsafe async any implements": t.modifier,
   "as assert": t.operatorKeyword,

@@ -68,6 +68,7 @@ statement {
   FunctionDeclaration |
   ExternDeclaration |
   StructDeclaration |
+  ObjcClassDeclaration |
   EnumDeclaration |
   InterfaceDeclaration |
   TypeAlias |
@@ -151,6 +152,14 @@ StructDeclaration {
 }
 
 StructBody { braceL members<FieldDeclaration | FunctionDeclaration> braceR }
+
+// `objc class UniView: apple.NSView, NSTextInputClient { ... }`; the methods of an
+// `extern objc class` have no bodies.
+ObjcClassDeclaration {
+  modifiers? kw<"extern">? ckw<"objc"> ckw<"class"> TypeDefinition (":" type ("," type)*)? ObjcClassBody
+}
+
+ObjcClassBody { braceL members<FieldDeclaration | FunctionDeclaration | FunctionSignature> braceR }
 
 FieldDeclaration { modifiers? FieldName ":" type ("=" expression)? }
 

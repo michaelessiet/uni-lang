@@ -7,11 +7,16 @@
   (function_declaration name: (identifier) @name) @definition.method)
 (interface_body
   (function_signature name: (identifier) @name) @definition.method)
+(objc_class_body
+  (function_declaration name: (identifier) @name) @definition.method)
+(objc_class_body
+  (method_signature name: (identifier) @name) @definition.method)
 
 (extern_declaration
   (function_signature name: (identifier) @name)) @definition.function
 
 (struct_declaration name: (identifier) @name) @definition.class
+(objc_class_declaration name: (identifier) @name) @definition.class
 (enum_declaration name: (identifier) @name) @definition.class
 (interface_declaration name: (identifier) @name) @definition.interface
 (type_alias name: (identifier) @name) @definition.type

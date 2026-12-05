@@ -19,13 +19,13 @@ export const uniLanguage = LRLanguage.define({
     props: [
       uniHighlighting,
       indentNodeProp.add({
-        "Block StructBody EnumBody InterfaceBody MatchBody StructLiteralBody ImportList": braces,
+        "Block StructBody ObjcClassBody EnumBody InterfaceBody MatchBody StructLiteralBody ImportList": braces,
         "ArgList ParamList ClosureParams ParenthesizedExpression VariantFields PatternArgs TupleType TuplePattern TupleBinding": parens,
         "ListExpression ArrayType": brackets,
         "VariableDeclaration AssignStatement ExpressionStatement ReturnStatement AssertStatement DeferStatement": continued
       }),
       foldNodeProp.add({
-        "Block StructBody EnumBody InterfaceBody MatchBody StructLiteralBody ImportList ListExpression ArgList": foldInside
+        "Block StructBody ObjcClassBody EnumBody InterfaceBody MatchBody StructLiteralBody ImportList ListExpression ArgList": foldInside
       })
     ]
   }),
