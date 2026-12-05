@@ -2454,7 +2454,7 @@ replaying a recorded sidecar stream, a streamed Markdown message, a diff. *Tests
 scripts with snapshots (including Vitre's line commands and comment toggling, ported from its tests);
 terminal byte-stream snapshots; Markdown render goldens; diff property tests; large-file benchmarks
 (100,000-line file: open, scroll, type).
-*Built in part* ([docs/std/ui.md](../std/ui.md), "Editors" and "Markdown"): the rope and
+*Built in part* ([docs/std/ui.md](../std/ui.md), "Editors", "Markdown" and "Terminals"): the rope and
 `ui.editor` (`compiler/std/ui/editor.uni`), a persistent tree of chunks counting bytes,
 characters, UTF-16 units and lines, and a buffer editing it at any number of selections, with
 undo and redo grouped by kind, anchors that follow edits, and Vitre's line commands (comment
@@ -2463,9 +2463,16 @@ element (`compiler/std/ui/code.uni`), which shows a buffer with a gutter, lays o
 the lines in view, wraps long lines as an option (moving by rows), and takes the keys, the pointer (double and triple clicks, Option-click for
 another caret), the clipboard and an input method; and `ui.markdown`, a CommonMark-like parser of
 its own (not md4c) and a `Markdown` component whose task boxes report where they are in the
-source and whose links report where they go (through `Span(on_click:)`). The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
-tests are `test` blocks in both modules and `compiler/tests/programs/ui_code_editor.uni`. Not yet:
-folds, tree-sitter highlighting, `ui.term`, images other than PNG, the orbs, links
+source and whose links report where they go (through `Span(on_click:)`); and `ui.term`
+(`compiler/std/ui/term.uni`), a VT500 parser and a grid with scrollback, the alternate screen
+and the key and paste encodings of a program's modes, with the `Terminal` element
+(`compiler/std/ui/terminal.uni`), which sizes it to fit, draws its cells in Noto Sans Mono
+(box drawing and block elements as rectangles) with its cursor, sends what is typed, and
+scrolls back. The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
+tests are `test` blocks in the modules, `compiler/tests/programs/ui_code_editor.uni` and
+`ui_terminal.uni`. Not yet:
+folds, tree-sitter highlighting, images other than PNG, the orbs, selecting and copying a
+terminal's text, mouse reporting and reflow in it, links
 reached by the keyboard, a true italic face (the bundled font has none, so italic is drawn as
 an oblique of the upright face), and the 100,000-line benchmark.
 

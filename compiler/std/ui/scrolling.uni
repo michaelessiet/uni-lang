@@ -283,6 +283,9 @@ fn wheel(mut rt: Runtime, x: f64, y: f64, dy: f64) {
     if editor_wheel(mut rt, x, y, dy) {
         return
     }
+    if terminal_wheel(mut rt, x, y, dy) {
+        return
+    }
     var at = scroll_at_layers(rt, x, y) ?? return
     while true {
         if scroll_by(mut rt, at, dy) {

@@ -1,0 +1,16 @@
+fits: true, true
+sent: ls -l⏎⎋[A^C^I
+app cursor: ⎋OA
+pasted: ⎋[200~echo hi⎋[201~
+ok      a terminal fits its box, and sends what is typed and pressed
+text: $ echo red⏎red⏎$
+cursor: row 2, col 2, inside true
+ok      a terminal shows what the program writes, with its cursor
+wheel: cursor moved down true
+back at the bottom: true
+page up: true
+typed: true, x
+ok      a terminal scrolls back with the wheel and Shift Page Up
+tab: after
+ok      a terminal without on_input only shows, and Tab leaves it
+4 passed, 0 failed

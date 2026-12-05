@@ -1,4 +1,4 @@
-# `ui`, `ui.testing`, `ui.gpu`, `ui.editor` and `ui.markdown`
+# `ui`, `ui.testing`, `ui.gpu`, `ui.editor`, `ui.markdown` and `ui.term`
 
 > **Experimental.** These modules are not covered by the stability guarantee yet and may change
 > in a minor release. Importing them warns (W0003) unless the import is written
@@ -7,19 +7,20 @@
 
 User interfaces written as components, as [the proposal](../proposals/ui.md) designs them. This
 is its first four milestones, U0 to U3: the core, headless, with real text, drawn with the
-GPU, and the widgets and interaction of an application; of U4, a code editor and Markdown;
+GPU, and the widgets and interaction of an application; of U4, a code editor, Markdown and a terminal;
 and of U5, a window on macOS, drawn with Metal. A program's view is built, laid out
 with the [`layout`](layout.md) module's flexbox engine, its text set by the [`text`](text.md)
 module in real fonts, painted into a scene of draw commands, drawn by the Vulkan renderer of
 `ui.gpu` into an image (see ["The GPU renderer"](#the-gpu-renderer-uigpu)), and driven by
 scripted input on a clock the test steps under `ui.testing`, or, on a Mac, shown in a window
 (see ["On macOS"](#on-macos)). Source: [`compiler/std/ui.uni`](../../compiler/std/ui.uni) and its parts in
-[`compiler/std/ui/`](../../compiler/std/ui/) (`editing`, `code`, `scrolling`, `overlays`, `keys`,
+[`compiler/std/ui/`](../../compiler/std/ui/) (`editing`, `code`, `terminal`, `scrolling`, `overlays`, `keys`,
 `motion`, `tasks`, `themes`, `access`, `icons` and `mac`, one module), with
 [`compiler/std/ui/testing.uni`](../../compiler/std/ui/testing.uni),
 [`compiler/std/ui/gpu.uni`](../../compiler/std/ui/gpu.uni) (with `metal.uni`),
-[`compiler/std/ui/editor.uni`](../../compiler/std/ui/editor.uni) and
-[`compiler/std/ui/markdown.uni`](../../compiler/std/ui/markdown.uni).
+[`compiler/std/ui/editor.uni`](../../compiler/std/ui/editor.uni),
+[`compiler/std/ui/markdown.uni`](../../compiler/std/ui/markdown.uni) and
+[`compiler/std/ui/term.uni`](../../compiler/std/ui/term.uni).
 
 ```uni
 @experimental import ui
@@ -358,6 +359,53 @@ source (`Block.task_at`), so the owner can change the text, and a click on a lin
 [`examples/28_notes.uni`](../../examples/28_notes.uni) does: a link to another note's file opens
 that note, and the system opens the others. Links are followed with the pointer; they do not
 take the focus, so the keyboard does not reach them yet.
+
+## Terminals
+
+`ui.term` is a terminal without a PTY and without `ui`: `term.terminal(rows:, cols:,
+scrollback:)` makes a `Terminal`, and `feed(bytes)` (or `feed_str`) reads what a program writes
+as a VT500-series terminal does, with the state machine of DEC's parser that `vte` implements.
+It reads control characters, escape and CSI sequences (with `:` subparameters), OSC strings,
+and UTF-8 split anywhere across feeds, and keeps the screen they draw: a grid of `Cell`s, each
+with a character, its width (wide characters take two columns), colours (the palette's 256,
+RGB, or `DEFAULT`), attributes (`BOLD`, `DIM`, `ITALIC`, `UNDERLINE`, `BLINK`, `INVERSE`,
+`HIDDEN`, `STRIKE`) and an OSC 8 hyperlink. Lines that scroll off the top go to the scrollback,
+up to `scrollback_limit`; `line(k)` reads line `k` of the scrollback and screen together, of
+`history_len() + rows`. It keeps the alternate screen, a scroll region, tab stops, the DEC
+line-drawing characters, insert and origin modes, autowrap, the title (OSC 0 and 2), the
+cursor's shape (DECSCUSR), OSC 52's clipboard, and the `Modes` a program sets for keys, pastes
+and the mouse. What runs the program sends it `encode_key(chord)` for a key in those modes (the
+arrows as `ESC O` in application cursor mode), `paste(text)` for a paste (between bracketed
+paste marks when it asked for them), and `take_reply()`, the answers to DSR and DA.
+
+`Terminal(terminal, on_input:)` is the element that shows one:
+
+```uni
+struct Shell implements ui.Component {
+    @state tm: shared mut term.Terminal = shared mut term.terminal()
+
+    fn view(self): ui.View<Shell> {
+        return Window("Shell") {
+            Terminal(self.tm, on_input: (mut me, bytes) => me.send(bytes), grow: 1)
+        }
+    }
+}
+```
+
+- **Its size.** It asks for `rows` and `cols` (24 by 80) of text of `size` (13), and after each
+  layout resizes the terminal to as many as fit its box.
+- **Painting.** Each cell's background, then its text in Noto Sans Mono, bundled with `ui`
+  (bold in its bold face, italic as an oblique, dim at a lower alpha, inverse swapped, hidden
+  not drawn), underlines and strikes. Box drawing (U+2500 to U+257F, light, heavy and double,
+  with their joins) and block elements (U+2580 to U+259F) are drawn as rectangles, so that they
+  meet across cells; other characters come from the fallback fonts. The cursor is drawn in the
+  shape the program asked for (block, underline or bar), hollow while the terminal is not
+  focused, and not at all when the program hid it or the view is scrolled back.
+- **Input.** What is typed, pasted (Cmd-V, Ctrl-Shift-V) and pressed is given to `on_input` as
+  the bytes the program reads, and an input method's text is sent when it is committed. Without
+  `on_input`, or `disabled`, it shows output alone (a log) and Tab moves on past it.
+- **Scrollback.** The wheel, and Shift with Page Up and Page Down, scroll back through the
+  scrollback; input scrolls to the bottom again.
 
 ## On macOS
 
@@ -828,4 +876,8 @@ as a function giving an optional. The renderer has no gradients, inset shadows, 
 or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
 is built again whenever it ran a handler or its parent was built, even when its props did not
 change. The editor does not
-fold or highlight syntax.
+fold or highlight syntax. The terminal cannot select or copy its text, does not report the
+mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
+show an input method's composition; its replies (`take_reply`) are the owner's to send, and
+characters the bundled fonts lack (CJK, most symbols) are drawn as boxes. Rounded box corners
+are drawn square.

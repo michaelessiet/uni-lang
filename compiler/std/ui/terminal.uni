@@ -1,0 +1,531 @@
+// ---- Terminals (section 6.2): a `Terminal` element over a terminal of `ui.term`, which keeps
+// the screen and reads what the program writes. The element sizes the terminal to fit it,
+// draws its cells in a grid, scrolls back through its scrollback, and sends the program what
+// is typed, pasted and pressed. Its text is set in the monospace faces that come with the
+// module (Noto Sans Mono, cut down to the Latin alphabets, arrows, box drawing, block elements
+// and geometric shapes); a character they lack is taken from the window's fonts, centred in its
+// cell, and drawn smaller when it is wider than the cell. Box drawing and block elements are
+// drawn as rectangles that fill their cells, as terminals draw them, so that lines meet from
+// cell to cell whatever the font's measurements.
+
+/// The size of a terminal's text, unless it is given.
+const TERMINAL_SIZE: f64 = 13
+
+/// What each terminal element keeps besides its terminal: how many lines it is scrolled back,
+/// what the wheel turned short of a line, and what an input method is composing in it.
+struct TerminalState {
+    back: i64 = 0
+    wheel: f64 = 0
+    composing: String = ""
+}
+
+/// Where a terminal's cells are: its box inside its padding, a cell's width and height, where
+/// a row's baseline is from its top, the size of its text, and how many rows and columns fit.
+struct TerminalGeometry {
+    inner: Rect
+    cell_width: f64
+    line_height: f64
+    baseline: f64
+    size: f64
+    rows: i64
+    cols: i64
+}
+
+/// A cell's width and height for text of `size`, and where its baseline is from its top: the
+/// monospace face's advance and line, its baseline in the middle of the line made a whole
+/// number of pixels.
+fn terminal_cell(mut texts: TextSystem, size: f64): (f64, f64, f64) {
+    texts.load_mono()
+    if texts.mono.len > 0 {
+        const m = texts.mono[0]
+        const lm = m.line_metrics(size)
+        const lh = math.max(1.0, math.ceil(lm.line_height))
+        const advance = m.advance(m.glyph_for('0') ?? 0, size)
+        return (math.max(1.0, advance), lh, lm.ascent + lm.line_gap / 2 + (lh - lm.line_height) / 2)
+    }
+    const digit = texts.line("0", size, 400)
+    const line = texts.line("Ag", size, 400)
+    var baseline = line.height
+    if line.lines.len > 0 {
+        baseline = line.lines[0].baseline
+    }
+    return (math.max(1.0, digit.width), math.max(1.0, math.ceil(line.height)), baseline)
+}
+
+fn terminal_geometry(mut texts: TextSystem, n: Node): TerminalGeometry {
+    const s = n.style
+    const size = s.size ?? TERMINAL_SIZE
+    const inner = Rect { x: n.frame.x + s.padding_left, y: n.frame.y + s.padding_top, width: math.max(0.0, n.frame.width - s.padding_left - s.padding_right), height: math.max(0.0, n.frame.height - s.padding_top - s.padding_bottom) }
+    const (cw, lh, baseline) = terminal_cell(mut texts, size)
+    const rows = math.max(1.0, math.floor(inner.height / lh)) as i64
+    const cols = math.max(1.0, math.floor(inner.width / cw)) as i64
+    return TerminalGeometry { inner: inner, cell_width: cw, line_height: lh, baseline: baseline, size: size, rows: rows, cols: cols }
+}
+
+/// Each terminal in a tree sized to its box, after layout.
+fn fit_terminals(mut texts: TextSystem, n: Node) {
+    if n.kind == Terminal {
+        if const tm = n.terminal {
+            const g = terminal_geometry(mut texts, n)
+            tm.resize(g.rows, g.cols)
+        }
+    }
+    for c in n.children {
+        fit_terminals(mut texts, c)
+    }
+}
+
+fn terminal_state(rt: Runtime, n: Node): TerminalState {
+    if const st = rt.terminals.get(n.path) {
+        return st.copy()
+    }
+    return TerminalState {}
+}
+
+/// Bytes for the program, given to the element's `on_input`; the view goes back to the
+/// screen's bottom.
+fn terminal_send(mut rt: Runtime, n: Node, own s: String) {
+    if s.len == 0 || n.style.disabled {
+        return
+    }
+    var st = terminal_state(rt, n)
+    st.back = 0
+    rt.terminals[n.path.copy()] = st
+    rt.run_edit(n.owner, n.change, s)
+}
+
+/// A key in the focused terminal: Shift with Page Up or Page Down scrolls back, a paste gets
+/// the clipboard's text, and the program gets what the others send, when it is listening.
+/// Whether it took the key.
+fn terminal_key(mut rt: Runtime, n: Node, chord: str): bool {
+    const tm = n.terminal ?? return false
+    if chord == "shift-pageup" || chord == "shift-pagedown" {
+        const g = terminal_geometry(mut rt.texts, n)
+        const page = math.max(1.0, (g.rows - 1) as f64) as i64
+        terminal_scroll(mut rt, n, tm, if chord == "shift-pageup" { page } else { -page })
+        return true
+    }
+    if n.change < 0 || n.style.disabled {
+        return false
+    }
+    if chord == "cmd-v" || chord == "ctrl-shift-v" {
+        const s = rt.clipboard.read_text() ?? return true
+        terminal_send(mut rt, n, tm.paste(s))
+        return true
+    }
+    if const s = tm.encode_key(chord) {
+        terminal_send(mut rt, n, s)
+        return true
+    }
+    return false
+}
+
+/// Scrolls a terminal `lines` further back (or forward, when negative), within its
+/// scrollback. Whether it moved.
+fn terminal_scroll(mut rt: Runtime, n: Node, tm: shared mut term.Terminal, lines: i64): bool {
+    var st = terminal_state(rt, n)
+    var to = st.back + lines
+    if to > tm.history_len() {
+        to = tm.history_len()
+    }
+    if to < 0 {
+        to = 0
+    }
+    if to == st.back {
+        return false
+    }
+    st.back = to
+    rt.terminals[n.path.copy()] = st
+    return true
+}
+
+/// The wheel over a terminal scrolls through its scrollback by lines, keeping what it turned
+/// short of one for the next turn. Whether it took the turn.
+fn terminal_wheel(mut rt: Runtime, x: f64, y: f64, dy: f64): bool {
+    const n = find(rt.tree, rt.hit(x, y)) ?? return false
+    if n.kind != Terminal || dy == 0 {
+        return false
+    }
+    const tm = n.terminal ?? return false
+    const g = terminal_geometry(mut rt.texts, n)
+    var st = terminal_state(rt, n)
+    // Up is negative, and goes back.
+    if (dy < 0 && st.back >= tm.history_len()) || (dy > 0 && st.back == 0) {
+        st.wheel = 0
+        rt.terminals[n.path.copy()] = st
+        return false
+    }
+    st.wheel -= dy
+    const lines = (st.wheel / g.line_height) as i64
+    st.wheel -= lines as f64 * g.line_height
+    rt.terminals[n.path.copy()] = st
+    if lines != 0 {
+        terminal_scroll(mut rt, n, tm, lines)
+    }
+    return true
+}
+
+/// Where a terminal's cursor is drawn, in the window.
+fn terminal_caret(mut rt: Runtime, n: Node): Rect {
+    const tm = n.terminal ?? return Rect {}
+    const g = terminal_geometry(mut rt.texts, n)
+    const st = terminal_state(rt, n)
+    const row = tm.cursor.row + st.back
+    return Rect { x: snap(g.inner.x + tm.cursor.col as f64 * g.cell_width), y: g.inner.y + row as f64 * g.line_height, width: 1, height: g.line_height }
+}
+
+fn term_rgba(value: i64): Rgba {
+    return Rgba { r: ((value >> 16) & 255) as f64 / 255, g: ((value >> 8) & 255) as f64 / 255, b: (value & 255) as f64 / 255, a: 1 }
+}
+
+/// The colours a cell is drawn in, its text's and its background's (`None` for the
+/// terminal's own), with its attributes applied.
+fn cell_colors(c: term.Cell, fg: Rgba, bg: Rgba): (Rgba, Rgba?) {
+    var text = fg
+    if const v = term.color_value(c.fg) {
+        text = term_rgba(v)
+    }
+    var back: Rgba? = None
+    if const v = term.color_value(c.bg) {
+        back = term_rgba(v)
+    }
+    if (c.flags & term.INVERSE) != 0 {
+        const was = text
+        text = back ?? bg
+        back = Some(was)
+    }
+    if (c.flags & term.DIM) != 0 {
+        text.a *= 0.6
+    }
+    return (text, back)
+}
+
+fn same_rgba(a: Rgba, b: Rgba): bool {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+/// The attributes that change how a cell's text is drawn.
+const TERM_TEXT_FLAGS: i64 = term.BOLD | term.ITALIC | term.UNDERLINE | term.HIDDEN | term.STRIKE
+
+/// Draws a terminal: each row's backgrounds, then its text in runs of one colour and
+/// attributes, then the cursor.
+fn paint_terminal(mut rt: Runtime, n: Node, focused: bool, background: Rgba, mut scene: Scene) {
+    const tm = n.terminal ?? return
+    const t = rt.theme.copy()
+    const g = terminal_geometry(mut rt.texts, n)
+    var st = terminal_state(rt, n)
+    if st.back > tm.history_len() {
+        st.back = tm.history_len()
+    }
+    rt.terminals[n.path.copy()] = st.copy()
+    const fg = if n.style.disabled { t.muted } else { t.foreground }
+    const first = tm.history_len() - st.back
+    for r in 0..g.rows {
+        const y = g.inner.y + r as f64 * g.line_height
+        const line = tm.line(first + r).copy()
+        paint_terminal_row(mut rt, g, line, y, fg, background, mut scene)
+    }
+    if st.back > 0 || !tm.modes.cursor_visible || n.style.disabled {
+        return
+    }
+    const cur = tm.cursor
+    const cell = tm.screen[cur.row].cells[cur.col]
+    const wide = if cell.width == 2 { 2.0 } else { 1.0 }
+    const at = Rect { x: snap(g.inner.x + cur.col as f64 * g.cell_width), y: g.inner.y + cur.row as f64 * g.line_height, width: g.cell_width * wide, height: g.line_height }
+    const color = cell_colors(cell, fg, background).0
+    const style = tm.cursor_style
+    if style == 3 || style == 4 {
+        scene.commands.push(Quad(Rect { x: at.x, y: at.y + at.height - 2, width: at.width, height: 2 }, color, None, 0, 0))
+    } else if style == 5 || style == 6 {
+        scene.commands.push(Quad(Rect { x: at.x, y: at.y, width: 2, height: at.height }, color, None, 0, 0))
+    } else if focused {
+        // A block, with the character under it in the background's colour.
+        scene.commands.push(Quad(at, color, None, 0, 0))
+        var under = term.Line { cells: List<term.Cell>.filled(term.Cell {}, cur.col) }
+        var shown = cell
+        shown.flags = cell.flags & (term.BOLD | term.ITALIC)
+        under.cells.push(shown)
+        terminal_glyphs(mut rt, g, under, cur.col, cur.col + 1, at.y, background, shown.flags, mut scene)
+    } else {
+        scene.commands.push(Quad(at, None, color, 1, 0))
+    }
+}
+
+fn paint_terminal_row(mut rt: Runtime, g: TerminalGeometry, line: term.Line, y: f64, fg: Rgba, bg: Rgba, mut scene: Scene) {
+    const cols = math.min(g.cols as f64, line.cells.len as f64) as i64
+    // Backgrounds, a rectangle for each run of one colour.
+    var c = 0
+    while c < cols {
+        const back = cell_colors(line.cells[c], fg, bg).1
+        var e = c + 1
+        while e < cols {
+            const next = cell_colors(line.cells[e], fg, bg).1
+            if (next == None) != (back == None) {
+                break
+            }
+            if const a = next {
+                if !same_rgba(a, back!) {
+                    break
+                }
+            }
+            e += 1
+        }
+        if const fill = back {
+            const x0 = snap(g.inner.x + c as f64 * g.cell_width)
+            const x1 = snap(g.inner.x + e as f64 * g.cell_width)
+            scene.commands.push(Quad(Rect { x: x0, y: y, width: x1 - x0, height: g.line_height }, fill, None, 0, 0))
+        }
+        c = e
+    }
+    // Text, in runs of one colour and attributes.
+    c = 0
+    while c < cols {
+        const cell = line.cells[c]
+        const color = cell_colors(cell, fg, bg).0
+        const flags = cell.flags & TERM_TEXT_FLAGS
+        var e = c + 1
+        while e < cols && (line.cells[e].flags & TERM_TEXT_FLAGS) == flags && same_rgba(cell_colors(line.cells[e], fg, bg).0, color) {
+            e += 1
+        }
+        if (flags & term.HIDDEN) == 0 {
+            terminal_glyphs(mut rt, g, line, c, e, y, color, flags, mut scene)
+            const x0 = snap(g.inner.x + c as f64 * g.cell_width)
+            const x1 = snap(g.inner.x + e as f64 * g.cell_width)
+            if (flags & term.UNDERLINE) != 0 {
+                scene.commands.push(Underline(Rect { x: x0, y: snap(y + g.baseline + 2), width: x1 - x0, height: 1 }, color))
+            }
+            if (flags & term.STRIKE) != 0 {
+                scene.commands.push(Underline(Rect { x: x0, y: snap(y + g.baseline - g.size * 0.3), width: x1 - x0, height: 1 }, color))
+            }
+        }
+        c = e
+    }
+}
+
+/// The text of cells `start` to `end` of a line, each character in its cell: centred in it,
+/// and drawn smaller when it is wider than the cell.
+fn terminal_glyphs(mut rt: Runtime, g: TerminalGeometry, line: term.Line, start: i64, end: i64, y: f64, color: Rgba, flags: i64, mut scene: Scene) {
+    const scale = rt.texts.scale
+    const italic = (flags & term.ITALIC) != 0
+    const bold = (flags & term.BOLD) != 0
+    rt.texts.load_mono()
+    const mono = if rt.texts.mono.len == 0 { -1 } else if bold && rt.texts.mono.len > 1 { 1 } else { 0 }
+    const faces = rt.texts.setter.fonts.fallback(if bold { 700 } else { 400 }, italic)
+    const baseline = math.round((y + g.baseline) * scale) as i64
+    var shown: String = ""
+    var sprites: List<GlyphSprite> = []
+    var drawn = false
+    for k in start..end {
+        const cell = line.cells[k]
+        if cell.width == 0 {
+            continue
+        }
+        shown.push_char(cell.ch)
+        if cell.ch == ' ' {
+            continue
+        }
+        drawn = true
+        const at = g.inner.x + k as f64 * g.cell_width
+        const x1 = g.inner.x + (k + cell.width) as f64 * g.cell_width
+        if cell_shape(cell.ch, Rect { x: snap(at), y: snap(y), width: snap(x1) - snap(at), height: snap(y + g.line_height) - snap(y) }, color, g, mut scene) {
+            continue
+        }
+        // The monospace face, else the first of the window's fonts with the character, else
+        // the monospace face's missing glyph.
+        if mono >= 0 {
+            if const id = rt.texts.mono[mono].glyph_for(cell.ch) {
+                cell_sprite(mut rt.glyphs, rt.texts.mono[mono], id, g, at, cell.width, italic, scale, baseline, mut sprites)
+                continue
+            }
+        }
+        var face = -1
+        var glyph: u32 = 0
+        for f in faces {
+            if const id = rt.texts.setter.fonts.get(f).glyph_for(cell.ch) {
+                face = f
+                glyph = id
+                break
+            }
+        }
+        if face >= 0 {
+            cell_sprite(mut rt.glyphs, rt.texts.setter.fonts.get(face), glyph, g, at, cell.width, italic, scale, baseline, mut sprites)
+        } else if mono >= 0 {
+            cell_sprite(mut rt.glyphs, rt.texts.mono[mono], 0, g, at, cell.width, italic, scale, baseline, mut sprites)
+        }
+    }
+    if !drawn {
+        return
+    }
+    const x0 = g.inner.x + start as f64 * g.cell_width
+    const rect = Rect { x: x0, y: y, width: (end - start) as f64 * g.cell_width, height: g.line_height }
+    scene.commands.push(Glyphs(rect, y + g.baseline, color, g.size, shown, sprites, Some(g.inner)))
+}
+
+/// A glyph in a cell at `x` of `width` columns: centred in it, and drawn smaller when it is
+/// wider than the cell; slanted, when the text is italic and the face is not.
+fn cell_sprite(mut glyphs: font.GlyphCache, f: font.Font, glyph: u32, g: TerminalGeometry, x: f64, width: i64, italic: bool, scale: f64, baseline: i64, mut sprites: List<GlyphSprite>) {
+    const room = g.cell_width * width as f64
+    const advance = f.advance(glyph, g.size)
+    const size = if advance > room { g.size * room / advance } else { g.size }
+    const dx = (x + (room - math.min(advance, room)) / 2) * scale
+    if const sp = glyphs.sprite(f, glyph, size, scale, dx, oblique: italic && !f.italic) {
+        if sp.tile.width > 0 {
+            sprites.push(GlyphSprite { font: f.id, glyph: glyph, x: font.subpixel(dx).0 + sp.left, y: baseline - sp.top, tile: sp.tile, color: sp.color })
+        }
+    }
+}
+
+/// The lines of the box-drawing characters U+2500 to U+257F, four digits each: how heavy the
+/// line to the left, right, top and bottom of the cell's middle is (0 none, 1 light, 2 heavy,
+/// 3 double). Dashed lines are drawn whole; the diagonals, all zeros, come from the font.
+const BOX_LINES: [str; 8] = [
+    "1100220000110022110022000011002211002200001100220101020101020202",
+    "1001200110022002011002100120022010102010102020200111021101210112",
+    "0122022102120222101120111021101210222021201220221101210112012201",
+    "1102210212022202111021101210221011202120122022201111211112112211",
+    "1121111211222121122121121212222122122122122222221100220000110022",
+    "3300003303010103030330011003300303100130033030101030303003110133",
+    "0333301110333033330111033303331011303330331111333333010110011010",
+    "0110000000000000100000100100000120000020020000021200001221000021"
+]
+
+/// How far a line of `weight` reaches from the middle of a cell, before and after it.
+fn box_band(weight: i64, t: f64): (f64, f64) {
+    if weight == 2 {
+        return (-t, t)
+    }
+    if weight == 3 {
+        return (-2 * t, 2 * t)
+    }
+    const half = math.floor(t / 2)
+    return (-half, t - half)
+}
+
+/// The strokes of a line of `weight` (none for 0) across the middle, each with the side of the middle it
+/// is on: one, on neither (0), or two for a double line, before (-1) and after it (1).
+fn box_strokes(weight: i64, t: f64): List<(f64, f64, i64)> {
+    if weight == 3 {
+        return [(-2 * t, -t, -1), (t, 2 * t, 1)]
+    }
+    if weight == 0 {
+        return []
+    }
+    const b = box_band(weight, t)
+    return [(b.0, b.1, 0)]
+}
+
+/// How far across the middle a stroke of a line of `weight` goes, to meet the lines across
+/// its way, `before` and `after` it (up and down for a line from the left or right). A light
+/// or heavy stroke goes over both. A stroke of a double line stops at the line on its own side;
+/// with none there, it goes over the other one, closing a corner; with neither, it goes on.
+fn box_reach(stroke: i64, weight: i64, before: i64, after: i64, t: f64): (f64, f64) {
+    if stroke == 0 {
+        if before == 0 && after == 0 {
+            return box_band(weight, t)
+        }
+        const a = box_band(if before > 0 { before } else { after }, t)
+        const b = box_band(if after > 0 { after } else { before }, t)
+        return (math.min(a.0, b.0), math.max(a.1, b.1))
+    }
+    const near = if stroke < 0 { before } else { after }
+    const other = if stroke < 0 { after } else { before }
+    if near == 3 {
+        return (t, -t)
+    }
+    if near > 0 {
+        return box_band(near, t)
+    }
+    return box_band(if other > 0 { other } else { 3 }, t)
+}
+
+/// Draws a box-drawing character or a block element in its cell as rectangles. Whether it
+/// was one.
+fn cell_shape(c: char, cell: Rect, color: Rgba, g: TerminalGeometry, mut scene: Scene): bool {
+    const code = c as u32 as i64
+    if code >= 0x2580 && code <= 0x259F {
+        block_element(code, cell, color, mut scene)
+        return true
+    }
+    if code < 0x2500 || code > 0x257F {
+        return false
+    }
+    const i = code - 0x2500
+    const row = BOX_LINES[i / 16]
+    const at = (i % 16) * 4
+    const left = (row[at] - 48) as i64
+    const right = (row[at + 1] - 48) as i64
+    const up = (row[at + 2] - 48) as i64
+    const down = (row[at + 3] - 48) as i64
+    if left + right + up + down == 0 {
+        return false
+    }
+    const t = math.max(1.0, math.round(g.cell_width / 8))
+    const cx = snap(cell.x + cell.width / 2)
+    const cy = snap(cell.y + cell.height / 2)
+    const x1 = cell.x + cell.width
+    const y1 = cell.y + cell.height
+    for s in box_strokes(left, t) {
+        const end = cx + box_reach(s.2, left, up, down, t).1
+        scene.commands.push(Quad(Rect { x: cell.x, y: cy + s.0, width: end - cell.x, height: s.1 - s.0 }, color, None, 0, 0))
+    }
+    for s in box_strokes(right, t) {
+        const start = cx + box_reach(s.2, right, up, down, t).0
+        scene.commands.push(Quad(Rect { x: start, y: cy + s.0, width: x1 - start, height: s.1 - s.0 }, color, None, 0, 0))
+    }
+    for s in box_strokes(up, t) {
+        const end = cy + box_reach(s.2, up, left, right, t).1
+        scene.commands.push(Quad(Rect { x: cx + s.0, y: cell.y, width: s.1 - s.0, height: end - cell.y }, color, None, 0, 0))
+    }
+    for s in box_strokes(down, t) {
+        const start = cy + box_reach(s.2, down, left, right, t).0
+        scene.commands.push(Quad(Rect { x: cx + s.0, y: start, width: s.1 - s.0, height: y1 - start }, color, None, 0, 0))
+    }
+    return true
+}
+
+/// A block element, U+2580 to U+259F: the part of the cell it fills, or the whole cell in a
+/// shade.
+fn block_element(code: i64, cell: Rect, color: Rgba, mut scene: Scene) {
+    // Each part as a fraction of the cell: left, top, right, bottom.
+    var parts: List<(f64, f64, f64, f64)> = []
+    var shade = color
+    if code == 0x2580 {
+        parts.push((0, 0, 1, 0.5))
+    } else if code <= 0x2588 {
+        parts.push((0, 1 - (code - 0x2580) as f64 / 8, 1, 1))
+    } else if code <= 0x258F {
+        parts.push((0, 0, (0x2590 - code) as f64 / 8, 1))
+    } else if code == 0x2590 {
+        parts.push((0.5, 0, 1, 1))
+    } else if code <= 0x2593 {
+        shade.a *= (code - 0x2590) as f64 / 4
+        parts.push((0, 0, 1, 1))
+    } else if code == 0x2594 {
+        parts.push((0, 0, 1, 0.125))
+    } else if code == 0x2595 {
+        parts.push((0.875, 0, 1, 1))
+    } else {
+        // The quadrants: top left, top right, bottom left, bottom right.
+        const quads: [i64; 10] = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14]
+        const q = quads[code - 0x2596]
+        if (q & 1) != 0 {
+            parts.push((0, 0, 0.5, 0.5))
+        }
+        if (q & 2) != 0 {
+            parts.push((0.5, 0, 1, 0.5))
+        }
+        if (q & 4) != 0 {
+            parts.push((0, 0.5, 0.5, 1))
+        }
+        if (q & 8) != 0 {
+            parts.push((0.5, 0.5, 1, 1))
+        }
+    }
+    for p in parts {
+        const x0 = snap(cell.x + p.0 * cell.width)
+        const y0 = snap(cell.y + p.1 * cell.height)
+        const x1 = snap(cell.x + p.2 * cell.width)
+        const y1 = snap(cell.y + p.3 * cell.height)
+        scene.commands.push(Quad(Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, shade, None, 0, 0))
+    }
+}

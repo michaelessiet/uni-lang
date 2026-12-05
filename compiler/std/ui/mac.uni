@@ -324,6 +324,9 @@ fn editing(rt: Runtime): bool {
     if f.kind == Editor {
         return !f.style.disabled
     }
+    if f.kind == Terminal {
+        return f.change >= 0 && !f.style.disabled
+    }
     return (f.kind == TextField || f.kind == TextArea) && f.change >= 0 && !f.style.disabled
 }
 
@@ -332,6 +335,9 @@ fn caret_rect(mut rt: Runtime): Rect {
     const f = find(rt.tree, rt.focus) ?? return Rect {}
     if f.kind == Editor {
         return editor_caret(mut rt, f)
+    }
+    if f.kind == Terminal {
+        return terminal_caret(mut rt, f)
     }
     if f.kind != TextField && f.kind != TextArea {
         return Rect {}
