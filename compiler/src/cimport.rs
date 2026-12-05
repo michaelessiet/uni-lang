@@ -50,6 +50,20 @@ fn clang() -> String {
     "clang".to_string()
 }
 
+/// Clang, set to read C as the headers are read for a program: from `include_dir` and the
+/// directories `$UNI_CFLAGS` names.
+pub fn clang_command(include_dir: &Path) -> Command {
+    let mut cmd = Command::new(clang());
+    // Blocks are on, as Apple's clang has them, so that a header declaring one (`int (^)(int)`)
+    // still parses on other systems; only what uses one is out of reach.
+    cmd.args(["-x", "c", "-std=gnu11", "-w", "-fblocks"]);
+    cmd.arg(format!("-I{}", include_dir.display()));
+    if let Ok(extra) = std::env::var("UNI_CFLAGS") {
+        cmd.args(extra.split_whitespace().filter(|f| f.starts_with("-I") || f.starts_with("-D") || f.starts_with("-isystem")));
+    }
+    cmd
+}
+
 pub fn probe(headers: &[String], names: &[String], include_dir: &Path) -> Result<Probed, String> {
     let mut values: Vec<String> = names.to_vec();
     let mut types: Vec<String> = vec![];
@@ -78,15 +92,8 @@ pub fn probe(headers: &[String], names: &[String], include_dir: &Path) -> Result
             }
             src.push_str("}\n");
             std::fs::write(&file, &src).map_err(|e| format!("cannot write {}: {}", file.display(), e))?;
-            let mut cmd = Command::new(clang());
-            // Blocks are on, as Apple's clang has them, so that a header declaring one (`int (^)(int)`)
-            // still parses on other systems; only what uses one is out of reach.
-            cmd.args(["-x", "c", "-std=gnu11", "-fsyntax-only", "-w", "-ferror-limit=0", "-fblocks"]);
-            cmd.arg(format!("-I{}", include_dir.display()));
-            if let Ok(extra) = std::env::var("UNI_CFLAGS") {
-                cmd.args(extra.split_whitespace().filter(|f| f.starts_with("-I") || f.starts_with("-D") || f.starts_with("-isystem")));
-            }
-            cmd.args(["-Xclang", "-ast-dump"]);
+            let mut cmd = clang_command(include_dir);
+            cmd.args(["-fsyntax-only", "-ferror-limit=0", "-Xclang", "-ast-dump"]);
             cmd.arg(&file);
             let o = cmd.output().map_err(|e| format!("reading C headers needs clang, which could not be run: {}", e))?;
             let stderr = String::from_utf8_lossy(&o.stderr);
@@ -134,19 +141,19 @@ pub fn probe(headers: &[String], names: &[String], include_dir: &Path) -> Result
 }
 
 /// The column a dump line's node starts at: its depth in the tree.
-fn node_col(line: &str) -> usize {
+pub(crate) fn node_col(line: &str) -> usize {
     line.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(0)
 }
 
 /// The name a declaration line gives before its first quoted type: `col:33 origin 'double'`.
-fn decl_name(line: &str) -> Option<&str> {
+pub(crate) fn decl_name(line: &str) -> Option<&str> {
     let q = line.find('\'')?;
     line[..q].split_whitespace().last()
 }
 
 /// The first quoted type of a dump line, as written (the sugared form): `'CGFloat':'double'`
 /// gives `CGFloat`. Annotations that do not change the type are taken out (`plain_type`).
-fn written_type(line: &str) -> Option<String> {
+pub(crate) fn written_type(line: &str) -> Option<String> {
     let q = line.find('\'')?;
     line[q..].split('\'').nth(1).map(plain_type)
 }
@@ -425,7 +432,7 @@ pub fn fn_ptr_parts(t: &str) -> Option<Result<(String, Vec<String>), String>> {
 }
 
 /// The index of the parenthesis that closes the one at `open`.
-fn matching(t: &str, open: usize) -> Option<usize> {
+pub(crate) fn matching(t: &str, open: usize) -> Option<usize> {
     let mut depth = 0;
     for (i, ch) in t.get(open..)?.char_indices() {
         match ch {
@@ -443,7 +450,7 @@ fn matching(t: &str, open: usize) -> Option<usize> {
 }
 
 /// A C argument list without its parentheses, split at the commas outside parentheses.
-fn split_args(inner: &str) -> Vec<String> {
+pub(crate) fn split_args(inner: &str) -> Vec<String> {
     let mut depth = 0;
     let mut cur = String::new();
     let mut parts = vec![];

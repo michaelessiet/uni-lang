@@ -1,6 +1,8 @@
 //! `uni`: the Uni compiler. Uni source goes in, C comes out, and the system C compiler builds it.
 
 mod ast;
+mod builtin_doc;
+mod c_catalog;
 mod cache;
 mod check;
 mod cimport;
