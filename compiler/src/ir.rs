@@ -214,6 +214,8 @@ impl Builtin {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
+    /// `__objc<R>(c"op", args...)`: a call into the Objective-C runtime (`objc.rs`).
+    Objc,
     Print,
     Eprint,
     Panic,

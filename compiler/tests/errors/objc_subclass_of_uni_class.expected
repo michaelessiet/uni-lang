@@ -1,0 +1,5 @@
+error[E0101]: `Note` is defined in Uni, so it cannot be subclassed
+  --> compiler/tests/errors/objc_subclass_of_uni_class.uni:9:20
+   |
+ 9 | objc class Pinned: Note {
+   |                    ^^^^ the superclass is an `extern objc class`

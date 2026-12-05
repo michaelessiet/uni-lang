@@ -1,0 +1,102 @@
+// §14/objc-class §14/objc-members §23/objc_class
+// Classes defined in Uni: fields, methods the runtime calls, overriding, and the fields
+// dropped when the object is deallocated.
+
+extern objc class NSObject {
+    fn new(): NSObject
+    fn description(self): NSString
+    fn respondsToSelector(self, sel: *void): bool
+    fn conformsToProtocol(self, protocol: *void): bool
+    fn isKindOfClass(self, cls: *void): bool
+}
+
+@framework("Foundation")
+extern objc class NSString: NSObject {
+    fn stringWithUTF8String(text: *u8): NSString
+    fn UTF8String(self): *u8
+}
+
+struct Tracker {
+    name: String
+
+    fn drop(mut self) {
+        print("dropped {self.name}")
+    }
+}
+
+objc class Counter: NSObject, NSCopying {
+    count: i64 = 0
+    label: String
+    tracker: Tracker
+
+    fn bump(self, by: i64): i64 {
+        self.count += by
+        return self.count
+    }
+
+    // Overrides `NSObject`'s `description`.
+    fn description(self): NSString {
+        unsafe {
+            const t = "{self.label}={self.count}".to_c()
+            return NSString.stringWithUTF8String(t.ptr)
+        }
+    }
+
+    // Uni's alone: Objective-C cannot pass a `String`.
+    fn relabel(self, to: String) {
+        self.label = to.copy()
+    }
+
+    fn same(self, other: Counter): bool {
+        return self.object().raw() == other.raw()
+    }
+}
+
+fn text(s: NSString): String {
+    unsafe {
+        const p = s.UTF8String()
+        var out: String = ""
+        var i = 0
+        while p[i] != 0 {
+            out.push("{p[i] as char}")
+            i += 1
+        }
+        return out
+    }
+}
+
+fn counter() {
+    unsafe {
+        const c = Counter.new(label: "clicks", tracker: Tracker { name: "c" })
+        print(c.bump(2))
+        print(c.bump(3))
+        c.relabel("taps")
+        // Sent as Objective-C would, through the superclass's declaration.
+        print(text(c.as_NSObject().description()))
+        print(text(NSString.from_raw(__objc<*void>(c"send:description", c.raw()))))
+        print(__objc<i64>(c"send:bump:", c.raw(), 10 as i64))
+        print(c.as_NSObject().respondsToSelector(__objc<*void>(c"sel:bump:")))
+        print(c.as_NSObject().respondsToSelector(__objc<*void>(c"sel:relabel:")))
+        print(c.as_NSObject().conformsToProtocol(__objc<*void>(c"rt:objc_getProtocol", c"NSCopying")))
+        print(c.same(c.copy()))
+        const name = __objc<*u8>(c"rt:class_getName", Counter.objc_class())
+        var n: String = ""
+        var i = 0
+        while name[i] != 0 {
+            n.push("{name[i] as char}")
+            i += 1
+        }
+        print(n)
+        print("leaving")
+    }
+}
+
+fn main() {
+    unsafe {
+        counter()
+        const c = Counter.new(label: "again", tracker: Tracker { name: "d" })
+        print(c.as_NSObject().isKindOfClass(Counter.objc_class()))
+        print(c.as_NSObject().isKindOfClass(NSObject.objc_class()))
+    }
+    print("done")
+}

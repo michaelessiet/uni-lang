@@ -1,0 +1,5 @@
+error[E0605]: an Objective-C method cannot take `String`
+   --> compiler/tests/errors/objc_method_param_type.uni:14:25
+    |
+ 14 |     fn rename(self, to: String) {}
+    |                         ^^^^^^ a method with `@selector` is called by Objective-C

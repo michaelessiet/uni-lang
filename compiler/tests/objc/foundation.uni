@@ -1,0 +1,91 @@
+// §14/objc-extern-class §14/objc-selector §14/objc-methods §14/objc-members
+// Foundation's strings and arrays, sent messages through the runtime.
+
+extern objc class NSObject {
+    fn alloc(): NSObject
+    fn new(): NSObject
+    fn init(own self): NSObject
+    fn hash(self): u64
+    fn description(self): NSString
+    fn isEqual(self, other: NSObject?): bool
+    fn retainCount(self): u64
+}
+
+@framework("Foundation")
+extern objc class NSString: NSObject {
+    fn stringWithUTF8String(text: *u8): NSString
+    fn UTF8String(self): *u8
+    fn length(self): u64
+    @selector("stringByAppendingString:")
+    fn append(self, other: NSString): NSString
+    fn hasPrefix(self, prefix: NSString): bool
+    // Two parameters: the name's parts are the selector's.
+    fn stringByReplacingOccurrencesOfString_withString(self, target: NSString, with: NSString): NSString
+}
+
+@framework("Foundation")
+extern objc class NSMutableArray: NSObject {
+    fn array(): NSMutableArray
+    fn addObject(self, o: NSObject)
+    fn count(self): u64
+    fn firstObject(self): NSObject?
+    fn objectAtIndex(self, i: u64): NSObject
+}
+
+fn ns(s: String): NSString {
+    unsafe {
+        const t = s.to_c()
+        return NSString.stringWithUTF8String(t.ptr)
+    }
+}
+
+fn text(s: NSString): String {
+    unsafe {
+        const p = s.UTF8String()
+        var bytes: List<u8> = []
+        var i = 0
+        while p[i] != 0 {
+            bytes.push(p[i])
+            i += 1
+        }
+        return String.from_utf8(bytes) ?? "?"
+    }
+}
+
+fn compare(o: NSObject) {
+    unsafe {
+        const o2 = o.copy()
+        print(o.retainCount())
+        print(o.isEqual(Some(o2)))
+    }
+}
+
+fn main() {
+    unsafe {
+        const a = ns("hello")
+        const b = a.append(ns(", wörld"))
+        print(text(b))
+        print(b.length())
+        print(b.hasPrefix(ns("hell")))
+        print(text(b.stringByReplacingOccurrencesOfString_withString(ns("l"), ns("L"))))
+
+        // `new` gives the caller its reference; `copy` retains, `drop` releases.
+        const o = NSObject.new()
+        print(o.retainCount())
+        compare(o)
+        print(o.retainCount())
+        print(o.isEqual(None))
+        print(NSObject.objc_class() != null)
+
+        const arr = NSMutableArray.array()
+        print(arr.firstObject().is_none())
+        arr.addObject(b.as_NSObject())
+        arr.addObject(o)
+        print(arr.count())
+        print(arr.firstObject().is_some())
+        // Inherited from `NSObject`, declared in the same module.
+        print(text(arr.objectAtIndex(0).description()))
+        print(text(ns("x").description()))
+        print(NSString.from_raw(b.raw()).length())
+    }
+}

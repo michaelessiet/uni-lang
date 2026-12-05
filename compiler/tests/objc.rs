@@ -1,0 +1,50 @@
+//! Objective-C classes (SPEC.md section 14): the programs in `compiler/tests/objc/` run on
+//! macOS and print their `.out`. Elsewhere they still build, and the first message traps.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
+}
+
+fn uni(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_uni"))
+        .args(args)
+        .current_dir(root())
+        .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+        .output()
+        .expect("run uni")
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).to_string()
+}
+
+fn programs() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root().join("compiler/tests/objc"))
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".uni").map(String::from))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn objc_programs() {
+    let mut failures = vec![];
+    for name in programs() {
+        let src = format!("compiler/tests/objc/{}.uni", name);
+        let out = uni(&["run", &src]);
+        if cfg!(target_os = "macos") {
+            let want = std::fs::read_to_string(root().join(format!("compiler/tests/objc/{}.out", name))).unwrap();
+            if text(&out.stdout) != want || !out.status.success() {
+                failures.push(format!("{}:\n--- got\n{}{}--- want\n{}", name, text(&out.stdout), text(&out.stderr), want));
+            }
+        } else if !text(&out.stderr).contains("the Objective-C runtime is only on Apple's systems") {
+            // §14/objc-other-systems
+            failures.push(format!("{}: no trap:\n{}{}", name, text(&out.stdout), text(&out.stderr)));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}

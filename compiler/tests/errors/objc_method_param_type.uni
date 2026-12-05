@@ -1,0 +1,17 @@
+extern objc class NSObject {
+    fn alloc(): NSObject
+}
+
+objc class Note: NSObject {
+    title: String
+
+    // Uni's alone: Objective-C cannot pass a `String`.
+    fn retitle(mut self, to: String) {
+        self.title = to
+    }
+
+    @selector("rename:")
+    fn rename(self, to: String) {}
+}
+
+fn main() {}

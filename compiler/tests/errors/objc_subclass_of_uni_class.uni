@@ -1,0 +1,13 @@
+extern objc class NSObject {
+    fn new(): NSObject
+}
+
+objc class Note: NSObject {
+    title: String
+}
+
+objc class Pinned: Note {
+    order: i64
+}
+
+fn main() {}

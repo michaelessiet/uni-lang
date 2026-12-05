@@ -1,0 +1,5 @@
+error[E0605]: the `extern objc class` `NSObject` cannot have fields
+  --> compiler/tests/errors/objc_extern_class_fields.uni:2:5
+   |
+ 2 |     retain_count: i64
+   |     ^^^^^^^^^^^^ the runtime holds its state; declare its methods

@@ -1,0 +1,6 @@
+extern objc class NSObject {
+    retain_count: i64
+    fn alloc(): NSObject
+}
+
+fn main() {}

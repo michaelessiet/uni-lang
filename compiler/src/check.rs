@@ -3165,8 +3165,12 @@ impl<'a> Checker<'a> {
     fn check_naming(&mut self) {
         let mut todo: Vec<(String, String, String, Span, Vec<Span>, String)> = vec![];
         let get = |c: &Self, s: Sym| c.refs.get(&s).cloned().unwrap_or_default();
+        // What `objc.rs` writes, and the methods of Objective-C classes, which are named as
+        // Objective-C names them (`keyDown`, `hasMarkedText`).
+        let generated = |c: &Self, at: Span| !c.generated_files.is_empty() && c.generated_files.contains(&c.src.file_index(at.lo));
+        let objc_method = |c: &Self, owner: &Option<Ty>| matches!(owner, Some(Ty::Struct(id)) if c.structs[*id].name.starts_with("ObjcFields_"));
         for (i, f) in self.fns.iter().enumerate() {
-            if f.test_name.is_some() {
+            if f.test_name.is_some() || generated(self, f.span) || objc_method(self, &f.owner) {
                 continue;
             }
             if !is_snake(&f.name) {
@@ -3184,6 +3188,9 @@ impl<'a> Checker<'a> {
             }
         }
         for (i, s) in self.structs.iter().enumerate() {
+            if generated(self, s.span) {
+                continue;
+            }
             if !is_pascal(&s.name) {
                 todo.push(("type".into(), "PascalCase".into(), s.name.clone(), s.span, get(self, Sym::Struct(i)), to_pascal(&s.name)));
             }
@@ -7594,6 +7601,46 @@ impl<'a> Checker<'a> {
         ));
     }
 
+    /// `__objc<R>(c"op", args...)`: a call into the Objective-C runtime, as the classes
+    /// `objc.rs` writes make it (`send:SELECTOR`, `super:CLASS/SELECTOR`, `class:NAME`,
+    /// `sel:SELECTOR`, `fields:CLASS`, `set_fields:CLASS`, `rt:FUNCTION`). It takes and
+    /// returns what a C function does, and needs `unsafe`.
+    fn objc_intrinsic(&mut self, targs: &[ast::TypeExpr], args: &[ast::Arg], span: Span) -> ir::Expr {
+        if targs.len() != 1 {
+            self.err(Diagnostic::new("E0115", format!("`__objc` takes 1 type argument, found {}", targs.len()), span, "as in `__objc<*void>(c\"send:init\", object)`"));
+            return ir::Expr::poison(span);
+        }
+        let ret = self.resolve_type(&targs[0]);
+        self.need_unsafe("calling the Objective-C runtime", span);
+        let Some(first) = args.first() else {
+            self.err(Diagnostic::new("E0115", "`__objc` needs an operation", span, "as in `__objc<*void>(c\"send:init\", object)`"));
+            return ir::Expr::poison(span);
+        };
+        let ast::ExprKind::CStr(op) = &first.value.kind else {
+            self.err(Diagnostic::new("E0115", "the operation of `__objc` is a `c\"...\"` literal", first.value.span, "as in `c\"send:init\"`"));
+            return ir::Expr::poison(span);
+        };
+        let known = ["send:", "super:", "class:", "sel:", "fields:", "set_fields:", "rt:", "loop:turn", "loop:fd", "has:apple"];
+        if !known.iter().any(|k| op.starts_with(k)) {
+            self.err(Diagnostic::new("E0115", format!("`{}` is not an operation of `__objc`", op), first.value.span, "send:, super:, class:, sel:, fields:, set_fields:, rt:, loop:turn, loop:fd or has:apple"));
+        }
+        // A host's event loop turns the program's: the runtime that has it comes along.
+        if op.starts_with("loop:") {
+            self.uses_async = true;
+        }
+        self.c_type_check(&ret, targs[0].span(), "`__objc`", "return");
+        let mut out = vec![ir::Arg { expr: self.mk(K::CStr(op.clone()), Ty::Ptr(Box::new(Ty::Int(IntKind::U8))), first.value.span), mode: ParamMode::Read }];
+        for a in &args[1..] {
+            let v = self.expr(&a.value, None);
+            let v = self.unbox(v);
+            if !v.ty.is_poison() {
+                self.c_type_check(&v.ty, a.value.span, "`__objc`", "take");
+            }
+            out.push(ir::Arg { expr: v, mode: ParamMode::Read });
+        }
+        self.mk(K::Builtin(Builtin::Objc, out), ret, span)
+    }
+
     /// Reports E0601 unless the code is inside `unsafe`.
     fn need_unsafe(&mut self, what: &str, span: Span) -> bool {
         if self.cur.unsafe_ok {
@@ -8985,6 +9032,7 @@ impl<'a> Checker<'a> {
                 }
                 self.method_call(base, name, args, span, exp, targs)
             }
+            ast::ExprKind::TypePath { name, args: targs } if name.name == "__objc" => self.objc_intrinsic(targs, args, span),
             ast::ExprKind::TypePath { name, args: targs } if matches!(name.name.as_str(), "alloc" | "size_of") && !matches!(self.globals.get(&name.name), Some(Sym::Fn(_))) => {
                 if targs.len() != 1 {
                     self.err(Diagnostic::new("E0115", format!("`{}` takes 1 type argument, found {}", name.name, targs.len()), callee.span, "wrong number of type arguments"));
