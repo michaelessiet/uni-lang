@@ -1,6 +1,7 @@
 [
   (function_declaration)
   (struct_declaration)
+  (objc_class_declaration)
   (enum_declaration)
   (interface_declaration)
   (test_declaration)

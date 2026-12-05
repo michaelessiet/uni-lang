@@ -539,6 +539,14 @@ impl<'a> Parser<'a> {
                 let ty = self.ty()?;
                 Ok(Item::Alias(AliasDecl { attrs, name, generics, ty, doc: None }))
             }
+            Tok::Extern if matches!(self.peek_at(1), Tok::Ident(n) if n == "objc") && matches!(self.peek_at(2), Tok::Ident(n) if n == "class") => {
+                let lo = self.advance().span;
+                Ok(Item::Struct(StructDecl { attrs, ..self.objc_class(lo, true)? }))
+            }
+            Tok::Ident(n) if n == "objc" && matches!(self.peek_at(1), Tok::Ident(n) if n == "class") => {
+                let lo = self.span();
+                Ok(Item::Struct(StructDecl { attrs, ..self.objc_class(lo, false)? }))
+            }
             Tok::Extern if self.peek_at(1) == &Tok::Struct => {
                 self.advance();
                 Ok(Item::Struct(StructDecl { attrs, is_extern: true, ..self.struct_decl()? }))
@@ -666,11 +674,35 @@ impl<'a> Parser<'a> {
         Ok(Field { name, ty, default, public: false, doc: None, attrs: vec![] })
     }
 
+    /// `objc class Name: Super, Protocol { ... }`, after `extern` if there is one: a struct
+    /// whose methods of an `extern` class have no bodies.
+    fn objc_class(&mut self, lo: Span, is_extern: bool) -> PResult<StructDecl> {
+        self.advance(); // objc
+        self.advance(); // class
+        let name = self.ident()?;
+        let span = lo.to(name.span);
+        let mut supers = vec![];
+        if self.eat(&Tok::Colon) {
+            supers.push(self.ty()?);
+            while self.eat(&Tok::Comma) {
+                supers.push(self.ty()?);
+            }
+        }
+        let mut s = self.struct_members(name, vec![], vec![], is_extern)?;
+        s.objc = Some(ObjcClass { supers, is_extern, span });
+        Ok(s)
+    }
+
     fn struct_decl(&mut self) -> PResult<StructDecl> {
         self.expect(Tok::Struct)?;
         let name = self.ident()?;
         let generics = self.generics()?;
         let implements = self.implements()?;
+        self.struct_members(name, generics, implements, false)
+    }
+
+    /// The braces of a struct; with `signatures`, methods are declared without bodies.
+    fn struct_members(&mut self, name: Ident, generics: Vec<Generic>, implements: Vec<TypeExpr>, signatures: bool) -> PResult<StructDecl> {
         self.expect(Tok::LBrace)?;
         let mut fields = vec![];
         let mut methods = vec![];
@@ -689,7 +721,7 @@ impl<'a> Parser<'a> {
                     let public = self.eat(&Tok::Pub);
                     let attrs = if public && attrs.is_empty() { self.attrs()? } else { attrs };
                     self.member_fn = true;
-                    let mut f = self.fn_decl(attrs)?;
+                    let mut f = self.fn_decl_body(attrs, !signatures)?;
                     f.public = public;
                     f.doc = doc.clone();
                     methods.push(f);
@@ -720,7 +752,7 @@ impl<'a> Parser<'a> {
                 Err(d) => return Err(d),
             }
         }
-        Ok(StructDecl { attrs: vec![], name, generics, implements, fields, methods, doc: None, is_extern: false })
+        Ok(StructDecl { attrs: vec![], name, generics, implements, fields, methods, doc: None, is_extern: false, objc: None })
     }
 
     fn enum_decl(&mut self) -> PResult<EnumDecl> {

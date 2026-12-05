@@ -1,0 +1,5 @@
+error[E0115]: `init` is an `init` method, which takes its receiver
+  --> compiler/tests/errors/objc_init_takes_own_self.uni:3:8
+   |
+ 3 |     fn init(self): NSObject
+   |        ^^^^ write `own self`

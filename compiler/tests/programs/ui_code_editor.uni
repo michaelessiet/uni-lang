@@ -1,0 +1,86 @@
+// uni: test
+// ui: a code editor. An Editor over a buffer of ui.editor: typing at the caret and at several
+// carets, line commands, undo, the owner told of each edit, and scrolling to the caret and with
+// the wheel.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.testing
+
+struct Code implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("fn main() \{\n    one\n\}")
+    @state edits: i64 = 0
+
+    fn view(self): ui.View<Code> {
+        return Window("Code", width: 400, height: 200) {
+            Editor(self.buf, on_change: (mut me) => me.edits += 1, label: "code", grow: 1)
+        }
+    }
+}
+
+fn shown(s: str): String {
+    return s.replace("\n", "⏎")
+}
+
+test "an editor edits its buffer, with several carets and line commands" {
+    var t = ui.testing.start(Code {})
+    t.click(role: TextArea, label: "code")
+    assert t.focused_label() == "code"
+    t.press("cmd-up")
+    t.press("down")
+    t.press("cmd-right")
+    t.enter_text(" two")
+    t.press("enter")
+    t.enter_text("three")
+    print("typed: {shown(t.root.buf.to_string())}, {t.root.edits} edits")
+    t.press("cmd-/")
+    print("commented: {shown(t.root.buf.to_string())}")
+    t.press("cmd-z")
+    t.press("alt-up")
+    print("moved up: {shown(t.root.buf.to_string())}")
+    // A caret added below, and both typing.
+    t.press("cmd-alt-down")
+    t.enter_text("!")
+    print("two carets: {shown(t.root.buf.to_string())}")
+    t.press("escape")
+    assert t.root.buf.selections.len == 1
+    t.press("cmd-shift-k")
+    print("line deleted: {shown(t.root.buf.to_string())}")
+    t.press("cmd-z")
+    t.press("cmd-z")
+    print("undone twice: {shown(t.root.buf.to_string())}")
+    // The caret is drawn on its line, after the gutter.
+    const c = t.caret()
+    assert c.x > 30 && c.height > 0
+}
+
+test "the pointer places carets, selects words and adds carets" {
+    var t = ui.testing.start(Code {})
+    const f = t.frame_of(role: TextArea, label: "code")
+    // A double click on the first line selects the word under it.
+    t.click_at(f.x + 40, f.y + 12)
+    t.click_at(f.x + 40, f.y + 12, count: 2)
+    const s = t.root.buf.selections[0]
+    print("double click: {t.root.buf.to_string()[s.start()..s.end()]}")
+    t.press("cmd-c")
+    print("copied: {t.clipboard()}")
+    t.press("cmd-d")
+    print("cmd-d: {t.root.buf.selections.len} selections")
+}
+
+test "an editor scrolls to its caret, and with the wheel" {
+    var t = ui.testing.start(Code {})
+    var long = String.new()
+    for i in 0..200 {
+        long.push("line {i}\n")
+    }
+    t.root.buf.reset(long)
+    t.click(role: TextArea, label: "code")
+    t.press("cmd-down")
+    const end = t.caret()
+    assert end.y > 0 && end.y < 200
+    t.press("cmd-up")
+    assert t.caret().y < 40
+    t.scroll(300, role: TextArea, label: "code")
+    assert t.caret().y < -200
+    print("scrolled")
+}

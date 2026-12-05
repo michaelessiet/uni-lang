@@ -1,0 +1,81 @@
+notes · a markdown note taker in a window, written in Uni
+Run `uni run examples/28_notes.uni FOLDER` for the window. A tour, headless:
+
+── the folder as it opens ──
+  Text "Notes"
+  Text "Plans"
+  Text "The week ahead: · Ship the editor · Write the docs · Book the train"
+  Text "1 note"
+  Text "18 words"
+  Text ""
+  RichText "Plans"
+  RichText "The week ahead:"
+  Text "1."
+  RichText "Ship the editor"
+  Text "2."
+  RichText "Write the docs"
+  Checkbox "Book the train"
+  Checkbox "Answer mail"
+
+── typed at the end of the note; the preview follows ──
+  Text "Notes"
+  Text "Plans"
+  Text "The week ahead: · Ship the editor · Write the docs · Book the train"
+  Text "1 note"
+  Text "21 words"
+  Text "saved"
+  RichText "Plans"
+  RichText "The week ahead:"
+  Text "1."
+  RichText "Ship the editor"
+  Text "2."
+  RichText "Write the docs"
+  Checkbox "Book the train"
+  Checkbox "Answer mail"
+  Checkbox "Call the bank"
+
+── ticked "Book the train" in the preview; the file now says ──
+# Plans
+
+The *week* ahead:
+
+1. Ship the **editor**
+2. Write the docs
+
+- [x] Book the train
+- [x] Answer mail
+- [ ] Call the bank
+
+── Cmd-Z in the editor takes the tick back: true ──
+
+── Cmd-N, and a new note typed ──
+  Text "Notes"
+  Text "Plans"
+  Text "The week ahead: · Ship the editor · Write the docs · Book the train"
+  Text "Groceries"
+  Text "eggs · milk"
+  Text "2 notes"
+  Text "3 words"
+  Text "saved"
+  RichText "Groceries"
+  Text "•"
+  RichText "eggs"
+  Text "•"
+  RichText "milk"
+
+── searching for "bank" ──
+  Text "Notes"
+  Text "Plans"
+  Text "The week ahead: · Ship the editor · Write the docs · Book the train"
+  Text "2 notes"
+  Text "3 words"
+  Text "saved"
+  RichText "Groceries"
+  Text "•"
+  RichText "eggs"
+  Text "•"
+  RichText "milk"
+
+── the folder ──
+note-1.md: Groceries
+plans.md: Plans

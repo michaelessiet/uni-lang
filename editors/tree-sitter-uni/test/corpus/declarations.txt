@@ -673,3 +673,59 @@ test "adds two numbers" {
               (argument
                 (integer_literal))))
           (integer_literal))))))
+
+================================================================================
+Objective-C classes
+================================================================================
+
+pub extern objc class NSView: NSResponder {
+    fn alloc(): NSView
+    pub fn setNeedsDisplay(self, flag: bool)
+}
+
+objc class UniView: NSView, NSTextInputClient {
+    host: i64
+
+    fn isFlipped(self): bool {
+        return true
+    }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (objc_class_declaration
+    (visibility_modifier)
+    (identifier)
+    (type_identifier)
+    (objc_class_body
+      (method_signature
+        (identifier)
+        (parameters)
+        (type_identifier))
+      (method_signature
+        (visibility_modifier)
+        (identifier)
+        (parameters
+          (parameter
+            (self))
+          (parameter
+            (identifier)
+            (type_identifier))))))
+  (objc_class_declaration
+    (identifier)
+    (type_identifier)
+    (type_identifier)
+    (objc_class_body
+      (field_declaration
+        (identifier)
+        (type_identifier))
+      (function_declaration
+        (identifier)
+        (parameters
+          (parameter
+            (self)))
+        (type_identifier)
+        (block
+          (return_statement
+            (boolean_literal)))))))

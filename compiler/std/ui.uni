@@ -19,6 +19,8 @@
 @experimental import text
 @experimental import vector
 @experimental import ui.gpu
+@experimental import ui.editor
+@experimental import apple
 import json
 import math
 import os
@@ -276,6 +278,7 @@ enum Kind {
     Pressable
     TextField
     TextArea
+    Editor
     Slider
     Select
     Radio
@@ -313,6 +316,7 @@ fn kind_name(k: Kind): str {
         Pressable => "Pressable"
         TextField => "TextField"
         TextArea => "TextArea"
+        Editor => "Editor"
         Slider => "Slider"
         Select => "Select"
         Radio => "Radio"
@@ -400,6 +404,8 @@ struct Style {
     inset: f64 = 0
     /// Whether a text field draws its box, or leaves the surface around it to show.
     bordered: bool = true
+    /// Whether an editor shows its lines' numbers.
+    gutter: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -500,6 +506,9 @@ pub struct View<S> {
     context: String = ""
     keymap: Keymap? = None
     theme: Theme? = None
+    /// An editor's buffer, and its handler for edits.
+    buffer: shared mut editor.Buffer? = None
+    edited: fn(mut S)? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
@@ -747,6 +756,24 @@ pub struct View<S> {
         st.rows = if rows < 1 { 1 } else { rows }
         const name = if label.len > 0 { label } else { placeholder }
         return View<S> { kind: TextArea, text: value.copy(), label: name.copy(), detail: placeholder.copy(), style: st, key: key, change: on_change, submit: on_submit, blur: on_blur }
+    }
+
+    /// A code editor over a buffer of `ui.editor`, which keeps its text, selections and
+    /// history: the owner makes the buffer, gives it here, and reads it when it likes. It
+    /// edits as code editors do, with several carets (Alt-click adds one, Cmd-D selects the
+    /// next match, Cmd-Alt-Up and Down add one above or below), line commands (Cmd-/ comments,
+    /// Tab and Shift-Tab indent, Alt-Up and Down move lines, Cmd-Shift-D duplicates them,
+    /// Cmd-Shift-K deletes them) and undo by steps. It shows only the lines in view, with their
+    /// numbers when `line_numbers`, and does not wrap them. `on_change` is called after each
+    /// edit, with the buffer changed already.
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+        var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
+        st.autofocus = autofocus
+        st.focus_when = focused
+        st.disabled = disabled
+        st.gutter = line_numbers
+        st.rows = if rows < 1 { 1 } else { rows }
+        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change }
     }
 
     /// Where a component places the children its parent gave it, in its `children` field.
@@ -1293,6 +1320,9 @@ struct Node {
     option_slot: i64 = -1
     /// Whether it has a context menu.
     has_menu: bool = false
+    /// An editor's buffer, and its handler for edits.
+    buffer: shared mut editor.Buffer? = None
+    edited: i64 = -1
 }
 
 /// A piece of a `RichText`: the bytes `start` to `end` of its text, and what its `Span` gave.
@@ -1341,6 +1371,11 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         cx.table.actions.push(take(mut v.blur)!)
         n.blur = cx.table.actions.len - 1
     }
+    if v.edited != None {
+        cx.table.actions.push(take(mut v.edited)!)
+        n.edited = cx.table.actions.len - 1
+    }
+    n.buffer = take(mut v.buffer)
     lower_keys(v.keys, cx, mut n)
     match n.kind {
         Component => {
@@ -1427,7 +1462,7 @@ fn lower_keys<S>(own keys: List<KeyBinding<S>>, cx: Lower<S>, mut n: Node) {
     keys.reverse()
     while keys.len > 0 {
         const k = keys.pop()!
-        n.keys.push(KeySlot { chord: k.chord.copy(), action: cx.table.actions.len })
+        n.keys.push(KeySlot { chord: canonical_keys(k.chord), action: cx.table.actions.len })
         cx.table.actions.push(k.handler)
     }
 }
@@ -1746,7 +1781,7 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
             const shown = texts.line(field_shown(n), 14, 400)
             layout.Size { width: math.max(144.0, shown.width), height: shown.height }
         }
-        TextArea => {
+        TextArea | Editor => {
             const line = texts.line("Ag", 14, 400)
             layout.Size { width: 144, height: line.height * n.style.rows as f64 }
         }
@@ -2183,6 +2218,9 @@ struct Runtime {
     fields: Map<String, FieldState> = Map<String, FieldState>.new()
     /// The platform's clipboard: in memory, for the headless platform.
     clipboard: Box<any Clipboard> = memory_clipboard()
+    /// What each editor keeps besides its buffer: how far it is scrolled, and what an input
+    /// method is composing in it.
+    editors: Map<String, EditorState> = Map<String, EditorState>.new()
     /// The text field the pointer is selecting in while it is down, and the slider it drags.
     dragging: String = ""
     sliding: String = ""
@@ -2452,6 +2490,15 @@ struct Runtime {
         }
         var layers: List<String> = []
         const root = self.boxes.sync(self.tree, None, mut layers, mut self.texts)
+        // A window the platform sized fills it, whatever size its `Window` asked for.
+        if self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
+            if const id = self.boxes.ids.get(self.tree.children[0].path) {
+                var st = self.boxes.tree.style(id)
+                st.width = Points(self.width)
+                st.height = Points(self.height)
+                self.boxes.tree.set_style(id, st)
+            }
+        }
         // Layers are laid out on their own, outer ones first, each as tall as its content.
         var roots: List<(String, i64)> = []
         var i = 0
@@ -2799,6 +2846,10 @@ struct Runtime {
         // Dragging in a text field selects; dragging a slider's thumb sets its value.
         if self.dragging.len > 0 {
             if const f = find(self.tree, self.dragging) {
+                if f.kind == Editor {
+                    editor_drag(mut self, f, x, y)
+                    return
+                }
                 var st = self.field_state(f)
                 const at = self.field_hit(f, x, y)
                 st.sel = text.Selection { anchor: st.sel.anchor, focus: at.offset, upstream: at.upstream }
@@ -2816,7 +2867,7 @@ struct Runtime {
 
     /// The pointer pressed: with `shift`, as the `count`th click of a quick series (2 for a
     /// double click), and with the secondary button when `secondary`.
-    fn pointer_down(mut self, x: f64, y: f64, shift: bool = false, count: i64 = 1, secondary: bool = false) {
+    fn pointer_down(mut self, x: f64, y: f64, shift: bool = false, count: i64 = 1, secondary: bool = false, alt: bool = false) {
         self.pointer_move(x, y)
         self.focus_visible = false
         hide_tooltip(mut self)
@@ -2856,6 +2907,10 @@ struct Runtime {
         if f.kind == Slider && !f.style.disabled {
             self.sliding = f.path.copy()
             self.slide_to(f, x)
+            return
+        }
+        if f.kind == Editor {
+            editor_press(mut self, f, x, y, shift, alt, count)
             return
         }
         // In a text field: a click places the caret, shift-click extends the selection, a
@@ -2945,7 +3000,7 @@ struct Runtime {
 
     /// A key, written as a chord: `"enter"`, `"up"`, `"cmd-k"`, `"shift-tab"`.
     fn key(mut self, chord: str) {
-        route_key(mut self, chord)
+        route_key(mut self, canonical_keys(chord))
     }
 
     /// Moves the focus to the next element that takes it, or the one before, in the order
@@ -2984,11 +3039,16 @@ struct Runtime {
                 continue
             }
             const f = find(self.tree, self.focus) ?? return
+            var piece: String = ""
+            piece.push_char(c)
+            if f.kind == Editor {
+                editor_type(mut self, f, piece)
+                self.rebuild()
+                continue
+            }
             if (f.kind != TextField && f.kind != TextArea) || f.change < 0 || f.style.disabled {
                 return
             }
-            var piece: String = ""
-            piece.push_char(c)
             self.insert_text(f, piece, Typing)
             self.rebuild()
         }
@@ -2998,6 +3058,12 @@ struct Runtime {
     /// and not yet part of the field's text. Empty ends the composition without a change.
     fn compose(mut self, s: str) {
         const f = find(self.tree, self.focus) ?? return
+        if f.kind == Editor {
+            var es = editor_state(self, f)
+            es.composing = s.copy()
+            self.editors[f.path.copy()] = es
+            return
+        }
         if f.kind != TextField && f.kind != TextArea {
             return
         }
@@ -3009,6 +3075,16 @@ struct Runtime {
     /// The input method's composition, typed into the field.
     fn commit_composition(mut self) {
         const f = find(self.tree, self.focus) ?? return
+        if f.kind == Editor {
+            var es = editor_state(self, f)
+            const s = swap_out(mut es.composing, "")
+            self.editors[f.path.copy()] = es
+            if s.len > 0 {
+                editor_type(mut self, f, s)
+                self.rebuild()
+            }
+            return
+        }
         if f.kind != TextField && f.kind != TextArea {
             return
         }
@@ -3140,10 +3216,14 @@ struct Runtime {
     }
 
     /// Opens the GPU the window is drawn with, a software renderer first (so that pixels are
-    /// the same on every machine), unless it is open.
+    /// the same on every machine), or the machine's GPU where there is none (Metal, on Apple's
+    /// systems), unless it is open.
     fn open_renderer(mut self): Result<void> {
         if self.renderer == None {
-            const device = gpu.open(software: true)?
+            const device = match gpu.open(software: true) {
+                Ok(d) => d,
+                Err(e) => gpu.open().ok() ?? return Err(e),
+            }
             const target = device.target(1, 1)?
             self.renderer = Renderer { device: device, target: target }
         }
@@ -3277,7 +3357,7 @@ fn has_node(n: Node, path: str): bool {
 
 fn takes_input(n: Node): bool {
     return match n.kind {
-        TextField | TextArea | Slider | Select | MenuButton | MenuItem => true
+        TextField | TextArea | Editor | Slider | Select | MenuButton | MenuItem => true
         Popover | Dialog | Menu | Tooltip => false
         _ => n.click >= 0
     }
@@ -3336,7 +3416,7 @@ fn focusable(n: Node): bool {
         return false
     }
     return match n.kind {
-        TextField | TextArea | Slider | Select | MenuButton => true
+        TextField | TextArea | Editor | Slider | Select | MenuButton => true
         Popover | Dialog | Menu | MenuItem | Tooltip => false
         _ => n.click >= 0
     }
@@ -3761,6 +3841,11 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
             paint_field(mut rt, n, focused, mut scene)
         }
+        Editor => {
+            const edge = if focused { t.accent } else { border ?? t.input_border }
+            scene.commands.push(Quad(r, fill ?? t.elevated, edge, if focused { 2.0 } else { 1.0 }, radius))
+            paint_editor(mut rt, n, focused, mut scene)
+        }
         Pressable => {
             const bg = if n.style.selected { Some(t.selected) } else { fill }
             if bg != None || border != None {
@@ -4096,6 +4181,15 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     const m = app.ui_instance()
     rt.instances["root"] = m.inst
     rt.rebuild()
+    // On a Mac, a window, unless the program is asked for its layout, scene or first frame.
+    const dump_what = os.env("UNI_UI_DUMP") ?? ""
+    const render_to = os.env("UNI_UI_RENDER") ?? ""
+    if apple.available() && dump_what.len == 0 && render_to.len == 0 && (os.env("UNI_UI_HEADLESS") ?? "").len == 0 {
+        if const e = run_window(rt).err() {
+            eprint("ui: {e.message}")
+        }
+        return
+    }
     // With no screen to wait on, the effects and streams run to their ends first.
     var rounds = 0
     while rt.running.len > 0 && rounds < 100 {
@@ -4103,7 +4197,6 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
         rt.rebuild()
         rounds += 1
     }
-    const dump_what = os.env("UNI_UI_DUMP") ?? ""
     if dump_what == "layout" {
         var out: String = ""
         layout_text(rt.tree, 0, mut out)
@@ -4288,6 +4381,9 @@ pub struct Tester<C> {
     /// Where the caret of the focused text field is drawn, in the window.
     pub fn caret(mut self): Rect {
         const f = find(self.rt.tree, self.rt.focus) ?? return Rect {}
+        if f.kind == Editor {
+            return editor_caret(mut self.rt, f)
+        }
         if f.kind != TextField && f.kind != TextArea {
             return Rect {}
         }

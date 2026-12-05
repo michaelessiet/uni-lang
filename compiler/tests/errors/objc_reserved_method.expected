@@ -1,0 +1,5 @@
+error[E0112]: `copy` is a method every Objective-C class has in Uni
+  --> compiler/tests/errors/objc_reserved_method.uni:3:8
+   |
+ 3 |     fn copy(self): NSObject
+   |        ^^^^ name it otherwise and say its selector with `@selector("...")`

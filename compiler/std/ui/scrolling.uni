@@ -280,6 +280,9 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
 /// The wheel turned over a point, by `dy` pixels (down is positive): the innermost scroll view
 /// there that can move takes it, or else the ones around it.
 fn wheel(mut rt: Runtime, x: f64, y: f64, dy: f64) {
+    if editor_wheel(mut rt, x, y, dy) {
+        return
+    }
     var at = scroll_at_layers(rt, x, y) ?? return
     while true {
         if scroll_by(mut rt, at, dy) {

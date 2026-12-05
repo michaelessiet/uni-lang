@@ -1,0 +1,330 @@
+// notes: a markdown note taker in a window.
+//
+//   uni run examples/28_notes.uni ~/notes      the notes in a folder, in a window
+//
+// Each note is a markdown file in the folder. The left column lists them and finds them; the
+// middle edits the open one with `Editor`, a code editor over a buffer of `ui.editor` that keeps
+// each note's own undo history; the right shows the note as it reads, with `ui.markdown`, and
+// ticking a task there changes its text. Notes are saved as they are typed. Cmd-N starts one.
+//
+// With no arguments it plays a short tour in a scratch folder, headless, which is what the
+// tests check.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.markdown
+@experimental import ui.testing
+import fs
+import os
+
+struct Note {
+    /// The file it is kept in, in the folder.
+    file: String
+    buf: shared mut editor.Buffer
+    /// The buffer's version that the file has: the note is saved when it is the buffer's own.
+    on_disk: i64 = 0
+}
+
+/// A note written, or not, for `Notes.wrote`.
+struct Written {
+    file: String
+    version: i64
+    error: String? = None
+}
+
+/// What each block of a note says, without its markup, the blocks with none left out.
+fn texts_of(text: str): List<String> {
+    var out: List<String> = []
+    for b in markdown.document(text).blocks {
+        const t = if b.kind == Code { b.code.trim().copy() } else { markdown.plain(b.runs) }
+        if t.len > 0 {
+            out.push(t)
+        }
+    }
+    return out
+}
+
+/// A note's title: what its first block says.
+fn title_of(text: str): String {
+    const texts = texts_of(text)
+    if texts.len == 0 {
+        return "Untitled".copy()
+    }
+    return texts[0].copy()
+}
+
+/// What a note says after its title, on one line, for the list.
+fn summary_of(text: str): String {
+    const texts = texts_of(text)
+    var out = String.new()
+    for i in 1..texts.len {
+        if out.len > 0 {
+            out.push(" · ")
+        }
+        out.push(texts[i])
+        if out.len > 60 {
+            break
+        }
+    }
+    return out
+}
+
+fn word_count(text: str): i64 {
+    var n = 0
+    var in_word = false
+    for c in text.chars() {
+        const letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c as u32) > 127
+        if letter && !in_word {
+            n += 1
+        }
+        in_word = letter
+    }
+    return n
+}
+
+struct Notes implements ui.Component {
+    folder: String
+    @state notes: List<Note> = []
+    @state current: i64 = 0
+    @state search: String = ""
+    @state saved: String = ""
+
+    fn view(self): ui.View<Notes> {
+        const note = self.notes[self.current]
+        const text = note.buf.to_string()
+        return Window("Notes", width: 1100, height: 700, on_key: [Key("cmd-n", (mut me) => me.create())]) {
+            Row(grow: 1) {
+                Column(width: 240, padding: 12, gap: 8, background: Surface) {
+                    Row(gap: 8, align: Center) {
+                        Text("Notes", style: Heading, grow: 1)
+                        IconButton(Plus, label: "New note", on_click: (mut me) => me.create())
+                    }
+                    TextField(self.search, label: "Search", placeholder: "Search", icon: Search, on_change: (mut me, s) => me.search = s)
+                    Scroll(gap: 2, grow: 1) {
+                        for i, n in self.notes {
+                            if self.shows(n) {
+                                note_row(n, i, i == self.current)
+                            }
+                        }
+                    }
+                    Text(if self.notes.len == 1 { "1 note" } else { "{self.notes.len} notes" }, style: Caption, color: Muted)
+                }
+                Divider()
+                Column(grow: 1, width: 0, padding: 12, gap: 8) {
+                    Editor(note.buf, label: "Note", grow: 1, key: self.current)
+                    Row(gap: 12) {
+                        Text("{word_count(text)} words", style: Caption, color: Muted)
+                        Text(self.saved, style: Caption, color: Muted)
+                    }
+                    // Each note with edits its file does not have is written, on a worker
+                    // thread. The key is the version the file has, so a note has one write
+                    // at a time, and the next, if it was edited meanwhile, writes what it says
+                    // then.
+                    for n in self.notes {
+                        if n.buf.version != n.on_disk {
+                            const path = "{self.folder}/{n.file}"
+                            const file = n.file.copy()
+                            const version = n.buf.version
+                            const body = n.buf.to_string()
+                            Effect(key: "{n.file}@{n.on_disk}", run: () => write_note(path, file, version, body), then: (mut me, w: Written) => me.wrote(w))
+                        }
+                    }
+                }
+                Divider()
+                Scroll(grow: 1, width: 0, padding: 20) {
+                    markdown.Markdown(text, on_task: (mut me, at: i64) => me.tick(at))
+                }
+            }
+        }
+    }
+
+    /// The notes in a folder, which is made if it is not there, with a first note if it is
+    /// empty.
+    @blocking
+    fn open(folder: str): Result<Notes> {
+        fs.create_dir(folder)?
+        var notes: List<Note> = []
+        for name in fs.list_dir(folder)? {
+            if name.ends_with(".md") {
+                const text = fs.read_text("{folder}/{name}")?
+                notes.push(Note { file: name.copy(), buf: shared mut editor.buffer(text) })
+            }
+        }
+        if notes.len == 0 {
+            const text = "# Welcome\n\nWrite in **markdown** on the left; it reads on the right.\n\n- [ ] Tick this box\n"
+            fs.write_text("{folder}/welcome.md", text)?
+            notes.push(Note { file: "welcome.md".copy(), buf: shared mut editor.buffer(text) })
+        }
+        return Notes { folder: folder.copy(), notes: notes }
+    }
+
+    fn shows(self, n: Note): bool {
+        if self.search.len == 0 {
+            return true
+        }
+        return n.buf.to_string().to_lower().contains(self.search.to_lower())
+    }
+
+    fn open_note(mut self, i: i64) {
+        self.current = i
+        self.saved = ""
+    }
+
+    /// A new note, in a file of its own, opened.
+    fn create(mut self) {
+        var k = 1
+        while self.has_file("note-{k}.md") {
+            k += 1
+        }
+        // Typed into an empty buffer, so that it is an edit, which saves it.
+        var b = editor.buffer("")
+        b.insert("# New note\n\n")
+        self.notes.push(Note { file: "note-{k}.md", buf: shared mut b })
+        self.current = self.notes.len - 1
+        self.search = ""
+        self.saved = ""
+    }
+
+    fn wrote(mut self, own w: Written) {
+        for i, n in self.notes {
+            if n.file == w.file {
+                if const e = w.error {
+                    self.saved = "not saved: {e}"
+                    return
+                }
+                self.notes[i].on_disk = w.version
+                if i == self.current {
+                    self.saved = "saved"
+                }
+            }
+        }
+    }
+
+    fn has_file(self, name: str): bool {
+        for n in self.notes {
+            if n.file == name {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// The task whose box is at `at` in the open note ticked, or unticked: an edit of the text,
+    /// which undo takes back.
+    fn tick(mut self, at: i64) {
+        const b = self.notes[self.current].buf
+        const mark = if b.text.byte(at) == 32 { "x" } else { " " }
+        b.apply([editor.Change { start: at, end: at + 1, text: mark.copy() }], Other)
+    }
+}
+
+/// Writes a note's file on a worker thread, so that the window never waits for the disk.
+async fn write_note(path: String, file: String, version: i64, text: String): Written {
+    const done = await spawn(() => fs.write_text(path, text))
+    if const e = done.err() {
+        return Written { file: file, version: version, error: Some(e.message.copy()) }
+    }
+    return Written { file: file, version: version }
+}
+
+fn note_row(n: Note, i: i64, selected: bool): ui.View<Notes> {
+    const text = n.buf.to_string()
+    return Pressable(on_click: (mut me) => me.open_note(i), selected: selected, padding: 8, radius: 6, key: i) {
+        Column(gap: 2) {
+            Text(title_of(text), weight: Semibold, lines: 1)
+            Text(summary_of(text), style: Caption, color: Muted, lines: 1)
+        }
+    }
+}
+
+fn main() {
+    const args = os.args()
+    if args.len > 1 {
+        match Notes.open(args[1]) {
+            Ok(notes) => ui.run(notes)
+            Err(e) => {
+                eprint("notes: cannot open {args[1]}: {e.message}")
+                os.exit(1)
+            }
+        }
+        return
+    }
+    if const e = tour().err() {
+        eprint("notes: {e.message}")
+    }
+}
+
+// ---- The tour: the app driven headless, as a person would, and what it shows after each step.
+
+/// The texts an element tree shows, one a line, from the tester's layout: the list, the
+/// editor's status and the preview.
+fn screen(t: ui.Tester<Notes>): String {
+    var out = String.new()
+    for line in t.layout().lines() {
+        const s = line.trim()
+        for kind in ["Text \"", "RichText \"", "Checkbox \""] {
+            if s.starts_with(kind) {
+                // What follows the closing quote is where it is, which depends on the font.
+                var end = s.len - 1
+                while end > 0 && s[end] != 34 {
+                    end -= 1
+                }
+                out.push("  {s[0..end + 1]}\n")
+            }
+        }
+    }
+    return out
+}
+
+/// What the app shows once the files it is writing are written.
+@blocking
+fn step(mut t: ui.Tester<Notes>, what: str) {
+    t.run_effects()
+    print("── {what} ──")
+    print(screen(t))
+}
+
+@blocking
+fn tour(): Result<void> {
+    const dir = "{os.env("TMPDIR") ?? "/tmp"}/uni-example-28"
+    if fs.exists(dir) {
+        for name in fs.list_dir(dir)? {
+            fs.remove("{dir}/{name}")?
+        }
+    }
+    fs.create_dir(dir)?
+    fs.write_text("{dir}/plans.md", "# Plans\n\nThe *week* ahead:\n\n1. Ship the **editor**\n2. Write the docs\n\n- [ ] Book the train\n- [x] Answer mail\n")?
+    print("notes · a markdown note taker in a window, written in Uni")
+    print("Run `uni run examples/28_notes.uni FOLDER` for the window. A tour, headless:\n")
+    var t = ui.testing.start(Notes.open(dir)?, width: 1100, height: 700)
+    step(mut t, "the folder as it opens")
+
+    t.click(role: TextArea, label: "Note")
+    t.press("cmd-down")
+    t.enter_text("- [ ] Call the bank\n")
+    step(mut t, "typed at the end of the note; the preview follows")
+
+    t.click(role: Checkbox, label: "Book the train")
+    t.run_effects()
+    print("── ticked \"Book the train\" in the preview; the file now says ──")
+    print(fs.read_text("{dir}/plans.md")?)
+
+    t.click(role: TextArea, label: "Note")
+    t.press("cmd-z")
+    t.run_effects()
+    print("── Cmd-Z in the editor takes the tick back: {fs.read_text("{dir}/plans.md")?.contains("- [ ] Book the train")} ──\n")
+
+    t.press("cmd-n")
+    t.click(role: TextArea, label: "Note")
+    t.press("cmd-a")
+    t.enter_text("# Groceries\n\n- eggs\n- milk\n")
+    step(mut t, "Cmd-N, and a new note typed")
+
+    t.type_text(role: TextField, label: "Search", text: "bank")
+    step(mut t, "searching for \"bank\"")
+
+    t.run_effects()
+    print("── the folder ──")
+    for name in fs.list_dir(dir)? {
+        print("{name}: {title_of(fs.read_text("{dir}/{name}")?)}")
+    }
+}

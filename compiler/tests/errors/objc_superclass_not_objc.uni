@@ -1,0 +1,9 @@
+struct Plain {
+    x: i64
+}
+
+objc class Note: Plain {
+    title: String
+}
+
+fn main() {}

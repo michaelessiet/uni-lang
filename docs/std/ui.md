@@ -1,4 +1,4 @@
-# `ui`, `ui.testing` and `ui.gpu`
+# `ui`, `ui.testing`, `ui.gpu`, `ui.editor` and `ui.markdown`
 
 > **Experimental.** These modules are not covered by the stability guarantee yet and may change
 > in a minor release. Importing them warns (W0003) unless the import is written
@@ -7,16 +7,19 @@
 
 User interfaces written as components, as [the proposal](../proposals/ui.md) designs them. This
 is its first four milestones, U0 to U3: the core, headless, with real text, drawn with the
-GPU, and the widgets and interaction of an application. A program's view is built, laid out
+GPU, and the widgets and interaction of an application; of U4, a code editor and Markdown;
+and of U5, a window on macOS, drawn with Metal. A program's view is built, laid out
 with the [`layout`](layout.md) module's flexbox engine, its text set by the [`text`](text.md)
 module in real fonts, painted into a scene of draw commands, drawn by the Vulkan renderer of
 `ui.gpu` into an image (see ["The GPU renderer"](#the-gpu-renderer-uigpu)), and driven by
-scripted input on a clock the test steps under `ui.testing`. There is no window on a screen
-yet. Source: [`compiler/std/ui.uni`](../../compiler/std/ui.uni) and its parts in
-[`compiler/std/ui/`](../../compiler/std/ui/) (`editing`, `scrolling`, `overlays`, `keys`,
-`motion`, `tasks`, `themes`, `access` and `icons`, one module), with
-[`compiler/std/ui/testing.uni`](../../compiler/std/ui/testing.uni) and
-[`compiler/std/ui/gpu.uni`](../../compiler/std/ui/gpu.uni).
+scripted input on a clock the test steps under `ui.testing`, or, on a Mac, shown in a window
+(see ["On macOS"](#on-macos)). Source: [`compiler/std/ui.uni`](../../compiler/std/ui.uni) and its parts in
+[`compiler/std/ui/`](../../compiler/std/ui/) (`editing`, `code`, `scrolling`, `overlays`, `keys`,
+`motion`, `tasks`, `themes`, `access`, `icons` and `mac`, one module), with
+[`compiler/std/ui/testing.uni`](../../compiler/std/ui/testing.uni),
+[`compiler/std/ui/gpu.uni`](../../compiler/std/ui/gpu.uni) (with `metal.uni`),
+[`compiler/std/ui/editor.uni`](../../compiler/std/ui/editor.uni) and
+[`compiler/std/ui/markdown.uni`](../../compiler/std/ui/markdown.uni).
 
 ```uni
 @experimental import ui
@@ -97,6 +100,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
+| `Editor(buffer, on_change:, label:, line_numbers: true, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; see [below](#editors) |
 | `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
 | `Popover(on_dismiss:, width:, top:, placement:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
@@ -225,8 +229,10 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   composition, and a clipboard. Its clock moves only when a test advances it, in frames of
   1000/60 ms: scrolling momentum, springs, transitions, tooltip delays and key sequences all
   run on it, so a test sees the same frames each run.
-- **`ui.run(App {})`** builds, lays out and paints the first frame, then returns, as the headless
-  platform has no input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
+- **`ui.run(App {})`** on a Mac opens a window ([below](#on-macos)) and returns when it is
+  closed. Elsewhere, or with `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or `UNI_UI_RENDER` set, it
+  builds, lays out and paints the first frame, then returns, as the headless platform has no
+  input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or
   says on standard error why it could not).
 - **Effects.** Tasks run on the main thread when something asks: `ui.run` runs them to the
@@ -270,6 +276,88 @@ same length (to capitals, say) keeps the selection, and other text puts the care
 - **Input methods.** A stand-in until there are platforms: `Tester.compose(text)` shows text
   at the caret, underlined and not yet in the field's text, `Tester.commit()` types it, and
   `Tester.cancel_composition()` drops it.
+
+## Editors
+
+`Editor` shows a buffer of `ui.editor`, which holds the text, the selections and the history,
+so that a program changes the text through the buffer and the editor shows it, and each
+buffer keeps its own undo. The element keeps only how far it is scrolled and what an input
+method is composing. It lays out and draws only the lines in view, so a long file costs what
+a screenful does. The component that shows it is built again after each edit made in it.
+
+```uni
+@experimental import ui
+@experimental import ui.editor
+
+struct Code implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("fn main() \{\n\}\n")
+    @state edits: i64 = 0
+
+    fn view(self): ui.View<Code> {
+        return Window("Code") {
+            Editor(self.buf, on_change: (mut me) => me.edits += 1, label: "code", grow: 1)
+        }
+    }
+}
+```
+
+- **Painting.** A gutter of line numbers (`line_numbers: false` hides it), the caret's line
+  highlighted, each selection behind the text with a mark where it takes a line break, the
+  text clipped to the box and scrolled to keep the newest caret in view, an input method's
+  composition at the first caret, underlined, and each caret.
+- **The pointer.** A click places the caret, Shift-click extends the selection, dragging
+  selects, a double click selects a word, a triple click the line, and Option-click adds a
+  caret or takes one away. The wheel scrolls.
+- **Keys.** As in a text area, at every caret, with Vitre's commands:
+
+  | Keys | |
+  |---|---|
+  | Cmd-Alt-Up, Cmd-Alt-Down | A caret on the line above or below each |
+  | Cmd-D | The next occurrence of the selection selected as well |
+  | Escape | One caret again |
+  | Alt-Up, Alt-Down | The lines moved up or down |
+  | Cmd-Shift-D, Cmd-Shift-K | The lines duplicated, deleted |
+  | Cmd-/ | The lines commented, or uncommented, with `//` |
+  | Cmd-], Cmd-[, Tab, Shift-Tab | The lines indented, outdented (Tab indents the lines when a selection spans them) |
+  | Page Up, Page Down | A page up or down |
+
+- **`ui.editor`** is the text without the element, and does not depend on `ui`. A `Rope` is a
+  persistent tree of chunks that counts bytes, characters, UTF-16 units and lines, and
+  converts between them. A `Buffer` edits one: `apply(changes, kind)` makes edits at several
+  places at once, and the moves, insertions, deletions and line commands above are its
+  methods (`insert`, `newline`, `backspace`, `move_carets`, `add_caret_vertically`,
+  `select_next`, `toggle_comment`, `move_lines`, ...). `undo` and `redo` take back a group
+  of edits of one kind, with the selections it had; `anchor(offset)` gives an offset that
+  follows the edits; `version` counts the changes, so a program can tell when to save.
+
+## Markdown
+
+`ui.markdown` parses the Markdown that notes and messages are written in, and shows it.
+`markdown.document(source)` reads `source` as a `Document` of blocks (paragraphs, headings, code blocks,
+list items with their depth, number and task box, rules, each with how deep it is quoted),
+whose text is a list of `Run`s of one style each: strong, emphasis, code, strikethrough, and a
+link's target. `markdown.plain(runs)` is the text alone. It reads ATX and setext headings,
+hard and soft line breaks, block quotes, nested lists, task lists, fenced code, thematic
+breaks, and inline code, emphasis by CommonMark's rules for pairing delimiters, `~~`,
+links, images (as their text), autolinks and escapes; tables, HTML, reference links and
+indented code are paragraphs.
+
+`markdown.Markdown(source, on_task:)` is a component that shows a document: headings in four
+sizes, code on a subtle background, lists with their markers, quotes behind a bar, links in
+the accent colour, underlined. A task's box calls `on_task` with where its box is in the
+source (`Block.task_at`), so the owner can change the text, as
+[`examples/28_notes.uni`](../../examples/28_notes.uni) does.
+
+## On macOS
+
+`ui.run` opens an AppKit window of the size `Window` asks, at the screen's scale, and draws it
+with Metal ([below](#the-backend)). Its view takes the mouse (with Shift, Option and the click
+count), the wheel, the keys with their modifiers, and text from input methods through
+`NSTextInputClient`, which composes in fields, text areas and editors, with the candidate
+window placed at the caret; the clipboard is `NSPasteboard`'s. The program's loop waits for
+AppKit's events, and for the tasks effects started, and draws a frame when something changed.
+Closing the window ends `ui.run`. It goes through [`std apple`](apple.md), which declares the
+Objective-C classes it needs ([decision 0022](../decisions/0022-objective-c-classes.md)).
 
 ## Controls
 
@@ -596,8 +684,12 @@ lay a layer), which C records into one command buffer, submits and waits for.
   frame does not know whether it is offscreen. A window's surface will be a `Surface` from
   `device.surface(window)`, whose `next()` gives the `Target` of the swapchain's next image and
   whose `present(target)` shows it; in C a target then borrows its image and adds the acquire
-  and present semaphores, and the frame's operations stay the same. The Metal backend (U7)
-  takes the same operations.
+  and present semaphores, and the frame's operations stay the same.
+- **Metal.** On Apple's systems a device is Metal's
+  ([`compiler/std/ui/metal.uni`](../../compiler/std/ui/metal.uni), through `std apple`): the
+  same pipelines from the same shaders, compiled from Metal Shading Language the first time
+  one is needed, and each operation of a frame done as `gpu.c` does it. A window's surface is a
+  `CAMetalLayer`, whose drawable is the target of a frame.
 
 ### Shaders
 
@@ -609,7 +701,8 @@ shader with fragment shaders for the passes that read another surface (copying a
 the Gaussian, layers, backdrops). [`build.py`](../../compiler/std/ui/shaders/build.py)
 compiles them with glslang to SPIR-V, which it writes as C arrays into
 `compiler/std/native/gpu_shaders.h`, and translates the SPIR-V with SPIRV-Cross to Metal
-Shading Language in `shaders/msl/` (checked in, not run yet). Both are checked in, so
+Shading Language in `shaders/msl/`, written as C strings into
+`compiler/std/native/gpu_msl.h` for the Metal backend. Both are checked in, so
 programs need neither tool; `python3 compiler/std/ui/shaders/build.py` writes them again,
 and `--check`, which `compiler/tests/gpu.rs` runs, fails when they differ from the sources.
 The outputs depend on the tools' versions, which the header records (glslang 15.1.0 and
@@ -711,10 +804,9 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 ## Not yet
 
-The Metal renderer (its shaders are generated, not run), platform windows and their
-swapchains, system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
-write shortcuts in words), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
-text inheritance from containers. Input methods are a stand-in, and the clipboard holds text
+Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
+write shortcuts in words, and has no italic face, so emphasis is not slanted), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
+text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; icons are Lucide's alone (an icon of a program's own,
 as path data, waits for `Canvas`). A popover is placed by the element it is written in, not
 by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
@@ -724,4 +816,5 @@ alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64)
 as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
 or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
 is built again whenever it ran a handler or its parent was built, even when its props did not
-change.
+change. The editor does not
+wrap long lines, fold, or highlight syntax; Markdown's links cannot be clicked.

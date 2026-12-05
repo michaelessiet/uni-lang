@@ -1,0 +1,112 @@
+// `ui.run` on macOS (docs/std/ui.md, "Platforms"): a window of AppKit's, drawn with Metal. An
+// effect posts the events a person would cause, as AppKit gives them: clicks on a button, a
+// click into a text field and typing through the input method, a key binding with a modifier,
+// then closing the window, which ends `ui.run`.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Counter implements ui.Component {
+    count: i64 = 0
+    name: String = ""
+
+    fn view(self): ui.View<Counter> {
+        return Window("Counter: {self.count}", width: 360, height: 220, on_key: [Key("cmd-k", (mut me) => me.reset())]) {
+            Column(padding: 20, gap: 12) {
+                Text("Count: {self.count}", style: Heading)
+                Row(gap: 8) {
+                    Button("-", on_click: (mut me) => me.count -= 1)
+                    Button("+", style: Primary, on_click: (mut me) => me.bump())
+                }
+                TextField(self.name, placeholder: "Your name", on_change: (mut me, s) => me.named(s))
+                Text("Hello, {self.name}")
+                Effect(key: 1, run: () => drive(), then: (mut me, done: bool) => me.finished())
+            }
+        }
+    }
+
+    fn bump(mut self) {
+        self.count += 1
+        print("count {self.count}")
+    }
+
+    fn reset(mut self) {
+        self.count = 0
+        print("reset")
+    }
+
+    fn named(mut self, s: String) {
+        self.name = s.copy()
+        print("name {self.name}")
+    }
+
+    fn finished(mut self) {
+        print("driven")
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+fn height(): f64 {
+    unsafe {
+        const v = __objc<*void>(c"send:contentView", window())
+        const b = __objc<apple.CGRect>(c"send:bounds", v)
+        return b.size.height
+    }
+}
+
+fn mouse(kind: u64, x: f64, y: f64) {
+    unsafe {
+        const w = window()
+        const n = __objc<i64>(c"send:windowNumber", w)
+        const cls = __objc<*void>(c"class:NSEvent@AppKit")
+        const e = __objc<*void>(c"send:mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:", cls, kind, apple.CGPoint { x: x, y: height() - y }, 0 as u64, 0.0, n, null, 0 as i64, 1 as i64, 1.0 as f32)
+        __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+    }
+}
+
+fn key(chars: str, code: u16, flags: u64) {
+    unsafe {
+        const w = window()
+        const n = __objc<i64>(c"send:windowNumber", w)
+        const cls = __objc<*void>(c"class:NSEvent@AppKit")
+        const s = apple.ns_string(chars)
+        const e = __objc<*void>(c"send:keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:", cls, 10 as u64, apple.CGPoint { x: 0, y: 0 }, flags, 0.0, n, null, s.raw(), s.raw(), false, code)
+        __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(500)
+    // The "+" button, twice.
+    mouse(1, 72, 72)
+    mouse(2, 72, 72)
+    await time.sleep(100)
+    mouse(1, 72, 72)
+    mouse(2, 72, 72)
+    await time.sleep(100)
+    // Into the field, then typing.
+    mouse(1, 100, 116)
+    mouse(2, 100, 116)
+    await time.sleep(100)
+    key("h", 4, 0)
+    key("i", 34, 0)
+    await time.sleep(100)
+    key("k", 40, apple.NS_FLAG_COMMAND)
+    await time.sleep(200)
+    unsafe {
+        __objc<void>(c"send:performClose:", window(), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Counter {})
+    print("closed")
+}

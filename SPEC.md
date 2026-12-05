@@ -2424,6 +2424,73 @@ fn sort(p: *i64, n: i64) {
   not copied or dropped on C's thread. A callback must not run after `main` has
   returned. <!--§14/c-threads-->
 
+**Objective-C classes.** On Apple's systems, Uni sends messages to
+Objective-C objects and defines classes of its own that the runtime calls,
+which is how a program uses AppKit, UIKit, Metal and the other frameworks
+(`std apple` declares the common ones). <!--info-->
+
+```uni
+@framework("Foundation")
+extern objc class NSString: NSObject {
+    fn stringWithUTF8String(text: *u8): NSString     // a class method: no `self`
+    fn length(self): u64
+    @selector("stringByAppendingString:")
+    fn append(self, other: NSString): NSString
+}
+
+objc class Clicker: NSView {
+    count: i64 = 0
+
+    @selector("mouseDown:")
+    fn mouse_down(self, event: NSEvent) {
+        self.count += 1
+    }
+}
+```
+
+- `extern objc class Name: Super { ... }` declares a class the runtime has. It
+  lists methods without bodies: one with `self` is sent to an object, one
+  without to the class. `Name` is a struct holding one reference: `copy`
+  retains the object and `drop` releases it. It has no fields and is not
+  generic (E0605). `@framework("AppKit")` names the framework the class is in,
+  which is linked when the class is used. <!--§14/objc-extern-class-->
+- A method's selector is given with `@selector("...")`. Without it, a method
+  with no parameters but `self` sends its name; one with a parameter sends its
+  name and a colon (`addObject:`); one with more has a name of as many parts,
+  split at `_`, each followed by a colon (`insertText_replacementRange` is
+  `insertText:replacementRange:`). Otherwise the selector must be written
+  (E0115). <!--§14/objc-selector-->
+- A method takes and returns numbers, `bool`, raw pointers, C structs and
+  objects (E0605). Its parameters are borrowed. An object is passed as `Name`, or
+  `Name?` where it may be `nil`. A result of type `Name` that is `nil` panics,
+  and `Name?` gives `None`. A method returns an object of its own (retained)
+  whatever its family, so nothing is released twice or leaked: Cocoa's `alloc`,
+  `new`, `copy`, `mutableCopy` and `init` families give the caller their
+  reference, and the others are retained. An `init` method takes `own self`
+  (E0115), because it may return another object. Sending a message is unsafe,
+  like a C call. <!--§14/objc-methods-->
+- Every class has `raw()`, its object as a `*void`; `unsafe from_raw(id)`, which
+  retains it; `unsafe from_owned(id)`, which takes a reference the caller owns;
+  `objc_class()`, the class object; and `as_Super()` for each superclass, the
+  same object as that class. A class of the same module also has its
+  superclasses' methods. Declaring a method with one of those names, or `drop`
+  or `copy`, is E0112. <!--§14/objc-members-->
+- `objc class Name: Super, Protocol... { fields and methods }` defines a class.
+  The first name after the colon is its superclass, declared with `extern objc
+  class` (E0101). The others are protocols the class conforms to. Its fields are
+  Uni values of any type. `Name.new(fields)` makes an object with them,
+  calling `init`, and they are dropped when the runtime deallocates the
+  object. Its methods are Uni methods whose `self` is the fields, mutable,
+  and `self.object()` is the object. A method the runtime can call is
+  registered under its selector, and so overrides the superclass's. Those are
+  the methods with `self` that take and return what an `extern objc class`
+  method does. The rest are Uni's own, unless they have `@selector`, which is
+  then E0605. The runtime knows the class under a name of its own
+  (`Uni_Name`, or with its module's path). It is registered the first time it
+  is used. <!--§14/objc-class-->
+- On other systems these declarations compile, and using one traps at run
+  time. <!--§14/objc-other-systems-->
+
 **Attributes.** <!--info-->
 
 | Attribute | Effect <!--§14/attributes--> |
@@ -3311,7 +3378,7 @@ import       = [ "@experimental" ] "import" [ "pkg" ] path [ "as" NAME ]
              | "import" path "." "{" NAME [ "as" NAME ] { "," NAME [ "as" NAME ] } "}"
              | "import" "c" STRING [ "link" STRING ] [ "as" NAME ]
 item         = { attribute } [ visibility ] ( const | function | struct | enum | interface | alias )
-             | test | extern
+             | test | extern | objc_class
 visibility   = "pub" | "export"
 
 const        = "const" NAME [ ":" type ] "=" expr
@@ -3332,7 +3399,8 @@ interface    = "interface" TYPE_NAME [ generics ] "{" { signature } "}"
 signature    = { attribute } [ "async" ] "fn" NAME "(" [ param { "," param } ] ")" [ ":" return_type ]
 alias        = "type" TYPE_NAME [ generics ] "=" type
 test         = { attribute } "test" STRING block
-extern       = "extern" ( "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ] | struct )
+extern       = "extern" ( "fn" NAME "(" [ param { "," param } ] ")" [ ":" type ] | struct | objc_class )
+objc_class   = "objc" "class" TYPE_NAME [ ":" type { "," type } ] "{" { field | { attribute } function } "}"
 attribute    = "@" NAME [ "(" attr_arg { "," attr_arg } ")" ]
 attr_arg     = [ NAME ":" ] ( NUMBER | STRING )
 

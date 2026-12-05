@@ -567,6 +567,25 @@ impl Parts {
     }
 }
 
+/// What the `__objc` helpers call: the Objective-C runtime, under names of their own so that
+/// headers a program imports do not clash.
+const OBJC_DECLS: &str = "#if defined(__APPLE__)
+#define UNI_OBJC_SYM2(x) #x
+#define UNI_OBJC_SYM1(x) UNI_OBJC_SYM2(x)
+#define UNI_OBJC_SYM(name) UNI_OBJC_SYM1(__USER_LABEL_PREFIX__) name
+extern void uni_objc_msgSend(void) __asm__(UNI_OBJC_SYM(\"objc_msgSend\"));
+#if defined(__x86_64__)
+extern void uni_objc_msgSend_stret(void) __asm__(UNI_OBJC_SYM(\"objc_msgSend_stret\"));
+#endif
+extern void uni_objc_msgSendSuper(void) __asm__(UNI_OBJC_SYM(\"objc_msgSendSuper\"));
+extern void *uni_objc_sel_registerName(const char *) __asm__(UNI_OBJC_SYM(\"sel_registerName\"));
+extern void *uni_objc_getClass(const char *) __asm__(UNI_OBJC_SYM(\"objc_getClass\"));
+extern void *uni_objc_class_getSuperclass(void *) __asm__(UNI_OBJC_SYM(\"class_getSuperclass\"));
+extern void *uni_objc_class_getInstanceVariable(void *, const char *) __asm__(UNI_OBJC_SYM(\"class_getInstanceVariable\"));
+extern long uni_objc_ivar_getOffset(void *) __asm__(UNI_OBJC_SYM(\"ivar_getOffset\"));
+#endif
+";
+
 /// Binds an `extern fn`'s own C name to its symbol (`__asm__(UNI_SYM("name"))`).
 pub const UNI_SYM_MACROS: &str = "#define UNI_SYM_STR2(x) #x\n#define UNI_SYM_STR(x) UNI_SYM_STR2(x)\n#define UNI_SYM(name) UNI_SYM_STR(__USER_LABEL_PREFIX__) name\n";
 
@@ -1220,6 +1239,114 @@ impl<'a> Gen<'a> {
             self.helpers_out.push_str(&format!("{} {{\n{}}}\n\n", proto, b));
         }
         name.to_string()
+    }
+
+    /// The C function behind one `__objc` operation with these argument types and result
+    /// (`check.rs`, `objc_intrinsic`). On Apple's systems it calls the Objective-C runtime,
+    /// with selectors and classes looked up once and kept; elsewhere there is no runtime, and
+    /// it stops the program.
+    fn objc_helper(&mut self, op: &str, types: &[Ty], ret: &Ty) -> String {
+        if self.helpers.insert("uni_objc_decls".into()) {
+            self.protos.push_str(OBJC_DECLS);
+        }
+        let rt = if *ret == Ty::Void { "void".to_string() } else { self.c_type(ret) };
+        let cts: Vec<String> = types.iter().map(|t| self.c_type(t)).collect();
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in format!("{}|{}|{}", op, rt, cts.join(",")).bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        let name = format!("uni_objc_{:016x}", h);
+        let params: Vec<String> = cts.iter().enumerate().map(|(i, t)| format!("{} a{}", t, i)).collect();
+        let proto = format!("static {} {}({})", rt, name, if params.is_empty() { "void".to_string() } else { params.join(", ") });
+        let ret_kw = if *ret == Ty::Void { "" } else { "return " };
+        let is_struct = matches!(ret, Ty::Struct(_) | Ty::CNamed(_));
+        let fn_type = |first: &str, from: usize| -> String {
+            let mut ps = vec![first.to_string(), "void *".to_string()];
+            ps.extend(cts[from..].iter().cloned());
+            format!("{} (*)({})", rt, ps.join(", "))
+        };
+        let rest = |from: usize| -> String { (from..cts.len()).map(|i| format!(", a{}", i)).collect() };
+        // The program's own loop, turned by a host's, and whether this is an Apple system:
+        // the same on every system, so outside the guard.
+        match op {
+            "loop:turn" => return self.helper(&name, proto, |_| "    return uni_loop_turn();\n".into()),
+            "loop:fd" => return self.helper(&name, proto, |_| "    return uni_loop_wake_fd();\n".into()),
+            "has:apple" => {
+                return self.helper(&name, proto, |_| "#if defined(__APPLE__)\n    return 1;\n#else\n    return 0;\n#endif\n".into())
+            }
+            _ => {}
+        }
+        let missing = "    uni_trap(0, 0, \"the Objective-C runtime is only on Apple's systems\");\n";
+        // The directive asks the linker for `-lobjc`; it sits in the function, which every
+        // unit of a split build that calls the runtime has, rather than in the shared header.
+        let mut body = String::from("#if defined(__APPLE__)\n    __asm__(\".linker_option \\\"-lobjc\\\"\");\n");
+        let (kind, arg) = op.split_once(':').unwrap_or((op, ""));
+        let lit = c_string(arg.as_bytes());
+        match kind {
+            "class" => {
+                let (class, framework) = arg.split_once('@').unwrap_or((arg, ""));
+                if !framework.is_empty() {
+                    // The class's own symbol, which the framework defines: the linker then
+                    // takes the framework the directive names, since something in it is used.
+                    let decl = format!("uni_objc_cls_{}", class);
+                    if self.helpers.insert(decl.clone()) {
+                        self.protos.push_str(&format!("#if defined(__APPLE__)\nextern char {}[] __asm__(UNI_OBJC_SYM(\"OBJC_CLASS_$_{}\"));\n#endif\n", decl, class));
+                    }
+                    body.push_str(&format!("    __asm__(\".linker_option \\\"-framework\\\", \\\"{}\\\"\");\n    return (void *){};\n", framework, decl));
+                }
+                let lit = c_string(class.as_bytes());
+                body.push_str(&format!(
+                "    static void *c;\n    if (!c) {{\n        c = uni_objc_getClass({lit});\n        if (!c) uni_trap(0, 0, \"there is no Objective-C class %s\", {lit});\n    }}\n    return c;\n"
+            ));
+            }
+            "sel" => body.push_str(&format!("    static void *s;\n    if (!s) s = uni_objc_sel_registerName({lit});\n    return s;\n")),
+            "send" => {
+                body.push_str(&format!("    static void *s;\n    if (!s) s = uni_objc_sel_registerName({lit});\n"));
+                if is_struct {
+                    body.push_str(&format!(
+                        "#if defined(__x86_64__)\n    if (sizeof({rt}) > 16) return (({})uni_objc_msgSend_stret)(a0, s{});\n#endif\n",
+                        fn_type("void *", 1),
+                        rest(1)
+                    ));
+                }
+                body.push_str(&format!("    {ret_kw}(({})uni_objc_msgSend)(a0, s{});\n", fn_type("void *", 1), rest(1)));
+            }
+            "super" => {
+                let sel = c_string(arg.split_once('/').map(|(_, s)| s).unwrap_or(arg).as_bytes());
+                body.push_str(&format!("    static void *s;\n    if (!s) s = uni_objc_sel_registerName({sel});\n"));
+                body.push_str("    struct { void *receiver; void *super_class; } sup = { a0, uni_objc_class_getSuperclass(a1) };\n");
+                body.push_str(&format!("    {ret_kw}(({})uni_objc_msgSendSuper)(&sup, s{});\n", fn_type("void *", 2), rest(2)));
+            }
+            "fields" | "set_fields" => {
+                body.push_str("    static long off = -1;\n    if (off < 0) off = uni_objc_ivar_getOffset(uni_objc_class_getInstanceVariable(a1, \"uni_fields\"));\n");
+                if kind == "fields" {
+                    body.push_str("    return *(void **)((char *)a0 + off);\n");
+                } else {
+                    body.push_str("    *(void **)((char *)a0 + off) = a2;\n");
+                }
+            }
+            _ => {
+                // `rt:NAME@Framework`: a C function of a framework, which the linker is asked for.
+                let (func, framework) = arg.split_once('@').unwrap_or((arg, ""));
+                if !framework.is_empty() {
+                    body.push_str(&format!("    __asm__(\".linker_option \\\"-framework\\\", \\\"{}\\\"\");\n", framework));
+                }
+                let decl = format!("uni_objc_rt_{}", func);
+                if self.helpers.insert(decl.clone()) {
+                    self.protos.push_str(&format!("#if defined(__APPLE__)\nextern void {}(void) __asm__(UNI_OBJC_SYM(\"{}\"));\n#endif\n", decl, func));
+                }
+                let ps = if cts.is_empty() { "void".to_string() } else { cts.join(", ") };
+                let call: Vec<String> = (0..cts.len()).map(|i| format!("a{}", i)).collect();
+                body.push_str(&format!("    {ret_kw}(({rt} (*)({ps})){decl})({});\n", call.join(", ")));
+            }
+        }
+        body.push_str("#else\n");
+        for i in 0..cts.len() {
+            body.push_str(&format!("    (void)a{};\n", i));
+        }
+        body.push_str(missing);
+        body.push_str("#endif\n");
+        self.helper(&name, proto, move |_| body)
     }
 
     fn drop_stmt(&mut self, t: &Ty, ptr: &str) -> String {
@@ -7502,6 +7629,10 @@ impl<'a> Gen<'a> {
                 .iter()
                 .zip(args)
                 .map(|(v, a)| {
+                    // A literal stays one: `__objc` reads its operation from it.
+                    if matches!(a.expr.kind, K::CStr(_)) {
+                        return a.clone();
+                    }
                     ir::Arg { expr: ir::Expr { kind: K::Hoisted(v.clone(), a.mode == ParamMode::Mut, a.mode == ParamMode::Own), ty: a.expr.ty.clone(), span: a.expr.span }, mode: a.mode }
                 })
                 .collect();
@@ -7538,6 +7669,14 @@ impl<'a> Gen<'a> {
             }
         };
         match b {
+            Builtin::Objc => {
+                let K::CStr(op) = &args[0].expr.kind else { unreachable!() };
+                let op = op.clone();
+                let vals: Vec<String> = (1..args.len()).map(|i| arg(self, i)).collect();
+                let types: Vec<Ty> = args[1..].iter().map(|a| a.expr.ty.clone()).collect();
+                let f = self.objc_helper(&op, &types, ty);
+                format!("{}({})", f, vals.join(", "))
+            }
             Builtin::Print | Builtin::Eprint => {
                 let o = if b == Builtin::Print { "&uni_stdout_v" } else { "&uni_stderr_v" };
                 let mut code = String::new();

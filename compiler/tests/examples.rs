@@ -34,6 +34,7 @@ const RUNNABLE: &[&str] = &[
     "24_notes_service",
     "26_snip",
     "27_lens",
+    "28_notes",
 ];
 
 /// Examples for features that are not built yet. Each must fail cleanly with E0900, not crash.

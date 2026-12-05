@@ -30,6 +30,7 @@ replaces.
 | [0019](0019-wait-for-async-tasks.md) | `task.wait()` waits for async tasks too, running the event loop on the main thread | 2026-12-04 |
 | [0020](0020-closure-inference-order.md) | Closures that can tell a type parameter are checked before those waiting on it | 2026-12-04 |
 | [0021](0021-format-closing-lines.md) | A line that starts by closing a bracket goes back to the line that opened it | 2026-12-04 |
+| [0022](0022-objective-c-classes.md) | Objective-C classes are declared in Uni and written out as Uni | 2026-12-05 |
 
 ## Writing one
 

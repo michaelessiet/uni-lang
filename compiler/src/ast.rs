@@ -259,6 +259,21 @@ pub struct StructDecl {
     pub doc: Option<Doc>,
     /// `extern struct`: laid out as C lays out the same fields, so C can take it by value.
     pub is_extern: bool,
+    /// `extern objc class` or `objc class`: an Objective-C class (`objc.rs`).
+    pub objc: Option<ObjcClass>,
+}
+
+/// What `extern objc class Name: Super { ... }` and `objc class Name: Super, Protocol { ... }`
+/// say beyond a struct's members.
+#[derive(Clone, Debug)]
+pub struct ObjcClass {
+    /// The superclass, then the protocols, as written after the colon.
+    pub supers: Vec<TypeExpr>,
+    /// `extern objc class`: a class the runtime already has, whose methods are declared
+    /// without bodies; otherwise a class the program defines, with fields and methods.
+    pub is_extern: bool,
+    /// From `extern` or `objc` to the class's name.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

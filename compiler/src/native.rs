@@ -55,6 +55,7 @@ const STD_FILES: &[(&str, &str)] = &[
     ("ft_options.h", include_str!("../std/native/ft_options.h")),
     ("gpu.c", include_str!("../std/native/gpu.c")),
     ("gpu_shaders.h", include_str!("../std/native/gpu_shaders.h")),
+    ("gpu_msl.h", include_str!("../std/native/gpu_msl.h")),
 ];
 
 /// The kind of a source, by its extension.

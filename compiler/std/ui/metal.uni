@@ -1,0 +1,551 @@
+// ---- The Metal backend
+//
+// On Apple's systems `open` draws with Metal, through `std apple`: the same pipelines as
+// gpu.c's, from the same shaders, which build.py translated to the Metal Shading Language
+// (gpu_msl.h), compiled here the first time a pipeline needs them. Each operation of a frame
+// does what gpu.c does with it. Metal's clip space has y up, not down as Vulkan's: each
+// vertex shader flips it as it is loaded.
+
+// The stages of build.py, in its order: a pipeline's vertex and fragment stages.
+const STAGE_NAMES: [str; 17] = ["quad_vert", "quad_frag", "shadow_vert", "shadow_frag", "underline_vert", "underline_frag", "mono_vert", "mono_frag", "poly_vert", "poly_frag", "path_vert", "path_frag", "rect_vert", "copy_frag", "blur_frag", "layer_frag", "backdrop_frag"]
+const P_COPY = 6
+const P_BLUR = 7
+const P_LAYER = 8
+const P_BACKDROP = 9
+const PIPELINES = 10
+const PIPE_VERT: [i64; 10] = [0, 2, 4, 6, 8, 10, 12, 12, 12, 12]
+const PIPE_FRAG: [i64; 10] = [1, 3, 5, 7, 9, 11, 13, 14, 15, 16]
+const PIPE_VEC4S: [i64; 10] = [6, 4, 3, 4, 4, 2, 0, 0, 0, 0]
+const PIPE_BLEND: [bool; 10] = [true, true, true, true, true, true, false, false, true, true]
+// Where the fragment stage takes its numbers (the vertex stage takes them at 0): copy and
+// blur have no clips, and layer and backdrop have them at 0.
+const PIPE_FRAG_PUSH: [i64; 10] = [-1, -1, -1, -1, -1, -1, 0, 0, 1, 1]
+const PUSH_FLOATS = 24
+const ZERO_PUSH: [f32; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+// The vertex stages read the instances from this buffer; the numbers are at 0, the clips at 1.
+const VERTEX_DATA = 2
+
+/// The pipelines for one format of surface.
+struct MetalPipelines {
+    format: u64
+    states: List<apple.MTLRenderPipelineState>
+}
+
+/// A device's Metal objects.
+struct Metal {
+    device: apple.MTLDevice
+    queue: apple.MTLCommandQueue
+    functions: List<apple.MTLFunction?>
+    pipelines: List<MetalPipelines> = []
+    sampler: apple.MTLSamplerState
+    atlases: List<apple.MTLTexture?> = [None, None]
+    dummy: apple.MTLTexture
+    /// The last frame sent to a window, which atlases wait for before they change.
+    last: apple.MTLCommandBuffer? = None
+    error: String = ""
+
+    fn function(mut self, stage: i64): Result<apple.MTLFunction> {
+        if const f = self.functions[stage] {
+            return f.copy()
+        }
+        var source: String = ""
+        unsafe {
+            const p = uni_gpu_msl(stage as i32)
+            if p == null {
+                return error("there is no Metal shader {STAGE_NAMES[stage]}")
+            }
+            var n = 0
+            while p[n] != 0 {
+                n += 1
+            }
+            var bytes = List<u8>.with_capacity(n)
+            for i in 0..n {
+                bytes.push(p[i])
+            }
+            source = String.from_utf8_lossy(bytes)
+        }
+        if STAGE_NAMES[stage].ends_with("_vert") {
+            source = source.replace("    return out;", "    out.gl_Position.y = -out.gl_Position.y;\n    return out;")
+        }
+        unsafe {
+            var err: *void = null
+            const lib = self.device.newLibraryWithSource_options_error(apple.ns_string(source), None, &err) ?? return error("cannot compile the Metal shader {STAGE_NAMES[stage]}: {ns_error(err)}")
+            const f = lib.newFunctionWithName(apple.ns_string(STAGE_NAMES[stage])) ?? return error("the Metal shader has no function {STAGE_NAMES[stage]}")
+            self.functions[stage] = f.copy()
+            return f
+        }
+    }
+
+    /// The pipelines that draw into surfaces of `format`, made the first time.
+    fn pipelines_for(mut self, format: u64): Result<List<apple.MTLRenderPipelineState>> {
+        for p in self.pipelines {
+            if p.format == format {
+                return p.states.copy()
+            }
+        }
+        var states: List<apple.MTLRenderPipelineState> = []
+        for i in 0..PIPELINES {
+            const vert = self.function(PIPE_VERT[i])?
+            const frag = self.function(PIPE_FRAG[i])?
+            unsafe {
+                const desc = apple.MTLRenderPipelineDescriptor.new()
+                desc.setVertexFunction(vert)
+                desc.setFragmentFunction(frag)
+                const vec4s = PIPE_VEC4S[i]
+                if vec4s > 0 {
+                    const vd = apple.MTLVertexDescriptor.vertexDescriptor()
+                    for a in 0..vec4s {
+                        const attr = vd.attributes().objectAtIndexedSubscript(a as u64)
+                        attr.setFormat(apple.MTL_VERTEX_FLOAT4)
+                        attr.setOffset((a * 16) as u64)
+                        attr.setBufferIndex(VERTEX_DATA as u64)
+                    }
+                    const layout = vd.layouts().objectAtIndexedSubscript(VERTEX_DATA as u64)
+                    layout.setStride((vec4s * 16) as u64)
+                    layout.setStepFunction(if i == PATH { apple.MTL_STEP_PER_VERTEX } else { apple.MTL_STEP_PER_INSTANCE })
+                    layout.setStepRate(1)
+                    desc.setVertexDescriptor(vd)
+                }
+                const color = desc.colorAttachments().objectAtIndexedSubscript(0)
+                color.setPixelFormat(format)
+                if PIPE_BLEND[i] {
+                    // Premultiplied alpha, source over, for colour and alpha alike, as gpu.c.
+                    color.setBlendingEnabled(true)
+                    color.setSourceRGBBlendFactor(apple.MTL_BLEND_ONE)
+                    color.setDestinationRGBBlendFactor(apple.MTL_BLEND_ONE_MINUS_SOURCE_ALPHA)
+                    color.setSourceAlphaBlendFactor(apple.MTL_BLEND_ONE)
+                    color.setDestinationAlphaBlendFactor(apple.MTL_BLEND_ONE_MINUS_SOURCE_ALPHA)
+                }
+                var err: *void = null
+                const state = self.device.newRenderPipelineStateWithDescriptor_error(desc, &err) ?? return error("cannot make the Metal pipeline of {STAGE_NAMES[PIPE_FRAG[i]]}: {ns_error(err)}")
+                states.push(state)
+            }
+        }
+        self.pipelines.push(MetalPipelines { format: format, states: states.copy() })
+        return states
+    }
+
+    fn texture(self, format: u64, width: i64, height: i64, storage: u64, target: bool): Result<apple.MTLTexture> {
+        unsafe {
+            const desc = apple.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped(format, width as u64, height as u64, false)
+            desc.setUsage(if target { apple.MTL_TEXTURE_SHADER_READ | apple.MTL_TEXTURE_RENDER_TARGET } else { apple.MTL_TEXTURE_SHADER_READ })
+            desc.setStorageMode(storage)
+            return self.device.newTextureWithDescriptor(desc) ?? return error("cannot make a texture of {width} by {height} pixels")
+        }
+    }
+
+    fn atlas(mut self, which: i64, width: i64, height: i64, pixels: *u8, tiles: [i32]) {
+        if const last = self.last {
+            unsafe {
+                last.waitUntilCompleted()
+            }
+            self.last = None
+        }
+        const bpp = if which == 0 { 1 } else { 4 }
+        var tex = self.atlases[which].copy()
+        var whole = tiles.len == 0
+        if const t = tex {
+            unsafe {
+                if t.width() as i64 != width || t.height() as i64 != height {
+                    tex = None
+                }
+            }
+        }
+        if tex == None {
+            const format = if which == 0 { apple.MTL_PIXEL_R8_UNORM } else { apple.MTL_PIXEL_BGRA8_UNORM }
+            tex = self.texture(format, width, height, apple.MTL_STORAGE_MANAGED, false).ok()
+            self.atlases[which] = tex.copy()
+            whole = true
+        }
+        const t = tex ?? return
+        unsafe {
+            if whole {
+                t.replaceRegion_mipmapLevel_withBytes_bytesPerRow(apple.region(0, 0, width, height), 0, pixels as *void, (width * bpp) as u64)
+                return
+            }
+            var i = 0
+            while i + 3 < tiles.len {
+                const x = tiles[i] as i64
+                const y = tiles[i + 1] as i64
+                const w = tiles[i + 2] as i64
+                const h = tiles[i + 3] as i64
+                i += 4
+                if w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > width || y + h > height {
+                    continue
+                }
+                const at = &pixels[(y * width + x) * bpp]
+                t.replaceRegion_mipmapLevel_withBytes_bytesPerRow(apple.region(x, y, w, h), 0, at as *void, (width * bpp) as u64)
+            }
+        }
+    }
+}
+
+fn ns_error(err: *void): String {
+    if err == null {
+        return "no reason given"
+    }
+    unsafe {
+        return apple.text(apple.NSError.from_raw(err).localizedDescription())
+    }
+}
+
+/// A target's Metal textures: the surface drawn into (a window's drawable while a frame is
+/// presented), and the layers' surfaces and the blur's, made when first needed.
+struct MetalTarget {
+    format: u64
+    width: i64
+    height: i64
+    color: apple.MTLTexture?
+    layers: List<apple.MTLTexture?> = [None, None, None, None, None, None, None, None]
+    blur: List<apple.MTLTexture?> = [None, None]
+    blur_result: i64 = -1
+    blur_x: f32 = 0
+    blur_y: f32 = 0
+    blur_factor: f32 = 1
+    blur_w: f32 = 0
+    blur_h: f32 = 0
+
+    /// Gives its textures to another size.
+    fn resize(mut self, width: i64, height: i64) {
+        if width == self.width && height == self.height {
+            return
+        }
+        self.width = width
+        self.height = height
+        for i in 0..self.layers.len {
+            self.layers[i] = None
+        }
+        self.blur = [None, None]
+    }
+}
+
+/// A frame being encoded: the command buffer, the pass in progress, and its surface.
+struct MetalRun {
+    pipes: List<apple.MTLRenderPipelineState>
+    cmd: apple.MTLCommandBuffer
+    data: apple.MTLBuffer?
+    clips: apple.MTLBuffer
+    enc: apple.MTLRenderCommandEncoder? = None
+    current: apple.MTLTexture? = None
+    width: i64 = 0
+    height: i64 = 0
+
+    fn begin(mut self, tex: apple.MTLTexture, clear: bool, color: [f32]) {
+        self.end()
+        unsafe {
+            const pass = apple.MTLRenderPassDescriptor.renderPassDescriptor()
+            const a = pass.colorAttachments().objectAtIndexedSubscript(0)
+            a.setTexture(tex)
+            if clear {
+                a.setLoadAction(apple.MTL_LOAD_CLEAR)
+                if color.len >= 4 {
+                    a.setClearColor(apple.MTLClearColor { red: color[0] as f64, green: color[1] as f64, blue: color[2] as f64, alpha: color[3] as f64 })
+                } else {
+                    a.setClearColor(apple.MTLClearColor { red: 0, green: 0, blue: 0, alpha: 0 })
+                }
+            } else {
+                a.setLoadAction(apple.MTL_LOAD_LOAD)
+            }
+            a.setStoreAction(apple.MTL_STORE_STORE)
+            self.width = tex.width() as i64
+            self.height = tex.height() as i64
+            self.current = tex.copy()
+            const enc = self.cmd.renderCommandEncoderWithDescriptor(pass)
+            enc.setViewport(apple.MTLViewport { origin_x: 0, origin_y: 0, width: self.width as f64, height: self.height as f64, znear: 0, zfar: 1 })
+            self.enc = enc
+        }
+    }
+
+    fn end(mut self) {
+        if const enc = self.enc {
+            unsafe {
+                enc.endEncoding()
+            }
+            self.enc = None
+            self.current = None
+        }
+    }
+
+    /// Draws with `pipeline`: the numbers `numbers` (the first two made the surface's size),
+    /// and the texture its fragment stage samples (an atlas for glyphs).
+    fn use(mut self, metal: shared mut Metal, pipeline: i64, numbers: [f32], source: apple.MTLTexture, scissor_w: i64 = -1, scissor_h: i64 = -1) {
+        const enc = self.enc ?? return
+        var pc = List<f32>.with_capacity(PUSH_FLOATS)
+        pc.extend(numbers)
+        pc[0] = self.width as f32
+        pc[1] = self.height as f32
+        unsafe {
+            enc.setRenderPipelineState(self.pipes[pipeline])
+            const w = if scissor_w < 0 { self.width } else { scissor_w }
+            const h = if scissor_h < 0 { self.height } else { scissor_h }
+            enc.setScissorRect(apple.MTLScissorRect { x: 0, y: 0, width: w as u64, height: h as u64 })
+            enc.setVertexBytes_length_atIndex(&pc[0] as *void, (PUSH_FLOATS * 4) as u64, 0)
+            enc.setVertexBuffer_offset_atIndex(self.clips, 0, 1)
+            const push_at = PIPE_FRAG_PUSH[pipeline]
+            if push_at >= 0 {
+                enc.setFragmentBytes_length_atIndex(&pc[0] as *void, (PUSH_FLOATS * 4) as u64, push_at as u64)
+            }
+            if push_at != 0 {
+                enc.setFragmentBuffer_offset_atIndex(self.clips, 0, 0)
+            }
+            const atlas = if pipeline == MONO { 0 } else if pipeline == POLY { 1 } else { -1 }
+            if atlas < 0 {
+                enc.setFragmentTexture_atIndex(source, 0)
+            } else if const a = metal.atlases[atlas] {
+                enc.setFragmentTexture_atIndex(a, 0)
+            } else {
+                enc.setFragmentTexture_atIndex(metal.dummy, 0)
+            }
+            enc.setFragmentSamplerState_atIndex(metal.sampler, 0)
+        }
+    }
+
+    fn rect(self) {
+        if const enc = self.enc {
+            unsafe {
+                enc.drawPrimitives_vertexStart_vertexCount(apple.MTL_PRIMITIVE_TRIANGLE_STRIP, 0, 4)
+            }
+        }
+    }
+}
+
+fn open_metal(): Result<Device> {
+    const device = apple.system_default_device() ?? return error("there is no Metal device")
+    unsafe {
+        const queue = device.newCommandQueue() ?? return error("cannot make a Metal command queue")
+        const sd = apple.MTLSamplerDescriptor.new()
+        sd.setMinFilter(apple.MTL_FILTER_LINEAR)
+        sd.setMagFilter(apple.MTL_FILTER_LINEAR)
+        sd.setSAddressMode(apple.MTL_ADDRESS_CLAMP_TO_EDGE)
+        sd.setTAddressMode(apple.MTL_ADDRESS_CLAMP_TO_EDGE)
+        const sampler = device.newSamplerStateWithDescriptor(sd) ?? return error("cannot make a Metal sampler")
+        var functions: List<apple.MTLFunction?> = []
+        for _ in 0..STAGE_NAMES.len {
+            functions.push(None)
+        }
+        const desc = apple.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped(apple.MTL_PIXEL_RGBA8_UNORM, 1, 1, false)
+        desc.setStorageMode(apple.MTL_STORAGE_MANAGED)
+        const dummy = device.newTextureWithDescriptor(desc) ?? return error("cannot make a Metal texture")
+        var clear: [u8; 4] = [0, 0, 0, 0]
+        dummy.replaceRegion_mipmapLevel_withBytes_bytesPerRow(apple.region(0, 0, 1, 1), 0, &clear[0] as *void, 4)
+        const name = apple.text(device.name())
+        const m = shared mut Metal { device: device, queue: queue, functions: functions, sampler: sampler, dummy: dummy }
+        return Device { name: name, software: false, handle: shared Handle { ptr: null }, sent: shared mut [Sent {}, Sent {}], metal: m }
+    }
+}
+
+/// Runs a frame's operations into `target`, whose surface 0 is `color`, with the device's
+/// Metal objects: gpu.c's `uni_gpu_render`.
+fn metal_encode(metal: shared mut Metal, t: shared mut MetalTarget, color: apple.MTLTexture, frame: Frame): Result<apple.MTLCommandBuffer> {
+    const pipes = metal.pipelines_for(t.format)?
+    unsafe {
+        const cmd = metal.queue.commandBuffer()
+        var data: apple.MTLBuffer? = None
+        if frame.data.len > 0 {
+            data = metal.device.newBufferWithBytes_length_options(&frame.data[0] as *void, (frame.data.len * 4) as u64, apple.MTL_STORAGE_SHARED)
+        }
+        const clips = metal.device.newBufferWithBytes_length_options(&frame.clips[0] as *void, (frame.clips.len * 4) as u64, apple.MTL_STORAGE_SHARED) ?? return error("cannot make a Metal buffer for the clips")
+        var run = MetalRun { pipes: pipes, cmd: cmd.copy(), data: data, clips: clips }
+        const ops = frame.ops
+        const params = frame.params
+        var i = 0
+        while i < ops.len {
+            const op = ops[i] as i64
+            if op == OP_BEGIN && i + 3 < ops.len {
+                const s = metal_surface(metal, t, color, ops[i + 1] as i64)?
+                const p = ops[i + 3] as i64
+                const colour: [f32] = if p >= 0 && p + 4 <= params.len { params[p..p + 4] } else { [] }
+                run.begin(s, ops[i + 2] == 0, colour)
+                i += 4
+            } else if op == OP_END {
+                run.end()
+                i += 1
+            } else if op == OP_DRAW && i + 3 < ops.len {
+                const pipeline = ops[i + 1] as i64
+                const first = ops[i + 2] as i64
+                const count = ops[i + 3] as i64
+                i += 4
+                if run.enc == None || pipeline < 0 || pipeline > PATH || count <= 0 {
+                    continue
+                }
+                const vertices = run.data ?? continue
+                run.use(metal, pipeline, ZERO_PUSH, metal.dummy)
+                const enc = run.enc ?? continue
+                enc.setVertexBuffer_offset_atIndex(vertices, (first * 4) as u64, VERTEX_DATA as u64)
+                if pipeline == PATH {
+                    enc.drawPrimitives_vertexStart_vertexCount(apple.MTL_PRIMITIVE_TRIANGLE, 0, count as u64)
+                } else {
+                    enc.drawPrimitives_vertexStart_vertexCount_instanceCount(apple.MTL_PRIMITIVE_TRIANGLE_STRIP, 0, 4, count as u64)
+                }
+            } else if op == OP_BLUR && i + 2 < ops.len {
+                run.end()
+                const s = metal_surface(metal, t, color, ops[i + 1] as i64)?
+                const p = ops[i + 2] as i64
+                i += 3
+                if p < 0 || p + 5 > params.len {
+                    return error("a blur's numbers are missing")
+                }
+                metal_blur(metal, t, mut run, s, params[p..p + 5])?
+            } else if op == OP_BACKDROP && i + 1 < ops.len {
+                const p = ops[i + 1] as i64
+                i += 2
+                if run.enc == None || p < 0 || p + 14 > params.len || t.blur_result < 0 {
+                    continue
+                }
+                var pc = List<f32>.filled(0, PUSH_FLOATS)
+                for k in 0..12 {
+                    pc[4 + k] = params[p + k]
+                }
+                pc[16] = t.blur_x
+                pc[17] = t.blur_y
+                pc[18] = t.blur_factor
+                pc[19] = params[p + 12]
+                pc[20] = t.blur_w
+                pc[21] = t.blur_h
+                pc[22] = params[p + 13]
+                const blurred = t.blur[t.blur_result] ?? continue
+                run.use(metal, P_BACKDROP, pc, blurred)
+                run.rect()
+            } else if op == OP_LAYER && i + 2 < ops.len {
+                const which = ops[i + 1] as i64
+                const p = ops[i + 2] as i64
+                i += 3
+                if run.enc == None || which < 1 || p < 0 || p + 6 > params.len {
+                    continue
+                }
+                const s = metal_surface(metal, t, color, which)?
+                // The layer is read while its parent's pass goes on: end the pass, and go on
+                // with the parent's after it.
+                const parent = run.current
+                run.end()
+                run.begin(parent ?? continue, false, [])
+                var pc = List<f32>.filled(0, PUSH_FLOATS)
+                for k in 0..6 {
+                    pc[4 + k] = params[p + k]
+                }
+                run.use(metal, P_LAYER, pc, s)
+                run.rect()
+            } else {
+                run.end()
+                return error("operation {op} at word {i} is not one the renderer knows")
+            }
+        }
+        run.end()
+        return cmd
+    }
+}
+
+/// Surface `i` of a target: 0 is `color`, the others the layers', made when first needed.
+fn metal_surface(metal: shared mut Metal, t: shared mut MetalTarget, color: apple.MTLTexture, i: i64): Result<apple.MTLTexture> {
+    if i == 0 {
+        return color.copy()
+    }
+    if i < 1 || i > MAX_LAYERS {
+        return error("there is no surface {i}")
+    }
+    if const s = t.layers[i - 1] {
+        return s.copy()
+    }
+    const s = metal.texture(t.format, t.width, t.height, apple.MTL_STORAGE_PRIVATE, true)?
+    t.layers[i - 1] = s.copy()
+    return s
+}
+
+fn metal_blur_texture(metal: shared mut Metal, t: shared mut MetalTarget, i: i64): Result<apple.MTLTexture> {
+    if const s = t.blur[i] {
+        return s.copy()
+    }
+    const s = metal.texture(t.format, t.width, t.height, apple.MTL_STORAGE_PRIVATE, true)?
+    t.blur[i] = s.copy()
+    return s
+}
+
+/// One pass of the blur's chain: `pipeline` reads `from` and writes the rectangle (0, 0, w, h)
+/// of `to`.
+fn metal_blur_pass(metal: shared mut Metal, mut run: MetalRun, pipeline: i64, from: apple.MTLTexture, to: apple.MTLTexture, w: i64, h: i64, p1: [f32], p2: [f32]) {
+    run.begin(to, false, [])
+    var pc = List<f32>.filled(0, PUSH_FLOATS)
+    pc[6] = w as f32
+    pc[7] = h as f32
+    for k in 0..4 {
+        pc[8 + k] = p1[k]
+        pc[12 + k] = p2[k]
+    }
+    run.use(metal, pipeline, pc, from, scissor_w: w, scissor_h: h)
+    run.rect()
+    run.end()
+}
+
+/// Blurs the rectangle `r` (x, y, width, height, deviation) of surface `s`, as gpu.c's `blur`.
+fn metal_blur(metal: shared mut Metal, t: shared mut MetalTarget, mut run: MetalRun, s: apple.MTLTexture, r: [f32]): Result<void> {
+    var sw = 0
+    var sh = 0
+    unsafe {
+        sw = s.width() as i64
+        sh = s.height() as i64
+    }
+    const x0 = most(math.floor(r[0] as f64) as i64, 0)
+    const y0 = most(math.floor(r[1] as f64) as i64, 0)
+    const x1 = least(math.ceil((r[0] + r[2]) as f64) as i64, sw)
+    const y1 = least(math.ceil((r[1] + r[3]) as f64) as i64, sh)
+    t.blur_result = -1
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    const b = [metal_blur_texture(metal, t, 0)?, metal_blur_texture(metal, t, 1)?]
+    var factor = 1
+    var dev = r[4]
+    while dev > 3.0 && factor < 16 {
+        factor *= 2
+        dev /= 2
+    }
+    const w = x1 - x0
+    const h = y1 - y0
+    var k = 0
+    const scale: f32 = if factor == 1 { 1 } else { 2 }
+    var cw = if factor == 1 { w } else { (w + 1) / 2 }
+    var ch = if factor == 1 { h } else { (h + 1) / 2 }
+    metal_blur_pass(metal, mut run, P_COPY, s, b[0], cw, ch, [x0 as f32, y0 as f32, scale, scale], [x0 as f32, y0 as f32, x1 as f32, y1 as f32])
+    var done = if factor == 1 { 1 } else { 2 }
+    while done < factor {
+        const nw = (cw + 1) / 2
+        const nh = (ch + 1) / 2
+        metal_blur_pass(metal, mut run, P_COPY, b[k], b[1 - k], nw, nh, [0, 0, 2, 2], [0, 0, cw as f32, ch as f32])
+        k = 1 - k
+        cw = nw
+        ch = nh
+        done *= 2
+    }
+    if dev > 0 {
+        const radius = math.ceil(3.0 * dev as f64) as f32
+        const valid: [f32] = [0, 0, cw as f32, ch as f32]
+        metal_blur_pass(metal, mut run, P_BLUR, b[k], b[1 - k], cw, ch, [1, 0, dev, radius], valid)
+        metal_blur_pass(metal, mut run, P_BLUR, b[1 - k], b[k], cw, ch, [0, 1, dev, radius], valid)
+    }
+    t.blur_result = k
+    t.blur_x = x0 as f32
+    t.blur_y = y0 as f32
+    t.blur_factor = factor as f32
+    t.blur_w = cw as f32
+    t.blur_h = ch as f32
+    return
+}
+
+fn command_error(cmd: apple.MTLCommandBuffer): String? {
+    unsafe {
+        if cmd.status() != apple.MTL_COMMAND_BUFFER_ERROR {
+            return None
+        }
+        if const e = cmd.error() {
+            return apple.text(e.localizedDescription())
+        }
+        return "the GPU could not run the frame"
+    }
+}
+
+/// A window's layer, which a device presents frames in (`Device.present`): Core Animation's
+/// `CAMetalLayer`, with the textures the frames' layers and blurs draw in.
+pub struct Surface {
+    pub layer: apple.CAMetalLayer
+    target: shared mut MetalTarget
+}

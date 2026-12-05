@@ -49,7 +49,8 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`text`](text.md) | Paragraphs of rich text laid out in lines with fonts, bidirectional order and wrapping; hit-testing, carets and selections (experimental) |
 | [`image`](image.md) | Images as RGBA pixels; PNG encoding and decoding in Uni; comparing images for pixel tests (experimental) |
 | [`vector`](vector.md) | Paths, transforms and SVG path data, tessellated into antialiased triangles for the GPU or drawn into images (experimental) |
-| [`ui`](ui.md), `ui.testing`, `ui.gpu` | User interfaces as components, with real text, headless for now, drawn with the GPU, and their tests (experimental) |
+| [`ui`](ui.md), `ui.testing`, `ui.gpu`, `ui.editor`, `ui.markdown` | User interfaces as components, with real text, drawn with the GPU, headless or in a window on macOS, and their tests; a code editor over a rope, and Markdown (experimental) |
+| [`apple`](apple.md) | Apple's frameworks as Objective-C classes: Foundation, AppKit, QuartzCore and Metal (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |

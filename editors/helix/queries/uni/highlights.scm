@@ -74,6 +74,7 @@
 (void_type) @type.builtin
 
 (struct_declaration name: (identifier) @type)
+(objc_class_declaration name: (identifier) @type)
 (enum_declaration name: (identifier) @type)
 (interface_declaration name: (identifier) @type)
 (type_alias name: (identifier) @type)
@@ -128,6 +129,8 @@
 (function_signature name: (identifier) @function)
 (struct_body (function_declaration name: (identifier) @function.method))
 (enum_body (function_declaration name: (identifier) @function.method))
+(objc_class_body (function_declaration name: (identifier) @function.method))
+(method_signature name: (identifier) @function.method)
 ; `fn Seconds(n: i64): Duration`: a constructor, named as a variant is
 ((struct_body (function_declaration name: (identifier) @constructor))
   (#match? @constructor "^[A-Z]"))
@@ -183,6 +186,7 @@
 
 [
   "struct"
+  "class"
   "enum"
   "interface"
   "type"
@@ -199,6 +203,7 @@
   "weak"
   "any"
   "extern"
+  "objc"
   "unsafe"
 ] @keyword.storage.modifier
 

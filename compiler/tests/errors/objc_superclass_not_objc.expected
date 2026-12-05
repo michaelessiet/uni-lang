@@ -1,0 +1,5 @@
+error[E0101]: `Plain` is not an Objective-C class
+  --> compiler/tests/errors/objc_superclass_not_objc.uni:5:18
+   |
+ 5 | objc class Note: Plain {
+   |                  ^^^^^ declare it with `extern objc class` first

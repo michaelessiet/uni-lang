@@ -1,0 +1,1660 @@
+//! The text of an editor (docs/proposals/ui.md, section 6.1): a rope, which holds text as a
+//! persistent tree of chunks, and a buffer, which edits a rope at any number of selections at
+//! once, with undo, anchors and the line commands of a code editor. It does not depend on `ui`:
+//! the `ui.Editor` element shows a buffer and gives it keys, typing and the pointer.
+//! Experimental: write `@experimental import ui.editor`.
+//!
+//! Offsets are bytes of UTF-8 text, at the start of a character; `Rope` also counts characters,
+//! UTF-16 units (which language servers and input methods count in) and lines, and converts
+//! between them.
+
+// ---- The rope.
+
+/// What a piece of text holds, counted each way an editor needs.
+pub struct Summary {
+    pub bytes: i64 = 0
+    pub chars: i64 = 0
+    pub utf16: i64 = 0
+    /// Line breaks.
+    pub lines: i64 = 0
+
+    fn plus(self, o: Summary): Summary {
+        return Summary { bytes: self.bytes + o.bytes, chars: self.chars + o.chars, utf16: self.utf16 + o.utf16, lines: self.lines + o.lines }
+    }
+}
+
+/// One of the ways `Summary` counts, for the walks that find a count's offset and back.
+enum Unit {
+    Chars
+    Utf16
+    Lines
+}
+
+fn count_of(s: Summary, u: Unit): i64 {
+    return match u {
+        Chars => s.chars
+        Utf16 => s.utf16
+        Lines => s.lines
+    }
+}
+
+/// What byte `b` adds to a count: a character starts at each byte that does not continue one,
+/// two UTF-16 units at each that starts four bytes, and a line break is byte 10.
+fn unit_of(b: u8, u: Unit): i64 {
+    return match u {
+        Chars => if (b & 192) != 128 { 1 } else { 0 }
+        Utf16 => if b >= 240 { 2 } else if (b & 192) != 128 { 1 } else { 0 }
+        Lines => if b == 10 { 1 } else { 0 }
+    }
+}
+
+fn summarize(s: str): Summary {
+    var sum = Summary { bytes: s.len }
+    for i in 0..s.len {
+        sum.chars += unit_of(s[i], Chars)
+        sum.utf16 += unit_of(s[i], Utf16)
+        sum.lines += unit_of(s[i], Lines)
+    }
+    return sum
+}
+
+/// A node of the tree: a leaf holds a chunk of the text, and a branch the nodes under it, all
+/// of one height. Nodes are shared and never change: an edit makes new nodes on the path to
+/// what it changed, and keeps the others.
+struct Piece {
+    text: String = ""
+    children: List<shared Piece> = []
+    sum: Summary = Summary {}
+    height: i64 = 0
+}
+
+/// The longest leaf, and the shortest that a deletion leaves alone next to another; the most
+/// children of a branch.
+const LEAF_MAX: i64 = 1024
+const LEAF_MIN: i64 = 256
+const BRANCH_MAX: i64 = 16
+
+fn leaf(own text: String): shared Piece {
+    const sum = summarize(text)
+    return shared Piece { text: text, sum: sum }
+}
+
+fn branch(own children: List<shared Piece>): shared Piece {
+    var sum = Summary {}
+    for c in children {
+        sum = sum.plus(c.sum)
+    }
+    const height = children[0].height + 1
+    return shared Piece { children: children, sum: sum, height: height }
+}
+
+fn lo(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+fn hi(a: i64, b: i64): i64 {
+    return if a > b { a } else { b }
+}
+
+/// `s` cut into leaves of about one size, each cut at the start of a character.
+fn leaves(s: str, mut out: List<shared Piece>) {
+    if s.len == 0 {
+        return
+    }
+    const count = (s.len + LEAF_MAX - 1) / LEAF_MAX
+    const size = (s.len + count - 1) / count
+    var start = 0
+    while start < s.len {
+        var end = lo(start + size, s.len)
+        while end < s.len && (s[end] & 192) == 128 {
+            end += 1
+        }
+        out.push(leaf(s[start..end].copy()))
+        start = end
+    }
+}
+
+/// Nodes of one height under as few branches as hold them, of about one size.
+fn group(own nodes: List<shared Piece>): List<shared Piece> {
+    const count = (nodes.len + BRANCH_MAX - 1) / BRANCH_MAX
+    const size = (nodes.len + count - 1) / count
+    var out: List<shared Piece> = []
+    var part: List<shared Piece> = []
+    for n in nodes {
+        part.push(n)
+        if part.len == size {
+            out.push(branch(part))
+            part = []
+        }
+    }
+    if part.len > 0 {
+        out.push(branch(part))
+    }
+    return out
+}
+
+/// `node` with `s` put in at byte `at` of it: one node, or several of its height when it
+/// outgrew one.
+fn insert_at(node: shared Piece, at: i64, s: str): List<shared Piece> {
+    var out: List<shared Piece> = []
+    if node.height == 0 {
+        var t = node.text[0..at].copy()
+        t.push(s)
+        t.push(node.text[at..node.text.len])
+        if t.len <= LEAF_MAX {
+            out.push(leaf(t))
+        } else {
+            leaves(t, mut out)
+        }
+        return out
+    }
+    var children: List<shared Piece> = []
+    var offset = 0
+    var done = false
+    for c in node.children {
+        if !done && at <= offset + c.sum.bytes {
+            children.extend(insert_at(c, at - offset, s))
+            done = true
+        } else {
+            children.push(c)
+        }
+        offset += c.sum.bytes
+    }
+    if children.len <= BRANCH_MAX {
+        out.push(branch(children))
+        return out
+    }
+    return group(children)
+}
+
+/// `node` without its bytes `start` to `end`: no node when nothing is left of it.
+fn delete_in(node: shared Piece, start: i64, end: i64): List<shared Piece> {
+    var out: List<shared Piece> = []
+    if start <= 0 && end >= node.sum.bytes {
+        return out
+    }
+    if node.height == 0 {
+        var t = node.text[0..start].copy()
+        t.push(node.text[end..node.text.len])
+        out.push(leaf(t))
+        return out
+    }
+    var children: List<shared Piece> = []
+    var offset = 0
+    for c in node.children {
+        const b = c.sum.bytes
+        if end <= offset || start >= offset + b {
+            children.push(c)
+        } else {
+            children.extend(delete_in(c, hi(0, start - offset), lo(b, end - offset)))
+        }
+        offset += b
+    }
+    if children.len == 0 {
+        return out
+    }
+    out.push(branch(if node.height == 1 { merge_small(children) } else { children }))
+    return out
+}
+
+/// Leaves with each short one joined to the one before it, where the two fit in one.
+fn merge_small(own nodes: List<shared Piece>): List<shared Piece> {
+    var out: List<shared Piece> = []
+    for n in nodes {
+        if out.len > 0 {
+            const before = out[out.len - 1].sum.bytes
+            if (before < LEAF_MIN || n.sum.bytes < LEAF_MIN) && before + n.sum.bytes <= LEAF_MAX {
+                var t = out[out.len - 1].text.copy()
+                t.push(n.text)
+                out[out.len - 1] = leaf(t)
+                continue
+            }
+        }
+        out.push(n)
+    }
+    return out
+}
+
+/// The bytes `start` to `end` of `node`, added to `out`.
+fn collect(node: shared Piece, start: i64, end: i64, mut out: String) {
+    if node.height == 0 {
+        out.push(node.text[start..end])
+        return
+    }
+    var offset = 0
+    for c in node.children {
+        const b = c.sum.bytes
+        if end > offset && start < offset + b {
+            collect(c, hi(0, start - offset), lo(b, end - offset), mut out)
+        }
+        offset += b
+        if offset >= end {
+            break
+        }
+    }
+}
+
+/// How many of unit `u` are in the bytes of `node` before byte `at`.
+fn count_before(node: shared Piece, at: i64, u: Unit): i64 {
+    if node.height == 0 {
+        var n = 0
+        for i in 0..lo(at, node.text.len) {
+            n += unit_of(node.text[i], u)
+        }
+        return n
+    }
+    var n = 0
+    var offset = 0
+    for c in node.children {
+        if at < offset + c.sum.bytes {
+            return n + count_before(c, at - offset, u)
+        }
+        n += count_of(c.sum, u)
+        offset += c.sum.bytes
+    }
+    return n
+}
+
+/// The first offset of `node`, at the start of a character, with at least `n` of unit `u`
+/// before it.
+fn offset_of(node: shared Piece, n: i64, u: Unit): i64 {
+    if node.height == 0 {
+        var seen = 0
+        for i in 0..node.text.len {
+            if seen >= n && (node.text[i] & 192) != 128 {
+                return i
+            }
+            seen += unit_of(node.text[i], u)
+        }
+        return node.text.len
+    }
+    var rest = n
+    var offset = 0
+    for c in node.children {
+        const here = count_of(c.sum, u)
+        if rest <= here {
+            return offset + offset_of(c, rest, u)
+        }
+        rest -= here
+        offset += c.sum.bytes
+    }
+    return offset
+}
+
+fn byte_in(node: shared Piece, at: i64): u8 {
+    if node.height == 0 {
+        return node.text[at]
+    }
+    var offset = 0
+    for c in node.children {
+        if at < offset + c.sum.bytes {
+            return byte_in(c, at - offset)
+        }
+        offset += c.sum.bytes
+    }
+    return 0
+}
+
+fn leaf_count(node: shared Piece): i64 {
+    if node.height == 0 {
+        return 1
+    }
+    var n = 0
+    for c in node.children {
+        n += leaf_count(c)
+    }
+    return n
+}
+
+/// Text held as a tree of chunks of about a kilobyte, each node counting its bytes,
+/// characters, UTF-16 units and lines, so that an edit, and finding a line or an offset,
+/// takes time in proportion to the depth of the tree, not the length of the text. Copying a
+/// rope copies a handle: the copy is a snapshot that later edits of the original leave alone.
+pub struct Rope {
+    root: shared Piece = shared Piece {}
+
+    /// The length in bytes.
+    pub fn len(self): i64 {
+        return self.root.sum.bytes
+    }
+
+    pub fn is_empty(self): bool {
+        return self.root.sum.bytes == 0
+    }
+
+    pub fn summary(self): Summary {
+        return self.root.sum
+    }
+
+    /// The number of lines: one more than the line breaks.
+    pub fn line_count(self): i64 {
+        return self.root.sum.lines + 1
+    }
+
+    /// The depth of the tree and its number of leaves, for tests.
+    pub fn shape(self): (i64, i64) {
+        return (self.root.height, leaf_count(self.root))
+    }
+
+    pub fn to_string(self): String {
+        return self.slice(0, self.len())
+    }
+
+    /// The bytes `start` to `end`, as text.
+    pub fn slice(self, start: i64, end: i64): String {
+        var out = String.new()
+        const s = hi(0, start)
+        const e = lo(end, self.len())
+        if s < e {
+            collect(self.root, s, e, mut out)
+        }
+        return out
+    }
+
+    /// The byte at offset `at`.
+    pub fn byte(self, at: i64): u8 {
+        return byte_in(self.root, at)
+    }
+
+    /// Puts `s` in at byte `at`.
+    pub fn insert(mut self, at: i64, s: str) {
+        if s.len == 0 {
+            return
+        }
+        var nodes = insert_at(self.root, hi(0, lo(at, self.len())), s)
+        while nodes.len > 1 {
+            nodes = group(nodes)
+        }
+        self.root = nodes[0]
+    }
+
+    /// Takes out the bytes `start` to `end`.
+    pub fn delete(mut self, start: i64, end: i64) {
+        const s = hi(0, start)
+        const e = lo(end, self.len())
+        if s >= e {
+            return
+        }
+        const nodes = delete_in(self.root, s, e)
+        var root = if nodes.len == 0 { leaf("") } else { nodes[0] }
+        while root.height > 0 && root.children.len == 1 {
+            root = root.children[0]
+        }
+        self.root = root
+    }
+
+    /// Puts `s` in place of the bytes `start` to `end`.
+    pub fn replace(mut self, start: i64, end: i64, s: str) {
+        self.delete(start, end)
+        self.insert(start, s)
+    }
+
+    /// Where line `line` starts (lines count from 0): the length for a line past the last.
+    pub fn line_start(self, line: i64): i64 {
+        if line <= 0 {
+            return 0
+        }
+        if line > self.root.sum.lines {
+            return self.len()
+        }
+        return offset_of(self.root, line, Lines)
+    }
+
+    /// Where line `line` ends, before its line break.
+    pub fn line_end(self, line: i64): i64 {
+        if line >= self.root.sum.lines {
+            return self.len()
+        }
+        return self.line_start(line + 1) - 1
+    }
+
+    /// Line `line`, without its line break.
+    pub fn line(self, line: i64): String {
+        return self.slice(self.line_start(line), self.line_end(line))
+    }
+
+    /// The line that byte `offset` is on.
+    pub fn line_of(self, offset: i64): i64 {
+        return count_before(self.root, offset, Lines)
+    }
+
+    pub fn byte_to_char(self, offset: i64): i64 {
+        return count_before(self.root, offset, Chars)
+    }
+
+    pub fn char_to_byte(self, chars: i64): i64 {
+        return offset_of(self.root, chars, Chars)
+    }
+
+    pub fn byte_to_utf16(self, offset: i64): i64 {
+        return count_before(self.root, offset, Utf16)
+    }
+
+    pub fn utf16_to_byte(self, units: i64): i64 {
+        return offset_of(self.root, units, Utf16)
+    }
+}
+
+/// `s` as a rope.
+pub fn rope(s: str): Rope {
+    var nodes: List<shared Piece> = []
+    leaves(s, mut nodes)
+    if nodes.len == 0 {
+        return Rope {}
+    }
+    while nodes.len > 1 {
+        nodes = group(nodes)
+    }
+    return Rope { root: nodes[0] }
+}
+
+// ---- Selections, changes and anchors.
+
+/// A selected range, from where it was started (`anchor`) to where the caret is (`head`), in
+/// bytes; empty, it is a caret. `goal` is the column, in characters, that moving up and down
+/// keeps to across shorter lines: -1 until the caret moves up or down.
+pub struct Selection {
+    pub anchor: i64 = 0
+    pub head: i64 = 0
+    pub goal: i64 = -1
+
+    /// The caret at `offset`.
+    pub fn at(offset: i64): Selection {
+        return Selection { anchor: offset, head: offset }
+    }
+
+    pub fn start(self): i64 {
+        return lo(self.anchor, self.head)
+    }
+
+    pub fn end(self): i64 {
+        return hi(self.anchor, self.head)
+    }
+
+    pub fn is_empty(self): bool {
+        return self.anchor == self.head
+    }
+}
+
+/// Which way a position goes when text is put in exactly where it is: it stays before the new
+/// text (`Left`), or goes after it (`Right`).
+pub enum Bias {
+    Left
+    Right
+}
+
+/// A change of the text: the bytes `start` to `end`, as they were before it, replaced with
+/// `text`.
+pub struct Change {
+    pub start: i64
+    pub end: i64
+    pub text: String
+}
+
+/// Where `offset` is after `changes`, which are in order and do not overlap. A position inside
+/// a replaced range goes to the start of the new text (`Left`) or its end (`Right`).
+pub fn map_offset(offset: i64, changes: [Change], bias: Bias): i64 {
+    var delta = 0
+    for c in changes {
+        if offset < c.start || (offset == c.start && bias == Left) {
+            return offset + delta
+        }
+        if offset > c.end {
+            delta += c.text.len - (c.end - c.start)
+            continue
+        }
+        return c.start + delta + (if bias == Right { c.text.len } else { 0 })
+    }
+    return offset + delta
+}
+
+/// A position that keeps to the text around it across edits: a diagnostic, a breakpoint, a
+/// search result.
+struct Anchor {
+    id: i64
+    offset: i64
+    bias: Bias
+}
+
+/// What an edit is, for undo: typing and deleting at the carets are grouped into one step
+/// each while they follow one another within a second; anything else is a step of its own.
+pub enum EditKind {
+    Typing
+    Deleting
+    Other
+}
+
+/// The text and the selections before a step of the history.
+struct Step {
+    text: Rope
+    selections: List<Selection>
+}
+
+const UNDO_LIMIT: i64 = 1000
+const GROUP_MS: f64 = 1000
+
+/// A movement of the carets.
+pub enum Move {
+    Left
+    Right
+    WordLeft
+    WordRight
+    Up
+    Down
+    /// To the first character of the line that is not a space, then to its start.
+    LineStart
+    LineEnd
+    Start
+    End
+}
+
+/// What a character is, for moving by words: a space (0), part of a word (1), or punctuation
+/// (2).
+fn class_of(c: char): i64 {
+    if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+        return 0
+    }
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (c as i64) >= 128 {
+        return 1
+    }
+    return 2
+}
+
+fn utf8_len(c: char): i64 {
+    const v = c as i64
+    if v < 128 {
+        return 1
+    }
+    if v < 2048 {
+        return 2
+    }
+    if v < 65536 {
+        return 3
+    }
+    return 4
+}
+
+/// How many bytes of spaces and tabs `s` starts with.
+fn indent_of(s: str): i64 {
+    var i = 0
+    while i < s.len && (s[i] == 32 || s[i] == 9) {
+        i += 1
+    }
+    return i
+}
+
+// ---- The buffer.
+
+/// Text being edited: a rope, the selections, which are in order and never overlap (there is
+/// always one), the history of edits for undo, and anchors. Every edit applies at every
+/// selection, so several carets are no different from one.
+pub struct Buffer {
+    pub text: Rope = Rope {}
+    pub selections: List<Selection> = [Selection {}]
+    /// Goes up by one with each change of the text, an undo and a redo among them.
+    pub version: i64 = 0
+    /// What starts a line comment, for `toggle_comment`; what one level of indentation is.
+    pub comment: String = "//"
+    pub indent: String = "    "
+    /// The time, in milliseconds, kept up to date by the caller: typing within a second of the
+    /// last typing is one step of undo.
+    pub now: f64 = 0
+    anchors: List<Anchor> = []
+    next_anchor: i64 = 0
+    undo_steps: List<Step> = []
+    redo_steps: List<Step> = []
+    group: EditKind? = None
+    group_at: f64 = 0
+
+    pub fn to_string(self): String {
+        return self.text.to_string()
+    }
+
+    pub fn len(self): i64 {
+        return self.text.len()
+    }
+
+    /// Puts `s` in place of the whole text, as a new text: the caret at its start, and no
+    /// history.
+    pub fn reset(mut self, s: str) {
+        self.text = rope(s)
+        self.selections = [Selection {}]
+        self.undo_steps.clear()
+        self.redo_steps.clear()
+        self.group = None
+        for i in 0..self.anchors.len {
+            self.anchors[i].offset = lo(self.anchors[i].offset, self.text.len())
+        }
+        self.version += 1
+    }
+
+    /// Makes `changes`, which are in order, as one edit of kind `kind`. Changes that overlap
+    /// one before them are cut to start where it ends. The selections move with the text
+    /// around them, unless `after` gives the new ones; with `grow`, a selection grows to take
+    /// in what is put in at its start.
+    pub fn apply(mut self, own changes: List<Change>, kind: EditKind, own after: List<Selection>? = None, grow: bool = false) {
+        var cs: List<Change> = []
+        var last_end = 0
+        for c in changes {
+            const start = hi(c.start, last_end)
+            const end = hi(c.end, start)
+            if start == end && c.text.len == 0 {
+                continue
+            }
+            cs.push(Change { start: start, end: end, text: c.text.copy() })
+            last_end = end
+        }
+        if cs.len == 0 {
+            if const a = after {
+                self.selections = a.copy()
+                self.normalize()
+            }
+            return
+        }
+        self.record(kind)
+        var delta = 0
+        for c in cs {
+            self.text.replace(c.start + delta, c.end + delta, c.text)
+            delta += c.text.len - (c.end - c.start)
+        }
+        if const a = after {
+            self.selections = a.copy()
+        } else {
+            for i in 0..self.selections.len {
+                const s = self.selections[i]
+                if grow && !s.is_empty() {
+                    const start = map_offset(s.start(), cs, Left)
+                    const end = map_offset(s.end(), cs, Right)
+                    self.selections[i] = if s.anchor <= s.head { Selection { anchor: start, head: end } } else { Selection { anchor: end, head: start } }
+                } else {
+                    self.selections[i] = Selection { anchor: map_offset(s.anchor, cs, Right), head: map_offset(s.head, cs, Right) }
+                }
+            }
+        }
+        self.normalize()
+        for i in 0..self.anchors.len {
+            self.anchors[i].offset = map_offset(self.anchors[i].offset, cs, self.anchors[i].bias)
+        }
+        self.version += 1
+    }
+
+    /// Puts the text before an edit on the history, unless the edit continues the step before
+    /// it.
+    fn record(mut self, kind: EditKind) {
+        var continues = false
+        if const g = self.group {
+            continues = kind != Other && g == kind && self.now - self.group_at < GROUP_MS
+        }
+        if !continues {
+            self.undo_steps.push(Step { text: self.text.copy(), selections: self.selections.copy() })
+            if self.undo_steps.len > UNDO_LIMIT {
+                _ = self.undo_steps.remove(0)
+            }
+        }
+        self.redo_steps.clear()
+        self.group = if kind == Other { None } else { Some(kind) }
+        self.group_at = self.now
+    }
+
+    /// Ends the step of the history being added to: what is typed next is a step of its own.
+    pub fn break_group(mut self) {
+        self.group = None
+    }
+
+    pub fn can_undo(self): bool {
+        return self.undo_steps.len > 0
+    }
+
+    pub fn can_redo(self): bool {
+        return self.redo_steps.len > 0
+    }
+
+    /// Takes back the last step of the history, with the selections it had before, if there
+    /// is one (`can_undo`).
+    pub fn undo(mut self) {
+        const step = self.undo_steps.pop() ?? return
+        self.redo_steps.push(Step { text: self.text.copy(), selections: self.selections.copy() })
+        self.restore(step)
+    }
+
+    /// Makes again the last step undone, if there is one (`can_redo`).
+    pub fn redo(mut self) {
+        const step = self.redo_steps.pop() ?? return
+        self.undo_steps.push(Step { text: self.text.copy(), selections: self.selections.copy() })
+        self.restore(step)
+    }
+
+    fn restore(mut self, step: Step) {
+        self.text = step.text.copy()
+        self.selections = step.selections.copy()
+        self.group = None
+        // Anchors are not moved by the history: they keep their offsets, within the text.
+        for i in 0..self.anchors.len {
+            self.anchors[i].offset = lo(self.anchors[i].offset, self.text.len())
+        }
+        self.version += 1
+    }
+
+    /// Puts the selections in order, joining those that overlap, or that touch where one of
+    /// them is a caret.
+    fn normalize(mut self) {
+        const n = self.text.len()
+        for i in 0..self.selections.len {
+            self.selections[i].anchor = self.floor_char(hi(0, lo(self.selections[i].anchor, n)))
+            self.selections[i].head = self.floor_char(hi(0, lo(self.selections[i].head, n)))
+        }
+        self.selections.sort_by((a, b) => a.start() < b.start())
+        var out: List<Selection> = []
+        for s in self.selections {
+            if out.len > 0 {
+                const last = out[out.len - 1]
+                if s.start() < last.end() || (s.start() == last.end() && (s.is_empty() || last.is_empty())) {
+                    const start = last.start()
+                    const end = hi(last.end(), s.end())
+                    out[out.len - 1] = if last.anchor <= last.head { Selection { anchor: start, head: end, goal: last.goal } } else { Selection { anchor: end, head: start, goal: last.goal } }
+                    continue
+                }
+            }
+            out.push(s)
+        }
+        if out.len == 0 {
+            out.push(Selection {})
+        }
+        self.selections = out
+    }
+
+    // ---- Positions.
+
+    /// `offset`, moved back to the start of the character it is in.
+    pub fn floor_char(self, offset: i64): i64 {
+        var o = offset
+        while o > 0 && o < self.text.len() && (self.text.byte(o) & 192) == 128 {
+            o -= 1
+        }
+        return o
+    }
+
+    /// The start of the character before `offset`.
+    pub fn prev_char(self, offset: i64): i64 {
+        if offset <= 0 {
+            return 0
+        }
+        return self.floor_char(offset - 1)
+    }
+
+    /// The end of the character at `offset`.
+    pub fn next_char(self, offset: i64): i64 {
+        const n = self.text.len()
+        if offset >= n {
+            return n
+        }
+        var o = offset + 1
+        while o < n && (self.text.byte(o) & 192) == 128 {
+            o += 1
+        }
+        return o
+    }
+
+    /// The column of `offset` on its line, in characters.
+    pub fn column(self, offset: i64): i64 {
+        const start = self.text.line_start(self.text.line_of(offset))
+        return self.text.byte_to_char(offset) - self.text.byte_to_char(start)
+    }
+
+    /// The offset at column `column` of line `line`, or the end of a line shorter than that.
+    pub fn at_column(self, line: i64, column: i64): i64 {
+        const start = self.text.line_start(line)
+        const end = self.text.line_end(line)
+        return lo(self.text.char_to_byte(self.text.byte_to_char(start) + column), end)
+    }
+
+    /// Where moving right by a word from `offset` stops: past the spaces after it and then the
+    /// word or the run of punctuation after them, or over the line break at a line's end.
+    pub fn word_right(self, offset: i64): i64 {
+        const line = self.text.line_of(offset)
+        const end = self.text.line_end(line)
+        if offset >= end {
+            return self.next_char(offset)
+        }
+        const s = self.text.slice(offset, end)
+        var at = offset
+        var class = -1
+        for c in s.chars() {
+            const k = class_of(c)
+            if class < 0 {
+                if k == 0 {
+                    at += utf8_len(c)
+                    continue
+                }
+                class = k
+            } else if k != class {
+                break
+            }
+            at += utf8_len(c)
+        }
+        return at
+    }
+
+    /// Where moving left by a word from `offset` stops.
+    pub fn word_left(self, offset: i64): i64 {
+        const line = self.text.line_of(offset)
+        const start = self.text.line_start(line)
+        if offset <= start {
+            return self.prev_char(offset)
+        }
+        const s = self.text.slice(start, offset)
+        var chars: List<char> = []
+        for c in s.chars() {
+            chars.push(c)
+        }
+        var at = offset
+        var class = -1
+        var i = chars.len - 1
+        while i >= 0 {
+            const k = class_of(chars[i])
+            if class < 0 {
+                if k != 0 {
+                    class = k
+                }
+            } else if k != class {
+                break
+            }
+            at -= utf8_len(chars[i])
+            i -= 1
+        }
+        return at
+    }
+
+    /// The word at `offset` (or before it, at a word's end), as its start and end; a run of
+    /// punctuation or spaces where there is no word.
+    pub fn word_at(self, offset: i64): (i64, i64) {
+        const line = self.text.line_of(offset)
+        const start = self.text.line_start(line)
+        const s = self.text.line(line)
+        var chars: List<(char, i64)> = []
+        var at = start
+        for c in s.chars() {
+            chars.push((c, at))
+            at += utf8_len(c)
+        }
+        if chars.len == 0 {
+            return (offset, offset)
+        }
+        var i = 0
+        while i < chars.len - 1 && chars[i + 1].1 <= offset {
+            i += 1
+        }
+        // At the end of a word, the word before the caret.
+        if i > 0 && (chars[i].1 + utf8_len(chars[i].0) <= offset || class_of(chars[i].0) != 1) && class_of(chars[i - 1].0) == 1 && chars[i].1 == offset {
+            i -= 1
+        }
+        const k = class_of(chars[i].0)
+        var a = i
+        while a > 0 && class_of(chars[a - 1].0) == k {
+            a -= 1
+        }
+        var b = i
+        while b < chars.len - 1 && class_of(chars[b + 1].0) == k {
+            b += 1
+        }
+        return (chars[a].1, chars[b].1 + utf8_len(chars[b].0))
+    }
+
+    // ---- Selecting and moving.
+
+    /// One caret at `offset`.
+    pub fn set_caret(mut self, offset: i64) {
+        self.selections = [Selection.at(offset)]
+        self.normalize()
+        self.group = None
+    }
+
+    /// One selection from `anchor` to `head`.
+    pub fn select(mut self, anchor: i64, head: i64) {
+        self.selections = [Selection { anchor: anchor, head: head }]
+        self.normalize()
+        self.group = None
+    }
+
+    /// A caret more at `offset`, or one fewer where there already is one at `offset` and it is
+    /// not the only one.
+    pub fn toggle_caret(mut self, offset: i64) {
+        if self.selections.len > 1 {
+            for i in 0..self.selections.len {
+                if self.selections[i].is_empty() && self.selections[i].head == offset {
+                    _ = self.selections.remove(i)
+                    return
+                }
+            }
+        }
+        self.selections.push(Selection.at(offset))
+        self.normalize()
+        self.group = None
+    }
+
+    pub fn select_all(mut self) {
+        self.select(0, self.text.len())
+    }
+
+    /// One selection left: the first.
+    pub fn single(mut self) {
+        const first = self.selections[0]
+        self.selections = [first]
+    }
+
+    /// Moves every caret by `m`: with `extend`, each selection's head moves and its anchor
+    /// stays. Up and down move `lines` lines.
+    pub fn move_carets(mut self, m: Move, extend: bool, lines: i64 = 1) {
+        for i in 0..self.selections.len {
+            const s = self.selections[i]
+            var goal = -1
+            var head = s.head
+            match m {
+                Left => head = if !extend && !s.is_empty() { s.start() } else { self.prev_char(s.head) }
+                Right => head = if !extend && !s.is_empty() { s.end() } else { self.next_char(s.head) }
+                WordLeft => head = self.word_left(s.head)
+                WordRight => head = self.word_right(s.head)
+                Up | Down => {
+                    goal = if s.goal >= 0 { s.goal } else { self.column(s.head) }
+                    const line = self.text.line_of(s.head) + (if m == Up { -lines } else { lines })
+                    head = if line < 0 { 0 } else if line >= self.text.line_count() { self.text.len() } else { self.at_column(line, goal) }
+                }
+                LineStart => {
+                    const start = self.text.line_start(self.text.line_of(s.head))
+                    const first = start + indent_of(self.text.slice(start, self.text.line_end(self.text.line_of(s.head))))
+                    head = if s.head == first { start } else { first }
+                }
+                LineEnd => head = self.text.line_end(self.text.line_of(s.head))
+                Start => head = 0
+                End => head = self.text.len()
+            }
+            self.selections[i] = Selection { anchor: if extend { s.anchor } else { head }, head: head, goal: goal }
+        }
+        self.normalize()
+        self.group = None
+    }
+
+    /// Moves the head of the first selection to `offset`, keeping its anchor, as dragging
+    /// does; the other selections go.
+    pub fn extend_to(mut self, offset: i64) {
+        const anchor = self.selections[0].anchor
+        self.select(anchor, offset)
+    }
+
+    /// A caret more on the line above the first caret (`up`) or below the last, at its column.
+    pub fn add_caret_vertically(mut self, up: bool) {
+        const s = if up { self.selections[0] } else { self.selections[self.selections.len - 1] }
+        const goal = if s.goal >= 0 { s.goal } else { self.column(s.head) }
+        const line = self.text.line_of(s.head) + (if up { -1 } else { 1 })
+        if line < 0 || line >= self.text.line_count() {
+            return
+        }
+        const at = self.at_column(line, goal)
+        self.selections.push(Selection { anchor: at, head: at, goal: goal })
+        self.normalize()
+    }
+
+    /// Selects the word at each caret; where the selections hold text already, selects the
+    /// next place the last one's text is found too, from its end and round to the start.
+    pub fn select_next(mut self) {
+        var any_caret = false
+        for s in self.selections {
+            if s.is_empty() {
+                any_caret = true
+            }
+        }
+        if any_caret {
+            for i in 0..self.selections.len {
+                const s = self.selections[i]
+                if s.is_empty() {
+                    const w = self.word_at(s.head)
+                    self.selections[i] = Selection { anchor: w.0, head: w.1 }
+                }
+            }
+            self.normalize()
+            return
+        }
+        const last = self.selections[self.selections.len - 1]
+        const needle = self.text.slice(last.start(), last.end())
+        const all = self.text.to_string()
+        var found = -1
+        if const i = all[last.end()..all.len].find(needle) {
+            found = last.end() + i
+        } else if const i = all.find(needle) {
+            found = i
+        }
+        if found < 0 {
+            return
+        }
+        for s in self.selections {
+            if s.start() == found {
+                return
+            }
+        }
+        self.selections.push(Selection { anchor: found, head: found + needle.len })
+        self.normalize()
+    }
+
+    // ---- Editing.
+
+    /// Types `s` in place of each selection.
+    pub fn insert(mut self, s: str) {
+        var cs: List<Change> = []
+        var selected = false
+        for sel in self.selections {
+            cs.push(Change { start: sel.start(), end: sel.end(), text: s.copy() })
+            selected = selected || !sel.is_empty()
+        }
+        self.apply(cs, if selected { Other } else { Typing })
+    }
+
+    /// A line break at each caret, and the indentation of its line after it.
+    pub fn newline(mut self) {
+        var cs: List<Change> = []
+        for sel in self.selections {
+            const line = self.text.line_of(sel.start())
+            const start = self.text.line_start(line)
+            const before = self.text.slice(start, sel.start())
+            var t: String = "\n"
+            t.push(before[0..indent_of(before)])
+            cs.push(Change { start: sel.start(), end: sel.end(), text: t })
+        }
+        self.apply(cs, Other)
+    }
+
+    /// Deletes each selection, or the character (or with `word`, the word) before each caret.
+    pub fn backspace(mut self, word: bool = false) {
+        var cs: List<Change> = []
+        for sel in self.selections {
+            if !sel.is_empty() {
+                cs.push(Change { start: sel.start(), end: sel.end(), text: "" })
+            } else if sel.head > 0 {
+                const to = if word { self.word_left(sel.head) } else { self.prev_char(sel.head) }
+                cs.push(Change { start: to, end: sel.head, text: "" })
+            }
+        }
+        self.apply(cs, Deleting)
+    }
+
+    /// Deletes each selection, or the character (or word) after each caret.
+    pub fn delete_forward(mut self, word: bool = false) {
+        var cs: List<Change> = []
+        for sel in self.selections {
+            if !sel.is_empty() {
+                cs.push(Change { start: sel.start(), end: sel.end(), text: "" })
+            } else {
+                const to = if word { self.word_right(sel.head) } else { self.next_char(sel.head) }
+                cs.push(Change { start: sel.head, end: to, text: "" })
+            }
+        }
+        self.apply(cs, Deleting)
+    }
+
+    /// Deletes from each caret back to the start of its line.
+    pub fn delete_to_line_start(mut self) {
+        var cs: List<Change> = []
+        for sel in self.selections {
+            const start = if sel.is_empty() { self.text.line_start(self.text.line_of(sel.head)) } else { sel.start() }
+            cs.push(Change { start: start, end: sel.end(), text: "" })
+        }
+        self.apply(cs, Other)
+    }
+
+    /// What copying takes: the selected texts, a line break apart; where nothing is selected,
+    /// the whole lines of the carets.
+    pub fn copied(self): String {
+        var held = false
+        for s in self.selections {
+            held = held || !s.is_empty()
+        }
+        var out = String.new()
+        var first = true
+        for s in self.selections {
+            if held && s.is_empty() {
+                continue
+            }
+            if !first {
+                out.push("\n")
+            }
+            first = false
+            if held {
+                out.push(self.text.slice(s.start(), s.end()))
+            } else {
+                const line = self.text.line_of(s.head)
+                out.push(self.text.line(line))
+            }
+        }
+        if !held {
+            out.push("\n")
+        }
+        return out
+    }
+
+    /// Takes the selections out (where nothing is selected, the carets' lines), and gives what
+    /// copying gives.
+    pub fn cut(mut self): String {
+        const out = self.copied()
+        var held = false
+        for s in self.selections {
+            held = held || !s.is_empty()
+        }
+        if held {
+            self.insert("")
+        } else {
+            self.delete_lines()
+        }
+        return out
+    }
+
+    /// Puts `s` in place of each selection: a line of it at each, when it has as many lines as
+    /// there are selections.
+    pub fn paste(mut self, s: str) {
+        const t = s.replace("\r\n", "\n")
+        var pieces: List<String> = []
+        for p in t.split("\n") {
+            pieces.push(p.copy())
+        }
+        var cs: List<Change> = []
+        for i, sel in self.selections {
+            const piece = if self.selections.len > 1 && pieces.len == self.selections.len { pieces[i].copy() } else { t.copy() }
+            cs.push(Change { start: sel.start(), end: sel.end(), text: piece })
+        }
+        self.apply(cs, Other)
+    }
+
+    // ---- Line commands.
+
+    /// The lines the selections are on, as (first, last) pairs in order, joined where they
+    /// touch. A selection that ends at the start of a line does not take that line.
+    pub fn line_blocks(self): List<(i64, i64)> {
+        var out: List<(i64, i64)> = []
+        for sel in self.selections {
+            const first = self.text.line_of(sel.start())
+            var last = self.text.line_of(sel.end())
+            if last > first && sel.end() == self.text.line_start(last) {
+                last -= 1
+            }
+            if out.len > 0 && first <= out[out.len - 1].1 + 1 {
+                const before = out[out.len - 1]
+                out[out.len - 1] = (before.0, hi(before.1, last))
+            } else {
+                out.push((first, last))
+            }
+        }
+        return out
+    }
+
+    /// Comments out the selected lines with `comment`, after the least indentation among them,
+    /// or takes their comments away where every line that is not blank has one.
+    pub fn toggle_comment(mut self) {
+        if self.comment.len == 0 {
+            return
+        }
+        const p = self.comment.copy()
+        var cs: List<Change> = []
+        for b in self.line_blocks() {
+            var all = true
+            var held = false
+            var least = -1
+            for l in b.0..b.1 + 1 {
+                const s = self.text.line(l)
+                const ws = indent_of(s)
+                if ws == s.len {
+                    continue
+                }
+                held = true
+                least = if least < 0 { ws } else { lo(least, ws) }
+                if !s[ws..s.len].starts_with(p) {
+                    all = false
+                }
+            }
+            if !held {
+                continue
+            }
+            for l in b.0..b.1 + 1 {
+                const s = self.text.line(l)
+                const ws = indent_of(s)
+                if ws == s.len {
+                    continue
+                }
+                const start = self.text.line_start(l)
+                if all {
+                    const space = if s.len > ws + p.len && s[ws + p.len] == 32 { 1 } else { 0 }
+                    cs.push(Change { start: start + ws, end: start + ws + p.len + space, text: "" })
+                } else {
+                    var t = p.copy()
+                    t.push(" ")
+                    cs.push(Change { start: start + least, end: start + least, text: t })
+                }
+            }
+        }
+        self.apply(cs, Other, grow: true)
+    }
+
+    /// Indents the selected lines by one level; with only carets, puts one level in at each.
+    pub fn indent_lines(mut self) {
+        var held = false
+        for s in self.selections {
+            held = held || !s.is_empty()
+        }
+        if !held {
+            self.insert(self.indent.copy())
+            return
+        }
+        var cs: List<Change> = []
+        for b in self.line_blocks() {
+            for l in b.0..b.1 + 1 {
+                const start = self.text.line_start(l)
+                if start < self.text.line_end(l) {
+                    cs.push(Change { start: start, end: start, text: self.indent.copy() })
+                }
+            }
+        }
+        self.apply(cs, Other, grow: true)
+    }
+
+    /// Takes one level of indentation off the selected lines, or what they have of one.
+    pub fn outdent_lines(mut self) {
+        var cs: List<Change> = []
+        for b in self.line_blocks() {
+            for l in b.0..b.1 + 1 {
+                const s = self.text.line(l)
+                const start = self.text.line_start(l)
+                var n = 0
+                if s.len > 0 && s[0] == 9 {
+                    n = 1
+                } else {
+                    while n < self.indent.len && n < s.len && s[n] == 32 {
+                        n += 1
+                    }
+                }
+                if n > 0 {
+                    cs.push(Change { start: start, end: start + n, text: "" })
+                }
+            }
+        }
+        self.apply(cs, Other)
+    }
+
+    /// Copies the selected lines, the selections moving to the copies below.
+    pub fn duplicate_lines(mut self) {
+        var cs: List<Change> = []
+        for b in self.line_blocks() {
+            const start = self.text.line_start(b.0)
+            var t = self.text.slice(start, self.text.line_end(b.1))
+            t.push("\n")
+            cs.push(Change { start: start, end: start, text: t })
+        }
+        self.apply(cs, Other)
+    }
+
+    /// Moves the selected lines up one line, or down, with their selections; none move where
+    /// a block is at the top (or the bottom) already.
+    pub fn move_lines(mut self, up: bool) {
+        const blocks = self.line_blocks()
+        const count = self.text.line_count()
+        for b in blocks {
+            if (up && b.0 == 0) || (!up && b.1 >= count - 1) {
+                return
+            }
+        }
+        var cs: List<Change> = []
+        var shifts: List<i64> = []
+        for b in blocks {
+            const block = self.text.slice(self.text.line_start(b.0), self.text.line_end(b.1))
+            if up {
+                const other = self.text.line(b.0 - 1)
+                var t = block.copy()
+                t.push("\n")
+                t.push(other)
+                cs.push(Change { start: self.text.line_start(b.0 - 1), end: self.text.line_end(b.1), text: t })
+                shifts.push(-(other.len + 1))
+            } else {
+                const other = self.text.line(b.1 + 1)
+                var t = other.copy()
+                t.push("\n")
+                t.push(block)
+                cs.push(Change { start: self.text.line_start(b.0), end: self.text.line_end(b.1 + 1), text: t })
+                shifts.push(other.len + 1)
+            }
+        }
+        var after: List<Selection> = []
+        for s in self.selections {
+            const line = self.text.line_of(s.start())
+            var shift = 0
+            for j, b in blocks {
+                if line >= b.0 && line <= b.1 {
+                    shift = shifts[j]
+                }
+            }
+            after.push(Selection { anchor: s.anchor + shift, head: s.head + shift })
+        }
+        self.apply(cs, Other, after: after)
+    }
+
+    /// Deletes the selected lines, with their line breaks.
+    pub fn delete_lines(mut self) {
+        var cs: List<Change> = []
+        const count = self.text.line_count()
+        for b in self.line_blocks() {
+            if b.1 + 1 < count {
+                cs.push(Change { start: self.text.line_start(b.0), end: self.text.line_start(b.1 + 1), text: "" })
+            } else if b.0 > 0 {
+                cs.push(Change { start: self.text.line_end(b.0 - 1), end: self.text.len(), text: "" })
+            } else {
+                cs.push(Change { start: 0, end: self.text.len(), text: "" })
+            }
+        }
+        self.apply(cs, Other)
+    }
+
+    // ---- Anchors.
+
+    /// An anchor at `offset`, which moves with the text around it; its id.
+    pub fn anchor(mut self, offset: i64, bias: Bias = Left): i64 {
+        self.next_anchor += 1
+        self.anchors.push(Anchor { id: self.next_anchor, offset: offset, bias: bias })
+        return self.next_anchor
+    }
+
+    /// Where anchor `id` is now.
+    pub fn anchor_offset(self, id: i64): i64? {
+        for a in self.anchors {
+            if a.id == id {
+                return a.offset
+            }
+        }
+        return None
+    }
+
+    pub fn remove_anchor(mut self, id: i64) {
+        self.anchors.retain((a) => a.id != id)
+    }
+}
+
+/// A buffer holding `s`, with the caret at its start.
+pub fn buffer(s: str): Buffer {
+    return Buffer { text: rope(s) }
+}
+
+// ---- Tests.
+
+/// A buffer from text with carets written in it as `|` and selections as `[` (the anchor) and
+/// `]` (the head), so that a backward selection reads `]...[`.
+fn marked(s: str): Buffer {
+    var plain = String.new()
+    var sels: List<Selection> = []
+    var open = -1
+    var close = -1
+    for c in s.chars() {
+        if c == '|' {
+            sels.push(Selection.at(plain.len))
+        } else if c == '[' {
+            open = plain.len
+            if close >= 0 {
+                sels.push(Selection { anchor: open, head: close })
+                open = -1
+                close = -1
+            }
+        } else if c == ']' {
+            close = plain.len
+            if open >= 0 {
+                sels.push(Selection { anchor: open, head: close })
+                open = -1
+                close = -1
+            }
+        } else {
+            plain.push_char(c)
+        }
+    }
+    var b = buffer(plain)
+    if sels.len > 0 {
+        b.selections = sels
+    }
+    return b
+}
+
+/// A buffer's text with its selections marked as `marked` reads them.
+fn shown(b: Buffer): String {
+    const t = b.to_string()
+    var out = String.new()
+    for i in 0..t.len + 1 {
+        for s in b.selections {
+            if s.is_empty() && s.head == i {
+                out.push("|")
+            } else if !s.is_empty() && s.head == i {
+                out.push("]")
+            } else if !s.is_empty() && s.anchor == i {
+                out.push("[")
+            }
+        }
+        if i < t.len {
+            out.push(t[i..i + 1])
+        }
+    }
+    return out
+}
+
+/// A small generator of numbers, so the rope's tests are the same each run.
+struct Lcg {
+    state: u64 = 12345
+
+    fn next(mut self, n: i64): i64 {
+        self.state = self.state *% 6364136223846793005 +% 1442695040888963407
+        return ((self.state >> 33) % (n as u64)) as i64
+    }
+}
+
+test "a rope keeps its text across many edits, as a string does" {
+    var r = rope("")
+    var model: String = ""
+    var g = Lcg {}
+    const words = ["a", "hello ", "é", "\n", "line\n", "日本語", "🙂", "xyz xyz xyz xyz xyz xyz xyz xyz xyz xyz xyz xyz xyz xyz xyz xyz xyz\n"]
+    for step in 0..3000 {
+        const at = r.byte_to_char(r.len())
+        const o = r.char_to_byte(g.next(at + 1))
+        if g.next(4) == 0 && model.len > 0 {
+            const e = r.char_to_byte(lo(at, r.byte_to_char(o) + g.next(200)))
+            r.delete(o, e)
+            var m = model[0..o].copy()
+            m.push(model[e..model.len])
+            model = m
+        } else {
+            const w = words[g.next(words.len)]
+            r.insert(o, w)
+            var m = model[0..o].copy()
+            m.push(w)
+            m.push(model[o..model.len])
+            model = m
+        }
+        if step % 500 == 0 {
+            assert r.to_string() == model
+        }
+    }
+    assert r.to_string() == model
+    assert r.len() == model.len
+    assert r.summary().chars == model.chars().count()
+    assert r.line_count() == model.split("\n").count()
+    // Lines, found by the tree, agree with splitting the string.
+    var l = 0
+    for line in model.split("\n") {
+        assert r.line(l) == line
+        assert r.line_of(r.line_start(l)) == l
+        l += 1
+    }
+}
+
+test "a rope converts between bytes, characters and UTF-16 units" {
+    const r = rope("aé日🙂b\nx")
+    assert r.len() == 1 + 2 + 3 + 4 + 1 + 1 + 1
+    assert r.summary().chars == 7 && r.summary().utf16 == 8 && r.summary().lines == 1
+    assert r.char_to_byte(2) == 3 && r.byte_to_char(3) == 2
+    assert r.char_to_byte(4) == 10 && r.byte_to_char(10) == 4
+    assert r.byte_to_utf16(10) == 5 && r.utf16_to_byte(5) == 10
+    assert r.line_start(1) == 12 && r.line_end(0) == 11 && r.line(1) == "x"
+    assert r.line_start(5) == r.len() && r.line_of(r.len()) == 1
+}
+
+test "a copy of a rope is a snapshot" {
+    var r = rope("one two")
+    const before = r.copy()
+    r.insert(3, ",")
+    r.delete(0, 1)
+    assert r.to_string() == "ne, two"
+    assert before.to_string() == "one two"
+}
+
+test "a big text is a tree of chunks, and edits keep it shallow" {
+    var big: String = ""
+    for i in 0..20000 {
+        big.push("line {i} of the text\n")
+    }
+    var r = rope(big)
+    const shape = r.shape()
+    assert shape.1 > 300 && shape.0 <= 4
+    assert r.line(12345) == "line 12345 of the text"
+    for i in 0..500 {
+        r.insert(r.line_start(i * 7), "x")
+    }
+    assert r.line(7) == "xline 7 of the text"
+    r.delete(100, r.len() - 100)
+    assert r.len() == 200 && r.shape().1 <= 2
+}
+
+test "typing, deleting and moving at several carets" {
+    var b = marked("|one\n|two\nth|ree")
+    b.insert("> ")
+    assert shown(b) == "> |one\n> |two\nth> |ree"
+    b.backspace()
+    assert shown(b) == ">|one\n>|two\nth>|ree"
+    b.move_carets(LineEnd, false)
+    assert shown(b) == ">one|\n>two|\nth>ree|"
+    b.move_carets(WordLeft, true)
+    assert shown(b) == ">]one[\n>]two[\nth>]ree["
+    b.insert("1")
+    assert shown(b) == ">1|\n>1|\nth>1|"
+    // Carets that meet become one.
+    b.move_carets(Start, false)
+    assert b.selections.len == 1
+}
+
+test "undo takes back a run of typing at once, with its selections" {
+    var b = marked("a|")
+    b.now = 0
+    b.insert("b")
+    b.now = 100
+    b.insert("c")
+    b.now = 5000
+    b.insert("d")
+    assert shown(b) == "abcd|"
+    b.undo()
+    assert shown(b) == "abc|"
+    b.undo()
+    assert shown(b) == "a|"
+    assert !b.can_undo()
+    b.redo()
+    b.redo()
+    assert shown(b) == "abcd|"
+}
+
+test "moving up and down keeps the column" {
+    var b = marked("abcdef|\nab\nabcdefgh")
+    b.move_carets(Down, false)
+    assert shown(b) == "abcdef\nab|\nabcdefgh"
+    b.move_carets(Down, false)
+    assert shown(b) == "abcdef\nab\nabcdef|gh"
+    b.move_carets(Up, true, lines: 2)
+    assert shown(b) == "abcdef]\nab\nabcdef[gh"
+}
+
+test "words, and the line start before the indentation" {
+    var b = marked("    let x = foo.bar(1)|")
+    b.move_carets(WordLeft, false)
+    assert shown(b) == "    let x = foo.bar(1|)"
+    b.move_carets(WordLeft, false)
+    assert shown(b) == "    let x = foo.bar(|1)"
+    b.move_carets(WordLeft, false)
+    b.move_carets(WordLeft, false)
+    assert shown(b) == "    let x = foo.|bar(1)"
+    b.move_carets(LineStart, false)
+    assert shown(b) == "    |let x = foo.bar(1)"
+    b.move_carets(LineStart, false)
+    assert shown(b) == "|    let x = foo.bar(1)"
+    assert b.word_at(9) == (8, 9) && b.word_at(13) == (12, 15) && b.word_at(15) == (12, 15)
+}
+
+test "toggling comments, indenting and outdenting lines" {
+    var b = marked("fn f() \{\n    [a()\n\n    b()]\n\}")
+    b.toggle_comment()
+    assert shown(b) == "fn f() \{\n    [// a()\n\n    // b()]\n\}"
+    b.toggle_comment()
+    assert shown(b) == "fn f() \{\n    [a()\n\n    b()]\n\}"
+    b.indent_lines()
+    assert b.to_string() == "fn f() \{\n        a()\n\n        b()\n\}"
+    b.outdent_lines()
+    b.outdent_lines()
+    assert b.to_string() == "fn f() \{\na()\n\nb()\n\}"
+}
+
+test "duplicating, moving and deleting lines" {
+    var b = marked("one\ntw|o\nthree")
+    b.duplicate_lines()
+    assert shown(b) == "one\ntwo\ntw|o\nthree"
+    b.move_lines(true)
+    b.move_lines(true)
+    assert shown(b) == "tw|o\none\ntwo\nthree"
+    b.move_lines(true)
+    assert shown(b) == "tw|o\none\ntwo\nthree"
+    b.move_lines(false)
+    assert shown(b) == "one\ntw|o\ntwo\nthree"
+    b.delete_lines()
+    assert shown(b) == "one\n|two\nthree"
+    b.move_carets(End, false)
+    b.delete_lines()
+    assert shown(b) == "one\ntwo|"
+}
+
+test "copying, cutting and pasting at several selections" {
+    var b = marked("[a] [b] c|")
+    assert b.copied() == "a\nb"
+    var c = marked("[one] [two]")
+    c.paste("1\n2")
+    assert shown(c) == "1| 2|"
+    var d = marked("x|\ny")
+    assert d.cut() == "x\n"
+    assert shown(d) == "|y"
+    d.undo()
+    assert d.to_string() == "x\ny"
+}
+
+test "selecting the next match, and carets added above and below" {
+    var b = marked("foo bar fo|o baz foo")
+    b.select_next()
+    assert shown(b) == "foo bar [foo] baz foo"
+    b.select_next()
+    assert shown(b) == "foo bar [foo] baz [foo]"
+    b.select_next()
+    assert b.selections.len == 3
+    var c = marked("ab|c\nabc\nabc")
+    c.add_caret_vertically(false)
+    c.add_caret_vertically(false)
+    c.insert("!")
+    assert c.to_string() == "ab!c\nab!c\nab!c"
+}
+
+test "anchors move with the text around them" {
+    var b = buffer("hello world")
+    const w = b.anchor(6)
+    const end = b.anchor(11, Right)
+    b.set_caret(0)
+    b.insert(">> ")
+    assert b.anchor_offset(w) == Some(9)
+    b.select(9, 14)
+    b.insert("")
+    assert b.anchor_offset(w) == Some(9) && b.anchor_offset(end) == Some(9)
+    b.set_caret(9)
+    b.insert("!")
+    assert b.anchor_offset(w) == Some(9) && b.anchor_offset(end) == Some(10)
+    b.remove_anchor(w)
+    assert b.anchor_offset(w) == None
+}

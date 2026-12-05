@@ -963,6 +963,50 @@ static void uni_run_loop(uni_task *until, bool top) {
     free(uni_timers);
 }
 
+/* One turn of the loop for a host that owns the thread, such as a platform's event loop (a
+ * window's): runs the tasks that are ready, takes what other threads finished, fires the
+ * timers that are due and finishes the sockets that are ready, without waiting. It says when
+ * to turn it again: 0 at once, the milliseconds until the next timer or deadline, or -1 when
+ * only the wake pipe (`uni_wake_fds[0]`, which the host watches) can bring more. */
+UNI_UNUSED static int64_t uni_loop_turn(void) {
+    uni_loop_init();
+    bool was = uni_is_loop;
+    uni_is_loop = true;
+    for (int steps = 0; steps < 256; steps++) {
+        uni_task *t = uni_pop_ready();
+        if (!t) break;
+        if (!t->done && t->poll) uni_task_step(t);
+    }
+    if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
+    int64_t now = uni_now_ms();
+    while (uni_timer_count && uni_timers[0]->deadline <= now) uni_timer_fire(uni_timer_pop());
+    /* Drains the wake pipe too, so that the host's watch of it settles. */
+    uni_io_wait(0);
+    uni_is_loop = was;
+    if (uni_ready_head) return 0;
+    pthread_mutex_lock(&uni_mu);
+    bool arrived = uni_done_head != NULL;
+    pthread_mutex_unlock(&uni_mu);
+    if (arrived) return 0;
+    int64_t next = -1;
+    if (uni_timer_count) {
+        int64_t wait = uni_timers[0]->deadline - uni_now_ms();
+        next = wait > 0 ? wait : 0;
+    }
+    int dl = uni_io_next_deadline();
+    if (dl >= 0 && (next < 0 || dl < next)) next = dl;
+    /* The host does not watch the sockets: it looks at them again soon. */
+    if (uni_io_count && (next < 0 || next > 8)) next = 8;
+    return next;
+}
+
+/* The read end of the wake pipe, which becomes readable when another thread has something
+ * for the loop. */
+UNI_UNUSED static int64_t uni_loop_wake_fd(void) {
+    uni_loop_init();
+    return uni_wake_fds[0];
+}
+
 static void uni_run(uni_task *main_task) {
     uni_run_loop(main_task, true);
 }

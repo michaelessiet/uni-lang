@@ -1,0 +1,6 @@
+extern objc class NSObject {
+    fn alloc(): NSObject
+    fn copy(self): NSObject
+}
+
+fn main() {}

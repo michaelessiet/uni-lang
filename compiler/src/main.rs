@@ -23,6 +23,7 @@ mod lsp;
 mod modules;
 mod objects;
 mod mono;
+mod objc;
 mod native;
 mod moves;
 mod parser;

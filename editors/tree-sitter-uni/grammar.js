@@ -208,6 +208,7 @@ export default grammar({
         $.import_declaration,
         $.function_declaration,
         $.struct_declaration,
+        $.objc_class_declaration,
         $.enum_declaration,
         $.interface_declaration,
         $.const_declaration,
@@ -352,6 +353,30 @@ export default grammar({
         optional(choice($.field_declaration, $.function_declaration)),
         '}',
       ),
+
+    // `objc class UniView: apple.NSView, NSTextInputClient { ... }`, a class the Objective-C
+    // runtime sees; after `extern`, one it already has, whose methods have no bodies.
+    objc_class_declaration: $ =>
+      seq(
+        optional($._modifiers),
+        optional('extern'),
+        'objc',
+        'class',
+        field('name', $.identifier),
+        optional(seq(':', field('superclass', strictCommaSep1($._type)))),
+        field('body', $.objc_class_body),
+      ),
+
+    objc_class_body: $ =>
+      seq(
+        '{',
+        repeat(seq(choice($.field_declaration, $.function_declaration, $.method_signature), choice(',', $._newline))),
+        optional(choice($.field_declaration, $.function_declaration, $.method_signature)),
+        '}',
+      ),
+
+    // A method of an `extern objc class`, declared without a body.
+    method_signature: $ => seq(optional($._modifiers), $._function_head),
 
     field_declaration: $ =>
       seq(
