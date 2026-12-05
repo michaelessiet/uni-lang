@@ -725,6 +725,11 @@ fn c_flags(opts: &BuildOptions) -> Vec<String> {
     let mut flags: Vec<String> = opts.cc.as_ref().map(|c| c.args.clone()).unwrap_or_default();
     if opts.release {
         flags.extend(["-O3".into(), "-ffp-contract=off".into()]);
+        // Every function starts on a 64-byte boundary. Otherwise where a hot function lands
+        // depends on how much runtime code comes before it, and the same machine code can run
+        // 25% slower when its first branch straddles the processor's fetch blocks (a recursive
+        // `fib` did, on x86: bench/README.md).
+        flags.push("-falign-functions=64".into());
     } else {
         flags.extend(["-O0".into(), "-ffp-contract=off".into()]);
     }

@@ -93,9 +93,18 @@ effects, so the timed run on a quiet machine stays the final word.
 The 2% and 1% are allowances for measurement noise, not for a real gap. They
 can be tightened with `--time-tolerance` and `--memory-tolerance`.
 
-C and Uni are built with the same flags (`-O3 -mcpu=native -ffp-contract=off`;
-on x86 the CPU flag is spelled `-march=native`), so the comparison is between
-the two languages, not two sets of compiler options.
+C and Uni are built with the same flags (`-O3 -mcpu=native -ffp-contract=off
+-falign-functions=64`; on x86 the CPU flag is spelled `-march=native`), so the
+comparison is between the two languages, not two sets of compiler options.
+
+`-falign-functions=64` is there because of `fib`. Without it, Uni's `fib` and C's
+compiled to the same 16 instructions and ran the same number of them, yet Uni's
+took 1.27 times as long on an x86 Xeon: C's happened to start on a 64-byte
+boundary, and Uni's started 16 bytes past one, after the runtime's code, which
+put its first branch across the processor's fetch blocks. Moving C's `fib` 16
+bytes made C as slow; aligning Uni's made it as fast (1.01). Every release build
+now starts each function on a 64-byte boundary, so where a hot function lands no
+longer depends on what comes before it.
 
 Each round runs every language once, so a machine that speeds up or slows down
 during the measurement affects all of them equally. Even so, the 2% allowance
