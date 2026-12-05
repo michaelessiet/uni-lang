@@ -100,7 +100,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
-| `Editor(buffer, on_change:, label:, line_numbers: true, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; see [below](#editors) |
+| `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
 | `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
 | `Popover(on_dismiss:, width:, top:, placement:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
@@ -305,6 +305,14 @@ struct Code implements ui.Component {
   highlighted, each selection behind the text with a mark where it takes a line break, the
   text clipped to the box and scrolled to keep the newest caret in view, an input method's
   composition at the first caret, underlined, and each caret.
+- **Wrapping.** Without `wrap`, a long line runs on and the editor scrolls sideways to its
+  caret, as code wants. With `wrap: true`, as prose wants, a line longer than the width goes
+  on in rows below it, broken where `std text` breaks a paragraph. Up and Down, Page Up and
+  Page Down move by rows, keeping the column; Home and End (and Cmd-Left and Cmd-Right) go to
+  the row's ends, Home on a line's first row to its indentation first. The rows of each line
+  are counted for the whole buffer, kept in it (`Buffer.wrapped`), and counted again when the
+  text, the width or the scale changes, laying out again only lines whose text was not
+  counted before.
 - **The pointer.** A click places the caret, Shift-click extends the selection, dragging
   selects, a double click selects a word, a triple click the line, and Option-click adds a
   caret or takes one away. The wheel scrolls.
@@ -817,4 +825,4 @@ as a function giving an optional. The renderer has no gradients, inset shadows, 
 or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
 is built again whenever it ran a handler or its parent was built, even when its props did not
 change. The editor does not
-wrap long lines, fold, or highlight syntax; Markdown's links cannot be clicked.
+fold or highlight syntax; Markdown's links cannot be clicked.

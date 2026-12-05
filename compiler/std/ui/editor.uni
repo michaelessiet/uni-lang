@@ -585,6 +585,20 @@ fn indent_of(s: str): i64 {
 
 // ---- The buffer.
 
+/// How many rows each line takes in an `Editor` that wraps them, as it last laid them out.
+/// It is kept with the buffer, so that a buffer put in an editor in place of another brings
+/// its own, and made again when the text, the width or the scale changes.
+pub struct Wrapped {
+    pub width: f64 = -1
+    pub scale: f64 = 0
+    pub version: i64 = -1
+    /// The first row of each line, then the number of rows of all of them.
+    pub first: List<i64> = []
+    /// The rows of each line's text at this width, so that a line that did not change is not
+    /// laid out again.
+    pub known: Map<String, i64> = Map<String, i64>.new()
+}
+
 /// Text being edited: a rope, the selections, which are in order and never overlap (there is
 /// always one), the history of edits for undo, and anchors. Every edit applies at every
 /// selection, so several carets are no different from one.
@@ -599,6 +613,8 @@ pub struct Buffer {
     /// The time, in milliseconds, kept up to date by the caller: typing within a second of the
     /// last typing is one step of undo.
     pub now: f64 = 0
+    /// Kept by an `Editor` that wraps lines.
+    pub wrapped: Wrapped = Wrapped {}
     anchors: List<Anchor> = []
     next_anchor: i64 = 0
     undo_steps: List<Step> = []
@@ -969,6 +985,18 @@ pub struct Buffer {
                 End => head = self.text.len()
             }
             self.selections[i] = Selection { anchor: if extend { s.anchor } else { head }, head: head, goal: goal }
+        }
+        self.normalize()
+        self.group = None
+    }
+
+    /// Moves the head of each selection to the offset at its place in `heads`, with the goal
+    /// at its place in `goals`, for moves the buffer cannot work out itself, such as by the
+    /// rows of wrapped lines. With `extend`, the anchors stay.
+    pub fn move_heads(mut self, heads: [i64], goals: [i64], extend: bool) {
+        for i in 0..lo(self.selections.len, heads.len) {
+            const s = self.selections[i]
+            self.selections[i] = Selection { anchor: if extend { s.anchor } else { heads[i] }, head: heads[i], goal: if i < goals.len { goals[i] } else { -1 } }
         }
         self.normalize()
         self.group = None

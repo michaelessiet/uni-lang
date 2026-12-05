@@ -11,4 +11,13 @@ cmd-d: 1 selections
 ok      the pointer places carets, selects words and adds carets
 scrolled
 ok      an editor scrolls to its caret, and with the wheel
-3 passed, 0 failed
+rows: true, 1, true
+down: line 0, true, x true
+end: true, same row true
+home: true
+short: line 1
+next: line 2
+back up: line 0
+clicked: line 0, inside true
+ok      an editor that wraps moves by rows, and places carets in them
+4 passed, 0 failed

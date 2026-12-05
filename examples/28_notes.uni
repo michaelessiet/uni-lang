@@ -110,7 +110,7 @@ struct Notes implements ui.Component {
                 }
                 Divider()
                 Column(grow: 1, width: 0, padding: 12, gap: 8) {
-                    Editor(note.buf, label: "Note", grow: 1, key: self.current)
+                    Editor(note.buf, label: "Note", line_numbers: false, wrap: true, grow: 1, key: self.current)
                     Row(gap: 12) {
                         Text("{word_count(text)} words", style: Caption, color: Muted)
                         Text(self.saved, style: Caption, color: Muted)

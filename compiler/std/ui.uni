@@ -764,14 +764,17 @@ pub struct View<S> {
     /// next match, Cmd-Alt-Up and Down add one above or below), line commands (Cmd-/ comments,
     /// Tab and Shift-Tab indent, Alt-Up and Down move lines, Cmd-Shift-D duplicates them,
     /// Cmd-Shift-K deletes them) and undo by steps. It shows only the lines in view, with their
-    /// numbers when `line_numbers`, and does not wrap them. `on_change` is called after each
-    /// edit, with the buffer changed already.
-    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// numbers when `line_numbers`. With `wrap`, a line longer than the width goes on in rows
+    /// below it, which Up, Down, Home and End move by, as prose wants; without it, the editor
+    /// scrolls sideways, as code wants. `on_change` is called after each edit, with the buffer
+    /// changed already.
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
         st.disabled = disabled
         st.gutter = line_numbers
+        st.wrap = wrap
         st.rows = if rows < 1 { 1 } else { rows }
         return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change }
     }
@@ -1658,6 +1661,11 @@ struct TextSystem implements layout.Measure {
     /// A line of text, as a label shows it.
     fn line(mut self, s: str, size: f64, weight: i64): shared text.Layout {
         return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { wrap: false, scale: self.scale })
+    }
+
+    /// A line of text wrapped at `width`, as an editor that wraps shows it.
+    fn wrapped(mut self, s: str, size: f64, weight: i64, width: f64): shared text.Layout {
+        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { width: Some(width), scale: self.scale })
     }
 }
 

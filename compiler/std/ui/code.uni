@@ -1,6 +1,8 @@
 // ---- Editors (section 6.6): an `Editor` element over a buffer of `ui.editor`, which keeps the
 // text, the selections and the history. The element keeps only how far it is scrolled and what
-// an input method is composing; it lays out and draws only the lines in view.
+// an input method is composing; it lays out and draws only the lines in view. Scrolling is by
+// rows: a line is one row, or, when lines wrap, as many as it takes, counted for the whole
+// buffer in `Buffer.wrapped` and counted again only for lines that changed.
 
 /// The size of an editor's text.
 const EDITOR_SIZE: f64 = 14
@@ -12,16 +14,20 @@ struct EditorState {
 }
 
 /// Where an editor's parts are in the window: its box inside its padding, the gutter's width
-/// at its left, where its text starts before it is scrolled, and how tall a line is.
+/// at its left, where its text starts before it is scrolled, and how tall a row is; whether
+/// its lines wrap, at what width, and how many rows they take.
 struct EditorGeometry {
     inner: Rect
     gutter: f64
     text_x: f64
     line_height: f64
     lines: i64
+    wraps: bool
+    wrap_width: f64
+    rows: i64
 }
 
-fn editor_geometry(mut rt: Runtime, n: Node, b: editor.Buffer): EditorGeometry {
+fn editor_geometry(mut rt: Runtime, n: Node, b: shared mut editor.Buffer): EditorGeometry {
     const s = n.style
     const inner = Rect { x: n.frame.x + s.padding_left, y: n.frame.y + s.padding_top, width: math.max(0.0, n.frame.width - s.padding_left - s.padding_right), height: math.max(0.0, n.frame.height - s.padding_top - s.padding_bottom) }
     const lines = b.text.line_count()
@@ -36,7 +42,102 @@ fn editor_geometry(mut rt: Runtime, n: Node, b: editor.Buffer): EditorGeometry {
         gutter = rt.texts.line(digits, EDITOR_SIZE, 400).width + 16
     }
     const lh = rt.texts.line("Ag", EDITOR_SIZE, 400).height
-    return EditorGeometry { inner: inner, gutter: gutter, text_x: inner.x + gutter, line_height: lh, lines: lines }
+    var g = EditorGeometry { inner: inner, gutter: gutter, text_x: inner.x + gutter, line_height: lh, lines: lines, wraps: s.wrap, wrap_width: 0, rows: lines }
+    if s.wrap {
+        // Room for a caret at the end of the widest row.
+        g.wrap_width = math.max(1.0, inner.width - gutter - 2)
+        count_rows(mut rt, b, g.wrap_width)
+        g.rows = b.wrapped.first[lines]
+    }
+    return g
+}
+
+/// Counts the rows of each line of `b` wrapped at `width`, unless they are counted for its
+/// text as it is; lines whose text was counted before are not laid out again.
+fn count_rows(mut rt: Runtime, b: shared mut editor.Buffer, width: f64) {
+    const lines = b.text.line_count()
+    const same = b.wrapped.width == width && b.wrapped.scale == rt.texts.scale
+    if same && b.wrapped.version == b.version && b.wrapped.first.len == lines + 1 {
+        return
+    }
+    var first: List<i64> = []
+    var known = Map<String, i64>.new()
+    var row = 0
+    for i in 0..lines {
+        first.push(row)
+        const line = b.text.slice(b.text.line_start(i), b.text.line_end(i))
+        var count = 0
+        if same {
+            count = b.wrapped.known.get(line) ?? 0
+        }
+        if count == 0 {
+            count = rt.texts.wrapped(line, EDITOR_SIZE, 400, width).lines.len
+            if count < 1 {
+                count = 1
+            }
+        }
+        known[line.copy()] = count
+        row += count
+    }
+    first.push(row)
+    b.wrapped = editor.Wrapped { width: width, scale: rt.texts.scale, version: b.version, first: first, known: known }
+}
+
+/// The first row of line `line`; `line` may be the number of lines, for the rows of all of
+/// them.
+fn row_of(g: EditorGeometry, b: editor.Buffer, line: i64): i64 {
+    if !g.wraps {
+        return line
+    }
+    return b.wrapped.first[line]
+}
+
+/// The line that row `row` is a row of.
+fn line_at_row(g: EditorGeometry, b: editor.Buffer, row: i64): i64 {
+    if !g.wraps {
+        return row
+    }
+    var low = 0
+    var high = g.lines - 1
+    while low < high {
+        const mid = (low + high + 1) / 2
+        if b.wrapped.first[mid] <= row {
+            low = mid
+        } else {
+            high = mid - 1
+        }
+    }
+    return low
+}
+
+/// A line of an editor laid out as it is shown, in rows when its lines wrap.
+fn editor_line(mut rt: Runtime, g: EditorGeometry, s: str): shared text.Layout {
+    if g.wraps {
+        return rt.texts.wrapped(s, EDITOR_SIZE, 400, g.wrap_width)
+    }
+    return rt.texts.line(s, EDITOR_SIZE, 400)
+}
+
+/// Row `k` of a layout, kept to the rows it has.
+fn row_in(l: text.Layout, k: i64): i64 {
+    if k >= l.lines.len {
+        return l.lines.len - 1
+    }
+    return if k < 0 { 0 } else { k }
+}
+
+/// The last offset a caret can be at on row `k` of a line laid out in `l` from `start`: the
+/// line's end on its last row; on the others, before the break, since a caret at the break is
+/// drawn at the start of the next row.
+fn row_last(b: editor.Buffer, start: i64, l: text.Layout, k: i64): i64 {
+    const r = l.lines[k]
+    if k == l.lines.len - 1 {
+        return start + r.end
+    }
+    if r.content_end < r.end {
+        return start + r.content_end
+    }
+    return b.prev_char(start + r.end)
 }
 
 fn editor_state(rt: Runtime, n: Node): EditorState {
@@ -47,51 +148,61 @@ fn editor_state(rt: Runtime, n: Node): EditorState {
 }
 
 /// The offset of the buffer nearest a point of the window.
-fn editor_hit(mut rt: Runtime, n: Node, b: editor.Buffer, x: f64, y: f64): i64 {
+fn editor_hit(mut rt: Runtime, n: Node, b: shared mut editor.Buffer, x: f64, y: f64): i64 {
     const g = editor_geometry(mut rt, n, b)
     const st = editor_state(rt, n)
-    var line = math.floor((y - g.inner.y + st.scroll_y) / g.line_height) as i64
-    if line < 0 {
+    const row = math.floor((y - g.inner.y + st.scroll_y) / g.line_height) as i64
+    if row < 0 {
         return 0
     }
-    if line >= g.lines {
+    if row >= g.rows {
         return b.text.len()
     }
+    const line = line_at_row(g, b, row)
     const start = b.text.line_start(line)
-    const l = rt.texts.line(b.text.slice(start, b.text.line_end(line)), EDITOR_SIZE, 400)
-    const p = l.hit(x - g.text_x + st.scroll_x, g.line_height / 2)
+    const l = editor_line(mut rt, g, b.text.slice(start, b.text.line_end(line)))
+    const k = row_in(l, row - row_of(g, b, line))
+    const p = l.hit(x - g.text_x + st.scroll_x, l.lines[k].top + l.lines[k].height / 2)
+    // Past the end of a row that wraps is its end, not the start of the next.
+    if p.upstream && k < l.lines.len - 1 && p.offset >= l.lines[k].end {
+        return row_last(b, start, l, k)
+    }
     return start + p.offset
 }
 
 /// Scrolls an editor so that `offset` is in view, with a little room beside it.
-fn editor_reveal(mut rt: Runtime, n: Node, b: editor.Buffer, offset: i64) {
+fn editor_reveal(mut rt: Runtime, n: Node, b: shared mut editor.Buffer, offset: i64) {
     const g = editor_geometry(mut rt, n, b)
     var st = editor_state(rt, n)
     const line = b.text.line_of(offset)
-    const top = line as f64 * g.line_height
+    const start = b.text.line_start(line)
+    const l = editor_line(mut rt, g, b.text.slice(start, b.text.line_end(line)))
+    const c = l.caret(offset - start, false)
+    const top = (row_of(g, b, line) + c.line) as f64 * g.line_height
     if top < st.scroll_y {
         st.scroll_y = top
     }
     if top + g.line_height > st.scroll_y + g.inner.height {
         st.scroll_y = top + g.line_height - g.inner.height
     }
-    const start = b.text.line_start(line)
-    const l = rt.texts.line(b.text.slice(start, b.text.line_end(line)), EDITOR_SIZE, 400)
-    const x = l.caret(offset - start, false).x
-    const width = g.inner.width - g.gutter
-    const room = math.min(24.0, width / 4)
-    if x < st.scroll_x + room {
-        st.scroll_x = math.max(0.0, x - room)
-    }
-    if x > st.scroll_x + width - room {
-        st.scroll_x = x - width + room
+    if g.wraps {
+        st.scroll_x = 0
+    } else {
+        const width = g.inner.width - g.gutter
+        const room = math.min(24.0, width / 4)
+        if c.x < st.scroll_x + room {
+            st.scroll_x = math.max(0.0, c.x - room)
+        }
+        if c.x > st.scroll_x + width - room {
+            st.scroll_x = c.x - width + room
+        }
     }
     rt.editors[n.path.copy()] = st
 }
 
 /// After a command: the caret it moved or added brought into view, and the owner told of an
 /// edit.
-fn editor_after(mut rt: Runtime, n: Node, b: editor.Buffer, version: i64, heads: [i64]) {
+fn editor_after(mut rt: Runtime, n: Node, b: shared mut editor.Buffer, version: i64, heads: [i64]) {
     var at = b.selections[0].head
     for s in b.selections {
         if !heads.contains(s.head) {
@@ -158,7 +269,11 @@ fn editor_key(mut rt: Runtime, n: Node, chord: str): bool {
     const g = editor_geometry(mut rt, n, b)
     const page = math.max(1.0, math.floor(g.inner.height / g.line_height) - 1) as i64
     var handled = true
-    if k.key == "left" {
+    if k.key == "left" && k.cmd && g.wraps {
+        editor_row_edge(mut rt, b, g, false, k.shift)
+    } else if k.key == "right" && k.cmd && g.wraps {
+        editor_row_edge(mut rt, b, g, true, k.shift)
+    } else if k.key == "left" {
         b.move_carets(if k.cmd { LineStart } else if word { WordLeft } else { Left }, k.shift)
     } else if k.key == "right" {
         b.move_carets(if k.cmd { LineEnd } else if word { WordRight } else { Right }, k.shift)
@@ -168,16 +283,24 @@ fn editor_key(mut rt: Runtime, n: Node, chord: str): bool {
         if editable {
             b.move_lines(k.key == "up")
         }
+    } else if (k.key == "up" || k.key == "down") && !k.cmd && g.wraps {
+        editor_move_rows(mut rt, b, g, if k.key == "up" { -1 } else { 1 }, k.shift)
     } else if k.key == "up" {
         b.move_carets(if k.cmd { Start } else { Up }, k.shift)
     } else if k.key == "down" {
         b.move_carets(if k.cmd { End } else { Down }, k.shift)
+    } else if (k.key == "home" || k.key == "end") && !command && g.wraps {
+        editor_row_edge(mut rt, b, g, k.key == "end", k.shift)
     } else if k.key == "home" {
         b.move_carets(if command { Start } else { LineStart }, k.shift)
     } else if k.key == "end" {
         b.move_carets(if command { End } else { LineEnd }, k.shift)
     } else if k.key == "pageup" || k.key == "pagedown" {
-        b.move_carets(if k.key == "pageup" { Up } else { Down }, k.shift, lines: page)
+        if g.wraps {
+            editor_move_rows(mut rt, b, g, if k.key == "pageup" { -page } else { page }, k.shift)
+        } else {
+            b.move_carets(if k.key == "pageup" { Up } else { Down }, k.shift, lines: page)
+        }
         var st = editor_state(rt, n)
         const by = page as f64 * g.line_height * (if k.key == "pageup" { -1.0 } else { 1.0 })
         st.scroll_y = math.max(0.0, math.min(st.scroll_y + by, editor_scroll_max(g)))
@@ -273,6 +396,63 @@ fn editor_key(mut rt: Runtime, n: Node, chord: str): bool {
     return handled
 }
 
+/// Moves each caret `delta` rows of wrapped lines up (below 0) or down, keeping to the column
+/// it had on its row when the moves began.
+fn editor_move_rows(mut rt: Runtime, b: shared mut editor.Buffer, g: EditorGeometry, delta: i64, extend: bool) {
+    var heads: List<i64> = []
+    var goals: List<i64> = []
+    for s in b.selections {
+        const line = b.text.line_of(s.head)
+        const start = b.text.line_start(line)
+        const l = editor_line(mut rt, g, b.text.slice(start, b.text.line_end(line)))
+        const k = row_in(l, l.caret(s.head - start, false).line)
+        const goal = if s.goal >= 0 { s.goal } else { b.text.byte_to_char(s.head) - b.text.byte_to_char(start + l.lines[k].start) }
+        goals.push(goal)
+        const to = row_of(g, b, line) + k + delta
+        if to < 0 {
+            heads.push(0)
+            continue
+        }
+        if to >= g.rows {
+            heads.push(b.text.len())
+            continue
+        }
+        const target = line_at_row(g, b, to)
+        const from = b.text.line_start(target)
+        const tl = editor_line(mut rt, g, b.text.slice(from, b.text.line_end(target)))
+        const tk = row_in(tl, to - row_of(g, b, target))
+        const at = b.text.char_to_byte(b.text.byte_to_char(from + tl.lines[tk].start) + goal)
+        const last = row_last(b, from, tl, tk)
+        heads.push(if at > last { last } else { at })
+    }
+    b.move_heads(heads, goals, extend)
+}
+
+/// Moves each caret to the start (or with `end`, the end) of its row of a wrapped line. On a
+/// line's first row the start is after its indentation, and the line's start from there.
+fn editor_row_edge(mut rt: Runtime, b: shared mut editor.Buffer, g: EditorGeometry, end: bool, extend: bool) {
+    var heads: List<i64> = []
+    for s in b.selections {
+        const line = b.text.line_of(s.head)
+        const start = b.text.line_start(line)
+        const shown = b.text.slice(start, b.text.line_end(line))
+        const l = editor_line(mut rt, g, shown)
+        const k = row_in(l, l.caret(s.head - start, false).line)
+        if end {
+            heads.push(row_last(b, start, l, k))
+        } else if k > 0 {
+            heads.push(start + l.lines[k].start)
+        } else {
+            var first = 0
+            while first < shown.len && (shown[first] == 32 || shown[first] == 9) {
+                first += 1
+            }
+            heads.push(if s.head == start + first { start } else { start + first })
+        }
+    }
+    b.move_heads(heads, [], extend)
+}
+
 /// The pointer pressed in an editor: a click places the caret, Shift-click extends the
 /// selection, Alt-click adds a caret or takes one away, a double click selects a word and a
 /// triple click the line; dragging selects.
@@ -307,7 +487,7 @@ fn editor_drag(mut rt: Runtime, n: Node, x: f64, y: f64) {
 }
 
 fn editor_scroll_max(g: EditorGeometry): f64 {
-    return math.max(0.0, g.lines as f64 * g.line_height - g.inner.height)
+    return math.max(0.0, g.rows as f64 * g.line_height - g.inner.height)
 }
 
 /// The wheel over an editor scrolls it, while it can move. Whether it did.
@@ -336,9 +516,9 @@ fn editor_caret(mut rt: Runtime, n: Node): Rect {
     const head = b.selections[0].head
     const line = b.text.line_of(head)
     const start = b.text.line_start(line)
-    const l = rt.texts.line(b.text.slice(start, b.text.line_end(line)), EDITOR_SIZE, 400)
+    const l = editor_line(mut rt, g, b.text.slice(start, b.text.line_end(line)))
     const c = l.caret(head - start, false)
-    return Rect { x: snap(g.text_x - st.scroll_x + c.x), y: g.inner.y + line as f64 * g.line_height - st.scroll_y, width: 1, height: g.line_height }
+    return Rect { x: snap(g.text_x - st.scroll_x + c.x), y: g.inner.y + row_of(g, b, line) as f64 * g.line_height + c.y - st.scroll_y, width: 1, height: g.line_height }
 }
 
 /// Draws the lines of an editor in view: the line under each caret lit, the selections, the
@@ -355,11 +535,13 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
     const lh = g.line_height
     const area = Rect { x: g.text_x, y: g.inner.y, width: math.max(0.0, g.inner.width - g.gutter), height: g.inner.height }
     const plain = Node {}
-    const first = math.max(0.0, math.floor(st.scroll_y / lh)) as i64
-    const last = math.min(g.lines as f64, math.ceil((st.scroll_y + g.inner.height) / lh)) as i64
+    const first_row = math.max(0.0, math.floor(st.scroll_y / lh)) as i64
+    const last_row = math.min(g.rows as f64, math.ceil((st.scroll_y + g.inner.height) / lh)) as i64
     const primary = b.selections[0].head
-    for i in first..last {
-        const y = g.inner.y + i as f64 * lh - st.scroll_y
+    var i = line_at_row(g, b, first_row)
+    while i < g.lines && row_of(g, b, i) < last_row {
+        const y = g.inner.y + row_of(g, b, i) as f64 * lh - st.scroll_y
+        const rows = row_of(g, b, i + 1) - row_of(g, b, i)
         const start = b.text.line_start(i)
         const end = b.text.line_end(i)
         var shown = b.text.slice(start, end)
@@ -372,7 +554,7 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
             with.push(shown[composed_at..shown.len])
             shown = with
         }
-        const l = rt.texts.line(shown, EDITOR_SIZE, 400)
+        const l = editor_line(mut rt, g, shown)
         const x = g.text_x - st.scroll_x
         var lit = false
         for s in b.selections {
@@ -381,7 +563,7 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
             }
         }
         if focused && lit && b.selections.len == 1 && b.selections[0].is_empty() {
-            scene.commands.push(Quad(Rect { x: g.inner.x, y: y, width: g.inner.width, height: lh }, t.hover, None, 0, 0))
+            scene.commands.push(Quad(Rect { x: g.inner.x, y: y, width: g.inner.width, height: rows as f64 * lh }, t.hover, None, 0, 0))
         }
         if focused {
             for s in b.selections {
@@ -393,12 +575,13 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
                 var rects: List<Rect> = []
                 if a < e {
                     for sr in l.selection_rects(shown_at(a, composed_at, st.composing.len), shown_at(e, composed_at, st.composing.len)) {
-                        rects.push(Rect { x: x + sr.x, y: y, width: sr.width, height: lh })
+                        rects.push(Rect { x: x + sr.x, y: y + sr.y, width: sr.width, height: lh })
                     }
                 }
                 // A selection that goes on past the line's end shows its line break.
                 if s.end() > end {
-                    rects.push(Rect { x: x + l.caret(shown.len, false).x, y: y, width: 6, height: lh })
+                    const c = l.caret(shown.len, false)
+                    rects.push(Rect { x: x + c.x, y: y + c.y, width: 6, height: lh })
                 }
                 for r in rects {
                     if const c = clip_rect(r, area) {
@@ -415,7 +598,8 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
         paint_text(mut rt, plain, l, snap(x), snap(y), Some(area), if n.style.disabled { t.muted } else { t.foreground }, mut scene)
         if composed_at >= 0 {
             for sr in l.selection_rects(composed_at, composed_at + st.composing.len) {
-                if const c = clip_rect(Rect { x: x + sr.x, y: y + l.lines[0].baseline + 2, width: sr.width, height: 1 }, area) {
+                const row = l.lines[l.line_at(sr.y + sr.height / 2)]
+                if const c = clip_rect(Rect { x: x + sr.x, y: y + row.baseline + 2, width: sr.width, height: 1 }, area) {
                     scene.commands.push(Underline(c, t.foreground))
                 }
             }
@@ -430,11 +614,12 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
                     at = composed_at + st.composing.len
                 }
                 const c = l.caret(at, false)
-                if const shown_caret = clip_rect(Rect { x: snap(x + c.x), y: y, width: 2, height: lh }, area) {
+                if const shown_caret = clip_rect(Rect { x: snap(x + c.x), y: y + c.y, width: 2, height: lh }, area) {
                     scene.commands.push(Quad(shown_caret, t.accent, None, 0, 0))
                 }
             }
         }
+        i += 1
     }
 }
 
