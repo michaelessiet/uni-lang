@@ -58,6 +58,17 @@ pub struct Dot {
     pub members: std::sync::Arc<Vec<Member>>,
 }
 
+/// A name from the imported C headers: the language server ties it to where the header
+/// declares it, which is not among the program's files.
+#[derive(Clone, Debug)]
+pub struct CUse {
+    pub span: Span,
+    pub name: String,
+    pub kind: Kind,
+    /// As Uni sees it: `fn c.strlen(s: *u8): u64`.
+    pub hover: String,
+}
+
 /// A local variable or parameter, for completion inside its function.
 #[derive(Clone, Debug)]
 pub struct Local {
@@ -84,6 +95,9 @@ pub struct Index {
     /// For go to implementation: (an interface or one of its methods, a type or method that
     /// implements it).
     pub impls: Vec<(Span, Span)>,
+    pub c_uses: Vec<CUse>,
+    /// What the imported C headers declare, when the program imports any.
+    pub c_catalog: Option<std::sync::Arc<crate::c_catalog::Catalog>>,
 }
 
 impl Index {

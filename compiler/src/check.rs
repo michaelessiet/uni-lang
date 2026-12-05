@@ -333,6 +333,8 @@ pub struct Checker<'a> {
     index_static_members: HashMap<(u8, usize, usize), std::sync::Arc<Vec<Member>>>,
     /// Calls of interface methods through a type parameter or `any`: (interface, method, name).
     index_iface_refs: Vec<(usize, usize, Span)>,
+    /// Uses of built-in functions, types, methods and modules, by their key in `builtin_doc`.
+    index_builtin_refs: Vec<(String, Span)>,
     globals: HashMap<String, Sym>,
     modules: HashMap<String, Span>,
     /// The files this file imports as modules, by the name used here. A function may share
@@ -931,6 +933,7 @@ impl<'a> Checker<'a> {
             index_members: HashMap::new(),
             index_static_members: HashMap::new(),
             index_iface_refs: vec![],
+            index_builtin_refs: vec![],
             src,
             diags: vec![],
             warnings: vec![],
@@ -2935,6 +2938,9 @@ impl<'a> Checker<'a> {
                 if let Some(Sym::Alias(i)) = self.globals.get(n).copied() {
                     self.add_ref(Sym::Alias(i), name.span);
                     return self.alias_type(i, args, *span);
+                }
+                if self.index.is_some() && !self.globals.contains_key(n) {
+                    self.index_builtin(format!("type {}", n), name.span);
                 }
                 let arity = |c: &mut Self, want: usize| -> bool {
                     if args.len() != want {
@@ -6750,7 +6756,7 @@ impl<'a> Checker<'a> {
     fn field(&mut self, base: &ast::Expr, name: &ast::Ident, span: Span, _exp: Option<&Ty>) -> ir::Expr {
         if self.index.is_some() {
             self.index_static_dot(base, name);
-            if name.name.is_empty() && (self.imported_module(base).is_some() || self.module_of_quiet(base) || self.type_of_name(base).is_some()) {
+            if name.name.is_empty() && (self.imported_module(base).is_some() || self.module_of_quiet(base) || self.type_of_name(base).is_some() || self.c_namespace(base).is_some()) {
                 return ir::Expr::poison(span);
             }
         }
@@ -7488,6 +7494,64 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Where `import c "header.h"` looks for a header of the program's own: beside it.
+    fn c_include_dir(&self) -> std::path::PathBuf {
+        let dir = std::path::Path::new(&self.src.path).parent().map(|d| d.to_path_buf()).unwrap_or_default();
+        if dir.as_os_str().is_empty() {
+            std::path::PathBuf::from(".")
+        } else {
+            dir
+        }
+    }
+
+    /// Everything the imported headers declare, for editors.
+    fn c_catalog(&mut self) -> Option<std::sync::Arc<crate::c_catalog::Catalog>> {
+        let ix = self.index.clone()?;
+        if ix.borrow().c_catalog.is_none() {
+            let catalog = crate::c_catalog::catalog(&self.c_headers, &self.c_include_dir());
+            ix.borrow_mut().c_catalog = Some(catalog);
+        }
+        let catalog = ix.borrow().c_catalog.clone();
+        catalog
+    }
+
+    /// A use of what the headers declare as `name`, shown as Uni sees it.
+    fn index_c(&mut self, name: &ast::Ident, item: &crate::cimport::CItem) {
+        let Some(catalog) = self.c_catalog() else { return };
+        let decl = catalog.decls.get(&name.name);
+        let alias = self.c_aliases.keys().min().cloned().unwrap_or_else(|| "c".to_string());
+        let (kind, hover) = match item {
+            crate::cimport::CItem::Func { params, ret, variadic } => {
+                let names = decl.and_then(|d| d.params.clone()).unwrap_or_default();
+                let mut ps: Vec<String> = params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| match names.get(i).cloned().flatten() {
+                        Some(n) => format!("{}: {}", crate::c_catalog::param_name(&n), self.show(t)),
+                        None => self.show(t),
+                    })
+                    .collect();
+                if *variadic {
+                    ps.push("...".to_string());
+                }
+                let ret = if *ret == Ty::Void { String::new() } else { format!(": {}", self.show(ret)) };
+                (IxKind::Function, format!("fn {}.{}({}){}", alias, name.name, ps.join(", "), ret))
+            }
+            crate::cimport::CItem::Value(t) => {
+                let var = decl.map(|d| d.kind == IxKind::Variable).unwrap_or(false);
+                (if var { IxKind::Variable } else { IxKind::Constant }, format!("{} {}.{}: {}", if var { "var" } else { "const" }, alias, name.name, self.show(t)))
+            }
+            crate::cimport::CItem::Type(t) => {
+                let shown = self.show(t);
+                let kind = decl.map(|d| d.kind).filter(|k| *k == IxKind::Enum).unwrap_or(IxKind::Struct);
+                (kind, if shown == name.name || shown == format!("{}.{}", alias, name.name) { format!("type {}.{}", alias, name.name) } else { format!("type {}.{} = {}", alias, name.name, shown) })
+            }
+        };
+        if let Some(ix) = &self.index {
+            ix.borrow_mut().c_uses.push(crate::index::CUse { span: name.span, name: name.name.clone(), kind, hover });
+        }
+    }
+
     /// What the imported headers declare as `name`, reading them the first time.
     fn c_item(&mut self, name: &ast::Ident) -> Option<crate::cimport::CItem> {
         if self.c_items.is_none() {
@@ -7499,9 +7563,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            let dir = std::path::Path::new(&self.src.path).parent().map(|d| d.to_path_buf()).unwrap_or_default();
-            let dir = if dir.as_os_str().is_empty() { std::path::PathBuf::from(".") } else { dir };
-            match crate::cimport::probe(&self.c_headers, &names, &dir) {
+            match crate::cimport::probe(&self.c_headers, &names, &self.c_include_dir()) {
                 Ok(items) => self.c_items = Some(items),
                 Err(msg) => {
                     let at = self.c_aliases.values().next().copied().unwrap_or(name.span);
@@ -7512,7 +7574,10 @@ impl<'a> Checker<'a> {
             }
         }
         match self.c_items.as_ref().unwrap().items.get(&name.name).cloned() {
-            Some(Ok(item)) => Some(item),
+            Some(Ok(item)) => {
+                self.index_c(name, &item);
+                Some(item)
+            }
             Some(Err(why)) => {
                 self.err(Diagnostic::new("E0603", format!("`{}` cannot be used from Uni", name.name), name.span, why));
                 None
@@ -8800,6 +8865,9 @@ impl<'a> Checker<'a> {
                         return ir::Expr::poison(span);
                     }
                 }
+                if matches!(n.name.as_str(), "spawn" | "print" | "eprint" | "panic" | "error" | "ref_count" | "same" | "size_of" | "alloc" | "free" | "Some" | "Ok" | "Err") && !self.globals.contains_key(&n.name) {
+                    self.index_builtin(n.name.clone(), n.span);
+                }
                 match n.name.as_str() {
                     "spawn" => return self.spawn(args, span),
                     "print" | "eprint" => {
@@ -8978,6 +9046,7 @@ impl<'a> Checker<'a> {
                         match &ty {
                             Ty::Struct(id) => self.add_ref(Sym::Struct(*id), tn.span),
                             Ty::Enum(id) => self.add_ref(Sym::Enum(*id), tn.span),
+                            _ if !self.globals.contains_key(&tn.name) => self.index_builtin(format!("type {}", tn.name), tn.span),
                             _ => {}
                         }
                     }
@@ -11030,6 +11099,9 @@ impl<'a> Checker<'a> {
     }
 
     fn static_call(&mut self, ty: Ty, ty_span: Span, name: &ast::Ident, args: &[ast::Arg], span: Span, exp: Option<&Ty>, targs: Option<(&[ast::TypeExpr], Span)>) -> ir::Expr {
+        if let Some((key, _)) = self.index.as_ref().and_then(|_| crate::builtin_doc::member(&ty, &name.name, true)) {
+            self.index_builtin(key, name.span);
+        }
         let shown = self.show(&ty);
         // Only a struct's own generic functions take type arguments after their name.
         if let Some((_, tspan)) = targs {
@@ -13110,6 +13182,9 @@ impl<'a> Checker<'a> {
 
 use crate::index::{Kind as IxKind, Member};
 
+/// The blocks of `builtin_doc` with static functions, for the key of completion after them.
+const BUILTIN_STATIC_TYPES: &[&str] = &["integer", "float", "String", "List", "Map", "Set", "Box", "Arena", "Mutex", "RwLock", "Atomic", "Channel"];
+
 /// The methods of built-in types, for completion: (name, signature).
 fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
     match t {
@@ -13119,6 +13194,7 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("starts_with", "fn starts_with(prefix: str): bool"),
             ("ends_with", "fn ends_with(suffix: str): bool"),
             ("contains", "fn contains(part: str): bool"),
+            ("contains_char", "fn contains_char(c: char): bool"),
             ("find", "fn find(part: str): i64?"),
             ("trim", "fn trim(): str"),
             ("to_upper", "fn to_upper(): String"),
@@ -13228,6 +13304,7 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("fetch_min", "fn fetch_min(n: T): T"),
         ],
         Ty::Weak(..) => &[("get", "fn get(): shared T?")],
+        Ty::CString => &[("len", "len: i64"), ("ptr", "ptr: *u8")],
         Ty::Arena => &[("alloc", "fn alloc<T>(count: i64): *T"), ("release", "fn release()")],
         _ => &[],
     }
@@ -13369,6 +13446,7 @@ impl<'a> Checker<'a> {
             _ => {}
         }
         for (name, sig) in builtin_members(t) {
+            let doc = crate::builtin_doc::member(t, name, false).map(|(_, e)| e.doc.clone()).filter(|d| !d.is_empty());
             let is_fn = sig.starts_with("fn ");
             let params = if is_fn {
                 let inner = &sig[sig.find('(').map(|i| i + 1).unwrap_or(0)..sig.rfind(')').unwrap_or(sig.len())];
@@ -13376,7 +13454,7 @@ impl<'a> Checker<'a> {
             } else {
                 None
             };
-            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params, doc: None, deprecated: false });
+            out.push(Member { name: name.to_string(), kind: if is_fn { IxKind::Method } else { IxKind::Field }, detail: sig.to_string(), params, doc, deprecated: false });
         }
         // `.copy()` of a box or a handle copies the box or the object, giving the same type.
         if !std::ptr::eq(outer, t) {
@@ -13497,6 +13575,20 @@ impl<'a> Checker<'a> {
             }
         };
         ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
+        let inner = match t {
+            Ty::Shared(i, _) | Ty::Boxed(i) if !matches!(**i, Ty::Any(_)) && crate::builtin_doc::member(t, &name.name, false).is_none() => &**i,
+            other => other,
+        };
+        if let Some((key, _)) = crate::builtin_doc::member(inner, &name.name, false) {
+            self.index_builtin(key, name.span);
+        }
+    }
+
+    /// A use of a built-in function, type, method or module, for hover and go to definition.
+    fn index_builtin(&mut self, key: String, span: Span) {
+        if self.index.is_some() && crate::builtin_doc::get(&key).is_some() {
+            self.index_builtin_refs.push((key, span));
+        }
     }
 
     /// Whether `f` is a static function this module may call, for completion after `Type.`.
@@ -13507,7 +13599,44 @@ impl<'a> Checker<'a> {
     /// A name after a dot that follows a module or a type: `json.`, `Shape.`, `List<i64>.`.
     fn index_static_dot(&mut self, base: &ast::Expr, name: &ast::Ident) {
         let Some(ix) = self.index.clone() else { return };
+        // `math.sqrt`: the modules built into the compiler are documented with the built-ins.
+        if let ast::ExprKind::Name(n) = &base.kind {
+            if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
+                self.index_builtin(format!("module {}", n.name), n.span);
+                self.index_builtin(format!("{}.{}", n.name, name.name), name.span);
+            }
+        }
         if ix.borrow().dots.iter().rev().take(4).any(|d| d.at == name.span.lo) {
+            return;
+        }
+        // `c.strlen`: everything the imported C headers declare.
+        if let (Some(alias), ast::ExprKind::Name(n)) = (self.c_namespace(base), &base.kind) {
+            let hover = self.c_headers.iter().map(|h| format!("import {} \"{}\"", if alias == "c" { "c".to_string() } else { format!("c as {}", alias) }, h)).collect::<Vec<_>>().join("\n");
+            let decl = self.c_aliases.get(&alias).copied().unwrap_or(n.span);
+            ix.borrow_mut().uses.push(crate::index::Use { span: n.span, decl, kind: IxKind::Module, hover, mutable: false });
+            let key = (5, 0, self.cur_module);
+            let members = match self.index_static_members.get(&key) {
+                Some(m) => m.clone(),
+                None => {
+                    let catalog = self.c_catalog().unwrap_or_default();
+                    let members: Vec<Member> = catalog
+                        .public()
+                        .into_iter()
+                        .map(|(n, d)| Member {
+                            name: n.clone(),
+                            kind: d.kind,
+                            detail: d.detail.clone(),
+                            params: d.params.as_ref().map(|ps| ps.iter().enumerate().map(|(i, p)| p.as_deref().map(crate::c_catalog::param_name).unwrap_or(&format!("arg{}", i + 1)).to_string()).collect()),
+                            doc: d.file.file_name().map(|f| format!("Declared in `{}`", f.to_string_lossy())),
+                            deprecated: false,
+                        })
+                        .collect();
+                    let m = std::sync::Arc::new(members);
+                    self.index_static_members.insert(key, m.clone());
+                    m
+                }
+            };
+            ix.borrow_mut().dots.push(crate::index::Dot { at: name.span.lo, members });
             return;
         }
         // Worked out once for each module or type: a large program calls `module.f(...)` often.
@@ -13521,6 +13650,7 @@ impl<'a> Checker<'a> {
                 (Some(i), _) => (1, i),
                 (None, Some(Sym::Enum(e))) => (2, e),
                 (None, Some(Sym::Struct(sid))) => (3, sid),
+                (None, None) if crate::builtin_doc::type_group(&n.name).is_some() => (4, BUILTIN_STATIC_TYPES.iter().position(|t| *t == crate::builtin_doc::type_group(&n.name).unwrap()).unwrap_or(0)),
                 _ => return,
             }
         } else {
@@ -13538,7 +13668,15 @@ impl<'a> Checker<'a> {
             members = items.into_iter().filter_map(|(n, v)| self.sym_member(n, v.0)).collect();
         } else if let ast::ExprKind::Name(n) = &base.kind {
             if STD_MODULES.contains(&n.name.as_str()) && self.lookup_local(&n.name).is_none() {
-                members = std_module_members(&n.name).iter().map(|x| Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None, doc: None, deprecated: false }).collect();
+                members = std_module_members(&n.name)
+                    .iter()
+                    .map(|x| match crate::builtin_doc::get(&format!("{}.{}", n.name, x)) {
+                        Some(e) => Member { name: x.to_string(), kind: e.kind, detail: e.sig.clone(), params: e.params.clone(), doc: Some(e.doc.clone()).filter(|d| !d.is_empty()), deprecated: false },
+                        None => Member { name: x.to_string(), kind: if x.chars().all(|c| c.is_ascii_uppercase()) { IxKind::Constant } else { IxKind::Function }, detail: format!("{}.{}", n.name, x), params: None, doc: None, deprecated: false },
+                    })
+                    .collect();
+            } else if let Some(g) = crate::builtin_doc::type_group(&n.name).filter(|_| self.lookup_local(&n.name).is_none() && !self.globals.contains_key(&n.name)) {
+                members = crate::builtin_doc::members(g, true).into_iter().map(|(x, e)| Member { name: x.to_string(), kind: IxKind::Function, detail: e.sig.clone(), params: e.params.clone(), doc: Some(e.doc.clone()).filter(|d| !d.is_empty()), deprecated: false }).collect();
             } else if self.lookup_local(&n.name).is_none() {
                 match self.globals.get(&n.name).copied() {
                     Some(Sym::Enum(e)) => {
@@ -13750,6 +13888,17 @@ impl<'a> Checker<'a> {
             let Some((decl, _, _)) = &described[&home(self, s)] else { continue };
             if *decl != Span::default() {
                 out.uses.push(crate::index::Use { span, decl: *decl, kind: *kind, hover: hover.clone(), mutable: false });
+            }
+        }
+        // Built-ins are declared in the documentation file the language server adds.
+        if let Some(file) = self.src.files.iter().find(|f| f.path == crate::builtin_doc::PATH) {
+            let decl = |e: &crate::builtin_doc::Entry| Span::new(file.base + e.at, file.base + e.at + e.len);
+            for e in crate::builtin_doc::entries().values() {
+                out.uses.push(crate::index::Use { span: decl(e), decl: decl(e), kind: e.kind, hover: e.sig.clone(), mutable: false });
+            }
+            for (key, span) in std::mem::take(&mut self.index_builtin_refs) {
+                let e = crate::builtin_doc::get(&key).unwrap();
+                out.uses.push(crate::index::Use { span, decl: decl(e), kind: e.kind, hover: e.sig.clone(), mutable: false });
             }
         }
         out.uses.sort_by_key(|u| (u.span.lo, u.span.hi));

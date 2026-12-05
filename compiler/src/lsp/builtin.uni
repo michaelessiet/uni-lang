@@ -1,0 +1,641 @@
+// The built-in functions, types and modules, as the language server shows them: hover, completion
+// and signature help read the declaration and the `///` comment above it, and go to definition
+// opens this file. It is documentation only and is never compiled; SPEC.md and docs/std/ are the
+// reference it follows.
+//
+// `fn name(...)` at the top is a built-in function, `type Name` a built-in type, and the members
+// of a block are its methods and fields (`module` for a module built into the compiler). The
+// members after `static:` are called on the type, as in `String.new()`.
+
+// ---------- functions ----------
+
+/// Writes a value and a newline to standard output, through C stdio.
+///
+/// Any value prints: numbers as `42` and `5.0`, text as itself, lists as `[1, 2]`, maps as
+/// `{"a": 1}`, optionals as `Some(3)` or `None`, structs as `Point { x: 3.0, y: 4.0 }`. A type
+/// that implements `Display` prints with its `display` method. Passing an interpolated string
+/// does not allocate: `print("{name}: {score:.2}")`.
+fn print(value)
+
+/// Writes a value and a newline to standard error, as `print` does to standard output.
+fn eprint(value)
+
+/// Stops the program in every build, writing the message and where it stopped to standard
+/// error. Use it for states the program cannot go on from; return an `error(...)` for failures
+/// the caller should handle.
+fn panic(message: str): never
+
+/// Makes an `Error` with this message, to return from a function that gives a `Result`:
+/// `return error("port out of range: {n}")`.
+fn error(message: str): Error
+
+/// Runs a closure on a worker thread and gives its result as a task: `await task` in async code,
+/// `task.wait()` elsewhere. The closure may block.
+///
+/// `const total = spawn(() => count_primes(2_000_000))`
+fn spawn(work: fn(): T): Task<T>
+
+/// The number of strong handles to the object a `shared` handle points at.
+fn ref_count(handle: shared T): i64
+
+/// Whether two handles (`shared`, `Box` or `weak`) point at the same object.
+fn same(a: shared T, b: shared T): bool
+
+/// The size of a value of type `T` in bytes, as C's `sizeof`: `size_of<Point>`,
+/// `size_of<c.timeval>`.
+fn size_of<T>(): i64
+
+/// Reserves uninitialized memory for `count` values of type `T`. Needs `unsafe`; give the
+/// pointer back with `free`. Assigning through it moves values in without dropping what was
+/// there.
+unsafe fn alloc<T>(count: i64): *T
+
+/// Gives back memory from `alloc`. Needs `unsafe`. The values stored there are not dropped.
+unsafe fn free(pointer: *T)
+
+/// The optional that holds a value: `Some(3)` is an `i64?`. A plain value converts by itself
+/// where an optional is wanted, so `Some` is mostly for patterns: `Some(x) => ...`.
+fn Some(value: T): T?
+
+/// The optional that holds nothing.
+const None: T?
+
+/// The result of an operation that worked. A plain value converts by itself where a `Result`
+/// is wanted, so `Ok` is mostly for patterns: `Ok(x) => ...`.
+fn Ok(value: T): Result<T, E>
+
+/// The result of an operation that failed, holding its error.
+fn Err(error: E): Result<T, E>
+
+// ---------- primitive types ----------
+
+/// A signed 8-bit integer, from -128 to 127.
+type i8
+
+/// A signed 16-bit integer, from -32768 to 32767.
+type i16
+
+/// A signed 32-bit integer, C's `int` on every platform Uni targets.
+type i32
+
+/// A signed 64-bit integer: the type of integer literals with no other context, and of every
+/// length and index.
+type i64
+
+/// An unsigned 8-bit integer, from 0 to 255: a byte. `text[i]` and `text.bytes()` give `u8`.
+type u8
+
+/// An unsigned 16-bit integer, from 0 to 65535.
+type u16
+
+/// An unsigned 32-bit integer.
+type u32
+
+/// An unsigned 64-bit integer, C's `size_t` on 64-bit platforms.
+type u64
+
+/// A 32-bit IEEE float.
+type f32
+
+/// A 64-bit IEEE float: the type of float literals with no other context.
+type f64
+
+/// `true` or `false`.
+type bool
+
+/// A Unicode scalar value. `'a'` is a `char`; `text.chars()` decodes UTF-8 into them, and
+/// `as` converts between `char` and integers.
+type char
+
+/// No value: what a function with no `:` return type gives.
+type void
+
+/// The type of an expression that never finishes, such as `panic(...)` or `return`.
+type never
+
+// ---------- methods of the primitive types ----------
+
+/// Integers: `i8` to `i64`, `u8` to `u64`. Overflow with `+`, `-` and `*` is a bug, caught in
+/// debug builds; `+%`, `-%` and `*%` wrap.
+type integer {
+    static:
+    /// Reads an integer written in decimal, with an optional sign. The error message is
+    /// `invalid integer: "<text>"`, and a number the type cannot hold is an error too.
+    ///
+    /// `const port = i64.parse(args[1])?`
+    fn parse(text: str): Result<T>
+}
+
+/// `f32` and `f64`.
+type float {
+    static:
+    /// Reads a number such as `3.5`, `-2` or `1e9`. The error message is
+    /// `invalid number: "<text>"`.
+    fn parse(text: str): Result<T>
+}
+
+// ---------- text ----------
+
+/// A view of UTF-8 text: a pointer and a length, the borrowed form of `String`. String
+/// literals are `str`. Lengths and offsets are in bytes, and `text[i]` is the byte at `i`.
+type str {
+    /// The length in bytes. A field, without parentheses.
+    len: i64
+    /// Whether the text has no bytes.
+    fn is_empty(): bool
+    /// Whether the text starts with `prefix`.
+    fn starts_with(prefix: str): bool
+    /// Whether the text ends with `suffix`.
+    fn ends_with(suffix: str): bool
+    /// Whether `part` appears anywhere in the text.
+    fn contains(part: str): bool
+    /// Whether the character appears anywhere in the text.
+    fn contains_char(c: char): bool
+    /// The byte offset of the first place `part` appears, or `None`.
+    ///
+    /// `const at = line.find("=") ?? return`
+    fn find(part: str): i64?
+    /// A view without spaces, tabs and line breaks at either end. Nothing is copied.
+    fn trim(): str
+    /// A new `String` with ASCII letters in upper case; other characters stay.
+    fn to_upper(): String
+    /// A new `String` with ASCII letters in lower case; other characters stay.
+    fn to_lower(): String
+    /// A new `String` with every `from` replaced by `to`.
+    fn replace(from: str, to: str): String
+    /// A new `String` made of `count` copies of the text.
+    fn repeat(count: i64): String
+    /// An iterator of the pieces between separators, empty ones included: `"a,,b"` gives
+    /// `"a"`, `""`, `"b"`. The pieces are views. An empty separator stops the program.
+    fn split(separator: str): iterator of str
+    /// An iterator of the lines, without `\n` or `\r\n`. Text that ends with `\n` gives no last
+    /// empty line.
+    fn lines(): iterator of str
+    /// An iterator of the characters, decoded from UTF-8.
+    fn chars(): iterator of char
+    /// An iterator of the bytes.
+    fn bytes(): iterator of u8
+    /// An owned `String` with the same text.
+    fn copy(): String
+    /// A NUL-terminated copy of the text, for C. Its `.ptr` is the `*u8` to pass; the copy is
+    /// freed when the `CString` goes out of scope, so keep it in a variable while C uses it.
+    ///
+    /// `const name = path.to_c()` then `c.open(name.ptr, 0)`
+    fn to_c(): CString
+    /// The byte at `index`, without a release build's bounds check. Needs `unsafe`; a debug
+    /// build and `uni test` still check it.
+    unsafe fn get_unchecked(index: i64): u8
+}
+
+/// Owned, growable UTF-8 text. Every `str` method works on a `String`, and a `String` converts
+/// to `str` by itself when passed to a function. Text is built with interpolation, not `+`:
+/// `"{name} is {age}"`.
+type String {
+    /// Appends text to the end.
+    fn push(text: str)
+    /// Appends one character, encoded as UTF-8.
+    fn push_char(c: char)
+    /// Empties the string, keeping its memory for reuse.
+    fn clear()
+    static:
+    /// An empty string. It allocates nothing until text is added.
+    fn new(): String
+    /// Checks that the bytes are UTF-8 and copies them into a `String`; an error if they are not.
+    fn from_utf8(bytes: [u8]): Result<String>
+    /// Copies the bytes into a `String`, with U+FFFD where they are not UTF-8.
+    fn from_utf8_lossy(bytes: [u8]): String
+}
+
+/// A NUL-terminated copy of text for C, from `text.to_c()`. It owns its memory and frees it
+/// when it goes out of scope.
+type CString {
+    /// The length in bytes, without the NUL.
+    len: i64
+    /// The pointer to give C: a `*u8` to the first byte, valid while the `CString` lives.
+    ptr: *u8
+}
+
+// ---------- collections ----------
+
+/// An owned, growable list. `[1, 2, 3]` is a `List<i64>` where a list is expected. Indexing,
+/// slicing and the positions given to `insert`, `remove` and `swap` are checked in every build.
+type List<T> {
+    /// The number of elements. A field, without parentheses.
+    len: i64
+    /// Adds a value at the end.
+    fn push(value: T)
+    /// Takes the last element out, or gives `None` when the list is empty.
+    fn pop(): T?
+    /// Puts a value in at `index`, moving the elements after it along.
+    fn insert(index: i64, value: T)
+    /// Takes the element at `index` out, moving the elements after it back.
+    fn remove(index: i64): T
+    /// Swaps the elements at `a` and `b`.
+    fn swap(a: i64, b: i64)
+    /// Removes every element, keeping the memory.
+    fn clear()
+    /// Whether an element equals `value`.
+    fn contains(value: T): bool
+    /// An optional view of the first element.
+    fn first(): T?
+    /// An optional view of the last element.
+    fn last(): T?
+    /// Sorts in place, keeping equal elements in the order they were in.
+    fn sort()
+    /// Sorts in place by a comparison: `less(a, b)` is `true` when `a` must come before `b`.
+    /// Equal elements keep their order.
+    ///
+    /// `people.sort_by((a, b) => a.age < b.age)`
+    fn sort_by(less: fn(T, T): bool)
+    /// Removes every element for which `keep` gives `false`.
+    fn retain(keep: fn(T): bool)
+    /// Reverses the order in place.
+    fn reverse()
+    /// Pushes copies of the elements of another list, array or slice.
+    fn extend(items: [T])
+    /// Starts an iterator chain over the elements: `xs.iter().map((x) => x * 2).sum()`.
+    fn iter(): iterator of T
+    /// For a list of text: the elements joined with `separator` between them.
+    fn join(separator: str): String
+    /// A new list holding copies of the elements.
+    fn copy(): List<T>
+    /// The element at `index`, without a release build's bounds check: a place, as `list[i]`.
+    /// Needs `unsafe`; a debug build and `uni test` still check it.
+    unsafe fn get_unchecked(index: i64): &mut T
+    static:
+    /// An empty list.
+    fn new(): List<T>
+    /// An empty list with room for `count` elements before it grows.
+    fn with_capacity(count: i64): List<T>
+    /// A list of `count` copies of `value`.
+    fn filled(value: T, count: i64): List<T>
+    /// The list it is given, so that a children block after it builds one:
+    /// `List.of() { "build" }`.
+    fn of(items: List<T>): List<T>
+}
+
+/// A view of consecutive values: `[T]` is the borrowed form of a `List<T>` and of a fixed array
+/// `[T; N]`, the type a function takes to accept either.
+type slice<T> {
+    /// The number of elements.
+    len: i64
+    /// Whether an element equals `value`.
+    fn contains(value: T): bool
+    /// An optional view of the first element.
+    fn first(): T?
+    /// An optional view of the last element.
+    fn last(): T?
+    /// Starts an iterator chain over the elements.
+    fn iter(): iterator of T
+    /// For text elements: the elements joined with `separator` between them.
+    fn join(separator: str): String
+    /// Sorts a fixed array in place, keeping equal elements in order.
+    fn sort()
+    /// Sorts a fixed array in place by a comparison: `less(a, b)` is `true` when `a` goes first.
+    fn sort_by(less: fn(T, T): bool)
+    /// Reverses a fixed array in place.
+    fn reverse()
+    /// Swaps two elements of a fixed array.
+    fn swap(a: i64, b: i64)
+    /// A new list holding copies of the elements.
+    fn copy(): List<T>
+    /// The element at `index`, without a release build's bounds check. Needs `unsafe`.
+    unsafe fn get_unchecked(index: i64): &mut T
+}
+
+/// A map from keys to values that keeps insertion order. `map[key] = value` inserts or
+/// replaces; `map[key]` stops the program when the key is missing. Lookups take the borrowed
+/// form of the key, so a `Map<String, V>` is queried with a `str`.
+type Map<K, V> {
+    /// The number of entries.
+    len: i64
+    /// An optional view of the value for `key` (a copy for plain values).
+    fn get(key: K): V?
+    /// The value's slot, inserting `start` first when the key is missing:
+    /// `counts.get_or_insert(word, 0) += 1`.
+    fn get_or_insert(key: K, start: V): &mut V
+    /// Removes the entry and gives its value, or `None` when the key was not there.
+    fn remove(key: K): V?
+    /// Whether there is an entry for `key`.
+    fn contains(key: K): bool
+    /// Removes every entry.
+    fn clear()
+    /// An iterator of the keys, in insertion order.
+    fn keys(): iterator of K
+    /// An iterator of the values, in insertion order.
+    fn values(): iterator of V
+    /// An iterator of `(key, value)` tuples, in insertion order.
+    fn entries(): iterator of (K, V)
+    /// A new map holding copies of the entries.
+    fn copy(): Map<K, V>
+    static:
+    /// An empty map. A literal works too: `Map<String, i64> { "ana": 31 }`.
+    fn new(): Map<K, V>
+}
+
+/// A set of values that keeps insertion order. `Set<i64> { 1, 2 }` is a literal.
+type Set<T> {
+    /// The number of values.
+    len: i64
+    /// Adds a value; whether it was new.
+    fn insert(value: T): bool
+    /// Whether the set holds `value`.
+    fn contains(value: T): bool
+    /// Removes a value; whether it was there.
+    fn remove(value: T): bool
+    /// Removes every value.
+    fn clear()
+    /// An iterator of the values, in insertion order.
+    fn iter(): iterator of T
+    static:
+    /// An empty set.
+    fn new(): Set<T>
+}
+
+/// A chain of steps over a list, text or map, compiled to one loop with no allocation of its
+/// own. `map`, `filter` and `enumerate` add steps; `to_list`, `sum`, `count`, `any` and `all`
+/// finish it, or `for` loops over it.
+type iterator<T> {
+    /// Each element passed through `f`.
+    fn map(f: fn(T): U): iterator of U
+    /// Only the elements for which `keep` gives `true`.
+    fn filter(keep: fn(T): bool): iterator of T
+    /// Each element with its position: `for (i, x) in xs.iter().enumerate()`.
+    fn enumerate(): iterator of (i64, T)
+    /// A list of the elements. Values that still belong to what is iterated are copied.
+    fn to_list(): List<T>
+    /// The sum of the elements.
+    fn sum(): T
+    /// The number of elements.
+    fn count(): i64
+    /// Whether `test` gives `true` for any element; stops at the first.
+    fn any(test: fn(T): bool): bool
+    /// Whether `test` gives `true` for every element; stops at the first that fails.
+    fn all(test: fn(T): bool): bool
+}
+
+// ---------- optionals, results and errors ----------
+
+/// An optional: `Some(value)` or `None`. `opt ?? fallback` gives the value or the fallback,
+/// `opt?` returns `None` early, `opt!` stops a debug build on `None`, and
+/// `if const x = opt { }` runs with the value.
+type Option<T> {
+    /// Whether it holds a value.
+    fn is_some(): bool
+    /// Whether it is `None`.
+    fn is_none(): bool
+    /// A copy of the optional and the value in it.
+    fn copy(): T?
+}
+
+/// Success or failure: `Ok(value)` or `Err(error)`. `Result<T>` is `Result<T, Error>`. `r?`
+/// gives the value or returns the error; `r ?? fallback` gives the value or the fallback. A
+/// `Result` cannot be dropped silently: `_ = f()` discards one on purpose.
+type Result<T, E> {
+    /// Whether it is `Ok`.
+    fn is_ok(): bool
+    /// Whether it is `Err`.
+    fn is_error(): bool
+    /// The value as an optional (a copy).
+    fn ok(): T?
+    /// The error as an optional (a copy).
+    fn err(): E?
+}
+
+/// The error of a `Result<T>`, made by `error("...")`.
+type Error {
+    /// What went wrong.
+    message: String
+}
+
+// ---------- memory ----------
+
+/// One owned value on the heap, needed for recursive types and `Box<any I>`. A box stands for
+/// the value in it: fields, methods and operators reach through, and `b.*` is the value itself.
+type Box<T> {
+    /// A new box holding a copy of the value.
+    fn copy(): Box<T>
+    static:
+    /// Moves a value to the heap.
+    fn new(value: T): Box<T>
+}
+
+/// A handle that does not keep its object alive, from `weak handle`. Use it for back-references,
+/// such as a child pointing at its parent.
+type weak<T> {
+    /// A strong handle to the object, or `None` once it has been freed.
+    fn get(): shared T?
+}
+
+/// Memory for many values, freed all at once. Needs `unsafe`.
+type Arena {
+    /// Aligned, uninitialized memory for `count` values of type `T`.
+    fn alloc<T>(count: i64): *T
+    /// Frees everything allocated from the arena.
+    fn release()
+    static:
+    /// An arena whose first block holds `bytes`; it adds blocks as needed.
+    fn new(bytes: i64): Arena
+}
+
+// ---------- tasks and threads ----------
+
+/// A running task: from calling an `async fn`, from `spawn`, or from `time.sleep`. It is owned
+/// and moves; `await task` waits for it and gives its value. Dropping a task that was never
+/// awaited cancels it.
+type Task<T> {
+    /// Waits for the task, blocking the thread, and gives its value. For tasks from `spawn`
+    /// outside async code.
+    fn wait(): T
+    /// Cancels the task. It consumes the handle.
+    fn cancel()
+    /// Whether the task has finished.
+    fn is_done(): bool
+    /// Lets the task run on without anyone waiting for it.
+    fn detach()
+}
+
+/// A value shared by threads behind a lock. A handle: copies refer to the same value, so
+/// closures on any thread may capture it.
+type Mutex<T> {
+    /// Waits until no other thread holds the lock, and gives the value as a place to read and
+    /// change until the statement ends: `hits.lock() += 1`, `log.lock().push(line)`. Nothing may
+    /// keep a view into it (E0713).
+    fn lock(): &mut T
+    static:
+    /// Moves a value into a new mutex.
+    fn new(value: T): Mutex<T>
+}
+
+/// A value many threads read at once and one at a time changes. A handle like `Mutex<T>`.
+type RwLock<T> {
+    /// The value as a place to read, until the statement ends. Any number of threads may read
+    /// at once.
+    fn read(): &T
+    /// The value as a place to change, until the statement ends; one thread at a time, while
+    /// nobody reads.
+    fn write(): &mut T
+    static:
+    /// Moves a value into a new read-write lock.
+    fn new(value: T): RwLock<T>
+}
+
+/// An integer or `bool` that threads read and change without a lock. Every operation is
+/// sequentially consistent.
+type Atomic<T> {
+    /// The value.
+    fn load(): T
+    /// Sets the value.
+    fn store(value: T)
+    /// Sets the value and gives the one before.
+    fn swap(value: T): T
+    /// Sets `new` only if the value is `expected`; whether it did.
+    fn compare_exchange(expected: T, new: T): bool
+    /// Adds `n` and gives the value before. Integers only.
+    fn fetch_add(n: T): T
+    /// Subtracts `n` and gives the value before. Integers only.
+    fn fetch_sub(n: T): T
+    /// Keeps the larger of the value and `n`, and gives the value before. Integers only.
+    fn fetch_max(n: T): T
+    /// Keeps the smaller of the value and `n`, and gives the value before. Integers only.
+    fn fetch_min(n: T): T
+    static:
+    /// A new atomic holding `value`.
+    fn new(value: T): Atomic<T>
+}
+
+/// A queue that any number of tasks and threads send to and receive from, in order. A handle:
+/// copies refer to the same queue.
+type Channel<T> {
+    /// Adds a value; never waits. Sending on a closed channel is a panic.
+    fn send(value: T)
+    /// Waits for the next value without blocking the thread; async code only. `None` once the
+    /// channel is closed and empty.
+    fn receive(): Task<T?>
+    /// Waits for the next value, stopping the thread. `@blocking`.
+    fn receive_blocking(): T?
+    /// As `receive()`, but an error ending in `timed out` once `ms` milliseconds pass with no
+    /// value. Async code only.
+    fn receive_timeout(ms: i64): Task<Result<T?>>
+    /// As `receive_timeout`, stopping the thread. `@blocking`.
+    fn receive_timeout_blocking(ms: i64): Result<T?>
+    /// The next value if one is waiting, without waiting.
+    fn try_receive(): T?
+    /// No more values: receivers get what is left, then `None`.
+    fn close()
+    /// Whether `close()` has been called; values may still be waiting.
+    fn is_closed(): bool
+    static:
+    /// A new, empty channel: `Channel<String>.new()`.
+    fn new(): Channel<T>
+}
+
+// ---------- modules built into the compiler ----------
+
+/// Floating-point functions and constants from C's `<math.h>`. Each works on `f64`, or on
+/// `f32` when its first argument is an `f32`; integers are not converted for you.
+module math {
+    /// The square root. `math.sqrt(-1.0)` is NaN.
+    fn sqrt(x: f64): f64
+    /// The absolute value.
+    fn abs(x: f64): f64
+    /// Rounded down.
+    fn floor(x: f64): f64
+    /// Rounded up.
+    fn ceil(x: f64): f64
+    /// Rounded to the nearest, halves away from zero.
+    fn round(x: f64): f64
+    /// `x` to the power `y`.
+    fn pow(x: f64, y: f64): f64
+    /// The sine, in radians.
+    fn sin(x: f64): f64
+    /// The cosine, in radians.
+    fn cos(x: f64): f64
+    /// The tangent, in radians.
+    fn tan(x: f64): f64
+    /// The angle of the point `x`, `y` from the positive x axis, in radians from -π to π.
+    fn atan2(y: f64, x: f64): f64
+    /// e to the power `x`.
+    fn exp(x: f64): f64
+    /// The natural logarithm.
+    fn ln(x: f64): f64
+    /// The smaller of two floats; -0.0 is smaller than 0.0, and a NaN gives the other value.
+    fn min(a: f64, b: f64): f64
+    /// The larger of two floats; a NaN gives the other value.
+    fn max(a: f64, b: f64): f64
+    /// π.
+    const PI: f64
+    /// e, the base of the natural logarithm.
+    const E: f64
+    /// 2π.
+    const TAU: f64
+    /// Positive infinity.
+    const INF: f64
+}
+
+/// Standard input and output.
+module io {
+    /// The next line of standard input, without its `\n` or `\r\n`; `None` at the end.
+    /// `@blocking`.
+    fn read_line(): String?
+    /// The rest of standard input. `@blocking`.
+    fn read_all(): String
+    /// Writes text to standard output, with no newline.
+    fn write(text: str)
+    /// Writes text to standard error, with no newline.
+    fn ewrite(text: str)
+    /// Writes out what standard output has buffered, as before a prompt.
+    fn flush()
+}
+
+/// Files and directories. Every function is `@blocking`, and errors name the operation, the
+/// path and the reason.
+module fs {
+    /// The whole file as text; an error if it is not valid UTF-8.
+    fn read_text(path: str): Result<String>
+    /// The whole file as bytes.
+    fn read_bytes(path: str): Result<List<u8>>
+    /// Writes the file, replacing what was there.
+    fn write_text(path: str, text: str): Result<void>
+    /// Writes the file from bytes, replacing what was there.
+    fn write_bytes(path: str, bytes: [u8]): Result<void>
+    /// Adds text to the end of the file, creating it if missing.
+    fn append_text(path: str, text: str): Result<void>
+    /// Whether anything is at the path.
+    fn exists(path: str): bool
+    /// Whether the path is a directory.
+    fn is_dir(path: str): bool
+    /// The names in a directory, sorted, without `.` and `..`.
+    fn list_dir(path: str): Result<List<String>>
+    /// Creates a directory and any missing parents; an existing one is fine.
+    fn create_dir(path: str): Result<void>
+    /// Removes a file or an empty directory.
+    fn remove(path: str): Result<void>
+    /// Renames or moves, replacing `to` if it is a file.
+    fn rename(from: str, to: str): Result<void>
+}
+
+/// The program's arguments, environment and process.
+module os {
+    /// The command-line arguments; the first is the program's name.
+    fn args(): [str]
+    /// An environment variable, or `None` when it is not set.
+    fn env(name: str): String?
+    /// Ends the program at once with `code` (0 to 255), after writing out buffered output.
+    /// Values are not dropped and `defer` does not run.
+    fn exit(code: i64): never
+    /// The current directory.
+    fn cwd(): Result<String>
+    /// The most memory the program has held at once, in bytes.
+    fn peak_memory(): i64
+}
+
+/// Clocks and waiting.
+module time {
+    /// Milliseconds on a monotonic clock: only differences mean anything.
+    fn now_ms(): i64
+    /// A task that finishes after `ms` milliseconds; other tasks run meanwhile. Async code only.
+    fn sleep(ms: i64): Task<void>
+    /// Stops the current thread for `ms` milliseconds. `@blocking`.
+    fn sleep_blocking(ms: i64)
+}

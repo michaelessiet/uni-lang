@@ -889,3 +889,75 @@ fn children_blocks_and_implicit_members() {
     assert!(h.get("contents").get("value").str().unwrap_or("").contains("fn folder("), "{:?}", h);
     assert!(!c.diagnostics(&file).is_empty());
 }
+
+/// The built-in functions, types and methods are documented: hover shows what they do, and go
+/// to definition opens their documented declarations.
+#[test]
+fn builtins_are_documented() {
+    let mut c = Client::start();
+    let file = root().join("examples/17_c_interop.uni");
+    let (doc, text) = c.open(&file);
+    let hover = |c: &mut Client, needle: &str, skip: usize| c.at("textDocument/hover", &doc, at(&text, needle, 0, skip)).get("contents").get("value").str().unwrap_or("").to_string();
+    let h = hover(&mut c, "print(c.abs", 1);
+    assert!(h.starts_with("```uni\nfn print(value)\n```\n\nWrites a value"), "{}", h);
+    for (needle, skip, shown) in [("String.new()", 8, "fn String.new(): String"), ("text.bytes()", 6, "fn str.bytes(): iterator of u8"), ("push_char(", 2, "fn String.push_char(c: char)"), ("copy.ptr", 6, "CString.ptr: *u8"), ("(ch: i32)", 6, "type i32")] {
+        let h = hover(&mut c, needle, skip);
+        assert!(h.starts_with(&format!("```uni\n{}\n```\n\n", shown)), "{}: {}", needle, h);
+    }
+    let d = c.at("textDocument/definition", &doc, at(&text, "print(c.abs", 0, 1));
+    let builtin = d.get("uri").str().unwrap().strip_prefix("file://").unwrap().to_string();
+    assert!(builtin.ends_with("/builtin.uni") && std::fs::read_to_string(&builtin).unwrap().contains("fn print(value)"), "{:?}", d);
+    // A type's static functions after its name, and the documentation of a signature.
+    let t = text.replacen("    var result = String.new()\n", "    var result = String.new()\n    String.\n", 1);
+    c.change(&doc, &t);
+    let items = labels(&c.at("textDocument/completion", &doc, at(&t, "    String.\n", 0, 11)));
+    assert_eq!(items, ["new", "from_utf8", "from_utf8_lossy"]);
+    let s = c.at("textDocument/signatureHelp", &doc, at(&t, "push_char(", 0, 10));
+    let sig = &s.get("signatures").items()[0];
+    assert_eq!(sig.get("label").str(), Some("fn String.push_char(c: char)"));
+    assert!(sig.get("documentation").get("value").str().unwrap_or("").contains("UTF-8"), "{:?}", sig);
+}
+
+/// What the imported C headers declare: hover shows it as Uni sees it and as the header writes
+/// it, go to definition opens the header, and `c.` offers all of it.
+#[test]
+fn c_headers() {
+    let dir = std::env::temp_dir().join(format!("uni-lsp-c-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let header = "#include <stddef.h>\n\n/* Adds two numbers,\n * as C does. */\nint my_add(int left, int right);\n#define MY_LIMIT 42\n";
+    std::fs::write(dir.join("mylib.h"), header).unwrap();
+    let main = dir.join("main.uni");
+    std::fs::write(&main, "import c \"mylib.h\"\nimport c \"string.h\"\n\nfn main() {\n    unsafe {\n        print(c.my_add(1, c.MY_LIMIT))\n        print(c.strlen(c\"hi\"))\n    }\n}\n").unwrap();
+    let mut c = Client::start();
+    let (doc, text) = c.open(&main);
+    let h = c.at("textDocument/hover", &doc, at(&text, "my_add(1", 0, 1));
+    assert_eq!(h.get("contents").get("value").str(), Some("```uni\nfn c.my_add(left: i32, right: i32): i32\n```\n\n```c\nint my_add(int left, int right);\n```\n\nAdds two numbers,\nas C does.\n\n*Declared in `mylib.h`*"));
+    let h = c.at("textDocument/hover", &doc, at(&text, "MY_LIMIT", 0, 1));
+    assert!(h.get("contents").get("value").str().unwrap_or("").starts_with("```uni\nconst c.MY_LIMIT: i32\n```\n\n```c\n#define MY_LIMIT 42\n```"), "{:?}", h);
+    let d = c.at("textDocument/definition", &doc, at(&text, "my_add(1", 0, 1));
+    assert!(d.get("uri").str().unwrap().ends_with("/mylib.h"), "{:?}", d);
+    assert_eq!(d.get("range").get("start"), &at(header, "my_add(int", 0, 0));
+    let d = c.at("textDocument/definition", &doc, at(&text, "strlen", 0, 1));
+    assert!(d.get("uri").str().unwrap().ends_with("string.h"), "{:?}", d);
+    // What the headers declare cannot be renamed.
+    assert!(c.at("textDocument/prepareRename", &doc, at(&text, "my_add(1", 0, 1)).is_null());
+    // Everything the headers declare after `c.`, though the program does not use it yet, and
+    // its signature while the arguments are typed.
+    let t = text.replacen("        print(c.strlen(c\"hi\"))\n", "        print(c.strlen(c\"hi\"))\n        c.\n", 1);
+    c.change(&doc, &t);
+    let items = c.at("textDocument/completion", &doc, at(&t, "        c.\n", 0, 10));
+    let names = labels(&items);
+    for n in ["my_add", "MY_LIMIT", "strlen", "memcpy"] {
+        assert!(names.contains(&n.to_string()), "{} is not offered: {:?}", n, names.len());
+    }
+    assert!(!names.iter().any(|n| n.starts_with("__")), "reserved names are offered");
+    let add = items.items().iter().find(|i| i.get("label").str() == Some("my_add")).unwrap();
+    assert_eq!(add.get("insertText").str(), Some("my_add(${1:left}, ${2:right})"));
+    assert_eq!(add.get("detail").str(), Some("int my_add(int left, int right)"));
+    let t = text.replacen("        print(c.strlen(c\"hi\"))\n", "        print(c.strlen(c\"hi\"))\n        c.my_add(1, \n", 1);
+    c.change(&doc, &t);
+    let s = c.at("textDocument/signatureHelp", &doc, at(&t, "c.my_add(1, \n", 0, 12));
+    assert_eq!(s.get("signatures").items()[0].get("label").str(), Some("fn c.my_add(left: i32, right: i32): i32"));
+    assert_eq!(s.get("activeParameter").int(), Some(1));
+    let _ = std::fs::remove_dir_all(&dir);
+}

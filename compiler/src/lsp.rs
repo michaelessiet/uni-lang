@@ -132,8 +132,20 @@ impl Analysis {
     /// The comment lines right above a declaration: its `///` documentation comment, or
     /// else the plain `//` comment there.
     fn doc_comment(&self, decl: Span) -> String {
-        let (f, line, _) = self.position(decl.lo);
+        let (f, line, col) = self.position(decl.lo);
         let text = self.file_text(f);
+        // A C header: the declaration as C writes it, and the comment above it.
+        if !self.src.files[f].path.ends_with(".uni") {
+            let (c, comment) = crate::c_catalog::describe(text, line, col);
+            let name = Path::new(&self.src.files[f].path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let mut out = format!("```c\n{}\n```", c);
+            if !comment.is_empty() {
+                out.push_str("\n\n");
+                out.push_str(&comment);
+            }
+            out.push_str(&format!("\n\n*Declared in `{}`*", name));
+            return out;
+        }
         let lines: Vec<&str> = text.lines().collect();
         let mut out = vec![];
         let mut i = line;
@@ -230,7 +242,9 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
     let project = modules::project_root(entry, None);
     let packages = crate::pkg::prepare(&project, true).unwrap_or_default();
     let test_mode = !text.contains("fn main(");
-    let (src, mods, load_diags) = modules::load(&entry.to_string_lossy(), text, None, &packages);
+    let (mut src, mods, load_diags) = modules::load(&entry.to_string_lossy(), text, None, &packages);
+    // The built-ins' documented declarations, which their uses refer to.
+    src.add_file(crate::builtin_doc::PATH.into(), crate::builtin_doc::TEXT);
     let mut clean = vec![true; src.files.len()];
     for d in &load_diags {
         let f = src.file_index(d.span.lo);
@@ -257,15 +271,23 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
             }
         }
     };
-    let index = std::mem::take(&mut *index.borrow_mut());
+    let mut index = std::mem::take(&mut *index.borrow_mut());
+    c_declarations(&mut src, &mut index);
     let mut paths = vec![];
     for f in &src.files {
         if let Some(name) = f.path.strip_prefix("<std>/") {
             // The standard library is inside the compiler; a copy to look at is written out.
             let p = std_dir.join(name);
-            if !p.is_file() {
-                let _ = std::fs::create_dir_all(std_dir);
-                let _ = std::fs::write(&p, &src.text[f.base..f.base + f.len]);
+            let text = &src.text[f.base..f.base + f.len];
+            // Once in each run of the server, a copy that is out of date is written again: go
+            // to definition must land on the line the compiler read.
+            let fresh = WRITTEN.with(|w| w.borrow().contains(&p));
+            if !fresh {
+                if std::fs::read_to_string(&p).ok().as_deref() != Some(text) {
+                    let _ = std::fs::create_dir_all(std_dir);
+                    let _ = std::fs::write(&p, text);
+                }
+                WRITTEN.with(|w| w.borrow_mut().insert(p.clone()));
             }
             paths.push(Some(p));
         } else {
@@ -285,6 +307,41 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
     Some(Analysis { src, mods, diags, index, paths, lines, clean })
 }
 
+thread_local! {
+    /// The standard library's files written out in this run of the server.
+    static WRITTEN: std::cell::RefCell<HashSet<PathBuf>> = std::cell::RefCell::new(HashSet::new());
+}
+
+/// Ties each name the program uses from the imported C headers to where a header declares
+/// it, adding the headers it needs to the program's files.
+fn c_declarations(src: &mut Source, index: &mut Index) {
+    let Some(catalog) = index.c_catalog.clone() else { return };
+    let mut added: HashMap<PathBuf, Option<usize>> = HashMap::new();
+    for u in std::mem::take(&mut index.c_uses) {
+        let decl = catalog.decls.get(&u.name).and_then(|d| {
+            let f = (*added.entry(d.file.clone()).or_insert_with(|| {
+                let text = std::fs::read_to_string(&d.file).ok()?;
+                src.add_file(d.file.to_string_lossy().into_owned(), &text);
+                Some(src.files.len() - 1)
+            }))?;
+            let file = &src.files[f];
+            let text = &src.text[file.base..file.base + file.len];
+            let start: usize = text.split_inclusive('\n').take((d.line as usize).saturating_sub(1)).map(str::len).sum();
+            let line = text[start..].lines().next().unwrap_or("");
+            // The name where clang says it is, or nearest to there: a macro's line may be
+            // spaced differently from how clang lists it.
+            let at = line
+                .match_indices(u.name.as_str())
+                .map(|(i, _)| i)
+                .filter(|i| !line[..*i].ends_with(is_ident) && !line[i + u.name.len()..].starts_with(is_ident))
+                .min_by_key(|i| (*i as i64 - (d.col as i64 - 1)).abs())?;
+            let lo = (file.base + start + at) as u32;
+            Some(Span { lo, hi: lo + u.name.len() as u32 })
+        });
+        index.uses.push(crate::index::Use { span: u.span, decl: decl.unwrap_or(u.span), kind: u.kind, hover: u.hover, mutable: false });
+    }
+}
+
 const KEYWORDS: &[&str] = &[
     "as", "assert", "async", "await", "break", "const", "continue", "defer", "else", "enum", "extern", "false", "fn", "for", "if", "implements", "import", "in", "interface", "match", "mut", "null",
     "own", "pub", "export", "return", "self", "shared", "struct", "test", "true", "type", "unsafe", "var", "weak", "while",
@@ -301,6 +358,9 @@ const BUILTINS: &[(&str, &str)] = &[
     ("None", "None"),
     ("Ok", "Ok(value)"),
     ("Err", "Err(error)"),
+    ("size_of", "fn size_of<T>(): i64"),
+    ("alloc", "unsafe fn alloc<T>(count: i64): *T"),
+    ("free", "unsafe fn free(pointer: *T)"),
 ];
 const TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "void", "List", "Map", "Set", "Box", "Result", "Task", "Mutex", "Channel", "RwLock", "Atomic", "Error", "Arena",
@@ -546,7 +606,7 @@ impl Server {
     fn prepare_rename(&mut self, params: &Json) -> Json {
         let Some((a, _, offset)) = self.at(params) else { return Json::Null };
         let Some(u) = a.index.at(offset) else { return Json::Null };
-        if a.src.path_of(u.decl.lo).starts_with("<std>/") {
+        if a.src.path_of(u.decl.lo).starts_with("<std>/") || !a.src.path_of(u.decl.lo).ends_with(".uni") {
             return Json::Null;
         }
         a.range(u.span)
@@ -561,6 +621,9 @@ impl Server {
         }
         if a.src.path_of(u.decl.lo).starts_with("<std>/") {
             return self.fail(id, -32602, "this is declared in the standard library and cannot be renamed");
+        }
+        if !a.src.path_of(u.decl.lo).ends_with(".uni") {
+            return self.fail(id, -32602, "this is declared in a C header and cannot be renamed");
         }
         let mut changes: Vec<(String, Vec<Json>)> = vec![];
         let old = &a.src.text[u.decl.lo as usize..u.decl.hi as usize];
@@ -760,14 +823,22 @@ impl Server {
                 }
             }
         }
+        // The built-ins, with their documentation.
         for (name, detail) in BUILTINS {
             if seen.insert(name.to_string()) {
-                items.push(obj([("label", (*name).into()), ("kind", 3i64.into()), ("detail", (*detail).into())]));
+                items.push(match crate::builtin_doc::get(name) {
+                    Some(e) => member_item(&Member { name: name.to_string(), kind: e.kind, detail: e.sig.clone(), params: e.params.clone(), doc: Some(e.doc.clone()), deprecated: false }),
+                    None => obj([("label", (*name).into()), ("kind", 3i64.into()), ("detail", (*detail).into())]),
+                });
             }
         }
         for t in TYPES {
             if seen.insert(t.to_string()) {
-                items.push(obj([("label", (*t).into()), ("kind", 22i64.into())]));
+                let mut item = vec![("label".to_string(), Json::from(*t)), ("kind".to_string(), 22i64.into())];
+                if let Some(e) = crate::builtin_doc::get(&format!("type {}", t)) {
+                    item.push(("documentation".to_string(), obj([("kind", "markdown".into()), ("value", e.doc.as_str().into())])));
+                }
+                items.push(Json::Obj(item));
             }
         }
         for k in KEYWORDS {
@@ -830,24 +901,49 @@ impl Server {
         }
         let name = &a.src.text[s..end];
         let callable = |k: Kind| matches!(k, Kind::Function | Kind::Method | Kind::Variant);
-        let label = match a.index.at(s as u32).filter(|u| callable(u.kind)) {
-            Some(u) => u.hover.clone(),
-            // The line may not parse while it is typed: any function of that name will do.
-            None => match a.index.uses.iter().find(|u| callable(u.kind) && u.span == u.decl && &a.src.text[u.span.lo as usize..u.span.hi as usize] == name) {
-                Some(u) => u.hover.clone(),
-                None => match BUILTINS.iter().find(|b| b.0 == name) {
-                    Some(b) => b.1.to_string(),
-                    None => return Json::Null,
-                },
-            },
+        let text_of = |sp: Span| &a.src.text[sp.lo as usize..sp.hi as usize];
+        // What is before the dot, in `math.abs(` or `c.abs(`.
+        let qualifier = |at: usize| -> Option<&str> {
+            if at <= file.base || text[at - 1] != b'.' {
+                return None;
+            }
+            let mut q = at - 1;
+            while q > file.base && is_ident(text[q - 1] as char) {
+                q -= 1;
+            }
+            Some(&a.src.text[q..at - 1]).filter(|q| !q.is_empty())
         };
-        let inner = match (label.find('('), label.rfind(')')) {
-            (Some(l), Some(r)) if l < r => &label[l + 1..r],
-            _ => "",
+        let q = qualifier(s);
+        let found = match a.index.at(s as u32).filter(|u| callable(u.kind)) {
+            Some(u) => Some((u.hover.clone(), Some(u.decl))),
+            // The line may not parse while it is typed: the function is found by its name, and
+            // by what is before the dot.
+            None => {
+                let same = a.index.uses.iter().find(|u| callable(u.kind) && text_of(u.span) == name && qualifier(u.span.lo as usize) == q && u.span != u.decl);
+                let other_module = |h: &str| STD_MODULES.iter().any(|m| Some(*m) != q && h.starts_with(&format!("fn {}.", m)));
+                let decl = || a.index.uses.iter().find(|u| callable(u.kind) && u.span == u.decl && text_of(u.span) == name && !other_module(&u.hover));
+                let c_alias = q.map(|q| a.index.uses.iter().any(|u| u.kind == Kind::Module && u.hover.starts_with("import c") && text_of(u.span) == q)).unwrap_or(false);
+                if let Some(u) = same {
+                    Some((u.hover.clone(), Some(u.decl)))
+                } else if c_alias {
+                    // Not used yet: as C declares it.
+                    a.index.c_catalog.as_ref().and_then(|c| c.decls.get(name)).filter(|d| d.kind == Kind::Function).map(|d| (d.detail.clone(), None))
+                } else if let Some(u) = decl() {
+                    Some((u.hover.clone(), Some(u.decl)))
+                } else {
+                    BUILTINS.iter().find(|b| b.0 == name && q.is_none()).map(|b| (b.1.to_string(), None))
+                }
+            }
         };
-        let ps: Vec<Json> = inner.split(", ").filter(|p| !p.is_empty() && !p.ends_with("self")).map(|p| obj([("label", p.into())])).collect();
+        let Some((label, decl)) = found else { return Json::Null };
+        let ps: Vec<Json> = crate::builtin_doc::split_params(&label).into_iter().filter(|p| !p.is_empty() && !p.ends_with("self") && *p != "void").map(|p| obj([("label", p.into())])).collect();
         let active = commas.min(ps.len().saturating_sub(1));
-        obj([("signatures", vec![obj([("label", label.clone().into()), ("parameters", ps.into())])].into()), ("activeSignature", 0i64.into()), ("activeParameter", active.into())])
+        let mut sig = vec![("label".to_string(), Json::from(label.clone())), ("parameters".to_string(), ps.into())];
+        let doc = decl.map(|d| a.doc_comment(d)).unwrap_or_default();
+        if !doc.is_empty() {
+            sig.push(("documentation".to_string(), obj([("kind", "markdown".into()), ("value", doc.into())])));
+        }
+        obj([("signatures", vec![Json::Obj(sig)].into()), ("activeSignature", 0i64.into()), ("activeParameter", active.into())])
     }
 
     fn document_symbols(&mut self, params: &Json) -> Json {
