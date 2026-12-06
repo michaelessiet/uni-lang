@@ -416,8 +416,12 @@ with Metal ([below](#the-backend)). Its view takes the mouse (with Shift, Option
 count), the wheel, the keys with their modifiers, and text from input methods through
 `NSTextInputClient`, which composes in fields, text areas and editors, with the candidate
 window placed at the caret; the clipboard is `NSPasteboard`'s. The program's loop waits for
-AppKit's events, and for the tasks effects started, and draws a frame when something changed.
-Closing the window ends `ui.run`. It goes through [`std apple`](apple.md), which declares the
+AppKit's events, and for the tasks effects started, and draws a frame when something changed;
+while something moves, it draws one at each refresh of the screen the window is on, 60 or 120
+times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
+A window that cannot be seen, covered, minimised or on another space, is not drawn, and its
+animations skip ahead rather than run; it is drawn when it shows again. Closing the window
+ends `ui.run`. It goes through [`std apple`](apple.md), which declares the
 Objective-C classes it needs ([decision 0022](../decisions/0022-objective-c-classes.md)).
 
 ## Windows

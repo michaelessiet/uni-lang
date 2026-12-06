@@ -23,6 +23,14 @@ struct Host {
     /// The system's settings changed: the loop reads them at its next turn, not while AppKit
     /// tells of it, which may be in the middle of a task or a frame.
     system_due: bool = false
+    /// Ticks at the screen's refresh while something moves (`CADisplayLink`); before macOS
+    /// 14, which has none, a timer does.
+    link: apple.CADisplayLink? = None
+    /// Whether any of the window can be seen. Hidden, it is not drawn, and nothing ticks.
+    visible: bool = true
+    occlusion_due: bool = false
+    /// The frames presented.
+    drawn: i64 = 0
 }
 
 /// The window's content: the glass at the back and the view drawn with Metal over it.
@@ -278,6 +286,24 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     fn systemChanged(self, note: apple.NSObject) {
         self.host.system_due = true
         wake_window(null, 0, null)
+    }
+
+    /// The window was covered, minimised or put away, or can be seen again.
+    fn windowDidChangeOcclusionState(self, note: apple.NSObject) {
+        self.host.occlusion_due = true
+        wake_window(null, 0, null)
+    }
+
+    /// The display link's tick: the screen is about to refresh, so the loop draws a frame.
+    @selector("refresh:")
+    fn refresh(self, link: apple.NSObject) {
+        wake_window(null, 0, null)
+    }
+
+    /// The frames presented, for tests in a window to ask.
+    @selector("_uniFramesDrawn")
+    fn frames_drawn(self): i64 {
+        return self.host.drawn
     }
 }
 
@@ -593,7 +619,6 @@ fn sync_size(h: shared mut Host) {
 
 /// Draws the window as it is now in the layer's next drawable.
 fn draw_window(h: shared mut Host) {
-    h.frame_due = false
     place_traffic_lights(h)
     sync_background(h)
     const title = window_title(h.rt)
@@ -605,6 +630,11 @@ fn draw_window(h: shared mut Host) {
         }
         h.title = title
     }
+    // Hidden, the window is drawn when it can be seen again.
+    if !h.visible {
+        return
+    }
+    h.frame_due = false
     const scale = h.rt.texts.scale
     const w = math.ceil(h.rt.width * scale) as i64
     const ht = math.ceil(h.rt.height * scale) as i64
@@ -627,7 +657,7 @@ fn draw_window(h: shared mut Host) {
             Err(e) => eprint("ui: {e.message}"),
         }
     }
-    h.rt.frames += 1
+    h.drawn += 1
 }
 
 fn window_title(rt: Runtime): String {
@@ -727,6 +757,15 @@ fn run_window(own rt: Runtime): Result<void> {
         window.center()
         window.makeKeyAndOrderFront(None)
         app.activateIgnoringOtherApps(true)
+        // Frames while something moves come at the screen's refresh.
+        if view.as_NSView().respondsToSelector(apple.selector("displayLinkWithTarget:selector:")) {
+            const link = view.as_NSView().displayLinkWithTarget_selector(delegate.as_NSObject(), apple.selector("refresh:"))
+            link.setPaused(true)
+            // The default mode alone, which the loop runs: `NSRunLoopCommonModes` is known by
+            // its address, which a string of the same name does not have.
+            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE))
+            h.link = link
+        }
 
         const watch = apple.watch_fd(__objc<i64>(c"loop:fd"), wake_window)
         const mode = apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE)
@@ -744,6 +783,11 @@ fn run_window(own rt: Runtime): Result<void> {
                 h.system_due = false
                 built = read_system(h)
             }
+            const was_hidden = !h.visible
+            if h.occlusion_due {
+                h.occlusion_due = false
+                h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
+            }
             if h.rt.deliver(false) {
                 h.rt.rebuild()
                 h.frame_due = true
@@ -754,7 +798,9 @@ fn run_window(own rt: Runtime): Result<void> {
             const dt = (now - last) as f64
             last = now
             if animating(h.rt) {
-                h.rt.advance(math.min(dt, 100.0))
+                // After a stall, animations move on 100 ms, so that the rest is seen; after
+                // time hidden, a second, so that they are over.
+                h.rt.advance(math.min(dt, if was_hidden { 1000.0 } else { 100.0 }))
                 h.frame_due = true
             } else {
                 h.rt.now += dt
@@ -773,7 +819,12 @@ fn run_window(own rt: Runtime): Result<void> {
             }
             // Waits for an event, until the next frame, timer or deadline.
             var wait = next as f64
-            if animating(h.rt) {
+            const moving = animating(h.rt) && h.visible
+            if const link = h.link {
+                if link.isPaused() == moving {
+                    link.setPaused(!moving)
+                }
+            } else if moving {
                 wait = FRAME_MS
             }
             if h.rt.tip.path.len > 0 && !h.rt.tip.shown && !h.rt.tip.hidden {
@@ -798,6 +849,9 @@ fn run_window(own rt: Runtime): Result<void> {
         }
         if watch != null {
             apple.unwatch_fd(watch)
+        }
+        if const link = h.link {
+            link.invalidate()
         }
         colors.removeObserver(delegate.as_NSObject())
         workspace.removeObserver(delegate.as_NSObject())

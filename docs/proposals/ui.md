@@ -2525,9 +2525,10 @@ a manual checklist per release (VoiceOver, input methods, trackpad gestures, mul
 appearance, accent colour, Reduce Motion, Reduce Transparency and Increase Contrast, read and
 followed as they change (`Window(dark_theme:)`), and NSVisualEffectView glass
 (`Window(glass:)`), and cursors (an I-beam over text that can be edited, a pointing hand over
-links, `.cursor()` for the rest, hidden while typing). Tests:
-`compiler/tests/programs/ui_window_chrome.uni` and `ui_cursor.uni` headless, and
-`compiler/tests/objc/chrome.uni` and `window.uni` in an AppKit window.
+links, `.cursor()` for the rest, hidden while typing), and frames paced by the display link, none
+while the window is hidden. Tests: `compiler/tests/programs/ui_window_chrome.uni` and
+`ui_cursor.uni` headless, and `compiler/tests/objc/chrome.uni`, `window.uni` and `pacing.uni`
+in an AppKit window.
 
 **U8: Vitre, the shell and the chat (Mac, mostly Linux).** The first panels of section 7.3, up to a
 daily-usable chat client.

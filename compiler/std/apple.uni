@@ -84,6 +84,11 @@ pub extern objc class NSUserDefaults: NSObject {
 }
 
 @framework("Foundation")
+pub extern objc class NSRunLoop: NSObject {
+    fn currentRunLoop(): NSRunLoop
+}
+
+@framework("Foundation")
 pub extern objc class NSProcessInfo: NSObject {
     fn processInfo(): NSProcessInfo
     fn processName(self): NSString
@@ -302,6 +307,8 @@ pub extern objc class NSView: NSResponder {
     fn setAutoresizingMask(self, mask: u64)
     fn setHidden(self, flag: bool)
     fn updateTrackingAreas(self)
+    /// A display link that follows the screen the view is on (macOS 14 and later).
+    fn displayLinkWithTarget_selector(self, target: NSObject, selector: *void): CADisplayLink
 }
 
 @framework("AppKit")
@@ -461,6 +468,14 @@ pub const NS_FLAG_OPTION: u64 = 524288
 pub const NS_FLAG_COMMAND: u64 = 1048576
 
 // ---- QuartzCore.
+
+@framework("QuartzCore")
+pub extern objc class CADisplayLink: NSObject {
+    fn addToRunLoop_forMode(self, run_loop: NSRunLoop, mode: NSString)
+    fn setPaused(self, flag: bool)
+    fn isPaused(self): bool
+    fn invalidate(self)
+}
 
 @framework("QuartzCore")
 pub extern objc class CALayer: NSObject {
