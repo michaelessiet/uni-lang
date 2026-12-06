@@ -554,3 +554,108 @@ fn place_tooltip(rt: Runtime, tip: Node, w: f64, h: f64): (f64, f64) {
     x = math.max(4.0, math.min(x, rt.width - w - 4))
     return (snap(x), snap(y))
 }
+
+// ---- The menu bar (`Window(menus:)`): menus the system shows, whose items run their handlers
+// when they are chosen there or their shortcuts are pressed.
+
+/// The nodes of menus and their items, under `path`, built whole.
+fn lower_bar<S>(own items: List<View<S>>, cx: Lower<S>, path: str): List<Node> {
+    var out: List<Node> = []
+    var i = 0
+    items.reverse()
+    while items.len > 0 {
+        var v = items.pop()!
+        var n = Node { kind: v.kind, path: "{path}/{i}", text: v.text, label: v.label, style: v.style, owner: cx.owner.copy(), detail: canonical_keys(v.detail) }
+        if v.click != None {
+            cx.table.actions.push(take(mut v.click)!)
+            n.click = cx.table.actions.len - 1
+        }
+        n.children = lower_bar(v.children, cx, n.path)
+        n.has_menu = n.children.len > 0
+        out.push(n)
+        i += 1
+    }
+    return out
+}
+
+/// The enabled item whose shortcut is `chord`, in enabled menus.
+fn bar_item_for(items: List<Node>, chord: str): Node? {
+    for n in items {
+        if n.kind == MenuItem && !n.style.disabled {
+            if n.click >= 0 && n.detail == chord {
+                return n.copy()
+            }
+            if const found = bar_item_for(n.children, chord) {
+                return found
+            }
+        }
+    }
+    return None
+}
+
+/// The item named by `titles` from `at` on, its menus' and its own; None where one of them
+/// is disabled.
+fn bar_item_titled(items: List<Node>, titles: List<String>, at: i64): Node? {
+    for n in items {
+        if n.kind == MenuItem && n.text == titles[at] {
+            if n.style.disabled {
+                return None
+            }
+            if at == titles.len - 1 {
+                return n.copy()
+            }
+            return bar_item_titled(n.children, titles, at + 1)
+        }
+    }
+    return None
+}
+
+/// The item at `path`; None where it or a menu it is in is disabled.
+fn bar_item_at(items: List<Node>, path: str): Node? {
+    for n in items {
+        if n.path == path || path.starts_with("{n.path}/") {
+            if n.style.disabled {
+                return None
+            }
+            if n.path == path {
+                return n.copy()
+            }
+            return bar_item_at(n.children, path)
+        }
+    }
+    return None
+}
+
+/// Runs the handler of a menu bar's item, as choosing it does. Whether it has one.
+fn choose_bar_item(mut rt: Runtime, n: Node): bool {
+    if n.style.disabled || n.click < 0 {
+        return false
+    }
+    close_menus(mut rt)
+    rt.run_action(n.owner, n.click)
+    return true
+}
+
+fn describe_bar(items: List<Node>, depth: i64, mut out: String) {
+    for n in items {
+        for _ in 0..depth {
+            out.push("  ")
+        }
+        if n.kind == Divider {
+            out.push("---\n")
+            continue
+        }
+        out.push(n.text)
+        if n.detail.len > 0 {
+            out.push("  {n.detail}")
+        }
+        if n.style.checked {
+            out.push(" (checked)")
+        }
+        if n.style.disabled {
+            out.push(" (disabled)")
+        }
+        out.push("\n")
+        describe_bar(n.children, depth + 1, mut out)
+    }
+}

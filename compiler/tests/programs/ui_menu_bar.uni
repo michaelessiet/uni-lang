@@ -1,0 +1,66 @@
+// uni: test
+// The menu bar (docs/std/ui.md, "The menu bar"): a window's menus, chosen by their titles as the
+// system's menu bar chooses them, and their shortcuts working wherever the focus is.
+@experimental import ui
+@experimental import ui.testing
+
+struct Notes implements ui.Component {
+    made: i64 = 0
+    exported: String = ""
+    sidebar: bool = true
+    text: String = ""
+
+    fn view(self): ui.View<Notes> {
+        return Window("Notes", menus: [
+            MenuItem("File") {
+                MenuItem("New Note", on_click: (mut me) => me.made += 1, shortcut: "cmd-n")
+                Divider()
+                MenuItem("Export") {
+                    MenuItem("PDF", on_click: (mut me) => me.exported = "pdf")
+                    MenuItem("Markdown", on_click: (mut me) => me.exported = "md", shortcut: "shift-cmd-e")
+                }
+            },
+            MenuItem("View") {
+                MenuItem("Sidebar", on_click: (mut me) => me.sidebar = !me.sidebar, shortcut: "cmd-s", checked: self.sidebar)
+                MenuItem("Locked", on_click: (mut me) => me.made += 100, shortcut: "cmd-l", disabled: true)
+            },
+            MenuItem("Archive", disabled: true) {
+                MenuItem("Everything", on_click: (mut me) => me.made += 1000, shortcut: "cmd-a")
+            },
+        ]) {
+            Column(padding: 16) {
+                TextField(self.text, on_change: (mut me, own s: String) => me.text = s, label: "Title")
+            }
+        }
+    }
+}
+
+test "the menus as the system shows them" {
+    var app = ui.testing.start(Notes {})
+    print(app.menu_bar())
+}
+
+test "choosing an item by its menus' titles" {
+    var app = ui.testing.start(Notes {})
+    print("chose PDF: {app.choose_menu("File > Export > PDF")}")
+    print("exported: {app.root.exported}")
+    print("chose a menu: {app.choose_menu("File")}")
+    print("chose what is not there: {app.choose_menu("File > Print")}")
+    print("chose a disabled item: {app.choose_menu("View > Locked")}")
+    print("chose in a disabled menu: {app.choose_menu("Archive > Everything")}")
+    print("made: {app.root.made}")
+}
+
+test "shortcuts run their items wherever the focus is" {
+    var app = ui.testing.start(Notes {})
+    app.click(role: TextField, label: "Title")
+    app.press("cmd-n")
+    app.press("cmd-shift-e")
+    print("made: {app.root.made}, exported: {app.root.exported}")
+    app.press("cmd-l")
+    app.press("cmd-a")
+    print("made after disabled ones: {app.root.made}")
+    app.press("cmd-s")
+    print("sidebar: {app.root.sidebar}")
+    print(app.menu_bar())
+}

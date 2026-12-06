@@ -81,7 +81,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar and glass |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
@@ -479,6 +479,40 @@ its own keeps it, so a field in a handle still shows the I-beam. While a button 
 pointer keeps the shape it was pressed with, and while text is typed it hides until it moves,
 as AppKit's text views do. Tests ask for the shape at a point with `Tester.cursor_at(x, y)`.
 
+### The menu bar
+
+`Window(menus:)` gives the window's menus in the menu bar: a `MenuItem` for each menu, its
+children its items, `Divider()`s and submenus as in any menu. An item's `shortcut` runs it
+wherever the focus is, before the views' own keys, as the system's menus take their key
+equivalents first; a disabled item or one in a disabled menu does not, and its key goes on to
+the view. `checked` and `disabled` follow the view as it is built again.
+
+```uni
+Window("Notes", menus: [
+    MenuItem("File") {
+        MenuItem("New Note", on_click: (mut me) => me.add(), shortcut: "cmd-n")
+        Divider()
+        MenuItem("Export") {
+            MenuItem("PDF", on_click: (mut me) => me.export(Pdf))
+        }
+    },
+    MenuItem("View") {
+        MenuItem("Sidebar", on_click: (mut me) => me.toggle_sidebar(), shortcut: "cmd-s", checked: self.sidebar)
+    },
+]) {
+    // ...
+}
+```
+
+On macOS the program's menus go between the application's menu (About, Hide, Hide Others,
+Show All and Quit, named for the program) and the system's Window menu (Minimize, Zoom, Close
+Window, the windows), with the system's Edit menu after File (Undo, Redo, Cut, Copy, Paste and
+Select All, which press their keys in the view); a menu of the program's titled `Edit` or
+`Window` takes the place of the system's, and one titled `Help` is the Help menu, last.
+Tests choose an item by its menus' titles with `Tester.choose_menu("File > Export > PDF")`,
+which says whether there was one enabled to choose, and read the menus as text with
+`Tester.menu_bar()`.
+
 ## Controls
 
 Buttons are drawn as Vitre's are: `Primary` filled with the theme's primary colour, `Secondary`
@@ -648,6 +682,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
+| `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
 | `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |
 | `value_of(...)`, `is_checked(...)`, `focused_label()`, `path_of(...)` | A slider's value, whether a control is checked, the focused element's label, an element's identity |

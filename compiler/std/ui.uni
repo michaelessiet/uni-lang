@@ -559,6 +559,8 @@ pub struct View<S> {
     options: List<String> = []
     /// The items of `.context_menu`.
     menu: List<View<S>> = []
+    /// A window's menus in the menu bar.
+    bar: List<View<S>> = []
     tooltip: String = ""
     actions: List<ActionBinding<S>> = []
     context: String = ""
@@ -585,13 +587,14 @@ pub struct View<S> {
     /// elements around the focus set (`key_context`). `title_bar` is how the title bar looks
     /// (on macOS), and `glass`, from 0 to 1, lets the desktop show through the window blurred,
     /// its background and surfaces that opaque; the system's Reduce Transparency makes them
-    /// opaque again.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    /// opaque again. `menus` are the menu bar's: `MenuItem`s whose children are their items,
+    /// whose shortcuts run them wherever the focus is.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = Style { width: width, height: height }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus }
     }
 
     /// Children top to bottom, `gap` apart.
@@ -1461,6 +1464,7 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         rt.window_dark_theme = take(mut v.dark_theme)
         rt.title_bar = v.title_bar
         rt.glass = v.glass
+        rt.menu_bar = lower_bar(v.bar, cx, "{path}/bar")
     }
     lower_actions(v.actions, cx, mut n)
     if v.menu.len > 0 {
@@ -2409,6 +2413,9 @@ struct Runtime {
     /// The menus open, the first opened first: a menu button's, a select's or a context menu's,
     /// then its submenus.
     menus: List<MenuOpen> = []
+    /// The window's menus in the menu bar (`Window(menus:)`), built whole: the system shows
+    /// them, and their shortcuts work while they are closed.
+    menu_bar: List<Node> = []
     /// The layers that trap the focus, open at the last frame, and where the focus was before
     /// each opened.
     modal_layers: List<String> = []
@@ -4701,6 +4708,28 @@ pub struct Tester<C> {
     pub fn press(mut self, chord: str) {
         self.rt.key(chord)
         self.frame()
+    }
+
+    /// Chooses an item of the menu bar (`Window(menus:)`), named by its menu's title and its
+    /// own, `"File > Export > PDF"`, as a person does in the system's menu bar. Whether there
+    /// is one there to choose, enabled.
+    pub fn choose_menu(mut self, titles: str): bool {
+        var names: List<String> = []
+        for t in titles.split(">") {
+            names.push(t.trim().copy())
+        }
+        const n = bar_item_titled(self.rt.menu_bar, names, 0) ?? return false
+        const chosen = choose_bar_item(mut self.rt, n)
+        self.frame()
+        return chosen
+    }
+
+    /// The menu bar's menus as the system shows them, a line for each menu and item, indented
+    /// by depth: its title, its shortcut, and whether it is checked or disabled.
+    pub fn menu_bar(self): String {
+        var out: String = ""
+        describe_bar(self.rt.menu_bar, 0, mut out)
+        return out
     }
 
     /// Text an input method is composing, shown in the focused field at the caret: the

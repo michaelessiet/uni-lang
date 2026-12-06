@@ -237,6 +237,9 @@ pub extern objc class NSApplication: NSResponder {
     fn postEvent_atStart(self, event: NSEvent, at_start: bool)
     fn updateWindows(self)
     fn setMainMenu(self, menu: NSMenu)
+    fn mainMenu(self): NSMenu?
+    fn setWindowsMenu(self, menu: NSMenu)
+    fn setHelpMenu(self, menu: NSMenu?)
     fn terminate(self, sender: NSObject?)
     fn effectiveAppearance(self): NSAppearance
     fn setAppearance(self, appearance: NSAppearance?)
@@ -410,19 +413,29 @@ pub extern objc class NSMenu: NSObject {
     fn initWithTitle(own self, title: NSString): NSMenu
     fn addItem(self, item: NSMenuItem)
     fn addItemWithTitle_action_keyEquivalent(self, title: NSString, action: *void, key: NSString): NSMenuItem
+    fn setAutoenablesItems(self, flag: bool)
 }
 
 @framework("AppKit")
 pub extern objc class NSMenuItem: NSObject {
     fn new(): NSMenuItem
+    fn separatorItem(): NSMenuItem
     fn setSubmenu(self, menu: NSMenu)
     fn setTarget(self, target: NSObject)
+    fn setKeyEquivalentModifierMask(self, mask: u64)
+    fn setEnabled(self, flag: bool)
+    fn setState(self, state: i64)
+    fn setTag(self, tag: i64)
+    fn tag(self): i64
 }
 
 /// The pasteboard's type of plain text (`NSPasteboardTypeString`).
 pub const NS_PASTEBOARD_TYPE_STRING = "public.utf8-plain-text"
 /// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
 pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
+
+/// `NSControlStateValueOn`: a menu item's check mark.
+pub const NS_CONTROL_STATE_ON: i64 = 1
 
 /// `NSWindowStyleMask`.
 pub const NS_WINDOW_TITLED: u64 = 1

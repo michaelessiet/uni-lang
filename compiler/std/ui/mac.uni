@@ -31,6 +31,13 @@ struct Host {
     occlusion_due: bool = false
     /// The frames presented.
     drawn: i64 = 0
+    /// What the menu bar's items run, by their tags: `key:` and a chord to press, or the path
+    /// of an item of the program's; and the menus they were built from, as `describe_bar`
+    /// gives them.
+    menu_actions: List<String> = []
+    menu_shown: String = ""
+    menu_built: bool = false
+    menu_target: apple.NSObject? = None
 }
 
 /// The window's content: the glass at the back and the view drawn with Metal over it.
@@ -304,6 +311,28 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     @selector("_uniFramesDrawn")
     fn frames_drawn(self): i64 {
         return self.host.drawn
+    }
+}
+
+/// Runs the menu bar's items when they are chosen there or by their key equivalents.
+objc class UniMenuTarget: apple.NSObject {
+    host: shared mut Host
+
+    @selector("chooseItem:")
+    fn choose_item(self, sender: apple.NSObject) {
+        unsafe {
+            const tag = apple.NSMenuItem.from_raw(sender.raw()).tag()
+            if tag < 0 || tag >= self.host.menu_actions.len {
+                return
+            }
+            const action = self.host.menu_actions[tag].copy()
+            if action.starts_with("key:") {
+                self.host.rt.key(action[4..action.len])
+            } else if const n = bar_item_at(self.host.rt.menu_bar, action) {
+                _ = choose_bar_item(mut self.host.rt, n)
+            }
+        }
+        changed(self.host)
     }
 }
 
@@ -630,6 +659,7 @@ fn draw_window(h: shared mut Host) {
         }
         h.title = title
     }
+    sync_menu_bar(h)
     // Hidden, the window is drawn when it can be seen again.
     if !h.visible {
         return
@@ -677,18 +707,192 @@ fn wake_window(watch: *void, flags: u64, info: *void) {
     }
 }
 
-/// The application's menu: Quit, and Close for the window, with their usual keys.
-fn app_menu(): apple.NSMenu {
-    unsafe {
-        const bar = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
-        const item = apple.NSMenuItem.new()
-        bar.addItem(item)
-        const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
-        _ = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string("Close Window"), apple.selector("performClose:"), apple.ns_string("w"))
-        _ = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string("Quit"), apple.selector("terminate:"), apple.ns_string("q"))
-        item.setSubmenu(menu)
-        return bar
+/// The keys a key equivalent names by a character of AppKit's own.
+const EQUIVALENT_NAMES: [str; 26] = ["enter", "escape", "tab", "backspace", "delete", "space", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"]
+const EQUIVALENT_KEYS: [str; 26] = ["\r", "\u{1b}", "\t", "\u{8}", "\u{f728}", " ", "\u{f700}", "\u{f701}", "\u{f702}", "\u{f703}", "\u{f729}", "\u{f72b}", "\u{f72c}", "\u{f72d}", "\u{f704}", "\u{f705}", "\u{f706}", "\u{f707}", "\u{f708}", "\u{f709}", "\u{f70a}", "\u{f70b}", "\u{f70c}", "\u{f70d}", "\u{f70e}", "\u{f70f}"]
+
+/// A shortcut, `"shift-cmd-e"`, as a menu item's key equivalent and its modifiers.
+fn key_equivalent(chord: str): (String, u64) {
+    if chord.len == 0 {
+        return ("", 0)
     }
+    const c = parse_chord(chord)
+    var mask: u64 = 0
+    if c.ctrl {
+        mask = mask | apple.NS_FLAG_CONTROL
+    }
+    if c.alt {
+        mask = mask | apple.NS_FLAG_OPTION
+    }
+    if c.shift {
+        mask = mask | apple.NS_FLAG_SHIFT
+    }
+    if c.cmd {
+        mask = mask | apple.NS_FLAG_COMMAND
+    }
+    for i, name in EQUIVALENT_NAMES {
+        if c.key == name {
+            return (EQUIVALENT_KEYS[i].copy(), mask)
+        }
+    }
+    return (c.key.copy(), mask)
+}
+
+/// A menu in the menu bar or in another menu, titled.
+fn add_menu(parent: apple.NSMenu, title: str): (apple.NSMenu, apple.NSMenuItem) {
+    unsafe {
+        const item = parent.addItemWithTitle_action_keyEquivalent(apple.ns_string(title), null, apple.ns_string(""))
+        const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(title))
+        item.setSubmenu(menu)
+        return (menu, item)
+    }
+}
+
+/// An item sending `action`, with `chord` as its key equivalent, to the window and the
+/// application.
+fn add_item(menu: apple.NSMenu, title: str, action: str, chord: str): apple.NSMenuItem {
+    unsafe {
+        const (key, mask) = key_equivalent(chord)
+        const item = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string(title), apple.selector(action), apple.ns_string(key))
+        item.setKeyEquivalentModifierMask(mask)
+        return item
+    }
+}
+
+/// An item run by the target: `run` goes in `actions`, at its tag.
+fn add_run(menu: apple.NSMenu, title: str, chord: str, own run: String, target: apple.NSObject, mut actions: List<String>): apple.NSMenuItem {
+    unsafe {
+        const item = add_item(menu, title, "chooseItem:", chord)
+        item.setTarget(target)
+        item.setTag(actions.len)
+        actions.push(run)
+        return item
+    }
+}
+
+/// The program's items, and their menus within them, as they say they are.
+fn add_program_items(menu: apple.NSMenu, items: List<Node>, target: apple.NSObject, mut actions: List<String>) {
+    unsafe {
+        menu.setAutoenablesItems(false)
+        for n in items {
+            if n.kind == Divider {
+                menu.addItem(apple.NSMenuItem.separatorItem())
+                continue
+            }
+            if n.kind != MenuItem {
+                continue
+            }
+            if n.children.len > 0 {
+                const (sub, item) = add_menu(menu, n.text)
+                add_program_items(sub, n.children, target, mut actions)
+                item.setEnabled(!n.style.disabled)
+                continue
+            }
+            const item = add_run(menu, n.text, n.detail, n.path.copy(), target, mut actions)
+            item.setEnabled(!n.style.disabled)
+            if n.style.checked {
+                item.setState(apple.NS_CONTROL_STATE_ON)
+            }
+        }
+    }
+}
+
+/// The Edit menu of the system's applications, its items pressing their keys in the view.
+fn add_edit_menu(bar: apple.NSMenu, target: apple.NSObject, mut actions: List<String>) {
+    unsafe {
+        const (menu, _) = add_menu(bar, "Edit")
+        _ = add_run(menu, "Undo", "cmd-z", "key:cmd-z", target, mut actions)
+        _ = add_run(menu, "Redo", "shift-cmd-z", "key:shift-cmd-z", target, mut actions)
+        menu.addItem(apple.NSMenuItem.separatorItem())
+        _ = add_run(menu, "Cut", "cmd-x", "key:cmd-x", target, mut actions)
+        _ = add_run(menu, "Copy", "cmd-c", "key:cmd-c", target, mut actions)
+        _ = add_run(menu, "Paste", "cmd-v", "key:cmd-v", target, mut actions)
+        _ = add_run(menu, "Select All", "cmd-a", "key:cmd-a", target, mut actions)
+    }
+}
+
+/// The Window menu of the system's applications, to which AppKit adds the windows.
+fn add_window_menu(bar: apple.NSMenu) {
+    unsafe {
+        const (menu, _) = add_menu(bar, "Window")
+        _ = add_item(menu, "Minimize", "performMiniaturize:", "cmd-m")
+        _ = add_item(menu, "Zoom", "performZoom:", "")
+        menu.addItem(apple.NSMenuItem.separatorItem())
+        _ = add_item(menu, "Close Window", "performClose:", "cmd-w")
+        _ = add_item(menu, "Bring All to Front", "arrangeInFront:", "")
+        apple.NSApplication.sharedApplication().setWindowsMenu(menu)
+    }
+}
+
+/// The menu bar: the application's menu, the program's menus (`Window(menus:)`) in their
+/// order, and the Edit and Window menus of the system's applications where the program has
+/// none of its own, Edit after File and Window before Help.
+fn build_menu_bar(h: shared mut Host) {
+    unsafe {
+        const target = h.menu_target ?? return
+        var actions: List<String> = []
+        const app = apple.NSApplication.sharedApplication()
+        const bar = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
+        bar.setAutoenablesItems(false)
+        // The application's menu, which the system titles with the application's name.
+        const name = apple.text(apple.NSProcessInfo.processInfo().processName())
+        const (first, _) = add_menu(bar, name)
+        _ = add_item(first, "About {name}", "orderFrontStandardAboutPanel:", "")
+        first.addItem(apple.NSMenuItem.separatorItem())
+        _ = add_item(first, "Hide {name}", "hide:", "cmd-h")
+        _ = add_item(first, "Hide Others", "hideOtherApplications:", "alt-cmd-h")
+        _ = add_item(first, "Show All", "unhideAllApplications:", "")
+        first.addItem(apple.NSMenuItem.separatorItem())
+        _ = add_item(first, "Quit {name}", "terminate:", "cmd-q")
+        var edit = false
+        var window = false
+        for n in h.rt.menu_bar {
+            edit = edit || n.text == "Edit"
+            window = window || n.text == "Window"
+        }
+        app.setHelpMenu(None)
+        for n in h.rt.menu_bar {
+            if n.kind != MenuItem {
+                continue
+            }
+            if !edit && n.text != "File" {
+                add_edit_menu(bar, target, mut actions)
+                edit = true
+            }
+            if !window && n.text == "Help" {
+                add_window_menu(bar)
+                window = true
+            }
+            const (menu, item) = add_menu(bar, n.text)
+            add_program_items(menu, n.children, target, mut actions)
+            item.setEnabled(!n.style.disabled)
+            if n.text == "Window" {
+                app.setWindowsMenu(menu)
+            } else if n.text == "Help" {
+                app.setHelpMenu(menu)
+            }
+        }
+        if !edit {
+            add_edit_menu(bar, target, mut actions)
+        }
+        if !window {
+            add_window_menu(bar)
+        }
+        app.setMainMenu(bar)
+        h.menu_actions = actions
+    }
+}
+
+/// The menu bar built again when the program's menus changed.
+fn sync_menu_bar(h: shared mut Host) {
+    var shown: String = ""
+    describe_bar(h.rt.menu_bar, 0, mut shown)
+    if shown == h.menu_shown && h.menu_built {
+        return
+    }
+    h.menu_shown = shown
+    h.menu_built = true
+    build_menu_bar(h)
 }
 
 /// Runs a window until it is closed: the runtime given its first build, shown at the size
@@ -701,7 +905,8 @@ fn run_window(own rt: Runtime): Result<void> {
     unsafe {
         const app = apple.NSApplication.sharedApplication()
         _ = app.setActivationPolicy(apple.NS_ACTIVATION_REGULAR)
-        app.setMainMenu(app_menu())
+        h.menu_target = UniMenuTarget.new(host: h).as_NSObject()
+        sync_menu_bar(h)
         app.finishLaunching()
 
         _ = read_system(h)
@@ -853,6 +1058,7 @@ fn run_window(own rt: Runtime): Result<void> {
         if const link = h.link {
             link.invalidate()
         }
+        h.menu_target = None
         colors.removeObserver(delegate.as_NSObject())
         workspace.removeObserver(delegate.as_NSObject())
     }

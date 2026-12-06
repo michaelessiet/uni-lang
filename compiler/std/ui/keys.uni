@@ -196,7 +196,8 @@ fn dispatch_action(mut rt: Runtime, scopes: [Scope], action: str): bool {
     return false
 }
 
-/// Where a key goes: the menus open, then the keys bound by the views from the focus out, then
+/// Where a key goes: the menus open, then the menu bar's shortcuts, then the keys bound by the
+/// views from the focus out, then
 /// the window's keymap, then what the focused element does with keys of its own, then Tab
 /// moving the focus, scrolling, and Escape dismissing the topmost popover or dialog.
 fn route_key(mut rt: Runtime, chord: str) {
@@ -223,6 +224,11 @@ fn route_key(mut rt: Runtime, chord: str) {
         }
     }
     if rt.menus.len > 0 && menu_key(mut rt, chord) {
+        return
+    }
+    // A shortcut of the menu bar's, which the system's menus take before the view does.
+    if const item = bar_item_for(rt.menu_bar, chord) {
+        _ = choose_bar_item(mut rt, item)
         return
     }
     var i = scopes.len - 1
