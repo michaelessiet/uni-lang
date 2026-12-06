@@ -1,0 +1,157 @@
+// A window's chrome on macOS (docs/std/ui.md, "Windows"): an inset title bar puts the traffic
+// lights where it says, a button in the title bar strip takes its click, the window follows
+// the app's appearance from light to dark, and glass makes it see-through.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Chrome implements ui.Component {
+    glass: f64? = None
+
+    fn view(self): ui.View<Chrome> {
+        return Window("Chrome", width: 360, height: 220, title_bar: Inset(x: 20, y: 16), glass: self.glass) {
+            Column(gap: 0) {
+                Row(gap: 8, padding: 12) {
+                    Spacer()
+                    Text("Title")
+                    Button("Pin", on_click: (mut me) => me.pin())
+                }
+                    .drags_window()
+                Effect(key: 1, run: () => drive(), then: (mut me, done: bool) => me.glazed())
+                if self.glass != None {
+                    Effect(key: 2, run: () => drive_glass(), then: (mut me, done: bool) => me.finished())
+                }
+            }
+        }
+    }
+
+    fn pin(mut self) {
+        print("pinned")
+    }
+
+    fn glazed(mut self) {
+        self.glass = 0.6
+    }
+
+    fn finished(mut self) {
+        print("driven")
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+fn height(): f64 {
+    unsafe {
+        const v = __objc<*void>(c"send:contentView", window())
+        const b = __objc<apple.CGRect>(c"send:bounds", v)
+        return b.size.height
+    }
+}
+
+fn width(): f64 {
+    unsafe {
+        const v = __objc<*void>(c"send:contentView", window())
+        const b = __objc<apple.CGRect>(c"send:bounds", v)
+        return b.size.width
+    }
+}
+
+fn mouse(kind: u64, x: f64, y: f64) {
+    unsafe {
+        const w = window()
+        const n = __objc<i64>(c"send:windowNumber", w)
+        const cls = __objc<*void>(c"class:NSEvent@AppKit")
+        const e = __objc<*void>(c"send:mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:", cls, kind, apple.CGPoint { x: x, y: height() - y }, 0 as u64, 0.0, n, null, 0 as i64, 1 as i64, 1.0 as f32)
+        __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+    }
+}
+
+fn button(which: u64): apple.CGRect {
+    unsafe {
+        const b = __objc<*void>(c"send:standardWindowButton:", window(), which)
+        return __objc<apple.CGRect>(c"send:frame", b)
+    }
+}
+
+/// The height of the bar that holds the traffic lights.
+fn bar_height(): f64 {
+    unsafe {
+        const b = __objc<*void>(c"send:standardWindowButton:", window(), 0 as u64)
+        const bar = __objc<*void>(c"send:superview", __objc<*void>(c"send:superview", b))
+        return __objc<apple.CGRect>(c"send:frame", bar).size.height
+    }
+}
+
+/// The window's background in sRGB, as `#rrggbbaa`.
+fn background(): String {
+    unsafe {
+        const c = __objc<*void>(c"send:backgroundColor", window())
+        const space = __objc<*void>(c"send:sRGBColorSpace", __objc<*void>(c"class:NSColorSpace@AppKit"))
+        const s = __objc<*void>(c"send:colorUsingColorSpace:", c, space)
+        const r = __objc<f64>(c"send:redComponent", s)
+        const g = __objc<f64>(c"send:greenComponent", s)
+        const b = __objc<f64>(c"send:blueComponent", s)
+        const a = __objc<f64>(c"send:alphaComponent", s)
+        return "#{channel(r):02x}{channel(g):02x}{channel(b):02x}{channel(a):02x}"
+    }
+}
+
+fn channel(v: f64): i64 {
+    return (v * 255 + 0.5) as i64
+}
+
+fn opaque(): bool {
+    unsafe {
+        return __objc<bool>(c"send:isOpaque", window())
+    }
+}
+
+fn appearance(name: str) {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        app.setAppearance(apple.NSAppearance.appearanceNamed(apple.ns_string(name)))
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(500)
+    const close = button(0)
+    const mini = button(1)
+    const zoom = button(2)
+    print("close at {close.origin.x},{close.origin.y}")
+    print("evenly spaced: {mini.origin.x - close.origin.x == zoom.origin.x - mini.origin.x}, level: {mini.origin.y == 16 && zoom.origin.y == 16}")
+    print("bar as tall as a button and the inset twice: {bar_height() == close.size.height + 32}")
+    // The "Pin" button, at the right of the title bar strip (from the right, since a tiling
+    // window manager may have resized the window).
+    mouse(1, width() - 30, 28)
+    mouse(2, width() - 30, 28)
+    await time.sleep(100)
+    print("light: {background()} opaque {opaque()}")
+    appearance("NSAppearanceNameDarkAqua")
+    await time.sleep(200)
+    print("dark: {background()} opaque {opaque()}")
+    appearance("NSAppearanceNameAqua")
+    await time.sleep(200)
+    return true
+}
+
+async fn drive_glass(): bool {
+    await time.sleep(200)
+    print("glass: {background()} opaque {opaque()}")
+    unsafe {
+        __objc<void>(c"send:performClose:", window(), null)
+    }
+    return true
+}
+
+fn main() {
+    appearance("NSAppearanceNameAqua")
+    ui.run(Chrome {})
+    print("closed")
+}

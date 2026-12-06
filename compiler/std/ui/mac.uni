@@ -11,10 +11,36 @@ struct Host {
     surface: gpu.Surface? = None
     window: apple.NSWindow? = None
     view: apple.NSView? = None
+    /// The blurred desktop behind the window, for its glass.
+    glass: apple.NSView? = None
     title: String = ""
     marked: String = ""
     closed: bool = false
     frame_due: bool = true
+    /// The window's background as AppKit was last told it, and whether it showed the glass.
+    background: Rgba = Rgba { a: -1 }
+    glazed: bool = false
+    /// The system's settings changed: the loop reads them at its next turn, not while AppKit
+    /// tells of it, which may be in the middle of a task or a frame.
+    system_due: bool = false
+}
+
+/// The window's content: the glass at the back and the view drawn with Metal over it.
+objc class UniContent: apple.NSView {
+    host: shared mut Host
+
+    /// Where AppKit lets the content have the clicks in a title bar it does not draw: all of
+    /// it, so that it neither moves the window itself nor waits to tell a double click (as
+    /// macOS 27 does) before a click reaches the view. `.drags_window()` moves it instead.
+    @selector("_opaqueRectForWindowMoveWhenInTitlebar")
+    fn content_in_title_bar(self): apple.CGRect {
+        if self.host.rt.title_bar == Standard {
+            return apple.rect(0, 0, 0, 0)
+        }
+        unsafe {
+            return self.object().as_NSView().bounds()
+        }
+    }
 }
 
 /// The view the window shows: it is flipped, so that y grows downward as in the runtime, and
@@ -34,9 +60,25 @@ objc class UniView: apple.NSView, NSTextInputClient {
         return true
     }
 
+    /// The system's appearance changed, light or dark.
+    fn viewDidChangeEffectiveAppearance(self) {
+        self.host.system_due = true
+        wake_window(null, 0, null)
+    }
+
     fn mouseDown(self, event: apple.NSEvent) {
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
+            if self.host.rt.drags_window_at(p.x, p.y) {
+                if const w = self.host.window {
+                    if event.clickCount() == 2 {
+                        title_bar_double_click(w)
+                    } else if event.clickCount() == 1 {
+                        w.performWindowDragWithEvent(event)
+                    }
+                }
+                return
+            }
             const flags = event.modifierFlags()
             self.host.rt.pointer_down(p.x, p.y, shift: (flags & apple.NS_FLAG_SHIFT) != 0, count: event.clickCount(), secondary: (flags & apple.NS_FLAG_CONTROL) != 0, alt: (flags & apple.NS_FLAG_OPTION) != 0)
         }
@@ -226,6 +268,144 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
         sync_size(self.host)
         draw_window(self.host)
     }
+
+    /// The system's accent colour or its accessibility settings changed.
+    fn systemChanged(self, note: apple.NSObject) {
+        self.host.system_due = true
+        wake_window(null, 0, null)
+    }
+}
+
+/// Reads the system's appearance and settings into the runtime, and builds the view again and
+/// asks for a frame when one changed, saying whether it did.
+fn read_system(h: shared mut Host): bool {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const dark = apple.text(app.effectiveAppearance().name()).contains("Dark")
+        const ws = apple.NSWorkspace.sharedWorkspace()
+        const motion = ws.accessibilityDisplayShouldReduceMotion()
+        const transparency = ws.accessibilityDisplayShouldReduceTransparency()
+        const contrast = ws.accessibilityDisplayShouldIncreaseContrast()
+        var accent: Rgba? = None
+        if const c = apple.NSColor.controlAccentColor().colorUsingColorSpace(apple.NSColorSpace.sRGBColorSpace()) {
+            accent = Rgba { r: c.redComponent(), g: c.greenComponent(), b: c.blueComponent(), a: 1 }
+        }
+        const rt = h.rt
+        if dark == rt.dark && motion == rt.reduce_motion && transparency == rt.reduce_transparency && contrast == rt.increase_contrast && same_color(accent, rt.accent) {
+            return false
+        }
+        h.rt.dark = dark
+        h.rt.reduce_motion = motion
+        h.rt.reduce_transparency = transparency
+        h.rt.increase_contrast = contrast
+        h.rt.accent = accent
+    }
+    h.rt.rebuild()
+    h.frame_due = true
+    return true
+}
+
+fn same_color(a: Rgba?, b: Rgba?): bool {
+    if const x = a {
+        if const y = b {
+            return x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a
+        }
+        return false
+    }
+    return b == None
+}
+
+/// A double click on a title bar: what the system's setting says, zooming the window unless
+/// it says to minimise it or to do nothing.
+fn title_bar_double_click(w: apple.NSWindow) {
+    unsafe {
+        var action: String = ""
+        if const s = apple.NSUserDefaults.standardUserDefaults().stringForKey(apple.ns_string("AppleActionOnDoubleClick")) {
+            action = apple.text(s)
+        }
+        if action == "None" {
+            return
+        }
+        if action == "Minimize" {
+            if w.isMiniaturizable() {
+                w.miniaturize(None)
+            }
+            return
+        }
+        if w.isZoomable() {
+            w.zoom(None)
+        }
+    }
+}
+
+/// Puts the traffic lights where `Inset` says, as AppKit lays them out again when the window
+/// changes: their bar as tall as they are with the inset above and below them, and the
+/// buttons as far apart as AppKit had them. In full screen they stay where AppKit puts them.
+fn place_traffic_lights(h: shared mut Host) {
+    var x = 0.0
+    var y = 0.0
+    match h.rt.title_bar {
+        Inset(ix, iy) => {
+            x = ix
+            y = iy
+        }
+        _ => {
+            return
+        }
+    }
+    unsafe {
+        const w = h.window ?? return
+        if (w.styleMask() & apple.NS_WINDOW_FULL_SCREEN) != 0 {
+            return
+        }
+        const close = w.standardWindowButton(apple.NS_WINDOW_CLOSE_BUTTON) ?? return
+        const mini = w.standardWindowButton(apple.NS_WINDOW_MINIATURIZE_BUTTON) ?? return
+        const zoom = w.standardWindowButton(apple.NS_WINDOW_ZOOM_BUTTON) ?? return
+        const buttons = close.superview() ?? return
+        const bar = buttons.superview() ?? return
+        const c = close.frame()
+        const m = mini.frame()
+        const step = m.origin.x - c.origin.x
+        const height = c.size.height + 2 * y
+        const top = w.frame().size.height - height
+        const f = bar.frame()
+        if f.size.height == height && f.origin.y == top && c.origin.x == x && c.origin.y == y && m.origin.x == x + step {
+            return
+        }
+        bar.setFrame(apple.rect(f.origin.x, top, f.size.width, height))
+        close.setFrameOrigin(apple.CGPoint { x: x, y: y })
+        mini.setFrameOrigin(apple.CGPoint { x: x + step, y: y })
+        zoom.setFrameOrigin(apple.CGPoint { x: x + 2 * step, y: y })
+        bar.updateTrackingAreas()
+        close.updateTrackingAreas()
+        mini.updateTrackingAreas()
+        zoom.updateTrackingAreas()
+    }
+}
+
+/// Tells AppKit the window's background: clear over the glass, the theme's otherwise, so that
+/// what a resize uncovers before the next frame has the window's colour.
+fn sync_background(h: shared mut Host) {
+    const glazed = h.rt.glass != None && !h.rt.reduce_transparency
+    const bg = h.rt.theme.background
+    if glazed == h.glazed && same_color(bg, h.background) {
+        return
+    }
+    h.glazed = glazed
+    h.background = bg
+    unsafe {
+        const w = h.window ?? return
+        if glazed {
+            w.setOpaque(false)
+            w.setBackgroundColor(apple.NSColor.clearColor())
+        } else {
+            w.setOpaque(bg.a >= 1)
+            w.setBackgroundColor(apple.NSColor.colorWithSRGBRed_green_blue_alpha(bg.r, bg.g, bg.b, bg.a))
+        }
+        if const g = h.glass {
+            g.setHidden(!glazed)
+        }
+    }
 }
 
 /// The system's clipboard.
@@ -387,6 +567,8 @@ fn sync_size(h: shared mut Host) {
 /// Draws the window as it is now in the layer's next drawable.
 fn draw_window(h: shared mut Host) {
     h.frame_due = false
+    place_traffic_lights(h)
+    sync_background(h)
     const title = window_title(h.rt)
     if title != h.title {
         unsafe {
@@ -465,19 +647,50 @@ fn run_window(own rt: Runtime): Result<void> {
         app.setMainMenu(app_menu())
         app.finishLaunching()
 
-        const style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE | apple.NS_WINDOW_RESIZABLE
-        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(apple.rect(0, 0, h.rt.width, h.rt.height), style, apple.NS_BACKING_BUFFERED, false)
+        _ = read_system(h)
+        const chrome = h.rt.title_bar != Standard
+        var style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE | apple.NS_WINDOW_RESIZABLE
+        if chrome {
+            style = style | apple.NS_WINDOW_FULL_SIZE_CONTENT_VIEW
+        }
+        const bounds = apple.rect(0, 0, h.rt.width, h.rt.height)
+        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false)
         window.setReleasedWhenClosed(false)
         window.setAcceptsMouseMovedEvents(true)
         window.setContentMinSize(apple.CGSize { width: 120, height: 80 })
+        if chrome {
+            window.setTitlebarAppearsTransparent(true)
+            window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)
+        }
+        // The content: the glass at the back, the view drawn with Metal over it.
+        const content = UniContent.new(host: h).as_NSView()
+        content.setFrame(bounds)
+        const sizable = apple.NS_VIEW_WIDTH_SIZABLE | apple.NS_VIEW_HEIGHT_SIZABLE
+        const glass = apple.NSVisualEffectView.alloc().initWithFrame(bounds)
+        glass.setMaterial(apple.NS_MATERIAL_UNDER_WINDOW_BACKGROUND)
+        glass.setBlendingMode(apple.NS_BLENDING_BEHIND_WINDOW)
+        glass.setState(apple.NS_EFFECT_STATE_ACTIVE)
+        glass.as_NSView().setAutoresizingMask(sizable)
+        glass.as_NSView().setHidden(true)
+        content.addSubview(glass.as_NSView())
         const view = UniView.new(host: h)
         const layer = apple.CAMetalLayer.layer()
         // A layer-hosting view: the layer is given before the view wants one.
         view.as_NSView().setLayer(layer.as_CALayer())
         view.as_NSView().setWantsLayer(true)
-        window.setContentView(view.as_NSView())
+        view.as_NSView().setFrame(bounds)
+        view.as_NSView().setAutoresizingMask(sizable)
+        content.addSubview(view.as_NSView())
+        window.setContentView(content)
+        h.glass = glass.as_NSView()
         const delegate = UniWindowDelegate.new(host: h)
         window.setDelegate(delegate.as_NSObject())
+        // The system's settings, as they change.
+        const changed_sel = apple.selector("systemChanged:")
+        const colors = apple.NSNotificationCenter.defaultCenter()
+        colors.addObserver_selector_name_object(delegate.as_NSObject(), changed_sel, apple.ns_string(apple.NS_SYSTEM_COLORS_CHANGED), None)
+        const workspace = apple.NSWorkspace.sharedWorkspace().notificationCenter()
+        workspace.addObserver_selector_name_object(delegate.as_NSObject(), changed_sel, apple.ns_string(apple.NS_ACCESSIBILITY_DISPLAY_OPTIONS_CHANGED), None)
         _ = window.makeFirstResponder(view.as_NSResponder())
         h.surface = h.device.surface(layer)?
         h.window = window.copy()
@@ -498,9 +711,16 @@ fn run_window(own rt: Runtime): Result<void> {
             if watch != null {
                 apple.enable_fd_callbacks(watch)
             }
+            // A build may start tasks, which the next turn runs rather than the wait.
+            var built = false
+            if h.system_due {
+                h.system_due = false
+                built = read_system(h)
+            }
             if h.rt.deliver(false) {
                 h.rt.rebuild()
                 h.frame_due = true
+                built = true
             }
             // The clock is the machine's: animations move by the time that passed.
             const now = time.now_ms()
@@ -518,6 +738,7 @@ fn run_window(own rt: Runtime): Result<void> {
                 if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
                     h.rt.rebuild()
                     h.frame_due = true
+                    built = true
                 }
             }
             if h.frame_due {
@@ -534,6 +755,9 @@ fn run_window(own rt: Runtime): Result<void> {
             if h.rt.pending_keys.len > 0 {
                 wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
             }
+            if built {
+                wait = 0
+            }
             var until = if wait < 0 { apple.NSDate.distantFuture() } else { apple.NSDate.dateWithTimeIntervalSinceNow(math.max(wait, 0.0) / 1000) }
             while const e = app.nextEventMatchingMask_untilDate_inMode_dequeue(apple.NS_EVENT_MASK_ANY, until, mode.copy(), true) {
                 if e.event_type() != apple.NS_EVENT_APPLICATION_DEFINED {
@@ -548,6 +772,8 @@ fn run_window(own rt: Runtime): Result<void> {
         if watch != null {
             apple.unwatch_fd(watch)
         }
+        colors.removeObserver(delegate.as_NSObject())
+        workspace.removeObserver(delegate.as_NSObject())
     }
     return
 }

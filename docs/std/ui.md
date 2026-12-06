@@ -81,7 +81,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar and glass |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
@@ -115,6 +115,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_key(chord, handler)` | Runs `handler` when `chord` is pressed while focus is inside the view |
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
+| `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
@@ -418,6 +419,50 @@ AppKit's events, and for the tasks effects started, and draws a frame when somet
 Closing the window ends `ui.run`. It goes through [`std apple`](apple.md), which declares the
 Objective-C classes it needs ([decision 0022](../decisions/0022-objective-c-classes.md)).
 
+## Windows
+
+A window follows the system's appearance: with no `theme`, it paints with `ui.light()` or
+`ui.dark()` as the system is light or dark, and changes when the system does. `theme` gives a
+window a theme of its own for both, and `dark_theme` one for when the system is dark. The light
+and dark themes take the system's accent colour for `Accent`, `Primary`, the focus ring, the
+selected row and the text selection; a window's own theme keeps its colours. With Increase
+Contrast on, borders are drawn in `Muted`. A theme set by a test (`set_theme`) wins over all of
+it.
+
+`title_bar` is how the window's top looks:
+
+- `Standard`, the default, is AppKit's title bar with the title in it.
+- `Transparent` leaves the bar to the view: the content goes up to the top of the window,
+  under the traffic lights, and the title is not shown.
+- `Inset(x:, y:)` does the same and moves the traffic lights to `x` from the left and `y`
+  from the top of a bar as tall as they are with `y` above and below them, as Vitre's title
+  bar has them. In full screen they are where AppKit puts them.
+
+With a title bar of the view's, the view takes every click at the top of the window, and a
+strip marked `.drags_window()` moves the window when pressed where nothing inside it takes the
+press; a double click there zooms or minimises the window, or does nothing, as the system's
+"Double-click a window's title bar" setting says.
+
+```uni
+Window("Notes", title_bar: Inset(x: 16, y: 18), glass: 0.6) {
+    Row(gap: 8, padding: 12) {
+        Spacer()
+        Button("Share", on_click: (mut me) => me.share())
+    }
+        .drags_window()
+    // ...
+}
+```
+
+`glass` makes the window see-through to the blurred desktop behind it
+(`NSVisualEffectView`): the background and `Surface` are `glass` opaque, menus and popovers
+`glass + 0.08`, and `Subtle` is made opaque enough to show on them. With Reduce Transparency
+on, the window is opaque again. Reduce Motion is read from the system too
+([Motion](#motion)). Tests set all of these with `Tester.set_appearance`,
+`set_accent_color`, `set_reduce_transparency`, `set_increase_contrast` and
+`set_reduce_motion`, read the theme in use with `Tester.theme()`, and ask whether a point
+moves the window with `Tester.drags_window(x, y)`.
+
 ## Controls
 
 Buttons are drawn as Vitre's are: `Primary` filled with the theme's primary colour, `Secondary`
@@ -539,8 +584,8 @@ out keeping the built-in theme's. Vitre's tokens map to `ui`'s: `primary.backgro
 and `Accent`, `accent.background` to the selected row and `Subtle`, `secondary.background` to
 `Surface`, `popover.background` to `Elevated` and, `glass + 0.08` opaque, to the glass of
 layers, `border`, `input.border`, `ring` and `selection` to theirs. `radius` rounds controls and
-`radius.lg` layers and cards. A window takes its theme with `Window(theme:)`, and a test with
-`set_theme`.
+`radius.lg` layers and cards. A window takes its theme with `Window(theme:)` (and
+`dark_theme:` for when the system is dark; [Windows](#windows)), and a test with `set_theme`.
 
 ## Accessibility
 

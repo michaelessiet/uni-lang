@@ -168,6 +168,35 @@ pub fn light(): Theme {
     return Theme {}
 }
 
+/// How a window's title bar looks (`Window(title_bar:)`): on macOS, what AppKit draws above
+/// the content. Headless, it changes nothing.
+pub enum TitleBar {
+    /// The system's, showing the window's title.
+    Standard
+    /// None: the content fills the window, with the traffic lights over it where the system
+    /// puts them. A view marked `.drags_window()` moves the window.
+    Transparent
+    /// As `Transparent`, with the traffic lights' top left corner `x` and `y` points from the
+    /// window's (Vitre's are at 16 and 18).
+    Inset(x: f64, y: f64)
+}
+
+/// A theme under glass of `opacity` (0 to 1), as Vitre's `glass.rs` makes it: the window's
+/// background and surfaces let that much of their colour show over the blurred desktop,
+/// raised surfaces and popovers a little more, and the fills of controls enough to add a
+/// tenth over the surface they are on.
+fn glazed(t: Theme, opacity: f64): Theme {
+    const o = math.max(0.0, math.min(1.0, opacity))
+    var g = t.copy()
+    g.background = with_alpha(t.background, o)
+    g.surface = with_alpha(t.surface, o)
+    g.elevated = with_alpha(t.elevated, math.min(o + 0.08, 1.0))
+    g.popover = with_alpha(t.popover, math.min(o + 0.08, 1.0))
+    // Over a surface of alpha o, an overlay of alpha a gives o + a * (1 - o).
+    g.subtle = with_alpha(t.subtle, if o >= 1 { 1.0 } else { math.min(0.10 / (1 - o), 1.0) })
+    return g
+}
+
 /// The dark theme.
 pub fn dark(): Theme {
     return Theme {
@@ -410,6 +439,8 @@ struct Style {
     bordered: bool = true
     /// Whether an editor shows its lines' numbers.
     gutter: bool = false
+    /// Whether pressing it where nothing takes the click moves the window.
+    drags_window: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -510,6 +541,10 @@ pub struct View<S> {
     context: String = ""
     keymap: Keymap? = None
     theme: Theme? = None
+    /// A window's theme in the dark appearance, its title bar and its glass.
+    dark_theme: Theme? = None
+    title_bar: TitleBar = Standard
+    glass: f64? = None
     /// An editor's buffer, and its handler for edits.
     buffer: shared mut editor.Buffer? = None
     edited: fn(mut S)? = None
@@ -521,15 +556,19 @@ pub struct View<S> {
     // `max_height`, `grow`, `background`, `border`, `radius`, `opacity` and `key`.
 
     /// A window: its children are laid out top to bottom, filling it. `theme` gives the values
-    /// of the colour tokens (the light theme otherwise); `keymap` binds keys to named actions
-    /// (`.on_action`), in the key contexts the elements around the focus set (`key_context`).
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    /// of the colour tokens, and `dark_theme` those in the system's dark appearance; without
+    /// them the window follows the system, in the light or the dark theme and its accent
+    /// colour. `keymap` binds keys to named actions (`.on_action`), in the key contexts the
+    /// elements around the focus set (`key_context`). `title_bar` is how the title bar looks
+    /// (on macOS), and `glass`, from 0 to 1, lets the desktop show through the window blurred,
+    /// its background and surfaces that opaque; the system's Reduce Transparency makes them
+    /// opaque again.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = Style { width: width, height: height }
         if const t = theme {
-            style.background = Rgb(t.background.r, t.background.g, t.background.b, t.background.a)
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy() }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass }
     }
 
     /// Children top to bottom, `gap` apart.
@@ -949,6 +988,15 @@ pub struct View<S> {
     pub fn tooltip(own self, text: str): View<S> {
         var v = self
         v.tooltip = text.copy()
+        return v
+    }
+
+    /// Makes this view a handle for the window, as a title bar is: pressing it where nothing
+    /// inside takes the click moves the window, and a double click zooms it (or minimises it,
+    /// as the system's setting says). For windows whose `title_bar` is not `Standard`.
+    pub fn drags_window(own self): View<S> {
+        var v = self
+        v.style.drags_window = true
         return v
     }
 
@@ -1379,6 +1427,9 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     if v.kind == Window {
         rt.keymap = take(mut v.keymap)
         rt.window_theme = take(mut v.theme)
+        rt.window_dark_theme = take(mut v.dark_theme)
+        rt.title_bar = v.title_bar
+        rt.glass = v.glass
     }
     lower_actions(v.actions, cx, mut n)
     if v.menu.len > 0 {
@@ -2304,9 +2355,21 @@ struct Runtime {
     now: f64 = 0
     /// The platform's Reduce Motion setting: animations arrive at once.
     reduce_motion: bool = false
-    /// What the window's `keymap` and `theme` arguments gave.
+    /// What the window's `keymap`, `theme`, `dark_theme`, `title_bar` and `glass` arguments
+    /// gave.
     keymap: Keymap? = None
     window_theme: Theme? = None
+    window_dark_theme: Theme? = None
+    title_bar: TitleBar = Standard
+    glass: f64? = None
+    /// A theme a test set, which the window's give way to.
+    forced_theme: Theme? = None
+    /// The system's appearance and settings: dark or light, its accent colour, Reduce
+    /// Transparency and Increase Contrast.
+    dark: bool = false
+    accent: Rgba? = None
+    reduce_transparency: bool = false
+    increase_contrast: bool = false
     /// The chords of a key sequence typed so far (`"cmd-k"` of `"cmd-k cmd-s"`), what they are
     /// bound to themselves, and when the last was typed.
     pending_keys: String = ""
@@ -2549,10 +2612,58 @@ struct Runtime {
         return gave
     }
 
-    fn layout(mut self) {
-        if const t = self.window_theme {
-            self.theme = t
+    /// The theme the window paints with: a test's, or the one its `Window` gave for the
+    /// system's appearance, or the system's own light or dark one in its accent colour; under
+    /// the window's glass, and with the system's contrast and transparency settings.
+    fn shown_theme(self): Theme {
+        var t = if self.dark { dark() } else { light() }
+        var system = true
+        if const f = self.forced_theme {
+            t = f.copy()
+            system = false
+        } else if const w = self.window_theme {
+            t = w.copy()
+            system = false
         }
+        if self.dark && self.forced_theme == None {
+            if const d = self.window_dark_theme {
+                t = d.copy()
+                system = false
+            }
+        }
+        if system {
+            if const a = self.accent {
+                t.accent = a
+                t.primary = a
+                t.ring = a
+                t.selected = with_alpha(a, 0.15)
+                t.selection = with_alpha(a, 0.25)
+            }
+        }
+        if !self.reduce_transparency {
+            if const g = self.glass {
+                t = glazed(t, g)
+            }
+        }
+        if self.increase_contrast {
+            t.border = t.muted
+            t.input_border = t.muted
+        }
+        return t
+    }
+
+    /// Whether pressing at a point moves the window: an element there is marked
+    /// `.drags_window()`, and nothing inside it takes the click.
+    fn drags_window_at(self, x: f64, y: f64): bool {
+        if drag_handle_at(self.tree, x, y) == None {
+            return false
+        }
+        // Not through a control in the strip, nor through a layer over it.
+        return self.hit(x, y).len == 0
+    }
+
+    fn layout(mut self) {
+        self.theme = self.shown_theme()
         if !self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
             const w = self.tree.children[0].style
             self.width = w.width ?? self.width
@@ -3445,6 +3556,27 @@ fn find(n: Node, path: str): Node? {
                 return f
             }
         }
+    }
+    return None
+}
+
+/// The deepest element marked `.drags_window()` at a point, outside the layers.
+fn drag_handle_at(n: Node, x: f64, y: f64): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const p = drag_handle_at(c, x, y) {
+                return p
+            }
+        }
+        i -= 1
+    }
+    if n.style.drags_window && n.frame.contains(x, y) {
+        return n.path.copy()
     }
     return None
 }
@@ -4661,6 +4793,40 @@ pub struct Tester<C> {
         self.frame()
     }
 
+    /// The system's appearance, dark or light: a window given no theme for it follows it.
+    pub fn set_appearance(mut self, dark: bool) {
+        self.rt.dark = dark
+        self.frame()
+    }
+
+    /// The system's accent colour, which the light and dark themes take, or `None` for theirs.
+    pub fn set_accent_color(mut self, color: Rgba?) {
+        self.rt.accent = color
+        self.frame()
+    }
+
+    /// The system's Reduce Transparency setting: with it on, a window's glass is opaque.
+    pub fn set_reduce_transparency(mut self, on: bool) {
+        self.rt.reduce_transparency = on
+        self.frame()
+    }
+
+    /// The system's Increase Contrast setting: with it on, borders are drawn darker.
+    pub fn set_increase_contrast(mut self, on: bool) {
+        self.rt.increase_contrast = on
+        self.frame()
+    }
+
+    /// The theme the window paints with now.
+    pub fn theme(self): Theme {
+        return self.rt.shown_theme()
+    }
+
+    /// Whether pressing at a point of the window moves it (`.drags_window()`).
+    pub fn drags_window(self, x: f64, y: f64): bool {
+        return self.rt.drags_window_at(x, y)
+    }
+
     // ---- Actions and the keymap.
 
     /// Runs the handler of the action `name` nearest the focus, as a key bound to it would.
@@ -4746,6 +4912,7 @@ pub struct Tester<C> {
 
     /// Changes the theme, which repaints without building anything.
     pub fn set_theme(mut self, theme: Theme) {
+        self.rt.forced_theme = theme.copy()
         self.rt.theme = theme
     }
 

@@ -1,0 +1,134 @@
+// uni: test
+// A window's chrome (docs/std/ui.md, "Windows"): the theme it paints with as the system's
+// appearance, accent colour and accessibility settings change, its glass, and where pressing
+// moves it. The macOS side of it is compiler/tests/objc/chrome.uni.
+@experimental import ui
+@experimental import ui.testing
+
+fn channel(v: f64): i64 {
+    return (v * 255 + 0.5) as i64
+}
+
+fn hex(c: ui.Rgba): String {
+    return "#{channel(c.r):02x}{channel(c.g):02x}{channel(c.b):02x}{channel(c.a):02x}"
+}
+
+struct Plain implements ui.Component {
+    fn view(self): ui.View<Plain> {
+        return Window("Plain") {
+            Text("Hello")
+        }
+    }
+}
+
+fn red(): ui.Theme {
+    var t = ui.light()
+    t.accent = ui.Rgba { r: 1, g: 0, b: 0 }
+    return t
+}
+
+fn green(): ui.Theme {
+    var t = ui.dark()
+    t.accent = ui.Rgba { r: 0, g: 1, b: 0 }
+    return t
+}
+
+struct Branded implements ui.Component {
+    both: bool = true
+
+    fn view(self): ui.View<Branded> {
+        return Window("Branded", theme: red(), dark_theme: if self.both { green() } else { None }) {
+            Text("Hello")
+        }
+    }
+}
+
+struct Glassy implements ui.Component {
+    glass: f64? = 0.6
+    pinned: i64 = 0
+
+    fn view(self): ui.View<Glassy> {
+        return Window("Glassy", title_bar: Inset(x: 16, y: 18), glass: self.glass) {
+            Column(gap: 0) {
+                Row(gap: 8, padding: 12) {
+                    Text("Title")
+                    Button("Pin", on_click: (mut me) => me.pinned += 1)
+                }
+                    .drags_window()
+                Text("Body")
+            }
+        }
+    }
+}
+
+test "a window follows the system's appearance" {
+    var app = ui.testing.start(Plain {})
+    print("light: {app.theme().dark} {hex(app.theme().background)}")
+    app.set_appearance(true)
+    print("dark: {app.theme().dark} {hex(app.theme().background)}")
+    assert hex(app.theme().background) == hex(ui.dark().background)
+    app.set_appearance(false)
+    assert hex(app.theme().background) == hex(ui.light().background)
+}
+
+test "a window's own themes, one for each appearance or one for both" {
+    var app = ui.testing.start(Branded {})
+    print("light: {hex(app.theme().accent)}")
+    app.set_appearance(true)
+    print("dark: {hex(app.theme().accent)}")
+    app.root.both = false
+    app.refresh()
+    print("dark, one theme: {app.theme().dark} {hex(app.theme().accent)}")
+    // A theme the program forces wins over both.
+    app.set_theme(ui.light())
+    print("forced: {app.theme().dark} {hex(app.theme().accent)}")
+}
+
+test "the system's accent colour" {
+    var app = ui.testing.start(Plain {})
+    app.set_accent_color(ui.Rgba { r: 1, g: 0.5, b: 0 })
+    const t = app.theme()
+    print("accent {hex(t.accent)} primary {hex(t.primary)} ring {hex(t.ring)}")
+    print("selected {hex(t.selected)} selection {hex(t.selection)}")
+    app.set_accent_color(None)
+    assert hex(app.theme().accent) == hex(ui.light().accent)
+    // A window with a theme of its own keeps its colours.
+    var branded = ui.testing.start(Branded {})
+    branded.set_accent_color(ui.Rgba { r: 1, g: 0.5, b: 0 })
+    print("branded {hex(branded.theme().accent)}")
+}
+
+test "glass shows the desktop through the window's surfaces" {
+    var app = ui.testing.start(Glassy {})
+    const t = app.theme()
+    print("background {hex(t.background)} surface {hex(t.surface)}")
+    print("elevated {hex(t.elevated)} popover {hex(t.popover)} subtle {hex(t.subtle)}")
+    assert app.scene().contains("quad 0 0 800 600 fill=#ffffff99")
+    // Reduce Transparency makes the window opaque again.
+    app.set_reduce_transparency(true)
+    print("reduced: {hex(app.theme().background)}")
+    app.set_reduce_transparency(false)
+    app.root.glass = None
+    app.refresh()
+    print("no glass: {hex(app.theme().background)}")
+    app.root.glass = 1.5
+    app.refresh()
+    print("too much glass: {hex(app.theme().background)} {hex(app.theme().subtle)}")
+}
+
+test "Increase Contrast darkens the borders" {
+    var app = ui.testing.start(Plain {})
+    app.set_increase_contrast(true)
+    const t = app.theme()
+    print("border {hex(t.border)} input {hex(t.input_border)} muted {hex(t.muted)}")
+}
+
+test "pressing in a strip that drags the window, but not on its button" {
+    var app = ui.testing.start(Glassy {})
+    print("strip: {app.drags_window(400, 20)}")
+    print("title: {app.drags_window(20, 20)}")
+    print("button: {app.drags_window(60, 24)}")
+    print("body: {app.drags_window(20, 70)}")
+    app.click(role: Button, label: "Pin")
+    assert app.root.pinned == 1
+}
