@@ -346,6 +346,24 @@ pub extern objc class NSWorkspace: NSObject {
 }
 
 @framework("AppKit")
+pub extern objc class NSCursor: NSObject {
+    fn arrowCursor(): NSCursor
+    @selector("IBeamCursor")
+    fn ibeam_cursor(): NSCursor
+    fn pointingHandCursor(): NSCursor
+    fn crosshairCursor(): NSCursor
+    fn openHandCursor(): NSCursor
+    fn closedHandCursor(): NSCursor
+    fn resizeLeftRightCursor(): NSCursor
+    fn resizeUpDownCursor(): NSCursor
+    fn operationNotAllowedCursor(): NSCursor
+    fn setHiddenUntilMouseMoves(flag: bool)
+    /// Makes this the pointer's shape.
+    @selector("set")
+    fn show(self)
+}
+
+@framework("AppKit")
 pub extern objc class NSEvent: NSObject {
     @selector("type")
     fn event_type(self): u64

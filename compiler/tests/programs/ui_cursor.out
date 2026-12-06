@@ -1,0 +1,14 @@
+field: I-beam
+disabled field: arrow
+plain words: arrow
+link: pointing hand
+past the text: arrow
+handle: open hand
+field in the handle: I-beam
+button: arrow
+empty: arrow
+ok      the pointer's shape over each kind of view
+dialog open: true
+field behind it: arrow
+ok      behind a dialog the pointer is an arrow
+2 passed, 0 failed

@@ -116,6 +116,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
+| `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
@@ -462,6 +463,17 @@ on, the window is opaque again. Reduce Motion is read from the system too
 `set_accent_color`, `set_reduce_transparency`, `set_increase_contrast` and
 `set_reduce_motion`, read the theme in use with `Tester.theme()`, and ask whether a point
 moves the window with `Tester.drags_window(x, y)`.
+
+### The pointer
+
+The pointer takes the shape of what is under it: an I-beam over a text field, text area,
+editor or terminal that is not disabled, a pointing hand over a link in rich text or Markdown,
+and an arrow elsewhere and behind a dialog. `.cursor(shape)` gives a view and what is inside it
+one of the `Cursor` shapes (`Arrow`, `IBeam`, `PointingHand`, `Crosshair`, `OpenHand`,
+`ClosedHand`, `ResizeLeftRight`, `ResizeUpDown`, `NotAllowed`); a view inside with a shape of
+its own keeps it, so a field in a handle still shows the I-beam. While a button is held the
+pointer keeps the shape it was pressed with, and while text is typed it hides until it moves,
+as AppKit's text views do. Tests ask for the shape at a point with `Tester.cursor_at(x, y)`.
 
 ## Controls
 

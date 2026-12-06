@@ -103,6 +103,8 @@ objc class UniView: apple.NSView, NSTextInputClient {
 
     fn mouseMoved(self, event: apple.NSEvent) {
         self.moved(event)
+        // Not while dragging: the pointer keeps the shape it was pressed with.
+        show_cursor(self.host)
     }
 
     fn mouseDragged(self, event: apple.NSEvent) {
@@ -144,6 +146,8 @@ objc class UniView: apple.NSView, NSTextInputClient {
                 typing = named.len == 0 || named == "space"
             }
             if typing {
+                // The pointer hides while typing, until it moves.
+                apple.NSCursor.setHiddenUntilMouseMoves(true)
                 if const ctx = self.object().as_NSView().inputContext() {
                     if ctx.handleEvent(event) {
                         changed(self.host)
@@ -238,6 +242,7 @@ objc class UniView: apple.NSView, NSTextInputClient {
             self.host.rt.pointer_up(p.x, p.y)
         }
         changed(self.host)
+        show_cursor(self.host)
     }
 
     fn moved(self, event: apple.NSEvent) {
@@ -499,6 +504,28 @@ fn utf16_len(s: str): u64 {
 }
 
 /// Whether the focus is on a text field that takes typing.
+/// Gives the pointer the shape of what is under it.
+fn show_cursor(h: shared mut Host) {
+    if h.rt.pointer_x < 0 {
+        return
+    }
+    const shape = h.rt.cursor_at(h.rt.pointer_x, h.rt.pointer_y)
+    unsafe {
+        const c = match shape {
+            Arrow => apple.NSCursor.arrowCursor()
+            IBeam => apple.NSCursor.ibeam_cursor()
+            PointingHand => apple.NSCursor.pointingHandCursor()
+            Crosshair => apple.NSCursor.crosshairCursor()
+            OpenHand => apple.NSCursor.openHandCursor()
+            ClosedHand => apple.NSCursor.closedHandCursor()
+            ResizeLeftRight => apple.NSCursor.resizeLeftRightCursor()
+            ResizeUpDown => apple.NSCursor.resizeUpDownCursor()
+            NotAllowed => apple.NSCursor.operationNotAllowedCursor()
+        }
+        c.show()
+    }
+}
+
 fn editing(rt: Runtime): bool {
     const f = find(rt.tree, rt.focus) ?? return false
     if f.kind == Editor {

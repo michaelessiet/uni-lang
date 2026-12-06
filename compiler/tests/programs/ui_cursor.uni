@@ -1,0 +1,82 @@
+// uni: test
+// The pointer's shape (docs/std/ui.md, "The pointer"): an I-beam over text that can be edited,
+// a pointing hand over a link, what a view asks for with `.cursor()`, and an arrow elsewhere.
+@experimental import ui
+@experimental import ui.testing
+
+fn name(c: ui.Cursor): str {
+    return match c {
+        Arrow => "arrow"
+        IBeam => "I-beam"
+        PointingHand => "pointing hand"
+        Crosshair => "crosshair"
+        OpenHand => "open hand"
+        ClosedHand => "closed hand"
+        ResizeLeftRight => "resize left-right"
+        ResizeUpDown => "resize up-down"
+        NotAllowed => "not allowed"
+    }
+}
+
+struct Shapes implements ui.Component {
+    text: String = ""
+    asking: bool = false
+    followed: i64 = 0
+
+    fn view(self): ui.View<Shapes> {
+        return Window("Shapes") {
+            Column(gap: 8, padding: 16) {
+                TextField(self.text, on_change: (mut me, own s: String) => me.text = s, label: "Name")
+                TextField(self.text, on_change: (mut me, own s: String) => me.text = s, label: "Locked", disabled: true)
+                RichText() {
+                    Span("Read ")
+                    Span("the docs", underline: true, on_click: (mut me) => me.followed += 1)
+                }
+                Column(gap: 4, padding: 8) {
+                    Text("Handle")
+                    TextField(self.text, on_change: (mut me, own s: String) => me.text = s, label: "Inside")
+                }
+                    .cursor(OpenHand)
+                Button("Ask", on_click: (mut me) => me.asking = true)
+                if self.asking {
+                    Dialog("Sure?", on_dismiss: (mut me) => me.asking = false) {
+                        Text("Really?")
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn middle(r: ui.Rect): (f64, f64) {
+    return (r.x + r.width / 2, r.y + r.height / 2)
+}
+
+test "the pointer's shape over each kind of view" {
+    var app = ui.testing.start(Shapes {})
+    const (fx, fy) = middle(app.frame_of(role: TextField, label: "Name"))
+    print("field: {name(app.cursor_at(fx, fy))}")
+    const (lx, ly) = middle(app.frame_of(role: TextField, label: "Locked"))
+    print("disabled field: {name(app.cursor_at(lx, ly))}")
+    // The rich text is as wide as the column; "the docs" follows "Read " at its start.
+    const rich = app.frame_of(text: "Read the docs")
+    const ry = rich.y + rich.height / 2
+    print("plain words: {name(app.cursor_at(rich.x + 4, ry))}")
+    print("link: {name(app.cursor_at(rich.x + 60, ry))}")
+    print("past the text: {name(app.cursor_at(rich.x + 300, ry))}")
+    const (hx, hy) = middle(app.frame_of(text: "Handle"))
+    print("handle: {name(app.cursor_at(hx, hy))}")
+    const (ix, iy) = middle(app.frame_of(role: TextField, label: "Inside"))
+    print("field in the handle: {name(app.cursor_at(ix, iy))}")
+    const (bx, by) = middle(app.frame_of(role: Button, label: "Ask"))
+    print("button: {name(app.cursor_at(bx, by))}")
+    print("empty: {name(app.cursor_at(700, 500))}")
+}
+
+test "behind a dialog the pointer is an arrow" {
+    var app = ui.testing.start(Shapes {})
+    const (fx, fy) = middle(app.frame_of(role: TextField, label: "Name"))
+    app.click(role: Button, label: "Ask")
+    print("dialog open: {app.exists(role: Dialog)}")
+    print("field behind it: {name(app.cursor_at(fx, fy))}")
+}

@@ -3,5 +3,7 @@ count 2
 name h
 name hi
 reset
+I-beam over the field: true
+arrow over the heading: true
 driven
 closed
