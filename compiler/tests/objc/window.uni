@@ -1,7 +1,8 @@
 // `ui.run` on macOS (docs/std/ui.md, "Platforms"): a window of AppKit's, drawn with Metal. An
 // effect posts the events a person would cause, as AppKit gives them: clicks on a button, a
 // click into a text field and typing through the input method, a key binding with a modifier,
-// then closing the window, which ends `ui.run`.
+// the pointer's shape as it moves over the field and off it, then closing the window, which
+// ends `ui.run`.
 @experimental import ui
 @experimental import apple
 import time
@@ -82,6 +83,16 @@ fn key(chars: str, code: u16, flags: u64) {
     }
 }
 
+/// Whether the pointer's shape is the one AppKit's class method `name` gives.
+fn cursor_is(name: str): bool {
+    unsafe {
+        const cls = __objc<*void>(c"class:NSCursor@AppKit")
+        const current = __objc<*void>(c"send:currentCursor", cls)
+        const want = if name == "IBeamCursor" { __objc<*void>(c"send:IBeamCursor", cls) } else { __objc<*void>(c"send:arrowCursor", cls) }
+        return current == want
+    }
+}
+
 async fn drive(): bool {
     await time.sleep(500)
     // The "+" button, twice.
@@ -100,6 +111,12 @@ async fn drive(): bool {
     await time.sleep(100)
     key("k", 40, apple.NS_FLAG_COMMAND)
     await time.sleep(200)
+    mouse(5, 100, 116)
+    await time.sleep(100)
+    print("I-beam over the field: {cursor_is("IBeamCursor")}")
+    mouse(5, 100, 30)
+    await time.sleep(100)
+    print("arrow over the heading: {cursor_is("arrowCursor")}")
     unsafe {
         __objc<void>(c"send:performClose:", window(), null)
     }

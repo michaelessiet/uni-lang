@@ -71,6 +71,24 @@ pub extern objc class NSArray: NSObject {
 }
 
 @framework("Foundation")
+pub extern objc class NSNotificationCenter: NSObject {
+    fn defaultCenter(): NSNotificationCenter
+    fn addObserver_selector_name_object(self, observer: NSObject, selector: *void, name: NSString?, object: NSObject?)
+    fn removeObserver(self, observer: NSObject)
+}
+
+@framework("Foundation")
+pub extern objc class NSUserDefaults: NSObject {
+    fn standardUserDefaults(): NSUserDefaults
+    fn stringForKey(self, key: NSString): NSString?
+}
+
+@framework("Foundation")
+pub extern objc class NSRunLoop: NSObject {
+    fn currentRunLoop(): NSRunLoop
+}
+
+@framework("Foundation")
 pub extern objc class NSProcessInfo: NSObject {
     fn processInfo(): NSProcessInfo
     fn processName(self): NSString
@@ -219,7 +237,12 @@ pub extern objc class NSApplication: NSResponder {
     fn postEvent_atStart(self, event: NSEvent, at_start: bool)
     fn updateWindows(self)
     fn setMainMenu(self, menu: NSMenu)
+    fn mainMenu(self): NSMenu?
+    fn setWindowsMenu(self, menu: NSMenu)
+    fn setHelpMenu(self, menu: NSMenu?)
     fn terminate(self, sender: NSObject?)
+    fn effectiveAppearance(self): NSAppearance
+    fn setAppearance(self, appearance: NSAppearance?)
 }
 
 @framework("AppKit")
@@ -249,6 +272,20 @@ pub extern objc class NSWindow: NSResponder {
     fn setContentMinSize(self, size: CGSize)
     fn performClose(self, sender: NSObject?)
     fn convertRectToScreen(self, rect: CGRect): CGRect
+    fn frame(self): CGRect
+    fn contentLayoutRect(self): CGRect
+    fn styleMask(self): u64
+    fn setTitlebarAppearsTransparent(self, flag: bool)
+    fn setTitleVisibility(self, visibility: i64)
+    fn standardWindowButton(self, button: u64): NSView?
+    fn setOpaque(self, flag: bool)
+    fn setBackgroundColor(self, color: NSColor)
+    fn performWindowDragWithEvent(self, event: NSEvent)
+    fn zoom(self, sender: NSObject?)
+    fn miniaturize(self, sender: NSObject?)
+    fn isMiniaturizable(self): bool
+    fn isZoomable(self): bool
+    fn occlusionState(self): u64
 }
 
 @framework("AppKit")
@@ -265,6 +302,75 @@ pub extern objc class NSView: NSResponder {
     fn convertRect_toView(self, rect: CGRect, view: NSView?): CGRect
     fn inputContext(self): NSTextInputContext?
     fn setNeedsDisplay(self, flag: bool)
+    fn addSubview(self, view: NSView)
+    fn addSubview_positioned_relativeTo(self, view: NSView, place: i64, other: NSView?)
+    fn superview(self): NSView?
+    fn setFrame(self, frame: CGRect)
+    fn setFrameOrigin(self, origin: CGPoint)
+    fn setAutoresizingMask(self, mask: u64)
+    fn setHidden(self, flag: bool)
+    fn updateTrackingAreas(self)
+    /// A display link that follows the screen the view is on (macOS 14 and later).
+    fn displayLinkWithTarget_selector(self, target: NSObject, selector: *void): CADisplayLink
+}
+
+@framework("AppKit")
+pub extern objc class NSVisualEffectView: NSView {
+    fn alloc(): NSVisualEffectView
+    fn initWithFrame(own self, frame: CGRect): NSVisualEffectView
+    fn setMaterial(self, material: i64)
+    fn setBlendingMode(self, mode: i64)
+    fn setState(self, state: i64)
+}
+
+@framework("AppKit")
+pub extern objc class NSColor: NSObject {
+    fn colorWithSRGBRed_green_blue_alpha(red: f64, green: f64, blue: f64, alpha: f64): NSColor
+    fn clearColor(): NSColor
+    fn controlAccentColor(): NSColor
+    fn colorUsingColorSpace(self, space: NSColorSpace): NSColor?
+    fn redComponent(self): f64
+    fn greenComponent(self): f64
+    fn blueComponent(self): f64
+    fn alphaComponent(self): f64
+}
+
+@framework("AppKit")
+pub extern objc class NSColorSpace: NSObject {
+    fn sRGBColorSpace(): NSColorSpace
+}
+
+@framework("AppKit")
+pub extern objc class NSAppearance: NSObject {
+    fn appearanceNamed(name: NSString): NSAppearance?
+    fn name(self): NSString
+}
+
+@framework("AppKit")
+pub extern objc class NSWorkspace: NSObject {
+    fn sharedWorkspace(): NSWorkspace
+    fn notificationCenter(self): NSNotificationCenter
+    fn accessibilityDisplayShouldReduceMotion(self): bool
+    fn accessibilityDisplayShouldReduceTransparency(self): bool
+    fn accessibilityDisplayShouldIncreaseContrast(self): bool
+}
+
+@framework("AppKit")
+pub extern objc class NSCursor: NSObject {
+    fn arrowCursor(): NSCursor
+    @selector("IBeamCursor")
+    fn ibeam_cursor(): NSCursor
+    fn pointingHandCursor(): NSCursor
+    fn crosshairCursor(): NSCursor
+    fn openHandCursor(): NSCursor
+    fn closedHandCursor(): NSCursor
+    fn resizeLeftRightCursor(): NSCursor
+    fn resizeUpDownCursor(): NSCursor
+    fn operationNotAllowedCursor(): NSCursor
+    fn setHiddenUntilMouseMoves(flag: bool)
+    /// Makes this the pointer's shape.
+    @selector("set")
+    fn show(self)
 }
 
 @framework("AppKit")
@@ -307,13 +413,20 @@ pub extern objc class NSMenu: NSObject {
     fn initWithTitle(own self, title: NSString): NSMenu
     fn addItem(self, item: NSMenuItem)
     fn addItemWithTitle_action_keyEquivalent(self, title: NSString, action: *void, key: NSString): NSMenuItem
+    fn setAutoenablesItems(self, flag: bool)
 }
 
 @framework("AppKit")
 pub extern objc class NSMenuItem: NSObject {
     fn new(): NSMenuItem
+    fn separatorItem(): NSMenuItem
     fn setSubmenu(self, menu: NSMenu)
     fn setTarget(self, target: NSObject)
+    fn setKeyEquivalentModifierMask(self, mask: u64)
+    fn setEnabled(self, flag: bool)
+    fn setState(self, state: i64)
+    fn setTag(self, tag: i64)
+    fn tag(self): i64
 }
 
 /// The pasteboard's type of plain text (`NSPasteboardTypeString`).
@@ -321,11 +434,37 @@ pub const NS_PASTEBOARD_TYPE_STRING = "public.utf8-plain-text"
 /// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
 pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
 
+/// `NSControlStateValueOn`: a menu item's check mark.
+pub const NS_CONTROL_STATE_ON: i64 = 1
+
 /// `NSWindowStyleMask`.
 pub const NS_WINDOW_TITLED: u64 = 1
 pub const NS_WINDOW_CLOSABLE: u64 = 2
 pub const NS_WINDOW_MINIATURIZABLE: u64 = 4
 pub const NS_WINDOW_RESIZABLE: u64 = 8
+pub const NS_WINDOW_FULL_SCREEN: u64 = 16384
+pub const NS_WINDOW_FULL_SIZE_CONTENT_VIEW: u64 = 32768
+/// `NSWindowTitleHidden`.
+pub const NS_WINDOW_TITLE_HIDDEN: i64 = 1
+/// `NSWindowButton`: the traffic lights.
+pub const NS_WINDOW_CLOSE_BUTTON: u64 = 0
+pub const NS_WINDOW_MINIATURIZE_BUTTON: u64 = 1
+pub const NS_WINDOW_ZOOM_BUTTON: u64 = 2
+/// `NSWindowOcclusionStateVisible`.
+pub const NS_WINDOW_OCCLUSION_VISIBLE: u64 = 2
+/// `NSWindowBelow`, where `addSubview_positioned_relativeTo` puts a view.
+pub const NS_WINDOW_BELOW: i64 = -1
+/// `NSAutoresizingMaskOptions`: a view that follows its superview's width and height.
+pub const NS_VIEW_WIDTH_SIZABLE: u64 = 2
+pub const NS_VIEW_HEIGHT_SIZABLE: u64 = 16
+/// `NSVisualEffectMaterialUnderWindowBackground`, `NSVisualEffectBlendingModeBehindWindow`
+/// and `NSVisualEffectStateActive`.
+pub const NS_MATERIAL_UNDER_WINDOW_BACKGROUND: i64 = 21
+pub const NS_BLENDING_BEHIND_WINDOW: i64 = 0
+pub const NS_EFFECT_STATE_ACTIVE: i64 = 1
+/// The notifications of a change to the system's accessibility settings and its colours.
+pub const NS_ACCESSIBILITY_DISPLAY_OPTIONS_CHANGED = "NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"
+pub const NS_SYSTEM_COLORS_CHANGED = "NSSystemColorsDidChangeNotification"
 /// `NSBackingStoreBuffered`.
 pub const NS_BACKING_BUFFERED: u64 = 2
 /// `NSApplicationActivationPolicyRegular`.
@@ -342,6 +481,14 @@ pub const NS_FLAG_OPTION: u64 = 524288
 pub const NS_FLAG_COMMAND: u64 = 1048576
 
 // ---- QuartzCore.
+
+@framework("QuartzCore")
+pub extern objc class CADisplayLink: NSObject {
+    fn addToRunLoop_forMode(self, run_loop: NSRunLoop, mode: NSString)
+    fn setPaused(self, flag: bool)
+    fn isPaused(self): bool
+    fn invalidate(self)
+}
 
 @framework("QuartzCore")
 pub extern objc class CALayer: NSObject {

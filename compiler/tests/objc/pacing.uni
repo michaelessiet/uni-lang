@@ -1,0 +1,93 @@
+// How often a window on macOS draws (docs/std/ui.md, "On macOS"): at the screen's refresh while
+// something moves, driven by its display link; not at all when nothing changes; and not while
+// the window cannot be seen, catching up when it is shown again. A program counts the frames
+// presented through the window delegate's `_uniFramesDrawn`.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Pacing implements ui.Component {
+    step: i64 = 0
+    wide: bool = false
+    drawn: i64 = 0
+
+    fn view(self): ui.View<Pacing> {
+        return Window("Pacing", width: 360, height: 220) {
+            Column(padding: 16, gap: 8) {
+                Row(gap: 8) {
+                    if self.wide {
+                        Spacer()
+                    }
+                    Text("Knob", padding: 8, background: Accent, radius: 8, key: 1)
+                        .animated()
+                }
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, n: i64) => me.next(n))
+            }
+        }
+    }
+
+    fn next(mut self, n: i64) {
+        const more = n - self.drawn
+        match self.step {
+            0 => self.wide = true,
+            1 => print("frames while it moved: {more >= 30}"),
+            2 => print("frames with nothing to draw: {more <= 2}"),
+            3 => self.wide = false,
+            4 => print("frames while hidden: {more}"),
+            5 => print("drawn when shown again: {more >= 1}"),
+            _ => {},
+        }
+        self.drawn = n
+        self.step += 1
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+fn drawn(): i64 {
+    unsafe {
+        return __objc<i64>(c"send:_uniFramesDrawn", __objc<*void>(c"send:delegate", window()))
+    }
+}
+
+/// A step of the drive, giving the frames drawn when it ends.
+async fn drive(step: i64): i64 {
+    match step {
+        // Settled, then the knob moves to the right.
+        0 => await time.sleep(400),
+        // It moves for about a second, a frame at each refresh of the screen.
+        1 => await time.sleep(1500),
+        2 => await time.sleep(400),
+        // Put away, then the knob moves back while it cannot be seen.
+        3 => {
+            unsafe {
+                __objc<void>(c"send:orderOut:", window(), null)
+            }
+            await time.sleep(300)
+        },
+        4 => await time.sleep(700),
+        5 => {
+            unsafe {
+                __objc<void>(c"send:makeKeyAndOrderFront:", window(), null)
+            }
+            await time.sleep(300)
+        },
+        _ => {
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+        },
+    }
+    return drawn()
+}
+
+fn main() {
+    ui.run(Pacing {})
+    print("closed")
+}

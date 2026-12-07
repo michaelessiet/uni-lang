@@ -2519,6 +2519,18 @@ accessibility adapter, native views, drag and drop, file dialogs; `uni build --a
 reading it and Japanese input working in the editor. *Tests*: the U3 and U4 suites on Metal in
 macOS CI against Metal goldens; IME and accessibility tests through the platform APIs in-process;
 a manual checklist per release (VoiceOver, input methods, trackpad gestures, multiple displays).
+*Built in part* ([docs/std/ui.md](../std/ui.md), "On macOS" and "Windows"): Vitre's title bar
+(`Window(title_bar: Transparent)` or `Inset(x, y)` placing the traffic lights, and
+`.drags_window()` strips that move and zoom the window as the system says), the system's
+appearance, accent colour, Reduce Motion, Reduce Transparency and Increase Contrast, read and
+followed as they change (`Window(dark_theme:)`), and NSVisualEffectView glass
+(`Window(glass:)`), and cursors (an I-beam over text that can be edited, a pointing hand over
+links, `.cursor()` for the rest, hidden while typing), frames paced by the display link, none
+while the window is hidden, and the menu bar (`Window(menus:)` among the system's application,
+Edit and Window menus, shortcuts as key equivalents). Tests:
+`compiler/tests/programs/ui_window_chrome.uni`, `ui_cursor.uni` and `ui_menu_bar.uni` headless,
+and `compiler/tests/objc/chrome.uni`, `window.uni`, `pacing.uni` and `menus.uni` in an AppKit
+window.
 
 **U8: Vitre, the shell and the chat (Mac, mostly Linux).** The first panels of section 7.3, up to a
 daily-usable chat client.

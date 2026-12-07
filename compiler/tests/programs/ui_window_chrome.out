@@ -1,0 +1,26 @@
+light: false #ffffffff
+dark: true #1c1c1eff
+ok      a window follows the system's appearance
+light: #ff0000ff
+dark: #00ff00ff
+dark, one theme: false #ff0000ff
+forced: false #366ffbff
+ok      a window's own themes, one for each appearance or one for both
+accent #ff8000ff primary #ff8000ff ring #ff8000ff
+selected #ff800026 selection #ff800040
+branded #ff0000ff
+ok      the system's accent colour
+background #ffffff99 surface #f5f5f799
+elevated #ffffffad popover #ffffffad subtle #ececf040
+reduced: #ffffffff
+no glass: #ffffffff
+too much glass: #ffffffff #ececf0ff
+ok      glass shows the desktop through the window's surfaces
+border #6e6e73ff input #6e6e73ff muted #6e6e73ff
+ok      Increase Contrast darkens the borders
+strip: true
+title: true
+button: false
+body: false
+ok      pressing in a strip that drags the window, but not on its button
+6 passed, 0 failed

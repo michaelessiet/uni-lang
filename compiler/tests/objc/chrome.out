@@ -1,0 +1,9 @@
+close at 20.0,16.0
+evenly spaced: true, level: true
+bar as tall as a button and the inset twice: true
+pinned
+light: #ffffffff opaque true
+dark: #1c1c1eff opaque true
+glass: #00000000 opaque false
+driven
+closed

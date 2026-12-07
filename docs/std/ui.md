@@ -81,7 +81,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
@@ -115,6 +115,8 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_key(chord, handler)` | Runs `handler` when `chord` is pressed while focus is inside the view |
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
+| `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
+| `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
@@ -414,9 +416,102 @@ with Metal ([below](#the-backend)). Its view takes the mouse (with Shift, Option
 count), the wheel, the keys with their modifiers, and text from input methods through
 `NSTextInputClient`, which composes in fields, text areas and editors, with the candidate
 window placed at the caret; the clipboard is `NSPasteboard`'s. The program's loop waits for
-AppKit's events, and for the tasks effects started, and draws a frame when something changed.
-Closing the window ends `ui.run`. It goes through [`std apple`](apple.md), which declares the
+AppKit's events, and for the tasks effects started, and draws a frame when something changed;
+while something moves, it draws one at each refresh of the screen the window is on, 60 or 120
+times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
+A window that cannot be seen, covered, minimised or on another space, is not drawn, and its
+animations skip ahead rather than run; it is drawn when it shows again. Closing the window
+ends `ui.run`. It goes through [`std apple`](apple.md), which declares the
 Objective-C classes it needs ([decision 0022](../decisions/0022-objective-c-classes.md)).
+
+## Windows
+
+A window follows the system's appearance: with no `theme`, it paints with `ui.light()` or
+`ui.dark()` as the system is light or dark, and changes when the system does. `theme` gives a
+window a theme of its own for both, and `dark_theme` one for when the system is dark. The light
+and dark themes take the system's accent colour for `Accent`, `Primary`, the focus ring, the
+selected row and the text selection; a window's own theme keeps its colours. With Increase
+Contrast on, borders are drawn in `Muted`. A theme set by a test (`set_theme`) wins over all of
+it.
+
+`title_bar` is how the window's top looks:
+
+- `Standard`, the default, is AppKit's title bar with the title in it.
+- `Transparent` leaves the bar to the view: the content goes up to the top of the window,
+  under the traffic lights, and the title is not shown.
+- `Inset(x:, y:)` does the same and moves the traffic lights to `x` from the left and `y`
+  from the top of a bar as tall as they are with `y` above and below them, as Vitre's title
+  bar has them. In full screen they are where AppKit puts them.
+
+With a title bar of the view's, the view takes every click at the top of the window, and a
+strip marked `.drags_window()` moves the window when pressed where nothing inside it takes the
+press; a double click there zooms or minimises the window, or does nothing, as the system's
+"Double-click a window's title bar" setting says.
+
+```uni
+Window("Notes", title_bar: Inset(x: 16, y: 18), glass: 0.6) {
+    Row(gap: 8, padding: 12) {
+        Spacer()
+        Button("Share", on_click: (mut me) => me.share())
+    }
+        .drags_window()
+    // ...
+}
+```
+
+`glass` makes the window see-through to the blurred desktop behind it
+(`NSVisualEffectView`): the background and `Surface` are `glass` opaque, menus and popovers
+`glass + 0.08`, and `Subtle` is made opaque enough to show on them. With Reduce Transparency
+on, the window is opaque again. Reduce Motion is read from the system too
+([Motion](#motion)). Tests set all of these with `Tester.set_appearance`,
+`set_accent_color`, `set_reduce_transparency`, `set_increase_contrast` and
+`set_reduce_motion`, read the theme in use with `Tester.theme()`, and ask whether a point
+moves the window with `Tester.drags_window(x, y)`.
+
+### The pointer
+
+The pointer takes the shape of what is under it: an I-beam over a text field, text area,
+editor or terminal that is not disabled, a pointing hand over a link in rich text or Markdown,
+and an arrow elsewhere and behind a dialog. `.cursor(shape)` gives a view and what is inside it
+one of the `Cursor` shapes (`Arrow`, `IBeam`, `PointingHand`, `Crosshair`, `OpenHand`,
+`ClosedHand`, `ResizeLeftRight`, `ResizeUpDown`, `NotAllowed`); a view inside with a shape of
+its own keeps it, so a field in a handle still shows the I-beam. While a button is held the
+pointer keeps the shape it was pressed with, and while text is typed it hides until it moves,
+as AppKit's text views do. Tests ask for the shape at a point with `Tester.cursor_at(x, y)`.
+
+### The menu bar
+
+`Window(menus:)` gives the window's menus in the menu bar: a `MenuItem` for each menu, its
+children its items, `Divider()`s and submenus as in any menu. An item's `shortcut` runs it
+wherever the focus is, before the views' own keys, as the system's menus take their key
+equivalents first; a disabled item or one in a disabled menu does not, and its key goes on to
+the view. `checked` and `disabled` follow the view as it is built again.
+
+```uni
+Window("Notes", menus: [
+    MenuItem("File") {
+        MenuItem("New Note", on_click: (mut me) => me.add(), shortcut: "cmd-n")
+        Divider()
+        MenuItem("Export") {
+            MenuItem("PDF", on_click: (mut me) => me.export(Pdf))
+        }
+    },
+    MenuItem("View") {
+        MenuItem("Sidebar", on_click: (mut me) => me.toggle_sidebar(), shortcut: "cmd-s", checked: self.sidebar)
+    },
+]) {
+    // ...
+}
+```
+
+On macOS the program's menus go between the application's menu (About, Hide, Hide Others,
+Show All and Quit, named for the program) and the system's Window menu (Minimize, Zoom, Close
+Window, the windows), with the system's Edit menu after File (Undo, Redo, Cut, Copy, Paste and
+Select All, which press their keys in the view); a menu of the program's titled `Edit` or
+`Window` takes the place of the system's, and one titled `Help` is the Help menu, last.
+Tests choose an item by its menus' titles with `Tester.choose_menu("File > Export > PDF")`,
+which says whether there was one enabled to choose, and read the menus as text with
+`Tester.menu_bar()`.
 
 ## Controls
 
@@ -539,8 +634,8 @@ out keeping the built-in theme's. Vitre's tokens map to `ui`'s: `primary.backgro
 and `Accent`, `accent.background` to the selected row and `Subtle`, `secondary.background` to
 `Surface`, `popover.background` to `Elevated` and, `glass + 0.08` opaque, to the glass of
 layers, `border`, `input.border`, `ring` and `selection` to theirs. `radius` rounds controls and
-`radius.lg` layers and cards. A window takes its theme with `Window(theme:)`, and a test with
-`set_theme`.
+`radius.lg` layers and cards. A window takes its theme with `Window(theme:)` (and
+`dark_theme:` for when the system is dark; [Windows](#windows)), and a test with `set_theme`.
 
 ## Accessibility
 
@@ -587,6 +682,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
+| `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
 | `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |
 | `value_of(...)`, `is_checked(...)`, `focused_label()`, `path_of(...)` | A slider's value, whether a control is checked, the focused element's label, an element's identity |

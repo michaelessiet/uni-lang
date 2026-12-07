@@ -1,0 +1,38 @@
+File
+  New Note  cmd-n
+  ---
+  Export
+    PDF
+    Markdown  shift-cmd-e
+View
+  Sidebar  cmd-s (checked)
+  Locked  cmd-l (disabled)
+Archive (disabled)
+  Everything  cmd-a
+
+ok      the menus as the system shows them
+chose PDF: true
+exported: pdf
+chose a menu: false
+chose what is not there: false
+chose a disabled item: false
+chose in a disabled menu: false
+made: 0
+ok      choosing an item by its menus' titles
+made: 1, exported: md
+made after disabled ones: 1
+sidebar: false
+File
+  New Note  cmd-n
+  ---
+  Export
+    PDF
+    Markdown  shift-cmd-e
+View
+  Sidebar  cmd-s
+  Locked  cmd-l (disabled)
+Archive (disabled)
+  Everything  cmd-a
+
+ok      shortcuts run their items wherever the focus is
+3 passed, 0 failed

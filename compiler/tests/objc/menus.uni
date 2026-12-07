@@ -1,0 +1,160 @@
+// The menu bar on macOS (docs/std/ui.md, "The menu bar"): the program's menus among the system's
+// own, their items chosen there or by their key equivalents, checked and disabled as the view
+// says.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Menus implements ui.Component {
+    made: i64 = 0
+    exported: String = ""
+    sidebar: bool = true
+    step: i64 = 0
+
+    fn view(self): ui.View<Menus> {
+        return Window("Menus", width: 360, height: 220, menus: [
+            MenuItem("File") {
+                MenuItem("New Note", on_click: (mut me) => me.made += 1, shortcut: "cmd-n")
+                Divider()
+                MenuItem("Export") {
+                    MenuItem("PDF", on_click: (mut me) => me.exported = "pdf")
+                }
+            },
+            MenuItem("View") {
+                MenuItem("Sidebar", on_click: (mut me) => me.sidebar = !me.sidebar, checked: self.sidebar)
+                MenuItem("Locked", on_click: (mut me) => me.made += 100, shortcut: "cmd-l", disabled: true)
+            },
+        ]) {
+            Column(padding: 16) {
+                Text("Notes: {self.made}")
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, _: bool) => me.next())
+            }
+        }
+    }
+
+    fn next(mut self) {
+        match self.step {
+            0 => print("menus: {titles(bar())}"),
+            1 => print("made by its key: {self.made}"),
+            2 => print("exported: {self.exported}"),
+            3 => {
+                print("sidebar: {self.sidebar}, checked: {state(item(bar(), "View", 0)) == 1}")
+            },
+            4 => print("locked enabled: {enabled(item(bar(), "View", 1))}, made: {self.made}"),
+            _ => {},
+        }
+        self.step += 1
+    }
+}
+
+fn bar(): *void {
+    unsafe {
+        return __objc<*void>(c"send:mainMenu", apple.NSApplication.sharedApplication().raw())
+    }
+}
+
+fn title(item: *void): String {
+    unsafe {
+        return apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", item)))
+    }
+}
+
+/// The menus after the application's.
+fn titles(menu: *void): String {
+    unsafe {
+        var out: String = ""
+        const n = __objc<i64>(c"send:numberOfItems", menu)
+        for i in 1..n {
+            if i > 1 {
+                out.push(", ")
+            }
+            out.push(title(__objc<*void>(c"send:itemAtIndex:", menu, i)))
+        }
+        return out
+    }
+}
+
+fn submenu(menu: *void, name: str): *void {
+    unsafe {
+        const it = __objc<*void>(c"send:itemWithTitle:", menu, apple.ns_string(name).raw())
+        return __objc<*void>(c"send:submenu", it)
+    }
+}
+
+fn item(menu: *void, name: str, at: i64): *void {
+    unsafe {
+        return __objc<*void>(c"send:itemAtIndex:", submenu(menu, name), at)
+    }
+}
+
+fn state(item: *void): i64 {
+    unsafe {
+        return __objc<i64>(c"send:state", item)
+    }
+}
+
+fn enabled(item: *void): bool {
+    unsafe {
+        return __objc<bool>(c"send:isEnabled", item)
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+fn key(chars: str, code: u16, flags: u64) {
+    unsafe {
+        const n = __objc<i64>(c"send:windowNumber", window())
+        const cls = __objc<*void>(c"class:NSEvent@AppKit")
+        const s = apple.ns_string(chars)
+        const e = __objc<*void>(c"send:keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:", cls, 10 as u64, apple.CGPoint { x: 0, y: 0 }, flags, 0.0, n, null, s.raw(), s.raw(), false, code)
+        __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+    }
+}
+
+/// Chooses an item as a click in the menu bar does.
+fn choose(menu: *void, at: i64) {
+    unsafe {
+        __objc<void>(c"send:performActionForItemAtIndex:", menu, at)
+    }
+}
+
+async fn drive(step: i64): bool {
+    match step {
+        0 => await time.sleep(400),
+        // Command-N, which the File menu takes before the view.
+        1 => {
+            key("n", 45, apple.NS_FLAG_COMMAND)
+            await time.sleep(300)
+        },
+        2 => {
+            choose(submenu(submenu(bar(), "File"), "Export"), 0)
+            await time.sleep(300)
+        },
+        3 => {
+            choose(submenu(bar(), "View"), 0)
+            await time.sleep(300)
+        },
+        // A disabled item's key goes on to the view, which has nothing for it.
+        4 => {
+            key("l", 37, apple.NS_FLAG_COMMAND)
+            await time.sleep(300)
+        },
+        _ => {
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+        },
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Menus {})
+    print("closed")
+}

@@ -11,10 +11,51 @@ struct Host {
     surface: gpu.Surface? = None
     window: apple.NSWindow? = None
     view: apple.NSView? = None
+    /// The blurred desktop behind the window, for its glass.
+    glass: apple.NSView? = None
     title: String = ""
     marked: String = ""
     closed: bool = false
     frame_due: bool = true
+    /// The window's background as AppKit was last told it, and whether it showed the glass.
+    background: Rgba = Rgba { a: -1 }
+    glazed: bool = false
+    /// The system's settings changed: the loop reads them at its next turn, not while AppKit
+    /// tells of it, which may be in the middle of a task or a frame.
+    system_due: bool = false
+    /// Ticks at the screen's refresh while something moves (`CADisplayLink`); before macOS
+    /// 14, which has none, a timer does.
+    link: apple.CADisplayLink? = None
+    /// Whether any of the window can be seen. Hidden, it is not drawn, and nothing ticks.
+    visible: bool = true
+    occlusion_due: bool = false
+    /// The frames presented.
+    drawn: i64 = 0
+    /// What the menu bar's items run, by their tags: `key:` and a chord to press, or the path
+    /// of an item of the program's; and the menus they were built from, as `describe_bar`
+    /// gives them.
+    menu_actions: List<String> = []
+    menu_shown: String = ""
+    menu_built: bool = false
+    menu_target: apple.NSObject? = None
+}
+
+/// The window's content: the glass at the back and the view drawn with Metal over it.
+objc class UniContent: apple.NSView {
+    host: shared mut Host
+
+    /// Where AppKit lets the content have the clicks in a title bar it does not draw: all of
+    /// it, so that it neither moves the window itself nor waits to tell a double click (as
+    /// macOS 27 does) before a click reaches the view. `.drags_window()` moves it instead.
+    @selector("_opaqueRectForWindowMoveWhenInTitlebar")
+    fn content_in_title_bar(self): apple.CGRect {
+        if self.host.rt.title_bar == Standard {
+            return apple.rect(0, 0, 0, 0)
+        }
+        unsafe {
+            return self.object().as_NSView().bounds()
+        }
+    }
 }
 
 /// The view the window shows: it is flipped, so that y grows downward as in the runtime, and
@@ -34,9 +75,25 @@ objc class UniView: apple.NSView, NSTextInputClient {
         return true
     }
 
+    /// The system's appearance changed, light or dark.
+    fn viewDidChangeEffectiveAppearance(self) {
+        self.host.system_due = true
+        wake_window(null, 0, null)
+    }
+
     fn mouseDown(self, event: apple.NSEvent) {
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
+            if self.host.rt.drags_window_at(p.x, p.y) {
+                if const w = self.host.window {
+                    if event.clickCount() == 2 {
+                        title_bar_double_click(w)
+                    } else if event.clickCount() == 1 {
+                        w.performWindowDragWithEvent(event)
+                    }
+                }
+                return
+            }
             const flags = event.modifierFlags()
             self.host.rt.pointer_down(p.x, p.y, shift: (flags & apple.NS_FLAG_SHIFT) != 0, count: event.clickCount(), secondary: (flags & apple.NS_FLAG_CONTROL) != 0, alt: (flags & apple.NS_FLAG_OPTION) != 0)
         }
@@ -61,6 +118,8 @@ objc class UniView: apple.NSView, NSTextInputClient {
 
     fn mouseMoved(self, event: apple.NSEvent) {
         self.moved(event)
+        // Not while dragging: the pointer keeps the shape it was pressed with.
+        show_cursor(self.host)
     }
 
     fn mouseDragged(self, event: apple.NSEvent) {
@@ -102,6 +161,8 @@ objc class UniView: apple.NSView, NSTextInputClient {
                 typing = named.len == 0 || named == "space"
             }
             if typing {
+                // The pointer hides while typing, until it moves.
+                apple.NSCursor.setHiddenUntilMouseMoves(true)
                 if const ctx = self.object().as_NSView().inputContext() {
                     if ctx.handleEvent(event) {
                         changed(self.host)
@@ -196,6 +257,7 @@ objc class UniView: apple.NSView, NSTextInputClient {
             self.host.rt.pointer_up(p.x, p.y)
         }
         changed(self.host)
+        show_cursor(self.host)
     }
 
     fn moved(self, event: apple.NSEvent) {
@@ -225,6 +287,184 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     fn windowDidChangeBackingProperties(self, note: apple.NSObject) {
         sync_size(self.host)
         draw_window(self.host)
+    }
+
+    /// The system's accent colour or its accessibility settings changed.
+    fn systemChanged(self, note: apple.NSObject) {
+        self.host.system_due = true
+        wake_window(null, 0, null)
+    }
+
+    /// The window was covered, minimised or put away, or can be seen again.
+    fn windowDidChangeOcclusionState(self, note: apple.NSObject) {
+        self.host.occlusion_due = true
+        wake_window(null, 0, null)
+    }
+
+    /// The display link's tick: the screen is about to refresh, so the loop draws a frame.
+    @selector("refresh:")
+    fn refresh(self, link: apple.NSObject) {
+        wake_window(null, 0, null)
+    }
+
+    /// The frames presented, for tests in a window to ask.
+    @selector("_uniFramesDrawn")
+    fn frames_drawn(self): i64 {
+        return self.host.drawn
+    }
+}
+
+/// Runs the menu bar's items when they are chosen there or by their key equivalents.
+objc class UniMenuTarget: apple.NSObject {
+    host: shared mut Host
+
+    @selector("chooseItem:")
+    fn choose_item(self, sender: apple.NSObject) {
+        unsafe {
+            const tag = apple.NSMenuItem.from_raw(sender.raw()).tag()
+            if tag < 0 || tag >= self.host.menu_actions.len {
+                return
+            }
+            const action = self.host.menu_actions[tag].copy()
+            if action.starts_with("key:") {
+                self.host.rt.key(action[4..action.len])
+            } else if const n = bar_item_at(self.host.rt.menu_bar, action) {
+                _ = choose_bar_item(mut self.host.rt, n)
+            }
+        }
+        changed(self.host)
+    }
+}
+
+/// Reads the system's appearance and settings into the runtime, and builds the view again and
+/// asks for a frame when one changed, saying whether it did.
+fn read_system(h: shared mut Host): bool {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const dark = apple.text(app.effectiveAppearance().name()).contains("Dark")
+        const ws = apple.NSWorkspace.sharedWorkspace()
+        const motion = ws.accessibilityDisplayShouldReduceMotion()
+        const transparency = ws.accessibilityDisplayShouldReduceTransparency()
+        const contrast = ws.accessibilityDisplayShouldIncreaseContrast()
+        var accent: Rgba? = None
+        if const c = apple.NSColor.controlAccentColor().colorUsingColorSpace(apple.NSColorSpace.sRGBColorSpace()) {
+            accent = Rgba { r: c.redComponent(), g: c.greenComponent(), b: c.blueComponent(), a: 1 }
+        }
+        const rt = h.rt
+        if dark == rt.dark && motion == rt.reduce_motion && transparency == rt.reduce_transparency && contrast == rt.increase_contrast && same_color(accent, rt.accent) {
+            return false
+        }
+        h.rt.dark = dark
+        h.rt.reduce_motion = motion
+        h.rt.reduce_transparency = transparency
+        h.rt.increase_contrast = contrast
+        h.rt.accent = accent
+    }
+    h.rt.rebuild()
+    h.frame_due = true
+    return true
+}
+
+fn same_color(a: Rgba?, b: Rgba?): bool {
+    if const x = a {
+        if const y = b {
+            return x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a
+        }
+        return false
+    }
+    return b == None
+}
+
+/// A double click on a title bar: what the system's setting says, zooming the window unless
+/// it says to minimise it or to do nothing.
+fn title_bar_double_click(w: apple.NSWindow) {
+    unsafe {
+        var action: String = ""
+        if const s = apple.NSUserDefaults.standardUserDefaults().stringForKey(apple.ns_string("AppleActionOnDoubleClick")) {
+            action = apple.text(s)
+        }
+        if action == "None" {
+            return
+        }
+        if action == "Minimize" {
+            if w.isMiniaturizable() {
+                w.miniaturize(None)
+            }
+            return
+        }
+        if w.isZoomable() {
+            w.zoom(None)
+        }
+    }
+}
+
+/// Puts the traffic lights where `Inset` says, as AppKit lays them out again when the window
+/// changes: their bar as tall as they are with the inset above and below them, and the
+/// buttons as far apart as AppKit had them. In full screen they stay where AppKit puts them.
+fn place_traffic_lights(h: shared mut Host) {
+    var x = 0.0
+    var y = 0.0
+    match h.rt.title_bar {
+        Inset(ix, iy) => {
+            x = ix
+            y = iy
+        }
+        _ => {
+            return
+        }
+    }
+    unsafe {
+        const w = h.window ?? return
+        if (w.styleMask() & apple.NS_WINDOW_FULL_SCREEN) != 0 {
+            return
+        }
+        const close = w.standardWindowButton(apple.NS_WINDOW_CLOSE_BUTTON) ?? return
+        const mini = w.standardWindowButton(apple.NS_WINDOW_MINIATURIZE_BUTTON) ?? return
+        const zoom = w.standardWindowButton(apple.NS_WINDOW_ZOOM_BUTTON) ?? return
+        const buttons = close.superview() ?? return
+        const bar = buttons.superview() ?? return
+        const c = close.frame()
+        const m = mini.frame()
+        const step = m.origin.x - c.origin.x
+        const height = c.size.height + 2 * y
+        const top = w.frame().size.height - height
+        const f = bar.frame()
+        if f.size.height == height && f.origin.y == top && c.origin.x == x && c.origin.y == y && m.origin.x == x + step {
+            return
+        }
+        bar.setFrame(apple.rect(f.origin.x, top, f.size.width, height))
+        close.setFrameOrigin(apple.CGPoint { x: x, y: y })
+        mini.setFrameOrigin(apple.CGPoint { x: x + step, y: y })
+        zoom.setFrameOrigin(apple.CGPoint { x: x + 2 * step, y: y })
+        bar.updateTrackingAreas()
+        close.updateTrackingAreas()
+        mini.updateTrackingAreas()
+        zoom.updateTrackingAreas()
+    }
+}
+
+/// Tells AppKit the window's background: clear over the glass, the theme's otherwise, so that
+/// what a resize uncovers before the next frame has the window's colour.
+fn sync_background(h: shared mut Host) {
+    const glazed = h.rt.glass != None && !h.rt.reduce_transparency
+    const bg = h.rt.theme.background
+    if glazed == h.glazed && same_color(bg, h.background) {
+        return
+    }
+    h.glazed = glazed
+    h.background = bg
+    unsafe {
+        const w = h.window ?? return
+        if glazed {
+            w.setOpaque(false)
+            w.setBackgroundColor(apple.NSColor.clearColor())
+        } else {
+            w.setOpaque(bg.a >= 1)
+            w.setBackgroundColor(apple.NSColor.colorWithSRGBRed_green_blue_alpha(bg.r, bg.g, bg.b, bg.a))
+        }
+        if const g = h.glass {
+            g.setHidden(!glazed)
+        }
     }
 }
 
@@ -319,6 +559,28 @@ fn utf16_len(s: str): u64 {
 }
 
 /// Whether the focus is on a text field that takes typing.
+/// Gives the pointer the shape of what is under it.
+fn show_cursor(h: shared mut Host) {
+    if h.rt.pointer_x < 0 {
+        return
+    }
+    const shape = h.rt.cursor_at(h.rt.pointer_x, h.rt.pointer_y)
+    unsafe {
+        const c = match shape {
+            Arrow => apple.NSCursor.arrowCursor()
+            IBeam => apple.NSCursor.ibeam_cursor()
+            PointingHand => apple.NSCursor.pointingHandCursor()
+            Crosshair => apple.NSCursor.crosshairCursor()
+            OpenHand => apple.NSCursor.openHandCursor()
+            ClosedHand => apple.NSCursor.closedHandCursor()
+            ResizeLeftRight => apple.NSCursor.resizeLeftRightCursor()
+            ResizeUpDown => apple.NSCursor.resizeUpDownCursor()
+            NotAllowed => apple.NSCursor.operationNotAllowedCursor()
+        }
+        c.show()
+    }
+}
+
 fn editing(rt: Runtime): bool {
     const f = find(rt.tree, rt.focus) ?? return false
     if f.kind == Editor {
@@ -386,7 +648,8 @@ fn sync_size(h: shared mut Host) {
 
 /// Draws the window as it is now in the layer's next drawable.
 fn draw_window(h: shared mut Host) {
-    h.frame_due = false
+    place_traffic_lights(h)
+    sync_background(h)
     const title = window_title(h.rt)
     if title != h.title {
         unsafe {
@@ -396,6 +659,12 @@ fn draw_window(h: shared mut Host) {
         }
         h.title = title
     }
+    sync_menu_bar(h)
+    // Hidden, the window is drawn when it can be seen again.
+    if !h.visible {
+        return
+    }
+    h.frame_due = false
     const scale = h.rt.texts.scale
     const w = math.ceil(h.rt.width * scale) as i64
     const ht = math.ceil(h.rt.height * scale) as i64
@@ -418,7 +687,7 @@ fn draw_window(h: shared mut Host) {
             Err(e) => eprint("ui: {e.message}"),
         }
     }
-    h.rt.frames += 1
+    h.drawn += 1
 }
 
 fn window_title(rt: Runtime): String {
@@ -438,18 +707,192 @@ fn wake_window(watch: *void, flags: u64, info: *void) {
     }
 }
 
-/// The application's menu: Quit, and Close for the window, with their usual keys.
-fn app_menu(): apple.NSMenu {
-    unsafe {
-        const bar = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
-        const item = apple.NSMenuItem.new()
-        bar.addItem(item)
-        const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
-        _ = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string("Close Window"), apple.selector("performClose:"), apple.ns_string("w"))
-        _ = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string("Quit"), apple.selector("terminate:"), apple.ns_string("q"))
-        item.setSubmenu(menu)
-        return bar
+/// The keys a key equivalent names by a character of AppKit's own.
+const EQUIVALENT_NAMES: [str; 26] = ["enter", "escape", "tab", "backspace", "delete", "space", "up", "down", "left", "right", "home", "end", "pageup", "pagedown", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12"]
+const EQUIVALENT_KEYS: [str; 26] = ["\r", "\u{1b}", "\t", "\u{8}", "\u{f728}", " ", "\u{f700}", "\u{f701}", "\u{f702}", "\u{f703}", "\u{f729}", "\u{f72b}", "\u{f72c}", "\u{f72d}", "\u{f704}", "\u{f705}", "\u{f706}", "\u{f707}", "\u{f708}", "\u{f709}", "\u{f70a}", "\u{f70b}", "\u{f70c}", "\u{f70d}", "\u{f70e}", "\u{f70f}"]
+
+/// A shortcut, `"shift-cmd-e"`, as a menu item's key equivalent and its modifiers.
+fn key_equivalent(chord: str): (String, u64) {
+    if chord.len == 0 {
+        return ("", 0)
     }
+    const c = parse_chord(chord)
+    var mask: u64 = 0
+    if c.ctrl {
+        mask = mask | apple.NS_FLAG_CONTROL
+    }
+    if c.alt {
+        mask = mask | apple.NS_FLAG_OPTION
+    }
+    if c.shift {
+        mask = mask | apple.NS_FLAG_SHIFT
+    }
+    if c.cmd {
+        mask = mask | apple.NS_FLAG_COMMAND
+    }
+    for i, name in EQUIVALENT_NAMES {
+        if c.key == name {
+            return (EQUIVALENT_KEYS[i].copy(), mask)
+        }
+    }
+    return (c.key.copy(), mask)
+}
+
+/// A menu in the menu bar or in another menu, titled.
+fn add_menu(parent: apple.NSMenu, title: str): (apple.NSMenu, apple.NSMenuItem) {
+    unsafe {
+        const item = parent.addItemWithTitle_action_keyEquivalent(apple.ns_string(title), null, apple.ns_string(""))
+        const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(title))
+        item.setSubmenu(menu)
+        return (menu, item)
+    }
+}
+
+/// An item sending `action`, with `chord` as its key equivalent, to the window and the
+/// application.
+fn add_item(menu: apple.NSMenu, title: str, action: str, chord: str): apple.NSMenuItem {
+    unsafe {
+        const (key, mask) = key_equivalent(chord)
+        const item = menu.addItemWithTitle_action_keyEquivalent(apple.ns_string(title), apple.selector(action), apple.ns_string(key))
+        item.setKeyEquivalentModifierMask(mask)
+        return item
+    }
+}
+
+/// An item run by the target: `run` goes in `actions`, at its tag.
+fn add_run(menu: apple.NSMenu, title: str, chord: str, own run: String, target: apple.NSObject, mut actions: List<String>): apple.NSMenuItem {
+    unsafe {
+        const item = add_item(menu, title, "chooseItem:", chord)
+        item.setTarget(target)
+        item.setTag(actions.len)
+        actions.push(run)
+        return item
+    }
+}
+
+/// The program's items, and their menus within them, as they say they are.
+fn add_program_items(menu: apple.NSMenu, items: List<Node>, target: apple.NSObject, mut actions: List<String>) {
+    unsafe {
+        menu.setAutoenablesItems(false)
+        for n in items {
+            if n.kind == Divider {
+                menu.addItem(apple.NSMenuItem.separatorItem())
+                continue
+            }
+            if n.kind != MenuItem {
+                continue
+            }
+            if n.children.len > 0 {
+                const (sub, item) = add_menu(menu, n.text)
+                add_program_items(sub, n.children, target, mut actions)
+                item.setEnabled(!n.style.disabled)
+                continue
+            }
+            const item = add_run(menu, n.text, n.detail, n.path.copy(), target, mut actions)
+            item.setEnabled(!n.style.disabled)
+            if n.style.checked {
+                item.setState(apple.NS_CONTROL_STATE_ON)
+            }
+        }
+    }
+}
+
+/// The Edit menu of the system's applications, its items pressing their keys in the view.
+fn add_edit_menu(bar: apple.NSMenu, target: apple.NSObject, mut actions: List<String>) {
+    unsafe {
+        const (menu, _) = add_menu(bar, "Edit")
+        _ = add_run(menu, "Undo", "cmd-z", "key:cmd-z", target, mut actions)
+        _ = add_run(menu, "Redo", "shift-cmd-z", "key:shift-cmd-z", target, mut actions)
+        menu.addItem(apple.NSMenuItem.separatorItem())
+        _ = add_run(menu, "Cut", "cmd-x", "key:cmd-x", target, mut actions)
+        _ = add_run(menu, "Copy", "cmd-c", "key:cmd-c", target, mut actions)
+        _ = add_run(menu, "Paste", "cmd-v", "key:cmd-v", target, mut actions)
+        _ = add_run(menu, "Select All", "cmd-a", "key:cmd-a", target, mut actions)
+    }
+}
+
+/// The Window menu of the system's applications, to which AppKit adds the windows.
+fn add_window_menu(bar: apple.NSMenu) {
+    unsafe {
+        const (menu, _) = add_menu(bar, "Window")
+        _ = add_item(menu, "Minimize", "performMiniaturize:", "cmd-m")
+        _ = add_item(menu, "Zoom", "performZoom:", "")
+        menu.addItem(apple.NSMenuItem.separatorItem())
+        _ = add_item(menu, "Close Window", "performClose:", "cmd-w")
+        _ = add_item(menu, "Bring All to Front", "arrangeInFront:", "")
+        apple.NSApplication.sharedApplication().setWindowsMenu(menu)
+    }
+}
+
+/// The menu bar: the application's menu, the program's menus (`Window(menus:)`) in their
+/// order, and the Edit and Window menus of the system's applications where the program has
+/// none of its own, Edit after File and Window before Help.
+fn build_menu_bar(h: shared mut Host) {
+    unsafe {
+        const target = h.menu_target ?? return
+        var actions: List<String> = []
+        const app = apple.NSApplication.sharedApplication()
+        const bar = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
+        bar.setAutoenablesItems(false)
+        // The application's menu, which the system titles with the application's name.
+        const name = apple.text(apple.NSProcessInfo.processInfo().processName())
+        const (first, _) = add_menu(bar, name)
+        _ = add_item(first, "About {name}", "orderFrontStandardAboutPanel:", "")
+        first.addItem(apple.NSMenuItem.separatorItem())
+        _ = add_item(first, "Hide {name}", "hide:", "cmd-h")
+        _ = add_item(first, "Hide Others", "hideOtherApplications:", "alt-cmd-h")
+        _ = add_item(first, "Show All", "unhideAllApplications:", "")
+        first.addItem(apple.NSMenuItem.separatorItem())
+        _ = add_item(first, "Quit {name}", "terminate:", "cmd-q")
+        var edit = false
+        var window = false
+        for n in h.rt.menu_bar {
+            edit = edit || n.text == "Edit"
+            window = window || n.text == "Window"
+        }
+        app.setHelpMenu(None)
+        for n in h.rt.menu_bar {
+            if n.kind != MenuItem {
+                continue
+            }
+            if !edit && n.text != "File" {
+                add_edit_menu(bar, target, mut actions)
+                edit = true
+            }
+            if !window && n.text == "Help" {
+                add_window_menu(bar)
+                window = true
+            }
+            const (menu, item) = add_menu(bar, n.text)
+            add_program_items(menu, n.children, target, mut actions)
+            item.setEnabled(!n.style.disabled)
+            if n.text == "Window" {
+                app.setWindowsMenu(menu)
+            } else if n.text == "Help" {
+                app.setHelpMenu(menu)
+            }
+        }
+        if !edit {
+            add_edit_menu(bar, target, mut actions)
+        }
+        if !window {
+            add_window_menu(bar)
+        }
+        app.setMainMenu(bar)
+        h.menu_actions = actions
+    }
+}
+
+/// The menu bar built again when the program's menus changed.
+fn sync_menu_bar(h: shared mut Host) {
+    var shown: String = ""
+    describe_bar(h.rt.menu_bar, 0, mut shown)
+    if shown == h.menu_shown && h.menu_built {
+        return
+    }
+    h.menu_shown = shown
+    h.menu_built = true
+    build_menu_bar(h)
 }
 
 /// Runs a window until it is closed: the runtime given its first build, shown at the size
@@ -462,22 +905,54 @@ fn run_window(own rt: Runtime): Result<void> {
     unsafe {
         const app = apple.NSApplication.sharedApplication()
         _ = app.setActivationPolicy(apple.NS_ACTIVATION_REGULAR)
-        app.setMainMenu(app_menu())
+        h.menu_target = UniMenuTarget.new(host: h).as_NSObject()
+        sync_menu_bar(h)
         app.finishLaunching()
 
-        const style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE | apple.NS_WINDOW_RESIZABLE
-        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(apple.rect(0, 0, h.rt.width, h.rt.height), style, apple.NS_BACKING_BUFFERED, false)
+        _ = read_system(h)
+        const chrome = h.rt.title_bar != Standard
+        var style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE | apple.NS_WINDOW_RESIZABLE
+        if chrome {
+            style = style | apple.NS_WINDOW_FULL_SIZE_CONTENT_VIEW
+        }
+        const bounds = apple.rect(0, 0, h.rt.width, h.rt.height)
+        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false)
         window.setReleasedWhenClosed(false)
         window.setAcceptsMouseMovedEvents(true)
         window.setContentMinSize(apple.CGSize { width: 120, height: 80 })
+        if chrome {
+            window.setTitlebarAppearsTransparent(true)
+            window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)
+        }
+        // The content: the glass at the back, the view drawn with Metal over it.
+        const content = UniContent.new(host: h).as_NSView()
+        content.setFrame(bounds)
+        const sizable = apple.NS_VIEW_WIDTH_SIZABLE | apple.NS_VIEW_HEIGHT_SIZABLE
+        const glass = apple.NSVisualEffectView.alloc().initWithFrame(bounds)
+        glass.setMaterial(apple.NS_MATERIAL_UNDER_WINDOW_BACKGROUND)
+        glass.setBlendingMode(apple.NS_BLENDING_BEHIND_WINDOW)
+        glass.setState(apple.NS_EFFECT_STATE_ACTIVE)
+        glass.as_NSView().setAutoresizingMask(sizable)
+        glass.as_NSView().setHidden(true)
+        content.addSubview(glass.as_NSView())
         const view = UniView.new(host: h)
         const layer = apple.CAMetalLayer.layer()
         // A layer-hosting view: the layer is given before the view wants one.
         view.as_NSView().setLayer(layer.as_CALayer())
         view.as_NSView().setWantsLayer(true)
-        window.setContentView(view.as_NSView())
+        view.as_NSView().setFrame(bounds)
+        view.as_NSView().setAutoresizingMask(sizable)
+        content.addSubview(view.as_NSView())
+        window.setContentView(content)
+        h.glass = glass.as_NSView()
         const delegate = UniWindowDelegate.new(host: h)
         window.setDelegate(delegate.as_NSObject())
+        // The system's settings, as they change.
+        const changed_sel = apple.selector("systemChanged:")
+        const colors = apple.NSNotificationCenter.defaultCenter()
+        colors.addObserver_selector_name_object(delegate.as_NSObject(), changed_sel, apple.ns_string(apple.NS_SYSTEM_COLORS_CHANGED), None)
+        const workspace = apple.NSWorkspace.sharedWorkspace().notificationCenter()
+        workspace.addObserver_selector_name_object(delegate.as_NSObject(), changed_sel, apple.ns_string(apple.NS_ACCESSIBILITY_DISPLAY_OPTIONS_CHANGED), None)
         _ = window.makeFirstResponder(view.as_NSResponder())
         h.surface = h.device.surface(layer)?
         h.window = window.copy()
@@ -487,6 +962,15 @@ fn run_window(own rt: Runtime): Result<void> {
         window.center()
         window.makeKeyAndOrderFront(None)
         app.activateIgnoringOtherApps(true)
+        // Frames while something moves come at the screen's refresh.
+        if view.as_NSView().respondsToSelector(apple.selector("displayLinkWithTarget:selector:")) {
+            const link = view.as_NSView().displayLinkWithTarget_selector(delegate.as_NSObject(), apple.selector("refresh:"))
+            link.setPaused(true)
+            // The default mode alone, which the loop runs: `NSRunLoopCommonModes` is known by
+            // its address, which a string of the same name does not have.
+            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE))
+            h.link = link
+        }
 
         const watch = apple.watch_fd(__objc<i64>(c"loop:fd"), wake_window)
         const mode = apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE)
@@ -498,16 +982,30 @@ fn run_window(own rt: Runtime): Result<void> {
             if watch != null {
                 apple.enable_fd_callbacks(watch)
             }
+            // A build may start tasks, which the next turn runs rather than the wait.
+            var built = false
+            if h.system_due {
+                h.system_due = false
+                built = read_system(h)
+            }
+            const was_hidden = !h.visible
+            if h.occlusion_due {
+                h.occlusion_due = false
+                h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
+            }
             if h.rt.deliver(false) {
                 h.rt.rebuild()
                 h.frame_due = true
+                built = true
             }
             // The clock is the machine's: animations move by the time that passed.
             const now = time.now_ms()
             const dt = (now - last) as f64
             last = now
             if animating(h.rt) {
-                h.rt.advance(math.min(dt, 100.0))
+                // After a stall, animations move on 100 ms, so that the rest is seen; after
+                // time hidden, a second, so that they are over.
+                h.rt.advance(math.min(dt, if was_hidden { 1000.0 } else { 100.0 }))
                 h.frame_due = true
             } else {
                 h.rt.now += dt
@@ -518,6 +1016,7 @@ fn run_window(own rt: Runtime): Result<void> {
                 if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
                     h.rt.rebuild()
                     h.frame_due = true
+                    built = true
                 }
             }
             if h.frame_due {
@@ -525,7 +1024,12 @@ fn run_window(own rt: Runtime): Result<void> {
             }
             // Waits for an event, until the next frame, timer or deadline.
             var wait = next as f64
-            if animating(h.rt) {
+            const moving = animating(h.rt) && h.visible
+            if const link = h.link {
+                if link.isPaused() == moving {
+                    link.setPaused(!moving)
+                }
+            } else if moving {
                 wait = FRAME_MS
             }
             if h.rt.tip.path.len > 0 && !h.rt.tip.shown && !h.rt.tip.hidden {
@@ -533,6 +1037,9 @@ fn run_window(own rt: Runtime): Result<void> {
             }
             if h.rt.pending_keys.len > 0 {
                 wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
+            }
+            if built {
+                wait = 0
             }
             var until = if wait < 0 { apple.NSDate.distantFuture() } else { apple.NSDate.dateWithTimeIntervalSinceNow(math.max(wait, 0.0) / 1000) }
             while const e = app.nextEventMatchingMask_untilDate_inMode_dequeue(apple.NS_EVENT_MASK_ANY, until, mode.copy(), true) {
@@ -548,6 +1055,12 @@ fn run_window(own rt: Runtime): Result<void> {
         if watch != null {
             apple.unwatch_fd(watch)
         }
+        if const link = h.link {
+            link.invalidate()
+        }
+        h.menu_target = None
+        colors.removeObserver(delegate.as_NSObject())
+        workspace.removeObserver(delegate.as_NSObject())
     }
     return
 }
