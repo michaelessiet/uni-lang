@@ -79,7 +79,14 @@ One test by name: `cargo test --release --test examples -- regression_programs`.
 
 The tests keep their own build cache in `compiler/target/uni-test-cache`. Some tests need
 `git`, OpenSSL (for TLS) and `lldb` or `gdb`; CI installs them (see
-[.github/workflows/ci.yml](.github/workflows/ci.yml)), which runs on Linux and macOS.
+[ci/ci.yml](ci/ci.yml)), which runs on Linux and macOS.
+
+### CI runs locally
+
+GitHub runs no tests for this repository. Before opening a pull request, run CI on your own
+machine, `ci/ci.yml` through [`act`](https://github.com/nektos/act) on Linux and the test suite
+natively on macOS, and put the results in the pull request under **Local CI**.
+[ci/README.md](ci/README.md) has the commands and what to report.
 
 ### Sanitizers
 
@@ -157,7 +164,7 @@ keeps a known bug out of a long run; `--with FEATURE` turns a feature on in ever
 When the language gains something, teach `compiler/fuzz/src/gen.rs` to write it. Everything
 it writes must be valid: it tracks each variable's type and whether it is moved or frozen by
 a view, copies owned values unless it moves a variable it will not use again, and guards
-every operation that can trap. CI runs a short fixed range of seeds on Linux.
+every operation that can trap. CI (`ci/ci.yml`) runs a short fixed range of seeds on Linux.
 
 #### The standard library's parsers
 
@@ -193,8 +200,8 @@ and a `.txt` with what went wrong.
 When one is fixed, add its input (or a smaller one) to `compiler/fuzz/corpus/TARGET/` as
 `regress-WHAT`, and a test in `compiler/tests/programs/` where it fits, such as
 `std_untrusted_input.uni`. CI replays the whole corpus and then fuzzes for a minute on Linux;
-`.github/workflows/fuzz-nightly.yml` runs both fuzzers for half an hour each night and keeps
-what they find as an artifact. A new parser gets a target here and a few valid inputs as seeds.
+`ci/fuzz-nightly.yml` runs both fuzzers for half an hour each and keeps what they find as an
+artifact (run it with `act` when a change touches the fuzzers or a parser). A new parser gets a target here and a few valid inputs as seeds.
 
 ### Editor tooling
 
@@ -215,7 +222,7 @@ accept each and tree-sitter parse it without an error. Build the compiler and `c
 first.
 
 The others (Shiki, CodeMirror, Monaco, Ace, highlight.js, Prism, Rouge, Sublime, Kate,
-Emacs) are in `ci.yml`. A test whose tool is missing is skipped. When the language gains
+Emacs) are in `ci/ci.yml`. A test whose tool is missing is skipped. When the language gains
 syntax, change `editors/tree-sitter-uni/grammar.js` and `editors/textmate/uni.tmLanguage.json`
 first; most of the others follow one of them.
 
@@ -391,8 +398,9 @@ A reload compiles only the functions that changed
 
 The body, wrapped at about 72 columns, says what was wrong or missing and what the change
 does, with numbers where they matter. Keep one change per commit, with its tests and
-documents. Run `cargo test --release` and `uni fmt --check` on the files you touched before
-opening a pull request.
+documents. Before opening a pull request, run CI locally ([ci/README.md](ci/README.md)) and
+`uni fmt --check` on the files you touched, and give the results under **Local CI** in its
+description.
 
 ## Where to start
 

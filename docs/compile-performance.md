@@ -268,7 +268,7 @@ library module's members once rather than for each use.
 ## The guard in CI
 
 [`bench/compile/ci_guard.py`](../bench/compile/ci_guard.py) runs in the Linux job of
-[CI](../.github/workflows/ci.yml) after the tests. It times, best of three, a debug build of
+[CI](../ci/ci.yml) after the tests. It times, best of three, a debug build of
 `lines1k` (the baseline: mostly the C compiler, so it says how fast the runner is), `uni check`
 of `lines10k` and `lines50k`, and a debug build of `lines50k` with the time of its front end,
 and fails when a ratio goes over its limit:

@@ -1,5 +1,8 @@
 name: CI
 
+# Run locally before every pull request, not by GitHub (ci/README.md): this file is kept out of
+# .github/workflows/ so that GitHub does not run it, and `act pull_request -W ci/ci.yml` runs it
+# in Docker as a runner would.
 on:
   push:
     branches: [main]
