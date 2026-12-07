@@ -4,6 +4,9 @@ name: Fuzzing (nightly)
 # the compiler, and mutated input through the standard library's parsers. Each night starts
 # from new seeds. What they find is kept as an artifact: the failing program or input and a
 # report, to reduce and add as a test.
+#
+# Run locally, not by GitHub (ci/README.md):
+#   act workflow_dispatch -W ci/fuzz-nightly.yml --input minutes=30
 on:
   schedule:
     - cron: "17 3 * * *"

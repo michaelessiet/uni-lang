@@ -1,6 +1,6 @@
 //! Database modules against real servers. Each database has its own test, which runs only when
 //! the environment names a server and otherwise says it was skipped. CI starts the servers in
-//! the Linux job (.github/workflows/ci.yml). The programs are in `compiler/tests/databases/`.
+//! the Linux job of `ci/ci.yml`. The programs are in `compiler/tests/databases/`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
