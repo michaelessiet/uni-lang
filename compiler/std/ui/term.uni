@@ -1,0 +1,1722 @@
+//! A terminal (docs/proposals/ui.md, section 6.2): `Terminal` reads the bytes a program writes
+//! to a terminal, as a VT500-series terminal does, and keeps the screen they draw. Experimental:
+//! write `@experimental import ui.term`.
+//!
+//! The parser is the state machine of DEC's VT500 parser (the one `vte` implements), written
+//! from its description: control characters, escape sequences, CSI sequences with their
+//! parameters (and `:` subparameters), OSC strings ended by BEL or ST, DCS, SOS, PM and APC
+//! strings (read and dropped), and UTF-8 split anywhere across `feed`s. The screen is a grid of
+//! cells, each with a character, its width, two colours, attributes and a hyperlink; lines that
+//! scroll off the top go to the scrollback, up to a limit. It keeps the alternate screen, a
+//! scroll region, tab stops, the DEC line-drawing characters, insert mode, origin mode,
+//! autowrap, and the modes a program sets for keys, pastes and the mouse.
+//!
+//! There is no PTY here and no `ui`: whatever runs the program feeds its output in, sends it
+//! what `encode_key`, `paste` and `take_reply` give, and draws the screen (the `ui.Terminal`
+//! element does).
+@experimental import unicode
+import encoding
+
+// ---- Cells and lines.
+
+/// A cell's colour when it has none of its own: the theme's text, or its background.
+pub const DEFAULT: i64 = -1
+
+/// Where RGB colours start: below are the 256 colours of the palette.
+const RGB: i64 = 16777216
+
+/// The attributes of a cell, as bits of `Cell.flags`.
+pub const BOLD: i64 = 1
+pub const DIM: i64 = 2
+pub const ITALIC: i64 = 4
+pub const UNDERLINE: i64 = 8
+pub const BLINK: i64 = 16
+pub const INVERSE: i64 = 32
+pub const HIDDEN: i64 = 64
+pub const STRIKE: i64 = 128
+
+/// An RGB colour, for `Cell.fg` and `Cell.bg`.
+pub fn rgb(r: i64, g: i64, b: i64): i64 {
+    return RGB | ((r & 255) << 16) | ((g & 255) << 8) | (b & 255)
+}
+
+/// The red, green and blue of a cell's colour, as `0x366ffb`: an RGB colour's own, a palette
+/// colour's from `palette`; `None` for `DEFAULT`.
+pub fn color_value(c: i64): i64? {
+    if c < 0 {
+        return None
+    }
+    if c >= RGB {
+        return c & 16777215
+    }
+    return palette(c)
+}
+
+/// The first 16 colours: black, red, green, yellow, blue, magenta, cyan and white, then their
+/// bright forms.
+const BASE: [i64; 16] = [0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666, 0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff]
+
+/// Colour `index` of the 256-colour palette, as `0x366ffb`: the 16 base colours, then a 6×6×6
+/// cube, then 24 greys.
+pub fn palette(index: i64): i64 {
+    if index < 16 {
+        return BASE[math_clamp(index, 0, 15)]
+    }
+    if index < 232 {
+        const i = index - 16
+        return (cube(i / 36) << 16) | (cube(i / 6 % 6) << 8) | cube(i % 6)
+    }
+    const v = 8 + (math_clamp(index, 232, 255) - 232) * 10
+    return (v << 16) | (v << 8) | v
+}
+
+fn without(flags: i64, bits: i64): i64 {
+    return flags & (255 - bits)
+}
+
+fn cube(k: i64): i64 {
+    return if k == 0 { 0 } else { 55 + k * 40 }
+}
+
+fn math_clamp(v: i64, low: i64, high: i64): i64 {
+    if v < low {
+        return low
+    }
+    if v > high {
+        return high
+    }
+    return v
+}
+
+/// A place on the screen, and what is in it.
+pub struct Cell {
+    /// Its character; a space when it is blank.
+    pub ch: char = ' '
+    /// How many columns its character takes: 1, or 2 for a wide one, whose second column is a
+    /// cell of width 0.
+    pub width: i64 = 1
+    pub fg: i64 = DEFAULT
+    pub bg: i64 = DEFAULT
+    /// `BOLD`, `ITALIC` and the rest, as bits.
+    pub flags: i64 = 0
+    /// Its hyperlink (OSC 8), as an index into `Terminal.links`, or -1.
+    pub link: i64 = -1
+}
+
+/// A row of cells. `wrapped` is true when its text went on to the next line because it reached
+/// the edge, rather than at a line break.
+pub struct Line {
+    pub cells: List<Cell> = []
+    pub wrapped: bool = false
+
+    /// Its text, without the spaces at its end.
+    pub fn text(self): String {
+        var out: String = ""
+        var keep = 0
+        for c in self.cells {
+            if c.width == 0 {
+                continue
+            }
+            out.push_char(c.ch)
+            if c.ch != ' ' {
+                keep = out.len
+            }
+        }
+        return out[0..keep].copy()
+    }
+}
+
+fn blank_line(cols: i64, bg: i64): Line {
+    return Line { cells: List<Cell>.filled(Cell { bg: bg }, cols) }
+}
+
+/// Where the next character goes, and the attributes it gets. `pending` is set when a
+/// character went into the last column: the next one goes on the next line.
+pub struct Cursor {
+    pub row: i64 = 0
+    pub col: i64 = 0
+    pub pending: bool = false
+    /// The colours, attributes and hyperlink of what is printed next.
+    pub pen: Cell = Cell {}
+    /// Whether G1, rather than G0, is in use (SO and SI), and whether each draws lines.
+    shifted: bool = false
+    g0_lines: bool = false
+    g1_lines: bool = false
+    origin: bool = false
+}
+
+/// The modes a program sets. `mouse` is the mouse reporting mode asked for: 0 for none, or
+/// 1000 (clicks), 1002 (and drags) or 1003 (and moves).
+pub struct Modes {
+    pub autowrap: bool = true
+    pub insert: bool = false
+    /// Line feed also returns to the first column (LNM).
+    pub newline: bool = false
+    /// The arrows send `ESC O` rather than `ESC [` (DECCKM).
+    pub app_cursor: bool = false
+    pub app_keypad: bool = false
+    pub cursor_visible: bool = true
+    pub bracketed_paste: bool = false
+    pub mouse: i64 = 0
+    pub mouse_sgr: bool = false
+    pub focus_events: bool = false
+}
+
+// ---- The parser's states.
+
+const GROUND: i64 = 0
+const ESCAPE: i64 = 1
+const ESCAPE_INTERMEDIATE: i64 = 2
+const CSI_ENTRY: i64 = 3
+const CSI_PARAM: i64 = 4
+const CSI_INTERMEDIATE: i64 = 5
+const CSI_IGNORE: i64 = 6
+const OSC_STRING: i64 = 7
+const DCS_ENTRY: i64 = 8
+const DCS_PARAM: i64 = 9
+const DCS_INTERMEDIATE: i64 = 10
+const DCS_PASSTHROUGH: i64 = 11
+const DCS_IGNORE: i64 = 12
+const STRING_IGNORE: i64 = 13
+
+/// How many parameters a sequence keeps, and how long an OSC string may be.
+const MAX_PARAMS: i64 = 32
+const MAX_OSC: i64 = 1048576
+
+/// A terminal: its screen and scrollback, its cursor and modes, and the parser's state between
+/// `feed`s.
+pub struct Terminal {
+    pub rows: i64 = 24
+    pub cols: i64 = 80
+    /// The screen, `rows` lines of `cols` cells.
+    pub screen: List<Line> = []
+    pub cursor: Cursor = Cursor {}
+    pub modes: Modes = Modes {}
+    /// The title a program set (OSC 0 and 2).
+    pub title: String = ""
+    /// The hyperlinks of cells (OSC 8), each once.
+    pub links: List<String> = []
+    /// The cursor's shape a program asked for (DECSCUSR): 0 or 1 a blinking block, 2 a block,
+    /// 3 and 4 an underline, 5 and 6 a bar.
+    pub cursor_style: i64 = 0
+    /// Text a program put on the clipboard (OSC 52), until it is taken.
+    pub clipboard: String? = None
+    /// How many lines the scrollback keeps.
+    pub scrollback_limit: i64 = 10000
+    /// Whether the alternate screen is shown.
+    pub alternate: bool = false
+    /// The scrollback as a ring: `history_start` is where its oldest line is once it is full.
+    history: List<Line> = []
+    history_start: i64 = 0
+    /// The main screen and its cursor while the alternate one is shown.
+    saved_screen: List<Line> = []
+    saved_alt_cursor: Cursor = Cursor {}
+    /// The cursor saved by DECSC.
+    saved: Cursor = Cursor {}
+    /// The scroll region, first and last rows.
+    top: i64 = 0
+    bottom: i64 = 23
+    tabs: List<bool> = []
+    /// What to send back to the program (answers to DSR and DA).
+    reply: String = ""
+    /// The last character printed, for REP.
+    last: char = ' '
+    // The parser.
+    state: i64 = GROUND
+    params: List<i64> = []
+    /// Whether each parameter followed a `:` (a subparameter of the one before).
+    sub: List<bool> = []
+    param: i64 = -1
+    colon: bool = false
+    marker: u8 = 0
+    intermediates: String = ""
+    osc: List<u8> = []
+    after_separator: bool = false
+    utf8: List<u8> = []
+    utf8_need: i64 = 0
+
+    /// Bytes a program wrote, read and drawn on the screen.
+    pub fn feed(mut self, bytes: [u8]) {
+        self.ensure()
+        for b in bytes {
+            self.advance(b)
+        }
+    }
+
+    /// Text a program wrote, as `feed` reads it.
+    pub fn feed_str(mut self, s: str) {
+        self.ensure()
+        for i in 0..s.len {
+            self.advance(s[i])
+        }
+    }
+
+    /// Gives the screen `rows` lines of `cols` columns. Lines are cut or filled at their ends,
+    /// not wrapped again; when the screen gets shorter, lines above the cursor go to the
+    /// scrollback, and when it gets taller they come back from it.
+    pub fn resize(mut self, rows: i64, cols: i64) {
+        self.ensure()
+        const r = if rows < 1 { 1 } else { rows }
+        const c = if cols < 1 { 1 } else { cols }
+        if r == self.rows && c == self.cols {
+            return
+        }
+        for k in 0..self.screen.len {
+            fit(mut self.screen[k], c)
+        }
+        for k in 0..self.saved_screen.len {
+            fit(mut self.saved_screen[k], c)
+        }
+        for k in 0..self.history.len {
+            fit(mut self.history[k], c)
+        }
+        // Shorter: the lines above the cursor go first, then those below it.
+        while self.screen.len > r {
+            if self.cursor.row >= r {
+                const gone = self.screen.remove(0)
+                if !self.alternate {
+                    self.keep(gone)
+                }
+                self.cursor.row -= 1
+            } else {
+                _ = self.screen.pop()
+            }
+        }
+        // Taller: lines come back from the scrollback, above, while there are any.
+        while self.screen.len < r {
+            if !self.alternate && self.history.len > 0 {
+                const back = self.take_last_history()
+                self.screen.insert(0, back)
+                self.cursor.row += 1
+            } else {
+                self.screen.push(blank_line(c, DEFAULT))
+            }
+        }
+        while self.saved_screen.len > r {
+            _ = self.saved_screen.pop()
+        }
+        while self.saved_screen.len > 0 && self.saved_screen.len < r {
+            self.saved_screen.push(blank_line(c, DEFAULT))
+        }
+        var tabs = List<bool>.filled(false, c)
+        for k in 0..c {
+            tabs[k] = if k < self.tabs.len { self.tabs[k] } else { k % 8 == 0 }
+        }
+        self.tabs = tabs
+        self.rows = r
+        self.cols = c
+        self.top = 0
+        self.bottom = r - 1
+        self.cursor.row = math_clamp(self.cursor.row, 0, r - 1)
+        self.cursor.col = math_clamp(self.cursor.col, 0, c - 1)
+        self.cursor.pending = false
+        self.saved.row = math_clamp(self.saved.row, 0, r - 1)
+        self.saved.col = math_clamp(self.saved.col, 0, c - 1)
+    }
+
+    /// The screen's text, a line each, without the spaces at their ends.
+    pub fn text(self): String {
+        var out: String = ""
+        for k, line in self.screen {
+            if k > 0 {
+                out.push("\n")
+            }
+            out.push(line.text())
+        }
+        return out
+    }
+
+    /// How many lines there are in the scrollback.
+    pub fn history_len(self): i64 {
+        return self.history.len
+    }
+
+    /// Line `k` of the scrollback and the screen together: the scrollback's oldest is 0, and
+    /// the screen's first is `history_len()`.
+    pub fn line(self, k: i64): &Line {
+        if k < self.history.len {
+            return self.history[(self.history_start + k) % self.history.len]
+        }
+        return self.screen[k - self.history.len]
+    }
+
+    /// What the terminal answers the program (DSR and DA), to send to it; empty when there is
+    /// nothing.
+    pub fn take_reply(mut self): String {
+        const out = self.reply.copy()
+        self.reply = ""
+        return out
+    }
+
+    /// What the keys of a chord (`"enter"`, `"ctrl-c"`, `"up"`, `"alt-b"`, `"f5"`) send to the
+    /// program, in the modes it set; `None` for a chord that sends nothing. Text typed is sent
+    /// as it is.
+    pub fn encode_key(self, chord: str): String? {
+        return encode(chord, self.modes)
+    }
+
+    /// Text pasted, as it is sent to the program: between the bracketed paste marks when the
+    /// program asked for them, with line breaks as carriage returns.
+    pub fn paste(self, s: str): String {
+        var body = s.replace("\r\n", "\r").replace("\n", "\r")
+        if !self.modes.bracketed_paste {
+            return body
+        }
+        body = body.replace("\u{1b}[201~", "")
+        return "\u{1b}[200~{body}\u{1b}[201~"
+    }
+
+    /// Back to how it started, keeping its size and scrollback (RIS).
+    pub fn reset(mut self) {
+        self.ensure()
+        if self.alternate {
+            self.leave_alternate(false)
+        }
+        self.cursor = Cursor {}
+        self.saved = Cursor {}
+        self.modes = Modes {}
+        self.top = 0
+        self.bottom = self.rows - 1
+        self.title = ""
+        self.cursor_style = 0
+        for k in 0..self.cols {
+            self.tabs[k] = k % 8 == 0
+        }
+        for k in 0..self.rows {
+            self.screen[k] = blank_line(self.cols, DEFAULT)
+        }
+        self.state = GROUND
+    }
+
+    // ---- The parser.
+
+    /// Sets up the screen of a terminal made with a struct literal.
+    fn ensure(mut self) {
+        if self.screen.len == self.rows && self.tabs.len == self.cols {
+            return
+        }
+        self.rows = if self.rows < 1 { 1 } else { self.rows }
+        self.cols = if self.cols < 1 { 1 } else { self.cols }
+        while self.screen.len < self.rows {
+            self.screen.push(blank_line(self.cols, DEFAULT))
+        }
+        self.tabs = List<bool>.filled(false, self.cols)
+        for k in 0..self.cols {
+            self.tabs[k] = k % 8 == 0
+        }
+        self.top = 0
+        self.bottom = self.rows - 1
+    }
+
+    fn advance(mut self, b: u8) {
+        // Anywhere: CAN and SUB end a sequence, and ESC starts one.
+        if b == 24 || b == 26 {
+            if self.state == OSC_STRING {
+                self.osc.clear()
+            }
+            self.state = GROUND
+            return
+        }
+        if b == 27 {
+            if self.state == OSC_STRING {
+                self.end_osc()
+            }
+            self.enter(ESCAPE)
+            return
+        }
+        const s = self.state
+        if s == GROUND {
+            self.ground(b)
+        } else if s == ESCAPE {
+            self.escape(b)
+        } else if s == ESCAPE_INTERMEDIATE {
+            if b < 32 {
+                self.execute(b)
+            } else if b < 48 {
+                self.intermediates.push_char(b as char)
+            } else if b < 127 {
+                self.esc_dispatch(b)
+                self.state = GROUND
+            }
+        } else if s == CSI_ENTRY || s == CSI_PARAM {
+            if b < 32 {
+                self.execute(b)
+            } else if b >= 48 && b <= 57 {
+                self.digit(b)
+                self.state = CSI_PARAM
+            } else if b == 58 || b == 59 {
+                self.separator(b == 58)
+                self.state = CSI_PARAM
+            } else if b >= 60 && b <= 63 {
+                if s == CSI_ENTRY {
+                    self.marker = b
+                    self.state = CSI_PARAM
+                } else {
+                    self.state = CSI_IGNORE
+                }
+            } else if b < 48 {
+                self.intermediates.push_char(b as char)
+                self.state = CSI_INTERMEDIATE
+            } else if b < 127 {
+                self.finish_param()
+                self.csi_dispatch(b)
+                self.state = GROUND
+            }
+        } else if s == CSI_INTERMEDIATE {
+            if b < 32 {
+                self.execute(b)
+            } else if b < 48 {
+                self.intermediates.push_char(b as char)
+            } else if b < 64 {
+                self.state = CSI_IGNORE
+            } else if b < 127 {
+                self.finish_param()
+                self.csi_dispatch(b)
+                self.state = GROUND
+            }
+        } else if s == CSI_IGNORE {
+            if b < 32 {
+                self.execute(b)
+            } else if b >= 64 && b < 127 {
+                self.state = GROUND
+            }
+        } else if s == OSC_STRING {
+            if b == 7 {
+                self.end_osc()
+                self.state = GROUND
+            } else if b >= 32 && self.osc.len < MAX_OSC {
+                self.osc.push(b)
+            }
+        } else if s == DCS_ENTRY || s == DCS_PARAM || s == DCS_INTERMEDIATE {
+            if b < 32 {
+                return
+            } else if b >= 64 && b < 127 {
+                self.state = DCS_PASSTHROUGH
+            } else if b == 58 || (s == DCS_INTERMEDIATE && b >= 48 && b < 64) {
+                self.state = DCS_IGNORE
+            } else if b < 48 {
+                self.state = DCS_INTERMEDIATE
+            } else {
+                self.state = DCS_PARAM
+            }
+        }
+        // DCS_PASSTHROUGH, DCS_IGNORE and STRING_IGNORE drop what they read until ST.
+    }
+
+    fn enter(mut self, state: i64) {
+        self.state = state
+        self.params.clear()
+        self.sub.clear()
+        self.param = -1
+        self.colon = false
+        self.after_separator = false
+        self.marker = 0
+        self.intermediates = ""
+        self.utf8.clear()
+        self.utf8_need = 0
+    }
+
+    fn digit(mut self, b: u8) {
+        const d = (b - 48) as i64
+        self.param = if self.param < 0 { d } else { math_clamp(self.param * 10 + d, 0, 65535) }
+    }
+
+    /// A `;` or `:` ends the parameter before it, which is -1 when it was left out.
+    fn separator(mut self, colon: bool) {
+        self.push_param()
+        self.colon = colon
+        self.after_separator = true
+    }
+
+    fn push_param(mut self) {
+        if self.params.len < MAX_PARAMS {
+            self.params.push(self.param)
+            self.sub.push(self.colon)
+        }
+        self.param = -1
+        self.colon = false
+    }
+
+    /// Ends the last parameter, at the end of a sequence: none when there were none.
+    fn finish_param(mut self) {
+        if self.param >= 0 || self.after_separator {
+            self.push_param()
+        }
+        self.after_separator = false
+    }
+
+    /// Parameter `k`, or `default` when it was left out or is 0.
+    fn arg(self, k: i64, default: i64): i64 {
+        if k >= self.params.len || self.params[k] <= 0 {
+            return default
+        }
+        return self.params[k]
+    }
+
+    fn ground(mut self, b: u8) {
+        if self.utf8_need > 0 {
+            if (b & 192) == 128 {
+                self.utf8.push(b)
+                if self.utf8.len == self.utf8_need {
+                    const s = String.from_utf8_lossy(self.utf8)
+                    self.utf8.clear()
+                    self.utf8_need = 0
+                    for c in s.chars() {
+                        self.print(c)
+                    }
+                }
+                return
+            }
+            // A sequence cut short.
+            self.utf8.clear()
+            self.utf8_need = 0
+            self.print('\u{fffd}')
+        }
+        if b < 32 || b == 127 {
+            self.execute(b)
+        } else if b < 128 {
+            self.print(b as char)
+        } else if b >= 194 && b <= 244 {
+            self.utf8.push(b)
+            self.utf8_need = if b < 224 { 2 } else if b < 240 { 3 } else { 4 }
+        } else {
+            self.print('\u{fffd}')
+        }
+    }
+
+    fn escape(mut self, b: u8) {
+        if b < 32 {
+            self.execute(b)
+        } else if b < 48 {
+            self.intermediates.push_char(b as char)
+            self.state = ESCAPE_INTERMEDIATE
+        } else if b == 91 {
+            self.enter(CSI_ENTRY)
+        } else if b == 93 {
+            self.enter(OSC_STRING)
+            self.osc.clear()
+        } else if b == 80 {
+            self.enter(DCS_ENTRY)
+        } else if b == 88 || b == 94 || b == 95 {
+            self.state = STRING_IGNORE
+        } else if b < 127 {
+            self.esc_dispatch(b)
+            self.state = GROUND
+        }
+    }
+
+    /// A control character.
+    fn execute(mut self, b: u8) {
+        if b == 8 {
+            if self.cursor.col > 0 {
+                self.cursor.col -= 1
+            }
+            self.cursor.pending = false
+        } else if b == 9 {
+            self.tab(1)
+        } else if b == 10 || b == 11 || b == 12 {
+            self.index()
+            if self.modes.newline {
+                self.cursor.col = 0
+            }
+        } else if b == 13 {
+            self.cursor.col = 0
+            self.cursor.pending = false
+        } else if b == 14 {
+            self.cursor.shifted = true
+        } else if b == 15 {
+            self.cursor.shifted = false
+        }
+    }
+
+    fn esc_dispatch(mut self, b: u8) {
+        const inter = self.intermediates.copy()
+        if inter == "(" || inter == ")" {
+            const lines = b == 48
+            if inter == "(" {
+                self.cursor.g0_lines = lines
+            } else {
+                self.cursor.g1_lines = lines
+            }
+            return
+        }
+        if inter == "#" {
+            if b == 56 {
+                // DECALN: the screen full of Es.
+                for k in 0..self.rows {
+                    self.screen[k] = Line { cells: List<Cell>.filled(Cell { ch: 'E' }, self.cols) }
+                }
+                self.top = 0
+                self.bottom = self.rows - 1
+                self.go(0, 0)
+            }
+            return
+        }
+        if inter.len > 0 {
+            return
+        }
+        if b == 55 {
+            self.saved = self.cursor
+        } else if b == 56 {
+            self.restore_cursor()
+        } else if b == 68 {
+            self.index()
+        } else if b == 69 {
+            self.index()
+            self.cursor.col = 0
+        } else if b == 72 {
+            self.tabs[self.cursor.col] = true
+        } else if b == 77 {
+            self.reverse_index()
+        } else if b == 99 {
+            self.reset()
+        } else if b == 61 {
+            self.modes.app_keypad = true
+        } else if b == 62 {
+            self.modes.app_keypad = false
+        }
+    }
+
+    fn end_osc(mut self) {
+        const s = String.from_utf8_lossy(self.osc)
+        self.osc.clear()
+        const semi = s.find(";") ?? return
+        const code = s[0..semi]
+        const rest = s[semi + 1..s.len]
+        if code == "0" || code == "2" {
+            self.title = rest.copy()
+        } else if code == "8" {
+            // `8;params;uri`: an empty URI ends the link.
+            const at = rest.find(";") ?? return
+            const uri = rest[at + 1..rest.len]
+            if uri.len == 0 {
+                self.cursor.pen.link = -1
+                return
+            }
+            var index = -1
+            for k, l in self.links {
+                if l == uri {
+                    index = k
+                }
+            }
+            if index < 0 {
+                self.links.push(uri.copy())
+                index = self.links.len - 1
+            }
+            self.cursor.pen.link = index
+        } else if code == "52" {
+            // `52;c;base64`: text for the clipboard; a `?` asks for it, which is not answered.
+            const at = rest.find(";") ?? return
+            const data = rest[at + 1..rest.len]
+            if data == "?" {
+                return
+            }
+            if const bytes = encoding.base64_decode(data).ok() {
+                self.clipboard = String.from_utf8_lossy(bytes)
+            }
+        }
+    }
+
+    fn csi_dispatch(mut self, b: u8) {
+        const private = self.marker
+        const inter = self.intermediates.copy()
+        if private == 63 {
+            if b == 104 || b == 108 {
+                for k in 0..self.params.len {
+                    self.dec_mode(self.params[k], b == 104)
+                }
+            }
+            return
+        }
+        if private == 62 {
+            if b == 99 {
+                self.reply.push("\u{1b}[>0;0;0c")
+            }
+            return
+        }
+        if private != 0 {
+            return
+        }
+        if inter == " " {
+            if b == 113 {
+                self.cursor_style = self.arg(0, 0)
+            }
+            return
+        }
+        if inter == "!" {
+            if b == 112 {
+                self.soft_reset()
+            }
+            return
+        }
+        if inter.len > 0 {
+            return
+        }
+        const n = self.arg(0, 1)
+        const c = self.cursor
+        if b == 64 {
+            self.insert_blanks(n)
+        } else if b == 65 {
+            self.go(math_clamp(c.row - n, self.upper(), self.rows - 1), c.col)
+        } else if b == 66 || b == 101 {
+            self.go(math_clamp(c.row + n, 0, self.lower()), c.col)
+        } else if b == 67 || b == 97 {
+            self.go(c.row, c.col + n)
+        } else if b == 68 {
+            self.go(c.row, c.col - n)
+        } else if b == 69 {
+            self.go(math_clamp(c.row + n, 0, self.lower()), 0)
+        } else if b == 70 {
+            self.go(math_clamp(c.row - n, self.upper(), self.rows - 1), 0)
+        } else if b == 71 || b == 96 {
+            self.go(c.row, n - 1)
+        } else if b == 72 || b == 102 {
+            self.go_origin(self.arg(0, 1) - 1, self.arg(1, 1) - 1)
+        } else if b == 73 {
+            self.tab(n)
+        } else if b == 74 {
+            self.erase_display(self.arg(0, 0))
+        } else if b == 75 {
+            self.erase_line(self.arg(0, 0))
+        } else if b == 76 {
+            self.insert_lines(n)
+        } else if b == 77 {
+            self.delete_lines(n)
+        } else if b == 80 {
+            self.delete_chars(n)
+        } else if b == 83 {
+            self.scroll_up(self.top, self.bottom, n)
+        } else if b == 84 {
+            self.scroll_down(self.top, self.bottom, n)
+        } else if b == 88 {
+            self.erase_chars(n)
+        } else if b == 90 {
+            self.back_tab(n)
+        } else if b == 98 {
+            for _ in 0..math_clamp(n, 0, 65535) {
+                self.print(self.last)
+            }
+        } else if b == 99 {
+            if self.arg(0, 0) == 0 {
+                self.reply.push("\u{1b}[?62;22c")
+            }
+        } else if b == 100 {
+            self.go_origin(n - 1, c.col)
+        } else if b == 103 {
+            const how = self.arg(0, 0)
+            if how == 0 {
+                self.tabs[c.col] = false
+            } else if how == 3 {
+                for k in 0..self.cols {
+                    self.tabs[k] = false
+                }
+            }
+        } else if b == 104 || b == 108 {
+            for k in 0..self.params.len {
+                const m = self.params[k]
+                if m == 4 {
+                    self.modes.insert = b == 104
+                } else if m == 20 {
+                    self.modes.newline = b == 104
+                }
+            }
+        } else if b == 109 {
+            self.sgr()
+        } else if b == 110 {
+            const what = self.arg(0, 0)
+            if what == 5 {
+                self.reply.push("\u{1b}[0n")
+            } else if what == 6 {
+                const row = if c.origin { c.row - self.top } else { c.row }
+                self.reply.push("\u{1b}[{row + 1};{c.col + 1}R")
+            }
+        } else if b == 114 {
+            const top = self.arg(0, 1) - 1
+            const bottom = math_clamp(self.arg(1, self.rows), 1, self.rows) - 1
+            if top < bottom {
+                self.top = top
+                self.bottom = bottom
+                self.go_origin(0, 0)
+            }
+        } else if b == 115 {
+            self.saved = self.cursor
+        } else if b == 117 {
+            self.restore_cursor()
+        }
+    }
+
+    fn dec_mode(mut self, m: i64, on: bool) {
+        if m == 1 {
+            self.modes.app_cursor = on
+        } else if m == 6 {
+            self.cursor.origin = on
+            self.go_origin(0, 0)
+        } else if m == 7 {
+            self.modes.autowrap = on
+        } else if m == 25 {
+            self.modes.cursor_visible = on
+        } else if m == 1000 || m == 1002 || m == 1003 {
+            self.modes.mouse = if on { m } else { 0 }
+        } else if m == 1004 {
+            self.modes.focus_events = on
+        } else if m == 1006 {
+            self.modes.mouse_sgr = on
+        } else if m == 2004 {
+            self.modes.bracketed_paste = on
+        } else if m == 47 || m == 1047 || m == 1049 {
+            if on && !self.alternate {
+                if m == 1049 {
+                    self.saved = self.cursor
+                }
+                self.enter_alternate()
+            } else if !on && self.alternate {
+                self.leave_alternate(m == 1049)
+            }
+        }
+    }
+
+    fn enter_alternate(mut self) {
+        self.saved_alt_cursor = self.cursor
+        var blank: List<Line> = []
+        for _ in 0..self.rows {
+            blank.push(blank_line(self.cols, DEFAULT))
+        }
+        self.saved_screen = swap_lines(mut self.screen, blank)
+        self.alternate = true
+    }
+
+    fn leave_alternate(mut self, restore: bool) {
+        self.screen = swap_lines(mut self.saved_screen, [])
+        self.alternate = false
+        self.cursor = self.saved_alt_cursor
+        if restore {
+            self.restore_cursor()
+        }
+    }
+
+    fn soft_reset(mut self) {
+        self.modes.insert = false
+        self.modes.app_cursor = false
+        self.modes.app_keypad = false
+        self.modes.autowrap = true
+        self.modes.cursor_visible = true
+        self.cursor.origin = false
+        self.cursor.pen = Cell {}
+        self.cursor.shifted = false
+        self.cursor.g0_lines = false
+        self.cursor.g1_lines = false
+        self.top = 0
+        self.bottom = self.rows - 1
+        self.saved = Cursor {}
+    }
+
+    fn restore_cursor(mut self) {
+        self.cursor = self.saved
+        self.cursor.row = math_clamp(self.cursor.row, 0, self.rows - 1)
+        self.cursor.col = math_clamp(self.cursor.col, 0, self.cols - 1)
+        self.cursor.pending = false
+    }
+
+    /// Select Graphic Rendition: the colours and attributes of what is printed next.
+    fn sgr(mut self) {
+        if self.params.len == 0 {
+            self.cursor.pen = Cell { link: self.cursor.pen.link }
+            return
+        }
+        var k = 0
+        while k < self.params.len {
+            const p = if self.params[k] < 0 { 0 } else { self.params[k] }
+            var pen = self.cursor.pen
+            if p == 0 {
+                pen = Cell { link: pen.link }
+            } else if p == 1 {
+                pen.flags |= BOLD
+            } else if p == 2 {
+                pen.flags |= DIM
+            } else if p == 3 {
+                pen.flags |= ITALIC
+            } else if p == 4 {
+                // `4:0` turns underlining off; the other kinds are drawn as one line.
+                const off = k + 1 < self.params.len && self.sub[k + 1] && self.params[k + 1] == 0
+                if off {
+                    pen.flags = without(pen.flags, UNDERLINE)
+                } else {
+                    pen.flags |= UNDERLINE
+                }
+            } else if p == 5 || p == 6 {
+                pen.flags |= BLINK
+            } else if p == 7 {
+                pen.flags |= INVERSE
+            } else if p == 8 {
+                pen.flags |= HIDDEN
+            } else if p == 9 {
+                pen.flags |= STRIKE
+            } else if p == 21 {
+                pen.flags |= UNDERLINE
+            } else if p == 22 {
+                pen.flags = without(pen.flags, (BOLD | DIM))
+            } else if p == 23 {
+                pen.flags = without(pen.flags, ITALIC)
+            } else if p == 24 {
+                pen.flags = without(pen.flags, UNDERLINE)
+            } else if p == 25 {
+                pen.flags = without(pen.flags, BLINK)
+            } else if p == 27 {
+                pen.flags = without(pen.flags, INVERSE)
+            } else if p == 28 {
+                pen.flags = without(pen.flags, HIDDEN)
+            } else if p == 29 {
+                pen.flags = without(pen.flags, STRIKE)
+            } else if p >= 30 && p <= 37 {
+                pen.fg = p - 30
+            } else if p == 38 || p == 48 {
+                const (color, used) = self.extended_color(k)
+                if const value = color {
+                    if p == 38 {
+                        pen.fg = value
+                    } else {
+                        pen.bg = value
+                    }
+                }
+                k += used
+            } else if p == 39 {
+                pen.fg = DEFAULT
+            } else if p >= 40 && p <= 47 {
+                pen.bg = p - 40
+            } else if p == 49 {
+                pen.bg = DEFAULT
+            } else if p >= 90 && p <= 97 {
+                pen.fg = p - 90 + 8
+            } else if p >= 100 && p <= 107 {
+                pen.bg = p - 100 + 8
+            }
+            // The subparameters of what was just read are not parameters of their own.
+            k += 1
+            while k < self.params.len && self.sub[k] {
+                k += 1
+            }
+            self.cursor.pen = pen
+        }
+    }
+
+    /// The colour of `38` or `48` at parameter `k`: `5;n` (or `5:n`) for the palette's, `2;r;g;b`
+    /// (or `2:r:g:b`, or `2::r:g:b`) for RGB. With how many parameters after `k` it took when
+    /// they were separated by `;`.
+    fn extended_color(self, k: i64): (i64?, i64) {
+        if k + 1 >= self.params.len {
+            return (None, 0)
+        }
+        const colon = self.sub[k + 1]
+        const kind = self.params[k + 1]
+        if colon {
+            // Subparameters: the loop skips them.
+            var vals: List<i64> = []
+            var j = k + 2
+            while j < self.params.len && self.sub[j] {
+                vals.push(self.params[j])
+                j += 1
+            }
+            if kind == 5 && vals.len >= 1 {
+                return (Some(math_clamp(vals[0], 0, 255)), 0)
+            }
+            if kind == 2 && vals.len >= 3 {
+                const n = vals.len
+                return (Some(rgb(vals[n - 3], vals[n - 2], vals[n - 1])), 0)
+            }
+            return (None, 0)
+        }
+        if kind == 5 && k + 2 < self.params.len {
+            return (Some(math_clamp(self.params[k + 2], 0, 255)), 2)
+        }
+        if kind == 2 && k + 4 < self.params.len {
+            return (Some(rgb(self.params[k + 2], self.params[k + 3], self.params[k + 4])), 4)
+        }
+        return (None, self.params.len - k - 1)
+    }
+
+    // ---- The screen.
+
+    /// The first and last rows the cursor may move to by CUU and CUD: the scroll region's when
+    /// it is in it.
+    fn upper(self): i64 {
+        return if self.cursor.row >= self.top { self.top } else { 0 }
+    }
+
+    fn lower(self): i64 {
+        return if self.cursor.row <= self.bottom { self.bottom } else { self.rows - 1 }
+    }
+
+    fn go(mut self, row: i64, col: i64) {
+        self.cursor.row = math_clamp(row, 0, self.rows - 1)
+        self.cursor.col = math_clamp(col, 0, self.cols - 1)
+        self.cursor.pending = false
+    }
+
+    /// Moves to a row counted from the scroll region's top in origin mode.
+    fn go_origin(mut self, row: i64, col: i64) {
+        if self.cursor.origin {
+            self.go(math_clamp(row + self.top, self.top, self.bottom), col)
+        } else {
+            self.go(row, col)
+        }
+    }
+
+    fn blank(self): Cell {
+        return Cell { bg: self.cursor.pen.bg }
+    }
+
+    /// A character printed at the cursor.
+    fn print(mut self, c: char) {
+        var ch = c
+        const lines = if self.cursor.shifted { self.cursor.g1_lines } else { self.cursor.g0_lines }
+        if lines {
+            ch = line_drawing(ch)
+        }
+        const w = char_width(ch)
+        if w == 0 {
+            return
+        }
+        self.last = ch
+        if self.cursor.pending && self.modes.autowrap {
+            self.screen[self.cursor.row].wrapped = true
+            self.index()
+            self.cursor.col = 0
+        }
+        self.cursor.pending = false
+        if w == 2 && self.cursor.col == self.cols - 1 {
+            if !self.modes.autowrap || self.cols < 2 {
+                return
+            }
+            self.screen[self.cursor.row].wrapped = true
+            self.index()
+            self.cursor.col = 0
+        }
+        const row = self.cursor.row
+        const col = self.cursor.col
+        if self.modes.insert {
+            self.insert_blanks(w)
+        }
+        self.clear_wide(row, col)
+        if w == 2 {
+            self.clear_wide(row, col + 1)
+        }
+        var cell = self.cursor.pen
+        cell.ch = ch
+        cell.width = w
+        self.screen[row].cells[col] = cell
+        if w == 2 {
+            var rest = self.cursor.pen
+            rest.ch = ' '
+            rest.width = 0
+            self.screen[row].cells[col + 1] = rest
+        }
+        if col + w >= self.cols {
+            self.cursor.col = self.cols - 1
+            self.cursor.pending = true
+        } else {
+            self.cursor.col = col + w
+        }
+    }
+
+    /// Before cell `col` of `row` is written over: the other half of a wide character there is
+    /// blanked.
+    fn clear_wide(mut self, row: i64, col: i64) {
+        if col >= self.cols {
+            return
+        }
+        const here = self.screen[row].cells[col]
+        if here.width == 0 && col > 0 {
+            self.screen[row].cells[col - 1].ch = ' '
+            self.screen[row].cells[col - 1].width = 1
+        } else if here.width == 2 && col + 1 < self.cols {
+            self.screen[row].cells[col + 1].ch = ' '
+            self.screen[row].cells[col + 1].width = 1
+        }
+    }
+
+    /// Line feed: down a line, scrolling the region at its bottom.
+    fn index(mut self) {
+        self.cursor.pending = false
+        if self.cursor.row == self.bottom {
+            self.scroll_up(self.top, self.bottom, 1)
+        } else if self.cursor.row < self.rows - 1 {
+            self.cursor.row += 1
+        }
+    }
+
+    fn reverse_index(mut self) {
+        self.cursor.pending = false
+        if self.cursor.row == self.top {
+            self.scroll_down(self.top, self.bottom, 1)
+        } else if self.cursor.row > 0 {
+            self.cursor.row -= 1
+        }
+    }
+
+    /// Rows `top` to `bottom` move up `n`, with blank lines below; on the main screen, lines
+    /// that leave its top go to the scrollback.
+    fn scroll_up(mut self, top: i64, bottom: i64, n: i64) {
+        const count = math_clamp(n, 0, bottom - top + 1)
+        for _ in 0..count {
+            const gone = self.screen.remove(top)
+            if top == 0 && !self.alternate {
+                self.keep(gone)
+            }
+            self.screen.insert(bottom, blank_line(self.cols, self.cursor.pen.bg))
+        }
+    }
+
+    fn scroll_down(mut self, top: i64, bottom: i64, n: i64) {
+        const count = math_clamp(n, 0, bottom - top + 1)
+        for _ in 0..count {
+            _ = self.screen.remove(bottom)
+            self.screen.insert(top, blank_line(self.cols, self.cursor.pen.bg))
+        }
+    }
+
+    /// A line into the scrollback, over its oldest once it is full.
+    fn keep(mut self, own line: Line) {
+        if self.scrollback_limit <= 0 {
+            return
+        }
+        if self.history.len < self.scrollback_limit {
+            self.history.push(line)
+            return
+        }
+        self.history[self.history_start] = line
+        self.history_start = (self.history_start + 1) % self.history.len
+    }
+
+    /// The newest line of the scrollback, taken out of it.
+    fn take_last_history(mut self): Line {
+        if self.history_start == 0 {
+            return self.history.pop()!
+        }
+        // Back in order first, then the newest is the last.
+        var ordered: List<Line> = []
+        for k in 0..self.history.len {
+            ordered.push(self.history[(self.history_start + k) % self.history.len].copy())
+        }
+        self.history = ordered
+        self.history_start = 0
+        return self.history.pop()!
+    }
+
+    fn insert_lines(mut self, n: i64) {
+        if self.cursor.row < self.top || self.cursor.row > self.bottom {
+            return
+        }
+        self.scroll_down(self.cursor.row, self.bottom, n)
+        self.cursor.col = 0
+        self.cursor.pending = false
+    }
+
+    fn delete_lines(mut self, n: i64) {
+        if self.cursor.row < self.top || self.cursor.row > self.bottom {
+            return
+        }
+        const count = math_clamp(n, 0, self.bottom - self.cursor.row + 1)
+        for _ in 0..count {
+            _ = self.screen.remove(self.cursor.row)
+            self.screen.insert(self.bottom, blank_line(self.cols, self.cursor.pen.bg))
+        }
+        self.cursor.col = 0
+        self.cursor.pending = false
+    }
+
+    fn insert_blanks(mut self, n: i64) {
+        const row = self.cursor.row
+        const col = self.cursor.col
+        const count = math_clamp(n, 0, self.cols - col)
+        self.clear_wide(row, col)
+        for _ in 0..count {
+            _ = self.screen[row].cells.pop()
+            self.screen[row].cells.insert(col, self.blank())
+        }
+        // A wide character cut in two at the edge.
+        if self.screen[row].cells[self.cols - 1].width == 2 {
+            self.screen[row].cells[self.cols - 1].width = 1
+            self.screen[row].cells[self.cols - 1].ch = ' '
+        }
+        self.cursor.pending = false
+    }
+
+    fn delete_chars(mut self, n: i64) {
+        const row = self.cursor.row
+        const col = self.cursor.col
+        const count = math_clamp(n, 0, self.cols - col)
+        self.clear_wide(row, col)
+        if col + count < self.cols {
+            self.clear_wide(row, col + count)
+        }
+        for _ in 0..count {
+            _ = self.screen[row].cells.remove(col)
+            self.screen[row].cells.push(self.blank())
+        }
+        self.cursor.pending = false
+    }
+
+    fn erase_chars(mut self, n: i64) {
+        const row = self.cursor.row
+        const col = self.cursor.col
+        const end = math_clamp(col + n, col, self.cols)
+        self.erase(row, col, end)
+        self.cursor.pending = false
+    }
+
+    /// Cells `start` to `end` of `row` blanked, with the halves of wide characters cut there.
+    fn erase(mut self, row: i64, start: i64, end: i64) {
+        if start >= end {
+            return
+        }
+        self.clear_wide(row, start)
+        self.clear_wide(row, end - 1)
+        const b = self.blank()
+        for k in start..end {
+            self.screen[row].cells[k] = b
+        }
+    }
+
+    fn erase_line(mut self, how: i64) {
+        const row = self.cursor.row
+        const col = self.cursor.col
+        if how == 0 {
+            self.erase(row, col, self.cols)
+            self.screen[row].wrapped = false
+        } else if how == 1 {
+            self.erase(row, 0, col + 1)
+        } else if how == 2 {
+            self.erase(row, 0, self.cols)
+            self.screen[row].wrapped = false
+        }
+        self.cursor.pending = false
+    }
+
+    fn erase_display(mut self, how: i64) {
+        const row = self.cursor.row
+        if how == 0 {
+            self.erase_line(0)
+            for k in row + 1..self.rows {
+                self.screen[k] = blank_line(self.cols, self.cursor.pen.bg)
+            }
+        } else if how == 1 {
+            for k in 0..row {
+                self.screen[k] = blank_line(self.cols, self.cursor.pen.bg)
+            }
+            self.erase_line(1)
+        } else if how == 2 {
+            for k in 0..self.rows {
+                self.screen[k] = blank_line(self.cols, self.cursor.pen.bg)
+            }
+        } else if how == 3 {
+            self.history.clear()
+            self.history_start = 0
+        }
+        self.cursor.pending = false
+    }
+
+    fn tab(mut self, n: i64) {
+        var col = self.cursor.col
+        for _ in 0..n {
+            col += 1
+            while col < self.cols - 1 && !self.tabs[col] {
+                col += 1
+            }
+        }
+        self.cursor.col = math_clamp(col, 0, self.cols - 1)
+        self.cursor.pending = false
+    }
+
+    fn back_tab(mut self, n: i64) {
+        var col = self.cursor.col
+        for _ in 0..n {
+            col -= 1
+            while col > 0 && !self.tabs[col] {
+                col -= 1
+            }
+        }
+        self.cursor.col = math_clamp(col, 0, self.cols - 1)
+        self.cursor.pending = false
+    }
+}
+
+/// A terminal of `rows` lines and `cols` columns, blank.
+pub fn terminal(rows: i64 = 24, cols: i64 = 80, scrollback: i64 = 10000): Terminal {
+    var t = Terminal { rows: rows, cols: cols, scrollback_limit: scrollback }
+    t.ensure()
+    return t
+}
+
+fn fit(mut line: Line, cols: i64) {
+    while line.cells.len > cols {
+        _ = line.cells.pop()
+    }
+    while line.cells.len < cols {
+        line.cells.push(Cell {})
+    }
+    // A wide character cut in two at the edge.
+    if cols > 0 && line.cells[cols - 1].width == 2 {
+        line.cells[cols - 1].width = 1
+        line.cells[cols - 1].ch = ' '
+    }
+}
+
+/// The lines of `a`, which gets `b` in their place.
+fn swap_lines(mut a: List<Line>, own b: List<Line>): List<Line> {
+    var out: List<Line> = []
+    while a.len > 0 {
+        out.push(a.pop()!)
+    }
+    out.reverse()
+    var rest = b
+    rest.reverse()
+    while rest.len > 0 {
+        a.push(rest.pop()!)
+    }
+    return out
+}
+
+/// How many columns a character takes: 0 for marks and format characters, which are not
+/// shown yet, 2 for wide and fullwidth ones, and 1 otherwise.
+pub fn char_width(c: char): i64 {
+    const v = c as u32
+    if v < 32 || (v >= 127 && v < 160) {
+        return 0
+    }
+    if v < 768 {
+        return 1
+    }
+    const cat = unicode.general_category(c)
+    if cat == NonspacingMark || cat == EnclosingMark || cat == Format {
+        return 0
+    }
+    const w = unicode.east_asian_width(c)
+    if w == Wide || w == Fullwidth {
+        return 2
+    }
+    return 1
+}
+
+/// The DEC Special Graphics set: what `ESC ( 0` makes the characters from `` ` `` to `~`.
+fn line_drawing(c: char): char {
+    const v = c as u32
+    if v < 96 || v > 126 {
+        return c
+    }
+    const set = "◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·"
+    var k: u32 = 0
+    for d in set.chars() {
+        if k == v - 96 {
+            return d
+        }
+        k += 1
+    }
+    return c
+}
+
+// ---- Keys.
+
+/// What a chord sends, in modes `m`.
+fn encode(chord: str, m: Modes): String? {
+    var key = chord
+    var ctrl = false
+    var alt = false
+    var shift = false
+    while true {
+        if key.starts_with("ctrl-") {
+            ctrl = true
+            key = key[5..key.len]
+        } else if key.starts_with("alt-") {
+            alt = true
+            key = key[4..key.len]
+        } else if key.starts_with("shift-") {
+            shift = true
+            key = key[6..key.len]
+        } else if key.starts_with("cmd-") {
+            // The platform's own shortcuts are not the program's.
+            return None
+        } else {
+            break
+        }
+    }
+    const modifier = 1 + (if shift { 1 } else { 0 }) + (if alt { 2 } else { 0 }) + (if ctrl { 4 } else { 0 })
+    const esc = "\u{1b}"
+    var out: String? = None
+    // Cursor keys and Home and End: `ESC [ 1 ; m X` with modifiers.
+    const letter = if key == "up" { "A" } else if key == "down" { "B" } else if key == "right" { "C" } else if key == "left" { "D" } else if key == "home" { "H" } else if key == "end" { "F" } else { "" }
+    if letter.len > 0 {
+        if modifier > 1 {
+            return "{esc}[1;{modifier}{letter}"
+        }
+        return if m.app_cursor { "{esc}O{letter}" } else { "{esc}[{letter}" }
+    }
+    // Keys with a number: `ESC [ n ~`.
+    const number = if key == "insert" { 2 } else if key == "delete" { 3 } else if key == "pageup" { 5 } else if key == "pagedown" { 6 } else { 0 }
+    if number > 0 {
+        if modifier > 1 {
+            return "{esc}[{number};{modifier}~"
+        }
+        return "{esc}[{number}~"
+    }
+    if key.len >= 2 && key.starts_with("f") {
+        if const f = i64.parse(key[1..key.len]).ok() {
+            if f >= 1 && f <= 4 {
+                const l = ["P", "Q", "R", "S"][f - 1]
+                if modifier > 1 {
+                    return "{esc}[1;{modifier}{l}"
+                }
+                return "{esc}O{l}"
+            }
+            const codes = [15, 17, 18, 19, 20, 21, 23, 24]
+            if f >= 5 && f <= 12 {
+                if modifier > 1 {
+                    return "{esc}[{codes[f - 5]};{modifier}~"
+                }
+                return "{esc}[{codes[f - 5]}~"
+            }
+        }
+    }
+    if key == "enter" {
+        out = if m.newline { "\r\n" } else { "\r" }
+    } else if key == "tab" {
+        if shift {
+            return "{esc}[Z"
+        }
+        out = "\t"
+    } else if key == "backspace" {
+        out = if ctrl { "\u{8}" } else { "\u{7f}" }
+    } else if key == "escape" {
+        out = esc.copy()
+    } else if key == "space" {
+        out = if ctrl { "\u{0}" } else { " " }
+    } else if key.len == 1 {
+        const b = key[0]
+        if ctrl {
+            // Ctrl with a letter or one of `@[\]^_` is that control character.
+            var c = b
+            if c >= 97 && c <= 122 {
+                c -= 32
+            }
+            if c >= 64 && c <= 95 {
+                var s: String = ""
+                s.push_char((c - 64) as char)
+                out = s
+            } else if c == 63 {
+                out = "\u{7f}"
+            } else if c >= 50 && c <= 56 {
+                // Ctrl-2 to Ctrl-8, as xterm sends them.
+                const codes = [0, 27, 28, 29, 30, 31, 127]
+                var s: String = ""
+                s.push_char(codes[(c - 50) as i64] as u8 as char)
+                out = s
+            }
+        } else if alt {
+            out = key.copy()
+        }
+    }
+    const sent = out ?? return None
+    if alt {
+        return "{esc}{sent}"
+    }
+    return sent.copy()
+}
+
+// ---- Tests.
+
+test "text, line breaks and carriage returns" {
+    var t = terminal(rows: 3, cols: 10)
+    t.feed_str("hello\r\nworld")
+    assert t.text() == "hello\nworld\n"
+    assert t.cursor.row == 1 && t.cursor.col == 5
+    t.feed_str("\rW")
+    assert t.text() == "hello\nWorld\n"
+}
+
+test "a line that reaches the edge wraps, and the screen scrolls into the scrollback" {
+    var t = terminal(rows: 2, cols: 4)
+    t.feed_str("abcdef")
+    assert t.text() == "abcd\nef"
+    assert t.screen[0].wrapped && !t.screen[1].wrapped
+    t.feed_str("\r\nxy")
+    assert t.text() == "ef\nxy"
+    assert t.history_len() == 1 && t.line(0).text() == "abcd"
+    // The last column takes a character, and only the next one wraps.
+    var u = terminal(rows: 2, cols: 3)
+    u.feed_str("abc")
+    assert u.cursor.col == 2 && u.cursor.pending
+    u.feed_str("\r\n")
+    assert u.text() == "abc\n" && !u.screen[0].wrapped
+}
+
+test "the scrollback keeps its newest lines" {
+    var t = terminal(rows: 2, cols: 5, scrollback: 3)
+    for k in 0..10 {
+        t.feed_str("{k}\r\n")
+    }
+    assert t.history_len() == 3
+    assert t.line(0).text() == "6" && t.line(1).text() == "7" && t.line(2).text() == "8"
+    assert t.line(3).text() == "9" && t.line(4).text() == ""
+}
+
+test "cursor movement and erasing" {
+    var t = terminal(rows: 3, cols: 6)
+    t.feed_str("abcdef\r\nghijkl\r\nmnopqr")
+    t.feed_str("\u{1b}[2;3H")
+    assert t.cursor.row == 1 && t.cursor.col == 2
+    t.feed_str("\u{1b}[K")
+    assert t.text() == "abcdef\ngh\nmnopqr"
+    t.feed_str("\u{1b}[1;4H\u{1b}[1K")
+    assert t.text() == "    ef\ngh\nmnopqr"
+    t.feed_str("\u{1b}[3;2H\u{1b}[2P")
+    assert t.text() == "    ef\ngh\nmpqr"
+    t.feed_str("\u{1b}[2@")
+    assert t.text() == "    ef\ngh\nm  pqr"
+    t.feed_str("\u{1b}[J")
+    assert t.text() == "    ef\ngh\nm"
+    t.feed_str("\u{1b}[A\u{1b}[5CX\u{1b}[10D\u{1b}[BY")
+    assert t.text() == "    ef\ngh   X\nY"
+    t.feed_str("\u{1b}[2J")
+    assert t.text() == "\n\n"
+}
+
+test "a scroll region, and lines inserted and deleted in it" {
+    var t = terminal(rows: 5, cols: 3)
+    t.feed_str("1\r\n2\r\n3\r\n4\r\n5")
+    t.feed_str("\u{1b}[2;4r")
+    assert t.cursor.row == 0 && t.cursor.col == 0
+    t.feed_str("\u{1b}[4;1H\n")
+    assert t.text() == "1\n3\n4\n\n5"
+    t.feed_str("\u{1b}[2;1H\u{1b}M")
+    assert t.text() == "1\n\n3\n4\n5"
+    t.feed_str("\u{1b}[3;1H\u{1b}[L")
+    assert t.text() == "1\n\n\n3\n5"
+    t.feed_str("\u{1b}[M")
+    assert t.text() == "1\n\n3\n\n5"
+    // Only lines leaving the top of the whole screen go to the scrollback.
+    assert t.history_len() == 0
+}
+
+test "colours and attributes" {
+    var t = terminal(rows: 1, cols: 10)
+    t.feed_str("\u{1b}[1;31ma\u{1b}[22;4;48;5;200mb\u{1b}[38;2;1;2;3;7mc\u{1b}[0md\u{1b}[38:2::9:8:7;94me\u{1b}[39;4:0mf")
+    const c = t.screen[0].cells.copy()
+    assert c[0].flags == BOLD && c[0].fg == 1 && c[0].bg == DEFAULT
+    assert c[1].flags == UNDERLINE && c[1].fg == 1 && c[1].bg == 200
+    assert c[2].fg == rgb(1, 2, 3) && c[2].flags == (UNDERLINE | INVERSE)
+    assert c[3].fg == DEFAULT && c[3].bg == DEFAULT && c[3].flags == 0
+    assert c[4].fg == 12
+    assert c[5].fg == DEFAULT && c[5].flags == 0
+    assert color_value(rgb(1, 2, 3))! == 0x010203 && color_value(1)! == 0xcd3131
+    assert palette(16) == 0 && palette(231) == 0xffffff && palette(232) == 0x080808
+}
+
+test "wide characters take two columns" {
+    var t = terminal(rows: 2, cols: 5)
+    t.feed_str("a日本")
+    assert t.screen[0].cells[1].width == 2 && t.screen[0].cells[2].width == 0
+    assert t.cursor.col == 4 && t.cursor.pending
+    t.feed_str("\r\nabcd語")
+    // No room at the edge: it goes on the next line.
+    assert t.text() == "abcd\n語" && t.history_len() == 1
+    // Writing over half of one blanks the other half.
+    t.feed_str("\u{1b}[2;2Hx")
+    assert t.text() == "abcd\n x"
+}
+
+test "UTF-8 split across feeds, and bytes that are not UTF-8" {
+    var t = terminal(rows: 1, cols: 10)
+    const bytes = "é🙂".bytes().to_list()
+    t.feed(bytes[0..1])
+    t.feed(bytes[1..4])
+    t.feed(bytes[4..6])
+    t.feed([255, 65])
+    assert t.text() == "é🙂\u{fffd}A"
+}
+
+test "the alternate screen keeps the main one" {
+    var t = terminal(rows: 2, cols: 5)
+    t.feed_str("main\r\nx")
+    t.feed_str("\u{1b}[?1049h")
+    assert t.alternate && t.text() == "\n"
+    t.feed_str("alt")
+    for _ in 0..5 {
+        t.feed_str("\r\n")
+    }
+    assert t.history_len() == 0
+    t.feed_str("\u{1b}[?1049l")
+    assert !t.alternate && t.text() == "main\nx"
+    assert t.cursor.row == 1 && t.cursor.col == 1
+}
+
+test "tabs, saved cursors and line drawing" {
+    var t = terminal(rows: 2, cols: 20)
+    t.feed_str("a\tb\tc")
+    assert t.screen[0].cells[8].ch == 'b' && t.screen[0].cells[16].ch == 'c'
+    t.feed_str("\u{1b}[3g\r\tX")
+    assert t.screen[0].cells[19].ch == 'X'
+    t.feed_str("\u{1b}[2;5H\u{1b}7\u{1b}[1;1H\u{1b}8Y")
+    assert t.screen[1].cells[4].ch == 'Y'
+    t.feed_str("\r\u{1b}(0lqk\u{1b}(Bq")
+    assert t.screen[1].text() == "┌─┐qY"
+}
+
+test "titles, hyperlinks and the clipboard" {
+    var t = terminal(rows: 1, cols: 20)
+    t.feed_str("\u{1b}]0;my title\u{7}\u{1b}]8;;https://example.com\u{1b}\\link\u{1b}]8;;\u{1b}\\ x")
+    assert t.title == "my title"
+    assert t.links.len == 1 && t.links[0] == "https://example.com"
+    assert t.screen[0].cells[0].link == 0 && t.screen[0].cells[3].link == 0 && t.screen[0].cells[5].link == -1
+    t.feed_str("\u{1b}]52;c;aGVsbG8=\u{7}")
+    assert t.clipboard! == "hello"
+    assert t.text() == "link x"
+}
+
+test "answers to the program, and sequences it reads and drops" {
+    var t = terminal(rows: 3, cols: 10)
+    t.feed_str("\u{1b}[2;4H\u{1b}[6n\u{1b}[5n\u{1b}[c")
+    assert t.take_reply() == "\u{1b}[2;4R\u{1b}[0n\u{1b}[?62;22c"
+    assert t.take_reply() == ""
+    t.feed_str("\u{1b}P1$qm\u{1b}\\\u{1b}_hidden\u{1b}\\\u{1b}[?1;2;3$pok")
+    assert t.screen[1].text() == "   ok"
+    t.feed_str("\u{1b}[5Xz\u{18}")
+    assert t.screen[1].text() == "   okz"
+}
+
+test "modes a program sets" {
+    var t = terminal()
+    t.feed_str("\u{1b}[?1h\u{1b}[?2004h\u{1b}[?1002h\u{1b}[?1006h\u{1b}[?25l\u{1b}[4 q")
+    assert t.modes.app_cursor && t.modes.bracketed_paste && t.modes.mouse == 1002 && t.modes.mouse_sgr
+    assert !t.modes.cursor_visible && t.cursor_style == 4
+    assert t.encode_key("up")! == "\u{1b}OA"
+    assert t.paste("a\nb") == "\u{1b}[200~a\rb\u{1b}[201~"
+    t.feed_str("\u{1b}[?1l\u{1b}[?2004l")
+    assert t.encode_key("up")! == "\u{1b}[A"
+    assert t.paste("a\nb") == "a\rb"
+}
+
+test "keys" {
+    const t = terminal()
+    assert t.encode_key("enter")! == "\r"
+    assert t.encode_key("backspace")! == "\u{7f}"
+    assert t.encode_key("ctrl-c")! == "\u{3}"
+    assert t.encode_key("ctrl-[")! == "\u{1b}"
+    assert t.encode_key("alt-b")! == "\u{1b}b"
+    assert t.encode_key("shift-tab")! == "\u{1b}[Z"
+    assert t.encode_key("ctrl-left")! == "\u{1b}[1;5D"
+    assert t.encode_key("pageup")! == "\u{1b}[5~"
+    assert t.encode_key("f1")! == "\u{1b}OP" && t.encode_key("f5")! == "\u{1b}[15~"
+    assert t.encode_key("shift-f12")! == "\u{1b}[24;2~"
+    assert t.encode_key("cmd-c") == None && t.encode_key("a") == None
+}
+
+test "resizing keeps the lines around the cursor" {
+    var t = terminal(rows: 4, cols: 6)
+    t.feed_str("1\r\n2\r\n3\r\n4")
+    t.resize(2, 6)
+    assert t.text() == "3\n4" && t.history_len() == 2
+    assert t.cursor.row == 1
+    t.resize(4, 3)
+    assert t.text() == "1\n2\n3\n4" && t.history_len() == 0
+    t.feed_str("\u{1b}[1;1Habcdef")
+    assert t.text() == "abc\ndef\n3\n4"
+}

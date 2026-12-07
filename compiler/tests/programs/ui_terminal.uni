@@ -1,0 +1,112 @@
+// uni: test
+// ui: a terminal. A Terminal over a terminal of ui.term: sized to fit, what is typed, pressed and
+// pasted given to the owner as the program's bytes, the cursor where the terminal has it, and
+// scrolling back with the wheel and with Shift and Page Up.
+@experimental import ui
+@experimental import ui.term
+@experimental import ui.testing
+
+struct Shell implements ui.Component {
+    @state tm: shared mut term.Terminal = shared mut term.terminal()
+    @state sent: String = ""
+
+    fn view(self): ui.View<Shell> {
+        return Window("Shell", width: 400, height: 200) {
+            Terminal(self.tm, on_input: (mut me, bytes) => me.sent.push(bytes), label: "shell", rows: 4, cols: 20, grow: 1)
+        }
+    }
+}
+
+/// The bytes sent, with Return, Escape and the other control characters shown.
+fn shown(s: str): String {
+    var out = String.new()
+    for c in s.chars() {
+        if c == '\r' {
+            out.push("⏎")
+        } else if c == '\u{1b}' {
+            out.push("⎋")
+        } else if (c as u32) < 32 {
+            out.push("^")
+            out.push_char(((c as u32) + 64) as u8 as char)
+        } else {
+            out.push_char(c)
+        }
+    }
+    return out
+}
+
+test "a terminal fits its box, and sends what is typed and pressed" {
+    var t = ui.testing.start(Shell {})
+    // The terminal takes as many rows and columns as fit.
+    print("fits: {t.root.tm.rows > 5 && t.root.tm.rows < 24}, {t.root.tm.cols > 20 && t.root.tm.cols < 80}")
+    t.click(role: TextArea, label: "shell")
+    assert t.focused_label() == "shell"
+    t.enter_text("ls -l\n")
+    t.press("up")
+    t.press("ctrl-c")
+    t.press("tab")
+    print("sent: {shown(t.root.sent)}")
+    // Application cursor keys, once the program asks for them.
+    t.root.tm.feed_str("\u{1b}[?1h")
+    t.root.sent = ""
+    t.press("up")
+    print("app cursor: {shown(t.root.sent)}")
+    // A paste, bracketed when the program asks.
+    t.root.tm.feed_str("\u{1b}[?2004h")
+    t.root.sent = ""
+    t.set_clipboard("echo hi")
+    t.press("cmd-v")
+    print("pasted: {shown(t.root.sent)}")
+}
+
+test "a terminal shows what the program writes, with its cursor" {
+    var t = ui.testing.start(Shell {})
+    t.click(role: TextArea, label: "shell")
+    t.root.tm.feed_str("$ echo \u{1b}[1;31mred\u{1b}[0m\r\nred\r\n$ ")
+    t.refresh()
+    print("text: {t.root.tm.text().trim().replace("\n", "⏎")}")
+    const f = t.frame_of(role: TextArea, label: "shell")
+    const c = t.caret()
+    print("cursor: row {t.root.tm.cursor.row}, col {t.root.tm.cursor.col}, inside {c.x > f.x && c.y > f.y + c.height}")
+}
+
+test "a terminal scrolls back with the wheel and Shift Page Up" {
+    var t = ui.testing.start(Shell {})
+    for i in 0..100 {
+        t.root.tm.feed_str("line {i}\r\n")
+    }
+    t.click(role: TextArea, label: "shell")
+    const bottom = t.caret()
+    t.scroll(-60, role: TextArea, label: "shell")
+    print("wheel: cursor moved down {t.caret().y > bottom.y}")
+    t.press("shift-pagedown")
+    t.press("shift-pagedown")
+    print("back at the bottom: {t.caret().y == bottom.y}")
+    t.press("shift-pageup")
+    print("page up: {t.caret().y > bottom.y}")
+    // Typing goes back to the bottom.
+    t.enter_text("x")
+    print("typed: {t.caret().y == bottom.y}, {shown(t.root.sent)}")
+}
+
+struct Log implements ui.Component {
+    @state tm: shared mut term.Terminal = shared mut term.terminal()
+    @state note: String = ""
+
+    fn view(self): ui.View<Log> {
+        return Window("Log", width: 400, height: 200) {
+            Column() {
+                Terminal(self.tm, label: "log", rows: 4, cols: 20)
+                TextField(self.note, on_change: (mut me, text) => me.note = text, label: "after")
+            }
+        }
+    }
+}
+
+test "a terminal without on_input only shows, and Tab leaves it" {
+    var t = ui.testing.start(Log {})
+    t.click(role: TextArea, label: "log")
+    t.press("a")
+    t.press("tab")
+    print("tab: {t.focused_label()}")
+}

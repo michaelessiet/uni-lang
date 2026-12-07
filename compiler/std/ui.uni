@@ -20,6 +20,7 @@
 @experimental import vector
 @experimental import ui.gpu
 @experimental import ui.editor
+@experimental import ui.term
 @experimental import apple
 import json
 import math
@@ -279,6 +280,7 @@ enum Kind {
     TextField
     TextArea
     Editor
+    Terminal
     Slider
     Select
     Radio
@@ -317,6 +319,7 @@ fn kind_name(k: Kind): str {
         TextField => "TextField"
         TextArea => "TextArea"
         Editor => "Editor"
+        Terminal => "Terminal"
         Slider => "Slider"
         Select => "Select"
         Radio => "Radio"
@@ -393,8 +396,9 @@ struct Style {
     value: f64 = 0
     /// Whether a click outside a dialog, or Escape, dismisses it.
     dismissable: bool = true
-    /// The lines a text area shows before it scrolls.
+    /// The lines a text area shows before it scrolls, and the columns a terminal asks for.
     rows: i64 = 0
+    cols: i64 = 0
     /// A list's rows' height before they are measured, and which end of it stays put.
     estimated: f64 = 0
     anchor: Anchor = Top
@@ -509,6 +513,8 @@ pub struct View<S> {
     /// An editor's buffer, and its handler for edits.
     buffer: shared mut editor.Buffer? = None
     edited: fn(mut S)? = None
+    /// A terminal element's terminal.
+    terminal: shared mut term.Terminal? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
@@ -778,6 +784,24 @@ pub struct View<S> {
         st.wrap = wrap
         st.rows = if rows < 1 { 1 } else { rows }
         return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change }
+    }
+
+    /// A terminal over a terminal of `ui.term`, which keeps the screen: the owner makes the
+    /// terminal, feeds it what the program writes, and gives it here. The element sizes the
+    /// terminal to fit it, draws its cells in a grid with their colours and attributes, and
+    /// shows its cursor. What is typed, pasted and pressed in it is given to `on_input` as the
+    /// bytes the program reads, in the terminal's modes. The wheel, and Shift with Page Up and
+    /// Page Down, scroll back through its scrollback. It asks for `rows` and `cols` of text of
+    /// `size`, unless its box says otherwise.
+    pub fn Terminal(terminal: shared mut term.Terminal, own on_input: fn(mut S, own String)? = None, label: str = "", size: f64 = 13, rows: i64 = 24, cols: i64 = 80, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+        var st = boxed(padding, padding_x ?? 6, padding_y ?? 4, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
+        st.autofocus = autofocus
+        st.focus_when = focused
+        st.disabled = disabled
+        st.size = Some(size)
+        st.rows = if rows < 1 { 1 } else { rows }
+        st.cols = if cols < 1 { 1 } else { cols }
+        return View<S> { kind: Terminal, label: label.copy(), style: st, key: key, terminal: Some(terminal), change: on_input }
     }
 
     /// Where a component places the children its parent gave it, in its `children` field.
@@ -1327,6 +1351,8 @@ struct Node {
     /// An editor's buffer, and its handler for edits.
     buffer: shared mut editor.Buffer? = None
     edited: i64 = -1
+    /// A terminal element's terminal.
+    terminal: shared mut term.Terminal? = None
 }
 
 /// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
@@ -1382,6 +1408,7 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         n.edited = cx.table.actions.len - 1
     }
     n.buffer = take(mut v.buffer)
+    n.terminal = take(mut v.terminal)
     lower_keys(v.keys, cx, mut n)
     match n.kind {
         Component => {
@@ -1535,8 +1562,18 @@ extern fn stdui_default_font(face: i64, len: *i64): *u8
 /// cut down to the Latin alphabets (Basic Latin, Latin-1, Latin Extended-A) and common
 /// punctuation, about 29 KB each, which come with the module (compiler/third_party/fonts).
 pub fn default_fonts(): List<font.Font> {
+    return bundled_fonts(0, 2)
+}
+
+/// The faces terminals are set in: Noto Sans Mono Regular and Bold, cut down to those and the
+/// arrows, box drawing, block elements and geometric shapes, about 42 KB each.
+fn mono_fonts(): List<font.Font> {
+    return bundled_fonts(2, 4)
+}
+
+fn bundled_fonts(from: i64, to: i64): List<font.Font> {
     var out: List<font.Font> = []
-    for face in 0..2 {
+    for face in from..to {
         var n: i64 = 0
         var p: *u8 = null
         unsafe {
@@ -1647,6 +1684,9 @@ struct TextSystem implements layout.Measure {
     /// The text elements set up to draw at the last paint, by node, until their text
     /// changes.
     painted: Map<i64, Painted> = Map<i64, Painted>.new()
+    /// The monospace faces terminals are set in, once there is a terminal.
+    mono: List<font.Font> = []
+    mono_loaded: bool = false
 
     fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
         _ = height
@@ -1669,6 +1709,14 @@ struct TextSystem implements layout.Measure {
     /// A line of text, as a label shows it.
     fn line(mut self, s: str, size: f64, weight: i64): shared text.Layout {
         return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { wrap: false, scale: self.scale })
+    }
+
+    /// The monospace faces, read the first time a terminal asks for them.
+    fn load_mono(mut self) {
+        if !self.mono_loaded {
+            self.mono = mono_fonts()
+            self.mono_loaded = true
+        }
     }
 
     /// A line of text wrapped at `width`, as an editor that wraps shows it.
@@ -1800,6 +1848,10 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
         TextArea | Editor => {
             const line = texts.line("Ag", 14, 400)
             layout.Size { width: 144, height: line.height * n.style.rows as f64 }
+        }
+        Terminal => {
+            const (cw, lh, _) = terminal_cell(mut texts, n.style.size ?? TERMINAL_SIZE)
+            layout.Size { width: cw * n.style.cols as f64, height: lh * n.style.rows as f64 }
         }
         Checkbox | Switch | Radio => {
             const t = texts.line(n.text, 14, 400)
@@ -2237,6 +2289,8 @@ struct Runtime {
     /// What each editor keeps besides its buffer: how far it is scrolled, and what an input
     /// method is composing in it.
     editors: Map<String, EditorState> = Map<String, EditorState>.new()
+    /// What each terminal keeps besides its terminal.
+    terminals: Map<String, TerminalState> = Map<String, TerminalState>.new()
     /// The text field the pointer is selecting in while it is down, and the slider it drags.
     dragging: String = ""
     sliding: String = ""
@@ -2590,6 +2644,7 @@ struct Runtime {
                 }
             }
         }
+        fit_terminals(mut self.texts, self.tree)
         sync_anims(mut self)
         self.frames += 1
         self.reveal_caret()
@@ -3068,6 +3123,11 @@ struct Runtime {
                 self.rebuild()
                 continue
             }
+            if f.kind == Terminal {
+                terminal_send(mut self, f, piece)
+                self.rebuild()
+                continue
+            }
             if (f.kind != TextField && f.kind != TextArea) || f.change < 0 || f.style.disabled {
                 return
             }
@@ -3084,6 +3144,12 @@ struct Runtime {
             var es = editor_state(self, f)
             es.composing = s.copy()
             self.editors[f.path.copy()] = es
+            return
+        }
+        if f.kind == Terminal {
+            var ts = terminal_state(self, f)
+            ts.composing = s.copy()
+            self.terminals[f.path.copy()] = ts
             return
         }
         if f.kind != TextField && f.kind != TextArea {
@@ -3103,6 +3169,16 @@ struct Runtime {
             self.editors[f.path.copy()] = es
             if s.len > 0 {
                 editor_type(mut self, f, s)
+                self.rebuild()
+            }
+            return
+        }
+        if f.kind == Terminal {
+            var ts = terminal_state(self, f)
+            const s = swap_out(mut ts.composing, "")
+            self.terminals[f.path.copy()] = ts
+            if s.len > 0 {
+                terminal_send(mut self, f, s)
                 self.rebuild()
             }
             return
@@ -3379,7 +3455,7 @@ fn has_node(n: Node, path: str): bool {
 
 fn takes_input(n: Node): bool {
     return match n.kind {
-        TextField | TextArea | Editor | Slider | Select | MenuButton | MenuItem => true
+        TextField | TextArea | Editor | Terminal | Slider | Select | MenuButton | MenuItem => true
         Popover | Dialog | Menu | Tooltip => false
         RichText => has_span_clicks(n)
         _ => n.click >= 0
@@ -3471,7 +3547,7 @@ fn focusable(n: Node): bool {
         return false
     }
     return match n.kind {
-        TextField | TextArea | Editor | Slider | Select | MenuButton => true
+        TextField | TextArea | Editor | Terminal | Slider | Select | MenuButton => true
         Popover | Dialog | Menu | MenuItem | Tooltip => false
         _ => n.click >= 0
     }
@@ -3900,6 +3976,12 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             const edge = if focused { t.accent } else { border ?? t.input_border }
             scene.commands.push(Quad(r, fill ?? t.elevated, edge, if focused { 2.0 } else { 1.0 }, radius))
             paint_editor(mut rt, n, focused, mut scene)
+        }
+        Terminal => {
+            const edge = if focused { t.accent } else { border ?? t.input_border }
+            const back = fill ?? t.elevated
+            scene.commands.push(Quad(r, back, edge, if focused { 2.0 } else { 1.0 }, radius))
+            paint_terminal(mut rt, n, focused, back, mut scene)
         }
         Pressable => {
             const bg = if n.style.selected { Some(t.selected) } else { fill }
@@ -4438,6 +4520,9 @@ pub struct Tester<C> {
         const f = find(self.rt.tree, self.rt.focus) ?? return Rect {}
         if f.kind == Editor {
             return editor_caret(mut self.rt, f)
+        }
+        if f.kind == Terminal {
+            return terminal_caret(mut self.rt, f)
         }
         if f.kind != TextField && f.kind != TextArea {
             return Rect {}

@@ -286,6 +286,7 @@ fn element_key(mut rt: Runtime, chord: str): bool {
             return rt.field_key(f, chord)
         }
         Editor => return editor_key(mut rt, f, chord)
+        Terminal => return terminal_key(mut rt, f, chord)
         TextArea => {
             if (chord == "cmd-enter" || chord == "ctrl-enter") && f.submit >= 0 {
                 rt.run_action(f.owner, f.submit)

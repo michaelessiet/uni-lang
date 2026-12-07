@@ -48,7 +48,7 @@ fn role_of(k: Kind): Role {
         IconButton => IconButton
         Text | RichText => Text
         TextField => TextField
-        TextArea | Editor => TextArea
+        TextArea | Editor | Terminal => TextArea
         Checkbox => Checkbox
         Switch => Switch
         Radio => Radio
@@ -150,6 +150,12 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
         Editor => {
             if const b = n.buffer {
                 a.value = b.to_string()
+            }
+            leaf = true
+        }
+        Terminal => {
+            if const tm = n.terminal {
+                a.value = tm.text()
             }
             leaf = true
         }
