@@ -37,8 +37,21 @@ static uint64_t uni_hash_bytes(const uint8_t *p, int64_t n) {
         p += 8;
         n -= 8;
     }
+    /* The last 1 to 7 bytes, by loads of a fixed size: two 4-byte loads that overlap when there
+       are fewer than 8, or the first, middle and last byte when there are fewer than 4. Either
+       way every byte is read. A `memcpy` of `n` bytes into `k` would be a call that stores the
+       bytes in pieces the next load cannot be forwarded from, so the load waited for the store
+       to reach the cache, at the start of every lookup of a short key: a word count spent 40%
+       longer than C in that wait. */
     uint64_t k = 0;
-    if (n > 0) memcpy(&k, p, (size_t)n);
+    if (n >= 4) {
+        uint32_t a, b;
+        memcpy(&a, p, 4);
+        memcpy(&b, p + n - 4, 4);
+        k = ((uint64_t)a << 32) | b;
+    } else if (n > 0) {
+        k = ((uint64_t)p[0] << 16) | ((uint64_t)p[n >> 1] << 8) | p[n - 1];
+    }
     return uni_hash_mix(h ^ k);
 }
 
