@@ -59,7 +59,9 @@ set in the first face of it that has all its characters (joiners, variation sele
 other characters that are not drawn on their own do not count), a space, digit or punctuation
 mark stays in the face before it when that face has it, and a grapheme no face has goes to the
 face before it, or the first, which draws its missing glyph. `font.Font` has `weight` (100 to
-900) and `italic` from the face's tables.
+900) and `italic` from the face's tables. Italic text set in a face that is not italic, as when a
+family has no italic, is drawn as an oblique: its runs are marked `oblique`, and the renderer
+slants their glyphs.
 
 | | |
 |---|---|
@@ -134,7 +136,7 @@ ends at a line break of the text (`hard`), whether it was cut short (`truncated`
 
 A `GlyphRun` is glyphs of one face and one span: `font` (an index into the `Fonts`) and
 `font_id`, `size`, `span`, its bytes, `rtl`, its left edge `x` and `width`, its `glyphs`, and
-whether it is the `ellipsis`; and where a line under it and a line through it go
+whether it is the `ellipsis` and to be drawn `oblique`; and where a line under it and a line through it go
 (`underline_y`, `strikeout_y`, their thicknesses), from the font. Each `Glyph` has its `id`,
 its `cluster` (the byte it is drawn for), where it is drawn (`x`, on the baseline at `y`), the
 pen position and its advance. `layout.decorations()` gives the lines under and through spans

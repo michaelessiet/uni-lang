@@ -614,10 +614,11 @@ pub struct View<S> {
         return View<S> { kind: RichText, style: st, key: key, children: children }
     }
 
-    /// A piece of a `RichText` in its own style: what it leaves out is the text's.
-    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false): View<S> {
+    /// A piece of a `RichText` in its own style: what it leaves out is the text's. With
+    /// `on_click`, a click on its text runs it, as on a link.
+    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, own on_click: fn(mut S)? = None): View<S> {
         const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough }
-        return View<S> { kind: Span, text: text.copy(), style: st }
+        return View<S> { kind: Span, text: text.copy(), style: st, click: on_click }
     }
 
     /// A symbol; `label` is what a screen reader says. With an empty `label` it is decoration,
@@ -764,14 +765,17 @@ pub struct View<S> {
     /// next match, Cmd-Alt-Up and Down add one above or below), line commands (Cmd-/ comments,
     /// Tab and Shift-Tab indent, Alt-Up and Down move lines, Cmd-Shift-D duplicates them,
     /// Cmd-Shift-K deletes them) and undo by steps. It shows only the lines in view, with their
-    /// numbers when `line_numbers`, and does not wrap them. `on_change` is called after each
-    /// edit, with the buffer changed already.
-    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// numbers when `line_numbers`. With `wrap`, a line longer than the width goes on in rows
+    /// below it, which Up, Down, Home and End move by, as prose wants; without it, the editor
+    /// scrolls sideways, as code wants. `on_change` is called after each edit, with the buffer
+    /// changed already.
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
         st.disabled = disabled
         st.gutter = line_numbers
+        st.wrap = wrap
         st.rows = if rows < 1 { 1 } else { rows }
         return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change }
     }
@@ -1325,11 +1329,13 @@ struct Node {
     edited: i64 = -1
 }
 
-/// A piece of a `RichText`: the bytes `start` to `end` of its text, and what its `Span` gave.
+/// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
+/// its handler for clicks, if it has one.
 struct SpanSpec {
     start: i64
     end: i64
     style: Style
+    click: i64 = -1
 }
 
 struct Lower<S> {
@@ -1393,12 +1399,17 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
             return n
         }
         RichText => {
-            // Its spans become one text, each piece with its style.
-            for c in v.children {
-                if c.kind == Span {
+            // Its spans become one text, each piece with its style and its handler.
+            for i in 0..v.children.len {
+                if v.children[i].kind == Span {
                     const start = n.text.len
-                    n.text.push(c.text)
-                    n.spans.push(SpanSpec { start: start, end: n.text.len, style: c.style.copy() })
+                    n.text.push(v.children[i].text)
+                    var click = -1
+                    if v.children[i].click != None {
+                        cx.table.actions.push(take(mut v.children[i].click)!)
+                        click = cx.table.actions.len - 1
+                    }
+                    n.spans.push(SpanSpec { start: start, end: n.text.len, style: v.children[i].style.copy(), click: click })
                 }
             }
             return n
@@ -1658,6 +1669,11 @@ struct TextSystem implements layout.Measure {
     /// A line of text, as a label shows it.
     fn line(mut self, s: str, size: f64, weight: i64): shared text.Layout {
         return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { wrap: false, scale: self.scale })
+    }
+
+    /// A line of text wrapped at `width`, as an editor that wraps shows it.
+    fn wrapped(mut self, s: str, size: f64, weight: i64, width: f64): shared text.Layout {
+        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { width: Some(width), scale: self.scale })
     }
 }
 
@@ -2957,6 +2973,12 @@ struct Runtime {
             MenuButton | Select => toggle_menu(mut self, n.path, n.owner)
             MenuItem => choose_item(mut self, n)
             Popover | Dialog | Slider => {}
+            RichText => {
+                const slot = span_click_at(mut self, n, x, y)
+                if slot >= 0 {
+                    self.run_action(n.owner, slot)
+                }
+            }
             _ => {
                 if n.click >= 0 {
                     self.run_action(n.owner, n.click)
@@ -3359,8 +3381,41 @@ fn takes_input(n: Node): bool {
     return match n.kind {
         TextField | TextArea | Editor | Slider | Select | MenuButton | MenuItem => true
         Popover | Dialog | Menu | Tooltip => false
+        RichText => has_span_clicks(n)
         _ => n.click >= 0
     }
+}
+
+fn has_span_clicks(n: Node): bool {
+    for sp in n.spans {
+        if sp.click >= 0 {
+            return true
+        }
+    }
+    return false
+}
+
+/// The handler of the span of a `RichText` whose text is at a point, or -1.
+fn span_click_at(mut rt: Runtime, n: Node, x: f64, y: f64): i64 {
+    if !has_span_clicks(n) {
+        return -1
+    }
+    const spec = text_spec(n, rt.texts.scale)
+    var options = spec.options.copy()
+    options.width = n.frame.width - n.style.padding_left - n.style.padding_right
+    const l = rt.texts.setter.layout_rich(spec.text, spec.spans, options)
+    const px = x - n.frame.x - n.style.padding_left
+    const py = y - n.frame.y - n.style.padding_top
+    for sp in n.spans {
+        if sp.click >= 0 {
+            for r in l.selection_rects(sp.start, sp.end) {
+                if px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height {
+                    return sp.click
+                }
+            }
+        }
+    }
+    return -1
 }
 
 fn hit_in(n: Node, x: f64, y: f64): String? {
@@ -3551,7 +3606,7 @@ fn set_up_text(mut rt: Runtime, l: text.Layout, x: f64, y: f64): Painted {
                 }
                 for g in run.glyphs {
                     const dx = (x + g.x) * scale
-                    const sprite = rt.glyphs.sprite(rt.texts.setter.fonts.get(run.font), g.id, run.size, scale, dx)
+                    const sprite = rt.glyphs.sprite(rt.texts.setter.fonts.get(run.font), g.id, run.size, scale, dx, oblique: run.oblique)
                     if const sp = sprite {
                         if sp.tile.width > 0 {
                             const whole = font.subpixel(dx).0

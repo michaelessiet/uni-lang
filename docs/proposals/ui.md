@@ -2460,14 +2460,14 @@ characters, UTF-16 units and lines, and a buffer editing it at any number of sel
 undo and redo grouped by kind, anchors that follow edits, and Vitre's line commands (comment
 toggling, indent and outdent, duplicate, move and delete lines, select next); the `Editor`
 element (`compiler/std/ui/code.uni`), which shows a buffer with a gutter, lays out and draws only
-the lines in view, and takes the keys, the pointer (double and triple clicks, Option-click for
+the lines in view, wraps long lines as an option (moving by rows), and takes the keys, the pointer (double and triple clicks, Option-click for
 another caret), the clipboard and an input method; and `ui.markdown`, a CommonMark-like parser of
 its own (not md4c) and a `Markdown` component whose task boxes report where they are in the
-source. The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
+source and whose links report where they go (through `Span(on_click:)`). The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
 tests are `test` blocks in both modules and `compiler/tests/programs/ui_code_editor.uni`. Not yet:
-soft wrap and folds, tree-sitter highlighting, `ui.term`, images other than PNG, the orbs, links
-that can be clicked, italic text (the bundled font has no italic face, and there is no
-synthetic oblique), and the 100,000-line benchmark.
+folds, tree-sitter highlighting, `ui.term`, images other than PNG, the orbs, links
+reached by the keyboard, a true italic face (the bundled font has none, so italic is drawn as
+an oblique of the upright face), and the 100,000-line benchmark.
 
 **U5: interop, and a macOS spike (Linux, then a Mac).**
 `extern objc class`, `objc class`, `extern block`, `uni objc-bindgen`, the main-thread rules and the

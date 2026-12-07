@@ -746,12 +746,13 @@ fn emphasis(mut toks: List<Tok>) {
 
 /// A document shown as elements: paragraphs and headings as rich text, list items with their
 /// bullets, numbers or checkboxes, quotes with a bar beside them, code blocks on a tinted box,
-/// and rules as dividers. Links are underlined in the accent colour. Ticking a task's box calls
-/// `on_task` with where its box is in `source` (`Block.task_at`), for the owner to change the
-/// text.
+/// and rules as dividers. Links are underlined in the accent colour, and a click on one calls
+/// `on_link` with where it goes, for the owner to open it. Ticking a task's box calls `on_task`
+/// with where its box is in `source` (`Block.task_at`), for the owner to change the text.
 pub struct Markdown implements ui.Component {
     pub source: String
     pub on_task: ui.Event<i64>
+    pub on_link: ui.Event<String>
 
     fn view(self): ui.View<Markdown> {
         const doc = document(self.source)
@@ -834,7 +835,11 @@ fn span(r: Run): ui.View<Markdown> {
     } else if r.code {
         color = Some(Danger)
     }
-    return Span(r.text, weight: weight, color: color, italic: r.emphasis, underline: r.link.len > 0, strikethrough: r.strike)
+    if r.link.len > 0 {
+        const to = r.link.copy()
+        return Span(r.text, weight: weight, color: color, italic: r.emphasis, underline: true, strikethrough: r.strike, on_click: (mut me) => me.on_link(to.copy()))
+    }
+    return Span(r.text, weight: weight, color: color, italic: r.emphasis, strikethrough: r.strike)
 }
 
 // ---- Tests.
@@ -922,11 +927,12 @@ test "quotes and code blocks" {
 }
 
 struct Page implements ui.Component {
-    text: String = "# Notes\n\n- [ ] milk\n- eggs\n\n> a *quote*"
+    text: String = "# Notes\n\n- [ ] milk\n- eggs\n\n> a *quote*\n\nplainly [the site](https://example.com)"
+    opened: String = ""
 
     fn view(self): ui.View<Page> {
         return Window("Page", width: 300, height: 300) {
-            Markdown(self.text, on_task: (mut me, at: i64) => me.tick(at))
+            Markdown(self.text, on_task: (mut me, at: i64) => me.tick(at), on_link: (mut me, to: String) => me.opened = to)
         }
     }
 
@@ -944,4 +950,12 @@ test "a document shown, and a task ticked through it" {
     assert l.contains("RichText \"Notes\"") && l.contains("Checkbox \"milk\"") && l.contains("RichText \"eggs\"") && l.contains("RichText \"a quote\"")
     t.click(role: Checkbox, label: "milk")
     assert t.root.text.contains("- [x] milk")
+    // A click on a link's text calls `on_link`; one on the text before it does not.
+    const f = t.frame_of(text: "plainly the site")
+    t.click_at(f.x + 4, f.y + f.height / 2)
+    assert t.root.opened == ""
+    t.click_at(f.x + f.width - 4, f.y + f.height / 2)
+    assert t.root.opened == ""
+    t.click_at(f.x + 90, f.y + f.height / 2)
+    assert t.root.opened == "https://example.com"
 }

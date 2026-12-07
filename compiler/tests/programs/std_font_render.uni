@@ -1,6 +1,6 @@
 // std font: glyphs rendered by FreeType, as small PGM dumps and as CRC-32 checksums of their
 // pixels: at sizes and scale factors, at the four subpixel positions, from a CFF outline, in
-// colour from COLR layers, and empty for a space.
+// colour from COLR layers, slanted as an oblique, and empty for a space.
 @experimental import font
 import hash
 
@@ -29,6 +29,11 @@ fn main(): Result<void> {
     }
     // Moved up a pixel and a half.
     print("e up 1.5: {summary(latin.render(e, 16, y: 1.5)?)}")
+
+    // Slanted as an oblique, for italic text in a face without one: as wide again as a
+    // fifth of its height, leaning right.
+    print(latin.render(e, 10, skew: font.OBLIQUE)?.pgm())
+    print("e oblique at 16: {summary(latin.render(e, 16, skew: font.OBLIQUE)?)}")
 
     // A CFF outline.
     const cjk = font.load("{DIR}/NotoSansSC-Subset.otf")?

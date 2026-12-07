@@ -2,7 +2,8 @@
 // (Noto Sans, compiler/third_party/fonts) with the test fonts for Arabic, Hebrew, Chinese and
 // a colour emoji as fallback: wrapping, a word wider than the line, line breaks in the text,
 // truncation with an ellipsis, alignment and justification, bidirectional lines, rich spans
-// with sizes, weights and lines through them, line heights, and the typesetter's cache.
+// with sizes, weights, italic drawn oblique and lines through them, line heights, and the
+// typesetter's cache.
 @experimental import font
 @experimental import text
 
@@ -34,7 +35,8 @@ fn show(title: str, l: text.Layout) {
         for r in line.runs {
             const what = if r.ellipsis { "ellipsis" } else { "\"{l.text[r.start..r.end].replace("\t", "\\t")}\"" }
             const d = if r.rtl { "rtl" } else { "ltr" }
-            print("    font {r.font} span {r.span} {d} x {r.x:.2} w {r.width:.2} {r.glyphs.len} glyphs {what}")
+            const slant = if r.oblique { " oblique" } else { "" }
+            print("    font {r.font} span {r.span} {d}{slant} x {r.x:.2} w {r.width:.2} {r.glyphs.len} glyphs {what}")
         }
     }
 }
@@ -88,6 +90,13 @@ fn main(): Result<void> {
         print("  {if d.strikethrough { "through" } else { "under" }} span {d.span}: {d.rect.x:.2} {d.rect.y:.2} {d.rect.width:.2} {d.rect.height:.2}")
     }
     print("  colour of span 3: {r.spans[3].style.color:08x}")
+
+    // Italic in faces with no italic: the runs drawn as an oblique, from the upright face.
+    var slanted = text.Rich {}
+    slanted.push("upright ", text.Style { size: 16 })
+    slanted.push("italic", text.Style { size: 16, italic: true })
+    slanted.push(" bold italic", text.Style { size: 16, weight: 700, italic: true })
+    show("italic", setter.layout_rich(slanted.text, slanted.spans, text.Options {}))
 
     // Line heights, and baselines on the pixel grid.
     show("line height 1.5", setter.layout("one two", body, text.Options { width: 40, line_height: 1.5 }))

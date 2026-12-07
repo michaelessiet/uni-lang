@@ -84,3 +84,57 @@ test "an editor scrolls to its caret, and with the wheel" {
     assert t.caret().y < -200
     print("scrolled")
 }
+
+struct Prose implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("")
+
+    fn view(self): ui.View<Prose> {
+        return Window("Prose", width: 240, height: 200) {
+            Editor(self.buf, label: "prose", line_numbers: false, wrap: true, grow: 1)
+        }
+    }
+}
+
+test "an editor that wraps moves by rows, and places carets in them" {
+    var t = ui.testing.start(Prose {})
+    var long = String.new()
+    for i in 0..40 {
+        long.push("word{i % 10} ")
+    }
+    t.root.buf.reset("{long}\nshort\n{long}")
+    t.click(role: TextArea, label: "prose")
+    t.press("cmd-up")
+    const rows = t.root.buf.wrapped.first.copy()
+    print("rows: {rows[1] > 2}, {rows[2] - rows[1]}, {rows[3] - rows[2] == rows[1]}")
+    // Down goes to the next row of the same line, at the same column.
+    const top = t.caret()
+    t.press("right")
+    t.press("right")
+    t.press("down")
+    const head = t.root.buf.selections[0].head
+    print("down: line {t.root.buf.text.line_of(head)}, {t.caret().y > top.y}, x {t.caret().x - top.x > 0}")
+    // End stops at the end of the row, not of the line; Home comes back to its start.
+    t.press("end")
+    const end = t.root.buf.selections[0].head
+    print("end: {end > head && end < t.root.buf.text.line_end(0)}, same row {t.caret().y == top.y + top.height}")
+    t.press("home")
+    print("home: {t.root.buf.selections[0].head < head}")
+    // A row's worth of Downs reaches the short line, then the long one.
+    for _ in 0..rows[1] - 1 {
+        t.press("down")
+    }
+    print("short: line {t.root.buf.text.line_of(t.root.buf.selections[0].head)}")
+    t.press("down")
+    print("next: line {t.root.buf.text.line_of(t.root.buf.selections[0].head)}")
+    t.press("up")
+    t.press("up")
+    print("back up: line {t.root.buf.text.line_of(t.root.buf.selections[0].head)}")
+    // A click on the second row places the caret in the middle of the first line.
+    const f = t.frame_of(role: TextArea, label: "prose")
+    t.click_at(f.x + 20, top.y + top.height * 1.5)
+    const at = t.root.buf.selections[0].head
+    print("clicked: line {t.root.buf.text.line_of(at)}, inside {at > 0 && at < t.root.buf.text.line_end(0)}")
+    // Nothing is wider than the editor.
+    t.press("cmd-down")
+    assert t.caret().x < f.x + f.width
+}

@@ -123,6 +123,11 @@ rich: 108.72 x 54.48, baseline 25.66
   under span 2: 73.00 27.46 35.71 1.20
   through span 3: 0.00 44.24 46.16 0.80
   colour of span 3: ff0000ff
+italic: 177.38 x 21.79, baseline 17.10
+  [0, 26) x 0.00 w 177.38 top 0.00 h 21.79 base 17.10 hard "upright italic bold italic"
+    font 0 span 0 ltr x 0.00 w 60.13 8 glyphs "upright "
+    font 0 span 1 ltr oblique x 60.13 w 34.82 6 glyphs "italic"
+    font 1 span 2 ltr oblique x 94.94 w 82.43 12 glyphs " bold italic"
 line height 1.5: 28.59 x 48.00, baseline 18.21
   [0, 4) x 0.00 w 28.59 top 0.00 h 24.00 base 18.21 "one"
     font 0 span 0 ltr x 0.00 w 32.75 4 glyphs "one "

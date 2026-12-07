@@ -87,7 +87,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Scroll(gap:, box)` | A column that scrolls when its content is taller than its box; see [below](#scrolling-and-lists) |
 | `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; see "Text" below |
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, box) { Span(...) }` | One paragraph in several styles |
-| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:)` | A piece of a `RichText`, in the text's style with what it changes |
+| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way |
 | `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
 | `IconButton(symbol, label:, on_click:, disabled:, size:)` | `label` is required: a screen reader says it |
@@ -100,7 +100,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
-| `Editor(buffer, on_change:, label:, line_numbers: true, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; see [below](#editors) |
+| `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
 | `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
 | `Popover(on_dismiss:, width:, top:, placement:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
@@ -305,6 +305,14 @@ struct Code implements ui.Component {
   highlighted, each selection behind the text with a mark where it takes a line break, the
   text clipped to the box and scrolled to keep the newest caret in view, an input method's
   composition at the first caret, underlined, and each caret.
+- **Wrapping.** Without `wrap`, a long line runs on and the editor scrolls sideways to its
+  caret, as code wants. With `wrap: true`, as prose wants, a line longer than the width goes
+  on in rows below it, broken where `std text` breaks a paragraph. Up and Down, Page Up and
+  Page Down move by rows, keeping the column; Home and End (and Cmd-Left and Cmd-Right) go to
+  the row's ends, Home on a line's first row to its indentation first. The rows of each line
+  are counted for the whole buffer, kept in it (`Buffer.wrapped`), and counted again when the
+  text, the width or the scale changes, laying out again only lines whose text was not
+  counted before.
 - **The pointer.** A click places the caret, Shift-click extends the selection, dragging
   selects, a double click selects a word, a triple click the line, and Option-click adds a
   caret or takes one away. The wheel scrolls.
@@ -342,11 +350,14 @@ breaks, and inline code, emphasis by CommonMark's rules for pairing delimiters, 
 links, images (as their text), autolinks and escapes; tables, HTML, reference links and
 indented code are paragraphs.
 
-`markdown.Markdown(source, on_task:)` is a component that shows a document: headings in four
-sizes, code on a subtle background, lists with their markers, quotes behind a bar, links in
-the accent colour, underlined. A task's box calls `on_task` with where its box is in the
-source (`Block.task_at`), so the owner can change the text, as
-[`examples/28_notes.uni`](../../examples/28_notes.uni) does.
+`markdown.Markdown(source, on_task:, on_link:)` is a component that shows a document: headings
+in four sizes, code on a subtle background, lists with their markers, quotes behind a bar, links
+in the accent colour, underlined. A task's box calls `on_task` with where its box is in the
+source (`Block.task_at`), so the owner can change the text, and a click on a link calls
+`on_link` with where it goes, for the owner to follow, as
+[`examples/28_notes.uni`](../../examples/28_notes.uni) does: a link to another note's file opens
+that note, and the system opens the others. Links are followed with the pointer; they do not
+take the focus, so the keyboard does not reach them yet.
 
 ## On macOS
 
@@ -805,7 +816,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 ## Not yet
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
-write shortcuts in words, and has no italic face, so emphasis is not slanted), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
+write shortcuts in words, and has no italic face, so italic is a slanted oblique of the upright), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; icons are Lucide's alone (an icon of a program's own,
 as path data, waits for `Canvas`). A popover is placed by the element it is written in, not
@@ -817,4 +828,4 @@ as a function giving an optional. The renderer has no gradients, inset shadows, 
 or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
 is built again whenever it ran a handler or its parent was built, even when its props did not
 change. The editor does not
-wrap long lines, fold, or highlight syntax; Markdown's links cannot be clicked.
+fold or highlight syntax.

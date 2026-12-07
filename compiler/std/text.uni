@@ -234,6 +234,8 @@ pub struct GlyphRun {
     pub glyphs: List<Glyph>
     /// Whether it is the ellipsis that ends a line cut short.
     pub ellipsis: bool = false
+    /// Whether it is to be drawn slanted: its span is italic and its face is not.
+    pub oblique: bool = false
     /// Where a line under it and a line through it go (the middle of the line, from the
     /// paragraph's top), and how thick they are, from the font.
     pub underline_y: f64 = 0
@@ -1173,7 +1175,7 @@ fn ellipsis_run(fonts: Fonts, mut shapes: font.ShapeCache, ellipsis: str, style:
         glyphs.push(Glyph { id: g.id, cluster: 0, x: pen + g.x_offset, y: -g.y_offset, pen: pen, advance: g.x_advance })
         pen += g.x_advance
     }
-    return GlyphRun { font: chosen, font_id: face.id, size: style.size, span: span, start: 0, end: 0, rtl: false, x: 0, width: pen, glyphs: glyphs, ellipsis: true }
+    return GlyphRun { font: chosen, font_id: face.id, size: style.size, span: span, start: 0, end: 0, rtl: false, x: 0, width: pen, glyphs: glyphs, ellipsis: true, oblique: style.italic && !face.italic }
 }
 
 /// Sets one line: bytes `start` to `end`, showing up to `ce`, at `top`, in visual order from
@@ -1339,7 +1341,7 @@ fn add_runs(fonts: Fonts, text: str, spans: [Span], p: Piece, glyphs: [font.Glyp
             }
         }
         if cur == None {
-            cur = GlyphRun { font: p.font, font_id: face.id, size: p.shaped.size, span: s, start: most(lo, spans[s].start), end: least(hi, spans[s].end), rtl: rtl, x: x, width: 0, glyphs: [] }
+            cur = GlyphRun { font: p.font, font_id: face.id, size: p.shaped.size, span: s, start: most(lo, spans[s].start), end: least(hi, spans[s].end), rtl: rtl, x: x, width: 0, glyphs: [], oblique: spans[s].style.italic && !face.italic }
         }
         mut r = cur!
         r.glyphs.push(Glyph { id: g.id, cluster: g.cluster, x: x + g.x_offset, y: baseline - g.y_offset, pen: x, advance: adv })

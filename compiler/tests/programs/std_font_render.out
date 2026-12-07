@@ -21,6 +21,18 @@ x 10.5: pixel 10, step 2: 8x10 at (1, 9) alpha crc f0d8fc5a
 x 10.74: pixel 10, step 3: 8x10 at (1, 9) alpha crc 584614f3
 x 10.9: pixel 11, step 0: 9x10 at (0, 9) alpha crc aa87e85f
 e up 1.5: 9x10 at (0, 11) alpha crc 20c1ded7
+P2
+6 7
+255
+0 0 12 91 98 12
+0 22 192 92 132 167
+0 139 122 52 69 206
+0 223 124 124 124 87
+0 235 18 0 0 0
+0 115 216 175 181 6
+0 0 8 15 0 0
+
+e oblique at 16: 9x10 at (1, 9) alpha crc ba10e1ec
 世 at 16: 16x15 at (0, 14) alpha crc 25dfc
 P2
 5 4
