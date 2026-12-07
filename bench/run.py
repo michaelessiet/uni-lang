@@ -25,7 +25,8 @@ BUILD = os.path.join(HERE, "build")
 
 # Clang spells "this machine's processor" -mcpu on ARM and -march on x86.
 CPU_FLAG = "-mcpu=native" if platform.machine() in ("arm64", "aarch64") else "-march=native"
-C_FLAGS = ["-O3", CPU_FLAG, "-ffp-contract=off"]
+# The release flags `uni build` gives its own C, so the gate compares languages, not flags.
+C_FLAGS = ["-O3", CPU_FLAG, "-ffp-contract=off", "-falign-functions=64"]
 
 # kernel name -> arguments
 BENCHES = {
@@ -172,7 +173,7 @@ def count_instructions(only, tolerance):
     os.makedirs(BUILD, exist_ok=True)
     # Built for any processor: valgrind does not know every instruction of the newest ones.
     builds = {
-        "c": ["clang", "-O3", "-ffp-contract=off", os.path.join(REF, "bench.c"), "-o", os.path.join(BUILD, "c_portable"), "-lm"],
+        "c": ["clang", "-O3", "-ffp-contract=off", "-falign-functions=64", os.path.join(REF, "bench.c"), "-o", os.path.join(BUILD, "c_portable"), "-lm"],
         "uni": [uni, "build", "--release", os.path.join(HERE, "uni", "bench.uni"), "-o", os.path.join(BUILD, "uni_portable")],
     }
     for cmd in builds.values():

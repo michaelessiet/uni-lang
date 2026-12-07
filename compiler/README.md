@@ -43,7 +43,7 @@ Every `uni explain` example is a test: the wrong program must fail with exactly
 its code, and the right one must compile and be canonically formatted.
 
 Debug builds use `-O0` (and `-g` with `uni build -g`) and contain the checks of SPEC.md section 15. Release
-builds use `-O3 -ffp-contract=off`, the same flags `bench/run.py` gives the C
+builds use `-O3 -ffp-contract=off -falign-functions=64`, the same flags `bench/run.py` gives the C
 reference, and `-ffile-prefix-map` so they hold no path of the machine;
 `--cpu native` adds `-mcpu=native` on ARM and `-march=native` on x86.
 
