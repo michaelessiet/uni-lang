@@ -57,4 +57,9 @@ committed: "日本ごはん"
 cancelled: "日本ごはん"
 undone: "日本"
 ok      an input method's composition
-5 passed, 0 failed
+underline 41 39 59 1 #1d1d1fff
+underline 74 39 25 2 #1d1d1fff
+caret after ご at 49.2, at its end at 66.0
+committed: "日本ごはん"
+ok      the clause an input method converts
+6 passed, 0 failed

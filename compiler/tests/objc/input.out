@@ -1,0 +1,16 @@
+focused: selected 2+0, marked none, composing false
+composing: selected 6+3, marked 2+7, composing true
+all of it: "日本ごはんをたべる" at 0+9
+the clause: "たべる" at 6+3
+past the end: nothing
+the clause's rect: 6+3, has a size true
+left to right: true
+index at the second character: 1
+index far away: none
+committed: selected 8+0, marked none, composing false
+reconverting: selected 3+0, marked 0+3, composing true
+reconverted: selected 2+0, marked none, composing false
+after commands: selected 0+0, marked none, composing false
+emoji: selected 2+0, marked none, composing false
+title: "😀本ご飯を食べる"
+closed
