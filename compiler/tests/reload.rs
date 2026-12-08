@@ -66,12 +66,21 @@ impl Session {
     }
 
     fn edit(&self, path: &str, from: &str, to: &str) {
+        self.edits(path, &[(from, to)]);
+    }
+
+    /// Several changes saved at once. Saved one by one, `uni dev` may take them as separate
+    /// changes when the machine is slow, and say more than the test waits for.
+    fn edits(&self, path: &str, changes: &[(&str, &str)]) {
         let p = self.dir.join(path);
-        let text = std::fs::read_to_string(&p).unwrap();
-        assert!(text.contains(from), "`{}` is not in {}", from, path);
+        let mut text = std::fs::read_to_string(&p).unwrap();
+        for (from, to) in changes {
+            assert!(text.contains(from), "`{}` is not in {}", from, path);
+            text = text.replacen(from, to, 1);
+        }
         // Long enough after the last write for the file's time to differ.
         std::thread::sleep(Duration::from_millis(30));
-        std::fs::write(&p, text.replacen(from, to, 1)).unwrap();
+        std::fs::write(&p, text).unwrap();
     }
 }
 
@@ -122,8 +131,7 @@ fn a_loop_keeps_its_state() {
     assert!(n > 1, "the count started again: {}", n);
     // A field with a default: `main` starts again in the new code with its state, and the
     // new field has its default.
-    s.edit("counter.uni", "    count: i64 = 0\n", "    count: i64 = 0\n    step: i64 = 1000\n");
-    s.edit("counter.uni", "state.count += 1", "state.count += state.step");
+    s.edits("counter.uni", &[("    count: i64 = 0\n", "    count: i64 = 0\n    step: i64 = 1000\n"), ("state.count += 1", "state.count += state.step")]);
     let said = s.err("the restart of main", |l| l.contains("restarted `main`") && l.contains("gained the field `step`"));
     assert!(said.contains("state kept") && said.contains("State.step is new"), "{}", said);
     let m = number(&s.out("a count above a thousand", |l| l.starts_with("COUNT ") && number(l) > 1000));
@@ -139,8 +147,7 @@ fn a_loop_keeps_its_state() {
     let k = number(&s.out("the newest label", |l| l.starts_with("n=")));
     assert!(k > m, "{} then {}", m, k);
     // A field's type changes: that field starts again, the rest is kept, and the reason is given.
-    s.edit("counter.uni", "    step: i64 = 1000\n", "    step: String = \"ab\"\n");
-    s.edit("counter.uni", "state.count += state.step", "state.count += state.step.len");
+    s.edits("counter.uni", &[("    step: i64 = 1000\n", "    step: String = \"ab\"\n"), ("state.count += state.step", "state.count += state.step.len")]);
     let said = s.err("the reason", |l| l.contains("the type of `State.step` changed from `i64` to `String`"));
     assert!(said.contains("State.step starts again"), "{}", said);
     let j = number(&s.out("the count going on by two", |l| l.starts_with("n=") && number(l) > k && (number(l) - k) % 1000 != 0));
@@ -223,8 +230,7 @@ async fn main() {
 fn an_async_main_keeps_its_state_when_it_is_alone() {
     let mut s = Session::start("async", &["dev", "a.uni"], &[("a.uni", ASYNC_COUNTER)]);
     s.out("the first line", |l| l == "count 1");
-    s.edit("a.uni", "    count: i64 = 0\n", "    count: i64 = 0\n    step: i64 = 1000\n");
-    s.edit("a.uni", "state.count += await tick()", "state.count += state.step + await tick()");
+    s.edits("a.uni", &[("    count: i64 = 0\n", "    count: i64 = 0\n    step: i64 = 1000\n"), ("state.count += await tick()", "state.count += state.step + await tick()")]);
     let said = s.err("the restart of main", |l| l.contains("restarted"));
     assert!(said.contains("restarted `main`") && said.contains("state kept"), "{}", said);
     let n = number(&s.out("a count above a thousand", |l| number(l) > 1000));
@@ -294,8 +300,7 @@ fn a_server_takes_new_handlers() {
     // A request is in flight when the handlers change.
     let waiting = std::thread::spawn(move || get(port, "/slow"));
     std::thread::sleep(Duration::from_millis(200));
-    s.edit("main.uni", "\"v1 hits={app.hits}\"", "\"v2 hits={app.hits}\"");
-    s.edit("main.uni", "\"slow v1\"", "\"slow v2\"");
+    s.edits("main.uni", &[("\"v1 hits={app.hits}\"", "\"v2 hits={app.hits}\""), ("\"slow v1\"", "\"slow v2\"")]);
     let said = s.err("the reload", |l| l.contains("reloaded main.uni"));
     assert!(said.contains("(state kept)"), "{}", said);
     // The next request gets the new code, and the state is as it was.
