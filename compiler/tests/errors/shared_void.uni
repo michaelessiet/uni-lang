@@ -1,0 +1,9 @@
+// `shared` of a call that returns nothing: the checker says so, rather than the C compiler
+// (found by the nightly fuzzer, seed 740115113). §10.5/shared-needs-value
+fn note(n: i64) {
+}
+
+fn main() {
+    const h = shared note(1)
+    print("unreachable")
+}
