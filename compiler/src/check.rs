@@ -5924,6 +5924,10 @@ impl<'a> Checker<'a> {
                     Some(t) => self.expr_as(value, t),
                     None => self.expr(value, None),
                 };
+                if v.ty == Ty::Void {
+                    self.err(Diagnostic::new("E0101", "this expression has no value to share", value.span, "it returns `void`"));
+                    return ir::Expr::poison(span);
+                }
                 if is_view_type(&v.ty) {
                     let shown = self.show(&v.ty);
                     self.err(Diagnostic::new("E0302", format!("a `shared` value cannot hold the view type `{}`", shown), value.span, "make an owned copy with `.copy()`"));

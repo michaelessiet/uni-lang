@@ -3863,7 +3863,8 @@ impl Gen {
         self.uses_time = true;
         let nch = self.rng.range(1, 3) as usize;
         let mut chans = vec![];
-        let mut filled = false;
+        // The values waiting in each channel.
+        let mut waiting = vec![];
         for _ in 0..nch {
             let c = self.fresh("ch");
             self.line(&format!("const {} = Channel<i64>.new()", c));
@@ -3871,11 +3872,12 @@ impl Gen {
             for _ in 0..k {
                 let v = self.rng.range(-99, 99);
                 self.line(&format!("{}.send({})", c, lit_text(v as i128)));
-                filled = true;
             }
             chans.push(c);
+            waiting.push(k);
         }
         if !self.f.is_async {
+            let filled = waiting.iter().any(|&k| k > 0);
             return self.s_select_blocking(chans, filled);
         }
         if self.rng.pct(25) {
@@ -3888,7 +3890,14 @@ impl Gen {
             self.line("    Err(_) => -3,");
             self.line("}");
             self.emit_i64(&r);
+            // It took the value waiting, if there was one.
+            if waiting[0] > 0 {
+                waiting[0] -= 1;
+            }
         }
+        // Whether a receive below can win: without one, the select needs a timer or a call, or
+        // it waits forever.
+        let filled = waiting.iter().any(|&k| k > 0);
         // The arms, in a random order.
         let mut arms: Vec<String> = vec![];
         for c in &chans {
