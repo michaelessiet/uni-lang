@@ -102,6 +102,20 @@ fn background(): String {
     }
 }
 
+/// TEMPORARY: an object's `description`.
+fn describe(o: *void): String {
+    unsafe {
+        const p = __objc<*u8>(c"send:UTF8String", __objc<*void>(c"send:description", o))
+        var bytes: List<u8> = []
+        var i = 0
+        while p[i] != 0 {
+            bytes.push(p[i])
+            i += 1
+        }
+        return String.from_utf8_lossy(bytes)
+    }
+}
+
 fn channel(v: f64): i64 {
     return (v * 255 + 0.5) as i64
 }
@@ -127,6 +141,19 @@ async fn drive(): bool {
     print("close at {close.origin.x},{close.origin.y}")
     print("evenly spaced: {mini.origin.x - close.origin.x == zoom.origin.x - mini.origin.x}, level: {mini.origin.y == 16 && zoom.origin.y == 16}")
     print("bar as tall as a button and the inset twice: {bar_height() == close.size.height + 32}")
+    // TEMPORARY (macOS 26 runner): the title bar's views, on stderr, shown if this fails.
+    unsafe {
+        eprint("macOS {describe(__objc<*void>(c"send:operatingSystemVersionString", __objc<*void>(c"send:processInfo", __objc<*void>(c"class:NSProcessInfo@Foundation"))))}")
+        var v = __objc<*void>(c"send:standardWindowButton:", window(), 0 as u64)
+        var i = 0
+        while v != null && i < 6 {
+            const f = __objc<apple.CGRect>(c"send:frame", v)
+            eprint("titlebar {i}: {describe(v)} at {f.origin.x},{f.origin.y} size {f.size.width}x{f.size.height}")
+            v = __objc<*void>(c"send:superview", v)
+            i += 1
+        }
+        eprint("mini at {mini.origin.x},{mini.origin.y}, zoom at {zoom.origin.x},{zoom.origin.y}")
+    }
     // The "Pin" button, at the right of the title bar strip (from the right, since a tiling
     // window manager may have resized the window).
     mouse(1, width() - 30, 28)
