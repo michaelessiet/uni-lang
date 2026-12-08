@@ -34,15 +34,20 @@ has() {
     command -v "$1" > /dev/null 2>&1
 }
 
-# download URL FILE
-download() {
+# fetch URL FILE: whether the download worked
+fetch() {
     if has curl; then
-        curl -fsSL --proto-redir '=https' -o "$2" "$1" || fail "cannot download $1"
+        curl -fsSL --proto-redir '=https' -o "$2" "$1"
     elif has wget; then
-        wget -q -O "$2" "$1" || fail "cannot download $1"
+        wget -q -O "$2" "$1"
     else
         fail "curl or wget is needed to download Uni"
     fi
+}
+
+# download URL FILE
+download() {
+    fetch "$1" "$2" || fail "cannot download $1"
 }
 
 # sha256 FILE: the file's SHA-256 in hexadecimal
@@ -83,7 +88,11 @@ target() {
 }
 
 latest_version() {
-    download "https://api.github.com/repos/$REPO/releases/latest" "$1/latest.json"
+    # GitHub answers 404 where no release has been published.
+    fetch "https://api.github.com/repos/$REPO/releases/latest" "$1/latest.json" 2> /dev/null ||
+        fail "cannot find the latest release: none is published yet, or GitHub cannot be reached.
+  The releases are at https://github.com/$REPO/releases; set UNI_VERSION to one of them,
+  or build Uni from source (see the README)"
     sed -n 's/.*"tag_name": *"v\{0,1\}\([^"]*\)".*/\1/p' "$1/latest.json" | head -n 1
 }
 
@@ -128,7 +137,8 @@ main() {
     name="uni-$version-$target"
 
     say "downloading $name"
-    download "$base/$name.tar.gz" "$tmp/$name.tar.gz"
+    fetch "$base/$name.tar.gz" "$tmp/$name.tar.gz" 2> /dev/null ||
+        fail "cannot download $base/$name.tar.gz: is $version a release with an archive for $target?"
     download "$base/$name.tar.gz.sha256" "$tmp/$name.tar.gz.sha256"
 
     want=$(cut -d ' ' -f 1 < "$tmp/$name.tar.gz.sha256")
