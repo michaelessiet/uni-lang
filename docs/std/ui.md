@@ -423,8 +423,10 @@ where a range is on the screen and which character is at a point. So it can reco
 already typed, underline the clause it converts thicker than the rest of the composition
 (with no caret while it does), keep its caret where it puts it in the composition, and place
 its candidate window under the clause; the commands it does not use (a Return, an arrow, a
-Delete) reach the field as keys. A password's text is not given to it. In an editor and a
-terminal it sees the composition alone, with its candidate window at the caret. The clipboard
+Delete) reach the field as keys. A password's text is not given to it. In a code editor it
+sees the caret's line, counted from the start of the buffer, and composes, underlines and
+reconverts there as in a field. In a terminal it sees the composition alone, with its
+candidate window at the caret. The clipboard
 is `NSPasteboard`'s. The program's loop waits for
 AppKit's events, and for the tasks effects started, and draws a frame when something changed;
 while something moves, it draws one at each refresh of the screen the window is on, 60 or 120
@@ -992,7 +994,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
 write shortcuts in words, and has no italic face, so italic is a slanted oblique of the upright), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
-text inheritance from containers. Input methods are a stand-in but on macOS, where an editor's composition does not yet show its clause, and the clipboard holds text
+text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; icons are Lucide's alone (an icon of a program's own,
 as path data, waits for `Canvas`). A popover is placed by the element it is written in, not
 by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not

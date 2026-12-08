@@ -1,0 +1,149 @@
+// An input method typing in a code editor on macOS (docs/std/ui.md, "On macOS"): its document
+// is the whole buffer with the composition at the first caret, counted in UTF-16 units, of
+// which the view gives it the line the caret is on. It composes on the second line, reads that
+// line and nothing before it, finds where a range is and what is at a point, commits, and
+// reconverts text already typed. The program sends the view the messages an input method
+// sends.
+@experimental import ui
+@experimental import ui.editor
+@experimental import apple
+import time
+
+struct Code implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("let a = 1\n日本")
+    done: bool = false
+
+    fn view(self): ui.View<Code> {
+        return Window("Code", width: 360, height: 200) {
+            Column(padding: 16) {
+                Editor(self.buf, label: "code", autofocus: true, grow: 1)
+                Effect(key: 1, run: () => drive(), then: (mut me, ok: bool) => me.finish())
+                if self.done {
+                    Effect(key: 2, run: () => close(), then: (mut me, ok: bool) => {})
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) {
+        print("buffer: \"{self.buf.to_string().replace("\n", "⏎")}\"")
+        self.done = true
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+fn client(): *void {
+    unsafe {
+        return __objc<*void>(c"send:firstResponder", window())
+    }
+}
+
+fn range(location: u64, length: u64): apple.NSRange {
+    return apple.NSRange { location: location, length: length }
+}
+
+fn none(): apple.NSRange {
+    return range(apple.NS_NOT_FOUND, 0)
+}
+
+fn shown(r: apple.NSRange): String {
+    if r.location == apple.NS_NOT_FOUND {
+        return "none"
+    }
+    return "{r.location}+{r.length}"
+}
+
+fn state(): String {
+    unsafe {
+        const v = client()
+        return "selected {shown(__objc<apple.NSRange>(c"send:selectedRange", v))}, marked {shown(__objc<apple.NSRange>(c"send:markedRange", v))}"
+    }
+}
+
+fn compose(s: str, selected: apple.NSRange, replacement: apple.NSRange) {
+    unsafe {
+        __objc<void>(c"send:setMarkedText:selectedRange:replacementRange:", client(), apple.ns_string(s).raw(), selected, replacement)
+    }
+}
+
+fn insert(s: str) {
+    unsafe {
+        __objc<void>(c"send:insertText:replacementRange:", client(), apple.ns_string(s).raw(), none())
+    }
+}
+
+fn substring(r: apple.NSRange): String {
+    unsafe {
+        var actual = none()
+        const s = __objc<*void>(c"send:attributedSubstringForProposedRange:actualRange:", client(), r, &actual)
+        if s == null {
+            return "nothing"
+        }
+        const t = apple.text(apple.NSString.from_raw(__objc<*void>(c"send:string", s)))
+        return "\"{t}\" at {shown(actual)}"
+    }
+}
+
+fn rect(r: apple.NSRange): (apple.CGRect, apple.NSRange) {
+    unsafe {
+        var actual = none()
+        const f = __objc<apple.CGRect>(c"send:firstRectForCharacterRange:actualRange:", client(), r, &actual)
+        return (f, actual)
+    }
+}
+
+fn command(name: str) {
+    unsafe {
+        __objc<void>(c"send:doCommandBySelector:", client(), apple.selector(name))
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(300)
+    print("at the start: {state()}")
+    // To the end of the second line, through the commands an input method passes on.
+    command("moveDown:")
+    command("moveToEndOfLine:")
+    print("after 日本: {state()}")
+
+    compose("ごはん", range(0, 3), none())
+    print("composing: {state()}")
+    print("its line: {substring(range(10, 20))}")
+    print("before its line: {substring(range(0, 5))}")
+    const r = rect(range(12, 3))
+    print("the composition's rect: {shown(r.1)}, has a size {r.0.size.width > 0 && r.0.size.height > 0}")
+    const second = rect(range(11, 1))
+    unsafe {
+        const p = apple.CGPoint { x: second.0.origin.x + second.0.size.width / 2, y: second.0.origin.y + second.0.size.height / 2 }
+        print("index at 本: {__objc<u64>(c"send:characterIndexForPoint:", client(), p)}")
+    }
+
+    insert("ご飯")
+    print("committed: {state()}")
+
+    // Reconverting "日本": the composition goes where it was.
+    compose("にほん", range(3, 0), range(10, 2))
+    print("reconverting: {state()}")
+    insert("二本")
+    print("reconverted: {state()}")
+    return true
+}
+
+async fn close(): bool {
+    unsafe {
+        __objc<void>(c"send:performClose:", window(), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Code {})
+    print("closed")
+}

@@ -347,8 +347,9 @@ objc class UniView: apple.NSView, NSTextInputClient {
     }
 
     // ---- NSTextInputClient: the input method's side of typing. Its document is the focused
-    // text field's text with the composition in it, counted in UTF-16 units; a code editor or
-    // a terminal gives it the composition alone.
+    // text field's text with the composition in it, or a code editor's buffer with it at the
+    // first caret, of which it is given the caret's line, counted in UTF-16 units; a terminal
+    // gives it the composition alone.
 
     fn insertText_replacementRange(self, string: apple.NSObject, replacement: apple.NSRange) {
         const s = input_text(string)
@@ -398,7 +399,7 @@ objc class UniView: apple.NSView, NSTextInputClient {
         }
         if const doc = self.host.rt.input_document() {
             if doc.marked_start >= 0 {
-                return units_of(doc.text, doc.marked_start, doc.marked_end)
+                return doc_range(doc, doc.marked_start, doc.marked_end)
             }
         }
         return apple.NSRange { location: 0, length: utf16_len(self.host.marked) }
@@ -406,7 +407,7 @@ objc class UniView: apple.NSView, NSTextInputClient {
 
     fn selectedRange(self): apple.NSRange {
         if const doc = self.host.rt.input_document() {
-            return units_of(doc.text, doc.sel_start, doc.sel_end)
+            return doc_range(doc, doc.sel_start, doc.sel_end)
         }
         return apple.NSRange { location: utf16_len(self.host.marked), length: 0 }
     }
@@ -421,14 +422,18 @@ objc class UniView: apple.NSView, NSTextInputClient {
     /// the clause; none of a password's.
     fn attributedSubstringForProposedRange_actualRange(self, range: apple.NSRange, actual: *apple.NSRange): apple.NSAttributedString? {
         const doc = self.host.rt.input_document() ?? return None
-        if doc.secure || range.location == apple.NS_NOT_FOUND || range.location >= utf16_len(doc.text) {
+        if doc.secure || range.location == apple.NS_NOT_FOUND {
             return None
         }
-        const a = byte_at_utf16(doc.text, range.location)
-        const b = byte_at_utf16(doc.text, add_units(range.location, range.length))
+        // Of the part of the document it gives: a code editor's line.
+        const a = doc_byte(doc, range.location)
+        const b = doc_byte(doc, add_units(range.location, range.length))
+        if a >= b && (range.length > 0 || a >= doc.text.len) {
+            return None
+        }
         unsafe {
             if actual != null {
-                actual.* = units_of(doc.text, a, b)
+                actual.* = doc_range(doc, a, b)
             }
             return apple.NSAttributedString.alloc().initWithString(apple.ns_string(doc.text[a..b]))
         }
@@ -443,7 +448,7 @@ objc class UniView: apple.NSView, NSTextInputClient {
             const in_window = w.convertRectFromScreen(apple.rect(point.x, point.y, 0, 0))
             const p = view.convertPoint_fromView(in_window.origin, None)
             const at = self.host.rt.input_offset_at(p.x, p.y) ?? return apple.NS_NOT_FOUND
-            return utf16_at(doc.text, at)
+            return doc_range(doc, at, at).location
         }
     }
 
@@ -453,13 +458,13 @@ objc class UniView: apple.NSView, NSTextInputClient {
         var r = caret_rect(mut self.host.rt)
         if const doc = self.host.rt.input_document() {
             if range.location != apple.NS_NOT_FOUND {
-                const a = byte_at_utf16(doc.text, range.location)
-                const b = byte_at_utf16(doc.text, add_units(range.location, range.length))
+                const a = doc_byte(doc, range.location)
+                const b = doc_byte(doc, add_units(range.location, range.length))
                 if const got = self.host.rt.input_rect(a, b) {
                     r = got.0
                     unsafe {
                         if actual != null {
-                            actual.* = units_of(doc.text, a, got.1)
+                            actual.* = doc_range(doc, a, got.1)
                         }
                     }
                 }
@@ -972,14 +977,26 @@ fn post_access(h: shared mut Host, path: str, name: str) {
 /// next to replace.
 fn select_input_range(h: shared mut Host, range: apple.NSRange) {
     const doc = h.rt.input_document() ?? return
-    h.rt.input_select(byte_at_utf16(doc.text, range.location), byte_at_utf16(doc.text, add_units(range.location, range.length)))
+    h.rt.input_select(doc_byte(doc, range.location), doc_byte(doc, add_units(range.location, range.length)))
 }
 
-/// A range of `s` in bytes as AppKit counts it, in UTF-16 units.
-fn units_of(s: str, start: i64, end: i64): apple.NSRange {
-    const a = utf16_at(s, start)
-    const b = utf16_at(s, end)
-    return apple.NSRange { location: a, length: if b > a { b - a } else { 0 } }
+/// A range of the document's text in bytes as AppKit counts it, in UTF-16 units of the whole
+/// document.
+fn doc_range(doc: InputDocument, start: i64, end: i64): apple.NSRange {
+    const base = doc.base_units as u64
+    const a = utf16_at(doc.text, start)
+    const b = utf16_at(doc.text, end)
+    return apple.NSRange { location: base + a, length: if b > a { b - a } else { 0 } }
+}
+
+/// The byte of the document's text at a UTF-16 unit of the whole document: its start before
+/// it, its end after it.
+fn doc_byte(doc: InputDocument, units: u64): i64 {
+    const base = doc.base_units as u64
+    if units <= base {
+        return 0
+    }
+    return byte_at_utf16(doc.text, units - base)
 }
 
 /// The UTF-16 units of `s` before byte `at`.

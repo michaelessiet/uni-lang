@@ -5,6 +5,7 @@
 @experimental import ui
 @experimental import ui.editor
 @experimental import ui.testing
+@experimental import text
 
 struct Code implements ui.Component {
     @state buf: shared mut editor.Buffer = shared mut editor.buffer("fn main() \{\n    one\n\}")
@@ -137,4 +138,45 @@ test "an editor that wraps moves by rows, and places carets in them" {
     // Nothing is wider than the editor.
     t.press("cmd-down")
     assert t.caret().x < f.x + f.width
+}
+
+test "an input method composes at the caret, converting a clause" {
+    var t = ui.testing.start(Code {})
+    t.click(role: TextArea, label: "code")
+    t.press("cmd-up")
+    t.press("down")
+    t.press("cmd-right")
+    const before = t.caret().x
+    print("before: {marks(t.scene())}")
+    // "ごはんをたべる", converting "たべる": underlined thicker than the rest, without a caret.
+    t.compose("ごはんをたべる", selected: text.Selection { anchor: 12, focus: 21 })
+    print("converting: {marks(t.scene())}")
+    // A caret inside it, after "ご", and at its end without a clause.
+    t.compose("ごはん", selected: text.Selection.at(3))
+    const inside = t.caret().x
+    t.compose("ごはん")
+    const end = t.caret().x
+    print("caret moves into the composition: {before < inside && inside < end}")
+    t.commit()
+    print("committed: {shown(t.root.buf.to_string())}")
+}
+
+/// The composition's underlines, thin and thick, and the carets drawn, in a scene.
+fn marks(scene: str): String {
+    var thin = 0
+    var thick = 0
+    var carets = 0
+    for line in scene.lines() {
+        if line.starts_with("underline") {
+            if line.contains(" 1 #") {
+                thin += 1
+            } else if line.contains(" 2 #") {
+                thick += 1
+            }
+        }
+        if line.starts_with("quad") && line.contains(" 2 20 fill=") {
+            carets += 1
+        }
+    }
+    return "{thin} thin, {thick} thick underlines, {carets} carets"
 }

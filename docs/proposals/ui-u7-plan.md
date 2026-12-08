@@ -41,8 +41,10 @@ Each slice is its own branch and pull request, stacked on the last (`ui-mac` →
 areas (branch `claude/ui-mac-input-*`): the runtime's `input_document`, `input_rect`,
 `input_offset_at` and `input_select` in `ui.uni`, `compose(s, selected:)`, and the client in
 `mac.uni` in UTF-16 units; tests in `tests/programs/ui_editing.uni` and `tests/objc/input.uni`.
-Left: a code editor's document (it still gives the composition alone, and does not underline
-the clause). What it was: (`UniView` in `mac.uni`, around
+A code editor's document is done too: it is the caret's line, with `InputDocument.base_units`
+the UTF-16 units of the buffer before it, and the editor draws the clause and the caret in the
+composition (`caret_line` in `code.uni`); tests in `tests/programs/ui_code_editor.uni` and
+`tests/objc/input_editor.uni`. What it was: (`UniView` in `mac.uni`, around
 "NSTextInputClient: the input method's side of typing"). Today it composes, commits and places
 the candidate window, but answers as if the composition were the whole document:
 
