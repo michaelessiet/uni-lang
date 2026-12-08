@@ -1153,6 +1153,8 @@ const b = Sprite { texture: grass, x: 16.0, y: 0.0 }
   Copying a handle adds one to the count; dropping one subtracts one; the value
   is freed at zero. Passing a handle to an ordinary parameter does not touch
   the count. <!--§10.5/shared-->
+- `shared` needs a value: `shared f()` where `f` returns nothing is an error
+  (E0101). <!--§10.5/shared-needs-value-->
 - Unlike other owned values, a handle stays usable after it is assigned,
   stored in a field or passed to an `own` parameter: the handle is copied.
   When the handle is not used again afterwards it is moved instead, and the
