@@ -433,6 +433,9 @@ fn place_traffic_lights(h: shared mut Host) {
             return
         }
         bar.setFrame(apple.rect(f.origin.x, top, f.size.width, height))
+        // The bar's new height has AppKit lay it out, which on macOS 26 puts the buttons back
+        // where it keeps them: that is done now, before they move, not at the next display.
+        bar.layoutSubtreeIfNeeded()
         close.setFrameOrigin(apple.CGPoint { x: x, y: y })
         mini.setFrameOrigin(apple.CGPoint { x: x + step, y: y })
         zoom.setFrameOrigin(apple.CGPoint { x: x + 2 * step, y: y })
@@ -1050,6 +1053,9 @@ fn run_window(own rt: Runtime): Result<void> {
                 until = apple.NSDate.distantPast()
             }
             app.updateWindows()
+            // AppKit lays the title bar out again of its own accord (when the window becomes
+            // key, on macOS 26), and the traffic lights go back after it.
+            place_traffic_lights(h)
             apple.pop_pool(pool)
         }
         if watch != null {

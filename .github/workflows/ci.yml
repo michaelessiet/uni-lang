@@ -85,6 +85,16 @@ jobs:
       # `std/image.uni`. Without it that test passes, saying so.
       - name: PngSuite for the PNG test
         run: sh compiler/tests/image/fetch_pngsuite.sh
+      # The runner's image turns on Reduce Motion and Reduce Transparency (actions/runner-images,
+      # images/macos/scripts/build/configure-system.sh), under which a window has neither glass
+      # nor animations. compiler/tests/objc/chrome.uni and pacing.uni check both, as on a Mac
+      # as it comes, so they are turned off again; AppKit's own reading of them is printed.
+      - name: Motion and transparency on (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults write com.apple.universalaccess reduceTransparency -bool false
+          osascript -l JavaScript -e 'ObjC.import("AppKit"); const w = $.NSWorkspace.sharedWorkspace; "reduce motion: " + w.accessibilityDisplayShouldReduceMotion + ", reduce transparency: " + w.accessibilityDisplayShouldReduceTransparency'
       - name: Tests
         working-directory: compiler
         run: cargo test --release --no-fail-fast
