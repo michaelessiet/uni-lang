@@ -9,6 +9,9 @@ struct FieldState {
     scroll: f64 = 0
     /// What an input method is composing, shown at the caret.
     composing: String = ""
+    /// The part of the composition the input method is converting (its clause), or its caret
+    /// in it when empty, in bytes of `composing`.
+    composing_sel: text.Selection = text.Selection {}
     /// The text it showed when it was last edited or looked at.
     value: String = ""
     /// The text and selection before each step of its history, and the steps undone.
@@ -20,6 +23,19 @@ struct FieldState {
     group_at: f64 = 0
     /// Where up and down keep the caret, across lines of different lengths.
     column: f64? = None
+}
+
+/// A text field as an input method sees it: the text it shows with the composition in it, the
+/// selection, and where the composition is (`marked_start` is -1 when there is none), in bytes
+/// of `text`. While it composes, the selection is the clause it converts.
+struct InputDocument {
+    text: String
+    sel_start: i64
+    sel_end: i64
+    marked_start: i64 = -1
+    marked_end: i64 = -1
+    /// A password's dots, whose text an input method is not given.
+    secure: bool = false
 }
 
 /// A field's text and selection, as a step of its history keeps them.

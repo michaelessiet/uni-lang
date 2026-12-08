@@ -37,7 +37,12 @@ Each slice is its own branch and pull request, stacked on the last (`ui-mac` →
 
 ### Slice 2: input methods and the accessibility adapter
 
-**`NSTextInputClient` against the retained editing state** (`UniView` in `mac.uni`, around
+**`NSTextInputClient` against the retained editing state**: done for text fields and text
+areas (branch `claude/ui-mac-input-*`): the runtime's `input_document`, `input_rect`,
+`input_offset_at` and `input_select` in `ui.uni`, `compose(s, selected:)`, and the client in
+`mac.uni` in UTF-16 units; tests in `tests/programs/ui_editing.uni` and `tests/objc/input.uni`.
+Left: a code editor's document (it still gives the composition alone, and does not underline
+the clause). What it was: (`UniView` in `mac.uni`, around
 "NSTextInputClient: the input method's side of typing"). Today it composes, commits and places
 the candidate window, but answers as if the composition were the whole document:
 

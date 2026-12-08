@@ -2527,10 +2527,13 @@ followed as they change (`Window(dark_theme:)`), and NSVisualEffectView glass
 (`Window(glass:)`), and cursors (an I-beam over text that can be edited, a pointing hand over
 links, `.cursor()` for the rest, hidden while typing), frames paced by the display link, none
 while the window is hidden, and the menu bar (`Window(menus:)` among the system's application,
-Edit and Window menus, shortcuts as key equivalents). Tests:
-`compiler/tests/programs/ui_window_chrome.uni`, `ui_cursor.uni` and `ui_menu_bar.uni` headless,
-and `compiler/tests/objc/chrome.uni`, `window.uni`, `pacing.uni` and `menus.uni` in an AppKit
-window.
+Edit and Window menus, shortcuts as key equivalents), and NSTextInputClient against a text
+field's retained editing state (its text and selection in UTF-16 units, reconversion, the clause
+being converted underlined thicker, the rect of a range and the character at a point, the
+commands an input method passes on). Tests:
+`compiler/tests/programs/ui_window_chrome.uni`, `ui_cursor.uni`, `ui_menu_bar.uni` and
+`ui_editing.uni` headless, and `compiler/tests/objc/chrome.uni`, `window.uni`, `pacing.uni`,
+`menus.uni` and `input.uni` in an AppKit window.
 
 **U8: Vitre, the shell and the chat (Mac, mostly Linux).** The first panels of section 7.3, up to a
 daily-usable chat client.

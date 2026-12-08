@@ -1,0 +1,171 @@
+// An input method typing in a text field on macOS (docs/std/ui.md, "On macOS"): the view's
+// NSTextInputClient sees the field's own text with the composition in it, in UTF-16 units. It
+// composes with a clause selected, gives the text of a range and where it is on the screen,
+// commits, reconverts text already typed, passes on the commands it does not use, and counts
+// an emoji as two units. The program sends the view the messages an input method sends.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Input implements ui.Component {
+    title: String = "日本"
+    done: bool = false
+
+    fn view(self): ui.View<Input> {
+        return Window("Input", width: 360, height: 160) {
+            Column(padding: 16, gap: 8) {
+                TextField(self.title, label: "Title", on_change: (mut me, t) => {
+                    me.title = t
+                }, autofocus: true)
+                Effect(key: 1, run: () => drive(), then: (mut me, ok: bool) => me.finish())
+                if self.done {
+                    Effect(key: 2, run: () => close(), then: (mut me, ok: bool) => {})
+                }
+            }
+        }
+    }
+
+    fn finish(mut self) {
+        print("title: \"{self.title}\"")
+        self.done = true
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+/// The view that takes the keyboard: the window's first responder.
+fn client(): *void {
+    unsafe {
+        return __objc<*void>(c"send:firstResponder", window())
+    }
+}
+
+fn range(location: u64, length: u64): apple.NSRange {
+    return apple.NSRange { location: location, length: length }
+}
+
+fn none(): apple.NSRange {
+    return range(apple.NS_NOT_FOUND, 0)
+}
+
+fn shown(r: apple.NSRange): String {
+    if r.location == apple.NS_NOT_FOUND {
+        return "none"
+    }
+    return "{r.location}+{r.length}"
+}
+
+fn state(): String {
+    unsafe {
+        const v = client()
+        const sel = __objc<apple.NSRange>(c"send:selectedRange", v)
+        const marked = __objc<apple.NSRange>(c"send:markedRange", v)
+        const has = __objc<bool>(c"send:hasMarkedText", v)
+        return "selected {shown(sel)}, marked {shown(marked)}, composing {has}"
+    }
+}
+
+fn compose(s: str, selected: apple.NSRange, replacement: apple.NSRange) {
+    unsafe {
+        __objc<void>(c"send:setMarkedText:selectedRange:replacementRange:", client(), apple.ns_string(s).raw(), selected, replacement)
+    }
+}
+
+fn insert(s: str, replacement: apple.NSRange) {
+    unsafe {
+        __objc<void>(c"send:insertText:replacementRange:", client(), apple.ns_string(s).raw(), replacement)
+    }
+}
+
+/// The document's text in a range, and the range AppKit is told it gave.
+fn substring(r: apple.NSRange): String {
+    unsafe {
+        var actual = none()
+        const s = __objc<*void>(c"send:attributedSubstringForProposedRange:actualRange:", client(), r, &actual)
+        if s == null {
+            return "nothing"
+        }
+        const t = apple.text(apple.NSString.from_raw(__objc<*void>(c"send:string", s)))
+        return "\"{t}\" at {shown(actual)}"
+    }
+}
+
+/// Where a range is on the screen, and the part of it that is there.
+fn rect(r: apple.NSRange): (apple.CGRect, apple.NSRange) {
+    unsafe {
+        var actual = none()
+        const f = __objc<apple.CGRect>(c"send:firstRectForCharacterRange:actualRange:", client(), r, &actual)
+        return (f, actual)
+    }
+}
+
+fn index_at(p: apple.CGPoint): String {
+    unsafe {
+        const i = __objc<u64>(c"send:characterIndexForPoint:", client(), p)
+        return if i == apple.NS_NOT_FOUND { "none" } else { "{i}" }
+    }
+}
+
+fn command(name: str) {
+    unsafe {
+        __objc<void>(c"send:doCommandBySelector:", client(), apple.selector(name))
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(300)
+    print("focused: {state()}")
+
+    // "ごはんをたべる", converting its second clause, "たべる".
+    compose("ごはんをたべる", range(4, 3), none())
+    print("composing: {state()}")
+    print("all of it: {substring(range(0, 20))}")
+    print("the clause: {substring(range(6, 3))}")
+    print("past the end: {substring(range(9, 1))}")
+    const clause = rect(range(6, 3))
+    print("the clause's rect: {shown(clause.1)}, has a size {clause.0.size.width > 0 && clause.0.size.height > 0}")
+    const first = rect(range(0, 1))
+    const second = rect(range(1, 1))
+    print("left to right: {first.0.origin.x < second.0.origin.x && second.0.origin.x < clause.0.origin.x}")
+    // The point in the middle of the second character is that character.
+    print("index at the second character: {index_at(apple.CGPoint { x: second.0.origin.x + second.0.size.width / 2, y: second.0.origin.y + second.0.size.height / 2 })}")
+    print("index far away: {index_at(apple.CGPoint { x: -10000, y: -10000 })}")
+
+    // Committed: the composition becomes text, and the caret follows it.
+    insert("ご飯を食べる", none())
+    print("committed: {state()}")
+
+    // Reconversion: the input method composes over "日本", which the composition replaces.
+    compose("にほん", range(3, 0), range(0, 2))
+    print("reconverting: {state()}")
+    insert("二本", none())
+    print("reconverted: {state()}")
+
+    // Commands it passes on reach the field: left, then delete the character before the caret.
+    command("moveLeft:")
+    command("deleteBackward:")
+    print("after commands: {state()}")
+
+    // An emoji is two UTF-16 units.
+    insert("😀", none())
+    print("emoji: {state()}")
+    return true
+}
+
+async fn close(): bool {
+    unsafe {
+        __objc<void>(c"send:performClose:", window(), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Input {})
+    print("closed")
+}

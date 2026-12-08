@@ -177,21 +177,36 @@ objc class UniView: apple.NSView, NSTextInputClient {
         changed(self.host)
     }
 
-    // ---- NSTextInputClient: the input method's side of typing.
+    // ---- NSTextInputClient: the input method's side of typing. Its document is the focused
+    // text field's text with the composition in it, counted in UTF-16 units; a code editor or
+    // a terminal gives it the composition alone.
 
-    fn insertText_replacementRange(self, text: apple.NSObject, replacement: apple.NSRange) {
-        const s = input_text(text)
+    fn insertText_replacementRange(self, string: apple.NSObject, replacement: apple.NSRange) {
+        const s = input_text(string)
         if self.host.marked.len > 0 {
             self.host.marked = ""
             self.host.rt.compose("")
+        } else if replacement.location != apple.NS_NOT_FOUND {
+            select_input_range(self.host, replacement)
         }
         self.host.rt.type_text(s)
         changed(self.host)
     }
 
-    fn setMarkedText_selectedRange_replacementRange(self, text: apple.NSObject, selected: apple.NSRange, replacement: apple.NSRange) {
-        const s = input_text(text)
-        self.host.rt.compose(s)
+    /// What the input method composes, with the clause it converts (`selected`, in UTF-16
+    /// units of the text); a `replacement` range outside a composition is the text it
+    /// reconverts, which the composition then replaces.
+    fn setMarkedText_selectedRange_replacementRange(self, string: apple.NSObject, selected: apple.NSRange, replacement: apple.NSRange) {
+        const s = input_text(string)
+        if self.host.marked.len == 0 && replacement.location != apple.NS_NOT_FOUND {
+            select_input_range(self.host, replacement)
+        }
+        var clause: text.Selection? = None
+        if selected.location != apple.NS_NOT_FOUND {
+            const a = byte_at_utf16(s, selected.location)
+            clause = text.Selection { anchor: a, focus: byte_at_utf16(s, add_units(selected.location, selected.length)) }
+        }
+        self.host.rt.compose(s, selected: clause)
         self.host.marked = s
         changed(self.host)
     }
@@ -212,10 +227,18 @@ objc class UniView: apple.NSView, NSTextInputClient {
         if self.host.marked.len == 0 {
             return apple.NSRange { location: apple.NS_NOT_FOUND, length: 0 }
         }
+        if const doc = self.host.rt.input_document() {
+            if doc.marked_start >= 0 {
+                return units_of(doc.text, doc.marked_start, doc.marked_end)
+            }
+        }
         return apple.NSRange { location: 0, length: utf16_len(self.host.marked) }
     }
 
     fn selectedRange(self): apple.NSRange {
+        if const doc = self.host.rt.input_document() {
+            return units_of(doc.text, doc.sel_start, doc.sel_end)
+        }
         return apple.NSRange { location: utf16_len(self.host.marked), length: 0 }
     }
 
@@ -225,20 +248,57 @@ objc class UniView: apple.NSView, NSTextInputClient {
         }
     }
 
+    /// The document's text in a range, for reconversion and for the candidate window to follow
+    /// the clause; none of a password's.
     fn attributedSubstringForProposedRange_actualRange(self, range: apple.NSRange, actual: *apple.NSRange): apple.NSAttributedString? {
-        return None
+        const doc = self.host.rt.input_document() ?? return None
+        if doc.secure || range.location == apple.NS_NOT_FOUND || range.location >= utf16_len(doc.text) {
+            return None
+        }
+        const a = byte_at_utf16(doc.text, range.location)
+        const b = byte_at_utf16(doc.text, add_units(range.location, range.length))
+        unsafe {
+            if actual != null {
+                actual.* = units_of(doc.text, a, b)
+            }
+            return apple.NSAttributedString.alloc().initWithString(apple.ns_string(doc.text[a..b]))
+        }
     }
 
+    /// The document's character nearest a point of the screen, on the focused field.
     fn characterIndexForPoint(self, point: apple.CGPoint): u64 {
-        return apple.NS_NOT_FOUND
-    }
-
-    /// Where the input method puts its candidates: under the caret, in screen coordinates.
-    fn firstRectForCharacterRange_actualRange(self, range: apple.NSRange, actual: *apple.NSRange): apple.CGRect {
-        const c = caret_rect(mut self.host.rt)
+        const doc = self.host.rt.input_document() ?? return apple.NS_NOT_FOUND
         unsafe {
             const view = self.object().as_NSView()
-            const in_window = view.convertRect_toView(apple.rect(c.x, c.y, c.width, c.height), None)
+            const w = view.window() ?? return apple.NS_NOT_FOUND
+            const in_window = w.convertRectFromScreen(apple.rect(point.x, point.y, 0, 0))
+            const p = view.convertPoint_fromView(in_window.origin, None)
+            const at = self.host.rt.input_offset_at(p.x, p.y) ?? return apple.NS_NOT_FOUND
+            return utf16_at(doc.text, at)
+        }
+    }
+
+    /// Where a range of the document is on the screen: the part on the line it starts on,
+    /// which `actual` is set to. The candidate window goes under it.
+    fn firstRectForCharacterRange_actualRange(self, range: apple.NSRange, actual: *apple.NSRange): apple.CGRect {
+        var r = caret_rect(mut self.host.rt)
+        if const doc = self.host.rt.input_document() {
+            if range.location != apple.NS_NOT_FOUND {
+                const a = byte_at_utf16(doc.text, range.location)
+                const b = byte_at_utf16(doc.text, add_units(range.location, range.length))
+                if const got = self.host.rt.input_rect(a, b) {
+                    r = got.0
+                    unsafe {
+                        if actual != null {
+                            actual.* = units_of(doc.text, a, got.1)
+                        }
+                    }
+                }
+            }
+        }
+        unsafe {
+            const view = self.object().as_NSView()
+            const in_window = view.convertRect_toView(apple.rect(r.x, r.y, r.width, r.height), None)
             if const w = view.window() {
                 return w.convertRectToScreen(in_window)
             }
@@ -246,9 +306,14 @@ objc class UniView: apple.NSView, NSTextInputClient {
         }
     }
 
-    /// The input method's commands (`insertNewline:`, `moveLeft:`) while it composes: the
-    /// keys they come from went to the runtime already when it was not composing.
+    /// A command the input method passes on (`insertNewline:`, `moveLeft:`): the key it comes
+    /// from, to the runtime, as if the input method had not seen it.
     fn doCommandBySelector(self, selector: *void) {
+        const chord = command_chord(apple.selector_name(selector))
+        if chord.len > 0 {
+            self.host.rt.key(chord)
+            changed(self.host)
+        }
     }
 
     fn released(self, event: apple.NSEvent) {
@@ -553,6 +618,81 @@ fn input_text(text: apple.NSObject): String {
     }
 }
 
+/// Selects a range of the input document, in UTF-16 units, for what the input method types
+/// next to replace.
+fn select_input_range(h: shared mut Host, range: apple.NSRange) {
+    const doc = h.rt.input_document() ?? return
+    h.rt.input_select(byte_at_utf16(doc.text, range.location), byte_at_utf16(doc.text, add_units(range.location, range.length)))
+}
+
+/// A range of `s` in bytes as AppKit counts it, in UTF-16 units.
+fn units_of(s: str, start: i64, end: i64): apple.NSRange {
+    const a = utf16_at(s, start)
+    const b = utf16_at(s, end)
+    return apple.NSRange { location: a, length: if b > a { b - a } else { 0 } }
+}
+
+/// The UTF-16 units of `s` before byte `at`.
+fn utf16_at(s: str, at: i64): u64 {
+    const end = char_floor(s, if at < 0 { 0 } else if at > s.len { s.len } else { at })
+    return utf16_len(s[0..end])
+}
+
+/// The byte of `s` where its UTF-16 unit `units` is, or its end; inside a surrogate pair, the
+/// character's start.
+fn byte_at_utf16(s: str, units: u64): i64 {
+    var n: u64 = 0
+    var at = 0
+    for c in s.chars() {
+        const w: u64 = if (c as u32) >= 0x10000 { 2 } else { 1 }
+        if n + w > units {
+            return at
+        }
+        n += w
+        const u = c as u32
+        at += if u < 0x80 { 1 } else if u < 0x800 { 2 } else if u < 0x10000 { 3 } else { 4 }
+    }
+    return at
+}
+
+/// `a + b`, without passing `NSNotFound`.
+fn add_units(a: u64, b: u64): u64 {
+    if b > apple.NS_NOT_FOUND - a {
+        return apple.NS_NOT_FOUND
+    }
+    return a + b
+}
+
+/// The key a command an input method passes on comes from, as the runtime writes chords.
+fn command_chord(name: str): str {
+    return match name {
+        "insertNewline:" => "enter",
+        "insertLineBreak:" => "enter",
+        "insertTab:" => "tab",
+        "insertBacktab:" => "shift-tab",
+        "deleteBackward:" => "backspace",
+        "deleteForward:" => "delete",
+        "deleteWordBackward:" => "alt-backspace",
+        "deleteWordForward:" => "alt-delete",
+        "cancelOperation:" => "escape",
+        "moveLeft:" => "left",
+        "moveRight:" => "right",
+        "moveUp:" => "up",
+        "moveDown:" => "down",
+        "moveWordLeft:" => "alt-left",
+        "moveWordRight:" => "alt-right",
+        "moveToBeginningOfLine:" => "home",
+        "moveToEndOfLine:" => "end",
+        "moveLeftAndModifySelection:" => "shift-left",
+        "moveRightAndModifySelection:" => "shift-right",
+        "moveUpAndModifySelection:" => "shift-up",
+        "moveDownAndModifySelection:" => "shift-down",
+        "moveToBeginningOfDocument:" => "cmd-up",
+        "moveToEndOfDocument:" => "cmd-down",
+        _ => "",
+    }
+}
+
 fn utf16_len(s: str): u64 {
     var n: u64 = 0
     for c in s.chars() {
@@ -609,7 +749,7 @@ fn caret_rect(mut rt: Runtime): Rect {
     }
     const st = rt.field_state(f)
     const v = rt.field_view(f)
-    const c = v.layout.caret(if v.placeholder { 0 } else { shown_offset(f, st, st.sel.focus) }, st.sel.upstream)
+    const c = v.layout.caret(if v.placeholder { 0 } else { caret_offset(f, st) }, st.sel.upstream)
     return Rect { x: v.x + c.x, y: v.y + c.y, width: 1, height: c.height }
 }
 
