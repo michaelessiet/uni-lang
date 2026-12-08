@@ -310,6 +310,7 @@ pub extern objc class NSView: NSResponder {
     fn setAutoresizingMask(self, mask: u64)
     fn setHidden(self, flag: bool)
     fn updateTrackingAreas(self)
+    fn layoutSubtreeIfNeeded(self)
     /// A display link that follows the screen the view is on (macOS 14 and later).
     fn displayLinkWithTarget_selector(self, target: NSObject, selector: *void): CADisplayLink
 }
