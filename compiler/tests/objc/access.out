@@ -1,0 +1,18 @@
+AXStaticText none = Settings
+AXCheckBox Wi-Fi = 1
+AXSlider Volume = 50
+AXTextField Name = 
+AXButton Save = none
+in the window: true
+at its middle: Save
+its parent is the view: true
+pressed: true
+after pressing, AXValueChanged "Saved": AXStaticText none = Saved
+the same element: true
+after focusing, AXFocusedUIElementChanged "Name": Name
+incremented: true
+after incrementing, AXValueChanged "Volume": AXSlider Volume = 60
+after typing, AXValueChanged "Name": AXTextField Name = Ada focused
+pressing a text: false
+state: wifi true, volume 60.0, name "Ada", saved 1
+closed

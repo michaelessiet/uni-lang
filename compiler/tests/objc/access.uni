@@ -1,0 +1,186 @@
+// The window's elements as a screen reader knows them on macOS (docs/std/ui.md,
+// "Accessibility"): the view gives AppKit an element for each element of the accessibility
+// tree, with its role, label and value, where it is on the screen, and the same element from
+// one frame to the next. Pressing, focusing and incrementing through them do what
+// `Tester.perform` does, and what changed is announced: the focus, one element's value, or the
+// elements. The program asks as VoiceOver does, through the NSAccessibility methods.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Panel implements ui.Component {
+    wifi: bool = true
+    volume: f64 = 50
+    name: String = ""
+    saved: i64 = 0
+    done: bool = false
+
+    fn view(self): ui.View<Panel> {
+        return Window("Access", width: 360, height: 260) {
+            Column(padding: 16, gap: 8) {
+                Text(if self.saved > 0 { "Saved" } else { "Settings" })
+                Checkbox(self.wifi, "Wi-Fi", on_toggle: (mut me) => {
+                    me.wifi = !me.wifi
+                })
+                Slider(self.volume, "Volume", on_change: (mut me, v) => {
+                    me.volume = v
+                }, min: 0, max: 100, step: 10)
+                TextField(self.name, label: "Name", on_change: (mut me, t) => {
+                    me.name = t
+                })
+                Button("Save", on_click: (mut me) => me.save())
+                Effect(key: 1, run: () => drive(), then: (mut me, ok: bool) => me.finish())
+                if self.done {
+                    Effect(key: 2, run: () => close(), then: (mut me, ok: bool) => {})
+                }
+            }
+        }
+    }
+
+    fn save(mut self) {
+        self.saved += 1
+    }
+
+    fn finish(mut self) {
+        print("state: wifi {self.wifi}, volume {self.volume}, name \"{self.name}\", saved {self.saved}")
+        self.done = true
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+/// The view the window draws in, which holds the elements.
+fn view(): *void {
+    unsafe {
+        return __objc<*void>(c"send:firstResponder", window())
+    }
+}
+
+fn string(s: *void): String {
+    if s == null {
+        return "none"
+    }
+    unsafe {
+        return apple.text(apple.NSString.from_raw(s))
+    }
+}
+
+fn described(o: *void): String {
+    if o == null {
+        return "none"
+    }
+    unsafe {
+        return string(__objc<*void>(c"send:description", o))
+    }
+}
+
+fn children(of: *void): List<*void> {
+    var out: List<*void> = []
+    unsafe {
+        const a = __objc<*void>(c"send:accessibilityChildren", of)
+        if a == null {
+            return out
+        }
+        const n = __objc<u64>(c"send:count", a)
+        var i: u64 = 0
+        while i < n {
+            out.push(__objc<*void>(c"send:objectAtIndex:", a, i))
+            i += 1
+        }
+    }
+    return out
+}
+
+fn label(e: *void): String {
+    unsafe {
+        return string(__objc<*void>(c"send:accessibilityLabel", e))
+    }
+}
+
+/// An element as VoiceOver reads it: role, label, value, and whether it is enabled.
+fn line(e: *void): String {
+    unsafe {
+        const role = string(__objc<*void>(c"send:accessibilityRole", e))
+        const value = described(__objc<*void>(c"send:accessibilityValue", e))
+        const focused = __objc<bool>(c"send:isAccessibilityFocused", e)
+        return "{role} {label(e)} = {value}{if focused { " focused" } else { "" }}"
+    }
+}
+
+fn element(name: str): *void {
+    for e in children(view()) {
+        if label(e) == name {
+            return e
+        }
+    }
+    return null
+}
+
+fn announced(): String {
+    unsafe {
+        return string(__objc<*void>(c"send:_uniAccessibilityNotification", view()))
+    }
+}
+
+fn center(f: apple.CGRect): apple.CGPoint {
+    return apple.CGPoint { x: f.origin.x + f.size.width / 2, y: f.origin.y + f.size.height / 2 }
+}
+
+fn inside(f: apple.CGRect, outer: apple.CGRect): bool {
+    return f.size.width > 0 && f.size.height > 0 && f.origin.x >= outer.origin.x && f.origin.y >= outer.origin.y && f.origin.x + f.size.width <= outer.origin.x + outer.size.width && f.origin.y + f.size.height <= outer.origin.y + outer.size.height
+}
+
+async fn drive(): bool {
+    await time.sleep(300)
+    for e in children(view()) {
+        print(line(e))
+    }
+    const save = element("Save")
+    unsafe {
+        // Where the button is: on the screen, inside the window, and found there again.
+        const f = __objc<apple.CGRect>(c"send:accessibilityFrame", save)
+        print("in the window: {inside(f, __objc<apple.CGRect>(c"send:frame", window()))}")
+        print("at its middle: {label(__objc<*void>(c"send:accessibilityHitTest:", view(), center(f)))}")
+        print("its parent is the view: {__objc<*void>(c"send:accessibilityParent", save) == view()}")
+
+        print("pressed: {__objc<bool>(c"send:accessibilityPerformPress", save)}")
+        await time.sleep(150)
+        print("after pressing, {announced()}: {line(children(view())[0])}")
+        print("the same element: {element("Save") == save}")
+
+        __objc<void>(c"send:setAccessibilityFocused:", element("Name"), true)
+        await time.sleep(150)
+        print("after focusing, {announced()}: {label(__objc<*void>(c"send:accessibilityFocusedUIElement", view()))}")
+
+        print("incremented: {__objc<bool>(c"send:accessibilityPerformIncrement", element("Volume"))}")
+        await time.sleep(150)
+        print("after incrementing, {announced()}: {line(element("Volume"))}")
+
+        // Typing in the focused field, as the keyboard does.
+        __objc<void>(c"send:insertText:replacementRange:", view(), apple.ns_string("Ada").raw(), apple.NSRange { location: apple.NS_NOT_FOUND, length: 0 })
+        await time.sleep(150)
+        print("after typing, {announced()}: {line(element("Name"))}")
+
+        // A text cannot be pressed.
+        print("pressing a text: {__objc<bool>(c"send:accessibilityPerformPress", children(view())[0])}")
+    }
+    return true
+}
+
+async fn close(): bool {
+    unsafe {
+        __objc<void>(c"send:performClose:", window(), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Panel {})
+    print("closed")
+}

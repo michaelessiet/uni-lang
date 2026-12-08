@@ -65,7 +65,9 @@ the candidate window, but answers as if the composition were the whole document:
   (`setMarkedText:selectedRange:replacementRange:`, `insertText:replacementRange:`) and reads
   back `selectedRange`, `markedRange` and `attributedSubstringForProposedRange:actualRange:`.
 
-**The accessibility adapter.** `compiler/std/ui/access.uni` already builds the screen reader's
+**The accessibility adapter**: done (`UniAccessElement` and the view's accessibility methods
+in `mac.uni`, `announce_access` after each frame; `tests/objc/access.uni`). VoiceOver itself is
+the manual checklist's. What it was: `compiler/std/ui/access.uni` already builds the screen reader's
 tree (`AccessNode`: role, label, value, states, actions, children) and `Tester.accessibility()`
 prints it. What is missing is giving it to AppKit:
 

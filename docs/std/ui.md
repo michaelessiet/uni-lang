@@ -667,7 +667,28 @@ window "Gallery"
   text field "Password" focusable placeholder "At least 12 characters" secure [focus]
 ```
 
-The platforms will hand the same tree to NSAccessibility, AccessibilityNodeInfo and AT-SPI.
+On macOS the window's view hands the same tree to NSAccessibility, for VoiceOver and the
+other assistive apps. Each element is an `NSAccessibilityElement` that stays the same from one
+frame to the next while its element is there, so VoiceOver's cursor stays where it was when
+the view is built again. It answers from the tree as it is now:
+- its role, as AppKit names it (`AXButton`, `AXCheckBox`, a switch's `AXSwitch` subrole,
+  `AXSlider`, `AXTextField`, a text's `AXStaticText` with its words as the value);
+- its label;
+- its value, a number for a checkbox or a slider;
+- where it is on the screen;
+- its parent and children;
+- whether it is enabled, focused, selected or expanded.
+
+Pressing, focusing, incrementing, decrementing and cancelling (dismiss) through it do what
+`Tester.perform` does. An element that cannot do what is asked says so. The view gives the
+focused element and the element at a point. After each frame it announces what changed:
+- the focus moving (`AXFocusedUIElementChanged`);
+- one element's value or state changing, with the elements otherwise the same
+  (`AXValueChanged`);
+- anything else (`AXLayoutChanged`).
+
+None of it is made until an assistive app asks. Android and Linux will hand the tree to
+AccessibilityNodeInfo and AT-SPI.
 
 ## `ui.testing`
 

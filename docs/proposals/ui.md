@@ -2530,10 +2530,13 @@ while the window is hidden, and the menu bar (`Window(menus:)` among the system'
 Edit and Window menus, shortcuts as key equivalents), and NSTextInputClient against a text
 field's retained editing state (its text and selection in UTF-16 units, reconversion, the clause
 being converted underlined thicker, the rect of a range and the character at a point, the
-commands an input method passes on). Tests:
+commands an input method passes on), and the accessibility adapter (an
+`NSAccessibilityElement` for each element of the accessibility tree, kept across frames by its
+path, with roles, labels, values, frames and actions, the focused element and hit testing, and
+focus, value and layout notifications). Tests:
 `compiler/tests/programs/ui_window_chrome.uni`, `ui_cursor.uni`, `ui_menu_bar.uni` and
 `ui_editing.uni` headless, and `compiler/tests/objc/chrome.uni`, `window.uni`, `pacing.uni`,
-`menus.uni` and `input.uni` in an AppKit window.
+`menus.uni`, `input.uni` and `access.uni` in an AppKit window.
 
 **U8: Vitre, the shell and the chat (Mac, mostly Linux).** The first panels of section 7.3, up to a
 daily-usable chat client.

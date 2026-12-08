@@ -38,6 +38,130 @@ struct Host {
     menu_shown: String = ""
     menu_built: bool = false
     menu_target: apple.NSObject? = None
+    /// The screen reader's elements, by the path of the element each stands for, and the
+    /// accessibility tree they answer from, made again after a frame (`access_due`). Nothing
+    /// is made, and nothing announced, until something asks the view for its children.
+    access_elements: Map<String, apple.NSObject> = Map<String, apple.NSObject>.new()
+    access: List<AccessNode> = []
+    access_due: bool = true
+    access_used: bool = false
+    /// What was last announced: the focused element, and each element's line of the tree.
+    access_focus: String = ""
+    access_lines: List<(String, String)> = []
+    /// The last notification posted, for tests to ask (`_uniAccessibilityNotification`).
+    access_posted: String = ""
+}
+
+/// An element of the window as a screen reader knows it: it answers from the accessibility
+/// tree as it is now, by the path of the element it stands for, and does what is asked of it
+/// as `Tester.perform` does.
+objc class UniAccessElement: apple.NSAccessibilityElement {
+    host: shared mut Host
+    path: String
+
+    fn isAccessibilityElement(self): bool {
+        return true
+    }
+
+    fn accessibilityRole(self): apple.NSString {
+        const a = access_node(self.host, self.path) ?? return apple.ns_string("AXUnknown")
+        return apple.ns_string(ax_role(a.role))
+    }
+
+    fn accessibilitySubrole(self): apple.NSString? {
+        const a = access_node(self.host, self.path) ?? return None
+        return match a.role {
+            Switch => Some(apple.ns_string("AXSwitch")),
+            Dialog => Some(apple.ns_string("AXDialog")),
+            _ => None,
+        }
+    }
+
+    /// The label; a text's words are its value, as AppKit's static texts give them.
+    fn accessibilityLabel(self): apple.NSString? {
+        const a = access_node(self.host, self.path) ?? return None
+        if a.role == Text || a.label.len == 0 {
+            return None
+        }
+        return apple.ns_string(a.label)
+    }
+
+    /// A checkbox's state and a slider's position as numbers, a field's text, a text's words.
+    fn accessibilityValue(self): apple.NSObject? {
+        const a = access_node(self.host, self.path) ?? return None
+        unsafe {
+            match a.role {
+                Checkbox | Radio | Switch => return apple.NSNumber.numberWithBool(a.states.contains("checked")).as_NSObject(),
+                Slider => {
+                    const n = find(self.host.rt.tree, self.path) ?? return None
+                    return apple.NSNumber.numberWithDouble(n.style.value).as_NSObject()
+                }
+                Text => return apple.ns_string(a.label).as_NSObject(),
+                _ => {}
+            }
+            if a.value.len == 0 && a.role != TextField && a.role != TextArea {
+                return None
+            }
+            return apple.ns_string(a.value).as_NSObject()
+        }
+    }
+
+    fn accessibilityFrame(self): apple.CGRect {
+        const a = access_node(self.host, self.path) ?? return apple.rect(0, 0, 0, 0)
+        return screen_rect(self.host, a.frame)
+    }
+
+    fn accessibilityParent(self): apple.NSObject? {
+        const found = find_access(access_nodes(self.host), self.path, "") ?? return None
+        return access_object(self.host, found.1)
+    }
+
+    fn accessibilityChildren(self): apple.NSArray? {
+        const a = access_node(self.host, self.path) ?? return None
+        return access_array(self.host, a.children)
+    }
+
+    fn isAccessibilityEnabled(self): bool {
+        const a = access_node(self.host, self.path) ?? return false
+        return !a.states.contains("disabled")
+    }
+
+    fn isAccessibilityFocused(self): bool {
+        return self.host.rt.focus == self.path
+    }
+
+    fn setAccessibilityFocused(self, flag: bool) {
+        if flag {
+            _ = access_perform(self.host, self.path, "focus")
+        }
+    }
+
+    fn isAccessibilitySelected(self): bool {
+        const a = access_node(self.host, self.path) ?? return false
+        return a.states.contains("selected")
+    }
+
+    fn isAccessibilityExpanded(self): bool {
+        const a = access_node(self.host, self.path) ?? return false
+        return a.states.contains("expanded")
+    }
+
+    fn accessibilityPerformPress(self): bool {
+        return access_perform(self.host, self.path, "press")
+    }
+
+    fn accessibilityPerformIncrement(self): bool {
+        return access_perform(self.host, self.path, "increment")
+    }
+
+    fn accessibilityPerformDecrement(self): bool {
+        return access_perform(self.host, self.path, "decrement")
+    }
+
+    /// Escape on a dialog or popover that can be dismissed.
+    fn accessibilityPerformCancel(self): bool {
+        return access_perform(self.host, self.path, "dismiss")
+    }
 }
 
 /// The window's content: the glass at the back and the view drawn with Metal over it.
@@ -175,6 +299,51 @@ objc class UniView: apple.NSView, NSTextInputClient {
             }
         }
         changed(self.host)
+    }
+
+    // ---- Accessibility: the view holds the window's elements, as the accessibility tree
+    // gives them (docs/std/ui.md, "Accessibility").
+
+    fn accessibilityChildren(self): apple.NSArray? {
+        start_access(self.host)
+        const nodes = access_nodes(self.host)
+        if nodes.len == 0 {
+            return access_array(self.host, [])
+        }
+        // The window's own element is AppKit's window; what it holds is the view's.
+        return access_array(self.host, nodes[0].children)
+    }
+
+    fn accessibilityFocusedUIElement(self): apple.NSObject? {
+        start_access(self.host)
+        if const a = access_node(self.host, self.host.rt.focus) {
+            return access_object(self.host, a.path)
+        }
+        return self.object().as_NSObject()
+    }
+
+    /// The innermost element at a point of the screen.
+    fn accessibilityHitTest(self, point: apple.CGPoint): apple.NSObject? {
+        start_access(self.host)
+        unsafe {
+            const view = self.object().as_NSView()
+            const w = view.window() ?? return self.object().as_NSObject()
+            const in_window = w.convertRectFromScreen(apple.rect(point.x, point.y, 0, 0))
+            const p = view.convertPoint_fromView(in_window.origin, None)
+            const nodes = access_nodes(self.host)
+            if nodes.len > 0 {
+                if const path = access_at(nodes[0].children, p.x, p.y) {
+                    return access_object(self.host, path)
+                }
+            }
+            return self.object().as_NSObject()
+        }
+    }
+
+    /// The last accessibility notification posted, as `name "label"`, for tests.
+    @selector("_uniAccessibilityNotification")
+    fn last_access_notification(self): apple.NSString {
+        return apple.ns_string(self.host.access_posted)
     }
 
     // ---- NSTextInputClient: the input method's side of typing. Its document is the focused
@@ -618,6 +787,187 @@ fn input_text(text: apple.NSObject): String {
     }
 }
 
+// ---- Accessibility: the tree the elements answer from, and what is announced.
+
+/// The accessibility tree as it is now: made again when a frame was drawn since it was last
+/// made, and the elements of what is gone let go.
+fn access_nodes(h: shared mut Host): List<AccessNode> {
+    if h.access_due {
+        h.access = access_tree(h.rt)
+        h.access_due = false
+        var gone: List<String> = []
+        for path in h.access_elements.keys() {
+            if find_access(h.access, path, "") == None {
+                gone.push(path.copy())
+            }
+        }
+        for path in gone {
+            _ = h.access_elements.remove(path)
+        }
+    }
+    return h.access.copy()
+}
+
+fn access_node(h: shared mut Host, path: str): AccessNode? {
+    const found = find_access(access_nodes(h), path, "") ?? return None
+    return found.0
+}
+
+/// The element that stands for the element at `path`, the same one each time; the view at
+/// the top, and for the window's own element.
+fn access_object(h: shared mut Host, path: str): apple.NSObject? {
+    const nodes = access_nodes(h)
+    if path.len == 0 || (nodes.len > 0 && nodes[0].path == path) {
+        return h.view?.as_NSObject()
+    }
+    if const e = h.access_elements.get(path) {
+        return e.copy()
+    }
+    unsafe {
+        const e = UniAccessElement.new(host: h, path: path.copy()).as_NSObject()
+        h.access_elements[path.copy()] = e.copy()
+        return e
+    }
+}
+
+fn access_array(h: shared mut Host, nodes: [AccessNode]): apple.NSArray {
+    unsafe {
+        const out = apple.NSMutableArray.arrayWithCapacity(nodes.len as u64)
+        for a in nodes {
+            if const e = access_object(h, a.path) {
+                out.addObject(e)
+            }
+        }
+        return out.as_NSArray()
+    }
+}
+
+/// Does what a screen reader asks of an element, if the element can do it.
+fn access_perform(h: shared mut Host, path: str, action: str): bool {
+    const a = access_node(h, path) ?? return false
+    if !a.actions.contains(action.copy()) {
+        return false
+    }
+    const n = find(h.rt.tree, path) ?? return false
+    perform_action(mut h.rt, n, action)
+    changed(h)
+    return true
+}
+
+/// A rect of the window in the screen's coordinates, as AppKit's accessibility wants it.
+fn screen_rect(h: shared mut Host, r: Rect): apple.CGRect {
+    unsafe {
+        const view = h.view ?? return apple.rect(0, 0, 0, 0)
+        const in_window = view.convertRect_toView(apple.rect(r.x, r.y, r.width, r.height), None)
+        if const w = view.window() {
+            return w.convertRectToScreen(in_window)
+        }
+        return in_window
+    }
+}
+
+/// AppKit's role for an element's.
+fn ax_role(r: Role): str {
+    return match r {
+        Button | IconButton => "AXButton",
+        Text => "AXStaticText",
+        TextField => "AXTextField",
+        TextArea => "AXTextArea",
+        Checkbox | Switch => "AXCheckBox",
+        Radio => "AXRadioButton",
+        Slider => "AXSlider",
+        Select => "AXPopUpButton",
+        Menu => "AXMenu",
+        MenuItem => "AXMenuItem",
+        Dialog => "AXGroup",
+        Tooltip => "AXHelpTag",
+        List => "AXList",
+        Row => "AXRow",
+        ScrollView => "AXScrollArea",
+        Image => "AXImage",
+        Progress => "AXProgressIndicator",
+        Group => "AXGroup",
+        Window => "AXGroup",
+    }
+}
+
+/// After a frame, tells the screen reader what changed, once something has asked for the
+/// elements: the focus moved; one element's value or state changed, with the elements the
+/// same; or the elements did.
+fn announce_access(h: shared mut Host) {
+    if !h.access_used {
+        return
+    }
+    h.access_due = true
+    var lines: List<(String, String)> = []
+    access_lines(access_nodes(h), mut lines)
+    const before = swap_out(mut h.access_lines, lines.copy())
+    const focus = h.rt.focus.copy()
+    if focus != h.access_focus {
+        h.access_focus = focus.copy()
+        post_access(h, focus, "AXFocusedUIElementChanged")
+        return
+    }
+    var same = before.len == lines.len
+    var changed_at: List<String> = []
+    if same {
+        for i, l in lines {
+            if l.0 != before[i].0 {
+                same = false
+                break
+            }
+            if l.1 != before[i].1 {
+                changed_at.push(l.0.copy())
+            }
+        }
+    }
+    if same && changed_at.len == 0 {
+        return
+    }
+    if same && changed_at.len == 1 {
+        post_access(h, changed_at[0], "AXValueChanged")
+        return
+    }
+    post_access(h, "", "AXLayoutChanged")
+}
+
+/// Something asked for the elements: from now on what changes is announced, from the tree
+/// as it is now.
+fn start_access(h: shared mut Host) {
+    if h.access_used {
+        return
+    }
+    h.access_used = true
+    var lines: List<(String, String)> = []
+    access_lines(access_nodes(h), mut lines)
+    h.access_lines = lines
+    h.access_focus = h.rt.focus.copy()
+}
+
+/// Each element of the tree with its line of `access_text`, in order.
+fn access_lines(nodes: [AccessNode], mut out: List<(String, String)>) {
+    for a in nodes {
+        var one: List<AccessNode> = [a.copy()]
+        one[0].children = []
+        var line: String = ""
+        access_text(one, 0, mut line)
+        out.push((a.path.copy(), line))
+        access_lines(a.children, mut out)
+    }
+}
+
+fn post_access(h: shared mut Host, path: str, name: str) {
+    const target = access_object(h, path) ?? return
+    var label: String = ""
+    if const a = access_node(h, path) {
+        label = if a.label.len > 0 { a.label.copy() } else { a.value.copy() }
+    }
+    h.access_posted = "{name} \"{label}\""
+    unsafe {
+        __objc<void>(c"rt:NSAccessibilityPostNotification@AppKit", target.raw(), apple.ns_string(name).raw())
+    }
+}
+
 /// Selects a range of the input document, in UTF-16 units, for what the input method types
 /// next to replace.
 fn select_input_range(h: shared mut Host, range: apple.NSRange) {
@@ -831,6 +1181,7 @@ fn draw_window(h: shared mut Host) {
         }
     }
     h.drawn += 1
+    announce_access(h)
 }
 
 fn window_title(rt: Runtime): String {
@@ -1205,6 +1556,9 @@ fn run_window(own rt: Runtime): Result<void> {
             link.invalidate()
         }
         h.menu_target = None
+        // The elements hold the host: let them go with the window.
+        h.access_elements.clear()
+        h.access.clear()
         colors.removeObserver(delegate.as_NSObject())
         workspace.removeObserver(delegate.as_NSObject())
     }
