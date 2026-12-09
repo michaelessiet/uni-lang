@@ -8,6 +8,14 @@
 //! version = "1.2.0"                   # by default the [package] version
 //! icon = "icon.png"                   # a square PNG, 16 to 1024 pixels: AppIcon.icns
 //! args = ["--window"]                 # the arguments when the app is opened without any
+//!
+//! [app.macos]
+//! sign = "Developer ID Application: …" # by default ad-hoc, "-"
+//! entitlements = "app.entitlements"
+//! hardened_runtime = true             # by default when signing with an identity
+//! notary_profile = "uni-notary"       # notarytool's keychain profile, for --notarize
+//! minimum = "14.0"                    # LSMinimumSystemVersion
+//! info = { NSMicrophoneUsageDescription = "…" }   # more Info.plist keys
 //! ```
 //!
 //! The bundle holds `Contents/Info.plist`, `Contents/PkgInfo`, the executable in
@@ -15,9 +23,17 @@
 //! the program itself, not a launcher script: `args` are built into it (`UNI_APP_ARGS` in the
 //! runtime's `uni_init`), and are what it is given when the Finder or the Dock opens it with
 //! none.
+//!
+//! On a Mac the bundle is then signed with `codesign` (ad-hoc unless an identity is given), and
+//! with `--dmg` put in a disk image with `hdiutil`; `--notarize` sends it to Apple with
+//! `notarytool` and staples the ticket to it.
 
 use crate::toml::Value;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The identity `codesign` takes for an ad-hoc signature, which needs no certificate.
+pub const AD_HOC: &str = "-";
 
 #[derive(Debug)]
 pub struct App {
@@ -26,7 +42,41 @@ pub struct App {
     pub version: String,
     pub icon: Option<PathBuf>,
     pub args: Vec<String>,
+    pub mac: Mac,
 }
+
+/// The `[app.macos]` table.
+#[derive(Debug, Default)]
+pub struct Mac {
+    pub sign: Option<String>,
+    pub entitlements: Option<PathBuf>,
+    pub hardened_runtime: Option<bool>,
+    pub notary_profile: Option<String>,
+    pub minimum: Option<String>,
+    /// More keys for `Info.plist`, in the order of the table.
+    pub info: Vec<(String, Value)>,
+}
+
+/// The keys `info_plist` writes itself, which `[app.macos] info` cannot give.
+const PLIST_KEYS: &[&str] = &[
+    "CFBundleDevelopmentRegion",
+    "CFBundleDisplayName",
+    "CFBundleExecutable",
+    "CFBundleIconFile",
+    "CFBundleIdentifier",
+    "CFBundleInfoDictionaryVersion",
+    "CFBundleName",
+    "CFBundlePackageType",
+    "CFBundleShortVersionString",
+    "CFBundleVersion",
+    "LSMinimumSystemVersion",
+    "NSHighResolutionCapable",
+    "NSPrincipalClass",
+];
+
+/// The platforms whose `[app.NAME]` tables are known. Only macOS's is read so far; the others
+/// are accepted, so that a project can describe them now (docs/proposals/platforms.md).
+const PLATFORMS: &[&str] = &["macos", "ios", "android", "windows", "linux"];
 
 /// The app the `uni.toml` in `root` describes; every setting has a default, from `[package]`
 /// or from `stem`, the name of the file or folder being built.
@@ -82,7 +132,76 @@ pub fn read(root: &Path, stem: &str) -> Result<App, String> {
         Some(Value::Array(items)) => items.iter().map(|v| v.as_str().map(|s| s.to_string()).ok_or_else(|| at("`args` is a list of strings, as in [\"--window\"]".into()))).collect::<Result<_, _>>()?,
         Some(_) => return Err(at("`args` is a list of strings, as in [\"--window\"]".into())),
     };
-    Ok(App { name, id, version, icon, args })
+    if let Some(d) = &doc {
+        for t in d.tables.keys() {
+            if let Some(platform) = t.strip_prefix("app.") {
+                if !PLATFORMS.contains(&platform) {
+                    return Err(format!("{}: [{}]: `{}` is not a platform; [app.NAME] takes {}", path.display(), t, platform, PLATFORMS.join(", ")));
+                }
+            }
+        }
+    }
+    let mac = read_mac(root, &path, doc.as_ref().and_then(|d| d.table("app.macos")))?;
+    Ok(App { name, id, version, icon, args, mac })
+}
+
+fn read_mac(root: &Path, path: &Path, table: Option<&std::collections::BTreeMap<String, Value>>) -> Result<Mac, String> {
+    let mut mac = Mac::default();
+    let Some(table) = table else { return Ok(mac) };
+    let at = |e: String| format!("{}: [app.macos]: {}", path.display(), e);
+    for (key, v) in table {
+        match (key.as_str(), v) {
+            ("sign", Value::Str(s)) if !s.is_empty() => mac.sign = Some(s.clone()),
+            ("entitlements", Value::Str(s)) => {
+                let p = root.join(s);
+                if !p.is_file() {
+                    return Err(at(format!("the entitlements file {} is not there", p.display())));
+                }
+                mac.entitlements = Some(p);
+            }
+            ("hardened_runtime", Value::Bool(b)) => mac.hardened_runtime = Some(*b),
+            ("notary_profile", Value::Str(s)) if !s.is_empty() => mac.notary_profile = Some(s.clone()),
+            ("minimum", Value::Str(s)) => {
+                if !s.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) || s.split('.').count() > 3 {
+                    return Err(at(format!("`{}` is not a macOS version: numbers with dots, as in \"14.0\"", s)));
+                }
+                mac.minimum = Some(s.clone());
+            }
+            ("info", Value::Table(t)) => {
+                for (k, v) in t {
+                    if PLIST_KEYS.contains(&k.as_str()) {
+                        return Err(at(format!("`info` cannot set `{}`, which [app] sets", k)));
+                    }
+                    plist_value(v).map_err(|e| at(format!("`info.{}`: {}", k, e)))?;
+                    mac.info.push((k.clone(), v.clone()));
+                }
+            }
+            ("sign" | "entitlements" | "notary_profile" | "minimum", _) => return Err(at(format!("`{}` is a string, in quotes, not empty", key))),
+            ("hardened_runtime", _) => return Err(at("`hardened_runtime` is `true` or `false`".into())),
+            ("info", _) => return Err(at("`info` is a table of Info.plist keys, as in { NSMicrophoneUsageDescription = \"…\" }".into())),
+            _ => return Err(at(format!("unknown setting `{}`; it takes sign, entitlements, hardened_runtime, notary_profile, minimum and info", key))),
+        }
+    }
+    Ok(mac)
+}
+
+/// A TOML value as a property list value.
+fn plist_value(v: &Value) -> Result<String, String> {
+    Ok(match v {
+        Value::Str(s) => format!("<string>{}</string>", xml(s)),
+        Value::Int(i) => format!("<integer>{}</integer>", i),
+        Value::Bool(true) => "<true/>".into(),
+        Value::Bool(false) => "<false/>".into(),
+        Value::Array(items) => format!("<array>{}</array>", items.iter().map(plist_value).collect::<Result<Vec<_>, _>>()?.join("")),
+        Value::Table(t) => {
+            let mut s = String::from("<dict>");
+            for (k, v) in t {
+                s.push_str(&format!("<key>{}</key>{}", xml(k), plist_value(v)?));
+            }
+            s.push_str("</dict>");
+            s
+        }
+    })
 }
 
 /// `args` as the elements of a C array of strings, for `-DUNI_APP_ARGS=...`.
@@ -129,10 +248,16 @@ pub fn info_plist(app: &App, with_icon: bool) -> String {
     if with_icon {
         entries.push(("CFBundleIconFile", "<string>AppIcon</string>".into()));
     }
+    if let Some(m) = &app.mac.minimum {
+        entries.push(("LSMinimumSystemVersion", format!("<string>{}</string>", xml(m))));
+    }
+    for (k, v) in &app.mac.info {
+        entries.push((k.as_str(), plist_value(v).unwrap_or_default()));
+    }
     entries.sort_by(|a, b| a.0.cmp(b.0));
     let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n");
     for (k, v) in entries {
-        s.push_str(&format!("\t<key>{}</key>\n\t{}\n", k, v));
+        s.push_str(&format!("\t<key>{}</key>\n\t{}\n", xml(k), v));
     }
     s.push_str("</dict>\n</plist>\n");
     s
@@ -172,14 +297,15 @@ pub fn executable(app: &App, out: &Path) -> PathBuf {
 }
 
 /// Clears the way for the executable at `executable(app, out)`: anything else in
-/// `Contents/MacOS` goes, except its debug information after `-g`. That is an executable of an
-/// earlier name, which nothing would start, or one whose name differs from the app's only in
-/// case: on macOS the same file, which would keep the old name if it were written over.
+/// `Contents/MacOS` goes. That is an executable of an earlier name, which nothing would start,
+/// or one whose name differs from the app's only in case: on macOS the same file, which would
+/// keep the old name if it were written over. (Debug information goes beside the bundle,
+/// `move_debug_info`.)
 pub fn prepare(app: &App, out: &Path) {
     if let Ok(entries) = std::fs::read_dir(out.join("Contents").join("MacOS")) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name != app.name && name != format!("{}.dSYM", app.name) {
+            if name != app.name {
                 let p = e.path();
                 let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
             }
@@ -190,6 +316,8 @@ pub fn prepare(app: &App, out: &Path) {
 /// Writes the bundle's files around its executable, which is already at `executable(app, out)`.
 pub fn finish(app: &App, out: &Path) -> Result<(), String> {
     let contents = out.join("Contents");
+    // The signature of an earlier build no longer matches; `sign` makes a new one.
+    let _ = std::fs::remove_dir_all(contents.join("_CodeSignature"));
     let write = |p: PathBuf, data: &[u8]| std::fs::write(&p, data).map_err(|e| format!("cannot write {}: {}", p.display(), e));
     let resources = contents.join("Resources");
     let icon_file = resources.join("AppIcon.icns");
@@ -205,12 +333,199 @@ pub fn finish(app: &App, out: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The debug information of a `-g` build goes beside the bundle, as `NAME.app.dSYM`: inside
+/// `Contents/MacOS` it would be code the signature does not cover.
+pub fn move_debug_info(app: &App, out: &Path) {
+    let from = out.join("Contents").join("MacOS").join(format!("{}.dSYM", app.name));
+    if from.is_dir() {
+        let mut to = out.as_os_str().to_owned();
+        to.push(".dSYM");
+        let _ = std::fs::remove_dir_all(&to);
+        let _ = std::fs::rename(&from, &to);
+    }
+}
+
+/// How the bundle is signed: the identity (`AD_HOC` or a certificate's name in the keychain),
+/// with the hardened runtime or not, and the entitlements.
+pub struct Signing {
+    pub identity: String,
+    pub hardened: bool,
+    pub entitlements: Option<PathBuf>,
+}
+
+impl Signing {
+    /// `--sign IDENTITY`, or `[app.macos] sign`, or ad-hoc. The hardened runtime, which
+    /// notarizing requires, is on when there is an identity, unless the table says otherwise.
+    pub fn of(app: &App, sign: Option<&str>) -> Signing {
+        let identity = sign.map(|s| s.to_string()).or_else(|| app.mac.sign.clone()).unwrap_or_else(|| AD_HOC.to_string());
+        let hardened = app.mac.hardened_runtime.unwrap_or(identity != AD_HOC);
+        Signing { identity, hardened, entitlements: app.mac.entitlements.clone() }
+    }
+
+    pub fn ad_hoc(&self) -> bool {
+        self.identity == AD_HOC
+    }
+
+    /// `codesign`'s arguments for `path`.
+    pub fn codesign_args(&self, path: &Path) -> Vec<String> {
+        let mut args: Vec<String> = vec!["--force".into(), "--sign".into(), self.identity.clone()];
+        if self.hardened {
+            args.extend(["--options".into(), "runtime".into()]);
+        }
+        // A secure timestamp, which notarizing requires, needs Apple's server: not for ad-hoc.
+        if !self.ad_hoc() {
+            args.push("--timestamp".into());
+        }
+        if let Some(e) = &self.entitlements {
+            args.extend(["--entitlements".into(), e.display().to_string()]);
+        }
+        args.push(path.display().to_string());
+        args
+    }
+}
+
+/// Runs a tool and gives its standard output, or what went wrong with what it said.
+fn run(tool: &str, args: &[String]) -> Result<String, String> {
+    let out = Command::new(tool).args(args).output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("cannot run `{}`: it comes with Xcode's command-line tools (`xcode-select --install`)", tool)
+        } else {
+            format!("cannot run `{}`: {}", tool, e)
+        }
+    })?;
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    if out.status.success() {
+        return Ok(stdout);
+    }
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stderr).trim(), if stdout.trim().is_empty() { String::new() } else { format!("\n{}", stdout.trim()) });
+    Err(format!("`{} {}` failed:\n{}", tool, args.first().map(|s| s.as_str()).unwrap_or(""), said.trim()))
+}
+
+/// Signs `path`, a bundle or a disk image, and checks the signature.
+pub fn sign(signing: &Signing, path: &Path) -> Result<(), String> {
+    run("codesign", &signing.codesign_args(path))?;
+    run("codesign", &["--verify".into(), "--strict".into(), path.display().to_string()])?;
+    Ok(())
+}
+
+/// Where `--dmg` puts the disk image of the bundle at `out`: beside it, `NAME.dmg`.
+pub fn dmg_path(out: &Path) -> PathBuf {
+    out.with_extension("dmg")
+}
+
+/// `hdiutil`'s arguments for a compressed disk image of the folder `staging`.
+pub fn hdiutil_args(app: &App, staging: &Path, dmg: &Path) -> Vec<String> {
+    ["create", "-volname", &app.name, "-srcfolder", &staging.display().to_string(), "-ov", "-format", "UDZO", &dmg.display().to_string()].iter().map(|s| s.to_string()).collect()
+}
+
+/// A disk image holding the bundle and a link to `/Applications` to drag it to.
+pub fn make_dmg(app: &App, out: &Path) -> Result<PathBuf, String> {
+    let staging = std::env::temp_dir().join(format!("uni-dmg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    std::fs::create_dir_all(&staging).map_err(|e| format!("cannot write {}: {}", staging.display(), e))?;
+    let result = (|| {
+        let name = out.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        // `ditto` copies a bundle with its signature, extended attributes and links as they are.
+        run("ditto", &[out.display().to_string(), staging.join(&name).display().to_string()])?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/Applications", staging.join("Applications")).map_err(|e| format!("cannot write {}: {}", staging.display(), e))?;
+        let dmg = dmg_path(out);
+        // `hdiutil create` fails now and then with "Resource busy" while the system indexes the
+        // new volume; a second try works.
+        let mut tries = 0;
+        loop {
+            match run("hdiutil", &hdiutil_args(app, &staging, &dmg)) {
+                Ok(_) => return Ok(dmg),
+                Err(e) if tries < 2 && e.contains("busy") => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
+
+/// How `notarytool` signs in: a keychain profile (`xcrun notarytool store-credentials`), or an
+/// App Store Connect API key, as on a CI machine.
+#[derive(Debug, PartialEq)]
+pub enum NotaryAuth {
+    Profile(String),
+    Key { key: String, id: String, issuer: String },
+}
+
+impl NotaryAuth {
+    /// `[app.macos] notary_profile`, or `UNI_NOTARY_PROFILE`, or the key in `UNI_NOTARY_KEY`
+    /// (the `.p8` file), `UNI_NOTARY_KEY_ID` and `UNI_NOTARY_ISSUER`.
+    pub fn find(app: &App, env: impl Fn(&str) -> Option<String>) -> Result<NotaryAuth, String> {
+        if let Some(p) = app.mac.notary_profile.clone().or_else(|| env("UNI_NOTARY_PROFILE")) {
+            return Ok(NotaryAuth::Profile(p));
+        }
+        match (env("UNI_NOTARY_KEY"), env("UNI_NOTARY_KEY_ID"), env("UNI_NOTARY_ISSUER")) {
+            (Some(key), Some(id), Some(issuer)) => Ok(NotaryAuth::Key { key, id, issuer }),
+            (None, None, None) => Err("`--notarize` needs notarytool's credentials: store them once with `xcrun notarytool store-credentials NAME` and give NAME as `[app.macos] notary_profile` or `UNI_NOTARY_PROFILE`, or set UNI_NOTARY_KEY, UNI_NOTARY_KEY_ID and UNI_NOTARY_ISSUER to an App Store Connect API key".into()),
+            _ => Err("an App Store Connect API key for `--notarize` needs all of UNI_NOTARY_KEY (the .p8 file), UNI_NOTARY_KEY_ID and UNI_NOTARY_ISSUER".into()),
+        }
+    }
+
+    fn args(&self) -> Vec<String> {
+        match self {
+            NotaryAuth::Profile(p) => vec!["--keychain-profile".into(), p.clone()],
+            NotaryAuth::Key { key, id, issuer } => vec!["--key".into(), key.clone(), "--key-id".into(), id.clone(), "--issuer".into(), issuer.clone()],
+        }
+    }
+}
+
+/// `notarytool submit`'s arguments: it waits for Apple's answer and gives it as JSON.
+pub fn notary_args(file: &Path, auth: &NotaryAuth) -> Vec<String> {
+    let mut args: Vec<String> = vec!["notarytool".into(), "submit".into(), file.display().to_string()];
+    args.extend(auth.args());
+    args.extend(["--wait".into(), "--output-format".into(), "json".into()]);
+    args
+}
+
+/// Reads `notarytool submit`'s answer: `Ok` when Apple accepted the file.
+pub fn notary_result(json: &str, auth: &NotaryAuth) -> Result<(), String> {
+    let j = crate::json::parse(json).ok_or_else(|| format!("notarytool's answer is not JSON: {}", json.trim()))?;
+    let status = j.get("status").str().unwrap_or("");
+    if status == "Accepted" {
+        return Ok(());
+    }
+    let id = j.get("id").str().unwrap_or("ID");
+    Err(format!("Apple did not notarize the app ({}); its reasons: xcrun notarytool log {} {}", if status.is_empty() { "no status" } else { status }, id, auth.args().join(" ")))
+}
+
+/// Sends `file` (a disk image, or a zip of the bundle) to Apple and waits for the answer.
+pub fn notarize(out: &Path, dmg: Option<&Path>, auth: &NotaryAuth) -> Result<(), String> {
+    let zip = std::env::temp_dir().join(format!("uni-notarize-{}.zip", std::process::id()));
+    let file = match dmg {
+        Some(d) => d.to_path_buf(),
+        None => {
+            run("ditto", &["-c".into(), "-k".into(), "--keepParent".into(), out.display().to_string(), zip.display().to_string()])?;
+            zip.clone()
+        }
+    };
+    // `--wait` exits with 0 whatever Apple decided; the JSON says.
+    let answer = run("xcrun", &notary_args(&file, auth));
+    let _ = std::fs::remove_file(&zip);
+    notary_result(&answer?, auth)?;
+    // The ticket goes on the bundle and the disk image, so that they open without asking
+    // Apple's servers.
+    run("xcrun", &["stapler".into(), "staple".into(), out.display().to_string()])?;
+    if let Some(d) = dmg {
+        run("xcrun", &["stapler".into(), "staple".into(), d.display().to_string()])?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn app() -> App {
-        App { name: "Activity & Co".into(), id: "dev.example.activity".into(), version: "1.2.0".into(), icon: None, args: vec![] }
+        App { name: "Activity & Co".into(), id: "dev.example.activity".into(), version: "1.2.0".into(), icon: None, args: vec![], mac: Mac::default() }
     }
 
     #[test]
@@ -266,5 +581,66 @@ mod tests {
         }
         assert_eq!(read_with("[app]\nname = \"29 Activity!\"\n").unwrap().id, "dev.uni.app29activity");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_table_reaches_the_plist() {
+        let dir = std::env::temp_dir().join(format!("uni-app-mac-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read_with = |toml: &str| {
+            std::fs::write(dir.join("uni.toml"), toml).unwrap();
+            read(&dir, "stem")
+        };
+        std::fs::write(dir.join("app.entitlements"), "<plist/>").unwrap();
+        let a = read_with("[app]\nname = \"Lens\"\n[app.macos]\nsign = \"Developer ID Application: A (T)\"\nentitlements = \"app.entitlements\"\nminimum = \"14.0\"\ninfo = { NSMicrophoneUsageDescription = \"To <listen>\", LSUIElement = true }\n[app.android]\nminimum = 29\n").unwrap();
+        assert_eq!(a.mac.sign.as_deref(), Some("Developer ID Application: A (T)"));
+        let p = info_plist(&a, false);
+        assert!(p.contains("<key>LSMinimumSystemVersion</key>\n\t<string>14.0</string>"), "{}", p);
+        assert!(p.contains("<key>NSMicrophoneUsageDescription</key>\n\t<string>To &lt;listen&gt;</string>"), "{}", p);
+        assert!(p.contains("<key>LSUIElement</key>\n\t<true/>"), "{}", p);
+        assert!(read_with("[app.macos]\nsigning = \"x\"\n").unwrap_err().contains("unknown setting `signing`"));
+        assert!(read_with("[app.macos]\nentitlements = \"missing.plist\"\n").unwrap_err().contains("is not there"));
+        assert!(read_with("[app.macos]\ninfo = { CFBundleName = \"x\" }\n").unwrap_err().contains("which [app] sets"));
+        assert!(read_with("[app.macos]\nminimum = \"fourteen\"\n").unwrap_err().contains("not a macOS version"));
+        assert!(read_with("[app.tvos]\nx = 1\n").unwrap_err().contains("is not a platform"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signing_arguments() {
+        let mut a = app();
+        let ad_hoc = Signing::of(&a, None);
+        assert!(ad_hoc.ad_hoc() && !ad_hoc.hardened);
+        assert_eq!(ad_hoc.codesign_args(Path::new("A.app")), ["--force", "--sign", "-", "A.app"]);
+        let named = Signing::of(&a, Some("Developer ID Application: A (T)"));
+        assert_eq!(named.codesign_args(Path::new("A.app")), ["--force", "--sign", "Developer ID Application: A (T)", "--options", "runtime", "--timestamp", "A.app"]);
+        a.mac.sign = Some("Apple Development: A".into());
+        a.mac.hardened_runtime = Some(false);
+        a.mac.entitlements = Some("e.plist".into());
+        let from_table = Signing::of(&a, None);
+        assert_eq!(from_table.codesign_args(Path::new("A.app")), ["--force", "--sign", "Apple Development: A", "--timestamp", "--entitlements", "e.plist", "A.app"]);
+        assert_eq!(dmg_path(Path::new("dist/A.app")), Path::new("dist/A.dmg"));
+    }
+
+    #[test]
+    fn notary_credentials_and_answers() {
+        let mut a = app();
+        let none = |_: &str| None;
+        assert!(NotaryAuth::find(&a, none).unwrap_err().contains("store-credentials"));
+        let env = |k: &str| match k {
+            "UNI_NOTARY_KEY" => Some("k.p8".to_string()),
+            "UNI_NOTARY_KEY_ID" => Some("ID".to_string()),
+            "UNI_NOTARY_ISSUER" => Some("ISS".to_string()),
+            _ => None,
+        };
+        let key = NotaryAuth::find(&a, env).unwrap();
+        assert_eq!(notary_args(Path::new("A.dmg"), &key), ["notarytool", "submit", "A.dmg", "--key", "k.p8", "--key-id", "ID", "--issuer", "ISS", "--wait", "--output-format", "json"]);
+        assert!(NotaryAuth::find(&a, |k: &str| if k == "UNI_NOTARY_KEY" { Some("k".into()) } else { None }).unwrap_err().contains("needs all of"));
+        a.mac.notary_profile = Some("uni".into());
+        let profile = NotaryAuth::find(&a, env).unwrap();
+        assert_eq!(profile, NotaryAuth::Profile("uni".into()));
+        assert!(notary_result("{\"id\": \"abc\", \"status\": \"Accepted\", \"message\": \"ok\"}", &profile).is_ok());
+        let e = notary_result("{\"id\": \"abc\", \"status\": \"Invalid\"}", &profile).unwrap_err();
+        assert!(e.contains("Invalid") && e.contains("xcrun notarytool log abc --keychain-profile uni"), "{}", e);
     }
 }

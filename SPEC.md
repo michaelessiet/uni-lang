@@ -2931,7 +2931,9 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
   `[app]` table of `uni.toml`: `name`, `id`, `version`, `icon` (a
   square PNG) and `args`, the arguments the program gets when it is opened
   with none. It packages for macOS so far, and is refused for other
-  targets. <!--§19/app-bundle-->
+  targets. On a Mac the bundle is signed, ad-hoc unless `--sign IDENTITY` or
+  `[app.macos] sign` gives an identity; `--dmg` puts it in a disk image and
+  `--notarize` has Apple notarize it and staples the ticket. <!--§19/app-bundle-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,

@@ -234,9 +234,63 @@ arguments of its own, `Activity.app/Contents/MacOS/Activity --tour`, it gets tho
 `Contents/MacOS` holds the executable alone: building again after the name changed removes the
 old one. macOS file names ignore case, so a second file there whose name differed only in case
 would be the same file. `--app` needs a macOS target: a Mac, or `--target aarch64-apple-darwin`
-elsewhere. Signing, notarizing and disk images, which giving the app to other people needs, are
-not done yet; `codesign --sign - --force NAME.app` gives the bundle an ad-hoc signature
-meanwhile.
+elsewhere. With `-g` the debug information is `NAME.app.dSYM`, beside the bundle.
+
+### Signing, disk images and notarizing
+
+On a Mac, `uni build --app` signs the bundle with `codesign`: ad-hoc unless an identity is
+given, which is enough to run it on this Mac. To give it to other people, sign it with a
+Developer ID certificate from your Apple Developer account, put it in a disk image and have
+Apple notarize it, so that it opens without a warning:
+
+```
+$ uni build --release --app --sign "Developer ID Application: Jane Doe (AB12CD34EF)" --dmg --notarize
+✓ Built Activity.app in 6.1s (release, 1.8 MB)
+✓ Signed Activity.app (as Developer ID Application: Jane Doe (AB12CD34EF), hardened runtime)
+✓ Made Activity.dmg (912 KB)
+  Notarizing: sending Activity.dmg to Apple and waiting, usually a few minutes
+✓ Notarized and stapled Activity.dmg
+```
+
+| Option | Does |
+|---|---|
+| `--sign IDENTITY` | Signs with this certificate from the keychain (`security find-identity -v -p codesigning` lists them); `-` is ad-hoc |
+| `--dmg` | Makes `NAME.dmg` beside the bundle: the app and a link to Applications to drag it to, signed with the identity too |
+| `--notarize` | Sends the disk image (or a zip of the bundle) to Apple with `notarytool`, waits for the answer, and staples the ticket to the bundle and the disk image |
+
+Their defaults go in an `[app.macos]` table:
+
+```toml
+[app.macos]
+sign = "Developer ID Application: Jane Doe (AB12CD34EF)"   # by default ad-hoc, "-"
+entitlements = "macos.entitlements"   # a property list of the entitlements the app asks for
+hardened_runtime = true               # by default on when there is an identity
+notary_profile = "uni-notary"         # notarytool's credentials, for --notarize
+minimum = "14.0"                      # the oldest macOS it opens on: LSMinimumSystemVersion
+info = { NSMicrophoneUsageDescription = "To take voice notes" }   # more Info.plist keys
+```
+
+With an identity the bundle gets the hardened runtime and a secure timestamp, which notarizing
+requires. Under the hardened runtime macOS loads only libraries signed by Apple or by the app's
+own team, so a program whose standard library modules load OpenSSL, zlib or SQLite from
+Homebrew gets a warning when it is built: ship them in the app, or allow them with the
+`com.apple.security.cs.disable-library-validation` entitlement.
+
+`notarytool` needs credentials for your Apple account. Store them once in the keychain and give
+the profile's name as `notary_profile` or `UNI_NOTARY_PROFILE`:
+
+```
+xcrun notarytool store-credentials uni-notary --apple-id you@example.com --team-id AB12CD34EF
+```
+
+On a CI machine an App Store Connect API key does instead: `UNI_NOTARY_KEY` names its `.p8`
+file, with `UNI_NOTARY_KEY_ID` and `UNI_NOTARY_ISSUER`. When Apple refuses the app, the error
+gives the `xcrun notarytool log` command that shows why.
+
+Signing, disk images and notarizing need a Mac: `codesign`, `hdiutil` and `notarytool` come with
+Xcode's command-line tools. A bundle built elsewhere with `--target aarch64-apple-darwin` is
+left unsigned, with a warning. Notarizing is refused before anything is built when it cannot
+work: with an ad-hoc signature, without the hardened runtime, or without credentials.
 
 ## Reading the C
 

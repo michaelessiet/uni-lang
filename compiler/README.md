@@ -27,6 +27,7 @@ python3 bench/run.py           # finds compiler/target/release/uni and applies t
 | `uni build FILE.uni [--release] [--cpu native] [-o PATH]` | Build an executable (`-o` makes its folder if needed) |
 | `uni build FILE.uni --emit-c [-o PATH]` | Write the generated C instead (`-o -` for standard output) |
 | `uni build DIR --app [-o NAME.app]` | A macOS application bundle, from the `[app]` table of `uni.toml` ([guide](../docs/guide/building.md#macos-apps)) |
+| `uni build DIR --app [--sign ID] [--dmg] [--notarize]` | The bundle signed with a Developer ID, in a disk image, notarized ([guide](../docs/guide/building.md#signing-disk-images-and-notarizing)) |
 | `uni check [PATHS] [--json]` | Report errors without building (SPEC.md section 18) |
 | `uni test [PATHS] [--filter TEXT] [--jobs N] [--timeout SECS] [--format json\|junit] [--list] [--fail-fast] [--coverage]` | Build the `test` blocks and doc tests in debug mode and run each test in a process of its own, several at a time (`testrun.rs`, SPEC.md section 20) |
 | `uni bench [PATHS]` | Build the `@bench` functions in release mode and time them (`testrun.rs`) |
