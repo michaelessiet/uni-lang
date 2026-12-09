@@ -11,9 +11,10 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
 
-fn uni(args: &[&str]) -> Output {
+fn uni(args: &[&str], env: &[(String, String)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_uni"))
         .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir(root())
         .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
         .output()
@@ -42,7 +43,14 @@ fn objc_programs() {
     let mut failures = vec![];
     for name in programs() {
         let src = format!("compiler/tests/objc/{}.uni", name);
-        let out = uni(&["run", &src]);
+        // `// env: NAME=VALUE` lines at the top: what the program runs with.
+        let text_of = std::fs::read_to_string(root().join(&src)).unwrap();
+        let env: Vec<(String, String)> = text_of
+            .lines()
+            .map_while(|l| l.strip_prefix("// env: "))
+            .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+            .collect();
+        let out = uni(&["run", &src], &env);
         if cfg!(target_os = "macos") {
             let want = std::fs::read_to_string(root().join(format!("compiler/tests/objc/{}.out", name))).unwrap();
             if text(&out.stdout) != want || !out.status.success() {

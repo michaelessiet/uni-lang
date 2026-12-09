@@ -50,6 +50,148 @@ struct Host {
     access_lines: List<(String, String)> = []
     /// The last notification posted, for tests to ask (`_uniAccessibilityNotification`).
     access_posted: String = ""
+    /// With `UNI_UI_STATS=1`, what was drawn and why, written once a second.
+    stats: FrameStats = FrameStats {}
+    /// The last line it wrote, for tests to ask (`_uniFrameStats`).
+    stats_written: String = ""
+}
+
+// ---- UNI_UI_STATS: why frames are drawn, and what they cost.
+
+/// What asked for a frame: bits of `FrameStats.why`. Anything else (the first frame, the
+/// window shown again) is `other`.
+const WHY_INPUT = 1
+const WHY_ANIMATION = 2
+const WHY_EFFECT = 4
+const WHY_RESIZE = 8
+const WHY_SYSTEM = 16
+const WHY_TIMER = 32
+
+/// With the environment variable `UNI_UI_STATS=1`, a line on standard error for each second
+/// in which the window drew: the frames, what asked for them (a frame two things asked for
+/// counts for both), the views built and laid out and the time that took, the time to paint a
+/// frame's scene and to draw it with the GPU, and the last frame's scene commands and GPU
+/// passes. A second in which nothing was drawn or built writes nothing, so a window at rest is
+/// silent.
+struct FrameStats {
+    on: bool = false
+    /// When the second being counted began, in seconds of `apple.media_time`.
+    since: f64 = 0
+    /// What asked for the frame not yet drawn.
+    why: i64 = 0
+    frames: i64 = 0
+    input: i64 = 0
+    animation: i64 = 0
+    effect: i64 = 0
+    resize: i64 = 0
+    system: i64 = 0
+    timer: i64 = 0
+    other: i64 = 0
+    builds: i64 = 0
+    build_s: f64 = 0
+    paint_s: f64 = 0
+    draw_s: f64 = 0
+    commands: i64 = 0
+    passes: i64 = 0
+}
+
+/// The clock, when the stats are kept; 0 otherwise, so that nothing is asked of it.
+fn stats_clock(h: shared mut Host): f64 {
+    return if h.stats.on { apple.media_time() } else { 0 }
+}
+
+/// Asks for a frame, saying why.
+fn want_frame(h: shared mut Host, why: i64) {
+    h.frame_due = true
+    h.stats.why = h.stats.why | why
+}
+
+/// Builds what changed and lays it out again, and asks for a frame.
+fn rebuild(h: shared mut Host, why: i64) {
+    const start = stats_clock(h)
+    h.rt.rebuild()
+    count_build(h, start)
+    want_frame(h, why)
+}
+
+/// Counts a build that began at `start`.
+fn count_build(h: shared mut Host, start: f64) {
+    if h.stats.on {
+        h.stats.builds += 1
+        h.stats.build_s += apple.media_time() - start
+    }
+}
+
+/// Counts a frame drawn: what asked for it, and what it cost.
+fn counted(h: shared mut Host, paint_s: f64, draw_s: f64, commands: i64) {
+    const why = h.stats.why
+    h.stats.why = 0
+    if !h.stats.on {
+        return
+    }
+    h.stats.frames += 1
+    h.stats.input += if (why & WHY_INPUT) != 0 { 1 } else { 0 }
+    h.stats.animation += if (why & WHY_ANIMATION) != 0 { 1 } else { 0 }
+    h.stats.effect += if (why & WHY_EFFECT) != 0 { 1 } else { 0 }
+    h.stats.resize += if (why & WHY_RESIZE) != 0 { 1 } else { 0 }
+    h.stats.system += if (why & WHY_SYSTEM) != 0 { 1 } else { 0 }
+    h.stats.timer += if (why & WHY_TIMER) != 0 { 1 } else { 0 }
+    h.stats.other += if why == 0 { 1 } else { 0 }
+    h.stats.paint_s += paint_s
+    h.stats.draw_s += draw_s
+    h.stats.commands = commands
+    h.stats.passes = h.rt.rendered.passes
+}
+
+/// How long until the counted second is over and its line is due, in milliseconds; negative
+/// when nothing is waiting to be written.
+fn stats_due_ms(h: shared mut Host): f64 {
+    if !h.stats.on || (h.stats.frames == 0 && h.stats.builds == 0) {
+        return -1
+    }
+    return math.max((h.stats.since + 1 - apple.media_time()) * 1000, 0.0)
+}
+
+/// Writes the line of the second that is over, if anything happened in it, and starts the
+/// next.
+fn report_stats(h: shared mut Host) {
+    if !h.stats.on {
+        return
+    }
+    const now = apple.media_time()
+    if now - h.stats.since < 1 {
+        return
+    }
+    const s = h.stats.copy()
+    h.stats = FrameStats { on: true, since: now, why: s.why }
+    if s.frames == 0 && s.builds == 0 {
+        return
+    }
+    h.stats_written = stats_line(s)
+    eprint(h.stats_written)
+}
+
+/// `ui: 60 frames (animation 58, input 2); 61 builds, 0.42 ms each; a frame: paint 0.31 ms,
+/// draw 1.10 ms, 842 commands, 3 GPU passes`.
+fn stats_line(s: FrameStats): String {
+    var why: List<String> = []
+    for (name, n) in [("input", s.input), ("animation", s.animation), ("effect", s.effect), ("resize", s.resize), ("system", s.system), ("timer", s.timer), ("other", s.other)] {
+        if n > 0 {
+            why.push("{name} {n}")
+        }
+    }
+    var line = "ui: {s.frames} frames"
+    if why.len > 0 {
+        line = "{line} ({why.join(", ")})"
+    }
+    if s.builds > 0 {
+        line = "{line}; {s.builds} builds, {s.build_s * 1000 / s.builds as f64:.2} ms each"
+    }
+    if s.frames > 0 {
+        const n = s.frames as f64
+        line = "{line}; a frame: paint {s.paint_s * 1000 / n:.2} ms, draw {s.draw_s * 1000 / n:.2} ms, {s.commands} commands, {s.passes} GPU passes"
+    }
+    return line
 }
 
 /// An element of the window as a screen reader knows it: it answers from the accessibility
@@ -546,6 +688,12 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
         wake_window(null, 0, null)
     }
 
+    /// The last line `UNI_UI_STATS=1` wrote, for tests in a window to ask.
+    @selector("_uniFrameStats")
+    fn frame_stats(self): apple.NSString {
+        return apple.ns_string(self.host.stats_written)
+    }
+
     /// The frames presented, for tests in a window to ask.
     @selector("_uniFramesDrawn")
     fn frames_drawn(self): i64 {
@@ -599,8 +747,7 @@ fn read_system(h: shared mut Host): bool {
         h.rt.increase_contrast = contrast
         h.rt.accent = accent
     }
-    h.rt.rebuild()
-    h.frame_due = true
+    rebuild(h, WHY_SYSTEM)
     return true
 }
 
@@ -1122,8 +1269,7 @@ fn caret_rect(mut rt: Runtime): Rect {
 
 /// After input: the view built again, and a frame to draw.
 fn changed(h: shared mut Host) {
-    h.rt.rebuild()
-    h.frame_due = true
+    rebuild(h, WHY_INPUT)
 }
 
 /// The view's size and scale, given to the runtime when they changed.
@@ -1152,8 +1298,7 @@ fn sync_size(h: shared mut Host) {
             s.layer.setContentsScale(scale)
         }
     }
-    h.rt.rebuild()
-    h.frame_due = true
+    rebuild(h, WHY_RESIZE)
 }
 
 /// Draws the window as it is now in the layer's next drawable.
@@ -1181,7 +1326,9 @@ fn draw_window(h: shared mut Host) {
     if w < 1 || ht < 1 {
         return
     }
+    const start = stats_clock(h)
     const scene = h.rt.paint()
+    const painted = stats_clock(h)
     const device = h.device
     if const e = device.upload(mut h.rt.glyphs.alpha).err() {
         eprint("ui: {e.message}")
@@ -1197,6 +1344,7 @@ fn draw_window(h: shared mut Host) {
             Err(e) => eprint("ui: {e.message}"),
         }
     }
+    counted(h, painted - start, stats_clock(h) - painted, scene.commands.len)
     h.drawn += 1
     announce_access(h)
 }
@@ -1413,6 +1561,9 @@ fn run_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
     rt.clipboard = Box.new(Pasteboard {})
     const h = shared mut Host { rt: rt, device: shared device }
+    if (os.env("UNI_UI_STATS") ?? "") == "1" {
+        h.stats = FrameStats { on: true, since: apple.media_time() }
+    }
     unsafe {
         const app = apple.NSApplication.sharedApplication()
         _ = app.setActivationPolicy(apple.NS_ACTIVATION_REGULAR)
@@ -1505,8 +1656,7 @@ fn run_window(own rt: Runtime): Result<void> {
                 h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
             }
             if h.rt.deliver(false) {
-                h.rt.rebuild()
-                h.frame_due = true
+                rebuild(h, WHY_EFFECT)
                 built = true
             }
             // The clock is the machine's: animations move by the time that passed.
@@ -1516,8 +1666,10 @@ fn run_window(own rt: Runtime): Result<void> {
             if animating(h.rt) {
                 // After a stall, animations move on 100 ms, so that the rest is seen; after
                 // time hidden, a second, so that they are over.
+                const start = stats_clock(h)
                 h.rt.advance(math.min(dt, if was_hidden { 1000.0 } else { 100.0 }))
-                h.frame_due = true
+                count_build(h, start)
+                want_frame(h, WHY_ANIMATION)
             } else {
                 h.rt.now += dt
                 const shown = h.rt.tip.shown
@@ -1525,14 +1677,14 @@ fn run_window(own rt: Runtime): Result<void> {
                 tick_tooltip(mut h.rt)
                 tick_sequence(mut h.rt)
                 if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
-                    h.rt.rebuild()
-                    h.frame_due = true
+                    rebuild(h, WHY_TIMER)
                     built = true
                 }
             }
             if h.frame_due {
                 draw_window(h)
             }
+            report_stats(h)
             // Waits for an event, until the next frame, timer or deadline.
             var wait = next as f64
             const moving = animating(h.rt) && h.visible
@@ -1548,6 +1700,10 @@ fn run_window(own rt: Runtime): Result<void> {
             }
             if h.rt.pending_keys.len > 0 {
                 wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
+            }
+            const report = stats_due_ms(h)
+            if report >= 0 {
+                wait = soonest(wait, report)
             }
             if built {
                 wait = 0
