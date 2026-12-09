@@ -797,7 +797,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
 | `render()` | The window drawn with the GPU, as a `gpu.Image`; an error where there is no Vulkan |
-| `expect_png(path, tolerance: 2, max_differing: 0)` | Stops the test unless the window drawn matches a golden PNG file; see "Golden images" |
+| `expect_png(path, tolerance: 3, max_differing: 0)` | Stops the test unless the window drawn matches a golden PNG file; see "Golden images" |
 | `render_stats()`, `paint()` | What the last drawing took (`gpu.Stats`); the scene itself, for `ui.draw` or `vector.draw` |
 
 Roles are `Button` (also menu buttons), `IconButton`, `Text`, `TextField`, `TextArea`,
@@ -973,7 +973,7 @@ SPIRV-Cross 2021.01.15, Ubuntu 24.04's): with other versions the check says so a
 
 ### Golden images
 
-`app.expect_png("golden/counter.png", tolerance: 2, max_differing: 0)` draws the window on a
+`app.expect_png("golden/counter.png", tolerance: 3, max_differing: 0)` draws the window on a
 software device and compares it with a PNG file (from the current directory): at most
 `max_differing` pixels may differ by more than `tolerance` in a channel. On a mismatch the test
 stops, saying how many pixels differ, by how much and where the first is, and writes what was
@@ -983,7 +983,9 @@ instead. Where there is no Vulkan, or no software device (a Mac with MoltenVK, s
 `UNI_GPU_DEVICE` names the GPU), `expect_png` does nothing and `gpu.test_device()` is `None`,
 so the tests pass without looking, unless `UNI_REQUIRE_GPU=1`, which CI sets on Linux. The
 golden images were drawn by lavapipe of Mesa 25.2 (`compiler/tests/golden`); the scene
-snapshots stay the exact tests, and the pixels a second layer.
+snapshots stay the exact tests, and the pixels a second layer. The tolerance of 3 lets the same
+golden files pass on arm64, where lavapipe rounds a few pixels differently than on x86_64 (by
+up to 3, in 167 pixels of the kitchen sink); a change to what is drawn moves far more.
 
 PNG files are written and read by the [`image`](image.md) module, which `gpu.encode_png`,
 `gpu.decode_png` and `Image.png()` call: every colour type and bit depth read, interlaced or
