@@ -59,9 +59,10 @@ each file says at its top; [ui/ui.uni](ui/ui.uni) sketches what the module still
   thread, live reload with `uni dev`.
 - Accessible by construction: every widget reports its role, label and state.
 
-**Non-goals for now.** Windows and desktop Linux as shipping targets (the platform interface allows
-them later; headless Linux exists for tests), the web, a visual designer, a declarative markup
-language, a plugin system for third-party widgets.
+**Non-goals for now.** The web, a visual designer, a declarative markup language, a plugin system
+for third-party widgets. Windows and desktop Linux were non-goals here until
+[decision 0023](../decisions/0023-five-platforms.md), which makes them targets; how is in
+[platforms.md](platforms.md).
 
 **The first application.** Vitre is a native macOS client for a coding-agent server: chat threads
 with streamed Markdown, a composer with command menus, a code editor with tree-sitter highlighting
@@ -1665,6 +1666,9 @@ or GPU state leaks between tests.
 | PNG encoding for tests | All (with `std compress`) | |
 
 ## 4. Platforms
+
+This section covers the three platforms planned first. Windows and desktop Linux, added by
+[decision 0023](../decisions/0023-five-platforms.md), are in [platforms.md](platforms.md).
 
 | | macOS | iOS | Android | Headless Linux |
 |---|---|---|---|---|
