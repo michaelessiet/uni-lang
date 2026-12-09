@@ -203,7 +203,7 @@ version = "1.2.0"
 
 [app]
 name = "Activity"                   # the app's name: by default [package] name, or the folder's
-identifier = "dev.example.activity" # by default dev.uni.NAME, in lower case
+id = "dev.example.activity"         # by default dev.uni.NAME, in lower case
 version = "1.2.0"                   # by default [package] version, or 0.1.0
 icon = "icon.png"                   # a square PNG of 16 to 1024 pixels; 1024 looks best
 args = ["--window"]                 # the arguments when it is opened with none
@@ -219,7 +219,7 @@ The bundle is `NAME.app` (`-o PATH.app` puts it elsewhere) and holds:
 | Path | Holds |
 |---|---|
 | `Contents/MacOS/NAME` | The executable, the program itself |
-| `Contents/Info.plist` | The name, the identifier and the version |
+| `Contents/Info.plist` | The name, the id (as `CFBundleIdentifier`) and the version |
 | `Contents/PkgInfo` | `APPL????` |
 | `Contents/Resources/AppIcon.icns` | The icon, the PNG as it is: macOS scales it |
 

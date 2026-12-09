@@ -116,7 +116,7 @@ matches families and builds a fallback list per weight and style (`fallback(weig
 ### Slice 5: apps, signing, the metallib, Metal goldens
 
 - Done: `uni build --app` on macOS: an `.app` bundle (`Contents/MacOS`, `Info.plist` with the
-  name, identifier and version from the `[app]` table of `uni.toml`, an icon from a PNG, and
+  name, id and version from the `[app]` table of `uni.toml`, an icon from a PNG, and
   default arguments). `compiler/src/app.rs`; `docs/guide/building.md` "macOS apps".
 - `--sign <identity>` (codesign with the hardened runtime), `--dmg` (hdiutil), `--notarize`
   (notarytool, with the keychain profile from an option or the environment).

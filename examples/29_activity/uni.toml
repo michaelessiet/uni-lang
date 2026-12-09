@@ -4,5 +4,5 @@
 # rather than playing the tour.
 [app]
 name = "Activity"
-identifier = "dev.uni.examples.activity"
+id = "dev.uni.examples.activity"
 args = ["--window"]

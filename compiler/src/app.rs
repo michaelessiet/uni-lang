@@ -4,7 +4,7 @@
 //! ```toml
 //! [app]
 //! name = "Activity"                   # the bundle's and the executable's name
-//! identifier = "dev.example.activity" # CFBundleIdentifier
+//! id = "dev.example.activity"         # CFBundleIdentifier, Android's application ID
 //! version = "1.2.0"                   # by default the [package] version
 //! icon = "icon.png"                   # a square PNG, 16 to 1024 pixels: AppIcon.icns
 //! args = ["--window"]                 # the arguments when the app is opened without any
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug)]
 pub struct App {
     pub name: String,
-    pub identifier: String,
+    pub id: String,
     pub version: String,
     pub icon: Option<PathBuf>,
     pub args: Vec<String>,
@@ -48,8 +48,8 @@ pub fn read(root: &Path, stem: &str) -> Result<App, String> {
     };
     if let Some(t) = table {
         for key in t.keys() {
-            if !["name", "identifier", "version", "icon", "args"].contains(&key.as_str()) {
-                return Err(at(format!("unknown setting `{}`; it takes name, identifier, version, icon and args", key)));
+            if !["name", "id", "version", "icon", "args"].contains(&key.as_str()) {
+                return Err(at(format!("unknown setting `{}`; it takes name, id, version, icon and args", key)));
             }
         }
     }
@@ -58,12 +58,12 @@ pub fn read(root: &Path, stem: &str) -> Result<App, String> {
     if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains(':') {
         return Err(at(format!("`{}` cannot name an app: it is a file name, with no `/` or `:`, not starting with `.`", name)));
     }
-    let identifier = match text("identifier")? {
+    let id = match text("id")? {
         Some(id) => id,
         None => format!("dev.uni.{}", name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>()),
     };
-    if identifier.is_empty() || !identifier.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-        return Err(at(format!("`{}` is not a bundle identifier: letters, digits, `-` and `.`, as in \"dev.example.activity\"", identifier)));
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return Err(at(format!("`{}` is not an app id: letters, digits, `-` and `.`, as in \"dev.example.activity\"", id)));
     }
     let package_version = package.and_then(|p| p.get("version")).and_then(|v| v.as_str()).map(|s| s.to_string());
     let version = text("version")?.or(package_version).unwrap_or_else(|| "0.1.0".to_string());
@@ -76,7 +76,7 @@ pub fn read(root: &Path, stem: &str) -> Result<App, String> {
         Some(Value::Array(items)) => items.iter().map(|v| v.as_str().map(|s| s.to_string()).ok_or_else(|| at("`args` is a list of strings, as in [\"--window\"]".into()))).collect::<Result<_, _>>()?,
         Some(_) => return Err(at("`args` is a list of strings, as in [\"--window\"]".into())),
     };
-    Ok(App { name, identifier, version, icon, args })
+    Ok(App { name, id, version, icon, args })
 }
 
 /// `args` as the elements of a C array of strings, for `-DUNI_APP_ARGS=...`.
@@ -111,7 +111,7 @@ pub fn info_plist(app: &App, with_icon: bool) -> String {
         ("CFBundleDevelopmentRegion", "<string>en</string>".into()),
         ("CFBundleDisplayName", format!("<string>{}</string>", xml(&app.name))),
         ("CFBundleExecutable", format!("<string>{}</string>", xml(&app.name))),
-        ("CFBundleIdentifier", format!("<string>{}</string>", xml(&app.identifier))),
+        ("CFBundleIdentifier", format!("<string>{}</string>", xml(&app.id))),
         ("CFBundleInfoDictionaryVersion", "<string>6.0</string>".into()),
         ("CFBundleName", format!("<string>{}</string>", xml(&app.name))),
         ("CFBundlePackageType", "<string>APPL</string>".into()),
@@ -204,7 +204,7 @@ mod tests {
     use super::*;
 
     fn app() -> App {
-        App { name: "Activity & Co".into(), identifier: "dev.example.activity".into(), version: "1.2.0".into(), icon: None, args: vec![] }
+        App { name: "Activity & Co".into(), id: "dev.example.activity".into(), version: "1.2.0".into(), icon: None, args: vec![] }
     }
 
     #[test]
@@ -247,15 +247,15 @@ mod tests {
             read(&dir, "stem")
         };
         let a = read_with("").unwrap();
-        assert_eq!((a.name.as_str(), a.identifier.as_str(), a.version.as_str()), ("stem", "dev.uni.stem", "0.1.0"));
+        assert_eq!((a.name.as_str(), a.id.as_str(), a.version.as_str()), ("stem", "dev.uni.stem", "0.1.0"));
         let a = read_with("[package]\nname = \"Lens\"\nversion = \"0.3\"\n[app]\nargs = [\"--window\"]\n").unwrap();
-        assert_eq!((a.name.as_str(), a.identifier.as_str(), a.version.as_str()), ("Lens", "dev.uni.lens", "0.3"));
+        assert_eq!((a.name.as_str(), a.id.as_str(), a.version.as_str()), ("Lens", "dev.uni.lens", "0.3"));
         assert_eq!(a.args, vec!["--window".to_string()]);
         assert!(read_with("[app]\nicons = \"x.png\"\n").unwrap_err().contains("unknown setting `icons`"));
         assert!(read_with("[app]\nargs = \"--window\"\n").unwrap_err().contains("list of strings"));
         assert!(read_with("[app]\nversion = \"1.2-beta\"\n").unwrap_err().contains("not an app version"));
         assert!(read_with("[app]\nname = \"a/b\"\n").unwrap_err().contains("cannot name an app"));
-        assert!(read_with("[app]\nidentifier = \"dev example\"\n").unwrap_err().contains("not a bundle identifier"));
+        assert!(read_with("[app]\nid = \"dev example\"\n").unwrap_err().contains("not an app id"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

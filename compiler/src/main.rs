@@ -1223,7 +1223,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 2;
     }
     if app_bundle && toolchain::target_os(&opts) != "macos" {
-        ui::error("`--app` makes a macOS application bundle: build it on a Mac, or with `--target aarch64-apple-darwin`");
+        ui::error(&format!("`--app` packages for macOS so far, not yet for {}: build on a Mac, or with `--target aarch64-apple-darwin`", toolchain::target_os(&opts)));
         return 2;
     }
     let (release, debug_info, checked) = (opts.release, opts.debug_info, opts.checked);
