@@ -1,0 +1,691 @@
+// activity: a calm Activity Monitor for macOS.
+//
+//   uni run examples/29_activity --window      this Mac, in a window
+//
+// An app is one row, with everything macOS holds it responsible for: Brave Browser with its
+// renderers and GPU process, an editor with its language servers, a terminal with what is run
+// in it. Programs of your own that no app started have rows of their own, and macOS's daemons
+// and other users' processes are one row, System. Above them, the processors, memory, network
+// and disk over the last sixty samples; beside each row, its recent processor time. Clicking a
+// row opens it, to its processes and the Quit button.
+//
+// Search finds apps and processes by name, or a process by its id: names with what is typed
+// in them first, and if none has it, names with its letters in order ("brv" finds Brave
+// Browser), or, for four letters or more, all but one of them. Command-F goes to it, and
+// Escape clears it.
+//
+// A sample is taken every two seconds (or one, or five, as the toolbar says) on a worker
+// thread, so the window never waits for one. Between samples nothing moves, so the window
+// draws nothing and the GPU rests. With no arguments it plays a short tour on made-up samples,
+// headless, which is what the tests check.
+@experimental import apple
+@experimental import ui
+@experimental import ui.testing
+@experimental import image
+import os
+import activity.model
+import activity.model.{Group, Kind, Order, Proc, Sample, Totals}
+import activity.probe
+import activity.probe.{Step}
+
+/// Samples the overview's charts keep.
+const HISTORY: i64 = 60
+/// Samples a row's sparkline keeps.
+const ROW_HISTORY: i64 = 30
+/// The processes an open group shows before "Show All".
+const SHOWN: i64 = 12
+/// How often a sample is taken, in milliseconds, as the toolbar offers.
+const RATES: [i64; 3] = [1000, 2000, 5000]
+
+// The layout, on a rhythm of 4: a row of the list, and the widths of its columns.
+const ROW: f64 = 34
+/// The disclosure chevron and the icon, before a row's name.
+const LEAD: f64 = 40
+const TREND: f64 = 80
+const CPU: f64 = 64
+const MEMORY: f64 = 88
+/// The button that quits a process, at the end of its row.
+const ACTION: f64 = 24
+
+/// A row of the list: a group, one of its processes, or the buttons under them.
+struct Line {
+    group: i64
+    proc: i64 = -1
+    footer: bool = false
+}
+
+/// What the quit dialog asks about.
+struct Quit {
+    pid: i32
+    name: String
+    /// An app, which is asked to quit, as against a process, which is sent a signal.
+    app: bool
+    /// The processes that go with it.
+    count: i64 = 1
+}
+
+struct Monitor implements ui.Component {
+    /// What takes the samples: none in the tour, which gives the monitor its own.
+    @state sampler: probe.Sampler? = None
+    @state sample: Sample = Sample {}
+    @state groups: List<Group> = []
+    /// The groups shown, searched and in order, and the rows of the list.
+    @state shown: List<Group> = []
+    @state lines: List<Line> = []
+    /// Samples in, and samples asked for: each a new task, started when the last is in.
+    @state taken: i64 = 0
+    @state round: i64 = 0
+    /// Which of `RATES`, and whether the next sample is wanted soon (after Try Again, or a
+    /// new rate) rather than at the rate.
+    @state rate: i64 = 1
+    @state soon: bool = false
+    @state user: List<f64> = []
+    @state system: List<f64> = []
+    @state memory: List<f64> = []
+    @state received: List<f64> = []
+    @state sent: List<f64> = []
+    @state disk: List<f64> = []
+    /// Each group's processor time, by its key.
+    @state usage: Map<String, List<f64>> = Map<String, List<f64>>.new()
+    /// Each app's icon, by its bundle.
+    @state icons: Map<String, ui.Picture> = Map<String, ui.Picture>.new()
+    @state query: String = ""
+    /// Whether Command-F asked for the search field.
+    @state finding: bool = false
+    @state order: Order = Cpu
+    /// The groups opened, and those showing all their processes, by key.
+    @state open: List<String> = []
+    @state full: List<String> = []
+    @state quitting: Quit? = None
+    /// What went wrong, shown over the list until dismissed; `retry` when sampling did, which
+    /// Try Again asks again.
+    @state problem: String = ""
+    @state retry: bool = false
+    /// What was done last, in the status bar for a few samples, from the sample it was done at.
+    @state note: String = ""
+    @state noted: i64 = 0
+
+    fn view(self): ui.View<Monitor> {
+        const t = self.sample.totals
+        const ready = self.taken > 0
+        const span = self.span()
+        return Window("Activity", width: 980, height: 720, title_bar: Inset(x: 18, y: 18), glass: 0.92, on_key: [Key("escape", (mut me) => me.search("")), Key("cmd-f", (mut me) => me.finding = true)]) {
+            // The toolbar, in the title bar: the window's name, how often it samples, and search.
+            Row(height: 52, padding_x: 16, gap: 12, align: Center) {
+                Row(width: 60) {}
+                Text("Activity", weight: Semibold, grow: 1)
+                Select(self.rate, options: ["Every second", "Every 2 seconds", "Every 5 seconds"], label: "Update frequency", on_change: (mut me, i) => me.set_rate(i), width: 156)
+                TextField(self.query, on_change: (mut me, q) => me.search(q), label: "Search", placeholder: "Search", icon: Search, autofocus: true, focused: self.finding, on_blur: (mut me) => me.finding = false, width: 240)
+            }
+                .drags_window()
+            Column(grow: 1, padding_x: 20, gap: 16) {
+                Row(gap: 12) {
+                    tile("CPU", if ready { model.percent(t.user + t.system) } else { "—" }, if !ready { "" } else if t.cpus == 1 { "1 core" } else { "{t.cpus} cores" }, Chart([ui.Series { values: self.system.copy(), color: Danger }, ui.Series { values: self.user.copy(), color: Accent }], label: "Processor use, {span}: in the kernel and in programs", max: 100, capacity: HISTORY, stacked: true, grid: 0, height: 44))
+                    tile("Memory", if ready { model.bytes(t.memory_used as f64) } else { "—" }, if ready { "of {model.bytes(t.memory_total as f64)}" } else { "" }, Chart([ui.Series { values: self.memory.copy(), color: Success }], label: "Memory used, {span}", max: math_max(1, t.memory_total as f64), capacity: HISTORY, grid: 0, height: 44))
+                    tile("Network", if ready { "{model.rate(t.received)} in" } else { "—" }, if ready { "{model.rate(t.sent)} out" } else { "" }, Chart([ui.Series { values: self.received.copy(), color: Accent }, ui.Series { values: self.sent.copy(), color: Warning }], label: "Network traffic, {span}: received and sent", capacity: HISTORY, grid: 0, height: 44))
+                    tile("Disk", if ready { model.rate(t.disk) } else { "—" }, "read and written", Chart([ui.Series { values: self.disk.copy(), color: Primary }], label: "Disk traffic, {span}", capacity: HISTORY, grid: 0, height: 44))
+                }
+                if self.problem.len > 0 {
+                    banner(self.problem, self.retry)
+                        .transition(Rise)
+                }
+                // The list, on a surface of its own: its headings, and its rows.
+                Column(grow: 1, radius: 12, background: Surface, border: Border) {
+                    Row(height: 32, padding_x: 12, gap: 12, align: Center) {
+                        Row(width: LEAD) {}
+                        heading("Name", Name, self.order, None)
+                        Text("Recent", style: Caption, color: Muted, width: TREND, align: End)
+                        heading("CPU", Cpu, self.order, Some(CPU))
+                        heading("Memory", Memory, self.order, Some(MEMORY))
+                        Row(width: ACTION) {}
+                    }
+                    Divider()
+                    Column(grow: 1, padding: 4) {
+                        if !ready {
+                            loading()
+                        } else if self.lines.len == 0 {
+                            nothing_found(self.query)
+                        } else {
+                            ListView(self.lines.len, row: (me, i) => me.line(i), row_height: ROW, grow: 1)
+                        }
+                    }
+                }
+            }
+            // The status bar.
+            Row(height: 36, padding_x: 20, gap: 12, align: Center) {
+                Text(self.summary(), style: Caption, color: Muted, grow: 1)
+                Text(if self.note.len > 0 && self.taken - self.noted < 3 { self.note.copy() } else { self.cadence() }, style: Caption, color: Muted, lines: 1, wrap: false)
+            }
+            // The next sample: a new key each round, so that each starts when the last is in.
+            if const s = self.sampler {
+                const sampler = s.copy()
+                const wait = if self.taken == 0 || self.soon { 250 } else { RATES[self.rate] }
+                Effect(key: "sample {self.round}", run: () => probe.next(sampler.copy(), wait), then: (mut me, st: Step) => me.took(st))
+            } else {
+                // The tour's: it gives the monitor its samples itself.
+                Effect(key: "sample {self.round}", run: () => probe.never(), then: (mut me, st: Step) => me.took(st))
+            }
+            if const q = self.quitting {
+                Dialog("Quit {q.name}?", on_dismiss: (mut me) => me.quitting = None, width: 420) {
+                    Text(quit_text(q), color: Muted)
+                    Row(gap: 8, justify: End) {
+                        Button("Cancel", on_click: (mut me) => me.quitting = None, style: Ghost)
+                        Button("Force Quit", on_click: (mut me) => me.quit(true), style: Danger)
+                        Button("Quit", on_click: (mut me) => me.quit(false), style: Primary)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A row of the list.
+    fn line(self, i: i64): ui.View<Monitor> {
+        const l = self.lines[i]
+        const g = self.shown[l.group]
+        if l.footer {
+            return self.footer(g, i)
+        }
+        if l.proc >= 0 {
+            return proc_row(g.procs[l.proc], i)
+        }
+        return self.group_row(g, i)
+    }
+
+    fn group_row(self, g: Group, i: i64): ui.View<Monitor> {
+        const key = g.key.copy()
+        const opened = self.is_open(g)
+        var values: List<f64> = []
+        if const u = self.usage.get(g.key) {
+            values = u.copy()
+        }
+        return Pressable(on_click: (mut me) => me.toggle(key), selected: opened, padding_x: 8, radius: 8, height: ROW, key: i) {
+            Row(gap: 12, align: Center, grow: 1) {
+                Row(width: LEAD, gap: 8, align: Center) {
+                    Icon(if opened { ChevronDown } else { ChevronRight }, label: "", color: Muted, size: 12)
+                    if const p = self.icons.get(g.key) {
+                        Image(p.copy(), label: "", width: 20, height: 20)
+                    } else {
+                        Icon(symbol_of(g.kind), label: "", color: Muted, size: 18)
+                    }
+                }
+                Row(gap: 8, align: Center, grow: 1, width: 0) {
+                    Text(g.name, weight: Medium, lines: 1, wrap: false)
+                    if g.procs.len > 1 {
+                        Text("{g.procs.len} processes", style: Caption, color: Muted, lines: 1, wrap: false)
+                    }
+                }
+                Row(width: TREND, justify: End) {
+                    Sparkline(values, label: "{g.name}: processor use, {self.recent()}", capacity: ROW_HISTORY, width: 72, height: 16)
+                }
+                // A group busy enough to notice is in bold, as well as at the top.
+                Text(model.percent(g.cpu), weight: if g.cpu >= 50 { Semibold } else { Regular }, width: CPU, align: End)
+                Text(model.bytes(g.memory as f64), width: MEMORY, align: End)
+                Row(width: ACTION) {}
+            }
+        }
+    }
+
+    /// Under an open group's processes: the rest of them, and the button that quits the app.
+    fn footer(self, g: Group, i: i64): ui.View<Monitor> {
+        const key = g.key.copy()
+        const hidden = g.procs.len - SHOWN
+        const quit = Quit { pid: g.leader, name: g.name.copy(), app: g.kind == App, count: g.procs.len }
+        return Row(gap: 8, padding_x: 8, align: Center, height: ROW, key: i) {
+            Row(width: LEAD + 4) {}
+            if hidden > 0 && !self.full.contains(g.key) {
+                Button("Show All {g.procs.len}", on_click: (mut me) => me.show_all(key), style: Ghost, size: Small)
+            }
+            Spacer()
+            if g.leader != 0 {
+                Button("Quit {g.name}…", on_click: (mut me) => me.quitting = quit.copy(), style: Outline, size: Small)
+            }
+        }
+    }
+
+    fn is_open(self, g: Group): bool {
+        // A search that found a group by its processes opens it, to show them.
+        return self.open.contains(g.key) || (self.query.len > 0 && !g.named)
+    }
+
+    fn summary(self): String {
+        if self.taken == 0 {
+            return "Reading the processes…"
+        }
+        const n = self.sample.procs.len
+        if self.query.len > 0 {
+            var found = 0
+            for g in self.shown {
+                found += g.procs.len
+            }
+            return "{found} of {n} processes"
+        }
+        return "{n} processes in {self.groups.len} groups"
+    }
+
+    /// How often it samples, as the status bar says it.
+    fn cadence(self): String {
+        return match self.rate {
+            0 => "Updates every second"
+            2 => "Updates every 5 seconds"
+            _ => "Updates every 2 seconds"
+        }
+    }
+
+    /// The time the charts cover, and the time a row's sparkline does.
+    fn span(self): String {
+        return match self.rate {
+            0 => "the last minute"
+            2 => "the last 5 minutes"
+            _ => "the last 2 minutes"
+        }
+    }
+
+    fn recent(self): String {
+        return match self.rate {
+            0 => "the last 30 seconds"
+            2 => "the last 2½ minutes"
+            _ => "the last minute"
+        }
+    }
+
+    // ---- Handlers.
+
+    /// A sample in: the charts move on, the groups are made again, and the next is asked for.
+    fn took(mut self, own st: Step) {
+        if const s = st.sampler {
+            self.sampler = s.copy()
+        }
+        self.round += 1
+        self.soon = false
+        if st.error.len > 0 {
+            self.problem = "Could not read the processes: {st.error}"
+            self.retry = true
+            return
+        }
+        // A sample in clears what went wrong with the last.
+        if self.retry {
+            self.problem = ""
+            self.retry = false
+        }
+        self.sample = st.sample
+        const t = self.sample.totals
+        keep(mut self.user, t.user, HISTORY)
+        keep(mut self.system, t.system, HISTORY)
+        keep(mut self.memory, t.memory_used as f64, HISTORY)
+        keep(mut self.received, t.received, HISTORY)
+        keep(mut self.sent, t.sent, HISTORY)
+        keep(mut self.disk, t.disk, HISTORY)
+        self.groups = model.group(self.sample)
+        var usage = Map<String, List<f64>>.new()
+        for g in self.groups {
+            var u: List<f64> = []
+            if const before = self.usage.get(g.key) {
+                u = before.copy()
+            }
+            keep(mut u, g.cpu, ROW_HISTORY)
+            usage[g.key.copy()] = u
+            // Each app's icon, the first time it is seen, at the size it is shown on a Retina
+            // screen: AppKit draws it, on the main thread.
+            if g.kind == App && self.sampler != None && !self.icons.contains(g.key) {
+                self.icons[g.key.copy()] = ui.picture(apple.file_icon(g.key, 40))
+            }
+        }
+        self.usage = usage
+        self.taken += 1
+        self.refresh()
+    }
+
+    /// Try Again: the next sample now, not at the rate.
+    fn again(mut self) {
+        self.problem = ""
+        self.retry = false
+        self.soon = true
+        self.round += 1
+    }
+
+    fn set_rate(mut self, i: i64) {
+        self.rate = i
+        self.soon = true
+        self.round += 1
+    }
+
+    fn search(mut self, q: String) {
+        self.query = q.copy()
+        self.refresh()
+    }
+
+    fn sort(mut self, order: Order) {
+        self.order = order
+        self.refresh()
+    }
+
+    fn toggle(mut self, key: String) {
+        if self.open.contains(key) {
+            self.open.retain((k) => k != key)
+            self.full.retain((k) => k != key)
+        } else {
+            self.open.push(key.copy())
+        }
+        self.refresh()
+    }
+
+    fn show_all(mut self, key: String) {
+        self.full.push(key.copy())
+        self.refresh()
+    }
+
+    /// The groups shown, and the list's rows, made again from the last sample.
+    fn refresh(mut self) {
+        var shown = model.search(self.groups, self.query)
+        // What a search found is in the order of how well it matched.
+        if self.query.trim().len == 0 {
+            model.sort_groups(mut shown, self.order)
+        }
+        var lines: List<Line> = []
+        for gi, g in shown {
+            lines.push(Line { group: gi })
+            if self.is_open(g) {
+                const all = self.full.contains(g.key) || g.procs.len <= SHOWN + 1
+                const n = if all { g.procs.len } else { SHOWN }
+                for pi in 0..n {
+                    lines.push(Line { group: gi, proc: pi })
+                }
+                if !all || g.leader != 0 {
+                    lines.push(Line { group: gi, footer: true })
+                }
+            }
+        }
+        self.shown = shown
+        self.lines = lines
+    }
+
+    fn ask_stop(mut self, pid: i32, name: String) {
+        self.quitting = Quit { pid: pid, name: name.copy(), app: false }
+    }
+
+    fn quit(mut self, force: bool) {
+        const q = (self.quitting ?? return).copy()
+        self.quitting = None
+        const verb = if force { "Force quit" } else { "Asked to quit:" }
+        self.noted = self.taken
+        if self.sampler == None {
+            self.note = "{verb} {q.name} ({q.pid})"
+            return
+        }
+        const sent = if q.app { probe.quit(q.pid, force) } else { apple.signal_process(q.pid, force: force) }
+        if sent {
+            self.note = "{verb} {q.name}"
+        } else {
+            self.problem = "Could not quit {q.name}: it belongs to another user, or to macOS."
+            self.retry = false
+        }
+    }
+}
+
+/// One of the tiles of the overview: what it shows, its number now, a detail, and its chart.
+fn tile(title: str, value: str, detail: str, own chart: ui.View<Monitor>): ui.View<Monitor> {
+    return Column(grow: 1, width: 0, gap: 4, padding: 16, radius: 12, background: Surface, border: Border) {
+        Text(title, style: Caption, weight: Medium, color: Muted)
+        Row(gap: 8, align: End) {
+            Text(value, style: Heading, lines: 1, wrap: false, grow: 1)
+            if detail.len > 0 {
+                Text(detail, style: Caption, color: Muted, lines: 1, wrap: false)
+            }
+        }
+        Row(height: 4) {}
+        chart
+    }
+}
+
+/// What went wrong, over the list: with `retry`, a button that asks again.
+fn banner(text: str, retry: bool): ui.View<Monitor> {
+    return Row(gap: 12, padding_x: 12, padding_y: 8, radius: 12, background: Surface, border: Border) {
+        Icon(TriangleAlert, label: "Problem", color: Warning, size: 16)
+        Text(text, grow: 1, width: 0)
+        if retry {
+            Button("Try Again", on_click: (mut me) => me.again(), style: Secondary, size: Small)
+        }
+        IconButton(Close, label: "Dismiss", on_click: (mut me) => me.problem = "", size: 22)
+    }
+}
+
+/// The list before the first sample: rows to come, in outline, still so as to draw nothing
+/// until the sample is in.
+fn loading(): ui.View<Monitor> {
+    const widths = [168.0, 120.0, 200.0, 144.0, 96.0, 176.0, 132.0, 112.0]
+    return Column(gap: 0) {
+        for w in widths {
+            Row(height: ROW, padding_x: 8, gap: 12, align: Center) {
+                Row(width: LEAD, justify: End) {
+                    Row(width: 20, height: 20, radius: 6, background: Subtle) {}
+                }
+                Row(grow: 1) {
+                    Row(width: w, height: 10, radius: 5, background: Subtle) {}
+                }
+                Row(width: CPU, height: 10, radius: 5, background: Subtle) {}
+                Row(width: MEMORY, height: 10, radius: 5, background: Subtle) {}
+                Row(width: ACTION) {}
+            }
+        }
+    }
+}
+
+/// The list when a search finds nothing.
+fn nothing_found(query: str): ui.View<Monitor> {
+    return Column(grow: 1, gap: 8, padding: 24, align: Center, justify: Center) {
+        Icon(Search, label: "", color: Muted, size: 28)
+        Text("No Results for “{query}”", style: Heading)
+        Text("Search by the name of an app or a process, or by a process’s id.", color: Muted, align: Center)
+        Row(height: 4) {}
+        Button("Clear Search", on_click: (mut me) => me.search(""), style: Secondary, size: Small)
+    }
+}
+
+/// The keys of the columns' headings, below the rows' own.
+fn heading_key(order: Order): i64 {
+    return match order {
+        Name => -1
+        Cpu => -2
+        Memory => -3
+    }
+}
+
+/// A column's heading, which orders the list by it.
+fn heading(title: str, order: Order, current: Order, width: f64?): ui.View<Monitor> {
+    const on = order == current
+    const justify = if order == Name { ui.Justify.Start } else { ui.Justify.End }
+    return Pressable(on_click: (mut me) => me.sort(order), width: width, grow: if width == None { 1 } else { 0 }, radius: 4, key: heading_key(order)) {
+        Row(gap: 4, align: Center, justify: justify, grow: 1) {
+            Text(title, style: Caption, weight: if on { Semibold } else { Regular }, color: if on { Foreground } else { Muted })
+            // The list is ordered with the most first; the name's, from A.
+            if on {
+                Icon(if order == Name { ChevronUp } else { ChevronDown }, label: "", color: Foreground, size: 10)
+            }
+        }
+    }
+}
+
+/// A process of an open group, under its name: its id where the group's sparkline is, its
+/// numbers in the group's columns, and the button that quits it.
+fn proc_row(p: Proc, i: i64): ui.View<Monitor> {
+    const pid = p.pid
+    const name = p.name.copy()
+    const cpu = if p.known { model.percent(p.cpu) } else { "—" }
+    const memory = if p.known { model.bytes(p.memory as f64) } else { "—" }
+    return Row(gap: 12, padding_x: 8, align: Center, height: ROW, key: i) {
+        Row(width: LEAD) {}
+        Text(p.name, color: if p.known { Foreground } else { Muted }, lines: 1, wrap: false, grow: 1, width: 0)
+        Text("{p.pid}", style: Caption, color: Muted, width: TREND, align: End)
+        Text(cpu, color: Muted, width: CPU, align: End)
+        Text(memory, color: Muted, width: MEMORY, align: End)
+        IconButton(Close, label: "Quit {p.name} ({p.pid})", on_click: (mut me) => me.ask_stop(pid, name), size: ACTION)
+    }
+}
+
+fn symbol_of(kind: Kind): ui.Symbol {
+    return match kind {
+        App => Globe
+        Tool => SquareTerminal
+        System => Settings
+    }
+}
+
+fn quit_text(q: Quit): String {
+    if !q.app {
+        return "Quit asks process {q.pid} to stop, and Force Quit stops it at once."
+    }
+    const helpers = if q.count == 2 { " and its helper" } else if q.count > 2 { " and its {q.count - 1} helpers" } else { "" }
+    return "Quit asks {q.name} to quit, so that it can save your work first. Force Quit stops it{helpers} at once, and what is not saved is lost."
+}
+
+/// `v` added to a history, which keeps the last `most` of them.
+fn keep(mut values: List<f64>, v: f64, most: i64) {
+    values.push(v)
+    if values.len > most {
+        values.remove(0)
+    }
+}
+
+fn math_max(a: f64, b: f64): f64 {
+    return if a > b { a } else { b }
+}
+
+fn main() {
+    const args = os.args()
+    if args.len > 1 {
+        ui.run(Monitor { sampler: probe.sampler() })
+        return
+    }
+    tour()
+}
+
+// ---- The tour: the monitor driven headless on made-up samples, and what it shows.
+
+/// A made-up process.
+fn proc(pid: i32, name: str, path: str, cpu: f64, mb: f64, responsible: i32 = 0, uid: u32 = 501): Proc {
+    return Proc { pid: pid, uid: uid, responsible: if responsible == 0 { pid } else { responsible }, name: name.copy(), path: path.copy(), cpu: cpu, memory: (mb * 1048576) as u64, known: uid == 501 }
+}
+
+/// The `k`th made-up sample: a browser and its helpers, a mail app, a build in a terminal, a
+/// database of the user's own, and macOS.
+fn made_up(k: i64): Sample {
+    const w = (k % 5) as f64
+    const brave = "/Applications/Brave Browser.app/Contents"
+    const helpers = "{brave}/Frameworks/Brave Browser Framework.framework/Versions/A/Helpers"
+    const term = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
+    var procs: List<Proc> = [
+        proc(1, "launchd", "/sbin/launchd", 0, 0, uid: 0),
+        proc(150, "WindowServer", "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer", 0, 0, uid: 88),
+        proc(310, "mds_stores", "/System/Library/Frameworks/CoreServices.framework/Support/mds_stores", 0, 0, uid: 0),
+        proc(620, "trustd", "/usr/libexec/trustd", 0.2, 9),
+        proc(640, "Finder", "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", 0.1, 180),
+        proc(700, "Brave Browser", "{brave}/MacOS/Brave Browser", 3 + w, 420),
+        proc(701, "Brave Browser Helper (GPU)", "{helpers}/Brave Browser Helper (GPU).app/Contents/MacOS/Brave Browser Helper (GPU)", 6 + w, 310, responsible: 700),
+        proc(702, "Brave Browser Helper (Renderer)", "{helpers}/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)", 12 + 2 * w, 640, responsible: 700),
+        proc(703, "Brave Browser Helper (Renderer)", "{helpers}/Brave Browser Helper (Renderer).app/Contents/MacOS/Brave Browser Helper (Renderer)", 1, 220, responsible: 700),
+        proc(704, "Brave Browser Helper", "{helpers}/Brave Browser Helper.app/Contents/MacOS/Brave Browser Helper", 0.4, 60, responsible: 700),
+        proc(800, "Mail", "/System/Applications/Mail.app/Contents/MacOS/Mail", 0.3, 250),
+        proc(900, "ghostty", term, 1.5, 120),
+        proc(910, "cargo", "/Users/ana/.cargo/bin/cargo", 2, 80, responsible: 900),
+        proc(911, "rustc", "/Users/ana/.rustup/toolchains/stable/bin/rustc", 80 + 10 * w, 900, responsible: 900),
+        proc(950, "postgres", "/opt/homebrew/bin/postgres", 0.5, 40),
+        proc(951, "postgres", "/opt/homebrew/bin/postgres", 0.1, 18),
+    ]
+    const cpus = 10
+    var all = 0.0
+    var used = 0.0
+    for p in procs {
+        all += p.cpu
+        used += p.memory as f64
+    }
+    const user = all / cpus as f64 * 0.8
+    const totals = Totals { cpus: cpus, user: user, system: user / 4, memory_total: 16 * 1073741824, memory_used: (used + 6 * 1073741824.0) as u64, received: 40000 + 9000 * w, sent: 6000 + 1500 * w, disk: 2000000 * (w % 2) }
+    return Sample { procs: procs, totals: totals, uid: 501 }
+}
+
+/// A picture of one colour, as an app's icon.
+fn swatch(r: u8, g: u8, b: u8): ui.Picture {
+    return ui.picture(image.new(32, 32, image.Color { r: r, g: g, b: b, a: 255 }))
+}
+
+/// What a screen reader is told of the window: with `whole`, the toolbar and the overview
+/// too; without, the list and what is over it.
+fn screen(t: ui.Tester<Monitor>, whole: bool): String {
+    var out = String.new()
+    var shown = whole
+    for line in t.accessibility().lines() {
+        if line.contains("row \"Name\"") || line.contains("Problem") {
+            shown = true
+        }
+        if shown {
+            out.push("{line}\n")
+        }
+    }
+    return out
+}
+
+fn step(t: ui.Tester<Monitor>, what: str, whole: bool = false) {
+    print("── {what} ──")
+    print(screen(t, whole))
+}
+
+/// Gives the monitor the `k`th made-up sample, as the task it is waiting on.
+fn feed(mut t: ui.Tester<Monitor>, mut k: i64) {
+    give(mut t, Step { sample: made_up(k) })
+    k += 1
+}
+
+fn give(mut t: ui.Tester<Monitor>, own st: Step) {
+    const round = t.root.round
+    t.finish_effect("sample {round}", st)
+}
+
+fn tour() {
+    print("activity · a calm Activity Monitor for macOS, written in Uni")
+    print("Run `uni run examples/29_activity --window` for this Mac. A tour, on made-up samples:\n")
+    var icons = Map<String, ui.Picture>.new()
+    icons["/Applications/Brave Browser.app"] = swatch(251, 84, 43)
+    icons["/Applications/Ghostty.app"] = swatch(40, 40, 48)
+    icons["/System/Applications/Mail.app"] = swatch(30, 140, 250)
+    var t = ui.testing.start(Monitor { icons: icons }, width: 980, height: 720)
+    step(t, "before the first sample", whole: true)
+
+    var k = 0
+    while k < 8 {
+        feed(mut t, mut k)
+    }
+    step(t, "{k} samples in: each app one row, with all it is responsible for", whole: true)
+
+    t.click(key: heading_key(Memory))
+    step(t, "ordered by memory")
+
+    t.click(text: "Brave Browser")
+    step(t, "Brave Browser opened, to its processes")
+
+    t.click(text: "Quit Brave Browser…")
+    step(t, "Quit asks first")
+    t.click(text: "Force Quit")
+    step(t, "Force Quit")
+
+    t.click(text: "Brave Browser")
+    t.click(key: heading_key(Cpu))
+    for q in ["brve", "rustc", "911", "photoshop"] {
+        t.press("escape")
+        t.type_text(role: TextField, label: "Search", text: q)
+        step(t, "searching for \"{q}\"")
+    }
+    t.click(text: "Clear Search")
+    step(t, "Clear Search")
+
+    // A sample that went wrong: the list keeps the last, under what happened.
+    give(mut t, Step { error: "macOS did not list the processes." })
+    step(t, "a sample that went wrong")
+    t.click(text: "Try Again")
+    feed(mut t, mut k)
+    step(t, "Try Again, and the next sample in")
+
+    t.click(label: "Update frequency")
+    t.click(text: "Every 5 seconds")
+    feed(mut t, mut k)
+    step(t, "every 5 seconds", whole: true)
+}

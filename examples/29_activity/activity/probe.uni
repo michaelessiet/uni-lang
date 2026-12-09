@@ -1,0 +1,120 @@
+// The monitor's samples of this Mac: what `apple`'s counters say, turned into rates since
+// the sample before.
+@experimental import apple
+import math
+import time
+import activity.model.{Proc, Sample, Totals}
+
+/// What a process had used at the sample before.
+struct Used {
+    cpu_ns: u64 = 0
+    disk: u64 = 0
+}
+
+/// Takes samples, keeping what it saw for the next.
+pub struct Sampler {
+    machine: apple.Machine
+    uid: u32
+    at_ms: i64
+    used: Map<i32, Used>
+    ticks: apple.CpuTicks
+    net: apple.NetworkBytes
+
+    /// The processes and the machine now. It reads each process's numbers once, with a few
+    /// calls to the kernel, and keeps no more than the numbers of the processes there now.
+    pub fn sample(mut self): Sample {
+        const now = time.now_ms()
+        const secs = math.max(0.001, (now - self.at_ms) as f64 / 1000)
+        var procs: List<Proc> = []
+        var used = Map<i32, Used>.new()
+        var disk = 0.0
+        for pid in self.machine.process_ids() {
+            const info = self.machine.process_info(pid) ?? continue
+            var p = Proc { pid: pid, uid: info.uid, responsible: info.responsible, name: info.name.copy(), path: info.path.copy() }
+            if const u = self.machine.process_usage(pid) {
+                p.memory = u.memory
+                const bytes = u.disk_read + u.disk_written
+                if const before = self.used.get(pid) {
+                    if u.cpu_ns >= before.cpu_ns {
+                        p.cpu = (u.cpu_ns - before.cpu_ns) as f64 / 1e9 / secs * 100
+                    }
+                    if bytes >= before.disk {
+                        disk += (bytes - before.disk) as f64 / secs
+                    }
+                }
+                used[pid] = Used { cpu_ns: u.cpu_ns, disk: bytes }
+            } else {
+                p.known = false
+            }
+            procs.push(p)
+        }
+        const ticks = self.machine.cpu_ticks()
+        const user = (ticks.user - self.ticks.user + ticks.nice - self.ticks.nice) as f64
+        const system = (ticks.system - self.ticks.system) as f64
+        const all = math.max(1.0, user + system + (ticks.idle - self.ticks.idle) as f64)
+        const net = self.machine.network_bytes()
+        const memory = self.machine.memory_use()
+        var totals = Totals { cpus: self.machine.cpus, user: user * 100 / all, system: system * 100 / all, memory_total: memory.total, memory_used: memory.used, disk: disk }
+        if net.received >= self.net.received && net.sent >= self.net.sent {
+            totals.received = (net.received - self.net.received) as f64 / secs
+            totals.sent = (net.sent - self.net.sent) as f64 / secs
+        }
+        self.at_ms = now
+        self.used = used
+        self.ticks = ticks
+        self.net = net
+        return Sample { procs: procs, totals: totals, uid: self.uid }
+    }
+}
+
+/// A sampler of this Mac, which has taken its first look, so that its first sample has rates.
+pub fn sampler(): Sampler {
+    const m = apple.machine()
+    var s = Sampler { machine: m, uid: apple.user_id(), at_ms: 0, used: Map<i32, Used>.new(), ticks: m.cpu_ticks(), net: m.network_bytes() }
+    _ = s.sample()
+    return s
+}
+
+/// A sample, and the sampler that took it, which has what it saw for the next one; or what
+/// went wrong, when macOS listed no processes.
+pub struct Step {
+    pub sampler: Sampler? = None
+    pub sample: Sample = Sample {}
+    pub error: String = ""
+}
+
+/// The next sample, `wait` milliseconds from now, taken on a worker thread so that the window
+/// never waits for it.
+pub async fn next(own s: Sampler, wait: i64): Step {
+    await time.sleep(wait)
+    return await spawn(() => take(s.copy()))
+}
+
+fn take(own s: Sampler): Step {
+    var taker = s
+    const sample = taker.sample()
+    if sample.procs.len == 0 {
+        return Step { sampler: taker, error: "macOS did not list the processes." }
+    }
+    return Step { sampler: taker, sample: sample }
+}
+
+/// Asks the app whose process is `pid` to quit, as the Dock's Quit does, so that it can save
+/// its work, or with `force` stops it at once, its helpers with it; a process that is not an
+/// app, or will not be asked, is sent a signal instead. Whether it was asked.
+pub fn quit(pid: i32, force: bool): bool {
+    unsafe {
+        if const app = apple.NSRunningApplication.runningApplicationWithProcessIdentifier(pid) {
+            if (if force { app.forceTerminate() } else { app.terminate() }) {
+                return true
+            }
+        }
+    }
+    return apple.signal_process(pid, force: force)
+}
+
+/// A task that gives no sample, for the tour, which gives the monitor its own.
+pub async fn never(): Step {
+    await time.sleep(1000000000)
+    return Step {}
+}

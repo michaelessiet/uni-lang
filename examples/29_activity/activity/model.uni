@@ -1,0 +1,351 @@
+// What the monitor knows of the processes and the machine, and how it groups, finds and
+// shows them. Nothing here reads the machine: probe.uni does, and the tour makes its own.
+@experimental import fuzzy
+
+/// A process, in one sample.
+pub struct Proc {
+    pub pid: i32 = 0
+    pub uid: u32 = 0
+    /// The process macOS holds responsible for this one: the app, for an app's helpers; the
+    /// terminal, for what is run in one.
+    pub responsible: i32 = 0
+    pub name: String = ""
+    pub path: String = ""
+    /// Percent of one processor, since the sample before.
+    pub cpu: f64 = 0
+    /// Bytes, as Activity Monitor counts them.
+    pub memory: u64 = 0
+    /// Whether its numbers could be read: another user's cannot, unless the monitor is root's.
+    pub known: bool = true
+}
+
+/// The machine as a whole, in one sample: rates are since the sample before, a second.
+pub struct Totals {
+    pub cpus: i64 = 1
+    /// Percent of all the processors, in programs and in the kernel.
+    pub user: f64 = 0
+    pub system: f64 = 0
+    pub memory_total: u64 = 0
+    pub memory_used: u64 = 0
+    pub received: f64 = 0
+    pub sent: f64 = 0
+    /// What the processes it can read read and wrote together.
+    pub disk: f64 = 0
+}
+
+pub struct Sample {
+    pub procs: List<Proc> = []
+    pub totals: Totals = Totals {}
+    /// The user the monitor runs as: other users' processes are the system's.
+    pub uid: u32 = 0
+}
+
+/// What a group is: an app with its helpers, a program of the user's own, or macOS.
+pub enum Kind { App, Tool, System }
+
+/// Processes that belong together, shown as one row.
+pub struct Group {
+    /// What it is known by from one sample to the next: the app's bundle, the program's path,
+    /// or "system".
+    pub key: String = ""
+    pub name: String = ""
+    pub kind: Kind = Tool
+    /// The process that quitting the group quits: the app itself; 0 when there is none.
+    pub leader: i32 = 0
+    /// Its processes, the busiest first.
+    pub procs: List<Proc> = []
+    pub cpu: f64 = 0
+    pub memory: u64 = 0
+    /// How well it matched a search, higher being better, and whether its name did: if not,
+    /// only the processes that matched are in it.
+    pub score: i64 = 0
+    pub named: bool = false
+}
+
+/// The app bundle a path is in, the outermost: `/Applications/Brave Browser.app` for each of
+/// the helpers deep inside it. Empty for a path in none.
+pub fn bundle_of(path: str): String {
+    const at = path.find(".app/") ?? return ""
+    return path[0..at + 4].copy()
+}
+
+/// Whether a bundle is an app a person opens, not one of the agents macOS keeps in its own
+/// library (Finder is the one app there).
+fn is_app(bundle: str): bool {
+    return bundle.len > 0 && (!bundle.starts_with("/System/Library/") || bundle.ends_with("/Finder.app"))
+}
+
+/// Whether a program is macOS's own.
+fn is_system(path: str): bool {
+    if path.len == 0 {
+        return true
+    }
+    if path.starts_with("/usr/local/") {
+        return false
+    }
+    for dir in ["/System/", "/usr/", "/bin/", "/sbin/", "/Library/Apple/"] {
+        if path.starts_with(dir) {
+            return true
+        }
+    }
+    return false
+}
+
+/// The last part of a path.
+pub fn base_name(path: str): String {
+    var at = path.len
+    while at > 0 && path[at - 1] != 47 {
+        at -= 1
+    }
+    return path[at..path.len].copy()
+}
+
+/// The processes of a sample in groups, the busiest first: each app's with all it is
+/// responsible for, each other program of the user's with its own, and the rest together as
+/// the system.
+pub fn group(sample: Sample): List<Group> {
+    var paths = Map<i32, String>.new()
+    for p in sample.procs {
+        paths[p.pid] = p.path.copy()
+    }
+    var at = Map<String, i64>.new()
+    var groups: List<Group> = []
+    for p in sample.procs {
+        // Whose it is: the process responsible for it, if that is not itself.
+        var owner = p.path.copy()
+        if const o = paths.get(p.responsible) {
+            if o.len > 0 {
+                owner = o.copy()
+            }
+        }
+        var bundle = bundle_of(owner)
+        if !is_app(bundle) {
+            bundle = bundle_of(p.path)
+        }
+        var kind = Kind.Tool
+        var key = owner.copy()
+        if is_app(bundle) {
+            kind = Kind.App
+            key = bundle.copy()
+        } else if p.uid != sample.uid || is_system(owner) {
+            kind = Kind.System
+            key = "system"
+        }
+        var i = at.get(key) ?? -1
+        if i < 0 {
+            i = groups.len
+            at[key.copy()] = i
+            const name = match kind {
+                App => base_name(key[0..key.len - 4])
+                Tool => base_name(key)
+                System => "System".copy()
+            }
+            groups.push(Group { key: key, name: name, kind: kind })
+        }
+        groups[i].cpu += p.cpu
+        groups[i].memory += p.memory
+        groups[i].procs.push(p.copy())
+    }
+    for i in 0..groups.len {
+        groups[i].procs.sort_by((a, b) => busier(a, b))
+        groups[i].leader = leader_of(groups[i])
+    }
+    sort_groups(mut groups, Cpu)
+    return groups
+}
+
+/// The process that quitting a group quits: an app's own process, the one its helpers are
+/// the responsibility of; a program's, the one the others are.
+fn leader_of(g: Group): i32 {
+    if g.kind == System {
+        return 0
+    }
+    for p in g.procs {
+        if p.responsible == p.pid && (g.kind == Tool || p.path.starts_with(g.key)) {
+            return p.pid
+        }
+    }
+    var best: i32 = 0
+    for p in g.procs {
+        if p.path.starts_with(g.key) && (best == 0 || p.pid < best) {
+            best = p.pid
+        }
+    }
+    return best
+}
+
+fn busier(a: Proc, b: Proc): bool {
+    if a.cpu != b.cpu {
+        return a.cpu > b.cpu
+    }
+    if a.memory != b.memory {
+        return a.memory > b.memory
+    }
+    return a.pid < b.pid
+}
+
+/// How the groups are ordered.
+pub enum Order { Cpu, Memory, Name }
+
+pub fn sort_groups(mut groups: List<Group>, order: Order) {
+    groups.sort_by((a, b) => before(a, b, order))
+}
+
+fn before(a: Group, b: Group, order: Order): bool {
+    match order {
+        Cpu => {
+            if a.cpu != b.cpu {
+                return a.cpu > b.cpu
+            }
+        }
+        Memory => {
+            if a.memory != b.memory {
+                return a.memory > b.memory
+            }
+        }
+        Name => {}
+    }
+    const x = a.name.to_lower()
+    const y = b.name.to_lower()
+    if x != y {
+        return x < y
+    }
+    return a.key < b.key
+}
+
+/// What a name that has the query in it, as it is typed, adds to its score: more than any
+/// match of letters apart, so that those are left out when there are such names.
+const WHOLE_MATCH: i64 = 1000
+
+/// The score of a match by process id, above any of a name's.
+const PID_MATCH: i64 = 100000
+
+/// A group's match: its name's score, or -1, and its processes that matched, with theirs.
+struct Hit {
+    group: i64
+    score: i64 = -1
+    procs: List<(i64, i64)> = []
+}
+
+/// The groups a search finds, the best match first: a group whose name matches with all its
+/// processes, any other with those whose name or id does. Names with the query in them come
+/// first; failing those, the query's letters need only come in order, as in "brv" for Brave
+/// Browser, and failing those too, a query of four or more may miss one of them. Matches far
+/// worse than the best are left out, so that a few letters do not find every process that
+/// happens to have them. An empty query finds every group, in the order given.
+pub fn search(groups: List<Group>, query: str): List<Group> {
+    const q = query.trim()
+    if q.len == 0 {
+        return groups.copy()
+    }
+    var hits = hits_of(groups, q, 0)
+    if hits.len == 0 && q.len >= 4 {
+        hits = hits_of(groups, q, 1)
+    }
+    var best: i64 = 0
+    for h in hits {
+        best = most(best, h.score)
+        for p in h.procs {
+            best = most(best, p.1)
+        }
+    }
+    const floor = if best >= PID_MATCH { PID_MATCH } else { best / 2 }
+    var out: List<Group> = []
+    for h in hits {
+        var found = groups[h.group].copy()
+        if h.score >= floor {
+            found.score = h.score
+            found.named = true
+            out.push(found)
+            continue
+        }
+        found.procs = []
+        found.score = -1
+        for p in h.procs {
+            if p.1 >= floor {
+                found.procs.push(groups[h.group].procs[p.0].copy())
+                found.score = most(found.score, p.1)
+            }
+        }
+        if found.procs.len > 0 {
+            out.push(found)
+        }
+    }
+    out.sort_by((a, b) => a.score > b.score || (a.score == b.score && before(a, b, Cpu)))
+    return out
+}
+
+/// The groups and processes `q` matches, missing up to `typos` of its letters.
+fn hits_of(groups: List<Group>, q: str, typos: i64): List<Hit> {
+    var m = fuzzy.matcher(q, fuzzy.Options { max_typos: typos })
+    const lower = q.to_lower()
+    var hits: List<Hit> = []
+    for gi, g in groups {
+        var h = Hit { group: gi }
+        h.score = score_of(mut m, g.name, lower)
+        for pi, p in g.procs {
+            if "{p.pid}" == q {
+                h.procs.push((pi, PID_MATCH))
+            } else {
+                const s = score_of(mut m, p.name, lower)
+                if s >= 0 {
+                    h.procs.push((pi, s))
+                }
+            }
+        }
+        if h.score >= 0 || h.procs.len > 0 {
+            hits.push(h)
+        }
+    }
+    return hits
+}
+
+/// How well a name matches, or -1: better with the query in it, better still at its start,
+/// and best when it is the name.
+fn score_of(mut m: fuzzy.Matcher, name: str, lower: str): i64 {
+    const s = m.score(name) ?? return -1
+    const n = name.to_lower()
+    var score = s.score
+    if n.contains(lower) {
+        score += WHOLE_MATCH
+    }
+    if n.starts_with(lower) {
+        score += WHOLE_MATCH / 5
+    }
+    if n == lower {
+        score += WHOLE_MATCH / 3
+    }
+    return score
+}
+
+fn most(a: i64, b: i64): i64 {
+    return if a > b { a } else { b }
+}
+
+// ---- How numbers are shown.
+
+/// Bytes in the units Activity Monitor uses, of 1024.
+pub fn bytes(n: f64): String {
+    const units = ["B", "KB", "MB", "GB", "TB"]
+    var v = n
+    var u = 0
+    while v >= 1024 && u < units.len - 1 {
+        v /= 1024
+        u += 1
+    }
+    if u == 0 {
+        return "{v:.0} B"
+    }
+    if v < 100 {
+        return "{v:.1} {units[u]}"
+    }
+    return "{v:.0} {units[u]}"
+}
+
+pub fn rate(n: f64): String {
+    return "{bytes(n)}/s"
+}
+
+pub fn percent(p: f64): String {
+    return "{p:.1}%"
+}
