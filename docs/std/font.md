@@ -37,6 +37,7 @@ fn main(): Result<void> {
 |---|---|
 | `font.load(path, index: 0)` | Face `index` of a TrueType or OpenType file, or of a collection (`.ttc`, `.otc`); `@blocking` |
 | `font.from_bytes(data, index: 0)` | The same from bytes in memory, which are copied |
+| `font.map(path, index: 0, name: "", variations: [])` | Face `index` of a file, or the face whose PostScript name (or named instance's) is `name`, mapped rather than read: pages are read as shaping and rendering need them, so a system font of many megabytes costs little until used. `variations` (`font.Variation { tag: "wght", value: 700 }`) picks an instance of a variable font; axes not given keep their defaults, and values are clamped. The file must not change while the font is open |
 | `font.load_all(path)` | Every face of a file, in order |
 | `font.face_count(data)` | How many faces the bytes of a font file hold |
 
@@ -126,14 +127,15 @@ pixels per em (logical size times the scale factor), moved right by `x` and up b
 unhinted and antialiased, its outline slanted right by `skew` pixels across for each pixel up
 (`font.OBLIQUE`, about 12 degrees as FreeType slants, for italic in a face without one; bitmap
 glyphs are not slanted). The `Bitmap` is `width` by `height` pixels, one byte each (coverage), or with
-`color` and a glyph with colour layers (COLR version 0), four (premultiplied blue, green, red,
-alpha). It is drawn with its top-left pixel `left` pixels right of the pen and `top` pixels
+`color` and a glyph with colour layers (COLR version 0) or a PNG image (`sbix`, as Apple Color
+Emoji has, or `CBDT`), four (premultiplied blue, green, red, alpha). A PNG glyph is scaled down
+from the font's nearest image that is no smaller, each pixel the average of what it covers. It is drawn with its top-left pixel `left` pixels right of the pen and `top` pixels
 above the baseline. `bitmap.pgm()` writes it as a plain PGM image, for tests and for looking.
 
 Text is positioned to a quarter of a pixel: `font.subpixel(x)` splits a device position into
 the whole pixel and one of `SUBPIXEL_STEPS` (4) steps, and the glyph is rendered at the step's
-fraction. Colour bitmaps in PNG (`CBDT`, `sbix`), `COLR` version 1 and SVG glyphs are not drawn
-in colour yet; such a glyph comes out as its outline's coverage, when it has one.
+fraction. `COLR` version 1 and SVG glyphs are not drawn in colour yet; such a glyph comes out
+as its outline's coverage, when it has one.
 
 ## Atlases
 
@@ -183,5 +185,7 @@ cannot have the libraries.
 
 ## What is not here yet
 
-System fonts (fontconfig, CoreText, Android's font list), variable font axes, hinting, colour
-glyphs other than COLR version 0, glyph outlines, and CoreText rendering on Apple systems.
+Finding system fonts other than through CoreText (fontconfig, Android's font list; `ui` finds
+macOS's, [ui.md](ui.md#text)), fonts whose outlines FreeType does not read (Apple's `hvgl`, as
+PingFang has), hinting, colour glyphs in COLR version 1 or SVG, glyph outlines, and CoreText
+rendering on Apple systems.
