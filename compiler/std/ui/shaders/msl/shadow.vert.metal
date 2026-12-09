@@ -100,6 +100,7 @@ vertex shadow_vert_out shadow_vert(shadow_vert_in in [[stage_in]], constant Push
     out.v_color = in.a_color;
     out.v_sigma = sigma;
     out.v_clip = clip;
+    out.gl_Position.y = -out.gl_Position.y;
     return out;
 }
 

@@ -5,7 +5,9 @@ The GLSL sources here are compiled with glslang to SPIR-V, which is written as C
 compiler/std/native/gpu_shaders.h for the Vulkan backend (compiler/std/native/gpu.c), and
 translated with SPIRV-Cross to Metal Shading Language in msl/, checked in, and written as C
 strings into compiler/std/native/gpu_msl.h for the Metal backend (compiler/std/ui/metal.uni),
-which compiles them when a device opens. Programs need neither tool: the outputs are checked in.
+which loads them compiled into a Metal library by `uni build`, or compiles them when a device
+opens. Programs need neither tool: the outputs are checked in. Metal's clip space has y up, not
+down as Vulkan's: each vertex stage's MSL flips it as it returns (FLIP).
 
     python3 compiler/std/ui/shaders/build.py           # write the outputs
     python3 compiler/std/ui/shaders/build.py --check   # fail if they differ from the sources
@@ -39,6 +41,10 @@ STAGES = [
     "rect.vert",
     "copy.frag", "blur.frag", "layer.frag", "backdrop.frag",
 ]
+
+
+# What each vertex stage's MSL does before it returns: Metal's clip space has y up.
+FLIP = ("    return out;", "    out.gl_Position.y = -out.gl_Position.y;\n    return out;")
 
 
 def run(cmd):
@@ -91,7 +97,10 @@ def build(tmp):
         model = "vert" if kind == "vert" else "frag"
         out = os.path.join(tmp, stage + ".metal")
         run(["spirv-cross", spv, "--msl", "--msl-version", "20100", "--rename-entry-point", "main", entry, model, "--output", out])
-        msl[stage + ".metal"] = "// Written by compiler/std/ui/shaders/build.py from {} with {}. Do not edit.\n".format(stage, tools) + open(out).read()
+        text = open(out).read()
+        if kind == "vert":
+            text = text.replace(*FLIP)
+        msl[stage + ".metal"] = "// Written by compiler/std/ui/shaders/build.py from {} with {}. Do not edit.\n".format(stage, tools) + text
     return "\n".join(lines), msl, tools
 
 

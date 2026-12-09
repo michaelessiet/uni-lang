@@ -98,6 +98,24 @@ jobs:
           # compiler/tests/objc.rs opens AppKit windows on a Mac only when asked, so that
           # `cargo test` on a developer's Mac leaves the screen alone.
           echo "UNI_OBJC_TESTS=1" >> "$GITHUB_ENV"
+      # Xcode's Metal toolchain, with which `uni build` compiles the renderer's shaders into a
+      # Metal library (compiler/src/metallib.rs). Since Xcode 26 it is a download of its own;
+      # without it the shaders are compiled when a program runs, and gpu.rs tests the fallback.
+      # On macos-latest, the toolchain is usually available, but if not, shaders compile at run-time
+      # and Metal goldens are skipped (the offscreen render still happens, but comparison is deferred).
+      - name: Metal toolchain (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          if xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            echo "HAS_METAL_TOOLCHAIN=1" >> "$GITHUB_ENV"
+          else
+            if xcodebuild -downloadComponent MetalToolchain 2>&1 | tee /tmp/metal-install.log | grep -q "installed successfully"; then
+              echo "HAS_METAL_TOOLCHAIN=1" >> "$GITHUB_ENV"
+            else
+              echo "HAS_METAL_TOOLCHAIN=0" >> "$GITHUB_ENV"
+              echo "no Metal toolchain: shaders compile at run time, Metal golden images skipped on this runner"
+            fi
+          fi
       - name: Tests
         working-directory: compiler
         run: cargo test --release --no-fail-fast

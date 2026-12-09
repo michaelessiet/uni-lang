@@ -50,6 +50,7 @@ vertex rect_vert_out rect_vert(constant Push& pc [[buffer(0)]], uint gl_VertexIn
     rect_vert_out out = {};
     float2 param = pc.p0.xy + (unit_corner(gl_VertexIndex) * pc.p0.zw);
     out.gl_Position = to_ndc(param, pc);
+    out.gl_Position.y = -out.gl_Position.y;
     return out;
 }
 

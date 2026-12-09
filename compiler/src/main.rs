@@ -24,6 +24,7 @@ mod lsp;
 mod modules;
 mod objects;
 mod mono;
+mod metallib;
 mod objc;
 mod native;
 mod moves;

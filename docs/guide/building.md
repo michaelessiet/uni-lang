@@ -292,6 +292,32 @@ Xcode's command-line tools. A bundle built elsewhere with `--target aarch64-appl
 left unsigned, with a warning. Notarizing is refused before anything is built when it cannot
 work: with an ad-hoc signature, without the hardened runtime, or without credentials.
 
+## Metal shaders
+
+A program that draws with `ui` on macOS holds its GPU shaders compiled: `uni build` compiles
+them with Xcode's `metal` and `metallib` tools (through `xcrun`) into a Metal library, whose
+bytes are linked into the program, and a GPU device loads it when it opens instead of
+compiling the shaders' source. The library is kept in the build cache under a hash of the
+shaders, so it is compiled once (in about a tenth of a second) and later builds reuse it. It makes the
+first frame quicker when macOS has not compiled the shaders before: about 120 ms rather than
+760 on an Apple M5 Max.
+
+Since Xcode 26 the Metal toolchain is a download of its own, which needs no password:
+
+```
+xcodebuild -downloadComponent MetalToolchain
+```
+
+Without it the build goes on, and the program compiles each shader from its source when it
+first needs it, as on iOS. `UNI_BUILD_LOG=1` says which:
+
+```
+build: compiled the shaders into a Metal library of 87029 bytes in 111ms
+build: the shaders are compiled when the program runs: `xcrun metal`: xcrun: error: unable to find utility "metal", not a developer tool or in PATH
+```
+
+`UNI_GPU_METALLIB=0` makes a program that holds the library compile the shaders all the same.
+
 ## Reading the C
 
 `uni build --emit-c FILE` writes the generated C to `FILE.c` (`-o PATH` names it, `-o -`

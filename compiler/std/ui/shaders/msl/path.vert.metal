@@ -54,6 +54,7 @@ vertex path_vert_out path_vert(path_vert_in in [[stage_in]], constant Push& pc [
     out.gl_Position = to_ndc(param, pc);
     out.v_color = in.a_color * in.a_vertex.z;
     out.v_clip = int(in.a_vertex.w);
+    out.gl_Position.y = -out.gl_Position.y;
     return out;
 }
 

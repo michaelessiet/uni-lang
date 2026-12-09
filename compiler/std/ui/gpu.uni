@@ -46,6 +46,8 @@ extern fn uni_gpu_target_free(g: *void, t: *void)
 extern fn uni_gpu_render(g: *void, t: *void, data: *f32, data_len: i64, clips: *f32, clip_count: i64, params: *f32, params_len: i64, ops: *i32, ops_len: i64): i32
 extern fn uni_gpu_read(g: *void, t: *void, out: *u8): i32
 extern fn uni_gpu_msl(which: i32): *u8
+extern fn uni_gpu_metallib(): *void
+extern fn uni_gpu_metallib_free(data: *void)
 
 // The pipelines, as gpu.c numbers them, and the floats of an instance of each (a vertex of a
 // path).

@@ -121,8 +121,12 @@ matches families and builds a fallback list per weight and style (`fallback(weig
 - Done: `--sign <identity>` (codesign with the hardened runtime, ad-hoc by default), `--dmg`
   (hdiutil), `--notarize` (notarytool, with a keychain profile or an API key from
   `[app.macos]` or the environment, then stapler); `docs/guide/building.md`.
-- The metallib build: compile the MSL in `gpu_msl.h` with `xcrun metal` and `metallib` at
-  build time and load the library, rather than compiling source at run time.
+- Done: the metallib build. `uni build` on macOS compiles the MSL with `xcrun metal` and
+  `metallib`, keeps the library in the build cache under a hash of the shaders, and links its
+  bytes into the program, which loads it with `newLibraryWithData:error:`; without the Metal
+  toolchain the shaders are compiled at run time as before. `compiler/src/metallib.rs`;
+  `docs/guide/building.md` "Metal shaders"; `compiler/tests/gpu.rs`
+  `the_shaders_come_compiled_on_macos`.
 - Metal goldens: `expect_png` rendered with Metal, checked against goldens of their own,
   since Metal and lavapipe differ in antialiasing.
 

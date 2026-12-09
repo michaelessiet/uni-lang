@@ -682,6 +682,8 @@ pub extern objc class MTLDevice: NSObject {
     fn name(self): NSString
     fn newCommandQueue(self): MTLCommandQueue?
     fn newLibraryWithSource_options_error(self, source: NSString, options: NSObject?, error: **void): MTLLibrary?
+    /// A library compiled ahead of time, from a `.metallib`'s bytes as a `dispatch_data_t`.
+    fn newLibraryWithData_error(self, data: *void, error: **void): MTLLibrary?
     fn newRenderPipelineStateWithDescriptor_error(self, desc: MTLRenderPipelineDescriptor, error: **void): MTLRenderPipelineState?
     fn newTextureWithDescriptor(self, desc: MTLTextureDescriptor): MTLTexture?
     fn newBufferWithBytes_length_options(self, bytes: *void, length: u64, options: u64): MTLBuffer?
