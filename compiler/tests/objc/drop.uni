@@ -36,12 +36,29 @@ objc class FakeDrag: apple.NSObject {
     }
 }
 
-fn window(): *void {
+/// The program's window, once it is there.
+fn found(): *void {
     unsafe {
         const app = apple.NSApplication.sharedApplication()
-        const ws = __objc<*void>(c"send:windows", app.raw())
-        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+        const ws = apple.NSArray.from_raw(__objc<*void>(c"send:windows", app.raw()))
+        var i: u64 = 0
+        while i < ws.count() {
+            const w = ws.objectAtIndex(i)
+            if apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", w.raw()))) == "Drop" {
+                return w.raw()
+            }
+            i += 1
+        }
+        return null
     }
+}
+
+fn window(): *void {
+    const w = found()
+    if w == null {
+        panic("no window")
+    }
+    return w
 }
 
 /// The view that takes drags: the window's first responder.
@@ -51,13 +68,12 @@ fn view(): *void {
     }
 }
 
-/// A drag at `y` points from the top of the view, in its middle across.
-fn drag_at(y: f64, board: apple.NSPasteboard): FakeDrag {
+/// A drag at a point of the view, which grows downward from its top left.
+fn drag_at(x: f64, y: f64, board: apple.NSPasteboard): FakeDrag {
     unsafe {
         const v = apple.NSView.from_raw(view())
-        const b = v.bounds()
-        // The window's coordinates grow upward from its bottom; the view's downward.
-        const p = v.convertPoint_toView(apple.CGPoint { x: b.size.width / 2, y: y }, None)
+        // The window's coordinates grow upward from its bottom.
+        const p = v.convertPoint_toView(apple.CGPoint { x: x, y: y }, None)
         return FakeDrag.new(at: p, board: board.copy())
     }
 }
@@ -88,7 +104,13 @@ fn perform(d: FakeDrag): bool {
 }
 
 async fn drive(): bool {
-    await time.sleep(300)
+    // The window, then its size settling: a tiling window manager may move or resize it.
+    var tries = 0
+    while found() == null && tries < 50 {
+        await time.sleep(100)
+        tries += 1
+    }
+    await time.sleep(1500)
     unsafe {
         const files = apple.NSPasteboard.pasteboardWithUniqueName()
         _ = files.clearContents()
@@ -97,21 +119,27 @@ async fn drive(): bool {
         urls.addObject(apple.NSURL.fileURLWithPath(apple.ns_string("/tmp/b.txt")).as_NSObject())
         _ = files.writeObjects(urls.as_NSArray())
 
-        // Over the element without `.on_drop`, then over the one with it, then away.
-        const top = drag_at(20, files)
+        // Over the element without `.on_drop`, then over the one with it, then away. The points
+        // are near the left and top, inside both whatever size the window was given: the
+        // columns stretch across it, the one without `.on_drop` is 60 high, and the window is
+        // at least 80.
+        const top = drag_at(20, 20, files)
         print("over the top: {entered(top)}")
-        const bottom = drag_at(150, files)
+        const bottom = drag_at(20, 70, files)
         print("over the drop: {updated(bottom)}")
         exited(bottom)
         print("dropped on the top: {perform(top)}")
-        print("dropped on the drop: {perform(bottom)}")
+        // The handler prints as the drop is taken, before what it gives back is.
+        const dropped = perform(bottom)
+        print("dropped on the drop: {dropped}")
 
         const words = apple.NSPasteboard.pasteboardWithUniqueName()
         _ = words.clearContents()
         _ = words.setString_forType(apple.ns_string("hello"), apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING))
-        const text = drag_at(150, words)
+        const text = drag_at(20, 70, words)
         print("text over the drop: {entered(text)}")
-        print("text dropped: {perform(text)}")
+        const taken = perform(text)
+        print("text dropped: {taken}")
 
         files.releaseGlobally()
         words.releaseGlobally()

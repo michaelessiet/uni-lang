@@ -32,8 +32,9 @@ struct Dialogs implements ui.Component {
     }
 }
 
-/// The program's window, which the panels are sheets on.
-fn window(): apple.NSWindow {
+/// The program's window, which the panels are sheets on, once it is there: the first effect
+/// may run before it is.
+fn window(): apple.NSWindow? {
     unsafe {
         const app = apple.NSApplication.sharedApplication()
         const ws = apple.NSArray.from_raw(__objc<*void>(c"send:windows", app.raw()))
@@ -45,7 +46,7 @@ fn window(): apple.NSWindow {
             }
             i += 1
         }
-        panic("no window")
+        return None
     }
 }
 
@@ -88,14 +89,25 @@ fn text(of: apple.NSString?): String {
     return "none"
 }
 
+/// Says what did not come, and closes the window, rather than wait for it.
+fn missing(what: str): bool {
+    print("no {what}")
+    if const w = window() {
+        unsafe {
+            w.performClose(None)
+        }
+    }
+    return false
+}
+
 async fn cancel_open(): bool {
-    const s = await sheet(true) ?? return false
+    const s = await sheet(true) ?? return missing("open panel")
     unsafe {
         print("an open panel: {s.isKindOfClass(apple.NSOpenPanel.objc_class())}")
         const panel = apple.NSOpenPanel.from_raw(s.raw())
         print("message: {text(panel.message())}, button: {text(panel.prompt())}")
         print("multiple: {panel.allowsMultipleSelection()}, folders: {panel.canChooseDirectories()}, types: {strings(panel.allowedFileTypes())}")
-        var folder = "none"
+        var folder: String = "none"
         if const url = panel.directoryURL() {
             folder = text(url.path())
         }
@@ -107,7 +119,7 @@ async fn cancel_open(): bool {
 }
 
 async fn look_at_save(): bool {
-    const s = await sheet(false) ?? return false
+    const s = await sheet(false) ?? return missing("save panel")
     unsafe {
         print("a save panel: {s.isKindOfClass(apple.NSSavePanel.objc_class())}, an open panel: {s.isKindOfClass(apple.NSOpenPanel.objc_class())}")
         const panel = apple.NSSavePanel.from_raw(s.raw())
@@ -118,8 +130,9 @@ async fn look_at_save(): bool {
 }
 
 fn attached(): apple.NSWindow? {
+    const w = window() ?? return None
     unsafe {
-        return window().attachedSheet()
+        return w.attachedSheet()
     }
 }
 
@@ -130,8 +143,10 @@ async fn closed(): bool {
         tries += 1
     }
     print("sheet closed: {attached() == None}")
-    unsafe {
-        window().performClose(None)
+    if const w = window() {
+        unsafe {
+            w.performClose(None)
+        }
     }
     return true
 }

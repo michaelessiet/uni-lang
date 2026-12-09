@@ -129,8 +129,9 @@ ExternDeclaration {
 FunctionName { identifier | memberKw }
 
 // `fn Seconds(n: i64): Duration`: a static function that returns its own type
-// may be named in PascalCase, as a variant is.
-ConstructorName { capIdent }
+// may be named in PascalCase, as a variant is; an Objective-C method keeps its own name,
+// which may be all capitals (`fn URL(self): NSURL?`).
+ConstructorName { capIdent | constIdent }
 
 ParamList { parenL commaSep<Param> parenR }
 
