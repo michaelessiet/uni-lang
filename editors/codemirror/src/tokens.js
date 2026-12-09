@@ -177,7 +177,10 @@ export const uniTokens = new ExternalTokenizer((input, stack) => {
       if (before != 62) {
         while (isWordChar(input.peek(i - 1))) i--
         let first = input.peek(i)
-        if (first < 65 || first > 90) return
+        // A C header's struct may have a lowercase tag: `c.timeval {}`. The imports are not
+        // known here, so this takes `c`, the name a C import goes by unless renamed.
+        let cField = input.peek(i - 1) == 46 && input.peek(i - 2) == 99 && !isWordChar(input.peek(i - 3))
+        if ((first < 65 || first > 90) && !cField) return
       }
       if (stack.canShift(t.structBrace)) {
         input.advance()
