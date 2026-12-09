@@ -1,7 +1,8 @@
 # 0013: Uni gets its own GPU-drawn user interface framework, developed now as an experimental module
 
 - Status: accepted; its programming model and syntax are replaced by
-  [0014](0014-ui-syntax.md), and the decision to build the framework stands
+  [0014](0014-ui-syntax.md), its platforms by [0023](0023-five-platforms.md), and the decision
+  to build the framework stands
 - Date: 2026-12-02
 - Changes: [docs/proposals/ui.md](../proposals/ui.md) (rewritten) and its examples in
   `docs/proposals/ui/`; SPEC.md section 22; replaces the timing of
