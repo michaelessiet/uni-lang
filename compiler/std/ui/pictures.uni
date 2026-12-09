@@ -1,0 +1,208 @@
+// ---- Pictures: what an `Image` element shows.
+
+/// How an image fills a box of another shape: `Contain` shows all of it, centred, leaving
+/// the rest of the box empty; `Cover` fills the box, cutting off what is outside it; `Fill`
+/// stretches it to the box.
+pub enum Fit { Contain, Cover, Fill }
+
+/// An image to show: its pixels, kept once and shared by the elements that show it, and a key
+/// made from them, by which the window keeps it resampled to the sizes it is shown at.
+pub struct Picture {
+    pub width: i64 = 0
+    pub height: i64 = 0
+    key: u64 = 0
+    pixels: shared image.Image? = None
+}
+
+/// The picture of an image (RGBA, not premultiplied, as `image` makes them).
+pub fn picture(own img: image.Image): Picture {
+    const seed = (img.width as u64) << 32 | (img.height as u64)
+    const key = hash.xxh64(img.pixels, seed: seed)
+    return Picture { width: img.width, height: img.height, key: key, pixels: shared img }
+}
+
+/// The picture of a PNG file's bytes.
+pub fn picture_png(data: [u8]): Result<Picture> {
+    return picture(image.decode_png(data)?)
+}
+
+/// The picture of the PNG file at `path`.
+@blocking
+pub fn load_picture(path: str): Result<Picture> {
+    return picture_png(fs.read_bytes(path)?)
+}
+
+/// The size an image element asks for: its picture's, unless its style gives another.
+fn picture_size(n: Node): layout.Size {
+    var w = 0.0
+    var h = 0.0
+    if const p = n.picture {
+        w = p.width as f64
+        h = p.height as f64
+    }
+    return layout.Size { width: n.style.width ?? w, height: n.style.height ?? h }
+}
+
+/// The largest side of an image's tile, in device pixels: a picture shown larger is
+/// stretched from this.
+const MOST_PIXELS: i64 = 2048
+
+/// The commands of an image element: its picture resampled to the device pixels it covers,
+/// put in the colour atlas (once for each size), and a `Bitmap` of that tile.
+fn paint_picture(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
+    const p = n.picture ?? return
+    const pixels = p.pixels ?? return
+    const r = n.frame
+    if p.width <= 0 || p.height <= 0 || r.width <= 0 || r.height <= 0 {
+        return
+    }
+    const pw = p.width as f64
+    const ph = p.height as f64
+    // Where it goes, and the part of the picture shown there.
+    var dest = r
+    var sx = 0.0
+    var sy = 0.0
+    var sw = pw
+    var sh = ph
+    match n.style.fit {
+        Contain => {
+            const k = math.min(r.width / pw, r.height / ph)
+            dest = Rect { x: r.x + (r.width - pw * k) / 2, y: r.y + (r.height - ph * k) / 2, width: pw * k, height: ph * k }
+        }
+        Cover => {
+            const k = math.max(r.width / pw, r.height / ph)
+            sw = r.width / k
+            sh = r.height / k
+            sx = (pw - sw) / 2
+            sy = (ph - sh) / 2
+        }
+        Fill => {}
+    }
+    // On whole device pixels, so that the tile is drawn one pixel for one.
+    const s = rt.texts.scale
+    const x0 = math.round(dest.x * s)
+    const y0 = math.round(dest.y * s)
+    const x1 = math.round((dest.x + dest.width) * s)
+    const y1 = math.round((dest.y + dest.height) * s)
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    const box = Rect { x: x0 / s, y: y0 / s, width: (x1 - x0) / s, height: (y1 - y0) / s }
+    var dw = (x1 - x0) as i64
+    var dh = (y1 - y0) as i64
+    if dw > MOST_PIXELS || dh > MOST_PIXELS {
+        const k = MOST_PIXELS as f64 / math.max(dw as f64, dh as f64)
+        dw = most(1, (dw as f64 * k) as i64)
+        dh = most(1, (dh as f64 * k) as i64)
+    }
+    const key = "picture/{p.key:x}/{dw}x{dh}/{px(sx)},{px(sy)},{px(sw)},{px(sh)}"
+    var tile = rt.glyphs.color.get(key)
+    if tile == None {
+        const bgra = resample(pixels, sx, sy, sw, sh, dw, dh)
+        tile = rt.glyphs.color.insert(key, dw, dh, bgra)
+    }
+    if const t = tile {
+        scene.commands.push(Bitmap(box, t, 1, radius, n.style.grayscale))
+    }
+}
+
+/// The larger of two numbers.
+fn most(a: i64, b: i64): i64 {
+    return if a > b { a } else { b }
+}
+
+/// The part `sx`, `sy`, `sw` by `sh` of an image, resampled to `dw` by `dh` pixels as the
+/// colour atlas holds them: blue, green, red and alpha, premultiplied. Made smaller, each
+/// pixel is the average of the pixels it covers; made larger, it is blended from the four
+/// nearest.
+fn resample(img: image.Image, sx: f64, sy: f64, sw: f64, sh: f64, dw: i64, dh: i64): List<u8> {
+    var out = List<u8>.filled(0, dw * dh * 4)
+    const fx = sw / dw as f64
+    const fy = sh / dh as f64
+    const iw = img.width
+    const ih = img.height
+    for y in 0..dh {
+        for x in 0..dw {
+            var r = 0.0
+            var g = 0.0
+            var b = 0.0
+            var a = 0.0
+            if fx > 1 || fy > 1 {
+                // The source pixels whose centres fall in this one, or the nearest.
+                const left = sx + x as f64 * fx
+                const top = sy + y as f64 * fy
+                var c0 = clamp_index(math.ceil(left - 0.5) as i64, iw)
+                var c1 = clamp_index(math.ceil(left + fx - 0.5) as i64 - 1, iw)
+                var r0 = clamp_index(math.ceil(top - 0.5) as i64, ih)
+                var r1 = clamp_index(math.ceil(top + fy - 0.5) as i64 - 1, ih)
+                if c1 < c0 {
+                    c1 = c0
+                }
+                if r1 < r0 {
+                    r1 = r0
+                }
+                var count = 0.0
+                for yy in r0..r1 + 1 {
+                    var i = (yy * iw + c0) * 4
+                    for _ in c0..c1 + 1 {
+                        const al = img.pixels[i + 3] as f64
+                        r += img.pixels[i] as f64 * al
+                        g += img.pixels[i + 1] as f64 * al
+                        b += img.pixels[i + 2] as f64 * al
+                        a += al
+                        count += 1
+                        i += 4
+                    }
+                }
+                r /= count * 255
+                g /= count * 255
+                b /= count * 255
+                a /= count
+            } else {
+                // Blended from the four source pixels around this one's centre.
+                const cx = math.max(0.0, math.min(iw as f64 - 1, sx + (x as f64 + 0.5) * fx - 0.5))
+                const cy = math.max(0.0, math.min(ih as f64 - 1, sy + (y as f64 + 0.5) * fy - 0.5))
+                const x0 = math.floor(cx) as i64
+                const y0 = math.floor(cy) as i64
+                const x1 = if x0 + 1 < iw { x0 + 1 } else { x0 }
+                const y1 = if y0 + 1 < ih { y0 + 1 } else { y0 }
+                const tx = cx - x0 as f64
+                const ty = cy - y0 as f64
+                const corners = [(x0, y0, (1 - tx) * (1 - ty)), (x1, y0, tx * (1 - ty)), (x0, y1, (1 - tx) * ty), (x1, y1, tx * ty)]
+                for c in corners {
+                    if c.2 > 0 {
+                        const i = (c.1 * iw + c.0) * 4
+                        const al = img.pixels[i + 3] as f64 * c.2
+                        r += img.pixels[i] as f64 * al
+                        g += img.pixels[i + 1] as f64 * al
+                        b += img.pixels[i + 2] as f64 * al
+                        a += al
+                    }
+                }
+                r /= 255
+                g /= 255
+                b /= 255
+            }
+            const o = (y * dw + x) * 4
+            out[o] = byte_of(b)
+            out[o + 1] = byte_of(g)
+            out[o + 2] = byte_of(r)
+            out[o + 3] = byte_of(a)
+        }
+    }
+    return out
+}
+
+fn clamp_index(i: i64, len: i64): i64 {
+    if i < 0 {
+        return 0
+    }
+    if i >= len {
+        return len - 1
+    }
+    return i
+}
+
+fn byte_of(v: f64): u8 {
+    return math.round(math.max(0.0, math.min(255.0, v))) as u8
+}

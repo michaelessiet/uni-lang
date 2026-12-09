@@ -1,0 +1,344 @@
+activity · a calm Activity Monitor for macOS, written in Uni
+Run `uni run examples/29_activity --window` for this Mac. A tour, on made-up samples:
+
+── before the first sample ──
+window "Activity"
+  text "Activity"
+  pop-up button "Update frequency" = "Every 2 seconds" focusable collapsed [focus, press]
+  text field "Search" focusable focused [focus]
+  text "CPU"
+  text "—"
+  image "Processor use, the last 2 minutes: in the kernel and in programs"
+  text "Memory"
+  text "—"
+  image "Memory used, the last 2 minutes"
+  text "Network"
+  text "—"
+  image "Network traffic, the last 2 minutes: received and sent"
+  text "Disk"
+  text "—"
+  text "read and written"
+  image "Disk traffic, the last 2 minutes"
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  text "Reading the processes…"
+  text "Updates every 2 seconds"
+
+── 8 samples in: each app one row, with all it is responsible for ──
+window "Activity"
+  text "Activity"
+  pop-up button "Update frequency" = "Every 2 seconds" focusable collapsed [focus, press]
+  text field "Search" focusable focused [focus]
+  text "CPU"
+  text "13.5%"
+  text "10 cores"
+  image "Processor use, the last 2 minutes: in the kernel and in programs"
+  text "Memory"
+  text "9.2 GB"
+  text "of 16.0 GB"
+  image "Memory used, the last 2 minutes"
+  text "Network"
+  text "56.6 KB/s in"
+  text "8.8 KB/s out"
+  image "Network traffic, the last 2 minutes: received and sent"
+  text "Disk"
+  text "0 B/s"
+  text "read and written"
+  image "Disk traffic, the last 2 minutes"
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Ghostty, 3 processes, 103.5%, 1.1 GB" focusable [focus, press]
+    row "Brave Browser, 5 processes, 30.4%, 1.6 GB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Updates every 2 seconds"
+
+── ordered by memory ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable focused [focus, press]
+  list "List"
+    row "Brave Browser, 5 processes, 30.4%, 1.6 GB" focusable [focus, press]
+    row "Ghostty, 3 processes, 103.5%, 1.1 GB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Updates every 2 seconds"
+
+── Brave Browser opened, to its processes ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Brave Browser, 5 processes, 30.4%, 1.6 GB" focusable focused selected [focus, press]
+    text "Brave Browser Helper (Renderer)"
+    text "702"
+    text "16.0%"
+    text "640 MB"
+    button "Quit Brave Browser Helper (Renderer) (702)" focusable [focus, press]
+    text "Brave Browser Helper (GPU)"
+    text "701"
+    text "8.0%"
+    text "310 MB"
+    button "Quit Brave Browser Helper (GPU) (701)" focusable [focus, press]
+    text "Brave Browser"
+    text "700"
+    text "5.0%"
+    text "420 MB"
+    button "Quit Brave Browser (700)" focusable [focus, press]
+    text "Brave Browser Helper (Renderer)"
+    text "703"
+    text "1.0%"
+    text "220 MB"
+    button "Quit Brave Browser Helper (Renderer) (703)" focusable [focus, press]
+    text "Brave Browser Helper"
+    text "704"
+    text "0.4%"
+    text "60.0 MB"
+    button "Quit Brave Browser Helper (704)" focusable [focus, press]
+    button "Quit Brave Browser…" focusable [focus, press]
+    row "Ghostty, 3 processes, 103.5%, 1.1 GB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Updates every 2 seconds"
+
+── Quit asks first ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Brave Browser, 5 processes, 30.4%, 1.6 GB" focusable selected [focus, press]
+    text "Brave Browser Helper (Renderer)"
+    text "702"
+    text "16.0%"
+    text "640 MB"
+    button "Quit Brave Browser Helper (Renderer) (702)" focusable [focus, press]
+    text "Brave Browser Helper (GPU)"
+    text "701"
+    text "8.0%"
+    text "310 MB"
+    button "Quit Brave Browser Helper (GPU) (701)" focusable [focus, press]
+    text "Brave Browser"
+    text "700"
+    text "5.0%"
+    text "420 MB"
+    button "Quit Brave Browser (700)" focusable [focus, press]
+    text "Brave Browser Helper (Renderer)"
+    text "703"
+    text "1.0%"
+    text "220 MB"
+    button "Quit Brave Browser Helper (Renderer) (703)" focusable [focus, press]
+    text "Brave Browser Helper"
+    text "704"
+    text "0.4%"
+    text "60.0 MB"
+    button "Quit Brave Browser Helper (704)" focusable [focus, press]
+    button "Quit Brave Browser…" focusable [focus, press]
+    row "Ghostty, 3 processes, 103.5%, 1.1 GB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Updates every 2 seconds"
+  dialog "Quit Brave Browser?" modal [dismiss]
+    text "Quit Brave Browser?"
+    text "Quit asks Brave Browser to quit, so that it can save your work first. Force Quit stops it and its 4 helpers at once, and what is not saved is lost."
+    button "Cancel" focusable focused [focus, press]
+    button "Force Quit" focusable [focus, press]
+    button "Quit" focusable [focus, press]
+
+── Force Quit ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Brave Browser, 5 processes, 30.4%, 1.6 GB" focusable selected [focus, press]
+    text "Brave Browser Helper (Renderer)"
+    text "702"
+    text "16.0%"
+    text "640 MB"
+    button "Quit Brave Browser Helper (Renderer) (702)" focusable [focus, press]
+    text "Brave Browser Helper (GPU)"
+    text "701"
+    text "8.0%"
+    text "310 MB"
+    button "Quit Brave Browser Helper (GPU) (701)" focusable [focus, press]
+    text "Brave Browser"
+    text "700"
+    text "5.0%"
+    text "420 MB"
+    button "Quit Brave Browser (700)" focusable [focus, press]
+    text "Brave Browser Helper (Renderer)"
+    text "703"
+    text "1.0%"
+    text "220 MB"
+    button "Quit Brave Browser Helper (Renderer) (703)" focusable [focus, press]
+    text "Brave Browser Helper"
+    text "704"
+    text "0.4%"
+    text "60.0 MB"
+    button "Quit Brave Browser Helper (704)" focusable [focus, press]
+    button "Quit Brave Browser…" focusable focused [focus, press]
+    row "Ghostty, 3 processes, 103.5%, 1.1 GB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Force quit Brave Browser (700)"
+
+── searching for "brve" ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Brave Browser, 5 processes, 30.4%, 1.6 GB" focusable [focus, press]
+  text "5 of 16 processes"
+  text "Force quit Brave Browser (700)"
+
+── searching for "rustc" ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Ghostty, 103.5%, 1.1 GB" focusable selected [focus, press]
+    text "rustc"
+    text "911"
+    text "100.0%"
+    text "900 MB"
+    button "Quit rustc (911)" focusable [focus, press]
+    button "Quit Ghostty…" focusable [focus, press]
+  text "1 of 16 processes"
+  text "Force quit Brave Browser (700)"
+
+── searching for "911" ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Ghostty, 103.5%, 1.1 GB" focusable selected [focus, press]
+    text "rustc"
+    text "911"
+    text "100.0%"
+    text "900 MB"
+    button "Quit rustc (911)" focusable [focus, press]
+    button "Quit Ghostty…" focusable [focus, press]
+  text "1 of 16 processes"
+  text "Force quit Brave Browser (700)"
+
+── searching for "photoshop" ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  text "No Results for “photoshop”"
+  text "Search by the name of an app or a process, or by a process’s id."
+  button "Clear Search" focusable [focus, press]
+  text "0 of 16 processes"
+  text "Force quit Brave Browser (700)"
+
+── Clear Search ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Ghostty, 3 processes, 103.5%, 1.1 GB" focusable [focus, press]
+    row "Brave Browser, 5 processes, 30.4%, 1.6 GB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Force quit Brave Browser (700)"
+
+── a sample that went wrong ──
+  image "Problem"
+  text "Could not read the processes: macOS did not list the processes."
+  button "Try Again" focusable [focus, press]
+  button "Dismiss" focusable [focus, press]
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Ghostty, 3 processes, 103.5%, 1.1 GB" focusable [focus, press]
+    row "Brave Browser, 5 processes, 30.4%, 1.6 GB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Force quit Brave Browser (700)"
+
+── Try Again, and the next sample in ──
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Ghostty, 3 processes, 113.5%, 1.1 GB" focusable [focus, press]
+    row "Brave Browser, 5 processes, 34.4%, 1.6 GB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Force quit Brave Browser (700)"
+
+── every 5 seconds ──
+window "Activity"
+  text "Activity"
+  pop-up button "Update frequency" = "Every 5 seconds" focusable focused collapsed [focus, press]
+  text field "Search" focusable [focus]
+  text "CPU"
+  text "16.3%"
+  text "10 cores"
+  image "Processor use, the last 5 minutes: in the kernel and in programs"
+  text "Memory"
+  text "9.2 GB"
+  text "of 16.0 GB"
+  image "Memory used, the last 5 minutes"
+  text "Network"
+  text "74.2 KB/s in"
+  text "11.7 KB/s out"
+  image "Network traffic, the last 5 minutes: received and sent"
+  text "Disk"
+  text "0 B/s"
+  text "read and written"
+  image "Disk traffic, the last 5 minutes"
+  row "Name" focusable [focus, press]
+  text "Recent"
+  row "CPU" focusable [focus, press]
+  row "Memory" focusable [focus, press]
+  list "List"
+    row "Ghostty, 3 processes, 123.5%, 1.1 GB" focusable [focus, press]
+    row "Brave Browser, 5 processes, 38.4%, 1.6 GB" focusable [focus, press]
+    row "postgres, 2 processes, 0.6%, 58.0 MB" focusable [focus, press]
+    row "Mail, 0.3%, 250 MB" focusable [focus, press]
+    row "System, 4 processes, 0.2%, 9.0 MB" focusable [focus, press]
+    row "Finder, 0.1%, 180 MB" focusable [focus, press]
+  text "16 processes in 6 groups"
+  text "Force quit Brave Browser (700)"
+
