@@ -964,6 +964,20 @@ static void uni_init(int argc, char **argv, const char *path) {
     if (getenv("UNI_LINE_OUTPUT")) setvbuf(stdout, NULL, _IOLBF, 0);
     uni_stdout_v.file = stdout;
     uni_stderr_v.file = stderr;
+#ifdef UNI_APP_ARGS
+    /* An app bundle (`uni build --app`) opened with no arguments, as the Finder and the Dock
+       open it, gets the ones its `uni.toml` gives. Older macOS passes a `-psn_...` process
+       serial number, which is no argument of the program's. */
+    if (argc <= 1 || (argc == 2 && strncmp(argv[1], "-psn_", 5) == 0)) {
+        static char *app_args[] = {UNI_APP_ARGS};
+        static char *app_argv[1 + sizeof app_args / sizeof app_args[0] + 1];
+        app_argv[0] = argc > 0 ? argv[0] : (char *)"app";
+        argc = 1;
+        for (size_t i = 0; i < sizeof app_args / sizeof app_args[0]; i++) app_argv[argc++] = app_args[i];
+        app_argv[argc] = NULL;
+        argv = app_argv;
+    }
+#endif
     uni_args.ptr = (uni_str *)uni_alloc(sizeof(uni_str) * (size_t)(argc > 0 ? argc : 1));
     uni_args_root = uni_args.ptr;
     uni_args.len = argc;

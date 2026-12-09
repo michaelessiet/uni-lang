@@ -1,5 +1,6 @@
 //! `uni`: the Uni compiler. Uni source goes in, C comes out, and the system C compiler builds it.
 
+mod app;
 mod ast;
 mod builtin_doc;
 mod c_catalog;
@@ -624,6 +625,9 @@ struct BuildOptions {
     target: Option<String>,
     /// The C compiler these options need, when it is not the usual one (`toolchain::resolve`).
     cc: Option<toolchain::Cc>,
+    /// `uni build --app`: the arguments the program gets when it is opened with none, from
+    /// the `[app]` table of `uni.toml`.
+    app_args: Vec<String>,
 }
 
 impl BuildOptions {
@@ -784,6 +788,10 @@ fn c_flags(opts: &BuildOptions) -> Vec<String> {
     // inside each other: a long sum, or an expression nested deeply, needs more.
     if objects::is_clang(&cc_of(opts)) {
         flags.push("-fbracket-depth=4096".into());
+    }
+    // An app's arguments, for when the Finder or the Dock opens it with none (`uni_init`).
+    if !opts.app_args.is_empty() {
+        flags.push(format!("-DUNI_APP_ARGS={}", app::c_strings(&opts.app_args)));
     }
     // Extra C compiler flags, for example sanitizers when testing the compiler itself.
     if let Ok(extra) = std::env::var("UNI_CFLAGS") {
@@ -1005,6 +1013,11 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Builds a program and puts the executable at `out`.
 fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
+    build_shown(l, out, out, opts)
+}
+
+/// `build_to`, saying `shown` was built: the app bundle that holds `out`.
+fn build_shown(l: &Loaded, out: &Path, shown: &Path, opts: &BuildOptions) -> bool {
     let Some(a) = build(l, opts) else { return false };
     // A device or a pipe, such as `-o /dev/null`, is written to: moving a file into its place
     // would replace it (`/dev/null` itself, for root).
@@ -1058,12 +1071,12 @@ fn build_to(l: &Loaded, out: &Path, opts: &BuildOptions) -> bool {
     }
     notes.push(size);
     let notes = notes.join(", ");
-    let what = if a.fresh { format!("{} is up to date", p.bold(&out.display().to_string())) } else { format!("Built {} in {}", p.bold(&out.display().to_string()), ui::duration(a.took)) };
+    let what = if a.fresh { format!("{} is up to date", p.bold(&shown.display().to_string())) } else { format!("Built {} in {}", p.bold(&shown.display().to_string()), ui::duration(a.took)) };
     if ui::fancy(ui::Stream::Err) {
         ui::done(&format!("{} {}", what, p.dim(&format!("({})", notes))));
     } else if opts.release {
         // What is shipped is said even through a pipe: where it is and how large.
-        eprintln!("built {} ({})", out.display(), notes);
+        eprintln!("built {} ({})", shown.display(), notes);
     }
     true
 }
@@ -1138,6 +1151,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut emit_c = false;
     let mut debug_info = false;
     let mut checked = false;
+    let mut app_bundle = false;
     let mut opts = BuildOptions::default();
     let mut i = 0;
     while i < args.len() {
@@ -1146,6 +1160,8 @@ fn cmd_build(args: &[String]) -> i32 {
             "--checked" => checked = true,
             "-g" => debug_info = true,
             "--emit-c" => emit_c = true,
+            // A macOS application bundle, described by the `[app]` table of `uni.toml`.
+            "--app" => app_bundle = true,
             // The program that runs the file's tests, as `uni test` builds it: for a debugger.
             "--test" => opts.test = true,
             "--cpu" => {
@@ -1202,6 +1218,14 @@ fn cmd_build(args: &[String]) -> i32 {
         ui::error(&e);
         return 2;
     }
+    if app_bundle && (emit_c || opts.test) {
+        ui::error(&format!("`--app` builds the program itself; it does not go with `{}`", if emit_c { "--emit-c" } else { "--test" }));
+        return 2;
+    }
+    if app_bundle && toolchain::target_os(&opts) != "macos" {
+        ui::error(&format!("`--app` packages for macOS so far, not yet for {}: build on a Mac, or with `--target aarch64-apple-darwin`", toolchain::target_os(&opts)));
+        return 2;
+    }
     let (release, debug_info, checked) = (opts.release, opts.debug_info, opts.checked);
     let src = Freed::new(load(&file));
     let stem = Path::new(&entry_path(&file)).parent().filter(|_| Path::new(&file).is_dir()).and_then(|d| d.canonicalize().ok()).and_then(|d| d.file_name().map(|n| n.to_os_string())).map(|n| n.to_string_lossy().to_string()).or_else(|| Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()));
@@ -1218,6 +1242,9 @@ fn cmd_build(args: &[String]) -> i32 {
         }
         return 0;
     }
+    if app_bundle {
+        return build_app(&src, &project, &stem, out, &mut opts);
+    }
     let out = PathBuf::from(out.unwrap_or(stem));
     if let Err(e) = make_parent(&out) {
         ui::error(&format!("cannot write {}: {}", out.display(), e));
@@ -1227,6 +1254,44 @@ fn cmd_build(args: &[String]) -> i32 {
         0
     } else {
         1
+    }
+}
+
+/// `uni build --app`: the program, built into a macOS application bundle at `out` (by
+/// default `NAME.app`) that `app::finish` completes from the `[app]` table of `uni.toml`.
+fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, opts: &mut BuildOptions) -> i32 {
+    let app = match app::read(project, stem) {
+        Ok(app) => app,
+        Err(e) => {
+            ui::error(&e);
+            return 2;
+        }
+    };
+    let out = PathBuf::from(out.unwrap_or_else(|| format!("{}.app", app.name)));
+    if out.extension().is_none_or(|e| e != "app") {
+        ui::error(&format!("an app bundle's name ends in `.app`: `-o {}.app`", out.display()));
+        return 2;
+    }
+    if out.exists() && !out.join("Contents").is_dir() {
+        ui::error(&format!("{} is there and is not an app bundle; it is left as it is", out.display()));
+        return 2;
+    }
+    opts.app_args = app.args.clone();
+    app::prepare(&app, &out);
+    let exe = app::executable(&app, &out);
+    if let Err(e) = make_parent(&exe) {
+        ui::error(&format!("cannot write {}: {}", out.display(), e));
+        return 2;
+    }
+    if !build_shown(src, &exe, &out, opts) {
+        return 1;
+    }
+    match app::finish(&app, &out) {
+        Ok(()) => 0,
+        Err(e) => {
+            ui::error(&e);
+            1
+        }
     }
 }
 
