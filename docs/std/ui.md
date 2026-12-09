@@ -92,7 +92,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
 | `Canvas(label, paint:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text |
-| `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, box)` | Lines or bars of one or more `Series`, the newest at the right; `height` 96 unless given |
+| `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, y_labels:, x_labels:, legend:, readout: true, format:, box)` | Lines or bars of one or more `Series`, the newest at the right, with labelled axes, a legend and a readout under the pointer; `height` 96 unless given |
 | `Sparkline(values, label:, color: Accent, min: 0, max:, capacity:, fill: true, width: 64, height: 20)` | A small chart of one line, with no grid: a trend beside a number |
 | `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
 | `IconButton(symbol, label:, on_click:, disabled:, size:)` | `label` is required: a screen reader says it |
@@ -176,12 +176,14 @@ in logical pixels from its top left:
 | `text(text, x, y, color: Muted, size: 11, weight:, align:)` | A line of text, `x` where `align` puts it |
 
 Colours are the theme's or `Rgb(...)`/`Hex(...)`. Shapes are tessellated for the window's scale
-and antialiased, and what falls outside the box is cut off. The canvas is painted each time the
+and antialiased, and what falls outside the box is cut off. `p.pointer` is where the pointer
+is in the box, from its top left, while it is over the canvas and nothing covers it there
+(`None` otherwise), so a canvas can draw what is under it. The canvas is painted each time the
 window is, from what `paint` captured when the view was built, so what it shows changes when
 the view is built again with other values.
 
 `Chart` is a canvas that draws `series`, each a `ui.Series { values, color: Accent, fill: true,
-width: 1.5 }`, its values oldest first, from `min` to `max` (when not given, the largest value, or the largest total when stacked),
+width: 1.5, name: "" }`, its values oldest first, from `min` to `max` (when not given, the largest value, or the largest total when stacked),
 with `grid` lines across. With `capacity`, the chart has room for that many values and fills
 from the right, so a history that keeps its last `capacity` values moves left as it grows.
 `style: Bars` draws bars instead of lines, and `stacked` lays each series on those before it,
@@ -189,10 +191,25 @@ as the parts of a whole: processor time in programs and in the kernel, say. `Spa
 line of `values`, small and with no grid, as beside each row of a list. `label` is required on
 all three, as on an icon, and is what a screen reader says: what it shows, and the value now.
 
+A chart can also be read. `y_labels` writes the value of each grid line just above it, inside
+the plot at the left, and rounds the top up so they are round numbers (1, 2, 2.5 or 5 times a
+power of ten apart) unless `max` is given. `x_labels` are spread evenly under the plot, the
+first at the left edge and the last at the right. `legend` puts each series that has a `name`
+above the plot, beside its colour. While the pointer is over a chart, the readout draws a line
+down through the nearest values, a dot on each line, and a panel of each series' name and value
+there, headed by the slot's x label when there is one for each value; `readout: false` turns it
+off. `format` writes the values for the axis and the readout, `ui.chart_value` unless given: to
+about three figures, with `k`, `M` and `B` (`1.5k`, `12`, `0.25`).
+
 ```uni
-Chart([ui.Series { values: self.system.copy(), color: Danger },
-       ui.Series { values: self.user.copy(), color: Accent }],
-      label: "Processor use, the last minute", max: 100, capacity: 60, stacked: true, height: 56)
+Chart([ui.Series { values: self.system.copy(), color: Danger, name: "System" },
+       ui.Series { values: self.user.copy(), color: Accent, name: "User" }],
+      label: "Processor use, the last minute", max: 100, capacity: 60, stacked: true, height: 56,
+      format: (v) => "{v:.1}%")
+Chart([ui.Series { values: self.input.copy(), name: "Input" },
+       ui.Series { values: self.output.copy(), color: Success, name: "Output" }],
+      label: "Tokens this week", y_labels: true, x_labels: ["Mon", "Tue", "Wed", "Thu", "Fri"],
+      legend: true, height: 140)
 ```
 
 [`examples/29_activity`](../../examples/29_activity) shows all of them: an app's icon by each

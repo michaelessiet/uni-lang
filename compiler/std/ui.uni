@@ -765,8 +765,16 @@ pub struct View<S> {
     /// as a line (`Lines`), or bars (`Bars`), and `stacked` lays each series on those before
     /// it, as a whole of parts. `grid` is how many lines across mark its height. `label` is
     /// what a screen reader says of it: what it shows, and the value now.
-    pub fn Chart(own series: List<Series>, label: str, min: f64 = 0, max: f64? = None, capacity: i64 = 0, style: ChartStyle = Lines, stacked: bool = false, grid: i64 = 3, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = 96, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
-        const spec = ChartSpec { min: min, max: max, capacity: capacity, style: style, stacked: stacked, grid: grid }
+    ///
+    /// `y_labels` writes the value of each grid line just above it (rounding the top up to a
+    /// round number when `max` is not given), and `x_labels` are spread evenly under the
+    /// chart, the first at the left edge and the last at the right. `legend` names each series
+    /// that has a `name` above the chart, beside its colour. While the pointer is over the
+    /// chart, `readout` marks the nearest values with a line down and shows each series' value
+    /// there; with one of `x_labels` for each value, that one heads it. `format` writes the
+    /// values for both (`chart_value` unless given: `1.5k`, `12`, `0.25`).
+    pub fn Chart(own series: List<Series>, label: str, min: f64 = 0, max: f64? = None, capacity: i64 = 0, style: ChartStyle = Lines, stacked: bool = false, grid: i64 = 3, y_labels: bool = false, own x_labels: List<String> = [], legend: bool = false, readout: bool = true, own format: fn(f64): String = (v) => chart_value(v), padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = 96, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+        const spec = ChartSpec { min: min, max: max, capacity: capacity, style: style, stacked: stacked, grid: grid, format: format, y_labels: y_labels, x_labels: x_labels, legend: legend, readout: readout }
         const st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         return View<S> { kind: Canvas, label: label.copy(), style: st, key: key, canvas: (mut p) => paint_chart(mut p, series, spec) }
     }

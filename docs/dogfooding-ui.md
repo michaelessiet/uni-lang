@@ -59,6 +59,9 @@ whole `view` and scene are rebuilt) has not been measured.
 
 `Chart` and `Sparkline` have no axis labels, legend, hover readout or units, so the app puts
 the current value beside each chart as text. Vitre's usage and cost panels will want all four.
+Done for `Chart`: `y_labels`, `x_labels`, `legend` from each `Series`' `name`, a readout under
+the pointer, and `format` for the values (`docs/std/ui.md`); the app's charts read out their
+values in its units. `Sparkline` stays a picture.
 Pictures load from PNG only, and `Icon` has only Lucide.
 
 ### Text
@@ -188,4 +191,4 @@ What this found:
 4. Glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` in the bundled font, ahead of CoreText fonts.
 5. Done: headless rendering that stops never-ending effects (`UNI_UI_RESULTS`,
    `UNI_UI_WAIT_MS`); `Tester` PNGs without `@blocking`, documented.
-6. Chart axes, legends and readouts.
+6. Done: chart axes, legends and readouts.
