@@ -1,0 +1,294 @@
+// ---- Canvases: elements that paint what they show, and the charts painted on them.
+
+/// What a `Canvas` paints with: shapes, lines and text in its box, from its top left, in
+/// logical pixels, in the colours of the theme or colours given (`Rgb`), each with an
+/// `opacity`. Shapes are tessellated for the window's scale, and antialiased; what falls
+/// outside the box is cut off.
+pub struct Painter {
+    /// The size of the box inside its padding.
+    pub width: f64 = 0
+    pub height: f64 = 0
+    /// Device pixels to the logical one.
+    pub scale: f64 = 1
+    marks: List<Mark> = []
+
+    /// A rectangle filled with `color`, its corners of `radius`.
+    pub fn rect(mut self, x: f64, y: f64, width: f64, height: f64, color: Color, radius: f64 = 0, opacity: f64 = 1) {
+        if width > 0 && height > 0 {
+            self.marks.push(Box(Rect { x: x, y: y, width: width, height: height }, color, radius, opacity))
+        }
+    }
+
+    /// A line from `x0`, `y0` to `x1`, `y1`, `width` wide.
+    pub fn line(mut self, x0: f64, y0: f64, x1: f64, y1: f64, color: Color, width: f64 = 1, opacity: f64 = 1) {
+        var path = vector.Path {}
+        path.move_to(x0, y0)
+        path.line_to(x1, y1)
+        self.stroke(path, color, width: width, opacity: opacity, cap: Butt)
+    }
+
+    /// Lines through `points`, x and y of each in turn, `width` wide, with round joins.
+    pub fn polyline(mut self, points: [f64], color: Color, width: f64 = 1.5, opacity: f64 = 1) {
+        if points.len < 4 {
+            return
+        }
+        self.stroke(path_through(points, false), color, width: width, opacity: opacity)
+    }
+
+    /// The shape whose corners are `points`, x and y of each in turn, filled.
+    pub fn polygon(mut self, points: [f64], color: Color, opacity: f64 = 1) {
+        if points.len < 6 {
+            return
+        }
+        self.fill(path_through(points, true), color, opacity: opacity)
+    }
+
+    /// A circle around `cx`, `cy`, filled; or with `stroke`, its edge that wide.
+    pub fn circle(mut self, cx: f64, cy: f64, radius: f64, color: Color, stroke: f64 = 0, opacity: f64 = 1) {
+        var path = vector.Path {}
+        path.circle(cx, cy, radius)
+        if stroke > 0 {
+            self.stroke(path, color, width: stroke, opacity: opacity)
+        } else {
+            self.fill(path, color, opacity: opacity)
+        }
+    }
+
+    /// A path (`vector.Path`), filled by the non-zero rule.
+    pub fn fill(mut self, path: vector.Path, color: Color, opacity: f64 = 1) {
+        const mesh = vector.fill(path, scale: self.scale)
+        if mesh.vertices.len > 0 {
+            self.marks.push(Shape(mesh, color, opacity, false))
+        }
+    }
+
+    /// The outline of a path, `width` wide.
+    pub fn stroke(mut self, path: vector.Path, color: Color, width: f64 = 1, opacity: f64 = 1, join: vector.Join = Round, cap: vector.Cap = Round) {
+        const mesh = vector.stroke(path, style: vector.Stroke { width: width, join: join, cap: cap }, scale: self.scale)
+        if mesh.vertices.len > 0 {
+            self.marks.push(Shape(mesh, color, opacity, false))
+        }
+    }
+
+    /// The area under a chart's line, filled: drawn without a layer of its own, since its
+    /// triangles overlap only along its edge, which the line covers or the box cuts off.
+    fn area(mut self, points: [f64], color: Color, opacity: f64) {
+        const mesh = vector.fill(path_through(points, true), scale: self.scale)
+        if mesh.vertices.len > 0 {
+            self.marks.push(Shape(mesh, color, opacity, true))
+        }
+    }
+
+    /// One line of text, its top at `y`; `align` puts its start (`Start`), middle (`Center`)
+    /// or end (`End`) at `x`.
+    pub fn text(mut self, text: str, x: f64, y: f64, color: Color = Muted, size: f64 = 11, weight: Weight = Regular, align: TextAlign = Start) {
+        self.marks.push(Label(text.copy(), x, y, color, size, weight_value(Some(weight)), align))
+    }
+}
+
+/// What a painter painted, from the top left of its box.
+enum Mark {
+    Box(rect: Rect, color: Color, radius: f64, opacity: f64)
+    /// `flat`: drawn translucent as it is, without a layer (`Fill`, not `Path`).
+    Shape(mesh: vector.Mesh, color: Color, opacity: f64, flat: bool)
+    Label(text: String, x: f64, y: f64, color: Color, size: f64, weight: i64, align: TextAlign)
+}
+
+/// A path through `points`, x and y of each in turn; closed, a shape.
+fn path_through(points: [f64], closed: bool): vector.Path {
+    var path = vector.Path {}
+    path.move_to(points[0], points[1])
+    var i = 2
+    while i + 1 < points.len {
+        path.line_to(points[i], points[i + 1])
+        i += 2
+    }
+    if closed {
+        path.close_path()
+    }
+    return path
+}
+
+/// The commands of a canvas: what its painter paints, moved into its box and cut to it.
+fn paint_canvas(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
+    const f = n.paint ?? return
+    const r = n.frame
+    const x = r.x + n.style.padding_left
+    const y = r.y + n.style.padding_top
+    const w = r.width - n.style.padding_left - n.style.padding_right
+    const h = r.height - n.style.padding_top - n.style.padding_bottom
+    if w <= 0 || h <= 0 {
+        return
+    }
+    var p = Painter { width: w, height: h, scale: rt.texts.scale }
+    f(mut p)
+    if p.marks.len == 0 {
+        return
+    }
+    const t = rt.theme.copy()
+    scene.commands.push(Layer(Some(r), radius, 1))
+    for m in p.marks {
+        match m {
+            Box(b, color, round, opacity) => scene.commands.push(Quad(Rect { x: x + b.x, y: y + b.y, width: b.width, height: b.height }, mix(resolve(t, color), opacity), None, 0, round))
+            Shape(mesh, color, opacity, flat) => {
+                const moved = mesh.translate(x, y)
+                const b = moved.bounds
+                const at = Rect { x: b.x, y: b.y, width: b.width, height: b.height }
+                const ink = mix(resolve(t, color), opacity)
+                scene.commands.push(if flat { Fill(at, ink, moved.vertices) } else { Path(at, ink, moved.vertices) })
+            }
+            Label(shown, lx, ly, color, size, weight, align) => {
+                const l = rt.texts.line(shown, size, weight)
+                const left = match align {
+                    Center => lx - l.width / 2
+                    End => lx - l.width
+                    _ => lx
+                }
+                paint_text(mut rt, n, l, snap(x + left), snap(y + ly), None, resolve(t, color), mut scene)
+            }
+        }
+    }
+    scene.commands.push(EndLayer)
+}
+
+// ---- Charts.
+
+/// How a chart draws its series: as lines, the area under each filled faintly when the
+/// series asks, or as bars.
+pub enum ChartStyle { Lines, Bars }
+
+/// One series of a chart: its values, oldest first, and how it is drawn.
+pub struct Series {
+    pub values: List<f64> = []
+    pub color: Color = Accent
+    /// Whether the area under its line is filled, faintly.
+    pub fill: bool = true
+    /// How wide its line is.
+    pub width: f64 = 1.5
+}
+
+/// What a chart is given besides its series.
+struct ChartSpec {
+    min: f64 = 0
+    max: f64? = None
+    capacity: i64 = 0
+    style: ChartStyle = Lines
+    stacked: bool = false
+    grid: i64 = 3
+}
+
+/// How faint the area under a line is.
+const CHART_FILL: f64 = 0.16
+
+/// A chart of `series` on `p`'s box.
+fn paint_chart(mut p: Painter, series: [Series], spec: ChartSpec) {
+    var slots = spec.capacity
+    if slots <= 0 {
+        for s in series {
+            if s.values.len > slots {
+                slots = s.values.len
+            }
+        }
+    }
+    const w = p.width
+    const h = p.height
+    // The lines across, evenly between the top and the bottom.
+    if spec.grid > 0 {
+        for k in 1..spec.grid + 1 {
+            const gy = math.round(h * k as f64 / (spec.grid + 1) as f64)
+            p.rect(0, gy, w, 1, Border, opacity: 0.6)
+        }
+    }
+    if slots <= 0 {
+        return
+    }
+    // The value at the top: given, or the largest (of the totals, stacked).
+    var bases = List<f64>.filled(0, slots)
+    var top = spec.min
+    if const m = spec.max {
+        top = m
+    } else {
+        var totals = List<f64>.filled(spec.min, slots)
+        for s in series {
+            const offset = slots - s.values.len
+            for j, v in s.values {
+                const slot = offset + j
+                if slot < 0 {
+                    continue
+                }
+                if spec.stacked {
+                    totals[slot] += v - spec.min
+                } else {
+                    totals[slot] = math.max(totals[slot], v)
+                }
+            }
+        }
+        for v in totals {
+            top = math.max(top, v)
+        }
+    }
+    if top <= spec.min {
+        top = spec.min + 1
+    }
+    // Lines are kept inside the box by half their width.
+    var inset = 0.0
+    if spec.style == Lines {
+        for s in series {
+            inset = math.max(inset, s.width / 2)
+        }
+    }
+    const span = top - spec.min
+    const usable = h - 2 * inset
+    const bar = w / slots as f64
+    for s in series {
+        const offset = slots - s.values.len
+        var line: List<f64> = []
+        var under: List<f64> = []
+        for j, v in s.values {
+            const slot = offset + j
+            if slot < 0 {
+                continue
+            }
+            const base = if spec.stacked { bases[slot] } else { 0.0 }
+            const y0 = chart_y(base + spec.min, spec.min, span, h, inset, usable)
+            const y1 = chart_y(base + v, spec.min, span, h, inset, usable)
+            match spec.style {
+                Bars => {
+                    const gap = if bar >= 4 { 1.0 } else { 0.0 }
+                    p.rect(slot as f64 * bar + gap / 2, y1, bar - gap, y0 - y1, s.color)
+                }
+                Lines => {
+                    const x = if slots == 1 { w } else { slot as f64 * w / (slots - 1) as f64 }
+                    line.push(x)
+                    line.push(y1)
+                    under.push(x)
+                    under.push(y0)
+                }
+            }
+            if spec.stacked {
+                bases[slot] += v - spec.min
+            }
+        }
+        if spec.style == Lines && line.len >= 4 {
+            if s.fill {
+                // The area between the line and what is under it: the line, then back along
+                // the bottom.
+                var area = line.copy()
+                var i = under.len - 2
+                while i >= 0 {
+                    area.push(under[i])
+                    area.push(under[i + 1])
+                    i -= 2
+                }
+                p.area(area, s.color, CHART_FILL)
+            }
+            p.stroke(path_through(line, false), s.color, width: s.width, join: Bevel, cap: Butt)
+        }
+    }
+}
+
+/// Where a value goes down a chart's box, kept inside it.
+fn chart_y(v: f64, min: f64, span: f64, h: f64, inset: f64, usable: f64): f64 {
+    const k = math.max(0.0, math.min(1.0, (v - min) / span))
+    return h - inset - k * usable
+}

@@ -1,0 +1,64 @@
+// ui: images, canvases and charts. Images in each fit (sized from the picture's aspect when one
+// side is given, letterboxed, cropped, stretched, greyed out) become `bitmap` commands of tiles
+// resampled into the colour atlas, one for each size; a canvas's painter becomes quads, paths
+// and text in a layer cut to its box, painted again when its state changes; charts draw their
+// series as lines over a faint area, stacked, or as bars, with grid lines across.
+@experimental import image
+@experimental import ui
+@experimental import ui.testing
+
+struct Gallery implements ui.Component {
+    pic: ui.Picture
+    big: ui.Picture
+    @state level: f64 = 0.25
+
+    fn view(self): ui.View<Gallery> {
+        const level = self.level
+        return Window("Images", width: 320, height: 220) {
+            Column(gap: 8, padding: 8) {
+                Row(gap: 8) {
+                    Image(self.pic, label: "Gradient", width: 64)
+                    Image(self.pic, label: "", width: 48, height: 48, fit: Cover, radius: 6)
+                    Image(self.pic, label: "Stretched", width: 48, height: 48, fit: Fill, grayscale: true)
+                    Image(self.pic, label: "Letterboxed", width: 48, height: 48, background: Subtle)
+                }
+                Row(gap: 8) {
+                    Canvas("Level {level}", width: 40, height: 40, paint: (mut p) => {
+                        p.circle(20, 20, 18, Border, stroke: 2)
+                        p.rect(0, 40 - level * 40, 40, level * 40, Accent, radius: 4)
+                        p.text("{level}", 20, 12, align: Center)
+                    })
+                    Button("Fill", on_click: (mut me) => me.level = 1)
+                }
+                Chart([ui.Series { values: [10.0, 40, 30, 80, 55] }, ui.Series { values: [5.0, 5, 20], color: Success, fill: false }], label: "CPU", max: 100, capacity: 10, width: 200, height: 48)
+                Row(gap: 8) {
+                    Sparkline([1.0, 3, 2, 5, 4], label: "Trend")
+                    Chart([ui.Series { values: [1.0, 2, 3, 2, 1] }, ui.Series { values: [2.0, 1, 1, 2, 3], color: Warning }], label: "Stacked", style: Bars, stacked: true, grid: 0, width: 60, height: 24)
+                    Chart([ui.Series { values: [1.0, 2, 3, 2, 1] }, ui.Series { values: [2.0, 1, 1, 2, 3], color: Warning }], label: "Areas", stacked: true, grid: 0, width: 60, height: 24)
+                    Image(self.big, label: "Big", width: 24, height: 24)
+                }
+            }
+        }
+    }
+}
+
+fn gradient(w: i64, h: i64): image.Image {
+    var img = image.new(w, h)
+    for y in 0..h {
+        for x in 0..w {
+            img.set_pixel(x, y, image.Color { r: (x * 255 / (w - 1)) as u8, g: (y * 255 / (h - 1)) as u8, b: 128, a: 255 })
+        }
+    }
+    return img
+}
+
+fn main() {
+    var app = ui.testing.start(Gallery { pic: ui.picture(gradient(32, 16)), big: ui.picture(gradient(600, 600)) })
+    print(app.layout())
+    print(app.accessibility())
+    print(app.scene())
+    // The same picture at the same size is resampled once.
+    print(app.scene())
+    app.click(label: "Fill")
+    print(app.scene())
+}

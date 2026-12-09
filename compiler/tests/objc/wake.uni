@@ -1,0 +1,45 @@
+// What another thread finishes reaches a window on macOS while nothing else happens: the run
+// loop watches the async loop's wake pipe, and the window turns when it becomes readable. The
+// work takes long enough that the window is waiting for events when it ends, and no event comes.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Wake implements ui.Component {
+    round: i64 = 0
+
+    fn view(self): ui.View<Wake> {
+        return Window("Wake", width: 240, height: 120) {
+            Text("Round {self.round}")
+            Effect(key: self.round, run: () => work(self.round), then: (mut me, n: i64) => me.next(n))
+        }
+    }
+
+    fn next(mut self, n: i64) {
+        print("round {n} came back")
+        self.round = n + 1
+        if self.round == 3 {
+            unsafe {
+                const app = apple.NSApplication.sharedApplication()
+                const window = __objc<*void>(c"send:objectAtIndex:", __objc<*void>(c"send:windows", app.raw()), 0 as u64)
+                __objc<void>(c"send:performClose:", window, null)
+            }
+        }
+    }
+}
+
+/// Busy on a worker thread for 150 ms, so that the window has gone back to waiting.
+fn busy(n: i64): i64 {
+    const until = time.now_ms() + 150
+    while time.now_ms() < until {}
+    return n
+}
+
+async fn work(n: i64): i64 {
+    return await spawn(() => busy(n))
+}
+
+fn main() {
+    ui.run(Wake {})
+    print("closed")
+}

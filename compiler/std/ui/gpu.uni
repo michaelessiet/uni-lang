@@ -32,6 +32,7 @@
 import fs
 import math
 import os
+import time
 
 // ---- The C side (compiler/std/native/gpu.c).
 
@@ -315,8 +316,8 @@ pub struct Frame {
 
     /// A path, as triangles in one colour: `vertices` holds three numbers a vertex (x, y and
     /// the coverage there, 0 to 1, by which a tessellator antialiases its edges) and three
-    /// vertices a triangle.
-    pub fn path(mut self, vertices: [f32], color: Color) {
+    /// vertices a triangle, in points: `scale` makes them pixels.
+    pub fn path(mut self, vertices: [f32], color: Color, scale: f32 = 1) {
         const n = vertices.len / 3
         if color.a <= 0 || n < 3 {
             return
@@ -333,7 +334,8 @@ pub struct Frame {
             x1 = math.max(x1, x)
             y1 = math.max(y1, y)
         }
-        if !self.place(PATH, x0, y0, x1, y1) {
+        const k = scale as f64
+        if !self.place(PATH, x0 * k, y0 * k, x1 * k, y1 * k) {
             return
         }
         const clip = self.clip() as f32
@@ -343,8 +345,8 @@ pub struct Frame {
         const a = color.a as f32
         mut s = self.staging[PATH]
         for i in 0..(n / 3) * 3 {
-            s.push(vertices[i * 3])
-            s.push(vertices[i * 3 + 1])
+            s.push(vertices[i * 3] * scale)
+            s.push(vertices[i * 3 + 1] * scale)
             s.push(vertices[i * 3 + 2])
             s.push(clip)
             s.push(r)
