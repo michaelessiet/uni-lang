@@ -49,6 +49,8 @@ pub extern objc class NSString: NSObject {
 
 @framework("Foundation")
 pub extern objc class NSAttributedString: NSObject {
+    fn alloc(): NSAttributedString
+    fn initWithString(own self, s: NSString): NSAttributedString
     fn string(self): NSString
 }
 
@@ -152,6 +154,23 @@ pub fn selector(name: str): *void {
     unsafe {
         const t = name.to_c()
         return __objc<*void>(c"rt:sel_registerName", t.ptr)
+    }
+}
+
+/// The name of a selector, such as `insertNewline:`.
+pub fn selector_name(sel: *void): String {
+    unsafe {
+        const p = __objc<*u8>(c"rt:sel_getName", sel)
+        if p == null {
+            return ""
+        }
+        var bytes: List<u8> = []
+        var i = 0
+        while p[i] != 0 {
+            bytes.push(p[i])
+            i += 1
+        }
+        return String.from_utf8_lossy(bytes)
     }
 }
 
@@ -275,6 +294,7 @@ pub extern objc class NSWindow: NSResponder {
     fn setContentMinSize(self, size: CGSize)
     fn performClose(self, sender: NSObject?)
     fn convertRectToScreen(self, rect: CGRect): CGRect
+    fn convertRectFromScreen(self, rect: CGRect): CGRect
     fn frame(self): CGRect
     fn contentLayoutRect(self): CGRect
     fn styleMask(self): u64

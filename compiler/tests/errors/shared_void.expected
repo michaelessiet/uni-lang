@@ -1,0 +1,5 @@
+error[E0101]: this expression has no value to share
+  --> compiler/tests/errors/shared_void.uni:7:22
+   |
+ 7 |     const h = shared note(1)
+   |                      ^^^^^^^ it returns `void`

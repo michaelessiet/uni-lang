@@ -3407,7 +3407,9 @@ struct Runtime {
 
     /// Text an input method is composing in the focused field: shown at the caret, underlined,
     /// and not yet part of the field's text. Empty ends the composition without a change.
-    fn compose(mut self, s: str) {
+    /// `selected` is the clause it converts, underlined thicker, or its caret in the text when
+    /// empty, in bytes of `s`; without it the caret is at the end.
+    fn compose(mut self, s: str, selected: text.Selection? = None) {
         const f = find(self.tree, self.focus) ?? return
         if f.kind == Editor {
             var es = editor_state(self, f)
@@ -3426,6 +3428,104 @@ struct Runtime {
         }
         var st = self.field_state(f)
         st.composing = s.copy()
+        st.composing_sel = text.Selection.at(s.len)
+        if const c = selected {
+            st.composing_sel = text.Selection { anchor: char_floor(s, clamp_offset(c.start(), 0, s.len)), focus: char_floor(s, clamp_offset(c.end(), 0, s.len)) }
+        }
+        self.fields[f.path.copy()] = st
+    }
+
+    // ---- What an input method sees of the focused field (NSTextInputClient's document).
+
+    /// The focused text field as an input method sees it, or `None` when the focus is not on
+    /// one: a code editor and a terminal give it the composition alone.
+    fn input_document(mut self): InputDocument? {
+        const f = find(self.tree, self.focus) ?? return None
+        if f.kind != TextField && f.kind != TextArea {
+            return None
+        }
+        const st = self.field_state(f)
+        const shown: String = if f.text.len == 0 && st.composing.len == 0 { "" } else { field_shown_with(f, st) }
+        var doc = InputDocument { text: shown, sel_start: shown_offset(f, st, st.sel.start()), sel_end: shown_offset(f, st, st.sel.end()), secure: f.style.field == Password }
+        if st.composing.len > 0 {
+            const at = shown_offset(f, st, st.sel.start())
+            doc.marked_start = at
+            doc.marked_end = at + st.composing.len
+            doc.sel_start = at + st.composing_sel.start()
+            doc.sel_end = at + st.composing_sel.end()
+        }
+        return doc
+    }
+
+    /// Where a range of the input document is drawn in the window: the part of it on the line
+    /// it starts on, and the offset that part ends at. An empty range is the caret there.
+    fn input_rect(mut self, start: i64, end: i64): (Rect, i64)? {
+        const f = find(self.tree, self.focus) ?? return None
+        if f.kind != TextField && f.kind != TextArea {
+            return None
+        }
+        const v = self.field_view(f)
+        if v.placeholder {
+            const c = v.layout.caret(0, false)
+            return (Rect { x: v.x + (if v.layout.lines[0].rtl { v.layout.width } else { 0.0 }), y: v.y, width: 0, height: c.height }, 0)
+        }
+        const n = v.layout.text.len
+        const a = clamp_offset(start, 0, n)
+        const b = clamp_offset(end, a, n)
+        const line = v.layout.lines[v.layout.line_of(a)]
+        const stop = clamp_offset(line.end, a, b)
+        if stop > a {
+            const rects = v.layout.selection_rects(a, stop)
+            if rects.len > 0 {
+                const r = rects[0]
+                return (Rect { x: v.x + r.x, y: v.y + r.y, width: r.width, height: r.height }, stop)
+            }
+        }
+        const c = v.layout.caret(a, false)
+        return (Rect { x: v.x + c.x, y: v.y + c.y, width: 0, height: c.height }, a)
+    }
+
+    /// The offset in the input document of the character at a point of the window, if the
+    /// point is on the focused text field: the one whose glyph it is on, or the nearest.
+    fn input_offset_at(mut self, x: f64, y: f64): i64? {
+        const f = find(self.tree, self.focus) ?? return None
+        if f.kind != TextField && f.kind != TextArea {
+            return None
+        }
+        const r = f.frame
+        if x < r.x || y < r.y || x >= r.x + r.width || y >= r.y + r.height {
+            return None
+        }
+        const v = self.field_view(f)
+        if v.placeholder {
+            return 0
+        }
+        // The nearest caret position, which is after the character when the point is on its
+        // second half: then the character is the one before.
+        const at = v.layout.hit(x - v.x, y - v.y).offset
+        if at == 0 {
+            return 0
+        }
+        const line = v.layout.lines[v.layout.line_at(y - v.y)]
+        const c = v.layout.caret(at, true)
+        const before = if line.rtl { x - v.x > c.x } else { x - v.x < c.x }
+        return if before && at > line.start { char_floor(v.layout.text, at - 1) } else { at }
+    }
+
+    /// Selects a range of the input document, which an input method then replaces with what it
+    /// types or composes there (reconversion). Not while it composes: then it replaces the
+    /// composition.
+    fn input_select(mut self, start: i64, end: i64) {
+        const f = find(self.tree, self.focus) ?? return
+        if f.kind != TextField && f.kind != TextArea {
+            return
+        }
+        var st = self.field_state(f)
+        if st.composing.len > 0 {
+            return
+        }
+        st.sel = text.Selection { anchor: value_offset(f, st, start), focus: value_offset(f, st, end) }
+        st.group = None
         self.fields[f.path.copy()] = st
     }
 
@@ -4435,18 +4535,32 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
         }
         paint_text(mut rt, n, v.layout, v.x, v.y, clip, if s.disabled { t.muted } else { t.foreground }, mut scene)
         if st.composing.len > 0 {
-            // What an input method is composing is underlined, line by line.
+            // What an input method is composing is underlined, line by line, and the clause it
+            // converts thicker.
             const at = shown_offset(n, st, st.sel.start())
+            const clause_start = at + st.composing_sel.start()
+            const clause_end = at + st.composing_sel.end()
             for sr in v.layout.selection_rects(at, at + st.composing.len) {
                 const line = v.layout.lines[v.layout.line_at(sr.y + sr.height / 2)]
                 if const c = clip_rect(Rect { x: v.x + sr.x, y: v.y + line.baseline + 2, width: sr.width, height: 1 }, inner) {
                     scene.commands.push(Underline(c, t.foreground))
                 }
             }
+            if clause_end > clause_start {
+                for sr in v.layout.selection_rects(clause_start, clause_end) {
+                    const line = v.layout.lines[v.layout.line_at(sr.y + sr.height / 2)]
+                    if const c = clip_rect(Rect { x: v.x + sr.x, y: v.y + line.baseline + 2, width: sr.width, height: 2 }, inner) {
+                        scene.commands.push(Underline(c, t.foreground))
+                    }
+                }
+            }
         }
     }
-    if focused && st.sel.is_empty() && !s.disabled {
-        const offset = if v.placeholder { 0 } else { shown_offset(n, st, st.sel.focus) + st.composing.len }
+    // The caret, which is the input method's while it composes: none while it converts a
+    // clause.
+    const converting = st.composing.len > 0 && !st.composing_sel.is_empty()
+    if focused && st.sel.is_empty() && !s.disabled && !converting {
+        const offset = if v.placeholder { 0 } else { caret_offset(n, st) }
         var c = v.layout.caret(offset, st.sel.upstream)
         if v.placeholder {
             c.x = if v.layout.lines[0].rtl { v.layout.width } else { 0.0 }
@@ -4486,6 +4600,27 @@ fn field_text(s: str, password: bool): String {
         dots.push("•")
     }
     return dots
+}
+
+/// Where a field's caret is in the text as shown: at the selection's focus, or where the input
+/// method's caret is in what it composes there.
+fn caret_offset(n: Node, st: FieldState): i64 {
+    const at = shown_offset(n, st, st.sel.focus)
+    if st.composing.len > 0 {
+        return shown_offset(n, st, st.sel.start()) + st.composing_sel.focus
+    }
+    return at
+}
+
+/// `x` kept between `lo` and `hi`.
+fn clamp_offset(x: i64, lo: i64, hi: i64): i64 {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
 }
 
 /// What a field shows while it is edited: its text, with what an input method is composing at
@@ -4858,8 +4993,11 @@ pub struct Tester<C> {
 
     /// Text an input method is composing, shown in the focused field at the caret: the
     /// stand-in for a platform's input methods until there are platforms.
-    pub fn compose(mut self, text: str) {
-        self.rt.compose(text)
+    ///
+    /// `selected` is the part the input method is converting, underlined thicker, or its caret
+    /// in the composition when empty, in bytes of `text`; without it the caret is at the end.
+    pub fn compose(mut self, text: str, selected: text.Selection? = None) {
+        self.rt.compose(text, selected: selected)
         self.frame()
     }
 
@@ -4894,7 +5032,7 @@ pub struct Tester<C> {
         }
         const st = self.rt.field_state(f)
         const v = self.rt.field_view(f)
-        const c = v.layout.caret(if v.placeholder { 0 } else { shown_offset(f, st, st.sel.focus) }, st.sel.upstream)
+        const c = v.layout.caret(if v.placeholder { 0 } else { caret_offset(f, st) }, st.sel.upstream)
         return Rect { x: v.x + c.x, y: v.y + c.y, width: 1, height: c.height }
     }
 

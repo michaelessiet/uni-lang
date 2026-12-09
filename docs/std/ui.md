@@ -329,9 +329,11 @@ same length (to capitals, say) keeps the selection, and other text puts the care
   colour) while the field has the focus, the composition underlined, and text wider than the
   field scrolled to keep the caret in view and clipped to the field. Right-to-left text starts
   at the right. A password shows a dot for each character, and is not copied.
-- **Input methods.** A stand-in until there are platforms: `Tester.compose(text)` shows text
-  at the caret, underlined and not yet in the field's text, `Tester.commit()` types it, and
-  `Tester.cancel_composition()` drops it.
+- **Input methods.** A stand-in for a platform's: `Tester.compose(text)` shows text at the
+  caret, underlined and not yet in the field's text, `Tester.commit()` types it, and
+  `Tester.cancel_composition()` drops it. `Tester.compose(text, selected:)` gives the clause
+  it converts, in bytes of `text`, underlined thicker and without a caret; an empty
+  `selected` is where its caret is in the composition, which is otherwise at the end.
 
 ## Editors
 
@@ -467,8 +469,16 @@ struct Shell implements ui.Component {
 `ui.run` opens an AppKit window of the size `Window` asks, at the screen's scale, and draws it
 with Metal ([below](#the-backend)). Its view takes the mouse (with Shift, Option and the click
 count), the wheel, the keys with their modifiers, and text from input methods through
-`NSTextInputClient`, which composes in fields, text areas and editors, with the candidate
-window placed at the caret; the clipboard is `NSPasteboard`'s. The program's loop waits for
+`NSTextInputClient`, which composes in fields, text areas and editors. In a text field or a
+text area the input method sees the field's own text with the composition in it, counted in
+UTF-16 units as AppKit counts: the selection, where the composition is, the text of a range,
+where a range is on the screen and which character is at a point. So it can reconvert text
+already typed, underline the clause it converts thicker than the rest of the composition
+(with no caret while it does), keep its caret where it puts it in the composition, and place
+its candidate window under the clause; the commands it does not use (a Return, an arrow, a
+Delete) reach the field as keys. A password's text is not given to it. In an editor and a
+terminal it sees the composition alone, with its candidate window at the caret. The clipboard
+is `NSPasteboard`'s. The program's loop waits for
 AppKit's events, and for the tasks effects started, and draws a frame when something changed;
 while something moves, it draws one at each refresh of the screen the window is on, 60 or 120
 times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
@@ -730,7 +740,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `selection()`, `caret()` | The focused field's selection, in bytes of its text, and where its caret is drawn |
 | `triple_click(...)`, `right_click(...)`, `right_click_at(x, y)`, `drag_to(..., to_x:, to_y:)` | More of the pointer: a triple click, the secondary button, a drag from an element's middle |
 | `clipboard()`, `set_clipboard(text)`, `use_clipboard(clipboard)` | The window's clipboard, and another to use in its place |
-| `compose(text)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret, then typed or dropped |
+| `compose(text, selected:)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret with the clause it converts, then typed or dropped |
 | `scroll(dy, role:, label:, text:, key:)`, `scroll_at(x, y, dy)`, `fling(velocity, ...)` | The wheel over an element or a point; a fling, which the clock carries on |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
@@ -1020,7 +1030,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
 write shortcuts in words, and has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
-text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
+text inheritance from containers. Input methods are a stand-in but on macOS, where an editor's composition does not yet show its clause, and the clipboard holds text
 alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
 one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,
 and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not

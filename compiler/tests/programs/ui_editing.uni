@@ -5,6 +5,7 @@
 // input method's composition, underlined until it is committed or cancelled.
 @experimental import ui
 @experimental import ui.testing
+import text
 
 struct Note implements ui.Component {
     @state title: String = ""
@@ -143,4 +144,24 @@ test "an input method's composition" {
     app.press("escape")
     app.press("cmd-z")
     print("undone: \"{app.root.title}\"")
+}
+
+test "the clause an input method converts" {
+    var app = ui.testing.start(Note {})
+    app.type_text(role: TextField, label: "Title", text: "日本")
+    // Converting the second clause of "ごはんを たべる": it is underlined thicker than the rest,
+    // and there is no caret.
+    app.compose("ごはんをたべる", selected: text.Selection { anchor: 12, focus: 21 })
+    for line in app.scene().lines() {
+        if line.starts_with("underline") || line.contains(" 1 20 fill=") {
+            print(line)
+        }
+    }
+    // A caret inside the composition, after "ご".
+    app.compose("ごはん", selected: text.Selection.at(3))
+    const inside = app.caret().x
+    app.compose("ごはん")
+    print("caret after ご at {inside}, at its end at {app.caret().x}")
+    app.commit()
+    print("committed: \"{app.root.title}\"")
 }
