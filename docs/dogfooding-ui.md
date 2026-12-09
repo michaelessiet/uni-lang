@@ -1,0 +1,181 @@
+# Dogfooding `ui`: what an activity monitor taught, and what Vitre needs next
+
+`examples/29_activity` is the first app written on `ui` for daily use rather than to show a
+feature: a calm Activity Monitor for macOS that groups each app's helper processes under it,
+with charts of the machine and a sparkline per app. It is about 1,150 lines of Uni over the new
+`Image`, `Canvas`, `Chart` and `Sparkline` elements and the process functions in `apple`.
+
+Vitre is the program `ui` exists for (decision 0013): about 108,000 lines of Rust on GPUI, to be
+ported panel by panel. This document records what building the small app found, what was fixed
+on the way (#24), and what is still to do before the
+port, in order.
+
+## What it found and fixed
+
+| Problem | What it would have meant for Vitre | Fix |
+|---|---|---|
+| The async loop's wake pipe was watched in a run loop mode named by the string `"kCFRunLoopCommonModes"`, which CoreFoundation does not recognise (it compares the pointer), so the source never fired. A task that finished while the window waited for events was delivered only when the mouse moved. | Every streamed reply from the sidecar would have appeared only while the pointer moved. The bug dated from the first AppKit window. | `apple.watch_fd` adds the source to `NSDefaultRunLoopMode`. `tests/objc/wake.uni` hangs without it. |
+| A translucent `Path` took a layer the size of the window and a GPU pass, so its overlaps would not show. With a sparkline per row that was about 25 passes and 31 MB per frame. | Any translucent vector shape in a list costs a pass per item. | `Fill`, a scene command for triangles that do not overlap, drawn translucent as they are. Chart areas use it; chart lines use bevel joins (about half the triangles). |
+| Layer and blur textures were never freed. | Memory grows to the largest blur or layer ever drawn and stays there. | The Metal renderer lets them go when no frame has used them for a second. |
+| `Frame.path` copied every path to scale it to pixels, every frame. | Per-frame garbage proportional to the vector content. | Vertices are scaled as they are staged. |
+
+The three renderer changes took the app from 315 MB constant to 95 MB between frames in a test
+build, and 48 MB in a release build.
+
+## What it found that is still open
+
+### The Metal driver holds about 180 MB after every frame
+
+Any in-process Metal submission dirties about 180 MB of driver memory ("Owned physical footprint
+(unmapped) (graphics)" in `footprint`), released about a second after the GPU goes idle. A bare
+Objective-C Metal program shows the same. An app that draws once every 2 seconds therefore
+alternates between its baseline and baseline + 180 MB; an app that draws continuously stays at
+the high figure.
+
+For Vitre this matters more than anything else on this list: its animated orbs and any spinner
+keep the GPU busy, so the window would hold the extra 180 MB for as long as one is on screen.
+
+- Animate only while something is happening (a reply streaming, a tool running), and stop the
+  orbs when the window is in the background or occluded. `ui` already stops frames when the
+  window is occluded.
+- Measure memory by sampling `footprint <pid>` every second for ten seconds. A single reading
+  falls on either phase and misleads.
+- Later: a software path for static frames (the CPU rasteriser the headless tests already use)
+  would avoid the driver pool for windows that change rarely. It is a measurement first, not a
+  plan.
+
+### Nothing tells you why a frame was drawn
+
+Finding out whether the app drew between samples took a bisect by hand: turning off glass,
+autofocus and the inset title bar one at a time and counting frames with a private selector.
+Frames still come in bursts while the pointer moves over rows, and how much each costs (the
+whole `view` and scene are rebuilt) has not been measured.
+
+- `UNI_UI_STATS=1`: per second, frames drawn and why (animation, input, effect result, resize),
+  view and layout time, scene size, and GPU passes.
+- Then measure the hover bursts on a long list, before Vitre's transcript view is ported.
+
+### Charts are pictures, not instruments
+
+`Chart` and `Sparkline` have no axis labels, legend, hover readout or units, so the app puts
+the current value beside each chart as text. Vitre's usage and cost panels will want all four.
+Pictures load from PNG only, and `Icon` has only Lucide.
+
+### Text
+
+The default UI font has no `⌘`, `⇧`, `↑` or `↓`; they drew as boxes, and the app spells them out
+or uses icons. Vitre shows shortcuts everywhere (its command palette lists them). CoreText fonts
+(U7 slice 3) would fall back to the system's; until then the bundled font needs those glyphs.
+
+### Effects that never end
+
+Headless rendering (`UNI_UI_RENDER`, `UNI_UI_DUMP`) runs effects to completion, so an app whose
+sampler effect never ends cannot be rendered that way. The tour uses `Tester` with
+`finish_effect` and made-up samples instead, and rendering each step to PNG for review needed a
+temporary copy of `main` marked `@blocking` (`save_png` blocks, E0702). Vitre's panels are the
+same shape: a stream from the sidecar that does not end.
+
+- Let headless rendering stop after the first result of each effect, or after N frames.
+- Let a `Tester` save its frame to PNG without the caller being `@blocking`, or document the
+  pattern.
+
+### Process and system information
+
+- macOS reports nothing about other users' processes without a privileged helper (337 of
+  1,090 here), so they show with names only.
+- The "responsible process" lookup that groups helpers under their app is not a public macOS
+  interface. It works, but would not pass App Store review.
+
+### The language
+
+- A struct literal of a C struct with a lowercase name (`c.timeval {}`) does not parse, though
+  SPEC.md section 14 says it should: `is_type_name` (`compiler/src/parser.rs:104`) accepts only
+  names that start with a capital letter. The app used a raw buffer instead.
+
+## Tooling
+
+### Shipping an app
+
+There is no `uni build --app` yet (U7 slice 5). Building `Activity.app` by hand took a release
+build, a launcher script (the binary plays its tour unless given `--window`), an `Info.plist`, and
+an ad-hoc signature. Two things went wrong that the command should prevent:
+
+- macOS file names ignore case, so a binary `activity` and a launcher `Activity` in
+  `Contents/MacOS` are one file, and the launcher overwrote the binary. The bundler should name
+  the executable itself and refuse a clash.
+- `uni build -o` fails if the directory does not exist. It should create it.
+
+Slice 5 as planned covers the rest (identifier and version from `uni.toml`, icon, `--sign`,
+`--dmg`, `--notarize`). Two additions: a way to pass default arguments to the executable (or a
+`[app]` entry point in `uni.toml`), so no launcher script is needed, and an `.icns` built from a
+PNG.
+
+### A stale `uni` gives confusing errors
+
+The standard library is compiled into the `uni` binary. The `uni` on `PATH` had been installed
+before `user_id`, `signal_process` and `NSRunningApplication` were added to `apple`, so
+`uni check` reported them missing while the repository's own build passed.
+
+- `uni --version` should print the commit and whether the tree was dirty.
+- Inside the repository, `uni` could warn when `compiler/std` is newer than the binary.
+
+### Tests must not run on the developer's Mac
+
+A full `cargo test --release` on a Mac opens real AppKit and Metal windows (`tests/objc`), many
+at once. With Vitre running alongside, it made the screen flash and the Mac stop responding.
+Tests now run in a Linux container with the packages of the CI's Linux job
+(`docker/test.Dockerfile`):
+
+```sh
+docker/test.sh                    # everything
+docker/test.sh --test examples    # any cargo test arguments
+```
+
+The repository is mounted read-only and copied inside, so nothing a test writes lands in the
+working tree; a volume keeps the Linux build between runs, and `UNI_TEST_CPUS` (10 by default)
+bounds the cores it takes.
+
+What this found:
+
+- `tests/objc` cannot run in a container; on Linux it checks only that each program says the
+  Objective-C runtime is missing. Those tests should run on the macOS CI job or in a macOS VM,
+  never by default on a laptop. `cargo test` on macOS could skip them unless `UNI_OBJC_TESTS=1`.
+- `cross_build_for_aarch64` fails on an arm64 host: there `aarch64-linux-gnu-gcc` is the native
+  compiler, so nothing is cross-compiled. It assumes an x86_64 host, like GitHub's runners. It
+  should skip when the host is already aarch64.
+- The lldb tests need ptrace, which a container refuses by default; `docker/test.sh` allows it
+  (`--cap-add SYS_PTRACE --security-opt seccomp=unconfined`), and then all five pass.
+- On an arm64 host, `ui_render.uni`'s kitchen sink differs from its golden PNG in 167 pixels by
+  up to 3 levels, though its scene matches exactly: lavapipe rounds differently on arm64 than
+  on the x86_64 machine the goldens were made on. On Apple Silicon the pixel tests need either
+  an amd64 container (`--platform linux/amd64`, emulated and slow) or goldens per
+  architecture.
+- Some tests fail under load and pass alone (`args_and_log_in_a_program`, `terminal_output`,
+  `process_waits_without_pidfds`, the lldb tests). They should be made deterministic or run
+  serially; a test that is rerun until it passes stops being read.
+
+## What carries over to Vitre's port
+
+- **Do the work off the main thread and draw only when it lands.** The sampler runs on a worker
+  thread; an `Effect` keyed by a round counter starts the next sample when the last is shown;
+  nothing is drawn in between. Vitre's sidecar connection is the same pattern.
+- **Test with made-up data through `Tester`.** The tour plays fixed samples through every state
+  (loading, results, no results, an error, a refused quit) and its output is a golden file. Vitre's
+  panels can do the same with recorded sidecar transcripts, in the headless tests that already
+  run on Linux.
+- **Design every state.** Loading as still skeleton rows (no frames spent), no results with a way
+  out, errors in a banner with Try Again. These took longer than the happy path and are most of
+  what makes the app feel finished.
+- **Prefer `Fill` to a translucent `Path`** for anything repeated in a list.
+
+## Next steps, in order
+
+1. `cargo test` on macOS skipping `tests/objc` unless asked; `cross_build_for_aarch64` skipping
+   on arm64 hosts; a decision on goldens across architectures.
+2. `UNI_UI_STATS`, then measure hover bursts and per-frame cost on a long list.
+3. `uni build --app` (slice 5) with the case and directory fixes above.
+4. Glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` in the bundled font, ahead of CoreText fonts.
+5. Headless rendering that stops never-ending effects; `Tester` PNGs without `@blocking`.
+6. Chart axes, legends and readouts.
+7. Lowercase C struct literals in the parser.
+8. `uni --version` with the commit.
