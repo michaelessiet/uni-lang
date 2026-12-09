@@ -203,7 +203,7 @@ version = "1.2.0"
 
 [app]
 name = "Activity"                   # the app's name: by default [package] name, or the folder's
-id = "dev.example.activity"         # by default dev.uni.NAME, in lower case
+id = "dev.example.activity"         # by default dev.uni.NAME: its letters and digits, in lower case
 version = "1.2.0"                   # by default [package] version, or 0.1.0
 icon = "icon.png"                   # a square PNG of 16 to 1024 pixels; 1024 looks best
 args = ["--window"]                 # the arguments when it is opened with none
@@ -222,6 +222,10 @@ The bundle is `NAME.app` (`-o PATH.app` puts it elsewhere) and holds:
 | `Contents/Info.plist` | The name, the id (as `CFBundleIdentifier`) and the version |
 | `Contents/PkgInfo` | `APPL????` |
 | `Contents/Resources/AppIcon.icns` | The icon, the PNG as it is: macOS scales it |
+
+`id` is two or more parts with dots, each of letters and digits starting with a letter: what
+both Apple's bundle identifiers and Android's application IDs accept, so that one id will serve
+every platform.
 
 The Finder and the Dock open an app with no arguments; `args` are what the program gets then,
 in `os.args()` after its name, so no launcher script is needed. Started from a terminal with

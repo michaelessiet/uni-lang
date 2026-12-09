@@ -407,7 +407,7 @@ fn app_bundle() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let app = dir.join("Arg Shower.app/Contents");
     let plist = std::fs::read_to_string(app.join("Info.plist")).unwrap();
-    for want in ["<string>Arg Shower</string>", "<string>dev.uni.arg-shower</string>", "<string>2.1.0</string>", "<string>AppIcon</string>"] {
+    for want in ["<string>Arg Shower</string>", "<string>dev.uni.argshower</string>", "<string>2.1.0</string>", "<string>AppIcon</string>"] {
         assert!(plist.contains(want), "no {} in\n{}", want, plist);
     }
     assert_eq!(std::fs::read(app.join("PkgInfo")).unwrap(), b"APPL????");

@@ -58,12 +58,18 @@ pub fn read(root: &Path, stem: &str) -> Result<App, String> {
     if name.is_empty() || name.starts_with('.') || name.contains('/') || name.contains(':') {
         return Err(at(format!("`{}` cannot name an app: it is a file name, with no `/` or `:`, not starting with `.`", name)));
     }
+    // What Apple's bundle identifiers and Android's application IDs both accept (Apple refuses
+    // `_`, Android `-`), so that one id serves every platform (docs/proposals/platforms.md).
     let id = match text("id")? {
         Some(id) => id,
-        None => format!("dev.uni.{}", name.to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>()),
+        None => {
+            let part: String = name.to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+            format!("dev.uni.{}", if part.starts_with(|c: char| c.is_ascii_lowercase()) { part } else { format!("app{}", part) })
+        }
     };
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-        return Err(at(format!("`{}` is not an app id: letters, digits, `-` and `.`, as in \"dev.example.activity\"", id)));
+    let parts: Vec<&str> = id.split('.').collect();
+    if parts.len() < 2 || !parts.iter().all(|p| p.starts_with(|c: char| c.is_ascii_alphabetic()) && p.chars().all(|c| c.is_ascii_alphanumeric())) {
+        return Err(at(format!("`{}` is not an app id: two or more parts with dots, each of letters and digits starting with a letter, as in \"dev.example.activity\"", id)));
     }
     let package_version = package.and_then(|p| p.get("version")).and_then(|v| v.as_str()).map(|s| s.to_string());
     let version = text("version")?.or(package_version).unwrap_or_else(|| "0.1.0".to_string());
@@ -255,7 +261,10 @@ mod tests {
         assert!(read_with("[app]\nargs = \"--window\"\n").unwrap_err().contains("list of strings"));
         assert!(read_with("[app]\nversion = \"1.2-beta\"\n").unwrap_err().contains("not an app version"));
         assert!(read_with("[app]\nname = \"a/b\"\n").unwrap_err().contains("cannot name an app"));
-        assert!(read_with("[app]\nid = \"dev example\"\n").unwrap_err().contains("not an app id"));
+        for bad in ["dev example", "activity", "dev.my-app", "dev.my_app", "dev.2app"] {
+            assert!(read_with(&format!("[app]\nid = \"{}\"\n", bad)).unwrap_err().contains("not an app id"), "{}", bad);
+        }
+        assert_eq!(read_with("[app]\nname = \"29 Activity!\"\n").unwrap().id, "dev.uni.app29activity");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
