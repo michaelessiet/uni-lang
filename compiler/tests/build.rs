@@ -186,7 +186,27 @@ fn target_errors() {
 }
 
 #[test]
+fn build_makes_the_output_folder() {
+    let dir = scratch("outdir");
+    std::fs::write(dir.join("fib.uni"), FIB).unwrap();
+    for args in [vec!["build", "fib.uni", "-o", "dist/bin/fib"], vec!["build", "fib.uni", "--emit-c", "-o", "gen/c/fib.c"]] {
+        let out = uni_in(&dir, &args);
+        assert!(out.status.success(), "{:?}: {}", args, text(&out.stderr));
+    }
+    let ran = Command::new(dir.join("dist/bin/fib")).output().unwrap();
+    assert_eq!(text(&ran.stdout), "6765\n");
+    assert!(dir.join("gen/c/fib.c").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cross_build_for_aarch64() {
+    // On an aarch64 Linux machine the target is the host, and `aarch64-linux-gnu-gcc` its own
+    // compiler: there is nothing to cross.
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        eprintln!("skipped: this machine is aarch64-linux-gnu already");
+        return;
+    }
     if !on_path("zig") && !on_path("aarch64-linux-gnu-gcc") {
         eprintln!("skipped: no C compiler for aarch64-linux-gnu (zig or aarch64-linux-gnu-gcc)");
         return;

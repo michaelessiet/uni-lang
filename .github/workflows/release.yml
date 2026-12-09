@@ -80,7 +80,8 @@ jobs:
               exit 0
             fi
           fi
-          test "$($run "$bin" --version)" = "uni $VERSION"
+          # `uni 0.1.0 (COMMIT)`: the version is the first two words.
+          test "$($run "$bin" --version | cut -d ' ' -f 1-2)" = "uni $VERSION"
           $run "$bin" run examples/01_hello.uni > hello.txt
           diff hello.txt examples/01_hello.out
 

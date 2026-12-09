@@ -89,7 +89,12 @@ fn main() {
         "bench" => testrun::cmd_bench(rest),
         "doc" => doc::cmd_doc(rest),
         "--version" | "version" => {
-            println!("uni {}", env!("CARGO_PKG_VERSION"));
+            // `uni 0.1.0 (3f2a9c1e04)`, and `, modified` when the compiler's files had changes
+            // that were not committed: which build this is, since the standard library is in it.
+            match env!("UNI_COMMIT") {
+                "" => println!("uni {}", env!("CARGO_PKG_VERSION")),
+                commit => println!("uni {} ({})", env!("CARGO_PKG_VERSION"), commit),
+            }
             0
         }
         "help" | "--help" | "-h" => {
@@ -1207,16 +1212,28 @@ fn cmd_build(args: &[String]) -> i32 {
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);
-        } else if let Err(e) = std::fs::write(&path, c) {
+        } else if let Err(e) = make_parent(Path::new(&path)).and_then(|_| std::fs::write(&path, c)) {
             ui::error(&format!("cannot write {}: {}", path, e));
             return 2;
         }
         return 0;
     }
     let out = PathBuf::from(out.unwrap_or(stem));
+    if let Err(e) = make_parent(&out) {
+        ui::error(&format!("cannot write {}: {}", out.display(), e));
+        return 2;
+    }
     if build_to(&src, &out, &opts) {
         0
     } else {
         1
+    }
+}
+
+/// `uni build -o dist/app` makes `dist` when it is not there.
+fn make_parent(path: &Path) -> std::io::Result<()> {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => std::fs::create_dir_all(dir),
+        _ => Ok(()),
     }
 }

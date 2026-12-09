@@ -1,5 +1,8 @@
 //! Objective-C classes (SPEC.md section 14): the programs in `compiler/tests/objc/` run on
 //! macOS and print their `.out`. Elsewhere they still build, and the first message traps.
+//!
+//! On macOS many of them open AppKit windows at once, which takes over the screen of the Mac
+//! the tests run on; they run there only with `UNI_OBJC_TESTS=1`, as the CI's macOS job sets.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -32,6 +35,10 @@ fn programs() -> Vec<String> {
 
 #[test]
 fn objc_programs() {
+    if cfg!(target_os = "macos") && std::env::var("UNI_OBJC_TESTS").as_deref() != Ok("1") {
+        eprintln!("skipped: these open AppKit windows; set UNI_OBJC_TESTS=1 to run them");
+        return;
+    }
     let mut failures = vec![];
     for name in programs() {
         let src = format!("compiler/tests/objc/{}.uni", name);
