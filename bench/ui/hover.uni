@@ -1,0 +1,114 @@
+// What the pointer moving over a long list costs on macOS: a window with a list of 5,000 rows
+// like Vitre's transcript (an icon, a name, a caption and a number in a pressable row), and the
+// pointer moved down it a point at a time at 120 events a second, as a trackpad sends them.
+// It prints the events, the rows the pointer crossed and the frames drawn; with
+// UNI_UI_STATS=1 the window writes what each second's frames cost on standard error.
+//
+//     UNI_UI_STATS=1 uni run --release bench/ui/hover.uni
+@experimental import ui
+@experimental import apple
+import time
+
+const ROWS: i64 = 5000
+const ROW: f64 = 32
+const EVENTS: i64 = 360
+
+struct Hover implements ui.Component {
+    step: i64 = 0
+    clicked: i64 = -1
+
+    fn view(self): ui.View<Hover> {
+        return Window("Hover", width: 640, height: 720) {
+            Column(padding: 8, grow: 1) {
+                ListView(ROWS, row: (me, i) => me.row(i), row_height: ROW, grow: 1)
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, said: String) => me.next(said))
+            }
+        }
+    }
+
+    fn row(self, i: i64): ui.View<Hover> {
+        return Pressable(on_click: (mut me) => me.clicked = i, selected: i == self.clicked, padding_x: 8, radius: 8, height: ROW, key: i) {
+            Row(gap: 12, align: Center, grow: 1) {
+                Icon(if i % 3 == 0 { Folder } else { File }, label: "", color: Muted, size: 16)
+                Text("Message {i}", weight: Medium, lines: 1, wrap: false)
+                Text("a tool call that read {i % 17 + 1} files", style: Caption, color: Muted, lines: 1, wrap: false, grow: 1)
+                Text("{(i * 37) % 1000} ms", width: 64, align: End)
+            }
+        }
+    }
+
+    fn next(mut self, said: String) {
+        if said.len > 0 {
+            print(said)
+        }
+        self.step += 1
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+fn height(): f64 {
+    unsafe {
+        const v = __objc<*void>(c"send:contentView", window())
+        const b = __objc<apple.CGRect>(c"send:bounds", v)
+        return b.size.height
+    }
+}
+
+fn frames(): i64 {
+    unsafe {
+        return __objc<i64>(c"send:_uniFramesDrawn", __objc<*void>(c"send:delegate", window()))
+    }
+}
+
+/// NSEventTypeMouseMoved at `x`, `y` from the content's top left.
+fn move_to(x: f64, y: f64) {
+    unsafe {
+        const w = window()
+        const n = __objc<i64>(c"send:windowNumber", w)
+        const cls = __objc<*void>(c"class:NSEvent@AppKit")
+        const e = __objc<*void>(c"send:mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:", cls, 5 as u64, apple.CGPoint { x: x, y: height() - y }, 0 as u64, 0.0, n, null, 0 as i64, 0 as i64, 0.0 as f32)
+        __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+    }
+}
+
+async fn drive(step: i64): String {
+    match step {
+        0 => {
+            await time.sleep(1500)
+            return ""
+        },
+        1 => {
+            // Down from the top of the list, a point an event; then still, for a second.
+            const top = 20.0
+            const before = frames()
+            const start = time.now_ms()
+            for k in 0..EVENTS {
+                move_to(300, top + k as f64)
+                await time.sleep(8)
+            }
+            const took = time.now_ms() - start
+            await time.sleep(300)
+            const drawn = frames() - before
+            const rows = (EVENTS as f64 / ROW) as i64 + 1
+            await time.sleep(1200)
+            return "{EVENTS} pointer events in {took} ms over about {rows} rows: {drawn} frames drawn"
+        },
+        _ => {
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+            return ""
+        },
+    }
+}
+
+fn main() {
+    ui.run(Hover {})
+}

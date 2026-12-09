@@ -18,6 +18,15 @@ struct MenuOpen {
     y: f64 = 0
 }
 
+/// The open menus and their highlights, to tell whether a pointer move changed them.
+fn menu_marks(rt: Runtime): String {
+    var s: String = ""
+    for m in rt.menus {
+        s = "{s}{m.owner}:{m.highlight};"
+    }
+    return s
+}
+
 /// Whether the menu of the element at `path` is open.
 fn menu_open(rt: Runtime, path: str): bool {
     return rt.menus.iter().any((m) => m.owner == path)
