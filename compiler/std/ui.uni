@@ -3414,6 +3414,7 @@ struct Runtime {
         if f.kind == Editor {
             var es = editor_state(self, f)
             es.composing = s.copy()
+            es.composing_sel = composition_selection(s, selected)
             self.editors[f.path.copy()] = es
             return
         }
@@ -3428,10 +3429,7 @@ struct Runtime {
         }
         var st = self.field_state(f)
         st.composing = s.copy()
-        st.composing_sel = text.Selection.at(s.len)
-        if const c = selected {
-            st.composing_sel = text.Selection { anchor: char_floor(s, clamp_offset(c.start(), 0, s.len)), focus: char_floor(s, clamp_offset(c.end(), 0, s.len)) }
-        }
+        st.composing_sel = composition_selection(s, selected)
         self.fields[f.path.copy()] = st
     }
 
@@ -3441,6 +3439,23 @@ struct Runtime {
     /// one: a code editor and a terminal give it the composition alone.
     fn input_document(mut self): InputDocument? {
         const f = find(self.tree, self.focus) ?? return None
+        if f.kind == Editor {
+            const b = f.buffer ?? return None
+            const es = editor_state(self, f)
+            const at = caret_line(b, es)
+            var doc = InputDocument { text: at.shown.copy(), sel_start: 0, sel_end: 0, base_units: b.text.byte_to_utf16(at.start) }
+            if at.composed_at >= 0 {
+                doc.marked_start = at.composed_at
+                doc.marked_end = at.composed_at + es.composing.len
+                doc.sel_start = at.composed_at + es.composing_sel.start()
+                doc.sel_end = at.composed_at + es.composing_sel.end()
+            } else {
+                const sel = b.selections[0]
+                doc.sel_start = clamp_offset(sel.start() - at.start, 0, at.shown.len)
+                doc.sel_end = clamp_offset(sel.end() - at.start, 0, at.shown.len)
+            }
+            return doc
+        }
         if f.kind != TextField && f.kind != TextArea {
             return None
         }
@@ -3461,6 +3476,13 @@ struct Runtime {
     /// it starts on, and the offset that part ends at. An empty range is the caret there.
     fn input_rect(mut self, start: i64, end: i64): (Rect, i64)? {
         const f = find(self.tree, self.focus) ?? return None
+        if f.kind == Editor {
+            const b = f.buffer ?? return None
+            const at = caret_line(b, editor_state(self, f))
+            const l = editor_line(mut self, editor_geometry(mut self, f, b), at.shown)
+            const o = caret_line_origin(mut self, f, b, at.line)
+            return range_rect(l, o.0, o.1, o.2, start, end)
+        }
         if f.kind != TextField && f.kind != TextArea {
             return None
         }
@@ -3469,47 +3491,36 @@ struct Runtime {
             const c = v.layout.caret(0, false)
             return (Rect { x: v.x + (if v.layout.lines[0].rtl { v.layout.width } else { 0.0 }), y: v.y, width: 0, height: c.height }, 0)
         }
-        const n = v.layout.text.len
-        const a = clamp_offset(start, 0, n)
-        const b = clamp_offset(end, a, n)
-        const line = v.layout.lines[v.layout.line_of(a)]
-        const stop = clamp_offset(line.end, a, b)
-        if stop > a {
-            const rects = v.layout.selection_rects(a, stop)
-            if rects.len > 0 {
-                const r = rects[0]
-                return (Rect { x: v.x + r.x, y: v.y + r.y, width: r.width, height: r.height }, stop)
-            }
-        }
-        const c = v.layout.caret(a, false)
-        return (Rect { x: v.x + c.x, y: v.y + c.y, width: 0, height: c.height }, a)
+        return range_rect(v.layout, v.x, v.y, 0, start, end)
     }
 
     /// The offset in the input document of the character at a point of the window, if the
     /// point is on the focused text field: the one whose glyph it is on, or the nearest.
     fn input_offset_at(mut self, x: f64, y: f64): i64? {
         const f = find(self.tree, self.focus) ?? return None
-        if f.kind != TextField && f.kind != TextArea {
+        if f.kind != TextField && f.kind != TextArea && f.kind != Editor {
             return None
         }
         const r = f.frame
         if x < r.x || y < r.y || x >= r.x + r.width || y >= r.y + r.height {
             return None
         }
+        if f.kind == Editor {
+            // On the line the input method's document shows.
+            const b = f.buffer ?? return None
+            const at = caret_line(b, editor_state(self, f))
+            const l = editor_line(mut self, editor_geometry(mut self, f, b), at.shown)
+            const o = caret_line_origin(mut self, f, b, at.line)
+            if y < o.1 || y >= o.1 + l.lines.len as f64 * o.2 {
+                return None
+            }
+            return char_under(l, x - o.0, y - o.1)
+        }
         const v = self.field_view(f)
         if v.placeholder {
             return 0
         }
-        // The nearest caret position, which is after the character when the point is on its
-        // second half: then the character is the one before.
-        const at = v.layout.hit(x - v.x, y - v.y).offset
-        if at == 0 {
-            return 0
-        }
-        const line = v.layout.lines[v.layout.line_at(y - v.y)]
-        const c = v.layout.caret(at, true)
-        const before = if line.rtl { x - v.x > c.x } else { x - v.x < c.x }
-        return if before && at > line.start { char_floor(v.layout.text, at - 1) } else { at }
+        return char_under(v.layout, x - v.x, y - v.y)
     }
 
     /// Selects a range of the input document, which an input method then replaces with what it
@@ -3517,6 +3528,17 @@ struct Runtime {
     /// composition.
     fn input_select(mut self, start: i64, end: i64) {
         const f = find(self.tree, self.focus) ?? return
+        if f.kind == Editor {
+            const b = f.buffer ?? return
+            const es = editor_state(self, f)
+            if es.composing.len > 0 || f.style.disabled {
+                return
+            }
+            const at = caret_line(b, es)
+            // The caret at its start, where the composition then goes, as in a field.
+            b.select(at.start + char_floor(at.shown, clamp_offset(end, 0, at.shown.len)), at.start + char_floor(at.shown, clamp_offset(start, 0, at.shown.len)))
+            return
+        }
         if f.kind != TextField && f.kind != TextArea {
             return
         }
@@ -4610,6 +4632,46 @@ fn caret_offset(n: Node, st: FieldState): i64 {
         return shown_offset(n, st, st.sel.start()) + st.composing_sel.focus
     }
     return at
+}
+
+/// The clause an input method gives, kept to `s`'s characters, or its caret at the end.
+fn composition_selection(s: str, selected: text.Selection?): text.Selection {
+    const c = selected ?? return text.Selection.at(s.len)
+    return text.Selection { anchor: char_floor(s, clamp_offset(c.start(), 0, s.len)), focus: char_floor(s, clamp_offset(c.end(), 0, s.len)) }
+}
+
+/// Where the bytes `start` to `end` of a layout drawn at `x`, `y` are in the window: the part on
+/// the line it starts on, and the offset that part ends at; an empty range is the caret there.
+/// `row` is the height of a row, or 0 for the layout's own.
+fn range_rect(l: shared text.Layout, x: f64, y: f64, row: f64, start: i64, end: i64): (Rect, i64) {
+    const n = l.text.len
+    const a = clamp_offset(start, 0, n)
+    const b = clamp_offset(end, a, n)
+    const line = l.lines[l.line_of(a)]
+    const stop = clamp_offset(line.end, a, b)
+    if stop > a {
+        const rects = l.selection_rects(a, stop)
+        if rects.len > 0 {
+            const r = rects[0]
+            return (Rect { x: x + r.x, y: y + r.y, width: r.width, height: if row > 0 { row } else { r.height } }, stop)
+        }
+    }
+    const c = l.caret(a, false)
+    return (Rect { x: x + c.x, y: y + c.y, width: 0, height: if row > 0 { row } else { c.height } }, a)
+}
+
+/// The offset of the character at a point of a layout: the one whose glyph it is on, or the
+/// nearest. The nearest caret position is after the character when the point is on its
+/// second half: then the character is the one before.
+fn char_under(l: shared text.Layout, x: f64, y: f64): i64 {
+    const at = l.hit(x, y).offset
+    if at == 0 {
+        return 0
+    }
+    const line = l.lines[l.line_at(y)]
+    const c = l.caret(at, true)
+    const before = if line.rtl { x > c.x } else { x < c.x }
+    return if before && at > line.start { char_floor(l.text, at - 1) } else { at }
 }
 
 /// `x` kept between `lo` and `hi`.

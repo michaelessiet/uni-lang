@@ -11,6 +11,8 @@ struct EditorState {
     scroll_x: f64 = 0
     scroll_y: f64 = 0
     composing: String = ""
+    /// The clause the input method converts, or its caret, in bytes of `composing`.
+    composing_sel: text.Selection = text.Selection {}
 }
 
 /// Where an editor's parts are in the window: its box inside its padding, the gutter's width
@@ -508,17 +510,49 @@ fn editor_wheel(mut rt: Runtime, x: f64, y: f64, dy: f64): bool {
     return true
 }
 
-/// Where the first caret of an editor is drawn, in the window.
+/// Where the first caret of an editor is drawn, in the window: the input method's, in what it
+/// composes there.
 fn editor_caret(mut rt: Runtime, n: Node): Rect {
     const b = n.buffer ?? return Rect {}
     const g = editor_geometry(mut rt, n, b)
     const st = editor_state(rt, n)
+    const at = caret_line(b, st)
+    const l = editor_line(mut rt, g, at.shown)
+    const c = l.caret(if at.composed_at >= 0 { at.composed_at + st.composing_sel.focus } else { b.selections[0].head - at.start }, false)
+    return Rect { x: snap(g.text_x - st.scroll_x + c.x), y: g.inner.y + row_of(g, b, at.line) as f64 * g.line_height + c.y - st.scroll_y, width: 1, height: g.line_height }
+}
+
+/// The line an editor's first caret is on, as it is shown: with what an input method is
+/// composing at the caret (`composed_at` in the line, or -1).
+struct CaretLine {
+    line: i64
+    start: i64
+    shown: String
+    composed_at: i64 = -1
+}
+
+fn caret_line(b: editor.Buffer, st: EditorState): CaretLine {
     const head = b.selections[0].head
     const line = b.text.line_of(head)
     const start = b.text.line_start(line)
-    const l = editor_line(mut rt, g, b.text.slice(start, b.text.line_end(line)))
-    const c = l.caret(head - start, false)
-    return Rect { x: snap(g.text_x - st.scroll_x + c.x), y: g.inner.y + row_of(g, b, line) as f64 * g.line_height + c.y - st.scroll_y, width: 1, height: g.line_height }
+    var out = CaretLine { line: line, start: start, shown: b.text.slice(start, b.text.line_end(line)) }
+    if st.composing.len > 0 {
+        const at = head - start
+        var with = out.shown[0..at].copy()
+        with.push(st.composing)
+        with.push(out.shown[at..out.shown.len])
+        out.shown = with
+        out.composed_at = at
+    }
+    return out
+}
+
+/// Where the line an editor's first caret is on starts in the window, as `x`, `y`: its text
+/// laid out, scrolled, and how tall a row is.
+fn caret_line_origin(mut rt: Runtime, n: Node, b: shared mut editor.Buffer, line: i64): (f64, f64, f64) {
+    const g = editor_geometry(mut rt, n, b)
+    const st = editor_state(rt, n)
+    return (g.text_x - st.scroll_x, g.inner.y + row_of(g, b, line) as f64 * g.line_height - st.scroll_y, g.line_height)
 }
 
 /// Draws the lines of an editor in view: the line under each caret lit, the selections, the
@@ -603,6 +637,15 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
                     scene.commands.push(Underline(c, t.foreground))
                 }
             }
+            // The clause the input method converts, thicker.
+            if !st.composing_sel.is_empty() {
+                for sr in l.selection_rects(composed_at + st.composing_sel.start(), composed_at + st.composing_sel.end()) {
+                    const row = l.lines[l.line_at(sr.y + sr.height / 2)]
+                    if const c = clip_rect(Rect { x: x + sr.x, y: y + row.baseline + 2, width: sr.width, height: 2 }, area) {
+                        scene.commands.push(Underline(c, t.foreground))
+                    }
+                }
+            }
         }
         if focused && !n.style.disabled {
             for s in b.selections {
@@ -611,7 +654,11 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
                 }
                 var at = shown_at(s.head - start, composed_at, st.composing.len)
                 if s.head == primary && composed_at >= 0 {
-                    at = composed_at + st.composing.len
+                    // The input method's caret, and none while it converts a clause.
+                    if !st.composing_sel.is_empty() {
+                        continue
+                    }
+                    at = composed_at + st.composing_sel.focus
                 }
                 const c = l.caret(at, false)
                 if const shown_caret = clip_rect(Rect { x: snap(x + c.x), y: y + c.y, width: 2, height: lh }, area) {

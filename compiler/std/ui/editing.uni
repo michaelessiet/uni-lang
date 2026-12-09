@@ -36,6 +36,9 @@ struct InputDocument {
     marked_end: i64 = -1
     /// A password's dots, whose text an input method is not given.
     secure: bool = false
+    /// The UTF-16 units of the document before `text`: a code editor gives the line its first
+    /// caret is on, of a document that is the whole buffer.
+    base_units: i64 = 0
 }
 
 /// A field's text and selection, as a step of its history keeps them.

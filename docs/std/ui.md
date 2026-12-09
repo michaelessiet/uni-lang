@@ -476,8 +476,10 @@ where a range is on the screen and which character is at a point. So it can reco
 already typed, underline the clause it converts thicker than the rest of the composition
 (with no caret while it does), keep its caret where it puts it in the composition, and place
 its candidate window under the clause; the commands it does not use (a Return, an arrow, a
-Delete) reach the field as keys. A password's text is not given to it. In an editor and a
-terminal it sees the composition alone, with its candidate window at the caret. The clipboard
+Delete) reach the field as keys. A password's text is not given to it. In a code editor it
+sees the caret's line, counted from the start of the buffer, and composes, underlines and
+reconverts there as in a field. In a terminal it sees the composition alone, with its
+candidate window at the caret. The clipboard
 is `NSPasteboard`'s. The program's loop waits for
 AppKit's events, and for the tasks effects started, and draws a frame when something changed;
 while something moves, it draws one at each refresh of the screen the window is on, 60 or 120
@@ -720,7 +722,28 @@ window "Gallery"
   text field "Password" focusable placeholder "At least 12 characters" secure [focus]
 ```
 
-The platforms will hand the same tree to NSAccessibility, AccessibilityNodeInfo and AT-SPI.
+On macOS the window's view hands the same tree to NSAccessibility, for VoiceOver and the
+other assistive apps. Each element is an `NSAccessibilityElement` that stays the same from one
+frame to the next while its element is there, so VoiceOver's cursor stays where it was when
+the view is built again. It answers from the tree as it is now:
+- its role, as AppKit names it (`AXButton`, `AXCheckBox`, a switch's `AXSwitch` subrole,
+  `AXSlider`, `AXTextField`, a text's `AXStaticText` with its words as the value);
+- its label;
+- its value, a number for a checkbox or a slider;
+- where it is on the screen;
+- its parent and children;
+- whether it is enabled, focused, selected or expanded.
+
+Pressing, focusing, incrementing, decrementing and cancelling (dismiss) through it do what
+`Tester.perform` does. An element that cannot do what is asked says so. The view gives the
+focused element and the element at a point. After each frame it announces what changed:
+- the focus moving (`AXFocusedUIElementChanged`);
+- one element's value or state changing, with the elements otherwise the same
+  (`AXValueChanged`);
+- anything else (`AXLayoutChanged`).
+
+None of it is made until an assistive app asks. Android and Linux will hand the tree to
+AccessibilityNodeInfo and AT-SPI.
 
 ## `ui.testing`
 
@@ -1030,7 +1053,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
 write shortcuts in words, and has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
-text inheritance from containers. Input methods are a stand-in but on macOS, where an editor's composition does not yet show its clause, and the clipboard holds text
+text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
 one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,
 and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not

@@ -20,4 +20,9 @@ next: line 2
 back up: line 0
 clicked: line 0, inside true
 ok      an editor that wraps moves by rows, and places carets in them
-4 passed, 0 failed
+before: 0 thin, 0 thick underlines, 1 carets
+converting: 1 thin, 1 thick underlines, 0 carets
+caret moves into the composition: true
+committed: fn main() {⏎    oneごはん⏎}
+ok      an input method composes at the caret, converting a clause
+5 passed, 0 failed

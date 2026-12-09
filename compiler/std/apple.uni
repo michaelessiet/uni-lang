@@ -75,6 +75,18 @@ pub extern objc class NSArray: NSObject {
 }
 
 @framework("Foundation")
+pub extern objc class NSMutableArray: NSArray {
+    fn arrayWithCapacity(n: u64): NSMutableArray
+    fn addObject(self, object: NSObject)
+}
+
+@framework("Foundation")
+pub extern objc class NSNumber: NSObject {
+    fn numberWithBool(value: bool): NSNumber
+    fn numberWithDouble(value: f64): NSNumber
+}
+
+@framework("Foundation")
 pub extern objc class NSNotificationCenter: NSObject {
     fn defaultCenter(): NSNotificationCenter
     fn addObserver_selector_name_object(self, observer: NSObject, selector: *void, name: NSString?, object: NSObject?)
@@ -336,6 +348,12 @@ pub extern objc class NSView: NSResponder {
     fn layoutSubtreeIfNeeded(self)
     /// A display link that follows the screen the view is on (macOS 14 and later).
     fn displayLinkWithTarget_selector(self, target: NSObject, selector: *void): CADisplayLink
+}
+
+/// An element of the accessibility tree that is not a view: a subclass answers the
+/// accessibility methods (`accessibilityRole`, `accessibilityPerformPress` ...).
+@framework("AppKit")
+pub extern objc class NSAccessibilityElement: NSObject {
 }
 
 @framework("AppKit")

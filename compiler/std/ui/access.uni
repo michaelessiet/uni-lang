@@ -13,6 +13,10 @@ pub struct AccessNode {
     /// What it can be asked to do: `press`, `focus`, `increment`, `decrement`, `dismiss`.
     pub actions: List<String> = []
     pub children: List<AccessNode> = []
+    /// The element it stands for, and where that is in the window: how a platform's
+    /// accessibility elements stay the same across frames, and where they say they are.
+    path: String = ""
+    frame: Rect = Rect {}
 }
 
 fn role_name(r: Role): str {
@@ -114,7 +118,7 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
         }
         _ => {}
     }
-    var a = AccessNode { role: role_of(n.kind), label: n.label.copy() }
+    var a = AccessNode { role: role_of(n.kind), label: n.label.copy(), path: n.path.copy(), frame: n.frame }
     var leaf = false
     const focus = rt.focus == n.path
     if focusable(n) {
@@ -306,4 +310,33 @@ fn perform_action(mut rt: Runtime, n: Node, action: str) {
         }
         _ => panic("no element can be asked to \"{action}\"; the actions are press, focus, increment, decrement and dismiss")
     }
+}
+
+/// The element of the tree that stands for the element at `path`, and the path of the one it
+/// is inside ("" at the top).
+fn find_access(nodes: [AccessNode], path: str, parent: str): (AccessNode, String)? {
+    for a in nodes {
+        if a.path == path {
+            return (a.copy(), parent.copy())
+        }
+        if const found = find_access(a.children, path, a.path) {
+            return found
+        }
+    }
+    return None
+}
+
+/// The innermost element of the tree whose frame holds a point of the window.
+fn access_at(nodes: [AccessNode], x: f64, y: f64): String? {
+    var i = nodes.len - 1
+    // The last is on top: a menu or a tooltip over what it covers.
+    while i >= 0 {
+        const a = nodes[i]
+        const f = a.frame
+        if x >= f.x && y >= f.y && x < f.x + f.width && y < f.y + f.height {
+            return access_at(a.children, x, y) ?? a.path.copy()
+        }
+        i -= 1
+    }
+    return None
 }
