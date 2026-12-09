@@ -2,7 +2,8 @@
 
 `uni build` turns a program into one executable. This page covers the options for the
 builds you test with and the builds you ship: sanitizers, profiling, static executables,
-other machines, stripped and reproducible builds, and the `[build]` table of `uni.toml`.
+other machines, stripped and reproducible builds, the `[build]` table of `uni.toml`, and macOS
+apps.
 
 | Option | Does | Commands |
 |---|---|---|
@@ -16,6 +17,7 @@ other machines, stripped and reproducible builds, and the `[build]` table of `un
 | `--cpu native` | Use every instruction this machine's processor has | `build` |
 | `-g` | Debug information for lldb and gdb | `build` |
 | `--emit-c` | Write the generated C instead of building | `build` |
+| `--app` | A macOS application bundle ([below](#macos-apps)) | `build` |
 
 A release build says where it put the executable and how large it is, on a terminal and
 through a pipe alike:
@@ -188,6 +190,49 @@ strip = true
 `uni build` in the project (or on a file in it) uses them; options on the command line add
 to them, and its `--target` and `--sanitize` replace the table's. `uni run` and `uni test`
 do not read the table.
+
+## macOS apps
+
+`uni build --app` builds the program into a macOS application bundle, which the Finder opens
+and the Dock keeps. The `[app]` table of `uni.toml` describes it; every setting has a default:
+
+```toml
+[package]
+name = "activity"
+version = "1.2.0"
+
+[app]
+name = "Activity"                   # the app's name: by default [package] name, or the folder's
+identifier = "dev.example.activity" # by default dev.uni.NAME, in lower case
+version = "1.2.0"                   # by default [package] version, or 0.1.0
+icon = "icon.png"                   # a square PNG of 16 to 1024 pixels; 1024 looks best
+args = ["--window"]                 # the arguments when it is opened with none
+```
+
+```
+$ uni build --release --app
+built Activity.app (release, 1.8 MB)
+```
+
+The bundle is `NAME.app` (`-o PATH.app` puts it elsewhere) and holds:
+
+| Path | Holds |
+|---|---|
+| `Contents/MacOS/NAME` | The executable, the program itself |
+| `Contents/Info.plist` | The name, the identifier and the version |
+| `Contents/PkgInfo` | `APPL????` |
+| `Contents/Resources/AppIcon.icns` | The icon, the PNG as it is: macOS scales it |
+
+The Finder and the Dock open an app with no arguments; `args` are what the program gets then,
+in `os.args()` after its name, so no launcher script is needed. Started from a terminal with
+arguments of its own, `Activity.app/Contents/MacOS/Activity --tour`, it gets those instead.
+
+`Contents/MacOS` holds the executable alone: building again after the name changed removes the
+old one. macOS file names ignore case, so a second file there whose name differed only in case
+would be the same file. `--app` needs a macOS target: a Mac, or `--target aarch64-apple-darwin`
+elsewhere. Signing, notarizing and disk images, which giving the app to other people needs, are
+not done yet; `codesign --sign - --force NAME.app` gives the bundle an ad-hoc signature
+meanwhile.
 
 ## Reading the C
 

@@ -1,5 +1,5 @@
 //! Building programs to ship: `--sanitize`, `--static`, `--target`, `--profile`, `--strip`,
-//! reproducible release builds and the `[build]` table of `uni.toml`. A test whose toolchain
+//! reproducible release builds, the `[build]` table of `uni.toml` and `--app` bundles. A test whose toolchain
 //! is missing says so and passes.
 
 use std::path::{Path, PathBuf};
@@ -372,5 +372,65 @@ fn output_to_a_pipe_writes_into_it() {
         panic!("{}", text(&out.stderr));
     }
     assert!(reader.join().unwrap() > 0, "nothing was written into the pipe");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const ARGS: &str = "import os
+
+fn main() {
+    for k, a in os.args() {
+        if k > 0 {
+            print(a)
+        }
+    }
+}
+";
+
+/// `uni build --app`: a macOS application bundle, described by `[app]` in `uni.toml`, whose
+/// executable gets the app's arguments when it is opened with none. §19/app-bundle
+#[test]
+fn app_bundle() {
+    let dir = scratch("app");
+    std::fs::create_dir_all(dir.join("shower")).unwrap();
+    std::fs::write(dir.join("shower/main.uni"), ARGS).unwrap();
+    std::fs::write(dir.join("shower/uni.toml"), "[package]\nname = \"shower\"\nversion = \"2.1.0\"\n\n[app]\nname = \"Arg Shower\"\nicon = \"icon.png\"\nargs = [\"--window\", \"two words\"]\n").unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    png.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0]);
+    std::fs::write(dir.join("shower/icon.png"), &png).unwrap();
+    let out = uni_in(&dir, &["build", "shower", "--app"]);
+    if !cfg!(target_os = "macos") {
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("makes a macOS application bundle"), "{}", text(&out.stderr));
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let app = dir.join("Arg Shower.app/Contents");
+    let plist = std::fs::read_to_string(app.join("Info.plist")).unwrap();
+    for want in ["<string>Arg Shower</string>", "<string>dev.uni.arg-shower</string>", "<string>2.1.0</string>", "<string>AppIcon</string>"] {
+        assert!(plist.contains(want), "no {} in\n{}", want, plist);
+    }
+    assert_eq!(std::fs::read(app.join("PkgInfo")).unwrap(), b"APPL????");
+    let icns = std::fs::read(app.join("Resources/AppIcon.icns")).unwrap();
+    assert_eq!(&icns[..4], b"icns");
+    assert_eq!(&icns[8..12], b"icp4");
+    let exe = app.join("MacOS/Arg Shower");
+    let ran = Command::new(&exe).output().unwrap();
+    assert_eq!(text(&ran.stdout), "--window\ntwo words\n");
+    let ran = Command::new(&exe).arg("given").output().unwrap();
+    assert_eq!(text(&ran.stdout), "given\n");
+    // Renamed, into the same bundle: the old executable goes, and the icon with its setting.
+    std::fs::write(dir.join("shower/uni.toml"), "[app]\nname = \"arg shower\"\n").unwrap();
+    let out = uni_in(&dir, &["build", "shower", "--app", "-o", "dist/Arg Shower.app"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = uni_in(&dir, &["build", "shower", "--app", "-o", "Arg Shower.app"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let names: Vec<String> = std::fs::read_dir(app.join("MacOS")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(names, vec!["arg shower".to_string()]);
+    assert!(!app.join("Resources/AppIcon.icns").exists());
+    assert!(dir.join("dist/Arg Shower.app/Contents/MacOS/arg shower").is_file());
+    let out = uni_in(&dir, &["build", "shower", "--app", "-o", "shower-bin"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("ends in `.app`"), "{}", text(&out.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }

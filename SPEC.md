@@ -2927,6 +2927,10 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
 - The `[build]` table of `uni.toml` gives `uni build` defaults: `release`,
   `checked`, `profile`, `static` and `strip` (booleans), `cpu = "native"`,
   `target` and `sanitize` (strings). Options on the command line add to them. <!--§19/build-table-->
+- `uni build --app` builds a macOS application bundle, `NAME.app`, from the
+  `[app]` table of `uni.toml`: `name`, `identifier`, `version`, `icon` (a
+  square PNG) and `args`, the arguments the program gets when it is opened
+  with none. It is refused for targets other than macOS. <!--§19/app-bundle-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,

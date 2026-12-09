@@ -1,1 +1,8 @@
 # Marks the project root: `import activity.model` means activity/model.uni from here.
+
+# `uni build --release --app examples/29_activity` makes Activity.app, which opens its window
+# rather than playing the tour.
+[app]
+name = "Activity"
+identifier = "dev.uni.examples.activity"
+args = ["--window"]
