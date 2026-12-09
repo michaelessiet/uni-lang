@@ -301,7 +301,11 @@ pub fn collect(mods: &[crate::modules::Module], os: &str) -> Result<Vec<Native>,
                 std_seen.push(name);
                 let vars = vec![("third_party", third_party()?), ("std", std_files_dir()?)];
                 let origin = format!("std {}", name);
-                if let Some(n) = parse(text, Path::new("."), os, &origin, &vars)? {
+                if let Some(mut n) = parse(text, Path::new("."), os, &origin, &vars)? {
+                    // On Apple's systems the renderer's shaders come compiled, when they can be.
+                    if *name == "ui.gpu" {
+                        n.sources.extend(crate::metallib::source(os)?);
+                    }
                     out.push(n);
                 }
             }

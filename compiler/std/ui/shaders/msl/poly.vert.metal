@@ -94,6 +94,7 @@ vertex poly_vert_out poly_vert(poly_vert_in in [[stage_in]], constant Push& pc [
     out.v_tile = in.a_tile;
     out.v_radii = in.a_radii;
     out.v_params = in.a_params;
+    out.gl_Position.y = -out.gl_Position.y;
     return out;
 }
 

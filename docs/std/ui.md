@@ -979,9 +979,13 @@ lay a layer), which C records into one command buffer, submits and waits for.
   and present semaphores, and the frame's operations stay the same.
 - **Metal.** On Apple's systems a device is Metal's
   ([`compiler/std/ui/metal.uni`](../../compiler/std/ui/metal.uni), through `std apple`): the
-  same pipelines from the same shaders, compiled from Metal Shading Language the first time
-  one is needed, and each operation of a frame done as `gpu.c` does it. A window's surface is a
-  `CAMetalLayer`, whose drawable is the target of a frame.
+  same pipelines from the same shaders, and each operation of a frame done as `gpu.c` does it.
+  `uni build` compiles the shaders into a Metal library that the program holds and a device
+  loads ([building](../guide/building.md#metal-shaders)); without Xcode's Metal toolchain, or
+  with `UNI_GPU_METALLIB=0`, each is compiled from its Metal Shading Language the first time
+  one is needed. With the library the first frame on an Apple M5 Max takes about 120 ms rather
+  than 760 to 880 when macOS's shader cache is cold, and 9 ms either way when it is warm. A
+  window's surface is a `CAMetalLayer`, whose drawable is the target of a frame.
 
 ### Shaders
 
@@ -1015,6 +1019,14 @@ golden images were drawn by lavapipe of Mesa 25.2 (`compiler/tests/golden`); the
 snapshots stay the exact tests, and the pixels a second layer. The tolerance of 3 lets the same
 golden files pass on arm64, where lavapipe rounds a few pixels differently than on x86_64 (by
 up to 3, in 167 pixels of the kitchen sink); a change to what is drawn moves far more.
+
+On Apple's systems `gpu.test_device()` is the Metal device (unless `UNI_GPU_BACKEND=vulkan`),
+drawing into a texture with no window, and an image it drew is checked against a golden image
+of its own beside the file named: `counter.png`'s is `counter.metal.png`, written by
+`UNI_UPDATE_GOLDEN=1` like the others. Metal's edges are not lavapipe's, so each backend is
+held to its own drawing with the same tolerance. The Metal goldens were drawn on an Apple M5
+Max; they are within 2 of lavapipe's in every pixel of the eleven images, so another Mac's GPU,
+or the paravirtual one of GitHub's macOS runners, is expected to pass with the tolerance of 3.
 
 PNG files are written and read by the [`image`](image.md) module, which `gpu.encode_png`,
 `gpu.decode_png` and `Image.png()` call: every colour type and bit depth read, interlaced or
@@ -1053,8 +1065,8 @@ drawn and compared with golden images in `compiler/tests/golden`, beside the kit
 sink's scene snapshot and a scene with every command written by hand. `ui_gpu.uni` tests
 `ui.gpu` itself: batching (which needs no GPU), PNG files, a golden image of every primitive,
 the blending regression, layers, clips, atlas uploads and glass. `compiler/tests/gpu.rs`
-checks the shaders against their sources, `UNI_UI_RENDER`, golden images that differ, and
-programs where there is no Vulkan. The programs run in `cargo test`, and under AddressSanitizer
+checks the shaders against their sources, the Metal library `uni build` gives a program on
+macOS, `UNI_UI_RENDER`, golden images that differ, and programs where there is no Vulkan. The programs run in `cargo test`, and under AddressSanitizer
 and UndefinedBehaviorSanitizer with gcc and clang, lavapipe included.
 
 [`bench/render/render.uni`](../../bench/render/render.uni) times the renderer on lavapipe

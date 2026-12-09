@@ -103,6 +103,7 @@ vertex quad_vert_out quad_vert(quad_vert_in in [[stage_in]], constant Push& pc [
     out.v_widths = in.a_widths;
     out.v_radii = in.a_radii;
     out.v_clip = clip;
+    out.gl_Position.y = -out.gl_Position.y;
     return out;
 }
 

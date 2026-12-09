@@ -115,16 +115,24 @@ matches families and builds a fallback list per weight and style (`fallback(weig
 
 ### Slice 5: apps, signing, the metallib, Metal goldens
 
+Slice 5 is done (docs/guide/building.md, "macOS apps" and "Metal shaders"; docs/std/ui.md,
+"Golden images"):
+
 - Done: `uni build --app` on macOS: an `.app` bundle (`Contents/MacOS`, `Info.plist` with the
   name, id and version from the `[app]` table of `uni.toml`, an icon from a PNG, and
   default arguments). `compiler/src/app.rs`; `docs/guide/building.md` "macOS apps".
 - Done: `--sign <identity>` (codesign with the hardened runtime, ad-hoc by default), `--dmg`
   (hdiutil), `--notarize` (notarytool, with a keychain profile or an API key from
   `[app.macos]` or the environment, then stapler); `docs/guide/building.md`.
-- The metallib build: compile the MSL in `gpu_msl.h` with `xcrun metal` and `metallib` at
-  build time and load the library, rather than compiling source at run time.
-- Metal goldens: `expect_png` rendered with Metal, checked against goldens of their own,
-  since Metal and lavapipe differ in antialiasing.
+- Done: the metallib build. `uni build` on macOS compiles the MSL with `xcrun metal` and
+  `metallib`, keeps the library in the build cache under a hash of the shaders, and links its
+  bytes into the program, which loads it with `newLibraryWithData:error:`; without the Metal
+  toolchain the shaders are compiled at run time as before. `compiler/src/metallib.rs`;
+  `docs/guide/building.md` "Metal shaders"; `compiler/tests/gpu.rs`
+  `the_shaders_come_compiled_on_macos`.
+- Done: Metal goldens. On macOS `gpu.test_device()` is the Metal device and `expect_png`
+  checks its drawing against `<name>.metal.png` beside lavapipe's golden image, drawn
+  offscreen; `docs/std/ui.md` "Golden images".
 
 The demo at the end of U7 is the widget gallery and the headless Vitre workbench as a signed
 macOS app, with VoiceOver reading it and Japanese input working in the editor.

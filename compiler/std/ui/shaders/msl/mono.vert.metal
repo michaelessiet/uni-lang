@@ -95,6 +95,7 @@ vertex mono_vert_out mono_vert(mono_vert_in in [[stage_in]], constant Push& pc [
     out.v_tile = in.a_tile;
     out.v_color = in.a_color;
     out.v_clip = clip;
+    out.gl_Position.y = -out.gl_Position.y;
     return out;
 }
 

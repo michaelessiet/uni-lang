@@ -93,6 +93,7 @@ vertex underline_vert_out underline_vert(underline_vert_in in [[stage_in]], cons
     out.v_bounds = in.a_bounds;
     out.v_color = in.a_color;
     out.v_params = in.a_params;
+    out.gl_Position.y = -out.gl_Position.y;
     return out;
 }
 

@@ -55,6 +55,76 @@ fn shaders_match_their_sources() {
     eprintln!("{}", text(&out.stdout).trim());
 }
 
+// On macOS `uni build` compiles the renderer's shaders into a Metal library the program holds,
+// and every stage loads from it. Without Xcode's Metal toolchain the build says the shaders are
+// compiled when the program runs, and the program holds no library.
+#[test]
+fn the_shaders_come_compiled_on_macos() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = scratch("metallib");
+    let program = dir.join("lib.uni");
+    std::fs::write(
+        &program,
+        r#"@experimental import ui.gpu
+@experimental import apple
+
+extern fn uni_gpu_metallib(): *void
+extern fn uni_gpu_metallib_free(data: *void)
+
+fn main() {
+    if const e = gpu.open().err() {
+        print("no Metal device: {e.message}")
+        return
+    }
+    const device = apple.system_default_device() ?? return
+    unsafe {
+        const data = uni_gpu_metallib()
+        if data == null {
+            print("no library")
+            return
+        }
+        var err: *void = null
+        const lib = device.newLibraryWithData_error(data, &err)
+        uni_gpu_metallib_free(data)
+        if const l = lib {
+            var found = 0
+            for name in ["quad_vert", "quad_frag", "path_vert", "backdrop_frag", "layer_frag"] {
+                if l.newFunctionWithName(apple.ns_string(name)) != None {
+                    found += 1
+                }
+            }
+            print("a library with {found} of 5 stages")
+        } else {
+            print("a library that does not load")
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let exe = dir.join("lib");
+    let out = uni(&["build", program.to_str().unwrap(), "-o", exe.to_str().unwrap()], &[("UNI_BUILD_LOG", "1")]);
+    let log = text(&out.stderr);
+    assert!(out.status.success(), "{}", log);
+    let toolchain = Command::new("xcrun").args(["-sdk", "macosx", "metal", "--version"]).output().map(|o| o.status.success()).unwrap_or(false);
+    let run = Command::new(&exe).output().expect("run the program");
+    let said = text(&run.stdout);
+    if said.starts_with("no Metal device") {
+        eprintln!("skipped: {}", said.trim());
+        return;
+    }
+    if toolchain {
+        assert!(log.contains("into a Metal library") || log.contains("reused the Metal library"), "{}", log);
+        assert_eq!(said.trim(), "a library with 5 of 5 stages", "{}", log);
+    } else {
+        assert!(log.contains("the shaders are compiled when the program runs: `xcrun metal`"), "{}", log);
+        assert_eq!(said.trim(), "no library");
+        eprintln!("no Metal toolchain here (xcodebuild -downloadComponent MetalToolchain): only the fallback was tested");
+    }
+}
+
 // `ui.run` with UNI_UI_RENDER draws the first frame and writes it as a PNG file.
 #[test]
 fn ui_run_renders_a_png() {
@@ -104,12 +174,14 @@ fn without_vulkan() {
 }
 
 // A golden image that does not match fails the test, says by how much, and writes what was
-// drawn beside it; UNI_UPDATE_GOLDEN=1 writes the golden image.
+// drawn beside it; UNI_UPDATE_GOLDEN=1 writes the golden image. On Apple's systems Metal
+// draws it, and the golden image is its own, beside the one the program names.
 #[test]
 fn a_golden_image_that_differs() {
     let dir = scratch("golden");
     let program = dir.join("golden.uni");
     let golden = dir.join("square.png");
+    let name = if cfg!(target_os = "macos") { "square.metal" } else { "square" };
     std::fs::write(
         &program,
         format!(
@@ -139,7 +211,7 @@ test "a square" {{
         return;
     }
     assert!(out.status.success(), "{}", text(&out.stdout));
-    assert!(golden.exists());
+    assert!(dir.join(format!("{}.png", name)).exists());
     let out = uni(&["test", rel], &[]);
     assert!(out.status.success(), "{}", text(&out.stdout));
     // Another square: 64 pixels differ.
@@ -148,5 +220,5 @@ test "a square" {{
     let got = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(!out.status.success(), "{}", got);
     assert!(got.contains("64 pixels differ by more than 3 (at most 0 may)") && got.contains("the first at 4,4"), "{}", got);
-    assert!(dir.join("square.actual.png").exists());
+    assert!(dir.join(format!("{}.actual.png", name)).exists());
 }

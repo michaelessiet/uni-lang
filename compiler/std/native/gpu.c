@@ -1140,3 +1140,10 @@ const char *uni_gpu_msl(int32_t which) {
     (void)which;
     return NULL;
 }
+
+#if !defined(__APPLE__)
+/* The shaders compiled into a Metal library: on Apple's systems `uni build` writes these
+ * (compiler/src/metallib.rs); elsewhere there is none. */
+void *uni_gpu_metallib(void) { return NULL; }
+void uni_gpu_metallib_free(void *data) { (void)data; }
+#endif

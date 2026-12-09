@@ -1,10 +1,11 @@
 // ---- The Metal backend
 //
 // On Apple's systems `open` draws with Metal, through `std apple`: the same pipelines as
-// gpu.c's, from the same shaders, which build.py translated to the Metal Shading Language
-// (gpu_msl.h), compiled here the first time a pipeline needs them. Each operation of a frame
-// does what gpu.c does with it. Metal's clip space has y up, not down as Vulkan's: each
-// vertex shader flips it as it is loaded.
+// gpu.c's, from the same shaders, which build.py translated to the Metal Shading Language.
+// `uni build` compiles them into a Metal library held in the program (`uni_gpu_metallib`,
+// compiler/src/metallib.rs), which `open` loads; without Xcode's Metal toolchain, or with
+// `UNI_GPU_METALLIB=0`, each is compiled here from its source (gpu_msl.h) the first time a
+// pipeline needs it. Each operation of a frame does what gpu.c does with it.
 
 // The stages of build.py, in its order: a pipeline's vertex and fragment stages.
 const STAGE_NAMES: [str; 17] = ["quad_vert", "quad_frag", "shadow_vert", "shadow_frag", "underline_vert", "underline_frag", "mono_vert", "mono_frag", "poly_vert", "poly_frag", "path_vert", "path_frag", "rect_vert", "copy_frag", "blur_frag", "layer_frag", "backdrop_frag"]
@@ -36,6 +37,8 @@ struct Metal {
     device: apple.MTLDevice
     queue: apple.MTLCommandQueue
     functions: List<apple.MTLFunction?>
+    /// The shaders compiled by `uni build`, if the program holds them.
+    library: apple.MTLLibrary? = None
     pipelines: List<MetalPipelines> = []
     sampler: apple.MTLSamplerState
     atlases: List<apple.MTLTexture?> = [None, None]
@@ -47,6 +50,14 @@ struct Metal {
     fn function(mut self, stage: i64): Result<apple.MTLFunction> {
         if const f = self.functions[stage] {
             return f.copy()
+        }
+        if const lib = self.library {
+            unsafe {
+                if const f = lib.newFunctionWithName(apple.ns_string(STAGE_NAMES[stage])) {
+                    self.functions[stage] = f.copy()
+                    return f
+                }
+            }
         }
         var source: String = ""
         unsafe {
@@ -63,9 +74,6 @@ struct Metal {
                 bytes.push(p[i])
             }
             source = String.from_utf8_lossy(bytes)
-        }
-        if STAGE_NAMES[stage].ends_with("_vert") {
-            source = source.replace("    return out;", "    out.gl_Position.y = -out.gl_Position.y;\n    return out;")
         }
         unsafe {
             var err: *void = null
@@ -349,8 +357,27 @@ fn open_metal(): Result<Device> {
         var clear: [u8; 4] = [0, 0, 0, 0]
         dummy.replaceRegion_mipmapLevel_withBytes_bytesPerRow(apple.region(0, 0, 1, 1), 0, &clear[0] as *void, 4)
         const name = apple.text(device.name())
-        const m = shared mut Metal { device: device, queue: queue, functions: functions, sampler: sampler, dummy: dummy }
+        const library = metal_library(device)
+        const m = shared mut Metal { device: device, queue: queue, functions: functions, sampler: sampler, dummy: dummy, library: library }
         return Device { name: name, software: false, handle: shared Handle { ptr: null }, sent: shared mut [Sent {}, Sent {}], metal: m }
+    }
+}
+
+/// The Metal library `uni build` compiled the shaders into, or `None` when the program holds
+/// none, it does not load, or `UNI_GPU_METALLIB=0`.
+fn metal_library(device: apple.MTLDevice): apple.MTLLibrary? {
+    if (os.env("UNI_GPU_METALLIB") ?? "") == "0" {
+        return None
+    }
+    unsafe {
+        const data = uni_gpu_metallib()
+        if data == null {
+            return None
+        }
+        var err: *void = null
+        const lib = device.newLibraryWithData_error(data, &err)
+        uni_gpu_metallib_free(data)
+        return lib
     }
 }
 
