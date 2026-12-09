@@ -10,6 +10,9 @@ pub struct Painter {
     pub height: f64 = 0
     /// Device pixels to the logical one.
     pub scale: f64 = 1
+    /// Where the pointer is in the box, from its top left, while it is over the canvas and
+    /// nothing covers it there.
+    pub pointer: vector.Point? = None
     marks: List<Mark> = []
 
     /// A rectangle filled with `color`, its corners of `radius`.
@@ -84,6 +87,30 @@ pub struct Painter {
     pub fn text(mut self, text: str, x: f64, y: f64, color: Color = Muted, size: f64 = 11, weight: Weight = Regular, align: TextAlign = Start) {
         self.marks.push(Label(text.copy(), x, y, color, size, weight_value(Some(weight)), align))
     }
+
+    /// A panel of `lines` under `title` (when there is one) beside `x`, to its right or, where
+    /// it would not fit, to its left, its top at `y`: a chart's readout.
+    fn note(mut self, own title: String, own lines: List<NoteLine>, x: f64, y: f64) {
+        if lines.len > 0 {
+            self.marks.push(Note(title, lines, x, y))
+        }
+    }
+
+    /// The names of `lines` in a row from `x`, `y`, each after a swatch of its colour: a
+    /// chart's legend.
+    fn key(mut self, own lines: List<NoteLine>, x: f64, y: f64) {
+        if lines.len > 0 {
+            self.marks.push(Key(lines, x, y))
+        }
+    }
+}
+
+/// One line of a chart's readout or legend: a swatch of the series' colour, its name and its
+/// value.
+struct NoteLine {
+    color: Color = Accent
+    name: String = ""
+    value: String = ""
 }
 
 /// What a painter painted, from the top left of its box.
@@ -92,6 +119,9 @@ enum Mark {
     /// `flat`: drawn translucent as it is, without a layer (`Fill`, not `Path`).
     Shape(mesh: vector.Mesh, color: Color, opacity: f64, flat: bool)
     Label(text: String, x: f64, y: f64, color: Color, size: f64, weight: i64, align: TextAlign)
+    /// Laid out when painted, since they are sized to their text.
+    Note(title: String, lines: List<NoteLine>, x: f64, y: f64)
+    Key(lines: List<NoteLine>, x: f64, y: f64)
 }
 
 /// A path through `points`, x and y of each in turn; closed, a shape.
@@ -121,6 +151,11 @@ fn paint_canvas(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
         return
     }
     var p = Painter { width: w, height: h, scale: rt.texts.scale }
+    const px = rt.pointer_x - x
+    const py = rt.pointer_y - y
+    if px >= 0 && px < w && py >= 0 && py < h && (rt.hover.len == 0 || under(n.path, rt.hover)) {
+        p.pointer = Some(vector.Point { x: px, y: py })
+    }
     f(mut p)
     if p.marks.len == 0 {
         return
@@ -146,9 +181,78 @@ fn paint_canvas(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
                 }
                 paint_text(mut rt, n, l, snap(x + left), snap(y + ly), None, resolve(t, color), mut scene)
             }
+            Note(title, lines, nx, ny) => paint_note(mut rt, n, title, lines, x, y, w, h, nx, ny, mut scene)
+            Key(lines, kx, ky) => paint_key(mut rt, n, lines, x + kx, y + ky, mut scene)
         }
     }
     scene.commands.push(EndLayer)
+}
+
+/// The size of the text of readouts, legends and axes.
+const CHART_TEXT: f64 = 11
+/// The height of a line of it.
+const CHART_LINE: f64 = 16
+
+/// A readout of `lines` under `title` in the box at `x`, `y` of `w` by `h`, beside `nx` and
+/// from `ny` in it: on each line a swatch, the name, and the value aligned to the right of a
+/// column of its own.
+fn paint_note(mut rt: Runtime, n: Node, title: str, lines: [NoteLine], x: f64, y: f64, w: f64, h: f64, nx: f64, ny: f64, mut scene: Scene) {
+    const t = rt.theme.copy()
+    const pad = 6.0
+    const swatch = 8.0
+    const head = rt.texts.line(title, CHART_TEXT, 600)
+    const heads = if title.len > 0 { 1 } else { 0 }
+    var names: List<shared text.Layout> = []
+    var values: List<shared text.Layout> = []
+    var name_w = 0.0
+    var value_w = 0.0
+    for line in lines {
+        const nl = rt.texts.line(line.name, CHART_TEXT, 400)
+        const vl = rt.texts.line(line.value, CHART_TEXT, 600)
+        name_w = math.max(name_w, nl.width)
+        value_w = math.max(value_w, vl.width)
+        names.push(nl)
+        values.push(vl)
+    }
+    const named = name_w > 0
+    const pw = math.ceil(math.max(pad + swatch + 5 + (if named { name_w + 10 } else { 0.0 }) + value_w + pad, head.width + 2 * pad))
+    const ph = (lines.len + heads) as f64 * CHART_LINE + pad
+    // To the right of the crosshair, or to its left where it would not fit; inside the box.
+    var left = nx + 8
+    if left + pw > w {
+        left = nx - 8 - pw
+    }
+    left = math.max(0.0, left)
+    const top = math.max(0.0, math.min(ny, h - ph))
+    const at = Rect { x: snap(x + left), y: snap(y + top), width: pw, height: ph }
+    scene.commands.push(Quad(at, t.popover, t.border, 1, 6))
+    if heads > 0 {
+        paint_text(mut rt, n, head, at.x + pad, snap(at.y + pad / 2 + (CHART_LINE - head.height) / 2), None, resolve(t, Foreground), mut scene)
+    }
+    for i, line in lines {
+        const ly = at.y + pad / 2 + (i + heads) as f64 * CHART_LINE
+        const mid = ly + CHART_LINE / 2
+        scene.commands.push(Quad(Rect { x: at.x + pad, y: snap(mid - swatch / 2), width: swatch, height: swatch }, resolve(t, line.color), None, 0, 2))
+        const text_y = snap(mid - names[i].height / 2)
+        if named {
+            paint_text(mut rt, n, names[i], at.x + pad + swatch + 5, text_y, None, resolve(t, Muted), mut scene)
+        }
+        paint_text(mut rt, n, values[i], snap(at.x + pw - pad - values[i].width), text_y, None, resolve(t, Foreground), mut scene)
+    }
+}
+
+/// A legend of `lines` in a row from `x`, `y`: a swatch and each name.
+fn paint_key(mut rt: Runtime, n: Node, lines: [NoteLine], x: f64, y: f64, mut scene: Scene) {
+    const t = rt.theme.copy()
+    const swatch = 8.0
+    var at = x
+    for line in lines {
+        const l = rt.texts.line(line.name, CHART_TEXT, 400)
+        const mid = y + CHART_LINE / 2
+        scene.commands.push(Quad(Rect { x: snap(at), y: snap(mid - swatch / 2), width: swatch, height: swatch }, resolve(t, line.color), None, 0, 2))
+        paint_text(mut rt, n, l, snap(at + swatch + 5), snap(mid - l.height / 2), None, resolve(t, Muted), mut scene)
+        at += swatch + 5 + l.width + 14
+    }
 }
 
 // ---- Charts.
@@ -165,6 +269,8 @@ pub struct Series {
     pub fill: bool = true
     /// How wide its line is.
     pub width: f64 = 1.5
+    /// What it is, as the legend and the readout name it.
+    pub name: String = ""
 }
 
 /// What a chart is given besides its series.
@@ -175,12 +281,19 @@ struct ChartSpec {
     style: ChartStyle = Lines
     stacked: bool = false
     grid: i64 = 3
+    /// How a value is written on the axis and in the readout.
+    format: fn(f64): String = (v) => chart_value(v)
+    y_labels: bool = false
+    x_labels: List<String> = []
+    legend: bool = false
+    readout: bool = false
 }
 
 /// How faint the area under a line is.
 const CHART_FILL: f64 = 0.16
 
-/// A chart of `series` on `p`'s box.
+/// A chart of `series` on `p`'s box: the legend at the top, the labels of the x axis at the
+/// bottom, and the plot between them.
 fn paint_chart(mut p: Painter, series: [Series], spec: ChartSpec) {
     var slots = spec.capacity
     if slots <= 0 {
@@ -191,19 +304,26 @@ fn paint_chart(mut p: Painter, series: [Series], spec: ChartSpec) {
         }
     }
     const w = p.width
-    const h = p.height
-    // The lines across, evenly between the top and the bottom.
-    if spec.grid > 0 {
-        for k in 1..spec.grid + 1 {
-            const gy = math.round(h * k as f64 / (spec.grid + 1) as f64)
-            p.rect(0, gy, w, 1, Border, opacity: 0.6)
+    var oy = 0.0
+    if spec.legend {
+        var keys: List<NoteLine> = []
+        for s in series {
+            if s.name.len > 0 {
+                keys.push(NoteLine { color: s.color, name: s.name.copy() })
+            }
+        }
+        if keys.len > 0 {
+            p.key(keys, 0, 0)
+            oy = CHART_LINE + 4
         }
     }
-    if slots <= 0 {
+    const bottom = if spec.x_labels.len > 0 { p.height - CHART_LINE } else { p.height }
+    const h = bottom - oy
+    if h <= 0 {
         return
     }
-    // The value at the top: given, or the largest (of the totals, stacked).
-    var bases = List<f64>.filled(0, slots)
+    // The value at the top: given, or the largest (of the totals, stacked); with labels on its
+    // axis, the round number above that.
     var top = spec.min
     if const m = spec.max {
         top = m
@@ -230,7 +350,58 @@ fn paint_chart(mut p: Painter, series: [Series], spec: ChartSpec) {
     if top <= spec.min {
         top = spec.min + 1
     }
-    // Lines are kept inside the box by half their width.
+    if spec.y_labels && spec.max == None {
+        top = round_top(spec.min, top, spec.grid)
+    }
+    const span = top - spec.min
+    // The lines across, evenly between the top and the bottom.
+    var ticks: List<f64> = []
+    if spec.grid > 0 {
+        for k in 1..spec.grid + 1 {
+            const gy = oy + math.round(h * k as f64 / (spec.grid + 1) as f64)
+            p.rect(0, gy, w, 1, Border, opacity: 0.6)
+            ticks.push(gy)
+        }
+    }
+    if slots <= 0 {
+        return
+    }
+    const hovered = paint_series(mut p, series, spec, slots, top, oy, h)
+    // The labels go over the series: the values just above the lines they mark (the top one
+    // alone, without a grid), and the x axis's spread evenly under the plot.
+    if spec.y_labels {
+        if ticks.len == 0 {
+            p.text(spec.format(top), 2, oy, size: CHART_TEXT)
+        }
+        for k, gy in ticks {
+            const v = top - span * (k + 1) as f64 / (spec.grid + 1) as f64
+            p.text(spec.format(v), 2, math.max(oy, gy - CHART_LINE + 1), size: CHART_TEXT)
+        }
+    }
+    const n = spec.x_labels.len
+    for i, label in spec.x_labels {
+        const at = if n == 1 { w / 2 } else { w * i as f64 / (n - 1) as f64 }
+        const align: TextAlign = if n == 1 { Center } else if i == 0 { Start } else if i == n - 1 { End } else { Center }
+        p.text(label, at, bottom + 2, size: CHART_TEXT, align: align)
+    }
+    if const r = hovered {
+        p.note(r.title.copy(), r.lines.copy(), r.x, oy + 4)
+    }
+}
+
+/// What the readout shows of the slot under the pointer, and where.
+struct Readout {
+    title: String = ""
+    lines: List<NoteLine> = []
+    x: f64 = 0
+}
+
+/// The series of a chart in the plot `h` high from `oy`, and, under the pointer, a line down
+/// through the nearest slot with a dot where each line crosses it. Gives what the readout of
+/// that slot shows.
+fn paint_series(mut p: Painter, series: [Series], spec: ChartSpec, slots: i64, top: f64, oy: f64, h: f64): Readout? {
+    const w = p.width
+    // Lines are kept inside the plot by half their width.
     var inset = 0.0
     if spec.style == Lines {
         for s in series {
@@ -240,6 +411,22 @@ fn paint_chart(mut p: Painter, series: [Series], spec: ChartSpec) {
     const span = top - spec.min
     const usable = h - 2 * inset
     const bar = w / slots as f64
+    // The slot under the pointer: the nearest point of a line, or the bar it is over.
+    var hovered = -1
+    if spec.readout {
+        if const at = p.pointer {
+            if at.y >= oy && at.y < oy + h {
+                const k = match spec.style {
+                    Bars => math.floor(at.x / bar) as i64
+                    Lines => if slots == 1 { 0 } else { math.round(at.x * (slots - 1) as f64 / w) as i64 }
+                }
+                hovered = if k < 0 { 0 } else if k >= slots { slots - 1 } else { k }
+            }
+        }
+    }
+    var bases = List<f64>.filled(0, slots)
+    var lines: List<NoteLine> = []
+    var dots: List<f64> = []
     for s in series {
         const offset = slots - s.values.len
         var line: List<f64> = []
@@ -250,8 +437,8 @@ fn paint_chart(mut p: Painter, series: [Series], spec: ChartSpec) {
                 continue
             }
             const base = if spec.stacked { bases[slot] } else { 0.0 }
-            const y0 = chart_y(base + spec.min, spec.min, span, h, inset, usable)
-            const y1 = chart_y(base + v, spec.min, span, h, inset, usable)
+            const y0 = oy + chart_y(base + spec.min, spec.min, span, h, inset, usable)
+            const y1 = oy + chart_y(base + v, spec.min, span, h, inset, usable)
             match spec.style {
                 Bars => {
                     const gap = if bar >= 4 { 1.0 } else { 0.0 }
@@ -264,6 +451,10 @@ fn paint_chart(mut p: Painter, series: [Series], spec: ChartSpec) {
                     under.push(x)
                     under.push(y0)
                 }
+            }
+            if slot == hovered {
+                lines.push(NoteLine { color: s.color, name: s.name.copy(), value: spec.format(v) })
+                dots.push(y1)
             }
             if spec.stacked {
                 bases[slot] += v - spec.min
@@ -285,10 +476,73 @@ fn paint_chart(mut p: Painter, series: [Series], spec: ChartSpec) {
             p.stroke(path_through(line, false), s.color, width: s.width, join: Bevel, cap: Butt)
         }
     }
+    if lines.len == 0 {
+        return None
+    }
+    const cx = match spec.style {
+        Bars => (hovered as f64 + 0.5) * bar
+        Lines => if slots == 1 { w } else { hovered as f64 * w / (slots - 1) as f64 }
+    }
+    // Kept inside the box, at the last slot of a line too.
+    p.rect(math.min(math.round(cx - 0.5), w - 1), oy, 1, h, Foreground, opacity: 0.25)
+    if spec.style == Lines {
+        for i, y in dots {
+            p.circle(cx, y, 3.5, Surface)
+            p.circle(cx, y, 2.5, lines[i].color)
+        }
+    }
+    // With a label of the x axis for each slot, the readout is headed by the slot's.
+    const title = if spec.x_labels.len == slots { spec.x_labels[hovered].copy() } else { "" }
+    return Some(Readout { title: title, lines: lines, x: cx })
 }
 
-/// Where a value goes down a chart's box, kept inside it.
+/// Where a value goes down a chart's plot, kept inside it.
 fn chart_y(v: f64, min: f64, span: f64, h: f64, inset: f64, usable: f64): f64 {
     const k = math.max(0.0, math.min(1.0, (v - min) / span))
     return h - inset - k * usable
+}
+
+/// The top of a chart whose axis is labelled: at or above `top`, so that the `grid` lines
+/// mark round numbers (1, 2, 2.5 or 5 times a power of ten apart).
+fn round_top(min: f64, top: f64, grid: i64): f64 {
+    const steps = if grid > 0 { (grid + 1) as f64 } else { 1.0 }
+    const raw = (top - min) / steps
+    const unit = math.pow(10, math.floor(math.ln(raw) / math.ln(10)))
+    const f = raw / unit
+    const step = if f <= 1.000001 { 1.0 } else if f <= 2 { 2.0 } else if f <= 2.5 { 2.5 } else if f <= 5 { 5.0 } else { 10.0 }
+    return min + step * unit * steps
+}
+
+/// A value as a chart's axis and readout write it unless given another way: to about three
+/// figures, with thousands, millions and billions as `k`, `M` and `B`.
+pub fn chart_value(v: f64): String {
+    const a = math.abs(v)
+    if a >= 1e9 {
+        return "{figures(v / 1e9)}B"
+    }
+    if a >= 1e6 {
+        return "{figures(v / 1e6)}M"
+    }
+    if a >= 1e3 {
+        return "{figures(v / 1e3)}k"
+    }
+    return figures(v)
+}
+
+/// `v` to about three figures, without zeros at the end of its decimals.
+fn figures(v: f64): String {
+    const a = math.abs(v)
+    const s = if a >= 100 { "{v:.0}" } else if a >= 10 { "{v:.1}" } else { "{v:.2}" }
+    if s.find(".") == None {
+        return s
+    }
+    var end = s.len
+    while s[end - 1] == 48 {
+        end -= 1
+    }
+    if s[end - 1] == 46 {
+        end -= 1
+    }
+    const kept = s[0..end]
+    return if kept == "-0" { "0" } else { kept.copy() }
 }

@@ -1,0 +1,213 @@
+0.0 -> 0
+0.25 -> 0.25
+2.0 -> 2
+12.5 -> 12.5
+100.0 -> 100
+999.0 -> 999
+1500.0 -> 1.5k
+25000.0 -> 25k
+3200000.0 -> 3.2M
+7100000000.0 -> 7.1B
+-0.001 -> 0
+-42.0 -> -42
+quad 0 0 360 300 fill=#ffffffff
+layer clip=8 8 300 120
+quad 8 12 8 8 fill=#366ffbff radius=2
+text 21 8 28 16 #6e6e73ff size=11 "Input"
+quad 63 12 8 8 fill=#30a46cff radius=2
+text 76 8 37 16 #6e6e73ff size=11 "Output"
+quad 8 49 300 1 fill=#d2d2d799
+quad 8 70 300 1 fill=#d2d2d799
+quad 8 91 300 1 fill=#d2d2d799
+fill 8 36 301 76 #366ffb29 triangles=36
+path 7 35 302 67 #366ffbff triangles=40
+fill 8 86 301 26 #30a46c29 triangles=36
+path 7 85 301 24 #30a46cff triangles=34
+text 10 34 19 16 #6e6e73ff size=11 "750"
+text 10 55 19 16 #6e6e73ff size=11 "500"
+text 10 76 19 16 #6e6e73ff size=11 "250"
+text 8 114 23 16 #6e6e73ff size=11 "Mon"
+text 74 114 19 16 #6e6e73ff size=11 "Tue"
+text 147 114 23 16 #6e6e73ff size=11 "Wed"
+text 223 114 20 16 #6e6e73ff size=11 "Thu"
+text 295 114 13 16 #6e6e73ff size=11 "Fri"
+end layer
+layer clip=8 136 200 60
+quad 9 181 49 15 fill=#f5a524ff
+quad 59 190 49 6 fill=#f5a524ff
+quad 109 172 49 24 fill=#f5a524ff
+quad 159 151 49 45 fill=#f5a524ff
+text 10 136 28 16 #6e6e73ff size=11 "$5.00"
+end layer
+layer clip=8 204 100 30
+fill 8 204 101 30 #366ffb29 triangles=15
+path 7 203 101 21 #366ffbff triangles=22
+end layer
+
+quad 0 0 360 300 fill=#ffffffff
+layer clip=8 8 300 120
+quad 8 12 8 8 fill=#366ffbff radius=2
+text 21 8 28 16 #6e6e73ff size=11 "Input"
+quad 63 12 8 8 fill=#30a46cff radius=2
+text 76 8 37 16 #6e6e73ff size=11 "Output"
+quad 8 49 300 1 fill=#d2d2d799
+quad 8 70 300 1 fill=#d2d2d799
+quad 8 91 300 1 fill=#d2d2d799
+fill 8 36 301 76 #366ffb29 triangles=36
+path 7 35 302 67 #366ffbff triangles=40
+fill 8 86 301 26 #30a46c29 triangles=36
+path 7 85 301 24 #30a46cff triangles=34
+quad 158 28 1 84 fill=#1d1d1f40
+path 154 84 8 8 #f5f5f7ff triangles=34
+path 155 85 6 6 #366ffbff triangles=22
+path 154 101 8 8 #f5f5f7ff triangles=34
+path 155 102 6 6 #30a46cff triangles=22
+text 10 34 19 16 #6e6e73ff size=11 "750"
+text 10 55 19 16 #6e6e73ff size=11 "500"
+text 10 76 19 16 #6e6e73ff size=11 "250"
+text 8 114 23 16 #6e6e73ff size=11 "Mon"
+text 74 114 19 16 #6e6e73ff size=11 "Tue"
+text 147 114 23 16 #6e6e73ff size=11 "Wed"
+text 223 114 20 16 #6e6e73ff size=11 "Thu"
+text 295 114 13 16 #6e6e73ff size=11 "Fri"
+quad 166 32 91 54 fill=#ffffffeb border=#d2d2d7ff/1 radius=6
+text 172 35 24 16 #1d1d1fff size=11 "Wed"
+quad 172 55 8 8 fill=#366ffbff radius=2
+text 185 51 28 16 #6e6e73ff size=11 "Input"
+text 232 51 19 16 #1d1d1fff size=11 "280"
+quad 172 71 8 8 fill=#30a46cff radius=2
+text 185 67 37 16 #6e6e73ff size=11 "Output"
+text 238 67 13 16 #1d1d1fff size=11 "75"
+end layer
+layer clip=8 136 200 60
+quad 9 181 49 15 fill=#f5a524ff
+quad 59 190 49 6 fill=#f5a524ff
+quad 109 172 49 24 fill=#f5a524ff
+quad 159 151 49 45 fill=#f5a524ff
+text 10 136 28 16 #6e6e73ff size=11 "$5.00"
+end layer
+layer clip=8 204 100 30
+fill 8 204 101 30 #366ffb29 triangles=15
+path 7 203 101 21 #366ffbff triangles=22
+end layer
+
+quad 0 0 360 300 fill=#ffffffff
+layer clip=8 8 300 120
+quad 8 12 8 8 fill=#366ffbff radius=2
+text 21 8 28 16 #6e6e73ff size=11 "Input"
+quad 63 12 8 8 fill=#30a46cff radius=2
+text 76 8 37 16 #6e6e73ff size=11 "Output"
+quad 8 49 300 1 fill=#d2d2d799
+quad 8 70 300 1 fill=#d2d2d799
+quad 8 91 300 1 fill=#d2d2d799
+fill 8 36 301 76 #366ffb29 triangles=36
+path 7 35 302 67 #366ffbff triangles=40
+fill 8 86 301 26 #30a46c29 triangles=36
+path 7 85 301 24 #30a46cff triangles=34
+quad 307 28 1 84 fill=#1d1d1f40
+path 304 61 8 8 #f5f5f7ff triangles=34
+path 305 62 6 6 #366ffbff triangles=22
+path 304 90 8 8 #f5f5f7ff triangles=34
+path 305 91 6 6 #30a46cff triangles=22
+text 10 34 19 16 #6e6e73ff size=11 "750"
+text 10 55 19 16 #6e6e73ff size=11 "500"
+text 10 76 19 16 #6e6e73ff size=11 "250"
+text 8 114 23 16 #6e6e73ff size=11 "Mon"
+text 74 114 19 16 #6e6e73ff size=11 "Tue"
+text 147 114 23 16 #6e6e73ff size=11 "Wed"
+text 223 114 20 16 #6e6e73ff size=11 "Thu"
+text 295 114 13 16 #6e6e73ff size=11 "Fri"
+quad 209 32 91 54 fill=#ffffffeb border=#d2d2d7ff/1 radius=6
+text 215 35 14 16 #1d1d1fff size=11 "Fri"
+quad 215 55 8 8 fill=#366ffbff radius=2
+text 228 51 28 16 #6e6e73ff size=11 "Input"
+text 275 51 19 16 #1d1d1fff size=11 "560"
+quad 215 71 8 8 fill=#30a46cff radius=2
+text 228 67 37 16 #6e6e73ff size=11 "Output"
+text 275 67 19 16 #1d1d1fff size=11 "210"
+end layer
+layer clip=8 136 200 60
+quad 9 181 49 15 fill=#f5a524ff
+quad 59 190 49 6 fill=#f5a524ff
+quad 109 172 49 24 fill=#f5a524ff
+quad 159 151 49 45 fill=#f5a524ff
+text 10 136 28 16 #6e6e73ff size=11 "$5.00"
+end layer
+layer clip=8 204 100 30
+fill 8 204 101 30 #366ffb29 triangles=15
+path 7 203 101 21 #366ffbff triangles=22
+end layer
+
+quad 0 0 360 300 fill=#ffffffff
+layer clip=8 8 300 120
+quad 8 12 8 8 fill=#366ffbff radius=2
+text 21 8 28 16 #6e6e73ff size=11 "Input"
+quad 63 12 8 8 fill=#30a46cff radius=2
+text 76 8 37 16 #6e6e73ff size=11 "Output"
+quad 8 49 300 1 fill=#d2d2d799
+quad 8 70 300 1 fill=#d2d2d799
+quad 8 91 300 1 fill=#d2d2d799
+fill 8 36 301 76 #366ffb29 triangles=36
+path 7 35 302 67 #366ffbff triangles=40
+fill 8 86 301 26 #30a46c29 triangles=36
+path 7 85 301 24 #30a46cff triangles=34
+text 10 34 19 16 #6e6e73ff size=11 "750"
+text 10 55 19 16 #6e6e73ff size=11 "500"
+text 10 76 19 16 #6e6e73ff size=11 "250"
+text 8 114 23 16 #6e6e73ff size=11 "Mon"
+text 74 114 19 16 #6e6e73ff size=11 "Tue"
+text 147 114 23 16 #6e6e73ff size=11 "Wed"
+text 223 114 20 16 #6e6e73ff size=11 "Thu"
+text 295 114 13 16 #6e6e73ff size=11 "Fri"
+end layer
+layer clip=8 136 200 60
+quad 9 181 49 15 fill=#f5a524ff
+quad 59 190 49 6 fill=#f5a524ff
+quad 109 172 49 24 fill=#f5a524ff
+quad 159 151 49 45 fill=#f5a524ff
+quad 133 136 1 60 fill=#1d1d1f40
+text 10 136 28 16 #6e6e73ff size=11 "$5.00"
+quad 38 140 87 22 fill=#ffffffeb border=#d2d2d7ff/1 radius=6
+quad 44 147 8 8 fill=#f5a524ff radius=2
+text 57 143 23 16 #6e6e73ff size=11 "Cost"
+text 91 143 28 16 #1d1d1fff size=11 "$2.00"
+end layer
+layer clip=8 204 100 30
+fill 8 204 101 30 #366ffb29 triangles=15
+path 7 203 101 21 #366ffbff triangles=22
+end layer
+
+quad 0 0 360 300 fill=#ffffffff
+layer clip=8 8 300 120
+quad 8 12 8 8 fill=#366ffbff radius=2
+text 21 8 28 16 #6e6e73ff size=11 "Input"
+quad 63 12 8 8 fill=#30a46cff radius=2
+text 76 8 37 16 #6e6e73ff size=11 "Output"
+quad 8 49 300 1 fill=#d2d2d799
+quad 8 70 300 1 fill=#d2d2d799
+quad 8 91 300 1 fill=#d2d2d799
+fill 8 36 301 76 #366ffb29 triangles=36
+path 7 35 302 67 #366ffbff triangles=40
+fill 8 86 301 26 #30a46c29 triangles=36
+path 7 85 301 24 #30a46cff triangles=34
+text 10 34 19 16 #6e6e73ff size=11 "750"
+text 10 55 19 16 #6e6e73ff size=11 "500"
+text 10 76 19 16 #6e6e73ff size=11 "250"
+text 8 114 23 16 #6e6e73ff size=11 "Mon"
+text 74 114 19 16 #6e6e73ff size=11 "Tue"
+text 147 114 23 16 #6e6e73ff size=11 "Wed"
+text 223 114 20 16 #6e6e73ff size=11 "Thu"
+text 295 114 13 16 #6e6e73ff size=11 "Fri"
+end layer
+layer clip=8 136 200 60
+quad 9 181 49 15 fill=#f5a524ff
+quad 59 190 49 6 fill=#f5a524ff
+quad 109 172 49 24 fill=#f5a524ff
+quad 159 151 49 45 fill=#f5a524ff
+text 10 136 28 16 #6e6e73ff size=11 "$5.00"
+end layer
+layer clip=8 204 100 30
+fill 8 204 101 30 #366ffb29 triangles=15
+path 7 203 101 21 #366ffbff triangles=22
+end layer
+

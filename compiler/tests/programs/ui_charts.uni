@@ -1,0 +1,40 @@
+// ui: charts as instruments. Values on the y axis at the grid lines, the top rounded up to a
+// round number when not given; labels spread under the x axis; a legend of the named series;
+// and, while the pointer is over a chart, a line down through the nearest values with a dot on
+// each line and a readout of each series' value, headed by the slot's x label when there is one
+// for each value, to the right of the line or, near the right edge, to its left. `format`
+// writes the values, and `chart_value` is how they are written otherwise.
+@experimental import ui
+@experimental import ui.testing
+
+struct Usage implements ui.Component {
+    fn view(self): ui.View<Usage> {
+        return Window("Usage", width: 360, height: 300) {
+            Column(gap: 8, padding: 8) {
+                Chart([ui.Series { values: [120.0, 340, 280, 910, 560], name: "Input" }, ui.Series { values: [40.0, 90, 75, 300, 210], color: Success, name: "Output" }], label: "Tokens, the last five days", y_labels: true, x_labels: ["Mon", "Tue", "Wed", "Thu", "Fri"], legend: true, width: 300, height: 120)
+                Chart([ui.Series { values: [1.25, 0.5, 2, 3.75], color: Warning, name: "Cost" }], label: "Cost a day", style: Bars, grid: 0, y_labels: true, format: (v) => "${v:.2}", width: 200, height: 60)
+                Chart([ui.Series { values: [10.0, 20, 30] }], label: "Quiet", readout: false, grid: 0, width: 100, height: 30)
+            }
+        }
+    }
+}
+
+fn main() {
+    for v in [0.0, 0.25, 2, 12.5, 100, 999, 1500, 25000, 3200000, 7100000000, -0.001, -42] {
+        print("{v} -> {ui.chart_value(v)}")
+    }
+    var app = ui.testing.start(Usage {})
+    print(app.scene())
+    // Over the first chart: the middle day, Wednesday.
+    app.hover(label: "Tokens, the last five days")
+    print(app.scene())
+    // Near its right edge: Friday, the readout to the left of the line.
+    app.move_pointer(300, 80)
+    print(app.scene())
+    // Over the bars, with the values written by `format`.
+    app.hover(label: "Cost a day")
+    print(app.scene())
+    // A chart without a readout draws nothing more.
+    app.hover(label: "Quiet")
+    print(app.scene())
+}
