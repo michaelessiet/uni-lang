@@ -54,6 +54,12 @@ whole `view` and scene are rebuilt) has not been measured.
 - `UNI_UI_STATS=1`: per second, frames drawn and why (animation, input, effect result, resize),
   view and layout time, scene size, and GPU passes. Done (`docs/std/ui.md`, "On macOS").
 - Then measure the hover bursts on a long list, before Vitre's transcript view is ported.
+  Done (`bench/ui/hover.uni`): the pointer moved down a list of 5,000 rows a point at a time,
+  360 events at about 120 a second, drew a frame for every event, 360 for the 12 rows it
+  crossed. Each was cheap (a build of 0.15 ms, painting 0.07 ms, drawing 0.4 ms, 141 commands,
+  one GPU pass), but each was a Metal submission, which keeps the driver's 180 MB above held.
+  A move now draws only when it changes what a frame shows (the element under the pointer, a
+  drag, a menu's highlight, a tooltip): 12 frames for the same 360 events.
 
 ### Charts are pictures, not instruments
 
@@ -188,7 +194,8 @@ What this found:
 1. Done: `cargo test` on macOS skipping `tests/objc` unless asked, `cross_build_for_aarch64`
    skipping on arm64 hosts, lowercase C struct literals, `uni --version` with the commit, and
    `uni build -o` making its folder (#26); a tolerance of 3 for goldens across architectures.
-2. Measure hover bursts and per-frame cost on a long list, with `UNI_UI_STATS=1`.
+2. Done: hover bursts measured on a long list with `UNI_UI_STATS=1`; a move draws only when
+   it changes what a frame shows.
 3. Done: `uni build --app` (slice 5) with the case and directory fixes above, default
    arguments and an icon; then `--sign`, `--dmg` and `--notarize`.
 4. Done: glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` and the other shortcut keys in the bundled font.

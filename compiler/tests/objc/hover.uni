@@ -1,0 +1,106 @@
+// The pointer moving over rows (docs/std/ui.md, "On macOS"): a move that changes nothing a
+// frame shows, within a row, draws nothing; a move onto another row draws one frame, for its
+// hover. Moves are posted as AppKit events and frames counted by the window delegate's
+// `_uniFramesDrawn`.
+@experimental import ui
+@experimental import apple
+import time
+
+const ROW: f64 = 40
+
+struct Hover implements ui.Component {
+    step: i64 = 0
+
+    fn view(self): ui.View<Hover> {
+        return Window("Hover", width: 360, height: 300) {
+            Column(grow: 1) {
+                for i in 0..6 {
+                    Pressable(on_click: (mut me) => {}, height: ROW, key: i) {
+                        Text("Row {i}")
+                    }
+                }
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, said: String) => me.next(said))
+            }
+        }
+    }
+
+    fn next(mut self, said: String) {
+        if said.len > 0 {
+            print(said)
+        }
+        self.step += 1
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+fn height(): f64 {
+    unsafe {
+        const v = __objc<*void>(c"send:contentView", window())
+        const b = __objc<apple.CGRect>(c"send:bounds", v)
+        return b.size.height
+    }
+}
+
+fn frames(): i64 {
+    unsafe {
+        return __objc<i64>(c"send:_uniFramesDrawn", __objc<*void>(c"send:delegate", window()))
+    }
+}
+
+/// NSEventTypeMouseMoved at `x`, `y` from the content's top left.
+fn move_to(x: f64, y: f64) {
+    unsafe {
+        const w = window()
+        const n = __objc<i64>(c"send:windowNumber", w)
+        const cls = __objc<*void>(c"class:NSEvent@AppKit")
+        const e = __objc<*void>(c"send:mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:", cls, 5 as u64, apple.CGPoint { x: x, y: height() - y }, 0 as u64, 0.0, n, null, 0 as i64, 0 as i64, 0.0 as f32)
+        __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+    }
+}
+
+/// Moves to each of `ys` in turn, then waits for the frames; the frames drawn meanwhile.
+async fn moves(ys: List<f64>): i64 {
+    const before = frames()
+    for y in ys {
+        move_to(100, y)
+        await time.sleep(10)
+    }
+    await time.sleep(300)
+    return frames() - before
+}
+
+async fn drive(step: i64): String {
+    match step {
+        0 => {
+            await time.sleep(1500)
+            // Onto the first row, so the moves below start from a row already hovered.
+            const onto = await moves([10.0])
+            return "onto a row, frames: {onto > 0}"
+        },
+        1 => {
+            const within = await moves([12.0, 16.0, 20.0, 24.0, 28.0, 32.0])
+            return "six moves within the row, frames: {within}"
+        },
+        2 => {
+            const across = await moves([ROW + 10, 2 * ROW + 10])
+            return "two rows crossed, frames: {across > 0}"
+        },
+        _ => {
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+            return "closed"
+        },
+    }
+}
+
+fn main() {
+    ui.run(Hover {})
+}

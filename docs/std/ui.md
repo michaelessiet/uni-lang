@@ -506,7 +506,11 @@ sees the caret's line, counted from the start of the buffer, and composes, under
 reconverts there as in a field. In a terminal it sees the composition alone, with its
 candidate window at the caret. The clipboard
 is `NSPasteboard`'s. The program's loop waits for
-AppKit's events, and for the tasks effects started, and draws a frame when something changed;
+AppKit's events, and for the tasks effects started, and draws a frame when something changed.
+A move of the pointer changes something when it is over another element than before, drags or
+slides, or moves a menu's highlight or a tooltip; one within a row or over empty space draws
+nothing ([`bench/ui/hover.uni`](../../bench/ui/hover.uni): 360 moves down a list of 5,000 rows
+draw 12 frames, one for each row crossed).
 while something moves, it draws one at each refresh of the screen the window is on, 60 or 120
 times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
 A window that cannot be seen, covered, minimised or on another space, is not drawn, and its

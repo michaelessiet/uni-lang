@@ -3191,6 +3191,19 @@ struct Runtime {
         return hit_in(self.tree, x, y) ?? ""
     }
 
+    /// `pointer_move`, and whether a frame would show it: the element under the pointer, a
+    /// drag or a slide, a menu's highlight or a tooltip changed, or a component was made dirty.
+    /// A window draws nothing for a move that changes none of these, such as one within a row.
+    fn pointer_moved(mut self, x: f64, y: f64): bool {
+        const hover = self.hover.copy()
+        const tip = self.tip.path.copy()
+        const shown = self.tip.shown
+        const menus = menu_marks(self)
+        const dirty = self.dirty.len
+        self.pointer_move(x, y)
+        return self.dragging.len > 0 || self.sliding.len > 0 || self.hover != hover || self.tip.path != tip || self.tip.shown != shown || menu_marks(self) != menus || self.dirty.len != dirty
+    }
+
     fn pointer_move(mut self, x: f64, y: f64) {
         self.pointer_x = x
         self.pointer_y = y

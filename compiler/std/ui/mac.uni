@@ -641,12 +641,16 @@ objc class UniView: apple.NSView, NSTextInputClient {
         show_cursor(self.host)
     }
 
+    /// A move that changes nothing a frame shows (within a row, over empty space) draws nothing.
     fn moved(self, event: apple.NSEvent) {
+        var shows = false
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
-            self.host.rt.pointer_move(p.x, p.y)
+            shows = self.host.rt.pointer_moved(p.x, p.y)
         }
-        changed(self.host)
+        if shows {
+            changed(self.host)
+        }
     }
 }
 
