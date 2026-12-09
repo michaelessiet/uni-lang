@@ -147,6 +147,6 @@ test "a square" {{
     let out = uni(&["test", rel], &[]);
     let got = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(!out.status.success(), "{}", got);
-    assert!(got.contains("64 pixels differ by more than 2 (at most 0 may)") && got.contains("the first at 4,4"), "{}", got);
+    assert!(got.contains("64 pixels differ by more than 3 (at most 0 may)") && got.contains("the first at 4,4"), "{}", got);
     assert!(dir.join("square.actual.png").exists());
 }
