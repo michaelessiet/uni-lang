@@ -1,0 +1,7 @@
+error[E0110]: `registry_value` is declared only for windows
+  --> compiler/tests/errors/target_for_other_system.uni:8:11
+   |
+ 3 | fn registry_value(key: String): String {
+   |    -------------- declared here; add one for the other systems, or one with `@target(else)`
+ 8 |     print(registry_value("HKCU"))
+   |           ^^^^^^^^^^^^^^ used here

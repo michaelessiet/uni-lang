@@ -101,6 +101,13 @@ refuses `_` and Android refuses `-`.
 
 ## 4. Choosing code per target
 
+*Built* ([decision 0024](../decisions/0024-target.md); SPEC.md section 12.2), with these
+differences from what follows: `@target` goes on top-level declarations and imports, not on
+blocks; a name need not be declared for every system, and using one that is missing on the
+system built for is an error that names the systems it has; `os.TARGET` is the system's name as
+a `str`, and both branches of an `if` on it are checked. A module's `@target` on its first line,
+and the standard library's own use, are still to come.
+
 Today the `ui` module picks its macOS layer while the program runs. That cannot scale: Win32
 calls do not compile against Android's headers. The language gains a way to compile code for
 some targets only.

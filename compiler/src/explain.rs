@@ -23,7 +23,7 @@ pub const ENTRIES: &[Entry] = &[
       Some("fn main() {\n    const itemCount = 3\n    print(itemCount)\n}\n"),
       Some("fn main() {\n    const item_count = 3\n    print(item_count)\n}\n")),
     e("E0006", "an unknown attribute",
-      "Functions may be `@reorder`, `@inline`, `@noinline`, `@blocking` and `@bench`; tests `@serial` and `@timeout(SECONDS)`; an import `@experimental`. Any declaration, field or variant may be `@deprecated(\"message\")`, with `replace: \"name\"` when another name does the same, and `@experimental`. A field of a component type (a struct that implements `ui.Component`) may be `@state`. Anything else, or an attribute with the wrong arguments, is a mistake.",
+      "Functions may be `@reorder`, `@inline`, `@noinline`, `@blocking` and `@bench`; tests `@serial` and `@timeout(SECONDS)`; an import `@experimental`. Any declaration, field or variant may be `@deprecated(\"message\")`, with `replace: \"name\"` when another name does the same, and `@experimental`. A field of a component type (a struct that implements `ui.Component`) may be `@state`. A top-level declaration or an import may be `@target(SYSTEMS)`, naming `windows`, `linux`, `macos`, `ios`, `android`, the groups `apple`, `unix`, `desktop` and `mobile`, or `else`, once. Anything else, or an attribute with the wrong arguments, is a mistake.",
       Some("@fast\nfn twice(x: i64): i64 {\n    return x * 2\n}\n\nfn main() {\n    print(twice(2))\n}\n"),
       Some("@inline\nfn twice(x: i64): i64 {\n    return x * 2\n}\n\nfn main() {\n    print(twice(2))\n}\n")),
     e("E0101", "a type mismatch",

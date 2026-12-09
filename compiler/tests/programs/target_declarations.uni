@@ -1,0 +1,49 @@
+// §12.2/target §12.2/target-else §12.2/os-target: declarations and imports for some systems
+// only. The tests run on Linux and macOS, so what is printed is the same on both: what is
+// for Unix systems, for the desktop, and the `else` of what is for phones.
+import os
+@target(windows) import windows_only
+
+@target(unix)
+fn family(): String {
+    return "unix"
+}
+
+@target(windows)
+fn family(): String {
+    return windows_only.name()
+}
+
+@target(mobile)
+fn screen(): String {
+    return "a phone's"
+}
+
+@target(else)
+fn screen(): String {
+    return "a desktop's"
+}
+
+@target(desktop)
+pub struct Window {
+    title: String
+}
+
+// Never checked here: `Window` and `windows_only` are not there on phones.
+@target(ios, android)
+fn opened(): Window {
+    return windows_only.window()
+}
+
+@target(desktop)
+fn opened(): Window {
+    return Window { title: "Notes" }
+}
+
+fn main() {
+    print(family())
+    print("{screen()} screen")
+    print(opened().title)
+    const desktop = os.TARGET == "linux" || os.TARGET == "macos" || os.TARGET == "windows"
+    print("on the desktop: {desktop}")
+}

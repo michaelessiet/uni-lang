@@ -1,0 +1,17 @@
+error[E0006]: `beos` is not a system; `@target` takes windows, linux, macos, ios, android, the groups apple, unix, desktop, mobile, and `else`
+  --> compiler/tests/errors/target_bad_names.uni:2:1
+   |
+ 2 | @target(beos)
+   | ^^^^^^^^^^^^^ here
+
+error[E0006]: `@target(else)` stands alone: it is for every system the other declarations of the name are not
+  --> compiler/tests/errors/target_bad_names.uni:5:1
+   |
+ 5 | @target(else, linux)
+   | ^^^^^^^^^^^^^^^^^^^^ here
+
+error[E0006]: a declaration has one `@target`
+  --> compiler/tests/errors/target_bad_names.uni:9:1
+   |
+ 9 | @target(macos)
+   | ^^^^^^^^^^^^^^ name every system in the first, as in `@target(macos, linux)`

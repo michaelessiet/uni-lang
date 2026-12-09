@@ -638,3 +638,34 @@ test "sums" {
     let out = s.uni(&["check", "sums.uni"], &[]);
     assert!(text(&out.stderr).contains("error[E0006]: `@bench` is for a function with no parameters that returns nothing"), "{}", text(&out.stderr));
 }
+
+/// `uni check --target SYSTEM` checks a program as it is for another system, and
+/// `--all-targets` for every system, saying each error once, under the first system it is
+/// found for. §12.2/target-system
+#[test]
+fn check_for_other_systems() {
+    let s = Scratch::new(
+        "targets",
+        &[(
+            "main.uni",
+            "@target(macos)\nfn only_mac(): i64 {\n    return 1\n}\n\n@target(windows)\nfn only_windows(): i64 {\n    return 2\n}\n\n@target(macos)\nfn main() {\n    print(only_mac())\n}\n\n@target(else)\nfn main() {\n    print(only_windows())\n}\n",
+        )],
+    );
+    let out = s.uni(&["check", "main.uni", "--target", "macos"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = s.uni(&["check", "main.uni", "--target", "aarch64-linux-android"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("`only_windows` is declared only for windows"), "{}", text(&out.stderr));
+    // Windows is fine; Linux, iOS and Android are not, with the same error, said once under
+    // the first of them.
+    let out = s.uni(&["check", "main.uni", "--all-targets"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    assert_eq!(err.matches("is declared only for windows").count(), 1, "{}", err);
+    assert!(err.starts_with("for linux:"), "{}", err);
+    let out = s.uni(&["check", "main.uni", "--target", "beos"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("`beos` is not a system"), "{}", text(&out.stderr));
+    let out = s.uni(&["check", "main.uni", "--target", "macos", "--all-targets"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+}

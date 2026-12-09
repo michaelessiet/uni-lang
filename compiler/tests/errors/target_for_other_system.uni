@@ -1,0 +1,9 @@
+// §12.2/target-errors: a name declared only for systems other than the one built for.
+@target(windows)
+fn registry_value(key: String): String {
+    return key
+}
+
+fn main() {
+    print(registry_value("HKCU"))
+}

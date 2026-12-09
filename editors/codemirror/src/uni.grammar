@@ -93,10 +93,11 @@ modifiers { (Attribute | kw<"pub"> | kw<"export">)+ }
 
 Attribute { "@" AttributeName { identifier | capIdent | memberKw } AttributeArgs? }
 
-// `@timeout(5)`, `@deprecated("use `area`", replace: "area")`
+// `@timeout(5)`, `@deprecated("use `area`", replace: "area")`, `@target(macos, ios)`,
+// `@target(else)`
 AttributeArgs { parenL commaSep<AttributeArg> parenR }
 
-AttributeArg { (ArgumentName { fieldName } ":")? (ArithOp<"-">? (Integer | Float) | String) }
+AttributeArg { (ArgumentName { fieldName } ":")? (ArithOp<"-">? (Integer | Float) | String) | AttributeWord { identifier | kw<"else"> } }
 
 // `@experimental import mongodb`
 ImportDeclaration {

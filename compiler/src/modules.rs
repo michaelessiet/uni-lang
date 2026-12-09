@@ -194,10 +194,12 @@ pub struct Parsed {
 /// at the same offset. A file with syntax errors is never kept for reuse.
 fn parse_file(src: &mut Source, path: &str, lo: usize, hi: usize) -> (ast::Program, Vec<Diagnostic>) {
     let kept = REUSE.with(|r| r.borrow_mut().remove(path));
-    let result = match kept {
+    let mut result = match kept {
         Some(p) if p.base == lo && p.text == src.text[lo..hi] => (p.ast, vec![]),
         _ => crate::parser::parse_recovering(&src.text, lo, hi),
     };
+    // Declarations for other systems go before the file's imports are followed.
+    crate::targets::filter(&mut result.0, &mut result.1);
     // A file open in an editor gets room to grow.
     if OVERLAY.with(|o| !o.borrow().is_empty() && o.borrow().contains_key(&canon(Path::new(path)))) {
         let len = hi - lo;
@@ -232,6 +234,7 @@ pub fn load(entry: &str, text: String, fallback_root: Option<&Path>, packages: &
 pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packages: &Packages, is_file: bool) -> (Source, Vec<Module>, Vec<Diagnostic>) {
     let mut src = Source::new(entry.to_string(), text);
     let mut diags = vec![];
+    crate::targets::start();
     let root = project_root(Path::new(entry), fallback_root);
     let project = canon(&root);
     let mut mods: Vec<Module> = vec![];

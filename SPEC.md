@@ -1661,6 +1661,45 @@ extern fn blur(pixels: *u8, width: i32, height: i32, radius: f32)
   time a program that imports it is built with a compiler and its flags, and
   `ui` its default font, held in C arrays. <!--§12.1/native-std-->
 
+### 12.2 Code for some systems
+
+```uni
+@target(apple) import apple              // loaded only for macOS and iOS
+
+@target(apple)
+fn notify(text: String) { apple.notify(text) }
+
+@target(android)
+fn notify(text: String) { android_notify(text) }
+
+@target(else)                             // the shim, for every other system
+fn notify(text: String) { print(text) }
+```
+
+- `@target(...)` on a top-level declaration or an import keeps it only when
+  the program is built for one of the systems it names: `windows`, `linux`,
+  `macos`, `ios` and `android`, or the groups `apple` (macOS and iOS), `unix`
+  (all but Windows), `desktop` (Windows, Linux and macOS) and `mobile` (iOS
+  and Android). The others are dropped before the program is checked: code in
+  them is parsed but not checked, and a dropped import's module is not
+  loaded. So declarations for different systems may share a name, and may
+  use modules and types the others do not have. <!--§12.2/target-->
+- `@target(else)` keeps a declaration when no other declaration of the same
+  name in the file is kept: it is the fallback for the systems the others do
+  not name. <!--§12.2/target-else-->
+- A system that is not one of these names, `else` beside systems, an empty
+  `@target()` and a second `@target` on one declaration are E0006. Using a
+  name that was dropped for this system is E0110 (E0111 in a type), naming
+  the systems it is declared for. <!--§12.2/target-errors-->
+- The system is the one `--target` names, or the machine's. `uni check
+  --target SYSTEM` checks the program for a system, by name or target triple,
+  including those Uni cannot build for yet; `uni check --all-targets` checks
+  it for every system, saying each error once. <!--§12.2/target-system-->
+- `os.TARGET` is the system's name, a `str`, for small differences inside a
+  function: `if os.TARGET == "windows" { ... }`. Both branches are checked
+  for every system, so code that needs a module or a type of some systems
+  only goes in `@target` declarations. <!--§12.2/os-target-->
+
 ## 13. Strings, collections and printing [std]
 
 **Printing.** `print(value)` writes any value and a newline to standard
@@ -1794,6 +1833,7 @@ whose message names the operation, the path and the reason:
 | `os.env(name): String?` | An environment variable |
 | `os.cwd(): Result<String>` | The current directory |
 | `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
+| `os.TARGET: str` | The system the program is built for, as `@target` names it: `windows`, `linux`, `macos`, `ios` or `android` (section 12.2) |
 | `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
 
 | `process` | <!--§13/process--> |
