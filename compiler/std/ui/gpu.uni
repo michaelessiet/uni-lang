@@ -947,7 +947,7 @@ pub fn test_device(): Device? {
 /// they differ, ending in `.diff.png`. With the environment variable `UNI_UPDATE_GOLDEN=1`,
 /// the file is written instead. It is `image.check_golden`, stopping the test when it fails.
 @blocking
-pub fn expect_png(drawn: Image, path: str, tolerance: i64 = 2, max_differing: i64 = 0) {
+pub fn expect_png(drawn: Image, path: str, tolerance: i64 = 3, max_differing: i64 = 0) {
     if const e = image.check_golden(drawn.to_image(), path, tolerance: tolerance, max_differing: max_differing).err() {
         panic(e.message)
     }

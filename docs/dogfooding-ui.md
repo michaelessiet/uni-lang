@@ -152,7 +152,7 @@ What this found:
   up to 3 levels, though its scene matches exactly: lavapipe rounds differently on arm64 than
   on the x86_64 machine the goldens were made on. On Apple Silicon the pixel tests need either
   an amd64 container (`--platform linux/amd64`, emulated and slow) or goldens per
-  architecture.
+  architecture. Instead `expect_png`'s tolerance is 3 now, so the same goldens pass on both.
 - Some tests fail under load and pass alone (`args_and_log_in_a_program`, `terminal_output`,
   `process_waits_without_pidfds`, the lldb tests). They should be made deterministic or run
   serially; a test that is rerun until it passes stops being read.
@@ -173,9 +173,9 @@ What this found:
 
 ## Next steps, in order
 
-1. A decision on goldens across architectures. (Done in #26: `cargo test` on macOS skipping
-   `tests/objc` unless asked, `cross_build_for_aarch64` skipping on arm64 hosts, lowercase C
-   struct literals, `uni --version` with the commit, and `uni build -o` making its folder.)
+1. Done: `cargo test` on macOS skipping `tests/objc` unless asked, `cross_build_for_aarch64`
+   skipping on arm64 hosts, lowercase C struct literals, `uni --version` with the commit, and
+   `uni build -o` making its folder (#26); a tolerance of 3 for goldens across architectures.
 2. `UNI_UI_STATS`, then measure hover bursts and per-frame cost on a long list.
 3. `uni build --app` (slice 5) with the case and directory fixes above.
 4. Glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` in the bundled font, ahead of CoreText fonts.
