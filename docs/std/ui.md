@@ -290,7 +290,13 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   builds, lays out and paints the first frame, then returns, as the headless platform has no
   input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or
-  says on standard error why it could not).
+  says on standard error why it could not). Before the frame, its effects and streams run and
+  their results are given as they come, until none is running, at most 100 results. A program
+  whose effects never end (a sampler that starts again after each sample, a stream that stays
+  open) sets `UNI_UI_RESULTS=N`, to draw after N results (an effect's result, or the values a
+  stream sent since it was last given some), or `UNI_UI_WAIT_MS=T`, to draw after T
+  milliseconds; what is still running then is said on standard error (`ui: drawn with 1 effect
+  still running, after 3 results`).
 - **Effects.** Tasks run on the main thread when something asks: `ui.run` runs them to the
   end, and a test runs them (`run_effects`), lets them take a turn (`step_effects`), or gives an
   effect the result its task would give (`finish_effect`); see [below](#effects-and-streams).
@@ -796,7 +802,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
-| `render()` | The window drawn with the GPU, as a `gpu.Image`; an error where there is no Vulkan |
+| `render()` | The window drawn with the GPU, as a `gpu.Image`; an error where there is no Vulkan. Neither it nor `Image.png()` blocks, so a tour in a function that is not `@blocking` keeps `t.render()?.png()?` and `main` writes the files (`fs.write_bytes`) |
 | `expect_png(path, tolerance: 3, max_differing: 0)` | Stops the test unless the window drawn matches a golden PNG file; see "Golden images" |
 | `render_stats()`, `paint()` | What the last drawing took (`gpu.Stats`); the scene itself, for `ui.draw` or `vector.draw` |
 

@@ -46,9 +46,14 @@ fn root() -> PathBuf {
 }
 
 fn uni(args: &[&str]) -> Output {
+    uni_with(args, &[])
+}
+
+fn uni_with(args: &[&str], env: &[(&str, &str)]) -> Output {
     // TLS tests trust their own self-signed certificate.
     Command::new(env!("CARGO_BIN_EXE_uni"))
         .args(args)
+        .envs(env.iter().copied())
         .current_dir(root())
         .env("SSL_CERT_FILE", root().join("compiler/tests/tls/cert.pem"))
         // The tests keep their own build cache, apart from the user's.
@@ -265,8 +270,8 @@ fn directive(src: &str, key: &str) -> Option<String> {
 
 /// Each program runs (`uni run`) and prints its `.out`. As in the conformance suite, a
 /// `// uni: ARGS` line at the top replaces the command (`// uni: run --release`), a `.err`
-/// beside it is what it must write to standard error, and `// exit: N` its exit status (a
-/// panic is 101).
+/// beside it is what it must write to standard error, `// exit: N` its exit status (a panic
+/// is 101), and `// env: NAME=VALUE ...` the environment it runs with.
 #[test]
 fn regression_programs() {
     let dir = root().join("compiler/tests/programs");
@@ -282,7 +287,9 @@ fn regression_programs() {
         let words = directive(&src, "uni").unwrap_or_else(|| "run".to_string());
         let mut args: Vec<&str> = words.split_whitespace().collect();
         args.push(&rel);
-        let out = uni(&args);
+        let env_words = directive(&src, "env").unwrap_or_default();
+        let env: Vec<(&str, &str)> = env_words.split_whitespace().filter_map(|kv| kv.split_once('=')).collect();
+        let out = uni_with(&args, &env);
         let want = std::fs::read_to_string(path.with_extension("out")).unwrap();
         let want_err = std::fs::read_to_string(path.with_extension("err")).ok();
         let want_code: i32 = directive(&src, "exit").map(|c| c.parse().expect("exit status")).unwrap_or(0);

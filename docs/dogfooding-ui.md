@@ -75,9 +75,10 @@ sampler effect never ends cannot be rendered that way. The tour uses `Tester` wi
 temporary copy of `main` marked `@blocking` (`save_png` blocks, E0702). Vitre's panels are the
 same shape: a stream from the sidecar that does not end.
 
-- Let headless rendering stop after the first result of each effect, or after N frames.
+- Let headless rendering stop after the first result of each effect, or after N frames. Done:
+  `UNI_UI_RESULTS=N` draws after N results, and `UNI_UI_WAIT_MS=T` after T milliseconds.
 - Let a `Tester` save its frame to PNG without the caller being `@blocking`, or document the
-  pattern.
+  pattern. Documented: `t.render()?.png()?` does not block, and `main` writes the bytes.
 
 ### Process and system information
 
@@ -179,5 +180,6 @@ What this found:
 2. Measure hover bursts and per-frame cost on a long list, with `UNI_UI_STATS=1`.
 3. `uni build --app` (slice 5) with the case and directory fixes above.
 4. Glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` in the bundled font, ahead of CoreText fonts.
-5. Headless rendering that stops never-ending effects; `Tester` PNGs without `@blocking`.
+5. Done: headless rendering that stops never-ending effects (`UNI_UI_RESULTS`,
+   `UNI_UI_WAIT_MS`); `Tester` PNGs without `@blocking`, documented.
 6. Chart axes, legends and readouts.

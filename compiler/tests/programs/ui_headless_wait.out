@@ -1,0 +1,5 @@
+Feed 0,0 200x80
+  Window "Feed" 0,0 200x80
+    Text "Chat: 0 lines" 0,0 200x20
+
+drawn

@@ -1,0 +1,36 @@
+// env: UNI_UI_HEADLESS=1 UNI_UI_WAIT_MS=300 UNI_UI_DUMP=layout
+// ui: `ui.run` with no screen, and a stream that stays open without sending: with
+// UNI_UI_WAIT_MS=300 the frame is drawn after 300 milliseconds, with the effect's result that came
+// before, rather than never.
+@experimental import ui
+import time
+
+struct Feed implements ui.Component {
+    title: String = "loading"
+    lines: i64 = 0
+
+    fn view(self): ui.View<Feed> {
+        return Window("Feed", width: 200, height: 80) {
+            Text("{self.title}: {self.lines} lines")
+            Effect(key: 0, run: () => title(), then: (mut me, t: String) => me.title = t)
+            Stream(key: 0, run: (out: ui.Outlet<String>) => listen(out), each: (mut me, line: String) => me.lines += 1)
+        }
+    }
+}
+
+async fn title(): String {
+    await time.sleep(10)
+    return "Chat"
+}
+
+async fn listen(out: ui.Outlet<String>) {
+    _ = out
+    while true {
+        await time.sleep(1000)
+    }
+}
+
+fn main() {
+    ui.run(Feed {})
+    print("drawn")
+}
