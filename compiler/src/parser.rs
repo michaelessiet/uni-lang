@@ -24,6 +24,9 @@ pub struct Parser<'a> {
     /// While a `match` guard is parsed, the position of its arm's `=>`: a parenthesized
     /// expression before it is not a closure, as in `Some(n) if (n > 3) => ...`.
     arm_arrow: Option<usize>,
+    /// The names C headers are imported as (`import c "sys/time.h"`, or its `as` name): a
+    /// header's struct may have a lowercase name, as `c.timeval {}` (SPEC.md section 14).
+    c_modules: Vec<String>,
 }
 
 /// Parses one file of a program, held at `src[lo..hi]`; spans are offsets into `src`. A
@@ -60,7 +63,7 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
     };
     crate::timings::add("lex", lex_started.elapsed());
     let parse_started = std::time::Instant::now();
-    let mut p = Parser { src, lo, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![], arm_arrow: None };
+    let mut p = Parser { src, lo, toks, pos: 0, no_struct: false, member_fn: false, recover: true, errors: vec![], arm_arrow: None, c_modules: vec![] };
     let mut program = p.program().unwrap_or(Program { items: vec![], public: vec![], doc: None });
     program.doc = module_doc(src, lo, hi);
     errors.extend(p.errors);
@@ -506,6 +509,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let alias = if names.is_none() && self.eat(&Tok::As) { Some(self.ident()?) } else { None };
+                if c_header.is_some() {
+                    self.c_modules.push(alias.as_ref().map_or("c".to_string(), |a| a.name.clone()));
+                }
                 Ok(Item::Import(ImportDecl { attrs, path, alias, c_header, link, names, package, span: lo.to(self.prev_span()) }))
             }
             Tok::Interface => {
@@ -1688,7 +1694,10 @@ impl<'a> Parser<'a> {
                         }
                         // `shapes.Circle { radius: 1.0 }`: a struct from another module.
                         let typeish = match &e.kind {
-                            ExprKind::Field(b, n) | ExprKind::GenericField(b, n, _) => is_type_name(&n.name) && matches!(b.kind, ExprKind::Name(_)),
+                            ExprKind::Field(b, n) | ExprKind::GenericField(b, n, _) => match &b.kind {
+                                ExprKind::Name(m) => is_type_name(&n.name) || self.c_modules.contains(&m.name),
+                                _ => false,
+                            },
                             _ => false,
                         };
                         if typeish && self.at(&Tok::LBrace) && !self.no_struct {
@@ -1820,7 +1829,7 @@ impl<'a> Parser<'a> {
                         RawPart::Lit(s) => out.push(StrPart::Lit(s)),
                         RawPart::Expr { lo, hi, spec } => {
                             let toks = lexer::lex_range(self.src, lo, hi, true)?;
-                            let mut sub = Parser { src: self.src, lo: 0, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![], arm_arrow: None };
+                            let mut sub = Parser { src: self.src, lo: 0, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![], arm_arrow: None, c_modules: self.c_modules.clone() };
                             let e = sub.expr()?;
                             if !sub.at(&Tok::Eof) {
                                 return Err(sub.error_expected("`}` to end the interpolation"));

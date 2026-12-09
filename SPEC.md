@@ -2286,7 +2286,8 @@ fn open_db(path: str): Result<*c.sqlite3> {
   sqlite3;`) has no known fields or size and is used behind a pointer
   (`*c.sqlite3`; E0606 by value). <!--§14/c-struct-value-->
 - `c.CGRect { origin: o, size: s }` makes one. A field left out is zero, as in
-  C, so `c.CGRect {}` is all zeros. The values are worked out in the order they
+  C, so `c.CGRect {}` is all zeros. A struct or union with no typedef goes by its
+  tag, whatever its case: `c.timeval { tv_sec: 1 }` is a `struct timeval`. The values are worked out in the order they
   are written (section 6). <!--§14/c-struct-literal-->
 - Any pointer converts to `*void` without `as`, as in C. Extra arguments to a
   variadic function such as `printf` are passed as they are: numbers, `bool`

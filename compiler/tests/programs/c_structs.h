@@ -15,6 +15,12 @@ typedef struct { uint8_t r, g, b, a; } Color;
 typedef union { int64_t i; double f; } Number;
 typedef struct { int32_t id; unsigned flags : 3; char name[8]; } Tagged;
 
+/* A struct and a union with a lowercase tag and no typedef, as `struct timeval` is. */
+struct span_ms { int64_t start; int64_t end; };
+union word { uint32_t u; float f; };
+
+static inline int64_t span_ms_len(struct span_ms s) { return s.end - s.start; }
+
 /* Only declared: used behind a pointer. */
 typedef struct Opaque Opaque;
 

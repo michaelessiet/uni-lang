@@ -72,8 +72,10 @@ pub fn probe(headers: &[String], names: &[String], include_dir: &Path) -> Result
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("probe.c");
     let result = (|| {
-        // A name that is not a value is tried as a type; one that is neither is missing.
-        for _round in 0..3 {
+        // A name that is not a value is tried as a type, then as a struct's tag and a union's
+        // (`struct timeval` has no typedef); one that is none of them is missing.
+        let mut tags: Vec<(String, &str)> = vec![];
+        for _round in 0..5 {
             let mut src = String::new();
             for h in headers {
                 src.push_str(&format!("#include \"{}\"\n", h));
@@ -88,6 +90,12 @@ pub fn probe(headers: &[String], names: &[String], include_dir: &Path) -> Result
             }
             for t in &types {
                 src.push_str(&format!("{} *uni_probe_t_{};\n", t, t));
+                lines.push((t.clone(), false));
+            }
+            for (t, kw) in &tags {
+                // `struct t *p` declares `struct t` when no header did: a tag counts only
+                // where the headers define it, which `sizeof` checks on the same line.
+                src.push_str(&format!("{kw} {t} *uni_probe_t_{t}; (void)sizeof({kw} {t});\n"));
                 lines.push((t.clone(), false));
             }
             src.push_str("}\n");
@@ -119,20 +127,29 @@ pub fn probe(headers: &[String], names: &[String], include_dir: &Path) -> Result
             failed.dedup();
             let mut next_values = vec![];
             let mut next_types = types.clone();
+            let mut next_tags = vec![];
             for (i, (name, is_value)) in lines.iter().enumerate() {
+                let tag = tags.iter().find(|(t, _)| t == name).map(|(_, kw)| *kw);
                 if failed.contains(&i) {
                     if *is_value {
                         next_types.push(name.clone());
-                    } else {
+                    } else if tag.is_none() {
                         next_types.retain(|t| t != name);
+                        next_tags.push((name.clone(), "struct"));
+                    } else if tag == Some("struct") {
+                        next_tags.push((name.clone(), "union"));
+                    } else {
                         out.items.insert(name.clone(), Err("not declared by the imported headers (function-like macros are not imported; declare the function with `extern fn`)".into()));
                     }
                 } else if *is_value {
                     next_values.push(name.clone());
+                } else if let Some(kw) = tag {
+                    next_tags.push((name.clone(), kw));
                 }
             }
             values = next_values;
             types = next_types;
+            tags = next_tags;
         }
         Err("the C headers could not be read".to_string())
     })();

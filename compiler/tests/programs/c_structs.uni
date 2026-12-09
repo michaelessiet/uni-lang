@@ -1,7 +1,7 @@
 // §14/c-struct-value §14/c-struct-literal §14/extern-struct: C structs passed to and
 // returned from C by value, their fields read and written (nested ones too, and through a
 // pointer), literals whose missing fields are zero, structs kept in a Uni struct, printing, a
-// union, and an `extern struct` given to and returned from an `extern fn` without a header.
+// union, a struct and a union known only by a lowercase tag, and an `extern struct` given to and returned from an `extern fn` without a header.
 import c "c_structs.h"
 
 struct Window {
@@ -66,6 +66,14 @@ fn main() {
         var n = c.Number { i: 0 }
         n.f = 1.0
         print(n.i == 4607182418800017408)
+
+        const ms = c.span_ms { start: 3, end: 10 }
+        print(ms)
+        print(c.span_ms_len(ms))
+        print(c.span_ms {}.end)
+        var word = c.word { u: 0 }
+        word.f = 1.0
+        print(word.u)
 
         const t = c.tagged_make(7)
         print(t)
