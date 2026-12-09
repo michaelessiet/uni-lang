@@ -49,7 +49,7 @@ quad 16 52 180 113 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
 quad 20 56 172 32 fill=#366ffb26 radius=6
 path 30 66 12 12 #1d1d1fff triangles=72
 text 52 62 29 20 #1d1d1fff size=14 "New"
-text 168 64 16 17 #6e6e73ff size=12 "⌘N"
+text 165 64 19 17 #6e6e73ff size=12 "⌘N"
 text 52 94 85 20 #1d1d1fff size=14 "Open Recent"
 path 176 100 5 8 #6e6e73ff triangles=21
 quad 20 124 172 1 fill=#d2d2d7ff

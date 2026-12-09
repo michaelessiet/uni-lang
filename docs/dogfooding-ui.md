@@ -66,9 +66,12 @@ Pictures load from PNG only, and `Icon` has only Lucide.
 
 ### Text
 
-The default UI font has no `⌘`, `⇧`, `↑` or `↓`; they drew as boxes, and the app spells them out
+The default UI font had no `⌘`, `⇧`, `↑` or `↓`; they drew as boxes, and the app spells them out
 or uses icons. Vitre shows shortcuts everywhere (its command palette lists them). CoreText fonts
-(U7 slice 3) would fall back to the system's; until then the bundled font needs those glyphs.
+(U7 slice 3) fall back to the system's, but only on macOS. The bundled font has those glyphs
+now: `⌘ ⇧ ⌥ ⌃`, the four arrows and the other keys macOS menus show, taken from Noto Sans
+Symbols, Symbols 2 and Math into both weights (about 1.7 KB each;
+`tests/programs/ui_shortcut_keys.uni`).
 
 ### Effects that never end
 
@@ -188,7 +191,7 @@ What this found:
 2. Measure hover bursts and per-frame cost on a long list, with `UNI_UI_STATS=1`.
 3. Done: `uni build --app` (slice 5) with the case and directory fixes above, default
    arguments and an icon; then `--sign`, `--dmg` and `--notarize`.
-4. Glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` in the bundled font, ahead of CoreText fonts.
+4. Done: glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` and the other shortcut keys in the bundled font.
 5. Done: headless rendering that stops never-ending effects (`UNI_UI_RESULTS`,
    `UNI_UI_WAIT_MS`); `Tester` PNGs without `@blocking`, documented.
 6. Done: chart axes, legends and readouts.

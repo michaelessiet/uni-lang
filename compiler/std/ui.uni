@@ -1736,8 +1736,9 @@ fn font_size(n: Node): f64 {
 extern fn stdui_default_font(face: i64, len: *i64): *u8
 
 /// The fonts a window sets text in before those a program adds: Noto Sans Regular and Bold,
-/// cut down to the Latin alphabets (Basic Latin, Latin-1, Latin Extended-A) and common
-/// punctuation, about 29 KB each, which come with the module (compiler/third_party/fonts).
+/// cut down to the Latin alphabets (Basic Latin, Latin-1, Latin Extended-A), common
+/// punctuation and the keys of keyboard shortcuts (`⌘ ⇧ ⌥ ⌃`, the arrows), about 30 KB each,
+/// which come with the module (compiler/third_party/fonts).
 pub fn default_fonts(): List<font.Font> {
     return bundled_fonts(0, 2)
 }

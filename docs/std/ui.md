@@ -226,8 +226,10 @@ which come with the module, and then in any fonts the program adds:
 
 **The default font** is Noto Sans (SIL Open Font License 1.1) cut down to Basic Latin,
 Latin-1, Latin Extended-A and the punctuation interfaces use (dashes, quotes, the bullet a
-password shows, the ellipsis of cut text, the euro): 29 KB for each of the two weights, 58 KB
-in all, compiled into every program that imports `ui` from C arrays in
+password shows, the ellipsis of cut text, the euro), with the keys of keyboard shortcuts as
+macOS menus show them (`⌘ ⇧ ⌥ ⌃`, the arrows `← ↑ → ↓`, `⎋ ⌫ ⌦ ↩ ⏎ ⇥ ⇞ ⇟ ↖ ↘`) from Noto
+Sans Symbols, Symbols 2 and Math, so a `MenuItem`'s `shortcut: "⇧⌘P"` draws as written: 30 KB
+for each of the two weights, 60 KB in all, compiled into every program that imports `ui` from C arrays in
 `compiler/third_party/fonts`, made by its `make_fonts.py` from the pinned Noto release. It
 covers the languages written in the Latin alphabet; Greek, Cyrillic, Arabic, Hebrew, the CJK
 scripts and emoji need fonts added until there are system fonts. `Bold` and `Semibold` use the
@@ -1092,8 +1094,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 ## Not yet
 
-Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
-write shortcuts in words, and has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
+Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
 one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,

@@ -1,0 +1,24 @@
+// The keys of keyboard shortcuts in the default font of `ui` (docs/std/ui.md, "The default
+// font"): both faces of Noto Sans have command, shift, option, control, the arrows and the rest
+// of the keys macOS menus show, taken by `make_fonts.py` from Noto Sans Symbols, Symbols 2 and
+// Math, so a menu's shortcut or a palette's key hint draws without a fallback font.
+@experimental import font
+@experimental import ui
+
+const KEYS = "⌘⇧⌥⌃←↑→↓⎋⌫⌦⏎↩⇥⇞⇟↖↘"
+
+fn main() {
+    for i, f in ui.default_fonts() {
+        var missing: List<String> = []
+        var widths: List<String> = []
+        for c in KEYS.chars() {
+            if const g = f.glyph_for(c) {
+                widths.push("{c} {f.advance(g, 16)}")
+            } else {
+                missing.push("{c}")
+            }
+        }
+        print("face {i}: {widths.len} of {KEYS.chars().count()} keys, missing [{missing.join(", ")}]")
+        print("  {widths.join("  ")}")
+    }
+}
