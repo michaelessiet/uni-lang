@@ -1152,6 +1152,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let mut debug_info = false;
     let mut checked = false;
     let mut app_bundle = false;
+    let mut ship = Ship::default();
     let mut opts = BuildOptions::default();
     let mut i = 0;
     while i < args.len() {
@@ -1162,6 +1163,20 @@ fn cmd_build(args: &[String]) -> i32 {
             "--emit-c" => emit_c = true,
             // A macOS application bundle, described by the `[app]` table of `uni.toml`.
             "--app" => app_bundle = true,
+            // With `--app`, on a Mac: how the bundle is signed, a disk image, notarizing.
+            "--sign" => {
+                i += 1;
+                match args.get(i) {
+                    Some(id) if !id.is_empty() && !id.starts_with("--") => ship.sign = Some(id.clone()),
+                    _ => {
+                        ui::error("`--sign` takes a signing identity, as in `--sign \"Developer ID Application: …\"`, or `-` for ad-hoc");
+                        return 2;
+                    }
+                }
+            }
+            a if a.starts_with("--sign=") && a.len() > "--sign=".len() => ship.sign = Some(a["--sign=".len()..].to_string()),
+            "--dmg" => ship.dmg = true,
+            "--notarize" => ship.notarize = true,
             // The program that runs the file's tests, as `uni test` builds it: for a debugger.
             "--test" => opts.test = true,
             "--cpu" => {
@@ -1218,6 +1233,11 @@ fn cmd_build(args: &[String]) -> i32 {
         ui::error(&e);
         return 2;
     }
+    if !app_bundle && (ship.sign.is_some() || ship.dmg || ship.notarize) {
+        let flag = if ship.sign.is_some() { "--sign" } else if ship.dmg { "--dmg" } else { "--notarize" };
+        ui::error(&format!("`{}` is for app bundles: `uni build --app {}`", flag, flag));
+        return 2;
+    }
     if app_bundle && (emit_c || opts.test) {
         ui::error(&format!("`--app` builds the program itself; it does not go with `{}`", if emit_c { "--emit-c" } else { "--test" }));
         return 2;
@@ -1243,7 +1263,7 @@ fn cmd_build(args: &[String]) -> i32 {
         return 0;
     }
     if app_bundle {
-        return build_app(&src, &project, &stem, out, &mut opts);
+        return build_app(&src, &project, &stem, out, &ship, &mut opts);
     }
     let out = PathBuf::from(out.unwrap_or(stem));
     if let Err(e) = make_parent(&out) {
@@ -1257,9 +1277,34 @@ fn cmd_build(args: &[String]) -> i32 {
     }
 }
 
+/// `uni build --app --sign ID --dmg --notarize`: what is done to the bundle after it is built.
+#[derive(Default)]
+struct Ship {
+    sign: Option<String>,
+    dmg: bool,
+    notarize: bool,
+}
+
+/// A step of `uni build --app` done: `✓ Signed Activity.app` on a terminal, a plain line through
+/// a pipe, since what is shipped is said either way.
+fn shipped(message: &str) {
+    if ui::fancy(ui::Stream::Err) {
+        ui::done(message);
+    } else {
+        let mut c = message.chars();
+        let lower = c.next().map(|f| f.to_lowercase().collect::<String>() + c.as_str()).unwrap_or_default();
+        eprintln!("{}", lower);
+    }
+}
+
 /// `uni build --app`: the program, built into a macOS application bundle at `out` (by
-/// default `NAME.app`) that `app::finish` completes from the `[app]` table of `uni.toml`.
-fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, opts: &mut BuildOptions) -> i32 {
+/// default `NAME.app`) that `app::finish` completes from the `[app]` table of `uni.toml`; then,
+/// on a Mac, signed, put in a disk image and notarized as `ship` says.
+fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship: &Ship, opts: &mut BuildOptions) -> i32 {
+    let fail = |e: &str| {
+        ui::error(e);
+        1
+    };
     let app = match app::read(project, stem) {
         Ok(app) => app,
         Err(e) => {
@@ -1276,6 +1321,36 @@ fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, opts
         ui::error(&format!("{} is there and is not an app bundle; it is left as it is", out.display()));
         return 2;
     }
+    // What can go wrong before anything is built is said first.
+    let signing = app::Signing::of(&app, ship.sign.as_deref());
+    let on_mac = cfg!(target_os = "macos");
+    if !on_mac && (ship.sign.is_some() || ship.dmg || ship.notarize) {
+        let flag = if ship.sign.is_some() { "--sign" } else if ship.dmg { "--dmg" } else { "--notarize" };
+        ui::error(&format!("`{}` needs a Mac: codesign, hdiutil and notarytool are macOS's", flag));
+        return 2;
+    }
+    let notary = if ship.notarize {
+        if signing.ad_hoc() {
+            ui::error("notarizing needs a Developer ID signature: `--sign \"Developer ID Application: NAME (TEAM)\"`, or `sign` in [app.macos]");
+            return 2;
+        }
+        if !signing.hardened {
+            ui::error("notarizing needs the hardened runtime, which `hardened_runtime = false` in [app.macos] turns off");
+            return 2;
+        }
+        match app::NotaryAuth::find(&app, |k| std::env::var(k).ok().filter(|v| !v.is_empty())) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                ui::error(&e);
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
+    if signing.hardened && !signing.ad_hoc() {
+        hardened_warning(src, &signing);
+    }
     opts.app_args = app.args.clone();
     app::prepare(&app, &out);
     let exe = app::executable(&app, &out);
@@ -1286,12 +1361,60 @@ fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, opts
     if !build_shown(src, &exe, &out, opts) {
         return 1;
     }
-    match app::finish(&app, &out) {
-        Ok(()) => 0,
-        Err(e) => {
-            ui::error(&e);
-            1
+    if let Err(e) = app::finish(&app, &out) {
+        return fail(&e);
+    }
+    app::move_debug_info(&app, &out);
+    if !on_mac {
+        ui::warning(&format!("{} is not signed: codesign runs only on macOS; sign it there before giving it to anyone", out.display()));
+        return 0;
+    }
+    if let Err(e) = app::sign(&signing, &out) {
+        return fail(&e);
+    }
+    let how = if signing.ad_hoc() { "ad-hoc".to_string() } else { format!("as {}{}", signing.identity, if signing.hardened { ", hardened runtime" } else { "" }) };
+    shipped(&format!("Signed {} ({})", out.display(), how));
+    let dmg = if ship.dmg {
+        let dmg = match app::make_dmg(&app, &out) {
+            Ok(d) => d,
+            Err(e) => return fail(&e),
+        };
+        if !signing.ad_hoc() {
+            if let Err(e) = app::sign(&signing, &dmg) {
+                return fail(&e);
+            }
         }
+        let size = std::fs::metadata(&dmg).map(|m| ui::size(m.len())).unwrap_or_default();
+        shipped(&format!("Made {} ({})", dmg.display(), size));
+        Some(dmg)
+    } else {
+        None
+    };
+    if let Some(auth) = &notary {
+        if ui::fancy(ui::Stream::Err) {
+            eprintln!("  Notarizing: sending {} to Apple and waiting, usually a few minutes", dmg.as_deref().unwrap_or(&out).display());
+        }
+        if let Err(e) = app::notarize(&out, dmg.as_deref(), auth) {
+            return fail(&e);
+        }
+        shipped(&format!("Notarized and stapled {}", dmg.as_deref().unwrap_or(&out).display()));
+    }
+    0
+}
+
+/// With the hardened runtime macOS loads only libraries signed by Apple or by the app's own
+/// team, so the ones the runtime loads when asked (OpenSSL, zlib, SQLite from Homebrew) will
+/// not load unless the entitlements allow it.
+fn hardened_warning(l: &Loaded, signing: &app::Signing) {
+    let allowed = signing.entitlements.as_ref().and_then(|e| std::fs::read_to_string(e).ok()).is_some_and(|t| t.contains("com.apple.security.cs.disable-library-validation"));
+    if allowed {
+        return;
+    }
+    let used: Vec<String> = l.mods.iter().filter(|m| m.root.as_os_str() == "<std>").map(|m| m.name.clone()).collect();
+    let needs = toolchain::dlopen_needs(&used);
+    if let Some((last, rest)) = needs.split_last() {
+        let list = if rest.is_empty() { last.to_string() } else { format!("{} and {}", rest.join(", "), last) };
+        ui::warning(&format!("with the hardened runtime, macOS loads only libraries signed by Apple or by this app's team, so {} will not load from Homebrew; add the com.apple.security.cs.disable-library-validation entitlement, or ship them in the app, signed with it", list));
     }
 }
 

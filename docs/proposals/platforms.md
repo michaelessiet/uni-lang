@@ -256,7 +256,7 @@ looks the same everywhere and in the golden tests.
 
 ## 11. Order
 
-1. **macOS apps, finished**: `--sign`, `--dmg`, `--notarize` (U7 slice 5).
+1. **macOS apps, finished**: `--sign`, `--dmg`, `--notarize` (U7 slice 5). Done.
 2. **The seams**: `@target` and `os.TARGET` (a SPEC change and a decision), the `ui` layer chosen
    when compiling, `[assets]` with `std assets`, icon resizing in the packager. After this,
    adding a platform touches no program.

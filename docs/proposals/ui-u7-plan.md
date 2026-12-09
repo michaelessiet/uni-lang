@@ -118,8 +118,9 @@ matches families and builds a fallback list per weight and style (`fallback(weig
 - Done: `uni build --app` on macOS: an `.app` bundle (`Contents/MacOS`, `Info.plist` with the
   name, id and version from the `[app]` table of `uni.toml`, an icon from a PNG, and
   default arguments). `compiler/src/app.rs`; `docs/guide/building.md` "macOS apps".
-- `--sign <identity>` (codesign with the hardened runtime), `--dmg` (hdiutil), `--notarize`
-  (notarytool, with the keychain profile from an option or the environment).
+- Done: `--sign <identity>` (codesign with the hardened runtime, ad-hoc by default), `--dmg`
+  (hdiutil), `--notarize` (notarytool, with a keychain profile or an API key from
+  `[app.macos]` or the environment, then stapler); `docs/guide/building.md`.
 - The metallib build: compile the MSL in `gpu_msl.h` with `xcrun metal` and `metallib` at
   build time and load the library, rather than compiling source at run time.
 - Metal goldens: `expect_png` rendered with Metal, checked against goldens of their own,

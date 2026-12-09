@@ -432,5 +432,50 @@ fn app_bundle() {
     let out = uni_in(&dir, &["build", "shower", "--app", "-o", "shower-bin"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(text(&out.stderr).contains("ends in `.app`"), "{}", text(&out.stderr));
+    // Signed ad-hoc, a signature that covers the whole bundle; `-g` puts the debug information
+    // beside it, outside what is signed.
+    let verified = Command::new("codesign").args(["--verify", "--strict", "--verbose=2"]).arg(dir.join("Arg Shower.app")).output().unwrap();
+    assert!(verified.status.success(), "{}", text(&verified.stderr));
+    let out = uni_in(&dir, &["build", "shower", "--app", "-g"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(dir.join("arg shower.app.dSYM").is_dir() || dir.join("Arg Shower.app.dSYM").is_dir());
+    assert!(!app.join("MacOS/arg shower.dSYM").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `--sign`, `--dmg` and `--notarize`: a disk image of the bundle, and the errors that come
+/// before anything is built. §19/app-bundle
+#[test]
+fn app_signing_and_disk_images() {
+    let dir = scratch("app-ship");
+    std::fs::write(dir.join("hello.uni"), HELLO).unwrap();
+    for flag in ["--dmg", "--notarize", "--sign"] {
+        let mut args = vec!["build", "hello.uni", flag];
+        if flag == "--sign" {
+            args.push("-");
+        }
+        let out = uni_in(&dir, &args);
+        assert_eq!(out.status.code(), Some(2), "{}", flag);
+        assert!(text(&out.stderr).contains("is for app bundles"), "{}: {}", flag, text(&out.stderr));
+    }
+    if !cfg!(target_os = "macos") {
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    let notarize = |extra: &[&str]| {
+        let mut args = vec!["build", "hello.uni", "--app", "--notarize"];
+        args.extend_from_slice(extra);
+        let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(&args).current_dir(&dir).env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache")).env_remove("UNI_NOTARY_PROFILE").env_remove("UNI_NOTARY_KEY").env_remove("UNI_NOTARY_KEY_ID").env_remove("UNI_NOTARY_ISSUER").output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+        text(&out.stderr)
+    };
+    assert!(notarize(&[]).contains("needs a Developer ID signature"));
+    assert!(notarize(&["--sign", "Developer ID Application: Nobody (TEAM)"]).contains("store-credentials"));
+    assert!(!dir.join("hello.app").exists(), "nothing is built when notarizing cannot be done");
+    let out = uni_in(&dir, &["build", "hello.uni", "--app", "--dmg"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("hello.dmg"), "{}", text(&out.stderr));
+    let verified = Command::new("hdiutil").args(["verify"]).arg(dir.join("hello.dmg")).output().unwrap();
+    assert!(verified.status.success(), "{}{}", text(&verified.stdout), text(&verified.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }

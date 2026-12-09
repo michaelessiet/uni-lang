@@ -115,7 +115,7 @@ PNG.
 `uni build --app` does these now: the `[app]` table names the app and gives its `args`, built
 into the executable for when it is opened with none, and its icon from a PNG. The executable
 is named after the app, and anything else in `Contents/MacOS` is removed before it is written.
-`examples/29_activity` has an `[app]` table. Signing, `--dmg` and `--notarize` come next.
+`examples/29_activity` has an `[app]` table. `--sign`, `--dmg` and `--notarize` followed.
 
 ### A stale `uni` gives confusing errors
 
@@ -184,7 +184,7 @@ What this found:
    `uni build -o` making its folder (#26); a tolerance of 3 for goldens across architectures.
 2. Measure hover bursts and per-frame cost on a long list, with `UNI_UI_STATS=1`.
 3. Done: `uni build --app` (slice 5) with the case and directory fixes above, default
-   arguments and an icon. Signing, disk images and notarizing next.
+   arguments and an icon; then `--sign`, `--dmg` and `--notarize`.
 4. Glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` in the bundled font, ahead of CoreText fonts.
 5. Done: headless rendering that stops never-ending effects (`UNI_UI_RESULTS`,
    `UNI_UI_WAIT_MS`); `Tester` PNGs without `@blocking`, documented.
