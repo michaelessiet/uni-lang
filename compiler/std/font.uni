@@ -25,6 +25,7 @@
 //! ```
 
 import fs
+import image
 import math
 
 // ---- The C side (compiler/std/native/font.c), with the layouts it shares.
@@ -44,6 +45,7 @@ extern struct CMetrics {
     strikeout_thickness: i32 = 0
     weight: i32 = 0
     italic: i32 = 0
+    png: i32 = 0
 }
 
 extern struct CGlyph {
@@ -75,6 +77,8 @@ extern struct CBitmap {
 
 extern fn stdfont_face_count(data: *u8, len: i64): i64
 extern fn stdfont_open(data: *u8, len: i64, index: i64, error: *i32): *void
+extern fn stdfont_map(path: *u8, index: i64, name: *u8, name_len: i64, tags: *u32, values: *f64, n: i64, index_out: *i64, error: *i32): *void
+extern fn stdfont_png(f: *void, glyph: u32, size: f64, buf: *u8, cap: i64, extents: *i32): i64
 extern fn stdfont_close(f: *void)
 extern fn stdfont_serial(f: *void): i64
 extern fn stdfont_metrics_of(f: *void, out: *CMetrics)
@@ -140,8 +144,11 @@ pub struct Font {
     /// The face's index in its file: 0 unless the file is a collection.
     pub index: i64
     pub metrics: Metrics
-    /// Whether some glyphs have colour layers (COLR version 0), which `render` draws in colour.
+    /// Whether some glyphs are in colour, which `render` draws in colour: colour layers (COLR
+    /// version 0), or PNG images (sbix, as Apple Color Emoji has, or CBDT).
     pub has_color: bool
+    /// Whether the colour glyphs are PNG images.
+    png: bool = false
     /// How heavy the face is, from 100 (thin) to 900 (black): 400 is regular and 700 bold.
     pub weight: i64 = 400
     /// Whether it is an italic or oblique face.
@@ -189,10 +196,16 @@ pub struct Font {
 
     /// Renders a glyph at `size` device pixels per em, moved right by `x` pixels (a fraction:
     /// `subpixel` gives the four positions `GlyphCache` uses) and up by `y`, unhinted and
-    /// antialiased. With `color`, a glyph with colour layers comes out in colour. `skew` slants
-    /// its outline right, by that much across for each pixel up: `OBLIQUE` for the slant of a
-    /// face drawn italic that has none.
+    /// antialiased. With `color`, a glyph with colour layers comes out in colour, and a PNG
+    /// glyph is scaled from the font's nearest image that is no smaller. `skew` slants its
+    /// outline right, by that much across for each pixel up: `OBLIQUE` for the slant of a face
+    /// drawn italic that has none. Images are neither moved by fractions nor slanted.
     pub fn render(self, glyph: u32, size: f64, x: f64 = 0, y: f64 = 0, color: bool = false, skew: f64 = 0): Result<Bitmap> {
+        if color && self.png && size > 0 {
+            if const b = self.render_png(glyph, size) {
+                return b
+            }
+        }
         var b = CBitmap {}
         var status: i32 = 0
         unsafe {
@@ -215,6 +228,82 @@ pub struct Font {
         }
         return Bitmap { width: b.width as i64, height: b.height as i64, left: b.left as i64, top: b.top as i64, color: b.color != 0, pixels: pixels }
     }
+
+    /// A glyph's PNG image scaled to `size` pixels per em, or `None` when it has none.
+    fn render_png(self, glyph: u32, size: f64): Bitmap? {
+        var extents = List<i32>.filled(0, 4)
+        var len: i64 = 0
+        unsafe {
+            len = stdfont_png(self.face.ptr, glyph, size, null, 0, &extents[0])
+        }
+        if len <= 0 {
+            return None
+        }
+        var data = List<u8>.filled(0, len)
+        unsafe {
+            _ = stdfont_png(self.face.ptr, glyph, size, &data[0], len, &extents[0])
+        }
+        const img = image.decode_png(data).ok()?
+        const k = size / self.metrics.units_per_em as f64
+        const w = math.max(1.0, math.round(extents[2] as f64 * k)) as i64
+        const h = math.max(1.0, math.round(extents[3] as f64 * k)) as i64
+        if img.width <= 0 || img.height <= 0 {
+            return None
+        }
+        const left = math.round(extents[0] as f64 * k) as i64
+        const top = math.round(extents[1] as f64 * k) as i64
+        return Bitmap { width: w, height: h, left: left, top: top, color: true, pixels: scale_image(img, w, h) }
+    }
+}
+
+/// An image scaled to `w` by `h` pixels as a colour bitmap holds them: blue, green, red and
+/// alpha, premultiplied. Each pixel is the average of the part of the image it covers.
+fn scale_image(img: image.Image, w: i64, h: i64): List<u8> {
+    var out = List<u8>.filled(0, w * h * 4)
+    const fx = img.width as f64 / w as f64
+    const fy = img.height as f64 / h as f64
+    for y in 0..h {
+        const top = y as f64 * fy
+        const bottom = top + fy
+        for x in 0..w {
+            const left = x as f64 * fx
+            const right = left + fx
+            var r = 0.0
+            var g = 0.0
+            var b = 0.0
+            var a = 0.0
+            var area = 0.0
+            var sy = math.floor(top) as i64
+            while sy < img.height && (sy as f64) < bottom {
+                const cy = math.min(bottom, sy as f64 + 1) - math.max(top, sy as f64)
+                var sx = math.floor(left) as i64
+                while sx < img.width && (sx as f64) < right {
+                    const c = (math.min(right, sx as f64 + 1) - math.max(left, sx as f64)) * cy
+                    const i = (sy * img.width + sx) * 4
+                    const al = img.pixels[i + 3] as f64 * c
+                    r += img.pixels[i] as f64 * al
+                    g += img.pixels[i + 1] as f64 * al
+                    b += img.pixels[i + 2] as f64 * al
+                    a += al
+                    area += c
+                    sx += 1
+                }
+                sy += 1
+            }
+            if area > 0 {
+                const o = (y * w + x) * 4
+                out[o] = byte_of(b / (area * 255))
+                out[o + 1] = byte_of(g / (area * 255))
+                out[o + 2] = byte_of(r / (area * 255))
+                out[o + 3] = byte_of(a / area)
+            }
+        }
+    }
+    return out
+}
+
+fn byte_of(v: f64): u8 {
+    return math.round(math.max(0.0, math.min(255.0, v))) as u8
 }
 
 /// How many faces a font file holds: more than one for a collection (`.ttc`, `.otc`).
@@ -250,6 +339,62 @@ pub fn from_bytes(data: [u8], index: i64 = 0): Result<Font> {
     if ptr == null {
         return error(open_error(code, data, index))
     }
+    return font_of(ptr, index)
+}
+
+/// A value for one design axis of a variable font: `wght` (weight, 100 to 900), `wdth`
+/// (width, percent), `opsz` (optical size, points), `ital`, `slnt` or the font's own.
+pub struct Variation {
+    pub tag: String
+    pub value: f64
+}
+
+/// Opens a face of the font file at `path` without reading it: the file is mapped, and its
+/// pages are read as shaping and rendering need them, so a font of many megabytes costs
+/// little until it is used, and nothing that waits. The file must not change while the font
+/// is open. The face is the one whose PostScript name is `name`, when the file has one (a
+/// collection names each face), and otherwise face `index`. `variations` picks an instance
+/// of a variable font; axes not given keep their defaults, and values are clamped to the
+/// axis.
+pub fn map(path: str, index: i64 = 0, name: str = "", variations: [Variation] = []): Result<Font> {
+    var tags: List<u32> = []
+    var values: List<f64> = []
+    for v in variations {
+        tags.push(tag_number(v.tag))
+        values.push(v.value)
+    }
+    // One more, so that there is an element to point at when there are none.
+    tags.push(0)
+    values.push(0)
+    var code: i32 = 0
+    var opened: i64 = index
+    var ptr: *void = null
+    unsafe {
+        const p = path.to_c()
+        const n = name.to_c()
+        ptr = stdfont_map(p.ptr, index, n.ptr, name.len, &tags[0], &values[0], variations.len, &opened, &code)
+    }
+    if ptr == null {
+        return error("cannot load {path}: {map_error(code, index)}")
+    }
+    return font_of(ptr, opened)
+}
+
+fn map_error(code: i32, index: i64): String {
+    if code == 5 {
+        return "cannot open the file"
+    }
+    if code == 2 {
+        return "the font has no face {index}"
+    }
+    if code == 3 {
+        return "out of memory"
+    }
+    return "it is not a font file (TrueType, OpenType or a collection of them)"
+}
+
+/// The `Font` of an open C handle.
+fn font_of(ptr: *void, index: i64): Font {
     var m = CMetrics {}
     var id: i64 = 0
     unsafe {
@@ -280,7 +425,7 @@ pub fn from_bytes(data: [u8], index: i64 = 0): Result<Font> {
         glyph_count: m.glyph_count as i64,
     }
     const weight = if m.weight > 0 { m.weight as i64 } else { 400 }
-    return Font { face: face, id: id, family: family, style: style, index: index, metrics: metrics, has_color: m.has_color != 0, weight: weight, italic: m.italic != 0 }
+    return Font { face: face, id: id, family: family, style: style, index: index, metrics: metrics, has_color: m.has_color != 0 || m.png != 0, png: m.png != 0, weight: weight, italic: m.italic != 0 }
 }
 
 /// Every face of a font file, in order: one for a plain font, several for a collection.

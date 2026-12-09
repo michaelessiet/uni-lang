@@ -3,17 +3,26 @@
    `extern fn` and passes only numbers, pointers and the structs below, laid out the same on
    both sides.
 
-   A font keeps its own copy of the file's bytes, which both libraries read in place. A
-   HarfBuzz font does not change after it is made, so any number of threads may shape with it
-   at once; a FreeType face may be used by one thread at a time, so rendering takes the font's
-   lock. Positions come out in font units (HarfBuzz's scale is the font's units per em), so a
-   shaped run does not depend on the size it is drawn at. */
+   A font keeps its own copy of the file's bytes, or a read-only mapping of its file, which
+   both libraries read in place. A HarfBuzz font does not change after it is made, so any
+   number of threads may shape with it at once; a FreeType face may be used by one thread at a
+   time, so rendering takes the font's lock. Positions come out in font units (HarfBuzz's
+   scale is the font's units per em), so a shaped run does not depend on the size it is drawn
+   at. */
 
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#else
+#include <stdio.h>
+#endif
 
 #include <hb.h>
 #include <hb-ot.h>
@@ -22,9 +31,12 @@
 #include FT_FREETYPE_H
 #include FT_BITMAP_H
 #include FT_COLOR_H
+#include FT_MULTIPLE_MASTERS_H
 
 typedef struct {
     uint8_t *data;
+    /* The length of `data` when it maps the file, 0 when it is the font's own copy. */
+    size_t mapped;
     hb_blob_t *blob;
     hb_face_t *face;
     hb_font_t *font;
@@ -38,7 +50,7 @@ typedef struct {
 typedef struct {
     int32_t units_per_em, ascender, descender, line_gap, cap_height, x_height;
     int32_t underline_position, underline_thickness, glyph_count, has_color;
-    int32_t strikeout_position, strikeout_thickness, weight, italic;
+    int32_t strikeout_position, strikeout_thickness, weight, italic, png;
 } stdfont_metrics;
 
 typedef struct {
@@ -53,7 +65,7 @@ typedef struct {
 } stdfont_bitmap;
 
 /* What went wrong, as the codes the functions return. */
-enum { STDFONT_NOT_A_FONT = 1, STDFONT_NO_SUCH_FACE = 2, STDFONT_NO_MEMORY = 3, STDFONT_CANNOT_RENDER = 4 };
+enum { STDFONT_NOT_A_FONT = 1, STDFONT_NO_SUCH_FACE = 2, STDFONT_NO_MEMORY = 3, STDFONT_CANNOT_RENDER = 4, STDFONT_NO_FILE = 5 };
 
 static int64_t stdfont_next_serial = 0;
 
@@ -63,6 +75,73 @@ int64_t stdfont_face_count(const uint8_t *data, int64_t len) {
     int64_t n = hb_face_count(blob);
     hb_blob_destroy(blob);
     return n;
+}
+
+static void release(stdfont_font *f) {
+#ifndef _WIN32
+    if (f->mapped) {
+        munmap(f->data, f->mapped);
+        f->data = NULL;
+    }
+#endif
+    free(f->data);
+    free(f);
+}
+
+/* Opens face `index` of the font in `f->data`, `len` bytes, as the instance with the design
+   `variations` (`n` of them; axes not given keep their defaults). Releases `f` and returns
+   NULL, with `*error` set, when the bytes are not a font or have no such face. */
+static stdfont_font *open_face(stdfont_font *f, int64_t len, int64_t index, const hb_variation_t *variations, int64_t n, int32_t *error) {
+    if (FT_Init_FreeType(&f->library) != 0) {
+        release(f);
+        *error = STDFONT_NO_MEMORY;
+        return NULL;
+    }
+    FT_Error e = FT_New_Memory_Face(f->library, f->data, (FT_Long)len, (FT_Long)index, &f->ft);
+    if (e != 0) {
+        /* A file FreeType reads, asked for a face it does not have. */
+        FT_Face probe;
+        int is_font = FT_New_Memory_Face(f->library, f->data, (FT_Long)len, 0, &probe) == 0;
+        if (is_font) {
+            FT_Done_Face(probe);
+        }
+        FT_Done_FreeType(f->library);
+        release(f);
+        *error = is_font ? STDFONT_NO_SUCH_FACE : STDFONT_NOT_A_FONT;
+        return NULL;
+    }
+    f->blob = hb_blob_create((const char *)f->data, (unsigned)len, HB_MEMORY_MODE_READONLY, NULL, NULL);
+    f->face = hb_face_create(f->blob, (unsigned)index);
+    f->font = hb_font_create(f->face);
+    unsigned upem = hb_face_get_upem(f->face);
+    hb_font_set_scale(f->font, (int)upem, (int)upem);
+    if (n > 0) {
+        /* The same instance in both libraries: HarfBuzz shapes and measures it, FreeType
+           draws it. */
+        hb_font_set_variations(f->font, variations, (unsigned)n);
+        FT_MM_Var *mm = NULL;
+        if (FT_Get_MM_Var(f->ft, &mm) == 0) {
+            FT_Fixed *coords = calloc(mm->num_axis ? mm->num_axis : 1, sizeof *coords);
+            if (coords) {
+                for (FT_UInt i = 0; i < mm->num_axis; i++) {
+                    coords[i] = mm->axis[i].def;
+                    for (int64_t k = 0; k < n; k++) {
+                        if ((FT_ULong)variations[k].tag == mm->axis[i].tag) {
+                            FT_Fixed v = (FT_Fixed)lround(variations[k].value * 65536.0);
+                            coords[i] = v < mm->axis[i].minimum ? mm->axis[i].minimum : v > mm->axis[i].maximum ? mm->axis[i].maximum : v;
+                        }
+                    }
+                }
+                FT_Set_Var_Design_Coordinates(f->ft, mm->num_axis, coords);
+                free(coords);
+            }
+            FT_Done_MM_Var(f->library, mm);
+        }
+    }
+    hb_font_make_immutable(f->font);
+    pthread_mutex_init(&f->lock, NULL);
+    f->serial = __atomic_add_fetch(&stdfont_next_serial, 1, __ATOMIC_RELAXED);
+    return f;
 }
 
 /* Opens face `index` of the font in `data`, which is copied. NULL with `*error` set when the
@@ -83,35 +162,114 @@ void *stdfont_open(const uint8_t *data, int64_t len, int64_t index, int32_t *err
     }
     memcpy(copy, data, (size_t)len);
     f->data = copy;
-    if (FT_Init_FreeType(&f->library) != 0) {
-        free(copy);
+    return open_face(f, len, index, NULL, 0, error);
+}
+
+/* Whether name `id` of the face is the `len` bytes of `name`. */
+static int name_is(hb_face_t *face, hb_ot_name_id_t id, const char *name, size_t len) {
+    char buf[256];
+    unsigned size = sizeof buf;
+    return hb_ot_name_get_utf8(face, id, HB_LANGUAGE_INVALID, &size, buf) == len && len < sizeof buf && memcmp(buf, name, len) == 0;
+}
+
+/* Whether the face's PostScript name, or one of its named instances', is `name`. */
+static int named(hb_face_t *face, const char *name, size_t len) {
+    if (name_is(face, HB_OT_NAME_ID_POSTSCRIPT_NAME, name, len)) {
+        return 1;
+    }
+    unsigned instances = hb_ot_var_get_named_instance_count(face);
+    for (unsigned i = 0; i < instances; i++) {
+        hb_ot_name_id_t id = hb_ot_var_named_instance_get_postscript_name_id(face, i);
+        if (id != HB_OT_NAME_ID_INVALID && name_is(face, id, name, len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Opens a face of the font file at `path` (a C string), mapped rather than read: its pages
+   are read as glyphs need them, so a large file costs little until it is used. The face is
+   the one whose PostScript name is `name` (`name_len` bytes) when the file has one, and
+   otherwise face `index`; `*index_out` is the face opened. `tags` and `values` are `n` design
+   variations. NULL with `*error` set when the file cannot be opened, is not a font or has no
+   such face. */
+void *stdfont_map(const char *path, int64_t index, const char *name, int64_t name_len, const uint32_t *tags, const double *values, int64_t n, int64_t *index_out,
+                  int32_t *error) {
+    *error = 0;
+    *index_out = index;
+    if (index < 0) {
+        *error = STDFONT_NO_SUCH_FACE;
+        return NULL;
+    }
+    stdfont_font *f = calloc(1, sizeof *f);
+    hb_variation_t *variations = calloc(n > 0 ? (size_t)n : 1, sizeof *variations);
+    if (!f || !variations) {
         free(f);
+        free(variations);
         *error = STDFONT_NO_MEMORY;
         return NULL;
     }
-    FT_Error e = FT_New_Memory_Face(f->library, copy, (FT_Long)len, (FT_Long)index, &f->ft);
-    if (e != 0) {
-        /* A file FreeType reads, asked for a face it does not have. */
-        FT_Face probe;
-        int is_font = FT_New_Memory_Face(f->library, copy, (FT_Long)len, 0, &probe) == 0;
-        if (is_font) {
-            FT_Done_Face(probe);
+    int64_t len = 0;
+#ifndef _WIN32
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size <= 0) {
+        if (fd >= 0) {
+            close(fd);
         }
-        FT_Done_FreeType(f->library);
-        free(copy);
         free(f);
-        *error = is_font ? STDFONT_NO_SUCH_FACE : STDFONT_NOT_A_FONT;
+        free(variations);
+        *error = fd < 0 ? STDFONT_NO_FILE : STDFONT_NOT_A_FONT;
         return NULL;
     }
-    f->blob = hb_blob_create((const char *)copy, (unsigned)len, HB_MEMORY_MODE_READONLY, NULL, NULL);
-    f->face = hb_face_create(f->blob, (unsigned)index);
-    f->font = hb_font_create(f->face);
-    unsigned upem = hb_face_get_upem(f->face);
-    hb_font_set_scale(f->font, (int)upem, (int)upem);
-    hb_font_make_immutable(f->font);
-    pthread_mutex_init(&f->lock, NULL);
-    f->serial = __atomic_add_fetch(&stdfont_next_serial, 1, __ATOMIC_RELAXED);
-    return f;
+    len = (int64_t)st.st_size;
+    void *data = mmap(NULL, (size_t)len, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (data == MAP_FAILED) {
+        free(f);
+        free(variations);
+        *error = STDFONT_NO_FILE;
+        return NULL;
+    }
+    f->data = data;
+    f->mapped = (size_t)len;
+#else
+    /* Read whole where there is no mmap. */
+    FILE *file = fopen(path, "rb");
+    if (!file || fseek(file, 0, SEEK_END) != 0 || (len = ftell(file)) <= 0 || fseek(file, 0, SEEK_SET) != 0 || !(f->data = malloc((size_t)len)) ||
+        fread(f->data, 1, (size_t)len, file) != (size_t)len) {
+        if (file) {
+            fclose(file);
+        }
+        free(f->data);
+        free(f);
+        free(variations);
+        *error = file ? STDFONT_NOT_A_FONT : STDFONT_NO_FILE;
+        return NULL;
+    }
+    fclose(file);
+#endif
+    if (name_len > 0) {
+        hb_blob_t *blob = hb_blob_create((const char *)f->data, (unsigned)len, HB_MEMORY_MODE_READONLY, NULL, NULL);
+        unsigned count = hb_face_count(blob);
+        for (unsigned i = 0; i < count; i++) {
+            hb_face_t *face = hb_face_create(blob, i);
+            int found = named(face, name, (size_t)name_len);
+            hb_face_destroy(face);
+            if (found) {
+                *index_out = i;
+                break;
+            }
+        }
+        hb_blob_destroy(blob);
+    }
+    for (int64_t k = 0; k < n; k++) {
+        variations[k].tag = tags[k];
+        variations[k].value = (float)values[k];
+    }
+    stdfont_font *out = open_face(f, len, *index_out, variations, n, error);
+    free(variations);
+    return out;
 }
 
 void stdfont_close(void *p) {
@@ -125,8 +283,7 @@ void stdfont_close(void *p) {
     FT_Done_Face(f->ft);
     FT_Done_FreeType(f->library);
     pthread_mutex_destroy(&f->lock);
-    free(f->data);
-    free(f);
+    release(f);
 }
 
 /* A number no other font opened by this process has. */
@@ -152,6 +309,8 @@ void stdfont_metrics_of(void *p, stdfont_metrics *m) {
     m->underline_thickness = metric(f->font, HB_OT_METRICS_TAG_UNDERLINE_SIZE);
     m->glyph_count = (int32_t)hb_face_get_glyph_count(f->face);
     m->has_color = hb_ot_color_has_layers(f->face) ? 1 : 0;
+    /* Colour glyphs that are PNG images (sbix, CBDT), which `stdfont_png` gives. */
+    m->png = hb_ot_color_has_png(f->face) ? 1 : 0;
     m->strikeout_position = metric(f->font, HB_OT_METRICS_TAG_STRIKEOUT_OFFSET);
     m->strikeout_thickness = metric(f->font, HB_OT_METRICS_TAG_STRIKEOUT_SIZE);
     /* The weight (100 to 900, 400 for regular) and slant of the face, from its OS/2 table and
@@ -353,6 +512,36 @@ int32_t stdfont_render(void *p, uint32_t glyph, double size, double dx, double d
     FT_Set_Transform(f->ft, NULL, NULL);
     pthread_mutex_unlock(&f->lock);
     return result;
+}
+
+/* The PNG image of a colour bitmap glyph (sbix, CBDT), from the font's strike nearest `size`
+   pixels per em and no smaller: its bytes go into `buf` when they fit in `cap`, and the
+   length of the whole image is returned, 0 when the glyph has none. `extents` gets where the
+   image goes, in font units: its left edge, its top above the baseline, its width and its
+   height. */
+int64_t stdfont_png(void *p, uint32_t glyph, double size, uint8_t *buf, int64_t cap, int32_t *extents) {
+    stdfont_font *f = p;
+    hb_font_t *sub = hb_font_create_sub_font(f->font);
+    unsigned ppem = size > 0 && size < 65536 ? (unsigned)ceil(size) : 0;
+    hb_font_set_ppem(sub, ppem, ppem);
+    hb_blob_t *png = hb_ot_color_glyph_reference_png(sub, glyph);
+    unsigned len = 0;
+    const char *data = hb_blob_get_data(png, &len);
+    hb_glyph_extents_t e = {0, 0, 0, 0};
+    if (len > 0 && hb_font_get_glyph_extents(sub, glyph, &e)) {
+        extents[0] = e.x_bearing;
+        extents[1] = e.y_bearing;
+        extents[2] = e.width;
+        extents[3] = -e.height;
+        if ((int64_t)len <= cap) {
+            memcpy(buf, data, len);
+        }
+    } else {
+        len = 0;
+    }
+    hb_blob_destroy(png);
+    hb_font_destroy(sub);
+    return len;
 }
 
 /* Copies `n` bytes from C memory into a Uni list's storage. */

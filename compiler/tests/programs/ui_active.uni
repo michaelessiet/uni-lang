@@ -1,0 +1,72 @@
+// uni: test
+// ui: `Window(on_active:)` (docs/std/ui.md, "Windows"). The window tells the program when it
+// stops being the one in front and seen, and when it is again, so what moves only for show
+// stops: here an animated mark, a stream of ticks that leaves the view while the window is not
+// active, since every frame drawn keeps the GPU driver's memory held. A test says when with
+// `Tester.set_active`.
+@experimental import ui
+@experimental import ui.testing
+import time
+
+async fn ticks(out: ui.Outlet<i64>, log: shared mut List<String>) {
+    defer log.push("stopped")
+    var i = 0
+    while true {
+        out.send(i)
+        i += 1
+        await time.sleep(16)
+    }
+}
+
+struct Orb implements ui.Component {
+    @state active: bool = true
+    @state frame: i64 = 0
+    log: shared mut List<String> = shared mut []
+
+    fn view(self): ui.View<Orb> {
+        const log = self.log
+        return Window("Orb", width: 240, height: 120, on_active: (mut me, on) => me.went(on)) {
+            Column(padding: 12) {
+                Text(if self.active { "Thinking" } else { "Thinking (still)" })
+                if self.active {
+                    Stream(key: "orb", run: (out) => ticks(out, log), each: (mut me, n: i64) => me.frame = n)
+                }
+            }
+        }
+    }
+
+    fn went(mut self, on: bool) {
+        self.log.push("active {on}")
+        self.active = on
+    }
+}
+
+test "a window tells the program when it leaves the front, and when it comes back" {
+    var app = ui.testing.start(Orb {})
+    app.step_effects()
+    print("animating: {app.running()}, log {app.root.log}")
+    // Another app in front, or the window covered: the orb stops.
+    app.set_active(false)
+    print("animating: {app.running()}, log {app.root.log}, shows {app.exists(text: "Thinking (still)")}")
+    // Told again what it already knows: nothing runs.
+    app.set_active(false)
+    print("log {app.root.log}")
+    app.set_active(true)
+    app.step_effects()
+    print("animating: {app.running()}, log {app.root.log}")
+}
+
+struct Plain implements ui.Component {
+    fn view(self): ui.View<Plain> {
+        return Window("Plain") {
+            Text("No handler")
+        }
+    }
+}
+
+test "a window with no handler" {
+    var app = ui.testing.start(Plain {})
+    app.set_active(false)
+    app.set_active(true)
+    print("still there: {app.exists(text: "No handler")}")
+}

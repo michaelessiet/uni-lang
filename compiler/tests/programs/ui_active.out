@@ -1,0 +1,8 @@
+animating: 1, log []
+animating: 0, log ["active false", "stopped"], shows true
+log ["active false", "stopped"]
+animating: 1, log ["active false", "stopped", "active true"]
+ok      a window tells the program when it leaves the front, and when it comes back
+still there: true
+ok      a window with no handler
+2 passed, 0 failed

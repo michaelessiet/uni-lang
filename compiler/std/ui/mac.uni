@@ -29,6 +29,9 @@ struct Host {
     /// Whether any of the window can be seen. Hidden, it is not drawn, and nothing ticks.
     visible: bool = true
     occlusion_due: bool = false
+    /// Whether the window is the key window, the one the keys go to. With `visible`, whether
+    /// it is active for `Window(on_active:)`.
+    key: bool = true
     /// The frames presented.
     drawn: i64 = 0
     /// What the menu bar's items run, by their tags: `key:` and a chord to press, or the path
@@ -905,6 +908,17 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     /// The window was covered, minimised or put away, or can be seen again.
     fn windowDidChangeOcclusionState(self, note: apple.NSObject) {
         self.host.occlusion_due = true
+        wake_window(null, 0, null)
+    }
+
+    /// The window became the one the keys go to, or another window or app did.
+    fn windowDidBecomeKey(self, note: apple.NSObject) {
+        self.host.key = true
+        wake_window(null, 0, null)
+    }
+
+    fn windowDidResignKey(self, note: apple.NSObject) {
+        self.host.key = false
         wake_window(null, 0, null)
     }
 
@@ -1885,6 +1899,11 @@ fn run_window(own rt: Runtime): Result<void> {
             if h.occlusion_due {
                 h.occlusion_due = false
                 h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
+            }
+            if (h.visible && h.key) != h.rt.active {
+                h.rt.set_active(h.visible && h.key)
+                rebuild(h, WHY_SYSTEM)
+                built = true
             }
             if h.rt.deliver(false) {
                 rebuild(h, WHY_EFFECT)

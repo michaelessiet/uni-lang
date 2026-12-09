@@ -1415,6 +1415,11 @@ fn place_line(mut line: Line, align: Align, box: f64, text: str, bounded: bool) 
 
 // ---- The typesetter: layouts kept from frame to frame
 
+/// Where a typesetter finds a face its fonts lack: given a character, a weight and whether
+/// italic, a face that has the character, as near that weight and slant as there is, or
+/// `None`. The `ui` module's windows on macOS search the system's fonts with one.
+pub type FindFace = fn(u32, i64, bool): font.Font?
+
 /// Lays out paragraphs with a set of fonts, keeping the shaped runs and the layouts it made:
 /// a layout asked for in this frame or the one before is not made again, so text that did
 /// not change costs a lookup. `end_frame` forgets what the frame before did not use.
@@ -1424,6 +1429,11 @@ pub struct Typesetter {
     /// Layouts found, and layouts made, since it was made.
     pub hits: i64 = 0
     pub misses: i64 = 0
+    /// Where faces the fonts lack are found as text needs them, added to `fonts` after the
+    /// others: for a character no face has, or a weight or slant that no face of the family
+    /// that has it is near. Each is asked for once.
+    pub find: FindFace? = None
+    asked: Set<String> = Set<String>.new()
     current: Map<String, shared Layout> = Map<String, shared Layout>.new()
     previous: Map<String, shared Layout> = Map<String, shared Layout>.new()
 
@@ -1446,6 +1456,16 @@ pub struct Typesetter {
             return l
         }
         self.misses += 1
+        if self.find != None {
+            for s in spans {
+                var i = s.start
+                while i < s.end {
+                    const (c, n) = decode(text, i)
+                    _ = self.cover(c, s.style.weight, s.style.italic)
+                    i += n
+                }
+            }
+        }
         const l = shared layout(self.fonts, mut self.shapes, text, spans, options)
         self.current[key] = l
         return l
@@ -1461,6 +1481,50 @@ pub struct Typesetter {
     /// How many layouts it holds.
     pub fn len(self): i64 {
         return self.current.len + self.previous.len
+    }
+
+    /// Asks `find` for a face for character `c` in a weight and slant, unless a face that has
+    /// it is near them (in slant, and within 50 in weight), and adds the face it gives, unless
+    /// the fonts have it already. Whether it added one.
+    pub fn cover(mut self, c: u32, weight: i64, italic: bool): bool {
+        const find = self.find ?? return false
+        if is_ignorable(c) {
+            return false
+        }
+        var key: String = ""
+        var have = -1
+        for f in self.fonts.fallback(weight, italic) {
+            if self.fonts.get(f).has_char(c as char) {
+                have = f
+                break
+            }
+        }
+        if have >= 0 {
+            const face = self.fonts.get(have)
+            if face.italic == italic && face.weight - weight <= 50 && weight - face.weight <= 50 {
+                return false
+            }
+            // Asked once for each family, not for each of its characters.
+            key = "{face.family}/{weight}/{italic}"
+        } else {
+            key = "{c}/{weight}/{italic}"
+        }
+        if self.asked.contains(key) {
+            return false
+        }
+        self.asked.insert(key.copy())
+        const found = find(c, weight, italic) ?? return false
+        if !found.has_char(c as char) {
+            return false
+        }
+        for i in 0..self.fonts.len() {
+            const f = self.fonts.get(i)
+            if f.family == found.family && f.style == found.style && f.weight == found.weight && f.italic == found.italic {
+                return false
+            }
+        }
+        _ = self.fonts.add(found)
+        return true
     }
 }
 

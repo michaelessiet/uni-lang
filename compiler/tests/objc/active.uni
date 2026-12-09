@@ -1,0 +1,90 @@
+// `Window(on_active:)` on macOS (docs/std/ui.md, "Windows"): the handler is given false when
+// another window takes the keys or the window is put away, and true when it is in front again.
+// An effect does what a person would: opens a second window in front of it, brings the
+// program's back, and orders it out. Each line is what the handler was told in that step.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Active implements ui.Component {
+    step: i64 = 0
+    told: List<String> = []
+
+    fn view(self): ui.View<Active> {
+        return Window("Active", width: 320, height: 200, on_active: (mut me, on) => me.told.push("{on}")) {
+            Column(padding: 16) {
+                Text("Active")
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, said: String) => me.next(said))
+            }
+        }
+    }
+
+    fn next(mut self, said: String) {
+        if said.len > 0 {
+            print("{said}: {self.told}")
+            self.told = []
+        }
+        self.step += 1
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+/// A plain window of AppKit's, in front of the program's and taking the keys.
+fn other_window() {
+    unsafe {
+        const cls = __objc<*void>(c"class:NSWindow@AppKit")
+        const w = __objc<*void>(c"send:alloc", cls)
+        // Titled and closable, buffered.
+        const o = __objc<*void>(c"send:initWithContentRect:styleMask:backing:defer:", w, apple.rect(40, 40, 200, 120), 3 as u64, 2 as u64, false)
+        __objc<void>(c"send:setReleasedWhenClosed:", o, false)
+        __objc<void>(c"send:makeKeyAndOrderFront:", o, null)
+    }
+}
+
+async fn drive(step: i64): String {
+    match step {
+        0 => {
+            await time.sleep(800)
+            return "at first"
+        },
+        1 => {
+            other_window()
+            await time.sleep(500)
+            return "another window takes the keys"
+        },
+        2 => {
+            unsafe {
+                // The other window stays, behind: closing it would let a window manager pick
+                // what comes to the front.
+                __objc<void>(c"send:makeKeyAndOrderFront:", window(), null)
+            }
+            await time.sleep(500)
+            return "in front again"
+        },
+        3 => {
+            unsafe {
+                __objc<void>(c"send:orderOut:", window(), null)
+            }
+            await time.sleep(500)
+            return "put away"
+        },
+        _ => {
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+            return ""
+        },
+    }
+}
+
+fn main() {
+    ui.run(Active {})
+    print("closed")
+}

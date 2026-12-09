@@ -234,8 +234,25 @@ Sans Symbols, Symbols 2 and Math, so a `MenuItem`'s `shortcut: "⇧⌘P"` draws 
 for each of the two weights, 60 KB in all, compiled into every program that imports `ui` from C arrays in
 `compiler/third_party/fonts`, made by its `make_fonts.py` from the pinned Noto release. It
 covers the languages written in the Latin alphabet; Greek, Cyrillic, Arabic, Hebrew, the CJK
-scripts and emoji need fonts added until there are system fonts. `Bold` and `Semibold` use the
-bold face, `Regular` and `Medium` the regular one.
+scripts and emoji need fonts added elsewhere than in a window on macOS. `Bold` and `Semibold`
+use the bold face, `Regular` and `Medium` the regular one.
+
+**System fonts, on macOS.** A window on macOS sets text in the system's fonts instead:
+`system-ui`, SF Pro, in the weight each text asks (from its variable font's weight axis), then
+the program's fonts, then faces CoreText finds as text needs them
+(`ui.system_typesetter()`, `text.Typesetter.find`). A character no face has, or a weight or
+slant no face that has it is near, asks CoreText once: for the face it would draw it in
+(Hiragino for Japanese, Apple SD Gothic Neo for Korean, Apple Color Emoji, SF Pro Italic),
+and when that one cannot be drawn here, for its pick for Japanese, Korean or Chinese, then
+for any installed face with the character. So `⌘⇧⌥⌃`, Chinese, Japanese, Korean, Thai and
+emoji show, and italic is SF Pro's italic rather than an oblique. Nothing is discovered at
+startup: finding and mapping SF Pro takes about 7 ms, and each face found later, 1–5 ms,
+once. CoreText only finds the faces; they are mapped from their files (`font.map`), shaped by
+HarfBuzz and drawn by FreeType as the bundled fonts are, and Apple Color Emoji's PNG glyphs
+by `font`. PingFang, CoreText's pick for Chinese, keeps its outlines in a table FreeType does
+not read, so Chinese is set in Hiragino. Runs asked for their layout, scene or first frame
+(`UNI_UI_DUMP`, `UNI_UI_RENDER`, `UNI_UI_HEADLESS`), tests and other systems keep the bundled
+fonts, so their output is the same everywhere.
 
 - **Wrapping.** A `Text` wraps at the width of its box, at the break opportunities of UAX #14,
   in visual order for bidirectional text. `align:` places its lines (`Start`, `Center`, `End`,
@@ -494,7 +511,8 @@ struct Shell implements ui.Component {
 ## On macOS
 
 `ui.run` opens an AppKit window of the size `Window` asks, at the screen's scale, and draws it
-with Metal ([below](#the-backend)). Its view takes the mouse (with Shift, Option and the click
+with Metal ([below](#the-backend)), its text in the system's fonts, SF Pro first and faces
+CoreText finds for the rest ([Text](#text)). Its view takes the mouse (with Shift, Option and the click
 count), the wheel, the keys with their modifiers, and text from input methods through
 `NSTextInputClient`, which composes in fields, text areas and editors. In a text field or a
 text area the input method sees the field's own text with the composition in it, counted in
@@ -580,6 +598,25 @@ on, the window is opaque again. Reduce Motion is read from the system too
 `set_accent_color`, `set_reduce_transparency`, `set_increase_contrast` and
 `set_reduce_motion`, read the theme in use with `Tester.theme()`, and ask whether a point
 moves the window with `Tester.drags_window(x, y)`.
+
+`on_active` is given `false` when the window stops being active, and `true` when it is active
+again. Active means in front, taking the keys, and visible. Another window or app comes in
+front, or it is minimised, hidden or covered: then `false`. What moves only for show (a
+spinner, a pulsing mark) should stop then. On macOS every frame drawn with Metal makes the
+driver hold about 180 MB until a second after the last one, so an animation that never stops
+keeps the window that much bigger the whole time (`bench/ui/orb.uni`: 313 MB while it pulses,
+135 MB a second after another window takes the keys). A window that cannot be seen is not
+drawn at all; one that is seen behind another still is, unless the program stops. Tests say
+when with `Tester.set_active(on)`.
+
+```uni
+Window("Chat", on_active: (mut me, on) => me.in_front = on) {
+    if self.thinking && self.in_front {
+        Stream(key: "orb", run: (out) => pulse(out), each: (mut me, n: i64) => me.beat = n)
+    }
+    // ...
+}
+```
 
 ### The pointer
 
@@ -722,7 +759,9 @@ the platform's setting later) everything arrives at once.
 - **`Effect(key:, run:, then:)`** starts `run`'s task when the element first appears with that
   `key`, on the main thread, and gives its result to `then` as a handler. A new key cancels
   the old task and starts another; the element leaving the view cancels it. A task's `defer`
-  runs when it is cancelled.
+  runs when it is cancelled. An element is known by its place among its siblings, so an effect
+  after an `if` whose elements come and go moves when they do, and starts again: put it before
+  them.
 - **`Stream(key:, run:, each:)`** gives its task a `ui.Outlet<T>`; each value the task sends
   with `out.send(value)` reaches `each`, in order, values sent together applied together before
   the view is built again. The stream ends when the task does, and is cancelled when the
@@ -1151,7 +1190,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 ## Not yet
 
-Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
+Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
 one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,
@@ -1167,7 +1206,8 @@ change. The editor does not
 fold or highlight syntax. The terminal cannot select or copy its text, does not report the
 mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
 show an input method's composition; its replies (`take_reply`) are the owner's to send, and
-characters the bundled fonts lack (CJK, most symbols) are drawn as boxes. Rounded box corners
+elsewhere than in a window on macOS characters the bundled fonts lack (CJK, most symbols) are
+drawn as boxes. Rounded box corners
 are drawn square.
 
 Nothing can be dragged out of a window to another program, and a drop is files or plain text
