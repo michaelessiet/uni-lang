@@ -1,0 +1,131 @@
+// uni: test
+// ui: file dialogs and dropping. An `OpenFileDialog` or `SaveFileDialog` is an effect whose
+// result is what the user chose in the platform's dialog: it shows when it appears with its
+// key, one at a time, and leaving the view closes it. A test answers it (`choose_files`,
+// `cancel_file_dialog`). `.on_drop` takes files or text dragged from another program: the
+// innermost element with it under the pointer shows a ring while something is over it, and
+// takes the drop.
+@experimental import ui
+@experimental import ui.testing
+
+struct Files implements ui.Component {
+    @state opening: bool = false
+    @state saving: bool = false
+    @state opened: List<String> = []
+    @state saved: String = "nothing"
+    @state dropped: String = "nothing"
+    @state inner: String = "nothing"
+
+    fn view(self): ui.View<Files> {
+        return Window("Files", width: 320, height: 240) {
+            Column(padding: 12, gap: 8) {
+                Button("Open", on_click: (mut me) => me.opening = true)
+                Button("Save", on_click: (mut me) => me.saving = true)
+                if self.opening {
+                    OpenFileDialog(key: "open", then: (mut me, paths) => {
+                        me.opened = paths
+                        me.opening = false
+                    }, types: ["png", "jpg"], multiple: true, message: "Pictures to add")
+                }
+                if self.saving {
+                    SaveFileDialog(key: "save", then: (mut me, path) => {
+                        me.saved = (path ?? "cancelled").copy()
+                        me.saving = false
+                    }, name: "notes.txt", types: ["txt"], folder: "/tmp", button: "Export")
+                }
+                Column(padding: 8, gap: 8, height: 120) {
+                    Text("Drop here")
+                    Column(padding: 8) {
+                        Text("Or inside")
+                    }.on_drop((mut me, d) => me.inner = describe(d))
+                    Text("Not here")
+                }.on_drop((mut me, d) => me.dropped = describe(d))
+            }
+        }
+    }
+}
+
+fn describe(d: ui.Dropped): String {
+    if d.paths.len > 0 {
+        return "files {d.paths}"
+    }
+    return "text \"{d.text}\""
+}
+
+test "an open dialog shows when it appears, and gives the files chosen" {
+    var app = ui.testing.start(Files {})
+    print("before: {app.file_dialog() ?? "none"}")
+    app.click(label: "Open")
+    print("showing: {app.file_dialog() ?? "none"}, waiting: {app.effects()}, running: {app.running()}")
+    // `run_effects` does not wait for a dialog: it has no task.
+    app.run_effects()
+    const chosen: List<String> = ["/pictures/a.png", "/pictures/b.jpg"]
+    app.choose_files(chosen)
+    print("opened: {app.root.opened}, showing: {app.file_dialog() ?? "none"}")
+}
+
+test "a cancelled dialog gives nothing" {
+    var app = ui.testing.start(Files {})
+    app.click(label: "Open")
+    app.cancel_file_dialog()
+    print("opened: {app.root.opened}, opening: {app.root.opening}")
+    app.click(label: "Save")
+    print("showing: {app.file_dialog() ?? "none"}")
+    app.cancel_file_dialog()
+    print("saved: {app.root.saved}")
+}
+
+test "dialogs show one at a time, in order" {
+    var app = ui.testing.start(Files {})
+    app.click(label: "Open")
+    app.click(label: "Save")
+    print("first: {app.file_dialog() ?? "none"}")
+    const path: List<String> = ["/tmp/a.png"]
+    app.choose_files(path)
+    print("opened: {app.root.opened}; then: {app.file_dialog() ?? "none"}")
+    app.cancel_file_dialog()
+    print("saved: {app.root.saved}, after: {app.file_dialog() ?? "none"}")
+}
+
+test "a dialog whose element leaves is closed" {
+    var app = ui.testing.start(Files {})
+    app.click(label: "Open")
+    app.root.opening = false
+    app.refresh()
+    print("showing: {app.file_dialog() ?? "none"}, opened: {app.root.opened}")
+}
+
+test "a test can give a dialog its result as an effect's" {
+    var app = ui.testing.start(Files {})
+    app.click(label: "Open")
+    const paths: List<String> = ["/a.png"]
+    app.finish_effect("open", paths)
+    print("opened: {app.root.opened}")
+}
+
+test "dropping files and text" {
+    var app = ui.testing.start(Files {})
+    print("target: {app.drop_target() ?? "none"}")
+    app.drag_over(text: "Drop here")
+    print("over the outer: {app.drop_target() ?? "none"}")
+    app.drag_over(text: "Or inside")
+    print("over the inner: {app.drop_target() ?? "none"}")
+    app.drag_over(label: "Open")
+    print("over a button: {app.drop_target() ?? "none"}")
+    app.drag_leave()
+    print("left: {app.drop_target() ?? "none"}")
+
+    const files = ui.Dropped { paths: ["/tmp/a.txt", "/tmp/b.txt"] }
+    print("took files: {app.drop_on(files, text: "Drop here")}, {app.root.dropped}")
+    print("took text: {app.drop_on(ui.Dropped { text: "hello" }, text: "Or inside")}, {app.root.inner}")
+    print("took on a button: {app.drop_on(ui.Dropped { text: "no" }, label: "Open")}")
+    print("target after: {app.drop_target() ?? "none"}")
+}
+
+test "the ring shows where a drop would land" {
+    var app = ui.testing.start(Files {})
+    const before = app.scene()
+    app.drag_over(text: "Or inside")
+    const after = app.scene()
+    print("more drawn while dragging: {after.len > before.len}")
+}

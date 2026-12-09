@@ -54,6 +54,200 @@ struct Host {
     stats: FrameStats = FrameStats {}
     /// The last line it wrote, for tests to ask (`_uniFrameStats`).
     stats_written: String = ""
+    /// The file dialog showing as a sheet on the window: its panel, the element it is for (its
+    /// path and key), and whether it was told to close because that element left. `answer` is
+    /// the block AppKit calls when the sheet closes, made once.
+    sheet: apple.NSSavePanel? = None
+    sheet_path: String = ""
+    sheet_key: String = ""
+    sheet_closing: bool = false
+    answer: *SheetBlock = null
+}
+
+// ---- File dialogs: a sheet on the window, the first of the runtime's dialogs waiting.
+
+/// A block of Objective-C's, laid out by hand as Clang lays one out: the completion handler of
+/// a sheet, which takes the `NSModalResponse` it closed with. It is global
+/// (`BLOCK_IS_GLOBAL`), so copying it gives itself and nothing frees it; `invoke` leaves the
+/// response in it, and the loop reads it.
+extern struct SheetBlock {
+    isa: *void
+    flags: i32
+    reserved: i32
+    invoke: extern fn(*void, i64)
+    descriptor: *BlockDescriptor
+    closed: bool
+    response: i64
+}
+
+/// A block's size and its signature's type encoding.
+extern struct BlockDescriptor {
+    reserved: u64
+    size: u64
+    signature: *u8
+}
+
+/// `BLOCK_IS_GLOBAL | BLOCK_HAS_SIGNATURE`.
+const BLOCK_FLAGS: i32 = 1342177280
+
+/// The block a host's sheets call when they close.
+fn sheet_block(): *SheetBlock {
+    unsafe {
+        const descriptor = alloc<BlockDescriptor>(1)
+        descriptor.* = BlockDescriptor { reserved: 0, size: size_of<SheetBlock>() as u64, signature: c"v16@?0q8" }
+        // RTLD_DEFAULT: the class of global blocks is the runtime's.
+        const isa = __objc<*void>(c"rt:dlsym", (-2 as i64) as *void, c"_NSConcreteGlobalBlock")
+        const b = alloc<SheetBlock>(1)
+        b.* = SheetBlock { isa: isa, flags: BLOCK_FLAGS, reserved: 0, invoke: sheet_closed, descriptor: descriptor, closed: false, response: 0 }
+        return b
+    }
+}
+
+/// The sheet closed: AppKit calls this, as the block's `invoke`, on the main thread.
+fn sheet_closed(block: *void, response: i64) {
+    unsafe {
+        const b = block as *SheetBlock
+        b.response = response
+        b.closed = true
+    }
+    wake_window(null, 0, null)
+}
+
+/// Shows the first file dialog waiting as a sheet on the window, gives a sheet that closed its
+/// answer, and closes one whose element left the view. Whether the view was built again.
+fn sync_dialog(h: shared mut Host): bool {
+    unsafe {
+        var built = false
+        if const panel = h.sheet {
+            if !h.answer.closed {
+                if !h.sheet_closing && !h.rt.dialog_waiting(h.sheet_path, h.sheet_key) {
+                    h.sheet_closing = true
+                    panel.cancel(None)
+                }
+                return false
+            }
+            var paths: List<String> = []
+            if h.answer.response == apple.NS_MODAL_RESPONSE_OK {
+                if panel.isKindOfClass(apple.NSOpenPanel.objc_class()) {
+                    const urls = apple.NSOpenPanel.from_raw(panel.raw()).URLs()
+                    var i: u64 = 0
+                    while i < urls.count() {
+                        if const p = apple.NSURL.from_raw(urls.objectAtIndex(i).raw()).path() {
+                            paths.push(apple.text(p))
+                        }
+                        i += 1
+                    }
+                } else if const url = panel.URL() {
+                    if const p = url.path() {
+                        paths.push(apple.text(p))
+                    }
+                }
+            }
+            h.sheet = None
+            h.sheet_closing = false
+            h.answer.closed = false
+            const path = swap_out(mut h.sheet_path, "")
+            const key = swap_out(mut h.sheet_key, "")
+            if h.rt.finish_dialog(path, key, paths) {
+                rebuild(h, WHY_INPUT)
+                built = true
+            }
+        }
+        const i = h.rt.waiting_dialog()
+        const window = h.window ?? return built
+        if i < 0 {
+            return built
+        }
+        const d = h.rt.running[i].dialog ?? return built
+        const panel = file_panel(d)
+        h.sheet_path = h.rt.running[i].path.copy()
+        h.sheet_key = h.rt.running[i].key.copy()
+        if h.answer == null {
+            h.answer = sheet_block()
+        }
+        panel.beginSheetModalForWindow_completionHandler(window, h.answer as *void)
+        h.sheet = panel
+        return built
+    }
+}
+
+/// The panel that asks what `d` asks.
+fn file_panel(d: FileDialog): apple.NSSavePanel {
+    unsafe {
+        var panel = apple.NSSavePanel.savePanel()
+        if !d.save {
+            const open = apple.NSOpenPanel.openPanel()
+            open.setAllowsMultipleSelection(d.multiple)
+            open.setCanChooseDirectories(d.folders)
+            open.setCanChooseFiles(!d.folders)
+            panel = open.as_NSSavePanel()
+        }
+        if d.types.len > 0 {
+            // `allowedContentTypes` would take uniform types, which only a newer system makes
+            // from extensions; these are extensions.
+            const types = apple.NSMutableArray.arrayWithCapacity(d.types.len as u64)
+            for t in d.types {
+                types.addObject(apple.ns_string(t).as_NSObject())
+            }
+            panel.setAllowedFileTypes(types.as_NSArray())
+        }
+        if d.folder.len > 0 {
+            panel.setDirectoryURL(apple.NSURL.fileURLWithPath(apple.ns_string(d.folder)))
+        }
+        if d.message.len > 0 {
+            panel.setMessage(apple.ns_string(d.message))
+        }
+        if d.button.len > 0 {
+            panel.setPrompt(apple.ns_string(d.button))
+        }
+        if d.name.len > 0 {
+            panel.setNameFieldStringValue(apple.ns_string(d.name))
+        }
+        return panel
+    }
+}
+
+// ---- Dropping: what is dragged over the view from other programs, for `.on_drop`.
+
+/// Something is dragged over the view: the element that would take it is marked, and AppKit is
+/// told whether it would be copied there.
+fn dragging_at(h: shared mut Host, view: apple.NSView, info: apple.NSDraggingInfo): u64 {
+    unsafe {
+        const p = view.convertPoint_fromView(info.draggingLocation(), None)
+        const was = h.rt.drop_target.copy()
+        const over = h.rt.drag_over(p.x, p.y)
+        if h.rt.drop_target != was {
+            want_frame(h, WHY_INPUT)
+        }
+        return if over { apple.NS_DRAG_OPERATION_COPY } else { apple.NS_DRAG_OPERATION_NONE }
+    }
+}
+
+/// What a dragging pasteboard holds: the paths of its files, or else its text.
+fn dropped_from(pb: apple.NSPasteboard): Dropped {
+    unsafe {
+        var d = Dropped {}
+        const classes = apple.NSMutableArray.arrayWithCapacity(1)
+        classes.addObject(apple.NSObject.from_raw(apple.NSURL.objc_class()))
+        if const urls = pb.readObjectsForClasses_options(classes.as_NSArray(), None) {
+            var i: u64 = 0
+            while i < urls.count() {
+                const url = apple.NSURL.from_raw(urls.objectAtIndex(i).raw())
+                if url.isFileURL() {
+                    if const p = url.path() {
+                        d.paths.push(apple.text(p))
+                    }
+                }
+                i += 1
+            }
+        }
+        if d.paths.len == 0 {
+            if const s = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING)) {
+                d.text = apple.text(s)
+            }
+        }
+        return d
+    }
 }
 
 // ---- UNI_UI_STATS: why frames are drawn, and what they cost.
@@ -486,6 +680,34 @@ objc class UniView: apple.NSView, NSTextInputClient {
     @selector("_uniAccessibilityNotification")
     fn last_access_notification(self): apple.NSString {
         return apple.ns_string(self.host.access_posted)
+    }
+
+    // ---- NSDraggingDestination: files and text dragged from other programs, for `.on_drop`.
+
+    fn draggingEntered(self, info: apple.NSDraggingInfo): u64 {
+        return dragging_at(self.host, self.object().as_NSView(), info)
+    }
+
+    fn draggingUpdated(self, info: apple.NSDraggingInfo): u64 {
+        return dragging_at(self.host, self.object().as_NSView(), info)
+    }
+
+    fn draggingExited(self, info: apple.NSDraggingInfo?) {
+        self.host.rt.drag_leave()
+        want_frame(self.host, WHY_INPUT)
+    }
+
+    fn prepareForDragOperation(self, info: apple.NSDraggingInfo): bool {
+        return true
+    }
+
+    fn performDragOperation(self, info: apple.NSDraggingInfo): bool {
+        unsafe {
+            const p = self.object().as_NSView().convertPoint_fromView(info.draggingLocation(), None)
+            const took = self.host.rt.drop_at(p.x, p.y, dropped_from(info.draggingPasteboard()))
+            changed(self.host)
+            return took
+        }
     }
 
     // ---- NSTextInputClient: the input method's side of typing. Its document is the focused
@@ -1609,6 +1831,11 @@ fn run_window(own rt: Runtime): Result<void> {
         view.as_NSView().setFrame(bounds)
         view.as_NSView().setAutoresizingMask(sizable)
         content.addSubview(view.as_NSView())
+        // Files and text dragged from other programs, for `.on_drop`.
+        const dragged = apple.NSMutableArray.arrayWithCapacity(2)
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_FILE_URL).as_NSObject())
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING).as_NSObject())
+        view.as_NSView().registerForDraggedTypes(dragged.as_NSArray())
         window.setContentView(content)
         h.glass = glass.as_NSView()
         const delegate = UniWindowDelegate.new(host: h)
@@ -1661,6 +1888,9 @@ fn run_window(own rt: Runtime): Result<void> {
             }
             if h.rt.deliver(false) {
                 rebuild(h, WHY_EFFECT)
+                built = true
+            }
+            if sync_dialog(h) {
                 built = true
             }
             // The clock is the machine's: animations move by the time that passed.

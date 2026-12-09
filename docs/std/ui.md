@@ -111,6 +111,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
 | `Slot(children)` | Where a component places the children its parent gave it |
 | `Effect(key:, run:, then:)`, `Stream(key:, run:, each:)` | Async work; see [below](#effects-and-streams) |
+| `OpenFileDialog(key:, then:, types:, multiple:, folders:, folder:, message:, button:)`, `SaveFileDialog(key:, then:, name:, types:, folder:, message:, button:)` | The platform's dialog asking for files to open, or where to save one; see [below](#file-dialogs-and-dropping) |
 
 Modifiers wrap any view, including one a function or a component returned:
 
@@ -122,6 +123,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
+| `.on_drop(handler)` | Takes files or text dragged onto the view from another program ([below](#file-dialogs-and-dropping)) |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
 
@@ -505,13 +507,14 @@ Delete) reach the field as keys. A password's text is not given to it. In a code
 sees the caret's line, counted from the start of the buffer, and composes, underlines and
 reconverts there as in a field. In a terminal it sees the composition alone, with its
 candidate window at the caret. The clipboard
-is `NSPasteboard`'s. The program's loop waits for
+is `NSPasteboard`'s. File dialogs are sheets on the window, and files and text dragged from
+other programs reach `.on_drop` ([below](#file-dialogs-and-dropping)). The program's loop waits for
 AppKit's events, and for the tasks effects started, and draws a frame when something changed.
 A move of the pointer changes something when it is over another element than before, drags or
 slides, or moves a menu's highlight or a tooltip; one within a row or over empty space draws
 nothing ([`bench/ui/hover.uni`](../../bench/ui/hover.uni): 360 moves down a list of 5,000 rows
 draw 12 frames, one for each row crossed).
-while something moves, it draws one at each refresh of the screen the window is on, 60 or 120
+While something moves, it draws one at each refresh of the screen the window is on, 60 or 120
 times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
 A window that cannot be seen, covered, minimised or on another space, is not drawn, and its
 animations skip ahead rather than run; it is drawn when it shows again. Closing the window
@@ -734,6 +737,42 @@ the platform's setting later) everything arrives at once.
   type parameter, `run` would take a `Channel<T>` the task could also close or pass on, and a
   stream could be fed from another thread; the elements' signatures would otherwise stay.
 
+## File dialogs and dropping
+
+A file dialog is an element, as an effect is, because what shows it is the window and a
+program reaches the window through its view: `OpenFileDialog` and `SaveFileDialog` ask the
+platform when they first appear with their `key`, and give the answer to `then` as a handler.
+Another key asks again; the element leaving the view closes the dialog, and `then` is not run.
+One dialog shows at a time, the first to appear, and the next when it closes.
+
+```uni
+if self.importing {
+    OpenFileDialog(key: "import", then: (mut me, paths) => {
+        me.importing = false
+        me.add(paths)
+    }, types: ["png", "jpg"], multiple: true, message: "Pictures to add")
+}
+```
+
+- **`OpenFileDialog`** gives `then` the paths chosen, none when it was cancelled. `types` are
+  the extensions that can be chosen, any when empty; `multiple` lets more than one be chosen;
+  `folders` chooses folders instead of files.
+- **`SaveFileDialog`** gives `then` the path chosen, or `None`. `name` is the file's name to
+  start with, `types` the extensions it may have. The dialog asks before a file there is
+  replaced; the program writes the file.
+- Both take `folder`, where the dialog opens, `message`, shown at its top, and `button`, its
+  button's title.
+- **`.on_drop(handler)`** takes what is dragged onto a view from another program: a
+  `ui.Dropped`, with the `paths` of files, or else `text`. While something is dragged over
+  the window, the innermost view with `.on_drop` under the pointer is tinted and ringed as the
+  focus is, and takes the drop; elsewhere the drag is refused. A disabled view takes none.
+
+On macOS a dialog is an `NSOpenPanel` or `NSSavePanel` shown as a sheet on the window, and the
+window's view is a dragging destination for file URLs and plain text. Where `ui.run` has no
+window ([above](#how-it-runs)), a file dialog is cancelled. A test answers the dialog showing
+(`file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()`, or `finish_effect(key,
+paths)`) and drags over and drops on elements (`drag_over(...)`, `drop_on(dropped, ...)`).
+
 ## Themes
 
 A theme is the colours and radii a window paints with: `ui.light()` and `ui.dark()`, or
@@ -822,6 +861,8 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `expect_text(text)` | Stops the test unless an element shows exactly `text` |
 | `layout()`, `scene(glyphs:)`, `expect_layout(text)`, `expect_scene(text)` | Snapshots as text; `scene(glyphs: true)` shows each glyph too; an `expect_` shows both on a mismatch |
 | `effects()`, `finish_effect(key, value)` | The effects waiting, and their results |
+| `file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()` | The file dialog showing, as its key and what it asks (`"export": save, types txt, name "notes.txt"`), and its answer |
+| `drag_over(...)`, `drag_leave()`, `drop_target()`, `drop_on(dropped, ...)`, `drop_at(x, y, dropped)` | Something dragged from another program: over an element, away, the element that would take it, and dropped |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
@@ -1128,3 +1169,24 @@ mouse, does not reflow its lines when it is resized nor tell the owner it was, a
 show an input method's composition; its replies (`take_reply`) are the owner's to send, and
 characters the bundled fonts lack (CJK, most symbols) are drawn as boxes. Rounded box corners
 are drawn square.
+
+Nothing can be dragged out of a window to another program, and a drop is files or plain text
+alone (not an image's data, nor a URL that is not a file's). File dialogs show only on macOS,
+and an `OpenFileDialog`'s `types` are extensions, as `NSOpenPanel`'s deprecated
+`allowedFileTypes` takes them, not uniform types. An element whose key stays the same but
+whose place in its parent changes (an `if` before it starting to show something) is a new
+element, so an effect or a file dialog there starts again.
+
+Native views, a platform's own view placed in the window (a web view, a map, a video), are
+designed but not built. The element would name what it shows (`WebView(url, key:)`), and the
+runtime would own one platform view per element, keyed by its path and key as an effect is:
+made when the element appears, given what changed when it is built again, removed when it
+leaves. On macOS the host would keep, in the window's content view and above the Metal view,
+a flipped container view per native element whose frame is the element's laid-out rectangle
+clipped to its `Scroll` and `ListView` ancestors, with the platform view inside it at the
+unclipped rectangle, so that it scrolls and is cut off with them; the frames would be set
+after each layout, not each frame. A `WebView` would be a `WKWebView` (WebKit loaded when the
+first appears). Being above the Metal view, a native view covers what the scene draws over its
+rectangle: a popover or dialog over it would be hidden, so the host would hide native views
+under an open layer. Headless, and in tests, it is an empty box of its size, with its role,
+label and what it was given to show in the accessibility tree.

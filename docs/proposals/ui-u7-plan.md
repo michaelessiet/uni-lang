@@ -105,13 +105,19 @@ matches families and builds a fallback list per weight and style (`fallback(weig
 
 ### Slice 4: file dialogs, drag and drop, native views
 
-- **File dialogs**: `NSOpenPanel` and `NSSavePanel` as effects (an async result), sheets on the
-  window. The API shape (a function returning a future of paths, usable from `Effect`) is a
-  design decision; propose it in the PR body before writing much.
-- **Drag and drop**: `UniView` as an `NSDraggingDestination` taking file URLs and text, and a
-  `.on_drop(...)` modifier in `ui.uni` with a headless `Tester.drop(...)`. Dragging out is later.
-- **Native views**: embedding an `NSView` (a web view, a map) in the layout. Needs a design
-  (who owns the view, how it clips and orders against Metal drawing); write it up first.
+- Done: **file dialogs** as elements, `OpenFileDialog(key:, then:, ...)` and
+  `SaveFileDialog(key:, then:, ...)`, effects whose result comes from the platform: an
+  `NSOpenPanel` or `NSSavePanel` as a sheet on the window, one at a time, closed when the
+  element leaves (a free function returning a task could not reach the window, as Uni has no
+  globals). `Tester.file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()`.
+  docs/std/ui.md, "File dialogs and dropping".
+- Done: **drag and drop** into the window: `UniView` as an `NSDraggingDestination` for file URLs
+  and text, `.on_drop(handler)` taking a `ui.Dropped`, the innermost such view under the
+  pointer ringed while something is over it; `Tester.drag_over(...)`, `drop_on(dropped, ...)`.
+  Dragging out is later.
+- **Native views**: designed, not built (docs/std/ui.md, "Not yet"): a platform view per
+  element, owned by the runtime and keyed as an effect is, in a clipped container above the
+  Metal view, hidden under an open layer.
 
 ### Slice 5: apps, signing, the metallib, Metal goldens
 
