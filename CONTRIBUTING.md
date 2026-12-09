@@ -32,7 +32,14 @@ cargo test --release
 ```
 
 Release mode makes the compiler fast; the programs it builds in the tests are still debug
-builds with every check on. The suites:
+builds with every check on.
+
+On a Mac, `tests/objc` opens real AppKit and Metal windows, many at once, which can take the
+display over while you work. `docker/test.sh` runs the suite in a Linux container instead
+(any `cargo test` arguments after it); there those programs only check that the Objective-C
+runtime is missing, and the macOS CI job runs them for real.
+
+The suites:
 
 | Suite | What it covers |
 |---|---|
@@ -403,6 +410,8 @@ opening a pull request.
 - **[docs/dogfooding.md](docs/dogfooding.md)**: the "Still open" and "Still to do" lists,
   from writing real programs: per-module C files for faster rebuilds, shared cleanup code,
   a benchmark of the notes service, `epoll` and `kqueue`.
+- **[docs/dogfooding-ui.md](docs/dogfooding-ui.md)**: what an activity monitor on `ui` found,
+  and what Vitre's port needs next, in order.
 - **"Not yet" and "Known gaps in checking"** in [compiler/README.md](compiler/README.md):
   features reported as `E0900`, and checks that are not complete.
 - **"Not done"** in [docs/editor-tools.md](docs/editor-tools.md).
