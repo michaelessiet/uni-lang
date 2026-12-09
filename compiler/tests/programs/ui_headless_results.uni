@@ -1,0 +1,36 @@
+// env: UNI_UI_HEADLESS=1 UNI_UI_RESULTS=3 UNI_UI_DUMP=layout
+// ui: `ui.run` with no screen, for a program whose effects never end. The sampler starts again
+// after each sample, and the stream stays open, so they would run forever; with
+// UNI_UI_RESULTS=3 the frame is drawn after three samples, and what is still running is said on
+// standard error. (The stream sends nothing, so the results are the sampler's.)
+@experimental import ui
+import time
+
+struct Sampler implements ui.Component {
+    samples: i64 = 0
+
+    fn view(self): ui.View<Sampler> {
+        return Window("Sampler", width: 200, height: 80) {
+            Text("samples: {self.samples}")
+            Effect(key: self.samples, run: () => sample(self.samples), then: (mut me, n: i64) => me.samples = n)
+            Stream(key: 0, run: (out: ui.Outlet<i64>) => quiet(out), each: (mut me, n: i64) => me.samples = n)
+        }
+    }
+}
+
+async fn sample(n: i64): i64 {
+    await time.sleep(5)
+    return n + 1
+}
+
+async fn quiet(out: ui.Outlet<i64>) {
+    _ = out
+    while true {
+        await time.sleep(1000)
+    }
+}
+
+fn main() {
+    ui.run(Sampler {})
+    print("drawn")
+}

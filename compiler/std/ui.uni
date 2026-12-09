@@ -2461,6 +2461,8 @@ struct Runtime {
     finished: List<(String, String)> = []
     /// The tasks the effects and streams in the view started.
     running: List<Running> = []
+    /// The results given to effects and streams, which a headless run counts.
+    results_given: i64 = 0
     log: shared mut EventLog = shared mut EventLog {}
     frames: i64 = 0
     /// The window's typesetter and the texts it measures, and the atlases of the glyphs it
@@ -2746,6 +2748,7 @@ struct Runtime {
             }
             self.settle(e.owner)
             gave = true
+            self.results_given += 1
         }
         return gave
     }
@@ -4848,7 +4851,9 @@ pub struct TextStats {
 /// is painted; `ui.testing` drives a program with scripted input instead. Text is set in the
 /// default font and then in `fonts`. With the environment variable `UNI_UI_DUMP` set to
 /// `layout` or `scene`, it prints that frame's layout or scene; with `UNI_UI_RENDER` set to
-/// a file name, it draws the frame with the GPU and writes it there as a PNG image.
+/// a file name, it draws the frame with the GPU and writes it there as a PNG image. Its effects
+/// run first, until none is running, or `UNI_UI_RESULTS` results were given, or
+/// `UNI_UI_WAIT_MS` milliseconds went by (`settle_headless`).
 @blocking
 pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     var rt = Runtime {}
@@ -4867,13 +4872,7 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
         }
         return
     }
-    // With no screen to wait on, the effects and streams run to their ends first.
-    var rounds = 0
-    while rt.running.len > 0 && rounds < 100 {
-        _ = rt.deliver(true)
-        rt.rebuild()
-        rounds += 1
-    }
+    settle_headless(mut rt)
     if dump_what == "layout" {
         var out: String = ""
         layout_text(rt.tree, 0, mut out)
@@ -4891,6 +4890,58 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
             Err(e) => eprint("UNI_UI_RENDER: {e.message}")
         }
     }
+}
+
+/// With no screen to wait on, the effects and streams run first, their results given as they
+/// come, until none is running; or until `UNI_UI_RESULTS` results were given (an effect's
+/// result, or what a stream sent since it was last given values), or `UNI_UI_WAIT_MS`
+/// milliseconds went by, for a program whose effects never end: a sampler that starts again
+/// after each sample, a stream that stays open. Without either, at most 100 results. What is
+/// still running then is said on standard error, and left.
+@blocking
+fn settle_headless(mut rt: Runtime) {
+    const most = env_count("UNI_UI_RESULTS") ?? 100
+    const limit = env_count("UNI_UI_WAIT_MS")
+    const start = time.now_ms()
+    const first = rt.results_given
+    while rt.running.len > 0 && rt.results_given - first < most {
+        if const ms = limit {
+            if time.now_ms() - start >= ms {
+                break
+            }
+        }
+        // The tasks that are ready, what other threads finished, the timers that are due.
+        var next: i64 = 0
+        unsafe {
+            next = __objc<i64>(c"loop:turn")
+        }
+        if rt.deliver(false) {
+            rt.rebuild()
+            continue
+        }
+        if next != 0 {
+            // Another thread's result comes by the wake pipe, which this does not watch: it
+            // looks again soon.
+            time.sleep_blocking(if next < 0 || next > 5 { 5 } else { next })
+        }
+    }
+    if rt.running.len > 0 {
+        const n = rt.running.len
+        const given = rt.results_given - first
+        eprint("ui: drawn with {n} {if n == 1 { "effect" } else { "effects" }} still running, after {given} {if given == 1 { "result" } else { "results" }}")
+    }
+}
+
+/// A count from the environment: `None` where the variable is not set, or not a whole number
+/// of at least 0.
+fn env_count(name: str): i64? {
+    const v = os.env(name) ?? ""
+    if const n = i64.parse(v).ok() {
+        if n >= 0 {
+            return n
+        }
+    }
+    return None
 }
 
 // ---- Testing (`ui.testing`, section 3.9): a component run with the headless platform, driven

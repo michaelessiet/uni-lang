@@ -1,0 +1,5 @@
+Sampler 0,0 200x80
+  Window "Sampler" 0,0 200x80
+    Text "samples: 3" 0,0 200x20
+
+drawn
