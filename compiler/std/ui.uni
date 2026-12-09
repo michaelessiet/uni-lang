@@ -4871,7 +4871,8 @@ pub struct TextStats {
 /// Runs a program: builds its view, lays it out and paints the first frame. There is only the
 /// headless platform so far, which takes no input of its own, so `run` returns once the frame
 /// is painted; `ui.testing` drives a program with scripted input instead. Text is set in the
-/// default font and then in `fonts`. With the environment variable `UNI_UI_DUMP` set to
+/// default font and then in `fonts`; a window on macOS sets it in the system's fonts instead of
+/// the bundled ones (`system_typesetter`). With the environment variable `UNI_UI_DUMP` set to
 /// `layout` or `scene`, it prints that frame's layout or scene; with `UNI_UI_RENDER` set to
 /// a file name, it draws the frame with the GPU and writes it there as a PNG image. Its effects
 /// run first, until none is running, or `UNI_UI_RESULTS` results were given, or
@@ -4879,16 +4880,27 @@ pub struct TextStats {
 @blocking
 pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     var rt = Runtime {}
+    // On a Mac, a window, unless the program is asked for its layout, scene or first frame.
+    const dump_what = os.env("UNI_UI_DUMP") ?? ""
+    const render_to = os.env("UNI_UI_RENDER") ?? ""
+    const windowed = apple.available() && dump_what.len == 0 && render_to.len == 0 && (os.env("UNI_UI_HEADLESS") ?? "").len == 0
+    // A window sets text in the system's fonts; elsewhere, the bundled ones.
+    if windowed {
+        if const setter = system_typesetter() {
+            rt.texts.setter = setter
+            fonts.reverse()
+            while fonts.len > 0 {
+                _ = rt.texts.setter.fonts.add(fonts.pop()!)
+            }
+        }
+    }
     if fonts.len > 0 {
         rt.texts.setter = text.Typesetter { fonts: font_set(fonts) }
     }
     const m = app.ui_instance()
     rt.instances["root"] = m.inst
     rt.rebuild()
-    // On a Mac, a window, unless the program is asked for its layout, scene or first frame.
-    const dump_what = os.env("UNI_UI_DUMP") ?? ""
-    const render_to = os.env("UNI_UI_RENDER") ?? ""
-    if apple.available() && dump_what.len == 0 && render_to.len == 0 && (os.env("UNI_UI_HEADLESS") ?? "").len == 0 {
+    if windowed {
         if const e = run_window(rt).err() {
             eprint("ui: {e.message}")
         }

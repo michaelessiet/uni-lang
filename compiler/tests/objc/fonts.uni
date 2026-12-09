@@ -1,0 +1,63 @@
+// The system's fonts through CoreText, as a window on macOS sets text in them (docs/std/ui.md,
+// "On macOS"): SF Pro first, and faces for what it lacks found as text needs them. No window:
+// a typesetter lays out symbols, Japanese, Chinese, Korean, an emoji, bold and italic, and no
+// glyph may be the missing glyph. The times go to standard error, which is not compared.
+@experimental import ui
+@experimental import text
+@experimental import font
+@experimental import apple
+
+fn main() {
+    // A message first, so that elsewhere than Apple's systems the program stops as the others do.
+    print(apple.text(apple.ns_string("fonts")))
+    const t0 = apple.media_time()
+    var setter = ui.system_typesetter() ?? text.Typesetter {}
+    const t1 = apple.media_time()
+    eprint("system font found and mapped in {(t1 - t0) * 1000} ms")
+    print("faces at the start: {setter.fonts.len()}")
+    const sf = setter.fonts.get(0)
+    print("the first is the system font: {sf.family.contains("System Font")}, weight {sf.weight}")
+    const lines = [
+        ("⌘⇧⌥⌃↑↓ Save", text.Style { size: 13 }),
+        ("日本語", text.Style { size: 13 }),
+        ("中文", text.Style { size: 13 }),
+        ("한국어", text.Style { size: 13 }),
+        ("😀", text.Style { size: 13 }),
+        ("Bold", text.Style { size: 13, weight: 700 }),
+        ("Italic", text.Style { size: 13, italic: true }),
+    ]
+    for (s, style) in lines {
+        const a = apple.media_time()
+        const l = setter.layout(s, style)
+        const b = apple.media_time()
+        eprint("{s}: laid out in {(b - a) * 1000} ms")
+        var missing = 0
+        var drawn = 0
+        var colour = false
+        var weight = 0
+        var italic = false
+        for line in l.lines {
+            for r in line.runs {
+                const f = setter.fonts.get(r.font)
+                weight = f.weight
+                italic = f.italic
+                for g in r.glyphs {
+                    if g.id == 0 {
+                        missing += 1
+                    }
+                    if const bitmap = f.render(g.id, 26, color: f.has_color).ok() {
+                        if bitmap.width > 0 && bitmap.height > 0 {
+                            drawn += 1
+                        }
+                        colour = colour || bitmap.color
+                    }
+                }
+            }
+        }
+        print("{s}: {missing} missing, {drawn} drawn, colour {colour}, weight {weight}, italic {italic}")
+    }
+    // The same text again finds no more faces.
+    const before = setter.fonts.len()
+    _ = setter.layout("日本語 中文 😀 ⌘", text.Style { size: 13 })
+    print("faces found again: {setter.fonts.len() - before}")
+}

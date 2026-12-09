@@ -153,6 +153,13 @@ frame more and then forgets it, as GPUI's text system does, so steady frames lay
 nothing and the caches hold only what is on screen. `hits`, `misses` and `len()` say how it
 does.
 
+A typesetter's `find` (a `text.FindFace`, `fn(u32, i64, bool): font.Font?`) finds faces its
+fonts lack as text needs them: before a layout it does not have, each character no face has,
+or whose face is not near the style's weight (within 50) or slant, asks it once for a face
+for that character, weight and slant, and the face it gives is added after the others
+(`setter.cover(c, weight, italic)` asks for one character). A window on macOS finds the
+system's fonts with one ([ui.md](ui.md#text)); with none, the fonts are all there is.
+
 ## Hit-testing, carets and selections
 
 | On a `Layout` | Gives |
@@ -233,5 +240,5 @@ The numbers for a window of text elements in `ui` are in [docs/std/ui.md](ui.md)
 - Vertical text, and letter and word spacing.
 - Moving by words on screen (visual word order) in mixed-direction text; words move in the
   order of the text.
-- System fonts and their fallback lists (fontconfig, CoreText, Android's font list): fonts
-  come from files and memory.
+- System fonts and their fallback lists elsewhere than macOS (fontconfig, Android's font
+  list); on macOS `ui` finds them through CoreText with `find`.

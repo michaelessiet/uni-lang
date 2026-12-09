@@ -73,7 +73,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
             include_str!("../std/ui/icons.uni"),
             include_str!("../std/ui/pictures.uni"),
             include_str!("../std/ui/canvas.uni"),
-            include_str!("../std/ui/mac.uni")
+            include_str!("../std/ui/mac.uni"),
+            include_str!("../std/ui/system_fonts.uni")
         ),
     ),
     ("ui.testing", include_str!("../std/ui/testing.uni")),

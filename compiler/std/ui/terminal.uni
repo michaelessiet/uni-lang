@@ -310,7 +310,8 @@ fn terminal_glyphs(mut rt: Runtime, g: TerminalGeometry, line: term.Line, start:
     const bold = (flags & term.BOLD) != 0
     rt.texts.load_mono()
     const mono = if rt.texts.mono.len == 0 { -1 } else if bold && rt.texts.mono.len > 1 { 1 } else { 0 }
-    const faces = rt.texts.setter.fonts.fallback(if bold { 700 } else { 400 }, italic)
+    const weight = if bold { 700 } else { 400 }
+    var faces = rt.texts.setter.fonts.fallback(weight, italic)
     const baseline = math.round((y + g.baseline) * scale) as i64
     var shown: String = ""
     var sprites: List<GlyphSprite> = []
@@ -345,6 +346,17 @@ fn terminal_glyphs(mut rt: Runtime, g: TerminalGeometry, line: term.Line, start:
                 face = f
                 glyph = id
                 break
+            }
+        }
+        if face < 0 && rt.texts.setter.cover(cell.ch as u32, weight, italic) {
+            // A face found for it, as on macOS, where the system's fonts are searched.
+            faces = rt.texts.setter.fonts.fallback(weight, italic)
+            for f in faces {
+                if const id = rt.texts.setter.fonts.get(f).glyph_for(cell.ch) {
+                    face = f
+                    glyph = id
+                    break
+                }
             }
         }
         if face >= 0 {
