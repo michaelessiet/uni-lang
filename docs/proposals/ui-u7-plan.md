@@ -88,20 +88,16 @@ prints it. What is missing is giving it to AppKit:
 
 ### Slice 3: CoreText fonts
 
-docs/std/ui.md's "Not yet" lists system fonts and their fallback: the bundled default font has
-no `⌘` or `⇧`, CJK draws as boxes, and there is no real italic. `text.uni`'s `Fonts` already
-matches families and builds a fallback list per weight and style (`fallback(weight, italic)`).
-
-- Find the system's fonts through CoreText (`CTFontManagerCopyAvailableFontFamilyNames`,
-  `CTFontDescriptorCreateMatchingFontDescriptors`, and the font's URL attribute) and load them
-  with `font.load(path, index)`, which reads `.ttc` collections.
-- The fallback for a script from `CTFontCopyDefaultCascadeListForLanguages`, so Japanese,
-  Chinese, emoji and symbols find a face.
-- `system-ui` (`.AppleSystemUIFont`, SF Pro) as the default family on macOS.
-- Rasterisation stays with the current rasteriser unless glyphs look clearly worse than
-  AppKit's: a design decision to take with Michael before doing it with CoreText.
-- Tests: headless ones cannot see system fonts on Linux; an objc-side test that lays out `⌘`,
-  `日本語` and an emoji and checks that no glyph is the missing glyph.
+Done (docs/std/ui.md, "Text"; `ui/system_fonts.uni`, `tests/objc/fonts.uni`). A window on
+macOS sets text in SF Pro (`system-ui`, `CTFontCreateUIFontForLanguage`), mapped from its file
+with `font.map` at the weight asked through its `wght` axis, then the program's fonts, then
+faces found as text needs them (`text.Typesetter.find`): CoreText's pick for the character
+(`CTFontCreateForString`, which follows the cascade list), its picks for Japanese, Korean and
+Chinese, then any installed face with it. Nothing is discovered at startup: SF Pro costs about
+7 ms, each later face 1 to 5 ms once. Rasterisation stays with FreeType; Apple Color Emoji's
+`sbix` PNG glyphs are drawn by `font` (scaled from the nearest strike). PingFang's outlines
+are in Apple's `hvgl` table, which FreeType does not read, so Chinese is set in Hiragino.
+Headless runs, tests and Linux keep the bundled fonts.
 
 ### Slice 4: file dialogs, drag and drop, native views
 
