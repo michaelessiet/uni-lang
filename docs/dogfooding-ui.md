@@ -37,9 +37,26 @@ keep the GPU busy, so the window would hold the extra 180 MB for as long as one 
 
 - Animate only while something is happening (a reply streaming, a tool running), and stop the
   orbs when the window is in the background or occluded. `ui` already stops frames when the
-  window is occluded.
+  window is occluded. Done: `Window(on_active:)` tells the program when the window stops
+  being in front, taking the keys and seen, and when it is again (`Tester.set_active` in
+  tests). `bench/ui/orb.uni` pulses an orb at 60 frames a second:
+
+  | | footprint | of which graphics |
+  |---|---|---|
+  | In front, pulsing | 313 MB | 211 MB |
+  | Behind another window, stopped by `on_active` | 135 MB | 35 MB |
+  | Behind another window, pulsing on (`--always`) | 326 MB | 210 MB |
+  | Put away (not drawn, either way) | 135 to 163 MB | 34 MB |
+
+  The 176 MB come back about a second after the last frame.
 - Measure memory by sampling `footprint <pid>` every second for ten seconds. A single reading
-  falls on either phase and misleads.
+  falls on either phase and misleads. Done: `bench/ui/footprint.sh <program>` samples it each
+  second while the program runs, with the program's standard error between the samples.
+- Found on the way: an element is known by its place among its siblings, so an `Effect`
+  after an `if` whose elements come and go moves when they do, and starts again. The orb's
+  bench first had its driving effect after the orb's stream, and stopping the stream restarted
+  it. Documented under "Effects and streams"; effects keyed by their `key` alone would remove
+  the trap.
 - Later: a software path for static frames (the CPU rasteriser the headless tests already use)
   would avoid the driver pool for windows that change rarely. It is a measurement first, not a
   plan.
@@ -202,3 +219,5 @@ What this found:
 5. Done: headless rendering that stops never-ending effects (`UNI_UI_RESULTS`,
    `UNI_UI_WAIT_MS`); `Tester` PNGs without `@blocking`, documented.
 6. Done: chart axes, legends and readouts.
+7. Done: `Window(on_active:)`, so an app stops its animations and lets the driver's 180 MB
+   go while its window is in the background; `bench/ui/footprint.sh` to measure it.

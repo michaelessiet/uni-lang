@@ -566,6 +566,8 @@ pub struct View<S> {
     /// A slider's handler, given the new value; a select's, given the option chosen.
     value_change: fn(mut S, own f64)? = None
     pick: fn(mut S, own i64)? = None
+    /// A window's `on_active`.
+    active: fn(mut S, own bool)? = None
     options: List<String> = []
     /// The items of `.context_menu`.
     menu: List<View<S>> = []
@@ -601,13 +603,16 @@ pub struct View<S> {
     /// (on macOS), and `glass`, from 0 to 1, lets the desktop show through the window blurred,
     /// its background and surfaces that opaque; the system's Reduce Transparency makes them
     /// opaque again. `menus` are the menu bar's: `MenuItem`s whose children are their items,
-    /// whose shortcuts run them wherever the focus is.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    /// whose shortcuts run them wherever the focus is. `on_active` is given false when the
+    /// window stops being the one in front, the one the keys go to, or can no longer be seen,
+    /// and true when it is both again: a program stops what moves only for show (a spinner,
+    /// an animated mark) while it is not.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, own children: List<View<S>> = []): View<S> {
         var style = Style { width: width, height: height }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active }
     }
 
     /// Children top to bottom, `gap` apart.
@@ -1512,6 +1517,8 @@ struct Node {
     value_slot: i64 = -1
     options: List<String> = []
     option_slot: i64 = -1
+    /// A window's `on_active`: the handler given false, and the one given true after it.
+    active_slot: i64 = -1
     /// Whether it has a context menu.
     has_menu: bool = false
     /// An editor's buffer, and its handler for edits.
@@ -1552,6 +1559,12 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         rt.title_bar = v.title_bar
         rt.glass = v.glass
         rt.menu_bar = lower_bar(v.bar, cx, "{path}/bar")
+        if v.active != None {
+            const h = shared take(mut v.active)!
+            n.active_slot = cx.table.actions.len
+            cx.table.actions.push((mut s) => h(mut s, false))
+            cx.table.actions.push((mut s) => h(mut s, true))
+        }
     }
     lower_actions(v.actions, cx, mut n)
     if v.menu.len > 0 {
@@ -2516,6 +2529,8 @@ struct Runtime {
     accent: Rgba? = None
     reduce_transparency: bool = false
     increase_contrast: bool = false
+    /// Whether the window is in front and can be seen, as `Window(on_active:)` was last told.
+    active: bool = true
     /// The chords of a key sequence typed so far (`"cmd-k"` of `"cmd-k cmd-s"`), what they are
     /// bound to themselves, and when the last was typed.
     pending_keys: String = ""
@@ -3613,6 +3628,20 @@ struct Runtime {
     }
 
     // ---- Handlers.
+
+    /// The window came to the front where it can be seen, or left it: its `on_active` handler
+    /// runs, given which, when that changed.
+    fn set_active(mut self, on: bool) {
+        if on == self.active {
+            return
+        }
+        self.active = on
+        if self.tree.children.len > 0 && self.tree.children[0].kind == Window && self.tree.children[0].active_slot >= 0 {
+            const owner = self.tree.children[0].owner.copy()
+            const slot = self.tree.children[0].active_slot + if on { 1 } else { 0 }
+            self.run_action(owner, slot)
+        }
+    }
 
     fn run_action(mut self, owner: str, slot: i64) {
         if slot < 0 || !self.instances.contains(owner) {
@@ -5320,6 +5349,13 @@ pub struct Tester<C> {
     /// The system's Increase Contrast setting: with it on, borders are drawn darker.
     pub fn set_increase_contrast(mut self, on: bool) {
         self.rt.increase_contrast = on
+        self.frame()
+    }
+
+    /// The window in front and seen, or behind another, minimised or covered: its
+    /// `on_active` handler runs when that changed, and a frame.
+    pub fn set_active(mut self, on: bool) {
+        self.rt.set_active(on)
         self.frame()
     }
 

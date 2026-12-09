@@ -578,6 +578,25 @@ on, the window is opaque again. Reduce Motion is read from the system too
 `set_reduce_motion`, read the theme in use with `Tester.theme()`, and ask whether a point
 moves the window with `Tester.drags_window(x, y)`.
 
+`on_active` is given `false` when the window stops being active, and `true` when it is active
+again. Active means in front, taking the keys, and visible. Another window or app comes in
+front, or it is minimised, hidden or covered: then `false`. What moves only for show (a
+spinner, a pulsing mark) should stop then. On macOS every frame drawn with Metal makes the
+driver hold about 180 MB until a second after the last one, so an animation that never stops
+keeps the window that much bigger the whole time (`bench/ui/orb.uni`: 313 MB while it pulses,
+135 MB a second after another window takes the keys). A window that cannot be seen is not
+drawn at all; one that is seen behind another still is, unless the program stops. Tests say
+when with `Tester.set_active(on)`.
+
+```uni
+Window("Chat", on_active: (mut me, on) => me.in_front = on) {
+    if self.thinking && self.in_front {
+        Stream(key: "orb", run: (out) => pulse(out), each: (mut me, n: i64) => me.beat = n)
+    }
+    // ...
+}
+```
+
 ### The pointer
 
 The pointer takes the shape of what is under it: an I-beam over a text field, text area,
@@ -719,7 +738,9 @@ the platform's setting later) everything arrives at once.
 - **`Effect(key:, run:, then:)`** starts `run`'s task when the element first appears with that
   `key`, on the main thread, and gives its result to `then` as a handler. A new key cancels
   the old task and starts another; the element leaving the view cancels it. A task's `defer`
-  runs when it is cancelled.
+  runs when it is cancelled. An element is known by its place among its siblings, so an effect
+  after an `if` whose elements come and go moves when they do, and starts again: put it before
+  them.
 - **`Stream(key:, run:, each:)`** gives its task a `ui.Outlet<T>`; each value the task sends
   with `out.send(value)` reaches `each`, in order, values sent together applied together before
   the view is built again. The stream ends when the task does, and is cancelled when the

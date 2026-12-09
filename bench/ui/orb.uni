@@ -1,0 +1,98 @@
+// What an animation that never ends holds in memory on macOS, and what stopping it while the
+// window is not active gives back (docs/dogfooding-ui.md, "The Metal driver holds about 180 MB").
+// A window with an orb that pulses at 60 frames a second, like Vitre's while it thinks: for
+// PHASE seconds in front, then PHASE seconds behind a second window that takes the keys, then
+// PHASE seconds put away. `Window(on_active:)` stops the orb while the window is not active;
+// with `--always` it pulses all the time. bench/ui/footprint.sh samples the memory each second.
+//
+//     uni build --release bench/ui/orb.uni -o /tmp/orb && bench/ui/footprint.sh /tmp/orb [--always]
+@experimental import ui
+@experimental import apple
+import os
+import time
+
+const PHASE: i64 = 10
+
+async fn pulse(out: ui.Outlet<i64>) {
+    var i = 0
+    while true {
+        out.send(i)
+        i += 1
+        await time.sleep(16)
+    }
+}
+
+struct Orb implements ui.Component {
+    always: bool = false
+    active: bool = true
+    beat: i64 = 0
+    step: i64 = 0
+
+    fn view(self): ui.View<Orb> {
+        const level = (self.beat % 60) as f64 / 60
+        return Window("Orb", width: 320, height: 240, on_active: (mut me, on) => me.active = on) {
+            Column(padding: 24, gap: 16, align: Center) {
+                // Before the orb's stream, which comes and goes: an element's place among its
+                // siblings is part of what it is, and an effect that moved would start again.
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, said: String) => me.next(said))
+                Column(width: 96, height: 96, radius: 48, background: Accent, opacity: 0.3 + 0.7 * level)
+                Text(if self.active || self.always { "Thinking" } else { "Thinking (still)" })
+                if self.active || self.always {
+                    Stream(key: "pulse", run: (out) => pulse(out), each: (mut me, n: i64) => me.beat = n)
+                }
+            }
+        }
+    }
+
+    fn next(mut self, said: String) {
+        if said.len > 0 {
+            eprint("{time.now_ms()} {said}")
+        }
+        self.step += 1
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+async fn drive(step: i64): String {
+    match step {
+        0 => return "in front",
+        1 => {
+            await time.sleep(PHASE * 1000)
+            unsafe {
+                const cls = __objc<*void>(c"class:NSWindow@AppKit")
+                const w = __objc<*void>(c"send:alloc", cls)
+                const o = __objc<*void>(c"send:initWithContentRect:styleMask:backing:defer:", w, apple.rect(40, 40, 200, 120), 3 as u64, 2 as u64, false)
+                __objc<void>(c"send:setReleasedWhenClosed:", o, false)
+                __objc<void>(c"send:makeKeyAndOrderFront:", o, null)
+            }
+            return "behind another window"
+        },
+        2 => {
+            await time.sleep(PHASE * 1000)
+            unsafe {
+                __objc<void>(c"send:orderOut:", window(), null)
+            }
+            return "put away"
+        },
+        3 => {
+            await time.sleep(PHASE * 1000)
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+            return "closed"
+        },
+        _ => return "",
+    }
+}
+
+fn main() {
+    const args = os.args()
+    ui.run(Orb { always: args.len > 1 && args[1] == "--always" })
+}
