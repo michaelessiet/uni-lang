@@ -486,7 +486,23 @@ while something moves, it draws one at each refresh of the screen the window is 
 times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
 A window that cannot be seen, covered, minimised or on another space, is not drawn, and its
 animations skip ahead rather than run; it is drawn when it shows again. Closing the window
-ends `ui.run`. It goes through [`std apple`](apple.md), which declares the
+ends `ui.run`.
+
+With `UNI_UI_STATS=1` the window writes a line on standard error for each second in which it
+drew or built anything:
+
+```
+ui: 61 frames (input 3, animation 58); 61 builds, 0.42 ms each; a frame: paint 0.31 ms, draw 1.10 ms, 842 commands, 3 GPU passes
+```
+
+The frames, then what asked for them: `input` (the mouse, the keys, an input method, a screen
+reader), `animation`, `effect` (a result an effect delivered), `resize` (the window's size or
+scale), `system` (appearance, accent and accessibility settings), `timer` (a tooltip's delay,
+a key sequence's) and `other` (the first frame, say); a frame two things asked for counts for
+both. Then the builds of the view with its layout, and the time each took on average; then
+what a frame cost on average: painting its scene and drawing it with the GPU; and the last
+frame's scene commands and GPU passes. A second with nothing drawn or built writes nothing,
+so a window at rest is silent. It goes through [`std apple`](apple.md), which declares the
 Objective-C classes it needs ([decision 0022](../decisions/0022-objective-c-classes.md)).
 
 ## Windows

@@ -216,6 +216,14 @@ pub extern struct NSRange {
 /// `NSNotFound`, the location of no range.
 pub const NS_NOT_FOUND: u64 = 9223372036854775807
 
+/// The machine's clock in seconds, to well under a microsecond (`CACurrentMediaTime`): for
+/// measuring how long something took, not for the time of day.
+pub fn media_time(): f64 {
+    unsafe {
+        return __objc<f64>(c"rt:CACurrentMediaTime@QuartzCore")
+    }
+}
+
 // ---- Core Foundation's run loop: watching a file descriptor.
 
 /// Calls `callout` on the main thread's run loop, in its default mode, each time `fd` becomes

@@ -52,7 +52,7 @@ Frames still come in bursts while the pointer moves over rows, and how much each
 whole `view` and scene are rebuilt) has not been measured.
 
 - `UNI_UI_STATS=1`: per second, frames drawn and why (animation, input, effect result, resize),
-  view and layout time, scene size, and GPU passes.
+  view and layout time, scene size, and GPU passes. Done (`docs/std/ui.md`, "On macOS").
 - Then measure the hover bursts on a long list, before Vitre's transcript view is ported.
 
 ### Charts are pictures, not instruments
@@ -176,7 +176,7 @@ What this found:
 1. Done: `cargo test` on macOS skipping `tests/objc` unless asked, `cross_build_for_aarch64`
    skipping on arm64 hosts, lowercase C struct literals, `uni --version` with the commit, and
    `uni build -o` making its folder (#26); a tolerance of 3 for goldens across architectures.
-2. `UNI_UI_STATS`, then measure hover bursts and per-frame cost on a long list.
+2. Measure hover bursts and per-frame cost on a long list, with `UNI_UI_STATS=1`.
 3. `uni build --app` (slice 5) with the case and directory fixes above.
 4. Glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` in the bundled font, ahead of CoreText fonts.
 5. Headless rendering that stops never-ending effects; `Tester` PNGs without `@blocking`.

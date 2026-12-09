@@ -1,0 +1,97 @@
+// env: UNI_UI_STATS=1
+// What a window drew and why, with UNI_UI_STATS=1 (docs/std/ui.md, "On macOS"): a line on
+// standard error for each second in which it drew, which the window delegate's
+// `_uniFrameStats` gives back. The times in it differ from run to run; what asked for the
+// frames, and a second with nothing to draw writing nothing, do not.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Stats implements ui.Component {
+    step: i64 = 0
+    wide: bool = false
+
+    fn view(self): ui.View<Stats> {
+        return Window("Stats", width: 360, height: 220) {
+            Column(padding: 16, gap: 8) {
+                Row(gap: 8) {
+                    if self.wide {
+                        Spacer()
+                    }
+                    Text("Knob", padding: 8, background: Accent, radius: 8, key: 1)
+                        .animated()
+                }
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, seen: String) => me.next(seen))
+            }
+        }
+    }
+
+    fn next(mut self, seen: String) {
+        match self.step {
+            0 => {
+                print("a line for the first second: {well_formed(seen)}")
+                self.wide = true
+            },
+            1 => print("the knob's frames, counted as animation: {seen.contains(" (animation ") || seen.contains(", animation ")}"),
+            2 => print("a second with nothing to draw writes nothing: {seen}"),
+            _ => {},
+        }
+        self.step += 1
+    }
+}
+
+/// `ui: N frames (...); ... a frame: paint X ms, draw Y ms, N commands, N GPU passes`.
+fn well_formed(line: String): bool {
+    return line.starts_with("ui: ") && line.contains(" frames (") && line.contains("; a frame: paint ") && line.ends_with(" GPU passes")
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+/// The line written last.
+fn written(): String {
+    unsafe {
+        const s = __objc<*void>(c"send:_uniFrameStats", __objc<*void>(c"send:delegate", window()))
+        return apple.text(apple.NSString.from_raw(s))
+    }
+}
+
+/// A step of the drive, giving what it saw of the lines written.
+async fn drive(step: i64): String {
+    match step {
+        // The first frame, then its second is over.
+        0 => {
+            await time.sleep(1300)
+            return written()
+        },
+        // The knob moves, and the second it moved in is over.
+        1 => {
+            await time.sleep(1500)
+            return written()
+        },
+        // The frame of the last step's result, its second over; then a second and a half
+        // with nothing to draw.
+        2 => {
+            await time.sleep(1300)
+            const before = written()
+            await time.sleep(1500)
+            return "{written() == before}"
+        },
+        _ => {
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+            return ""
+        },
+    }
+}
+
+fn main() {
+    ui.run(Stats {})
+    print("closed")
+}
