@@ -265,7 +265,8 @@ var uniTokens = new import_lr.ExternalTokenizer((input, stack) => {
       if (before != 62) {
         while (isWordChar(input.peek(i - 1))) i--;
         let first = input.peek(i);
-        if (first < 65 || first > 90) return;
+        let cField = input.peek(i - 1) == 46 && input.peek(i - 2) == 99 && !isWordChar(input.peek(i - 3));
+        if ((first < 65 || first > 90) && !cField) return;
       }
       if (stack.canShift(structBrace)) {
         input.advance();

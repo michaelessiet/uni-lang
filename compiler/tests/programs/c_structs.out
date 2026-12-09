@@ -13,6 +13,10 @@ main: 1.0, 9.0
 Color { r: 255, g: 0, b: 0, a: 128 }
 4278190208
 true
+span_ms { start: 3, end: 10 }
+7
+0
+1065353216
 Tagged { id: 7 }
 7
 null

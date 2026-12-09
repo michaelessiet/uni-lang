@@ -88,9 +88,10 @@ same shape: a stream from the sidecar that does not end.
 
 ### The language
 
-- A struct literal of a C struct with a lowercase name (`c.timeval {}`) does not parse, though
-  SPEC.md section 14 says it should: `is_type_name` (`compiler/src/parser.rs:104`) accepts only
-  names that start with a capital letter. The app used a raw buffer instead.
+- A struct literal of a C struct with a lowercase name (`c.timeval {}`) did not parse, though
+  SPEC.md section 14 says it should: `is_type_name` accepted only names that start with a
+  capital letter, and a struct with no typedef was not found. The app used a raw buffer
+  instead. Fixed in #26.
 
 ## Tooling
 
@@ -103,7 +104,7 @@ an ad-hoc signature. Two things went wrong that the command should prevent:
 - macOS file names ignore case, so a binary `activity` and a launcher `Activity` in
   `Contents/MacOS` are one file, and the launcher overwrote the binary. The bundler should name
   the executable itself and refuse a clash.
-- `uni build -o` fails if the directory does not exist. It should create it.
+- `uni build -o` failed if the directory did not exist. It creates it now (#26).
 
 Slice 5 as planned covers the rest (identifier and version from `uni.toml`, icon, `--sign`,
 `--dmg`, `--notarize`). Two additions: a way to pass default arguments to the executable (or a
@@ -116,7 +117,8 @@ The standard library is compiled into the `uni` binary. The `uni` on `PATH` had 
 before `user_id`, `signal_process` and `NSRunningApplication` were added to `apple`, so
 `uni check` reported them missing while the repository's own build passed.
 
-- `uni --version` should print the commit and whether the tree was dirty.
+- `uni --version` prints the commit, and `modified` when the compiler's files had changes
+  (#26).
 - Inside the repository, `uni` could warn when `compiler/std` is newer than the binary.
 
 ### Tests must not run on the developer's Mac
@@ -139,10 +141,11 @@ What this found:
 
 - `tests/objc` cannot run in a container; on Linux it checks only that each program says the
   Objective-C runtime is missing. Those tests should run on the macOS CI job or in a macOS VM,
-  never by default on a laptop. `cargo test` on macOS could skip them unless `UNI_OBJC_TESTS=1`.
+  never by default on a laptop. `cargo test` on macOS now skips them unless `UNI_OBJC_TESTS=1`,
+  which the CI's macOS job sets (#26).
 - `cross_build_for_aarch64` fails on an arm64 host: there `aarch64-linux-gnu-gcc` is the native
-  compiler, so nothing is cross-compiled. It assumes an x86_64 host, like GitHub's runners. It
-  should skip when the host is already aarch64.
+  compiler, so nothing is cross-compiled. It assumed an x86_64 host, like GitHub's runners; it
+  skips on an aarch64 Linux host now (#26).
 - The lldb tests need ptrace, which a container refuses by default; `docker/test.sh` allows it
   (`--cap-add SYS_PTRACE --security-opt seccomp=unconfined`), and then all five pass.
 - On an arm64 host, `ui_render.uni`'s kitchen sink differs from its golden PNG in 167 pixels by
@@ -170,12 +173,11 @@ What this found:
 
 ## Next steps, in order
 
-1. `cargo test` on macOS skipping `tests/objc` unless asked; `cross_build_for_aarch64` skipping
-   on arm64 hosts; a decision on goldens across architectures.
+1. A decision on goldens across architectures. (Done in #26: `cargo test` on macOS skipping
+   `tests/objc` unless asked, `cross_build_for_aarch64` skipping on arm64 hosts, lowercase C
+   struct literals, `uni --version` with the commit, and `uni build -o` making its folder.)
 2. `UNI_UI_STATS`, then measure hover bursts and per-frame cost on a long list.
 3. `uni build --app` (slice 5) with the case and directory fixes above.
 4. Glyphs for `⌘ ⇧ ⌥ ⌃ ↑ ↓` in the bundled font, ahead of CoreText fonts.
 5. Headless rendering that stops never-ending effects; `Tester` PNGs without `@blocking`.
 6. Chart axes, legends and readouts.
-7. Lowercase C struct literals in the parser.
-8. `uni --version` with the commit.

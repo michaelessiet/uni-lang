@@ -95,6 +95,9 @@ jobs:
           defaults write com.apple.universalaccess reduceMotion -bool false
           defaults write com.apple.universalaccess reduceTransparency -bool false
           osascript -l JavaScript -e 'ObjC.import("AppKit"); const w = $.NSWorkspace.sharedWorkspace; "reduce motion: " + w.accessibilityDisplayShouldReduceMotion + ", reduce transparency: " + w.accessibilityDisplayShouldReduceTransparency'
+          # compiler/tests/objc.rs opens AppKit windows on a Mac only when asked, so that
+          # `cargo test` on a developer's Mac leaves the screen alone.
+          echo "UNI_OBJC_TESTS=1" >> "$GITHUB_ENV"
       - name: Tests
         working-directory: compiler
         run: cargo test --release --no-fail-fast
