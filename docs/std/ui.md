@@ -15,7 +15,7 @@ module in real fonts, painted into a scene of draw commands, drawn by the Vulkan
 scripted input on a clock the test steps under `ui.testing`, or, on a Mac, shown in a window
 (see ["On macOS"](#on-macos)). Source: [`compiler/std/ui.uni`](../../compiler/std/ui.uni) and its parts in
 [`compiler/std/ui/`](../../compiler/std/ui/) (`editing`, `code`, `terminal`, `scrolling`, `overlays`, `keys`,
-`motion`, `tasks`, `themes`, `access`, `icons` and `mac`, one module), with
+`motion`, `tasks`, `themes`, `access`, `icons`, `pictures`, `canvas` and `mac`, one module), with
 [`compiler/std/ui/testing.uni`](../../compiler/std/ui/testing.uni),
 [`compiler/std/ui/gpu.uni`](../../compiler/std/ui/gpu.uni) (with `metal.uni`),
 [`compiler/std/ui/editor.uni`](../../compiler/std/ui/editor.uni),
@@ -90,6 +90,10 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, box) { Span(...) }` | One paragraph in several styles |
 | `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way |
+| `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
+| `Canvas(label, paint:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text |
+| `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, box)` | Lines or bars of one or more `Series`, the newest at the right; `height` 96 unless given |
+| `Sparkline(values, label:, color: Accent, min: 0, max:, capacity:, fill: true, width: 64, height: 20)` | A small chart of one line, with no grid: a trend beside a number |
 | `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
 | `IconButton(symbol, label:, on_click:, disabled:, size:)` | `label` is required: a screen reader says it |
 | `Checkbox(checked, label:, on_toggle:, disabled:)`, `Switch(on, label:, on_toggle:, disabled:)` | |
@@ -146,6 +150,54 @@ tessellated for the window's scale factor into a `Path` command, kept per icon, 
 `compiler/std/ui/icons.uni`, which
 [`compiler/third_party/lucide/make_icons.py`](../../compiler/third_party/lucide/make_icons.py)
 writes from a pinned Lucide commit: adding one is a line in its list and a run of the script.
+
+## Images, canvases and charts
+
+A `ui.Picture` is an image to show: its pixels, kept once and shared by every element that shows
+it (copying one copies a handle), and a key made from them. `ui.picture(img)` makes one from an
+[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` from a PNG file's
+bytes and `ui.load_picture(path)` from a PNG file; on a Mac, `apple.file_icon(path)` is the icon
+Finder shows for a file or an app ([`apple`](apple.md)). `Image` shows one at its own size, or
+at `width` and `height` (given one, the other keeps its shape), filling a box of another shape
+as `fit` says: `Contain` shows all of it, centred; `Cover` fills the box and cuts off the rest;
+`Fill` stretches it. It is resampled once for each size it is shown at, averaging the pixels it
+covers when made smaller, and kept in the window's colour atlas while it is shown; `radius`
+rounds its corners and `grayscale` takes out its colour.
+
+A `Canvas` is a box its `paint` closure draws in, called with a `Painter` the size of the box,
+in logical pixels from its top left:
+
+| Painter | Draws |
+|---|---|
+| `rect(x, y, width, height, color, radius:, opacity:)` | A rectangle, its corners rounded |
+| `line(x0, y0, x1, y1, color, width: 1, opacity:)`, `polyline(points, color, width: 1.5, opacity:)` | A line; a line through `points`, x and y of each in turn |
+| `polygon(points, color, opacity:)`, `circle(cx, cy, radius, color, stroke: 0, opacity:)` | A shape filled; a circle, filled or, with `stroke`, its outline |
+| `fill(path, color, opacity:)`, `stroke(path, color, width:, join:, cap:, opacity:)` | A [`vector.Path`](vector.md), filled or stroked |
+| `text(text, x, y, color: Muted, size: 11, weight:, align:)` | A line of text, `x` where `align` puts it |
+
+Colours are the theme's or `Rgb(...)`/`Hex(...)`. Shapes are tessellated for the window's scale
+and antialiased, and what falls outside the box is cut off. The canvas is painted each time the
+window is, from what `paint` captured when the view was built, so what it shows changes when
+the view is built again with other values.
+
+`Chart` is a canvas that draws `series`, each a `ui.Series { values, color: Accent, fill: true,
+width: 1.5 }`, its values oldest first, from `min` to `max` (when not given, the largest value, or the largest total when stacked),
+with `grid` lines across. With `capacity`, the chart has room for that many values and fills
+from the right, so a history that keeps its last `capacity` values moves left as it grows.
+`style: Bars` draws bars instead of lines, and `stacked` lays each series on those before it,
+as the parts of a whole: processor time in programs and in the kernel, say. `Sparkline` is one
+line of `values`, small and with no grid, as beside each row of a list. `label` is required on
+all three, as on an icon, and is what a screen reader says: what it shows, and the value now.
+
+```uni
+Chart([ui.Series { values: self.system.copy(), color: Danger },
+       ui.Series { values: self.user.copy(), color: Accent }],
+      label: "Processor use, the last minute", max: 100, capacity: 60, stacked: true, height: 56)
+```
+
+[`examples/29_activity`](../../examples/29_activity) shows all of them: an app's icon by each
+row, a sparkline of its processor time, and charts of the machine's over the last sixty
+samples.
 
 ## Text
 
@@ -205,7 +257,8 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
 - **Scene.** Painting gives a flat list of draw commands: `Quad` (fill, border, radius),
   `Shadow`, `Backdrop` (blur), `Glyphs`, `Underline` (a line under or through text, and under
   an input method's composition), `Path` (triangles in one colour, [below](#paths), which
-  icons are) and `Layer` ... `EndLayer` (a clip and an
+  icons are), `Fill` (the same, for a translucent shape whose triangles do not overlap, such
+  as the area under a chart's line) and `Layer` ... `EndLayer` (a clip and an
   opacity: an element with an `opacity` below 1 is one layer, a list and a scroll view clip
   their content to their box, and a popover what it holds to its rounded corners). A `Glyphs`
   is one line of text in one span: the part of the line box it covers, its baseline, colour
@@ -733,7 +786,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 
 Roles are `Button` (also menu buttons), `IconButton`, `Text`, `TextField`, `TextArea`,
 `Checkbox`, `Radio`, `Switch`, `Slider`, `Select`, `Menu`, `MenuItem`, `Dialog`, `Tooltip`,
-`List`, `Row` (a pressable row), `ScrollView`, `Image` (icons), `Progress` (spinners), `Group`
+`List`, `Row` (a pressable row), `ScrollView`, `Image` (icons, images, canvases and charts), `Progress` (spinners), `Group`
 and `Window`.
 
 ## The GPU renderer (`ui.gpu`)
@@ -828,11 +881,12 @@ and the frame premultiplies it.
 
 A path is triangles in one colour, as a tessellator gives them. In a `ui` scene it is
 `Path(rect: Rect, color: Rgba, vertices: List<f32>)`, and in a frame
-`frame.path(vertices: [f32], color: gpu.Color)`:
+`frame.path(vertices: [f32], color: gpu.Color, scale: f32 = 1)`:
 
 - `vertices` holds **three numbers a vertex: x, y and coverage**, and **three vertices a
   triangle** (nine numbers), a plain triangle list. Positions are logical pixels in a scene
-  (`ui.draw` scales them by the scale factor) and device pixels in a frame.
+  and device pixels in a frame once multiplied by `scale`, which `ui.draw` passes the scale
+  factor as, so that a scene's paths are not copied to be scaled.
 - The coverage, 0 to 1, multiplies the colour and is interpolated across the triangle, so a
   tessellator antialiases an edge with a fringe of triangles about a pixel wide whose outer
   vertices have coverage 0 and inner ones 1; without a fringe, every coverage is 1 and edges
@@ -846,7 +900,12 @@ A path is triangles in one colour, as a tessellator gives them. In a `ui` scene 
   blends each triangle source over, which gives the same wherever one of the overlapping
   triangles covers fully, as inside a shape, and a shade more where two fringes overlap; a
   translucent path's overlaps would show, so `ui.draw` draws a `Path` whose colour is not
-  opaque at full opacity in a layer of the colour's opacity.
+  opaque at full opacity in a layer of the colour's opacity. A layer is a texture the size of
+  the window and a pass of the GPU, so a shape whose triangles do not overlap, as
+  `vector.fill`'s do not but at their fringes, is a `Fill(rect, color, vertices)` instead,
+  drawn translucent as it is (dumped as `fill X Y W H #rrggbbaa triangles=N`): a `Chart`'s
+  areas are. The Metal renderer lets layers' textures go when no frame has drawn into them for
+  a second.
 
 ### The backend
 
@@ -993,10 +1052,11 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 ## Not yet
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts and their fallback (the default font has no `⌘` or `⇧`, so the demos
-write shortcuts in words, and has no italic face, so italic is a slanted oblique of the upright), touch, `Canvas`, `Image`, `Memo`, messages with `ui.send` (F8), and
+write shortcuts in words, and has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
-alone; text elements cannot be selected; icons are Lucide's alone (an icon of a program's own,
-as path data, waits for `Canvas`). A popover is placed by the element it is written in, not
+alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
+one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,
+and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
 by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
 scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
 dragged; tooltips are text. An optional function with a result is written through a type

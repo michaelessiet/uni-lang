@@ -65,7 +65,7 @@ fn role_of(k: Kind): Role {
         List => List
         Pressable => Row
         Scroll => ScrollView
-        Icon => Image
+        Icon | Image | Canvas => Image
         Spinner => Progress
         Window => Window
         _ => Group
@@ -111,7 +111,7 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
             return
         }
         // An icon without a label is decoration, as the icon of a row whose text says what it is.
-        Icon => {
+        Icon | Image => {
             if n.label.len == 0 {
                 return
             }

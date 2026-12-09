@@ -1,0 +1,166 @@
+Gallery 0,0 320x220
+  Window "Images" 0,0 320x220
+    Column 0,0 320x200
+      Row 8,8 304x48
+        Image (Gradient) 8,8 64x32
+        Image () 80,8 48x48
+        Image (Stretched) 136,8 48x48
+        Image (Letterboxed) 192,8 48x48
+      Row 8,64 304x40
+        Canvas (Level 0.25) 8,64 40x40
+        Button "Fill" 56,64 43x40
+      Canvas (CPU) 8,112 200x48
+      Row 8,168 304x24
+        Canvas (Trend) 8,168 64x20
+        Canvas (Stacked) 80,168 60x24
+        Canvas (Areas) 148,168 60x24
+        Image (Big) 216,168 24x24
+
+window "Images"
+  image "Gradient"
+  image "Stretched"
+  image "Letterboxed"
+  image "Level 0.25"
+  button "Fill" focusable [focus, press]
+  image "CPU"
+  image "Trend"
+  image "Stacked"
+  image "Areas"
+  image "Big"
+
+quad 0 0 320 220 fill=#ffffffff
+bitmap 8 8 64 32 tile=0,0 64x32
+bitmap 80 8 48 48 tile=0,33 48x48 radius=6
+bitmap 136 8 48 48 tile=49,33 48x48 grayscale
+quad 192 8 48 48 fill=#ececf0ff
+bitmap 192 20 48 24 tile=65,0 48x24
+layer clip=8 64 40 40
+path 8 64 39 39 #d2d2d7ff triangles=120
+quad 8 94 40 10 fill=#366ffbff radius=4
+text 17 76 22 16 #6e6e73ff size=11 "0.25"
+end layer
+quad 56 64 43 40 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 68 74 18 20 #1d1d1fff size=14 "Fill"
+layer clip=8 112 200 48
+quad 8 124 200 1 fill=#d2d2d799
+quad 8 136 200 1 fill=#d2d2d799
+quad 8 148 200 1 fill=#d2d2d799
+fill 119 122 90 38 #366ffb29 triangles=36
+path 118 121 91 34 #366ffbff triangles=43
+path 163 149 45 10 #30a46cff triangles=22
+end layer
+layer clip=8 168 64 20
+fill 8 168 65 20 #366ffb29 triangles=36
+path 7 168 66 17 #366ffbff triangles=43
+end layer
+layer clip=80 168 60 24
+quad 81 186 11 6 fill=#366ffbff
+quad 93 180 11 12 fill=#366ffbff
+quad 105 174 11 18 fill=#366ffbff
+quad 117 180 11 12 fill=#366ffbff
+quad 129 186 11 6 fill=#366ffbff
+quad 81 174 11 12 fill=#f5a524ff
+quad 93 174 11 6 fill=#f5a524ff
+quad 105 168 11 6 fill=#f5a524ff
+quad 117 168 11 12 fill=#f5a524ff
+quad 129 168 11 18 fill=#f5a524ff
+end layer
+layer clip=148 168 60 24
+fill 148 174 61 18 #366ffb29 triangles=27
+path 147 173 62 13 #366ffbff triangles=37
+fill 148 168 61 18 #f5a52429 triangles=44
+path 148 168 61 8 #f5a524ff triangles=34
+end layer
+bitmap 216 168 24 24 tile=114,0 24x24
+
+quad 0 0 320 220 fill=#ffffffff
+bitmap 8 8 64 32 tile=0,0 64x32
+bitmap 80 8 48 48 tile=0,33 48x48 radius=6
+bitmap 136 8 48 48 tile=49,33 48x48 grayscale
+quad 192 8 48 48 fill=#ececf0ff
+bitmap 192 20 48 24 tile=65,0 48x24
+layer clip=8 64 40 40
+path 8 64 39 39 #d2d2d7ff triangles=120
+quad 8 94 40 10 fill=#366ffbff radius=4
+text 17 76 22 16 #6e6e73ff size=11 "0.25"
+end layer
+quad 56 64 43 40 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 68 74 18 20 #1d1d1fff size=14 "Fill"
+layer clip=8 112 200 48
+quad 8 124 200 1 fill=#d2d2d799
+quad 8 136 200 1 fill=#d2d2d799
+quad 8 148 200 1 fill=#d2d2d799
+fill 119 122 90 38 #366ffb29 triangles=36
+path 118 121 91 34 #366ffbff triangles=43
+path 163 149 45 10 #30a46cff triangles=22
+end layer
+layer clip=8 168 64 20
+fill 8 168 65 20 #366ffb29 triangles=36
+path 7 168 66 17 #366ffbff triangles=43
+end layer
+layer clip=80 168 60 24
+quad 81 186 11 6 fill=#366ffbff
+quad 93 180 11 12 fill=#366ffbff
+quad 105 174 11 18 fill=#366ffbff
+quad 117 180 11 12 fill=#366ffbff
+quad 129 186 11 6 fill=#366ffbff
+quad 81 174 11 12 fill=#f5a524ff
+quad 93 174 11 6 fill=#f5a524ff
+quad 105 168 11 6 fill=#f5a524ff
+quad 117 168 11 12 fill=#f5a524ff
+quad 129 168 11 18 fill=#f5a524ff
+end layer
+layer clip=148 168 60 24
+fill 148 174 61 18 #366ffb29 triangles=27
+path 147 173 62 13 #366ffbff triangles=37
+fill 148 168 61 18 #f5a52429 triangles=44
+path 148 168 61 8 #f5a524ff triangles=34
+end layer
+bitmap 216 168 24 24 tile=114,0 24x24
+
+quad 0 0 320 220 fill=#ffffffff
+bitmap 8 8 64 32 tile=0,0 64x32
+bitmap 80 8 48 48 tile=0,33 48x48 radius=6
+bitmap 136 8 48 48 tile=49,33 48x48 grayscale
+quad 192 8 48 48 fill=#ececf0ff
+bitmap 192 20 48 24 tile=65,0 48x24
+layer clip=8 64 40 40
+path 8 64 39 39 #d2d2d7ff triangles=120
+quad 8 64 40 40 fill=#366ffbff radius=4
+text 20 76 16 16 #6e6e73ff size=11 "1.0"
+end layer
+quad 56 64 43 40 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+quad 56 64 43 40 fill=#0000000d radius=6
+text 68 74 18 20 #1d1d1fff size=14 "Fill"
+layer clip=8 112 200 48
+quad 8 124 200 1 fill=#d2d2d799
+quad 8 136 200 1 fill=#d2d2d799
+quad 8 148 200 1 fill=#d2d2d799
+fill 119 122 90 38 #366ffb29 triangles=36
+path 118 121 91 34 #366ffbff triangles=43
+path 163 149 45 10 #30a46cff triangles=22
+end layer
+layer clip=8 168 64 20
+fill 8 168 65 20 #366ffb29 triangles=36
+path 7 168 66 17 #366ffbff triangles=43
+end layer
+layer clip=80 168 60 24
+quad 81 186 11 6 fill=#366ffbff
+quad 93 180 11 12 fill=#366ffbff
+quad 105 174 11 18 fill=#366ffbff
+quad 117 180 11 12 fill=#366ffbff
+quad 129 186 11 6 fill=#366ffbff
+quad 81 174 11 12 fill=#f5a524ff
+quad 93 174 11 6 fill=#f5a524ff
+quad 105 168 11 6 fill=#f5a524ff
+quad 117 168 11 12 fill=#f5a524ff
+quad 129 168 11 18 fill=#f5a524ff
+end layer
+layer clip=148 168 60 24
+fill 148 174 61 18 #366ffb29 triangles=27
+path 147 173 62 13 #366ffbff triangles=37
+fill 148 168 61 18 #f5a52429 triangles=44
+path 148 168 61 8 #f5a524ff triangles=34
+end layer
+bitmap 216 168 24 24 tile=114,0 24x24
+

@@ -44,6 +44,14 @@ On other systems the module compiles, and using a class traps; `apple.available(
   enumerations as constants (`NS_WINDOW_TITLED`, `NS_FLAG_COMMAND`, `NS_EVENT_MASK_ANY`, ...).
   `watch_fd`, `enable_fd_callbacks` and `unwatch_fd` wake a run loop when a file descriptor can
   be read, which is how the `ui` loop hears of finished tasks.
+  `NSRunningApplication` is a program in the user's session, as the Dock knows it: found by
+  its process id (`runningApplicationWithProcessIdentifier`), asked to quit (`terminate`,
+  which lets it save its work) or stopped (`forceTerminate`). `NSImage`,
+  `NSBitmapImageRep` and `NSGraphicsContext` draw AppKit's images into pixels.
+- **Icons.** `file_icon(path, size: 64)` is the icon Finder shows for a file or folder (an
+  application's own, for an `.app`), and `pixels_of(img, width, height)` any `NSImage`, both as
+  an `image.Image` that [`ui.picture`](ui.md#images-canvases-and-charts) shows. AppKit draws
+  them, so they are made on the main thread.
 - **QuartzCore.** `CALayer` and `CAMetalLayer`, and the `CAMetalDrawable` it gives.
 - **Metal.** `system_default_device()`, and the device, library, function, command queue and
   buffer, render and blit encoders, pipeline and sampler states, buffers, textures, and their
@@ -53,6 +61,26 @@ On other systems the module compiles, and using a class traps; `apple.available(
 
 A program declares what is not here with `extern objc class` of its own; a class declared in
 another module can be its superclass.
+
+## Processes and the machine
+
+What Activity Monitor shows, read from the kernel (`libproc` and Mach), a few calls a process.
+`machine()` gives a `Machine`, which keeps what the counters need, and its methods read them:
+
+| Method | Gives |
+|---|---|
+| `process_ids()` | The ids of the processes running now |
+| `process_info(pid)` | A `ProcessInfo`: `pid`, `ppid`, `uid`, `name`, `path`, and `responsible`, the process macOS holds responsible for it (the app, for an app's helpers; the terminal, for what runs in one). Any user's process can be read |
+| `process_usage(pid)` | A `ProcessUsage`: processor time (`cpu_ns`), memory (`memory`, Activity Monitor's footprint) and bytes read from and written to disk since it started. `None` for another user's process, unless the program is root's |
+| `cpu_ticks()` | `CpuTicks`: the processors' `user`, `system`, `idle` and `nice` time since the machine started, all of them together; rates come from two of them |
+| `memory_use()` | `MemoryUse`: `total`, and `used` as Activity Monitor divides it (`app`, `wired` and `compressed`), with `cached` apart |
+| `network_bytes()` | `NetworkBytes`: bytes `received` and `sent` through every interface but the loopback |
+
+`machine.cpus` is how many processors there are. `signal_process(pid, force: false)` sends
+`SIGTERM`, or with `force` `SIGKILL`, and says whether it was sent; `user_id()` is the user the
+program runs as. These are counters since a start: a rate is the difference of two samples
+over the time between them, as [`examples/29_activity`](../../examples/29_activity) takes
+them, each second on a worker thread.
 
 ## Not yet
 

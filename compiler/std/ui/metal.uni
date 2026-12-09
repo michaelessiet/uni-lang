@@ -204,6 +204,10 @@ struct MetalTarget {
     blur_factor: f32 = 1
     blur_w: f32 = 0
     blur_h: f32 = 0
+    /// Whether the frame being encoded draws in a layer's surface or blurs, and when one last
+    /// did, in milliseconds.
+    used: bool = false
+    used_ms: i64 = 0
 
     /// Gives its textures to another size.
     fn resize(mut self, width: i64, height: i64) {
@@ -216,6 +220,22 @@ struct MetalTarget {
             self.layers[i] = None
         }
         self.blur = [None, None]
+    }
+
+    /// After a frame: the layers' surfaces and the blur's are let go when no frame has drawn
+    /// in them for a second, as after a dialog closes, since each is as large as the window.
+    fn after_frame(mut self) {
+        const now = time.now_ms()
+        if self.used {
+            self.used = false
+            self.used_ms = now
+        } else if now - self.used_ms > 1000 {
+            for i in 0..self.layers.len {
+                self.layers[i] = None
+            }
+            self.blur = [None, None]
+            self.blur_result = -1
+        }
     }
 }
 
@@ -431,6 +451,7 @@ fn metal_encode(metal: shared mut Metal, t: shared mut MetalTarget, color: apple
             }
         }
         run.end()
+        t.after_frame()
         return cmd
     }
 }
@@ -443,6 +464,7 @@ fn metal_surface(metal: shared mut Metal, t: shared mut MetalTarget, color: appl
     if i < 1 || i > MAX_LAYERS {
         return error("there is no surface {i}")
     }
+    t.used = true
     if const s = t.layers[i - 1] {
         return s.copy()
     }
@@ -452,6 +474,7 @@ fn metal_surface(metal: shared mut Metal, t: shared mut MetalTarget, color: appl
 }
 
 fn metal_blur_texture(metal: shared mut Metal, t: shared mut MetalTarget, i: i64): Result<apple.MTLTexture> {
+    t.used = true
     if const s = t.blur[i] {
         return s.copy()
     }

@@ -18,10 +18,13 @@
 @experimental import layout
 @experimental import text
 @experimental import vector
+@experimental import image
 @experimental import ui.gpu
 @experimental import ui.editor
 @experimental import ui.term
 @experimental import apple
+import fs
+import hash
 import json
 import math
 import os
@@ -341,6 +344,8 @@ enum Kind {
     Tooltip
     Spinner
     Icon
+    Image
+    Canvas
     Scroll
     Popover
     List
@@ -380,6 +385,8 @@ fn kind_name(k: Kind): str {
         Tooltip => "Tooltip"
         Spinner => "Spinner"
         Icon => "Icon"
+        Image => "Image"
+        Canvas => "Canvas"
         Scroll => "Scroll"
         Popover => "Popover"
         List => "ListView"
@@ -464,6 +471,9 @@ struct Style {
     drags_window: bool = false
     /// The pointer's shape over it, if not its kind's.
     cursor: Cursor? = None
+    /// How an image fills its box, and whether it is shown in grays.
+    fit: Fit = Contain
+    grayscale: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -575,6 +585,9 @@ pub struct View<S> {
     edited: fn(mut S)? = None
     /// A terminal element's terminal.
     terminal: shared mut term.Terminal? = None
+    /// An image element's picture, and a canvas's painter.
+    picture: Picture? = None
+    canvas: fn(mut Painter)? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
@@ -701,6 +714,69 @@ pub struct View<S> {
     /// Something is on its way.
     pub fn Spinner(size: f64 = 16, key: i64? = None): View<S> {
         return View<S> { kind: Spinner, label: "Loading", style: Style { width: size, height: size }, key: key }
+    }
+
+    /// A picture (`ui.picture`); `label` is what a screen reader says, and with an empty one
+    /// it is decoration. Its size is the picture's, in logical pixels, unless `width` or
+    /// `height` gives another; given one of them, the other keeps the picture's shape. `fit`
+    /// is how it fills a box of another shape: `Contain` shows all of it, centred, `Cover`
+    /// fills the box and cuts off what is outside, `Fill` stretches it. It is resampled once for
+    /// each size it is shown at, and kept in the window's atlas while it is shown.
+    pub fn Image(picture: Picture, label: str, fit: Fit = Contain, grayscale: bool = false, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+        var w = width
+        var h = height
+        if picture.width > 0 && picture.height > 0 {
+            if const x = width {
+                if height == None {
+                    h = Some(x * picture.height as f64 / picture.width as f64)
+                }
+            } else if const y = height {
+                w = Some(y * picture.width as f64 / picture.height as f64)
+            }
+        }
+        var st = boxed(0, None, None, w, h, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        st.fit = fit
+        st.grayscale = grayscale
+        return View<S> { kind: Image, label: label.copy(), style: st, key: key, picture: picture.copy() }
+    }
+
+    /// A box that `paint` draws in, with a `Painter` the size of the box: shapes, lines and
+    /// text, from its top left, in logical pixels. It is painted again each time the window
+    /// is, so what it shows is what `paint` captured when the view was built. `label` is what
+    /// a screen reader says of it, as of an image. Without `width` or `height` (or `grow`) it
+    /// has no size.
+    ///
+    /// ```uni,ignore
+    /// const level = self.level
+    /// Canvas("Level {level}", width: 40, height: 40, paint: (mut p) => {
+    ///     p.circle(20, 20, 18, Border)
+    ///     p.rect(0, 40 - level * 40, 40, level * 40, Accent, radius: 4)
+    /// })
+    /// ```
+    pub fn Canvas(label: str, own paint: fn(mut Painter), padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+        const st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        return View<S> { kind: Canvas, label: label.copy(), style: st, key: key, canvas: paint }
+    }
+
+    /// A chart of `series`, each a line of values over time, oldest first, from `min` at the
+    /// bottom to `max` at the top (the largest value, when `None`). `capacity` is how many
+    /// values it has room for, the newest at the right edge, so that a history that grows
+    /// moves left as it fills; 0 makes room for the longest series. `style` draws each series
+    /// as a line (`Lines`), or bars (`Bars`), and `stacked` lays each series on those before
+    /// it, as a whole of parts. `grid` is how many lines across mark its height. `label` is
+    /// what a screen reader says of it: what it shows, and the value now.
+    pub fn Chart(own series: List<Series>, label: str, min: f64 = 0, max: f64? = None, capacity: i64 = 0, style: ChartStyle = Lines, stacked: bool = false, grid: i64 = 3, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = 96, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+        const spec = ChartSpec { min: min, max: max, capacity: capacity, style: style, stacked: stacked, grid: grid }
+        const st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        return View<S> { kind: Canvas, label: label.copy(), style: st, key: key, canvas: (mut p) => paint_chart(mut p, series, spec) }
+    }
+
+    /// A small chart of one line of values, with no grid: a trend beside a number.
+    pub fn Sparkline(own values: List<f64>, label: str, color: Color = Accent, min: f64 = 0, max: f64? = None, capacity: i64 = 0, fill: bool = true, width: f64? = 64, height: f64? = 20, grow: f64 = 0, key: i64? = None): View<S> {
+        const spec = ChartSpec { min: min, max: max, capacity: capacity, grid: 0 }
+        const series = [Series { values: values, color: color, fill: fill, width: 1.25 }]
+        const st = boxed(0, None, None, width, height, None, None, None, None, grow, None, None, 0, 1)
+        return View<S> { kind: Canvas, label: label.copy(), style: st, key: key, canvas: (mut p) => paint_chart(mut p, series, spec) }
     }
 
     // ---- Controls. Handlers get the component to change; events with a value get the value too.
@@ -1435,6 +1511,9 @@ struct Node {
     edited: i64 = -1
     /// A terminal element's terminal.
     terminal: shared mut term.Terminal? = None
+    /// An image element's picture, and what paints a canvas.
+    picture: Picture? = None
+    paint: shared fn(mut Painter)? = None
 }
 
 /// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
@@ -1495,6 +1574,10 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     }
     n.buffer = take(mut v.buffer)
     n.terminal = take(mut v.terminal)
+    n.picture = take(mut v.picture)
+    if v.canvas != None {
+        n.paint = Some(shared take(mut v.canvas)!)
+    }
     lower_keys(v.keys, cx, mut n)
     match n.kind {
         Component => {
@@ -1967,6 +2050,8 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
         Spacer => layout.Size { width: 0, height: 0 }
         Divider => layout.Size { width: 1, height: 1 }
         Spinner | Icon | IconButton => layout.Size { width: n.style.width ?? 16, height: n.style.height ?? 16 }
+        Image => picture_size(n)
+        Canvas => layout.Size { width: 0, height: 0 }
         _ => None
     }
 }
@@ -2139,6 +2224,13 @@ pub enum Command {
     /// which antialiases an edge with a fringe of triangles fading out), in logical pixels,
     /// and three vertices a triangle. `rect` holds them all.
     Path(rect: Rect, color: Rgba, vertices: List<f32>)
+    /// Triangles as `Path`'s, of a shape whose overlaps do not show, such as the area under a
+    /// chart's line: drawn translucent as they are, where a translucent `Path` takes a layer
+    /// of its own (and a pass of the GPU) so that it is no darker where its triangles overlap.
+    Fill(rect: Rect, color: Rgba, vertices: List<f32>)
+    /// An image: `tile`, in the window's colour atlas, drawn over `rect`, with corners of
+    /// `radius`, `opacity`, and in grays when `grayscale`.
+    Bitmap(rect: Rect, tile: font.Tile, opacity: f64, radius: f64, grayscale: bool)
     /// Starts a layer: what is drawn until its `EndLayer` is cut to `clip`, with corners of
     /// `radius`, and laid on what is below with `opacity`, as one image.
     Layer(clip: Rect?, radius: f64, opacity: f64)
@@ -2216,6 +2308,19 @@ pub fn dump(scene: Scene, glyphs: bool = false): String {
             }
             Underline(r, color) => out.push("underline {rect_text(r)} {hex_color(color)}")
             Path(r, color, vertices) => out.push("path {rect_text(r)} {hex_color(color)} triangles={vertices.len / 9}")
+            Fill(r, color, vertices) => out.push("fill {rect_text(r)} {hex_color(color)} triangles={vertices.len / 9}")
+            Bitmap(r, tile, opacity, radius, grayscale) => {
+                out.push("bitmap {rect_text(r)} tile={tile.x},{tile.y} {tile.width}x{tile.height}")
+                if radius > 0 {
+                    out.push(" radius={px(radius)}")
+                }
+                if opacity < 1 {
+                    out.push(" opacity={opacity:.2}")
+                }
+                if grayscale {
+                    out.push(" grayscale")
+                }
+            }
             Layer(clip, radius, opacity) => {
                 out.push("layer")
                 if const box = clip {
@@ -2294,19 +2399,13 @@ pub fn draw(scene: Scene, mut frame: gpu.Frame, scale: f64 = 1) {
                     frame.push_layer(clip: gpu_rect(Rect { x: r.x - 1, y: r.y - 1, width: r.width + 2, height: r.height + 2 }, scale), opacity: color.a)
                 }
                 const ink = gpu_color(Rgba { r: color.r, g: color.g, b: color.b, a: if translucent { 1.0 } else { color.a } })
-                if scale == 1 {
-                    frame.path(vertices, ink)
-                } else {
-                    var scaled = List<f32>.with_capacity(vertices.len)
-                    for i, v in vertices {
-                        scaled.push(if i % 3 == 2 { v } else { v * scale as f32 })
-                    }
-                    frame.path(scaled, ink)
-                }
+                frame.path(vertices, ink, scale: scale as f32)
                 if translucent {
                     frame.pop_layer()
                 }
             }
+            Fill(_, color, vertices) => frame.path(vertices, gpu_color(color), scale: scale as f32)
+            Bitmap(r, tile, opacity, radius, grayscale) => frame.color_sprite(gpu_rect(r, scale), tile, opacity: opacity, grayscale: grayscale, radii: gpu.Corners.all(radius * scale))
             Layer(clip, radius, opacity) => {
                 const box: gpu.Rect? = if const x = clip { Some(gpu_rect(x, scale)) } else { None }
                 frame.push_layer(clip: box, radii: gpu.Corners.all(radius * scale), opacity: opacity)
@@ -2316,6 +2415,7 @@ pub fn draw(scene: Scene, mut frame: gpu.Frame, scale: f64 = 1) {
     }
 }
 
+/// A mesh's triangles, from logical pixels to the frame's.
 /// The GPU a window draws with, and the target it draws into, made when it is first drawn.
 struct Renderer {
     device: gpu.Device
@@ -3584,6 +3684,18 @@ struct Runtime {
 
     /// The scene of the window as it is now.
     fn paint(mut self): Scene {
+        // A glyph or an image put in an atlas may make it pack its tiles again, moving those
+        // that commands painted before point at: painted again, they point where they are now.
+        const alpha = self.glyphs.alpha.generation
+        const color = self.glyphs.color.generation
+        const scene = self.paint_once()
+        if self.glyphs.alpha.generation != alpha || self.glyphs.color.generation != color {
+            return self.paint_once()
+        }
+        return scene
+    }
+
+    fn paint_once(mut self): Scene {
         var scene = Scene {}
         self.lit.clear()
         // The tree is set aside while painting, which uses the typesetter and the atlases.
@@ -4360,6 +4472,18 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
         }
         Spinner => paint_icon(mut rt, LoaderCircle, r, t.accent, 2, mut scene)
+        Image => {
+            if fill != None || border != None {
+                scene.commands.push(Quad(r, fill, border, 1, radius))
+            }
+            paint_picture(mut rt, n, radius, mut scene)
+        }
+        Canvas => {
+            if fill != None || border != None {
+                scene.commands.push(Quad(r, fill, border, 1, radius))
+            }
+            paint_canvas(mut rt, n, radius, mut scene)
+        }
         Divider => scene.commands.push(Quad(r, fill ?? t.border, None, 0, 0))
         Popover | Dialog => scene.commands.push(Quad(r, fill ?? t.popover, t.border, 1, radius))
         Menu => {
@@ -4691,7 +4815,7 @@ fn layout_text(n: Node, depth: i64, mut out: String) {
         Component => what = n.label.copy()
         Text | RichText | Button | Checkbox | Switch | Radio | Window | MenuButton | MenuItem | Tooltip => what = "{what} \"{n.text}\""
         TextField | TextArea | Select => what = "{what} \"{n.text.replace("\n", "\\n")}\" ({n.label})"
-        IconButton | Icon => what = "{what} ({n.label})"
+        IconButton | Icon | Image | Canvas => what = "{what} ({n.label})"
         Slider => what = "{what} ({n.label}) {number_text(n.style.value)}"
         Dialog => what = "{what} \"{n.label}\""
         _ => {}
