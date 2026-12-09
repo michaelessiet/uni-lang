@@ -5483,7 +5483,8 @@ pub struct Tester<C> {
     /// (from the current directory): at most `max_differing` pixels may differ by more than
     /// `tolerance` in a channel. On a mismatch the drawing is written beside the file, its name
     /// ending in `.actual.png`. With `UNI_UPDATE_GOLDEN=1` the file is written instead. Where
-    /// there is no Vulkan it does nothing, unless `UNI_REQUIRE_GPU=1`, as in CI on Linux.
+    /// there is no Vulkan it does nothing, unless `UNI_REQUIRE_GPU=1`, as in CI on Linux. On
+    /// Apple's systems Metal draws it, and the file is the one beside it ending in `.metal.png`.
     @blocking
     pub fn expect_png(mut self, path: str, tolerance: i64 = 3, max_differing: i64 = 0) {
         if self.rt.renderer == None {

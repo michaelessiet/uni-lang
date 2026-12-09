@@ -174,12 +174,14 @@ fn without_vulkan() {
 }
 
 // A golden image that does not match fails the test, says by how much, and writes what was
-// drawn beside it; UNI_UPDATE_GOLDEN=1 writes the golden image.
+// drawn beside it; UNI_UPDATE_GOLDEN=1 writes the golden image. On Apple's systems Metal
+// draws it, and the golden image is its own, beside the one the program names.
 #[test]
 fn a_golden_image_that_differs() {
     let dir = scratch("golden");
     let program = dir.join("golden.uni");
     let golden = dir.join("square.png");
+    let name = if cfg!(target_os = "macos") { "square.metal" } else { "square" };
     std::fs::write(
         &program,
         format!(
@@ -209,7 +211,7 @@ test "a square" {{
         return;
     }
     assert!(out.status.success(), "{}", text(&out.stdout));
-    assert!(golden.exists());
+    assert!(dir.join(format!("{}.png", name)).exists());
     let out = uni(&["test", rel], &[]);
     assert!(out.status.success(), "{}", text(&out.stdout));
     // Another square: 64 pixels differ.
@@ -218,5 +220,5 @@ test "a square" {{
     let got = format!("{}{}", text(&out.stdout), text(&out.stderr));
     assert!(!out.status.success(), "{}", got);
     assert!(got.contains("64 pixels differ by more than 3 (at most 0 may)") && got.contains("the first at 4,4"), "{}", got);
-    assert!(dir.join("square.actual.png").exists());
+    assert!(dir.join(format!("{}.actual.png", name)).exists());
 }

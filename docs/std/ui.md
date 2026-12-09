@@ -997,6 +997,14 @@ snapshots stay the exact tests, and the pixels a second layer. The tolerance of 
 golden files pass on arm64, where lavapipe rounds a few pixels differently than on x86_64 (by
 up to 3, in 167 pixels of the kitchen sink); a change to what is drawn moves far more.
 
+On Apple's systems `gpu.test_device()` is the Metal device (unless `UNI_GPU_BACKEND=vulkan`),
+drawing into a texture with no window, and an image it drew is checked against a golden image
+of its own beside the file named: `counter.png`'s is `counter.metal.png`, written by
+`UNI_UPDATE_GOLDEN=1` like the others. Metal's edges are not lavapipe's, so each backend is
+held to its own drawing with the same tolerance. The Metal goldens were drawn on an Apple M5
+Max; they are within 2 of lavapipe's in every pixel of the eleven images, so another Mac's GPU,
+or the paravirtual one of GitHub's macOS runners, is expected to pass with the tolerance of 3.
+
 PNG files are written and read by the [`image`](image.md) module, which `gpu.encode_png`,
 `gpu.decode_png` and `Image.png()` call: every colour type and bit depth read, interlaced or
 not, checked against PngSuite.

@@ -802,7 +802,7 @@ pub struct Device {
                 cmd.waitUntilCompleted()
                 color.getBytes_bytesPerRow_fromRegion_mipmapLevel(&pixels[0] as *void, (target.width * 4) as u64, apple.region(0, 0, target.width, target.height), 0)
             }
-            return Image { width: target.width, height: target.height, pixels: pixels }
+            return Image { width: target.width, height: target.height, pixels: pixels, metal: true }
         }
         var status: i32 = 0
         unsafe {
@@ -907,13 +907,13 @@ pub fn open(software: bool = false): Result<Device> {
 
 /// A software device for tests (`open(software: true)`), whose pixels are the golden images
 /// (lavapipe's), or `None` where there is no Vulkan or only a GPU, so that a test of pixels
-/// passes there without looking. `UNI_GPU_DEVICE` picks a device all the same, and on Apple's
-/// systems `UNI_GPU_BACKEND=metal` the Metal device, whose pixels are within a step or two of
-/// lavapipe's. With the environment variable `UNI_REQUIRE_GPU=1`, as CI on Linux sets it, no
-/// device stops the test instead.
+/// passes there without looking. `UNI_GPU_DEVICE` picks a device all the same. On Apple's
+/// systems it is the Metal device (unless `UNI_GPU_BACKEND=vulkan`), whose images have golden
+/// images of their own (`expect_png`). With the environment variable `UNI_REQUIRE_GPU=1`, as CI
+/// on Linux sets it, no device stops the test instead.
 pub fn test_device(): Device? {
     const required = (os.env("UNI_REQUIRE_GPU") ?? "") == "1"
-    if (os.env("UNI_GPU_BACKEND") ?? "") == "metal" {
+    if apple.available() && (os.env("UNI_GPU_BACKEND") ?? "") != "vulkan" {
         return match open() {
             Ok(d) => d,
             Err(e) => {
@@ -948,11 +948,25 @@ pub fn test_device(): Device? {
 /// mismatch the image is written beside the file, its name ending in `.actual.png`, and where
 /// they differ, ending in `.diff.png`. With the environment variable `UNI_UPDATE_GOLDEN=1`,
 /// the file is written instead. It is `image.check_golden`, stopping the test when it fails.
+/// An image Metal drew is checked against a golden image of its own beside the file, whose
+/// name ends in `.metal.png`, as Metal's edges are not lavapipe's.
 @blocking
 pub fn expect_png(drawn: Image, path: str, tolerance: i64 = 3, max_differing: i64 = 0) {
-    if const e = image.check_golden(drawn.to_image(), path, tolerance: tolerance, max_differing: max_differing).err() {
+    const img = drawn.to_image()
+    const checked = if drawn.metal {
+        image.check_golden(img, metal_golden(path), tolerance: tolerance, max_differing: max_differing)
+    } else {
+        image.check_golden(img, path, tolerance: tolerance, max_differing: max_differing)
+    }
+    if const e = checked.err() {
         panic(e.message)
     }
+}
+
+/// The golden image of Metal's beside the one at `path`: `a.png` is `a.metal.png`.
+fn metal_golden(path: str): String {
+    const base = if path.ends_with(".png") { path[0..path.len - 4] } else { path }
+    return "{base}.metal.png"
 }
 
 // ---- Images
@@ -964,6 +978,8 @@ pub struct Image {
     pub height: i64
     pub pixels: List<u8>
     pub premultiplied: bool = true
+    /// Whether a Metal device drew it: `expect_png` checks it against Metal's golden image.
+    pub metal: bool = false
 
     /// The pixel at `x`, `y`: red, green, blue and alpha.
     pub fn pixel(self, x: i64, y: i64): [u8; 4] {
@@ -987,7 +1003,7 @@ pub struct Image {
             out.push(a as u8)
             i += 4
         }
-        return Image { width: self.width, height: self.height, pixels: out, premultiplied: false }
+        return Image { width: self.width, height: self.height, pixels: out, premultiplied: false, metal: self.metal }
     }
 
     /// The image as the `image` module has them, its alpha not premultiplied.

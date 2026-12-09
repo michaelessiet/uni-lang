@@ -35,7 +35,7 @@ jobs:
       # (compiler/tests/gpu.rs, programs/ui_gpu.uni and ui_render.uni, against golden images),
       # and glslang and SPIRV-Cross, to check that the compiled shaders match their sources.
       # UNI_REQUIRE_GPU=1 makes those tests fail rather than pass without looking where Vulkan
-      # is missing; on macOS they pass without looking.
+      # is missing. On macOS Metal draws them, against golden images of its own.
       - name: Vulkan on lavapipe, glslang and SPIRV-Cross (Linux)
         if: runner.os == 'Linux'
         run: |

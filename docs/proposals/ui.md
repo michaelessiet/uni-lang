@@ -2543,7 +2543,8 @@ focus, value and layout notifications). Tests:
 `window.uni`, `pacing.uni`, `menus.uni`, `input.uni`, `input_editor.uni` and `access.uni` in an
 AppKit window. The metallib build: `uni build` compiles the shaders into a Metal library the
 program holds, cached by their hash, and falls back to compiling them at run time without the
-Metal toolchain (`compiler/src/metallib.rs`).
+Metal toolchain (`compiler/src/metallib.rs`); and Metal goldens: on macOS the pixel tests draw
+offscreen with Metal against golden images of their own (`compiler/tests/golden/*.metal.png`).
 
 **U8: Vitre, the shell and the chat (Mac, mostly Linux).** The first panels of section 7.3, up to a
 daily-usable chat client.

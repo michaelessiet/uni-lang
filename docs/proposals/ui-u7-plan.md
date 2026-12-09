@@ -115,6 +115,9 @@ matches families and builds a fallback list per weight and style (`fallback(weig
 
 ### Slice 5: apps, signing, the metallib, Metal goldens
 
+Slice 5 is done (docs/guide/building.md, "macOS apps" and "Metal shaders"; docs/std/ui.md,
+"Golden images"):
+
 - Done: `uni build --app` on macOS: an `.app` bundle (`Contents/MacOS`, `Info.plist` with the
   name, id and version from the `[app]` table of `uni.toml`, an icon from a PNG, and
   default arguments). `compiler/src/app.rs`; `docs/guide/building.md` "macOS apps".
@@ -127,8 +130,9 @@ matches families and builds a fallback list per weight and style (`fallback(weig
   toolchain the shaders are compiled at run time as before. `compiler/src/metallib.rs`;
   `docs/guide/building.md` "Metal shaders"; `compiler/tests/gpu.rs`
   `the_shaders_come_compiled_on_macos`.
-- Metal goldens: `expect_png` rendered with Metal, checked against goldens of their own,
-  since Metal and lavapipe differ in antialiasing.
+- Done: Metal goldens. On macOS `gpu.test_device()` is the Metal device and `expect_png`
+  checks its drawing against `<name>.metal.png` beside lavapipe's golden image, drawn
+  offscreen; `docs/std/ui.md` "Golden images".
 
 The demo at the end of U7 is the widget gallery and the headless Vitre workbench as a signed
 macOS app, with VoiceOver reading it and Japanese input working in the editor.
