@@ -15,6 +15,8 @@ struct Running {
     at: fn(): *void
     ready: fn(): bool
     stream: bool = false
+    /// A file dialog's: what it asks. It has no task; it waits for an answer.
+    dialog: FileDialog? = None
 }
 
 /// Waits for `task` and leaves its result in `cell`.
@@ -37,6 +39,11 @@ fn start_task<T>(own task: Task<T>): Running {
         },
         ready: () => b.value != None,
     }
+}
+
+/// A file dialog waiting for the platform, or a test, to answer it (`finish_dialog`).
+fn start_dialog(d: FileDialog): Running {
+    return Running { at: () => null, ready: () => false, dialog: d.copy() }
 }
 
 struct Queue<T> {

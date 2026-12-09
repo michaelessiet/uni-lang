@@ -1,0 +1,9 @@
+an open panel: true
+message: Pictures to add, button: Add
+multiple: true, folders: false, types: ["png", "jpg"]
+in /tmp: true
+opened: []
+a save panel: true, an open panel: false
+name: notes.txt, types: ["txt"]
+sheet closed: true
+closed

@@ -81,6 +81,14 @@ pub extern objc class NSMutableArray: NSArray {
 }
 
 @framework("Foundation")
+pub extern objc class NSURL: NSObject {
+    fn fileURLWithPath(path: NSString): NSURL
+    fn URLWithString(text: NSString): NSURL?
+    fn isFileURL(self): bool
+    fn path(self): NSString?
+}
+
+@framework("Foundation")
 pub extern objc class NSNumber: NSObject {
     fn numberWithBool(value: bool): NSNumber
     fn numberWithDouble(value: f64): NSNumber
@@ -329,6 +337,7 @@ pub extern objc class NSWindow: NSResponder {
     fn isMiniaturizable(self): bool
     fn isZoomable(self): bool
     fn occlusionState(self): u64
+    fn attachedSheet(self): NSWindow?
 }
 
 @framework("AppKit")
@@ -342,6 +351,7 @@ pub extern objc class NSView: NSResponder {
     fn frame(self): CGRect
     fn window(self): NSWindow?
     fn convertPoint_fromView(self, point: CGPoint, view: NSView?): CGPoint
+    fn convertPoint_toView(self, point: CGPoint, view: NSView?): CGPoint
     fn convertRect_toView(self, rect: CGRect, view: NSView?): CGRect
     fn inputContext(self): NSTextInputContext?
     fn setNeedsDisplay(self, flag: bool)
@@ -354,6 +364,7 @@ pub extern objc class NSView: NSResponder {
     fn setHidden(self, flag: bool)
     fn updateTrackingAreas(self)
     fn layoutSubtreeIfNeeded(self)
+    fn registerForDraggedTypes(self, types: NSArray)
     /// A display link that follows the screen the view is on (macOS 14 and later).
     fn displayLinkWithTarget_selector(self, target: NSObject, selector: *void): CADisplayLink
 }
@@ -550,6 +561,49 @@ pub extern objc class NSPasteboard: NSObject {
     fn clearContents(self): i64
     fn setString_forType(self, text: NSString, kind: NSString): bool
     fn stringForType(self, kind: NSString): NSString?
+    fn pasteboardWithUniqueName(): NSPasteboard
+    fn readObjectsForClasses_options(self, classes: NSArray, options: NSObject?): NSArray?
+    fn writeObjects(self, objects: NSArray): bool
+    fn releaseGlobally(self)
+}
+
+/// What a view that something is dragged over is told of it: where it is, and what it holds.
+/// A protocol (`NSDraggingInfo`), declared as a class to send it messages.
+pub extern objc class NSDraggingInfo: NSObject {
+    fn draggingLocation(self): CGPoint
+    fn draggingPasteboard(self): NSPasteboard
+}
+
+/// The dialog that asks where to save a file, shown as a sheet on a window.
+@framework("AppKit")
+pub extern objc class NSSavePanel: NSWindow {
+    fn savePanel(): NSSavePanel
+    fn setAllowedFileTypes(self, types: NSArray?)
+    fn setDirectoryURL(self, url: NSURL?)
+    fn setMessage(self, message: NSString?)
+    fn setPrompt(self, prompt: NSString?)
+    fn setNameFieldStringValue(self, name: NSString)
+    fn nameFieldStringValue(self): NSString
+    fn message(self): NSString?
+    fn prompt(self): NSString?
+    fn directoryURL(self): NSURL?
+    fn allowedFileTypes(self): NSArray?
+    /// `handler` is a block that takes the `NSModalResponse` the panel closed with.
+    fn beginSheetModalForWindow_completionHandler(self, window: NSWindow, handler: *void)
+    fn URL(self): NSURL?
+    fn cancel(self, sender: NSObject?)
+}
+
+/// The dialog that asks for files or folders to open.
+@framework("AppKit")
+pub extern objc class NSOpenPanel: NSSavePanel {
+    fn openPanel(): NSOpenPanel
+    fn setAllowsMultipleSelection(self, flag: bool)
+    fn allowsMultipleSelection(self): bool
+    fn setCanChooseDirectories(self, flag: bool)
+    fn canChooseDirectories(self): bool
+    fn setCanChooseFiles(self, flag: bool)
+    fn URLs(self): NSArray
 }
 
 @framework("AppKit")
@@ -597,6 +651,13 @@ pub const NS_WINDOW_MINIATURIZE_BUTTON: u64 = 1
 pub const NS_WINDOW_ZOOM_BUTTON: u64 = 2
 /// `NSWindowOcclusionStateVisible`.
 pub const NS_WINDOW_OCCLUSION_VISIBLE: u64 = 2
+/// The pasteboard's type of a file's URL (`NSPasteboardTypeFileURL`).
+pub const NS_PASTEBOARD_TYPE_FILE_URL = "public.file-url"
+/// `NSModalResponseOK`: a panel closed with its button, not cancelled.
+pub const NS_MODAL_RESPONSE_OK: i64 = 1
+/// `NSDragOperationNone` and `NSDragOperationCopy`.
+pub const NS_DRAG_OPERATION_NONE: u64 = 0
+pub const NS_DRAG_OPERATION_COPY: u64 = 1
 /// `NSWindowBelow`, where `addSubview_positioned_relativeTo` puts a view.
 pub const NS_WINDOW_BELOW: i64 = -1
 /// `NSAutoresizingMaskOptions`: a view that follows its superview's width and height.

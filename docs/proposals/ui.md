@@ -2537,16 +2537,19 @@ being converted underlined thicker, the rect of a range and the character at a p
 commands an input method passes on), and the accessibility adapter (an
 `NSAccessibilityElement` for each element of the accessibility tree, kept across frames by its
 path, with roles, labels, values, frames and actions, the focused element and hit testing, and
-focus, value and layout notifications), and the system's fonts (SF Pro as `system-ui` at the
+focus, value and layout notifications), the system's fonts (SF Pro as `system-ui` at the
 weight asked, then faces CoreText picks for the characters, weights and slants it lacks, found
 as text needs them, mapped from their files and drawn by FreeType, with Apple Color Emoji's PNG
-glyphs). Tests:
-`compiler/tests/programs/ui_window_chrome.uni`, `ui_cursor.uni`, `ui_menu_bar.uni` and
-`ui_editing.uni` and `ui_code_editor.uni` headless, and `compiler/tests/objc/chrome.uni`,
-`window.uni`, `pacing.uni`, `menus.uni`, `input.uni`, `input_editor.uni` and `access.uni` in an
-AppKit window, and `fonts.uni` without one. The metallib build: `uni build` compiles the shaders
-into a Metal library the program holds, cached by their hash, and falls back to compiling them at
-run time without the Metal toolchain (`compiler/src/metallib.rs`); and Metal goldens: on macOS the pixel tests draw
+glyphs), and file dialogs (`OpenFileDialog` and `SaveFileDialog`, elements whose result is the
+paths chosen in an `NSOpenPanel` or `NSSavePanel` sheet) and drops from other programs
+(`.on_drop`, the view an `NSDraggingDestination` for files and text); native views are designed,
+not built. Tests: `compiler/tests/programs/ui_window_chrome.uni`, `ui_cursor.uni`,
+`ui_menu_bar.uni`, `ui_editing.uni`, `ui_code_editor.uni` and `ui_files.uni` headless, and
+`compiler/tests/objc/chrome.uni`, `window.uni`, `pacing.uni`, `menus.uni`, `input.uni`,
+`input_editor.uni`, `access.uni`, `dialogs.uni` and `drop.uni` in an AppKit window, and
+`fonts.uni` without one. The metallib build: `uni build` compiles the shaders into a Metal library
+the program holds, cached by their hash, and falls back to compiling them at run time without the
+Metal toolchain (`compiler/src/metallib.rs`); and Metal goldens: on macOS the pixel tests draw
 offscreen with Metal against golden images of their own (`compiler/tests/golden/*.metal.png`).
 
 **U8: Vitre, the shell and the chat (Mac, mostly Linux).** The first panels of section 7.3, up to a

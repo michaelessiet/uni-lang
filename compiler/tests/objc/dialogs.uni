@@ -1,0 +1,157 @@
+// File dialogs on macOS (docs/std/ui.md, "On macOS"): an `OpenFileDialog` is a sheet on the
+// window, an `NSOpenPanel` set up as the element asks; cancelling it gives its `then` nothing,
+// and the next dialog waiting shows. A dialog whose element leaves the view is closed, and its
+// `then` is not run. The program cancels the panels itself, as the user would.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Dialogs implements ui.Component {
+    step: i64 = 0
+
+    fn view(self): ui.View<Dialogs> {
+        return Window("Dialogs", width: 360, height: 200) {
+            Column(padding: 16) {
+                Text("Step {self.step}")
+                if self.step == 0 {
+                    OpenFileDialog(key: "open", then: (mut me, paths) => {
+                        print("opened: {paths}")
+                        me.step = 1
+                    }, types: ["png", "jpg"], multiple: true, folder: "/tmp", message: "Pictures to add", button: "Add")
+                    Effect(key: 1, run: () => cancel_open(), then: (mut me, ok: bool) => {})
+                }
+                if self.step == 1 {
+                    SaveFileDialog(key: "save", then: (mut me, path) => print("saved: {path}"), name: "notes.txt", types: ["txt"])
+                    Effect(key: 2, run: () => look_at_save(), then: (mut me, ok: bool) => me.step = 2)
+                }
+                if self.step == 2 {
+                    Effect(key: 3, run: () => closed(), then: (mut me, ok: bool) => {})
+                }
+            }
+        }
+    }
+}
+
+/// The program's window, which the panels are sheets on, once it is there: the first effect
+/// may run before it is.
+fn window(): apple.NSWindow? {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = apple.NSArray.from_raw(__objc<*void>(c"send:windows", app.raw()))
+        var i: u64 = 0
+        while i < ws.count() {
+            const w = ws.objectAtIndex(i)
+            if apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", w.raw()))) == "Dialogs" {
+                return apple.NSWindow.from_raw(w.raw())
+            }
+            i += 1
+        }
+        return None
+    }
+}
+
+/// The sheet on the window, once it has come: an open panel, or a save panel that is not one,
+/// when the one before may still be leaving.
+async fn sheet(open: bool): apple.NSWindow? {
+    var tries = 0
+    while tries < 50 {
+        if const s = attached() {
+            unsafe {
+                if s.isKindOfClass(apple.NSOpenPanel.objc_class()) == open {
+                    return s
+                }
+            }
+        }
+        await time.sleep(100)
+        tries += 1
+    }
+    return None
+}
+
+fn strings(list: apple.NSArray?): String {
+    var out: List<String> = []
+    if const a = list {
+        unsafe {
+            var i: u64 = 0
+            while i < a.count() {
+                out.push(apple.text(apple.NSString.from_raw(a.objectAtIndex(i).raw())))
+                i += 1
+            }
+        }
+    }
+    return "{out}"
+}
+
+fn text(of: apple.NSString?): String {
+    if const s = of {
+        return apple.text(s)
+    }
+    return "none"
+}
+
+/// Says what did not come, and closes the window, rather than wait for it.
+fn missing(what: str): bool {
+    print("no {what}")
+    if const w = window() {
+        unsafe {
+            w.performClose(None)
+        }
+    }
+    return false
+}
+
+async fn cancel_open(): bool {
+    const s = await sheet(true) ?? return missing("open panel")
+    unsafe {
+        print("an open panel: {s.isKindOfClass(apple.NSOpenPanel.objc_class())}")
+        const panel = apple.NSOpenPanel.from_raw(s.raw())
+        print("message: {text(panel.message())}, button: {text(panel.prompt())}")
+        print("multiple: {panel.allowsMultipleSelection()}, folders: {panel.canChooseDirectories()}, types: {strings(panel.allowedFileTypes())}")
+        var folder: String = "none"
+        if const url = panel.directoryURL() {
+            folder = text(url.path())
+        }
+        // `/tmp` is `/private/tmp`, which the panel may say.
+        print("in /tmp: {folder.ends_with("/tmp")}")
+        panel.cancel(None)
+    }
+    return true
+}
+
+async fn look_at_save(): bool {
+    const s = await sheet(false) ?? return missing("save panel")
+    unsafe {
+        print("a save panel: {s.isKindOfClass(apple.NSSavePanel.objc_class())}, an open panel: {s.isKindOfClass(apple.NSOpenPanel.objc_class())}")
+        const panel = apple.NSSavePanel.from_raw(s.raw())
+        print("name: {apple.text(panel.nameFieldStringValue())}, types: {strings(panel.allowedFileTypes())}")
+    }
+    // Its element leaves the view now, which closes it.
+    return true
+}
+
+fn attached(): apple.NSWindow? {
+    const w = window() ?? return None
+    unsafe {
+        return w.attachedSheet()
+    }
+}
+
+async fn closed(): bool {
+    var tries = 0
+    while attached() != None && tries < 50 {
+        await time.sleep(100)
+        tries += 1
+    }
+    print("sheet closed: {attached() == None}")
+    if const w = window() {
+        unsafe {
+            w.performClose(None)
+        }
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Dialogs {})
+    print("closed")
+}

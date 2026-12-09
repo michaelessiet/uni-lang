@@ -1,0 +1,9 @@
+over the top: 0
+over the drop: 1
+dropped on the top: false
+dropped: files ["/tmp/a.txt", "/tmp/b.txt"], text ""
+dropped on the drop: true
+text over the drop: 1
+dropped: files [], text "hello"
+text dropped: true
+closed
