@@ -807,6 +807,39 @@ static inline void uni_write(uni_out *o, const void *p, int64_t n) {
     }
 }
 
+/* Around one `print`, so that its line is not mixed with another thread's. */
+static inline void uni_out_lock(uni_out *o) {
+    if (o->file) flockfile(o->file);
+}
+
+static inline void uni_out_unlock(uni_out *o) {
+    if (o->file) funlockfile(o->file);
+}
+
+/* The buffer a `print` whose values call something makes its line in, kept for the thread's
+ * next one, so that printing allocates nothing once the buffer is large enough. A `print`
+ * inside another's call takes a buffer of its own. */
+UNI_GLOBAL _Thread_local uni_String uni_line_spare;
+
+static inline uni_String uni_line_take(void) {
+    uni_String s = uni_line_spare;
+    uni_line_spare = (uni_String){0};
+    s.len = 0;
+    return s;
+}
+
+/* Writes the line in `s` to `o` with one call, and keeps the buffer (a small one) for the next. */
+static void uni_line_put(uni_out *o, uni_String *s) {
+    uni_write(o, s->ptr, s->len);
+    if (s->cap > uni_line_spare.cap && s->cap <= 65536) {
+        uni_string_drop(&uni_line_spare);
+        uni_line_spare = *s;
+    } else {
+        uni_string_drop(s);
+    }
+    *s = (uni_String){0};
+}
+
 static inline void uni_write_cstr(uni_out *o, const char *s) {
     uni_write(o, s, (int64_t)strlen(s));
 }

@@ -1875,6 +1875,43 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether writing a value of type `t` runs only the runtime's own code: no `display`
+    /// method of the program's. `seen` holds the types being looked at, for recursive ones.
+    fn fmt_pure(&self, t: &Ty, seen: &mut Vec<Ty>) -> bool {
+        if seen.contains(t) {
+            return true;
+        }
+        match t {
+            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Str | Ty::String | Ty::CString | Ty::Error | Ty::Ptr(_) => true,
+            Ty::Void | Ty::Never | Ty::Poison | Ty::Range(_) => true,
+            Ty::Boxed(e) if matches!(**e, Ty::Any(_)) => false,
+            Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) | Ty::Option(e) | Ty::Boxed(e) | Ty::Shared(e, _) => self.fmt_pure(e, seen),
+            Ty::Result(a, b) => self.fmt_pure(a, seen) && self.fmt_pure(b, seen),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.fmt_pure(t, seen)),
+            Ty::Map(..) | Ty::Set(_) => {
+                let (k, v) = map_parts(t);
+                self.fmt_pure(&k, seen) && v.is_none_or(|v| self.fmt_pure(&v, seen))
+            }
+            Ty::Struct(id) => {
+                let st = &self.p.structs[*id];
+                if st.display_fn.is_some() {
+                    return false;
+                }
+                seen.push(t.clone());
+                st.fields.iter().all(|f| self.fmt_pure(&f.ty, seen))
+            }
+            Ty::Enum(id) => {
+                let en = &self.p.enums[*id];
+                if en.display_fn.is_some() {
+                    return false;
+                }
+                seen.push(t.clone());
+                en.variants.iter().all(|v| v.fields.iter().all(|f| self.fmt_pure(&f.ty, seen)))
+            }
+            _ => false,
+        }
+    }
+
     fn fmt_fn(&mut self, t: &Ty) -> String {
         let name = format!("uni_fmt_{}", self.mangle(t));
         let ct = self.c_type(t);
@@ -7794,7 +7831,23 @@ impl<'a> Gen<'a> {
                 format!("{}({})", f, vals.join(", "))
             }
             Builtin::Print | Builtin::Eprint => {
-                let o = if b == Builtin::Print { "&uni_stdout_v" } else { "&uni_stderr_v" };
+                let file = if b == Builtin::Print { "&uni_stdout_v" } else { "&uni_stderr_v" };
+                // A line is written whole, though other threads print too. When working out
+                // its values runs nothing but the runtime's own code, the stream is locked
+                // around the line (`flockfile`); when it may call something, which may wait
+                // for a thread that prints, or leave with `?`, the line is made in a buffer
+                // the thread keeps (a statement temporary, dropped if the statement is left)
+                // and written with one call.
+                let parts: Vec<&ir::Expr> = match args.first().map(|a| &a.expr.kind) {
+                    Some(K::Interp(ps)) => ps.iter().filter_map(|p| if let ir::IPart::Expr(e, _) = p { Some(e) } else { None }).collect(),
+                    _ => args.first().map(|a| &a.expr).into_iter().collect(),
+                };
+                let mut seen = vec![];
+                let lock = parts.iter().all(|e| is_simple(e) && self.fmt_pure(&e.ty, &mut seen));
+                let buf = if lock { String::new() } else { self.add_temp(&Ty::String, true) };
+                let out = self.fresh_name("pl");
+                let line = format!("&{}", out);
+                let o = if lock { file } else { line.as_str() };
                 let mut code = String::new();
                 if let Some(a) = args.first() {
                     if let K::Interp(parts) = &a.expr.kind {
@@ -7809,7 +7862,11 @@ impl<'a> Gen<'a> {
                     }
                 }
                 code.push_str(&format!("uni_write({}, \"\\n\", 1);", o));
-                format!("({{ {} }})", code)
+                if lock {
+                    format!("({{ uni_out_lock({f}); {} uni_out_unlock({f}); }})", code, f = file)
+                } else {
+                    format!("({{ {b} = uni_line_take(); uni_out {} = uni_out_string(&{b}); {} uni_line_put({}, &{b}); }})", out, code, file, b = buf)
+                }
             }
             Builtin::Panic => {
                 let v = arg(self, 0);

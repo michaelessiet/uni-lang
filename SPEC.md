@@ -1775,7 +1775,8 @@ Image(ui.asset("logo.png"), "Logo")                  // a picture, in a view
 
 **Printing.** `print(value)` writes any value and a newline to standard
 output through C stdio; `eprint` writes to standard error. Passing an
-interpolated string directly to `print` does not allocate. <!--§13/print-->
+interpolated string directly to `print` does not allocate. Each `print` writes
+its line whole: lines printed by several threads at once never mix. <!--§13/print-->
 
 | Value | Printed as <!--§13/printed-as--> |
 |---|---|
