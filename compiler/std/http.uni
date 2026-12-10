@@ -2278,7 +2278,8 @@ pub struct Client {
     }
 
     /// One request, without following redirects. A connection kept from before may have been
-    /// closed by the server; then the request is tried once more on a new one.
+    /// closed by the server; then the request is tried once more on a new one, if it had not
+    /// all been written or its method may be repeated (`idempotent`).
     async fn once(self, method: str, url: str, headers: Map<String, String>, body: [u8], deadline: i64, first: bool): Result<Response> {
         const u = parse_url(url)?
         const proxy = proxy_for(u)
@@ -2302,12 +2303,19 @@ pub struct Client {
             Some(c) => c.copy(),
             None => await open(u, proxy, self, deadline)?,
         }
+        if !fresh && !idempotent(method) && !(await still_open(conn)) {
+            conn.close()
+            return Ok(None)
+        }
         var inc = Incoming { head_only: method == "HEAD" }
         var failed: Error? = None
+        var written = false
         match left_of(deadline, self.timeout_ms) {
             Ok(ms) => {
                 if const e = (await conn.with_timeout(ms).write_bytes(request)).err() {
                     failed = Some(e.copy())
+                } else {
+                    written = true
                 }
             }
             Err(e) => {
@@ -2348,6 +2356,9 @@ pub struct Client {
         }
         if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
             conn.close()
+            if written && !idempotent(method) {
+                return error(unanswered(method, u))
+            }
             return Ok(None)
         }
         if const e = failed {
@@ -2443,12 +2454,19 @@ pub struct Client {
             Some(c) => c.copy(),
             None => open_blocking(u, proxy, self, deadline)?,
         }
+        if !fresh && !idempotent(method) && !still_open_blocking(conn) {
+            conn.close()
+            return Ok(None)
+        }
         var inc = Incoming { head_only: method == "HEAD" }
         var failed: Error? = None
+        var written = false
         match left_of(deadline, self.timeout_ms) {
             Ok(ms) => {
                 if const e = conn.with_timeout(ms).write_bytes_blocking(request).err() {
                     failed = Some(e.copy())
+                } else {
+                    written = true
                 }
             }
             Err(e) => {
@@ -2489,6 +2507,9 @@ pub struct Client {
         }
         if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
             conn.close()
+            if written && !idempotent(method) {
+                return error(unanswered(method, u))
+            }
             return Ok(None)
         }
         if const e = failed {
@@ -2576,6 +2597,38 @@ pub struct Client {
             }
         }
     }
+}
+
+/// Whether a request may be sent again when a kept connection closed with no answer after it
+/// was written: the server may have acted on it before closing, and only these methods mean
+/// the same done twice as once (RFC 9110, 9.2.2).
+fn idempotent(method: str): bool {
+    return method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "TRACE" || method == "PUT" || method == "DELETE"
+}
+
+/// Whether a kept connection still looks open, before a request that is not sent twice goes
+/// on it: a server that has closed it has sent its end by now, which a read finds at once,
+/// while an open one has nothing to say and the read gives up after a millisecond.
+async fn still_open(conn: net.Conn): bool {
+    return match await conn.with_timeout(1).read(1) {
+        Ok(_) => false,
+        Err(e) => net.is_timeout(e),
+    }
+}
+
+@blocking
+fn still_open_blocking(conn: net.Conn): bool {
+    return match conn.with_timeout(1).read_blocking(1) {
+        Ok(_) => false,
+        Err(e) => net.is_timeout(e),
+    }
+}
+
+/// The error for a request that was written on a kept connection which then closed with no
+/// answer, and that is not sent again.
+fn unanswered(method: str, u: Url): String {
+    const scheme = if u.tls { "https" } else { "http" }
+    return "cannot fetch {scheme}://{u.host_header}{u.target}: the server closed a kept connection without answering, after the request was sent; a {method} is not sent again by itself, since the server may have acted on it"
 }
 
 /// Headers that carry credentials, which go only to the server they were meant for.

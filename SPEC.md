@@ -2171,7 +2171,9 @@ Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
 for hosts in `no_proxy` and this computer. A URL with a space or a control
 character, or a host that is not a name or an IPv6 address in brackets, is an
-error; the fragment is not sent. <!--§13/http-redirects-->
+error; the fragment is not sent. A request that met a kept connection the
+server had closed is sent again on a new one only if it had not all been
+written or its method is `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` or `DELETE`. <!--§13/http-redirects-->
 
 **SQLite.** `import sqlite` opens databases with the system's libsqlite3,
 loaded when the first one is opened, so programs need no SQLite to build. On

@@ -288,9 +288,19 @@ when the last copy of the client is dropped. Copies share the kept connections, 
 limit for one request, change a copy: `var big = client.copy()`, `big.max_body = 1 << 30`.
 
 A kept connection the server has closed is noticed when nothing comes back on it, and the
-request is sent once more on a new connection. A response whose end is not known from its
-headers (no `content-length` and not chunked) is read until the server closes, and its
-connection is not kept.
+request is sent once more on a new connection, but only if it may be: if it had not all been
+written, or its method is one that does the same done twice as once (`GET`, `HEAD`,
+`OPTIONS`, `TRACE`, `PUT`, `DELETE`). A `POST` or `PATCH` that was written and then met a
+closed connection fails, since the server may have acted on it before closing:
+`the server closed a kept connection without answering, after the request was sent; a POST
+is not sent again by itself, ...`. Before sending one on a kept connection, the client checks
+that the server has not closed it already, which costs at most a millisecond, so the usual case
+of a server that closes idle connections sooner than the client does is not an error. A
+`POST` that must be retried needs an idempotency key or a check that it took effect, which
+only the program can do.
+
+A response whose end is not known from its headers (no `content-length` and not chunked) is
+read until the server closes, and its connection is not kept.
 
 Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a `GET` where HTTP
 says to. A redirect to another server (scheme, host or port) does not carry `authorization`,
