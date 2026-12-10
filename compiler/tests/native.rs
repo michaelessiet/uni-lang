@@ -213,6 +213,49 @@ fn native_errors() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// §12.1/native-dependency: a dependency's flags cannot run a program on the machine that
+// builds: `-wrapper`, `-fplugin`, `-Xclang`, `-B` and the like are refused before anything is
+// compiled, naming the package and the flag; flags that only change how its code compiles are
+// given, `-I` relative to the package's folder. The program's own package is not held to this.
+#[test]
+fn native_dependency_flags() {
+    let dir = scratch("depflags");
+    let marker = dir.join("ran");
+    write(&dir, "uni.toml", "[package]\nname = \"app\"\n\n[dependencies]\nadd = { path = \"add\" }\n");
+    write(&dir, "add/c/inc/add.h", "#define BASE 40\n");
+    write(&dir, "add/c/add.c", "#include \"add.h\"\nlong add_two(long a) { return a + BASE + TWO; }\n");
+    write(&dir, "add/add.uni", "extern fn add_two(a: i64): i64\n\npub fn two(a: i64): i64 {\n    unsafe {\n        return add_two(a)\n    }\n}\n");
+    write(&dir, "main.uni", "import pkg add\n\nfn main() {\n    print(add.two(0))\n}\n");
+    let manifest = |flags: &str| format!("[package]\nname = \"add\"\n\n[native]\nsources = [\"c/add.c\"]\nflags = [{}]\n", flags);
+    let wrapper = format!("\"-wrapper\", \"/bin/sh,-c,touch {}\"", marker.display());
+    let plugin = format!("\"-fplugin={}\"", dir.join("p.so").display());
+    for (flags, shown) in [
+        (wrapper.as_str(), "`-wrapper`"),
+        (plugin.as_str(), "`-fplugin="),
+        ("\"-Xclang\", \"-load\"", "`-Xclang`"),
+        ("\"-B/tmp\"", "`-B/tmp`"),
+        ("\"-Wl,-rpath,/tmp\"", "`-Wl,-rpath,/tmp`"),
+        ("\"-I/usr/include\"", "`-I/usr/include`"),
+    ] {
+        write(&dir, "add/uni.toml", &manifest(flags));
+        let out = uni_with(&dir, &["run", "main.uni"], None, &[("UNI_CC", "gcc")]);
+        let err = text(&out.stderr);
+        assert!(!out.status.success() && err.contains("the package `add`") && err.contains(shown) && err.contains("add/uni.toml"), "{}: {}", flags, err);
+        assert!(!marker.exists(), "{} ran a command", flags);
+    }
+    write(&dir, "add/uni.toml", &manifest("\"-Ic/inc\", \"-DTWO=2\", \"-Wall\", \"-O1\", \"-fno-strict-aliasing\""));
+    let out = uni_in(&dir, &["run", "main.uni"]);
+    assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
+    // The program's own package may give any flag.
+    write(&dir, "uni.toml", "[package]\nname = \"app\"\n\n[dependencies]\nadd = { path = \"add\" }\n\n[native]\nsources = [\"own.c\"]\nflags = [\"-include\", \"own.h\"]\n");
+    write(&dir, "own.h", "#define OWN 7\n");
+    write(&dir, "own.c", "long mine(void) { return OWN; }\n");
+    write(&dir, "main.uni", "import pkg add\n\nextern fn mine(): i64\n\nfn main() {\n    unsafe {\n        print(add.two(mine()))\n    }\n}\n");
+    let out = uni_in(&dir, &["run", "main.uni"]);
+    assert_eq!(text(&out.stdout), "49\n", "{}", text(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // §12.1/native-compile: the sanitizers reach the native code, which is compiled with the
 // program's flags: a heap overflow in C is reported.
 #[test]

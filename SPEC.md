@@ -1641,6 +1641,14 @@ extern fn blur(pixels: *u8, width: i32, height: i32, radius: f32)
   is compiled. <!--§12.1/native-keys-->
 - `[native.target.OS]` adds to `[native]` for builds for one system: `linux`,
   `macos`, `android` or `ios`. <!--§12.1/native-target-->
+- A dependency's table cannot run a program on the machine that builds: its
+  `flags` and `cxx_flags` are limited to `-D`, `-U`, `-I` with a folder inside
+  the package, `-W` warnings (not `-Wl,`, `-Wa,` or `-Wp,`), `-std=`, `-O`, and
+  `-f` and `-m` options that only change how its code compiles; its `include`
+  folders and library files are inside the package, and its `libraries` and
+  `frameworks` are names. Any other flag (`-wrapper`, `-fplugin`, `-Xclang`,
+  `-B`, `@file`, ...) is an error that names the package and the flag, before
+  anything is compiled. The program's own package is not limited. <!--§12.1/native-dependency-->
 - Each source is compiled with the program's C compiler, C++ with the C++
   compiler that goes with it (`clang++` for `clang`, `g++` for a `gcc`, `zig
   c++` for `zig cc`, or `UNI_CXX`), and with the program's flags: debug or
