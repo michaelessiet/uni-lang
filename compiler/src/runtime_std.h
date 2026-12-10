@@ -24,6 +24,24 @@ static int uni_close(int fd) {
     return close(fd);
 }
 
+/* An environment variable that names a library to load (`UNI_LIBSSL` and the others): none in
+ * a program that runs with more rights than whoever started it (set-user-ID), who must not
+ * choose the code it runs. */
+#if defined(__linux__)
+#include <sys/auxv.h>
+#ifndef AT_SECURE
+#define AT_SECURE 23
+#endif
+#endif
+static const char *uni_lib_env(const char *name) {
+#if defined(__linux__)
+    if (getauxval(AT_SECURE)) return NULL;
+#elif defined(__APPLE__)
+    if (issetugid()) return NULL;
+#endif
+    return getenv(name);
+}
+
 typedef struct uni_Strings {
     uni_String *ptr;
     int64_t len;
@@ -597,11 +615,11 @@ static void uni_ssl_load_once(void) {
 #endif
     /* Linux sonames, then macOS: Homebrew (Apple silicon and Intel), MacPorts, and 1.1. The
      * system's own /usr/lib/libssl.dylib is left out: macOS stops programs that load it. */
-    const char *names[] = {getenv("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
+    const char *names[] = {uni_lib_env("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
                            "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
                            "/opt/homebrew/lib/libssl.3.dylib", "/usr/local/lib/libssl.3.dylib", "/opt/local/lib/libssl.3.dylib",
                            "/opt/homebrew/opt/openssl@1.1/lib/libssl.1.1.dylib", "/usr/local/opt/openssl@1.1/lib/libssl.1.1.dylib"};
-    const char *crypto[] = {getenv("UNI_LIBCRYPTO"), "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.3.dylib",
+    const char *crypto[] = {uni_lib_env("UNI_LIBCRYPTO"), "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.3.dylib",
                             "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
                             "/opt/homebrew/lib/libcrypto.3.dylib", "/usr/local/lib/libcrypto.3.dylib", "/opt/local/lib/libcrypto.3.dylib",
                             "/opt/homebrew/opt/openssl@1.1/lib/libcrypto.1.1.dylib", "/usr/local/opt/openssl@1.1/lib/libcrypto.1.1.dylib"};
@@ -3169,7 +3187,7 @@ static void uni_z_load_once(void) {
     return;
 #endif
     /* Linux, then macOS, whose own zlib may be loaded. */
-    const char *names[] = {getenv("UNI_LIBZ"), "libz.so.1", "libz.so", "/usr/lib/libz.1.dylib", "libz.1.dylib"};
+    const char *names[] = {uni_lib_env("UNI_LIBZ"), "libz.so.1", "libz.so", "/usr/lib/libz.1.dylib", "libz.1.dylib"};
     void *h = NULL;
     for (size_t i = 0; i < sizeof names / sizeof *names && !h; i++)
         if (names[i] && names[i][0]) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
@@ -3402,7 +3420,7 @@ static void uni_sqlite_load_once(void) {
 #endif
     /* Linux sonames, then macOS: the system's own library, Homebrew (Apple silicon and Intel)
      * and MacPorts. */
-    const char *names[] = {getenv("UNI_LIBSQLITE3"), "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",
+    const char *names[] = {uni_lib_env("UNI_LIBSQLITE3"), "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",
                            "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib", "/usr/local/opt/sqlite/lib/libsqlite3.dylib",
                            "/opt/local/lib/libsqlite3.dylib", "libsqlite3.dylib"};
     void *h = NULL;
