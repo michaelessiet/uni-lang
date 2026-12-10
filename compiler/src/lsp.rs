@@ -67,6 +67,15 @@ impl Analysis {
                     continue;
                 }
                 let file = &self.src.files[f];
+                // A tree the compiler wrote into (components' methods, Objective-C classes) has
+                // parts in files of their own, written again by the next load: it is parsed
+                // again too.
+                let inside = |sp: Span| (sp.lo as usize) >= file.base && (sp.hi as usize) <= file.base + file.len;
+                let written_into = !m.generated.is_empty()
+                    || m.ast.items.iter().any(|it| !inside(crate::check::item_span(it)) || matches!(it, ast::Item::Struct(st) if st.methods.iter().any(|f| !inside(f.span))));
+                if written_into {
+                    continue;
+                }
                 let text = self.src.text[file.base..file.base + file.len].to_string();
                 r.insert(file.path.clone(), modules::Parsed { base: file.base, text, ast: m.ast });
             }
@@ -368,9 +377,28 @@ const BUILTINS: &[(&str, &str)] = &[
 const TYPES: &[&str] = &[
     "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "void", "List", "Map", "Set", "Box", "Result", "Task", "Mutex", "Channel", "RwLock", "Atomic", "Error", "Arena",
 ];
-const STD_MODULES: &[&str] = &["math", "io", "fs", "os", "process", "time", "random", "encoding", "crypto", "date", "json", "regex", "args", "log", "template", "compress", "sqlite", "sql", "postgres", "mysql", "redis", "bson", "mongodb", "net", "http", "file", "path", "url", "signal", "csv", "toml", "uuid", "sync", "hash", "watch", "ignore", "diff", "fuzzy", "dev", "bench"];
+const STD_MODULES: &[&str] = &["math", "io", "fs", "os", "process", "time", "random", "encoding", "crypto", "date", "json", "regex", "args", "log", "template", "compress", "sqlite", "sql", "postgres", "mysql", "redis", "bson", "mongodb", "net", "http", "file", "path", "url", "signal", "csv", "toml", "uuid", "sync", "hash", "watch", "ignore", "diff", "fuzzy", "assets", "dev", "bench"];
 
 const TOKEN_TYPES: &[&str] = &["variable", "parameter", "function", "method", "struct", "enum", "enumMember", "property", "interface", "typeParameter", "namespace"];
+
+/// What an asset is, for completion and hover: `PNG image, 64 × 32 pixels, 2.1 KB`.
+fn asset_detail(root: &Path, name: &str) -> String {
+    let file = crate::assets::folder(root).join(name);
+    let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_uppercase()).unwrap_or_default();
+    if ext == "PNG" {
+        let mut head = [0u8; 24];
+        let read = std::fs::File::open(&file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head));
+        if let (Ok(()), Some((w, h))) = (read, crate::assets::png_size(&head)) {
+            return format!("PNG image, {} × {} pixels, {}", w, h, crate::assets::size_text(size));
+        }
+    }
+    if ext.is_empty() {
+        crate::assets::size_text(size)
+    } else {
+        format!("{} file, {}", ext, crate::assets::size_text(size))
+    }
+}
 
 fn token_type(k: Kind) -> usize {
     match k {
@@ -583,6 +611,9 @@ impl Server {
     }
 
     fn hover(&mut self, params: &Json) -> Json {
+        if let Some(h) = self.asset_hover(params) {
+            return h;
+        }
         let Some((a, _, offset)) = self.at(params) else { return Json::Null };
         let Some(u) = a.index.at(offset) else { return Json::Null };
         let mut text = format!("```uni\n{}\n```", u.hover);
@@ -595,6 +626,9 @@ impl Server {
     }
 
     fn definition(&mut self, params: &Json) -> Json {
+        if let Some(d) = self.asset_definition(params) {
+            return d;
+        }
         let Some((a, _, offset)) = self.at(params) else { return Json::Null };
         a.index.at(offset).and_then(|u| a.location(u.decl)).unwrap_or(Json::Null)
     }
@@ -737,7 +771,111 @@ impl Server {
         out.into()
     }
 
+    /// The asset path being written at the position `params` gives, when the string there is
+    /// given to `ui.asset`, `assets.read` or `assets.text`: the file, the project's root, what
+    /// the function takes, the line, and the string's contents' byte range and the position's
+    /// byte column in it. Read from the editor's text, so that it works while the line does not
+    /// parse yet (a string not closed).
+    fn asset_at(&self, params: &Json) -> Option<(PathBuf, PathBuf, crate::assets::Wants, usize, String, usize, usize, usize)> {
+        let path = uri_to_path(params.get("textDocument").get("uri").str()?)?;
+        let text = match self.docs.get(&path) {
+            Some(t) => t.clone(),
+            None => std::fs::read_to_string(&path).ok()?,
+        };
+        let pos = params.get("position");
+        let line_no = pos.get("line").int()? as usize;
+        let character = pos.get("character").int()? as usize;
+        let line = text.split('\n').nth(line_no)?.trim_end_matches('\r').to_string();
+        let mut col = line.len();
+        let mut units = 0;
+        for (i, c) in line.char_indices() {
+            if units >= character {
+                col = i;
+                break;
+            }
+            units += c.len_utf16();
+        }
+        let (wants, lo, hi) = crate::assets::literal_at(&line, col)?;
+        let root = modules::project_root(&path, None);
+        Some((path, root, wants, line_no, line, lo, hi, col))
+    }
+
+    /// Completion of an asset's path, a folder at a time, as the files are in `assets`.
+    fn asset_completion(&self, params: &Json) -> Option<Json> {
+        let (_, root, wants, line_no, line, lo, _, col) = self.asset_at(params)?;
+        let typed = &line[lo..col];
+        let folder = typed.rfind('/').map(|i| &typed[..=i]).unwrap_or("");
+        let units = |s: &str| s.encode_utf16().count() as i64;
+        let range = obj([
+            ("start", obj([("line", (line_no as i64).into()), ("character", units(&line[..lo]).into())])),
+            ("end", obj([("line", (line_no as i64).into()), ("character", units(&line[..col]).into())])),
+        ]);
+        let mut items = vec![];
+        let mut folders: Vec<String> = vec![];
+        for name in crate::assets::list(&root) {
+            let Some(rest) = name.strip_prefix(folder) else { continue };
+            if let Some((sub, _)) = rest.split_once('/') {
+                if folders.iter().any(|f| f == sub) {
+                    continue;
+                }
+                folders.push(sub.to_string());
+                let full = format!("{}{}/", folder, sub);
+                items.push(obj([
+                    ("label", format!("{}/", sub).into()),
+                    ("kind", 19i64.into()),
+                    ("detail", "folder".into()),
+                    ("sortText", format!("0{}", sub).into()),
+                    ("filterText", full.as_str().into()),
+                    ("textEdit", obj([("range", range.clone()), ("newText", full.as_str().into())])),
+                    // The files inside are offered next.
+                    ("command", obj([("title", "files".into()), ("command", "editor.action.triggerSuggest".into())])),
+                ]));
+                continue;
+            }
+            if wants == crate::assets::Wants::Picture && !crate::assets::is_picture(&name) {
+                continue;
+            }
+            let full = format!("{}{}", folder, rest);
+            items.push(obj([
+                ("label", rest.into()),
+                ("kind", 17i64.into()),
+                ("detail", asset_detail(&root, &name).into()),
+                ("sortText", format!("1{}", rest).into()),
+                ("filterText", full.as_str().into()),
+                ("textEdit", obj([("range", range.clone()), ("newText", full.as_str().into())])),
+            ]));
+        }
+        Some(items.into())
+    }
+
+    /// Hovering over an asset's path: the file, its size, and an image's pixels.
+    fn asset_hover(&self, params: &Json) -> Option<Json> {
+        let (_, root, _, _, line, lo, hi, _) = self.asset_at(params)?;
+        let name = &line[lo..hi];
+        let file = crate::assets::folder(&root).join(name);
+        let text = if file.is_file() {
+            format!("**{}/{}**\n\n{}", crate::assets::FOLDER, name, asset_detail(&root, name))
+        } else {
+            format!("**{}/{}**\n\nThere is no such file in the `{}` folder.", crate::assets::FOLDER, name, crate::assets::FOLDER)
+        };
+        Some(obj([("contents", obj([("kind", "markdown".into()), ("value", text.into())]))]))
+    }
+
+    /// Going to an asset's path opens the file.
+    fn asset_definition(&self, params: &Json) -> Option<Json> {
+        let (_, root, _, _, line, lo, hi, _) = self.asset_at(params)?;
+        let file = crate::assets::folder(&root).join(&line[lo..hi]);
+        if !file.is_file() {
+            return Some(Json::Null);
+        }
+        let zero = obj([("line", 0i64.into()), ("character", 0i64.into())]);
+        Some(obj([("uri", path_to_uri(&file.canonicalize().unwrap_or(file)).into()), ("range", obj([("start", zero.clone()), ("end", zero)]))]))
+    }
+
     fn completion(&mut self, params: &Json) -> Json {
+        if let Some(items) = self.asset_completion(params) {
+            return items;
+        }
         let Some((a, f, offset)) = self.at(params) else { return Json::Null };
         let file = &a.src.files[f];
         let text = &a.src.text;
@@ -1080,7 +1218,7 @@ impl Server {
                     ("selectionRangeProvider", true.into()),
                     ("codeLensProvider", obj([("resolveProvider", false.into())])),
                     ("codeActionProvider", obj([("codeActionKinds", vec![Json::from("quickfix"), Json::from("source.fixAll")].into())])),
-                    ("completionProvider", obj([("triggerCharacters", vec![Json::from(".")].into())])),
+                    ("completionProvider", obj([("triggerCharacters", vec![Json::from("."), Json::from("\""), Json::from("/")].into())])),
                     ("signatureHelpProvider", obj([("triggerCharacters", vec![Json::from("("), Json::from(",")].into())])),
                     ("documentSymbolProvider", true.into()),
                     ("workspaceSymbolProvider", true.into()),
