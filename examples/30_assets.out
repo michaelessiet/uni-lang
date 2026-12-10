@@ -1,0 +1,13 @@
+These words came from assets/welcome.txt.
+assets/badge.png is 241 bytes
+fr: Bonjour
+de: Hallo
+es: Hola
+xx: there is no asset `hello/xx.txt` in the `assets` folder
+
+Image (Uni badge) 16,16 288x48
+Image (Small badge) 16,76 24x24
+image "Uni badge"
+image "Small badge"
+text "These words came from assets/welcome.txt."
+

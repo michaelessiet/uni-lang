@@ -2,8 +2,8 @@
 //! project, beside `uni.toml` (or beside the entry file, without one). Put a file there and
 //! read it by its path in the folder:
 //!
-//! ```uni
-//! import assets
+//! ```uni,ignore
+//! @experimental import assets
 //!
 //! fn main(): Result<void> {
 //!     const words = assets.text("words.txt")?

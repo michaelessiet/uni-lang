@@ -757,3 +757,71 @@ fn ui_host_for_each_system() {
     assert!(c_for("aarch64-apple-darwin").contains("std_ui__place_traffic_lights"));
     assert!(!c_for("x86_64-linux-gnu").contains("std_ui__place_traffic_lights"));
 }
+
+/// A project's `assets` folder: read by path under `uni run`, from the folder so that a change
+/// shows without building again; put into the executable by `uni build`, which then runs without
+/// the folder; pictures for `ui.asset` sized from the file; paths checked when compiling.
+/// §12.3/assets §12.3/assets-read §12.3/assets-run-build §12.3/assets-errors §12.3/ui-asset
+#[test]
+fn assets_folder() {
+    let icons = std::fs::read(root().join("compiler/tests/vector/ui_icons.png")).unwrap();
+    let s = Scratch::new(
+        "assets",
+        &[
+            ("uni.toml", "[package]\nname = \"pics\"\n"),
+            ("assets/words.txt", "hello"),
+            ("assets/flags/fr.txt", "bleu"),
+            (
+                "main.uni",
+                "@experimental import assets\n\nfn main(): Result<void> {\n    print(assets.text(\"words.txt\")?)\n    print(assets.read(\"pics/icons.png\")?.len)\n    const code = \"fr\"\n    print(String.from_utf8(assets.read_named(\"flags/{code}.txt\")?)?)\n    if const e = assets.read_named(\"flags/xx.txt\").err() {\n        print(e.message)\n    }\n}\n",
+            ),
+            (
+                "window.uni",
+                "@experimental import ui\n\nstruct App implements ui.Component {\n    fn view(self): ui.View<App> {\n        return Column() {\n            Image(ui.asset(\"pics/icons.png\"), \"Icons\")\n            Image(ui.asset(\"pics/icons.png\"), \"Half\", width: 120)\n        }\n    }\n}\n\nfn main() {\n    ui.run(App {})\n}\n",
+            ),
+            ("wrong.uni", "@experimental import assets\n@experimental import ui\n\nfn main(): Result<void> {\n    const name = \"words.txt\"\n    print(assets.text(\"word.txt\")?)\n    print(assets.read(name)?.len)\n    print(ui.asset(\"words.txt\").width)\n    print(assets.read(\"../uni.toml\")?.len)\n    print(assets.read(\"flags\")?.len)\n}\n"),
+        ],
+    );
+    std::fs::create_dir_all(s.path("assets/pics")).unwrap();
+    std::fs::write(s.path("assets/pics/icons.png"), &icons).unwrap();
+    let want = format!("hello\n{}\nbleu\nthere is no asset `flags/xx.txt` in the `assets` folder\n", icons.len());
+    let out = s.uni(&["run", "main.uni"], &[]);
+    assert_eq!(text(&out.stdout), want, "{}", text(&out.stderr));
+    // Under `uni run` the folder is read: a changed file shows at once.
+    std::fs::write(s.path("assets/words.txt"), "changed").unwrap();
+    let out = s.uni(&["run", "main.uni"], &[]);
+    assert!(text(&out.stdout).starts_with("changed\n"), "{}", text(&out.stderr));
+    std::fs::write(s.path("assets/words.txt"), "hello").unwrap();
+    let layout = "App 0,0 800x600\n  Column 0,0 800x144\n    Image (Icons) 0,0 800x96\n    Image (Half) 0,96 120x48\n";
+    let headless = [("UNI_UI_HEADLESS", "1"), ("UNI_UI_DUMP", "layout")];
+    let out = s.uni(&["run", "window.uni"], &headless);
+    assert_eq!(text(&out.stdout).trim_end(), layout.trim_end(), "{}", text(&out.stderr));
+    // Built, the program needs no folder.
+    for (file, exe) in [("main.uni", "main-exe"), ("window.uni", "window-exe")] {
+        let out = s.uni(&["build", file, "-o", exe], &[]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    std::fs::rename(s.path("assets"), s.path("moved")).unwrap();
+    let run = |exe: &str, envs: &[(&str, &str)]| {
+        let mut c = Command::new(s.path(exe));
+        c.current_dir(&s.0).envs(envs.iter().copied());
+        c.output().unwrap()
+    };
+    assert_eq!(text(&run("main-exe", &[]).stdout), want);
+    assert_eq!(text(&run("window-exe", &headless).stdout).trim_end(), layout.trim_end());
+    std::fs::rename(s.path("moved"), s.path("assets")).unwrap();
+    // Paths are checked when compiling.
+    let out = s.uni(&["check", "wrong.uni"], &[]);
+    let err = text(&out.stderr);
+    assert_eq!(err.matches("error[E0510]").count(), 5, "{}", err);
+    for want in [
+        "no asset `assets/word.txt`",
+        "there is `assets/words.txt`",
+        "the path given to `assets.read` is not written out",
+        "`assets/words.txt` is not an image `ui` can show",
+        "`../uni.toml` is not a path in the `assets` folder",
+        "`assets/flags` is a folder",
+    ] {
+        assert!(err.contains(want), "{}: {}", want, err);
+    }
+}

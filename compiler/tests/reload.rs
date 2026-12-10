@@ -34,6 +34,7 @@ impl Session {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (path, text) in files {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
             std::fs::write(dir.join(path), text).unwrap();
         }
         let mut child = Command::new(env!("CARGO_BIN_EXE_uni")).args(args).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -338,5 +339,19 @@ fn ordinary_builds_have_no_reload_table() {
         let out = Command::new(env!("CARGO_BIN_EXE_uni")).current_dir(root).arg("build").args(&flags).args(["examples/24_notes_service", "--emit-c", "-o", "-"]).output().unwrap();
         let c = String::from_utf8_lossy(&out.stdout);
         assert!(c.contains("int main(") && !c.contains("uni_slot_v") && !c.contains("uni_dev_entry") && !c.contains("uni_dev_slot"), "a build with {:?} has reload code", flags);
+    }
+}
+
+/// An asset changed, added or removed starts the program again under `uni dev` and
+/// `uni run --watch`, which read the `assets` folder. §12.3/assets-run-build
+#[test]
+fn asset_changes_start_the_program_again() {
+    let main = "@experimental import assets\nimport time\n\nfn main(): Result<void> {\n    print(assets.text(\"words.txt\")?)\n    time.sleep_blocking(60000)\n}\n";
+    for (name, args) in [("assets-dev", vec!["dev", "main.uni"]), ("assets-watch", vec!["run", "--watch", "main.uni"])] {
+        let mut s = Session::start(name, &args, &[("main.uni", main), ("assets/words.txt", "one")]);
+        s.out("the first run", |l| l == "one");
+        s.edit("assets/words.txt", "one", "two");
+        s.err("the restart", |l| l.contains("words.txt"));
+        s.out("the second run", |l| l == "two");
     }
 }

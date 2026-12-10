@@ -203,35 +203,30 @@ without compressing, which the packaging tools compress again anyway.
 under `uni run` and stops working once the app is packaged: opened from the Finder, the current
 folder is `/`; on Android the files are inside the APK and are not files at all.
 
-**Assets.** A project lists its files in an `[assets]` table (taking the place of the ui
-proposal's `[app] resources`, so that plain executables have them too):
-
-```toml
-[assets]
-folders = ["assets"]          # every file under these
-embed = ["assets/icons"]      # these are compiled into the executable
-```
-
-and reads them with one API, wherever they ended up:
+**Assets** (done, decision 0025, SPEC.md section 12.3). A project's assets are the files of
+the `assets` folder at its root, with nothing to declare, as a React Native app keeps its
+images beside its code. A program names one by its path in the folder:
 
 ```uni
-import assets
+@experimental import assets
 
-const bytes = assets.read("assets/notes/welcome.md")?   // Result<List<u8>>
-const logo = ui.asset_picture("assets/logo.png")         // a ui.Picture
+const bytes = assets.read("notes/welcome.md")?     // Result<List<u8>>
+Image(ui.asset("logo.png"), "Logo")                // a ui.Picture
 ```
+
+The path is checked when compiling (E0510), and editors complete it.
 
 | Where | `assets.read` reads from |
 |---|---|
-| `uni run`, `uni test`, `uni dev` | The project folder, so a change shows at once |
-| A plain executable | The executable: plain builds embed every asset, so the program is one file |
-| macOS app | `Contents/Resources/` |
-| iOS app | The bundle |
-| Android | The APK's `assets/`, through `AAssetManager` |
-| Windows, Linux | `resources/` beside the executable, or inside the AppImage |
-| Any target, `embed` | The executable |
+| `uni run`, `uni test`, `uni dev` | The project's folder, so a change shows at once; `uni dev` starts the program again |
+| `uni build`, and the macOS app | The executable: a build puts every asset into it, so the program is one file (done) |
+| iOS app | The bundle (later) |
+| Android | The APK's `assets/`, through `AAssetManager` (later) |
+| Windows, Linux | The executable, as now; `resources/` beside it if one file grows too large (later) |
 
-A name that is not listed is an error when building, not a missing file when running.
+The draft's `[assets]` table, with its `folders` and `embed` lists, is not needed for this: one
+folder, found by its name, covers what it did. It can come back if a project needs files
+outside the folder, or wants large files left out of the executable.
 
 **Sizes for the screen.** `logo.png`, `logo@2x.png` and `logo@3x.png` are one asset; the window
 shows the one closest to its scale, at or above it. Android's densities and Windows' scales
@@ -246,7 +241,7 @@ looks the same everywhere and in the golden tests.
 - **Built in.** `ui.Symbol` is Lucide's icons as vector paths (docs/std/ui.md, "Icons"): sharp
   at every scale, no files, the same on every platform. Adding one is a line in
   `make_icons.py`.
-- **A project's own.** SVG files in its assets, shown with `ui.icon_svg("assets/icons/x.svg")`:
+- **A project's own.** SVG files in its assets, shown with `ui.icon_svg("icons/x.svg")`:
   one colour, taken from the theme like a built-in icon, or in the SVG's own colours. The
   rasteriser is vendored as C (plutosvg or nanosvg; ui proposal, open questions).
 - **The platforms' own.** SF Symbols, Segoe Fluent Icons and Material Symbols are not used by
@@ -267,7 +262,7 @@ looks the same everywhere and in the golden tests.
 
 1. **macOS apps, finished**: `--sign`, `--dmg`, `--notarize` (U7 slice 5). Done.
 2. **The seams**: `@target`, files named for systems and `os.TARGET` (decision 0024, done), the
-   `ui` layer chosen when compiling (done: `ui/host.macos.uni` and `ui/host.uni`), `[assets]` with `std assets`, icon resizing in the packager. After this,
+   `ui` layer chosen when compiling (done: `ui/host.macos.uni` and `ui/host.uni`), the `assets` folder with `std assets` (done), icon resizing in the packager. After this,
    adding a platform touches no program.
 3. **Android**: its renderer is the headless one, so it is the cheapest second platform.
 4. **iOS**: the Metal and CoreText code of macOS, with UIKit.
@@ -285,5 +280,5 @@ phones: its runtime port does not depend on the steps before it.
 - X11: needed from the start, or Wayland only at first (XWayland runs most X11 desktops'
   sessions on Wayland anyway, but not the reverse).
 - The MSVC ABI, for linking with libraries built by Visual Studio.
-- `[assets]` variants beyond scale: dark-mode images (`logo~dark.png`), languages.
+- Asset variants beyond scale: dark-mode images (`logo~dark.png`), languages.
 - Whether `uni run --app` should install on a connected phone by default when one is there.

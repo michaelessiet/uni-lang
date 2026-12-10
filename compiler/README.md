@@ -318,6 +318,8 @@ Codes follow SPEC.md section 18. The first eight have worked examples in
 | E0506 | A private item used from another file (safe fix: add `pub`, for files of the project) |
 | E0507 | `import pkg name` with no dependency `name` in `uni.toml` |
 | E0508 | A private field, method or static function of a type used from another file (safe fix: add `pub`), or a struct literal there that cannot give a private field |
+| E0509 | No file of an imported module for this system, or two group files for it (`notify.unix.uni` and `notify.desktop.uni` on Linux) |
+| E0510 | A path given to `assets.read`, `assets.text` or `ui.asset` that is not written out, is not inside the `assets` folder, names a folder, or names no file there (suggestion: the nearest file); a `ui.asset` path that is not a PNG |
 | E0601 | A raw pointer operation, `alloc`, `free`, `Arena` or a call through a C function pointer outside `unsafe` |
 | E0602 | Calling an `unsafe fn` or `extern fn` outside `unsafe` |
 | E0603 | A C name the headers do not declare, or whose type Uni cannot express; a field of a C struct Uni cannot reach |

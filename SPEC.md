@@ -1718,6 +1718,59 @@ fn notify(text: String) { print(text) }
   the files for its system, and a file named on its own for its first
   system. <!--§12.2/target-file-errors-->
 
+### 12.3 Assets
+
+```
+app/
+  uni.toml
+  main.uni
+  assets/
+    logo.png
+    words/welcome.txt
+```
+
+```uni
+@experimental import assets
+@experimental import ui
+
+const welcome = assets.text("words/welcome.txt")?    // a String
+const bytes = assets.read("logo.png")?               // a List<u8>
+Image(ui.asset("logo.png"), "Logo")                  // a picture, in a view
+```
+
+- A project's assets are the files in the `assets` folder at its root: the
+  folder with its `uni.toml`, else the entry file's folder. A program names
+  one by its path in the folder, with `/` between the parts on every system.
+  Files and folders whose names start with `.` are not assets. Nothing is
+  declared: saving a file there is enough. <!--§12.3/assets-->
+- `std assets` reads them: `assets.read(path)` gives the bytes, and
+  `assets.text(path)` the text, an error if it is not UTF-8. Both are
+  `@blocking`. `assets.read_named(path)` reads a path made while the program
+  runs, and gives an error when there is no such asset. <!--§12.3/assets-read-->
+- `uni run`, `uni test` and `uni dev` read the folder while the program runs,
+  so a changed file shows the next time it is read, without compiling again;
+  `uni dev` and `--watch` start the program again when a file of the folder
+  changes, is added or is removed. `uni build` puts every file of the folder
+  into the executable, which reads them from itself and needs no folder
+  beside it. A program sees the same files either way. <!--§12.3/assets-run-build-->
+- The path given to `assets.read`, `assets.text` or `ui.asset` is checked
+  when compiling, and is E0510 when it is not a string written out in the
+  call (a name, or a string with `{...}` in it), when it is empty or is not a
+  path inside the folder (it starts with `/`, or has a `\`, `.` or `..`
+  part), when it names a folder, or when the folder has no such file. The
+  last says which file is nearest the name, when one is, with a fix that
+  writes it. `read_named` is not checked. <!--§12.3/assets-errors-->
+- `ui.asset(path)` is a `Picture` of an image in the folder, for `Image` and
+  everywhere else a picture goes. Its path must name a PNG file (E0510
+  otherwise). The picture is read the first time it is shown and kept; given
+  only a width or only a height, an `Image` of it keeps its proportions. A
+  file that cannot be read shows nothing, and the program says why once, on
+  standard error. <!--§12.3/ui-asset-->
+- In an editor, a string given to these functions completes to the folders
+  and files of the folder (only images for `ui.asset`), one part at a time;
+  hovering over it shows the file's kind and size, and an image's size in
+  pixels; and going to its definition opens the file. <!--§12.3/assets-editors-->
+
 ## 13. Strings, collections and printing [std]
 
 **Printing.** `print(value)` writes any value and a newline to standard
