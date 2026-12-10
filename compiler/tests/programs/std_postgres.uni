@@ -457,10 +457,13 @@ async fn client(port: i64): Result<void> {
     show(await postgres.connect(base.replace("secret", "pencil")), port)
     show(await postgres.connect(base), port)
     show(await postgres.connect(base), port)
-    // Not when it does not; and a SCRAM server has to prove it knows the password.
-    show(await postgres.connect(strict), port)
-    show(await postgres.connect(strict.replace("disable", "prefer")), port)
-    show(await postgres.connect(base.replace("secret", "pencil")), port)
+    // Not when it does not; and a SCRAM server has to prove it knows the password. (Each
+    // waits for the server to say what it got first.)
+    for url in [strict.copy(), strict.replace("disable", "prefer"), base.replace("secret", "pencil")] {
+        const refused = await postgres.connect(url)
+        await time.sleep(100)
+        show(refused, port)
+    }
 
     // A kept connection the server has closed is tried again on a new one.
     const pool = await postgres.connect(base)?

@@ -73,17 +73,17 @@ cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": no pg_hba.conf entry (S
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
 cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks to sign in with Kerberos (code 2), which is not supported
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
-cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks for the password as MD5 on a connection without TLS, where it could be read on the way, so it is not sent; use TLS (sslmode=require or stricter), have the server use SCRAM (password_encryption = scram-sha-256), or set password_without_tls=true
 server: md5, not sent: true
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks for the password as MD5 on a connection without TLS, where it could be read on the way, so it is not sent; use TLS (sslmode=require or stricter), have the server use SCRAM (password_encryption = scram-sha-256), or set password_without_tls=true
 server: SSLRequest, answered N
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
-cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks for the password in clear text on a connection without TLS, where it could be read on the way, so it is not sent; use TLS (sslmode=require or stricter), have the server use SCRAM (password_encryption = scram-sha-256), or set password_without_tls=true
 server: cleartext, not sent: true
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks for the password in clear text on a connection without TLS, where it could be read on the way, so it is not sent; use TLS (sslmode=require or stricter), have the server use SCRAM (password_encryption = scram-sha-256), or set password_without_tls=true
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
 server: SCRAM-SHA-256, n,,n=,r=...
 server: proof right: true
-cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server ended the SCRAM login without proving that it knows the password
 server: scram, no proof: true
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server ended the SCRAM login without proving that it knows the password
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
 server: hangs up
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
