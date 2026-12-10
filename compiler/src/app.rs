@@ -6,7 +6,7 @@
 //! name = "Activity"                   # the bundle's and the executable's name
 //! id = "dev.example.activity"         # CFBundleIdentifier, Android's application ID
 //! version = "1.2.0"                   # by default the [package] version
-//! icon = "icon.png"                   # a square PNG, 16 to 1024 pixels: AppIcon.icns
+//! icon = "icon.png"                   # a square PNG, best 1024: AppIcon.icns at every size
 //! args = ["--window"]                 # the arguments when the app is opened without any
 //!
 //! [app.macos]
@@ -263,32 +263,70 @@ pub fn info_plist(app: &App, with_icon: bool) -> String {
     s
 }
 
-/// An `.icns` file holding a PNG image as it is: macOS scales it to the sizes it shows. The
-/// image is square, of a size the format has a type for.
-pub fn icns(png: &[u8]) -> Result<Vec<u8>, String> {
-    if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
-        return Err("the icon is not a PNG file".into());
+/// The images of an `.icns` file: each type, and its size in pixels. A type ending in `@2x`
+/// in Apple's names (`ic11` is 16 points at 2x) is a size twice the points it is shown at.
+const ICNS_SIZES: &[(&[u8; 4], u32)] = &[
+    (b"icp4", 16),
+    (b"icp5", 32),
+    (b"ic11", 32),
+    (b"ic12", 64),
+    (b"ic07", 128),
+    (b"ic13", 256),
+    (b"ic08", 256),
+    (b"ic14", 512),
+    (b"ic09", 512),
+    (b"ic10", 1024),
+];
+
+/// The icon of an app, ready for its bundle.
+pub struct Icon {
+    /// `AppIcon.icns`.
+    pub icns: Vec<u8>,
+    /// The width and height of the image it was made from.
+    pub size: u32,
+}
+
+/// Reads and resizes the app's icon, if it has one; done before the program is built, so that
+/// a wrong icon is said first.
+pub fn icon(app: &App) -> Result<Option<Icon>, String> {
+    let Some(path) = &app.icon else { return Ok(None) };
+    let png = std::fs::read(path).map_err(|e| format!("cannot read the icon {}: {}", path.display(), e))?;
+    let (icns, size) = icns(&png).map_err(|e| format!("the icon {}: {}", path.display(), e))?;
+    Ok(Some(Icon { icns, size }))
+}
+
+/// An `.icns` file holding the image at every size macOS shows an app's icon at, from 16 to
+/// 1024 pixels, each a PNG: those larger than the image are left out, and macOS scales its
+/// largest up for them. The image is square, at least 16 pixels; the file it came from is
+/// used as it is at its own size. Gives the file and the image's size.
+pub fn icns(png: &[u8]) -> Result<(Vec<u8>, u32), String> {
+    let img = crate::png::decode(png)?;
+    if img.width != img.height {
+        return Err(format!("it is {} by {} pixels; an icon is square, best 1024 by 1024", img.width, img.height));
     }
-    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-    let kind: &[u8; 4] = match (width, height) {
-        (16, 16) => b"icp4",
-        (32, 32) => b"icp5",
-        (64, 64) => b"icp6",
-        (128, 128) => b"ic07",
-        (256, 256) => b"ic08",
-        (512, 512) => b"ic09",
-        (1024, 1024) => b"ic10",
-        _ => return Err(format!("the icon is {} by {} pixels; it must be square, of 16, 32, 64, 128, 256, 512 or 1024 (1024 looks best)", width, height)),
-    };
-    let entry = 8 + png.len();
-    let mut out = Vec::with_capacity(8 + entry);
+    if img.width < 16 {
+        return Err(format!("it is {} by {} pixels; an icon is at least 16 by 16, best 1024 by 1024", img.width, img.height));
+    }
+    let mut made: Vec<(u32, Vec<u8>)> = vec![];
+    let mut entries: Vec<u8> = vec![];
+    for &(kind, size) in ICNS_SIZES {
+        if size > img.width {
+            continue;
+        }
+        if !made.iter().any(|m| m.0 == size) {
+            let data = if size == img.width { png.to_vec() } else { crate::png::encode(&crate::png::resize(&img, size, size)) };
+            made.push((size, data));
+        }
+        let data = &made.iter().find(|m| m.0 == size).unwrap().1;
+        entries.extend_from_slice(kind);
+        entries.extend_from_slice(&((8 + data.len()) as u32).to_be_bytes());
+        entries.extend_from_slice(data);
+    }
+    let mut out = Vec::with_capacity(8 + entries.len());
     out.extend_from_slice(b"icns");
-    out.extend_from_slice(&((8 + entry) as u32).to_be_bytes());
-    out.extend_from_slice(kind);
-    out.extend_from_slice(&(entry as u32).to_be_bytes());
-    out.extend_from_slice(png);
-    Ok(out)
+    out.extend_from_slice(&((8 + entries.len()) as u32).to_be_bytes());
+    out.extend_from_slice(&entries);
+    Ok((out, img.width))
 }
 
 /// Where the executable goes in the bundle at `out`.
@@ -314,7 +352,7 @@ pub fn prepare(app: &App, out: &Path) {
 }
 
 /// Writes the bundle's files around its executable, which is already at `executable(app, out)`.
-pub fn finish(app: &App, out: &Path) -> Result<(), String> {
+pub fn finish(app: &App, out: &Path, icon: Option<&Icon>) -> Result<(), String> {
     let contents = out.join("Contents");
     // The signature of an earlier build no longer matches; `sign` makes a new one.
     let _ = std::fs::remove_dir_all(contents.join("_CodeSignature"));
@@ -322,13 +360,11 @@ pub fn finish(app: &App, out: &Path) -> Result<(), String> {
     let resources = contents.join("Resources");
     let icon_file = resources.join("AppIcon.icns");
     let _ = std::fs::remove_file(&icon_file);
-    if let Some(icon) = &app.icon {
-        let png = std::fs::read(icon).map_err(|e| format!("cannot read the icon {}: {}", icon.display(), e))?;
-        let data = icns(&png).map_err(|e| format!("{}: {}", icon.display(), e))?;
+    if let Some(icon) = icon {
         std::fs::create_dir_all(&resources).map_err(|e| format!("cannot write {}: {}", resources.display(), e))?;
-        write(icon_file, &data)?;
+        write(icon_file, &icon.icns)?;
     }
-    write(contents.join("Info.plist"), info_plist(app, app.icon.is_some()).as_bytes())?;
+    write(contents.join("Info.plist"), info_plist(app, icon.is_some()).as_bytes())?;
     write(contents.join("PkgInfo"), b"APPL????")?;
     Ok(())
 }
@@ -543,20 +579,61 @@ mod tests {
         assert_eq!(c_strings(&["--window".into(), "a \"b\" \\c".into(), "é".into()]), "\"--window\",\"a \\\"b\\\" \\\\c\",\"\\303\\251\"");
     }
 
+    /// The entries of an `.icns` file: each type, and its PNG.
+    fn entries(icns: &[u8]) -> Vec<(String, crate::png::Image)> {
+        assert_eq!(&icns[..4], b"icns");
+        assert_eq!(u32::from_be_bytes([icns[4], icns[5], icns[6], icns[7]]) as usize, icns.len());
+        let mut out = vec![];
+        let mut at = 8;
+        while at < icns.len() {
+            let kind = String::from_utf8_lossy(&icns[at..at + 4]).to_string();
+            let len = u32::from_be_bytes([icns[at + 4], icns[at + 5], icns[at + 6], icns[at + 7]]) as usize;
+            out.push((kind, crate::png::decode(&icns[at + 8..at + len]).unwrap()));
+            at += len;
+        }
+        out
+    }
+
+    fn picture(size: u32) -> crate::png::Image {
+        let mut rgba = vec![];
+        for y in 0..size {
+            for x in 0..size {
+                // A blue disc on transparency.
+                let (dx, dy) = (x as f64 + 0.5 - size as f64 / 2.0, y as f64 + 0.5 - size as f64 / 2.0);
+                let inside = (dx * dx + dy * dy).sqrt() < size as f64 * 0.4;
+                rgba.extend_from_slice(if inside { &[30, 100, 240, 255] } else { &[0, 0, 0, 0] });
+            }
+        }
+        crate::png::Image { width: size, height: size, rgba }
+    }
+
     #[test]
-    fn icns_wraps_a_png() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-        png.extend_from_slice(&512u32.to_be_bytes());
-        png.extend_from_slice(&512u32.to_be_bytes());
-        png.extend_from_slice(&[8, 6, 0, 0, 0]);
-        let i = icns(&png).unwrap();
-        assert_eq!(&i[..4], b"icns");
-        assert_eq!(u32::from_be_bytes([i[4], i[5], i[6], i[7]]) as usize, i.len());
-        assert_eq!(&i[8..12], b"ic09");
-        assert_eq!(&i[16..], &png[..]);
-        png[19] = 0;
-        png[18] = 1;
-        assert!(icns(&png).unwrap_err().contains("must be square"));
+    fn icns_has_every_size() {
+        let png = crate::png::encode(&picture(1024));
+        let (file, size) = icns(&png).unwrap();
+        assert_eq!(size, 1024);
+        let got = entries(&file);
+        let kinds: Vec<(&str, u32)> = got.iter().map(|(k, i)| (k.as_str(), i.width)).collect();
+        assert_eq!(kinds, [("icp4", 16), ("icp5", 32), ("ic11", 32), ("ic12", 64), ("ic07", 128), ("ic13", 256), ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024)]);
+        // The 1024 is the file as given; the others are the disc, smaller: blue in the middle,
+        // clear in the corners, not darkened at the edge.
+        assert_eq!(&file[file.len() - png.len()..], &png[..]);
+        for (kind, img) in &got {
+            let w = img.width as usize;
+            let mid = ((w / 2) * w + w / 2) * 4;
+            assert_eq!(&img.rgba[mid..mid + 4], &[30, 100, 240, 255], "{}", kind);
+            assert_eq!(img.rgba[3], 0, "{}", kind);
+            for p in img.rgba.chunks(4).filter(|p| p[3] > 0) {
+                assert!((p[2] as i32 - 240).abs() <= 1, "{}: {:?}", kind, p);
+            }
+        }
+        // A smaller image gives the sizes up to its own.
+        let (file, size) = icns(&crate::png::encode(&picture(256))).unwrap();
+        assert_eq!(size, 256);
+        assert_eq!(entries(&file).last().map(|e| (e.0.clone(), e.1.width)), Some(("ic08".to_string(), 256)));
+        assert!(icns(&crate::png::encode(&crate::png::resize(&picture(64), 64, 32))).unwrap_err().contains("64 by 32 pixels; an icon is square"));
+        assert!(icns(&crate::png::encode(&picture(8))).unwrap_err().contains("at least 16 by 16"));
+        assert_eq!(icns(b"GIF89a").unwrap_err(), "it is not a PNG file");
     }
 
     #[test]

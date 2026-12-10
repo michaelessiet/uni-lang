@@ -386,6 +386,34 @@ fn main() {
 }
 ";
 
+/// The app's icon is read before the program is built: one that is not square is refused, and
+/// one smaller than 1024 pixels is used with a warning. §19/app-icon
+#[test]
+fn app_icon_problems() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let dir = scratch("app-icon");
+    std::fs::create_dir_all(dir.join("p")).unwrap();
+    std::fs::write(dir.join("p/main.uni"), ARGS).unwrap();
+    std::fs::write(dir.join("p/uni.toml"), "[app]\nname = \"Icons\"\nicon = \"icon.png\"\n").unwrap();
+    std::fs::copy(root().join("compiler/tests/vector/ui_icons.png"), dir.join("p/icon.png")).unwrap();
+    let out = uni_in(&dir, &["build", "p", "--app"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("icon.png: it is 240 by 96 pixels; an icon is square"), "{}", text(&out.stderr));
+    assert!(!dir.join("Icons.app").exists());
+    std::fs::write(dir.join("p/icon.png"), b"not a picture").unwrap();
+    let out = uni_in(&dir, &["build", "p", "--app"]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("icon.png: it is not a PNG file"), "{}", text(&out.stderr));
+    std::fs::copy(root().join("compiler/tests/app/icon-256.png"), dir.join("p/icon.png")).unwrap();
+    let out = uni_in(&dir, &["build", "p", "--app"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("the icon is 256 by 256 pixels"), "{}", text(&out.stderr));
+    assert!(dir.join("Icons.app/Contents/Resources/AppIcon.icns").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `uni build --app`: a macOS application bundle, described by `[app]` in `uni.toml`, whose
 /// executable gets the app's arguments when it is opened with none. §19/app-bundle
 #[test]
@@ -394,9 +422,7 @@ fn app_bundle() {
     std::fs::create_dir_all(dir.join("shower")).unwrap();
     std::fs::write(dir.join("shower/main.uni"), ARGS).unwrap();
     std::fs::write(dir.join("shower/uni.toml"), "[package]\nname = \"shower\"\nversion = \"2.1.0\"\n\n[app]\nname = \"Arg Shower\"\nicon = \"icon.png\"\nargs = [\"--window\", \"two words\"]\n").unwrap();
-    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-    png.extend_from_slice(&[0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0]);
-    std::fs::write(dir.join("shower/icon.png"), &png).unwrap();
+    std::fs::copy(root().join("compiler/tests/app/icon.png"), dir.join("shower/icon.png")).unwrap();
     let out = uni_in(&dir, &["build", "shower", "--app"]);
     if !cfg!(target_os = "macos") {
         assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
@@ -411,9 +437,22 @@ fn app_bundle() {
         assert!(plist.contains(want), "no {} in\n{}", want, plist);
     }
     assert_eq!(std::fs::read(app.join("PkgInfo")).unwrap(), b"APPL????");
+    // The icon at every size macOS shows, from the one 1024 by 1024 image.
     let icns = std::fs::read(app.join("Resources/AppIcon.icns")).unwrap();
     assert_eq!(&icns[..4], b"icns");
-    assert_eq!(&icns[8..12], b"icp4");
+    let mut kinds = vec![];
+    let mut at = 8;
+    while at < icns.len() {
+        let len = u32::from_be_bytes([icns[at + 4], icns[at + 5], icns[at + 6], icns[at + 7]]) as usize;
+        let png = &icns[at + 8..at + len];
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        kinds.push(format!("{}:{}", text(&icns[at..at + 4]), u32::from_be_bytes([png[16], png[17], png[18], png[19]])));
+        at += len;
+    }
+    assert_eq!(kinds.join(" "), "icp4:16 icp5:32 ic11:32 ic12:64 ic07:128 ic13:256 ic08:256 ic14:512 ic09:512 ic10:1024");
+    // macOS reads it: `sips` gives its largest image's size.
+    let sips = Command::new("sips").args(["-g", "pixelWidth"]).arg(app.join("Resources/AppIcon.icns")).output().unwrap();
+    assert!(text(&sips.stdout).contains("pixelWidth: 1024"), "{}{}", text(&sips.stdout), text(&sips.stderr));
     let exe = app.join("MacOS/Arg Shower");
     let ran = Command::new(&exe).output().unwrap();
     assert_eq!(text(&ran.stdout), "--window\ntwo words\n");

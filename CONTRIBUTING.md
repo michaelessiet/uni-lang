@@ -44,6 +44,7 @@ The suites:
 | Suite | What it covers |
 |---|---|
 | `src/sha256.rs` | Known answers for the hash in `uni.lock` |
+| `src/png.rs` | PNG decoding against ImageMagick for every colour type, bit depth and interlacing (`tests/png/`, made by `tests/png/make.py`); encoding back; resizing |
 | `tests/examples.rs` | The acceptance tests, below |
 | `tests/conformance.rs` | The conformance suite, `tests/conformance/`: a test for the rules of SPEC.md (below), the keywords, and the C that section 17 describes |
 | `tests/spec_coverage.rs` | Every rule of SPEC.md has a test (below) |
@@ -335,6 +336,9 @@ lexer.rs → parser.rs → check.rs (with exhaust.rs, then typeargs.rs and moves
 | `lsp.rs` | `uni lsp`, the language server, with `lsp/nav.rs` (type definition, implementation, call hierarchy, selection ranges, code lenses, semantic tokens, range formatting), `index.rs` (what the checker knows about each position) and `json.rs`. `bench/lsp/` measures it on a large project |
 | `dev.rs` | `uni run --watch` and `uni dev` |
 | `cache.rs` | The build cache, keyed by a hash of everything that went into an executable |
+| `app.rs` | `uni build --app`: the `[app]` table, the bundle's files and its icon, signing, disk images and notarizing |
+| `png.rs` | PNG images for the packager: decoding every kind, resizing, encoding, for an app's icons at each size |
+| `assets.rs` | The `assets` folder: checking the paths given to `assets.read`, `assets.text` and `ui.asset`, the C that reads or holds the files, and editors' completion of the paths |
 | `ui.rs` | Colours, symbols, a spinner and status lines on a terminal; plain text through a pipe |
 
 `compiler/std/*.uni` are the standard library modules written in Uni, and

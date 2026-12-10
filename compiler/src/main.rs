@@ -31,6 +31,7 @@ mod native;
 mod moves;
 mod parser;
 mod pkg;
+mod png;
 mod sha256;
 mod targets;
 mod source;
@@ -1411,6 +1412,16 @@ fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
     if signing.hardened && !signing.ad_hoc() {
         hardened_warning(src, &signing);
     }
+    let icon = match app::icon(&app) {
+        Ok(icon) => icon,
+        Err(e) => {
+            ui::error(&e);
+            return 2;
+        }
+    };
+    if let Some(i) = icon.as_ref().filter(|i| i.size < 1024) {
+        ui::warning(&format!("the icon is {} by {} pixels: macOS shows icons up to 1024 by 1024, so it will look soft where they are large; give a 1024 by 1024 PNG", i.size, i.size));
+    }
     opts.app_args = app.args.clone();
     app::prepare(&app, &out);
     let exe = app::executable(&app, &out);
@@ -1421,7 +1432,7 @@ fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
     if !build_shown(src, &exe, &out, opts) {
         return 1;
     }
-    if let Err(e) = app::finish(&app, &out) {
+    if let Err(e) = app::finish(&app, &out, icon.as_ref()) {
         return fail(&e);
     }
     app::move_debug_info(&app, &out);

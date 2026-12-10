@@ -205,7 +205,7 @@ version = "1.2.0"
 name = "Activity"                   # the app's name: by default [package] name, or the folder's
 id = "dev.example.activity"         # by default dev.uni.NAME: its letters and digits, in lower case
 version = "1.2.0"                   # by default [package] version, or 0.1.0
-icon = "icon.png"                   # a square PNG of 16 to 1024 pixels; 1024 looks best
+icon = "icon.png"                   # a square PNG, best 1024 by 1024
 args = ["--window"]                 # the arguments when it is opened with none
 ```
 
@@ -221,7 +221,14 @@ The bundle is `NAME.app` (`-o PATH.app` puts it elsewhere) and holds:
 | `Contents/MacOS/NAME` | The executable, the program itself |
 | `Contents/Info.plist` | The name, the id (as `CFBundleIdentifier`) and the version |
 | `Contents/PkgInfo` | `APPL????` |
-| `Contents/Resources/AppIcon.icns` | The icon, the PNG as it is: macOS scales it |
+| `Contents/Resources/AppIcon.icns` | The icon at each size macOS shows it, 16 to 1024 pixels |
+
+The icon is one PNG, square, of any colour type. `uni build --app` makes each size macOS shows
+from it, as Xcode's asset catalogue does: 16, 32, 64, 128, 256, 512 and 1024 pixels, resized
+with the Mitchell–Netravali filter, its transparent pixels kept from darkening the edges they
+meet. The image itself is used at its own size. A smaller image gives the sizes up to its own,
+with a warning, since macOS then scales it up for the Finder's and the Dock's large icons. An
+icon that is not a PNG, or not square, is an error before anything is built.
 
 `id` is two or more parts with dots, each of letters and digits starting with a letter: what
 both Apple's bundle identifiers and Android's application IDs accept, so that one id will serve
