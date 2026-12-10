@@ -438,6 +438,10 @@ fn pool(c: Config): Result<Database> {
 
 // ---------- the pool ----------
 
+/// How long a connection may wait in the pool before it is checked when taken out: the server,
+/// or something between, may have closed it meanwhile.
+const IDLE_CHECK_MS = 10000
+
 struct Pool {
     /// One value for each connection that may be open: taken while a connection is in use.
     permits: Channel<bool>
@@ -463,7 +467,7 @@ pub struct Database implements common.Database, common.Executor {
         while true {
             const lease = await self.acquire()?
             const r = await lease.conn.exec(sql, params)
-            if r.is_error() && lease.kept && tries == 0 && lease.conn.unheard() {
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.stale(r.err()!) {
                 // A kept connection the server had closed.
                 tries += 1
                 continue
@@ -479,7 +483,7 @@ pub struct Database implements common.Database, common.Executor {
         while true {
             const lease = await self.acquire()?
             const r = await lease.conn.query(sql, params)
-            if r.is_error() && lease.kept && tries == 0 && lease.conn.unheard() {
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.stale(r.err()!) {
                 tries += 1
                 continue
             }
@@ -493,19 +497,31 @@ pub struct Database implements common.Database, common.Executor {
     /// failed, PostgreSQL rolls the transaction back even if `body` returns `Ok`, and that is an
     /// error too. Inside, use `tx`.
     pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
-        const lease = await self.acquire()?
-        const c = lease.conn.copy()
-        await c.exec("begin", [])?
-        const result = await body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
-        if result.is_ok() {
-            const tag = await c.simple_tag("commit")?
-            if tag == "ROLLBACK" {
-                return error("the transaction was rolled back, because a statement in it failed")
+        var tries = 0
+        while true {
+            const lease = await self.acquire()?
+            const c = lease.conn.copy()
+            const begun = await c.exec("begin", [])
+            if const e = begun.err() {
+                if lease.kept && tries == 0 && c.stale(e) {
+                    // A kept connection the server had closed.
+                    tries += 1
+                    continue
+                }
+                return Err(e.copy())
             }
+            const result = await body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
+            if result.is_ok() {
+                const tag = await c.simple_tag("commit")?
+                if tag == "ROLLBACK" {
+                    return error("the transaction was rolled back, because a statement in it failed")
+                }
+                return result
+            }
+            _ = await c.exec("rollback", [])
             return result
         }
-        _ = await c.exec("rollback", [])
-        return result
+        return error("unreachable")
     }
 
     /// Waits for the next notification on `channel` (PostgreSQL's `LISTEN` and `NOTIFY`), on a
@@ -545,7 +561,7 @@ pub struct Database implements common.Database, common.Executor {
         while true {
             const lease = self.acquire_blocking()?
             const r = lease.conn.exec_blocking(sql, params)
-            if r.is_error() && lease.kept && tries == 0 && lease.conn.unheard() {
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.stale(r.err()!) {
                 tries += 1
                 continue
             }
@@ -561,7 +577,7 @@ pub struct Database implements common.Database, common.Executor {
         while true {
             const lease = self.acquire_blocking()?
             const r = lease.conn.query_blocking(sql, params)
-            if r.is_error() && lease.kept && tries == 0 && lease.conn.unheard() {
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.stale(r.err()!) {
                 tries += 1
                 continue
             }
@@ -573,19 +589,30 @@ pub struct Database implements common.Database, common.Executor {
     /// `transaction` for code that is not async.
     @blocking
     pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
-        const lease = self.acquire_blocking()?
-        const c = lease.conn.copy()
-        c.exec_blocking("begin", [])?
-        const result = body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
-        if result.is_ok() {
-            const tag = c.simple_tag_blocking("commit")?
-            if tag == "ROLLBACK" {
-                return error("the transaction was rolled back, because a statement in it failed")
+        var tries = 0
+        while true {
+            const lease = self.acquire_blocking()?
+            const c = lease.conn.copy()
+            const begun = c.exec_blocking("begin", [])
+            if const e = begun.err() {
+                if lease.kept && tries == 0 && c.stale(e) {
+                    tries += 1
+                    continue
+                }
+                return Err(e.copy())
             }
+            const result = body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
+            if result.is_ok() {
+                const tag = c.simple_tag_blocking("commit")?
+                if tag == "ROLLBACK" {
+                    return error("the transaction was rolled back, because a statement in it failed")
+                }
+                return result
+            }
+            _ = c.exec_blocking("rollback", [])
             return result
         }
-        _ = c.exec_blocking("rollback", [])
-        return result
+        return error("unreachable")
     }
 
     /// `listen` for code that is not async.
@@ -650,8 +677,11 @@ pub struct Database implements common.Database, common.Executor {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        if const c = self.kept() {
-            return self.lease(c, true, permit)
+        while const c = self.kept() {
+            if time.now_ms() - c.state.lock().used_ms < IDLE_CHECK_MS || await c.still_open() {
+                return self.lease(c, true, permit)
+            }
+            c.abandon()
         }
         const c = await open_conn(self.cfg)?
         return self.lease(c, false, permit)
@@ -698,8 +728,11 @@ pub struct Database implements common.Database, common.Executor {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        if const c = self.kept() {
-            return self.lease(c, true, permit)
+        while const c = self.kept() {
+            if time.now_ms() - c.state.lock().used_ms < IDLE_CHECK_MS || c.still_open_blocking() {
+                return self.lease(c, true, permit)
+            }
+            c.abandon()
         }
         const c = open_conn_blocking(self.cfg)?
         return self.lease(c, false, permit)
@@ -908,6 +941,9 @@ struct State {
     busy: bool = false
     /// Whether anything arrived during the last exchange.
     heard: bool = false
+    /// Whether the last exchange began with the server ending the session, as it does when it
+    /// is shut down or restarted, before it read the request.
+    farewell: bool = false
     closed: bool = false
     notes: List<Notification> = []
 }
@@ -932,8 +968,25 @@ struct Conn {
         return !busy && status == 'I'
     }
 
-    fn unheard(self): bool {
-        return !self.state.lock().heard
+    /// Whether the last exchange failed with `e` because the server had closed the connection
+    /// before it read the request, so the request may go on another: nothing came back but the
+    /// end of the connection, or the first thing that came was the server ending the session.
+    /// Never after a time limit ran out, when the server may still be running the statement.
+    fn stale(self, e: Error): bool {
+        const heard = self.state.lock().heard
+        const farewell = self.state.lock().farewell
+        return farewell || (!heard && !net.is_timeout(e))
+    }
+
+    /// Whether a kept connection still answers: an empty exchange (`Sync`, answered by
+    /// `ReadyForQuery`). One that does not is closed.
+    async fn still_open(self): bool {
+        return (await self.round(message('S', []), "", false)).is_ok()
+    }
+
+    @blocking
+    fn still_open_blocking(self): bool {
+        return self.round_blocking(message('S', []), "", false).is_ok()
     }
 
     /// The next whole message, reading as needed.
@@ -980,9 +1033,14 @@ struct Conn {
         const limit = self.state.lock().query_ms
         var deadline = if limit > 0 { time.now_ms() + limit } else { 0 }
         var cancelled = false
+        var first = true
         while !o.done {
             const got = await self.next_until(deadline)?
             if const m = got {
+                if first && m.kind == 'E' && farewell(m.body) {
+                    self.state.lock().farewell = true
+                }
+                first = false
                 o.add(m.copy(), self)
             } else if !cancelled {
                 // The statement ran past `query_timeout_ms`: ask the server to cancel it, and
@@ -1075,9 +1133,14 @@ struct Conn {
         const limit = self.state.lock().query_ms
         var deadline = if limit > 0 { time.now_ms() + limit } else { 0 }
         var cancelled = false
+        var first = true
         while !o.done {
             const got = self.next_until_blocking(deadline)?
             if const m = got {
+                if first && m.kind == 'E' && farewell(m.body) {
+                    self.state.lock().farewell = true
+                }
+                first = false
                 o.add(m.copy(), self)
             } else if !cancelled {
                 cancelled = true
@@ -1152,6 +1215,7 @@ struct Conn {
     fn start(self) {
         self.state.lock().busy = true
         self.state.lock().heard = false
+        self.state.lock().farewell = false
     }
 
     async fn exec(self, sql: str, params: [Value]): Result<Changes> {
@@ -1424,6 +1488,27 @@ fn server_error(prefix: str, mut b: Body): Error {
         out.push("{if out.ends_with(".") { " " } else { ". " }}Hint: {h}")
     }
     return error(out)
+}
+
+/// Whether an `ErrorResponse` is the server ending the session on its own: FATAL, with a
+/// SQLSTATE of class 57P (shut down, restarted, the session idle too long, ...).
+fn farewell(body: [u8]): bool {
+    var b = Body { data: body.iter().to_list() }
+    var fatal = false
+    var operator = false
+    while b.pos < b.data.len {
+        const code = b.byte() as u8
+        if code == 0 {
+            break
+        }
+        const value = b.cstr()
+        if code == 'V' || code == 'S' {
+            fatal = fatal || value == "FATAL"
+        } else if code == 'C' {
+            operator = value.starts_with("57P")
+        }
+    }
+    return fatal && operator
 }
 
 /// Whether an error is a time limit that ran out: a statement past `query_timeout_ms`, a wait

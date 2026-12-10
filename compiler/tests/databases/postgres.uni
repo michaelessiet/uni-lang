@@ -215,6 +215,15 @@ async fn main(): Result<void> {
         print("{option}: a new connection: {p1 != p2}")
         await short.close()
     }
+    // A kept connection the server ended, as a restart does, is replaced, and the statement goes
+    // on the new one.
+    const ended = await postgres.connect("{url}{sep}max_connections=1")?
+    const p1 = (await ended.query("select pg_backend_pid() as p")?)[0].int("p")
+    _ = await db.query("select pg_terminate_backend($1::int)", [sql.int(p1)])?
+    await time.sleep(100)
+    const p2 = (await ended.query("select pg_backend_pid() as p")?)[0].int("p")
+    print("after the server ended it: a new connection: {p1 != p2}")
+    await ended.close()
 
     // The blocking versions, here on a worker thread.
     const d2 = db.copy()

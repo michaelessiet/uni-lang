@@ -258,7 +258,12 @@ server (`RAISE NOTICE`) are not errors and are dropped.
 ## Notes
 
 - A statement sent on a kept connection that the server had closed (after a restart, say) is
-  sent again on a new connection, once, when nothing at all came back.
+  sent again on a new connection, once: when nothing at all came back before the connection
+  ended, or when the first thing that came was the server ending the session (a FATAL error
+  of SQLSTATE class 57P, as on a shutdown or `pg_terminate_backend`). A statement whose read
+  ran past `timeout_ms` is never sent again, since the server may still be running it. A kept
+  connection that waited in the pool for more than ten seconds is checked with an empty
+  exchange before it is used, and replaced when it does not answer.
 - `COPY ... FROM STDIN` is refused, and `COPY ... TO STDOUT` gives no rows; use `insert` and
   `select`.
 - Prepared statements are not kept: each statement is parsed by the server each time.

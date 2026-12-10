@@ -76,6 +76,7 @@ starved: true true
 busy one: true
 idle_timeout_ms=50: a new connection: true
 max_lifetime_ms=50: a new connection: true
+after the server ended it: a new connection: true
 blocking: name: Blo, age: 50
 blocking rollback: Err(Error { message: "no" })
 blocking, inside: 51

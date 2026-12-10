@@ -1,0 +1,11 @@
+-- a statement that runs out of time
+Ok(Changes { rows: 0, rowid: 0 })
+timed out: true
+inserts the server saw: 1
+-- the server ends a kept connection
+Ok(Changes { rows: 0, rowid: 0 })
+Ok(Changes { rows: 0, rowid: 0 })
+sessions: 3
+Ok(Changes { rows: 0, rowid: 0 })
+Ok()
+sessions: 4
