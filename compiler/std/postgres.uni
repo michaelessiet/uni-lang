@@ -395,7 +395,7 @@ pub fn connect_blocking(url: str): Result<Database> {
 /// wrong address or password is an error here; the others are opened as they are needed.
 pub async fn connect_with(c: Config): Result<Database> {
     const db = pool(c)?
-    const conn = await open_conn(c)?
+    const conn = await open_conn(c, db.pool.keys)?
     db.pool.idle.lock().push(conn)
     return db
 }
@@ -404,7 +404,7 @@ pub async fn connect_with(c: Config): Result<Database> {
 @blocking
 pub fn connect_with_blocking(c: Config): Result<Database> {
     const db = pool(c)?
-    const conn = open_conn_blocking(c)?
+    const conn = open_conn_blocking(c, db.pool.keys)?
     db.pool.idle.lock().push(conn)
     return db
 }
@@ -433,7 +433,7 @@ fn pool(c: Config): Result<Database> {
     for _ in 0..c.max_connections {
         permits.send(true)
     }
-    return Database { cfg: c.copy(), pool: Pool { permits: permits, idle: Mutex.new(List<Conn>.new()), closed: Mutex.new(false) } }
+    return Database { cfg: c.copy(), pool: Pool { permits: permits, idle: Mutex.new(List<Conn>.new()), closed: Mutex.new(false), keys: Mutex.new(Map<String, List<u8>>.new()) } }
 }
 
 // ---------- the pool ----------
@@ -448,6 +448,9 @@ struct Pool {
     /// Open connections nobody is using.
     idle: Mutex<List<Conn>>
     closed: Mutex<bool>
+    /// The salted passwords of SCRAM logins, by salt and iteration count, so that working one
+    /// out (thousands of rounds of SHA-256) is done once, not for every connection.
+    keys: Mutex<Map<String, List<u8>>>
 }
 
 /// A pool of connections to one database. Copies refer to the same pool; close it when done.
@@ -534,7 +537,7 @@ pub struct Database implements common.Database, common.Executor {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        const c = await open_conn(self.cfg)?
+        const c = await open_conn(self.cfg, self.pool.keys)?
         const l = Listener { conn: c, wants: Channel<bool>.new(), done: Channel<bool>.new() }
         await l.listen(channel)?
         return l
@@ -628,7 +631,7 @@ pub struct Database implements common.Database, common.Executor {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        const c = open_conn_blocking(self.cfg)?
+        const c = open_conn_blocking(self.cfg, self.pool.keys)?
         const l = Listener { conn: c, wants: Channel<bool>.new(), done: Channel<bool>.new() }
         l.listen_blocking(channel)?
         return l
@@ -690,7 +693,7 @@ pub struct Database implements common.Database, common.Executor {
             }
             c.abandon()
         }
-        const c = await open_conn(self.cfg)?
+        const c = await open_conn(self.cfg, self.pool.keys)?
         return self.lease(c, false, permit)
     }
 
@@ -741,7 +744,7 @@ pub struct Database implements common.Database, common.Executor {
             }
             c.abandon()
         }
-        const c = open_conn_blocking(self.cfg)?
+        const c = open_conn_blocking(self.cfg, self.pool.keys)?
         return self.lease(c, false, permit)
     }
 }
@@ -1938,7 +1941,7 @@ fn tls_wanted(c: Config): (bool, bool, bool) {
     }
 }
 
-async fn open_conn(c: Config): Result<Conn> {
+async fn open_conn(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Conn> {
     // On every way out but success, a cancelled task's too, the connection is dropped, which
     // closes it.
     var n = (await net.connect(c.host, c.port, c.connect_timeout_ms)?).with_timeout(c.connect_timeout_ms)
@@ -1957,7 +1960,7 @@ async fn open_conn(c: Config): Result<Conn> {
         }
     }
     const conn = new_conn(n)
-    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c) }
+    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c), keys: keys }
     const first = await n.write_bytes(startup(c))
     if const e = first.err() {
         return Err(e.copy())
@@ -1967,7 +1970,16 @@ async fn open_conn(c: Config): Result<Conn> {
         if const e = m.err() {
             return Err(login.failed(e.message))
         }
-        const reply = login.step(m.ok()!, conn)
+        var reply = login.step(m.ok()!, conn)
+        if !login.salting.is_empty() {
+            // PBKDF2 takes a while, so it is worked out on a thread of its own, not on the event
+            // loop, where it would hold up every other task.
+            const password = login.scram.password.bytes().to_list()
+            const salt = login.salt.copy()
+            const iterations = login.iterations
+            const salted = await spawn(() => crypto.pbkdf2_sha256(password, salt, iterations, 32))
+            reply = login.salted(salted)
+        }
         if const e = reply.err() {
             return Err(e.copy())
         }
@@ -1984,7 +1996,7 @@ async fn open_conn(c: Config): Result<Conn> {
 }
 
 @blocking
-fn open_conn_blocking(c: Config): Result<Conn> {
+fn open_conn_blocking(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Conn> {
     var n = net.connect_blocking(c.host, c.port, c.connect_timeout_ms)?.with_timeout(c.connect_timeout_ms)
     const (ask, must, verify) = tls_wanted(c)
     if ask {
@@ -2003,7 +2015,7 @@ fn open_conn_blocking(c: Config): Result<Conn> {
         }
     }
     const conn = new_conn(n)
-    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c) }
+    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c), keys: keys }
     const first = n.write_bytes_blocking(startup(c))
     if const e = first.err() {
         n.close()
@@ -2015,7 +2027,10 @@ fn open_conn_blocking(c: Config): Result<Conn> {
             n.close()
             return Err(login.failed(e.message))
         }
-        const reply = login.step(m.ok()!, conn)
+        var reply = login.step(m.ok()!, conn)
+        if !login.salting.is_empty() {
+            reply = login.salted(crypto.pbkdf2_sha256(login.scram.password.bytes().to_list(), login.salt, login.iterations, 32))
+        }
         if const e = reply.err() {
             n.close()
             return Err(e.copy())
@@ -2038,7 +2053,14 @@ struct Login {
     user: String
     password: String
     place: String
+    /// The pool's salted passwords; see `Pool.keys`.
+    keys: Mutex<Map<String, List<u8>>>
     scram: Scram = Scram {}
+    /// While the salted password is to be worked out: the server's first SCRAM message, and
+    /// the salt and iteration count it gives. `salted` goes on.
+    salting: String = ""
+    salt: List<u8> = []
+    iterations: i64 = 0
     done: bool = false
 
     fn failed(self, why: str): Error {
@@ -2123,11 +2145,19 @@ struct Login {
             }
             11 => {
                 const server_first = String.from_utf8_lossy(b.rest())
-                const reply = self.scram.client_final(server_first)
-                if const e = reply.err() {
+                const checked = self.scram.salt_of(server_first)
+                if const e = checked.err() {
                     return Err(self.failed(e.message))
                 }
-                return message('p', reply.ok()!.bytes().to_list())
+                const (salt, iterations) = checked.ok()!
+                const known = self.keys.lock().get(salt_key(salt, iterations))?.copy() ?? List<u8>.new()
+                if known.len > 0 {
+                    return self.answer(server_first, known)
+                }
+                self.salting = server_first
+                self.salt = salt
+                self.iterations = iterations
+                return List<u8>.new()
             }
             12 => {
                 const done = self.scram.verify(String.from_utf8_lossy(b.rest()))
@@ -2147,6 +2177,31 @@ struct Login {
             }
         }
     }
+
+    /// The answer to the server's first SCRAM message, given the salted password `step` asked
+    /// for, which the pool keeps.
+    fn salted(mut self, own salted: List<u8>): Result<List<u8>> {
+        const server_first = self.salting.copy()
+        self.salting = ""
+        // A server sends the same salt each time; a few more are kept in case it is changed.
+        if self.keys.lock().len >= 8 {
+            self.keys.lock().clear()
+        }
+        self.keys.lock()[salt_key(self.salt, self.iterations)] = salted.copy()
+        return self.answer(server_first, salted)
+    }
+
+    fn answer(mut self, server_first: str, salted: [u8]): Result<List<u8>> {
+        const reply = self.scram.final_with(server_first, salted)
+        if const e = reply.err() {
+            return Err(self.failed(e.message))
+        }
+        return message('p', reply.ok()!.bytes().to_list())
+    }
+}
+
+fn salt_key(salt: [u8], iterations: i64): String {
+    return "{iterations}:{encoding.base64(salt)}"
 }
 
 /// `md5` and the hex MD5 of the hex MD5 of the password and user, then the salt.
@@ -2185,27 +2240,23 @@ pub struct Scram {
 
     /// `c=biws,r=nonce,p=proof`, answering the server's `r=nonce,s=salt,i=iterations`.
     pub fn client_final(mut self, server_first: str): Result<String> {
-        var r = ""
-        var s = ""
-        var iterations = ""
-        for part in server_first.split(",") {
-            if part.starts_with("r=") {
-                r = part[2..part.len]
-            } else if part.starts_with("s=") {
-                s = part[2..part.len]
-            } else if part.starts_with("i=") {
-                iterations = part[2..part.len]
-            }
-        }
+        const (salt, iterations) = self.salt_of(server_first)?
+        return self.final_with(server_first, crypto.pbkdf2_sha256(self.password.bytes().to_list(), salt, iterations, 32))
+    }
+
+    /// The salt and iteration count of the server's first message, once it is checked.
+    fn salt_of(self, server_first: str): Result<(List<u8>, i64)> {
+        const r = scram_field(server_first, "r")
         if !r.starts_with(self.nonce) || r.len <= self.nonce.len {
             return error("the server's SCRAM nonce does not extend the client's")
         }
-        const salt = match encoding.base64_decode(s) {
+        const salt = match encoding.base64_decode(scram_field(server_first, "s")) {
             Ok(b) => b,
             Err(_) => {
                 return error("the server's SCRAM salt is not base64")
             }
         }
+        const iterations = scram_field(server_first, "i")
         const i = i64.parse(iterations) ?? 0
         if i < 1 {
             return error("the server's SCRAM iteration count \"{iterations}\" is not a positive number")
@@ -2214,10 +2265,16 @@ pub struct Scram {
         if i > 1000000 {
             return error("the server's SCRAM iteration count, {i}, is more than 1000000")
         }
-        const salted = crypto.pbkdf2_sha256(self.password.bytes().to_list(), salt, i, 32)
+        return (salt, i)
+    }
+
+    /// `client_final` with the salted password (PBKDF2 of the password, the salt and the
+    /// iteration count) worked out already.
+    fn final_with(mut self, server_first: str, salted: [u8]): Result<String> {
+        self.salt_of(server_first)?
         const client_key = crypto.hmac_sha256(salted, "Client Key".bytes().to_list())
         const stored = crypto.sha256(client_key)
-        const without_proof = "c=biws,r={r}"
+        const without_proof = "c=biws,r={scram_field(server_first, "r")}"
         const auth = "{self.bare},{server_first},{without_proof}".bytes().to_list()
         const signature = crypto.hmac_sha256(stored, auth)
         var proof = List<u8>.new()
@@ -2243,6 +2300,16 @@ pub struct Scram {
             return error("the server's SCRAM signature is wrong, so it does not know the password")
         }
     }
+}
+
+/// The value of `name=` in a SCRAM message such as `r=nonce,s=salt,i=4096`; empty if none.
+fn scram_field(m: str, name: str): String {
+    for part in m.split(",") {
+        if part.starts_with("{name}=") {
+            return part[name.len + 1..part.len].copy()
+        }
+    }
+    return "".copy()
 }
 
 /// SASLprep (RFC 4013) as far as it goes without Unicode tables: spaces of other kinds become

@@ -103,6 +103,11 @@ other kinds of space become a plain space and characters that mean nothing are d
 there is no Unicode normalization, so a password that normalization would change, such as one
 with a decomposed accent, may be refused. Kerberos, GSSAPI and SSPI are not supported.
 
+SCRAM's salted password (PBKDF2, thousands of rounds of SHA-256, a few hundred milliseconds)
+is worked out on a thread of its own in the async functions, so other tasks go on meanwhile,
+and a pool keeps it for the salt and iteration count the server gives: only the pool's first
+connection pays for it.
+
 ## TLS
 
 `sslmode` says whether to use TLS, as in libpq; in a `Config` it is `tls`, a `net.TlsMode`:
