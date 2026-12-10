@@ -625,9 +625,23 @@ static uni_String uni_str_replace(uni_str a, uni_str from, uni_str to) {
     return s;
 }
 
+/* `n` copies of `a`: the whole length reserved once, `a` copied in, then what is there copied
+ * after itself until it is long enough, so a long repeat is a few dozen `memcpy`s rather than
+ * one for each copy. */
 static uni_String uni_str_repeat(uni_str a, int64_t n) {
     uni_String s = {0};
-    for (int64_t i = 0; i < n; i++) uni_string_push(&s, a);
+    if (n <= 0 || a.len == 0) return s;
+    int64_t total;
+    if (__builtin_mul_overflow(a.len, n, &total)) uni_oom();
+    uni_string_reserve(&s, total);
+    memcpy(s.ptr, a.ptr, (size_t)a.len);
+    int64_t have = a.len;
+    while (have < total) {
+        int64_t more = have < total - have ? have : total - have;
+        memcpy(s.ptr + have, s.ptr, (size_t)more);
+        have += more;
+    }
+    s.len = total;
     return s;
 }
 

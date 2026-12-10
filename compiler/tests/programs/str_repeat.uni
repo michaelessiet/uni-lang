@@ -1,0 +1,21 @@
+// `repeat`: no copies, one, many, of empty and multi-byte text, and a long one, which is
+// filled by doubling rather than copy by copy.
+
+fn main() {
+    print("ab".repeat(0))
+    print("ab".repeat(-2).len)
+    print("".repeat(5).len)
+    print("ab".repeat(1))
+    print("abc".repeat(5))
+    print("é".repeat(3))
+    const big = "xyz".repeat(1000001)
+    print(big.len)
+    print(big[2999997..big.len])
+    var count = 0
+    for i in 0..big.len / 3 {
+        if big[i * 3..i * 3 + 3] == "xyz" {
+            count += 1
+        }
+    }
+    print(count)
+}

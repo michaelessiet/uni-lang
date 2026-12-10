@@ -102,6 +102,7 @@ usual ones; `unknown`, `pc` and `apple` may be left out.
 | `x86_64-linux-gnu`, `aarch64-linux-gnu`, `riscv64-linux-gnu` | Linux with glibc |
 | `x86_64-linux-musl`, `aarch64-linux-musl` | Linux, static, with musl (`--static` is implied) |
 | `x86_64-apple-darwin`, `aarch64-apple-darwin` | macOS |
+| `aarch64-linux-android`, `x86_64-linux-android`, or `android` for the first | Android 10 and later; an API level after `android` asks for a later one (`aarch64-linux-android31`) |
 
 The C compiler is found in this order:
 
@@ -132,10 +133,37 @@ uni build --release --target aarch64-linux-gnu app.uni
 qemu-aarch64 -L /usr/aarch64-linux-gnu ./app
 ```
 
-**What is supported.** The runtime is written for POSIX systems and has code for Linux and
-macOS only, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`), 32-bit
-processors, Android, iOS and the BSDs are refused with a message saying so, rather than
-with errors from the C compiler. On Windows, build for Linux and run the program under WSL.
+### Android
+
+`uni build --target android app.uni` builds a command-line program for Android phones and
+tablets (aarch64) with the Android NDK's clang; `x86_64-linux-android` is for the emulator
+and Chromebooks. The NDK is found as Android's own tools find it: `ANDROID_NDK_HOME`,
+`ANDROID_NDK_ROOT` or `ANDROID_NDK`, else the newest NDK of the Android SDK (`ANDROID_HOME`,
+`ANDROID_SDK_ROOT`, or Android Studio's `~/Library/Android/sdk` and `~/Android/Sdk`). Android
+Studio installs one from its SDK Manager (SDK Tools, NDK); it can also be downloaded from
+developer.android.com/ndk.
+
+The oldest Android is 10 (API level 29), the first that requires Vulkan 1.1 of 64-bit
+devices, which apps' windows will draw with. The program is the same as on Linux, with
+`@target(android)` and `os.TARGET == "android"` for what differs. It can be tried on a phone
+with `adb`:
+
+```
+uni build --release --target android app.uni
+adb push app /data/local/tmp/ && adb shell /data/local/tmp/app
+```
+
+A `--static` build runs on Linux too, natively for x86_64 and under `qemu-aarch64` for
+aarch64, which is how the tests run it. Give qemu a phone's processor, `qemu-aarch64 -cpu
+cortex-a76 ./app`: with its default, which has every newer instruction, Android's C library
+chooses ones qemu emulates slowly. Apps, with a window, an icon and an APK, come next
+(docs/proposals/platforms.md). Android does not let programs load its own OpenSSL and SQLite,
+so TLS (`net`, `http` over https) and `sqlite` do not work there yet; zlib does.
+
+**What is supported.** The runtime is written for POSIX systems and has code for Linux,
+macOS and Android, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`), 32-bit
+processors, iOS and the BSDs are refused with a message saying so, rather than with errors
+from the C compiler. On Windows, build for Linux and run the program under WSL.
 
 | Target | Checked |
 |---|---|
@@ -143,6 +171,7 @@ with errors from the C compiler. On Windows, build for Linux and run the program
 | Linux aarch64 (glibc) | Built with `aarch64-linux-gnu-gcc` and run under qemu in the tests, where installed |
 | Linux riscv64, aarch64 musl | Should work with zig or a cross gcc; not run in the tests |
 | macOS x86_64 and aarch64 | Built natively in CI; cross builds from Linux need zig or a macOS SDK as `UNI_SYSROOT`, and are not tested |
+| Android aarch64 and x86_64 | Built with the NDK in CI; static builds run on Linux in the tests (aarch64 under qemu). The examples and regression programs give the same output as on Linux, apart from TLS, SQLite and zlib, which a static build cannot load |
 
 `--sanitize` cannot be combined with `--target`; `uni run` and `uni test` do not take
 `--target`, since what they build runs on this machine.

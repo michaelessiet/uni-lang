@@ -22,7 +22,8 @@ macOS, iOS and Android, and replaces its non-goal of Windows and desktop Linux.
 | Linux x86_64, aarch64, riscv64 | Built and run in CI (`docs/guide/building.md`) |
 | macOS x86_64, aarch64 | Built and run in CI; `ui` windows with AppKit and Metal; `uni build --app` makes a `.app` (#30) |
 | Windows | Refused by `toolchain::parse_target`: the runtime has no Windows code |
-| iOS, Android | Refused by `toolchain::parse_target` |
+| Android aarch64, x86_64 | Command-line programs built with the NDK (`--target android`, Android 10 and later); static builds run on Linux in CI, aarch64 under qemu. No apps yet |
+| iOS | Refused by `toolchain::parse_target` |
 | `ui` | macOS, and a headless Linux renderer (Vulkan on lavapipe) for tests. The macOS layer is `ui/host.macos.uni`, taken only when building for macOS; every other system takes `ui/host.uni`, which paints headless |
 | Native code | `[native.target.OS]` in `uni.toml` for `linux`, `macos`, `android`, `ios` |
 
@@ -153,7 +154,7 @@ same targets.
 | Platform | Work |
 |---|---|
 | Linux, macOS | None: the runtime is written for them |
-| Android | Small: Linux with bionic. `pthread_cancel` is missing and some `getaddrinfo` behaviour differs. Output goes to `logcat` |
+| Android | Small, as expected (done for command-line programs): the runtime compiled for bionic unchanged except for starting processes, which forks and execs itself, since Android's `posix_spawn` reports a missing program as exit status 127. Android lets programs load its zlib but not its OpenSSL or SQLite, so apps will bring their own. An app's output goes to `logcat` |
 | iOS | No processes and no libraries loaded at run time: OpenSSL, zlib and SQLite are linked (zlib and SQLite from the SDK) |
 | Windows | Large: threads, an event loop on IOCP in place of epoll and kqueue, `CreateProcessW` with job objects in place of process groups, UTF-16 file APIs and `\` paths, console control events in place of signals, `LoadLibraryW`, ConPTY for terminals |
 
@@ -268,6 +269,9 @@ looks the same everywhere and in the golden tests.
    `ui` layer chosen when compiling (done: `ui/host.macos.uni` and `ui/host.uni`), the `assets` folder with `std assets` (done), icon resizing in the packager (done). After this,
    adding a platform touches no program.
 3. **Android**: its renderer is the headless one, so it is the cheapest second platform.
+   Command-line programs with the NDK first (done); then `uni build --app` for an APK, with its
+   manifest, icons at the five densities, signing and assets inside it; then the `ui` host, a
+   window and touch drawn with Vulkan.
 4. **iOS**: the Metal and CoreText code of macOS, with UIKit.
 5. **Linux desktop**: Wayland, then X11.
 6. **Windows**: the runtime port, command-line programs first, then COM and the `ui` layer.

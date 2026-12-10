@@ -1,5 +1,6 @@
 //! Which C compiler builds a program when the usual one will not do: with sanitizers
-//! (`--sanitize`), as a static executable (`--static`), or for another machine (`--target`).
+//! (`--sanitize`), as a static executable (`--static`), or for another machine (`--target`),
+//! Android among them, with the Android NDK's clang.
 //!
 //! Each choice is tried once with a small C program before the real build, so a missing
 //! library or cross compiler is reported by name rather than as a failed C compile. A choice
@@ -22,7 +23,7 @@ pub struct Cc {
     /// Arguments that come before every other: `cc -target aarch64-linux-gnu` for zig,
     /// `--target=... --sysroot=...` for clang.
     pub args: Vec<String>,
-    /// The operating system the executable runs on: `linux` or `macos`.
+    /// The operating system the executable runs on: `linux`, `macos` or `android`.
     pub os: &'static str,
     /// The target triple, when the executable is for another machine.
     pub target: Option<String>,
@@ -87,28 +88,42 @@ pub struct Target {
     /// `x86_64`, `aarch64` or `riscv64`.
     pub arch: String,
     pub os: &'static str,
-    /// `gnu` or `musl` on Linux; empty on macOS.
+    /// `gnu` or `musl` on Linux; empty on macOS and Android.
     pub abi: String,
+    /// For Android, the oldest version the program runs on, as an API level.
+    pub api: u32,
 }
+
+/// The oldest Android a program runs on unless its triple says (`aarch64-linux-android31`):
+/// Android 10, API level 29, the first that requires Vulkan 1.1 of 64-bit devices, which the
+/// `ui` renderer draws with (docs/proposals/platforms.md, section 2).
+pub const ANDROID_API: u32 = 29;
 
 impl Target {
     /// Whether this is the machine `uni` runs on, so the usual C compiler builds for it.
     fn is_host(&self) -> bool {
         let host_abi = if cfg!(target_os = "linux") { if cfg!(target_env = "musl") { "musl" } else { "gnu" } } else { "" };
-        self.arch == std::env::consts::ARCH && self.os == host_os() && self.abi == host_abi
+        self.os != "android" && self.arch == std::env::consts::ARCH && self.os == host_os() && self.abi == host_abi
     }
 
     /// The triple as zig names it: `aarch64-linux-gnu`, `x86_64-macos`.
     fn zig(&self) -> String {
         match self.os {
+            "android" => format!("{}-linux-android", self.arch),
             "macos" => format!("{}-macos", self.arch),
             _ => format!("{}-linux-{}", self.arch, self.abi),
         }
     }
 }
 
+/// Short names for targets: `android` is a phone's or tablet's processor, `aarch64`.
+const SHORT_NAMES: &[(&str, &str)] = &[("android", "aarch64-linux-android")];
+
 pub fn parse_target(triple: &str) -> Result<Target, String> {
     let lower = triple.to_ascii_lowercase();
+    if let Some((_, full)) = SHORT_NAMES.iter().find(|(short, _)| *short == lower) {
+        return parse_target(full);
+    }
     let parts: Vec<&str> = lower.split('-').collect();
     if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
         return Err(format!("`{}` is not a target triple; write one such as aarch64-linux-gnu, x86_64-linux-musl or aarch64-apple-darwin", triple));
@@ -128,8 +143,19 @@ pub fn parse_target(triple: &str) -> Result<Target, String> {
             return Err(format!("Uni does not build for `{}` machines; it builds for x86_64, aarch64 and riscv64 (64-bit) ones", other));
         }
     };
+    let mut api = 0;
     let (os, abi) = if has("android") {
-        return Err(format!("Uni cannot build for Android (`{}`) yet", triple));
+        // The API level is the number after `android`, if any.
+        let last = parts.last().copied().unwrap_or("");
+        let digits = last.strip_prefix("androideabi").or_else(|| last.strip_prefix("android")).unwrap_or("");
+        api = if digits.is_empty() { ANDROID_API } else { digits.parse().map_err(|_| format!("`{}` is not a target triple; an Android one ends in `android` and an API level, as in aarch64-linux-android{}", triple, ANDROID_API))? };
+        if api < ANDROID_API {
+            return Err(format!("Uni builds for Android {} (API level {}) and later; `{}` asks for API level {}", android_version(ANDROID_API), ANDROID_API, triple, api));
+        }
+        if arch == "riscv64" {
+            return Err(format!("Uni does not build for `{}`: Android runs on aarch64 and x86_64 (64-bit) here", triple));
+        }
+        ("android", "")
     } else if has("linux") {
         let abi = parts.last().copied().filter(|a| a.starts_with("musl") || a.starts_with("gnu")).map(|a| if a.starts_with("musl") { "musl" } else { "gnu" }).unwrap_or("gnu");
         ("linux", abi)
@@ -142,9 +168,75 @@ pub fn parse_target(triple: &str) -> Result<Target, String> {
         }
         ("macos", "")
     } else {
-        return Err(format!("Uni does not build for `{}`: its runtime supports Linux and macOS, so the triple must name one (as in aarch64-linux-gnu or aarch64-apple-darwin)", triple));
+        return Err(format!("Uni does not build for `{}`: its runtime supports Linux, macOS and Android, so the triple must name one (as in aarch64-linux-gnu, aarch64-apple-darwin or aarch64-linux-android)", triple));
     };
-    Ok(Target { triple: triple.to_string(), arch: arch.into(), os, abi: abi.into() })
+    let triple = if os == "android" { format!("{}-linux-android{}", arch, api) } else { triple.to_string() };
+    Ok(Target { triple, arch: arch.into(), os, abi: abi.into(), api })
+}
+
+/// The Android version of an API level, for messages.
+fn android_version(api: u32) -> &'static str {
+    match api {
+        29 => "10",
+        30 => "11",
+        31 => "12",
+        32 => "12L",
+        33 => "13",
+        34 => "14",
+        35 => "15",
+        _ => "16",
+    }
+}
+
+/// Where the Android NDK is: `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT` or `ANDROID_NDK`, else the
+/// newest NDK of the Android SDK (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, or Android Studio's own
+/// folder), as Android's tools look for it. GitHub's runners set `ANDROID_NDK_HOME`.
+pub fn android_ndk(env: impl Fn(&str) -> Option<String>, home: Option<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    use std::path::PathBuf;
+    for var in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK", "ANDROID_NDK_LATEST_HOME"] {
+        if let Some(dir) = env(var).filter(|d| !d.is_empty()) {
+            let dir = PathBuf::from(dir);
+            if dir.join("toolchains").join("llvm").is_dir() {
+                return Ok(dir);
+            }
+            return Err(format!("{} is {}, which is not an Android NDK (it has no toolchains/llvm)", var, dir.display()));
+        }
+    }
+    let mut sdks: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(|v| env(v)).filter(|d| !d.is_empty()).map(PathBuf::from).collect();
+    if let Some(h) = &home {
+        sdks.push(h.join("Library/Android/sdk"));
+        sdks.push(h.join("Android/Sdk"));
+    }
+    for sdk in sdks {
+        let Ok(rd) = std::fs::read_dir(sdk.join("ndk")) else { continue };
+        let mut found: Vec<(Vec<u32>, PathBuf)> = rd
+            .flatten()
+            .filter(|e| e.path().join("toolchains").join("llvm").is_dir())
+            .map(|e| (e.file_name().to_string_lossy().split('.').map(|p| p.parse().unwrap_or(0)).collect(), e.path()))
+            .collect();
+        found.sort();
+        if let Some((_, dir)) = found.pop() {
+            return Ok(dir);
+        }
+    }
+    Err("no Android NDK was found: install it with Android Studio's SDK Manager (SDK Tools, NDK), or download it from developer.android.com/ndk and set ANDROID_NDK_HOME to its folder".into())
+}
+
+/// The NDK's clang, which builds for every Android processor and API level with `--target`.
+fn ndk_clang(ndk: &Path) -> Result<std::path::PathBuf, String> {
+    let prebuilt = ndk.join("toolchains").join("llvm").join("prebuilt");
+    // The NDK has one build for each system; Apple's runs on both of its processors.
+    let host = match host_os() {
+        "macos" => "darwin-x86_64",
+        "linux" => "linux-x86_64",
+        other => return Err(format!("the Android NDK's tools do not run on {}", other)),
+    };
+    let clang = prebuilt.join(host).join("bin").join("clang");
+    if clang.is_file() {
+        Ok(clang)
+    } else {
+        Err(format!("the Android NDK at {} has no clang for this machine ({} is missing)", ndk.display(), clang.display()))
+    }
 }
 
 /// Chooses the C compiler for `--sanitize`, `--static` and `--target`, checks it can build a
@@ -269,6 +361,13 @@ fn cross_cc(t: &Target) -> Result<Cc, String> {
     let make = |program: &str, args: Vec<String>| Cc { program: program.into(), args, os: t.os, target: Some(t.triple.clone()) };
     if let Ok(cc) = std::env::var("UNI_CC") {
         return Ok(make(&cc, vec![]));
+    }
+    // Android's C library and headers come with its NDK, whose clang takes the API level in
+    // the triple.
+    if t.os == "android" {
+        let ndk = android_ndk(|v| std::env::var(v).ok(), std::env::var_os("HOME").map(std::path::PathBuf::from))?;
+        let clang = ndk_clang(&ndk)?;
+        return Ok(make(&clang.to_string_lossy(), vec![format!("--target={}", t.triple)]));
     }
     if cache::find_in_path("zig").is_some() {
         return Ok(make("zig", vec!["cc".into(), "-target".into(), t.zig()]));
@@ -404,4 +503,46 @@ pub fn dlopen_needs(modules: &[String]) -> Vec<&'static str> {
         out.push("SQLite (libsqlite3)");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_targets() {
+        let t = parse_target("aarch64-linux-android").unwrap();
+        assert_eq!((t.triple.as_str(), t.arch.as_str(), t.os, t.api), ("aarch64-linux-android29", "aarch64", "android", 29));
+        assert_eq!(parse_target("android").unwrap().triple, "aarch64-linux-android29");
+        assert_eq!(parse_target("x86_64-linux-android30").unwrap().triple, "x86_64-linux-android30");
+        assert_eq!(parse_target("aarch64-unknown-linux-android33").unwrap().api, 33);
+        assert!(parse_target("aarch64-linux-android28").unwrap_err().contains("Android 10 (API level 29) and later"));
+        assert!(parse_target("riscv64-linux-android").unwrap_err().contains("Android runs on aarch64 and x86_64"));
+        assert!(parse_target("aarch64-linux-androidx").unwrap_err().contains("ends in `android` and an API level"));
+        assert!(!parse_target("x86_64-linux-android").unwrap().is_host());
+    }
+
+    #[test]
+    fn finding_the_ndk() {
+        let dir = std::env::temp_dir().join(format!("uni-ndk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for v in ["27.2.12479018", "29.0.14206865", "9.1.0"] {
+            std::fs::create_dir_all(dir.join("sdk/ndk").join(v).join("toolchains/llvm")).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("sdk/ndk/30.0.1")).unwrap();
+        let env = |pairs: Vec<(&'static str, String)>| move |k: &str| pairs.iter().find(|p| p.0 == k).map(|p| p.1.clone());
+        let path = |p: &str| dir.join(p).to_string_lossy().to_string();
+        // The newest of the SDK's, by version, not by name; one without its tools is skipped.
+        assert_eq!(android_ndk(env(vec![("ANDROID_HOME", path("sdk"))]), None).unwrap(), dir.join("sdk/ndk/29.0.14206865"));
+        // Android Studio's folder, from the home folder.
+        std::fs::create_dir_all(dir.join("home/Android")).unwrap();
+        std::fs::rename(dir.join("sdk"), dir.join("home/Android/Sdk")).unwrap();
+        assert_eq!(android_ndk(env(vec![]), Some(dir.join("home"))).unwrap(), dir.join("home/Android/Sdk/ndk/29.0.14206865"));
+        // ANDROID_NDK_HOME wins, and must be an NDK.
+        let older = env(vec![("ANDROID_NDK_HOME", path("home/Android/Sdk/ndk/27.2.12479018"))]);
+        assert_eq!(android_ndk(older, Some(dir.join("home"))).unwrap(), dir.join("home/Android/Sdk/ndk/27.2.12479018"));
+        assert!(android_ndk(env(vec![("ANDROID_NDK_HOME", "/nonexistent".into())]), None).unwrap_err().contains("is not an Android NDK"));
+        assert!(android_ndk(env(vec![]), None).unwrap_err().contains("no Android NDK was found"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
