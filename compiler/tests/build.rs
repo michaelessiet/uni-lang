@@ -774,14 +774,16 @@ fn android_app_on_a_device() {
         assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
         text(&out.stdout)
     };
-    adb(&["logcat", "-c"]);
     adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    // The device's log from now on: what was in it before is left alone, and is not read.
+    // `adb shell` gives the device's shell one line, which splits it again: the format is quoted.
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
     adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
     let want = ["arg: --greet", "arg: two words", "hello from an asset", "done"];
     let started = std::time::Instant::now();
     let mut log = String::new();
     while started.elapsed() < std::time::Duration::from_secs(60) {
-        log = adb(&["logcat", "-d", "-v", "raw", "-s", "Notes:*"]);
+        log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
         if log.contains("done") {
             break;
         }
