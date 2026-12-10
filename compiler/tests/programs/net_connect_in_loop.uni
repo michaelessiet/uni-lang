@@ -1,0 +1,38 @@
+// Connecting waits in the event loop, not on a worker thread: many connects to a host that
+// never answers leave `spawn` free, stop at their time limit, and stop at once when cancelled.
+// Each connect used to take a worker thread for as long as it waited (minutes without a
+// limit), so a `spawn` after them waited too.
+import c "net_blackhole.h"
+import net
+import time
+
+async fn dial(port: i64, ms: i64): String {
+    match await net.connect("127.0.0.1", port, timeout_ms: ms) {
+        Ok(_) => return "connected",
+        Err(e) => return if net.is_timeout(e) { "timed out" } else { e.message },
+    }
+}
+
+async fn main() {
+    var port = 0
+    unsafe { port = c.blackhole_port() }
+    var dials: List<Task<String>> = []
+    for n in 0..64 {
+        dials.push(dial(port, 1500))
+    }
+    await time.sleep(50)
+    select {
+        const two = await spawn(() => 1 + 1) => print("a worker thread was free: {two}")
+        await time.sleep(1000) => print("no worker thread was free for 1000 ms")
+    }
+    var timed_out = 0
+    while const d = dials.pop() {
+        if await d == "timed out" { timed_out += 1 }
+    }
+    print("connects that timed out: {timed_out}")
+    // No limit: it waits until cancelled, and the program does not wait for it.
+    const forever = dial(port, 0)
+    await time.sleep(20)
+    forever.cancel()
+    print(await net.connect("127.0.0.1", 70000))
+}

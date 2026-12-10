@@ -579,6 +579,7 @@ UNI_GLOBAL struct uni_ssl_api {
     int (*SSL_write)(void *, const void *, int);
     int (*SSL_get_error)(const void *, int);
     int (*SSL_shutdown)(void *);
+    int (*SSL_get_fd)(const void *);
     long (*SSL_get_verify_result)(const void *);
     const char *(*X509_verify_cert_error_string)(long);
     unsigned long (*ERR_get_error)(void);
@@ -638,6 +639,7 @@ static void uni_ssl_load_once(void) {
     UNI_SSL_SYM(h, SSL_write);
     UNI_SSL_SYM(h, SSL_get_error);
     UNI_SSL_SYM(h, SSL_shutdown);
+    UNI_SSL_SYM(h, SSL_get_fd);
     UNI_SSL_SYM(h, SSL_get_verify_result);
     UNI_SSL_SYM(c, X509_VERIFY_PARAM_set1_ip_asc);
     UNI_SSL_SYM(c, X509_verify_cert_error_string);
@@ -792,6 +794,9 @@ struct uni_netop {
     bool pipe;         /* a pipe to a child process, not a socket */
     bool unchecked;    /* TLS that takes any certificate, so its check result means nothing */
     int64_t pid;       /* the child process waited for */
+    struct uni_lookup *lookup;     /* connecting: the name lookup it waits for */
+    struct addrinfo *addrs, *addr_at; /* connecting: the addresses, and the one being tried */
+    int code;          /* connecting: why the last address failed */
 };
 
 static int uni_netop_done(uni_netop *op, bool ok) {
@@ -979,6 +984,16 @@ static void uni_netop_expire(uni_io *io) {
     uni_netop_fail(op, op->pipe ? (op->kind == UNI_OP_READ ? "read from the process" : "write to the process") : uni_netop_what(op->kind), "timed out");
 }
 
+/* Its descriptor was closed while it waited (`uni_sys_close`): the operation fails. */
+static void uni_netop_closed(uni_io *io, const char *why) {
+    uni_netop *op = (uni_netop *)io;
+    if (op->ssl && (op->kind == UNI_OP_TLS_CONNECT || op->kind == UNI_OP_TLS_ACCEPT)) {
+        uni_ssl.SSL_free(op->ssl);
+        op->ssl = NULL;
+    }
+    uni_netop_fail(op, op->pipe ? (op->kind == UNI_OP_READ ? "read from the process" : "write to the process") : uni_netop_what(op->kind), why);
+}
+
 /* `timeout_ms` of 0 or less means no limit. */
 static void uni_netop_init(uni_netop *op, int kind, int64_t fd, int64_t tls, int64_t timeout_ms) {
     op->kind = kind;
@@ -986,7 +1001,8 @@ static void uni_netop_init(uni_netop *op, int kind, int64_t fd, int64_t tls, int
     op->io.attempt = uni_netop_attempt;
     op->io.cleanup = uni_netop_cleanup;
     op->io.expire = uni_netop_expire;
-    op->io.deadline = timeout_ms > 0 ? uni_now_ms() + timeout_ms : 0;
+    op->io.fail = uni_netop_closed;
+    op->io.deadline = timeout_ms > 0 ? uni_deadline_after(uni_now_ms(), timeout_ms) : 0;
     op->ssl = (void *)(intptr_t)tls;
 }
 
@@ -995,8 +1011,13 @@ static void uni_netop_read(uni_netop *op, int64_t fd, int64_t tls, int64_t max, 
     op->max = max > 0 ? max : 65536;
 }
 
+/* Writes from async code take turns on their descriptor (`uni_io_start`): a second write starts
+ * only when the one before it has sent everything, so messages from two tasks never mix, and a
+ * TLS write is always retried, as OpenSSL requires, before another begins. */
 static void uni_netop_write(uni_netop *op, int64_t fd, int64_t tls, uni_str data, int64_t timeout_ms) {
     uni_netop_init(op, UNI_OP_WRITE, fd, tls, timeout_ms);
+    op->io.takes_turns = true;
+    op->io.events = POLLOUT;
     uni_string_push(&op->data, data);
 }
 
@@ -1236,30 +1257,264 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
     return true;
 }
 
-/* Connecting from async code: name lookup may wait, so it runs on a worker thread. */
-static void uni_netop_connect_run(uni_task *t) {
-    uni_netop *op = (uni_netop *)t;
+/* ---------- connecting from async code ---------- */
+
+/* A name lookup. `getaddrinfo` may wait for seconds on a DNS server that does not answer, and
+ * cannot be stopped, so it runs on a thread of the lookup pool: threads of their own, started as
+ * lookups wait for one, at most `UNI_LOOKUP_THREADS` of them, which never hold up `spawn` (nor
+ * it them). The connection waits on the loop for the read end of a pipe, whose write end the
+ * thread closes once the answer is in. A lookup its connection gave up on before it started is
+ * skipped. */
+typedef struct uni_lookup uni_lookup;
+struct uni_lookup {
+    int refs;            /* the connection and the pool; atomic */
+    bool done;           /* atomic: `rc` and `res` are set */
+    bool abandoned;      /* atomic: the connection gave up */
+    char *host;          /* NULL: this computer */
+    char port[16];
+    int rc;
+    struct addrinfo *res;
+    int wfd;
+    uni_lookup *next;
+};
+
+#define UNI_LOOKUP_THREADS 16
+#if defined(__linux__)
+/* Declared by <unistd.h> only with _GNU_SOURCE. */
+extern int pipe2(int fds[2], int flags);
+#endif
+static uni_task *uni_netop_start(uni_netop *op, bool started);
+UNI_GLOBAL pthread_mutex_t uni_lookup_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
+UNI_GLOBAL pthread_cond_t uni_lookup_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
+UNI_GLOBAL uni_lookup *uni_lookup_head, *uni_lookup_tail;
+UNI_GLOBAL int uni_lookup_threads, uni_lookup_idle, uni_lookup_queued;
+
+static void uni_lookup_release(uni_lookup *l) {
+    if (__atomic_sub_fetch(&l->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        if (l->res) freeaddrinfo(l->res);
+        free(l->host);
+        free(l);
+    }
+}
+
+static void *uni_lookup_main(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&uni_lookup_mu);
+    for (;;) {
+        while (!uni_lookup_head) {
+            uni_lookup_idle++;
+            pthread_cond_wait(&uni_lookup_cv, &uni_lookup_mu);
+            uni_lookup_idle--;
+        }
+        uni_lookup *l = uni_lookup_head;
+        uni_lookup_head = l->next;
+        if (!uni_lookup_head) uni_lookup_tail = NULL;
+        uni_lookup_queued--;
+        pthread_mutex_unlock(&uni_lookup_mu);
+        if (!__atomic_load_n(&l->abandoned, __ATOMIC_ACQUIRE)) {
+            struct addrinfo hints = {0};
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            l->rc = getaddrinfo(l->host, l->port, &hints, &l->res);
+        }
+        __atomic_store_n(&l->done, true, __ATOMIC_RELEASE);
+        close(l->wfd);
+        uni_lookup_release(l);
+        pthread_mutex_lock(&uni_lookup_mu);
+    }
+    return NULL;
+}
+
+/* Queues a lookup of `host` (NULL: this computer); the read end of its pipe, or -1. */
+static int uni_lookup_start(uni_netop *op, char *host, const char *port) {
+    int p[2];
+#if defined(__linux__)
+    if (pipe2(p, O_CLOEXEC | O_NONBLOCK) != 0) return -1;
+#else
+    if (pipe(p) != 0) return -1;
+    for (int i = 0; i < 2; i++) {
+        fcntl(p[i], F_SETFD, FD_CLOEXEC);
+        fcntl(p[i], F_SETFL, fcntl(p[i], F_GETFL) | O_NONBLOCK);
+    }
+#endif
+    uni_lookup *l = (uni_lookup *)uni_alloc_zeroed(1, sizeof *l);
+    l->refs = 2;
+    l->host = host;
+    snprintf(l->port, sizeof l->port, "%s", port);
+    l->wfd = p[1];
+    pthread_mutex_lock(&uni_lookup_mu);
+    if (uni_lookup_tail) uni_lookup_tail->next = l;
+    else uni_lookup_head = l;
+    uni_lookup_tail = l;
+    uni_lookup_queued++;
+    if (uni_lookup_queued > uni_lookup_idle && uni_lookup_threads < UNI_LOOKUP_THREADS) {
+        if (uni_thread_start(uni_lookup_main, NULL, UNI_THREAD_STACK)) uni_lookup_threads++;
+    }
+    bool none = uni_lookup_threads == 0;
+    if (none) {
+        uni_lookup_head = uni_lookup_tail = NULL;
+        uni_lookup_queued--;
+    }
+    pthread_cond_signal(&uni_lookup_cv);
+    pthread_mutex_unlock(&uni_lookup_mu);
+    if (none) {
+        close(p[0]);
+        close(p[1]);
+        l->host = NULL;
+        free(l);
+        free(host);
+        return -1;
+    }
+    op->lookup = l;
+    return p[0];
+}
+
+/* What a connection holds while it goes on: its lookup, the socket being tried, its addresses. */
+static void uni_connect_free(uni_netop *op) {
+    if (op->lookup) {
+        __atomic_store_n(&op->lookup->abandoned, true, __ATOMIC_RELEASE);
+        uni_lookup_release(op->lookup);
+        op->lookup = NULL;
+    }
+    if (op->io.fd >= 0) uni_close(op->io.fd);
+    op->io.fd = -1;
+    if (op->addrs) freeaddrinfo(op->addrs);
+    op->addrs = op->addr_at = NULL;
+}
+
+static int uni_connect_fail(uni_netop *op, const char *reason) {
     uni_str host = {(const uint8_t *)op->host, (int64_t)strlen(op->host)};
-    op->ok = uni_sys_tcp_open(host, op->port, false, op->max, &op->ival, &op->err);
-    free(op->host);
-    op->host = NULL;
-    op->finish(op);
+    op->err = uni_net_error("connect to", host, op->port, reason);
+    uni_connect_free(op);
+    return uni_netop_done(op, false);
 }
 
-static void uni_netop_connect_drop(uni_task *t) {
+static int uni_connect_done(uni_netop *op, int fd) {
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    uni_sock_keepalive(fd);
+    op->ival = fd;
+    /* The socket is the result's now; the operation forgets it. */
+    if (op->io.fd == fd) op->io.fd = -1;
+    uni_connect_free(op);
+    return uni_netop_done(op, true);
+}
+
+/* Connecting, on the event loop: waits for the name lookup, then tries each address in turn
+ * with a connect that does not block, watching the socket until it is connected or fails. */
+static int uni_connect_attempt(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    if (op->lookup) {
+        uni_lookup *l = op->lookup;
+        if (!__atomic_load_n(&l->done, __ATOMIC_ACQUIRE)) {
+            io->events = POLLIN;
+            return 0;
+        }
+        int rc = l->rc;
+        op->addrs = op->addr_at = l->res;
+        l->res = NULL;
+        uni_lookup_release(l);
+        op->lookup = NULL;
+        int rfd = io->fd;
+        uni_io_set_fd(io, -1);
+        uni_close(rfd);
+        if (rc != 0) return uni_connect_fail(op, gai_strerror(rc));
+    } else if (io->fd >= 0) {
+        /* The socket can be written to, or has failed: whether it connected. */
+        struct pollfd p = {io->fd, POLLOUT, 0};
+        if (poll(&p, 1, 0) <= 0) {
+            io->events = POLLOUT;
+            return 0;
+        }
+        int code = 0;
+        socklen_t n = sizeof code;
+        if (getsockopt(io->fd, SOL_SOCKET, SO_ERROR, &code, &n) != 0) code = errno;
+        if (code == 0) return uni_connect_done(op, io->fd);
+        op->code = code;
+        int old = io->fd;
+        uni_io_set_fd(io, -1);
+        uni_close(old);
+        op->addr_at = op->addr_at->ai_next;
+    }
+    for (; op->addr_at; op->addr_at = op->addr_at->ai_next) {
+        struct addrinfo *a = op->addr_at;
+        int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd < 0) {
+            /* A family this system lacks (IPv6 turned off) does not hide why an address of
+             * another family failed. */
+            if (!op->code || errno != EAFNOSUPPORT) op->code = errno;
+            continue;
+        }
+        uni_sock_setup(fd);
+        if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) return uni_connect_done(op, fd);
+        if (errno == EINPROGRESS || errno == EINTR) {
+            io->events = POLLOUT;
+            uni_io_set_fd(io, fd);
+            return 0;
+        }
+        op->code = errno;
+        uni_close(fd);
+    }
+    return uni_connect_fail(op, strerror(op->code ? op->code : ECONNREFUSED));
+}
+
+static void uni_connect_expire(uni_io *io) {
+    uni_connect_fail((uni_netop *)io, "timed out");
+}
+
+static void uni_connect_cleanup(uni_io *io) {
+    uni_netop *op = (uni_netop *)io;
+    uni_connect_free(op);
+    uni_netop_cleanup(io);
+}
+
+/* A connection nobody took, because the task waiting for it was cancelled or dropped once it
+ * had connected, is closed. */
+static void uni_connect_taken(uni_task *t) {
+    ((uni_netop *)t)->ival = -1;
+}
+
+static void uni_connect_release(uni_task *t) {
     uni_netop *op = (uni_netop *)t;
-    if (t->cancelled && op->ok) uni_close((int)op->ival);
+    if (op->ok && op->ival >= 0) uni_close((int)op->ival);
 }
 
+/* `sys.connect_async`: an address is used as it is; a name is looked up on a lookup thread. One
+ * deadline covers the lookup and every address tried, and cancelling stops it all at once. */
 static uni_task *uni_netop_connect(uni_netop *op, uni_str host, int64_t port, int64_t timeout_ms) {
-    op->kind = UNI_OP_CONNECT;
-    op->max = timeout_ms;
+    uni_loop_only("a connection");
+    uni_netop_init(op, UNI_OP_CONNECT, -1, 0, timeout_ms);
+    op->io.attempt = uni_connect_attempt;
+    op->io.expire = uni_connect_expire;
+    op->io.cleanup = uni_connect_cleanup;
+    op->io.fail = NULL;
+    op->io.hdr.on_take = uni_connect_taken;
+    op->io.hdr.on_release = uni_connect_release;
     op->host = uni_cpath(host);
     op->port = port;
-    op->io.hdr.run_job = uni_netop_connect_run;
-    op->io.hdr.drop_job = uni_netop_connect_drop;
-    uni_job_submit(&op->io.hdr);
-    return &op->io.hdr;
+    if (port < 0 || port > 65535) {
+        op->err = uni_net_error("connect to", host, port, "the port must be from 0 to 65535");
+        return uni_netop_start(op, false);
+    }
+    char p[16];
+    snprintf(p, sizeof p, "%lld", (long long)port);
+    struct addrinfo hints = {0};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST;
+    int rc = getaddrinfo(host.len ? op->host : NULL, p, &hints, &op->addrs);
+    if (rc == 0) {
+        op->addr_at = op->addrs;
+    } else {
+        op->addrs = NULL;
+        int fd = uni_lookup_start(op, host.len ? uni_cpath(host) : NULL, p);
+        if (fd < 0) {
+            op->err = uni_net_error("connect to", host, port, "cannot start a name lookup");
+            return uni_netop_start(op, false);
+        }
+        op->io.fd = fd;
+    }
+    return uni_io_start(&op->io);
 }
 
 /* Starts an operation from async code, or finishes it at once when it could not start. */
@@ -1282,7 +1537,13 @@ static int64_t uni_sys_local_port(int64_t fd) {
     return -1;
 }
 
+/* Frees a socket, or the TLS session on one (`fd` -1). Operations still waiting on it in the
+ * event loop, which hold its number and not the socket, fail first: a read whose connection was
+ * dropped finishes with an error instead of waiting for ever, or on another socket given the
+ * same number. */
 static void uni_sys_close(int64_t fd, int64_t tls) {
+    int on = fd >= 0 ? (int)fd : tls && uni_ssl.SSL_get_fd ? uni_ssl.SSL_get_fd((void *)(intptr_t)tls) : -1;
+    uni_io_fail_fd(on, "the connection was closed");
     if (tls) {
         UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
         uni_ssl.SSL_free((void *)(intptr_t)tls);
@@ -1292,10 +1553,29 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
 
 /* Ends a connection, or stops a listening socket, for every handle to it: a waiting read or
  * accept wakes up, and the other side sees the end. The descriptor stays open, so it cannot be
- * reused while something still holds it; `uni_sys_close` frees it. */
+ * reused while something still holds it; `uni_sys_close` frees it. `shutdown` does not stop a
+ * listening socket on macOS and the BSDs: there an unconnected socket takes its number instead
+ * (`dup2`), which closes it, and accepts on it fail from then on, as they do on Linux. */
 static void uni_sys_shutdown(int64_t fd, int64_t tls) {
     if (tls) UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
-    if (fd >= 0) shutdown((int)fd, SHUT_RDWR);
+    if (fd < 0) return;
+    int listening = 0;
+    socklen_t n = sizeof listening;
+    if (getsockopt((int)fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &n) == 0 && listening) {
+        int blank = socket(AF_INET, SOCK_STREAM, 0);
+        if (blank >= 0) {
+            uni_fd_closing((int)fd);
+            if (dup2(blank, (int)fd) >= 0) {
+                fcntl((int)fd, F_SETFD, FD_CLOEXEC);
+                fcntl((int)fd, F_SETFL, fcntl((int)fd, F_GETFL) | O_NONBLOCK);
+            }
+            close(blank);
+            /* The accepts waiting on it watched the socket that was closed: they fail now. */
+            uni_io_fail_fd((int)fd, "the listener was closed");
+            return;
+        }
+    }
+    shutdown((int)fd, SHUT_RDWR);
 }
 
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
@@ -1747,9 +2027,72 @@ static bool uni_sys_proc_group_alive(int64_t pid) {
     return kill(-(pid_t)pid, 0) == 0;
 }
 
-/* Waiting from async code. On Linux the loop's `poll()` watches a pidfd; elsewhere, or on a
- * kernel without pidfds, a worker thread waits. */
+/* Waiting from async code. On Linux the loop's `poll()` watches a pidfd. Elsewhere, or on a
+ * kernel without pidfds, a thread of its own waits for each child, one however many waits
+ * there are for it (as `select` with a time limit makes, again and again): it takes the child
+ * when it ends, records how it ended, and closes the write end of a pipe, whose read end each
+ * wait watches through a copy of its own. It never holds up a worker of the `spawn` pool. */
 enum { UNI_OP_WAIT = 100 };
+
+typedef struct uni_childwait uni_childwait;
+struct uni_childwait {
+    int64_t pid;
+    int rfd, wfd;
+    uni_childwait *next;
+};
+
+UNI_GLOBAL pthread_mutex_t uni_childwait_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
+UNI_GLOBAL uni_childwait *uni_childwaits;
+
+static void *uni_childwait_main(void *arg) {
+    uni_childwait *w = (uni_childwait *)arg;
+    int64_t status;
+    int code;
+    uni_proc_reap(w->pid, true, &status, &code);
+    pthread_mutex_lock(&uni_childwait_mu);
+    for (uni_childwait **p = &uni_childwaits; *p; p = &(*p)->next) {
+        if (*p == w) {
+            *p = w->next;
+            break;
+        }
+    }
+    close(w->wfd);
+    close(w->rfd);
+    pthread_mutex_unlock(&uni_childwait_mu);
+    free(w);
+    return NULL;
+}
+
+/* A descriptor that becomes readable once child `pid` has ended, or -1. */
+static int uni_childwait_fd(int64_t pid) {
+    pthread_mutex_lock(&uni_childwait_mu);
+    uni_childwait *w = uni_childwaits;
+    while (w && w->pid != pid) w = w->next;
+    if (!w) {
+        int p[2];
+        if (!uni_pipe_open(p)) {
+            pthread_mutex_unlock(&uni_childwait_mu);
+            return -1;
+        }
+        w = (uni_childwait *)uni_alloc_zeroed(1, sizeof *w);
+        w->pid = pid;
+        w->rfd = p[0];
+        w->wfd = p[1];
+        if (!uni_thread_start(uni_childwait_main, w, (size_t)256 << 10)) {
+            close(p[0]);
+            close(p[1]);
+            free(w);
+            pthread_mutex_unlock(&uni_childwait_mu);
+            return -1;
+        }
+        w->next = uni_childwaits;
+        uni_childwaits = w;
+    }
+    int fd = fcntl(w->rfd, F_DUPFD_CLOEXEC, 3);
+    pthread_mutex_unlock(&uni_childwait_mu);
+    if (fd >= 0) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    return fd;
+}
 
 static int uni_procwait_attempt(uni_io *io) {
     uni_netop *op = (uni_netop *)io;
@@ -1770,13 +2113,8 @@ static void uni_procwait_cleanup(uni_io *io) {
     io->fd = -1;
 }
 
-static void uni_procwait_run(uni_task *t) {
-    uni_netop *op = (uni_netop *)t;
-    op->ok = uni_sys_proc_wait(op->pid, &op->ival, &op->err);
-    op->finish(op);
-}
-
 static uni_task *uni_netop_proc_wait(uni_netop *op, int64_t pid) {
+    uni_loop_only("a wait for a process");
     op->kind = UNI_OP_WAIT;
     op->pid = pid;
     int fd = -1;
@@ -1784,19 +2122,32 @@ static uni_task *uni_netop_proc_wait(uni_netop *op, int64_t pid) {
 #ifndef SYS_pidfd_open
 #define SYS_pidfd_open 434
 #endif
-    /* `UNI_NO_PIDFD` makes Linux wait as macOS does, in a worker thread, for the tests. */
+    /* `UNI_NO_PIDFD` makes Linux wait as macOS does, with a thread, for the tests. */
     if (pid > 0 && !getenv("UNI_NO_PIDFD")) fd = (int)syscall(SYS_pidfd_open, (pid_t)pid, 0);
 #endif
-    if (fd >= 0) {
-        uni_netop_init(op, UNI_OP_WAIT, fd, 0, 0);
-        op->pid = pid;
-        op->io.attempt = uni_procwait_attempt;
-        op->io.cleanup = uni_procwait_cleanup;
-        return uni_io_start(&op->io);
+    /* A child that has already ended, or been waited for, needs no thread. */
+    int code = 0;
+    int r = fd < 0 ? uni_proc_reap(pid, false, &op->ival, &code) : 0;
+    if (r == 0 && fd < 0) {
+        fd = uni_childwait_fd(pid);
+        if (fd < 0) {
+            r = -1;
+            code = errno ? errno : EAGAIN;
+        }
     }
-    op->io.hdr.run_job = uni_procwait_run;
-    uni_job_submit(&op->io.hdr);
-    return &op->io.hdr;
+    if (r != 0) {
+        if (r < 0) op->err = uni_proc_error("wait for", pid, code);
+        op->io.slot = -1;
+        uni_netop_done(op, r > 0);
+        uni_task_finish(&op->io.hdr);
+        return &op->io.hdr;
+    }
+    uni_netop_init(op, UNI_OP_WAIT, fd, 0, 0);
+    op->pid = pid;
+    op->io.attempt = uni_procwait_attempt;
+    op->io.cleanup = uni_procwait_cleanup;
+    op->io.fail = NULL;
+    return uni_io_start(&op->io);
 }
 
 /* What a child writes to its standard output and error, read together until both end while

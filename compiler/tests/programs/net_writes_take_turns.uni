@@ -1,0 +1,48 @@
+// Tasks writing to one connection take turns: each write goes out whole, in the order the
+// writes started, and none is mixed into another. Two large writes used to interleave on the
+// wire whenever the socket's buffer filled part-way through the first.
+import net
+import time
+
+async fn put(conn: net.Conn, letter: str, n: i64): bool {
+    return (await conn.write(letter.repeat(n))).is_ok()
+}
+
+// The runs of equal bytes, each as its byte and length: "97x5 98x2" for "aaaaabb".
+fn runs(data: [u8]): String {
+    var out: List<String> = []
+    var i = 0
+    while i < data.len {
+        var j = i
+        while j < data.len && data[j] == data[i] { j += 1 }
+        out.push("{data[i]}x{j - i}")
+        i = j
+    }
+    return out.join(" ")
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const client = await net.connect("127.0.0.1", l.port)?
+    const server = await l.accept()?
+    const n = 4000000
+    const a = put(server.copy(), "a", n)
+    const b = put(server.copy(), "b", n)
+    const c = put(server.copy(), "c", 10)
+    await time.sleep(20)
+    var got: List<u8> = []
+    while got.len < 2 * n + 10 {
+        const part = await client.read()?
+        if part.len == 0 { break }
+        got.extend(part)
+    }
+    print("written: {await a} {await b} {await c}")
+    print(runs(got))
+    // Writes waiting their turn end when the connection does: nobody reads, so the first
+    // waits, and `close` fails it and the one behind it.
+    const d = put(server.copy(), "d", 64 * n)
+    const e = put(server.copy(), "e", 10)
+    await time.sleep(20)
+    server.copy().close()
+    print("after close: {await d} {await e}")
+}

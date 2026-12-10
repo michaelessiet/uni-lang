@@ -2,7 +2,6 @@
 //! event loop without blocking other tasks: `await conn.read()`. Each has a `_blocking` version
 //! for code that is not async, such as a plain `main` or a worker thread.
 import sys
-import time
 
 /// A connected socket, with its TLS session if it has one. Copies of a `Conn` share one, which
 /// is freed when the last of them is dropped.
@@ -218,50 +217,17 @@ fn tls_on(own c: Conn, tls: i64): Conn {
     return Conn { sock: shared Socket { fd: fd, tls: tls, under: Some(c.sock) }, timeout_ms: ms }
 }
 
-/// Connects to `host` (a name or an address) on `port`. Looking up the name runs on a worker
-/// thread, so other tasks go on meanwhile. `timeout_ms` above 0 limits the whole of it, the
-/// name lookup and every address tried included.
-pub async fn connect(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
-    if timeout_ms <= 0 {
-        return conn(await sys.connect_async(host, port, 0)?)
-    }
-    // The lookup runs on a worker thread that cannot be stopped, so the wait for it is raced
-    // against a timer; a connection that arrives after the timer is closed.
-    const done = Channel<Result<i64>>.new()
-    const work = forward(sys.connect_async(host, port, timeout_ms), done)
-    const timer = ring(timeout_ms, done)
-    const first = await done.receive()
-    work.cancel()
-    timer.cancel()
-    // Both may have finished before this task ran again: a connection that lost is closed.
-    match done.try_receive() {
-        Some(Ok(fd)) => {
-            if fd >= 0 {
-                conn(fd).close()
-            }
-        }
-        _ => {}
-    }
-    return match first {
-        Some(Ok(fd)) => if fd >= 0 { Ok(conn(fd)) } else { error("cannot connect to {host}:{port}: timed out") },
-        Some(Err(e)) => Err(e.copy()),
-        None => error("cannot connect to {host}:{port}: timed out"),
-    }
-}
-
-async fn forward(own t: Task<Result<i64>>, to: Channel<Result<i64>>) {
-    to.send(await t)
-}
-
-/// After `ms`, -1 in place of a descriptor.
-async fn ring(ms: i64, to: Channel<Result<i64>>) {
-    await time.sleep(ms)
-    to.send(Ok(-1))
+/// Connects to `host` (a name or an address) on `port`. Looking up a name runs on a thread of
+/// its own, and the connection waits in the event loop, so other tasks go on meanwhile.
+/// `timeout_ms` limits the whole of it, the name lookup and every address tried included: 30
+/// seconds unless given, and 0 for no limit. Cancelling the task stops it at once.
+pub async fn connect(host: str, port: i64, timeout_ms: i64 = 30000): Result<Conn> {
+    return conn(await sys.connect_async(host, port, timeout_ms)?)
 }
 
 /// Connects and starts TLS, checking that the server's certificate is valid for `host`. The
-/// connection and the handshake may each take `timeout_ms`.
-pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
+/// connection and the handshake may each take `timeout_ms` (0 for no limit).
+pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 30000): Result<Conn> {
     const c = await connect(host, port, timeout_ms)?
     const tls = await sys.tls_connect_async(c.sock.fd, host, timeout_ms)?
     return tls_on(c, tls)
@@ -312,13 +278,13 @@ pub fn start_tls_blocking(own conn: Conn, host: str, verify: bool = true, any_ho
 /// conn.close()
 /// ```
 @blocking
-pub fn connect_blocking(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
+pub fn connect_blocking(host: str, port: i64, timeout_ms: i64 = 30000): Result<Conn> {
     return conn(sys.tcp_connect(host, port, timeout_ms)?)
 }
 
 /// `connect_tls` for code that is not async.
 @blocking
-pub fn connect_tls_blocking(host: str, port: i64, timeout_ms: i64 = 0): Result<Conn> {
+pub fn connect_tls_blocking(host: str, port: i64, timeout_ms: i64 = 30000): Result<Conn> {
     const c = conn(sys.tcp_connect(host, port, timeout_ms)?)
     const tls = sys.tls_connect(c.sock.fd, host, timeout_ms)?
     return tls_on(c, tls)

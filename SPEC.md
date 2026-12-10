@@ -3326,10 +3326,12 @@ meanwhile, which keep their places for the next loop if they are not done. It is
 **Network I/O.** Sockets never block the event loop: `net` and `http`
 operations in async code are tasks that wait in the event loop along with
 timers (in `epoll` on Linux, `poll()` elsewhere), and many connections proceed
-at once on the one thread. Looking up a host name runs on a worker thread.
-Pipes to child processes wait in the same loop, and so does waiting for a child
-to end on Linux; elsewhere a worker
-thread waits. Each operation has a `_blocking` version for
+at once on the one thread. Looking up a host name runs on a small pool of
+threads of its own; connecting waits in the loop. Pipes to child processes wait
+in the same loop, and so does waiting for a child to end on Linux; elsewhere a
+thread of its own waits for each child. None of these takes a worker thread
+from `spawn`. Writes to one connection from several tasks take turns, each sent
+whole before the next begins. Each operation has a `_blocking` version for
 code that is not async. <!--§21/network-->
 
 **Threads.** A spawned closure takes no parameters, owns what it captures, and

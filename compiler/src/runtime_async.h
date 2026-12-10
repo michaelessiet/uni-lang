@@ -684,14 +684,19 @@ struct uni_io {
     uni_task hdr;
     int fd;
     short events;
+    bool takes_turns;              /* writes: one at a time on a descriptor, first come first served */
+    bool waits_turn;               /* queued behind another write on its descriptor, not yet watched */
     int (*attempt)(uni_io *);
     void (*cleanup)(uni_io *);     /* frees what a cancelled operation holds */
     void (*expire)(uni_io *);      /* finishes it with a timeout error */
+    void (*fail)(uni_io *, const char *why); /* finishes it with an error: its descriptor was closed */
     int64_t deadline;              /* on the monotonic clock in milliseconds; 0 for none */
     int64_t slot;                  /* index in `uni_io_waiting`, or -1 */
     int64_t dl_at;                 /* index in `uni_io_deadlines`, or -1 */
     uni_io *fd_next;               /* the other operations waiting on the same descriptor */
     int watched_fd;                /* the descriptor it waits on in `uni_fdws`, or -1; `fd` may change */
+    int turn_fd;                   /* the descriptor whose turns it takes, or -1 */
+    uni_io *turn_next;             /* the writes queued after it on that descriptor */
 };
 
 UNI_GLOBAL uni_io **uni_io_waiting;
@@ -738,19 +743,42 @@ static void uni_io_dl_remove(uni_io *io) {
     else uni_io_dl_down(i);
 }
 
+/* What the loop knows of each descriptor it waits on, by number: the operations waiting on it,
+ * the writes queued for their turn on it, and, with epoll, the events it is registered for.
+ * Only the loop's thread changes it; the table grows under `uni_fdws_mu`, which another thread
+ * that closes a descriptor takes to forget its registration (`uni_fd_closing`). */
+typedef struct {
+    uni_io *head;      /* operations waiting on the descriptor */
+    uni_io *turn_head; /* writes taking turns on it: the first is the one going on */
+    uni_io *turn_tail;
+    uint32_t mask;     /* epoll: the events it is registered for, 0 when it is not; atomic */
+} uni_fdw;
+
+UNI_GLOBAL uni_fdw *uni_fdws;
+UNI_GLOBAL int64_t uni_fdws_cap;
+UNI_GLOBAL pthread_mutex_t uni_fdws_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
+
+static uni_fdw *uni_fdw_at(int fd) {
+    if (fd >= uni_fdws_cap) {
+        pthread_mutex_lock(&uni_fdws_mu);
+        int64_t old = uni_fdws_cap;
+        uni_grow((void **)&uni_fdws, &uni_fdws_cap, fd + 1, sizeof *uni_fdws);
+        memset(uni_fdws + old, 0, (size_t)(uni_fdws_cap - old) * sizeof *uni_fdws);
+        pthread_mutex_unlock(&uni_fdws_mu);
+    }
+    return &uni_fdws[fd];
+}
+
+static uint32_t uni_fdw_mask(uni_fdw *w) {
+    return __atomic_load_n(&w->mask, __ATOMIC_RELAXED);
+}
+
 #ifdef UNI_EPOLL
 /* With epoll, the loop does not hand the kernel every waiting descriptor on each turn. Each
  * descriptor is registered once, for the events its operations wait for, and stays registered
  * after they finish: a connection that reads, writes and reads again changes nothing. A
  * registration is narrowed only when it reports an event nobody waits for. */
-typedef struct {
-    uni_io *head;      /* operations waiting on the descriptor */
-    uint32_t mask;     /* the events it is registered for; 0 when it is not */
-} uni_fdw;
-
 UNI_GLOBAL int uni_epfd UNI_INIT(-1);
-UNI_GLOBAL uni_fdw *uni_fdws;
-UNI_GLOBAL int64_t uni_fdws_cap;
 
 static uint32_t uni_fd_wanted(uni_fdw *w) {
     uint32_t m = 0;
@@ -759,34 +787,34 @@ static uint32_t uni_fd_wanted(uni_fdw *w) {
 }
 
 static void uni_fd_register(int fd, uni_fdw *w, uint32_t mask) {
-    if (mask == w->mask) return;
+    uint32_t was = uni_fdw_mask(w);
+    if (mask == was) return;
     struct epoll_event ev = {0};
     ev.events = mask;
     ev.data.fd = fd;
     if (mask == 0) {
         epoll_ctl(uni_epfd, EPOLL_CTL_DEL, fd, &ev);
-    } else if (w->mask == 0) {
+    } else if (was == 0) {
         if (epoll_ctl(uni_epfd, EPOLL_CTL_ADD, fd, &ev) != 0 && errno == EEXIST) epoll_ctl(uni_epfd, EPOLL_CTL_MOD, fd, &ev);
     } else if (epoll_ctl(uni_epfd, EPOLL_CTL_MOD, fd, &ev) != 0 && errno == ENOENT) {
         epoll_ctl(uni_epfd, EPOLL_CTL_ADD, fd, &ev);
     }
-    w->mask = mask;
+    __atomic_store_n(&w->mask, mask, __ATOMIC_RELAXED);
 }
+#endif
 
 static void uni_fd_watch(uni_io *io) {
     int fd = io->fd;
-    if (fd < 0 || uni_epfd < 0) return;
-    if (fd >= uni_fdws_cap) {
-        int64_t old = uni_fdws_cap;
-        uni_grow((void **)&uni_fdws, &uni_fdws_cap, fd + 1, sizeof *uni_fdws);
-        memset(uni_fdws + old, 0, (size_t)(uni_fdws_cap - old) * sizeof *uni_fdws);
-    }
-    uni_fdw *w = &uni_fdws[fd];
+    if (fd < 0) return;
+    uni_fdw *w = uni_fdw_at(fd);
     io->fd_next = w->head;
     io->watched_fd = fd;
     w->head = io;
+#ifdef UNI_EPOLL
+    if (uni_epfd < 0) return;
     uint32_t want = uni_fd_wanted(w);
-    if (want & ~w->mask) uni_fd_register(fd, w, w->mask | want);
+    if (want & ~uni_fdw_mask(w)) uni_fd_register(fd, w, uni_fdw_mask(w) | want);
+#endif
 }
 
 static void uni_fd_unwatch(uni_io *io) {
@@ -801,28 +829,67 @@ static void uni_fd_unwatch(uni_io *io) {
     }
     io->fd_next = NULL;
 }
-#endif
+
+/* A waiting operation that waits on another descriptor from now on, as a connection does after
+ * its name lookup or a failed address: `events` already says for what. */
+static void uni_io_set_fd(uni_io *io, int fd) {
+    bool listed = io->watched_fd >= 0;
+    if (listed) uni_fd_unwatch(io);
+    io->fd = fd;
+    if (listed || io->slot >= 0) uni_fd_watch(io);
+}
 
 /* A descriptor is about to be closed: closing removes it from epoll, so the next descriptor
- * with its number starts unregistered. */
+ * with its number starts unregistered. Another thread than the loop's may close one: it takes
+ * the lock under which the table grows. */
 static void uni_fd_closing(int fd) {
 #ifdef UNI_EPOLL
-    if (fd >= 0 && fd < uni_fdws_cap) uni_fdws[fd].mask = 0;
+    if (fd < 0) return;
+    if (uni_is_main) {
+        if (fd < uni_fdws_cap) __atomic_store_n(&uni_fdws[fd].mask, 0, __ATOMIC_RELAXED);
+        return;
+    }
+    pthread_mutex_lock(&uni_fdws_mu);
+    if (fd < uni_fdws_cap) __atomic_store_n(&uni_fdws[fd].mask, 0, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&uni_fdws_mu);
 #else
     (void)fd;
 #endif
 }
 
+/* A write leaves its descriptor's queue; when it was the one going on, the next takes its turn:
+ * it is watched from now on, and tried when the descriptor can take more. */
+static void uni_io_turn_end(uni_io *io) {
+    int fd = io->turn_fd;
+    io->turn_fd = -1;
+    if (fd < 0 || fd >= uni_fdws_cap) return;
+    uni_fdw *w = &uni_fdws[fd];
+    uni_io *prev = NULL;
+    for (uni_io *x = w->turn_head; x; prev = x, x = x->turn_next) {
+        if (x == io) {
+            if (prev) prev->turn_next = io->turn_next;
+            else w->turn_head = io->turn_next;
+            if (w->turn_tail == io) w->turn_tail = prev;
+            break;
+        }
+    }
+    io->turn_next = NULL;
+    uni_io *next = w->turn_head;
+    if (!prev && next && next->waits_turn) {
+        next->waits_turn = false;
+        uni_fd_watch(next);
+    }
+}
+
 static void uni_io_unlist(uni_io *io) {
+    if (io->turn_fd >= 0) uni_io_turn_end(io);
     if (io->slot < 0) return;
     uni_io *last = uni_io_waiting[--uni_io_count];
     uni_io_waiting[io->slot] = last;
     last->slot = io->slot;
     io->slot = -1;
     uni_io_dl_remove(io);
-#ifdef UNI_EPOLL
     uni_fd_unwatch(io);
-#endif
 }
 
 static void uni_io_cancel(uni_task *t) {
@@ -832,13 +899,28 @@ static void uni_io_cancel(uni_task *t) {
     uni_task_finish(t);
 }
 
-/* Starts an operation from async code: finished at once if it can be, else woken by the loop. */
+/* Starts an operation from async code: finished at once if it can be, else woken by the loop.
+ * A write waits for the ones before it on its descriptor to finish, so that two tasks writing
+ * to one connection never mix their bytes. */
 static uni_task *uni_io_start(uni_io *io) {
+    uni_loop_only("a wait on a socket");
     io->slot = -1;
     io->dl_at = -1;
     io->watched_fd = -1;
+    io->turn_fd = -1;
     io->hdr.on_cancel = uni_io_cancel;
-    if (io->attempt(io)) {
+    bool later = false;
+    if (io->takes_turns && io->fd >= 0) {
+        uni_fdw *w = uni_fdw_at(io->fd);
+        io->turn_fd = io->fd;
+        io->turn_next = NULL;
+        later = w->turn_head != NULL;
+        if (w->turn_tail) w->turn_tail->turn_next = io;
+        else w->turn_head = io;
+        w->turn_tail = io;
+    }
+    if (!later && io->attempt(io)) {
+        if (io->turn_fd >= 0) uni_io_turn_end(io);
         uni_task_finish(&io->hdr);
         return &io->hdr;
     }
@@ -850,10 +932,25 @@ static uni_task *uni_io_start(uni_io *io) {
         uni_io_dl_set(uni_io_dl_count++, io);
         uni_io_dl_up(uni_io_dl_count - 1);
     }
-#ifdef UNI_EPOLL
-    uni_fd_watch(io);
-#endif
+    io->waits_turn = later;
+    if (!later) uni_fd_watch(io);
     return &io->hdr;
+}
+
+/* The descriptor `fd` is being closed on the loop's thread: every operation waiting on it,
+ * or queued for its turn on it, fails now, before the descriptor (and a TLS session on it) is
+ * gone and its number given to another. */
+static void uni_io_fail_fd(int fd, const char *why) {
+    if (!uni_is_main || fd < 0 || fd >= uni_fdws_cap) return;
+    for (;;) {
+        uni_fdw *w = &uni_fdws[fd];
+        uni_io *io = w->head ? w->head : w->turn_head;
+        if (!io) break;
+        uni_io_unlist(io);
+        if (io->fail) io->fail(io, why);
+        else io->expire(io);
+        uni_task_finish(&io->hdr);
+    }
 }
 
 /* The same operation outside the event loop: this thread waits in `poll()`. */
@@ -915,7 +1012,9 @@ static void uni_io_wait(int timeout_ms) {
         if (fd < 0 || fd >= uni_fdws_cap) continue;
         uni_fdw *w = &uni_fdws[fd];
         uint32_t wanted = uni_fd_wanted(w);
-        /* Finishing an operation only takes it off the list; the one after it stays valid. */
+        /* Finishing an operation only takes it off the list; the one after it stays valid. An
+         * operation that moves to another descriptor, or a write whose turn comes, is put at
+         * the head of a list, which this pass does not reach. */
         for (uni_io *io = w->head, *next; io; io = next) {
             next = io->fd_next;
             if ((rev & ((uint32_t)io->events | EPOLLERR | EPOLLHUP)) && io->attempt(io)) {
@@ -925,13 +1024,14 @@ static void uni_io_wait(int timeout_ms) {
         }
         uint32_t now_wanted = uni_fd_wanted(w);
         if (wanted == 0 || (rev & ~wanted & (EPOLLIN | EPOLLOUT | EPOLLPRI))) uni_fd_register(fd, w, now_wanted);
-        else if (now_wanted & ~w->mask) uni_fd_register(fd, w, w->mask | now_wanted);
+        else if (now_wanted & ~uni_fdw_mask(w)) uni_fd_register(fd, w, uni_fdw_mask(w) | now_wanted);
     }
     uni_io_expire_due();
 }
 #else
 /* Sleeps until a socket is ready, another thread wakes the loop, a deadline passes or
- * `timeout_ms` passes (-1: no limit), then finishes the operations that can go on. */
+ * `timeout_ms` passes (-1: no limit), then finishes the operations that can go on. A write
+ * waiting for its turn is listed with no descriptor, which `poll()` passes over. */
 UNI_GLOBAL struct pollfd *uni_io_fds;
 UNI_GLOBAL uni_io **uni_io_snap;
 UNI_GLOBAL int64_t uni_io_fds_cap, uni_io_snap_cap;
@@ -946,7 +1046,7 @@ static void uni_io_wait(int timeout_ms) {
     fds[0] = (struct pollfd){uni_wake_fds[0], POLLIN, 0};
     for (int64_t i = 0; i < uni_io_count; i++) {
         snap[i] = uni_io_waiting[i];
-        fds[i + 1] = (struct pollfd){snap[i]->fd, snap[i]->events, 0};
+        fds[i + 1] = (struct pollfd){snap[i]->waits_turn ? -1 : snap[i]->fd, snap[i]->events, 0};
     }
     int64_t listed = uni_io_count;
     int got = poll(fds, (nfds_t)n, timeout_ms);
@@ -1008,8 +1108,8 @@ UNI_UNUSED static void uni_dev_loop_reset(void) {
 #ifdef UNI_EPOLL
     if (uni_epfd >= 0) close(uni_epfd);
     uni_epfd = -1;
-    if (uni_fdws) memset(uni_fdws, 0, (size_t)uni_fdws_cap * sizeof *uni_fdws);
 #endif
+    if (uni_fdws) memset(uni_fdws, 0, (size_t)uni_fdws_cap * sizeof *uni_fdws);
 }
 #endif
 
