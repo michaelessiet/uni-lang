@@ -349,6 +349,8 @@ pub struct Checker<'a> {
     module_names: Vec<String>,
     module_prefixes: Vec<String>,
     module_links: Vec<HashMap<u32, usize>>,
+    /// The root of each module's package, where its `assets` folder is.
+    module_roots: Vec<std::path::PathBuf>,
     file_module: Vec<usize>,
     refs: HashMap<Sym, Vec<Span>>,
     out: Vec<Option<ir::Function>>,
@@ -950,6 +952,7 @@ impl<'a> Checker<'a> {
             module_names: vec![String::new()],
             module_prefixes: vec![String::new()],
             module_links: vec![HashMap::new()],
+            module_roots: vec![std::path::PathBuf::new()],
             file_module: vec![0],
             refs: HashMap::new(),
             out: vec![],
@@ -1045,6 +1048,7 @@ impl<'a> Checker<'a> {
         self.module_names = names.clone();
         self.module_prefixes = mods.iter().map(|m| m.c_prefix.clone()).collect();
         self.module_links = mods.iter().map(|m| m.links.clone()).collect();
+        self.module_roots = mods.iter().map(|m| m.root.clone()).collect();
         self.own_items = names.iter().map(|_| HashMap::new()).collect();
         self.saved_scopes = names.iter().map(|_| Scope::default()).collect();
         self.file_module = vec![0; self.src.files.len()];
@@ -6513,6 +6517,9 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         };
         self.add_ref(Sym::Fn(f), name.span);
+        if let Some(wants) = self.module_prefixes.get(m).filter(|p| p.starts_with(crate::modules::STD_PREFIX)).and_then(|_| crate::assets::wants(&self.module_names[m], &name.name)) {
+            self.check_asset(&format!("{}.{}", self.module_names[m], name.name), wants, args, span);
+        }
         let mut subst = HashMap::new();
         if let Some((targs, tspan)) = targs {
             let params = self.fns[f].tparams.clone();
@@ -6531,6 +6538,38 @@ impl<'a> Checker<'a> {
             }
         }
         self.call_expr(f, args, span, None, subst)
+    }
+
+    /// The path given to an asset function (`ui.asset`, `assets.read`, `assets.text`): written
+    /// out as a string, and the path of a file in the `assets` folder of the package where the
+    /// call is (E0510). The standard library's own calls pass paths along unchecked.
+    fn check_asset(&mut self, func: &str, wants: crate::assets::Wants, args: &[ast::Arg], span: Span) {
+        let here = self.module_at(span);
+        let Some(root) = self.module_roots.get(here).cloned() else { return };
+        if root.as_os_str() == "<std>" {
+            return;
+        }
+        let Some(arg) = args.iter().find(|a| a.name.as_ref().map_or(true, |n| n.name == "path")) else { return };
+        let written = match &arg.value.kind {
+            ast::ExprKind::Str(parts) if parts.iter().all(|p| matches!(p, ast::StrPart::Lit(_))) => Some(parts.iter().map(|p| if let ast::StrPart::Lit(t) = p { t.as_str() } else { "" }).collect::<String>()),
+            _ => None,
+        };
+        let Some(path) = written else {
+            self.err(Diagnostic::new(
+                "E0510",
+                format!("the path given to `{}` is not written out", func),
+                arg.value.span,
+                "an asset's path is a string written in the code, as in \"images/logo.png\", so that it is checked when compiling; `assets.read_named` takes one made while the program runs",
+            ));
+            return;
+        };
+        if let Err(p) = crate::assets::check(&root, &path, wants) {
+            let mut d = Diagnostic::new("E0510", p.message, arg.value.span, p.label);
+            if let Some(m) = p.meant {
+                d = d.suggestion(format!("write \"{}\"", m), vec![crate::diag::edit(arg.value.span, format!("\"{}\"", m))]);
+            }
+            self.err(d);
+        }
     }
 
     /// `module.Interface` in a bound, an `implements` list or `any`.

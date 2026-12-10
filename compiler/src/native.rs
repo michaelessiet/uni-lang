@@ -286,6 +286,22 @@ fn std_files_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// The C that answers for a program's assets, written into the build cache (or a scratch
+/// folder without one) under a hash of its text.
+fn assets_native(root: &Path) -> Result<Native, String> {
+    let text = crate::assets::c_source(root);
+    let key = cache::hash(&["uni-assets-1", &text]);
+    let base = if cache::enabled() { cache::native_dir() } else { std::env::temp_dir().join("uni-std-native") };
+    let dir = base.join("assets");
+    let path = dir.join(format!("assets-{}.c", &key[..16]));
+    if !path.is_file() {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
+        let tmp = dir.join(format!("assets-{}.c.tmp{}", &key[..16], std::process::id()));
+        std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+    }
+    Ok(Native { origin: "the program's assets".into(), sources: vec![path], cxx_runtime: false, ..Default::default() })
+}
+
 /// The native code of a program: its own package's and its dependencies' `[native]` tables,
 /// and the standard library modules it imports that have native code, for the system `os`.
 pub fn collect(mods: &[crate::modules::Module], os: &str) -> Result<Vec<Native>, String> {
@@ -294,6 +310,14 @@ pub fn collect(mods: &[crate::modules::Module], os: &str) -> Result<Vec<Native>,
     let mut std_seen: Vec<&str> = vec![];
     for m in mods {
         if m.root.as_os_str() == "<std>" {
+            // `std assets` asks C written for the program's own assets (`assets.rs`).
+            if m.name == "assets" && !std_seen.contains(&"assets") {
+                std_seen.push("assets");
+                if let Some(entry) = mods.first() {
+                    out.push(assets_native(&entry.root)?);
+                }
+                continue;
+            }
             if let Some((name, text)) = STD_NATIVE.iter().find(|(n, _)| *n == m.name) {
                 if std_seen.contains(name) {
                     continue;

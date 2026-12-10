@@ -19,6 +19,7 @@
 @experimental import text
 @experimental import vector
 @experimental import image
+@experimental import assets
 @experimental import ui.gpu
 @experimental import ui.editor
 @experimental import ui.term
@@ -1731,6 +1732,7 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     n.buffer = take(mut v.buffer)
     n.terminal = take(mut v.terminal)
     n.picture = take(mut v.picture)
+    lower_asset(mut rt, mut n)
     if v.canvas != None {
         n.paint = Some(shared take(mut v.canvas)!)
     }
@@ -2599,6 +2601,8 @@ struct Runtime {
     seen: Set<String> = Set<String> {}
     /// How many times each component's view was built.
     builds: Map<String, i64> = Map<String, i64> {}
+    /// The pictures of the assets shown (`ui.asset`), by their paths, read once.
+    asset_pictures: Map<String, Picture> = Map<String, Picture> {}
     /// Components whose handlers ran since the last build.
     dirty: List<String> = []
     layers: List<String> = []

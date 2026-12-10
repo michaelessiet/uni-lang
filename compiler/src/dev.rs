@@ -16,9 +16,25 @@ pub(crate) fn sources(l: &Loaded, entry: &str) -> Vec<(PathBuf, Option<SystemTim
     if !files.contains(&entry) {
         files.push(entry.clone());
     }
-    let toml = crate::modules::project_root(&entry, None).join("uni.toml");
+    let root = crate::modules::project_root(&entry, None);
+    let toml = root.join("uni.toml");
     if toml.is_file() {
         files.push(toml);
+    }
+    // A program that reads assets is run again when one changes, and when one is added or
+    // removed (its folder's time changes).
+    if uses_assets(l) {
+        let folder = crate::assets::folder(&root);
+        for name in crate::assets::list(&root) {
+            files.push(folder.join(name));
+        }
+        let mut dirs = vec![folder.clone()];
+        while let Some(d) = dirs.pop() {
+            if let Ok(rd) = std::fs::read_dir(&d) {
+                dirs.extend(rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()));
+            }
+            files.push(d);
+        }
     }
     // A file is stamped after it was read, so a write that ended in between would go unseen.
     // A file whose text on disk is not the text that was read has no stamp, so it counts as
@@ -35,6 +51,18 @@ pub(crate) fn sources(l: &Loaded, entry: &str) -> Vec<(PathBuf, Option<SystemTim
             (f, if same { t } else { None })
         })
         .collect()
+}
+
+/// Whether a program reads assets (`std assets`, which `ui` brings).
+fn uses_assets(l: &Loaded) -> bool {
+    l.mods.iter().any(|m| m.name == "assets" && m.root.as_os_str() == "<std>")
+}
+
+/// Whether a changed file is one of the program's assets.
+fn is_asset(entry: &str, p: &Path) -> bool {
+    let root = crate::modules::project_root(Path::new(&crate::entry_path(entry)), None);
+    let folder = crate::assets::folder(&root);
+    p.starts_with(&folder) || p.canonicalize().ok().zip(folder.canonicalize().ok()).is_some_and(|(p, f)| p.starts_with(f))
 }
 
 fn stamp(p: &Path) -> Option<SystemTime> {
@@ -389,7 +417,12 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
         // with the state handed over, or the whole program started again.
         let mut restart_reason: Option<String> = None;
         let mut done = false;
-        if let (true, Some(old)) = (alive, current.clone()) {
+        // A changed asset is read again by starting the program again: the code has not
+        // changed, and what it read from the asset is in its state.
+        let assets_changed: Vec<String> = pending_why.iter().filter(|p| is_asset(file, p)).map(|p| short(p)).collect();
+        if alive && !assets_changed.is_empty() {
+            restart_reason = Some(format!("the asset{} {} changed", if assets_changed.len() == 1 { "" } else { "s" }, assets_changed.join(", ")));
+        } else if let (true, Some(old)) = (alive, current.clone()) {
             version += 1;
             let lib = dir.join(format!("v{}.{}", version, if cfg!(target_os = "macos") { "dylib" } else { "so" }));
             let unit = gen_unit(&l);

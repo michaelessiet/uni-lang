@@ -1,6 +1,7 @@
 //! `uni`: the Uni compiler. Uni source goes in, C comes out, and the system C compiler builds it.
 
 mod app;
+mod assets;
 mod ast;
 mod builtin_doc;
 mod c_catalog;
@@ -1201,6 +1202,8 @@ fn test_build_options(opts: &mut BuildOptions) -> Result<(), String> {
 }
 
 fn cmd_build(args: &[String]) -> i32 {
+    // An executable carries its assets; `uni run` and the others read them from the folder.
+    assets::set_embed(true);
     let mut file = None;
     let mut out = None;
     let mut release = false;
