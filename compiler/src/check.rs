@@ -833,6 +833,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "watch_read") => (F::SysWatchRead, vec![I64, I64], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
         ("sys", "watch_read_async") => (F::SysWatchReadAsync, vec![I64, I64], task(res(Ty::List(Box::new(Ty::Int(IntKind::U8))))), false),
         ("sys", "watch_close") => (F::SysWatchClose, vec![I64], Ty::Void, false),
+        ("sys", "watch_free") => (F::SysWatchFree, vec![I64], Ty::Void, false),
         // The last `i64` of a network operation is its timeout in milliseconds; 0 for none.
         ("sys", "tcp_connect") => (F::SysTcpConnect, vec![Ty::Str, I64, I64], res(I64), true),
         ("sys", "tcp_listen") => (F::SysTcpListen, vec![Ty::Str, I64], res(I64), false),

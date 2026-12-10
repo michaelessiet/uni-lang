@@ -430,6 +430,7 @@ pub enum StdFn {
     SysWatchRead,
     SysWatchReadAsync,
     SysWatchClose,
+    SysWatchFree,
     SysSignalSet,
     SysSignalSend,
     SysTcpConnect,

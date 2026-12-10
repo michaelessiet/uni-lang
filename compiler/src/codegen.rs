@@ -2091,6 +2091,7 @@ impl<'a> Gen<'a> {
             F::SysWatchOpen => result(Some("int64_t"), false, format!("uni_sys_watch_open({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysWatchRead => result(Some("uni_String"), true, format!("uni_sys_watch_read({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysWatchClose => format!("uni_sys_watch_close({})", a[0]),
+            F::SysWatchFree => format!("uni_sys_watch_free({})", a[0]),
             F::SysWatchReadAsync => {
                 let (st, finish, rdrop) = self.net_task(ty);
                 format!(

@@ -50,7 +50,11 @@ files are not reported.
 
 When the system loses changes, because they came faster than the program took them (inotify's
 queue holds `/proc/sys/fs/inotify/max_queued_events` of them, 16384 by default), a batch holds
-a `Rescan` event: what is under its path must be read again.
+a `Rescan` event: what is under its path must be read again. The changes a watcher holds for
+the program are limited too, to 8 MB of paths (`UNI_WATCH_QUEUE_MAX`, in bytes, sets another
+limit): past it they are dropped for one `Rescan` of the watched path, rather than held without
+end while the program does not take them. This is what bounds a macOS watcher, whose FSEvents
+stream has no limit of its own.
 
 On Linux each folder of a watched tree uses one of the system's inotify watches, of which a
 user has a limited number (`/proc/sys/fs/inotify/max_user_watches`); `open` fails when they run

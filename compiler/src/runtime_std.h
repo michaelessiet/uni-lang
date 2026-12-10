@@ -2711,10 +2711,13 @@ static bool uni_sys_signal_add(int64_t wfd, int64_t sig, uni_String *err) {
 }
 
 /* Stops a listener: a signal no other listener wants goes back to what the system does with it
- * by default, and the pipe is closed. */
+ * by default, and the ends of its pipe given are closed. `Listener.close` closes the write end
+ * alone, which wakes every read waiting at the read end with the end of the pipe; the read end
+ * is closed with the last copy of the listener, so that no read waits on a descriptor that has
+ * become another file's. */
 static void uni_sys_signal_close(int64_t rfd, int64_t wfd) {
     pthread_mutex_lock(&uni_sig_mu);
-    for (int s = 1; s < UNI_SIG_COUNT; s++) {
+    for (int s = 1; s < UNI_SIG_COUNT && wfd >= 0; s++) {
         bool had = false, left = false;
         for (int i = 0; i < UNI_SIG_SLOTS; i++) {
             if (uni_sig_fds[s][i] == wfd + 1) {
@@ -2787,6 +2790,7 @@ typedef struct uni_watch {
     int refs;         /* the Uni value's, and one for each operation waiting */
     bool closed;
     bool recursive;
+    bool overflowed;  /* the queue was full: it holds one `O` record until taken */
     char *dir;        /* the folder watched, for the system */
     char *shown;      /* how event paths start: the path given, or its folder for a file */
     char *only;       /* watching one file: its name in `dir`; NULL for a folder */
@@ -2811,7 +2815,28 @@ typedef struct uni_watch {
 #endif
 } uni_watch;
 
+/* The most that waits to be taken, in bytes (`UNI_WATCH_QUEUE_MAX` sets it, for the tests). Past
+ * it what waits is dropped for one `O` record for the root, as when the system's own queue
+ * overflows, until it is taken: changes that come faster than the program takes them do not
+ * fill the memory (macOS has no limit of its own). */
+UNI_GLOBAL int64_t uni_watch_max;
+
 static void uni_watch_push(uni_watch *w, char kind, bool is_dir, const char *path, const char *to) {
+    if (w->overflowed) return;
+    int64_t max = __atomic_load_n(&uni_watch_max, __ATOMIC_RELAXED);
+    if (!max) {
+        const char *e = getenv("UNI_WATCH_QUEUE_MAX");
+        max = e && atoll(e) > 0 ? atoll(e) : (int64_t)8 << 20;
+        __atomic_store_n(&uni_watch_max, max, __ATOMIC_RELAXED);
+    }
+    if (w->queue.len + 4 + (int64_t)strlen(path) + (to ? (int64_t)strlen(to) : 0) > max) {
+        const char *root = w->only ? w->dir : w->shown;
+        w->queue.len = 0;
+        w->overflowed = true;
+        uni_string_push_bytes(&w->queue, "O1", 2);
+        uni_string_push_bytes(&w->queue, root, (int64_t)strlen(root) + 1);
+        return;
+    }
     char head[2] = {kind, is_dir ? '1' : '0'};
     uni_string_push_bytes(&w->queue, head, 2);
     uni_string_push_bytes(&w->queue, path, (int64_t)strlen(path) + 1);
@@ -3586,21 +3611,33 @@ static int uni_watch_take(uni_watch *w, uni_String *out) {
     if (w->queue.len) {
         *out = w->queue;
         w->queue = (uni_String){0};
+        w->overflowed = false;
         r = 1;
     }
     pthread_mutex_unlock(&w->mu);
     return r;
 }
 
-/* Stops watching and wakes every operation still waiting; the Uni value's reference goes. */
+/* Stops watching and wakes every operation still waiting, which then finds the watcher closed.
+ * The watcher stays until `uni_sys_watch_free`, when the last copy of the Uni value is dropped:
+ * a thread that read the handle before the close still holds a copy, and so a watcher. */
 static void uni_sys_watch_close(int64_t h) {
     uni_watch *w = (uni_watch *)(intptr_t)h;
     if (!w) return;
     pthread_mutex_lock(&w->mu);
+    bool was = w->closed;
     w->closed = true;
     pthread_mutex_unlock(&w->mu);
+    if (was) return;
     uni_watch_stop(w);
     uni_watch_wake(w);
+}
+
+/* The Uni value's reference goes; the watcher is freed with the last operation's. */
+static void uni_sys_watch_free(int64_t h) {
+    uni_watch *w = (uni_watch *)(intptr_t)h;
+    if (!w) return;
+    uni_sys_watch_close(h);
     uni_watch_unref(w);
 }
 
