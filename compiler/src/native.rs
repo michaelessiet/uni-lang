@@ -286,8 +286,14 @@ fn std_files_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// How many files of C for assets are kept, one for each state of a folder of assets that was
+/// built, and how many bytes of them: each is about three times the size of its assets.
+const MAX_ASSET_FILES: usize = 20;
+const MAX_ASSET_BYTES: u64 = 1 << 30;
+
 /// The C that answers for a program's assets, written into the build cache (or a scratch
-/// folder without one) under a hash of its text.
+/// folder without one) under a hash of its text. Those of other states of the folder, the
+/// oldest first, are removed beyond a limit.
 fn assets_native(root: &Path) -> Result<Native, String> {
     let text = crate::assets::c_source(root)?;
     let key = cache::hash(&["uni-assets-1", &text]);
@@ -298,6 +304,9 @@ fn assets_native(root: &Path) -> Result<Native, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
         let tmp = dir.join(format!("assets-{}.c.tmp{}", &key[..16], std::process::id()));
         std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+        cache::prune(&dir, MAX_ASSET_FILES, MAX_ASSET_BYTES);
+    } else {
+        cache::touch(&path);
     }
     Ok(Native { origin: "the program's assets".into(), sources: vec![path], cxx_runtime: false, ..Default::default() })
 }
