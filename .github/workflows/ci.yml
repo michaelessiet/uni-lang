@@ -175,6 +175,10 @@ jobs:
     name: Android emulator
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    # One folder for the emulator's device, for both avdmanager, which makes it, and the
+    # emulator: newer avdmanagers otherwise make it where the emulator does not look.
+    env:
+      ANDROID_AVD_HOME: ${{ github.workspace }}/../avd
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -189,7 +193,9 @@ jobs:
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$sdkmanager" --licenses > /dev/null || true
           "$sdkmanager" --install emulator platform-tools "system-images;android-29;default;x86_64" > /dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n uni -k "system-images;android-29;default;x86_64" --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -x uni
       - name: Build the compiler and its tests
         working-directory: compiler
         run: cargo test --release --test build --no-run
