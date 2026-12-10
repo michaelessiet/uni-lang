@@ -146,7 +146,8 @@ its own, or a cookie name, value, path or `same_site` with `;` or another contro
 which would add attributes to the cookie: the server sends `500 Internal Server Error`
 instead of the response and writes why to standard error, as
 `http: GET /login: answered 500 instead of the handler's response: the value of the header
-\`location\` holds a line break or NUL`.
+\`location\` holds a line break or NUL`. A 204, 304 or 1xx response is sent without a body,
+whatever the handler put in it.
 
 ### Keep-alive and shutdown
 

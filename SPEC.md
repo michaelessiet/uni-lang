@@ -2150,7 +2150,8 @@ async fn main(): Result<void> {
 
 Connections stay open for more requests (HTTP/1.1 keep-alive, also several
 sent at once), chunked request bodies are read, `expect: 100-continue` is
-answered, and responses carry `date`, `content-length` or chunked encoding. <!--§13/http-keepalive-->
+answered, and responses carry `date`, `content-length` or chunked encoding;
+204, 304 and 1xx responses carry no body. <!--§13/http-keepalive-->
 
 **HTTP clients.** <!--info-->
 

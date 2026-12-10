@@ -851,7 +851,7 @@ pub struct Server {
                     if w.is_error() {
                         break
                     }
-                    if req.method != "HEAD" && conn.write_bytes_blocking(res.body).is_error() {
+                    if req.method != "HEAD" && !bodiless(res.status) && conn.write_bytes_blocking(res.body).is_error() {
                         break
                     }
                     if !keep {
@@ -1089,7 +1089,7 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                     close = true
                 } else {
                     const keep = req.keep_alive() && !server.stopping() && !asks_close(res)
-                    const head_only = req.method == "HEAD"
+                    const head_only = req.method == "HEAD" || bodiless(res.status)
                     const ok = if res.stream == None && !head_only && res.body.len <= 65536 {
                         (await conn.write_parts(response_head(res, false, keep, clock.date()), res.body)).is_ok()
                     } else {
@@ -1645,6 +1645,13 @@ fn hex_of(n: i64): String {
     return String.from_utf8_lossy(rev)
 }
 
+/// Whether a response with `status` has no body, whatever the handler put in it: 1xx, 204 No
+/// Content and 304 Not Modified. Bytes sent after such a head would be read as the start of
+/// the next response.
+fn bodiless(status: i64): bool {
+    return status < 200 || status == 204 || status == 304
+}
+
 /// The status line and headers, ending in the blank line.
 fn response_head(r: Response, head_only: bool, keep: bool, now: str): String {
     var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\n"
@@ -1657,9 +1664,11 @@ fn response_head(r: Response, head_only: bool, keep: bool, now: str): String {
         out.push("set-cookie: {c}\r\n")
     }
     out.push("date: {now}\r\n")
-    if r.stream != None {
+    if bodiless(r.status) {
+        // No body, and so no length either.
+    } else if r.stream != None {
         out.push("transfer-encoding: chunked\r\n")
-    } else if r.status != 204 && r.status != 304 && r.status >= 200 {
+    } else {
         out.push("content-length: {r.body.len}\r\n")
     }
     out.push(if keep { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })

@@ -30,6 +30,14 @@ async fn size(req: http.Request): http.Response {
     return http.text(200, "got {req.body.len}")
 }
 
+async fn not_modified(req: http.Request): http.Response {
+    return http.text(304, "SHOULD-NOT-BE-SENT")
+}
+
+async fn no_content(req: http.Request): http.Response {
+    return http.text(204, "SHOULD-NOT-BE-SENT")
+}
+
 // Writes `text` on a new connection and gives what the server answers until it closes the
 // connection (or 3 s pass).
 async fn send(port: i64, text: str): String {
@@ -84,6 +92,8 @@ async fn main(): Result<void> {
     r.get("/cookie", echo_cookie)
     r.get("/bad-name", bad_name)
     r.post("/size", size)
+    r.get("/not-modified", not_modified)
+    r.get("/no-content", no_content)
     const server = http.listen(0, http.Config { max_body: 1000, max_header: 4000 })?
     const port = server.port()
     const serving = server.serve(r)
@@ -104,6 +114,13 @@ async fn main(): Result<void> {
         "/bad-name",
     ] {
         print("{target}: {head_of(await send(port, "GET {target} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n"), names)}")
+    }
+
+    // 204 and 304 have no body, whatever the handler gave: the next answer on the connection
+    // is not taken for the end of this one.
+    for target in ["/not-modified", "/no-content"] {
+        const both = await send(port, "GET {target} HTTP/1.1\r\nhost: x\r\n\r\nGET /header?v=next HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+        print("{target}: {head_of(both, ["content-length", "x-echo"])}; body sent: {both.contains("SHOULD-NOT")}")
     }
 
     // Chunked bodies: size lines and extensions are bounded and may hold no control character,
