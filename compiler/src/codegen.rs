@@ -1605,6 +1605,43 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether dropping a value of type `t` may run a `drop` method of the program's, or code
+    /// that may (a closure's environment, a value behind `any`). `seen` holds the types being
+    /// looked at, for recursive ones.
+    fn drop_runs_code(&self, t: &Ty, seen: &mut Vec<Ty>) -> bool {
+        if seen.contains(t) {
+            return false;
+        }
+        match t {
+            Ty::Fn(..) | Ty::Task(_) => true,
+            Ty::Boxed(e) if matches!(**e, Ty::Any(_)) => true,
+            Ty::List(e) | Ty::Array(e, _) | Ty::Option(e) | Ty::Boxed(e) | Ty::Shared(e, _) | Ty::Mutex(e) | Ty::RwLock(e) | Ty::Channel(e) => self.drop_runs_code(e, seen),
+            Ty::Result(a, b) => self.drop_runs_code(a, seen) || self.drop_runs_code(b, seen),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.drop_runs_code(t, seen)),
+            Ty::Map(..) | Ty::Set(_) => {
+                let (k, v) = map_parts(t);
+                self.drop_runs_code(&k, seen) || v.is_some_and(|v| self.drop_runs_code(&v, seen))
+            }
+            Ty::Struct(id) => {
+                let st = &self.p.structs[*id];
+                if st.drop_fn.is_some() {
+                    return true;
+                }
+                seen.push(t.clone());
+                st.fields.iter().any(|f| self.drop_runs_code(&f.ty, seen))
+            }
+            Ty::Enum(id) => {
+                let en = &self.p.enums[*id];
+                if en.drop_fn.is_some() {
+                    return true;
+                }
+                seen.push(t.clone());
+                en.variants.iter().any(|v| v.fields.iter().any(|f| self.drop_runs_code(&f.ty, seen)))
+            }
+            _ => false,
+        }
+    }
+
     /// The start of the drop function of a type with `drop`: its `drop` runs once, while the
     /// value is whole, and then its fields are dropped.
     fn user_drop(&mut self, f: usize) -> String {
@@ -3366,6 +3403,10 @@ impl<'a> Gen<'a> {
                 let dv = self.drop_stmt(v.as_ref().unwrap(), "&v");
                 let (proto, found, ret) = if op == "slot" {
                     (format!("static {} *{}({} *m, {} k, {} v)", vt, name, ct, lkt, vt), format!("{{ {} return &m->vals[e]; }}", dv), "    return &m->vals[e];\n")
+                } else if self.drop_runs_code(v.as_ref().unwrap(), &mut vec![]) {
+                    // The old value is moved out before its drop runs, which may change the map.
+                    let dold = self.drop_stmt(v.as_ref().unwrap(), "&old");
+                    (format!("static void {}({} *m, {} k, {} v)", name, ct, lkt, vt), format!("{{ {} old = m->vals[e]; m->vals[e] = v; {} return; }}", vt, dold), "")
                 } else {
                     let dold = self.drop_stmt(v.as_ref().unwrap(), "&m->vals[e]");
                     (format!("static void {}({} *m, {} k, {} v)", name, ct, lkt, vt), format!("{{ {} m->vals[e] = v; return; }}", dold), "")
@@ -5181,8 +5222,18 @@ impl<'a> Gen<'a> {
                     let pl = self.place(place);
                     let a = self.fresh_name("a");
                     let p = self.fresh_name("p");
-                    let d = self.drop_stmt(&ty, &p);
-                    self.line(&format!("{{ {} {} = {}; {} *{} = &{}; {} *{} = {}; }}", ct, a, v, ct, p, pl, d, p, a));
+                    if self.drop_runs_code(&ty, &mut vec![]) {
+                        // A `drop` of the program's may change the place it is dropped from
+                        // (through a `shared mut` handle): the old value is moved out and the
+                        // new one put in first, so the drop sees a whole value there, and
+                        // what it does to the place acts on the new one.
+                        let o = self.fresh_name("o");
+                        let d = self.drop_stmt(&ty, &format!("&{}", o));
+                        self.line(&format!("{{ {} {} = {}; {} *{} = &{}; {} {} = *{}; *{} = {}; {} }}", ct, a, v, ct, p, pl, ct, o, p, p, a, d));
+                    } else {
+                        let d = self.drop_stmt(&ty, &p);
+                        self.line(&format!("{{ {} {} = {}; {} *{} = &{}; {} *{} = {}; }}", ct, a, v, ct, p, pl, d, p, a));
+                    }
                 } else {
                     let v = if target_view { self.borrow(value) } else { self.expr(value) };
                     let pl = self.place(place);

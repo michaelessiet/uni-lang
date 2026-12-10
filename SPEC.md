@@ -1226,8 +1226,10 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   dropped, when the last `shared` handle to it goes, at the end of the
   statement for a temporary, and when a task that holds it is cancelled.
   `drop` runs while the value is whole, and its fields are dropped after it.
-  A value that was moved is dropped by its new owner only. A panic or
-  `os.exit` ends the program without running it. <!--§10.7/when-->
+  An assignment puts the new value in its place before the old value's
+  `drop` runs, so a `drop` that changes that place (through a `shared mut`
+  handle) changes the new value. A value that was moved is dropped by its new
+  owner only. A panic or `os.exit` ends the program without running it. <!--§10.7/when-->
 - **Owned, never plain.** A type with `drop`, and any type that holds one in a
   field, a variant, a list, map, optional or `Box`, is owned: assigning it,
   passing it to `own` or returning it moves it. It is never copied: not by
