@@ -1172,6 +1172,33 @@ fn args_and_log_in_a_program() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Builds `src` into an executable in `dir`, for the tests that run a program with what `uni
+/// run` cannot set up: a closed pipe, a full disk, few descriptors.
+#[cfg(unix)]
+fn build_program(dir: &Path, name: &str, src: &str) -> PathBuf {
+    let path = dir.join(format!("{}.uni", name));
+    std::fs::write(&path, src).unwrap();
+    let exe = dir.join(name);
+    let out = uni(&["build", path.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    exe
+}
+
+/// `crypto.random_bytes` and `uuid.v4` in a program that has used up its file descriptors (a
+/// busy server): they once needed one for `/dev/urandom` and ended the program without it.
+#[cfg(unix)]
+#[test]
+fn random_without_descriptors() {
+    let dir = std::env::temp_dir().join(format!("uni-random-fds-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "import crypto\nimport file\nimport uuid\n\nfn main(): Result<void> {\n    const dir = file.temp_dir()?\n    var held = List<file.File>.new()\n    while true {\n        match file.create(\"{dir}/f{held.len}\") {\n            Ok(f) => held.push(f),\n            Err(_) => break,\n        }\n    }\n    print(\"files: {held.len > 10}\")\n    print(\"{uuid.v4()}\".len)\n    print(crypto.random_bytes(16).len)\n    held.clear()\n    file.remove_all(dir)?\n}\n";
+    let exe = build_program(&dir, "fds", src);
+    let out = Command::new("sh").arg("-c").arg("ulimit -n 32 && exec \"$0\"").arg(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "files: true\n36\n16\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------- a small JSON reader for comparing diagnostics ----------
 
 #[derive(Debug, PartialEq, Clone)]

@@ -445,16 +445,68 @@ static void uni_sock_keepalive(int fd) {
 #endif
 }
 
+/* `n` bytes from the operating system's cryptographic generator, without a descriptor where the
+ * system has a call for it: `getrandom` on Linux, `arc4random_buf` on macOS and Android (where
+ * it is fed by `getrandom` and cannot fail). Only a Linux older than 3.17, or a sandbox that
+ * refuses the call, reads /dev/urandom, opened once and kept. False, with `errno` set, only when
+ * that cannot be opened even after waiting a moment for a descriptor to come free. */
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/syscall.h>
+extern long syscall(long number, ...);
+UNI_GLOBAL int uni_urandom_fd UNI_INIT(-1);
+#endif
+
+static bool uni_os_random(void *buf, size_t n) {
+#if defined(__APPLE__) || defined(__ANDROID__)
+    arc4random_buf(buf, n);
+    return true;
+#else
+    uint8_t *p = (uint8_t *)buf;
+    while (n > 0) {
+        long r = -1;
+#ifdef SYS_getrandom
+        r = syscall(SYS_getrandom, p, n > (1u << 25) ? (size_t)(1u << 25) : n, 0);
+        if (r < 0 && errno == EINTR) continue;
+#endif
+        if (r < 0) {
+            int fd = __atomic_load_n(&uni_urandom_fd, __ATOMIC_ACQUIRE);
+            for (int tries = 0; fd < 0; tries++) {
+                fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    int none = -1;
+                    if (!__atomic_compare_exchange_n(&uni_urandom_fd, &none, fd, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                        close(fd);
+                        fd = none;
+                    }
+                } else if ((errno == EMFILE || errno == ENFILE || errno == EINTR) && tries < 100) {
+                    /* Out of descriptors for now: another thread may close one. */
+                    struct timespec ms10 = {0, 10000000};
+                    nanosleep(&ms10, NULL);
+                } else {
+                    return false;
+                }
+            }
+            r = read(fd, p, n);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) {
+                if (r == 0) errno = EIO;
+                return false;
+            }
+        }
+        p += r;
+        n -= (size_t)r;
+    }
+    return true;
+#endif
+}
+
 /* Randomness from the operating system, mixed into a per-thread generator. */
 UNI_GLOBAL _Thread_local uint64_t uni_rng_state[2];
 UNI_GLOBAL _Thread_local bool uni_rng_seeded;
 static uint64_t uni_sys_random_u64(void) {
     uint64_t *s = uni_rng_state;
     if (!uni_rng_seeded) {
-        int fd = open("/dev/urandom", O_RDONLY);
-        bool ok = fd >= 0 && read(fd, s, sizeof uni_rng_state) == (ssize_t)sizeof uni_rng_state;
-        if (fd >= 0) uni_close(fd);
-        if (!ok) {
+        if (!uni_os_random(s, sizeof uni_rng_state)) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             s[0] = (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ull ^ (uint64_t)ts.tv_sec;
@@ -477,24 +529,8 @@ static uni_String uni_sys_secure_random(int64_t n) {
     if (n <= 0) return b;
     b.ptr = (uint8_t *)uni_alloc((size_t)n);
     b.len = b.cap = n;
-    int64_t got = 0;
-#if defined(__APPLE__)
-    arc4random_buf(b.ptr, (size_t)n);
-    got = n;
-#else
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    while (fd >= 0 && got < n) {
-        ssize_t r = read(fd, b.ptr + got, (size_t)(n - got));
-        if (r <= 0) {
-            if (r < 0 && errno == EINTR) continue;
-            break;
-        }
-        got += r;
-    }
-    if (fd >= 0) uni_close(fd);
-#endif
-    if (got < n) {
-        fputs("panic: the operating system gave no random bytes\n", stderr);
+    if (!uni_os_random(b.ptr, (size_t)n)) {
+        fprintf(stderr, "panic: the operating system gave no random bytes: %s\n", strerror(errno));
         exit(101);
     }
     return b;
