@@ -764,7 +764,10 @@ impl BuildOptions {
     /// Chooses the C compiler the options need.
     fn resolve(&mut self) -> Result<(), String> {
         self.implied();
-        toolchain::resolve(self)
+        toolchain::resolve(self)?;
+        // `import c` reads the headers of the machine built for.
+        cimport::set_target(self.cc.as_ref());
+        Ok(())
     }
 }
 

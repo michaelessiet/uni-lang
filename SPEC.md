@@ -2379,7 +2379,10 @@ fn open_db(path: str): Result<*c.sqlite3> {
   constant macros available under `c.`. Several headers share the `c`
   namespace unless renamed with `as`. <!--§14/import-c-->
 - The generated C includes the header directly, so calls cost nothing.
-  Signatures are read from the C compiler's own parse of the header. <!--§14/header-direct-->
+  Signatures are read from the C compiler's own parse of the header, for the
+  machine built for: a build with `--target` reads that machine's headers with
+  its compiler and system root, so `--target android` reaches `android/log.h`
+  and a declaration that differs by system has the target's types. <!--§14/header-direct-->
 - Mapping: `int` is `i32`, `long` is `i64` (on 64-bit Linux and macOS),
   `size_t` is `u64`, `char *` is `*u8`, `double` is `f64`, `void *` is
   `*void`, enums are `i32`, a pointer to a function is an `extern fn` type
