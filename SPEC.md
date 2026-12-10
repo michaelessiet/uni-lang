@@ -3256,9 +3256,11 @@ stops at once, before `cancel()` (or the drop that cancels it) returns; one
 that was about to run stops when its turn comes. If the task it waited for
 had already finished, it takes that value first and stops at its next
 `await`, so a value handed from one task to another is never lost on the way.
-In the same way, a value that reached `ch.receive()` but was never awaited,
-because the receiving task was cancelled or the task dropped, goes back to
-the channel ahead of the others. A spawned closure cannot be interrupted; its
+A channel's value is the exception: a value that reached `ch.receive()` but
+was not yet taken, because the receiving task was cancelled before it went on
+or the task dropped, goes back to the channel ahead of the others, and the
+cancelled task stops at that `await` (or `select`) without it. So a value from
+a channel is never lost, and never kept by a task that is stopping. A spawned closure cannot be interrupted; its
 result is thrown away when it arrives. A timer stops counting and is freed at once.
 Cleanup that must happen when a task is cancelled, such as giving a
 connection back to a pool or rolling a transaction back, goes in a

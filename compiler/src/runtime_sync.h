@@ -658,7 +658,9 @@ static void uni_chan_recv_release(uni_task *t) {
  * with the next value, or none once the channel is closed and empty, or the timeout. `r` is a
  * new task with room for the result. */
 static uni_task *uni_chan_recv(uni_chan *c, uni_recv *r, int64_t ms) {
+    uni_loop_only("an async receive");
     uni_task *t = &r->hdr;
+    t->give_back = true;
     pthread_mutex_lock(&c->mu);
     /* The task keeps the channel until its value is taken or given back. */
     t->aux = uni_chan_inc(c);
