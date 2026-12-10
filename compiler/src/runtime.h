@@ -333,9 +333,25 @@ static void uni_arena_release(uni_arena *a) {
     a->ptr = a->end = NULL;
 }
 
+/* Room for `n` values of `elem` bytes: `List.with_capacity(n)` and `List.filled(v, n)`. A count
+ * whose size does not fit in memory is out of memory, not a small block that the next write
+ * runs past. */
+static inline void *uni_alloc_n(int64_t n, size_t elem) {
+    if (elem && (uint64_t)n > SIZE_MAX / elem) uni_oom();
+    return uni_alloc((size_t)n * elem);
+}
+
+/* The next capacity of something that holds `cap` and needs `need`: doubled until it is enough,
+ * or `need` itself where doubling would overflow. */
+static inline int64_t uni_grown(int64_t cap, int64_t need) {
+    int64_t c = cap;
+    while (c < need) c = c > INT64_MAX / 2 ? need : c * 2;
+    return c;
+}
+
 static void uni_grow(void **ptr, int64_t *cap, int64_t need, size_t elem) {
-    int64_t c = *cap > 0 ? *cap : 4;
-    while (c < need) c *= 2;
+    int64_t c = uni_grown(*cap > 0 ? *cap : 4, need);
+    if (elem && (uint64_t)c > SIZE_MAX / elem) uni_oom();
     void *p = realloc(*ptr, (size_t)c * elem);
     if (p == NULL) uni_oom();
     *ptr = p;
@@ -453,10 +469,10 @@ static inline uni_str uni_as_str(uni_String s) {
 }
 
 static void uni_string_reserve(uni_String *s, int64_t extra) {
-    int64_t need = s->len + extra;
+    int64_t need;
+    if (__builtin_add_overflow(s->len, extra, &need)) uni_oom();
     if (need <= s->cap) return;
-    int64_t c = s->cap > 0 ? s->cap : 16;
-    while (c < need) c *= 2;
+    int64_t c = uni_grown(s->cap > 0 ? s->cap : 16, need);
     uint8_t *p;
     if (s->cap == 0) {
         p = (uint8_t *)uni_alloc((size_t)c);

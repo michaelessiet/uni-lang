@@ -7526,7 +7526,7 @@ impl<'a> Gen<'a> {
                 })
             }
             "with_capacity" => self.helper(&name, format!("static {} {}(int64_t n)", lt, name), move |_| {
-                format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc(sizeof *l.ptr * (size_t)n); l.cap = n; }}\n    return l;\n", lt)
+                format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc_n(n, sizeof *l.ptr); l.cap = n; }}\n    return l;\n", lt)
             }),
             "zeroed" => {
                 let lt2 = lt.clone();
@@ -7545,7 +7545,7 @@ impl<'a> Gen<'a> {
                     "    for (int64_t i = 0; i < n; i++) l.ptr[i] = v;\n".to_string()
                 };
                 self.helper(&name, format!("static {} {}({} v, int64_t n)", lt, name, et), move |_| {
-                    format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc(sizeof *l.ptr * (size_t)n); l.len = n; l.cap = n; }}\n{}    return l;\n", lt2, fill)
+                    format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc_n(n, sizeof *l.ptr); l.len = n; l.cap = n; }}\n{}    return l;\n", lt2, fill)
                 })
             }
             "clear" => {
