@@ -1105,6 +1105,29 @@ fn packages() {
     let t = run(&app, "uni", &["run", "."]);
     assert!(!t.status.success() && String::from_utf8_lossy(&t.stderr).contains("do not match uni.lock"));
     let _ = std::fs::remove_dir_all(home.join("pkg"));
+    // Several `uni` processes fetching the same new packages at once each make their own
+    // folder, and the first to finish puts it in place.
+    let _ = std::fs::remove_dir_all(home.join("git"));
+    let fetches: Vec<std::process::Child> = (0..4)
+        .map(|_| {
+            Command::new(env!("CARGO_BIN_EXE_uni")).arg("fetch").current_dir(&app).env("UNI_HOME", &home).env("GIT_CONFIG_GLOBAL", "/dev/null").stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
+        })
+        .collect();
+    for f in fetches {
+        ok(&f.wait_with_output().unwrap());
+    }
+    assert_eq!(ok(&run(&app, "uni", &["run", "."])), want);
+    let left: Vec<String> = std::fs::read_dir(home.join("git")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.contains(".tmp")).collect();
+    assert!(left.is_empty(), "{:?}", left);
+    // A revision is never taken for an option of git's, nor a commit in the lock.
+    let r = run(&app, "uni", &["add", "json2", json.to_str().unwrap(), "--rev", "--output=x"]);
+    assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("not a branch, tag or commit"), "{}", String::from_utf8_lossy(&r.stderr));
+    let good = std::fs::read_to_string(app.join("uni.lock")).unwrap();
+    std::fs::write(app.join("uni.lock"), good.replacen(&format!("commit = \"{}\"", commit), "commit = \"--output=../pwned\"", 1)).unwrap();
+    let _ = std::fs::remove_dir_all(home.join("pkg"));
+    let r = run(&app, "uni", &["fetch"]);
+    assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("is not a commit"), "{}", String::from_utf8_lossy(&r.stderr));
+    std::fs::write(app.join("uni.lock"), good).unwrap();
     ok(&run(&app, "uni", &["remove", "local"]));
     let r = run(&app, "uni", &["check", "."]);
     assert!(String::from_utf8_lossy(&r.stderr).contains("error[E0507]: no dependency named `local`"));
