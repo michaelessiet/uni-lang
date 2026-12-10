@@ -13385,7 +13385,7 @@ fn std_exporters(name: &str) -> Vec<&'static str> {
     static EXPORTS: std::sync::OnceLock<Vec<(&'static str, Vec<String>)>> = std::sync::OnceLock::new();
     let all = EXPORTS.get_or_init(|| {
         let mut out: Vec<(&'static str, Vec<String>)> = ["math", "io", "fs", "os", "time"].iter().map(|m| (*m, std_module_members(m).iter().map(|s| s.to_string()).collect())).collect();
-        for (m, text) in crate::modules::STD_SOURCES {
+        for (m, text) in crate::modules::std_sources() {
             let mut names = vec![];
             for line in text.lines() {
                 let Some(rest) = line.strip_prefix("pub ").or_else(|| line.strip_prefix("export ")) else { continue };
@@ -13395,7 +13395,7 @@ fn std_exporters(name: &str) -> Vec<&'static str> {
                     names.push(n.to_string());
                 }
             }
-            out.push((*m, names));
+            out.push((m, names));
         }
         out
     });

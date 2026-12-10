@@ -701,7 +701,7 @@ struct TestFile {
 
 fn test_files(o: &Options) -> Vec<TestFile> {
     if o.std {
-        return crate::modules::STD_SOURCES.iter().map(|(n, t)| TestFile { path: format!("<std>/{}.uni", n), root: None, text: t.to_string(), std_module: Some(n.to_string()) }).collect();
+        return crate::modules::std_sources().into_iter().map(|(n, t)| TestFile { path: format!("<std>/{}.uni", n), root: None, text: t.to_string(), std_module: Some(n.to_string()) }).collect();
     }
     crate::uni_files_for_system(&o.paths)
         .into_iter()

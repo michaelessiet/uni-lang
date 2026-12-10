@@ -875,13 +875,25 @@ pub struct Target {
     metal: shared mut MetalTarget? = None
 }
 
+/// Whether a device is the system's Metal one before Vulkan: on Apple's systems, unless
+/// `UNI_GPU_BACKEND=vulkan`.
+@target(apple)
+fn metal_first(): bool {
+    return (os.env("UNI_GPU_BACKEND") ?? "") != "vulkan"
+}
+
+@target(else)
+fn metal_first(): bool {
+    return false
+}
+
 /// Opens a device: a GPU of the machine, or with `software` a software renderer first (such
 /// as Mesa's lavapipe, which draws the same pixels on every machine, as tests want). The
 /// environment variable `UNI_GPU_DEVICE` picks the first device whose name contains it. On
 /// Apple's systems, without `software`, it is the system's Metal device (unless
 /// `UNI_GPU_BACKEND=vulkan`). An error where there is no Vulkan, or no device.
 pub fn open(software: bool = false): Result<Device> {
-    if !software && apple.available() && (os.env("UNI_GPU_BACKEND") ?? "") != "vulkan" {
+    if !software && metal_first() {
         return open_metal()
     }
     var buf = List<u8>.filled(0, 512)
@@ -913,7 +925,7 @@ pub fn open(software: bool = false): Result<Device> {
 /// on Linux sets it, no device stops the test instead.
 pub fn test_device(): Device? {
     const required = (os.env("UNI_REQUIRE_GPU") ?? "") == "1"
-    if apple.available() && (os.env("UNI_GPU_BACKEND") ?? "") != "vulkan" {
+    if metal_first() {
         return match open() {
             Ok(d) => d,
             Err(e) => {

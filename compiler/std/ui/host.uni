@@ -1,0 +1,11 @@
+// ---- The host on systems without windows yet: `ui.run` paints its first frame headless, as
+// with `UNI_UI_HEADLESS`. On macOS, host.macos.uni stands in for this file (SPEC.md section
+// 12.2); Windows, Linux, iOS and Android get hosts of their own (docs/proposals/platforms.md).
+
+/// Whether `ui.run` opens a window on this system.
+const HAS_WINDOW = false
+
+/// Runs a window until it is closed; here there is none to run.
+fn run_window(own rt: Runtime): Result<void> {
+    return error("there are no windows on {os.TARGET} yet")
+}

@@ -4,7 +4,7 @@
 - Date: 2026-12-05
 - Changes: SPEC.md section 14 (`<!--§14/objc-extern-class-->` to `<!--§14/objc-other-systems-->`)
   and the grammar; `compiler/src/objc.rs`, the `__objc` intrinsic in `check.rs` and its C in
-  `codegen.rs`; `std apple`; the macOS platform of `ui` (`compiler/std/ui/mac.uni`,
+  `codegen.rs`; `std apple`; the macOS platform of `ui` (`compiler/std/ui/host.macos.uni`,
   `metal.uni`); the tests `compiler/tests/objc.rs`, `compiler/tests/objc/` and six
   `compiler/tests/errors/objc_*`; the commit that adds this record.
 

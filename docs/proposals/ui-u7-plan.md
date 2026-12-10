@@ -88,7 +88,7 @@ prints it. What is missing is giving it to AppKit:
 
 ### Slice 3: CoreText fonts
 
-Done (docs/std/ui.md, "Text"; `ui/system_fonts.uni`, `tests/objc/fonts.uni`). A window on
+Done (docs/std/ui.md, "Text"; `ui/system_fonts.macos.uni`, `tests/objc/fonts.uni`). A window on
 macOS sets text in SF Pro (`system-ui`, `CTFontCreateUIFontForLanguage`), mapped from its file
 with `font.map` at the weight asked through its `wght` axis, then the program's fonts, then
 faces found as text needs them (`text.Typesetter.find`): CoreText's pick for the character
@@ -162,8 +162,9 @@ macOS app, with VoiceOver reading it and Japanese input working in the editor.
 
 ### On Linux, in the cloud
 
-`mac.uni` and `apple.uni` are always compiled into `ui`, so `uni check`, the headless tests
-and the examples type-check every line of the macOS code on Linux. AppKit's behaviour cannot be
+The macOS host is `ui/host.macos.uni`, taken only for macOS (SPEC.md section 12.2), so a build on
+Linux leaves it out; `uni check --all-targets` type-checks it on Linux, as the
+`ui_host_for_each_system` test in `compiler/tests/tooling.rs` does in CI. AppKit's behaviour cannot be
 seen there: write the objc tests and their expected `.out` anyway, say in the PR that they have
 not run, and leave them for Michael to run on his Mac before merging.
 

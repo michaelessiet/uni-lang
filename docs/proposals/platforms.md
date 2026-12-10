@@ -23,7 +23,7 @@ macOS, iOS and Android, and replaces its non-goal of Windows and desktop Linux.
 | macOS x86_64, aarch64 | Built and run in CI; `ui` windows with AppKit and Metal; `uni build --app` makes a `.app` (#30) |
 | Windows | Refused by `toolchain::parse_target`: the runtime has no Windows code |
 | iOS, Android | Refused by `toolchain::parse_target` |
-| `ui` | macOS, and a headless Linux renderer (Vulkan on lavapipe) for tests. The macOS layer is chosen while the program runs, by `apple.available()` |
+| `ui` | macOS, and a headless Linux renderer (Vulkan on lavapipe) for tests. The macOS layer is `ui/host.macos.uni`, taken only when building for macOS; every other system takes `ui/host.uni`, which paints headless |
 | Native code | `[native.target.OS]` in `uni.toml` for `linux`, `macos`, `android`, `ios` |
 
 ## 2. The targets
@@ -266,8 +266,8 @@ looks the same everywhere and in the golden tests.
 ## 11. Order
 
 1. **macOS apps, finished**: `--sign`, `--dmg`, `--notarize` (U7 slice 5). Done.
-2. **The seams**: `@target` and `os.TARGET` (a SPEC change and a decision), the `ui` layer chosen
-   when compiling, `[assets]` with `std assets`, icon resizing in the packager. After this,
+2. **The seams**: `@target`, files named for systems and `os.TARGET` (decision 0024, done), the
+   `ui` layer chosen when compiling (done: `ui/host.macos.uni` and `ui/host.uni`), `[assets]` with `std assets`, icon resizing in the packager. After this,
    adding a platform touches no program.
 3. **Android**: its renderer is the headless one, so it is the cheapest second platform.
 4. **iOS**: the Metal and CoreText code of macOS, with UIKit.

@@ -1,0 +1,239 @@
+// ---- The system's fonts, on macOS: found through CoreText, read with `font.map`. Other
+// systems take system_fonts.uni, which finds none yet.
+//
+// A window sets text in the system's UI font, SF Pro (`system-ui`), mapped from its file.
+// Faces for the characters, weights and slants it lacks are asked of CoreText as text needs
+// them (`text.Typesetter.find`): the face CoreText would draw the character in, and when that
+// one cannot be drawn here (PingFang's outlines are in Apple's `hvgl` table, which FreeType
+// does not read), the one it picks for the languages that write the character, then any
+// installed face that has it. CoreText only finds the faces; HarfBuzz shapes them and
+// FreeType draws them, as it does the bundled fonts, and Apple Color Emoji's PNG glyphs are
+// drawn by `font`.
+
+/// A typesetter with the system's fonts, the way a window on macOS sets text: SF Pro, then
+/// faces CoreText finds as text needs them. Fonts added to its `fonts` come after SF Pro and
+/// before those found. `None` where the system's fonts are not found yet (on systems other than
+/// macOS), or CoreText gives no font that can be read.
+pub fn system_typesetter(): text.Typesetter? {
+    var set = text.Fonts {}
+    _ = set.add(system_face(0, 400, false)?)
+    return text.Typesetter { fonts: set, find: Some(system_face) }
+}
+
+/// `kCTFontUIFontSystem` and the symbolic traits, as CoreText numbers them.
+const CT_UI_FONT_SYSTEM: u32 = 2
+const CT_ITALIC_TRAIT: u32 = 1
+const CT_BOLD_TRAIT: u32 = 2
+/// The most faces with a character that are tried when CoreText's picks cannot be drawn.
+const MOST_CANDIDATES = 24
+
+/// A system face for character `c` (0 for the UI font itself) near a weight and slant: the
+/// one CoreText draws it in when that can be drawn, else another. `None` when no face that
+/// can be drawn has it.
+fn system_face(c: u32, weight: i64, italic: bool): font.Font? {
+    unsafe {
+        var base = __objc<*void>(c"rt:CTFontCreateUIFontForLanguage@CoreText", CT_UI_FONT_SYSTEM, 13.0, null)
+        if base == null {
+            return None
+        }
+        var traits: u32 = 0
+        if weight >= 600 {
+            traits |= CT_BOLD_TRAIT
+        }
+        if italic {
+            traits |= CT_ITALIC_TRAIT
+        }
+        if traits != 0 {
+            const styled = __objc<*void>(c"rt:CTFontCreateCopyWithSymbolicTraits@CoreText", base, 0.0, null, traits, traits)
+            if styled != null {
+                __objc<void>(c"rt:CFRelease@CoreFoundation", base)
+                base = styled
+            }
+        }
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", base)
+        if c == 0 {
+            return face_of_ct(__objc<*void>(c"rt:CFRetain@CoreFoundation", base), 0, weight)
+        }
+        var s = String.new()
+        s.push_char(c as char)
+        const ns = apple.ns_string(s)
+        const range = apple.NSRange { location: 0, length: if c >= 0x10000 { 2 } else { 1 } }
+        // CoreText's pick, then its picks for the languages, then any face with the character.
+        const picked = __objc<*void>(c"rt:CTFontCreateForString@CoreText", base, ns.raw(), range)
+        if const f = face_of_ct(picked, c, weight) {
+            return f
+        }
+        // Languages that set Han characters in faces that can be drawn (Hiragino, Apple SD
+        // Gothic Neo) where Chinese, CoreText's own pick, is set in PingFang.
+        for lang in ["ja", "ko", "zh-Hant", "zh-Hans"] {
+            const l = apple.ns_string(lang)
+            const other = __objc<*void>(c"rt:CTFontCreateForStringWithLanguage@CoreText", base, ns.raw(), range, l.raw())
+            if const f = face_of_ct(other, c, weight) {
+                return f
+            }
+        }
+        return any_face(c, weight)
+    }
+}
+
+/// The face of a CoreText font, which it releases, mapped from its file in the instance
+/// CoreText uses, at `weight` where the font has a weight axis; `None` unless it can be read
+/// and, for a character `c` other than 0, has a glyph for it that can be drawn.
+unsafe fn face_of_ct(ct: *void, c: u32, weight: i64): font.Font? {
+    if ct == null {
+        return None
+    }
+    defer __objc<void>(c"rt:CFRelease@CoreFoundation", ct)
+    const url = __objc<*void>(c"rt:CTFontCopyAttribute@CoreText", ct, ct_key(c"kCTFontURLAttribute"))
+    const path = file_path(url)
+    var name = ""
+    const ps = __objc<*void>(c"rt:CTFontCopyPostScriptName@CoreText", ct)
+    if ps != null {
+        name = apple.text(apple.NSString.from_owned(ps))
+    }
+    var variations: List<font.Variation> = []
+    const dict = __objc<*void>(c"rt:CTFontCopyVariation@CoreText", ct)
+    if dict != null {
+        variations = variations_of(dict)
+        __objc<void>(c"rt:CFRelease@CoreFoundation", dict)
+    }
+    return face_at(path, name, variations, c, weight)
+}
+
+/// The face at `path` named `name`, as `face_of_ct` gives it.
+fn face_at(path: str, name: str, own variations: List<font.Variation>, c: u32, weight: i64): font.Font? {
+    // LastResort has a box for every character: no face, rather than that.
+    if path.is_empty() || path.ends_with("/LastResort.otf") {
+        return None
+    }
+    var set = false
+    for mut v in variations {
+        if v.tag == "wght" {
+            v.value = weight as f64
+            set = true
+        }
+    }
+    if !set {
+        variations.push(font.Variation { tag: "wght", value: weight as f64 })
+    }
+    const f = font.map(path, name: name, variations: variations).ok()?
+    if c != 0 && !drawable(f, c) {
+        return None
+    }
+    return f
+}
+
+/// Whether a face's glyph for `c` comes out as pixels.
+fn drawable(f: font.Font, c: u32): bool {
+    const g = f.glyph_for(c as char) ?? return false
+    const b = f.render(g, 16, color: f.has_color).ok() ?? return false
+    return b.width > 0 && b.height > 0
+}
+
+/// The first installed face with character `c` that can be drawn, of those CoreText matches.
+fn any_face(c: u32, weight: i64): font.Font? {
+    unsafe {
+        const chars = __objc<*void>(c"rt:CFCharacterSetCreateWithCharactersInRange@CoreFoundation", null, apple.NSRange { location: c as u64, length: 1 })
+        if chars == null {
+            return None
+        }
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", chars)
+        var key = ct_key(c"kCTFontCharacterSetAttribute")
+        var value = chars
+        const attrs = __objc<*void>(c"rt:CFDictionaryCreate@CoreFoundation", null, &key as *void, &value as *void, 1 as i64, ct_symbol(c"kCFTypeDictionaryKeyCallBacks"), ct_symbol(c"kCFTypeDictionaryValueCallBacks"))
+        if attrs == null {
+            return None
+        }
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", attrs)
+        const desc = __objc<*void>(c"rt:CTFontDescriptorCreateWithAttributes@CoreText", attrs)
+        if desc == null {
+            return None
+        }
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", desc)
+        const found = __objc<*void>(c"rt:CTFontDescriptorCreateMatchingFontDescriptors@CoreText", desc, null)
+        if found == null {
+            return None
+        }
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", found)
+        const n = __objc<i64>(c"rt:CFArrayGetCount@CoreFoundation", found)
+        var tried = 0
+        var i: i64 = 0
+        while i < n && tried < MOST_CANDIDATES {
+            const d = __objc<*void>(c"rt:CFArrayGetValueAtIndex@CoreFoundation", found, i)
+            i += 1
+            const path = file_path(__objc<*void>(c"rt:CTFontDescriptorCopyAttribute@CoreText", d, ct_key(c"kCTFontURLAttribute")))
+            var name = ""
+            const ps = __objc<*void>(c"rt:CTFontDescriptorCopyAttribute@CoreText", d, ct_key(c"kCTFontNameAttribute"))
+            if ps != null {
+                name = apple.text(apple.NSString.from_owned(ps))
+            }
+            tried += 1
+            if const f = face_at(path, name, [], c, weight) {
+                return f
+            }
+        }
+        return None
+    }
+}
+
+/// The path of a file URL, which it releases; empty for none.
+unsafe fn file_path(url: *void): String {
+    if url == null {
+        return ""
+    }
+    defer __objc<void>(c"rt:CFRelease@CoreFoundation", url)
+    var buf = List<u8>.filled(0, 4096)
+    if !__objc<bool>(c"rt:CFURLGetFileSystemRepresentation@CoreFoundation", url, true, &buf[0] as *void, buf.len) {
+        return ""
+    }
+    var n = 0
+    while n < buf.len && buf[n] != 0 {
+        n += 1
+    }
+    return String.from_utf8_lossy(buf[0..n])
+}
+
+/// The design variations in a CoreText variation dictionary: axis tags to values.
+unsafe fn variations_of(dict: *void): List<font.Variation> {
+    var out: List<font.Variation> = []
+    const n = __objc<i64>(c"rt:CFDictionaryGetCount@CoreFoundation", dict)
+    if n <= 0 {
+        return out
+    }
+    var keys = List<*void>.filled(null, n)
+    var values = List<*void>.filled(null, n)
+    __objc<void>(c"rt:CFDictionaryGetKeysAndValues@CoreFoundation", dict, &keys[0] as *void, &values[0] as *void)
+    for i in 0..n {
+        var tag: i64 = 0
+        var value = 0.0
+        // kCFNumberSInt64Type and kCFNumberFloat64Type.
+        if __objc<bool>(c"rt:CFNumberGetValue@CoreFoundation", keys[i], 4 as i64, &tag as *void) && __objc<bool>(c"rt:CFNumberGetValue@CoreFoundation", values[i], 6 as i64, &value as *void) {
+            out.push(font.Variation { tag: tag_text(tag), value: value })
+        }
+    }
+    return out
+}
+
+/// A four-letter tag from its number, as CoreText gives axes.
+fn tag_text(n: i64): String {
+    var bytes: List<u8> = []
+    for shift in [24, 16, 8, 0] {
+        bytes.push(((n >> shift) & 255) as u8)
+    }
+    return String.from_utf8_lossy(bytes)
+}
+
+/// The value of one of CoreText's or CoreFoundation's constants, such as an attribute's key.
+unsafe fn ct_key(name: *u8): *void {
+    const at = ct_symbol(name)
+    if at == null {
+        return null
+    }
+    return (at as **void)[0]
+}
+
+/// The address of a symbol of the frameworks the program links.
+unsafe fn ct_symbol(name: *u8): *void {
+    const program = __objc<*void>(c"rt:dlopen", null, 1 as i32)
+    return __objc<*void>(c"rt:dlsym", program, name)
+}
