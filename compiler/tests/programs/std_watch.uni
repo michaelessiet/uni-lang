@@ -66,6 +66,15 @@ async fn put(own path: String, own text: String) {
     await spawn(() => fs.write_text(path, text) ?? panic("cannot write {path}"))
 }
 
+// A file changed in place. `fs.write_text` replaces a file with a new one renamed over it, which
+// is seen as made, as an atomic replacement is.
+async fn overwrite(own path: String, own text: String) {
+    await spawn(() => {
+        const f = file.create(path) ?? panic("cannot open {path}")
+        f.write(text) ?? panic("cannot write {path}")
+    })
+}
+
 async fn add(own path: String, own text: String) {
     await spawn(() => fs.append_text(path, text) ?? panic("cannot append to {path}"))
 }
@@ -114,7 +123,7 @@ async fn main(): Result<void> {
     await add("{root}/old.txt", "3")
     ok = expect("modify twice", await next(w, "modify"), root, ["modified D/old.txt"]) && ok
 
-    await put("{root}/sub/deep.txt", "2")
+    await overwrite("{root}/sub/deep.txt", "2")
     ok = expect("in a subfolder", await next(w, "deep"), root, ["modified D/sub/deep.txt"]) && ok
 
     await mv("{root}/a.txt", "{root}/b.txt")
@@ -149,7 +158,7 @@ async fn main(): Result<void> {
         }
     }
     print("new folder: {dirs == 1}, its file: {inner}")
-    await put("{root}/new/inner.txt", "y")
+    await overwrite("{root}/new/inner.txt", "y")
     ok = expect("in the new folder", await next(w, "inner"), root, ["modified D/new/inner.txt"]) && ok
     w.close()
 
@@ -174,7 +183,7 @@ async fn main(): Result<void> {
     await put("{target}.tmp", "\{\"a\":1\}")
     await mv("{target}.tmp", target.copy())
     ok = expect("file replaced", await next(one, "replaced"), root, ["created D/settings.json"]) && ok
-    await put(target.copy(), "\{\"a\":2\}")
+    await overwrite(target.copy(), "\{\"a\":2\}")
     ok = expect("file written", await next(one, "written"), root, ["modified D/settings.json"]) && ok
     await rm(target.copy())
     ok = expect("file removed", await next(one, "removed"), root, ["removed D/settings.json"]) && ok

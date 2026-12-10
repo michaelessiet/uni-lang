@@ -1073,5 +1073,5 @@ static void uni_init(int argc, char **argv, const char *path) {
     uni_args.ptr = (uni_str *)uni_alloc(sizeof(uni_str) * (size_t)(argc > 0 ? argc : 1));
     uni_args_root = uni_args.ptr;
     uni_args.len = argc;
-    for (int i = 0; i < argc; i++) uni_args.ptr[i] = (uni_str){(const uint8_t *)argv[i], (int64_t)strlen(argv[i])};
+    for (int i = 0; i < argc; i++) uni_args.ptr[i] = uni_arg_text(argv[i]);
 }

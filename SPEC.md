@@ -1879,7 +1879,14 @@ values. <!--§13/split-lines-->
 system is `@blocking` (section 21), except the `process` functions without
 `_blocking`, which are async; everything that can fail returns a `Result`
 whose message names the operation, the path and the reason:
-`cannot read "notes.txt": No such file or directory`. Paths are `str`. <!--§13/os-io-->
+`cannot read "notes.txt": No such file or directory`. Paths are `str`. Text
+the system gives as bytes (arguments, environment variables, file names,
+standard input, a child's output) is read with U+FFFD in place of what is not
+UTF-8, so that every `String` is valid; a path, argument or variable with a
+zero byte in it is refused with an error. Standard output that cannot be
+written ends the program: quietly, by `SIGPIPE`, when its reader has gone;
+otherwise with a message and exit status 1 when it ends. A write to any other
+closed pipe is an error that the write returns. <!--§13/os-io-->
 
 | `io` | <!--§13/io--> |
 |---|---|
@@ -1892,7 +1899,7 @@ whose message names the operation, the path and the reason:
 |---|---|
 | `fs.read_text(path): Result<String>` | An error if the file is not valid UTF-8 |
 | `fs.read_bytes(path): Result<List<u8>>` | |
-| `fs.write_text(path, text)`, `fs.write_bytes(path, bytes)`, `fs.append_text(path, text)` | `Result<void>`; writing replaces the file |
+| `fs.write_text(path, text)`, `fs.write_bytes(path, bytes)`, `fs.append_text(path, text)` | `Result<void>`; writing replaces the file, through a new file renamed over it, so that it is never seen half written |
 | `fs.exists(path): bool`, `fs.is_dir(path): bool` | |
 | `fs.list_dir(path): Result<List<String>>` | Entry names, sorted, without `.` and `..` |
 | `fs.create_dir(path)` | `Result<void>`; creates missing parents, and an existing directory is fine |

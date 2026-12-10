@@ -1184,6 +1184,40 @@ fn build_program(dir: &Path, name: &str, src: &str) -> PathBuf {
     exe
 }
 
+/// Text from the system that is not UTF-8 (an argument, a variable, standard input) reaches
+/// the program as a valid `String`, with U+FFFD in place of what is not UTF-8. `uni run` once
+/// stopped on such an argument with a panic of its own; it now passes it on as it came.
+#[cfg(unix)]
+#[test]
+fn system_text_is_made_valid() {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir().join(format!("uni-system-text-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "import io\nimport os\n\nfn main() {\n    const args = os.args()\n    print(args[args.len - 1])\n    print(os.env(\"UNI_ODD\") ?? \"none\")\n    print(io.read_line() ?? \"none\")\n    print(io.read_all())\n}\n";
+    let exe = build_program(&dir, "text", src);
+    let file = dir.join("text.uni");
+    let uni_exe = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_uni"));
+    for runner in [vec![uni_exe, std::ffi::OsStr::new("run"), file.as_os_str()], vec![exe.as_os_str()]] {
+        let mut child = Command::new(runner[0])
+            .args(&runner[1..])
+            .arg(std::ffi::OsStr::from_bytes(b"x\xff"))
+            .env("UNI_ODD", std::ffi::OsStr::from_bytes(b"v\xfew"))
+            .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run");
+        child.stdin.take().unwrap().write_all(b"a\xffb\nc\xc3\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "x\u{fffd}\nv\u{fffd}w\na\u{fffd}b\nc\u{fffd}\n\n", "{:?}: {}", runner, stderr);
+        assert!(std::str::from_utf8(&out.stdout).is_ok() && out.status.success(), "{:?}: {}", runner, stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Standard output that cannot be written: into a pipe whose reader has gone, the program ends
 /// quietly, killed by SIGPIPE as other command-line tools are (`prog | head -1`); on a full
 /// disk it says so and exits with 1 rather than 0.

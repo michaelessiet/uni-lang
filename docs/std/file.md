@@ -90,7 +90,7 @@ each takes the file.
 |---|---|
 | `w.write(text)`, `w.write_line(text)`, `w.write_bytes(data)` | Adds to the buffer, writing it out when full |
 | `w.flush()` | Writes the buffer out |
-| `w.close()` | Flushes and closes the file |
+| `w.close()` | Flushes and closes the file. An error writing out the buffer, or one the system reports only on closing (a full disk on some network file systems), is returned |
 | `w.into_file(): Result<File>` | Flushes and gives the file back |
 
 A `Writer` that is dropped without `flush` or `close` loses what its buffer holds.
@@ -102,13 +102,13 @@ A `Writer` that is dropped without `flush` or `close` loses what its buffer hold
 | `file.info(path): Result<Info>` | The details, following symbolic links |
 | `file.link_info(path): Result<Info>` | The details of a link itself |
 | `file.set_mode(path, mode)` | Changes the permission bits |
-| `file.symlink(target, link)`, `file.read_link(path): Result<String>` | Makes or reads a symbolic link |
+| `file.symlink(target, link)`, `file.read_link(path): Result<String>` | Makes or reads a symbolic link. A target that is not UTF-8 is read with U+FFFD in place of what is not |
 | `file.real_path(path): Result<String>` | The absolute path with every symbolic link, `.` and `..` resolved (`realpath`); an error if it or a directory on the way is missing |
-| `file.copy(from, to): Result<i64>` | Copies contents and permission bits; gives the bytes copied |
-| `file.remove_all(path)` | Removes a file or a whole tree, not following links; a missing path is not an error |
-| `file.temp_dir(prefix = "uni-"): Result<String>` | Makes a new private directory in `TMPDIR` (or `/tmp`) |
+| `file.copy(from, to): Result<i64>` | Copies contents and permission bits; gives the bytes copied. The copy replaces `to` as [`fs.write_bytes`](fs.md#replacing-a-file) does, so `to` is never seen half copied. An error, with nothing changed, when `to` is `from` itself or a link to it |
+| `file.remove_all(path)` | Removes a file or a whole tree, not following links, even one put in place of a folder while it runs: nothing outside the tree is removed. A missing path is not an error |
+| `file.temp_dir(prefix = "uni-"): Result<String>` | Makes a new private directory in `file.temp_root()` |
 | `file.temp_file(prefix = "uni-"): Result<String>` | Makes a new empty private file there |
-| `file.temp_root(): String` | `TMPDIR` or `/tmp` |
+| `file.temp_root(): String` | `TMPDIR`, or else `/tmp`, or `/data/local/tmp` on Android, which has no `/tmp` |
 
 `Info` has `kind` (`Kind.File`, `Dir`, `Symlink` or `Other`), `size`, `modified_ms` (since
 1970-01-01T00:00:00Z) and `mode`, and the methods `is_file()`, `is_dir()` and `is_symlink()`.
@@ -126,4 +126,7 @@ They read errors of `file`, `fs` and `path` alike, which all end in the system's
 
 Everything that touches the disk is `@blocking`; in async code, run it in `spawn`. Errors name
 the operation, the path and the reason, as `cannot open "/var/log/x": Permission denied` or
-`cannot read "data.bin" as text: it is not valid UTF-8`.
+`cannot read "data.bin" as text: it is not valid UTF-8`. A path with a zero byte in it is
+refused, `cannot open "a\0b": the path holds a zero byte`, since the system would take it
+only up to that byte. Copying a file onto itself is `cannot copy "a.txt" to "a.txt": they are
+the same file`.

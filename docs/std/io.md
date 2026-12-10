@@ -31,6 +31,10 @@ $ printf 'one\ntwo\n' | uni run number.uni
 |---|---|
 | `io.read_line(): String?` | The next line of standard input, without its `\n` or `\r\n`; `None` at the end. `@blocking` |
 | `io.read_all(): String` | The rest of standard input. `@blocking` |
+
+Input that is not UTF-8 is read with U+FFFD in place of each byte sequence that is not, as
+`String.from_utf8_lossy` does, so that a `String` is always valid text. Read a file with
+[`file`](file.md) or `fs.read_bytes` for the bytes as they are.
 | `io.write(text: str)` | Writes text to standard output, with no newline |
 | `io.ewrite(text: str)` | Writes text to standard error, with no newline |
 | `io.flush()` | Writes out what standard output has buffered, as before a prompt |

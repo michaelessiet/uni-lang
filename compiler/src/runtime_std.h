@@ -55,6 +55,32 @@ static char *uni_cpath(uni_str s) {
     return p;
 }
 
+/* Whether `s` holds a zero byte, where the system would cut it short: a path, an argument or an
+ * environment variable with one is refused rather than taken for a shorter one. */
+static bool uni_has_nul(uni_str s) {
+    return s.len > 0 && memchr(s.ptr, 0, (size_t)s.len) != NULL;
+}
+
+/* `s` for a message, with `\0` for each zero byte. */
+static void uni_push_shown(uni_String *e, uni_str s) {
+    for (int64_t i = 0; i < s.len; i++) {
+        if (s.ptr[i]) uni_string_push_bytes(e, s.ptr + i, 1);
+        else uni_string_push(e, (uni_str){(const uint8_t *)"\\0", 2});
+    }
+}
+
+/* `cannot <what> "<path>": the path holds a zero byte` */
+static UNI_COLD uni_String uni_nul_error(const char *what, uni_str path) {
+    uni_String e = {0};
+    uni_string_push(&e, (uni_str){(const uint8_t *)"cannot ", 7});
+    uni_string_push(&e, (uni_str){(const uint8_t *)what, (int64_t)strlen(what)});
+    uni_string_push(&e, (uni_str){(const uint8_t *)" \"", 2});
+    uni_push_shown(&e, path);
+    const char *r = "\": the path holds a zero byte";
+    uni_string_push(&e, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+    return e;
+}
+
 /* `cannot <what> "<path>": <reason>` */
 static UNI_COLD uni_String uni_io_error(const char *what, uni_str path, int code) {
     uni_String e = {0};
@@ -109,17 +135,116 @@ static bool uni_read_fd(int fd, uni_String *out) {
 
 /* ---------- fs ---------- */
 
+/* Text the system gave, such as a name in a folder or a line of input: invalid UTF-8 becomes
+ * U+FFFD, as `String.from_utf8_lossy` makes it, so that every `String` is valid UTF-8. */
+static uni_String uni_string_from_utf8_lossy(uni_str b);
+static uni_String uni_text_of(const void *p, int64_t n) {
+    uni_str s = {(const uint8_t *)p, n};
+    if (uni_utf8_valid(s.ptr, s.len)) return uni_str_to_string(s);
+    return uni_string_from_utf8_lossy(s);
+}
+
+/* All of `n` bytes; false with `errno` set when a write fails. */
+static bool uni_write_all(int fd, const uint8_t *p, int64_t n) {
+    while (n > 0) {
+        ssize_t w = write(fd, p, (size_t)(n > (1 << 30) ? (1 << 30) : n));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        p += w;
+        n -= w;
+    }
+    return true;
+}
+
+/* `close` with its result: an error the system found only now, such as a full disk on a network
+ * file system. `EINTR` leaves the descriptor closed on Linux and macOS, so it is no failure. */
+static int uni_close_checked(int fd) {
+    int r = uni_close(fd);
+    return r != 0 && errno == EINTR ? 0 : r;
+}
+
+static uint64_t uni_sys_random_u64(void);
+
+/* A new file in the folder of `path`, named `.<name>.<random>.tmp`, to be renamed over `path`
+ * once written. Its descriptor, with `*tmp` its path; -1 with `errno` set. */
+static int uni_temp_beside(const char *path, mode_t mode, char **tmp) {
+    size_t n = strlen(path);
+    const char *slash = strrchr(path, '/');
+    size_t dir = slash ? (size_t)(slash - path) + 1 : 0;
+    char *t = (char *)uni_alloc(n + 32);
+    int code = EEXIST;
+    for (int tries = 0; tries < 100 && code == EEXIST; tries++) {
+        memcpy(t, path, dir);
+        snprintf(t + dir, n - dir + 32, ".%s.%08x.tmp", path + dir, (unsigned)(uni_sys_random_u64() & 0xFFFFFFFFu));
+        int fd;
+        do fd = open(t, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+        while (fd < 0 && errno == EINTR);
+        if (fd >= 0) {
+            *tmp = t;
+            return fd;
+        }
+        code = errno;
+    }
+    free(t);
+    errno = code;
+    return -1;
+}
+
+/* Begins replacing the file `target`: a new file beside it, which `uni_replace_end` renames over
+ * it once written, so that the file is never seen half written, or emptied by a write that
+ * failed. The new file has the permissions and the owner of the one it replaces. Only a regular
+ * file with one name, or none, is replaced so: -1 for anything else, or when no file can be
+ * made in its folder or given the owner, for the caller to write in place. */
+static int uni_replace_begin(const char *target, char **tmp) {
+    struct stat st;
+    bool exists = stat(target, &st) == 0;
+    if (exists ? !S_ISREG(st.st_mode) || st.st_nlink != 1 : errno != ENOENT) return -1;
+    /* Renaming would replace a file that this program may not write. */
+    if (exists && access(target, W_OK) != 0) return -1;
+    int fd = uni_temp_beside(target, 0666, tmp);
+    if (fd < 0 || !exists) return fd;
+    struct stat mine;
+    bool same = fstat(fd, &mine) == 0 && mine.st_uid == st.st_uid && mine.st_gid == st.st_gid;
+    if (!same && fchown(fd, st.st_uid, st.st_gid) != 0) {
+        uni_close(fd);
+        unlink(*tmp);
+        free(*tmp);
+        *tmp = NULL;
+        return -1;
+    }
+    fchmod(fd, st.st_mode & 07777);
+    return fd;
+}
+
+/* Closes the new file and renames it over `target`; with `code` (an errno) or a failure here,
+ * removes it instead. Gives the errno, or 0. */
+static int uni_replace_end(int fd, char *tmp, const char *target, int code) {
+    if (uni_close_checked(fd) != 0 && !code) code = errno;
+    if (!code && rename(tmp, target) != 0) code = errno;
+    if (code) unlink(tmp);
+    free(tmp);
+    return code;
+}
+
 static bool uni_fs_read(uni_str path, bool text, uni_String *out, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("read", path);
+        return false;
+    }
     char *p = uni_cpath(path);
-    FILE *f = fopen(p, "rb");
+    int fd;
+    do fd = open(p, O_RDONLY | O_CLOEXEC);
+    while (fd < 0 && errno == EINTR);
     free(p);
-    if (!f) {
+    if (fd < 0) {
         *err = uni_io_error("read", path, errno);
         return false;
     }
-    bool ok = uni_read_fd(fileno(f), out);
+    bool ok = uni_read_fd(fd, out);
     int code = errno;
-    fclose(f);
+    uni_close(fd);
     if (!ok) {
         uni_string_drop(out);
         *err = uni_io_error("read", path, code);
@@ -134,25 +259,52 @@ static bool uni_fs_read(uni_str path, bool text, uni_String *out, uni_String *er
     return true;
 }
 
+/* The file that writing to `p` replaces: `p`, or the file a link there names; NULL for a link to
+ * nothing, which is written through to make the file. */
+static char *uni_replace_target(const char *p) {
+    struct stat st;
+    if (lstat(p, &st) != 0 || !S_ISLNK(st.st_mode)) return strdup(p);
+    return realpath(p, NULL);
+}
+
+/* A whole file is replaced through a file beside it (`uni_replace_begin`). Appending, and what
+ * cannot be replaced so, is written in place. */
 static bool uni_fs_write(uni_str path, uni_str data, bool append, uni_String *err) {
-    char *p = uni_cpath(path);
-    FILE *f = fopen(p, append ? "ab" : "wb");
-    free(p);
-    if (!f) {
-        *err = uni_io_error("write", path, errno);
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("write", path);
         return false;
     }
-    bool ok = data.len == 0 || fwrite(data.ptr, 1, (size_t)data.len, f) == (size_t)data.len;
-    int code = errno;
-    if (fclose(f) != 0 && ok) {
-        ok = false;
-        code = errno;
+    char *p = uni_cpath(path);
+    int code = 0;
+    bool done = false;
+    if (!append) {
+        char *target = uni_replace_target(p), *tmp = NULL;
+        int fd = target ? uni_replace_begin(target, &tmp) : -1;
+        if (fd >= 0) {
+            int wrote = uni_write_all(fd, data.ptr, data.len) ? 0 : errno;
+            code = uni_replace_end(fd, tmp, target, wrote);
+            done = true;
+        }
+        free(target);
     }
-    if (!ok) *err = uni_io_error("write", path, code);
-    return ok;
+    if (!done) {
+        int fd;
+        do fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0666);
+        while (fd < 0 && errno == EINTR);
+        if (fd < 0) {
+            code = errno;
+        } else {
+            if (!uni_write_all(fd, data.ptr, data.len)) code = errno;
+            if (uni_close_checked(fd) != 0 && !code) code = errno;
+        }
+    }
+    free(p);
+    if (code) *err = uni_io_error("write", path, code);
+    return code == 0;
 }
 
 static bool uni_fs_exists(uni_str path) {
+    if (uni_has_nul(path)) return false;
     char *p = uni_cpath(path);
     struct stat st;
     bool r = stat(p, &st) == 0;
@@ -161,6 +313,7 @@ static bool uni_fs_exists(uni_str path) {
 }
 
 static bool uni_fs_is_dir(uni_str path) {
+    if (uni_has_nul(path)) return false;
     char *p = uni_cpath(path);
     struct stat st;
     bool r = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
@@ -172,7 +325,12 @@ static int uni_cmp_strings(const void *a, const void *b) {
     return uni_str_cmp(uni_as_str(*(const uni_String *)a), uni_as_str(*(const uni_String *)b));
 }
 
+/* A name that is not UTF-8 is given with U+FFFD in it (`uni_text_of`). */
 static bool uni_fs_list_dir(uni_str path, uni_Strings *out, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("list", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     DIR *d = opendir(p);
     free(p);
@@ -184,7 +342,7 @@ static bool uni_fs_list_dir(uni_str path, uni_Strings *out, uni_String *err) {
     while ((e = readdir(d)) != NULL) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         if (out->len == out->cap) uni_grow((void **)&out->ptr, &out->cap, out->len + 1, sizeof *out->ptr);
-        out->ptr[out->len++] = uni_str_to_string((uni_str){(const uint8_t *)e->d_name, (int64_t)strlen(e->d_name)});
+        out->ptr[out->len++] = uni_text_of(e->d_name, (int64_t)strlen(e->d_name));
     }
     closedir(d);
     if (out->len > 1) qsort(out->ptr, (size_t)out->len, sizeof *out->ptr, uni_cmp_strings);
@@ -193,8 +351,13 @@ static bool uni_fs_list_dir(uni_str path, uni_Strings *out, uni_String *err) {
 
 /* Creates the directory and any missing parents; one that already exists is fine. */
 static bool uni_fs_create_dir(uni_str path, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("create the directory", path);
+        return false;
+    }
     char *p = uni_cpath(path);
-    for (char *q = p + 1; *q; q++) {
+    /* The first byte is a name's, or the root's `/`; "" has none. */
+    for (char *q = p[0] ? p + 1 : p; *q; q++) {
         if (*q != '/') continue;
         *q = 0;
         if (mkdir(p, 0777) != 0 && errno != EEXIST) {
@@ -214,6 +377,10 @@ static bool uni_fs_create_dir(uni_str path, uni_String *err) {
 }
 
 static bool uni_fs_remove(uni_str path, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("remove", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     bool ok = remove(p) == 0;
     int code = errno;
@@ -223,6 +390,10 @@ static bool uni_fs_remove(uni_str path, uni_String *err) {
 }
 
 static bool uni_fs_rename(uni_str from, uni_str to, uni_String *err) {
+    if (uni_has_nul(from) || uni_has_nul(to)) {
+        *err = uni_nul_error("rename", uni_has_nul(from) ? from : to);
+        return false;
+    }
     char *a = uni_cpath(from), *b = uni_cpath(to);
     bool ok = rename(a, b) == 0;
     int code = errno;
@@ -234,38 +405,50 @@ static bool uni_fs_rename(uni_str from, uni_str to, uni_String *err) {
 
 /* ---------- io ---------- */
 
-/* A line of standard input without its line ending; false at the end of input. */
+/* A line of standard input without its line ending; false at the end of input. Bytes that are
+ * not UTF-8 become U+FFFD. */
 static bool uni_io_read_line(uni_String *out) {
-    fflush(stdout);
+    uni_flush_stdout();
     int c;
     bool any = false;
+    uni_String raw = {0};
     while ((c = getchar()) != EOF) {
         any = true;
         if (c == '\n') break;
         uint8_t b = (uint8_t)c;
-        uni_string_push_bytes(out, &b, 1);
+        uni_string_push_bytes(&raw, &b, 1);
     }
-    if (out->len && out->ptr[out->len - 1] == '\r') out->len--;
+    if (raw.len && raw.ptr[raw.len - 1] == '\r') raw.len--;
+    if (uni_utf8_valid(raw.ptr, raw.len)) {
+        *out = raw;
+    } else {
+        *out = uni_string_from_utf8_lossy(uni_as_str(raw));
+        uni_string_drop(&raw);
+    }
     return any;
 }
 
 static uni_String uni_io_read_all(void) {
-    fflush(stdout);
+    uni_flush_stdout();
     uni_String s = {0};
     uint8_t buf[65536];
     size_t n;
     while ((n = fread(buf, 1, sizeof buf, stdin)) > 0) uni_string_push_bytes(&s, buf, (int64_t)n);
-    return s;
+    if (uni_utf8_valid(s.ptr, s.len)) return s;
+    uni_String t = uni_string_from_utf8_lossy(uni_as_str(s));
+    uni_string_drop(&s);
+    return t;
 }
 
 /* ---------- os ---------- */
 
 static bool uni_os_env(uni_str name, uni_String *out) {
+    if (uni_has_nul(name)) return false;
     char *n = uni_cpath(name);
     const char *v = getenv(n);
     free(n);
     if (!v) return false;
-    *out = uni_str_to_string((uni_str){(const uint8_t *)v, (int64_t)strlen(v)});
+    *out = uni_text_of(v, (int64_t)strlen(v));
     return true;
 }
 
@@ -275,7 +458,7 @@ static bool uni_os_cwd(uni_String *out, uni_String *err) {
         *err = uni_io_error("read the current directory", (uni_str){0}, errno);
         return false;
     }
-    *out = uni_str_to_string((uni_str){(const uint8_t *)buf, (int64_t)strlen(buf)});
+    *out = uni_text_of(buf, (int64_t)strlen(buf));
     return true;
 }
 
@@ -1938,6 +2121,10 @@ static bool uni_sys_file_open(uni_str path, int64_t flags, int64_t mode, int64_t
     if (flags & 8) f |= O_CREAT;
     if (flags & 16) f |= O_TRUNC;
     if (flags & 32) f |= O_CREAT | O_EXCL;
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("open", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     int fd;
     do fd = open(p, f | O_CLOEXEC, (mode_t)mode);
@@ -2052,6 +2239,9 @@ static bool uni_sys_file_stat(uni_str path, int64_t fd, bool follow, uni_I64s *o
     int r;
     if (fd >= 0) {
         r = fstat((int)fd, &st);
+    } else if (uni_has_nul(path)) {
+        *err = uni_nul_error("read the details of", path);
+        return false;
     } else {
         char *p = uni_cpath(path);
         r = follow ? stat(p, &st) : lstat(p, &st);
@@ -2071,6 +2261,10 @@ static bool uni_sys_file_stat(uni_str path, int64_t fd, bool follow, uni_I64s *o
 }
 
 static bool uni_sys_file_chmod(uni_str path, int64_t mode, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("change the permissions of", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     int r = chmod(p, (mode_t)mode);
     free(p);
@@ -2082,6 +2276,10 @@ static bool uni_sys_file_chmod(uni_str path, int64_t mode, uni_String *err) {
 }
 
 static bool uni_sys_file_symlink(uni_str target, uni_str link, uni_String *err) {
+    if (uni_has_nul(target) || uni_has_nul(link)) {
+        *err = uni_nul_error("make the link", uni_has_nul(link) ? link : target);
+        return false;
+    }
     char *t = uni_cpath(target), *l = uni_cpath(link);
     int r = symlink(t, l);
     free(t);
@@ -2093,7 +2291,12 @@ static bool uni_sys_file_symlink(uni_str target, uni_str link, uni_String *err) 
     return true;
 }
 
+/* A target that is not UTF-8 is given with U+FFFD in it. */
 static bool uni_sys_file_read_link(uni_str path, uni_String *out, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("read the link", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     char buf[4096];
     ssize_t n = readlink(p, buf, sizeof buf);
@@ -2102,12 +2305,16 @@ static bool uni_sys_file_read_link(uni_str path, uni_String *out, uni_String *er
         *err = uni_io_error("read the link", path, errno);
         return false;
     }
-    *out = uni_str_to_string((uni_str){(const uint8_t *)buf, (int64_t)n});
+    *out = uni_text_of(buf, (int64_t)n);
     return true;
 }
 
 /* The absolute path of `path` with every symbolic link, `.` and `..` resolved (realpath). */
 static bool uni_sys_file_real_path(uni_str path, uni_String *out, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("resolve", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     char *r = realpath(p, NULL);
     int code = errno;
@@ -2116,7 +2323,7 @@ static bool uni_sys_file_real_path(uni_str path, uni_String *out, uni_String *er
         *err = uni_io_error("resolve", path, code);
         return false;
     }
-    *out = uni_str_to_string((uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+    *out = uni_text_of(r, (int64_t)strlen(r));
     free(r);
     return true;
 }
@@ -2124,6 +2331,10 @@ static bool uni_sys_file_real_path(uni_str path, uni_String *out, uni_String *er
 /* A new directory, or an empty file when `dir` is false, named `prefix` and six random
  * characters; gives its path. */
 static bool uni_sys_temp_make(uni_str prefix, bool dir, uni_String *out, uni_String *err) {
+    if (uni_has_nul(prefix)) {
+        *err = uni_nul_error(dir ? "make a temporary directory at" : "make a temporary file at", prefix);
+        return false;
+    }
     char *t = (char *)uni_alloc((size_t)prefix.len + 7);
     if (prefix.len) memcpy(t, prefix.ptr, (size_t)prefix.len);
     memcpy(t + prefix.len, "XXXXXX", 7);
@@ -2143,6 +2354,187 @@ static bool uni_sys_temp_make(uni_str prefix, bool dir, uni_String *out, uni_Str
     *out = uni_str_to_string((uni_str){(const uint8_t *)t, (int64_t)strlen(t)});
     free(t);
     return true;
+}
+
+/* Closes a file, with the error that only closing finds, such as a full disk on a network file
+ * system. */
+static bool uni_sys_file_close(int64_t fd, uni_String *err) {
+    if (fd >= 0 && uni_close_checked((int)fd) != 0) {
+        *err = uni_io_error("write the file", (uni_str){0}, errno);
+        return false;
+    }
+    return true;
+}
+
+/* Copies the file `from` to `to` with its permission bits, and gives the number of bytes. A `to`
+ * that is `from` itself, or a link to it, is refused, since replacing it would empty it. `to` is
+ * replaced as `fs.write_bytes` replaces a file (`uni_replace_begin`), so that it is never seen
+ * half copied; a link there is followed. */
+static bool uni_sys_file_copy(uni_str from, uni_str to, int64_t *out, uni_String *err) {
+    if (uni_has_nul(from) || uni_has_nul(to)) {
+        *err = uni_nul_error("copy", uni_has_nul(from) ? from : to);
+        return false;
+    }
+    char *a = uni_cpath(from), *b = uni_cpath(to);
+    int in;
+    do in = open(a, O_RDONLY | O_CLOEXEC);
+    while (in < 0 && errno == EINTR);
+    int code = in < 0 ? errno : 0;
+    struct stat si, so;
+    if (!code && fstat(in, &si) != 0) code = errno;
+    if (!code && S_ISDIR(si.st_mode)) code = EISDIR;
+    if (code) {
+        if (in >= 0) uni_close(in);
+        free(a);
+        free(b);
+        *err = uni_io_error("copy", from, code);
+        return false;
+    }
+    if (stat(b, &so) == 0 && so.st_dev == si.st_dev && so.st_ino == si.st_ino) {
+        uni_close(in);
+        free(a);
+        free(b);
+        *err = uni_io_error("copy", from, 0);
+        uni_string_push(err, (uni_str){(const uint8_t *)" to \"", 5});
+        uni_string_push(err, to);
+        const char *r = "\": they are the same file";
+        uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+        return false;
+    }
+    char *target = uni_replace_target(b), *tmp = NULL;
+    int fd = target ? uni_replace_begin(target, &tmp) : -1;
+    bool replacing = fd >= 0;
+    if (!replacing) {
+        do fd = open(b, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, si.st_mode & 07777);
+        while (fd < 0 && errno == EINTR);
+    }
+    int64_t n = 0;
+    if (fd < 0) {
+        code = errno;
+    } else {
+        uint8_t *buf = (uint8_t *)uni_alloc(1 << 20);
+        for (;;) {
+            ssize_t r = read(in, buf, 1 << 20);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) {
+                if (r < 0) code = errno;
+                break;
+            }
+            if (!uni_write_all(fd, buf, r)) {
+                code = errno;
+                break;
+            }
+            n += r;
+        }
+        free(buf);
+        if (!code && fchmod(fd, si.st_mode & 07777) != 0) code = errno;
+        int closed = replacing ? uni_replace_end(fd, tmp, target, code) : uni_close_checked(fd) != 0 ? errno : 0;
+        if (!code) code = closed;
+    }
+    uni_close(in);
+    free(target);
+    free(a);
+    free(b);
+    if (code) {
+        *err = uni_io_error("copy", from, 0);
+        uni_string_push(err, (uni_str){(const uint8_t *)" to \"", 5});
+        uni_string_push(err, to);
+        uni_string_push(err, (uni_str){(const uint8_t *)"\": ", 3});
+        const char *r = strerror(code);
+        uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+        return false;
+    }
+    *out = n;
+    return true;
+}
+
+/* Removes what the folder open as `dfd` holds, and closes it; `shown` is its path, for messages.
+ * Folders are opened by descriptor and never through a link, so a folder replaced by a link
+ * while this runs is removed as a link: nothing outside the tree is touched. */
+static bool uni_remove_tree_at(int dfd, uni_String *shown, uni_String *err) {
+    DIR *d = fdopendir(dfd);
+    if (!d) {
+        int code = errno;
+        uni_close(dfd);
+        *err = uni_io_error("remove", uni_as_str(*shown), code);
+        return false;
+    }
+    bool ok = true, removed = true;
+    /* Again until nothing is left to remove: a listing changed while it is read may skip names. */
+    while (ok && removed) {
+        removed = false;
+        rewinddir(d);
+        struct dirent *e;
+        while (ok && (e = readdir(d)) != NULL) {
+            const char *name = e->d_name;
+            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+            int64_t at = shown->len;
+            uni_string_push(shown, (uni_str){(const uint8_t *)"/", 1});
+            uni_string_push(shown, (uni_str){(const uint8_t *)name, (int64_t)strlen(name)});
+            struct stat st;
+            int r;
+            if (fstatat(dirfd(d), name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) {
+                int sub;
+                do sub = openat(dirfd(d), name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                while (sub < 0 && errno == EINTR);
+                if (sub >= 0) {
+                    ok = uni_remove_tree_at(sub, shown, err);
+                    r = ok ? unlinkat(dirfd(d), name, AT_REMOVEDIR) : 0;
+                } else {
+                    /* No longer a folder: a link put in its place. */
+                    r = errno == ELOOP || errno == ENOTDIR ? unlinkat(dirfd(d), name, 0) : -1;
+                }
+            } else {
+                r = unlinkat(dirfd(d), name, 0);
+            }
+            if (ok && r != 0 && errno != ENOENT) {
+                *err = uni_io_error("remove", uni_as_str(*shown), errno);
+                ok = false;
+            }
+            removed = removed || r == 0;
+            if (ok) shown->len = at;
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+/* Removes a file, or a folder and everything in it; links are removed, not followed. A path that
+ * is not there is not an error. */
+static bool uni_sys_file_remove_all(uni_str path, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("remove", path);
+        return false;
+    }
+    char *p = uni_cpath(path);
+    struct stat st;
+    bool ok = true;
+    int code = 0;
+    if (lstat(p, &st) != 0) {
+        if (errno != ENOENT) code = errno;
+    } else if (S_ISDIR(st.st_mode)) {
+        int fd;
+        do fd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        while (fd < 0 && errno == EINTR);
+        if (fd >= 0) {
+            uni_String shown = uni_str_to_string(path);
+            ok = uni_remove_tree_at(fd, &shown, err);
+            uni_string_drop(&shown);
+            if (ok && rmdir(p) != 0 && errno != ENOENT) code = errno;
+        } else if (errno == ELOOP || errno == ENOTDIR) {
+            if (unlink(p) != 0 && errno != ENOENT) code = errno;
+        } else if (errno != ENOENT) {
+            code = errno;
+        }
+    } else if (unlink(p) != 0 && errno != ENOENT) {
+        code = errno;
+    }
+    free(p);
+    if (code) {
+        *err = uni_io_error("remove", path, code);
+        ok = false;
+    }
+    return ok;
 }
 
 static int64_t uni_sys_pid(void) {
