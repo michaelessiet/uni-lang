@@ -67,6 +67,8 @@ Err(Error { message: "cannot run \"select * from uni_test_people where name = 'a
 still works: two: 2
 notified: uni_test_channel hello, again
 listener closed: Ok(None)
+listened while receiving: uni_test_b on b
+listened while receiving, blocking: uni_test_d on d
 timed out: true
 then: three: 3
 Err(Error { message: "cannot run \"select pg_sleep(2)\": canceling statement due to statement timeout (SQLSTATE 57014)" })

@@ -535,7 +535,7 @@ pub struct Database implements common.Database, common.Executor {
             return error("the database is closed")
         }
         const c = await open_conn(self.cfg)?
-        const l = Listener { conn: c }
+        const l = Listener { conn: c, wants: Channel<bool>.new(), done: Channel<bool>.new() }
         await l.listen(channel)?
         return l
     }
@@ -629,7 +629,7 @@ pub struct Database implements common.Database, common.Executor {
             return error("the database is closed")
         }
         const c = open_conn_blocking(self.cfg)?
-        const l = Listener { conn: c }
+        const l = Listener { conn: c, wants: Channel<bool>.new(), done: Channel<bool>.new() }
         l.listen_blocking(channel)?
         return l
     }
@@ -879,10 +879,19 @@ pub struct Notification {
 /// A connection that listens for notifications. Close it when done.
 pub struct Listener {
     conn: Conn
+    /// A value for each `listen` or `unlisten` that needs the connection, which a `receive`
+    /// waiting for a notification then gives up until that one is `done`.
+    wants: Channel<bool>
+    done: Channel<bool>
 
     /// The next notification, waiting for one to arrive; `None` once the listener is closed.
     pub async fn receive(self): Result<Notification?> {
+        var gave = false
         while true {
+            if gave {
+                gave = false
+                _ = await self.done.receive()
+            }
             if self.conn.state.lock().notes.len > 0 {
                 return Some(self.conn.state.lock().notes.remove(0))
             }
@@ -893,26 +902,54 @@ pub struct Listener {
                 return Ok(None)
             }
             defer self.conn.gate.send(true)
-            const m = await self.conn.next()?
-            self.conn.background(m)?
+            if const m = take(mut self.conn.inbox.lock()) {
+                self.conn.background(m)?
+                continue
+            }
+            // Waits for the server, or for a `listen` or `unlisten` that needs the connection:
+            // then the read stops (taking nothing), the gate goes to it, and this waits again.
+            select {
+                const part = await self.conn.net.read() => {
+                    const bytes = part?
+                    if bytes.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    self.conn.inbox.lock().data.extend(bytes)
+                }
+                await self.wants.receive() => {
+                    gave = true
+                }
+            }
         }
         return Ok(None)
     }
 
     /// Listens on another channel too.
     pub async fn listen(self, channel: str): Result<void> {
+        self.wants.send(true)
+        defer self.done.send(true)
         await self.conn.exec("listen {quote_name(channel)}", [])?
     }
 
     /// Stops listening on a channel.
     pub async fn unlisten(self, channel: str): Result<void> {
+        self.wants.send(true)
+        defer self.done.send(true)
         await self.conn.exec("unlisten {quote_name(channel)}", [])?
     }
 
-    /// `receive` for code that is not async.
+    /// `receive` for code that is not async. It reads in turns of at most 100 ms, and in between
+    /// gives the connection to a `listen` or `unlisten` that needs it.
     @blocking
     pub fn receive_blocking(self): Result<Notification?> {
+        const limit = self.conn.net.timeout_ms
+        var quiet = 0
+        var gave = false
         while true {
+            if gave {
+                gave = false
+                _ = self.done.receive_blocking()
+            }
             if self.conn.state.lock().notes.len > 0 {
                 return Some(self.conn.state.lock().notes.remove(0))
             }
@@ -923,8 +960,31 @@ pub struct Listener {
                 return Ok(None)
             }
             defer self.conn.gate.send(true)
-            const m = self.conn.next_blocking()?
-            self.conn.background(m)?
+            if self.wants.try_receive() != None {
+                gave = true
+                continue
+            }
+            if const m = take(mut self.conn.inbox.lock()) {
+                quiet = 0
+                self.conn.background(m)?
+                continue
+            }
+            const turn = if limit > 0 && limit - quiet < 100 { limit - quiet } else { 100 }
+            match self.conn.net.with_timeout(turn).read_blocking() {
+                Ok(bytes) => {
+                    if bytes.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    quiet = 0
+                    self.conn.inbox.lock().data.extend(bytes)
+                }
+                Err(e) => {
+                    quiet += turn
+                    if !net.is_timeout(e) || (limit > 0 && quiet >= limit) {
+                        return Err(e.copy())
+                    }
+                }
+            }
         }
         return Ok(None)
     }
@@ -932,12 +992,16 @@ pub struct Listener {
     /// `listen` for code that is not async.
     @blocking
     pub fn listen_blocking(self, channel: str): Result<void> {
+        self.wants.send(true)
+        defer self.done.send(true)
         self.conn.exec_blocking("listen {quote_name(channel)}", [])?
     }
 
     /// `unlisten` for code that is not async.
     @blocking
     pub fn unlisten_blocking(self, channel: str): Result<void> {
+        self.wants.send(true)
+        defer self.done.send(true)
         self.conn.exec_blocking("unlisten {quote_name(channel)}", [])?
     }
 

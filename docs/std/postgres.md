@@ -195,7 +195,7 @@ inside a transaction by a plain `db.exec("begin")` is closed, not kept for other
 | | |
 |---|---|
 | `l.receive(): Task<Result<Notification?>>` | The next notification, waiting for it; `None` once the listener is closed |
-| `l.listen(channel)`, `l.unlisten(channel)` | Listens on another channel too, or stops |
+| `l.listen(channel)`, `l.unlisten(channel)` | Listens on another channel too, or stops; also while another task or thread waits in `receive`, which gives way for it |
 | `l.close()` | Closes its connection now, for every copy; it takes `l`. A listener that is dropped is closed with its last copy |
 | `l.receive_blocking()`, `listen_blocking`, `unlisten_blocking` | On this thread |
 | `Notification { channel, payload, pid }` | What `NOTIFY` sent, and the server process that sent it |
