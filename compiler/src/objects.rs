@@ -285,7 +285,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
     // Native code (`native.rs`): its objects, then the libraries it needs.
     cmd.arg(&rt.object).args(native).arg("-o").arg(out).arg("-lm");
     // The runtime's object file holds all of it, TLS included, which loads OpenSSL with `dlopen`.
-    if crate::toolchain::target_os(opts) == "linux" {
+    if matches!(crate::toolchain::target_os(opts), "linux" | "android") {
         cmd.arg("-ldl");
     }
     match crate::timings::time("link", || cmd.output()) {

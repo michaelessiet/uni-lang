@@ -164,7 +164,7 @@ fn target_errors() {
         (vec!["build", "--target", "x86_64-windows-gnu", "hello.uni"], "Uni cannot build for Windows (`x86_64-windows-gnu`) yet"),
         (vec!["build", "--target", "x86_64-pc-windows-msvc", "hello.uni"], "Uni cannot build for Windows"),
         (vec!["build", "--target", "i686-linux-gnu", "hello.uni"], "Uni does not build for `i686` machines"),
-        (vec!["build", "--target", "aarch64-unknown-freebsd", "hello.uni"], "its runtime supports Linux and macOS"),
+        (vec!["build", "--target", "aarch64-unknown-freebsd", "hello.uni"], "its runtime supports Linux, macOS and Android"),
         (vec!["build", "--target", "linux", "hello.uni"], "is not a target triple"),
         (vec!["build", "--target", "aarch64-apple-ios", "hello.uni"], "builds only for macOS"),
         (vec!["build", "--static", "--target", "aarch64-apple-darwin", "hello.uni"], "macOS has no fully static executables"),
