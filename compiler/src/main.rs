@@ -1538,6 +1538,9 @@ fn build_apk(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
     if let Err(e) = apk::resources(&app) {
         return refuse(&e);
     }
+    if !sdk.aligns_16k() {
+        ui::warning(&format!("the newest build tools here, {}, align the program to 4 KB pages only: phones with 16 KB pages cannot load it, and Google Play refuses it; install build tools 35 or later with Android Studio's SDK Manager", sdk.build_tools.display()));
+    }
     if let Some((path, size, want)) = apk::small_icon(&app) {
         ui::warning(&format!("the icon {} is {} by {} pixels: the largest Android screens show it at {} by {}, so it will look soft there", path.display(), size, size, want, want));
     }

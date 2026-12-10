@@ -55,6 +55,15 @@ pub struct Sdk {
 }
 
 impl Sdk {
+    /// Whether the build tools' `zipalign` can put the library on a 16 KB page boundary (`-P 16`
+    /// came with build tools 35). Older ones align it to 4 KB, which devices with 16 KB pages
+    /// cannot load the library from.
+    pub fn aligns_16k(&self) -> bool {
+        self.build_tools.file_name().is_some_and(|n| version_key(&n.to_string_lossy())[0] >= 35)
+    }
+}
+
+impl Sdk {
     pub fn tool(&self, name: &str) -> PathBuf {
         self.build_tools.join(if cfg!(windows) { format!("{}.exe", name) } else { name.to_string() })
     }
@@ -169,9 +178,34 @@ fn resource_string(s: &str) -> String {
     xml(&out)
 }
 
-/// `AndroidManifest.xml`. The activity is Android's own NativeActivity, so the APK holds no
-/// code but the library; it handles turns of the screen itself rather than being made again.
-pub fn manifest(app: &App, with_icon: bool) -> String {
+/// The changes of configuration the activity handles itself rather than being made again, each
+/// with the Android platform whose `android.jar` names it (aapt2 refuses a name it does not
+/// know). Every change a person can make while the app runs is here: when Android makes the
+/// activity again, the program goes on, but the window it draws in is new.
+const CONFIG_CHANGES: &[(&str, u32)] = &[
+    ("mcc", 1),
+    ("mnc", 1),
+    ("locale", 1),
+    ("touchscreen", 1),
+    ("keyboard", 1),
+    ("keyboardHidden", 1),
+    ("navigation", 1),
+    ("orientation", 1),
+    ("screenLayout", 3),
+    ("fontScale", 1),
+    ("uiMode", 8),
+    ("screenSize", 13),
+    ("smallestScreenSize", 13),
+    ("layoutDirection", 17),
+    ("density", 24),
+    ("colorMode", 26),
+    ("fontWeightAdjustment", 31),
+    ("grammaticalGender", 34),
+];
+
+/// `AndroidManifest.xml`, for the SDK's Android platform `platform`. The activity is Android's
+/// own NativeActivity, so the APK holds no code but the library.
+pub fn manifest(app: &App, with_icon: bool, platform: u32) -> String {
     let mut s = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"{}\">\n", xml(&app.id));
     for p in &app.android.permissions {
         s.push_str(&format!("    <uses-permission android:name=\"{}\"/>\n", xml(p)));
@@ -182,7 +216,8 @@ pub fn manifest(app: &App, with_icon: bool) -> String {
     }
     s.push_str(" android:hasCode=\"false\" android:extractNativeLibs=\"false\">\n");
     s.push_str("        <activity android:name=\"android.app.NativeActivity\" android:exported=\"true\" android:label=\"@string/app_name\"\n");
-    s.push_str("            android:configChanges=\"orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale\">\n");
+    let changes: Vec<&str> = CONFIG_CHANGES.iter().filter(|(_, since)| *since <= platform).map(|(name, _)| *name).collect();
+    s.push_str(&format!("            android:configChanges=\"{}\">\n", changes.join("|")));
     s.push_str("            <meta-data android:name=\"android.app.lib_name\" android:value=\"main\"/>\n");
     s.push_str("            <intent-filter>\n                <action android:name=\"android.intent.action.MAIN\"/>\n                <category android:name=\"android.intent.category.LAUNCHER\"/>\n            </intent-filter>\n");
     s.push_str("        </activity>\n    </application>\n</manifest>\n");
@@ -399,7 +434,7 @@ pub fn package(p: &Parts, out: &Path) -> Result<(), String> {
         write(&p.work.join("res").join(name), bytes)?;
     }
     let manifest_path = p.work.join("AndroidManifest.xml");
-    write(&manifest_path, manifest(p.app, with_icon).as_bytes())?;
+    write(&manifest_path, manifest(p.app, with_icon, p.sdk.platform).as_bytes())?;
     // The assets the program was checked against: those `assets::list` gives.
     let names = crate::assets::list(p.root);
     let assets = p.work.join("assets");
@@ -425,9 +460,7 @@ pub fn package(p: &Parts, out: &Path) -> Result<(), String> {
     let unaligned = p.work.join("unaligned.apk");
     write(&unaligned, &zip_add_stored(&apk, &format!("lib/{}/libmain.so", p.abi), &library)?)?;
     let aligned = p.work.join("aligned.apk");
-    // `-P 16` came with build tools 35; before them `-p` aligns to 4 KB pages.
-    let new_zipalign = p.sdk.build_tools.file_name().is_some_and(|n| version_key(&n.to_string_lossy())[0] >= 35);
-    let page: Vec<String> = if new_zipalign { vec!["-P".into(), "16".into()] } else { vec!["-p".into()] };
+    let page: Vec<String> = if p.sdk.aligns_16k() { vec!["-P".into(), "16".into()] } else { vec!["-p".into()] };
     run(&p.sdk.tool("zipalign"), &[page, vec!["-f".into(), "4".into(), s(&unaligned), s(&aligned)]].concat(), &[])?;
     if let Signing::Debug(ks) = p.signing {
         if !ks.is_file() {
@@ -482,13 +515,19 @@ mod tests {
     fn manifest_and_strings() {
         let mut a = app();
         a.android.permissions = vec!["android.permission.INTERNET".into()];
-        let m = manifest(&a, true);
+        let m = manifest(&a, true, 35);
         assert!(m.contains("package=\"dev.example.notes\""));
         assert!(m.contains("<uses-permission android:name=\"android.permission.INTERNET\"/>"));
         assert!(m.contains("android:icon=\"@mipmap/ic_launcher\""));
         assert!(m.contains("android:name=\"android.app.NativeActivity\"") && m.contains("android:value=\"main\""));
         assert!(m.contains("android:hasCode=\"false\""));
-        assert!(!manifest(&a, false).contains("android:icon"));
+        assert!(!manifest(&a, false, 35).contains("android:icon"));
+        // Every change a person can make is handled, as far as the platform knows its name.
+        for change in ["orientation", "screenSize", "uiMode", "fontScale", "fontWeightAdjustment", "colorMode", "touchscreen", "mcc|mnc", "locale", "grammaticalGender"] {
+            assert!(m.contains(change), "{} is not in {}", change, m);
+        }
+        let older = manifest(&a, true, 33);
+        assert!(older.contains("fontWeightAdjustment") && !older.contains("grammaticalGender"));
         assert_eq!(resource_string("Notes & Co's \"best\""), "Notes &amp; Co\\'s \\&quot;best\\&quot;");
         assert_eq!(resource_string("@home?"), "\\@home?");
         let (files, icon) = resources(&a).unwrap();
@@ -585,6 +624,8 @@ mod tests {
         let env = |vars: Vec<(&'static str, String)>| move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         let sdk = find_sdk(env(vec![("ANDROID_HOME", dir.join("sdk").display().to_string())]), None, None).unwrap();
         assert_eq!(sdk.build_tools, dir.join("sdk/build-tools/36.1.0-rc1"));
+        assert!(sdk.aligns_16k());
+        assert!(!Sdk { build_tools: dir.join("sdk/build-tools/34.0.0"), ..sdk.clone() }.aligns_16k());
         assert_eq!((sdk.platform, sdk.android_jar.clone()), (35, dir.join("sdk/platforms/android-35/android.jar")));
         // Found from the NDK's folder too.
         let by_ndk = find_sdk(env(vec![]), None, Some(&dir.join("sdk/ndk/29.0.1"))).unwrap();

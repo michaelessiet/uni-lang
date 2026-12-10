@@ -170,7 +170,8 @@ jobs:
 
   # An APK from `uni build --app --target android`, installed and opened on an emulator of
   # Android 10, the oldest the apps run on: compiler/tests/build.rs `android_app_on_a_device`
-  # reads what the program prints from the device's log.
+  # reads what the program prints from the device's log, and `android_app_lives_on_a_device`
+  # touches the app, presses Back, and has a program panic.
   android:
     name: Android emulator
     runs-on: ubuntu-24.04
@@ -213,7 +214,7 @@ jobs:
         working-directory: compiler
         env:
           UNI_ANDROID_DEVICE: "1"
-        run: cargo test --release --test build android_app_on_a_device -- --nocapture
+        run: cargo test --release --test build on_a_device -- --nocapture --test-threads 1
 
   editors:
     name: Editors and highlighters

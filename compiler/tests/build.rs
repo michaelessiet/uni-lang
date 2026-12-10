@@ -636,14 +636,40 @@ fn main(): Result<void> {
 
 /// Makes the project the Android tests build: an icon, an asset, arguments and a permission.
 fn android_project(dir: &Path) -> PathBuf {
+    android_project_of(dir, ANDROID_APP, "[\"--greet\", \"two words\"]")
+}
+
+/// The same project with another program and other `[app]` arguments.
+fn android_project_of(dir: &Path, program: &str, args: &str) -> PathBuf {
     let p = dir.join("notes");
     std::fs::create_dir_all(p.join("assets/notes")).unwrap();
-    std::fs::write(p.join("main.uni"), ANDROID_APP).unwrap();
+    std::fs::write(p.join("main.uni"), program).unwrap();
     std::fs::write(p.join("assets/notes/hello.txt"), "hello from an asset\n").unwrap();
     std::fs::copy(root().join("compiler/tests/app/icon.png"), p.join("icon.png")).unwrap();
-    std::fs::write(p.join("uni.toml"), "[package]\nname = \"notes\"\nversion = \"1.2.3\"\n\n[app]\nname = \"Notes\"\nid = \"dev.example.notes\"\nicon = \"icon.png\"\nargs = [\"--greet\", \"two words\"]\n\n[app.android]\npermissions = [\"INTERNET\"]\n").unwrap();
+    std::fs::write(p.join("uni.toml"), format!("[package]\nname = \"notes\"\nversion = \"1.2.3\"\n\n[app]\nname = \"Notes\"\nid = \"dev.example.notes\"\nicon = \"icon.png\"\nargs = {}\n\n[app.android]\npermissions = [\"INTERNET\"]\n", args)).unwrap();
     p
 }
+
+/// A program that runs until it is stopped, or panics, as its argument says.
+const ANDROID_LIVE: &str = "import io
+import os
+@experimental import signal
+
+fn main(): Result<void> {
+    const mode = os.args()[1]
+    if mode == \"panic\" {
+        print(\"about to panic\")
+        const xs: List<i64> = [1, 2]
+        print(xs[mode.len])
+    }
+    const listener = signal.listen([signal.Signal.Terminate])?
+    print(\"waiting\")
+    io.write(\"half a line\")
+    io.flush()
+    const s = listener.receive_blocking()?
+    print(\"stopped by {s}\")
+}
+";
 
 /// `uni build --app --target android`: an APK, checked with the Android SDK's own tools: its
 /// manifest, icons, assets and library, aligned and signed. §19/app-android
@@ -795,6 +821,83 @@ fn android_app_on_a_device() {
     std::thread::sleep(std::time::Duration::from_secs(1));
     let pid = Command::new("adb").args(["shell", "pidof", "dev.example.notes"]).output().unwrap();
     assert!(text(&pid.stdout).trim().is_empty(), "the app is still running: {}", text(&pid.stdout));
+    let _ = adb(&["uninstall", "dev.example.notes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What an app does on a device while its program runs: it answers touch (Android calls an app
+/// that leaves input unanswered for five seconds not responding), Back stops the program with
+/// SIGTERM, and a panic ends the app with its message in the log, without Android opening it
+/// again. Only where `UNI_ANDROID_DEVICE=1`, as `android_app_on_a_device`. §19/app-android
+#[test]
+fn android_app_lives_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        eprintln!("skipped: no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-live");
+    let abi = Command::new("adb").args(["shell", "getprop", "ro.product.cpu.abi"]).output().unwrap();
+    let triple = if text(&abi.stdout).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let pid = || text(&Command::new("adb").args(["shell", "pidof", "dev.example.notes"]).output().unwrap().stdout).trim().to_string();
+    // Installs the program with `mode` as its argument, opens it, and gives back the time the log
+    // is read from.
+    let open = |mode: &str| {
+        let _ = std::fs::remove_dir_all(dir.join("notes"));
+        android_project_of(&dir, ANDROID_LIVE, &format!("[\"{}\"]", mode));
+        let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+        let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+        adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+        since
+    };
+    // The app's log once it holds `last`, as lines.
+    let log_until = |since: &str, last: &str| {
+        let started = std::time::Instant::now();
+        let mut log = String::new();
+        while started.elapsed() < std::time::Duration::from_secs(60) {
+            log = adb(&["logcat", "-d", "-T", since, "-v", "raw", "-s", "Notes:*"]);
+            if log.contains(last) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        log.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("---------")).collect::<Vec<_>>()
+    };
+    let gone = |what: &str| {
+        let started = std::time::Instant::now();
+        while !pid().is_empty() && started.elapsed() < std::time::Duration::from_secs(15) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        assert!(pid().is_empty(), "the app is still running after {}", what);
+    };
+
+    let since = open("wait");
+    assert_eq!(log_until(&since, "half a line"), ["waiting", "half a line"]);
+    // Touch, then longer than Android waits for an answer.
+    adb(&["shell", "input", "tap", "200", "300"]);
+    adb(&["shell", "input", "keyevent", "KEYCODE_VOLUME_DOWN"]);
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let system = adb(&["logcat", "-d", "-T", &since]);
+    assert!(!system.contains("ANR in dev.example.notes"), "Android found the app not responding:\n{}", system);
+    assert!(!pid().is_empty(), "the app ended before Back");
+    adb(&["shell", "input", "keyevent", "KEYCODE_BACK"]);
+    assert_eq!(log_until(&since, "stopped by"), ["waiting", "half a line", "stopped by SIGTERM"]);
+    gone("Back");
+
+    let since = open("panic");
+    let lines = log_until(&since, "out of bounds");
+    assert_eq!(lines.first().map(|l| l.as_str()), Some("about to panic"), "{:?}", lines);
+    assert!(lines.iter().any(|l| l.starts_with("panic: index 5 is out of bounds for length 2")), "the panic is not in the log: {:?}", lines);
+    gone("a panic");
+    // Android does not take the ending for a crash and open the app again.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(pid().is_empty(), "Android opened the app again after it ended");
     let _ = adb(&["uninstall", "dev.example.notes"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

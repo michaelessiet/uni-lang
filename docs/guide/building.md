@@ -367,11 +367,17 @@ Android the app installs on, as `--target aarch64-linux-android31` for Android 1
 **How it runs.** The APK holds no Java: the program is a library, `lib/arm64-v8a/libmain.so`,
 for Android's own NativeActivity, which loads it when the app opens. The program's `main` runs
 on a thread of its own, with its name and the `[app]` arguments in `os.args()`, in the app's own
-folder (which is also `HOME`), so files it writes stay with the app. What it prints goes to the
-device's log under the app's name, standard output as information and standard error as
-warnings; `adb logcat -s Notes` shows it. When `main` returns, the app closes and its process ends
-with it; Back closes the app, and ends the program, while it is still running.
-The app shows an empty window meanwhile: drawing in it, and touch, come with the `ui` layer
+folder (which is also `HOME`), so files it writes stay with the app, and `TMPDIR` is the app's
+cache folder (Android has no `/tmp`). What it prints goes to the device's log under the app's
+name, a line at a time, standard output as information and standard error as warnings;
+`adb logcat -s Notes` shows it, a panic's message included. When the program ends, by `main`
+returning, a panic or `os.exit`, the app closes and its process ends with it. Back closes the
+app while the program is still running, and sends the program `SIGTERM`, as closing a terminal
+does: a program that listens for `signal.Terminate` can finish what it is doing first, and
+one that does not ends there. The app goes on running when the screen turns or a setting such
+as the font size or dark mode changes.
+The app shows an empty window meanwhile, and answers touch so that Android does not find it
+not responding: drawing in the window, and touch the program can read, come with the `ui` layer
 (docs/proposals/platforms.md).
 
 | In the APK | Holds |
@@ -399,15 +405,18 @@ v3.
 
 **What it needs.** The NDK, as for command-line programs ([Android](#android)); the SDK's build
 tools (`aapt2`, `zipalign`, `apksigner`) and a platform, the newest of each being used and the
-platform giving the app's target API level; and Java, for `apksigner`. Android Studio brings
+platform giving the app's target API level; and Java, for `apksigner`. Build tools 35 or later
+put the library on a 16 KB page boundary; older ones align it to 4 KB, which phones with 16 KB
+pages cannot load, and `uni` warns when only those are there. Android Studio brings
 all of them: its SDK Manager installs the NDK, build tools and platforms, and `uni` finds
 the Java it comes with. The SDK is found through `ANDROID_HOME` or `ANDROID_SDK_ROOT`, the
 SDK the NDK is in, or Android Studio's folder.
 
 In CI the tests check each APK with the SDK's own tools (`aapt2 dump badging`, `apksigner
-verify`, `zipalign -c`), and install and open one on an emulator of Android 10, reading what it
-printed from the log. With a device or emulator attached, `UNI_ANDROID_DEVICE=1 cargo test
---release --test build android_app_on_a_device` does the same there.
+verify`, `zipalign -c`), and install and open them on an emulator of Android 10: reading what
+the program printed from the log, touching the app, pressing Back, and having a program panic.
+With a device or emulator attached, `UNI_ANDROID_DEVICE=1 cargo test --release --test build
+on_a_device -- --test-threads 1` does the same there.
 
 ## Metal shaders
 

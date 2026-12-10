@@ -5,91 +5,255 @@
    NativeActivity, which loads it and calls `ANativeActivity_onCreate` on the app's main thread
    (src/apk.rs). That returns at once: the program's `main` runs on a thread of its own, with
    what it prints going to the log (`adb logcat -s TAG`), in the folder that is the app's own,
-   and reading its assets from the APK. When `main` returns, the activity is finished and then
-   the app's process ends with `main`'s exit code, as a command-line program's does: ending it
-   while the activity is still showing would look to Android like a crash, and Android would
-   open the app again. */
+   and reading its assets from the APK.
+
+   The program ends one way, whatever ends it: `main` returning, a panic, `os.exit`, or running
+   out of memory (those three call `exit`, which runs `uni_android_at_exit`). What was printed
+   is sent to the log, the activity is finished, and the process ends when Android has
+   destroyed it: ending it while the activity is still showing would look to Android like a
+   crash, and Android would open the app again.
+
+   Meanwhile the main thread takes the window's input, as Android requires of every app: an
+   event left unanswered for five seconds is "App isn't responding". Back finishes the activity;
+   the program is then sent SIGTERM, as closing a terminal sends a command-line program a
+   signal, so a program that listens for `signal.Terminate` can finish what it is doing. An
+   activity that Android makes again without the app closing (a change of configuration the
+   manifest does not list) finds the program still running. */
 #include <android/asset_manager.h>
+#include <android/input.h>
 #include <android/log.h>
+#include <android/looper.h>
 #include <android/native_activity.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+/* Declared by <unistd.h> only with _GNU_SOURCE. */
+extern int pipe2(int fds[2], int flags);
 
 #ifndef UNI_ANDROID_TAG
 #define UNI_ANDROID_TAG "uni"
 #endif
 
-/* The APK's assets, for `std assets` (src/assets.rs). */
+/* The APK's assets, for `std assets` (src/assets.rs). The app's asset manager outlives its
+   activities, so the first activity's is kept. */
 AAssetManager *uni_android_assets;
 
+/* ---- output to the log ---- */
+
 typedef struct {
-    int fd;
+    int fd;       /* the pipe's read end; its write end is file descriptor 1 or 2 */
+    int wake[2];  /* a byte here tells the pump to send what is left and stop */
     int priority;
     pthread_t thread;
     int running;
+    int done;
 } uni_android_pipe;
 
 static uni_android_pipe uni_android_out, uni_android_err;
+static pthread_mutex_t uni_android_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t uni_android_cond = PTHREAD_COND_INITIALIZER;
 
-/* Sends what is written to one end of a pipe to the log, a line at a time. */
+/* liblog takes an entry of at most 4068 bytes, with the tag and the priority in it. */
+#define UNI_ANDROID_LINE (4000 - (int)sizeof UNI_ANDROID_TAG)
+
+/* Logs `n` bytes of `s`, in entries short enough for the log, cut between characters. */
+static void uni_android_log(int priority, char *s, size_t n) {
+    while (n > 0) {
+        size_t k = n;
+        if (k > UNI_ANDROID_LINE) {
+            k = UNI_ANDROID_LINE;
+            while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) k--;
+            if (k == 0) k = UNI_ANDROID_LINE;
+        }
+        char keep = s[k];
+        s[k] = 0;
+        __android_log_write(priority, UNI_ANDROID_TAG, s);
+        s[k] = keep;
+        s += k;
+        n -= k;
+    }
+}
+
+/* How many of the `n` bytes at `s` end with a whole character: a character cut by the buffer's
+   end waits for the rest of it. */
+static size_t uni_android_whole(const char *s, size_t n) {
+    size_t j = n;
+    while (j > 0 && n - j < 4 && ((unsigned char)s[j - 1] & 0xC0) == 0x80) j--;
+    if (j == 0) return n;
+    unsigned char lead = (unsigned char)s[j - 1];
+    size_t len = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    return n - (j - 1) >= len ? n : j - 1;
+}
+
+/* Sends what is written to a pipe to the log, a line at a time. A line not ended yet is sent
+   once nothing more is waiting in the pipe, so a prompt written with `io.flush()` shows. */
 static void *uni_android_pump(void *arg) {
     uni_android_pipe *p = (uni_android_pipe *)arg;
-    char buf[4096];
+    static const size_t cap = 8192;
+    char buf[8192 + 1];
     size_t have = 0;
+    int stopping = 0;
     for (;;) {
-        ssize_t n = read(p->fd, buf + have, sizeof buf - 1 - have);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) {
-            if (have) {
-                buf[have] = 0;
-                __android_log_write(p->priority, UNI_ANDROID_TAG, buf);
-            }
-            return NULL;
+        struct pollfd fds[2] = {{p->fd, POLLIN, 0}, {p->wake[0], POLLIN, 0}};
+        int r = poll(fds, stopping ? 1 : 2, stopping ? 0 : -1);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0 && stopping) break;
+        if (!stopping && (fds[1].revents & POLLIN)) {
+            /* Told to stop: take what the pipe still holds without waiting, then stop, even if
+               a child process still holds the pipe's other end. */
+            stopping = 1;
+            continue;
         }
+        if (r <= 0 || !(fds[0].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+        ssize_t n = read(p->fd, buf + have, cap - have);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
         have += (size_t)n;
         size_t start = 0;
         for (size_t i = 0; i < have; i++) {
             if (buf[i] == '\n') {
-                buf[i] = 0;
-                __android_log_write(p->priority, UNI_ANDROID_TAG, buf + start);
+                uni_android_log(p->priority, buf + start, i - start);
                 start = i + 1;
             }
         }
-        if (start == 0 && have == sizeof buf - 1) {
-            /* A line longer than the buffer goes in pieces. */
-            buf[have] = 0;
-            __android_log_write(p->priority, UNI_ANDROID_TAG, buf);
-            have = 0;
-        } else if (start > 0) {
-            memmove(buf, buf + start, have - start);
-            have -= start;
+        memmove(buf, buf + start, have - start);
+        have -= start;
+        struct pollfd more = {p->fd, POLLIN, 0};
+        if (have == cap || (have > 0 && poll(&more, 1, 0) == 0)) {
+            size_t k = uni_android_whole(buf, have);
+            if (k == 0 && have == cap) k = have;
+            if (k > 0) {
+                uni_android_log(p->priority, buf, k);
+                memmove(buf, buf + k, have - k);
+                have -= k;
+            }
         }
     }
+    if (have) uni_android_log(p->priority, buf, have);
+    pthread_mutex_lock(&uni_android_lock);
+    p->done = 1;
+    pthread_cond_broadcast(&uni_android_cond);
+    pthread_mutex_unlock(&uni_android_lock);
+    return NULL;
 }
 
-/* Points file descriptor `fd` at a pipe whose other end goes to the log. */
+/* Points file descriptor `fd` at a pipe whose other end goes to the log. Where that cannot be
+   done, `fd` stays as Android left it (`/dev/null`). */
 static void uni_android_to_log(int fd, uni_android_pipe *p, int priority) {
     int ends[2];
-    if (pipe(ends) != 0) return;
-    dup2(ends[1], fd);
-    close(ends[1]);
+    if (pipe2(ends, O_CLOEXEC) != 0) return;
+    if (pipe2(p->wake, O_CLOEXEC) != 0) {
+        close(ends[0]);
+        close(ends[1]);
+        return;
+    }
     p->fd = ends[0];
     p->priority = priority;
     p->running = pthread_create(&p->thread, NULL, uni_android_pump, p) == 0;
+    if (!p->running) {
+        close(ends[0]);
+        close(ends[1]);
+        close(p->wake[0]);
+        close(p->wake[1]);
+        return;
+    }
+    /* `dup2` leaves the new descriptor without close-on-exec, as standard output should be. */
+    dup2(ends[1], fd);
+    close(ends[1]);
 }
+
+/* Sends what is still in the pipes to the log, and stops the pumps: at most `ms` milliseconds,
+   so a child process holding the pipes cannot keep the app open. Descriptors 1 and 2 then go to
+   `/dev/null`, so they are not free for the next file opened to take. */
+static void uni_android_drain(int ms) {
+    fflush(stdout);
+    fflush(stderr);
+    int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (null >= 0) {
+        dup2(null, 1);
+        dup2(null, 2);
+        close(null);
+    }
+    uni_android_pipe *pipes[2] = {&uni_android_out, &uni_android_err};
+    for (int i = 0; i < 2; i++) {
+        if (pipes[i]->running) {
+            char c = 0;
+            (void)!write(pipes[i]->wake[1], &c, 1);
+        }
+    }
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += ms / 1000;
+    until.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (until.tv_nsec >= 1000000000L) {
+        until.tv_sec++;
+        until.tv_nsec -= 1000000000L;
+    }
+    pthread_mutex_lock(&uni_android_lock);
+    while ((uni_android_out.running && !uni_android_out.done) || (uni_android_err.running && !uni_android_err.done)) {
+        if (pthread_cond_timedwait(&uni_android_cond, &uni_android_lock, &until) == ETIMEDOUT) break;
+    }
+    pthread_mutex_unlock(&uni_android_lock);
+}
+
+/* Waits until the pipes hold nothing the pumps have not read: at most `ms` milliseconds. */
+static void uni_android_settle(int ms) {
+    fflush(stdout);
+    fflush(stderr);
+    for (int waited = 0; waited < ms; waited += 10) {
+        int out = 0, err = 0;
+        if (uni_android_out.running) ioctl(uni_android_out.fd, FIONREAD, &out);
+        if (uni_android_err.running) ioctl(uni_android_err.fd, FIONREAD, &err);
+        if (out == 0 && err == 0) break;
+        usleep(10000);
+    }
+    usleep(20000); /* for the pumps to log what they took last */
+}
+
+/* ---- the activity ---- */
 
 int main(int argc, char **argv);
 
+/* The activity showing now, if any. Guarded by `uni_android_lock`, as is `ending`. */
 static ANativeActivity *uni_android_activity;
-static volatile int uni_android_code;
+static int uni_android_ending;
+static volatile int uni_android_code = 101;
 
-/* The activity is gone: finished when `main` returned, or closed by the person using the app
-   (Back) while the program was running. Either way the program ends with it. */
-static void uni_android_destroyed(ANativeActivity *activity) {
-    (void)activity;
-    _exit(uni_android_code);
+/* Ends the program: the log gets what was printed, the activity is finished, and the process
+   ends when Android has destroyed it (or after five seconds). Never returns. */
+static void uni_android_end(int code) {
+    pthread_mutex_lock(&uni_android_lock);
+    if (uni_android_ending) {
+        /* Another thread is ending the program already. */
+        pthread_mutex_unlock(&uni_android_lock);
+        for (;;) pause();
+    }
+    uni_android_ending = 1;
+    uni_android_code = code;
+    pthread_mutex_unlock(&uni_android_lock);
+    uni_android_drain(2000);
+    pthread_mutex_lock(&uni_android_lock);
+    ANativeActivity *activity = uni_android_activity;
+    if (activity) ANativeActivity_finish(activity);
+    pthread_mutex_unlock(&uni_android_lock);
+    /* `uni_android_destroyed` ends the process when the finished activity is destroyed. */
+    if (activity) sleep(5);
+    _exit(code);
+}
+
+/* `exit` from a panic, `os.exit` or running out of memory, on any of the program's threads. */
+static void uni_android_at_exit(void) {
+    uni_android_end(uni_android_code);
 }
 
 static void *uni_android_run(void *arg) {
@@ -97,48 +261,129 @@ static void *uni_android_run(void *arg) {
     static char name[] = UNI_ANDROID_TAG;
     char *argv[] = {name, NULL};
     int code = main(1, argv);
-    uni_android_code = code;
-    fflush(stdout);
-    fflush(stderr);
-    /* What was printed reaches the log before the process ends: closing the pipes ends the
-       threads that read them. */
-    close(1);
-    close(2);
-    if (uni_android_out.running) pthread_join(uni_android_out.thread, NULL);
-    if (uni_android_err.running) pthread_join(uni_android_err.thread, NULL);
-    /* Android destroys the finished activity, and `uni_android_destroyed` ends the process; if
-       that has not happened in five seconds, it ends here. */
-    ANativeActivity_finish(uni_android_activity);
-    sleep(5);
-    _exit(code);
+    uni_android_end(code);
+    return NULL;
+}
+
+/* Whether the activity is going away for good (Back, or the app closed) rather than being made
+   again for a new configuration. */
+static int uni_android_finishing(ANativeActivity *activity) {
+    JNIEnv *env = activity->env;
+    int finishing = 1;
+    jclass cls = (*env)->GetObjectClass(env, activity->clazz);
+    jmethodID is_finishing = cls ? (*env)->GetMethodID(env, cls, "isFinishing", "()Z") : NULL;
+    if (is_finishing) finishing = (*env)->CallBooleanMethod(env, activity->clazz, is_finishing) ? 1 : 0;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        finishing = 1;
+    }
+    if (cls) (*env)->DeleteLocalRef(env, cls);
+    return finishing;
+}
+
+static void uni_android_destroyed(ANativeActivity *activity) {
+    pthread_mutex_lock(&uni_android_lock);
+    if (uni_android_activity == activity) uni_android_activity = NULL;
+    int ending = uni_android_ending;
+    int code = uni_android_code;
+    pthread_mutex_unlock(&uni_android_lock);
+    if (ending) _exit(code); /* the program has ended, and its activity with it */
+    if (!uni_android_finishing(activity)) return; /* made again: the program goes on */
+    /* Closed while the program runs: what it printed reaches the log, and it is asked to stop. */
+    uni_android_settle(500);
+    kill(getpid(), SIGTERM);
+}
+
+/* Answers the window's input. Back finishes the activity; everything else is left to Android
+   (volume keys still work) until the `ui` layer draws in the window and takes touch. */
+static int uni_android_input(int fd, int events, void *data) {
+    (void)fd;
+    (void)events;
+    AInputQueue *queue = (AInputQueue *)data;
+    AInputEvent *event = NULL;
+    while (AInputQueue_getEvent(queue, &event) >= 0) {
+        if (AInputQueue_preDispatchEvent(queue, event)) continue;
+        int handled = 0;
+        if (AInputEvent_getType(event) == AINPUT_EVENT_TYPE_KEY && AKeyEvent_getKeyCode(event) == AKEYCODE_BACK) {
+            handled = 1;
+            if (AKeyEvent_getAction(event) == AKEY_EVENT_ACTION_UP) {
+                pthread_mutex_lock(&uni_android_lock);
+                if (uni_android_activity) ANativeActivity_finish(uni_android_activity);
+                pthread_mutex_unlock(&uni_android_lock);
+            }
+        }
+        AInputQueue_finishEvent(queue, event, handled);
+    }
+    return 1;
+}
+
+static void uni_android_input_created(ANativeActivity *activity, AInputQueue *queue) {
+    (void)activity;
+    AInputQueue_attachLooper(queue, ALooper_forThread(), 1, uni_android_input, queue);
+}
+
+static void uni_android_input_destroyed(ANativeActivity *activity, AInputQueue *queue) {
+    (void)activity;
+    AInputQueue_detachLooper(queue);
+}
+
+/* Files that are only needed for a while go in the app's cache folder, next to its own folder;
+   Android has no `/tmp`. */
+static void uni_android_temp(const char *own) {
+    char path[4096];
+    const char *slash = strrchr(own, '/');
+    if (slash && (size_t)(slash - own) + sizeof "/cache" < sizeof path) {
+        memcpy(path, own, (size_t)(slash - own));
+        strcpy(path + (slash - own), "/cache");
+    } else if (strlen(own) + sizeof "/tmp" < sizeof path) {
+        strcpy(path, own);
+        strcat(path, "/tmp");
+    } else {
+        return;
+    }
+    if (mkdir(path, 0700) == 0 || errno == EEXIST) setenv("TMPDIR", path, 0);
 }
 
 __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity *activity, void *saved, size_t saved_size) {
     (void)saved;
     (void)saved_size;
-    /* An activity made again in the same process, as when the screen turns, finds the
-       program running. */
-    static int started;
-    if (started) return;
-    started = 1;
-    uni_android_activity = activity;
     activity->callbacks->onDestroy = uni_android_destroyed;
+    activity->callbacks->onInputQueueCreated = uni_android_input_created;
+    activity->callbacks->onInputQueueDestroyed = uni_android_input_destroyed;
+    pthread_mutex_lock(&uni_android_lock);
+    uni_android_activity = activity;
+    static int started;
+    int again = started;
+    started = 1;
+    /* An activity made again after the program ended goes too. */
+    if (again && uni_android_ending) ANativeActivity_finish(activity);
+    pthread_mutex_unlock(&uni_android_lock);
+    if (again) return;
     uni_android_assets = activity->assetManager;
     /* Files the program writes go in the app's own folder; the current folder is `/`. */
     if (activity->internalDataPath) {
         mkdir(activity->internalDataPath, 0700);
         if (chdir(activity->internalDataPath) == 0) setenv("HOME", activity->internalDataPath, 1);
+        uni_android_temp(activity->internalDataPath);
     }
     uni_android_to_log(1, &uni_android_out, ANDROID_LOG_INFO);
     uni_android_to_log(2, &uni_android_err, ANDROID_LOG_WARN);
     setvbuf(stdout, NULL, _IOLBF, 0);
-    setvbuf(stderr, NULL, _IONBF, 0);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    atexit(uni_android_at_exit);
     /* The stack a program's main thread has elsewhere: a thread's is 1 MB on Android. */
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8 << 20);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t t;
-    pthread_create(&t, &attr, uni_android_run, NULL);
+    int failed = pthread_create(&t, &attr, uni_android_run, NULL);
     pthread_attr_destroy(&attr);
+    if (failed) {
+        __android_log_print(ANDROID_LOG_ERROR, UNI_ANDROID_TAG, "cannot start the program: %s", strerror(failed));
+        pthread_mutex_lock(&uni_android_lock);
+        uni_android_ending = 1;
+        ANativeActivity_finish(activity);
+        pthread_mutex_unlock(&uni_android_lock);
+    }
 }
