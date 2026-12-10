@@ -554,6 +554,19 @@ static uni_String uni_str_to_c(uni_str t) {
     return s;
 }
 
+/* `s` before a byte of it is written in place (`s[i] = b`, `mut s[i]`): text that came from a
+ * literal (capacity 0) is in read-only memory and shared with every copy of it, so it is
+ * copied first, into memory of its own. */
+static inline uni_String *uni_string_own(uni_String *s) {
+    if (__builtin_expect(s->cap == 0 && s->len > 0, 0)) {
+        uint8_t *p = (uint8_t *)uni_alloc((size_t)s->len);
+        memcpy(p, s->ptr, (size_t)s->len);
+        s->ptr = p;
+        s->cap = s->len;
+    }
+    return s;
+}
+
 static inline uni_String uni_string_copy(uni_String s) {
     if (s.cap == 0) return s; /* static text is shared */
     return uni_str_to_string(uni_as_str(s));

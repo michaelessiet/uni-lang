@@ -473,6 +473,9 @@ struct Gen<'a> {
     /// once it is worked out, until `late_after` runs.
     late_parts: Vec<(usize, usize)>,
     late_after: String,
+    /// The `String`, by address, whose byte the place being generated writes (`s[i] = b`, `mut
+    /// s[i]`): its text is made its own first, as text shared with a literal is read-only.
+    string_write: usize,
     /// Inside a release build's `for i in a..b` loop: a variable indexed by `i` whose length
     /// the loop cannot change, the loop's variable, and the C variable that says, worked out
     /// once before the loop, whether every `i` of the loop is in bounds (`in_range_bases`).
@@ -650,6 +653,7 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         handle_vars: HashMap::new(),
         late_parts: vec![],
         late_after: String::new(),
+        string_write: 0,
         in_range: vec![],
         handle_depth: None,
         sites: vec![],
@@ -840,6 +844,14 @@ fn moves_read(items: &[(&ir::Expr, Pass)]) -> bool {
         walk(e, &mut moved, &mut used, &mut opaque);
     }
     !moved.is_empty() && (opaque || moved.iter().any(|id| used.contains(id) || moved.iter().filter(|m| *m == id).count() > 1))
+}
+
+/// The `String` whose byte `place` is, by address, when it is one (`s[i]`); 0 otherwise.
+fn string_byte(place: &ir::Expr) -> usize {
+    match &place.kind {
+        K::Index(b, _) if b.ty == Ty::String => &**b as *const ir::Expr as usize,
+        _ => 0,
+    }
 }
 
 /// Whether a place is reached through a `shared mut` handle worked out by a call or an index,
@@ -5029,6 +5041,14 @@ impl<'a> Gen<'a> {
         }
         let ty = place.ty.clone();
         let ct = self.c_type(&ty);
+        let saved = self.string_write;
+        self.string_write = string_byte(place);
+        self.assign_place(place, op, value, span, &ty, &ct);
+        self.string_write = saved;
+    }
+
+    fn assign_place(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span, ty: &Ty, ct: &str) {
+        let (ty, ct) = (ty.clone(), ct.to_string());
         match op {
             None => {
                 let target_view = crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View && !(self.local(r).by_ref && self.local(r).mutable)).unwrap_or(false);
@@ -5567,7 +5587,9 @@ impl<'a> Gen<'a> {
             self.late_after.push_str(&dec);
             return code;
         }
+        let saved = std::mem::replace(&mut self.string_write, string_byte(e));
         let lv = self.lvalue(e);
+        self.string_write = saved;
         match self.shared_bump(e, e.span) {
             // The handle is known once the place is worked out.
             Some(bump) if computed_handle(e) => {
@@ -7052,6 +7074,17 @@ impl<'a> Gen<'a> {
         }
         let arr = matches!(b.ty, Ty::Array(..));
         let field = if arr { "a" } else { "ptr" };
+        // A byte written into a `String` whose text came from a literal (capacity 0, in
+        // read-only memory and shared with every copy) goes into a copy of its own.
+        if b.ty == Ty::String && self.string_write == b as *const ir::Expr as usize {
+            self.string_write = 0;
+            let lv = self.lvalue(b);
+            let p = self.fresh_name("b");
+            if !check {
+                return format!("(*({{ uni_String *{} = uni_string_own(&{}); &{}->ptr[{}]; }}))", p, lv, p, idx);
+            }
+            return format!("(*({{ uni_String *{} = uni_string_own(&{}); &{}->ptr[uni_check_index({}, {}->len, {})]; }}))", p, lv, p, idx, p, self.loc(span));
+        }
         // A base held once it is worked out (`in_order`) is worked out before the index.
         let late = self.late_parts.iter().any(|(p, _)| *p == b as *const ir::Expr as usize);
         if !self.debug() && !late {
