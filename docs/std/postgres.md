@@ -208,7 +208,7 @@ Columns come back in PostgreSQL's text form and are read by their type:
 | `boolean` | `Bool` |
 | `smallint`, `integer`, `bigint`, `oid` | `Int` |
 | `real`, `double precision` | `Real`; `NaN` and `Infinity` too |
-| `numeric` | `Text`, exact: `"12.50"`; `row.real` and `row.int` read it as a number |
+| `numeric` | `Text`, exact: `"12.50"`; `row.real` reads it as a number, `row.int` takes its whole part (the nearest `i64` beyond that range) |
 | `text`, `varchar`, `char`, `name` | `Text` (`char(n)` keeps its padding) |
 | `bytea` | `Blob` |
 | `date`, `timestamp`, `timestamptz`, `time`, `interval` | `Text` in ISO form, as `2024-03-09 13:05:00.25+00`; `row.datetime(name)` reads the first three as a `date.DateTime` (to the millisecond) |

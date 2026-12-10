@@ -88,7 +88,9 @@ in a column, or one bound to a placeholder. A database without booleans (SQLite)
 A row of a query's result. Typed getters take the column's name, or, ending in `_at`, its
 position from 0. They convert as SQLite does: NULL is 0, `false`, empty text or no bytes; a
 real gives its whole part as an integer; text is read as a number (and as a boolean from
-`t`, `true`, `yes`, `on` or a number other than 0); numbers give their text. Naming a column
+`t`, `true`, `yes`, `on` or a number other than 0); numbers give their text. As an integer,
+text gives the whole number it starts with, so a decimal such as PostgreSQL's and MySQL's
+`NUMERIC` `12.75` gives 12; a number beyond `i64`, text or real, gives the nearest `i64`. Naming a column
 the row does not have stops the program, with the names of the ones it has.
 
 | | |

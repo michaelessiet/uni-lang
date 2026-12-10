@@ -24,6 +24,8 @@ Err(Error { message: "column \"nothing\" is NULL, not a date and time" })
 json: 2 null {"k":[1,2]}
 Ok(12)
 Err(Error { message: "column \"data\" is not JSON: invalid JSON at byte 0: expected a value" })
+decimals as int: [12, -3, 7, 8, 1, 9223372036854775807, -9223372036854775808, -9223372036854775808, 0, 0]
+reals as int: [9223372036854775807, -9223372036854775808, -2, 0]
 select $1 + $2
 select '?', "a?", $1 -- what?
 , $2 /* ? */, 'it''s ?', $3
