@@ -104,6 +104,24 @@ async fn main(): Result<void> {
         Err(e) => print("bare LF in location: {e.message}"),
     }
     await a
+    // A thousand `100 Continue`s before the answer.
+    const b = answer_once(odd, "{"HTTP/1.1 100 Continue\r\n\r\n".repeat(1000)}HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+    var small = http.Client { max_header: 1000, keep_alive: false }
+    match await small.get(odd_url) {
+        Ok(res) => print("1000 informational answers: {res.status}"),
+        Err(e) => print("1000 informational answers: {e.message}"),
+    }
+    await b
+    // Chunk extensions with a line feed or NUL, and a size followed by text that is not one.
+    for body in ["1;a\nb\r\nx\r\n0\r\n\r\n", "1;a\u{0}b\r\nx\r\n0\r\n\r\n", "1 x\r\nx\r\n0\r\n\r\n", "1\r\nx\r\n0\r\nt: a\nb\r\n\r\n", "1;name=\"value\"\r\nx\r\n0\r\n\r\n"] {
+        const c = answer_once(odd, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n{body}")
+        match await http.get(odd_url) {
+            Ok(res) => print("chunked: {res.status} {res.text()}"),
+            Err(e) => print("chunked: {e.message}"),
+        }
+        await c
+    }
+
     server.stop()
     await serving?
 }

@@ -8,3 +8,10 @@
 /cookie?lang=fr%0d%0aadmin:%201: HTTP/1.1 500 Internal Server Error
 /cookie?lang=fr;%20Domain=evil.example: HTTP/1.1 500 Internal Server Error
 /bad-name: HTTP/1.1 500 Internal Server Error
+chunked (30 bytes): HTTP/1.1 200 OK got 5
+chunked (2014 bytes): HTTP/1.1 400 Bad Request a chunk size line is too long
+chunked (15 bytes): HTTP/1.1 400 Bad Request a chunk extension holds a control character
+chunked (15 bytes): HTTP/1.1 400 Bad Request a chunk extension holds a control character
+chunked (13 bytes): HTTP/1.1 400 Bad Request a chunk size followed by something other than `;`
+chunked (19 bytes): HTTP/1.1 400 Bad Request a trailer line holds a control character
+chunked (10145 bytes): HTTP/1.1 400 Bad Request the chunk size lines and extensions are too long

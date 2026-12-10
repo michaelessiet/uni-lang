@@ -129,7 +129,15 @@ connection closes:
   value, and more than one `host`;
 - a request line that is not `METHOD target HTTP/1.x` with single spaces, or an HTTP version
   other than 1.0 and 1.1 (505);
-- a chunked body whose size line or chunk does not end in `\r\n` where it should.
+- a chunked body whose size line or chunk does not end in `\r\n` where it should, whose
+  size is followed by anything but `;` and extensions, whose size line or trailer holds a
+  control character (a lone CR or LF, which a proxy could take for the end of the line), or
+  whose size line is longer than 1 KiB.
+
+A chunked body counts against `max_body` as it arrives, and the bytes of its size lines and
+extensions may come to no more than `max_body` and `max_header` together; the server keeps
+only the decoded body, not the size lines, so a body sent in many small chunks takes no more
+memory than its contents.
 
 A response's headers are checked too, since they often hold text from the request, as in
 `http.redirect(req.query("next") ?? "/")`. A header name that is not a token, a header value
@@ -298,7 +306,10 @@ is not a number is an error, so that text put into a URL
 (`http.get("http://api/users/{name}")`) cannot add a request of its own; `url.encode` makes
 such text safe. An IPv6 address is written in brackets, `http://[::1]:8080/`. The fragment
 after `#` is not sent. A redirect's `location` is checked the same way, and a response whose
-header lines hold a lone CR or LF is an error.
+header lines hold a lone CR or LF is an error. Informational responses (`100 Continue`,
+`103 Early Hints`) skipped before the real one may together be no larger than `max_header`,
+and a chunked response is read by the same rules as a chunked request (see
+[What the server refuses](#what-the-server-refuses)).
 
 ## WebSockets
 

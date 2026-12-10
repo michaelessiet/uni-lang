@@ -14,3 +14,9 @@ error: cannot fetch http://[g::1]/: `g::1` is not an IPv6 address
 ipv6: tried to connect: true
 -- odd servers
 bare LF in location: a header line holds a line break or NUL of its own
+1000 informational answers: the server's informational responses are larger than 1000 bytes
+chunked: a chunk extension holds a control character
+chunked: a chunk extension holds a control character
+chunked: a chunk size followed by something other than `;`
+chunked: a trailer line holds a control character
+chunked: 200 x

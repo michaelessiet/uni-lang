@@ -1188,19 +1188,22 @@ struct Reader {
     /// How many requests have been read.
     served: i64 = 0
 
-    /// Bytes that arrived.
+    /// Bytes that arrived. Those no longer needed are dropped once they are all of the buffer
+    /// or more than 64 KiB: before the request being read, then before its body once the
+    /// headers are read, and before the next chunk of a chunked body, so that the size lines
+    /// and extensions of a body in many small chunks do not pile up.
     fn add(mut self, data: [u8]) {
-        if self.at > 0 && (self.at == self.w.buf.len || self.at > 65536) {
-            const shift = self.at
+        const keep = if self.head == None { self.at } else if self.want < 0 { self.w.at } else { self.body_at }
+        if keep > 0 && (keep == self.w.buf.len || keep > 65536) {
             var rest = List<u8>.new()
-            rest.extend(self.w.buf[shift..self.w.buf.len])
+            rest.extend(self.w.buf[keep..self.w.buf.len])
             self.w.buf = rest
-            self.at = 0
-            self.scanned = if self.scanned > shift { self.scanned - shift } else { 0 }
-            self.body_at = if self.body_at > shift { self.body_at - shift } else { 0 }
-            self.w.moved(shift)
+            self.at = if self.at > keep { self.at - keep } else { 0 }
+            self.scanned = if self.scanned > keep { self.scanned - keep } else { 0 }
+            self.body_at = if self.body_at > keep { self.body_at - keep } else { 0 }
+            self.w.moved(keep)
         }
-        if self.w.buf.len == self.at && self.served > 0 {
+        if self.head == None && self.w.buf.len == self.at && self.served > 0 {
             self.started_ms = time.now_ms()
         }
         self.w.buf.extend(data)
@@ -1319,6 +1322,8 @@ struct Wire {
     /// Past the last chunk, reading trailer lines.
     trailers: bool = false
     trailer_bytes: i64 = 0
+    /// The bytes of the body that are not its contents: size lines, extensions, line ends.
+    framing: i64 = 0
 
     /// The bytes before `shift` were dropped.
     fn moved(mut self, shift: i64) {
@@ -1331,12 +1336,18 @@ struct Wire {
         self.out.clear()
         self.trailers = false
         self.trailer_bytes = 0
+        self.framing = 0
     }
 }
 
+/// The longest chunk size line, extensions included.
+const MAX_CHUNK_LINE: i64 = 1024
+
 /// Goes on from `c.at` with the chunks that have arrived: where the body ends once it has, or
-/// -1 while more is needed. A body longer than `max`, or trailers longer than `max_trailers`,
-/// is an error.
+/// -1 while more is needed. A body longer than `max`, trailers longer than `max_trailers`,
+/// size lines, extensions and line ends that come to more than both together, or a size or
+/// trailer line with a control character in it (a lone CR or LF, which another reader might
+/// take for the end of the line), is an error.
 fn more_chunks(mut c: Wire, max: i64, max_trailers: i64): Result<i64> {
     while true {
         const i = c.at
@@ -1348,6 +1359,11 @@ fn more_chunks(mut c: Wire, max: i64, max_trailers: i64): Result<i64> {
             if nl < 0 || c.trailer_bytes + nl - i > max_trailers {
                 return error("the trailers are too long")
             }
+            for k in i..nl {
+                if (c.buf[k] < 32 && c.buf[k] != '\t') || c.buf[k] == 127 {
+                    return error("a trailer line holds a control character")
+                }
+            }
             c.at = nl + 2
             if nl == i {
                 return nl + 2
@@ -1356,7 +1372,7 @@ fn more_chunks(mut c: Wire, max: i64, max_trailers: i64): Result<i64> {
             continue
         }
         // A size line: hexadecimal digits, then perhaps `;` and extensions.
-        const nl = find_crlf_in(c.buf, i, i + 4096)
+        const nl = find_crlf_in(c.buf, i, i + MAX_CHUNK_LINE)
         if nl == -1 {
             return -1
         }
@@ -1373,15 +1389,31 @@ fn more_chunks(mut c: Wire, max: i64, max_trailers: i64): Result<i64> {
             size = size * 16 + hex(c.buf[j])
             j += 1
         }
-        if j == i || (j < nl && c.buf[j] != ';' && c.buf[j] != ' ' && c.buf[j] != '\t') {
+        if j == i {
             return error("a chunk without a size")
+        }
+        while j < nl && (c.buf[j] == ' ' || c.buf[j] == '\t') {
+            j += 1
+        }
+        if j < nl && c.buf[j] != ';' {
+            return error("a chunk size followed by something other than `;`")
+        }
+        for k in j..nl {
+            if (c.buf[k] < 32 && c.buf[k] != '\t') || c.buf[k] == 127 {
+                return error("a chunk extension holds a control character")
+            }
+        }
+        // Each chunk costs its size line and two line ends besides its contents.
+        c.framing += nl - i + 4
+        if c.framing - max_trailers > max {
+            return error("the chunk size lines and extensions are too long")
         }
         if size == 0 {
             c.trailers = true
             c.at = nl + 2
             continue
         }
-        if c.out.len + size > max {
+        if size > max - c.out.len {
             return error("the body is too large")
         }
         const data = nl + 2
@@ -2292,7 +2324,7 @@ pub struct Client {
                             if part.len == 0 {
                                 inc.ended = true
                             } else {
-                                inc.w.buf.extend(part)
+                                inc.add(part)
                             }
                         }
                         Err(e) => {
@@ -2433,7 +2465,7 @@ pub struct Client {
                             if part.len == 0 {
                                 inc.ended = true
                             } else {
-                                inc.w.buf.extend(part)
+                                inc.add(part)
                             }
                         }
                         Err(e) => {
@@ -2580,6 +2612,25 @@ struct Incoming {
     ended: bool = false
     /// The headers framed the body in two ways (`content-length` and chunked).
     conflict: bool = false
+    /// The bytes of informational answers skipped so far.
+    informational: i64 = 0
+
+    /// Bytes that arrived. Those no longer needed are dropped once they are all of the buffer
+    /// or more than 64 KiB, as `Reader.add` does, so that informational answers and the size
+    /// lines of a body in many small chunks do not pile up.
+    fn add(mut self, data: [u8]) {
+        const keep = if !self.has_head { self.at } else if self.want == -1 { self.w.at } else { self.body_at }
+        if keep > 0 && (keep == self.w.buf.len || keep > 65536) {
+            var rest = List<u8>.new()
+            rest.extend(self.w.buf[keep..self.w.buf.len])
+            self.w.buf = rest
+            self.at = if self.at > keep { self.at - keep } else { 0 }
+            self.scanned = if self.scanned > keep { self.scanned - keep } else { 0 }
+            self.body_at = if self.body_at > keep { self.body_at - keep } else { 0 }
+            self.w.moved(keep)
+        }
+        self.w.buf.extend(data)
+    }
 
     /// Whether the whole response has arrived; an error for one that is malformed, too large,
     /// or ends too soon.
@@ -2610,7 +2661,11 @@ struct Incoming {
             }
             if status < 200 && status != 101 {
                 // An informational answer, as `100 Continue` or `103 Early Hints`: the real
-                // one follows.
+                // one follows. Together they may be no larger than the headers may.
+                self.informational += end + 4 - self.at
+                if self.informational > max_header {
+                    return error("the server's informational responses are larger than {max_header} bytes")
+                }
                 self.at = end + 4
                 self.scanned = self.at
                 continue

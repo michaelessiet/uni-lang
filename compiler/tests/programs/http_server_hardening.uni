@@ -26,6 +26,10 @@ async fn bad_name(req: http.Request): http.Response {
     return r
 }
 
+async fn size(req: http.Request): http.Response {
+    return http.text(200, "got {req.body.len}")
+}
+
 // Writes `text` on a new connection and gives what the server answers until it closes the
 // connection (or 3 s pass).
 async fn send(port: i64, text: str): String {
@@ -79,6 +83,7 @@ async fn main(): Result<void> {
     r.get("/header", echo_header)
     r.get("/cookie", echo_cookie)
     r.get("/bad-name", bad_name)
+    r.post("/size", size)
     const server = http.listen(0, http.Config { max_body: 1000, max_header: 4000 })?
     const port = server.port()
     const serving = server.serve(r)
@@ -99,6 +104,23 @@ async fn main(): Result<void> {
         "/bad-name",
     ] {
         print("{target}: {head_of(await send(port, "GET {target} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n"), names)}")
+    }
+
+    // Chunked bodies: size lines and extensions are bounded and may hold no control character,
+    // and the bytes of the size lines count against the limits too.
+    const chunked = "POST /size HTTP/1.1\r\nhost: x\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+    for body in [
+        "3\r\nabc\r\n2;x=y\r\nde\r\n0\r\nt: 1\r\n\r\n",
+        "3;{"e".repeat(2000)}\r\nabc\r\n0\r\n\r\n",
+        "1;a\nb\r\nx\r\n0\r\n\r\n",
+        "1;a\rb\r\nx\r\n0\r\n\r\n",
+        "1 x\r\nx\r\n0\r\n\r\n",
+        "1\r\nx\r\n0\r\nt: a\nb\r\n\r\n",
+        "{"1;{"e".repeat(500)}\r\nx\r\n".repeat(20)}0\r\n\r\n",
+    ] {
+        const answer = await send(port, "{chunked}{body}")
+        const status = head_of(answer, [])
+        print("chunked ({body.len} bytes): {status} {answer[(answer.find("\r\n\r\n") ?? answer.len - 4) + 4..answer.len].trim()}")
     }
 
     server.stop()
