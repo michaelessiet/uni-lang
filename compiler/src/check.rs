@@ -909,7 +909,7 @@ fn std_names(m: &str) -> &'static str {
     match m {
         "io" => "`read_line`, `read_all`, `write`, `ewrite` and `flush`",
         "fs" => "`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`",
-        "os" => "`args`, `env`, `exit`, `cwd` and `peak_memory`",
+        "os" => "`args`, `env`, `exit`, `cwd`, `peak_memory` and `TARGET`",
         _ => "",
     }
 }
@@ -3110,6 +3110,12 @@ impl<'a> Checker<'a> {
                             format!("use `Box<any {}>`, or a type parameter `T: {}`", n, n),
                         ));
                         let _ = i;
+                        Ty::Poison
+                    }
+                    _ if crate::targets::dropped(n).is_some() => {
+                        let systems = crate::targets::dropped(n).map(|d| d.1).unwrap_or_default();
+                        let d = Diagnostic::new("E0111", format!("`{}` is declared only for {}", n, systems), name.span, "used here");
+                        self.err(crate::targets::explain(d, n));
                         Ty::Poison
                     }
                     _ => {
@@ -6597,6 +6603,13 @@ impl<'a> Checker<'a> {
     }
 
     fn unknown_name(&mut self, id: &ast::Ident) {
+        // An import for other systems only (`@target`), or a declaration for them.
+        if crate::targets::dropped(&id.name).is_some() {
+            let systems = crate::targets::dropped(&id.name).map(|d| d.1).unwrap_or_default();
+            let d = Diagnostic::new("E0110", format!("`{}` is declared only for {}", id.name, systems), id.span, "used here");
+            self.err(crate::targets::explain(d, &id.name));
+            return;
+        }
         // A standard module written in Uni, such as `process` or `json`.
         if crate::modules::std_source(&id.name).is_some() {
             let at = Span::empty_at(self.src.files[self.src.file_index(id.span.lo)].base as u32);
@@ -6794,6 +6807,10 @@ impl<'a> Checker<'a> {
             };
         }
         if let Some(m) = self.module_of(base) {
+            // `os.TARGET`: the system the program is built for, as `@target` names it.
+            if m == "os" && name.name == "TARGET" {
+                return self.mk(K::StrLit(crate::targets::current().to_string()), Ty::Str, span);
+            }
             if m == "math" {
                 let c: Option<&'static str> = match name.name.as_str() {
                     "PI" => Some("PI"),
@@ -13391,7 +13408,7 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
         "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "atan2", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
         "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
         "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
-        "os" => &["args", "env", "exit", "cwd", "peak_memory"],
+        "os" => &["args", "env", "exit", "cwd", "peak_memory", "TARGET"],
         "time" => &["now_ms", "sleep", "sleep_blocking"],
         "dev" => &["keep", "checkpoint"],
         "bench" => &["keep"],

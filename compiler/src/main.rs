@@ -31,6 +31,7 @@ mod moves;
 mod parser;
 mod pkg;
 mod sha256;
+mod targets;
 mod source;
 mod testrun;
 mod timings;
@@ -296,6 +297,13 @@ fn uni_files(paths: &[String]) -> Vec<(String, Option<PathBuf>)> {
     out
 }
 
+/// The `.uni` files under the given paths that are for the system checked and built for: a
+/// file named for other systems (`notify.windows.uni`) is left out, as its module takes it
+/// only on those.
+fn uni_files_for_system(paths: &[String]) -> Vec<(String, Option<PathBuf>)> {
+    uni_files(paths).into_iter().filter(|(f, _)| targets::file_is_for_current(Path::new(f))).collect()
+}
+
 fn positional(args: &[String], with_value: &[&str]) -> Vec<String> {
     let mut out = vec![];
     let mut i = 0;
@@ -314,10 +322,31 @@ fn positional(args: &[String], with_value: &[&str]) -> Vec<String> {
 
 fn cmd_check(args: &[String]) -> i32 {
     let json = args.iter().any(|a| a == "--json");
-    let paths = positional(args, &[]);
+    let all = args.iter().any(|a| a == "--all-targets");
+    let paths = positional(args, &["--target"]);
+    // `--target SYSTEM` checks the program as it is for another system: its `@target`
+    // declarations for that one. Programs are checked for systems Uni cannot build for yet.
+    let target = args.iter().position(|a| a == "--target").map(|i| args.get(i + 1).cloned().unwrap_or_default());
+    if let Some(t) = &target {
+        if all {
+            ui::error("`--target` and `--all-targets` do not go together");
+            return 2;
+        }
+        match targets::system_of(t) {
+            Some(s) => targets::set(s),
+            None => {
+                ui::error(&format!("`{}` is not a system; `--target` takes {}, or a target triple", t, targets::SYSTEMS.join(", ")));
+                return 2;
+            }
+        }
+    }
     // A program's `main` is not required: libraries and test files have none.
     let started = std::time::Instant::now();
-    if paths.len() == 1 && !Path::new(&paths[0]).is_dir() {
+    if !all && paths.len() == 1 && !Path::new(&paths[0]).is_dir() {
+        // A file named for other systems (`notify.windows.uni`) is checked for the first of them.
+        if target.is_none() {
+            targets::set(targets::system_for_file(Path::new(&paths[0])));
+        }
         let src = Freed::new(load(&paths[0]));
         return match front_end(&src, true, json).map(Freed::new) {
             Some(_) => {
@@ -336,9 +365,47 @@ fn cmd_check(args: &[String]) -> i32 {
     // `uni check` on a folder quadratic in the number of files. So that programs come first,
     // `main.uni` files are checked before the others; what is found is shown in the order of
     // the files.
-    let mut seen = std::collections::HashSet::new();
     let paint = ui::Paint::of(ui::Stream::Err);
-    let files = uni_files(&paths);
+    let mut seen = std::collections::HashSet::new();
+    let systems: Vec<&'static str> = if all { targets::SYSTEMS.to_vec() } else { vec![targets::current()] };
+    let mut texts: Vec<(String, bool)> = vec![];
+    let mut files_checked = 0;
+    for system in systems {
+        targets::set(system);
+        let (found, n) = check_files(&paths, json, &mut seen);
+        files_checked = n;
+        // With `--all-targets`, what is new for a system is said under its name; what every
+        // system has is said once, under the first.
+        if all && !found.is_empty() && !json {
+            texts.push((format!("{}", paint.bold(&format!("for {}:", system))), true));
+        }
+        texts.extend(found);
+    }
+    if json {
+        for t in &texts {
+            println!("{}", t.0);
+        }
+    } else {
+        print_diags(&texts);
+    }
+    if texts.iter().all(|t| t.1) {
+        let on = if all { format!(" for {}", targets::SYSTEMS.join(", ")) } else { String::new() };
+        ui::done(&format!("No errors in {}{} {}", ui::plural(files_checked, "file"), on, paint.dim(&format!("({})", ui::duration(started.elapsed())))));
+        0
+    } else {
+        1
+    }
+}
+
+/// What `uni check` has shown: a file, an offset in it, a code and a message.
+type Seen = std::collections::HashSet<(String, u32, &'static str, String)>;
+
+/// Checks every file of `paths` as the start of a program, for the system `targets::current`
+/// says: what it found that `seen` had not, as text or JSON with whether it is a warning, and
+/// how many files there were.
+fn check_files(paths: &[String], json: bool, seen: &mut Seen) -> (Vec<(String, bool)>, usize) {
+    let paint = ui::Paint::of(ui::Stream::Err);
+    let files = uni_files_for_system(&paths);
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&i| Path::new(&files[i].0).file_name().map_or(true, |n| n != "main.uni"));
     let mut found: Vec<Vec<(String, bool)>> = vec![vec![]; files.len()];
@@ -380,20 +447,7 @@ fn cmd_check(args: &[String]) -> i32 {
             }
         }
     }
-    let texts: Vec<(String, bool)> = found.into_iter().flatten().collect();
-    if json {
-        for t in &texts {
-            println!("{}", t.0);
-        }
-    } else {
-        print_diags(&texts);
-    }
-    if texts.iter().all(|t| t.1) {
-        ui::done(&format!("No errors in {} {}", ui::plural(files.len(), "file"), paint.dim(&format!("({})", ui::duration(started.elapsed())))));
-        0
-    } else {
-        1
-    }
+    (found.into_iter().flatten().collect(), files.len())
 }
 
 fn cmd_fmt(args: &[String]) -> i32 {
@@ -491,7 +545,7 @@ fn apply_safe_fixes(src: &Source, diags: &[diag::Diagnostic]) -> usize {
 fn cmd_fix(args: &[String]) -> i32 {
     let mut total = 0;
     let mut remaining = std::collections::BTreeMap::new();
-    for (file, root) in uni_files(&positional(args, &[])) {
+    for (file, root) in uni_files_for_system(&positional(args, &[])) {
         // Fixing one error can reveal or remove others, so check again until nothing is fixed.
         for _round in 0..10 {
             let l = load_in(&file, root.as_deref());
@@ -694,6 +748,8 @@ impl BuildOptions {
     /// What options bring with them: `--profile` is a release build with debug information,
     /// and `--sanitize` a build whose reports name Uni lines.
     fn implied(&mut self) {
+        // `@target` declarations are kept for the system built for (`targets.rs`).
+        targets::set(self.target.as_deref().and_then(targets::system_of).unwrap_or_else(toolchain::host_os));
         if self.profile {
             self.release = true;
             self.debug_info = true;

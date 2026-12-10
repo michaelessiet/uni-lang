@@ -1,0 +1,12 @@
+// §12.2/target-errors: what `@target` does not take.
+@target(beos)
+fn a() {}
+
+@target(else, linux)
+fn b() {}
+
+@target(linux)
+@target(macos)
+fn c() {}
+
+fn main() {}

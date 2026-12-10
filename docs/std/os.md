@@ -36,6 +36,7 @@ held memory: true
 | `os.env(name: str): String?` | An environment variable, or `None` when it is not set |
 | `os.cwd(): Result<String>` | The current directory |
 | `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
+| `os.TARGET: str` | The system the program is built for: `windows`, `linux`, `macos`, `ios` or `android` ([`@target`](../../SPEC.md#122-code-for-some-systems)) |
 | `os.exit(code: i64)` | Ends the program at once with `code` (0 to 255), after writing out buffered output |
 
 `os.exit` does not return, so it can end a branch that would otherwise need a value.

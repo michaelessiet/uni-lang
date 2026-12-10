@@ -322,4 +322,6 @@ build: the shaders are compiled when the program runs: `xcrun metal`: xcrun: err
 
 `uni build --emit-c FILE` writes the generated C to `FILE.c` (`-o PATH` names it, `-o -`
 prints it) and builds nothing. It takes `--release`, `--checked` and `-g` (with `-g` the C
-carries `#line` marks that name the Uni lines). The C is the same for every target.
+carries `#line` marks that name the Uni lines). The C is the same for every machine of one
+system; for another system, `--target` names it, since its
+[`@target`](../../SPEC.md#122-code-for-some-systems) declarations are others.
