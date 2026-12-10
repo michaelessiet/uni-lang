@@ -376,7 +376,7 @@ app while the program is still running, and sends the program `SIGTERM`, as clos
 does: a program that listens for `signal.Terminate` can finish what it is doing first, and
 one that does not ends there. The app goes on running when the screen turns or a setting such
 as the font size or dark mode changes.
-The app shows an empty window meanwhile, and answers touch so that Android does not find it
+The app shows a black window meanwhile, and answers touch so that Android does not find it
 not responding: drawing in the window, and touch the program can read, come with the `ui` layer
 (docs/proposals/platforms.md).
 

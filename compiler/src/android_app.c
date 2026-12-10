@@ -13,8 +13,9 @@
    destroyed it: ending it while the activity is still showing would look to Android like a
    crash, and Android would open the app again.
 
-   Meanwhile the main thread takes the window's input, as Android requires of every app: an
-   event left unanswered for five seconds is "App isn't responding". Back finishes the activity;
+   Meanwhile the main thread paints the window black, so that Android shows it, and takes the
+   window's input, as Android requires of every app: an event left unanswered for five seconds
+   is "App isn't responding". Back finishes the activity;
    the program is then sent SIGTERM, as closing a terminal sends a command-line program a
    signal, so a program that listens for `signal.Terminate` can finish what it is doing. An
    activity that Android makes again without the app closing (a change of configuration the
@@ -24,6 +25,7 @@
 #include <android/log.h>
 #include <android/looper.h>
 #include <android/native_activity.h>
+#include <android/native_window.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -327,6 +329,24 @@ static void uni_android_input_destroyed(ANativeActivity *activity, AInputQueue *
     AInputQueue_detachLooper(queue);
 }
 
+/* Paints the window black. Android shows a window, and sends it touch and keys, only once
+   something has been drawn in it; until the `ui` layer draws there, this is all that is. */
+static void uni_android_paint(ANativeActivity *activity, ANativeWindow *window) {
+    (void)activity;
+    ANativeWindow_setBuffersGeometry(window, 0, 0, WINDOW_FORMAT_RGBX_8888);
+    ANativeWindow_Buffer buffer;
+    if (ANativeWindow_lock(window, &buffer, NULL) != 0) return;
+    if (buffer.format == WINDOW_FORMAT_RGBA_8888 || buffer.format == WINDOW_FORMAT_RGBX_8888) {
+        for (int32_t y = 0; y < buffer.height; y++) {
+            uint32_t *row = (uint32_t *)buffer.bits + (size_t)y * (size_t)buffer.stride;
+            for (int32_t x = 0; x < buffer.width; x++) row[x] = 0xFF000000u;
+        }
+    } else if (buffer.format == WINDOW_FORMAT_RGB_565) {
+        for (int32_t y = 0; y < buffer.height; y++) memset((uint16_t *)buffer.bits + (size_t)y * (size_t)buffer.stride, 0, (size_t)buffer.width * 2);
+    }
+    ANativeWindow_unlockAndPost(window);
+}
+
 /* Files that are only needed for a while go in the app's cache folder, next to its own folder;
    Android has no `/tmp`. */
 static void uni_android_temp(const char *own) {
@@ -350,6 +370,9 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
     activity->callbacks->onDestroy = uni_android_destroyed;
     activity->callbacks->onInputQueueCreated = uni_android_input_created;
     activity->callbacks->onInputQueueDestroyed = uni_android_input_destroyed;
+    activity->callbacks->onNativeWindowCreated = uni_android_paint;
+    activity->callbacks->onNativeWindowResized = uni_android_paint;
+    activity->callbacks->onNativeWindowRedrawNeeded = uni_android_paint;
     pthread_mutex_lock(&uni_android_lock);
     uni_android_activity = activity;
     static int started;
