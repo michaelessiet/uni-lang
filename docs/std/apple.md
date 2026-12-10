@@ -34,13 +34,14 @@ On other systems the module compiles, and using a class traps; `apple.available(
 
 ## What is in it
 
-- **Foundation.** `NSObject`, `NSString`, `NSAttributedString`, `NSDate`, `NSError`, `NSArray`
-  and `NSProcessInfo`, with the methods `ui` uses. `ns_string(s)` makes a string and
+- **Foundation.** `NSObject`, `NSString`, `NSAttributedString`, `NSDate`, `NSError`, `NSArray`,
+  `NSURL` and `NSProcessInfo`, with the methods `ui` uses. `ns_string(s)` makes a string and
   `text(s)` reads one back; `selector(name)` is a selector for a method that takes one
   (`setAction:`); `rect` makes a `CGRect`. `push_pool()` and `pop_pool(pool)` push and pop an
   autorelease pool, which a loop that sends messages wants each turn.
 - **AppKit.** `NSApplication`, `NSScreen`, `NSWindow`, `NSView`, `NSResponder`, `NSEvent`,
-  `NSTextInputContext`, `NSPasteboard`, `NSMenu` and `NSMenuItem`, with the numbers of their
+  `NSTextInputContext`, `NSPasteboard`, `NSDraggingInfo`, `NSOpenPanel`, `NSSavePanel`, `NSMenu`
+  and `NSMenuItem`, with the numbers of their
   enumerations as constants (`NS_WINDOW_TITLED`, `NS_FLAG_COMMAND`, `NS_EVENT_MASK_ANY`, ...).
   `watch_fd`, `enable_fd_callbacks` and `unwatch_fd` wake a run loop when a file descriptor can
   be read, which is how the `ui` loop hears of finished tasks.

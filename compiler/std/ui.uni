@@ -520,6 +520,33 @@ struct Rows<S> {
     key: RowKey<S>? = None
 }
 
+/// The effect of a file dialog: its result, the paths chosen, comes from the platform
+/// (`answer_dialog`) rather than a task.
+fn dialog_slot<S>(own d: FileDialog, own then: fn(mut S, own List<String>)): EffectSlot<S> {
+    const cell = shared mut Pending<List<String>> {}
+    const into = cell
+    const t = shared then
+    const shown = shared d
+    return EffectSlot<S> {
+        accept: (p) => {
+            unsafe {
+                into.value = take(mut (p as *Maybe<List<String>>).*)
+            }
+        },
+        apply: (mut s) => {
+            if cell.value != None {
+                t(mut s, take(mut cell.value)!)
+            }
+        },
+        deliver: (mut s, p) => {
+            _ = s
+            _ = p
+        },
+        start: () => start_dialog(shown),
+        size: size_of<List<String>>(),
+    }
+}
+
 /// What gives a list's row its identity, from the component and the row's index.
 type RowKey<S> = fn(S, i64): i64
 
@@ -539,6 +566,50 @@ struct EffectSlot<S> {
 
 struct Pending<T> {
     value: T? = None
+}
+
+/// What an `OpenFileDialog` or a `SaveFileDialog` asks the platform to show.
+struct FileDialog {
+    save: bool = false
+    types: List<String> = []
+    multiple: bool = false
+    folders: bool = false
+    folder: String = ""
+    message: String = ""
+    button: String = ""
+    name: String = ""
+}
+
+/// A file dialog as a test sees it: `open, types png jpg, multiple`.
+fn describe_dialog(d: FileDialog): String {
+    var out: String = if d.save { "save" } else if d.folders { "open folders" } else { "open" }
+    if d.types.len > 0 {
+        out = "{out}, types {d.types.join(" ")}"
+    }
+    if d.multiple {
+        out = "{out}, multiple"
+    }
+    if d.name.len > 0 {
+        out = "{out}, name \"{d.name}\""
+    }
+    if d.folder.len > 0 {
+        out = "{out}, in \"{d.folder}\""
+    }
+    if d.message.len > 0 {
+        out = "{out}, message \"{d.message}\""
+    }
+    if d.button.len > 0 {
+        out = "{out}, button \"{d.button}\""
+    }
+    return out
+}
+
+/// What was dropped on an element (`.on_drop`): the paths of files, or text.
+pub struct Dropped {
+    /// The paths of the files dropped, in order; none when text was dropped.
+    pub paths: List<String> = []
+    /// The text dropped; empty when files were.
+    pub text: String = ""
 }
 
 /// What a component shows: a tree of elements whose handlers change an `S`. Made by the
@@ -590,6 +661,8 @@ pub struct View<S> {
     /// An image element's picture, and a canvas's painter.
     picture: Picture? = None
     canvas: fn(mut Painter)? = None
+    /// The handler of `.on_drop`.
+    drop: fn(mut S, own Dropped)? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
@@ -1073,6 +1146,49 @@ pub struct View<S> {
         return View<S> { kind: Effect, text: "{key}", effect: slot }
     }
 
+    // ---- File dialogs: effects whose result is what the user chose in the platform's dialog,
+    // a sheet on the window on macOS. One shows at a time, in the order they appeared.
+
+    /// Asks for files to open when it first appears with this `key`, and gives `then` their
+    /// paths, as an effect gives its result: none if the dialog was cancelled. `types` are the
+    /// extensions that can be chosen (`"png"`), any when empty; `multiple` lets more than one
+    /// be chosen, and `folders` chooses folders instead of files. `folder` is where the dialog
+    /// opens, `message` is shown at its top and `button` names its button. The element leaving
+    /// the view, or its key changing, closes the dialog, giving nothing.
+    pub fn OpenFileDialog<K: Hash>(key: K, own then: fn(mut S, own List<String>), types: [String] = [], multiple: bool = false, folders: bool = false, folder: str = "", message: str = "", button: str = ""): View<S> {
+        var d = FileDialog { multiple: multiple, folders: folders, folder: folder.copy(), message: message.copy(), button: button.copy() }
+        for t in types {
+            d.types.push(t.copy())
+        }
+        const t = shared then
+        return View<S> {
+            kind: Effect,
+            text: "{key}",
+            effect: dialog_slot<S>(d, (mut s, paths) => t(mut s, paths)),
+        }
+    }
+
+    /// Asks where to save a file when it first appears with this `key`, and gives `then` the
+    /// path chosen, or `None` if the dialog was cancelled. `name` is the file's name to start
+    /// with, `types` the extensions it may have (the first is added to a name without one);
+    /// `folder`, `message` and `button` are as `OpenFileDialog`'s. The dialog asks before a
+    /// file that is there is replaced.
+    pub fn SaveFileDialog<K: Hash>(key: K, own then: fn(mut S, own String?), name: str = "", types: [String] = [], folder: str = "", message: str = "", button: str = ""): View<S> {
+        var d = FileDialog { save: true, name: name.copy(), folder: folder.copy(), message: message.copy(), button: button.copy() }
+        for t in types {
+            d.types.push(t.copy())
+        }
+        const t = shared then
+        return View<S> {
+            kind: Effect,
+            text: "{key}",
+            effect: dialog_slot<S>(d, (mut s, paths) => {
+                var p = paths
+                t(mut s, if p.len > 0 { Some(p.remove(0)) } else { None })
+            }),
+        }
+    }
+
     // ---- Modifiers: behaviour wrapped around any view, including one a function returned.
 
     /// Runs `handler` when `chord` is pressed while focus is inside this view: `"up"`,
@@ -1145,6 +1261,15 @@ pub struct View<S> {
     pub fn transition(own self, kind: Transition): View<S> {
         var v = self
         v.style.transition = kind
+        return v
+    }
+
+    /// Runs `handler` when files or text dragged from another program are dropped on this view,
+    /// giving it what was dropped. While something is dragged over it, it shows a ring; the
+    /// innermost view with `.on_drop` under the pointer takes the drop.
+    pub fn on_drop(own self, own handler: fn(mut S, own Dropped)): View<S> {
+        var v = self
+        v.drop = handler
         return v
     }
 
@@ -1286,6 +1411,7 @@ interface Instance {
     fn render(self, mut rt: Runtime, path: str): Node
     fn act(self, slot: i64)
     fn edit(self, slot: i64, own text: String)
+    fn drop_in(self, slot: i64, own d: Dropped)
     fn drain(self): bool
     fn listen(self, log: shared mut EventLog)
     fn effect_size(self, slot: i64): i64
@@ -1306,6 +1432,7 @@ struct Table<C> {
     links: List<Link<C>> = []
     effects: List<EffectSlot<C>> = []
     values: List<fn(mut C, own f64)> = []
+    drops: List<fn(mut C, own Dropped)> = []
 }
 
 /// The type-hidden handle of a component: `at` is where the component is, in the box the
@@ -1378,6 +1505,12 @@ struct Inst<C> implements Instance {
     fn edit(self, slot: i64, own text: String) {
         unsafe {
             self.table.edits[slot](mut self.at.*, text)
+        }
+    }
+
+    fn drop_in(self, slot: i64, own d: Dropped) {
+        unsafe {
+            self.table.drops[slot](mut self.at.*, d)
         }
     }
 
@@ -1529,6 +1662,8 @@ struct Node {
     /// An image element's picture, and what paints a canvas.
     picture: Picture? = None
     paint: shared fn(mut Painter)? = None
+    /// Its `.on_drop` handler.
+    drop: i64 = -1
 }
 
 /// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
@@ -1598,6 +1733,10 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     n.picture = take(mut v.picture)
     if v.canvas != None {
         n.paint = Some(shared take(mut v.canvas)!)
+    }
+    if v.drop != None {
+        cx.table.drops.push(take(mut v.drop)!)
+        n.drop = cx.table.drops.len - 1
     }
     lower_keys(v.keys, cx, mut n)
     match n.kind {
@@ -2469,6 +2608,8 @@ struct Runtime {
     hover: String = ""
     pressed: String = ""
     focus: String = ""
+    /// The element with `.on_drop` that something being dragged is over.
+    drop_target: String = ""
     /// Whether the focus moved by the keyboard, so that its ring shows, and whether the scroll
     /// views around it still have to bring it into view.
     focus_visible: bool = false
@@ -2481,7 +2622,8 @@ struct Runtime {
     /// The effects in the view, and those whose results were given: (path, key).
     effects_seen: List<EffectRef> = []
     finished: List<(String, String)> = []
-    /// The tasks the effects and streams in the view started.
+    /// The tasks the effects and streams in the view started, and the file dialogs waiting for
+    /// an answer.
     running: List<Running> = []
     /// The results given to effects and streams, which a headless run counts.
     results_given: i64 = 0
@@ -2735,7 +2877,8 @@ struct Runtime {
             const key = self.running[i].key.copy()
             const stream = self.running[i].stream
             const found = self.effect_ref(path, key)
-            if found == None {
+            // A file dialog is given its result when it is answered (`finish_dialog`).
+            if found == None || self.running[i].dialog != None {
                 i += 1
                 continue
             }
@@ -2775,6 +2918,127 @@ struct Runtime {
             self.results_given += 1
         }
         return gave
+    }
+
+    /// How many effects and streams have tasks running; a file dialog has none.
+    fn tasks_running(self): i64 {
+        var n = 0
+        for r in self.running {
+            if r.dialog == None {
+                n += 1
+            }
+        }
+        return n
+    }
+
+    /// The first file dialog waiting for its answer, as its place in `running`; -1 if none is.
+    /// It is the one the platform shows.
+    fn waiting_dialog(self): i64 {
+        for i, r in self.running {
+            if r.dialog != None {
+                return i
+            }
+        }
+        return -1
+    }
+
+    /// Whether the file dialog of the element at `path` with `key` is still waiting.
+    fn dialog_waiting(self, path: str, key: str): bool {
+        return self.running.iter().any((r) => r.dialog != None && r.path == path && r.key == key)
+    }
+
+    /// Answers the file dialog of the element at `path` with `key` with the paths chosen, none
+    /// if it was cancelled, and runs its `then`. Whether it was still waiting.
+    fn finish_dialog(mut self, path: str, key: str, own paths: List<String>): bool {
+        var at = -1
+        for i, r in self.running {
+            if at < 0 && r.dialog != None && r.path == path && r.key == key {
+                at = i
+            }
+        }
+        if at < 0 {
+            return false
+        }
+        _ = self.running.remove(at)
+        const e = self.effect_ref(path, key) ?? return false
+        if !self.instances.contains(e.owner) {
+            return false
+        }
+        const inst = self.instances[e.owner].copy()
+        var holder = Pending<List<String>> { value: paths }
+        unsafe {
+            inst.accept_effect(e.slot, &holder.value as *void)
+        }
+        self.finished.push((path.copy(), key.copy()))
+        inst.apply_effect(e.slot)
+        self.settle(e.owner)
+        self.results_given += 1
+        return true
+    }
+
+    /// Cancels the file dialogs waiting, where no one is there to answer them. Whether there
+    /// were any.
+    fn cancel_dialogs(mut self): bool {
+        var cancelled = false
+        while self.waiting_dialog() >= 0 {
+            const i = self.waiting_dialog()
+            const path = self.running[i].path.copy()
+            const key = self.running[i].key.copy()
+            _ = self.finish_dialog(path, key, [])
+            cancelled = true
+        }
+        return cancelled
+    }
+
+    // ---- Dragging from other programs.
+
+    /// The innermost element with `.on_drop` at a point, in the topmost layer that holds it;
+    /// none behind a dialog.
+    fn drop_target_at(self, x: f64, y: f64): String {
+        var i = self.layers.len - 1
+        while i >= 0 {
+            var trail: List<i64> = []
+            if find_path(self.tree, self.layers[i], mut trail) {
+                const layer = node_at(self.tree, trail, 0)
+                if layer.frame.contains(x, y) {
+                    return drop_in(layer, x, y) ?? ""
+                }
+                if layer.kind == Dialog {
+                    return ""
+                }
+            }
+            i -= 1
+        }
+        return drop_in(self.tree, x, y) ?? ""
+    }
+
+    /// Something dragged from another program is at a point: the element that would take it
+    /// is marked with a ring. Whether one would.
+    fn drag_over(mut self, x: f64, y: f64): bool {
+        self.drop_target = self.drop_target_at(x, y)
+        return self.drop_target.len > 0
+    }
+
+    /// The drag left the window, or ended.
+    fn drag_leave(mut self) {
+        self.drop_target = ""
+    }
+
+    /// Drops at a point: the element there with `.on_drop` runs its handler. Whether one did.
+    fn drop_at(mut self, x: f64, y: f64, own d: Dropped): bool {
+        const path = self.drop_target_at(x, y)
+        self.drop_target = ""
+        if path.len == 0 {
+            return false
+        }
+        const n = find(self.tree, path) ?? return false
+        if n.drop < 0 || !self.instances.contains(n.owner) {
+            return false
+        }
+        const inst = self.instances[n.owner].copy()
+        inst.drop_in(n.drop, d)
+        self.settle(n.owner)
+        return true
     }
 
     /// The theme the window paints with: a test's, or the one its `Window` gave for the
@@ -4001,6 +4265,27 @@ fn cursor_in(mut texts: TextSystem, n: Node, x: f64, y: f64): Cursor? {
     }
 }
 
+/// The innermost element with `.on_drop` at a point, inside `n`.
+fn drop_in(n: Node, x: f64, y: f64): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const p = drop_in(c, x, y) {
+                return p
+            }
+        }
+        i -= 1
+    }
+    if n.drop >= 0 && !n.style.disabled && n.frame.contains(x, y) {
+        return n.path.copy()
+    }
+    return None
+}
+
 fn hit_in(n: Node, x: f64, y: f64): String? {
     if !n.frame.contains(x, y) && n.kind != Component {
         return None
@@ -4582,6 +4867,11 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             scene.commands.push(Quad(thumb, mix(t.muted, 0.5), None, 0, 2))
         }
     }
+    // Where something dragged would be dropped, over what is inside.
+    if rt.drop_target == n.path {
+        scene.commands.push(Quad(r, t.selection, None, 0, radius))
+        focus_ring(t, r, radius, mut scene)
+    }
     if faded {
         scene.commands.push(EndLayer)
     }
@@ -4960,7 +5250,7 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
 /// result, or what a stream sent since it was last given values), or `UNI_UI_WAIT_MS`
 /// milliseconds went by, for a program whose effects never end: a sampler that starts again
 /// after each sample, a stream that stays open. Without either, at most 100 results. What is
-/// still running then is said on standard error, and left.
+/// still running then is said on standard error, and left. File dialogs are cancelled.
 @blocking
 fn settle_headless(mut rt: Runtime) {
     const most = env_count("UNI_UI_RESULTS") ?? 100
@@ -4972,6 +5262,11 @@ fn settle_headless(mut rt: Runtime) {
             if time.now_ms() - start >= ms {
                 break
             }
+        }
+        // No one is there to answer a file dialog.
+        if rt.cancel_dialogs() {
+            rt.rebuild()
+            continue
         }
         // The tasks that are ready, what other threads finished, the timers that are due.
         var next: i64 = 0
@@ -5405,7 +5700,7 @@ pub struct Tester<C> {
     @blocking
     pub fn run_effects(mut self) {
         var rounds = 0
-        while self.rt.running.len > 0 && rounds < 100 {
+        while self.rt.tasks_running() > 0 && rounds < 100 {
             _ = self.rt.deliver(true)
             self.frame()
             rounds += 1
@@ -5424,7 +5719,7 @@ pub struct Tester<C> {
 
     /// How many effects and streams have tasks running.
     pub fn running(self): i64 {
-        return self.rt.running.len
+        return self.rt.tasks_running()
     }
 
     // ---- Accessibility.
@@ -5501,6 +5796,91 @@ pub struct Tester<C> {
             self.rt.finish_effect(key, &holder.value as *void, size_of<T>())
         }
         self.frame()
+    }
+
+    // ---- File dialogs and dropping.
+
+    /// The file dialog showing, as its key and what it asks: `"export": save, name
+    /// "notes.txt", types txt`. `None` when none is. One shows at a time, in the order they
+    /// appeared.
+    pub fn file_dialog(self): String? {
+        const i = self.rt.waiting_dialog()
+        if i < 0 {
+            return None
+        }
+        if const d = self.rt.running[i].dialog {
+            return "\"{self.rt.running[i].key}\": {describe_dialog(d)}"
+        }
+        return None
+    }
+
+    /// Chooses `paths` in the file dialog showing, as the user would, and runs a frame: an
+    /// `OpenFileDialog`'s `then` is given them all, a `SaveFileDialog`'s the first.
+    pub fn choose_files(mut self, paths: [String]) {
+        var chosen: List<String> = []
+        for p in paths {
+            chosen.push(p.copy())
+        }
+        self.answer_file_dialog(chosen, "choose_files")
+    }
+
+    /// Cancels the file dialog showing, and runs a frame.
+    pub fn cancel_file_dialog(mut self) {
+        self.answer_file_dialog([], "cancel_file_dialog")
+    }
+
+    fn answer_file_dialog(mut self, own paths: List<String>, what: str) {
+        const i = self.rt.waiting_dialog()
+        if i < 0 {
+            panic("{what}: no file dialog is showing")
+        }
+        const path = self.rt.running[i].path.copy()
+        const key = self.rt.running[i].key.copy()
+        _ = self.rt.finish_dialog(path, key, paths)
+        self.frame()
+    }
+
+    /// Drags something from another program over the middle of an element, and runs a frame:
+    /// the element with `.on_drop` that would take it shows a ring.
+    pub fn drag_over(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "drag_over").frame
+        _ = self.rt.drag_over(f.x + f.width / 2, f.y + f.height / 2)
+        self.frame()
+    }
+
+    /// The drag leaves the window without dropping.
+    pub fn drag_leave(mut self) {
+        self.rt.drag_leave()
+        self.frame()
+    }
+
+    /// The element a drag would drop on now, as its label or else the first text inside it;
+    /// `None` when there is none.
+    pub fn drop_target(self): String? {
+        if self.rt.drop_target.len == 0 {
+            return None
+        }
+        const n = find(self.rt.tree, self.rt.drop_target) ?? return None
+        if n.label.len > 0 {
+            return n.label.copy()
+        }
+        var shown: List<String> = []
+        texts(n, mut shown)
+        return if shown.len > 0 { shown.remove(0) } else { n.path.copy() }
+    }
+
+    /// Drops `dropped` on the middle of an element, as another program would, and runs a frame.
+    /// Whether an element with `.on_drop` took it.
+    pub fn drop_on(mut self, own dropped: Dropped, role: Role? = None, label: str = "", text: str = "", key: i64? = None): bool {
+        const f = self.find_one(role, label, text, key, "drop_on").frame
+        return self.drop_at(f.x + f.width / 2, f.y + f.height / 2, dropped)
+    }
+
+    /// Drops `dropped` at a point of the window, and runs a frame. Whether an element took it.
+    pub fn drop_at(mut self, x: f64, y: f64, own dropped: Dropped): bool {
+        const took = self.rt.drop_at(x, y, dropped)
+        self.frame()
+        return took
     }
 
     // ---- What is on screen.

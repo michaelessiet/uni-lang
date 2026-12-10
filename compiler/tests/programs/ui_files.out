@@ -1,0 +1,29 @@
+before: none
+showing: "open": open, types png jpg, multiple, message "Pictures to add", waiting: ["open"], running: 0
+opened: ["/pictures/a.png", "/pictures/b.jpg"], showing: none
+ok      an open dialog shows when it appears, and gives the files chosen
+opened: [], opening: false
+showing: "save": save, types txt, name "notes.txt", in "/tmp", button "Export"
+saved: cancelled
+ok      a cancelled dialog gives nothing
+first: "open": open, types png jpg, multiple, message "Pictures to add"
+opened: ["/tmp/a.png"]; then: "save": save, types txt, name "notes.txt", in "/tmp", button "Export"
+saved: cancelled, after: none
+ok      dialogs show one at a time, in order
+showing: none, opened: []
+ok      a dialog whose element leaves is closed
+opened: ["/a.png"]
+ok      a test can give a dialog its result as an effect's
+target: none
+over the outer: Drop here
+over the inner: Or inside
+over a button: none
+left: none
+took files: true, files ["/tmp/a.txt", "/tmp/b.txt"]
+took text: true, text "hello"
+took on a button: false
+target after: none
+ok      dropping files and text
+more drawn while dragging: true
+ok      the ring shows where a drop would land
+7 passed, 0 failed
