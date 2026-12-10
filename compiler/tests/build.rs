@@ -800,6 +800,8 @@ fn android_app_on_a_device() {
         assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
         text(&out.stdout)
     };
+    // An APK another test installed is signed with another debug key, and cannot be updated.
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
     adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
     // The device's log from now on: what was in it before is left alone, and is not read.
     // `adb shell` gives the device's shell one line, which splits it again: the format is quoted.
@@ -851,6 +853,7 @@ fn android_app_lives_on_a_device() {
         android_project_of(&dir, ANDROID_LIVE, &format!("[\"{}\"]", mode));
         let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
         assert!(out.status.success(), "{}", text(&out.stderr));
+        let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
         adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
         let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
         adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
@@ -877,23 +880,29 @@ fn android_app_lives_on_a_device() {
         assert!(pid().is_empty(), "the app is still running after {}", what);
     };
 
+    // Everything the device logged since `since`, for a failure's message.
+    let device_log = |since: &str| adb(&["logcat", "-d", "-T", since, "-v", "brief"]);
     let since = open("wait");
-    assert_eq!(log_until(&since, "half a line"), ["waiting", "half a line"]);
-    // Touch, then longer than Android waits for an answer.
+    assert_eq!(log_until(&since, "half a line"), ["waiting", "half a line"], "{}", device_log(&since));
+    // Touch twice (Android finds an app not responding when an event waits on one it has not
+    // answered), then wait longer than Android does for an answer. Not a volume key: its panel
+    // would take the Back pressed next.
     adb(&["shell", "input", "tap", "200", "300"]);
-    adb(&["shell", "input", "keyevent", "KEYCODE_VOLUME_DOWN"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    adb(&["shell", "input", "tap", "220", "320"]);
     std::thread::sleep(std::time::Duration::from_secs(8));
     let system = adb(&["logcat", "-d", "-T", &since]);
     assert!(!system.contains("ANR in dev.example.notes"), "Android found the app not responding:\n{}", system);
-    assert!(!pid().is_empty(), "the app ended before Back");
+    assert!(!pid().is_empty(), "the app ended before Back:\n{}", device_log(&since));
     adb(&["shell", "input", "keyevent", "KEYCODE_BACK"]);
-    assert_eq!(log_until(&since, "stopped by"), ["waiting", "half a line", "stopped by SIGTERM"]);
+    let lines = log_until(&since, "stopped by");
+    assert_eq!(lines, ["waiting", "half a line", "stopped by SIGTERM"], "{}", device_log(&since));
     gone("Back");
 
     let since = open("panic");
     let lines = log_until(&since, "out of bounds");
     assert_eq!(lines.first().map(|l| l.as_str()), Some("about to panic"), "{:?}", lines);
-    assert!(lines.iter().any(|l| l.starts_with("panic: index 5 is out of bounds for length 2")), "the panic is not in the log: {:?}", lines);
+    assert!(lines.iter().any(|l| l.starts_with("panic: index 5 is out of bounds for length 2")), "the panic is not in the log: {:?}\n{}", lines, device_log(&since));
     gone("a panic");
     // Android does not take the ending for a crash and open the app again.
     std::thread::sleep(std::time::Duration::from_secs(3));
