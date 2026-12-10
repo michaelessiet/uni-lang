@@ -3029,9 +3029,14 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
   module that loads one, and using it returns an error that says so. <!--§19/static-->
 - `--target TRIPLE` builds for another machine with `UNI_CC`, `zig cc`,
   clang with `UNI_SYSROOT`, `musl-gcc` or a gcc named after the triple. The
-  runtime supports Linux and macOS on x86_64, aarch64 and riscv64 (Linux);
-  other targets, Windows among them, are refused before any C is compiled.
-  A musl target is static. <!--§19/target-->
+  runtime supports Linux and macOS on x86_64, aarch64 and riscv64 (Linux),
+  and Android; other targets, Windows among them, are refused before any C
+  is compiled. A musl target is static. <!--§19/target-->
+- `--target aarch64-linux-android` (or `android`) and `x86_64-linux-android`
+  build for Android 10 (API level 29) and later, or the API level written
+  after `android`, with the clang of the Android NDK found through
+  `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, `ANDROID_NDK` or the Android SDK.
+  The program is built for the system `android` (section 12.2). <!--§19/target-android-->
 - `--strip` leaves out the symbols. <!--§19/strip-->
 - A release build holds no path of the machine that built it and no time:
   the same source and C compiler give the same bytes from any folder. <!--§19/reproducible-->

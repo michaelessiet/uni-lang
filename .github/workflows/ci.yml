@@ -31,6 +31,13 @@ jobs:
       - name: musl, aarch64 cross compilers and qemu (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      # The Android NDK comes with GitHub's Ubuntu image (ANDROID_NDK_HOME), for
+      # compiler/tests/build.rs `android_programs`, which must not skip here.
+      - name: Android NDK (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          test -d "$ANDROID_NDK_HOME/toolchains/llvm" || { echo "no Android NDK at ANDROID_NDK_HOME=$ANDROID_NDK_HOME"; exit 1; }
+          echo "UNI_REQUIRE_ANDROID=1" >> "$GITHUB_ENV"
       # Mesa's software Vulkan (lavapipe) and the loader, for the GPU renderer's pixel tests
       # (compiler/tests/gpu.rs, programs/ui_gpu.uni and ui_render.uni, against golden images),
       # and glslang and SPIRV-Cross, to check that the compiled shaders match their sources.

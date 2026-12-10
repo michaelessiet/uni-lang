@@ -239,6 +239,75 @@ fn cross_build_for_aarch64() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A program that starts others, which on Android takes the runtime's own `fork` and `exec`,
+/// and says which system it was built for.
+const SPAWN: &str = "import os
+import process
+
+@blocking
+fn main() {
+    print(os.TARGET)
+    print(process.run_blocking(\"sh\", [\"-c\", \"exit 3\"]))
+    print(process.output_blocking(\"echo\", [\"from\", \"a child\"]))
+    print(process.run_blocking(\"no-such-program-here\", []))
+}
+";
+
+/// `--target android`: programs built with the Android NDK, static ones run here (x86_64
+/// natively on an x86_64 Linux machine, aarch64 under QEMU), and the usual dynamic one checked
+/// to be what Android's loader takes. §19/target-android
+#[test]
+fn android_programs() {
+    let dir = scratch("android");
+    std::fs::write(dir.join("spawn.uni"), SPAWN).unwrap();
+    std::fs::write(dir.join("fib.uni"), FIB).unwrap();
+    // Without an NDK the build says how to get one.
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "--target", "android", "fib.uni"]).current_dir(&dir).env("ANDROID_NDK_HOME", dir.join("nowhere")).output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("which is not an Android NDK"), "{}", text(&out.stderr));
+    let probe = uni_in(&dir, &["build", "--target", "android", "fib.uni", "-o", "fib-android"]);
+    if text(&probe.stderr).contains("no Android NDK was found") {
+        // CI sets UNI_REQUIRE_ANDROID where it installs the NDK, so it cannot skip unnoticed.
+        assert!(std::env::var("UNI_REQUIRE_ANDROID").is_err(), "UNI_REQUIRE_ANDROID is set and no Android NDK was found");
+        eprintln!("skipped: no Android NDK (set ANDROID_NDK_HOME)");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert!(probe.status.success(), "{}", text(&probe.stderr));
+    // The usual build: a position-independent aarch64 executable for Android's loader.
+    let bytes = std::fs::read(dir.join("fib-android")).unwrap();
+    assert_eq!(&bytes[..4], b"\x7fELF");
+    assert_eq!(u16::from_le_bytes([bytes[16], bytes[17]]), 3, "not position-independent (ET_DYN)");
+    assert_eq!(u16::from_le_bytes([bytes[18], bytes[19]]), 183, "not an aarch64 executable");
+    assert!(bytes.windows(21).any(|w| w == b"/system/bin/linker64\0"), "no Android loader named");
+    let examples = ["01_hello", "09_collections", "14_closures", "21_async", "22_files"];
+    let on_x86_linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    for (triple, runner) in [("x86_64-linux-android", if on_x86_linux { Some(vec![]) } else { None }), ("aarch64-linux-android29", if have("qemu-aarch64") { Some(vec!["qemu-aarch64"]) } else { None })] {
+        let mut programs: Vec<(String, String, String)> = examples.iter().map(|n| (n.to_string(), root().join("examples").join(format!("{}.uni", n)).to_string_lossy().to_string(), std::fs::read_to_string(root().join("examples").join(format!("{}.out", n))).unwrap())).collect();
+        programs.push(("spawn".into(), dir.join("spawn.uni").to_string_lossy().to_string(), "android\nOk(3)\nOk(\"from a child\\n\")\nErr(Error { message: \"cannot run \\\"no-such-program-here\\\": No such file or directory\" })\n".into()));
+        for (name, src, want) in programs {
+            let exe = dir.join(format!("{}-{}", name, triple));
+            let out = uni_in(&dir, &["build", "--target", triple, "--static", &src, "-o", exe.to_str().unwrap()]);
+            assert!(out.status.success(), "{} for {}: {}", name, triple, text(&out.stderr));
+            let Some(runner) = &runner else { continue };
+            let mut cmd = match runner.first() {
+                Some(r) => {
+                    let mut c = Command::new(r);
+                    c.arg(&exe);
+                    c
+                }
+                None => Command::new(&exe),
+            };
+            let ran = cmd.current_dir(root()).output().unwrap();
+            assert_eq!(text(&ran.stdout), want, "{} for {}: {}", name, triple, text(&ran.stderr));
+        }
+        if runner.is_none() {
+            eprintln!("{}: built, not run (no way to run it here)", triple);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn release_builds_are_reproducible() {
     // Built from two folders with different paths: neither path, nor the scratch folder the

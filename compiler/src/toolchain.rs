@@ -94,10 +94,10 @@ pub struct Target {
     pub api: u32,
 }
 
-/// The oldest Android a program runs on unless its triple says (`aarch64-linux-android30`):
-/// Android 8.0, API level 26, which nearly every device in use has, and the first with what
-/// the runtime needs from the C library.
-pub const ANDROID_API: u32 = 26;
+/// The oldest Android a program runs on unless its triple says (`aarch64-linux-android31`):
+/// Android 10, API level 29, the first that requires Vulkan 1.1 of 64-bit devices, which the
+/// `ui` renderer draws with (docs/proposals/platforms.md, section 2).
+pub const ANDROID_API: u32 = 29;
 
 impl Target {
     /// Whether this is the machine `uni` runs on, so the usual C compiler builds for it.
@@ -177,9 +177,6 @@ pub fn parse_target(triple: &str) -> Result<Target, String> {
 /// The Android version of an API level, for messages.
 fn android_version(api: u32) -> &'static str {
     match api {
-        26 => "8.0",
-        27 => "8.1",
-        28 => "9",
         29 => "10",
         30 => "11",
         31 => "12",
@@ -515,11 +512,11 @@ mod tests {
     #[test]
     fn android_targets() {
         let t = parse_target("aarch64-linux-android").unwrap();
-        assert_eq!((t.triple.as_str(), t.arch.as_str(), t.os, t.api), ("aarch64-linux-android26", "aarch64", "android", 26));
-        assert_eq!(parse_target("android").unwrap().triple, "aarch64-linux-android26");
+        assert_eq!((t.triple.as_str(), t.arch.as_str(), t.os, t.api), ("aarch64-linux-android29", "aarch64", "android", 29));
+        assert_eq!(parse_target("android").unwrap().triple, "aarch64-linux-android29");
         assert_eq!(parse_target("x86_64-linux-android30").unwrap().triple, "x86_64-linux-android30");
         assert_eq!(parse_target("aarch64-unknown-linux-android33").unwrap().api, 33);
-        assert!(parse_target("aarch64-linux-android21").unwrap_err().contains("Android 8.0 (API level 26) and later"));
+        assert!(parse_target("aarch64-linux-android28").unwrap_err().contains("Android 10 (API level 29) and later"));
         assert!(parse_target("riscv64-linux-android").unwrap_err().contains("Android runs on aarch64 and x86_64"));
         assert!(parse_target("aarch64-linux-androidx").unwrap_err().contains("ends in `android` and an API level"));
         assert!(!parse_target("x86_64-linux-android").unwrap().is_host());

@@ -5,8 +5,11 @@
  * `Result`. Paths and arguments arrive as `str` views and are copied with a NUL byte. */
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
+#ifndef __ANDROID__
 #include <spawn.h>
+#endif
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -286,11 +289,49 @@ static bool uni_spawn(uni_str program, uni_Slice_str args, int out_fd, pid_t *pi
     argv[0] = uni_cpath(program);
     for (int64_t i = 0; i < args.len; i++) argv[i + 1] = uni_cpath(args.ptr[i]);
     argv[args.len + 1] = NULL;
+#if defined(__ANDROID__)
+    /* Android's posix_spawn reports a program that cannot start as one that exited with
+     * status 127. So fork and exec, with a pipe closed on exec that carries exec's error back:
+     * a missing program is an error, as on Linux and macOS. */
+    int code = 0;
+    int report[2];
+    if (pipe(report) != 0) {
+        code = errno;
+    } else {
+        fcntl(report[0], F_SETFD, FD_CLOEXEC);
+        fcntl(report[1], F_SETFD, FD_CLOEXEC);
+        pid_t child = fork();
+        if (child == 0) {
+            close(report[0]);
+            if (out_fd >= 0 && out_fd != 1) dup2(out_fd, 1);
+            execvp(argv[0], argv);
+            int e = errno;
+            (void)!write(report[1], &e, sizeof e);
+            _exit(127);
+        }
+        close(report[1]);
+        if (child < 0) {
+            code = errno;
+        } else {
+            int e = 0;
+            ssize_t n;
+            do n = read(report[0], &e, sizeof e); while (n < 0 && errno == EINTR);
+            if (n == (ssize_t)sizeof e) {
+                code = e;
+                waitpid(child, NULL, 0);
+            } else {
+                *pid = child;
+            }
+        }
+        close(report[0]);
+    }
+#else
     posix_spawn_file_actions_t fa;
     posix_spawn_file_actions_init(&fa);
     if (out_fd >= 0) posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
     int code = posix_spawnp(pid, argv[0], &fa, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
+#endif
     for (int64_t i = 0; i < args.len + 1; i++) free(argv[i]);
     free(argv);
     if (code != 0) {
