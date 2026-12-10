@@ -1,0 +1,61 @@
+//! Assets: files saved in the `assets` folder beside `uni.toml`, used by their path.
+//!
+//! `assets.text("welcome.txt")` is assets/welcome.txt, and `ui.asset("badge.png")` is a picture
+//! of assets/badge.png. The paths are checked when compiling, and editors complete them.
+//! `uni run` reads the folder, so a changed file shows the next time it runs; `uni build` puts
+//! the files into the program, which then needs no folder.
+//!
+//! `uni run examples/30_assets --window` opens the card in a window.
+
+@experimental import assets
+@experimental import ui
+@experimental import ui.testing
+import os
+
+/// A card: the badge, and the welcome under it.
+struct Card implements ui.Component {
+    welcome: String
+
+    fn view(self): ui.View<Card> {
+        return Column(gap: 12, padding: 16) {
+            Image(ui.asset("badge.png"), "Uni badge")
+            Image(ui.asset("badge.png"), "Small badge", width: 24)
+            Text(self.welcome)
+        }
+    }
+}
+
+/// A greeting from assets/hello, by language. The path is made while running, so it is not
+/// checked when compiling, and a missing file is an error here.
+@blocking
+fn hello(language: str): String {
+    match assets.read_named("hello/{language}.txt") {
+        Ok(bytes) => return String.from_utf8(bytes) ?? "(not text)",
+        Err(e) => return e.message,
+    }
+}
+
+fn main(): Result<void> {
+    const welcome = assets.text("welcome.txt")?
+    if os.args().len > 1 {
+        ui.run(Card { welcome: welcome })
+        return
+    }
+    print(welcome)
+    const badge = assets.read("badge.png")?
+    print("assets/badge.png is {badge.len} bytes")
+    for language in ["fr", "de", "es", "xx"] {
+        print("{language}: {hello(language)}")
+    }
+
+    // The card without a window: where its pictures are, and what a screen reader hears. A
+    // picture keeps its proportions: 48 by 48 pixels, given a width of 24, is 24 high.
+    const t = ui.testing.start(Card { welcome: welcome }, width: 320, height: 200)
+    print("")
+    for line in t.layout().lines() {
+        if line.contains("Image") {
+            print(line.trim())
+        }
+    }
+    print(t.accessibility())
+}

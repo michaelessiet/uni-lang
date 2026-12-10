@@ -6,12 +6,80 @@
 pub enum Fit { Contain, Cover, Fill }
 
 /// An image to show: its pixels, kept once and shared by the elements that show it, and a key
-/// made from them, by which the window keeps it resampled to the sizes it is shown at.
+/// made from them, by which the window keeps it resampled to the sizes it is shown at. A
+/// picture of an asset (`ui.asset`) has its path instead until a window shows it.
 pub struct Picture {
     pub width: i64 = 0
     pub height: i64 = 0
     key: u64 = 0
     pixels: shared image.Image? = None
+    asset: String = ""
+}
+
+/// The picture of an image in the project's `assets` folder, by its path there:
+/// `Image(ui.asset("images/logo.png"), "Logo")`. The path is checked when compiling, and
+/// editors complete it. The file is read and decoded the first time a window shows it, and
+/// kept for every element that shows it after; until then the picture's `width` and `height`
+/// are 0. Under `uni run` it is read from the folder; `uni build` puts it in the executable.
+pub fn asset(path: str): Picture {
+    return Picture { asset: path.copy() }
+}
+
+// The C of `std assets` (compiler/src/assets.rs): an asset is read while the window is laid
+// out, from the executable or, under `uni run`, the folder.
+extern fn uni_asset_size(name: *u8, len: i64): i64
+extern fn uni_asset_copy(name: *u8, len: i64, out: *u8, cap: i64): i64
+
+/// The picture of an asset, read and decoded the first time it is shown, then kept. A file that
+/// cannot be read or decoded is said once on standard error, and shows nothing.
+fn asset_picture(mut rt: Runtime, path: str): Picture {
+    if const p = rt.asset_pictures.get(path) {
+        return p.copy()
+    }
+    var p = Picture {}
+    var bytes: List<u8> = []
+    var n: i64 = -1
+    unsafe {
+        const name = path.to_c()
+        const size = uni_asset_size(name.ptr, path.len)
+        if size >= 0 {
+            bytes = List<u8>.filled(0, size + 1)
+            n = uni_asset_copy(name.ptr, path.len, &bytes[0], size)
+        }
+    }
+    if n < 0 {
+        eprint("ui: there is no asset `{path}` in the `assets` folder")
+    } else {
+        while bytes.len > n {
+            _ = bytes.pop()
+        }
+        match picture_png(bytes) {
+            Ok(decoded) => p = decoded,
+            Err(e) => eprint("ui: the asset `{path}`: {e.message}"),
+        }
+    }
+    rt.asset_pictures[path.copy()] = p.copy()
+    return p
+}
+
+/// An image element whose picture is an asset not read yet: the picture, and the size its
+/// `width` or `height` leaves to the picture's shape (as `Image` gives it for other pictures).
+fn lower_asset(mut rt: Runtime, mut n: Node) {
+    const path = n.picture?.asset ?? return
+    if path.len == 0 || n.picture?.pixels != None {
+        return
+    }
+    const p = asset_picture(mut rt, path)
+    if p.width > 0 && p.height > 0 {
+        if const x = n.style.width {
+            if n.style.height == None {
+                n.style.height = Some(x * p.height as f64 / p.width as f64)
+            }
+        } else if const y = n.style.height {
+            n.style.width = Some(y * p.width as f64 / p.height as f64)
+        }
+    }
+    n.picture = p
 }
 
 /// The picture of an image (RGBA, not premultiplied, as `image` makes them).

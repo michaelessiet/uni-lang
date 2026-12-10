@@ -158,7 +158,10 @@ writes from a pinned Lucide commit: adding one is a line in its list and a run o
 A `ui.Picture` is an image to show: its pixels, kept once and shared by every element that shows
 it (copying one copies a handle), and a key made from them. `ui.picture(img)` makes one from an
 [`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` from a PNG file's
-bytes and `ui.load_picture(path)` from a PNG file; on a Mac, `apple.file_icon(path)` is the icon
+bytes and `ui.load_picture(path)` from a PNG file. `ui.asset(path)` is a PNG of the project's
+`assets` folder ([`assets`](assets.md)): `Image(ui.asset("logo.png"), "Logo")`. Its path is
+checked when compiling and completed by editors, it is read the first time it is shown, and it
+is inside the program once built, so it works wherever the program is opened from. On a Mac, `apple.file_icon(path)` is the icon
 Finder shows for a file or an app ([`apple`](apple.md)). `Image` shows one at its own size, or
 at `width` and `height` (given one, the other keeps its shape), filling a box of another shape
 as `fit` says: `Contain` shows all of it, centred; `Cover` fills the box and cuts off the rest;

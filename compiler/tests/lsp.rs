@@ -961,3 +961,62 @@ fn c_headers() {
     assert_eq!(s.get("activeParameter").int(), Some(1));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Asset paths: completed a folder at a time (images only for `ui.asset`), described on hover,
+/// opened by go to definition, and checked as the file is edited. §12.3/assets-editors
+#[test]
+fn asset_paths() {
+    let dir = Scratch::new("assets");
+    std::fs::create_dir_all(dir.0.join("assets/images/icons")).unwrap();
+    let png = |w: u8, h: u8| [b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".as_slice(), &[0, 0, 0, w, 0, 0, 0, h], &[8, 6, 0, 0, 0]].concat();
+    std::fs::write(dir.0.join("assets/images/logo.png"), png(2, 3)).unwrap();
+    std::fs::write(dir.0.join("assets/images/icons/x.png"), png(1, 1)).unwrap();
+    std::fs::write(dir.0.join("assets/images/notes.md"), "notes").unwrap();
+    std::fs::write(dir.0.join("assets/words.txt"), "hello").unwrap();
+    dir.file("uni.toml", "[package]\nname = \"pics\"\n");
+    let text = "@experimental import ui\n@experimental import assets\n\nfn main(): Result<void> {\n    const logo = ui.asset(\"images/logo.png\")\n    print(logo.width)\n    print(assets.text(\"words.txt\")?)\n}\n";
+    let file = dir.file("main.uni", text);
+    let mut c = Client::start();
+    let (doc, _) = c.open(&file);
+    assert!(c.diagnostics(&file).is_empty(), "{:?}", c.diagnostics(&file));
+    // `ui.asset("|`: folders, and no file that is not an image.
+    let items = c.at("textDocument/completion", &doc, at(text, "ui.asset(\"", 0, 10));
+    assert_eq!(labels(&items), ["images/"]);
+    assert_eq!(items.items()[0].get("textEdit").get("newText").str(), Some("images/"));
+    // `ui.asset("images/|`.
+    let items = c.at("textDocument/completion", &doc, at(text, "images/logo", 0, 7));
+    assert_eq!(labels(&items), ["icons/", "logo.png"]);
+    let logo = &items.items()[1];
+    assert_eq!(logo.get("textEdit").get("newText").str(), Some("images/logo.png"));
+    assert_eq!(logo.get("detail").str(), Some("PNG image, 2 × 3 pixels, 29 bytes"));
+    // `assets.text("|`: every file.
+    let items = labels(&c.at("textDocument/completion", &doc, at(text, "words.txt", 0, 0)));
+    assert_eq!(items, ["images/", "words.txt"]);
+    let hover = c.at("textDocument/hover", &doc, at(text, "logo.png", 0, 2));
+    assert!(hover.get("contents").get("value").str().unwrap().contains("**assets/images/logo.png**\n\nPNG image, 2 × 3 pixels"), "{:?}", hover);
+    let def = c.at("textDocument/definition", &doc, at(text, "words.txt", 0, 2));
+    assert!(def.get("uri").str().unwrap().ends_with("/assets/words.txt"), "{:?}", def);
+    // A path written wrong is an error as it is typed, with the file meant.
+    let wrong = text.replace("images/logo.png", "images/logo.pgn");
+    c.change(&doc, &wrong);
+    let diags = c.diagnostics(&file);
+    assert_eq!(diags.len(), 1, "{:?}", diags);
+    assert_eq!(diags[0].get("code").str(), Some("E0510"));
+    assert!(diags[0].get("message").str().unwrap().contains("no asset `assets/images/logo.pgn`"), "{:?}", diags);
+}
+
+/// Errors keep coming after an edit to a program that imports `ui`, whose trees the compiler
+/// writes methods into: those trees are parsed again rather than reused with stale positions.
+#[test]
+fn errors_after_an_edit_in_a_ui_program() {
+    let dir = Scratch::new("ui-edit");
+    let text = "@experimental import ui\n\nfn main() {\n    const p = ui.picture_png([])\n    print(1)\n}\n";
+    let file = dir.file("main.uni", text);
+    let mut c = Client::start();
+    let (doc, _) = c.open(&file);
+    assert!(c.diagnostics(&file).is_empty());
+    c.change(&doc, &text.replace("print(1)", "print(nope)"));
+    let d = c.diagnostics(&file);
+    assert_eq!(d.len(), 1, "{:?}", d);
+    assert_eq!(d[0].get("code").str(), Some("E0110"));
+}
