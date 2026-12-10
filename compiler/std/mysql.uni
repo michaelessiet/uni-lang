@@ -1548,6 +1548,10 @@ struct Auth implements Exchange {
             }
             if self.asked_key && (self.plugin == SHA2 || self.plugin == SHA256) {
                 self.asked_key = false
+                if self.nonce.len == 0 {
+                    // The password is mixed with the challenge before it is encrypted.
+                    return error("the server's challenge is empty, so the password cannot be sent to it")
+                }
                 var plain = with_nul(self.password.bytes().to_list())
                 for i in 0..plain.len {
                     plain[i] = plain[i] ^ self.nonce[i % self.nonce.len]

@@ -43,6 +43,8 @@ cannot log in to MySQL at 127.0.0.1:PORT as "ana": the server asks for the authe
 -- 9, 10: a connection lost, then a new one
 Err(Error { message: "cannot run \"cut\": the server closed the connection" })
 Ok(Changes { rows: 8589934592, rowid: 300 })
+-- 11: a challenge of zero bytes
+cannot log in to MySQL at 127.0.0.1:PORT as "ana": the server's challenge is empty, so the password cannot be sent to it
 server: connection 1
 server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF false
 server:   native scramble: matches
@@ -108,3 +110,7 @@ server: connection 10
 server:   login: user ana, database shop, plugin mysql_native_password, charset 45, deprecate EOF false
 server:   query insert
 server:   quit
+server: connection 11
+server:   login: user ana, database shop, plugin sha256_password, charset 45, deprecate EOF true
+server:   asked for the key with 01
+server:   the client went

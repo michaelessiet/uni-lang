@@ -111,13 +111,14 @@ fn lenstr(mut b: List<u8>, s: [u8]) {
     b.extend(s)
 }
 
-fn greeting(plugin: str, caps: i64): List<u8> {
+// With `zeros`, a challenge of zero bytes, which the client cannot mix a password with.
+fn greeting(plugin: str, caps: i64, zeros: bool = false): List<u8> {
     var b = List<u8>.new()
     b.push(10)
     put_text(mut b, "5.5.5-10.11.99-MariaDB-fake")
     b.push(0)
     put(mut b, 42, 4)
-    put_text(mut b, NONCE[0..8])
+    put_text(mut b, if zeros { "\0".repeat(8) } else { NONCE[0..8].copy() })
     b.push(0)
     put(mut b, caps & 65535, 2)
     b.push(45)
@@ -127,7 +128,7 @@ fn greeting(plugin: str, caps: i64): List<u8> {
     for _ in 0..10 {
         b.push(0)
     }
-    put_text(mut b, NONCE[8..20])
+    put_text(mut b, if zeros { "\0".repeat(12) } else { NONCE[8..20].copy() })
     b.push(0)
     put_text(mut b, plugin)
     b.push(0)
@@ -205,8 +206,8 @@ fn hex_of(b: [u8]): String {
 }
 
 @blocking
-fn log_in(mut p: Peer, plugin: str, caps: i64): Result<List<u8>> {
-    send(mut p, greeting(plugin, caps))?
+fn log_in(mut p: Peer, plugin: str, caps: i64, zeros: bool = false): Result<List<u8>> {
+    send(mut p, greeting(plugin, caps, zeros))?
     const r = recv(mut p)? ?? List<u8>.new()
     const client_caps = r[0] as i64 | (r[1] as i64 << 8) | (r[2] as i64 << 16) | (r[3] as i64 << 24)
     var at = 32
@@ -485,7 +486,7 @@ fn unscramble(mut p: Peer, cipher: [u8], nonce: str) {
 @blocking
 fn serve(l: net.Listener): List<String> {
     var notes: List<String> = []
-    for i in 0..10 {
+    for i in 0..11 {
         match l.accept_blocking(10000) {
             Ok(conn) => {
                 var p = Peer { conn: conn.with_timeout(10000) }
@@ -584,6 +585,16 @@ fn serve_one(mut p: Peer, i: i64): Result<void> {
         _ = log_in(mut p, "mysql_native_password", old_eof)?
         send(mut p, ok(0, 0, 2))?
         serve_commands(mut p, false)?
+    } else if i == 10 {
+        // A challenge of zero bytes, then the public key the client asks for: it gives up.
+        const auth = log_in(mut p, "sha256_password", new_eof, true)?
+        p.notes.push("asked for the key with {hex_of(auth)}")
+        var key: List<u8> = [1]
+        key.extend(fs.read_bytes("compiler/tests/tls/rsa_public.pem")?)
+        send(mut p, key)?
+        if recv(mut p)? == None {
+            p.notes.push("the client went")
+        }
     } else {
         _ = log_in(mut p, "mysql_native_password", old_eof)?
         send(mut p, ok(0, 0, 2))?
@@ -721,6 +732,11 @@ async fn main(): Result<void> {
     print(await db9.query("cut"))
     print(await db9.exec("insert"))
     await db9.close()
+
+    print("-- 11: a challenge of zero bytes")
+    if const e = (await mysql.connect(base)).err() {
+        print(e.message.replace(":{port} ", ":PORT "))
+    }
 
     for line in await server {
         print("server: {line}")
