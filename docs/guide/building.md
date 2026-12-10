@@ -369,7 +369,8 @@ for Android's own NativeActivity, which loads it when the app opens. The program
 on a thread of its own, with its name and the `[app]` arguments in `os.args()`, in the app's own
 folder (which is also `HOME`), so files it writes stay with the app. What it prints goes to the
 device's log under the app's name, standard output as information and standard error as
-warnings; `adb logcat -s Notes` shows it. When `main` returns, the app's process ends with it.
+warnings; `adb logcat -s Notes` shows it. When `main` returns, the app closes and its process ends
+with it; Back closes the app, and ends the program, while it is still running.
 The app shows an empty window meanwhile: drawing in it, and touch, come with the `ui` layer
 (docs/proposals/platforms.md).
 
