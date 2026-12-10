@@ -29,6 +29,7 @@
 #include <stdarg.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
@@ -258,6 +259,98 @@ static inline void uni_view_check(uint32_t now, uint32_t then, int line, int col
 static UNI_NORETURN void uni_oom(void) {
     fputs("panic: out of memory\n", stderr);
     exit(101);
+}
+
+/* ---------- stack overflow ---------- */
+
+/* Calls nested too deeply (endless recursion, or copying, printing or comparing a very long
+ * chain of boxes) run into the guard page below a thread's stack. Without a handler that is a
+ * bare SIGSEGV, which `uni run` could only report as a signal; with one, the program panics
+ * as it does for any other bug. The handler runs on a stack of its own (`sigaltstack`), set up
+ * for the main thread in `uni_init` and for each worker thread as it starts; a fault that is not
+ * next to the stack pointer is not an overflow and goes to the handler that was there before
+ * (the system's, which ends the program with the signal). Sanitizers report overflows
+ * themselves, so their builds keep their own handlers. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define UNI_NO_STACK_HANDLER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define UNI_NO_STACK_HANDLER 1
+#endif
+#endif
+
+UNI_GLOBAL struct sigaction uni_segv_old;
+UNI_GLOBAL struct sigaction uni_bus_old;
+
+/* The stack pointer where the fault happened; 0 where it cannot be read. */
+static uintptr_t uni_fault_sp(void *ctx) {
+    ucontext_t *uc = (ucontext_t *)ctx;
+    (void)uc;
+#if defined(__APPLE__) && defined(__x86_64__)
+    return (uintptr_t)uc->uc_mcontext->__ss.__rsp;
+#elif defined(__APPLE__) && defined(__aarch64__) && defined(__darwin_arm_thread_state64_get_sp)
+    return (uintptr_t)__darwin_arm_thread_state64_get_sp(uc->uc_mcontext->__ss);
+#elif defined(__APPLE__) && defined(__aarch64__)
+    return (uintptr_t)uc->uc_mcontext->__ss.__sp;
+#elif defined(__linux__) && defined(__x86_64__)
+    return (uintptr_t)uc->uc_mcontext.gregs[15]; /* REG_RSP */
+#elif defined(__linux__) && defined(__i386__)
+    return (uintptr_t)uc->uc_mcontext.gregs[7]; /* REG_ESP */
+#elif defined(__linux__) && defined(__aarch64__)
+    return (uintptr_t)uc->uc_mcontext.sp;
+#elif defined(__linux__) && defined(__arm__)
+    return (uintptr_t)uc->uc_mcontext.arm_sp;
+#else
+    return 0;
+#endif
+}
+
+static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
+    uintptr_t at = (uintptr_t)info->si_addr, sp = uni_fault_sp(ctx);
+    /* An overflow faults just below the stack pointer (a frame being pushed, or a probe of a
+       large one) or above it, inside a large frame that went past the end: memory there is the
+       thread's own stack, which only faults where it ends. Any other address is some other
+       fault. */
+    if (info->si_code > 0 && sp && at < sp + 1024 * 1024 && at + 256 * 1024 > sp) {
+        fflush(stdout);
+        static const char plain[] = "panic: stack overflow: calls are nested too deeply\n";
+        static const char color[] = "\x1b[1;31mpanic:\x1b[0m \x1b[1mstack overflow: calls are nested too deeply\x1b[0m\n";
+        if (uni_color_known == 1) {
+            ssize_t w = write(2, color, sizeof color - 1);
+            (void)w;
+        } else {
+            ssize_t w = write(2, plain, sizeof plain - 1);
+            (void)w;
+        }
+        _exit(101);
+    }
+    /* A fault happens again when the handler returns, and goes to the old handler; a signal
+       sent by `kill` or `raise` is sent again. */
+    sigaction(sig, sig == SIGSEGV ? &uni_segv_old : &uni_bus_old, NULL);
+    if (info->si_code <= 0) raise(sig);
+}
+
+/* A stack for the handler on this thread; the first call also installs the handler. */
+static void uni_stack_guard(void) {
+#ifndef UNI_NO_STACK_HANDLER
+    stack_t ss;
+    ss.ss_size = 64 * 1024;
+    ss.ss_sp = malloc(ss.ss_size);
+    ss.ss_flags = 0;
+    if (!ss.ss_sp || sigaltstack(&ss, NULL) != 0) {
+        free(ss.ss_sp);
+        return;
+    }
+    if (uni_is_main) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = uni_stack_fault;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGSEGV, &sa, &uni_segv_old);
+        sigaction(SIGBUS, &sa, &uni_bus_old);
+    }
+#endif
 }
 
 static inline void *uni_alloc(size_t size) {
@@ -1031,6 +1124,7 @@ static void uni_hash_seed(void) {
 static void uni_init(int argc, char **argv, const char *path) {
     uni_is_main = true;
     uni_hash_seed();
+    uni_stack_guard();
     uni_source_path = path;
     /* Under `uni dev` and `uni run --watch` each line is shown as it is printed. */
     if (getenv("UNI_LINE_OUTPUT")) setvbuf(stdout, NULL, _IOLBF, 0);

@@ -1419,11 +1419,18 @@ impl<'a> Gen<'a> {
                 let ct = self.c_type(t);
                 self.protos.push_str(&format!("static inline void {}({} *x);\nstatic __attribute__((noinline)) void {}({} p);\n", name, ct, free_name, ct));
                 let d = self.drop_stmt(&inner, "p");
+                // A chain of boxes, as a linked list is, is freed in a loop along the box it
+                // ends in, taken out before the rest is dropped: a call for each box would use
+                // the stack in proportion to the chain, and a million boxes overflowed it.
+                let body = match self.chain_drop(t, &inner, "(*p)") {
+                    Some(dc) => format!("    do {{\n        {ct} next = NULL;\n        {dc}\n        free(p);\n        p = next;\n    }} while (p);\n", ct = ct, dc = dc),
+                    None => format!("    {} free(p);\n", d),
+                };
                 self.helpers_out.push_str(&format!(
-                    "static __attribute__((noinline)) void {free}({ct} p) {{\n    {d} free(p);\n}}\n\nstatic inline void {name}({ct} *x) {{\n    {ct} p = *x;\n    if (p) {free}(p);\n}}\n\n",
+                    "static __attribute__((noinline)) void {free}({ct} p) {{\n{body}}}\n\nstatic inline void {name}({ct} *x) {{\n    {ct} p = *x;\n    if (p) {free}(p);\n}}\n\n",
                     free = free_name,
                     ct = ct,
-                    d = d,
+                    body = body,
                     name = name
                 ));
             }
@@ -1438,15 +1445,23 @@ impl<'a> Gen<'a> {
             match &t {
                 Ty::Error => b.push_str("    uni_string_drop(&x->message);\n"),
                 Ty::Fn(..) => b.push_str("    if (x->drop) x->drop(x->env);\n"),
+                // A chain of handles each holding the last one to the next is freed in a loop,
+                // as a chain of boxes is (above).
                 Ty::Shared(e, _) if g.atomic_types.contains(e) => {
                     let d = g.drop_stmt(e, "&p->value");
                     let free = if g.has_weak(e) { "if (__atomic_sub_fetch(&p->weak, 1, __ATOMIC_ACQ_REL) == 0) free(p);" } else { "free(p);" };
-                    b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && __atomic_sub_fetch(&p->strong, 1, __ATOMIC_ACQ_REL) == 0) {{ {} {} }}\n", d, free));
+                    match g.chain_drop(&t, e, "p->value") {
+                        Some(dc) => b.push_str(&format!("    __typeof__(*x) p = *x;\n    while (p && __atomic_sub_fetch(&p->strong, 1, __ATOMIC_ACQ_REL) == 0) {{\n        __typeof__(*x) next = NULL;\n        {}\n        {}\n        p = next;\n    }}\n", dc, free)),
+                        None => b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && __atomic_sub_fetch(&p->strong, 1, __ATOMIC_ACQ_REL) == 0) {{ {} {} }}\n", d, free)),
+                    }
                 }
                 Ty::Shared(e, _) => {
                     let d = g.drop_stmt(e, "&p->value");
                     let free = if g.has_weak(e) { "if (--p->weak == 0) free(p);" } else { "free(p);" };
-                    b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && --p->strong == 0) {{ {} {} }}\n", d, free));
+                    match g.chain_drop(&t, e, "p->value") {
+                        Some(dc) => b.push_str(&format!("    __typeof__(*x) p = *x;\n    while (p && --p->strong == 0) {{\n        __typeof__(*x) next = NULL;\n        {}\n        {}\n        p = next;\n    }}\n", dc, free)),
+                        None => b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && --p->strong == 0) {{ {} {} }}\n", d, free)),
+                    }
                 }
                 Ty::Weak(e, _) if g.atomic_types.contains(e) => {
                     b.push_str("    __typeof__(*x) p = *x;\n    if (p && __atomic_sub_fetch(&p->weak, 1, __ATOMIC_ACQ_REL) == 0 && __atomic_load_n(&p->strong, __ATOMIC_ACQUIRE) == 0) free(p);\n")
@@ -1523,6 +1538,71 @@ impl<'a> Gen<'a> {
             }
             b
         })
+    }
+
+    /// For freeing a chain of `t` (a box or a `shared` handle of `inner`) in a loop: C that drops
+    /// `value` (the `inner` the handle points to) but for its link to the next, which it moves
+    /// into `next`. The link is the one field of type `t` or `t?` of a struct, or of each variant
+    /// of an enum. None when `inner` has no such field, or has its own `drop`, which must see the
+    /// value whole, or has two, as a tree does: its depth is usually the logarithm of its size,
+    /// and freeing each node before its last child changed the order the allocator hands memory
+    /// back in, which made building and walking the next tree slower.
+    fn chain_drop(&mut self, t: &Ty, inner: &Ty, value: &str) -> Option<String> {
+        let is_link = |f: &Ty| f == t || matches!(f, Ty::Option(o) if **o == *t);
+        match inner {
+            Ty::Struct(id) => {
+                let st = &self.p.structs[*id];
+                if st.drop_fn.is_some() {
+                    return None;
+                }
+                let fields = st.fields.clone();
+                if fields.iter().filter(|f| is_link(&f.ty)).count() != 1 {
+                    return None;
+                }
+                let link = fields.iter().position(|f| is_link(&f.ty))?;
+                let mut b = format!("next = {}.{};", value, field_name(&fields[link].name));
+                for (i, f) in fields.iter().enumerate() {
+                    if i != link {
+                        let d = self.drop_stmt(&f.ty, &format!("&{}.{}", value, field_name(&f.name)));
+                        if !d.is_empty() {
+                            b.push(' ');
+                            b.push_str(&d);
+                        }
+                    }
+                }
+                Some(b)
+            }
+            Ty::Enum(id) => {
+                let en = self.p.enums[*id].clone();
+                let links = |v: &ir::VariantDef| v.fields.iter().filter(|f| is_link(&f.ty)).count();
+                if en.drop_fn.is_some() || !en.variants.iter().any(|v| links(v) == 1) || en.variants.iter().any(|v| links(v) > 1) {
+                    return None;
+                }
+                let mut b = format!("switch ({}.tag) {{ ", value);
+                for v in &en.variants {
+                    let link = v.fields.iter().rposition(|f| is_link(&f.ty));
+                    let mut case = String::new();
+                    for (i, f) in v.fields.iter().enumerate() {
+                        let place = format!("{}.u.{}.{}", value, v.name, field_name(&f.name));
+                        if Some(i) == link {
+                            case.push_str(&format!("next = {}; ", place));
+                        } else {
+                            let d = self.drop_stmt(&f.ty, &format!("&{}", place));
+                            if !d.is_empty() {
+                                case.push_str(&d);
+                                case.push(' ');
+                            }
+                        }
+                    }
+                    if !case.is_empty() {
+                        b.push_str(&format!("case {}_{}: {}break; ", en.name, v.name, case));
+                    }
+                }
+                b.push_str("default: break; }");
+                Some(b)
+            }
+            _ => None,
+        }
     }
 
     /// The start of the drop function of a type with `drop`: its `drop` runs once, while the

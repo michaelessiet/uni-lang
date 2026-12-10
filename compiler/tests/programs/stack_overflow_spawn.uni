@@ -1,0 +1,16 @@
+// A stack overflow in a `spawn` job, on a worker thread, is reported as on the main thread: a
+// panic that says what went wrong, and exit status 101.
+// exit: 101
+
+fn depth(n: i64): i64 {
+    if n < 0 {
+        return 0
+    }
+    return depth(n + 1) + 1
+}
+
+fn main() {
+    print("going down")
+    const t = spawn(() => depth(0))
+    print(t.wait())
+}

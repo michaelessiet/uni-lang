@@ -2655,6 +2655,13 @@ whose behaviour is then undefined, exactly as in C, and it leaves out `assert`. 
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
 mutation of `const` data are compile errors in both builds. <!--§15/compile-errors-->
 
+Calls nested too deeply for a thread's stack, by endless recursion or by
+copying, printing or comparing a very long chain of boxes, stop the program in
+every build with "stack overflow: calls are nested too deeply" and exit status
+101, on the main thread and on the threads that run `spawn`. Dropping a chain
+whose values each hold one box or `shared` handle to the next (a linked list)
+uses no stack in proportion to its length. <!--§15/stack-overflow-->
+
 **Bounds.** Every build checks `x[i]` and `x[a..b]` on lists, arrays, slices
 and text, and the positions given to `insert`, `remove` and `swap`, and stops
 with "index 4 is out of bounds for length 4" or "slice 1..5 is out of bounds for
