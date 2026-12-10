@@ -723,9 +723,15 @@ fn android_app() {
     assert!(syms.lines().filter(|l| l.trim_start().starts_with("LOAD")).all(|l| l.trim_end().ends_with("0x4000")), "not aligned to 16 KB pages:\n{}", syms);
     // A release keystore, its password from the environment, and an adaptive icon.
     let keystore = dir.join("notes/release.jks");
-    // A password made for this keystore alone, which goes with it when the test ends.
-    let password = format!("pw{}x{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
-    let made = Command::new("keytool").args(["-genkeypair", "-keystore", keystore.to_str().unwrap(), "-storepass", &password, "-alias", "upload", "-keypass", &password, "-keyalg", "RSA", "-keysize", "2048", "-validity", "365", "-dname", "CN=Notes Release"]).output().unwrap();
+    // Made for this keystore alone, which goes with it when the test ends, and given to keytool
+    // and to `uni` as apksigner takes it: in the environment, not on a command line.
+    let made_for_test = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
+    let made = Command::new("keytool")
+        .args(["-genkeypair", "-keystore", keystore.to_str().unwrap(), "-storepass:env", "UNI_ANDROID_KEYSTORE_PASSWORD", "-alias", "upload", "-keypass:env", "UNI_ANDROID_KEYSTORE_PASSWORD"])
+        .args(["-keyalg", "RSA", "-keysize", "2048", "-validity", "365", "-dname", "CN=Notes Release"])
+        .env("UNI_ANDROID_KEYSTORE_PASSWORD", &made_for_test)
+        .output()
+        .unwrap();
     assert!(made.status.success(), "{}", text(&made.stderr));
     std::fs::write(
         project.join("uni.toml"),
@@ -735,7 +741,7 @@ fn android_app() {
     let out = build(&["notes", "--app", "--target", "x86_64-linux-android31", "--release"], &[]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("needs its password in UNI_ANDROID_KEYSTORE_PASSWORD"), "{}", text(&out.stderr));
-    let out = build(&["notes", "--app", "--target", "x86_64-linux-android31", "--release"], &[("UNI_ANDROID_KEYSTORE_PASSWORD", &password)]);
+    let out = build(&["notes", "--app", "--target", "x86_64-linux-android31", "--release"], &[("UNI_ANDROID_KEYSTORE_PASSWORD", &made_for_test)]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("Notes.apk for Android 12 and later on x86_64, signed with "), "{}", text(&out.stderr));
     let apk = dir.join("Notes.apk");
