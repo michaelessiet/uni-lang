@@ -733,3 +733,27 @@ fn files_for_some_systems() {
     let err = text(&out.stderr);
     assert!(err.contains("for windows:"), "{}", err);
 }
+
+/// The `ui` module's host is the file for the system built for (host.macos.uni on macOS,
+/// host.uni elsewhere), so the AppKit code is in a macOS program only, and checked for macOS
+/// from any machine. §12.2/target-files
+#[test]
+fn ui_host_for_each_system() {
+    let s = Scratch::new(
+        "ui-host",
+        &[(
+            "main.uni",
+            "@experimental import ui\n\nstruct App implements ui.Component {\n    @state n: i64 = 0\n\n    fn view(self): ui.View<App> {\n        return Button(\"{self.n}\", on_click: (mut me) => me.n += 1)\n    }\n}\n\nfn main() {\n    ui.run(App {})\n}\n",
+        )],
+    );
+    let out = s.uni(&["check", "--all-targets", "main.uni"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let c_for = |triple: &str| {
+        let file = format!("{}.c", triple);
+        let out = s.uni(&["build", "--emit-c", "--target", triple, "main.uni", "-o", &file], &[]);
+        assert!(out.status.success(), "{}: {}", triple, text(&out.stderr));
+        s.read(&file)
+    };
+    assert!(c_for("aarch64-apple-darwin").contains("std_ui__place_traffic_lights"));
+    assert!(!c_for("x86_64-linux-gnu").contains("std_ui__place_traffic_lights"));
+}

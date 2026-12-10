@@ -1,7 +1,10 @@
 // ---- The macOS platform: `ui.run` in a window of AppKit's, drawn with Metal. The view takes
 // the mouse, the keys and the input method's text; the program's own loop waits for AppKit's
 // events and for the async tasks the effects started, and draws a frame when something
-// changed.
+// changed. Other systems take host.uni instead of this file (SPEC.md section 12.2).
+
+/// Whether `ui.run` opens a window on this system.
+const HAS_WINDOW = true
 
 /// What the window's view and delegate share with the loop: the runtime, the device that
 /// draws it, and the text an input method is composing.

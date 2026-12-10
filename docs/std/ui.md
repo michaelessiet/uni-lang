@@ -323,8 +323,9 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   composition, and a clipboard. Its clock moves only when a test advances it, in frames of
   1000/60 ms: scrolling momentum, springs, transitions, tooltip delays and key sequences all
   run on it, so a test sees the same frames each run.
-- **`ui.run(App {})`** on a Mac opens a window ([below](#on-macos)) and returns when it is
-  closed. Elsewhere, or with `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or `UNI_UI_RENDER` set, it
+- **`ui.run(App {})`** in a program built for macOS opens a window ([below](#on-macos)) and
+  returns when it is closed: the window code is the module's file for macOS,
+  `ui/host.macos.uni`, which a build for another system leaves out. Elsewhere, or with `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or `UNI_UI_RENDER` set, it
   builds, lays out and paints the first frame, then returns, as the headless platform has no
   input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or

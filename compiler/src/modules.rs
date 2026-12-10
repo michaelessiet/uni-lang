@@ -74,9 +74,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
             include_str!("../std/ui/access.uni"),
             include_str!("../std/ui/icons.uni"),
             include_str!("../std/ui/pictures.uni"),
-            include_str!("../std/ui/canvas.uni"),
-            include_str!("../std/ui/mac.uni"),
-            include_str!("../std/ui/system_fonts.uni")
+            include_str!("../std/ui/canvas.uni")
         ),
     ),
     ("ui.testing", include_str!("../std/ui/testing.uni")),
@@ -98,8 +96,54 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
 /// import is written `@experimental import NAME`.
 pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "diff", "fuzzy", "ui", "ui.testing", "ui.gpu", "ui.editor", "ui.markdown", "ui.term", "layout", "unicode", "font", "text", "image", "vector", "apple"];
 
-pub fn std_source(name: &str) -> Option<&'static str> {
-    STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
+/// Parts of standard library modules for some systems, named for them as a program's files are
+/// (SPEC.md section 12.2): of `host.macos.uni` and `host.uni`, a module built for macOS takes
+/// the first and one for any other system the second (`targets::pick`). Each part is added to
+/// the end of its module's text.
+pub const STD_SYSTEM_PARTS: &[(&str, &[(&str, &str)])] = &[(
+    "ui",
+    &[
+        ("ui/host.macos.uni", include_str!("../std/ui/host.macos.uni")),
+        ("ui/host.uni", include_str!("../std/ui/host.uni")),
+        ("ui/system_fonts.macos.uni", include_str!("../std/ui/system_fonts.macos.uni")),
+        ("ui/system_fonts.uni", include_str!("../std/ui/system_fonts.uni")),
+    ],
+)];
+
+/// A standard library module's text for the system checked and built for: its own, and the
+/// parts of `STD_SYSTEM_PARTS` for that system.
+pub fn std_source(name: &str) -> Option<std::borrow::Cow<'static, str>> {
+    let text = STD_SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)?;
+    let Some((_, parts)) = STD_SYSTEM_PARTS.iter().find(|(n, _)| *n == name) else {
+        return Some(std::borrow::Cow::Borrowed(text));
+    };
+    let has = |p: &Path| parts.iter().any(|(f, _)| Path::new(f) == p);
+    let mut out = text.to_string();
+    let mut taken: Vec<PathBuf> = vec![];
+    for (file, _) in parts.iter() {
+        // Each part's plain name, once: `ui/host.uni` for `ui/host.macos.uni`.
+        let path = Path::new(file);
+        let plain = match crate::targets::systems_of_file(path) {
+            Some((word, _)) => PathBuf::from(file.replace(&format!(".{}.uni", word), ".uni")),
+            None => path.to_path_buf(),
+        };
+        if taken.contains(&plain) {
+            continue;
+        }
+        taken.push(plain.clone());
+        if let crate::targets::Pick::File(f) = crate::targets::pick(&plain, has) {
+            if let Some((_, part)) = parts.iter().find(|(n, _)| Path::new(n) == f) {
+                out.push_str(part);
+            }
+        }
+    }
+    Some(std::borrow::Cow::Owned(out))
+}
+
+/// Every standard library module written in Uni, with its text for the system checked and
+/// built for.
+pub fn std_sources() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
+    STD_SOURCES.iter().filter_map(|(n, _)| std_source(n).map(|t| (*n, t))).collect()
 }
 
 /// The C prefix of the standard library's modules written in Uni, which alone may use `sys`.
@@ -300,7 +344,7 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
                     mods[i].links.insert(span.lo, idx);
                     by_file.insert(key.clone(), idx);
                     let path = key.display().to_string();
-                    let (lo, hi) = src.add_file(path.clone(), text);
+                    let (lo, hi) = src.add_file(path.clone(), &text);
                     let c_prefix = format!("{}{}__", STD_PREFIX, dotted.replace('.', "_"));
                     let (p, errors) = parse_file(&mut src, &path, lo, hi);
                     diags.extend(errors);

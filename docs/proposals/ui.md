@@ -2495,7 +2495,7 @@ spike as a smoke test in macOS CI.
 (SPEC.md section 14), written out as Uni over one intrinsic; `std apple`, the Foundation, AppKit,
 QuartzCore and Metal classes `ui` uses; the Metal backend (`compiler/std/ui/metal.uni`), every
 pipeline of the Vulkan one from the same shaders, translated to MSL at build time
-(`gpu_msl.h`); and the platform (`compiler/std/ui/mac.uni`): `ui.run` in an AppKit window at the
+(`gpu_msl.h`); and the platform (`compiler/std/ui/host.macos.uni`, which only a macOS build takes): `ui.run` in an AppKit window at the
 screen's scale, its own loop on `nextEventMatchingMask` waking for the effects' tasks, the mouse,
 the wheel, the keys with their modifiers, an input method through `NSTextInputClient`, and
 `NSPasteboard`. `UNI_UI_HEADLESS` keeps the headless loop on a Mac. The tests are

@@ -22,7 +22,7 @@
 @experimental import ui.gpu
 @experimental import ui.editor
 @experimental import ui.term
-@experimental import apple
+@experimental @target(macos) import apple
 import fs
 import hash
 import json
@@ -5199,10 +5199,11 @@ pub struct TextStats {
 @blocking
 pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     var rt = Runtime {}
-    // On a Mac, a window, unless the program is asked for its layout, scene or first frame.
+    // A window where this system has a host (host.macos.uni), unless the program is asked for
+    // its layout, scene or first frame.
     const dump_what = os.env("UNI_UI_DUMP") ?? ""
     const render_to = os.env("UNI_UI_RENDER") ?? ""
-    const windowed = apple.available() && dump_what.len == 0 && render_to.len == 0 && (os.env("UNI_UI_HEADLESS") ?? "").len == 0
+    const windowed = HAS_WINDOW && dump_what.len == 0 && render_to.len == 0 && (os.env("UNI_UI_HEADLESS") ?? "").len == 0
     // A window sets text in the system's fonts; elsewhere, the bundled ones.
     if windowed {
         if const setter = system_typesetter() {

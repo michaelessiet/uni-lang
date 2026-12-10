@@ -40,7 +40,7 @@ pub fn cmd_doc(args: &[String]) -> i32 {
         i += 1;
     }
     let (title, modules) = if std_lib {
-        let mods: Vec<Module> = crate::modules::STD_SOURCES.iter().map(|(n, t)| Module::new(n.to_string(), format!("<std>/{}.uni", n), t.to_string())).collect();
+        let mods: Vec<Module> = crate::modules::std_sources().into_iter().map(|(n, t)| Module::new(n.to_string(), format!("<std>/{}.uni", n), t.to_string())).collect();
         ("Uni standard library".to_string(), mods)
     } else {
         if paths.len() > 1 {
