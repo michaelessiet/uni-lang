@@ -54,7 +54,7 @@ The suites:
 | `tests/debug.rs` | `uni build -g` under lldb and gdb, stopping at a `.uni` line and reading locals; skipped where a debugger is missing |
 | `tests/tooling.rs` | Documentation comments through `uni fmt` and the language server, the pages `uni doc` writes, doc tests, `uni test --jobs`, `@serial`, `--timeout`, `--format json` and `junit`, `--list`, `--fail-fast`, `--coverage` (skipped without gcc and gcov), `uni bench`, and the standard library's own doc tests |
 | `tests/std_api.rs` | The standard library's public API, read from the search index `uni doc --std` writes, against the mechanical rules of [docs/std/api-guidelines.md](docs/std/api-guidelines.md): case, `x` and `x_blocking` pairs, `is_` questions, `parse` and `as_` result types, milliseconds, `[u8]` and `str` parameters, `close(own self)`, `is_timeout`, and the database clients made alike |
-| `tests/build.rs` | Builds to ship: `--sanitize` finding a use after free, `--static`, `--target` (its errors, an aarch64 build run under qemu where `aarch64-linux-gnu-gcc` is installed, and Android builds with the NDK, static ones run here, required in CI by `UNI_REQUIRE_ANDROID`), reproducible release builds, `--profile` symbols, `--strip` and `[build]` in `uni.toml`; each part skipped where its tools are missing |
+| `tests/build.rs` | Builds to ship: `--sanitize` finding a use after free, `--static`, `--target` (its errors, an aarch64 build run under qemu where `aarch64-linux-gnu-gcc` is installed, and Android builds with the NDK, static ones run here, required in CI by `UNI_REQUIRE_ANDROID`), APKs checked with the Android SDK's own tools and, with `UNI_ANDROID_DEVICE=1`, installed and opened on a device or emulator (CI's Android emulator job), reproducible release builds, `--profile` symbols, `--strip` and `[build]` in `uni.toml`; each part skipped where its tools are missing |
 
 `tests/examples.rs` holds most of the tests:
 
@@ -337,6 +337,8 @@ lexer.rs → parser.rs → check.rs (with exhaust.rs, then typeargs.rs and moves
 | `dev.rs` | `uni run --watch` and `uni dev` |
 | `cache.rs` | The build cache, keyed by a hash of everything that went into an executable |
 | `app.rs` | `uni build --app`: the `[app]` table, the bundle's files and its icon, signing, disk images and notarizing |
+| `apk.rs` | `uni build --app --target android`: finding the Android SDK and Java, the manifest and icons, the APK put together with aapt2, zipalign and apksigner |
+| `android_app.c` | The start of an Android app's program, written after `main`: NativeActivity's entry, output to the log |
 | `png.rs` | PNG images for the packager: decoding every kind, resizing, encoding, for an app's icons at each size |
 | `assets.rs` | The `assets` folder: checking the paths given to `assets.read`, `assets.text` and `ui.asset`, the C that reads or holds the files, and editors' completion of the paths |
 | `ui.rs` | Colours, symbols, a spinner and status lines on a terminal; plain text through a pipe |

@@ -3046,8 +3046,8 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
 - `uni build --app` builds a macOS application bundle, `NAME.app`, from the
   `[app]` table of `uni.toml`: `name`, `id`, `version`, `icon` (a
   square PNG, below) and `args`, the arguments the program gets when it is opened
-  with none. It packages for macOS so far, and is refused for other
-  targets. On a Mac the bundle is signed, ad-hoc unless `--sign IDENTITY` or
+  with none. It packages for macOS, and for Android with `--target android`
+  (below); other targets are refused. On a Mac the bundle is signed, ad-hoc unless `--sign IDENTITY` or
   `[app.macos] sign` gives an identity; `--dmg` puts it in a disk image and
   `--notarize` has Apple notarize it and staples the ticket. <!--§19/app-bundle-->
 - The app's icon is a PNG of any colour type and bit depth, square and at
@@ -3056,6 +3056,20 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
   1024 pixels, in `AppIcon.icns`), made from the image, which is used as it
   is at its own size. Sizes above the image's are left out, with a warning
   when it is smaller than 1024. <!--§19/app-icon-->
+- `uni build --app --target android` builds an APK, `NAME.apk`, with the
+  build tools and newest platform of the Android SDK (found as the NDK is) and
+  Java. The program is a library, `lib/ABI/libmain.so`, for Android's own
+  NativeActivity: when the app opens, its `main` runs on a thread of its own
+  with the `[app]` arguments, in the app's own folder, and what it prints goes
+  to the device's log under the app's name; when `main` returns the app's
+  process ends. The assets folder is the APK's `assets/`. The icon is made at
+  Android's five densities, or `[app.android] icon_foreground` and
+  `icon_background` give an adaptive icon. `[app.android]` also takes
+  `permissions` and `version_code` (by default 1.2.3 is 1002003). The APK is
+  signed with the debug key, made the first time in `~/.android` (or
+  `ANDROID_USER_HOME`), or with `[app.android] keystore` and `key_alias`, the
+  keystore's password from `UNI_ANDROID_KEYSTORE_PASSWORD`. `--static`,
+  `--sign`, `--dmg` and `--notarize` are refused. <!--§19/app-android-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,
