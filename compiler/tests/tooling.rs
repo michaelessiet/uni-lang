@@ -669,3 +669,67 @@ fn check_for_other_systems() {
     let out = s.uni(&["check", "main.uni", "--target", "macos", "--all-targets"], &[]);
     assert_eq!(out.status.code(), Some(2));
 }
+
+/// A module's files for some systems, by their names. §12.2/target-files
+/// §12.2/target-file-errors
+#[test]
+fn files_for_some_systems() {
+    // `import notify` takes notify.linux.uni on Linux, notify.apple.uni on macOS and iOS, and
+    // notify.uni elsewhere. The Windows file lacks `hello`, which only `--all-targets` and
+    // `--target windows` see.
+    let s = Scratch::new(
+        "target-files",
+        &[
+            ("main.uni", "import notify\n\nfn main() {\n    print(notify.hello())\n}\n"),
+            ("notify.uni", "pub fn hello(): String {\n    return \"anywhere\"\n}\n"),
+            ("notify.linux.uni", "pub fn hello(): String {\n    return \"linux\"\n}\n"),
+            ("notify.apple.uni", "pub fn hello(): String {\n    return \"apple\"\n}\n"),
+            ("notify.windows.uni", "pub fn goodbye(): String {\n    return \"windows\"\n}\n"),
+            ("alone.uni", "import only\n\nfn main() {\n    print(only.it())\n}\n"),
+            ("only.android.uni", "pub fn it(): i64 {\n    return 1\n}\n"),
+            ("only.desktop.uni", "pub fn it(): i64 {\n    return 2\n}\n"),
+            ("only.unix.uni", "pub fn it(): i64 {\n    return 3\n}\n"),
+            ("direct.uni", "import notify.apple\n\nfn main() {}\n"),
+            ("lonely.uni", "import few\n\nfn main() {\n    print(few.it())\n}\n"),
+            ("few.windows.uni", "pub fn it(): i64 {\n    return 1\n}\n"),
+        ],
+    );
+    for system in ["linux", "macos", "ios", "android"] {
+        let out = s.uni(&["check", "main.uni", "--target", system], &[]);
+        assert!(out.status.success(), "{}: {}", system, text(&out.stderr));
+    }
+    let out = s.uni(&["check", "main.uni", "--target", "windows"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("hello"), "{}", text(&out.stderr));
+    // On this machine, the program prints its own system's word.
+    let host = if cfg!(target_os = "macos") { "apple" } else if cfg!(target_os = "linux") { "linux" } else { "anywhere" };
+    let out = s.uni(&["run", "main.uni"], &[]);
+    assert_eq!(text(&out.stdout).trim(), host, "{}", text(&out.stderr));
+    // `few` has a file for Windows only.
+    let out = s.uni(&["check", "lonely.uni", "--target", "ios"], &[]);
+    let err = text(&out.stderr);
+    assert!(err.contains("E0509") && err.contains("`few` has no file for ios"), "{}", err);
+    assert!(err.contains("it has few.windows.uni only; add few.ios.uni for ios, or few.uni"), "{}", err);
+    // Two files (unix and desktop) for Linux and macOS; one for the others.
+    let out = s.uni(&["check", "alone.uni", "--target", "linux"], &[]);
+    let err = text(&out.stderr);
+    assert!(err.contains("two files of `only` are for linux"), "{}", err);
+    assert!(err.contains("only.unix.uni and only.desktop.uni") || err.contains("only.desktop.uni and only.unix.uni"), "{}", err);
+    let out = s.uni(&["check", "alone.uni", "--target", "android"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    for system in ["windows", "ios"] {
+        let out = s.uni(&["check", "alone.uni", "--target", system], &[]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+    }
+    // The suffix is not part of the module's name.
+    let out = s.uni(&["check", "direct.uni"], &[]);
+    let err = text(&out.stderr);
+    assert!(err.contains("notify.apple.uni is the file of `notify` for apple; write `import notify`"), "{}", err);
+    // A file named on its own is checked for its system: Windows has no `hello` to miss here.
+    let out = s.uni(&["check", "notify.windows.uni"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // The folder: the Windows error is not this machine's, but every system's is found.
+    let out = s.uni(&["check", "--all-targets", "main.uni"], &[]);
+    let err = text(&out.stderr);
+    assert!(err.contains("for windows:"), "{}", err);
+}

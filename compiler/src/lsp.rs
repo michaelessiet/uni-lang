@@ -242,6 +242,9 @@ fn analyze(entry: &Path, std_dir: &Path) -> Option<Analysis> {
     let project = modules::project_root(entry, None);
     let packages = crate::pkg::prepare(&project, true).unwrap_or_default();
     let test_mode = !text.contains("fn main(");
+    // A file named for other systems (`notify.windows.uni`) is checked for the first of them.
+    crate::targets::set(crate::toolchain::host_os());
+    crate::targets::set(crate::targets::system_for_file(entry));
     let (mut src, mods, load_diags) = modules::load(&entry.to_string_lossy(), text, None, &packages);
     // The built-ins' documented declarations, which their uses refer to.
     src.add_file(crate::builtin_doc::PATH.into(), crate::builtin_doc::TEXT);

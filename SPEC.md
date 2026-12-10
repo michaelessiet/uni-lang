@@ -1699,6 +1699,24 @@ fn notify(text: String) { print(text) }
   function: `if os.TARGET == "windows" { ... }`. Both branches are checked
   for every system, so code that needs a module or a type of some systems
   only goes in `@target` declarations. <!--§12.2/os-target-->
+- A whole file can be for some systems, by its name: `notify.macos.uni`,
+  `notify.apple.uni`. `import notify` takes the file named for the system,
+  else the one named for a group it is in, else `notify.uni`, the fallback
+  for every system without a file of its own. The suffix is not part of the
+  module's name: `import notify.macos` looks for `notify/macos.uni`, and its
+  error says to write `import notify`. <!--§12.2/target-files-->
+
+  ```
+  notify.uni            // every other system
+  notify.apple.uni      // macOS and iOS
+  notify.windows.uni
+  ```
+- A module with files for some systems and no plain file has none for the
+  others, and two group files for one system (`notify.unix.uni` and
+  `notify.desktop.uni`, both for Linux) leave the choice unsaid: both are
+  E0509 at the import, for the system checked. `uni check` on a folder checks
+  the files for its system, and a file named on its own for its first
+  system. <!--§12.2/target-file-errors-->
 
 ## 13. Strings, collections and printing [std]
 

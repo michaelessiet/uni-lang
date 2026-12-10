@@ -15,12 +15,16 @@
 //! declaration whose systems do not include the build's is dropped, and so is an import, whose
 //! module is then never loaded. `@target(else)` keeps a declaration when no other of the same
 //! name is kept. What was dropped is remembered, so that a use of it can be explained.
+//!
+//! A whole file can be for some systems too, by its name: `import notify` takes
+//! `notify.macos.uni` on macOS, else `notify.apple.uni`, else `notify.uni` (`pick`).
 
 use crate::ast::{self, Item};
 use crate::diag::Diagnostic;
 use crate::source::Span;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// The systems Uni builds for, or will (docs/proposals/platforms.md).
 pub const SYSTEMS: [&str; 5] = ["windows", "linux", "macos", "ios", "android"];
@@ -208,6 +212,77 @@ fn strip(item: &mut Item) {
     attrs.retain(|a| a.name != "target");
 }
 
+/// The systems a file is for by its name: `notify.macos.uni` and `host.apple.uni` are; a file
+/// whose name has no system or group before `.uni` is for every system, `None`.
+pub fn systems_of_file(path: &Path) -> Option<(&'static str, Vec<&'static str>)> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".uni")?;
+    let (base, word) = stem.rsplit_once('.')?;
+    if base.is_empty() {
+        return None;
+    }
+    if let Some(s) = SYSTEMS.iter().find(|s| **s == word) {
+        return Some((s, vec![*s]));
+    }
+    GROUPS.iter().find(|(g, _)| *g == word).map(|(g, systems)| (*g, systems.to_vec()))
+}
+
+/// Whether a file is for the system checked and built for, by its name.
+pub fn file_is_for_current(path: &Path) -> bool {
+    systems_of_file(path).map_or(true, |(_, systems)| systems.contains(&current()))
+}
+
+/// The system to check a file named on its own for: the current one, unless the file's name
+/// says it is for others, then the first of those.
+pub fn system_for_file(path: &Path) -> &'static str {
+    match systems_of_file(path) {
+        Some((_, systems)) if !systems.contains(&current()) => systems[0],
+        _ => current(),
+    }
+}
+
+/// The file of a module for this build's system.
+#[derive(Debug, PartialEq)]
+pub enum Pick {
+    /// The file to load: one for this system, a group it is in, or the plain file. When none
+    /// of these is there, the plain file, which is then reported missing as before.
+    File(PathBuf),
+    /// No file for this system, and no plain file; the files there are, for other systems.
+    NoneFor(Vec<PathBuf>),
+    /// Two files for groups this system is in, and none for the system alone.
+    Both(PathBuf, PathBuf),
+}
+
+/// Picks the file of a module for this build's system: `plain` is `notify.uni`, and the
+/// files tried before it are `notify.SYSTEM.uni`, then `notify.GROUP.uni` for the groups the
+/// system is in. `exists` says whether a file is there (or open in an editor).
+pub fn pick(plain: &Path, exists: impl Fn(&Path) -> bool) -> Pick {
+    let Some(stem) = plain.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".uni")) else {
+        return Pick::File(plain.to_path_buf());
+    };
+    let variant = |word: &str| plain.with_file_name(format!("{}.{}.uni", stem, word));
+    let system = current();
+    let own = variant(system);
+    if exists(&own) {
+        return Pick::File(own);
+    }
+    let groups: Vec<PathBuf> = GROUPS.iter().filter(|(_, s)| s.contains(&system)).map(|(g, _)| variant(g)).filter(|f| exists(f)).collect();
+    match groups.len() {
+        0 => {}
+        1 => return Pick::File(groups[0].clone()),
+        _ => return Pick::Both(groups[0].clone(), groups[1].clone()),
+    }
+    if exists(plain) {
+        return Pick::File(plain.to_path_buf());
+    }
+    let others: Vec<PathBuf> = SYSTEMS.iter().copied().chain(GROUPS.iter().map(|(g, _)| *g)).map(variant).filter(|f| exists(f)).collect();
+    if others.is_empty() {
+        Pick::File(plain.to_path_buf())
+    } else {
+        Pick::NoneFor(others)
+    }
+}
+
 /// The note for a use of a name that was dropped for this build.
 pub fn explain(d: Diagnostic, name: &str) -> Diagnostic {
     match dropped(name) {
@@ -250,6 +325,33 @@ mod tests {
         assert!(errors[0].contains("`beos` is not a system"), "{:?}", errors);
         assert!(errors[1].contains("stands alone"), "{:?}", errors);
         assert!(errors[2].contains("names the systems"), "{:?}", errors);
+        set(crate::toolchain::host_os());
+    }
+
+    #[test]
+    fn files_for_some_systems() {
+        let have = |names: &'static [&'static str]| move |p: &Path| names.iter().any(|n| p == Path::new(n));
+        let plain = Path::new("app/notify.uni");
+        let all = have(&["app/notify.uni", "app/notify.macos.uni", "app/notify.apple.uni", "app/notify.windows.uni"]);
+        set("macos");
+        assert_eq!(pick(plain, &all), Pick::File("app/notify.macos.uni".into()));
+        set("ios");
+        assert_eq!(pick(plain, &all), Pick::File("app/notify.apple.uni".into()));
+        set("linux");
+        assert_eq!(pick(plain, &all), Pick::File("app/notify.uni".into()));
+        let no_plain = have(&["app/notify.windows.uni", "app/notify.mobile.uni"]);
+        assert_eq!(pick(plain, &no_plain), Pick::NoneFor(vec!["app/notify.windows.uni".into(), "app/notify.mobile.uni".into()]));
+        assert_eq!(pick(plain, have(&[])), Pick::File(plain.into()));
+        let two = have(&["app/notify.unix.uni", "app/notify.desktop.uni"]);
+        assert_eq!(pick(plain, &two), Pick::Both("app/notify.unix.uni".into(), "app/notify.desktop.uni".into()));
+        set("windows");
+        assert_eq!(pick(plain, &two), Pick::File("app/notify.desktop.uni".into()));
+        assert_eq!(systems_of_file(Path::new("a/host.apple.uni")), Some(("apple", vec!["macos", "ios"])));
+        assert_eq!(systems_of_file(Path::new("a/host.uni")), None);
+        assert_eq!(systems_of_file(Path::new("a/.macos.uni")), None);
+        assert_eq!(system_for_file(Path::new("x.android.uni")), "android");
+        assert_eq!(system_for_file(Path::new("x.desktop.uni")), "windows");
+        assert!(!file_is_for_current(Path::new("x.mobile.uni")));
         set(crate::toolchain::host_os());
     }
 

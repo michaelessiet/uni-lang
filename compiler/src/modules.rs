@@ -4,6 +4,8 @@
 //! belongs to: for the program, the nearest folder above the entry file that holds a
 //! `uni.toml`, or else the entry file's own folder. `import pkg json.parser` names
 //! `parser.uni` in the dependency called `json` (`import pkg json` names its `json.uni`).
+//! A module can have a file for some systems: on macOS `import notify` takes
+//! `notify.macos.uni`, else `notify.apple.uni`, else `notify.uni` (`targets::pick`).
 //! Every file is added to one `Source`, so spans from any file are plain offsets.
 
 use std::collections::HashMap;
@@ -150,6 +152,25 @@ fn display_path(p: &Path) -> String {
 
 fn canon(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or(p.to_path_buf())
+}
+
+/// Whether a source file is there, on disk or open in an editor.
+fn exists(p: &Path) -> bool {
+    p.is_file() || OVERLAY.with(|o| o.borrow().contains_key(&canon(p)))
+}
+
+/// `notify` for notify.uni.
+fn stem_of(p: &Path) -> String {
+    p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last),
+    }
 }
 
 /// Whether a file's text declares a public item with this name.
@@ -306,6 +327,32 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
                 let display = if in_project { dotted.clone() } else { format!("{} (in {})", dotted, display_path(&here)) };
                 (here.join(rel).with_extension("uni"), here.clone(), display)
             };
+            // The module's file for this build's system: `notify.macos.uni`, `notify.apple.uni`
+            // or `notify.uni`.
+            let (file, unpicked) = match crate::targets::pick(&file, exists) {
+                crate::targets::Pick::File(f) => (f, None),
+                crate::targets::Pick::NoneFor(others) => {
+                    let names: Vec<String> = others.iter().map(|f| display_path(f)).collect();
+                    let label = format!(
+                        "it has {} only; add {} for {}, or {} for every system without a file of its own",
+                        list(&names),
+                        display_path(&file.with_file_name(format!("{}.{}.uni", stem_of(&file), crate::targets::current()))),
+                        crate::targets::current(),
+                        display_path(&file)
+                    );
+                    (file, Some(Diagnostic::new("E0509", format!("`{}` has no file for {}", dotted, crate::targets::current()), span, label)))
+                }
+                crate::targets::Pick::Both(a, b) => {
+                    let label = format!(
+                        "{} and {} are both for {}; add {} to say which",
+                        display_path(&a),
+                        display_path(&b),
+                        crate::targets::current(),
+                        display_path(&file.with_file_name(format!("{}.{}.uni", stem_of(&file), crate::targets::current())))
+                    );
+                    (file, Some(Diagnostic::new("E0509", format!("two files of `{}` are for {}", dotted, crate::targets::current()), span, label)))
+                }
+            };
             let key = canon(&file);
             if let Some(&m) = by_file.get(&key) {
                 mods[i].links.insert(span.lo, m);
@@ -315,6 +362,11 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
             let c_prefix = if !package && in_project { format!("{}__", dotted.replace('.', "_")) } else { format!("pkg{}_{}__", idx, dotted.replace('.', "_")) };
             mods[i].links.insert(span.lo, idx);
             by_file.insert(key, idx);
+            if let Some(d) = unpicked {
+                diags.push(d);
+                mods.push(empty(display, mod_root, c_prefix));
+                continue;
+            }
             let text = match read_source(&file) {
                 Ok(t) => t,
                 Err(_) => {
@@ -338,7 +390,13 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
                         mods.push(empty(display, mod_root, c_prefix));
                         continue;
                     }
-                    let label = if !rel.as_os_str().is_empty() && dir.is_dir() {
+                    // `import notify.macos` for notify.macos.uni, which `import notify` picks.
+                    let word = name.last().map(|w| w.as_str()).unwrap_or("");
+                    let suffixed = file.parent().map(|d| PathBuf::from(format!("{}.{}.uni", d.display(), word)));
+                    let label = if let Some(f) = suffixed.filter(|f| name.len() >= 2 && crate::targets::systems_of_file(f).is_some() && exists(f)) {
+                        let parent = name[..name.len() - 1].join(".");
+                        format!("{} is the file of `{}` for {}; write `import {}`, which takes the file for the system built for", display_path(&f), parent, word, parent)
+                    } else if !rel.as_os_str().is_empty() && dir.is_dir() {
                         format!("`{}` is a folder; import a file inside it, as in `import {}.name`", display_path(&dir), dotted)
                     } else if package {
                         format!("the package has no file {}", display_path(&file))

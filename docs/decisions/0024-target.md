@@ -1,4 +1,4 @@
-# 0024: `@target(...)` keeps declarations and imports for some systems only
+# 0024: `@target(...)` and file names keep code for some systems only
 
 - Status: accepted
 - Date: 2026-12-09
@@ -39,6 +39,14 @@ program for any of the five, including those Uni cannot build for yet, and `uni 
 --all-targets` for all of them, each error said once. A use of a name that was dropped is an
 error that names the systems it was declared for and points at the declaration.
 
+A whole file can be for some systems too, by its name, as React Native names its files:
+`import notify` takes `notify.macos.uni` on macOS, else the file of a group macOS is in
+(`notify.apple.uni`), else `notify.uni`, the fallback for every other system. A module that is
+one system's throughout, such as the `ui` module's AppKit host, is a file of its own this way
+instead of a file of declarations that each carry the same `@target`. The suffix is not part of
+the module's name, so code cannot import one system's file past the choice. No file for the
+system, or two group files for it and none of its own, is an error at the import (E0509).
+
 `os.TARGET` is the system's name as a `str`, for small differences inside a function.
 
 ## Alternatives
@@ -46,9 +54,14 @@ error that names the systems it was declared for and points at the declaration.
 - **Choosing while the program runs** (`apple.available()`, `if os.TARGET == ...`), as now.
   Every branch must compile for every system, so it cannot reach code that only one system
   has. It stays for small differences, through `os.TARGET`.
-- **Files named for their system** (`notify_windows.uni`, as Go does). Keeps each system's code
-  apart, but splits what is one function's choice over several files, and needs a convention
-  for groups and fallbacks. `@target` can still be put on every declaration of a file.
+- **Files named for their system alone**, without `@target`. Keeps each system's code apart,
+  but splits what is one function's choice, or one import, over several files. So both are
+  taken: the file name for a module that differs throughout, `@target` for a few declarations
+  inside a file that is otherwise shared.
+- **Go's names and build lines** (`notify_windows.go`, `//go:build`), where every matching file
+  of a folder is part of one package. Uni's modules are one file each, so the file that stands
+  in for a module is picked by its name, as React Native picks `notify.ios.js` for `./notify`,
+  with the plain file as the fallback.
 - **`@target` on blocks and statements.** More precise, but a dropped block inside a function
   leaves its locals and control flow to be reasoned about for each system. Declarations are
   enough for the platform layers this is for; blocks can come later.

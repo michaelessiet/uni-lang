@@ -703,7 +703,7 @@ fn test_files(o: &Options) -> Vec<TestFile> {
     if o.std {
         return crate::modules::STD_SOURCES.iter().map(|(n, t)| TestFile { path: format!("<std>/{}.uni", n), root: None, text: t.to_string(), std_module: Some(n.to_string()) }).collect();
     }
-    crate::uni_files(&o.paths)
+    crate::uni_files_for_system(&o.paths)
         .into_iter()
         .filter_map(|(path, root)| match std::fs::read_to_string(crate::entry_path(&path)) {
             Ok(text) => Some(TestFile { path, root, text, std_module: None }),
@@ -1202,7 +1202,7 @@ fn run_benches(o: &Options) -> i32 {
     let p = ui::Paint::of(ui::Stream::Out);
     let opts = BuildOptions { test: true, ..o.build.clone() };
     let (mut count, mut broken, mut ran) = (0, 0, 0);
-    for (file, root) in crate::uni_files(&o.paths) {
+    for (file, root) in crate::uni_files_for_system(&o.paths) {
         let Ok(text) = std::fs::read_to_string(crate::entry_path(&file)) else { continue };
         if !text.lines().any(|l| l.trim() == "@bench") {
             continue;

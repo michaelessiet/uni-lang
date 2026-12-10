@@ -297,6 +297,13 @@ fn uni_files(paths: &[String]) -> Vec<(String, Option<PathBuf>)> {
     out
 }
 
+/// The `.uni` files under the given paths that are for the system checked and built for: a
+/// file named for other systems (`notify.windows.uni`) is left out, as its module takes it
+/// only on those.
+fn uni_files_for_system(paths: &[String]) -> Vec<(String, Option<PathBuf>)> {
+    uni_files(paths).into_iter().filter(|(f, _)| targets::file_is_for_current(Path::new(f))).collect()
+}
+
 fn positional(args: &[String], with_value: &[&str]) -> Vec<String> {
     let mut out = vec![];
     let mut i = 0;
@@ -336,6 +343,10 @@ fn cmd_check(args: &[String]) -> i32 {
     // A program's `main` is not required: libraries and test files have none.
     let started = std::time::Instant::now();
     if !all && paths.len() == 1 && !Path::new(&paths[0]).is_dir() {
+        // A file named for other systems (`notify.windows.uni`) is checked for the first of them.
+        if target.is_none() {
+            targets::set(targets::system_for_file(Path::new(&paths[0])));
+        }
         let src = Freed::new(load(&paths[0]));
         return match front_end(&src, true, json).map(Freed::new) {
             Some(_) => {
@@ -394,7 +405,7 @@ type Seen = std::collections::HashSet<(String, u32, &'static str, String)>;
 /// how many files there were.
 fn check_files(paths: &[String], json: bool, seen: &mut Seen) -> (Vec<(String, bool)>, usize) {
     let paint = ui::Paint::of(ui::Stream::Err);
-    let files = uni_files(&paths);
+    let files = uni_files_for_system(&paths);
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&i| Path::new(&files[i].0).file_name().map_or(true, |n| n != "main.uni"));
     let mut found: Vec<Vec<(String, bool)>> = vec![vec![]; files.len()];
@@ -534,7 +545,7 @@ fn apply_safe_fixes(src: &Source, diags: &[diag::Diagnostic]) -> usize {
 fn cmd_fix(args: &[String]) -> i32 {
     let mut total = 0;
     let mut remaining = std::collections::BTreeMap::new();
-    for (file, root) in uni_files(&positional(args, &[])) {
+    for (file, root) in uni_files_for_system(&positional(args, &[])) {
         // Fixing one error can reveal or remove others, so check again until nothing is fixed.
         for _round in 0..10 {
             let l = load_in(&file, root.as_deref());
