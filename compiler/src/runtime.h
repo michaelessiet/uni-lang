@@ -29,6 +29,9 @@
 #include <stdarg.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #define UNI_PI 3.14159265358979323846
 #define UNI_E 2.71828182845904523536
@@ -125,6 +128,9 @@ UNI_GLOBAL int uni_test_active;
 UNI_GLOBAL _Thread_local bool uni_is_main;
 /* Set when one test runs alone for `uni test`: no result lines, only the exit status. */
 UNI_GLOBAL int uni_test_quiet;
+/* The key of the hash of every `Map` and `Set` (runtime_map.h), chosen at random when the
+ * program starts, so nobody outside it can tell which keys collide. */
+UNI_GLOBAL uint64_t uni_hash_key[2];
 
 /* ---------- failure ---------- */
 
@@ -971,8 +977,31 @@ static bool uni_parse_float(uni_str s, double *out) {
 
 /* ---------- program start ---------- */
 
+/* Fills `uni_hash_key` from the operating system's random source. Without one, the time, the
+ * process number and where the stack and the code were placed are mixed: weaker, but still
+ * not known to anyone outside. */
+static void uni_hash_seed(void) {
+    uint64_t k[2] = {0, 0};
+    bool ok = false;
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+    arc4random_buf(k, sizeof k);
+    ok = true;
+#elif defined(__linux__) && defined(SYS_getrandom)
+    ok = syscall(SYS_getrandom, k, sizeof k, 1 /* GRND_NONBLOCK */) == (long)sizeof k;
+#endif
+    if (!ok) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        k[0] = (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ULL ^ (uint64_t)ts.tv_sec ^ ((uint64_t)getpid() << 32);
+        k[1] = (uint64_t)(uintptr_t)&ts * 0xD1B54A32D192ED03ULL ^ (uint64_t)(uintptr_t)&uni_hash_seed ^ (uint64_t)uni_clock_ns();
+    }
+    uni_hash_key[0] = k[0];
+    uni_hash_key[1] = k[1];
+}
+
 static void uni_init(int argc, char **argv, const char *path) {
     uni_is_main = true;
+    uni_hash_seed();
     uni_source_path = path;
     /* Under `uni dev` and `uni run --watch` each line is shown as it is printed. */
     if (getenv("UNI_LINE_OUTPUT")) setvbuf(stdout, NULL, _IOLBF, 0);

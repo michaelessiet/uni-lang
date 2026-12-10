@@ -3116,8 +3116,11 @@ impl<'a> Gen<'a> {
 
     fn hash_expr(&mut self, t: &Ty, v: &str) -> String {
         match t {
-            Ty::Int(_) | Ty::Bool | Ty::Char => format!("uni_hash_mix((uint64_t)({}))", v),
-            Ty::Ptr(_) | Ty::CFn(..) => format!("uni_hash_mix((uint64_t)(uintptr_t)({}))", v),
+            // Numbers and characters by the keyed hash, which no one can find collisions of;
+            // a type of a few values cannot be flooded, and is only mixed.
+            Ty::Int(_) | Ty::Char => format!("uni_hash_int((uint64_t)({}))", v),
+            Ty::Bool => format!("uni_hash_mix((uint64_t)({}))", v),
+            Ty::Ptr(_) | Ty::CFn(..) => format!("uni_hash_int((uint64_t)(uintptr_t)({}))", v),
             Ty::Enum(id) if self.is_plain_enum(*id) => format!("uni_hash_mix((uint64_t)({}))", v),
             Ty::Str => format!("uni_hash_str({})", v),
             Ty::String => format!("uni_hash_str(uni_as_str({}))", v),

@@ -1860,7 +1860,9 @@ with a `str` and nothing is allocated. `get_or_insert` and `map[key] = value`
 copy the key only when they insert. Keys and set elements need `==` and a
 hash: numbers other than floats, `bool`, `char`, text, and lists, tuples,
 optionals, structs and enums made of them (E0130 otherwise). Maps and sets
-cannot be compared with `==`. <!--§13/keys-->
+cannot be compared with `==`. The hash of numbers and text is keyed with a
+random key chosen when the program starts, so keys that all collide cannot be
+worked out from outside it to slow a program down. <!--§13/keys-->
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
 `all`, `to_list()`. A chain is finished by one of the last five, or looped
