@@ -1820,7 +1820,7 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 | `to_upper()`, `to_lower()`, `copy()` | Return a new `String`; the case of ASCII letters changes, other characters stay |
 | `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
-| `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"` |
+| `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"`. A float is decimal with a point, whatever the C locale, and one too large for its type is an error |
 
 `String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
 `String.from_utf8(bytes)` checks bytes and copies them into a `Result<String>`.

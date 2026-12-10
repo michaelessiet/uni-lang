@@ -7860,8 +7860,10 @@ impl<'a> Gen<'a> {
                         )
                     }
                     _ => format!(
-                        "    {} r = {{0}};\n    double d;\n    if (uni_parse_float(s, &d)) r.ok = ({})d;\n    else {{ r.is_err = true; r.err = uni_error_parse(\"invalid number: \", s); }}\n    return r;\n",
-                        rt, it
+                        "    {} r = {{0}};\n    double d;\n    if (uni_parse_float(s, {}, &d)) r.ok = ({})d;\n    else {{ r.is_err = true; r.err = uni_error_parse(\"invalid number: \", s); }}\n    return r;\n",
+                        rt,
+                        inner == Ty::F32,
+                        it
                     ),
                 });
                 let v = arg(self, 0);

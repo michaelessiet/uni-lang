@@ -30,6 +30,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <signal.h>
+#include <locale.h>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
@@ -836,10 +840,45 @@ static void uni_fmt_hex(uni_out *o, uint64_t v) {
     uni_write(o, buf, n);
 }
 
+/* The C library writes and reads numbers in the locale a program has set, and a C library a
+ * program links (GTK, readline) sets the user's: under `de_DE`, `printf("%f")` writes `1,5` and
+ * `strtod` stops at the point of `1.5`. Uni writes and reads numbers with a point everywhere, so
+ * around each such call the thread uses the C locale, made once (`uselocale`, a thread-local
+ * switch that costs a few instructions). */
+UNI_GLOBAL locale_t uni_c_locale;
+
+static locale_t uni_numeric_begin(void) {
+    locale_t c = __atomic_load_n(&uni_c_locale, __ATOMIC_ACQUIRE);
+    if (!c) {
+        locale_t made = newlocale(LC_ALL_MASK, "C", (locale_t)0), none = (locale_t)0;
+        if (!made) return (locale_t)0;
+        if (__atomic_compare_exchange_n(&uni_c_locale, &none, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            c = made;
+        } else {
+            freelocale(made);
+            c = none;
+        }
+    }
+    return uselocale(c);
+}
+
+static inline void uni_numeric_end(locale_t old) {
+    if (old) uselocale(old);
+}
+
 /* `v` with `prec` digits after the point, rounded exactly as `printf("%.*f")` rounds: to the
  * nearest, and to an even last digit when the exact value lies halfway. Values below 2^53 with
  * up to 18 digits are done in integers, which is several times faster than `snprintf`. */
 static void uni_fmt_fixed(uni_out *o, double v, int prec) {
+    /* As `print` writes them, whatever the sign of a NaN. */
+    if (isnan(v)) {
+        uni_write_cstr(o, "nan");
+        return;
+    }
+    if (isinf(v)) {
+        uni_write_cstr(o, v < 0 ? "-inf" : "inf");
+        return;
+    }
     uint64_t bits;
     memcpy(&bits, &v, sizeof bits);
     int bexp = (int)((bits >> 52) & 0x7FF);
@@ -879,10 +918,16 @@ static void uni_fmt_fixed(uni_out *o, double v, int prec) {
         uni_write(o, p, end - p);
         return;
     }
-    char buf[512];
-    int n = snprintf(buf, sizeof buf, "%.*f", prec, v);
-    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    uni_write(o, buf, n);
+    /* At most 309 digits before the point, the sign and the point, then `prec` digits. */
+    char small[512];
+    size_t size = (size_t)(prec > 0 ? prec : 0) + 320;
+    char *buf = size <= sizeof small ? small : (char *)uni_alloc(size);
+    locale_t old = uni_numeric_begin();
+    int n = snprintf(buf, size, "%.*f", prec, v);
+    uni_numeric_end(old);
+    if (n >= (int)size) n = (int)size - 1;
+    if (n > 0) uni_write(o, buf, n);
+    if (buf != small) free(buf);
 }
 
 /* Writes the digits of `%.*e` output as Uni prints floats: shortest round trip, always a decimal point. */
@@ -939,10 +984,12 @@ static void uni_fmt_f64(uni_out *o, double v) {
         return;
     }
     char buf[64];
+    locale_t old = uni_numeric_begin();
     for (int prec = 1; prec <= 17; prec++) {
         snprintf(buf, sizeof buf, "%.*e", prec - 1, v);
         if (strtod(buf, NULL) == v) break;
     }
+    uni_numeric_end(old);
     uni_fmt_float_digits(o, buf);
 }
 
@@ -960,10 +1007,12 @@ static void uni_fmt_f32(uni_out *o, float v) {
         return;
     }
     char buf[64];
+    locale_t old = uni_numeric_begin();
     for (int prec = 1; prec <= 9; prec++) {
         snprintf(buf, sizeof buf, "%.*e", prec - 1, (double)v);
         if (strtof(buf, NULL) == v) break;
     }
+    uni_numeric_end(old);
     uni_fmt_float_digits(o, buf);
 }
 
@@ -1080,21 +1129,31 @@ static bool uni_parse_int(uni_str s, bool is_signed, int64_t min, uint64_t max, 
     return true;
 }
 
-static bool uni_parse_float(uni_str s, double *out) {
-    if (s.len == 0 || s.len > 255) return false;
-    char buf[256];
-    memcpy(buf, s.ptr, (size_t)s.len);
-    buf[s.len] = 0;
+/* Parses a number written in decimal, with a sign, a point and an exponent if it likes, and
+ * rounded to `float` when `single`. Returns false if the text is not one, or is one too large
+ * for the type: `1e999` is not infinity. */
+static bool uni_parse_float(uni_str s, bool single, double *out) {
+    if (s.len == 0) return false;
     bool digit = false;
     for (int64_t i = 0; i < s.len; i++) {
-        char c = buf[i];
+        uint8_t c = s.ptr[i];
         if (c >= '0' && c <= '9') digit = true;
         else if (!(c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-')) return false;
     }
     if (!digit) return false;
+    /* A long number (hundreds of digits are valid) is copied to the heap to end it with NUL. */
+    char small[256];
+    char *buf = s.len < (int64_t)sizeof small ? small : (char *)uni_alloc((size_t)s.len + 1);
+    memcpy(buf, s.ptr, (size_t)s.len);
+    buf[s.len] = 0;
     char *end;
-    *out = strtod(buf, &end);
-    return *end == 0;
+    locale_t old = uni_numeric_begin();
+    double d = single ? (double)strtof(buf, &end) : strtod(buf, &end);
+    uni_numeric_end(old);
+    bool ok = *end == 0 && !isinf(d);
+    if (buf != small) free(buf);
+    if (ok) *out = d;
+    return ok;
 }
 
 /* ---------- program start ---------- */
