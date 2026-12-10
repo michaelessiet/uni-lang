@@ -285,6 +285,8 @@ static UNI_NORETURN void uni_oom(void) {
 
 UNI_GLOBAL struct sigaction uni_segv_old;
 UNI_GLOBAL struct sigaction uni_bus_old;
+/* The handler's stack on this thread, kept where leak checkers see it. */
+UNI_GLOBAL _Thread_local void *uni_altstack;
 
 /* The stack pointer where the fault happened; 0 where it cannot be read. */
 static uintptr_t uni_fault_sp(void *ctx) {
@@ -345,6 +347,7 @@ static void uni_stack_guard(void) {
         free(ss.ss_sp);
         return;
     }
+    uni_altstack = ss.ss_sp;
     if (uni_is_main) {
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
