@@ -135,7 +135,8 @@ is noticed within about two minutes even with no time limit set.
 - **Each read or write** may wait `timeout_ms` (no limit). It is the bluntest limit: a long
   query that sends nothing for that long fails, and its connection is closed.
 - **Waiting for a connection** when all `max_connections` are in use may take
-  `acquire_timeout_ms` (30 s).
+  `acquire_timeout_ms` (30 s). Connections that come free go to the tasks and threads waiting
+  in the order they asked.
 - **Kept connections** are closed rather than used once they have waited `idle_timeout_ms`
   (10 min) or lived `max_lifetime_ms` (1 h), so a pool follows a server that was restarted or
   failed over. A connection is given back only in a clean state: one left inside a
@@ -264,8 +265,8 @@ server (`RAISE NOTICE`) are not errors and are dropped.
 - A task cancelled during a statement leaves its connection in an unknown state, so the pool
   closes that connection. A transaction whose task is cancelled is rolled back that way: the
   server ends it when its connection closes, and the pool goes on with the others. A task
-  cancelled while it waits for a connection, or while one is being opened, gives its place
-  in the pool back.
+  cancelled while it waits for a connection, while one is being opened, or just as one came
+  free for it, gives its place in the pool back.
 
 ## Old names
 

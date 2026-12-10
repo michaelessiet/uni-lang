@@ -55,7 +55,7 @@ Every operation that talks to the server is async, waiting on the event loop:
 
 Each operation takes a connection from the client's pool, or opens one when none is free and
 fewer than `maxPoolSize` are open (100 unless the URL says otherwise), and waits for one
-otherwise. A connection that failed in the middle of a reply, or whose task was cancelled, is
+otherwise, in the order it asked; one cancelled while it waits gives its place back. A connection that failed in the middle of a reply, or whose task was cancelled, is
 closed rather than given back. A new connection sends `hello`, with the client's name and
 operating system, then logs in; the salted password is worked out once and kept for the next
 connection.

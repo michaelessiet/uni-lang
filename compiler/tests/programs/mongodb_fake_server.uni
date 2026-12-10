@@ -460,5 +460,33 @@ async fn main(): Result<void> {
     _ = await idle.database("shop").run_command(bson.doc([("ping", bson.int(1))]))?
     print("replaced after idling: {s.store.lock().connections == opened + 1}")
     idle.close()
+    // Requests that each race a timer of their own: some are cancelled while they wait for the
+    // pool's one connection, some just as it comes back to them, some while they use it. None
+    // takes the slot with it, so the pool still works after.
+    const busy = await mongodb.connect("{base}/shop?authSource=admin&maxPoolSize=1&waitQueueTimeoutMS=1000")?
+    for round in 0..300 {
+        var racing: List<Task<i64>> = []
+        for i in 0..30 {
+            racing.push(race(busy, 1 + (i * 7 + round) % 15))
+        }
+        while const t = racing.pop() {
+            _ = await t
+        }
+    }
+    print("after the storm: {await busy.ping()}")
+    busy.close()
     l.close()
+}
+
+// 1 when a ping finished first, 0 when the timer did.
+async fn race(c: mongodb.Client, limit: i64): i64 {
+    select {
+        _ = await c.ping() => {
+            return 1
+        }
+        await time.sleep(limit) => {
+            return 0
+        }
+    }
+    return 2
 }

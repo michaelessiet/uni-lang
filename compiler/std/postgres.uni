@@ -461,10 +461,9 @@ pub struct Database implements common.Database, common.Executor {
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
         var tries = 0
         while true {
-            const (c, kept) = await self.acquire()?
-            defer self.release(c)
-            const r = await c.exec(sql, params)
-            if r.is_error() && kept && tries == 0 && c.unheard() {
+            const lease = await self.acquire()?
+            const r = await lease.conn.exec(sql, params)
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.unheard() {
                 // A kept connection the server had closed.
                 tries += 1
                 continue
@@ -478,10 +477,9 @@ pub struct Database implements common.Database, common.Executor {
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
         var tries = 0
         while true {
-            const (c, kept) = await self.acquire()?
-            defer self.release(c)
-            const r = await c.query(sql, params)
-            if r.is_error() && kept && tries == 0 && c.unheard() {
+            const lease = await self.acquire()?
+            const r = await lease.conn.query(sql, params)
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.unheard() {
                 tries += 1
                 continue
             }
@@ -495,8 +493,8 @@ pub struct Database implements common.Database, common.Executor {
     /// failed, PostgreSQL rolls the transaction back even if `body` returns `Ok`, and that is an
     /// error too. Inside, use `tx`.
     pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
-        const (c, _) = await self.acquire()?
-        defer self.release(c)
+        const lease = await self.acquire()?
+        const c = lease.conn.copy()
         await c.exec("begin", [])?
         const result = await body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
         if result.is_ok() {
@@ -545,10 +543,9 @@ pub struct Database implements common.Database, common.Executor {
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
         var tries = 0
         while true {
-            const (c, kept) = self.acquire_blocking()?
-            defer self.release(c)
-            const r = c.exec_blocking(sql, params)
-            if r.is_error() && kept && tries == 0 && c.unheard() {
+            const lease = self.acquire_blocking()?
+            const r = lease.conn.exec_blocking(sql, params)
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.unheard() {
                 tries += 1
                 continue
             }
@@ -562,10 +559,9 @@ pub struct Database implements common.Database, common.Executor {
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
         var tries = 0
         while true {
-            const (c, kept) = self.acquire_blocking()?
-            defer self.release(c)
-            const r = c.query_blocking(sql, params)
-            if r.is_error() && kept && tries == 0 && c.unheard() {
+            const lease = self.acquire_blocking()?
+            const r = lease.conn.query_blocking(sql, params)
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.unheard() {
                 tries += 1
                 continue
             }
@@ -577,8 +573,8 @@ pub struct Database implements common.Database, common.Executor {
     /// `transaction` for code that is not async.
     @blocking
     pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
-        const (c, _) = self.acquire_blocking()?
-        defer self.release(c)
+        const lease = self.acquire_blocking()?
+        const c = lease.conn.copy()
         c.exec_blocking("begin", [])?
         const result = body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
         if result.is_ok() {
@@ -638,40 +634,38 @@ pub struct Database implements common.Database, common.Executor {
         return conns
     }
 
-    /// A connection to use, and whether it was kept from before. The permit goes back when no
-    /// connection is handed out, a cancelled task's too.
-    async fn acquire(self): Result<(Conn, bool)> {
+    /// A connection to use, and its permit, which go back to the pool when the lease is
+    /// dropped: also when the task is cancelled, or when it ends before its caller takes the
+    /// lease.
+    async fn acquire(self): Result<Lease> {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        if !(await take_permit(self.pool.permits, self.cfg.acquire_timeout_ms)) {
-            return error(self.busy_message())
+        const permit = match await take_permit(self.pool.permits, self.cfg.acquire_timeout_ms) {
+            Some(p) => p,
+            None => {
+                return error(self.busy_message())
+            }
         }
-        var handed = false
-        defer self.give_back(handed)
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
         if const c = self.kept() {
-            handed = true
-            return (c, true)
+            return self.lease(c, true, permit)
         }
-        const opened = await open_conn(self.cfg)
-        handed = opened.is_ok()
-        return (opened?, false)
+        const c = await open_conn(self.cfg)?
+        return self.lease(c, false, permit)
     }
 
-    fn give_back(self, handed: bool) {
-        if !handed {
-            self.pool.permits.send(true)
-        }
+    fn lease(self, c: Conn, kept: bool, own permit: Permit): Lease {
+        return Lease { pool: self.pool.copy(), max_lifetime_ms: self.cfg.max_lifetime_ms, conn: c.copy(), kept: kept, permit: permit }
     }
 
     /// A kept connection that has not waited longer than `idle_timeout_ms` nor lived longer
     /// than `max_lifetime_ms`; those that have are closed.
     fn kept(self): Conn? {
         while const c = self.pool.idle.lock().pop() {
-            if self.fresh(c, true) {
+            if self.fresh(c) {
                 return c
             }
             c.abandon()
@@ -679,16 +673,11 @@ pub struct Database implements common.Database, common.Executor {
         return None
     }
 
-    /// Whether a connection may still be used: young enough, and, when `idle`, not kept unused
-    /// too long.
-    fn fresh(self, c: Conn, idle: bool): bool {
+    /// Whether a kept connection may still be used: young enough, and not kept unused too long.
+    fn fresh(self, c: Conn): bool {
         const now = time.now_ms()
-        const born = c.state.lock().born_ms
         const used = c.state.lock().used_ms
-        if self.cfg.max_lifetime_ms > 0 && now - born > self.cfg.max_lifetime_ms {
-            return false
-        }
-        return !idle || self.cfg.idle_timeout_ms <= 0 || now - used <= self.cfg.idle_timeout_ms
+        return young(c, self.cfg.max_lifetime_ms) && (self.cfg.idle_timeout_ms <= 0 || now - used <= self.cfg.idle_timeout_ms)
     }
 
     fn busy_message(self): String {
@@ -696,95 +685,87 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     @blocking
-    fn acquire_blocking(self): Result<(Conn, bool)> {
+    fn acquire_blocking(self): Result<Lease> {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        if !take_permit_blocking(self.pool.permits, self.cfg.acquire_timeout_ms) {
-            return error(self.busy_message())
+        const permit = match take_permit_blocking(self.pool.permits, self.cfg.acquire_timeout_ms) {
+            Some(p) => p,
+            None => {
+                return error(self.busy_message())
+            }
         }
         if self.pool.closed.lock() {
-            self.pool.permits.send(true)
             return error("the database is closed")
         }
         if const c = self.kept() {
-            return (c, true)
+            return self.lease(c, true, permit)
         }
-        const opened = open_conn_blocking(self.cfg)
-        if const e = opened.err() {
-            self.pool.permits.send(true)
-            return Err(e.copy())
-        }
-        return (opened.ok()!, false)
+        const c = open_conn_blocking(self.cfg)?
+        return self.lease(c, false, permit)
     }
+}
 
-    /// Gives a connection back: kept for later if it is in a clean state, else closed.
-    fn release(self, c: Conn) {
-        if self.pool.closed.lock() || !c.reusable() || !self.fresh(c, false) {
+/// Whether a connection has lived no longer than `max_ms` (0: no limit).
+fn young(c: Conn, max_ms: i64): bool {
+    return max_ms <= 0 || time.now_ms() - c.state.lock().born_ms <= max_ms
+}
+
+/// One of the pool's permits, given back when it is dropped, so that none is lost: not when
+/// the task that holds it is cancelled, nor when that task ends before its caller takes it.
+struct Permit {
+    permits: Channel<bool>
+
+    fn drop(mut self) {
+        self.permits.send(true)
+    }
+}
+
+/// A connection taken from the pool, with its permit. Dropped, it goes back: kept for later
+/// when it is in a clean state, else closed; then the permit goes back too.
+struct Lease {
+    pool: Pool
+    max_lifetime_ms: i64
+    conn: Conn
+    /// Whether the connection was kept from before, so the server may have closed it since.
+    kept: bool
+    permit: Permit
+
+    fn drop(mut self) {
+        const c = self.conn.copy()
+        if self.pool.closed.lock() || !c.reusable() || !young(c, self.max_lifetime_ms) {
             c.net.copy().close()
         } else {
             c.state.lock().used_ms = time.now_ms()
             self.pool.idle.lock().push(c.copy())
         }
-        self.pool.permits.send(true)
     }
 }
 
-/// Takes a permit from `permits`, waiting at most `ms` (0: for ever); false when the time ran
-/// out. The wait is raced against a timer; a permit that arrives just as the time runs out goes
-/// back.
-async fn take_permit(permits: Channel<bool>, ms: i64): bool {
-    if permits.try_receive() != None {
-        return true
-    }
+/// A permit from `permits`, waiting at most `ms` (0: for ever); `None` when the time ran out.
+/// The permit is taken with one receive, so a cancelled wait takes none.
+async fn take_permit(permits: Channel<bool>, ms: i64): Permit? {
     if ms <= 0 {
         _ = await permits.receive()
-        return true
+        return Permit { permits: permits }
     }
-    const got = Channel<bool>.new()
-    const waiter = pass_permit(permits, got)
-    const timer = permit_timer(ms, got)
-    const first = (await got.receive()) ?? false
-    waiter.cancel()
-    timer.cancel()
-    if first {
-        return true
+    return match await permits.receive_timeout(ms) {
+        Ok(_) => Some(Permit { permits: permits }),
+        Err(_) => None,
     }
-    while const v = got.try_receive() {
-        if v {
-            permits.send(true)
-        }
-    }
-    return false
 }
 
-async fn pass_permit(permits: Channel<bool>, to: Channel<bool>) {
-    _ = await permits.receive()
-    to.send(true)
-}
-
-async fn permit_timer(ms: i64, to: Channel<bool>) {
-    await time.sleep(ms)
-    to.send(false)
-}
-
+/// `take_permit` for code that is not async. Threads get permits in the order they asked.
 @blocking
-fn take_permit_blocking(permits: Channel<bool>, ms: i64): bool {
+fn take_permit_blocking(permits: Channel<bool>, ms: i64): Permit? {
     if ms <= 0 {
         _ = permits.receive_blocking()
-        return true
+        return Permit { permits: permits }
     }
-    const deadline = time.now_ms() + ms
-    while true {
-        if permits.try_receive() != None {
-            return true
-        }
-        if time.now_ms() >= deadline {
-            return false
-        }
-        time.sleep_blocking(2)
+    return match permits.receive_timeout_blocking(ms) {
+        Ok(_) => Some(Permit { permits: permits }),
+        Err(_) => None,
     }
-    return false
 }
 
 /// The connection a transaction runs its statements on.

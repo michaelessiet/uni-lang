@@ -113,6 +113,8 @@ timed out: true
 Some("the Redis client is closed")
 1202
 1203
+Ok([OK])
+Ok(Some("ran"))
 starved: true true
 then: true
 idle: a new connection: true
@@ -285,6 +287,8 @@ timed out: true
 Some("the Redis client is closed")
 1202
 1203
+Ok([OK])
+Ok(Some("ran"))
 starved: true true
 then: true
 idle: a new connection: true
