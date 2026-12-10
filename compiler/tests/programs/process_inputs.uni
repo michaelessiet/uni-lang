@@ -1,0 +1,22 @@
+// What a command is given: an argument or a variable with a zero byte in it is refused, where C
+// would have cut it short ("a\0b" ran as "a"); and a pipe given to `stdin_from` goes to the
+// first program run, so a second run says so rather than close a descriptor number that
+// something else may have by then (here, a journal that lost its writes).
+import file
+import process
+
+fn main(): Result<void> {
+    print(process.output_blocking("echo", ["a\0b"]))
+    print(process.command("true", []).env("NAME", "a\0b").output_blocking())
+    print(process.command("no\0such", []).output_blocking())
+
+    const dir = file.temp_dir("process-inputs-")?
+    defer file.remove_all(dir) ?? print("could not remove the directory")
+    var src = process.command("echo", ["hi"]).stdout(process.Stdio.Piped).spawn()?
+    const c = process.command("no-such-program-uni", []).stdin_from(mut src.stdout)
+    print(c.spawn().is_ok())
+    var journal = file.create("{dir}/journal.txt")?
+    print(c.spawn())
+    print(journal.write("entry\n"))
+    _ = src.wait_blocking()?
+}

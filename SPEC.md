@@ -1922,10 +1922,11 @@ closed pipe is an error that the write returns. <!--§13/os-io-->
 | `cmd.arg(a)`, `cmd.cwd(dir)`, `cmd.env(name, value)`, `cmd.env_remove(name)`, `cmd.clear_env()` | One more argument, the folder, and the environment, which starts as this program's |
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`, written while the program runs and then closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | `Stdio.Inherit`, `Stdio.Piped` or `Stdio.Null` |
-| `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b` |
+| `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b`. Such a command runs once |
+| `cmd.timeout_ms(ms)` | A time limit for `output` and `status`; a program still running then is killed and waited for, and the call fails with an error that `process.is_timeout` recognizes |
 | `cmd.new_process_group()`, `cmd.new_session()` | Starts the program as the leader of a process group of its own (`setpgid`), or of a new session (`setsid`) |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking()` | Runs to the end with standard output and error collected apart, read together so that neither fills up; standard input is empty unless given |
-| `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error |
+| `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error. When the task running `output` or `status` is cancelled, the program is killed (its whole group, for a leader) and waited for |
 | `cmd.spawn(): Result<Child>` | Starts it without waiting; each stream is shared unless set |
 | `Output { status, stdout, stderr }`, `o.text()`, `o.error_text()` | The streams as `List<u8>`, and as text with U+FFFD where they are not UTF-8 |
 | `Status { code, signal }`, `s.is_success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |

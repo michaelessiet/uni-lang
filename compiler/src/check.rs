@@ -897,7 +897,11 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "proc_kill_group") => (F::SysProcKillGroup, vec![I64, I64], res(Ty::Void), false),
         ("sys", "proc_group_alive") => (F::SysProcGroupAlive, vec![I64], Ty::Bool, false),
         ("sys", "proc_wait_async") => (F::SysProcWaitAsync, vec![I64], task(res(I64)), false),
-        ("sys", "proc_collect") => (F::SysProcCollect, vec![I64, bytes.clone(), I64, I64], res(I64), true),
+        // The last `i64` is a time limit in milliseconds, 0 for none.
+        ("sys", "proc_collect") => (F::SysProcCollect, vec![I64, bytes.clone(), I64, I64, I64], res(I64), true),
+        // A child nobody will wait for: killed (its group with `true`) and waited for.
+        ("sys", "proc_abandon") => (F::SysProcAbandon, vec![I64, Ty::Bool], Ty::Void, false),
+        ("sys", "proc_forget") => (F::SysProcForget, vec![I64], Ty::Void, false),
         ("sys", "proc_take") => (F::SysProcTake, vec![I64, I64], Ty::List(Box::new(Ty::Int(IntKind::U8))), false),
         // Compression: whether to compress, the format (0 deflate, 1 zlib, 2 gzip, 3 either of
         // the last two) and the level.

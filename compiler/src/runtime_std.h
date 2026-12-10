@@ -474,117 +474,9 @@ static int64_t uni_os_peak_memory(void) {
 }
 
 static UNI_NORETURN void uni_os_exit(int64_t code) {
-    fflush(stdout);
+    uni_flush_stdout();
     fflush(stderr);
     exit((int)(code & 255));
-}
-
-/* ---------- process ---------- */
-
-/* Starts `program` (looked up on PATH) with `args`; `out_fd` is where its standard output
- * goes, or -1 to share ours. */
-static bool uni_spawn(uni_str program, uni_Slice_str args, int out_fd, pid_t *pid, uni_String *err) {
-    fflush(stdout);
-    fflush(stderr);
-    char **argv = (char **)uni_alloc(sizeof(char *) * (size_t)(args.len + 2));
-    argv[0] = uni_cpath(program);
-    for (int64_t i = 0; i < args.len; i++) argv[i + 1] = uni_cpath(args.ptr[i]);
-    argv[args.len + 1] = NULL;
-#if defined(__ANDROID__)
-    /* Android's posix_spawn reports a program that cannot start as one that exited with
-     * status 127. So fork and exec, with a pipe closed on exec that carries exec's error back:
-     * a missing program is an error, as on Linux and macOS. */
-    int code = 0;
-    int report[2];
-    if (pipe(report) != 0) {
-        code = errno;
-    } else {
-        fcntl(report[0], F_SETFD, FD_CLOEXEC);
-        fcntl(report[1], F_SETFD, FD_CLOEXEC);
-        pid_t child = fork();
-        if (child == 0) {
-            close(report[0]);
-            if (out_fd >= 0 && out_fd != 1) dup2(out_fd, 1);
-            execvp(argv[0], argv);
-            int e = errno;
-            (void)!write(report[1], &e, sizeof e);
-            _exit(127);
-        }
-        close(report[1]);
-        if (child < 0) {
-            code = errno;
-        } else {
-            int e = 0;
-            ssize_t n;
-            do n = read(report[0], &e, sizeof e); while (n < 0 && errno == EINTR);
-            if (n == (ssize_t)sizeof e) {
-                code = e;
-                waitpid(child, NULL, 0);
-            } else {
-                *pid = child;
-            }
-        }
-        close(report[0]);
-    }
-#else
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    if (out_fd >= 0) posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
-    int code = posix_spawnp(pid, argv[0], &fa, NULL, argv, environ);
-    posix_spawn_file_actions_destroy(&fa);
-#endif
-    for (int64_t i = 0; i < args.len + 1; i++) free(argv[i]);
-    free(argv);
-    if (code != 0) {
-        *err = uni_io_error("run", program, code);
-        return false;
-    }
-    return true;
-}
-
-/* The exit status, or 128 plus the signal that stopped the process. */
-static int64_t uni_wait(pid_t pid) {
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return 1;
-}
-
-static bool uni_process_run(uni_str program, uni_Slice_str args, int64_t *out, uni_String *err) {
-    pid_t pid;
-    if (!uni_spawn(program, args, -1, &pid, err)) return false;
-    *out = uni_wait(pid);
-    return true;
-}
-
-static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *out, uni_String *err) {
-    int fds[2];
-    if (pipe(fds) != 0) {
-        *err = uni_io_error("run", program, errno);
-        return false;
-    }
-    pid_t pid;
-    if (!uni_spawn(program, args, fds[1], &pid, err)) {
-        uni_close(fds[0]);
-        uni_close(fds[1]);
-        return false;
-    }
-    uni_close(fds[1]);
-    uni_read_fd(fds[0], out);
-    uni_close(fds[0]);
-    int64_t status = uni_wait(pid);
-    if (status != 0) {
-        uni_string_drop(out);
-        *err = (uni_String){0};
-        char msg[64];
-        snprintf(msg, sizeof msg, "\" exited with status %lld", (long long)status);
-        uni_string_push(err, (uni_str){(const uint8_t *)"\"", 1});
-        uni_string_push(err, program);
-        uni_string_push(err, (uni_str){(const uint8_t *)msg, (int64_t)strlen(msg)});
-        return false;
-    }
-    return true;
 }
 
 /* ---------- `sys`: what the standard library's Uni modules ask of the operating system ---------- */
@@ -1588,36 +1480,45 @@ static int64_t uni_proc_status(int status) {
 }
 
 /* Children already waited for, with how they ended: waiting again gives the same answer, and
- * no signal goes to a process that may have been given the same number since. */
+ * no signal goes to a process that may have been given the same number since. Each record is
+ * three numbers: the child's, how it ended, and whether the process group it led was found
+ * empty since, after which its number may be another group's. A record goes when the last copy
+ * of the `Child` is dropped (`proc_forget`), so there are only as many as children held. */
 UNI_GLOBAL pthread_mutex_t uni_reaped_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
 UNI_GLOBAL int64_t *uni_reaped;
 UNI_GLOBAL int64_t uni_reaped_len;
 UNI_GLOBAL int64_t uni_reaped_cap;
 
-/* The two below with `uni_reaped_mu` held. */
+/* Whether a process group is gone. On macOS a group whose members have all exited but are not
+ * yet waited for answers EPERM, and counts as gone. */
+static bool uni_group_gone(int64_t pid) {
+    return kill(-(pid_t)pid, 0) != 0 && (errno == ESRCH || errno == EPERM);
+}
+
+/* The ones below with `uni_reaped_mu` held. */
+static int64_t *uni_reaped_slot_locked(int64_t pid) {
+    for (int64_t i = 0; i < uni_reaped_len; i += 3)
+        if (uni_reaped[i] == pid) return &uni_reaped[i];
+    return NULL;
+}
+
 static bool uni_reaped_find_locked(int64_t pid, int64_t *status) {
-    for (int64_t i = 0; i < uni_reaped_len; i += 2) {
-        if (uni_reaped[i] == pid) {
-            *status = uni_reaped[i + 1];
-            return true;
-        }
-    }
-    return false;
+    int64_t *r = uni_reaped_slot_locked(pid);
+    if (r) *status = r[1];
+    return r != NULL;
 }
 
 static void uni_reaped_note_locked(int64_t pid, int64_t status, bool add) {
-    for (int64_t i = 0; i < uni_reaped_len; i += 2) {
-        if (uni_reaped[i] == pid) {
-            uni_reaped[i] = uni_reaped[uni_reaped_len - 2];
-            uni_reaped[i + 1] = uni_reaped[uni_reaped_len - 1];
-            uni_reaped_len -= 2;
-            break;
-        }
+    int64_t *r = uni_reaped_slot_locked(pid);
+    if (r) {
+        memcpy(r, &uni_reaped[uni_reaped_len - 3], 3 * sizeof *r);
+        uni_reaped_len -= 3;
     }
     if (add) {
-        if (uni_reaped_len + 2 > uni_reaped_cap) uni_grow((void **)&uni_reaped, &uni_reaped_cap, uni_reaped_len + 2, sizeof *uni_reaped);
+        if (uni_reaped_len + 3 > uni_reaped_cap) uni_grow((void **)&uni_reaped, &uni_reaped_cap, uni_reaped_len + 3, sizeof *uni_reaped);
         uni_reaped[uni_reaped_len++] = pid;
         uni_reaped[uni_reaped_len++] = status;
+        uni_reaped[uni_reaped_len++] = uni_group_gone(pid);
     }
 }
 
@@ -1633,6 +1534,18 @@ static void uni_reaped_note(int64_t pid, int64_t status, bool add) {
     pthread_mutex_lock(&uni_reaped_mu);
     uni_reaped_note_locked(pid, status, add);
     pthread_mutex_unlock(&uni_reaped_mu);
+}
+
+/* Whether the group of a child that was waited for may hold another program's processes now:
+ * it was found empty since, so its number is free to be taken. Notes that it is empty when it
+ * is. False for a child not waited for, whose number is still its own. */
+static bool uni_group_recycled(int64_t pid) {
+    pthread_mutex_lock(&uni_reaped_mu);
+    int64_t *r = uni_reaped_slot_locked(pid);
+    if (r && !r[2]) r[2] = uni_group_gone(pid);
+    bool gone = r && r[2];
+    pthread_mutex_unlock(&uni_reaped_mu);
+    return gone;
 }
 
 /* 1 when the child has ended (`status` set), 0 while it runs (only without `hang`), -1 on error.
@@ -1699,11 +1612,23 @@ static int uni_fd_keep(int fd) {
     return n;
 }
 
+/* Held to read while a pipe is made where there is no `pipe2` (macOS), until both ends are
+ * closed on exec, and to write around `fork`: a child started meanwhile by another thread
+ * would keep the ends open for as long as it runs, and a read of the pipe would not end. */
+UNI_GLOBAL pthread_rwlock_t uni_fork_lock UNI_INIT(PTHREAD_RWLOCK_INITIALIZER);
+
 static bool uni_pipe_open(int p[2]) {
 #if defined(__linux__)
     if (pipe2(p, O_CLOEXEC) != 0) return false;
 #else
-    if (pipe(p) != 0) return false;
+    pthread_rwlock_rdlock(&uni_fork_lock);
+    if (pipe(p) != 0) {
+        pthread_rwlock_unlock(&uni_fork_lock);
+        return false;
+    }
+    fcntl(p[0], F_SETFD, FD_CLOEXEC);
+    fcntl(p[1], F_SETFD, FD_CLOEXEC);
+    pthread_rwlock_unlock(&uni_fork_lock);
 #endif
     p[0] = uni_fd_keep(p[0]);
     p[1] = uni_fd_keep(p[1]);
@@ -1743,6 +1668,24 @@ static char *uni_proc_find(const char *program, const char *path, int *code) {
  * Gives the child's number and our ends of its pipes, -1 where there is none. */
 static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
                                int64_t err_mode, int64_t group, uni_I64s *out, uni_String *err) {
+    /* A zero byte would cut a name, an argument or a variable short. */
+    const char *nul = uni_has_nul(program) ? "its name" : uni_has_nul(dir) ? "the folder" : NULL;
+    for (int64_t i = 0; i < args.len && !nul; i++)
+        if (uni_has_nul(args.ptr[i])) nul = "an argument";
+    for (int64_t i = 0; i < env.len && !nul; i++)
+        if (uni_has_nul(env.ptr[i])) nul = "an environment variable";
+    if (nul) {
+        int64_t given[3] = {in_mode, out_mode, err_mode};
+        for (int i = 0; i < 3; i++)
+            if (given[i] >= 0) uni_close((int)given[i]);
+        *err = (uni_String){0};
+        uni_string_push(err, (uni_str){(const uint8_t *)"cannot run \"", 12});
+        uni_push_shown(err, program);
+        uni_string_push(err, (uni_str){(const uint8_t *)"\": ", 3});
+        uni_string_push(err, (uni_str){(const uint8_t *)nul, (int64_t)strlen(nul)});
+        uni_string_push(err, (uni_str){(const uint8_t *)" holds a zero byte", 18});
+        return false;
+    }
     char **argv = (char **)uni_alloc(sizeof(char *) * (size_t)(args.len + 2));
     argv[0] = uni_cpath(program);
     for (int64_t i = 0; i < args.len; i++) argv[i + 1] = uni_cpath(args.ptr[i]);
@@ -1817,9 +1760,29 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
     if (ok) {
         fflush(stdout);
         fflush(stderr);
+        /* No signal is handled between `fork` and `execve`: a handler of ours run in the child
+         * would write to the pipe of a signal listener of ours as if we had the signal. So
+         * signals wait in the parent until the child has its own copy of the handlers, and the
+         * child sets each one back to the default (as `execve` would) before it takes them. */
+        sigset_t all, old;
+        sigfillset(&all);
+        pthread_rwlock_wrlock(&uni_fork_lock);
+        pthread_sigmask(SIG_BLOCK, &all, &old);
         pid = fork();
+        if (pid != 0) {
+            pthread_sigmask(SIG_SETMASK, &old, NULL);
+            pthread_rwlock_unlock(&uni_fork_lock);
+        }
         if (pid == 0) {
             /* The child: only calls that are safe after `fork` in a program with threads. */
+            for (int s = 1; s < 65; s++) {
+                struct sigaction sa;
+                if (sigaction(s, NULL, &sa) == 0 && sa.sa_handler != SIG_DFL && sa.sa_handler != SIG_IGN) {
+                    memset(&sa, 0, sizeof sa);
+                    sa.sa_handler = SIG_DFL;
+                    sigaction(s, &sa, NULL);
+                }
+            }
             sigset_t none;
             sigemptyset(&none);
             sigprocmask(SIG_SETMASK, &none, NULL);
@@ -1963,12 +1926,14 @@ static bool uni_sys_proc_kill(int64_t pid, int64_t sig, uni_String *err) {
 /* Sends a signal to the process group the child leads (one started with `group` 1 or 2). The
  * group outlives its leader while any member runs, so it is signalled even after the child has
  * been waited for; a group with no members left is not an error. Its number cannot be another
- * process's while any member of the group lives. */
+ * process's while any member of the group lives; once the group of a child that was waited for
+ * has been seen empty, its number may be another program's, and nothing is sent. */
 static bool uni_sys_proc_kill_group(int64_t pid, int64_t sig, uni_String *err) {
     if (pid <= 1) {
         *err = uni_proc_error("signal the group of", pid, ESRCH);
         return false;
     }
+    if (uni_group_recycled(pid)) return true;
     /* macOS answers EPERM for a group whose members have all exited but are not yet waited for. */
     if (kill(-(pid_t)pid, (int)sig) != 0 && errno != ESRCH && errno != EPERM) {
         *err = uni_proc_error("signal the group of", pid, errno);
@@ -1980,8 +1945,48 @@ static bool uni_sys_proc_kill_group(int64_t pid, int64_t sig, uni_String *err) {
 /* Whether any process of the group is left. On macOS a group whose members have all exited
  * answers EPERM, and counts as gone. */
 static bool uni_sys_proc_group_alive(int64_t pid) {
-    if (pid <= 1) return false;
+    if (pid <= 1 || uni_group_recycled(pid)) return false;
     return kill(-(pid_t)pid, 0) == 0;
+}
+
+/* Forgets how a child ended, once no `Child` refers to it. */
+static void uni_sys_proc_forget(int64_t pid) {
+    if (pid > 0) uni_reaped_note(pid, 0, false);
+}
+
+static void *uni_proc_reaper(void *arg) {
+    int64_t pid = (int64_t)(intptr_t)arg, st;
+    int code;
+    uni_proc_reap(pid, true, &st, &code);
+    uni_reaped_note(pid, 0, false);
+    return NULL;
+}
+
+/* A child that nobody will wait for, as when the task running a command is cancelled or the
+ * command ran out of time: unless it has been waited for, it is stopped at once (`SIGKILL`, to
+ * the whole group it leads with `group`) and waited for, so that it does not stay in the process
+ * table. One that does not end at once is waited for on a thread of its own. */
+static void uni_sys_proc_abandon(int64_t pid, bool group) {
+    int64_t st;
+    int code;
+    if (pid <= 0 || uni_reaped_find(pid, &st)) return;
+    /* Until it is waited for, its number, and so its group's, is still its own. */
+    if (group) kill(-(pid_t)pid, SIGKILL);
+    kill((pid_t)pid, SIGKILL);
+    for (int i = 0; i < 5; i++) {
+        if (uni_proc_reap(pid, false, &st, &code) != 0) {
+            uni_reaped_note(pid, 0, false);
+            return;
+        }
+        struct timespec ms = {0, 1000000};
+        nanosleep(&ms, NULL);
+    }
+    pthread_t t;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &a, uni_proc_reaper, (void *)(intptr_t)pid) != 0) uni_proc_reaper((void *)(intptr_t)pid);
+    pthread_attr_destroy(&a);
 }
 
 /* Waiting from async code. On Linux the loop's `poll()` watches a pidfd; elsewhere, or on a
@@ -2042,11 +2047,13 @@ typedef struct uni_collected {
     uni_String out, err;
 } uni_collected;
 
-static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, int64_t err_fd, int64_t *out, uni_String *errp) {
+static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, int64_t err_fd, int64_t timeout_ms, int64_t *out, uni_String *errp) {
     uni_collected *c = (uni_collected *)uni_alloc_zeroed(1, sizeof *c);
     int fds[3] = {(int)in_fd, (int)out_fd, (int)err_fd};
     int64_t sent = 0;
     int code = 0;
+    /* With a time limit (0: none), `ETIMEDOUT` once it has passed. */
+    int64_t until = timeout_ms > 0 ? uni_clock_us() / 1000 + timeout_ms : 0;
     if (fds[0] >= 0 && data.len == 0) {
         uni_close(fds[0]);
         fds[0] = -1;
@@ -2055,8 +2062,18 @@ static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, in
     while (!code && (fds[0] >= 0 || fds[1] >= 0 || fds[2] >= 0)) {
         struct pollfd p[3];
         for (int i = 0; i < 3; i++) p[i] = (struct pollfd){fds[i], (short)(i == 0 ? POLLOUT : POLLIN), 0};
-        if (poll(p, 3, -1) < 0) {
-            if (errno != EINTR) code = errno;
+        int wait = -1;
+        if (until) {
+            int64_t left = until - uni_clock_us() / 1000;
+            if (left <= 0) {
+                code = ETIMEDOUT;
+                break;
+            }
+            wait = left > 1000000 ? 1000000 : (int)left;
+        }
+        int ready = poll(p, 3, wait);
+        if (ready <= 0) {
+            if (ready < 0 && errno != EINTR) code = errno;
             continue;
         }
         if (fds[0] >= 0 && p[0].revents) {
@@ -2107,6 +2124,65 @@ static uni_String uni_sys_proc_take(int64_t h, int64_t which) {
     uni_string_drop(&c->out);
     free(c);
     return s;
+}
+
+/* `process.run_blocking` and `process.output_blocking`: the child starts as every other does, with
+ * its standard input and error shared, and is waited for here. */
+static bool uni_process_wait(int64_t pid, int64_t *status, uni_String *err) {
+    int64_t raw;
+    int code = 0;
+    bool ok = uni_proc_reap(pid, true, &raw, &code) > 0;
+    uni_reaped_note(pid, 0, false);
+    if (!ok) {
+        *err = uni_proc_error("wait for", pid, code);
+        return false;
+    }
+    /* The exit status, or 128 plus the signal that stopped it. */
+    *status = raw < 0 ? 128 - raw : raw;
+    return true;
+}
+
+static bool uni_process_run(uni_str program, uni_Slice_str args, int64_t *out, uni_String *err) {
+    uni_I64s ids = {0};
+    if (!uni_sys_proc_spawn(program, args, (uni_str){0}, (uni_Slice_str){0}, false, -1, -1, -1, 0, &ids, err)) return false;
+    int64_t pid = ids.ptr[0];
+    free(ids.ptr);
+    return uni_process_wait(pid, out, err);
+}
+
+/* What the program wrote to its standard output, with U+FFFD where it is not UTF-8, as
+ * `Output.text()` gives it. */
+static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *out, uni_String *err) {
+    uni_I64s ids = {0};
+    if (!uni_sys_proc_spawn(program, args, (uni_str){0}, (uni_Slice_str){0}, false, -1, -2, -1, 0, &ids, err)) return false;
+    int64_t pid = ids.ptr[0], h = 0;
+    uni_String read_err = {0};
+    bool collected = uni_sys_proc_collect(-1, (uni_str){0}, ids.ptr[2], -1, 0, &h, &read_err);
+    free(ids.ptr);
+    uni_String got = uni_sys_proc_take(h, 1), none = uni_sys_proc_take(h, 2);
+    uni_string_drop(&none);
+    int64_t status = 0;
+    if (!uni_process_wait(pid, &status, err) || !collected) {
+        uni_string_drop(&got);
+        if (!collected) {
+            uni_string_drop(err);
+            *err = read_err;
+        }
+        return false;
+    }
+    if (status != 0) {
+        uni_string_drop(&got);
+        *err = (uni_String){0};
+        char msg[64];
+        snprintf(msg, sizeof msg, "\" exited with status %lld", (long long)status);
+        uni_string_push(err, (uni_str){(const uint8_t *)"\"", 1});
+        uni_string_push(err, program);
+        uni_string_push(err, (uni_str){(const uint8_t *)msg, (int64_t)strlen(msg)});
+        return false;
+    }
+    *out = uni_text_of(got.ptr, got.len);
+    uni_string_drop(&got);
+    return true;
 }
 
 /* ---------- files held open, for the `file` module ---------- */

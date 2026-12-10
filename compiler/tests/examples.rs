@@ -310,7 +310,7 @@ fn regression_programs() {
 /// beside the next one.
 #[test]
 fn process_waits_without_pidfds() {
-    for name in ["process_wait_race", "std_process_group"] {
+    for name in ["process_wait_race", "std_process_group", "process_cancel"] {
         let rel = format!("compiler/tests/programs/{}.uni", name);
         let out = Command::new(env!("CARGO_BIN_EXE_uni"))
             .args(["run", &rel])

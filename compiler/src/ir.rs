@@ -487,6 +487,8 @@ pub enum StdFn {
     SysProcGroupAlive,
     SysProcWaitAsync,
     SysProcCollect,
+    SysProcAbandon,
+    SysProcForget,
     SysProcTake,
     SysZlibNew,
     SysZlibFeed,

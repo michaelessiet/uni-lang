@@ -1,0 +1,115 @@
+// A command run to the end that is given up on is not left running: one whose task a `select`
+// cancelled, and one whose `timeout_ms` ran out, async and blocking, is killed (with its whole
+// process group when it leads one) and waited for, so that it does not stay behind as a zombie.
+// Each program writes its number to a file, and `kill -0` then finds no such process. Also: a
+// pipe given to `stdin_from` is held by the command, and closed if it never starts.
+// §13/process
+import file
+import fs
+import process
+import time
+
+/// Whether the process whose number is in `pidfile` has gone, waited for: a zombie still answers
+/// `kill -0`. Killing and waiting take a moment.
+async fn gone(pidfile: String): bool {
+    var pid = "".copy()
+    for i in 0..200 {
+        const f = pidfile.copy()
+        pid = (await spawn(() => fs.read_text(f)) ?? "".copy()).trim().copy()
+        if pid.len > 0 {
+            break
+        }
+        await time.sleep(10)
+    }
+    for i in 0..200 {
+        const r = await process.run("sh", ["-c", "kill -0 {pid} 2>/dev/null"])
+        if (r ?? 0) != 0 {
+            return true
+        }
+        await time.sleep(10)
+    }
+    return false
+}
+
+/// `sh` that writes its number to `pidfile` and becomes `sleep 30`.
+fn sleeper(pidfile: str): process.Command {
+    return process.command("sh", ["-c", "echo $$ > {pidfile}; exec sleep 30"])
+}
+
+@blocking
+fn blocking_part(dir: String): bool {
+    const started = time.now_ms()
+    const r = sleeper("{dir}/b1").timeout_ms(200).output_blocking()
+    const msg = r.err()!.message
+    print("output_blocking: {process.is_timeout(r.err()!)}: {msg.replace(dir, "D")}")
+    const s = sleeper("{dir}/b2").timeout_ms(200).status_blocking()
+    print("status_blocking: {process.is_timeout(s.err()!)}")
+    // With input to write, which the program never reads.
+    const big = "x".repeat(1000000)
+    const i = sleeper("{dir}/b3").stdin_text(big).timeout_ms(200).output_blocking()
+    print("with input: {process.is_timeout(i.err()!)}")
+    return time.now_ms() - started < 5000
+}
+
+@blocking
+fn unused_pipes(): bool {
+    const before = (fs.list_dir("/dev/fd") ?? return false).len
+    for i in 0..20 {
+        var src = process.command("echo", ["x"]).stdout(process.Stdio.Piped).spawn() ?? return false
+        _ = process.command("cat", []).stdin_from(mut src.stdout)
+        _ = src.wait_blocking()
+    }
+    return (fs.list_dir("/dev/fd") ?? return false).len == before
+}
+
+async fn main(): Result<void> {
+    const dir = await spawn(() => file.temp_dir("uni-cancel-"))?
+
+    // Cancelled by `select`.
+    select {
+        const r = await sleeper("{dir}/p1").output() => print("output finished: {r.is_ok()}")
+        await time.sleep(200) => print("output given up on")
+    }
+    print("gone: {await gone("{dir}/p1")}")
+    select {
+        const r = await sleeper("{dir}/p2").status() => print("status finished: {r.is_ok()}")
+        await time.sleep(200) => print("status given up on")
+    }
+    print("gone: {await gone("{dir}/p2")}")
+
+    // A time limit.
+    const t = await sleeper("{dir}/p3").timeout_ms(200).output()
+    if const e = t.err() {
+        print("timed out: {process.is_timeout(e)}: {e.message}")
+    }
+    print("gone: {await gone("{dir}/p3")}")
+    const st = await sleeper("{dir}/p4").timeout_ms(200).status()
+    print("status timed out: {process.is_timeout(st.err()!)}")
+    print("gone: {await gone("{dir}/p4")}")
+
+    // A program that ends in time is not affected.
+    const quick = await process.command("echo", ["hi"]).timeout_ms(5000).output()?
+    print("in time: {quick.text().trim()} {quick.status}")
+
+    // A group leader is stopped with what it started.
+    const d = dir.copy()
+    const g = await process.command("sh", ["-c", "sleep 30 & echo $! > {d}/g2; echo $$ > {d}/g1; wait"]).new_process_group().timeout_ms(300).output()
+    print("group timed out: {process.is_timeout(g.err()!)}")
+    print("leader gone: {await gone("{dir}/g1")}, the program it started gone: {await gone("{dir}/g2")}")
+
+    print("blocking in time: {await spawn(() => blocking_part(d))}")
+    print("blocking gone: {await gone("{dir}/b1")} {await gone("{dir}/b2")} {await gone("{dir}/b3")}")
+
+    // `stdin_from`: the command holds the pipe, starts once, and closes it if it never starts.
+    var src = process.command("echo", ["piped"]).stdout(process.Stdio.Piped).spawn()?
+    const cat = process.command("cat", []).stdin_from(mut src.stdout)
+    print("the source's pipe is left closed: {!src.stdout.is_open()}")
+    const once = await cat.output()?
+    print("first run: {once.text().trim()}")
+    const again = await cat.output()
+    print("second run: {again.err()!.message}")
+    _ = await src.wait()?
+    print("pipes of commands never started are closed: {await spawn(() => unused_pipes())}")
+
+    await spawn(() => file.remove_all(dir))?
+}
