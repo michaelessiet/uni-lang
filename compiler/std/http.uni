@@ -2792,6 +2792,9 @@ fn resolve(base: str, location: str): Result<String> {
         return "{scheme}://{u.host_header}{location}"
     }
     const path = u.target[0..(u.target.find("?") ?? u.target.len)]
+    if location.starts_with("?") || location.starts_with("#") || location.len == 0 {
+        return "{scheme}://{u.host_header}{path}{location}"
+    }
     var dir = path
     var i = path.len - 1
     while i >= 0 {
@@ -2806,7 +2809,7 @@ fn resolve(base: str, location: str): Result<String> {
 
 fn pool_key(u: Url): String {
     const scheme = if u.tls { "https" } else { "http" }
-    return "{scheme}://{u.host}:{u.port}"
+    return "{scheme}://{host_port(u)}"
 }
 
 /// Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
@@ -2958,34 +2961,94 @@ pub fn encode(text: str): String {
 
 struct Url {
     tls: bool
+    /// The name or address to connect to: `::1` for `[::1]`.
     host: String
+    /// The host and port as the URL wrote them, for the `host` header: `[::1]:8080`.
     host_header: String
     port: i64
+    /// The path and query; the fragment after `#` is the client's own and is not sent.
     target: String
 }
 
+/// The parts of an `http://` or `https://` URL, checked so that they cannot change the
+/// request they are written into: a space or a control character anywhere is an error, as is
+/// a host that is not a name or an address. The fragment is left out.
 fn parse_url(url: str): Result<Url> {
     const tls = url.starts_with("https://")
     if !tls && !url.starts_with("http://") {
-        return error("cannot fetch {url}: the URL must start with http:// or https://")
+        return error("cannot fetch {shown(url)}: the URL must start with http:// or https://")
     }
-    const rest = url[if tls { 8 } else { 7 }..url.len]
-    const slash = rest.find("/") ?? rest.len
-    const authority = rest[0..slash]
-    const target = if slash < rest.len { rest[slash..rest.len] } else { "/" }
+    for c in url.bytes() {
+        if c <= 32 || c == 127 {
+            return error("cannot fetch {shown(url)}: a URL may not hold a space or a control character; `url.encode` makes text safe for one")
+        }
+    }
+    const hash = url.find("#") ?? url.len
+    const rest = url[if tls { 8 } else { 7 }..hash]
+    var end = 0
+    while end < rest.len && rest[end] != '/' && rest[end] != '?' {
+        end += 1
+    }
+    const authority = rest[0..end]
+    const target = if end == rest.len { "/".copy() } else if rest[end] == '?' { "/{rest[end..rest.len]}" } else { rest[end..rest.len].copy() }
     var host = authority
+    var port_text = ""
+    if authority.starts_with("[") {
+        // An IPv6 address, as `[::1]:8080`.
+        const close = authority.find("]") ?? -1
+        if close < 0 || !(close + 1 == authority.len || authority[close + 1] == ':') {
+            return error("cannot fetch {shown(url)}: an IPv6 address must be written as [address] or [address]:port")
+        }
+        host = authority[1..close]
+        if host.len == 0 || !host.bytes().all((c) => hex(c) >= 0 || c == ':' || c == '.') {
+            return error("cannot fetch {shown(url)}: `{host}` is not an IPv6 address")
+        }
+        port_text = if close + 1 < authority.len { authority[close + 2..authority.len] } else { "-" }
+    } else {
+        if const colon = authority.find(":") {
+            host = authority[0..colon]
+            port_text = authority[colon + 1..authority.len]
+        } else {
+            port_text = "-"
+        }
+        if !host.bytes().all((c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~') {
+            return error("cannot fetch {shown(url)}: `{host}` is not a host name")
+        }
+    }
     var port = if tls { 443 } else { 80 }
-    if const colon = authority.find(":") {
-        host = authority[0..colon]
-        port = i64.parse(authority[colon + 1..authority.len]) ?? -1
+    if port_text != "-" {
+        port = if port_text.len > 0 && port_text.len <= 5 && port_text.bytes().all((c) => c >= '0' && c <= '9') { i64.parse(port_text) ?? -1 } else { -1 }
         if port < 1 || port > 65535 {
-            return error("cannot fetch {url}: invalid port")
+            return error("cannot fetch {shown(url)}: invalid port")
         }
     }
     if host.len == 0 {
-        return error("cannot fetch {url}: no host")
+        return error("cannot fetch {shown(url)}: no host")
     }
-    return Url { tls: tls, host: host.copy(), host_header: authority.copy(), port: port, target: target.copy() }
+    return Url { tls: tls, host: host.copy(), host_header: authority.copy(), port: port, target: target }
+}
+
+/// The host and port of `u` as a `CONNECT` names them: `[::1]:443` for an IPv6 address.
+fn host_port(u: Url): String {
+    return if u.host.contains(":") { "[{u.host}]:{u.port}" } else { "{u.host}:{u.port}" }
+}
+
+/// Text to put in a message: control characters and spaces as `%XX`, so that a URL that holds
+/// them cannot add lines to a log.
+fn shown(text: str): String {
+    const digits = "0123456789ABCDEF"
+    var out = String.new()
+    var run = 0
+    for i in 0..text.len {
+        const c = text[i]
+        if c <= 32 || c == 127 {
+            out.push(text[run..i])
+            out.push("%{digits[(c / 16) as i64..(c / 16) as i64 + 1]}{digits[(c % 16) as i64..(c % 16) as i64 + 1]}")
+            run = i + 1
+        }
+    }
+    out.push(text[run..text.len])
+    return out
 }
 
 // Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
@@ -3069,7 +3132,8 @@ fn bypass(host: str): bool {
 
 fn tunnel_request(u: Url, p: Proxy): String {
     const auth = if p.auth.len > 0 { "proxy-authorization: Basic {p.auth}\r\n" } else { "".copy() }
-    return "CONNECT {u.host}:{u.port} HTTP/1.1\r\nhost: {u.host}:{u.port}\r\n{auth}\r\n"
+    const to = host_port(u)
+    return "CONNECT {to} HTTP/1.1\r\nhost: {to}\r\n{auth}\r\n"
 }
 
 /// The proxy's answer to `CONNECT`, once its headers have arrived.
@@ -3173,13 +3237,20 @@ fn header_end(b: [u8]): i64? {
     return None
 }
 
-/// Header lines after the first, into `headers`; the first line is returned.
+/// Header lines after the first, into `headers`; the first line is returned. A CR, LF or NUL
+/// inside a line is an error, since another reader could take it for the end of the line.
 fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
     const nl = text.find("\r\n") ?? text.len
+    if breaks_line(text[0..nl]) {
+        return error("the first line holds a line break or NUL of its own")
+    }
     const rest = if nl < text.len { text[nl + 2..text.len] } else { "" }
     for line in rest.split("\r\n") {
         if line.len == 0 {
             continue
+        }
+        if breaks_line(line) {
+            return error("a header line holds a line break or NUL of its own")
         }
         const colon = line.find(":") ?? -1
         if colon <= 0 {

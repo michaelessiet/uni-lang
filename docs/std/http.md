@@ -292,7 +292,13 @@ HTTPS and `proxy-authorization` from `http://user:password@host:port`, except fo
 OpenSSL; see [`net`](net.md#tls).
 
 Header names and values given to a request are checked: a name that is not a token, or a
-value with a line break, is an error rather than a second request.
+value with a line break, is an error rather than a second request. So is the URL: a space or
+a control character anywhere in it, a host that is not a name or an address, or a port that
+is not a number is an error, so that text put into a URL
+(`http.get("http://api/users/{name}")`) cannot add a request of its own; `url.encode` makes
+such text safe. An IPv6 address is written in brackets, `http://[::1]:8080/`. The fragment
+after `#` is not sent. A redirect's `location` is checked the same way, and a response whose
+header lines hold a lone CR or LF is an error.
 
 ## WebSockets
 

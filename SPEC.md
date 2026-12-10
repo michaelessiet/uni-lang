@@ -2168,7 +2168,9 @@ Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `deflate` is decompressed, to at most `max_body` bytes, and that header and `content-length` removed. A redirect to another server does not carry `authorization` or `cookie`. The client reads a response up to its
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
-for hosts in `no_proxy` and this computer. <!--§13/http-redirects-->
+for hosts in `no_proxy` and this computer. A URL with a space or a control
+character, or a host that is not a name or an IPv6 address in brackets, is an
+error; the fragment is not sent. <!--§13/http-redirects-->
 
 **SQLite.** `import sqlite` opens databases with the system's libsqlite3,
 loaded when the first one is opened, so programs need no SQLite to build. On

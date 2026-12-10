@@ -1,0 +1,109 @@
+// The HTTP client with URLs built from untrusted text, servers that answer in ways meant to
+// smuggle a second request or fill its memory, connections that close under a request, and
+// many servers in one pool. The odd servers are written byte by byte with `net`.
+import http
+import net
+
+// One request from `conn`, its line and headers and a body of `content-length`; "" once the
+// connection has ended.
+async fn read_request(conn: net.Conn): String {
+    var buf = String.new()
+    while !buf.contains("\r\n\r\n") {
+        match await conn.with_timeout(3000).read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    return String.new()
+                }
+                buf.push(String.from_utf8_lossy(part))
+            }
+            Err(_) => return String.new(),
+        }
+    }
+    const end = buf.find("\r\n\r\n")! + 4
+    var want = 0
+    for line in buf[0..end].lines() {
+        if line.to_lower().starts_with("content-length:") {
+            want = i64.parse(line[15..line.len].trim()) ?? 0
+        }
+    }
+    while buf.len < end + want {
+        match await conn.with_timeout(3000).read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                buf.push(String.from_utf8_lossy(part))
+            }
+            Err(_) => break,
+        }
+    }
+    return buf
+}
+
+// Answers one connection with `answer` to its first request, then closes it.
+async fn answer_once(l: net.Listener, answer: String) {
+    const conn = match await l.accept(3000) {
+        Ok(c) => c,
+        Err(_) => return,
+    }
+    const req = await read_request(conn)
+    const w = await conn.write(answer)
+    conn.close()
+}
+
+async fn targets(req: http.Request): http.Response {
+    return http.text(200, req.target)
+}
+
+// `text` with the port in it as `PORT`.
+fn no_port(text: str, port: i64): String {
+    return text.replace("{port}", "PORT")
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.any("/*rest", targets)
+    const server = http.listen(0)?
+    const port = server.port()
+    const serving = server.serve(r)
+    const base = "http://127.0.0.1:{port}"
+
+    print("-- URLs")
+    for url in [
+        "{base}/users/ada HTTP/1.1\r\nHost: x\r\n\r\nDELETE /admin HTTP/1.1\r\nx: ",
+        "{base}/a\nb",
+        "{base}/a b",
+        "http://127.0.0.1\r\nx:{port}/",
+        "http://exa mple.com/",
+        "{base}/page#fragment",
+        "{base}?x=1",
+        "{base}#top",
+        "http://127.0.0.1:{port}x/",
+        "http://[::1/",
+        "http://[::1]x/",
+        "http://[g::1]/",
+    ] {
+        match await http.get(url) {
+            Ok(res) => print("{res.status} {res.text()}"),
+            Err(e) => print("error: {no_port(e.message, port)}"),
+        }
+    }
+    // An IPv6 address is connected to, whether or not this computer has IPv6.
+    match await http.get("http://[::1]:1/") {
+        Ok(_) => print("ipv6: answered?"),
+        Err(e) => print("ipv6: tried to connect: {e.message.starts_with("cannot connect to ::1")}"),
+    }
+
+    print("-- odd servers")
+    const odd = net.listen("127.0.0.1", 0)?
+    const odd_url = "http://127.0.0.1:{odd.port}/start"
+    // A `location` with a bare line feed in it, which would add lines to the next request.
+    const a = answer_once(odd, "HTTP/1.1 302 Found\r\nlocation: /next HTTP/1.1\nhost: internal\r\ncontent-length: 0\r\n\r\n".copy())
+    match await http.get(odd_url) {
+        Ok(res) => print("bare LF in location: {res.status} {res.text()}"),
+        Err(e) => print("bare LF in location: {e.message}"),
+    }
+    await a
+    server.stop()
+    await serving?
+}

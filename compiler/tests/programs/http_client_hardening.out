@@ -1,0 +1,16 @@
+-- URLs
+error: cannot fetch http://127.0.0.1:PORT/users/ada%20HTTP/1.1%0D%0AHost:%20x%0D%0A%0D%0ADELETE%20/admin%20HTTP/1.1%0D%0Ax:%20: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+error: cannot fetch http://127.0.0.1:PORT/a%0Ab: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+error: cannot fetch http://127.0.0.1:PORT/a%20b: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+error: cannot fetch http://127.0.0.1%0D%0Ax:PORT/: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+error: cannot fetch http://exa%20mple.com/: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+200 /page
+200 /?x=1
+200 /
+error: cannot fetch http://127.0.0.1:PORTx/: invalid port
+error: cannot fetch http://[::1/: an IPv6 address must be written as [address] or [address]:port
+error: cannot fetch http://[::1]x/: an IPv6 address must be written as [address] or [address]:port
+error: cannot fetch http://[g::1]/: `g::1` is not an IPv6 address
+ipv6: tried to connect: true
+-- odd servers
+bare LF in location: a header line holds a line break or NUL of its own
