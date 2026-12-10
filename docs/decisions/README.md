@@ -34,6 +34,7 @@ replaces.
 | [0023](0023-five-platforms.md) | Uni builds for Windows, Linux, macOS, iOS and Android from one source (replaces the platform scope of 0013) | 2026-12-09 |
 | [0024](0024-target.md) | `@target(...)` keeps declarations and imports for some systems only, with `@target(else)` as the fallback; files named for systems (`notify.macos.uni`) stand in for a module there; `os.TARGET` names the system | 2026-12-09 |
 | [0025](0025-assets.md) | A project's assets are the files of its `assets` folder, named by their path: `assets.read`, `assets.text` and `ui.asset` check the path when compiling; `uni run` reads the folder and `uni build` puts the files into the program; editors complete the paths | 2026-12-10 |
+| [0032](0032-date-offsets-leap-seconds-android.md) | `date` keeps the seconds of offsets (`offset_extra_ms`), reads a second of 60 only as a leap second and as the moment after it, and reads Android's zone setting and one-file database | 2026-12-10 |
 
 ## Writing one
 
