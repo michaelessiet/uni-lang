@@ -72,6 +72,10 @@ pub struct Config implements Display {
     /// `VerifyFull` checks that the certificate is signed by a trusted authority and is for
     /// `host`; `VerifyCa` only the first. `Require` encrypts without checking.
     pub tls: net.TlsMode = net.TlsMode.Prefer
+    /// Whether the password may go to a server that asks for it in clear text or as MD5 when
+    /// the connection has no TLS, where anyone on the way could read it or replay it: the
+    /// URL's `password_without_tls=true`. Otherwise that is an error; SCRAM is always allowed.
+    pub password_without_tls: bool = false
     /// A PEM file of the certificates to trust for `VerifyCa` and `VerifyFull`, instead of the
     /// system's (or `SSL_CERT_FILE`): the URL's `sslrootcert`.
     pub ca_file: String = ""
@@ -115,8 +119,8 @@ pub struct Config implements Display {
 /// (`postgresql://` too), or libpq's `key=value` words, `host=localhost user=app dbname=shop`.
 /// Besides `sslmode`, `sslrootcert`, `application_name` and `connect_timeout` (in seconds, as in
 /// libpq), the options may be `connect_timeout_ms`, `timeout_ms`, `query_timeout_ms`,
-/// `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms` and `max_lifetime_ms`; any other
-/// name is a setting sent to the server. An error starts `invalid PostgreSQL URL:`.
+/// `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms`, `max_lifetime_ms` and
+/// `password_without_tls`; any other name is a setting sent to the server. An error starts `invalid PostgreSQL URL:`.
 pub fn parse_url(text: str): Result<Config> {
     const c = read_url(text)
     if const e = c.err() {
@@ -228,6 +232,13 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
             }
         }
         "application_name" => c.app_name = value.copy()
+        "password_without_tls" => {
+            c.password_without_tls = match value {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => return error("password_without_tls must be true or false, not \"{value}\""),
+            }
+        }
         "connect_timeout" => c.connect_timeout_ms = number(key, value)? * 1000
         "connect_timeout_ms" => c.connect_timeout_ms = number(key, value)?
         "timeout_ms" => c.timeout_ms = number(key, value)?
@@ -1946,6 +1957,7 @@ async fn open_conn(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Conn> 
     // closes it.
     var n = (await net.connect(c.host, c.port, c.connect_timeout_ms)?).with_timeout(c.connect_timeout_ms)
     const (ask, must, verify) = tls_wanted(c)
+    var tls = false
     if ask {
         const sent = await n.write_bytes(ssl_request())
         const answer = if sent.is_ok() { await n.read(1) } else { Err(sent.err()!) }
@@ -1955,12 +1967,13 @@ async fn open_conn(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Conn> 
         }
         if yes {
             n = (await net.start_tls(n, c.host, verify, c.tls == net.TlsMode.VerifyCa, c.ca_file))?
+            tls = true
         } else if must {
             return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.tls} asks for")
         }
     }
     const conn = new_conn(n)
-    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c), keys: keys }
+    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c), keys: keys, exposed_ok: tls || c.password_without_tls }
     const first = await n.write_bytes(startup(c))
     if const e = first.err() {
         return Err(e.copy())
@@ -1999,6 +2012,7 @@ async fn open_conn(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Conn> 
 fn open_conn_blocking(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Conn> {
     var n = net.connect_blocking(c.host, c.port, c.connect_timeout_ms)?.with_timeout(c.connect_timeout_ms)
     const (ask, must, verify) = tls_wanted(c)
+    var tls = false
     if ask {
         const sent = n.write_bytes_blocking(ssl_request())
         const answer = if sent.is_ok() { n.read_blocking(1) } else { Err(sent.err()!) }
@@ -2009,13 +2023,14 @@ fn open_conn_blocking(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Con
         }
         if yes {
             n = net.start_tls_blocking(n, c.host, verify, c.tls == net.TlsMode.VerifyCa, c.ca_file)?
+            tls = true
         } else if must {
             n.close()
             return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.tls} asks for")
         }
     }
     const conn = new_conn(n)
-    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c), keys: keys }
+    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c), keys: keys, exposed_ok: tls || c.password_without_tls }
     const first = n.write_bytes_blocking(startup(c))
     if const e = first.err() {
         n.close()
@@ -2055,7 +2070,14 @@ struct Login {
     place: String
     /// The pool's salted passwords; see `Pool.keys`.
     keys: Mutex<Map<String, List<u8>>>
+    /// Whether the password may be sent in clear text or as MD5: over TLS, or when the
+    /// config allows it without.
+    exposed_ok: bool
     scram: Scram = Scram {}
+    /// Whether a SCRAM login has begun, and whether the server has proved it knows the
+    /// password, which it must before the login is done.
+    scram_begun: bool = false
+    scram_proved: bool = false
     /// While the salted password is to be worked out: the server's first SCRAM message, and
     /// the salt and iteration count it gives. `salted` goes on.
     salting: String = ""
@@ -2103,10 +2125,19 @@ struct Login {
     fn auth(mut self, mut b: Body): Result<List<u8>> {
         const code = b.i32()
         if code == 0 {
+            // A server that skips SCRAM's last message has not shown that it knows the
+            // password: it may be someone in between, pretending.
+            if self.scram_begun && !self.scram_proved {
+                return Err(self.failed("the server ended the SCRAM login without proving that it knows the password"))
+            }
             return List<u8>.new()
         }
         if (code == 3 || code == 5 || code == 10) && self.password.is_empty() {
             return Err(self.failed("the server asks for a password, and none was given"))
+        }
+        if (code == 3 || code == 5) && !self.exposed_ok {
+            const how = if code == 3 { "in clear text" } else { "as MD5" }
+            return Err(self.failed("the server asks for the password {how} on a connection without TLS, where it could be read on the way, so it is not sent; use TLS (sslmode=require or stricter), have the server use SCRAM (password_encryption = scram-sha-256), or set password_without_tls=true"))
         }
         match code {
             3 => {
@@ -2134,6 +2165,7 @@ struct Login {
                 }
                 // PostgreSQL takes the user from the startup message, not from SCRAM.
                 self.scram = Scram.new("", self.password)
+                self.scram_begun = true
                 const first = self.scram.client_first()
                 var out = List<u8>.new()
                 put_cstr(mut out, "SCRAM-SHA-256")
@@ -2164,6 +2196,7 @@ struct Login {
                 if const e = done.err() {
                     return Err(self.failed(e.message))
                 }
+                self.scram_proved = true
                 return List<u8>.new()
             }
             other => {

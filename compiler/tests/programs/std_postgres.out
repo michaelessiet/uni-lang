@@ -1,8 +1,8 @@
-postgres://ana@db.example.com:6543/shop?sslmode=require user=ana password=s@cret app=web connect=10000 timeout=0 pool=10 settings={"search_path": "app"}
-postgres://postgres@localhost:5432/postgres?sslmode=prefer user=postgres password= app= connect=10000 timeout=0 pool=10 settings={}
-postgres://u@[::1]:5433/d?sslmode=prefer user=u password= app= connect=3000 timeout=250 pool=4 settings={}
-postgres://me@h:1/x?sslmode=prefer user=me password=pw app= connect=10000 timeout=0 pool=10 settings={}
-postgres://app@db:5444/main?sslmode=verify-full user=app password=it's a secret app= connect=10000 timeout=0 pool=10 settings={}
+postgres://ana@db.example.com:6543/shop?sslmode=require user=ana password=s@cret app=web connect=10000 timeout=0 pool=10 settings={"search_path": "app"} password_without_tls=false
+postgres://postgres@localhost:5432/postgres?sslmode=prefer user=postgres password= app= connect=10000 timeout=0 pool=10 settings={} password_without_tls=false
+postgres://u@[::1]:5433/d?sslmode=prefer user=u password= app= connect=3000 timeout=250 pool=4 settings={} password_without_tls=false
+postgres://me@h:1/x?sslmode=prefer user=me password=pw app= connect=10000 timeout=0 pool=10 settings={} password_without_tls=false
+postgres://app@db:5444/main?sslmode=verify-full user=app password=it's a secret app= connect=10000 timeout=0 pool=10 settings={} password_without_tls=false
 error: invalid PostgreSQL URL: the port "99999" is not a number from 1 to 65535
 error: invalid PostgreSQL URL: sslmode "sometimes" is not one of disable, allow, prefer, require, verify-ca, verify-full
 error: invalid PostgreSQL URL: max_connections must be at least 1
@@ -10,6 +10,8 @@ error: invalid PostgreSQL URL: several hosts are not supported
 error: invalid PostgreSQL URL: the option sslcert is not supported: client certificates, revocation lists, password files, services and Kerberos are not
 error: invalid PostgreSQL URL: the value of "password" has no closing quote
 error: invalid PostgreSQL URL: "user" has no `=`
+postgres://postgres@h:5432/d?sslmode=prefer user=postgres password= app= connect=10000 timeout=0 pool=10 settings={} password_without_tls=true
+error: invalid PostgreSQL URL: password_without_tls must be true or false, not "maybe"
 postgres://app@db:5432/?sslmode=prefer
 n,,n=user,r=rOprNGfwEbeRWgbNEkqO
 c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=
@@ -70,6 +72,18 @@ server: startup 3.0 user ana database shop application_name t client_encoding UT
 cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": no pg_hba.conf entry (SQLSTATE 28000)
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
 cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks to sign in with Kerberos (code 2), which is not supported
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks for the password as MD5 on a connection without TLS, where it could be read on the way, so it is not sent; use TLS (sslmode=require or stricter), have the server use SCRAM (password_encryption = scram-sha-256), or set password_without_tls=true
+server: md5, not sent: true
+server: SSLRequest, answered N
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server asks for the password in clear text on a connection without TLS, where it could be read on the way, so it is not sent; use TLS (sslmode=require or stricter), have the server use SCRAM (password_encryption = scram-sha-256), or set password_without_tls=true
+server: cleartext, not sent: true
+server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
+server: SCRAM-SHA-256, n,,n=,r=...
+server: proof right: true
+cannot sign in to PostgreSQL at 127.0.0.1:PORT as "ana": the server ended the SCRAM login without proving that it knows the password
+server: scram, no proof: true
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
 server: hangs up
 server: startup 3.0 user ana database shop application_name t client_encoding UTF8 DateStyle ISO, MDY 
