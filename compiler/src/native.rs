@@ -779,10 +779,14 @@ fn cached(key: &str) -> Option<String> {
 
 /// What the native code of a build is made of, for the key of the executable in the build
 /// cache: each source's key and the state of the headers its object included. An object
-/// that is not built yet counts as such, so the key changes once it is.
+/// that is not built yet counts as such, so the key changes once it is. Library files named
+/// in `libraries` count by their size and modification time, so a rebuilt one is linked again.
 pub fn fingerprint(natives: &[Native], opts: &BuildOptions) -> Result<String, String> {
     let (jobs, link) = plan(natives, opts)?;
-    let mut parts = vec!["uni-native-fingerprint-1".to_string(), link.join(" ")];
+    let mut parts = vec!["uni-native-fingerprint-2".to_string(), link.join(" ")];
+    for l in link.iter().filter(|l| l.contains('/') && !l.starts_with('-')) {
+        parts.push(cache::identity(Path::new(l)));
+    }
     for j in &jobs {
         parts.push(j.key.clone());
         parts.push(cached(&j.key).unwrap_or_else(|| "new".into()));

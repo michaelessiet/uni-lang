@@ -166,6 +166,44 @@ fn native_objects_are_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// §12.1/native-cache: a library file named in `libraries` and the environment variables the C
+// compiler reads are part of the key: a rebuilt library is linked again, and a header found
+// through another `CPATH` compiles the source again.
+#[test]
+fn native_cache_sees_libraries_and_environment() {
+    if !on_path("ar") || !on_path("cc") {
+        eprintln!("skipped: needs ar and cc");
+        return;
+    }
+    let dir = scratch("libfile");
+    let cache = dir.join("cache");
+    write(&dir, "uni.toml", "[package]\nname = \"stale\"\n\n[native]\nsources = [\"c/glue.c\"]\nlibraries = [\"vendor/libanswer.a\"]\n");
+    write(&dir, "c/glue.c", "#include \"level.h\"\nlong answer(void);\nlong glue(void) { return answer() * 10 + LEVEL; }\n");
+    write(&dir, "main.uni", "extern fn glue(): i64\n\nfn main() {\n    unsafe {\n        print(glue())\n    }\n}\n");
+    write(&dir, "inc1/level.h", "#define LEVEL 1\n");
+    write(&dir, "inc2/level.h", "#define LEVEL 2\n");
+    let library = |n: i64| {
+        write(&dir, "vendor/a.c", &format!("long answer(void) {{ return {}; }}\n", n));
+        let _ = std::fs::remove_file(dir.join("vendor/libanswer.a"));
+        assert!(Command::new("cc").args(["-c", "a.c", "-o", "a.o"]).current_dir(dir.join("vendor")).status().unwrap().success());
+        assert!(Command::new("ar").args(["rcs", "libanswer.a", "a.o"]).current_dir(dir.join("vendor")).status().unwrap().success());
+    };
+    let run = |cpath: &Path| {
+        let out = uni_with(&dir, &["run", "main.uni"], Some(&cache), &[("CPATH", cpath.to_str().unwrap())]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    library(1);
+    assert_eq!(run(&dir.join("inc1")), "11\n");
+    assert_eq!(run(&dir.join("inc1")), "11\n");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    library(2);
+    assert_eq!(run(&dir.join("inc1")), "21\n", "the rebuilt library was not linked");
+    assert_eq!(run(&dir.join("inc2")), "22\n", "the header found through CPATH was not read");
+    assert_eq!(run(&dir.join("inc1")), "21\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // §12.1/native-keys §12.1/native-target §12.1/native-compile: what is wrong is said before or
 // while compiling, naming the file.
 #[test]

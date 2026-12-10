@@ -2,9 +2,10 @@
 //! program that has not changed is not compiled again.
 //!
 //! The key covers every source file of the program (the standard library's included), their
-//! paths, the build options, the C compiler and its flags, and this `uni` executable. Entries
-//! live under `$UNI_CACHE_DIR`, or `$UNI_HOME/cache/build` (`~/.uni` by default); the oldest
-//! are removed when there are too many. `UNI_NO_CACHE=1` turns the cache off.
+//! paths, the build options, the C compiler, its flags and the environment variables it reads,
+//! and this `uni` executable. Entries live under `$UNI_CACHE_DIR`, or `$UNI_HOME/cache/build`
+//! (`~/.uni` by default); the oldest are removed when there are too many. `UNI_NO_CACHE=1`
+//! turns the cache off.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -47,9 +48,38 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-/// Which build of a command `name` is: its path, size and modification time.
+/// The environment variables that C compilers and linkers read, which change what they make
+/// from the same command: where headers and libraries are found, the SDK and the oldest
+/// system version on Apple's systems, and options clang takes from the environment.
+const COMPILER_ENV: &[&str] = &[
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "OBJC_INCLUDE_PATH",
+    "OBJCPLUS_INCLUDE_PATH",
+    "LIBRARY_PATH",
+    "COMPILER_PATH",
+    "GCC_EXEC_PREFIX",
+    "LD_RUN_PATH",
+    "SDKROOT",
+    "DEVELOPER_DIR",
+    "MACOSX_DEPLOYMENT_TARGET",
+    "IPHONEOS_DEPLOYMENT_TARGET",
+    "CCC_OVERRIDE_OPTIONS",
+    "SOURCE_DATE_EPOCH",
+    "ZERO_AR_DATE",
+];
+
+/// Which build of a command `name` is: its path, size and modification time, with the
+/// environment variables a compiler reads (`COMPILER_ENV`) that are set.
 pub fn tool_identity(name: &str) -> String {
-    find_in_path(name).map(|p| identity(&p)).unwrap_or_else(|| name.to_string())
+    let mut id = find_in_path(name).map(|p| identity(&p)).unwrap_or_else(|| name.to_string());
+    for var in COMPILER_ENV {
+        if let Some(v) = std::env::var_os(var) {
+            id.push_str(&format!("\u{1}{}={}", var, v.to_string_lossy()));
+        }
+    }
+    id
 }
 
 /// A hash of several texts, kept apart from each other.

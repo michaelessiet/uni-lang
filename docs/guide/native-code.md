@@ -101,7 +101,10 @@ use it. A static build with `musl-gcc` cannot compile C++ (it has no C++ compile
 zig.
 
 Objects are kept in the build cache by compiler, flags, path and text, and with each the list of
-headers it included, so an edit compiles only the sources it touched, in parallel.
+headers it included, so an edit compiles only the sources it touched, in parallel. A library
+file named in `libraries` that changed is linked again, and so is everything when an
+environment variable the compiler reads (`CPATH`, `LIBRARY_PATH`, `SDKROOT`,
+`MACOSX_DEPLOYMENT_TARGET`, ...) changed.
 `UNI_BUILD_LOG=1` says what each build compiled and what it reused:
 
 ```
