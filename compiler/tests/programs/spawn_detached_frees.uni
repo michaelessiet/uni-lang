@@ -1,0 +1,35 @@
+// A finished job's closure, and what it captured, are freed on the worker that ran it, even
+// when `main` is synchronous and no event loop takes the job back. A blocking server that
+// spawned and detached a job per request used to keep every job and its captures for ever.
+import time
+
+struct Payload {
+    id: i64
+    dropped: Atomic<i64>
+
+    fn drop(mut self) {
+        self.dropped.fetch_add(1)
+    }
+}
+
+fn main() {
+    const done = Atomic.new(0)
+    const dropped = Atomic.new(0)
+    for i in 0..2000 {
+        const p = Payload { id: i, dropped: dropped }
+        const d = done
+        spawn(() => {
+            if p.id >= 0 { d.fetch_add(1) }
+        }).detach()
+    }
+    // Keeps a handle until the job ends: its closure is freed then, and its result with the handle.
+    const kept = spawn(() => Payload { id: -1, dropped: dropped })
+    const r = kept.wait()
+    var waited = 0
+    while dropped.load() < 2000 && waited < 10000 {
+        time.sleep_blocking(5)
+        waited += 5
+    }
+    print("jobs finished: {done.load()}, captures freed: {dropped.load()}")
+    print("result kept: {r.id}")
+}

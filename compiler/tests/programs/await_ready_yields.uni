@@ -1,0 +1,33 @@
+// An `await` that finds its value ready still lets the other tasks run now and then. A task
+// reading a channel that a thread kept full used to run alone, and a timer every 10 ms never
+// fired while it did.
+import time
+
+async fn heartbeat(beats: Atomic<i64>) {
+    while true {
+        await time.sleep(10)
+        beats.fetch_add(1)
+    }
+}
+
+async fn main() {
+    const ch = Channel<i64>.new()
+    const beats = Atomic.new(0)
+    const stop = Atomic.new(false)
+    const hb = heartbeat(beats)
+    const feeder = spawn(() => {
+        var i = 0
+        while !stop.load() {
+            ch.send(i)
+            i += 1
+        }
+        ch.close()
+    })
+    const t0 = time.now_ms()
+    while const v = await ch.receive() {
+        if beats.load() >= 5 || time.now_ms() - t0 > 20000 { stop.store(true) }
+    }
+    print("the heartbeat ran while the channel stayed full: {beats.load() >= 5}")
+    hb.cancel()
+    await feeder
+}

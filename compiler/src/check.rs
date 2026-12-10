@@ -213,6 +213,9 @@ struct Ctx {
     drop_parts: Vec<(usize, Ty)>,
     is_async: bool,
     blocking: Blocking,
+    /// Inside a closure given to `spawn`, or a closure written in one: code that runs on a
+    /// worker thread, where no async task, timer or wait on a socket may start (E0704).
+    on_worker: bool,
     /// Inside an `unsafe` block or an `unsafe fn`.
     unsafe_ok: bool,
     /// For the editor index: the body this context checks, and the locals whose types were
@@ -289,6 +292,7 @@ impl Ctx {
             drop_parts: vec![],
             is_async: false,
             blocking: Blocking::Allowed,
+            on_worker: false,
             unsafe_ok: false,
             scope: Span::default(),
             inferred: vec![],
@@ -9548,6 +9552,7 @@ impl<'a> Checker<'a> {
         let borrowed = std::mem::take(&mut self.borrow_closure) || trailing;
         let for_spawn = std::mem::take(&mut self.spawn_closure);
         let blocking = if for_spawn { Blocking::Allowed } else { self.cur.blocking };
+        let on_worker = for_spawn || self.cur.on_worker;
         // Where an optional function is expected (`on_submit: fn(mut S)? = None`), the closure
         // is the function inside it, and becomes `Some` where it is given.
         let exp = match exp {
@@ -9630,6 +9635,7 @@ impl<'a> Checker<'a> {
             infer_ret: infer,
             tparams: tparams.clone(),
             blocking,
+            on_worker,
             unsafe_ok: self.cur.unsafe_ok,
             ..Ctx::global()
         };
@@ -9934,7 +9940,20 @@ impl<'a> Checker<'a> {
         }
         if self.fns[f].is_async {
             // A closure may start a task and give it back, as a handler with state does:
-            // `(req) => serve(req, app)`.
+            // `(req) => serve(req, app)`; but not one that runs on a worker thread.
+            if self.cur.on_worker && !self.cur.is_async {
+                if self.bad_await {
+                    return ir::Expr::poison(span);
+                }
+                let fname = self.fns[f].name.clone();
+                let what = format!("`{}` is async", fname);
+                let label = match self.blocking_twin(f) {
+                    Some(twin) => format!("call `{}`, which waits on the worker thread, or start the task outside `spawn`", twin),
+                    None => "start the task outside `spawn`, in async code".to_string(),
+                };
+                self.worker_task_error(&what, span, label);
+                return ir::Expr::poison(span);
+            }
             if !self.cur.is_async && self.cur.fn_name != "closure" {
                 if self.bad_await {
                     return ir::Expr::poison(span);
@@ -9969,6 +9988,13 @@ impl<'a> Checker<'a> {
         }?;
         let callable = self.fns[f].owner.is_none() || self.fns[twin].public || self.module_at(self.fns[twin].span) == self.cur_module;
         (self.fns[twin].blocking && callable).then_some(name)
+    }
+
+    /// E0704 for a task started in a closure given to `spawn`: async tasks, timers and waits on
+    /// sockets belong to the event loop's thread, and a worker thread starting one would
+    /// change the loop's lists while it runs.
+    fn worker_task_error(&mut self, what: &str, span: Span, label: String) {
+        self.err(Diagnostic::new("E0704", format!("{}, so it cannot be called in a closure given to `spawn`, which runs on a worker thread", what), span, label));
     }
 
     /// A call to something that may wait on I/O.
@@ -10534,7 +10560,9 @@ impl<'a> Checker<'a> {
                 self.check_mutable(&recv, base.span, Some(&format!("`{}` modifies it here", mname)));
             }
         }
-        if is_async && !self.cur.is_async && self.cur.fn_name != "closure" && !self.bad_await {
+        if is_async && !self.cur.is_async && self.cur.on_worker && !self.bad_await {
+            self.worker_task_error(&format!("`{}` is async", mname), span, "start the task outside `spawn`, in async code".to_string());
+        } else if is_async && !self.cur.is_async && self.cur.fn_name != "closure" && !self.bad_await {
             self.err(Diagnostic::new("E0704", format!("`{}` is async, so it can only be called from an async function", mname), span, "make the calling function `async fn` and `await` the result"));
         }
         // The task of an async method keeps a copy of its receiver. Through `any I` the method
@@ -11114,7 +11142,15 @@ impl<'a> Checker<'a> {
                 self.arity_error(&format!("`time.{}`", name.name), n, args.len(), span);
                 return ir::Expr::poison(span);
             }
-            // A closure may give back the task, as it may an async function's.
+            // A closure may give back the task, as it may an async function's; but not one
+            // that runs on a worker thread.
+            if b == Builtin::Sleep && !self.cur.is_async && self.cur.on_worker {
+                if self.bad_await {
+                    return ir::Expr::poison(span);
+                }
+                self.worker_task_error("`time.sleep` returns a task", span, "use `time.sleep_blocking`, which waits on the worker thread".to_string());
+                return ir::Expr::poison(span);
+            }
             if b == Builtin::Sleep && !self.cur.is_async && self.cur.fn_name != "closure" {
                 if self.bad_await {
                     return ir::Expr::poison(span);

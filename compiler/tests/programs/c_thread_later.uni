@@ -1,0 +1,22 @@
+// §14 suggests a `Channel` to bring what a C thread sees to async code. When the only task
+// waits for such a value, and no timer, socket or job is pending, the loop waits for it: it used
+// to stop the program with "every task is waiting and nothing can wake them".
+import c "c_thread_later.h"
+
+struct Shared {
+    lines: Channel<String>
+}
+
+fn on_event(data: *void, tick: i32) {
+    unsafe {
+        const s = data as *Shared
+        s.lines.send("event {tick}")
+    }
+}
+
+async fn main() {
+    const state = Shared { lines: Channel<String>.new() }
+    unsafe { c.call_later(on_event, &state) }
+    const line = await state.lines.receive()
+    print(line ?? "closed")
+}

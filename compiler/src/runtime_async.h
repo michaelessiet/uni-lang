@@ -36,6 +36,8 @@ struct uni_task {
     bool done, cancelled, result_taken, queued;
     bool wake;                     /* finished by another task or thread, not a worker job */
     bool job_done;                 /* worker jobs: the closure has returned (under `uni_mu`) */
+    bool in_done;                  /* worker jobs: in `uni_done_head`'s list (under `uni_mu`) */
+    bool give_back;                /* channel receives: a value nobody takes goes back */
     bool detached;                 /* runs on with no handle; its result is dropped */
     bool running;                  /* async functions: its poll function is on the stack */
     bool awaited;                  /* an `await` of it went on after it finished */
@@ -45,7 +47,7 @@ struct uni_task {
 UNI_GLOBAL uni_task *uni_ready_head, *uni_ready_tail;
 UNI_GLOBAL uni_task **uni_timers;
 UNI_GLOBAL int64_t uni_timer_count, uni_timer_cap, uni_timer_seq;
-UNI_GLOBAL int64_t uni_jobs_pending;
+UNI_GLOBAL int64_t uni_jobs_pending;  /* atomic: worker jobs not yet finished and freed */
 UNI_GLOBAL int64_t uni_wakes_pending; /* atomic: finished receives not yet taken by the loop */
 UNI_GLOBAL int64_t uni_tasks_live;    /* atomic: tasks allocated and not yet freed */
 /* Detached tasks that have not finished, so that they are cancelled when `main` ends. */
@@ -78,6 +80,24 @@ static int64_t uni_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* The time `ms` milliseconds after `now`, on the monotonic clock: a wait of `i64.max` is a wait
+ * with no end, not one that wraps around into the past. */
+static int64_t uni_deadline_after(int64_t now, int64_t ms) {
+    if (ms <= 0) return now;
+    return ms > INT64_MAX - now ? INT64_MAX : now + ms;
+}
+
+/* Async tasks, timers and waits on sockets belong to the event loop, which runs on the thread
+ * that started the program. Code on a worker thread, or on a thread C started, that tried to
+ * start one would change the loop's lists while it runs: it stops instead. */
+static void uni_loop_only(const char *what) {
+    if (__builtin_expect(uni_is_main, 1)) return;
+    fflush(stdout);
+    fprintf(stderr, "panic: %s can only start on the event loop's thread, not on a worker thread or a thread C started: "
+                    "wait with the `_blocking` functions there, or send the work to async code through a `Channel`\n", what);
+    exit(101);
+}
+
 static void uni_sleep_blocking(int64_t ms) {
     if (ms <= 0) return;
 #ifdef UNI_DEV
@@ -91,8 +111,13 @@ static void uni_sleep_blocking(int64_t ms) {
     }
     return;
 #endif
-    struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
-    while (nanosleep(&ts, &ts) != 0) {}
+    /* In pieces of at most a day, which any `time_t` holds. */
+    while (ms > 0) {
+        int64_t part = ms > 86400000 ? 86400000 : ms;
+        struct timespec ts = {(time_t)(part / 1000), (long)(part % 1000) * 1000000};
+        while (nanosleep(&ts, &ts) != 0) {}
+        ms -= part;
+    }
 }
 
 static void uni_ready(uni_task *t) {
@@ -113,13 +138,15 @@ static uni_task *uni_pop_ready(void) {
     return t;
 }
 
+static void uni_task_free(uni_task *t) {
+    if (t->on_release) t->on_release(t);
+    __atomic_sub_fetch(&uni_tasks_live, 1, __ATOMIC_RELAXED);
+    free(t);
+}
+
 /* Atomic, because `wait()` on a worker thread may drop a handle while the loop drops its own. */
 static void uni_task_release(uni_task *t) {
-    if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) {
-        if (t->on_release) t->on_release(t);
-        __atomic_sub_fetch(&uni_tasks_live, 1, __ATOMIC_RELAXED);
-        free(t);
-    }
+    if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0) uni_task_free(t);
 }
 
 static void uni_detached_remove(uni_task *t) {
@@ -153,8 +180,9 @@ static void uni_task_finish(uni_task *t) {
     t->done = true;
     bool listed = t->detached && t->poll;
     if (listed) uni_detached_remove(t);
-    /* Nobody takes the result of a detached task, or of a cancelled one that returned. */
-    if (((t->detached && !t->cancelled) || (t->poll && t->cancelled)) && !t->result_taken && t->drop_result) {
+    /* Nobody takes the result of a detached task, or of a cancelled one that returned. A worker
+     * job's result goes with its last reference instead (`uni_job_release`). */
+    if (!t->run_job && ((t->detached && !t->cancelled) || (t->poll && t->cancelled)) && !t->result_taken && t->drop_result) {
         t->result_taken = true;
         t->drop_result(t->result);
     }
@@ -167,6 +195,7 @@ static void uni_task_finish(uni_task *t) {
 
 /* A new task. An async function's frame starts in the ready queue. */
 static uni_task *uni_task_new(size_t size, int (*poll)(uni_task *)) {
+    if (poll) uni_loop_only("an async function's task");
     uni_task *t = (uni_task *)uni_alloc_zeroed(1, size);
     __atomic_add_fetch(&uni_tasks_live, 1, __ATOMIC_RELAXED);
     t->poll = poll;
@@ -175,20 +204,44 @@ static uni_task *uni_task_new(size_t size, int (*poll)(uni_task *)) {
     return t;
 }
 
-/* `await`: 1 if `t` has finished; otherwise `me` is woken when it does. */
+/* An `await` or `select` that finds its task finished goes on without letting the loop run.
+ * Every `UNI_YIELD_EVERY` such results in a row it yields once instead, and the loop looks at
+ * its timers, sockets and other threads before it runs the next task, so that a connection
+ * whose reads always find data, or a channel a thread fills faster than it is emptied, cannot
+ * starve every other task, timer and time limit. Only the loop's thread counts. */
+#define UNI_YIELD_EVERY 128
+UNI_GLOBAL int uni_streak;
+UNI_GLOBAL bool uni_look_now;
+
+static bool uni_yield_due(void) {
+    if (++uni_streak < UNI_YIELD_EVERY) return false;
+    uni_streak = 0;
+    uni_look_now = true;
+    return true;
+}
+
+/* `await`: 1 if `t` has finished; otherwise `me` is woken when it does (or, yielding, runs
+ * again after the loop has looked around, and then finds `t` finished). */
 static int uni_task_await(uni_task *t, uni_task *me) {
     if (t->done) {
+        if (__builtin_expect(uni_yield_due(), 0)) {
+            uni_ready(me);
+            return 0;
+        }
         t->awaited = true;
         return 1;
     }
+    uni_streak = 0;
     t->waiter = me;
     return 0;
 }
 
 /* A cancelled task at an `await`: whether it stops there. It goes on once, to take the value of
- * a task that had already finished, so that value is never lost; it stops at the next one. */
+ * a task that had already finished, so that value is never lost; it stops at the next one. A
+ * channel receive's value is not taken: the task stops, and the value goes back to the channel
+ * (`give_back`), where the next receive gets it. */
 static bool uni_task_stops(uni_task *t, uni_task *aw) {
-    if (aw->done && !t->cancel_seen) {
+    if (aw->done && !aw->give_back && !t->cancel_seen) {
         t->cancel_seen = true;
         return false;
     }
@@ -226,11 +279,18 @@ static void uni_task_cancel(uni_task *t) {
     }
 }
 
-/* Dropping a handle cancels a task that has not finished. */
+static void uni_job_release(uni_task *t);
+
+/* Dropping a handle cancels a task that has not finished. A worker job cannot be interrupted:
+ * its handle only goes, and its result with it. */
 static void uni_task_drop(uni_task **p) {
     uni_task *t = *p;
     if (!t) return;
     *p = NULL;
+    if (t->run_job) {
+        uni_job_release(t);
+        return;
+    }
     t->waiter = NULL;
     if (!t->done) uni_task_cancel(t);
     else if (!t->result_taken && t->drop_result) t->drop_result(t->result);
@@ -309,7 +369,8 @@ static void uni_timer_cancel(uni_task *t) {
 /* Puts a task among the timers, due in `ms` milliseconds; `on_timer` runs then (NULL: it
  * finishes). Only the event loop's thread uses the timers. */
 static void uni_timer_add(uni_task *t, int64_t ms, void (*on_timer)(uni_task *)) {
-    t->deadline = uni_now_ms() + (ms > 0 ? ms : 0);
+    uni_loop_only("a timer");
+    t->deadline = uni_deadline_after(uni_now_ms(), ms);
     t->seq = uni_timer_seq++;
     t->on_timer = on_timer;
     uni_timer_push(t);
@@ -329,6 +390,22 @@ UNI_GLOBAL _Thread_local bool uni_is_worker;
 /* The thread running the event loop, while it runs it. */
 UNI_GLOBAL _Thread_local bool uni_is_loop;
 
+/* A finished job whose handle is gone, which the loop will not see: its result goes with it. */
+static void uni_job_free(uni_task *j) {
+    __atomic_sub_fetch(&uni_jobs_pending, 1, __ATOMIC_ACQ_REL);
+    uni_task_release(j);
+    /* The loop may be waiting only for this job; it looks again. */
+    uni_wake_loop();
+}
+
+/* The last reference to a worker job drops a result nobody took, on whichever thread that is. */
+static void uni_job_on_release(uni_task *j) {
+    if (j->job_done && !j->result_taken && j->drop_result) {
+        j->result_taken = true;
+        j->drop_result(j->result);
+    }
+}
+
 static void *uni_worker_main(void *arg) {
     (void)arg;
     uni_is_worker = true;
@@ -340,21 +417,50 @@ static void *uni_worker_main(void *arg) {
         if (!uni_jobs_head) uni_jobs_tail = NULL;
         pthread_mutex_unlock(&uni_mu);
         j->run_job(j);
+        /* The closure, and what it captured, are freed as soon as it returns, here: a program
+         * whose `main` runs no event loop would otherwise keep them. */
+        if (j->drop_job) j->drop_job(j);
         pthread_mutex_lock(&uni_mu);
         j->job_done = true;
-        j->next = uni_done_head;
-        uni_done_head = j;
+        /* With its handle gone (detached or dropped), nobody looks at it again: it is freed
+         * here. Otherwise the loop, or `wait()`, takes it from the done list. */
+        bool orphan = __atomic_load_n(&j->refs, __ATOMIC_ACQUIRE) == 1;
+        if (!orphan) {
+            j->next = uni_done_head;
+            __atomic_store_n(&uni_done_head, j, __ATOMIC_RELEASE);
+            j->in_done = true;
+        }
         pthread_cond_broadcast(&uni_done_cv);
-        uni_wake_loop();
+        pthread_mutex_unlock(&uni_mu);
+        if (orphan) uni_job_free(j);
+        else uni_wake_loop();
+        pthread_mutex_lock(&uni_mu);
     }
     return NULL;
 }
 
+/* The stack each thread the runtime starts gets: the main thread's usual 8 MiB, since code that
+ * runs on the main thread may run in `spawn` too. Left to the system, a thread's stack is
+ * 512 KiB on macOS and 128 KiB with musl (`--static`). Memory is only reserved, not used,
+ * until the stack grows into it. */
+#define UNI_THREAD_STACK ((size_t)8 << 20)
+
+/* Starts a detached thread with a stack of `stack` bytes (or the system's size, where that
+ * cannot be set); whether it started. */
+static bool uni_thread_start(void *(*fn)(void *), void *arg, size_t stack) {
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, stack);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_t th;
+    int r = pthread_create(&th, &a, fn, arg);
+    pthread_attr_destroy(&a);
+    return r == 0;
+}
+
 /* One more worker thread; under `uni_mu`. */
 static bool uni_worker_start(void) {
-    pthread_t th;
-    if (pthread_create(&th, NULL, uni_worker_main, NULL) != 0) return false;
-    pthread_detach(th);
+    if (!uni_thread_start(uni_worker_main, NULL, UNI_THREAD_STACK)) return false;
     uni_workers++;
     return true;
 }
@@ -377,8 +483,12 @@ static void uni_worker_wait_end(void) {
     pthread_mutex_unlock(&uni_mu);
 }
 
-/* `spawn`: queues a job for the worker pool, which starts on first use with one thread per core. */
+/* `spawn`: queues a job for the worker pool, which starts on first use with one thread per core.
+ * The pool runs only what `spawn` gives it: name lookups and waits for child processes, which
+ * may block for long, have threads of their own (`runtime_std.h`), so they never hold up a
+ * spawned closure, nor it them. */
 static void uni_job_submit(uni_task *j) {
+    j->on_release = uni_job_on_release;
     pthread_mutex_lock(&uni_mu);
     if (uni_workers == 0) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
@@ -395,9 +505,37 @@ static void uni_job_submit(uni_task *j) {
     if (uni_jobs_tail) uni_jobs_tail->next = j;
     else uni_jobs_head = j;
     uni_jobs_tail = j;
-    uni_jobs_pending++;
+    __atomic_add_fetch(&uni_jobs_pending, 1, __ATOMIC_ACQ_REL);
     pthread_cond_signal(&uni_work_cv);
     pthread_mutex_unlock(&uni_mu);
+}
+
+/* A worker job's handle goes, on any thread: detached, dropped, or given up after `wait()`. A
+ * job that has finished and waits in the done list is then taken out and freed here, since
+ * nothing else would look at it in a program whose `main` runs no event loop; one still running
+ * is freed by its worker, and one the loop has taken, by the loop. The count changes under
+ * `uni_mu`, which the worker holds when it looks at it. */
+static void uni_job_release(uni_task *t) {
+    if (uni_is_main) t->waiter = NULL; /* only the loop's tasks await, on this thread */
+    pthread_mutex_lock(&uni_mu);
+    bool mine = t->in_done;
+    if (mine) {
+        if (uni_done_head == t) {
+            __atomic_store_n(&uni_done_head, t->next, __ATOMIC_RELEASE);
+        } else {
+            for (uni_task *x = uni_done_head; x->next; x = x->next) {
+                if (x->next == t) {
+                    x->next = t->next;
+                    break;
+                }
+            }
+        }
+        t->in_done = false;
+    }
+    bool last = __atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) == 0;
+    pthread_mutex_unlock(&uni_mu);
+    if (mine) uni_job_free(t);
+    else if (last) uni_task_free(t);
 }
 
 /* Receives finished on the loop's own thread, in order: taken with the others below, so a task
@@ -424,21 +562,34 @@ static void uni_take_completions(void) {
     }
     pthread_mutex_lock(&uni_mu);
     uni_task *d = uni_done_head;
-    uni_done_head = NULL;
+    __atomic_store_n(&uni_done_head, NULL, __ATOMIC_RELEASE);
+    for (uni_task *x = d; x; x = x->next) x->in_done = false;
     pthread_mutex_unlock(&uni_mu);
     while (d) {
         uni_task *next = d->next;
-        if (d->wake) __atomic_sub_fetch(&uni_wakes_pending, 1, __ATOMIC_RELAXED);
-        else uni_jobs_pending--;
-        if (d->cancelled && d->drop_result) d->drop_result(d->result);
-        if (d->drop_job) d->drop_job(d);
+        if (d->wake) {
+            __atomic_sub_fetch(&uni_wakes_pending, 1, __ATOMIC_RELAXED);
+            if (d->cancelled && d->drop_result) d->drop_result(d->result);
+        } else {
+            __atomic_sub_fetch(&uni_jobs_pending, 1, __ATOMIC_ACQ_REL);
+        }
         uni_task_finish(d);
         d = next;
     }
 }
 
+/* Whether a finished job or receive waits for the loop to take it: the done list is written
+ * under `uni_mu`, and read here without it. */
+static bool uni_completions_due(void) {
+    return uni_local_head || __atomic_load_n(&uni_done_head, __ATOMIC_ACQUIRE);
+}
+
 /* `task.detach()`: the task runs to the end with nobody waiting for it. */
 static void uni_task_detach(uni_task *t) {
+    if (t->run_job) {
+        uni_job_release(t);
+        return;
+    }
     t->waiter = NULL;
     if (t->done) {
         if (!t->result_taken && t->drop_result) {
@@ -450,6 +601,7 @@ static void uni_task_detach(uni_task *t) {
     }
     t->detached = true;
     if (!t->poll) {
+        /* A timer, a receive or a wait on a socket: its result is dropped when it finishes. */
         uni_task_release(t);
         return;
     }
@@ -510,15 +662,13 @@ static void uni_task_wait(uni_task *t, int line, int col) {
 
 static void uni_task_wait_done(uni_task *t) {
     t->result_taken = true;
-    uni_task_release(t);
-    /* On the main thread, nothing else frees finished jobs when no event loop runs. Only that
-     * thread takes them: a worker, or a thread C started, leaves them to it. */
-    if (uni_is_main) uni_take_completions();
+    if (t->run_job) uni_job_release(t);
+    else uni_task_release(t);
 }
 
+/* A job's `done` belongs to the loop's thread; any thread may ask whether its closure returned. */
 static bool uni_task_is_done(uni_task *t) {
-    if (t->done) return true;
-    if (!t->run_job) return false;
+    if (!t->run_job) return t->done;
     pthread_mutex_lock(&uni_mu);
     bool d = t->job_done;
     pthread_mutex_unlock(&uni_mu);
@@ -831,7 +981,7 @@ static void uni_stats_write(int64_t now) {
     if (!f) return;
     fprintf(f, "tasks=%lld timers=%lld io=%lld io_deadlines=%lld ready=%lld jobs=%lld wakes=%lld detached=%lld\n",
             (long long)__atomic_load_n(&uni_tasks_live, __ATOMIC_RELAXED), (long long)uni_timer_count, (long long)uni_io_count,
-            (long long)uni_io_dl_count, (long long)ready, (long long)uni_jobs_pending,
+            (long long)uni_io_dl_count, (long long)ready, (long long)__atomic_load_n(&uni_jobs_pending, __ATOMIC_RELAXED),
             (long long)__atomic_load_n(&uni_wakes_pending, __ATOMIC_RELAXED), (long long)uni_detached_count);
     fclose(f);
     rename(tmp, uni_stats_path);
@@ -845,7 +995,7 @@ static void uni_stats_write(int64_t now) {
  * or output, for a worker thread, or to be run. `main` can be started again in new code
  * only when there are none, since each holds values laid out by the old code. */
 UNI_UNUSED static int64_t uni_dev_tasks_alive(void) {
-    int64_t n = uni_timer_count + uni_io_count + uni_jobs_pending + __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE);
+    int64_t n = uni_timer_count + uni_io_count + __atomic_load_n(&uni_jobs_pending, __ATOMIC_ACQUIRE) + __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE);
     for (uni_task *t = uni_ready_head; t; t = t->next) n++;
     return n;
 }
@@ -905,42 +1055,46 @@ static void uni_run_loop(uni_task *until, bool top) {
     uni_is_loop = true;
     int steps = 0;
     for (;;) {
-        uni_task *t = steps < 256 ? uni_pop_ready() : NULL;
+        uni_task *t = steps < 256 && !uni_look_now ? uni_pop_ready() : NULL;
         if (t) {
             steps++;
             if (!t->done && t->poll) uni_task_step(t);
             continue;
         }
         steps = 0;
+        uni_look_now = false;
+        uni_streak = 0;
+        /* Once `main` is done the detached tasks are cancelled, even while some are ready, and
+         * only cancelled tasks still run, to free what they hold. */
+        if (main_task->done) {
+            if (top && uni_cancel_detached()) continue;
+            if (!uni_ready_head) break;
+        }
         if (uni_ready_head) {
-            /* 256 tasks ran and more are ready: timers, other threads and sockets get a look
-             * without waiting, so tasks that keep waking each other cannot starve them. */
-            if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
+            /* 256 tasks ran and more are ready, or a task yielded: timers, other threads and
+             * sockets get a look without waiting, so tasks that keep waking each other, or
+             * keep finding what they await finished, cannot starve them. */
+            if (uni_completions_due()) uni_take_completions();
             int64_t now = uni_now_ms();
             while (uni_timer_count && uni_timers[0]->deadline <= now) uni_timer_fire(uni_timer_pop());
             if (uni_io_count) uni_io_wait(0);
             continue;
         }
-        /* Once `main` is done the detached tasks are cancelled, and only cancelled tasks still
-         * run, to free what they hold. */
-        if (main_task->done) {
-            if (top && uni_cancel_detached()) continue;
-            break;
-        }
-        if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
+        if (uni_completions_due()) uni_take_completions();
         int64_t now = uni_now_ms();
         if (uni_stats_path && now >= uni_stats_next) uni_stats_write(now);
         while (uni_timer_count && uni_timers[0]->deadline <= now) uni_timer_fire(uni_timer_pop());
         if (uni_ready_head || main_task->done) continue;
-        if (!uni_timer_count && !uni_jobs_pending && !uni_io_count && !__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) {
+        if (!uni_timer_count && !__atomic_load_n(&uni_jobs_pending, __ATOMIC_ACQUIRE) && !uni_io_count && !__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) {
+#ifndef UNI_C_CALLBACKS
             fflush(stdout);
             fputs("panic: every task is waiting and nothing can wake them\n", stderr);
             exit(101);
+#endif
+            /* C may call into the program on a thread of its own and send on a channel a task
+             * waits on (SPEC.md section 14): the loop waits for it. */
         }
-        pthread_mutex_lock(&uni_mu);
-        bool arrived = uni_done_head != NULL;
-        pthread_mutex_unlock(&uni_mu);
-        if (arrived) continue;
+        if (uni_completions_due()) continue;
         int timeout = -1;
         if (uni_timer_count) {
             int64_t wait = uni_timers[0]->deadline - uni_now_ms();
@@ -956,7 +1110,7 @@ static void uni_run_loop(uni_task *until, bool top) {
         uni_io_wait(timeout);
     }
     uni_is_loop = false;
-    if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
+    if (uni_completions_due()) uni_take_completions();
     if (!top) return;
     /* Timers nobody waits for any more. */
     while (uni_timer_count) uni_timer_fire(uni_timer_pop());
@@ -977,17 +1131,16 @@ UNI_UNUSED static int64_t uni_loop_turn(void) {
         if (!t) break;
         if (!t->done && t->poll) uni_task_step(t);
     }
-    if (uni_jobs_pending || __atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
+    uni_look_now = false;
+    uni_streak = 0;
+    if (uni_completions_due()) uni_take_completions();
     int64_t now = uni_now_ms();
     while (uni_timer_count && uni_timers[0]->deadline <= now) uni_timer_fire(uni_timer_pop());
     /* Drains the wake pipe too, so that the host's watch of it settles. */
     uni_io_wait(0);
     uni_is_loop = was;
     if (uni_ready_head) return 0;
-    pthread_mutex_lock(&uni_mu);
-    bool arrived = uni_done_head != NULL;
-    pthread_mutex_unlock(&uni_mu);
-    if (arrived) return 0;
+    if (uni_completions_due()) return 0;
     int64_t next = -1;
     if (uni_timer_count) {
         int64_t wait = uni_timers[0]->deadline - uni_now_ms();

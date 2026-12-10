@@ -3238,9 +3238,15 @@ and cancels it, and dropping a task that was never awaited cancels it too. <!--�
 (a frame holding its locals, and a function that resumes it), and all of them
 run on one thread, taking turns at each `await` that has to wait. Tasks run in
 the order they become ready. Worker threads, one per core, start the first
-time `spawn` is called. The program ends when `main` finishes; tasks still
-waiting then are cancelled. If every task is waiting and nothing can wake them,
-the program stops with a panic. <!--§21/scheduler-->
+time `spawn` is called. An `await` whose task has already finished goes on
+without waiting; after 128 of those in a row the task lets the loop look at its
+timers, sockets and other threads first, so that a connection whose data is
+always there, or a channel a thread fills faster than it is emptied, cannot
+starve the other tasks. The program ends when `main` finishes; tasks still
+waiting then are cancelled, even ones that are ready to run. If every task is
+waiting and nothing can wake them, the program stops with a panic; a program
+whose functions C may call (section 14) is not stopped, since C's thread may
+still send on a channel a task waits on. <!--§21/scheduler-->
 
 **Cancellation.** A cancelled async task stops at the `await` where it is
 waiting (or before it starts). The task it was waiting for is cancelled
@@ -3330,7 +3336,12 @@ values without views, and `shared` (never `shared mut` or `weak`) handles
 (E0706). The counts of a `shared T` change with atomic instructions only when
 handles of `T` are captured by or returned from a spawned closure, or held in a
 `Mutex` or `Channel`; every other `shared T` keeps plain counts. Data that
-several threads change goes in a `Mutex<T>` or travels through a `Channel<T>`. <!--§21/threads-->
+several threads change goes in a `Mutex<T>` or travels through a `Channel<T>`.
+A spawned closure runs on a worker thread, where no async task, timer or wait
+on a socket may start, since those belong to the event loop's thread: calling
+an `async fn` or `time.sleep` in it is E0704, and starting one any other way
+(through a function that returns such a task) stops the program with a panic.
+Each worker thread has a stack of 8 MiB, as the main thread usually does. <!--§21/threads-->
 
 **Mutexes.** `Mutex.new(value)` moves a value into a `Mutex<T>`, a handle with
 an atomic count: like a `shared` handle it is copied, not moved, and every
@@ -3349,7 +3360,8 @@ releases on its own: `items.iter().map((x) => x * rate.lock()).sum()`.
 Two different mutexes may be locked in one statement, in the order it reaches
 them; as in C, threads that lock the same two in opposite orders can wait for
 each other forever. Locking a mutex the same thread already holds through
-another handle to it is a panic instead of a hang. <!--§21/mutex-->
+another handle to it is a panic instead of a hang. A thread may hold any number
+of locks at once. <!--§21/mutex-->
 
 **Channels.** `Channel<T>.new()` makes a queue that any number of tasks and
 threads send to and receive from, in order. Like a mutex it is a handle, and

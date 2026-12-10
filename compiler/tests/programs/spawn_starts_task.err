@@ -1,0 +1,1 @@
+panic: an async function's task can only start on the event loop's thread, not on a worker thread or a thread C started: wait with the `_blocking` functions there, or send the work to async code through a `Channel`

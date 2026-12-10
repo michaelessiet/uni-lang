@@ -1162,7 +1162,7 @@ static bool uni_sys_tcp_open(uni_str host, int64_t port, bool listen_, int64_t t
         return false;
     }
     /* One deadline for the lookup and every address tried, not one for each. */
-    int64_t deadline = timeout_ms > 0 ? uni_now_ms() + timeout_ms : 0;
+    int64_t deadline = timeout_ms > 0 ? uni_deadline_after(uni_now_ms(), timeout_ms) : 0;
     char *h = uni_cpath(host);
     char p[16];
     snprintf(p, sizeof p, "%lld", (long long)port);
