@@ -154,7 +154,9 @@ adb push app /data/local/tmp/ && adb shell /data/local/tmp/app
 ```
 
 A `--static` build runs on Linux too, natively for x86_64 and under `qemu-aarch64` for
-aarch64, which is how the tests run it. Apps, with a window, an icon and an APK, come next
+aarch64, which is how the tests run it. Give qemu a phone's processor, `qemu-aarch64 -cpu
+cortex-a76 ./app`: with its default, which has every newer instruction, Android's C library
+chooses ones qemu emulates slowly. Apps, with a window, an icon and an APK, come next
 (docs/proposals/platforms.md). Android does not let programs load its own OpenSSL and SQLite,
 so TLS (`net`, `http` over https) and `sqlite` do not work there yet; zlib does.
 

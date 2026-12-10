@@ -282,7 +282,7 @@ fn android_programs() {
     assert!(bytes.windows(21).any(|w| w == b"/system/bin/linker64\0"), "no Android loader named");
     let examples = ["01_hello", "09_collections", "14_closures", "21_async", "22_files"];
     let on_x86_linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
-    for (triple, runner) in [("x86_64-linux-android", if on_x86_linux { Some(vec![]) } else { None }), ("aarch64-linux-android29", if have("qemu-aarch64") { Some(vec!["qemu-aarch64"]) } else { None })] {
+    for (triple, runner) in [("x86_64-linux-android", if on_x86_linux { Some(vec![]) } else { None }), ("aarch64-linux-android29", if have("qemu-aarch64") { Some(vec!["qemu-aarch64", "-cpu", "cortex-a76"]) } else { None })] {
         let mut programs: Vec<(String, String, String)> = examples.iter().map(|n| (n.to_string(), root().join("examples").join(format!("{}.uni", n)).to_string_lossy().to_string(), std::fs::read_to_string(root().join("examples").join(format!("{}.out", n))).unwrap())).collect();
         programs.push(("spawn".into(), dir.join("spawn.uni").to_string_lossy().to_string(), "android\nOk(3)\nOk(\"from a child\\n\")\nErr(Error { message: \"cannot run \\\"no-such-program-here\\\": No such file or directory\" })\n".into()));
         for (name, src, want) in programs {
@@ -290,10 +290,12 @@ fn android_programs() {
             let out = uni_in(&dir, &["build", "--target", triple, "--static", &src, "-o", exe.to_str().unwrap()]);
             assert!(out.status.success(), "{} for {}: {}", name, triple, text(&out.stderr));
             let Some(runner) = &runner else { continue };
-            let mut cmd = match runner.first() {
-                Some(r) => {
+            // A phone's processor: with qemu's default, which has every newer instruction,
+            // bionic chooses string functions qemu emulates slowly.
+            let mut cmd = match runner.split_first() {
+                Some((r, args)) => {
                     let mut c = Command::new(r);
-                    c.arg(&exe);
+                    c.args(args).arg(&exe);
                     c
                 }
                 None => Command::new(&exe),
