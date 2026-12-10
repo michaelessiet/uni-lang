@@ -1,4 +1,5 @@
 import regex
+import time
 
 // Text with line breaks and tabs made visible.
 fn visible(text: str): String {
@@ -207,4 +208,27 @@ fn main(): Result<void> {
     long.push("c")
     const found = big.find(long)!
     print("{found.len()} groups, {found.end()} bytes, last group {found.group(101)!.len} bytes")
+
+    // Repetitions of a group that is written as nothing cost nothing to compile. Before, the
+    // copies were visited one by one: three levels took 13 s and four would take hours.
+    print("-- empty repetitions")
+    const started = time.now_ms()
+    show("(?:(?:(?:(?:)\{1000\})\{1000\})\{1000\})\{1000\}x", "axb")
+    show("(?:(?:(?:)\{999,1000\})\{1000\})\{99\}", "")
+    show("(?:a(?:)(?:)(?:)(?:))\{3\}", "aaaa")
+    show("(?:(?:(?:a)\{1000\})\{1000\})\{1000\}", "")
+    print("compiled in under 2 s: {time.now_ms() - started < 2000}")
+
+    // Text cut in the middle of a character: the cut bytes read as one character each, and a
+    // step never goes past the end. Before, `(?m)x$` and `\\b` panicked out of bounds.
+    print("-- cut characters")
+    const cut = "\u{1F600}\u{1F600}"[0..6]
+    for pattern in ["(?m)x$", "(?m)$", ".", "\\b", "x*"] {
+        const re = regex.compile(pattern)?
+        var spans = List<String>.new()
+        for hit in re.find_all(cut) {
+            spans.push("{hit.start()}..{hit.end()}")
+        }
+        print("{pattern:<8} {spans.join(" ")} | {re.split(cut).len} parts")
+    }
 }
