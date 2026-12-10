@@ -1184,6 +1184,35 @@ fn build_program(dir: &Path, name: &str, src: &str) -> PathBuf {
     exe
 }
 
+/// Standard output that cannot be written: into a pipe whose reader has gone, the program ends
+/// quietly, killed by SIGPIPE as other command-line tools are (`prog | head -1`); on a full
+/// disk it says so and exits with 1 rather than 0.
+#[cfg(unix)]
+#[test]
+fn standard_output_failures() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::ExitStatusExt;
+    let dir = std::env::temp_dir().join(format!("uni-stdout-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let many = build_program(&dir, "many", "fn main() {\n    for i in 0..1000000 {\n        print(\"line {i}\")\n    }\n}\n");
+    let mut child = Command::new(&many).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(first, "line 0\n");
+    assert_eq!(out.status.signal(), Some(13), "{:?}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+
+    #[cfg(target_os = "linux")]
+    {
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let out = Command::new(&many).stdout(full).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "error: cannot write to standard output: No space left on device\n");
+        assert_eq!(out.status.code(), Some(1));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `crypto.random_bytes` and `uuid.v4` in a program that has used up its file descriptors (a
 /// busy server): they once needed one for `/dev/urandom` and ended the program without it.
 #[cfg(unix)]

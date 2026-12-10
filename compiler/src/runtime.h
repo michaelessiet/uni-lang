@@ -29,6 +29,8 @@
 #include <stdarg.h>
 #include <time.h>
 #include <unistd.h>
+#include <errno.h>
+#include <signal.h>
 
 #define UNI_PI 3.14159265358979323846
 #define UNI_E 2.71828182845904523536
@@ -663,10 +665,37 @@ static inline uni_out uni_out_string(uni_String *s) {
     return (uni_out){NULL, s};
 }
 
+/* The first error writing standard output, other than `EPIPE`; reported as the program ends. */
+UNI_GLOBAL int uni_stdout_error;
+
+/* Output that could not be written. A reader that has gone (`EPIPE`, as when `prog | head` has
+ * read enough) ends the program at once and quietly with `SIGPIPE`, as it ends a C program: the
+ * signal is caught (`uni_init`) only so that a write to any other pipe fails with an error
+ * rather than ending the program. Any other failure of standard output, such as a full disk, is
+ * reported once, when the program ends, which then ends with status 1 (`uni_check_stdout`). */
+static UNI_COLD void uni_out_failed(FILE *f) {
+    int code = errno;
+    if (code == EPIPE) {
+        signal(SIGPIPE, SIG_DFL);
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGPIPE);
+        sigprocmask(SIG_UNBLOCK, &set, NULL);
+        raise(SIGPIPE);
+        _exit(128 + SIGPIPE);
+    }
+    int none = 0;
+    if (f == stdout) __atomic_compare_exchange_n(&uni_stdout_error, &none, code ? code : EIO, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+}
+
+static void uni_flush_stdout(void) {
+    if (fflush(stdout) != 0) uni_out_failed(stdout);
+}
+
 static inline void uni_write(uni_out *o, const void *p, int64_t n) {
     /* An empty `String` or view may have no buffer, which C does not allow passing even for 0 bytes. */
     if (o->file) {
-        if (n > 0) fwrite(p, 1, (size_t)n, o->file);
+        if (n > 0 && fwrite(p, 1, (size_t)n, o->file) != (size_t)n) uni_out_failed(o->file);
     } else {
         uni_string_push_bytes(o->buf, p, n);
     }
@@ -971,9 +1000,58 @@ static bool uni_parse_float(uni_str s, double *out) {
 
 /* ---------- program start ---------- */
 
+/* What standard output could not take, said when the program ends: `prog > /dev/full` fails. */
+static void uni_check_stdout(void) {
+    uni_flush_stdout();
+    int code = __atomic_load_n(&uni_stdout_error, __ATOMIC_RELAXED);
+    if (!code && ferror(stdout)) code = EIO;
+    if (!code) return;
+    fputs(uni_color_err() ? "\x1b[1;31merror:\x1b[0m " : "error: ", stderr);
+    fprintf(stderr, "cannot write to standard output: %s\n", strerror(code));
+    fflush(stderr);
+    _exit(1);
+}
+
+/* Caught rather than left to end the program; see `uni_out_failed`. A handler, unlike ignoring
+ * the signal, is not passed on to the programs this one starts. */
+static void uni_on_sigpipe(int sig) {
+    (void)sig;
+}
+
+/* An argument that is not UTF-8, which every `str` is, with U+FFFD in place of what is not. */
+static uni_str uni_arg_text(const char *a) {
+    uni_str s = {(const uint8_t *)a, (int64_t)strlen(a)};
+    bool valid = true;
+    for (int64_t i = 0; i < s.len && valid;) {
+        int64_t w;
+        uint32_t c = uni_utf8_decode(s.ptr + i, s.len - i, &w);
+        valid = c != 0xFFFD || (s.len - i >= 3 && memcmp(s.ptr + i, "\xEF\xBF\xBD", 3) == 0);
+        i += w;
+    }
+    if (valid) return s;
+    uni_String t = {0};
+    for (int64_t i = 0; i < s.len;) {
+        int64_t w;
+        uint32_t c = uni_utf8_decode(s.ptr + i, s.len - i, &w);
+        uni_string_push_bytes(&t, c == 0xFFFD ? (const uint8_t *)"\xEF\xBF\xBD" : s.ptr + i, c == 0xFFFD ? 3 : w);
+        i += w;
+    }
+    /* Kept for as long as the program runs, as `argv` is. */
+    return uni_as_str(t);
+}
+
 static void uni_init(int argc, char **argv, const char *path) {
     uni_is_main = true;
     uni_source_path = path;
+    struct sigaction sa;
+    if (sigaction(SIGPIPE, NULL, &sa) == 0 && sa.sa_handler == SIG_DFL) {
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = uni_on_sigpipe;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        sigaction(SIGPIPE, &sa, NULL);
+    }
+    atexit(uni_check_stdout);
     /* Under `uni dev` and `uni run --watch` each line is shown as it is printed. */
     if (getenv("UNI_LINE_OUTPUT")) setvbuf(stdout, NULL, _IOLBF, 0);
     uni_stdout_v.file = stdout;

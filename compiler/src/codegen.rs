@@ -2234,7 +2234,7 @@ impl<'a> Gen<'a> {
                 let o = if f == F::IoWrite { "&uni_stdout_v" } else { "&uni_stderr_v" };
                 format!("({{ uni_str {} = {}; uni_write({}, {}.ptr, {}.len); }})", v, a[0], o, v, v)
             }
-            F::IoFlush => "((void)fflush(stdout))".into(),
+            F::IoFlush => "uni_flush_stdout()".into(),
             F::OsExit => format!("uni_os_exit({})", a[0]),
         }
     }
