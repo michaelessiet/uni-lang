@@ -1,0 +1,106 @@
+// The HTTP server against handlers that pass request text into response headers, and clients
+// that send bodies meant to fill its memory or to be read two ways. The requests are written
+// byte by byte with `net`.
+import http
+import net
+
+async fn redirect(req: http.Request): http.Response {
+    return http.redirect(req.query("next") ?? "/".copy())
+}
+
+async fn echo_header(req: http.Request): http.Response {
+    var r = http.text(200, "ok\n")
+    r.set_header("x-echo", req.query("v") ?? "".copy())
+    return r
+}
+
+async fn echo_cookie(req: http.Request): http.Response {
+    var r = http.text(200, "ok\n")
+    r.set_cookie("lang", req.query("lang") ?? "en".copy())
+    return r
+}
+
+async fn bad_name(req: http.Request): http.Response {
+    var r = http.text(200, "ok\n")
+    r.headers["x bad"] = "1".copy()
+    return r
+}
+
+// Writes `text` on a new connection and gives what the server answers until it closes the
+// connection (or 3 s pass).
+async fn send(port: i64, text: str): String {
+    const conn = match await net.connect("127.0.0.1", port, 2000) {
+        Ok(c) => c.with_timeout(3000),
+        Err(e) => return "connect: {e.message}",
+    }
+    if (await conn.write(text)).is_error() {
+        return "write failed"
+    }
+    var out = String.new()
+    while true {
+        match await conn.read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                out.push(String.from_utf8_lossy(part))
+            }
+            Err(e) => {
+                if out.is_empty() || !e.message.contains("reset") {
+                    out.push("[{e.message}]")
+                }
+                break
+            }
+        }
+    }
+    conn.close()
+    return out
+}
+
+// The status line of an answer, and the headers named in `names` that it has.
+fn head_of(text: str, names: [str]): String {
+    var out: List<String> = []
+    for line in text.split("\r\n") {
+        if line.starts_with("HTTP/1.1 ") {
+            out.push(line.copy())
+        }
+        for n in names {
+            if line.to_lower().starts_with("{n}:") {
+                out.push(line.copy())
+            }
+        }
+    }
+    return out.join(" | ")
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.get("/redirect", redirect)
+    r.get("/header", echo_header)
+    r.get("/cookie", echo_cookie)
+    r.get("/bad-name", bad_name)
+    const server = http.listen(0, http.Config { max_body: 1000, max_header: 4000 })?
+    const port = server.port()
+    const serving = server.serve(r)
+
+    // Response headers: text from the request with CR or LF in it gets 500, not a header of
+    // its own; ordinary text goes through.
+    const names = ["location", "x-echo", "set-cookie", "admin", "x bad"]
+    for target in [
+        "/redirect?next=/home",
+        "/redirect?next=/x%0d%0aSet-Cookie:%20admin=1",
+        "/redirect?next=/x%0aadmin:%201",
+        "/redirect?next=/x%00y",
+        "/header?v=plain%20text",
+        "/header?v=a%0d%0a%0d%0a<html>",
+        "/cookie?lang=fr",
+        "/cookie?lang=fr%0d%0aadmin:%201",
+        "/cookie?lang=fr;%20Domain=evil.example",
+        "/bad-name",
+    ] {
+        print("{target}: {head_of(await send(port, "GET {target} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n"), names)}")
+    }
+
+    server.stop()
+    await serving?
+}

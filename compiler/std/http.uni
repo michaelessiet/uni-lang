@@ -192,6 +192,9 @@ pub struct Response implements Display {
     stream: Channel<String>? = None
     /// Set by a WebSocket route: the index of its handler.
     upgrade: i64 = -1
+    /// Why the server may not send this response as it is, as `set_cookie` finds; "" if
+    /// nothing is wrong.
+    fault: String = String.new()
 
     /// A header by name, in any case.
     pub fn header(self, name: str): String? {
@@ -204,8 +207,18 @@ pub struct Response implements Display {
     }
 
     /// Adds a `set-cookie` header. A `max_age` of 0 or more sets how many seconds it lasts;
-    /// 0 deletes the cookie.
+    /// 0 deletes the cookie. A name that is not a token, or a value, path or `same_site` with a
+    /// `;` or a control character, would let the text set more than this cookie: the server
+    /// then answers 500 instead of sending the response.
     pub fn set_cookie(mut self, name: str, value: str, max_age: i64 = -1, path: str = "/", http_only: bool = true, secure: bool = false, same_site: str = "Lax") {
+        if name.len == 0 || !name.bytes().all((c) => token_char(c)) {
+            self.fault = "`{name}` cannot be a cookie name"
+            return
+        }
+        if !cookie_part(value) || !cookie_part(path) || !cookie_part(same_site) {
+            self.fault = "the cookie `{name}` holds `;` or a control character"
+            return
+        }
         var c = "{name}={value}; Path={path}"
         if max_age >= 0 {
             c.push("; Max-Age={max_age}")
@@ -247,6 +260,65 @@ pub struct Response implements Display {
     pub fn display(self): String {
         return "{self.status} {reason(self.status)} ({self.body.len} bytes)"
     }
+}
+
+/// Whether `text` may be part of a `set-cookie` line: no `;`, which would start another
+/// attribute, and no control character.
+fn cookie_part(text: str): bool {
+    for c in text.bytes() {
+        if c < 32 || c == 127 || c == ';' {
+            return false
+        }
+    }
+    return true
+}
+
+/// Whether `text` holds CR, LF or NUL, any of which could end a header line early.
+fn breaks_line(text: str): bool {
+    for c in text.bytes() {
+        if c == 13 || c == 10 || c == 0 {
+            return true
+        }
+    }
+    return false
+}
+
+/// Why a handler's response cannot be sent as it is, or "": a status that is not three
+/// digits, a header name that is not a token, or a header value or cookie with CR, LF or NUL,
+/// any of which would let text from a request (`http.redirect(req.query("next")!)`) add
+/// headers or a second response of its own.
+fn response_fault(r: Response): String {
+    if r.fault.len > 0 {
+        return r.fault.copy()
+    }
+    if r.status < 100 || r.status > 999 {
+        return "{r.status} is not a status code"
+    }
+    for name, value in r.headers {
+        if name.len == 0 || !name.bytes().all((c) => token_char(c)) {
+            return "`{name}` cannot be a header name"
+        }
+        if breaks_line(value) {
+            return "the value of the header `{name}` holds a line break or NUL"
+        }
+    }
+    for c in r.cookies {
+        if breaks_line(c) {
+            return "a cookie holds a line break or NUL"
+        }
+    }
+    return String.new()
+}
+
+/// The handler's response, or 500 if it cannot be sent as it is (`response_fault`); then why
+/// is written to standard error, since only the program can put it right.
+fn sendable(own res: Response, req: Request): Response {
+    const why = response_fault(res)
+    if why.len == 0 {
+        return res
+    }
+    eprint("http: {req.method} {req.path()}: answered 500 instead of the handler's response: {why}")
+    return text(500, "internal server error\n")
 }
 
 /// A header from headers kept in lower case; a name already in lower case is looked up as it is.
@@ -773,7 +845,7 @@ pub struct Server {
             match p {
                 Done(req) => {
                     sent_continue = false
-                    const res = handler(req)
+                    const res = sendable(handler(req), req)
                     const keep = req.keep_alive() && !self.state.lock().stopping && !asks_close(res)
                     const w = conn.write_blocking(response_head(res, req.method == "HEAD", keep, http_date(date.unix_ms())))
                     if w.is_error() {
@@ -998,6 +1070,9 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                     await route_request(r, req)
                 } else {
                     await dispatch(r, req)
+                }
+                if res.upgrade < 0 {
+                    res = sendable(res, req)
                 }
                 if res.upgrade >= 0 {
                     const s = r.sockets[res.upgrade]

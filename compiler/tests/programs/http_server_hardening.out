@@ -1,0 +1,10 @@
+/redirect?next=/home: HTTP/1.1 302 Found | location: /home
+/redirect?next=/x%0d%0aSet-Cookie:%20admin=1: HTTP/1.1 500 Internal Server Error
+/redirect?next=/x%0aadmin:%201: HTTP/1.1 500 Internal Server Error
+/redirect?next=/x%00y: HTTP/1.1 500 Internal Server Error
+/header?v=plain%20text: HTTP/1.1 200 OK | x-echo: plain text
+/header?v=a%0d%0a%0d%0a<html>: HTTP/1.1 500 Internal Server Error
+/cookie?lang=fr: HTTP/1.1 200 OK | set-cookie: lang=fr; Path=/; HttpOnly; SameSite=Lax
+/cookie?lang=fr%0d%0aadmin:%201: HTTP/1.1 500 Internal Server Error
+/cookie?lang=fr;%20Domain=evil.example: HTTP/1.1 500 Internal Server Error
+/bad-name: HTTP/1.1 500 Internal Server Error

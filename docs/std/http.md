@@ -131,6 +131,15 @@ connection closes:
   other than 1.0 and 1.1 (505);
 - a chunked body whose size line or chunk does not end in `\r\n` where it should.
 
+A response's headers are checked too, since they often hold text from the request, as in
+`http.redirect(req.query("next") ?? "/")`. A header name that is not a token, a header value
+or cookie with CR, LF or NUL, which would let that text add headers or a second response of
+its own, or a cookie name, value, path or `same_site` with `;` or another control character,
+which would add attributes to the cookie: the server sends `500 Internal Server Error`
+instead of the response and writes why to standard error, as
+`http: GET /login: answered 500 instead of the handler's response: the value of the header
+\`location\` holds a line break or NUL`.
+
 ### Keep-alive and shutdown
 
 A connection carries requests one after another (pipelined ones too) until the client sends
@@ -195,7 +204,8 @@ Fields: `method`, `target` (the path with its query), `version`, `headers`
 A `Response` has `status`, `headers` and `body`, and the methods
 `res.set_header(name, value)`, `res.header(name)` and
 `res.set_cookie(name, value, max_age = -1, path = "/", http_only = true, secure = false, same_site = "Lax")`
-(a `max_age` of 0 deletes the cookie).
+(a `max_age` of 0 deletes the cookie). Headers and cookies that could break the response
+apart get 500 instead (see [What the server refuses](#what-the-server-refuses)).
 
 ## Clients
 
