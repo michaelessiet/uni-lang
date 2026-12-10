@@ -1,0 +1,67 @@
+// uni: test
+// ui: what the framework keeps for an element besides what the program gives it (a text
+// field's selection and undo steps, a scroll view's offset, a list's measured rows) goes when the
+// element leaves the view: a long-running program does not keep it for every element it ever
+// showed, and an element that comes back starts afresh, as a component does.
+@experimental import ui
+@experimental import ui.testing
+
+struct Doc implements ui.Component {
+    @state body: String = ""
+
+    fn view(self): ui.View<Doc> {
+        return TextArea(self.body, label: "Body", rows: 3, on_change: (mut me, text) => me.body = text)
+    }
+}
+
+struct Page implements ui.Component {
+    @state open: bool = true
+    @state title: String = ""
+    @state doc: i64 = 0
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 400) {
+            Column(gap: 8, padding: 8) {
+                Button("toggle", on_click: (mut me) => me.open = !me.open)
+                Button("next", on_click: (mut me) => me.doc += 1)
+                if self.open {
+                    TextField(self.title, label: "Title", on_change: (mut me, text) => me.title = text)
+                    Scroll(gap: 8, height: 100, key: 1) {
+                        for i in 0..30 {
+                            Text("row {i}")
+                        }
+                    }
+                }
+                Doc(key: self.doc)
+            }
+        }
+    }
+}
+
+test "an element that leaves the view loses what the framework kept for it" {
+    var app = ui.testing.start(Page {})
+    app.type_text(role: TextField, label: "Title", text: "draft")
+    app.scroll(200, key: 1)
+    print("before: \"{app.root.title}\", scrolled {app.scroll_offset(key: 1)}")
+    app.click(text: "toggle")
+    app.click(text: "toggle")
+    // The program's own state is kept; the field's undo steps and the offset are not.
+    app.click(role: TextField, label: "Title")
+    app.press("cmd-z")
+    print("after: \"{app.root.title}\", scrolled {app.scroll_offset(key: 1)}")
+}
+
+test "elements that stay keep theirs while others come and go" {
+    var app = ui.testing.start(Page {})
+    app.type_text(role: TextField, label: "Title", text: "kept")
+    app.scroll(100, key: 1)
+    // Documents opened and closed, each with a text area of its own.
+    for i in 0..20 {
+        app.type_text(role: TextArea, label: "Body", text: "document {i}")
+        app.click(text: "next")
+    }
+    print("the open document: \"{app.text_of(role: TextArea, label: "Body")}\"")
+    app.click(role: TextField, label: "Title")
+    app.press("cmd-z")
+    print("title undone: \"{app.root.title}\", still scrolled {app.scroll_offset(key: 1)}")
+}

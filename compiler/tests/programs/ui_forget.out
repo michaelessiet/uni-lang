@@ -1,0 +1,7 @@
+before: "draft", scrolled 200.0
+after: "draft", scrolled 0.0
+ok      an element that leaves the view loses what the framework kept for it
+the open document: ""
+title undone: "", still scrolled 100.0
+ok      elements that stay keep theirs while others come and go
+2 passed, 0 failed

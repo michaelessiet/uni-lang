@@ -285,8 +285,9 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
 
 - **Identity.** An element is known by its position among its parent's children, or by its
   `key`: a path such as `root/v/0/#12/1`. A component's `@state`, and what belongs to the screen
-  (hover, press, focus, a list's scroll offset), are kept by identity, and dropped when the
-  element leaves.
+  (hover, press, focus, scroll offsets, a text field's selection and undo steps, what an editor
+  or a terminal keeps besides its buffer), are kept by identity, and dropped when the element
+  leaves: one that comes back with the same identity starts afresh.
 - **Handlers.** A handler runs against the component that built it. Events it calls queue the
   parent's handlers, which run right after it, innermost component first, in the order queued.
 - **Building again.** After handlers run, only the components that ran one are built again,
