@@ -18,6 +18,12 @@ struct Store {
     next_cursor: i64 = 100
     seen: List<String> = List<String>.new()
     connections: i64 = 0
+    // As a member of a replica set: its name, whether this one is a secondary, and the
+    // primary it names; and whether it has gone down, hanging up on every request.
+    set_name: String = ""
+    secondary: bool = false
+    primary: String = ""
+    down: bool = false
 }
 
 struct Server {
@@ -131,6 +137,14 @@ fn answer(s: Server, req: mongodb.Message, mut login: Login): bson.Document {
         if body.path("client.driver.name") != Some(bson.text("uni-mongodb")) {
             return failure(2, "BadValue", "no client metadata")
         }
+        const st = s.store.lock().copy()
+        if !st.set_name.is_empty() {
+            r.set("setName", bson.text(st.set_name))
+            r.set("isWritablePrimary", bson.boolean(!st.secondary))
+            if !st.primary.is_empty() {
+                r.set("primary", bson.text(st.primary))
+            }
+        }
         return ok(r)
     }
     if name == "saslStart" {
@@ -141,6 +155,9 @@ fn answer(s: Server, req: mongodb.Message, mut login: Login): bson.Document {
         login.first_bare = first[3..first.len].copy()
         login.server_first = "r={attribute(first, "r=")}+server,s={encoding.base64(s.salt)},i=4096"
         return ok(bson.doc([("conversationId", bson.int(1)), ("done", bson.boolean(false)), ("payload", bson.binary(login.server_first.bytes().to_list()))]))
+    }
+    if name != "saslStart" && name != "saslContinue" && s.store.lock().secondary {
+        return failure(10107, "NotWritablePrimary", "not primary")
     }
     if name == "saslContinue" {
         const final = text_of(body.binary("payload") ?? List<u8>.new())
@@ -311,7 +328,7 @@ async fn serve_connection(s: Server, conn: net.Conn) {
                     const asked = r.body.fields()[0].name.copy()
                     if asked == "slowpoke" {
                         await time.sleep(300)
-                    } else if asked == "hangup" {
+                    } else if asked == "hangup" || s.store.lock().down {
                         conn.close()
                         return
                     }
@@ -476,6 +493,49 @@ async fn main(): Result<void> {
     print("after the storm: {await busy.ping()}")
     busy.close()
     l.close()
+
+    await failover()?
+}
+
+// A replica set of two: the primary steps down and the other is elected, then that one goes
+// down and the first is elected again. Each time one request fails, and the next finds the new
+// primary. (The client used to keep its first server for good.)
+async fn failover(): Result<void> {
+    const la = net.listen("127.0.0.1", 0)?
+    const lb = net.listen("127.0.0.1", 0)?
+    const a = new_server()
+    const b = new_server()
+    a.store.lock().set_name = "rs"
+    b.store.lock().set_name = "rs"
+    b.store.lock().secondary = true
+    b.store.lock().primary = "127.0.0.1:{la.port}"
+    accept_all(la, a).detach()
+    accept_all(lb, b).detach()
+    const host_a = mongodb.Host { host: "127.0.0.1", port: la.port }
+    const host_b = mongodb.Host { host: "127.0.0.1", port: lb.port }
+    const rs = await mongodb.connect("mongodb://{USER}:{PASSWORD}@127.0.0.1:{lb.port},127.0.0.1:{la.port}/shop?authSource=admin&replicaSet=rs")?
+    const things = rs.default_database().collection("things")
+    print("the primary: {rs.server() == Some(host_a.copy())}")
+    print(await things.insert_one(bson.doc([("_id", bson.int(1))])))
+
+    a.store.lock().secondary = true
+    a.store.lock().primary = "127.0.0.1:{lb.port}"
+    b.store.lock().secondary = false
+    b.store.lock().primary = ""
+    const stepped = await things.insert_one(bson.doc([("_id", bson.int(2))]))
+    print("stepped down: code {mongodb.error_code(stepped.err()!)}")
+    print(await things.insert_one(bson.doc([("_id", bson.int(2))])))
+    print("the new primary: {rs.server() == Some(host_b.copy())}")
+
+    b.store.lock().down = true
+    lb.close()
+    a.store.lock().secondary = false
+    a.store.lock().primary = ""
+    print("gone: {(await things.insert_one(bson.doc([("_id", bson.int(3))]))).is_error()}")
+    print(await things.insert_one(bson.doc([("_id", bson.int(3))])))
+    print("the primary again: {rs.server() == Some(host_a.copy())}")
+    rs.close()
+    la.close()
 }
 
 // 1 when a ping finished first, 0 when the timer did.

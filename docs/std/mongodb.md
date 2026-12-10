@@ -105,7 +105,11 @@ SCRAM iterations is refused, so it cannot keep the client busy for hours.
 **Servers.** With one host and no `replicaSet`, or with `directConnection=true`, that server
 is used whatever it is. Otherwise the hosts are tried in order and the first that says it is
 the writable primary (of `replicaSet`, when given) is used; a secondary that names the primary
-adds it to the hosts to try. The chosen server is kept for the client's life.
+adds it to the hosts to try. The chosen server is kept until it cannot be reached, says it is
+no longer the primary, or answers a command with one of the codes for that (not writable
+primary, stepped down, shutting down, and the like): then that command fails as the server
+said, the connections kept to the server are closed, and the next command looks for the
+primary again, the same way.
 
 ## TLS
 
@@ -231,8 +235,9 @@ passwords are never changed.
 ## Not supported
 
 - `mongodb+srv://` URLs, which need DNS SRV and TXT lookups; list the hosts instead.
-- Server discovery and monitoring: the server is chosen once from the URL's hosts, and is not
-  chosen again when a replica set elects another primary. Retryable reads and writes.
+- Server monitoring: the server is looked for again only when it fails, as above, not watched
+  from the side. Retryable reads and writes: the command that met a stepped-down primary
+  fails rather than being sent again.
 - Sessions and transactions; commands are sent without `lsid`, which standalone servers and
   replica sets accept.
 - Compression, client certificates (MONGODB-X509), and the other authentication mechanisms

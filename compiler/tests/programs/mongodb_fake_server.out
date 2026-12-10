@@ -41,3 +41,11 @@ hung up: true
 a new connection: true
 replaced after idling: true
 after the storm: Ok()
+the primary: true
+Ok(1)
+stepped down: code Some(10107)
+Ok(2)
+the new primary: true
+gone: true
+Ok(3)
+the primary again: true

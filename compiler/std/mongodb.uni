@@ -1060,6 +1060,8 @@ struct Pooled {
     conn: net.Conn
     born_ms: i64
     since_ms: i64 = 0
+    /// `State.generation` when it was opened.
+    generation: i64 = 0
 }
 
 /// How long a connection may wait in the pool before it is checked with a `ping` when taken
@@ -1071,6 +1073,9 @@ struct State {
     next_id: i64 = 0
     /// The server chosen from the hosts in the URL, once one has answered.
     server: Host? = None
+    /// One more each time the server is forgotten; connections opened before are closed rather
+    /// than used again.
+    generation: i64 = 0
     closed: bool = false
     max_bson_size: i64 = 16777216
     max_message_size: i64 = 48000000
@@ -1078,6 +1083,18 @@ struct State {
     /// Salted passwords by mechanism, salt and iteration count, so that a new connection logs
     /// in without working one out again.
     salted: Map<String, List<u8>> = Map<String, List<u8>>.new()
+
+    /// See `Client.forget`; gives the kept connections to close.
+    fn forget(mut self, generation: i64): List<Pooled> {
+        if self.generation != generation {
+            return List<Pooled>.new()
+        }
+        self.server = None
+        self.generation += 1
+        const gone = self.idle.copy()
+        self.idle.clear()
+        return gone
+    }
 
     fn take_id(mut self): i64 {
         self.next_id = if self.next_id >= 2147483647 { 1 } else { self.next_id + 1 }
@@ -1159,13 +1176,23 @@ pub struct Client implements Display {
             const now = time.now_ms()
             const old = self.config.max_lifetime_ms > 0 && now - p.born_ms > self.config.max_lifetime_ms
             const idle = self.config.idle_timeout_ms > 0 && now - p.since_ms > self.config.idle_timeout_ms
-            if old || idle {
+            if old || idle || p.generation != self.state.lock().generation {
                 p.conn.copy().close()
                 continue
             }
             return (p.copy(), now - p.since_ms > IDLE_CHECK_MS)
         }
         return None
+    }
+
+    /// Forgets the server in use, which could not be reached or is no longer the primary, so
+    /// that the next connection looks for one again; the connections kept to it are closed.
+    /// Nothing changes if that happened already, since `generation`.
+    fn forget(self, generation: i64) {
+        const gone = self.state.lock().forget(generation)
+        for p in gone {
+            p.conn.copy().close()
+        }
     }
 
     fn busy_message(self): String {
@@ -1339,16 +1366,32 @@ pub struct Client implements Display {
 
     /// A new connection to the server in use, choosing it first from the URL's hosts.
     async fn open_any(self): Result<net.Conn> {
-        if const known = self.state.lock().server.copy() {
-            const (conn, _) = await self.open(known)?
-            return conn
-        }
+        const generation = self.state.lock().generation
         var tried = List<String>.new()
+        var skip: Host? = None
+        if const known = self.state.lock().server.copy() {
+            match await self.open(known) {
+                Ok((conn, hello)) => {
+                    if self.suitable(hello) {
+                        return conn
+                    }
+                    conn.close()
+                    tried.push("{known} is no longer the primary")
+                }
+                Err(e) => tried.push(e.message.copy()),
+            }
+            // Stepped down, failed over or gone: the others are tried, as at the start.
+            self.forget(generation)
+            skip = Some(known.copy())
+        }
         var candidates = self.config.hosts.copy()
         var i = 0
         while i < candidates.len {
             const host = candidates[i].copy()
             i += 1
+            if skip == Some(host.copy()) {
+                continue
+            }
             match await self.open(host) {
                 Ok((conn, hello)) => {
                     if self.suitable(hello) {
@@ -1393,8 +1436,9 @@ pub struct Client implements Display {
             }
             p.conn.copy().close()
         }
+        const generation = self.state.lock().generation
         const conn = await self.open_any()?
-        return self.lease(Pooled { conn: conn, born_ms: time.now_ms() }, slot)
+        return self.lease(Pooled { conn: conn, born_ms: time.now_ms(), generation: generation }, slot)
     }
 
     /// Runs a command on `db` and gives its reply; a reply with `ok: 0`, write errors or a write
@@ -1404,6 +1448,9 @@ pub struct Client implements Display {
         var lease = await self.checkout()?
         const reply = await self.roundtrip(lease.pooled.conn, db, cmd, seq_name, seq)?
         lease.healthy = true
+        if not_primary(reply) {
+            self.forget(lease.pooled.generation)
+        }
         return check_reply(name, reply)
     }
 
@@ -1491,16 +1538,32 @@ pub struct Client implements Display {
 
     @blocking
     fn open_any_blocking(self): Result<net.Conn> {
-        if const known = self.state.lock().server.copy() {
-            const (conn, _) = self.open_blocking(known)?
-            return conn
-        }
+        const generation = self.state.lock().generation
         var tried = List<String>.new()
+        var skip: Host? = None
+        if const known = self.state.lock().server.copy() {
+            match self.open_blocking(known) {
+                Ok((conn, hello)) => {
+                    if self.suitable(hello) {
+                        return conn
+                    }
+                    conn.close()
+                    tried.push("{known} is no longer the primary")
+                }
+                Err(e) => tried.push(e.message.copy()),
+            }
+            // Stepped down, failed over or gone: the others are tried, as at the start.
+            self.forget(generation)
+            skip = Some(known.copy())
+        }
         var candidates = self.config.hosts.copy()
         var i = 0
         while i < candidates.len {
             const host = candidates[i].copy()
             i += 1
+            if skip == Some(host.copy()) {
+                continue
+            }
             match self.open_blocking(host) {
                 Ok((conn, hello)) => {
                     if self.suitable(hello) {
@@ -1543,8 +1606,9 @@ pub struct Client implements Display {
             }
             p.conn.copy().close()
         }
+        const generation = self.state.lock().generation
         const conn = self.open_any_blocking()?
-        return self.lease(Pooled { conn: conn, born_ms: time.now_ms() }, slot)
+        return self.lease(Pooled { conn: conn, born_ms: time.now_ms(), generation: generation }, slot)
     }
 
     @blocking
@@ -1553,6 +1617,9 @@ pub struct Client implements Display {
         var lease = self.checkout_blocking()?
         const reply = self.roundtrip_blocking(lease.pooled.conn, db, cmd, seq_name, seq)?
         lease.healthy = true
+        if not_primary(reply) {
+            self.forget(lease.pooled.generation)
+        }
         return check_reply(name, reply)
     }
 }
@@ -1581,8 +1648,9 @@ struct Lease {
         const p = self.pooled.copy()
         const closed = self.state.lock().closed
         const old = self.max_lifetime_ms > 0 && time.now_ms() - p.born_ms > self.max_lifetime_ms
-        if self.healthy && !closed && !old {
-            self.state.lock().idle.push(Pooled { conn: p.conn.copy(), born_ms: p.born_ms, since_ms: time.now_ms() })
+        const forgotten = p.generation != self.state.lock().generation
+        if self.healthy && !closed && !old && !forgotten {
+            self.state.lock().idle.push(Pooled { conn: p.conn.copy(), born_ms: p.born_ms, since_ms: time.now_ms(), generation: p.generation })
         } else {
             p.conn.copy().close()
         }
@@ -1622,6 +1690,28 @@ pub fn is_timeout(e: Error): bool {
 }
 
 /// The code of a reply that says the command failed.
+/// Whether a reply says the server is not, or no longer, the primary, or is shutting down:
+/// then another server is to be found. The codes are those the drivers' specification on
+/// server discovery lists.
+fn not_primary(reply: bson.Document): bool {
+    var codes = List<i64>.new()
+    if (reply.number("ok") ?? 0.0) != 1.0 {
+        codes.push(reply.int("code") ?? 0)
+    }
+    if const wc = reply.doc("writeConcernError") {
+        codes.push(wc.int("code") ?? 0)
+    }
+    for code in codes {
+        // NotWritablePrimary, NotPrimaryNoSecondaryOk, LegacyNotPrimary, InterruptedAtShutdown,
+        // InterruptedDueToReplStateChange, NotPrimaryOrSecondary, PrimarySteppedDown,
+        // ShutdownInProgress.
+        if code == 10107 || code == 13435 || code == 10058 || code == 11600 || code == 11602 || code == 13436 || code == 189 || code == 91 {
+            return true
+        }
+    }
+    return false
+}
+
 fn failed_code(r: Result<bson.Document>): i64? {
     return match r {
         Ok(d) => if (d.number("ok") ?? 0.0) != 1.0 { d.int("code") } else { None },
