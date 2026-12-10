@@ -210,10 +210,10 @@ test "a square" {{
         eprintln!("skipped: no Vulkan here");
         return;
     }
-    assert!(out.status.success(), "{}", text(&out.stdout));
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
     assert!(dir.join(format!("{}.png", name)).exists());
     let out = uni(&["test", rel], &[]);
-    assert!(out.status.success(), "{}", text(&out.stdout));
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
     // Another square: 64 pixels differ.
     std::fs::write(&program, std::fs::read_to_string(&program).unwrap().replace("r: 0, g: 0, b: 1", "r: 0, g: 0, b: 0.5")).unwrap();
     let out = uni(&["test", rel], &[]);
