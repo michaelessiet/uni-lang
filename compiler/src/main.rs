@@ -1142,11 +1142,29 @@ fn build_shown(l: &Loaded, out: &Path, shown: &Path, opts: &BuildOptions) -> boo
 
 fn run_binary(path: &Path, args: &[String]) -> i32 {
     match Command::new(path).args(args).status() {
-        Ok(s) => s.code().unwrap_or(101),
+        Ok(s) => exit_code(&s),
         Err(e) => {
             ui::error(&format!("cannot run {}: {}", path.display(), e));
             2
         }
+    }
+}
+
+/// The status `uni` exits with for a program it ran: the program's own, or, as a shell gives it,
+/// 128 and the number of the signal that killed it, which is said (but for an interrupt or a
+/// broken pipe, which a shell does not mention either).
+fn exit_code(s: &std::process::ExitStatus) -> i32 {
+    if let Some(code) = s.code() {
+        return code;
+    }
+    match testrun::signal_of(s) {
+        Some(n) => {
+            if n != 2 && n != 13 {
+                ui::error(&format!("the program was killed by {}", testrun::signal_text(n)));
+            }
+            128 + n
+        }
+        None => 101,
     }
 }
 
