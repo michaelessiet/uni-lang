@@ -192,6 +192,10 @@ pub enum Value implements Display {
 pub fn parse(text: str): Result<Value> {
     var p = Parser { src: text.copy() }
     p.nodes.push(Node { kind: TABLE, explicit: true })
+    // A UTF-8 byte-order mark at the start is skipped, as the TOML specification allows.
+    if text.starts_with("\u{FEFF}") {
+        p.at = 3
+    }
     p.document()?
     return p.build(0)
 }
@@ -592,6 +596,10 @@ struct Parser {
             return self.add(Node { kind: SCALAR, value: Value.Int(n) })
         }
         if const x = parse_float(word) {
+            // A number too large for a float is an error, not infinity: only `inf` is that.
+            if (x == 1.0 / 0.0 || x == -1.0 / 0.0) && !word.ends_with("inf") {
+                return self.fail("\"{word}\" is too large for a float")
+            }
             return self.add(Node { kind: SCALAR, value: Value.Float(x) })
         }
         return self.fail("\"{word}\" is not a value")
