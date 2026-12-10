@@ -65,7 +65,7 @@ pub fn list(root: &Path) -> Vec<String> {
             let rel = if prefix.is_empty() { name.clone() } else { format!("{}/{}", prefix, name) };
             if path.is_dir() {
                 walk(&path, &rel, out);
-            } else {
+            } else if path.is_file() {
                 out.push(rel);
             }
         }
@@ -97,10 +97,13 @@ pub fn check(root: &Path, name: &str, wants: Wants) -> Result<(), Problem> {
         );
     }
     let path = folder(root).join(name);
-    if path.is_dir() {
+    if path.is_dir() && listed(root, name) {
         return problem(format!("`{}` is a folder", shown), "name a file inside it".into());
     }
-    if !path.is_file() {
+    // The name as the folder holds it, byte for byte: the file system may find
+    // `Images/Logo.png` for `images/logo.png`, or a name in another Unicode normal form, but
+    // the executable and the APK look names up exactly.
+    if !path.is_file() || !listed(root, name) {
         let files = list(root);
         let wanted: Vec<&String> = files.iter().filter(|f| wants == Wants::File || is_picture(f)).collect();
         let meant = wanted.iter().map(|f| (crate::diag::edit_distance(&f.to_lowercase(), &name.to_lowercase()), *f)).filter(|(d, f)| *d <= (f.len() / 3).max(2)).min_by_key(|(d, _)| *d).map(|(_, f)| f.to_string());
@@ -117,6 +120,24 @@ pub fn check(root: &Path, name: &str, wants: Wants) -> Result<(), Problem> {
         return problem(format!("`{}` is not an image `ui` can show", shown), format!("`ui.asset` takes {} images; `assets.read` gives any file's bytes", PICTURES.join(", ").to_uppercase()));
     }
     Ok(())
+}
+
+/// Whether each part of a path in the folder is the name of an entry of the folder before it,
+/// exactly, and none is left out of the folder as `list` leaves them out (a name that starts
+/// with `.`).
+fn listed(root: &Path, name: &str) -> bool {
+    let mut dir = folder(root);
+    for part in name.split('/') {
+        if part.starts_with('.') {
+            return false;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { return false };
+        if !rd.filter_map(|e| e.ok()).any(|e| e.file_name().to_str() == Some(part)) {
+            return false;
+        }
+        dir = dir.join(part);
+    }
+    true
 }
 
 pub fn is_picture(name: &str) -> bool {
@@ -144,14 +165,17 @@ pub fn size_text(n: u64) -> String {
 }
 
 /// The C that answers `std assets` for the project at `root`: with `uni build`, a table of
-/// every file of the folder and its bytes; otherwise the folder's path, to read them from.
-pub fn c_source(root: &Path) -> String {
+/// every file of the folder and its bytes; otherwise the folder's path, to read them from. A
+/// file of the folder that cannot be read is an error, rather than an asset missing from the
+/// executable.
+pub fn c_source(root: &Path) -> Result<String, String> {
     let embed = EMBED.load(Ordering::Relaxed);
     let mut c = String::from("// The assets of a Uni program (compiler/src/assets.rs).\n#include <stdint.h>\n#include <string.h>\n\n");
     let mut entries = vec![];
     if embed {
         for (i, name) in list(root).iter().enumerate() {
-            let Ok(bytes) = std::fs::read(folder(root).join(name)) else { continue };
+            let path = folder(root).join(name);
+            let bytes = std::fs::read(&path).map_err(|e| format!("the asset {} cannot be read: {}", path.display(), e))?;
             c.push_str(&format!("static const unsigned char uni_asset_{}[] =\n", i));
             literal(&bytes, &mut c);
             c.push_str(";\n");
@@ -166,6 +190,7 @@ pub fn c_source(root: &Path) -> String {
     c.push_str(
         r#"#include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 
 static const uni_asset_entry *uni_asset_find(const uint8_t *name, int64_t len) {
     for (const uni_asset_entry *e = uni_asset_table; e->name; e++) {
@@ -174,10 +199,28 @@ static const uni_asset_entry *uni_asset_find(const uint8_t *name, int64_t len) {
     return 0;
 }
 
-/* The file of an asset in the folder, opened for reading; null when it is not there. */
-static FILE *uni_asset_open(const uint8_t *name, int64_t len) {
+/* Whether a name is one `uni build` could put in the executable: parts between single `/`s,
+   none empty or starting with `.` (so no `..`), no `\` or NUL. Read from the folder, any other
+   name could reach outside it. */
+static int uni_asset_name_ok(const uint8_t *name, int64_t len) {
+    if (len <= 0) return 0;
+    int64_t start = 0;
+    for (int64_t i = 0; i <= len; i++) {
+        if (i == len || name[i] == '/') {
+            if (i == start || name[start] == '.') return 0;
+            start = i + 1;
+        } else if (name[i] == '\\' || name[i] == 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* The file of an asset in the folder, opened for reading, with its size; null when there is no
+   such file, or the name is a folder's or names no asset. */
+static FILE *uni_asset_open(const uint8_t *name, int64_t len, int64_t *size) {
     size_t dir = strlen(uni_asset_folder_path);
-    if (dir == 0) return 0;
+    if (dir == 0 || !uni_asset_name_ok(name, len)) return 0;
     char *path = (char *)malloc(dir + 1 + (size_t)len + 1);
     if (!path) return 0;
     memcpy(path, uni_asset_folder_path, dir);
@@ -186,6 +229,13 @@ static FILE *uni_asset_open(const uint8_t *name, int64_t len) {
     path[dir + 1 + len] = 0;
     FILE *f = fopen(path, "rb");
     free(path);
+    if (!f) return 0;
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || !S_ISREG(st.st_mode)) {
+        fclose(f);
+        return 0;
+    }
+    *size = (int64_t)st.st_size;
     return f;
 }
 
@@ -193,10 +243,9 @@ static FILE *uni_asset_open(const uint8_t *name, int64_t len) {
 int64_t uni_asset_size(const uint8_t *name, int64_t len) {
     const uni_asset_entry *e = uni_asset_find(name, len);
     if (e) return e->len;
-    FILE *f = uni_asset_open(name, len);
-    if (!f) return -1;
     int64_t n = -1;
-    if (fseek(f, 0, SEEK_END) == 0) n = (int64_t)ftell(f);
+    FILE *f = uni_asset_open(name, len, &n);
+    if (!f) return -1;
     fclose(f);
     return n;
 }
@@ -209,7 +258,8 @@ int64_t uni_asset_copy(const uint8_t *name, int64_t len, uint8_t *out, int64_t c
         if (n > 0) memcpy(out, e->data, (size_t)n);
         return n;
     }
-    FILE *f = uni_asset_open(name, len);
+    int64_t size = 0;
+    FILE *f = uni_asset_open(name, len, &size);
     if (!f) return -1;
     int64_t n = (int64_t)fread(out, 1, (size_t)cap, f);
     fclose(f);
@@ -217,7 +267,7 @@ int64_t uni_asset_copy(const uint8_t *name, int64_t len, uint8_t *out, int64_t c
 }
 "#,
     );
-    c
+    Ok(c)
 }
 
 /// `bytes` as C string literals of 64 bytes each.

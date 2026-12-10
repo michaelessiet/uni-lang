@@ -1763,12 +1763,17 @@ Image(ui.asset("logo.png"), "Logo")                  // a picture, in a view
   `uni dev` and `--watch` start the program again when a file of the folder
   changes, is added or is removed. `uni build` puts every file of the folder
   into the executable, which reads them from itself and needs no folder
-  beside it. A program sees the same files either way. <!--§12.3/assets-run-build-->
+  beside it, and a file of the folder it cannot read stops the build. A
+  program sees the same files either way: under `uni run` too,
+  `read_named` gives an error for a path outside the folder, a folder, a
+  name with an empty part or one whose part starts with `.`. <!--§12.3/assets-run-build-->
 - The path given to `assets.read`, `assets.text` or `ui.asset` is checked
   when compiling, and is E0510 when it is not a string written out in the
   call (a name, or a string with `{...}` in it), when it is empty or is not a
   path inside the folder (it starts with `/`, or has a `\`, `.` or `..`
-  part), when it names a folder, or when the folder has no such file. The
+  part), when it names a folder, or when the folder has no such file, spelled
+  exactly so (the case of its letters and their Unicode form count, on every
+  system, whatever the file system's rules). The
   last says which file is nearest the name, when one is, with a fix that
   writes it. `read_named` is not checked. <!--§12.3/assets-errors-->
 - `ui.asset(path)` is a `Picture` of an image in the folder, for `Image` and

@@ -289,7 +289,7 @@ fn std_files_dir() -> Result<PathBuf, String> {
 /// The C that answers for a program's assets, written into the build cache (or a scratch
 /// folder without one) under a hash of its text.
 fn assets_native(root: &Path) -> Result<Native, String> {
-    let text = crate::assets::c_source(root);
+    let text = crate::assets::c_source(root)?;
     let key = cache::hash(&["uni-assets-1", &text]);
     let base = if cache::enabled() { cache::native_dir() } else { std::env::temp_dir().join("uni-std-native") };
     let dir = base.join("assets");

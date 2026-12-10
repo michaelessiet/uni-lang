@@ -61,8 +61,10 @@ E0510 when:
   it (use `read_named` for those);
 - it is empty, starts with `/`, or has a `\`, `.` or `..` part;
 - it names a folder;
-- the folder has no such file. The error names the nearest file, when one is close, with a fix
-  that writes it;
+- the folder has no such file, spelled exactly so: `"Images/Logo.png"` for `images/logo.png` is
+  an error on every system, even where the file system would find the file, since the
+  executable and the APK look names up byte for byte. The error names the nearest file, when
+  one is close, with a fix that writes it;
 - for `ui.asset`, the file is not a PNG.
 
 ```
@@ -85,6 +87,11 @@ removed (the program's state is not kept across that yet).
 program reads them from itself, and needs no folder beside it: it works when moved, and when an
 app is opened from the Finder, whose current folder is `/`. Every file is put in, used or not,
 since `read_named` can name any of them; keep files the program does not read out of the folder.
+A file of the folder that cannot be read stops the build.
+
+`read_named` takes the same names either way: under `uni run` too, a path that leaves the folder
+(`"../main.uni"`, `"/etc/hostname"`), names a folder or a file whose name starts with `.`, or has
+an empty part, is not an asset and gives an error, as it does in the built program.
 
 ## Editors
 
