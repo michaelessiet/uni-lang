@@ -169,7 +169,7 @@ fn main(): Result<void> {
         Ok(_) => print("over max_pixels: decoded")
         Err(e) => print("over max_pixels: {e.message}")
     }
-    show("8000 x 8000 with one row", png([ihdr(8000, 8000, 8, 0, 0), chunk("IDAT", compress.zlib(List<u8>.filled(0, 8001))?), chunk("IEND", [])]))
+    show("4000 x 4000 with one row", png([ihdr(4000, 4000, 8, 0, 0), chunk("IDAT", compress.zlib(List<u8>.filled(0, 4001))?), chunk("IEND", [])]))
     // Bit depths below 8, with and without interlacing, and 16-bit transparency keys.
     values("1-bit gray", png([ihdr(10, 1, 1, 0, 0), chunk("IDAT", compress.zlib([0, 0b10110011, 0b11000000])?), chunk("IEND", [])]))
     values("2-bit gray, interlaced 3x3", png([ihdr(3, 3, 2, 0, 1), chunk("IDAT", compress.zlib([0, 0xc0, 0, 0x40, 0, 0xb0, 0, 0x00, 0, 0x40, 0, 0x8c])?), chunk("IEND", [])]))

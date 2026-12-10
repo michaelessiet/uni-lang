@@ -23,9 +23,9 @@ import fs
 import hash
 import os
 
-/// The most pixels `decode_png` takes unless told otherwise: 64 Mi, as 8192 by 8192, which is
-/// 256 MiB of RGBA.
-pub const MAX_PIXELS: i64 = 67108864
+/// The most pixels `decode_png` takes unless told otherwise: 16 Mi, as 4096 by 4096, which is
+/// 64 MiB of RGBA, the most memory decoding such a file then takes beside the file itself.
+pub const MAX_PIXELS: i64 = 16777216
 
 /// A colour of 8-bit red, green, blue and alpha, not premultiplied.
 pub struct Color {
@@ -258,7 +258,9 @@ pub fn png_info(data: [u8]): Result<PngInfo> {
 
 /// The image in a PNG. It fails for data that is not a valid PNG, with the byte where it
 /// goes wrong, and for an image of more than `max_pixels` pixels (`MAX_PIXELS` unless said
-/// otherwise; 0 for no limit), before the pixels are decompressed.
+/// otherwise; 0 for no limit), before the pixels are decompressed. The image data is inflated
+/// a piece at a time and each row turned into pixels as it comes, so the memory it takes is
+/// the image's (4 bytes a pixel) and two rows, beside `data`.
 pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
     const info = read_header(data)?
     if max_pixels > 0 && info.width * info.height > max_pixels {
@@ -266,7 +268,8 @@ pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
     }
     var palette = List<u8>.new()
     var trns = List<u8>.new()
-    var idat = List<u8>.new()
+    // Where each IDAT chunk's data is in `data`: read in place, not copied.
+    var idat: List<(i64, i64)> = []
     var at = 33
     var seen_idat = false
     while at < data.len {
@@ -297,7 +300,7 @@ pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
         if kind == IEND {
             break
         } else if kind == IDAT {
-            idat.extend(body)
+            idat.push((at + 8, len))
             seen_idat = true
         } else if kind == PLTE {
             if len == 0 || len % 3 != 0 || len > 768 {
@@ -333,38 +336,155 @@ pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
         return invalid(at, "there is no image data")
     }
     const want = raw_size(info)
-    var raw = match compress.zlib_decode(idat, max_output: want + 1024) {
-        Ok(r) => r
-        Err(e) => {
-            if e.message.contains("needs zlib") {
-                return e
+    var inflater = match compress.zlib_decoder(max_output: want + 1024) {
+        Ok(d) => d
+        Err(e) => return inflate_error(e)
+    }
+    var sink = RowSink { info: info, px: Pixels { palette: palette, trns: trns }, bpp: bytes_per_pixel(info), img: Image { width: info.width, height: info.height, pixels: List<u8>.new() } }
+    sink.start_pass(if info.interlaced { 0 } else { -1 })
+    for (from, len) in idat {
+        // In small pieces, so that no piece inflates to much: deflate makes at most about a
+        // thousand bytes of each.
+        var i = from
+        while i < from + len {
+            const end = if from + len - i > 2048 { i + 2048 } else { from + len }
+            match inflater.write(data[i..end]) {
+                Ok(piece) => sink.take(piece)
+                Err(e) => return inflate_error(e)
             }
-            return error("invalid PNG: the image data cannot be decompressed: {e.message}")
+            i = end
         }
     }
-    if raw.len < want {
-        return error("invalid PNG: the image data is {raw.len} bytes, not {want}")
+    match inflater.finish() {
+        Ok(piece) => sink.take(piece)
+        Err(e) => return inflate_error(e)
     }
-    var img = Image { width: info.width, height: info.height, pixels: List<u8>.filled(0, info.width * info.height * 4) }
-    const px = Pixels { palette: palette, trns: trns }
-    if !info.interlaced {
-        unfilter(mut raw, 0, info.height, row_size(info, info.width), bytes_per_pixel(info))?
-        px.rows(info, raw, 0, info.width, info.height, 0, 0, 1, 1, mut img)
-        return img
+    if sink.received < want {
+        return error("invalid PNG: the image data is {sink.received} bytes, not {want}")
     }
-    var start = 0
-    for p in 0..7 {
-        const w = pass_extent(info.width, PASS_X[p], PASS_DX[p])
-        const h = pass_extent(info.height, PASS_Y[p], PASS_DY[p])
-        if w == 0 || h == 0 {
-            continue
+    if sink.bad.len > 0 {
+        return error(sink.bad)
+    }
+    return sink.img
+}
+
+fn inflate_error(own e: Error): Error {
+    if e.message.contains("needs zlib") {
+        return e
+    }
+    return error("invalid PNG: the image data cannot be decompressed: {e.message}")
+}
+
+/// Takes the image data as it is inflated: once a row is whole, it is unfiltered against the
+/// row before it and written into the image, so two rows are kept, never the whole data.
+/// Rows go into the image as they come, which grows with them when it is not interlaced.
+struct RowSink {
+    info: PngInfo
+    px: Pixels
+    bpp: i64
+    img: Image
+    // The pass of an interlaced image (0 to 6, 7 when all are done), or -1 for one that is not.
+    pass: i64 = -1
+    w: i64 = 0
+    h: i64 = 0
+    size: i64 = 0
+    // The row of the pass being filled.
+    y: i64 = 0
+    // The row before, then the row being filled, each with its filter byte first.
+    rows: List<u8> = List<u8>.new()
+    have: i64 = 0
+    done: bool = false
+    // All the bytes the data inflated to.
+    received: i64 = 0
+    // The first row whose filter type does not exist: said once the data is known to be whole,
+    // as the data's own errors come first.
+    bad: String = ""
+    blank_row: List<u8> = List<u8>.new()
+
+    /// Starts pass `p`, or the next pass after it that has pixels; the image when -1.
+    fn start_pass(mut self, p: i64) {
+        var q = p
+        if q < 0 {
+            self.w = self.info.width
+            self.h = self.info.height
+        } else {
+            while q < 7 && (pass_extent(self.info.width, PASS_X[q], PASS_DX[q]) == 0 || pass_extent(self.info.height, PASS_Y[q], PASS_DY[q]) == 0) {
+                q += 1
+            }
+            if q == 7 {
+                self.pass = 7
+                self.done = true
+                return
+            }
+            self.w = pass_extent(self.info.width, PASS_X[q], PASS_DX[q])
+            self.h = pass_extent(self.info.height, PASS_Y[q], PASS_DY[q])
         }
-        const size = row_size(info, w)
-        unfilter(mut raw, start, h, size, bytes_per_pixel(info))?
-        px.rows(info, raw, start, w, h, PASS_X[p], PASS_Y[p], PASS_DX[p], PASS_DY[p], mut img)
-        start += h * (size + 1)
+        self.pass = q
+        self.size = row_size(self.info, self.w)
+        self.y = 0
+        self.have = 0
+        self.rows = List<u8>.filled(0, 2 * (self.size + 1))
     }
-    return img
+
+    fn take(mut self, bytes: [u8]) {
+        self.received += bytes.len
+        var i = 0
+        while i < bytes.len && !self.done {
+            const base = self.size + 1
+            var k = self.have
+            while k < base && i < bytes.len {
+                self.rows[base + k] = bytes[i]
+                k += 1
+                i += 1
+            }
+            self.have = k
+            if k == base {
+                self.row_done()
+            }
+        }
+    }
+
+    fn row_done(mut self) {
+        const base = self.size + 1
+        if self.bad.len == 0 {
+            match unfilter_row(mut self.rows, base, self.size, self.bpp, self.y > 0, self.y) {
+                Ok(_) => self.write_row()
+                Err(e) => self.bad = e.message.copy()
+            }
+        }
+        for k in 0..base {
+            self.rows[k] = self.rows[base + k]
+        }
+        self.have = 0
+        self.y += 1
+        if self.y == self.h {
+            if self.pass < 0 {
+                self.done = true
+            } else {
+                self.start_pass(self.pass + 1)
+            }
+        }
+    }
+
+    fn write_row(mut self) {
+        const base = self.size + 1
+        if self.pass < 0 {
+            // Not interlaced: the rows come in order, and the image grows by one.
+            if self.blank_row.len == 0 {
+                self.blank_row = List<u8>.filled(0, self.info.width * 4)
+                // Room for the whole image, which the memory only holds as rows fill it.
+                self.img.pixels = List<u8>.with_capacity(self.info.width * self.info.height * 4)
+            }
+            self.img.pixels.extend(self.blank_row)
+            self.px.rows(self.info, self.rows, base, self.w, 1, 0, self.y, 1, 1, mut self.img)
+            return
+        }
+        if self.img.pixels.len == 0 {
+            self.img.pixels = List<u8>.filled(0, self.info.width * self.info.height * 4)
+        }
+        const p = self.pass
+        self.px.rows(self.info, self.rows, base, self.w, 1, PASS_X[p], PASS_Y[p] + self.y * PASS_DY[p], PASS_DX[p], PASS_DY[p], mut self.img)
+    }
 }
 
 fn bytes_per_pixel(info: PngInfo): i64 {
@@ -372,44 +492,40 @@ fn bytes_per_pixel(info: PngInfo): i64 {
     return if bits < 8 { 1 } else { bits / 8 }
 }
 
-/// Undoes the filters of `rows` rows of `size` bytes each, starting at `start`, in place.
-fn unfilter(mut raw: List<u8>, start: i64, rows: i64, size: i64, bpp: i64): Result<void> {
-    var row = start
-    for y in 0..rows {
-        const kind = raw[row]
-        const first = row + 1
-        const above = row - size
-        // The row above, for the first row, is zeros.
-        const has_above = y > 0
-        if kind == 0 {
-            // None.
-        } else if kind == 1 {
-            for i in bpp..size {
-                raw[first + i] = raw[first + i] +% raw[first + i - bpp]
-            }
-        } else if kind == 2 {
-            if has_above {
-                for i in 0..size {
-                    raw[first + i] = raw[first + i] +% raw[above + i]
-                }
-            }
-        } else if kind == 3 {
-            for i in 0..size {
-                const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
-                const up = if has_above { raw[above + i] as i64 } else { 0 }
-                raw[first + i] = raw[first + i] +% ((left + up) / 2) as u8
-            }
-        } else if kind == 4 {
-            for i in 0..size {
-                const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
-                const up = if has_above { raw[above + i] as i64 } else { 0 }
-                const corner = if has_above && i >= bpp { raw[above + i - bpp] as i64 } else { 0 }
-                raw[first + i] = raw[first + i] +% paeth(left, up, corner)
-            }
-        } else {
-            return error("invalid PNG: row {y} has filter type {kind}, which does not exist")
+/// Undoes the filter of the row at `row` (its filter byte, then `size` bytes) in place, the
+/// row before it just before it; `has_above` is false for the first row of a pass, whose row
+/// above is zeros. `y` is its number, for the error.
+fn unfilter_row(mut raw: List<u8>, row: i64, size: i64, bpp: i64, has_above: bool, y: i64): Result<void> {
+    const kind = raw[row]
+    const first = row + 1
+    const above = row - size
+    if kind == 0 {
+        // None.
+    } else if kind == 1 {
+        for i in bpp..size {
+            raw[first + i] = raw[first + i] +% raw[first + i - bpp]
         }
-        row += size + 1
+    } else if kind == 2 {
+        if has_above {
+            for i in 0..size {
+                raw[first + i] = raw[first + i] +% raw[above + i]
+            }
+        }
+    } else if kind == 3 {
+        for i in 0..size {
+            const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
+            const up = if has_above { raw[above + i] as i64 } else { 0 }
+            raw[first + i] = raw[first + i] +% ((left + up) / 2) as u8
+        }
+    } else if kind == 4 {
+        for i in 0..size {
+            const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
+            const up = if has_above { raw[above + i] as i64 } else { 0 }
+            const corner = if has_above && i >= bpp { raw[above + i - bpp] as i64 } else { 0 }
+            raw[first + i] = raw[first + i] +% paeth(left, up, corner)
+        }
+    } else {
+        return error("invalid PNG: row {y} has filter type {kind}, which does not exist")
     }
 }
 
