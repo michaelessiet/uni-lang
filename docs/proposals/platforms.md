@@ -184,7 +184,7 @@ section 9). The packager makes what each platform needs from it:
 
 | Platform | Made |
 |---|---|
-| macOS | `AppIcon.icns` with its sizes, 16 to 1024 (#30 puts in the PNG as it is) |
+| macOS | `AppIcon.icns` with its sizes, 16 to 1024 (done) |
 | iOS | An asset catalogue compiled with `actool`, from the one 1024 image; the image must be opaque, which is checked |
 | Android | Launcher PNGs at the five densities (48 to 192 pixels), and an adaptive icon from `icon_foreground` and `icon_background` when they are given (layers of 108 dp, 108 to 432 pixels) |
 | Windows | A `.ico` holding PNGs of 16 to 256 pixels, compiled into the `.exe` as a resource with its manifest |
@@ -194,8 +194,11 @@ A platform table can give its own icon (`[app.macos] icon`), for platforms whose
 their own shape: macOS's rounded square with its margin, Android's adaptive layers.
 
 Resizing needs the compiler to read and write PNG. It has no dependencies (its TOML, JSON and
-SHA-256 are its own), so it gains a small PNG decoder, a resampler and an encoder that stores
-without compressing, which the packaging tools compress again anyway.
+SHA-256 are its own), so it has its own (done, `compiler/src/png.rs`): a decoder for every colour
+type, bit depth and interlacing; a resampler with the Mitchell–Netravali filter over
+premultiplied colours; and an encoder of 8-bit RGBA with LZ77 and deflate's fixed codes. The
+other platforms' sizes and files (`.ico`, Android's densities, Linux's icon theme) come with
+their packagers.
 
 ## 8. Images and other files the app reads
 
@@ -262,7 +265,7 @@ looks the same everywhere and in the golden tests.
 
 1. **macOS apps, finished**: `--sign`, `--dmg`, `--notarize` (U7 slice 5). Done.
 2. **The seams**: `@target`, files named for systems and `os.TARGET` (decision 0024, done), the
-   `ui` layer chosen when compiling (done: `ui/host.macos.uni` and `ui/host.uni`), the `assets` folder with `std assets` (done), icon resizing in the packager. After this,
+   `ui` layer chosen when compiling (done: `ui/host.macos.uni` and `ui/host.uni`), the `assets` folder with `std assets` (done), icon resizing in the packager (done). After this,
    adding a platform touches no program.
 3. **Android**: its renderer is the headless one, so it is the cheapest second platform.
 4. **iOS**: the Metal and CoreText code of macOS, with UIKit.

@@ -3040,11 +3040,17 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
   `target` and `sanitize` (strings). Options on the command line add to them. <!--§19/build-table-->
 - `uni build --app` builds a macOS application bundle, `NAME.app`, from the
   `[app]` table of `uni.toml`: `name`, `id`, `version`, `icon` (a
-  square PNG) and `args`, the arguments the program gets when it is opened
+  square PNG, below) and `args`, the arguments the program gets when it is opened
   with none. It packages for macOS so far, and is refused for other
   targets. On a Mac the bundle is signed, ad-hoc unless `--sign IDENTITY` or
   `[app.macos] sign` gives an identity; `--dmg` puts it in a disk image and
   `--notarize` has Apple notarize it and staples the ticket. <!--§19/app-bundle-->
+- The app's icon is a PNG of any colour type and bit depth, square and at
+  least 16 pixels; otherwise it is an error before the program is built. The
+  bundle holds it at each size the platform shows icons at (for macOS 16 to
+  1024 pixels, in `AppIcon.icns`), made from the image, which is used as it
+  is at its own size. Sizes above the image's are left out, with a warning
+  when it is smaller than 1024. <!--§19/app-icon-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,
