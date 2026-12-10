@@ -41,6 +41,7 @@ import file
 import fs
 import os
 import path
+import time
 
 /// What a set of rules says about one path.
 pub enum Verdict implements Display {
@@ -192,9 +193,19 @@ fn parse_line(raw: str): Pattern? {
         anchored = false
         line = line[3..line.len]
     }
+    // `**/**` is the same as `**`, and a `**` at the end is at least one name (`dir/**` is
+    // what is inside), which is one name of any kind and then any number: `dir/*/**`. Then
+    // `match_parts` treats every `**` alike.
     var parts = List<String>.new()
     for part in line.split("/") {
+        if part == "**" && parts.len > 0 && parts[parts.len - 1] == "**" {
+            continue
+        }
         parts.push(part.copy())
+    }
+    if anchored && parts[parts.len - 1] == "**" {
+        parts[parts.len - 1] = "*".copy()
+        parts.push("**".copy())
     }
     return Pattern { parts: parts, negated: negated, dir_only: dir_only, anchored: anchored }
 }
@@ -208,29 +219,42 @@ fn pattern_matches(p: Pattern, rel: str): bool {
         return glob_part(p.parts[0], rel[i..rel.len])
     }
     const names = rel.split("/").to_list()
-    return match_parts(p.parts, 0, names, 0)
+    return match_parts(p.parts, names)
 }
 
-fn match_parts(ps: [String], pi: i64, ns: [str], ni: i64): bool {
-    if pi == ps.len {
-        return ni == ns.len
-    }
-    if ps[pi] == "**" {
-        // Any number of whole names; at the end, at least one (`dir/**` is what is inside).
-        const least = if pi == ps.len - 1 { 1 } else { 0 }
-        var k = ni + least
-        while k <= ns.len {
-            if match_parts(ps, pi + 1, ns, k) {
-                return true
-            }
-            k += 1
+/// The parts of a pattern against the names of a path. A `**` is any number of whole names,
+/// and the other parts one name each, so this is `glob_part` one level up: it backtracks over
+/// the last `**` only, which takes at most names times parts steps however many `**` there
+/// are. (Trying every split for every `**` took time exponential in their number.)
+fn match_parts(ps: [String], ns: [str]): bool {
+    var pi = 0
+    var ni = 0
+    var star_p = -1
+    var star_n = 0
+    while ni < ns.len {
+        if pi < ps.len && ps[pi] == "**" {
+            star_p = pi
+            star_n = ni
+            pi += 1
+            continue
+        }
+        if pi < ps.len && glob_part(ps[pi], ns[ni]) {
+            pi += 1
+            ni += 1
+            continue
+        }
+        if star_p >= 0 {
+            star_n += 1
+            ni = star_n
+            pi = star_p + 1
+            continue
         }
         return false
     }
-    if ni == ns.len || !glob_part(ps[pi], ns[ni]) {
-        return false
+    while pi < ps.len && ps[pi] == "**" {
+        pi += 1
     }
-    return match_parts(ps, pi + 1, ns, ni + 1)
+    return pi == ps.len
 }
 
 /// One part of a pattern against one name, backtracking over the last `*`.
@@ -628,6 +652,36 @@ test "patterns: names at any depth, anchored paths, directories and negation" {
     assert r.verdict("q/deep", false) == Verdict.Ignored
     assert r.verdict("#hash", false) == Verdict.Ignored
     assert r.verdict("sp ", false) == Verdict.Ignored
+    // `**` in several places, at the end and twice in a row.
+    const s = rules("/x/**/y/**/z\n/w/**/**\n/**/k/**\n")
+    assert s.verdict("x/y/z", false) == Verdict.Ignored
+    assert s.verdict("x/a/y/b/c/z", false) == Verdict.Ignored
+    assert s.verdict("x/y/y/z", false) == Verdict.Ignored
+    assert s.verdict("x/z", false) == Verdict.Unmatched
+    assert s.verdict("x/y/z/q", false) == Verdict.Unmatched
+    assert s.verdict("w", true) == Verdict.Unmatched
+    assert s.verdict("w/a", false) == Verdict.Ignored
+    assert s.verdict("k", true) == Verdict.Unmatched
+    assert s.verdict("a/b/k/c", false) == Verdict.Ignored
+}
+
+test "many `**` in a pattern take time in proportion to the parts, not exponential" {
+    // A 47-byte line with 14 `**` took 2.4 s for one path, doubling with each `**` more.
+    var line = "a/".copy()
+    var rel = "a".copy()
+    for _ in 0..40 {
+        line.push("**/")
+        rel.push("/b")
+    }
+    line.push("zz")
+    const r = rules(line)
+    const started = time.now_ms()
+    for _ in 0..100 {
+        assert r.verdict(rel, false) == Verdict.Unmatched
+    }
+    rel.push("/zz")
+    assert r.verdict(rel, false) == Verdict.Ignored
+    assert time.now_ms() - started < 2000
 }
 
 test "globs: stars, classes, escapes and characters of several bytes" {
