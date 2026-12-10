@@ -111,5 +111,22 @@ fn main(): Result<void> {
     setter.end_frame()
     setter.end_frame()
     print("after two frames: {setter.len()} layouts kept")
+
+    // The same text in another colour is another layout, which keeps the colour asked for;
+    // before, the cache gave back the first colour's layout.
+    const red = setter.layout("hello", text.Style { color: 0xff0000ff })
+    const blue = setter.layout("hello", text.Style { color: 0x0000ffff })
+    print("colours: {red.spans[0].style.color:x} then {blue.spans[0].style.color:x}")
+
+    // Spans left past the end of the text by an edit, with `find` set: they are read as the
+    // layout reads them. Before, asking `find` for faces read past the end and panicked.
+    const stale = [text.Span { start: 0, end: 50, style: text.Style {} }, text.Span { start: 50, end: 60, style: text.Style { weight: 700 } }]
+    setter.find = Some(no_face)
+    const after_edit = setter.layout_rich("short!", stale)
+    print("stale spans with find: {after_edit.lines.len} line, {after_edit.spans.len} spans")
     return
+}
+
+fn no_face(c: u32, weight: i64, italic: bool): font.Font? {
+    return None
 }
