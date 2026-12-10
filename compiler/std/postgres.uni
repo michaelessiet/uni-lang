@@ -510,7 +510,11 @@ pub struct Database implements common.Database, common.Executor {
                 }
                 return Err(e.copy())
             }
-            const result = await body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
+            const gate = tx_gate()
+            defer gate.send(false)
+            const result = await body(common.Tx.new(Box.new(TxConn { conn: c.copy(), gate: gate })))
+            // Waits for a statement of the transaction still running; none runs after this.
+            _ = await gate.receive()
             if result.is_ok() {
                 const tag = await c.simple_tag("commit")?
                 if tag == "ROLLBACK" {
@@ -601,7 +605,10 @@ pub struct Database implements common.Database, common.Executor {
                 }
                 return Err(e.copy())
             }
-            const result = body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
+            const gate = tx_gate()
+            defer gate.send(false)
+            const result = body(common.Tx.new(Box.new(TxConn { conn: c.copy(), gate: gate })))
+            _ = gate.receive_blocking()
             if result.is_ok() {
                 const tag = c.simple_tag_blocking("commit")?
                 if tag == "ROLLBACK" {
@@ -801,27 +808,60 @@ fn take_permit_blocking(permits: Channel<bool>, ms: i64): Permit? {
     }
 }
 
-/// The connection a transaction runs its statements on.
+/// The connection a transaction runs its statements on, one at a time. `gate` holds `true`
+/// while no statement runs, and `false` for good once the transaction has ended: a copy of the
+/// `Tx` used after that must not run a statement in the transaction of whoever has the
+/// connection then.
 struct TxConn implements common.Executor {
     conn: Conn
+    gate: Channel<bool>
 
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
+        defer self.gate.send(true)
         return await self.conn.exec(sql, params)
     }
 
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
+        defer self.gate.send(true)
         return await self.conn.query(sql, params)
     }
 
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
+        defer self.gate.send(true)
         return self.conn.exec_blocking(sql, params)
     }
 
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
+        defer self.gate.send(true)
         return self.conn.query_blocking(sql, params)
     }
+}
+
+/// The gate of a new transaction, open.
+fn tx_gate(): Channel<bool> {
+    const g = Channel<bool>.new()
+    g.send(true)
+    return g
+}
+
+/// The error of a statement of a transaction that has ended. The gate stays shut.
+fn tx_ended(gate: Channel<bool>): Error {
+    gate.send(false)
+    return error("the transaction has ended")
 }
 
 // ---------- notifications ----------

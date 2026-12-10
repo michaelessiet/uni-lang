@@ -9,6 +9,7 @@ import fs
 import mysql
 import net
 import process
+import time
 
 const NONCE = "abcdefghijklmnopqrst"
 const NONCE2 = "ABCDEFGHIJKLMNOPQRST"
@@ -321,6 +322,8 @@ fn answer_query(mut p: Peer, sql: str, deprecate: bool): Result<void> {
         send(mut p, ok(4, 99, 2))?
     } else if sql == "bad" {
         send(mut p, err(1064, "42000", "You have an error in your SQL syntax"))?
+    } else if sql == "start transaction" || sql == "commit" {
+        send(mut p, ok(0, 0, 2))?
     } else if sql == "cut" {
         const defs: List<List<u8>> = [column("v", 3, 63, 0, 0)]
         columns(mut p, defs, deprecate)?
@@ -646,6 +649,11 @@ fn ping_blocking(url: str): Result<void> {
     db.close_blocking()
 }
 
+async fn late(tx: mysql.Tx) {
+    await time.sleep(20)
+    print("a statement after the transaction: {await tx.exec("insert")}")
+}
+
 async fn main(): Result<void> {
     urls()
     errors()
@@ -709,6 +717,12 @@ async fn main(): Result<void> {
     print("-- 5: another plugin and challenge")
     const db5 = await mysql.connect(base)?
     print((await db5.exec("insert")?).count())
+    // A copy of `tx` used after its transaction ended is refused, rather than run on the
+    // connection, which the pool has given back.
+    await db5.transaction(async (tx) => {
+        late(tx).detach()
+    })?
+    await time.sleep(50)
     await db5.close()
 
     print("-- 6, 7: refused")

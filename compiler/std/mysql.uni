@@ -444,7 +444,11 @@ pub struct Database implements common.Database, common.Executor {
         const lease = await self.acquire()?
         const s = lease.session.copy()
         _ = await run_exec(s, "start transaction", [])?
-        const result = await body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: gate() })))
+        const g = gate()
+        defer g.send(false)
+        const result = await body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: g })))
+        // Waits for a statement of the transaction still running; none runs after this.
+        _ = await g.receive()
         const ended = await run_exec(s, if result.is_ok() { "commit" } else { "rollback" }, [])
         if const e = ended.err() {
             return Err(e.copy())
@@ -497,7 +501,10 @@ pub struct Database implements common.Database, common.Executor {
         const lease = self.acquire_blocking()?
         const s = lease.session.copy()
         _ = run_exec_blocking(s, "start transaction", [])?
-        const result = body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: gate() })))
+        const g = gate()
+        defer g.send(false)
+        const result = body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: g })))
+        _ = g.receive_blocking()
         const ended = run_exec_blocking(s, if result.is_ok() { "commit" } else { "rollback" }, [])
         if const e = ended.err() {
             return Err(e.copy())
@@ -696,33 +703,50 @@ fn gate(): Channel<bool> {
     return g
 }
 
-/// The connection a transaction runs its statements on, one at a time.
+/// The error of a statement of a transaction that has ended. The gate stays shut.
+fn tx_ended(gate: Channel<bool>): Error {
+    gate.send(false)
+    return error("the transaction has ended")
+}
+
+/// The connection a transaction runs its statements on, one at a time. `gate` holds `true`
+/// while no statement runs, and `false` for good once the transaction has ended: a copy of the
+/// `Tx` used after that must not run a statement in the transaction of whoever has the
+/// connection then.
 struct TxConn implements common.Executor {
     session: Session
     gate: Channel<bool>
 
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
-        _ = await self.gate.receive()
+        if !(await self.gate.receive() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
         defer self.gate.send(true)
         return await run_exec(self.session, sql, params)
     }
 
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        _ = await self.gate.receive()
+        if !(await self.gate.receive() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
         defer self.gate.send(true)
         return await run_query(self.session, sql, params)
     }
 
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
-        _ = self.gate.receive_blocking()
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
         defer self.gate.send(true)
         return run_exec_blocking(self.session, sql, params)
     }
 
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        _ = self.gate.receive_blocking()
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
         defer self.gate.send(true)
         return run_query_blocking(self.session, sql, params)
     }

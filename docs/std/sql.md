@@ -164,6 +164,9 @@ A `Box<any sql.Database>` cannot be sent to another thread; give `spawn` the dri
 
 `Tx` is the transaction in progress that `transaction` gives its body. Use it, not the
 database, inside the body: the database's other statements wait until the transaction ends.
+Its statements run one at a time, and the transaction ends once the one running has finished.
+A copy of `tx` used after that, as by a task the body started and did not wait for, gives the
+error `the transaction has ended`, in every driver, rather than run outside the transaction.
 
 | | |
 |---|---|

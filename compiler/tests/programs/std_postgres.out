@@ -76,6 +76,9 @@ server: startup 3.0 user ana database shop application_name t client_encoding UT
 server: md5 password right: true
 server: query "create table y (a int)"
 Ok(Changes { rows: 4, rowid: 0 })
+server: query "begin"
+server: query "commit"
+a statement after the transaction: Err(Error { message: "the transaction has ended" })
 server: terminate
 Ok()
 Ok()
