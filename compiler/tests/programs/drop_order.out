@@ -1,11 +1,11 @@
 end of scope
 drop b
 drop a
-returned drop early a
-1
-returned drop early b
 drop early a
-2
+returned 1
+drop early b
+drop early a
+returned 2
 parsed 12
 drop guard
 Ok(12)
