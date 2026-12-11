@@ -30,6 +30,12 @@ struct Handle {
     }
 }
 
+// Kept in a `shared mut` object: a `mut` parameter of a type such an object holds, `i64`
+// here, may also be reached through a handle, so it is a plain pointer.
+struct Tally {
+    hits: i64
+}
+
 fn read_small(p: Point): i64 {
     return p.zeta
 }
@@ -40,6 +46,10 @@ fn read_big(b: Big): i64 {
 
 fn change(mut b: Big) {
     b.a = 1
+}
+
+fn count(mut hits: i64) {
+    hits += 1
 }
 
 fn length(s: str, xs: [i64]): i64 {
@@ -74,8 +84,10 @@ fn main() {
     const zeros = List<i64>.filled(0, 1000)
     const h = Handle { fd: 3 }
     const s = shared Point { zeta: 1, alpha: 2.0, flag: true }
+    const tally = shared mut Tally { hits: 0 }
+    count(mut tally.hits)
     print("{read_small(Point { zeta: 1, alpha: 0.5, flag: false })} {read_big(big)} {length("ab", [1])} {ident(1)} {ident("x")}")
-    print("{parse("1")} {total([1.0])} {zeros.len} {sum} {s.zeta} {Direction.North} {Shape.Circle(1.0)}")
+    print("{parse("1")} {total([1.0])} {zeros.len} {sum} {s.zeta} {tally.hits} {Direction.North} {Shape.Circle(1.0)}")
     print("{size_of<str>()} {size_of<[i64]>()} {size_of<String>()} {size_of<List<i64>>()} {size_of<Box<Point>?>()} {size_of<shared Point?>()}")
     print("{size_of<Direction>()} {size_of<Point>()} {size_of<i64?>()} {size_of<Handle>()}")
 }

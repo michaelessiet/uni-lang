@@ -535,6 +535,23 @@ fn debug_traps() {
             "a `shared mut` value was changed while a view of it was still in use",
             ":9:11",
         ),
+        // A call given a place as `mut` (`mut self`), during which a view of the same place is
+        // made through a handle (one a child keeps): the call could free what it views.
+        (
+            "struct Child {\n    parent: weak mut Node?\n}\n\nstruct Node {\n    items: List<String>\n    kids: List<Child>\n\n    fn wipe(mut self) {\n        const p = self.kids[0].parent!.get()!\n        const first = p.items[0]\n        self.items.clear()\n        print(first)\n    }\n\n    fn walk(mut self) {\n        const p = self.kids[0].parent!.get()!\n        for item in p.items {\n            self.items.clear()\n            print(item)\n        }\n    }\n\n    fn show(mut self) {\n        const p = self.kids[0].parent!.get()!\n        both(p.items, mut self.items)\n    }\n}\n\nfn both(items: [String], mut mine: List<String>) {\n    mine.clear()\n    print(items)\n}\n\nfn main() {\n    const n = shared mut Node { items: [\"x\".copy()], kids: [] }\n    n.kids.push(Child { parent: weak n })\n    n.wipe()\n}\n",
+            "a `shared mut` value was viewed while a call was changing it",
+            ":11:23",
+        ),
+        (
+            "struct Child {\n    parent: weak mut Node?\n}\n\nstruct Node {\n    items: List<String>\n    kids: List<Child>\n\n    fn wipe(mut self) {\n        const p = self.kids[0].parent!.get()!\n        const first = p.items[0]\n        self.items.clear()\n        print(first)\n    }\n\n    fn walk(mut self) {\n        const p = self.kids[0].parent!.get()!\n        for item in p.items {\n            self.items.clear()\n            print(item)\n        }\n    }\n\n    fn show(mut self) {\n        const p = self.kids[0].parent!.get()!\n        both(p.items, mut self.items)\n    }\n}\n\nfn both(items: [String], mut mine: List<String>) {\n    mine.clear()\n    print(items)\n}\n\nfn main() {\n    const n = shared mut Node { items: [\"x\".copy()], kids: [] }\n    n.kids.push(Child { parent: weak n })\n    n.walk()\n}\n",
+            "a `shared mut` value was viewed while a call was changing it",
+            ":18:21",
+        ),
+        (
+            "struct Child {\n    parent: weak mut Node?\n}\n\nstruct Node {\n    items: List<String>\n    kids: List<Child>\n\n    fn wipe(mut self) {\n        const p = self.kids[0].parent!.get()!\n        const first = p.items[0]\n        self.items.clear()\n        print(first)\n    }\n\n    fn walk(mut self) {\n        const p = self.kids[0].parent!.get()!\n        for item in p.items {\n            self.items.clear()\n            print(item)\n        }\n    }\n\n    fn show(mut self) {\n        const p = self.kids[0].parent!.get()!\n        both(p.items, mut self.items)\n    }\n}\n\nfn both(items: [String], mut mine: List<String>) {\n    mine.clear()\n    print(items)\n}\n\nfn main() {\n    const n = shared mut Node { items: [\"x\".copy()], kids: [] }\n    n.kids.push(Child { parent: weak n })\n    n.show()\n}\n",
+            "a `shared mut` value was viewed while a call was changing it",
+            ":26:14",
+        ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));

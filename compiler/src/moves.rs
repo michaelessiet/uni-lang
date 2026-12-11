@@ -451,6 +451,25 @@ fn place_of(e: &ir::Expr) -> Option<Borrow> {
     Some(p)
 }
 
+/// The types of the `shared mut` objects a place is inside: `h.items` with `h` a
+/// `shared mut Bag` is inside a `Bag`, and so is `h.inner.items` with `inner` a
+/// `shared mut Inner` inside an `Inner` too.
+fn shared_objects(e: &ir::Expr, out: &mut Vec<Ty>) {
+    match &e.kind {
+        K::Coerce(Coerce::SharedDeref, b) => {
+            if let Ty::Shared(t, true) = &b.ty {
+                if !out.contains(t) {
+                    out.push((**t).clone());
+                }
+            }
+            shared_objects(b, out);
+        }
+        K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(_, b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => shared_objects(b, out),
+        K::Builtin(Builtin::MapSlot | Builtin::MapGet | Builtin::ListFirst | Builtin::ListLast, args) => shared_objects(&args[0].expr, out),
+        _ => {}
+    }
+}
+
 /// The locals a pattern binds, each with the path from the matched value to its part, so
 /// that two bindings of one pattern are known to be separate.
 fn pat_binds(p: &ir::Pat, path: &mut Path, out: &mut Vec<(LocalId, Path)>) {
@@ -1438,6 +1457,9 @@ impl<'a> Mc<'a> {
         if st.dead || !args.iter().any(|a| a.mode == ParamMode::Mut) {
             return;
         }
+        if !self.quiet {
+            self.other_handles(args);
+        }
         for (i, a) in args.iter().enumerate() {
             if a.mode != ParamMode::Mut {
                 continue;
@@ -1502,6 +1524,70 @@ impl<'a> Mc<'a> {
             if a.mode == ParamMode::Mut {
                 self.changed(&a.expr, span, false, st);
             }
+        }
+    }
+
+    /// A call is given a place inside a `shared mut` object as `mut` (`mut h.items`, or
+    /// `h.update()` with `fn update(mut self)`), and another argument the call reads is, or
+    /// holds, a handle to an object of the same type, which may be the same one (E0208). The
+    /// call would reach the place two ways at once: through the handle it could read the
+    /// place while changing it, or keep a view of it that the change frees.
+    fn other_handles(&mut self, args: &[ir::Arg]) {
+        for (i, a) in args.iter().enumerate() {
+            if a.mode != ParamMode::Mut {
+                continue;
+            }
+            let mut objects = vec![];
+            shared_objects(&a.expr, &mut objects);
+            if objects.is_empty() {
+                continue;
+            }
+            for (j, b) in args.iter().enumerate() {
+                // A value given to the call to keep, as `push` keeps it, is not looked into.
+                // Neither is a closure: what it does through a handle is checked as it runs, a
+                // change against what the call holds and a view against what it was lent.
+                if i == j || b.mode == ParamMode::Own || matches!(b.expr.kind, K::Closure(_)) {
+                    continue;
+                }
+                let Some(t) = objects.iter().find(|t| self.reaches_handle(&b.expr.ty, t, &mut vec![])) else { continue };
+                let name = match t {
+                    Ty::Struct(id) => self.p.structs[*id].name.clone(),
+                    Ty::Enum(id) => self.p.enums[*id].name.clone(),
+                    _ => "?".to_string(),
+                };
+                let note = format!("this can reach a `shared mut {}`, which may be the same object; pass what the call needs instead", name);
+                self.diags.push(
+                    Diagnostic::new("E0208", format!("this call changes a `shared mut {}` object while another argument may reach the same object", name), a.expr.span, "changed by the call")
+                        .related(b.expr.span, note),
+                );
+                break;
+            }
+        }
+    }
+
+    /// Whether a value of `t` is, or holds, a handle through which an object of type `obj`
+    /// may be changed or viewed: a `shared mut` or `weak mut` handle to one.
+    fn reaches_handle(&self, t: &Ty, obj: &Ty, seen: &mut Vec<usize>) -> bool {
+        match t {
+            Ty::Shared(e, m) | Ty::Weak(e, m) => (*m && **e == *obj) || self.reaches_handle(e, obj, seen),
+            Ty::Array(e, _) | Ty::List(e) | Ty::Slice(e) | Ty::Boxed(e) | Ty::Option(e) | Ty::Set(e) | Ty::Mutex(e) | Ty::RwLock(e) => self.reaches_handle(e, obj, seen),
+            Ty::Result(a, b) | Ty::Map(a, b) => self.reaches_handle(a, obj, seen) || self.reaches_handle(b, obj, seen),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.reaches_handle(t, obj, seen)),
+            Ty::Struct(id) => {
+                if seen.contains(id) {
+                    return false;
+                }
+                seen.push(*id);
+                self.p.structs[*id].fields.iter().any(|f| self.reaches_handle(&f.ty, obj, seen))
+            }
+            Ty::Enum(id) => {
+                if seen.contains(&(usize::MAX - id)) {
+                    return false;
+                }
+                seen.push(usize::MAX - id);
+                self.p.enums[*id].variants.iter().any(|v| v.fields.iter().any(|f| self.reaches_handle(&f.ty, obj, seen)))
+            }
+            _ => false,
         }
     }
 

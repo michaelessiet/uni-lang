@@ -315,13 +315,18 @@ enum Site {
     /// something run in the region may change a place it depends on.
     Check { region: usize, func: String },
     /// A call counting a place as held while it runs: needed if something run in the region
-    /// may change what is held.
-    Hold { region: usize, ty: Ty, j: usize },
+    /// may change what is held, or, for a place the call is given as `mut` (`lent`), if a
+    /// view anywhere may be made through a handle of what is held.
+    Hold { region: usize, ty: Ty, j: usize, lent: bool },
     /// Counting a change: needed if a check that is kept reads the counter.
     Bump { ty: Ty, k: usize },
     /// Checking that no call holds a place about to change, with the function that adds up
     /// the holds: needed if a hold it reads is kept.
     HoldCheck { func: String },
+    /// Checking that no call in progress was given as `mut` a place a view is made of
+    /// through a handle, with the function that adds up those holds: needed if a hold it
+    /// reads is kept.
+    LentCheck { func: String },
 }
 
 /// The pieces of the `shared mut` checks as decided: whether each is kept, the new number of
@@ -453,6 +458,11 @@ struct Gen<'a> {
     /// The functions that count a call as holding a place, for `var` views: (name, type,
     /// index in `shared_holds`).
     shared_hold_fns: Vec<(String, Ty, usize)>,
+    /// The functions that add up the holds of calls given a place as `mut`, for a view of one
+    /// place: (name, type, path).
+    shared_lent_fns: Vec<(String, Ty, Vec<u32>)>,
+    /// The types a value inside a `shared mut` object may have, worked out when first needed.
+    shared_parts: Option<HashSet<Ty>>,
     /// `mut` arguments whose call checks them itself before it holds them.
     own_holds: HashSet<(u32, u32)>,
     /// Generating a tuple or list whose parts are already held (`in_order`).
@@ -642,6 +652,8 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         shared_holds: vec![],
         shared_held_fns: vec![],
         shared_hold_fns: vec![],
+        shared_parts: None,
+        shared_lent_fns: vec![],
         own_holds: HashSet::new(),
         in_parts: false,
         in_builtin: false,
@@ -2887,7 +2899,10 @@ impl<'a> Gen<'a> {
                 }
                 let f = self.shared_check_fn(o, k + 1 == links.len());
                 let (object, seen) = (self.fresh_name("gb"), self.fresh_name("gs"));
-                code.push_str(&format!("void *{} = (void *)({}); uint32_t {} = {}({}); ", object, o.object, seen, f, object));
+                let mut at = o.clone();
+                at.object = object.clone();
+                let lent = self.lent_check(&at, l.seq.span);
+                code.push_str(&format!("void *{} = (void *)({}); {}uint32_t {} = {}({}); ", object, o.object, lent, seen, f, object));
                 let check = format!("uni_view_check({}({}), {}, {})", f, object, seen, self.loc(l.seq.span));
                 going.push_str(&format!("{}; ", self.optional(Site::Check { region, func: f }, check)));
                 let mut link = o.clone();
@@ -3621,6 +3636,18 @@ impl<'a> Gen<'a> {
             fn_protos.push_str(&format!("static uint32_t {}(void *q);\n", fname));
             self.funcs.push_str(&format!("static uint32_t {}(void *q) {{\n    {} *p = q;\n    (void)p;\n    return {};\n}}\n\n", fname, rt, sum));
         }
+        // And one per kind of view, adding up the calls that were given what it views as `mut`.
+        for (fname, ty, path) in std::mem::take(&mut self.shared_lent_fns) {
+            let rt = self.rc_type(&ty);
+            let mut sum = String::from("0");
+            for j in self.held_reads(&ty, &path) {
+                if let Some(n) = sites.hold.get(&(ty.clone(), j)) {
+                    sum.push_str(&format!(" + (p->hold[{}] >> 16)", n));
+                }
+            }
+            fn_protos.push_str(&format!("static uint32_t {}(void *q);\n", fname));
+            self.funcs.push_str(&format!("static uint32_t {}(void *q) {{\n    {} *p = q;\n    (void)p;\n    return {};\n}}\n\n", fname, rt, sum));
+        }
         // And one per kind of place a `var` view given to a call may point into.
         for (fname, ty, j) in std::mem::take(&mut self.shared_hold_fns) {
             let rt = self.rc_type(&ty);
@@ -3735,6 +3762,48 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Whether a value of type `t` may be inside a `shared mut` object of the program, so
+    /// that a pointer to it may not be the only way to it.
+    fn shared_part(&mut self, t: &Ty) -> bool {
+        if self.shared_parts.is_none() {
+            let mut objects: Vec<Ty> = vec![];
+            for f in &self.p.fns {
+                for l in &f.locals {
+                    shared_mut_objects(&l.ty, &mut objects);
+                }
+                shared_mut_objects(&f.ret, &mut objects);
+            }
+            for s in &self.p.structs {
+                for fl in &s.fields {
+                    shared_mut_objects(&fl.ty, &mut objects);
+                }
+            }
+            for e in &self.p.enums {
+                for v in &e.variants {
+                    for fl in &v.fields {
+                        shared_mut_objects(&fl.ty, &mut objects);
+                    }
+                }
+            }
+            let mut parts = HashSet::new();
+            while let Some(t) = objects.pop() {
+                if !parts.insert(t.clone()) {
+                    continue;
+                }
+                match &t {
+                    Ty::Struct(id) => objects.extend(self.p.structs[*id].fields.iter().map(|f| f.ty.clone())),
+                    Ty::Enum(id) => objects.extend(self.p.enums[*id].variants.iter().flat_map(|v| v.fields.iter().map(|f| f.ty.clone()))),
+                    // What an `any` value may be.
+                    Ty::Any(_) => objects.extend(self.p.vtables.iter().map(|v| v.0.clone())),
+                    Ty::Shared(_, _) | Ty::Weak(_, _) => {}
+                    _ => objects.extend(type_children(&t).into_iter().cloned()),
+                }
+            }
+            self.shared_parts = Some(parts);
+        }
+        self.shared_parts.as_ref().map(|p| p.contains(t)).unwrap_or(true)
+    }
+
     fn signature(&mut self, f: &Function) -> String {
         let mut ret = if f.is_async { "uni_task *".to_string() } else { self.c_type(&f.ret) };
         if f.ret_ref {
@@ -3748,7 +3817,9 @@ impl<'a> Gen<'a> {
             let l = &f.locals[p];
             let ct = self.c_type(&l.ty);
             let decl = match l.kind {
-                LocalKind::Param(ParamMode::Mut) => format!("{} *restrict {}", ct, l.c_name),
+                // A place inside a `shared mut` object may also be reached through a handle
+                // while the call runs, so the pointer is only `restrict` where it cannot be.
+                LocalKind::Param(ParamMode::Mut) if !self.shared_part(&l.ty) => format!("{} *restrict {}", ct, l.c_name),
                 _ if l.by_ref => format!("{} *{}", ct, l.c_name),
                 _ => format!("{} {}", ct, l.c_name),
             };
@@ -5004,7 +5075,7 @@ impl<'a> Gen<'a> {
         if let K::Local(id) = place.kind {
             if let Some(g) = self.origins.get(&id).cloned().filter(|o| o.dynamic) {
                 let to = self.shared_origin(value);
-                self.point_guard(&g, to);
+                self.point_guard(&g, to, value.span);
             }
         }
     }
@@ -5560,7 +5631,7 @@ impl<'a> Gen<'a> {
         if let Some(i) = self.late_parts.iter().position(|(p, _)| *p == key) {
             let (_, region) = self.late_parts.remove(i);
             let code = self.mut_arg(e);
-            let (code, dec) = self.late_hold(e, &code, false, region);
+            let (code, dec) = self.late_hold(e, &code, false, region, true, true);
             self.late_after.push_str(&dec);
             return code;
         }
@@ -5753,11 +5824,14 @@ impl<'a> Gen<'a> {
                         read.extend(ks.into_iter().map(|k| (ty.clone(), k)));
                     }
                 }
-                Site::Hold { region, ty, j } => {
+                Site::Hold { region, ty, j, lent } => {
                     let hpath = self.shared_holds.iter().find(|(t, _)| t == ty).map(|(_, h)| h[*j].0.clone()).unwrap_or_default();
                     let changes = self.shared_changes.iter().find(|(t, _)| t == ty).map(|(_, c)| c.clone()).unwrap_or_default();
                     let ks: Vec<usize> = changes.iter().enumerate().filter(|(_, (cpath, _))| cpath.iter().zip(&hpath).all(|(a, b)| a == b)).map(|(k, _)| k).collect();
-                    if may_change(*region, ty, &ks) {
+                    // Where a view may be made through a handle is not followed: a place lent
+                    // as `mut` is held if any view of it is made anywhere.
+                    let viewed = *lent && self.shared_lent_fns.iter().any(|(_, t, path)| t == ty && self.held_reads(t, path).contains(j));
+                    if viewed || may_change(*region, ty, &ks) {
                         keep[i] = true;
                         held.insert((ty.clone(), *j));
                     }
@@ -5770,6 +5844,10 @@ impl<'a> Gen<'a> {
                 Site::Bump { ty, k } => keep[i] = all || read.contains(&(ty.clone(), *k)),
                 Site::HoldCheck { func } => {
                     let Some((_, ty, path, _)) = self.shared_held_fns.iter().find(|c| c.0 == *func) else { continue };
+                    keep[i] = all || self.held_reads(ty, path).iter().any(|j| held.contains(&(ty.clone(), *j)));
+                }
+                Site::LentCheck { func } => {
+                    let Some((_, ty, path)) = self.shared_lent_fns.iter().find(|c| c.0 == *func) else { continue };
                     keep[i] = all || self.held_reads(ty, path).iter().any(|j| held.contains(&(ty.clone(), *j)));
                 }
                 _ => {}
@@ -5911,6 +5989,31 @@ impl<'a> Gen<'a> {
         name
     }
 
+    /// The function that adds up the holds of calls given what a view of this kind views as
+    /// `mut`.
+    fn shared_lent_fn(&mut self, o: &Origin) -> String {
+        let found = self.shared_lent_fns.iter().find(|(_, t, p)| *t == o.ty && *p == o.path).map(|c| c.0.clone());
+        if let Some(name) = found {
+            return name;
+        }
+        self.rc_type(&o.ty);
+        let name = format!("uni_lent_{}", self.shared_lent_fns.len());
+        self.shared_lent_fns.push((name.clone(), o.ty.clone(), o.path.clone()));
+        name
+    }
+
+    /// C that checks, as a view is made of the place `o` names (one link of an origin, with
+    /// its object), that no call in progress was given that place as `mut`: the call may
+    /// change it through its parameter, which no counter sees, while the view is used.
+    fn lent_check(&mut self, o: &Origin, span: Span) -> String {
+        if o.dynamic {
+            return String::new();
+        }
+        let f = self.shared_lent_fn(o);
+        let check = format!("uni_lent_check({}({}), {})", f, o.object, self.loc(span));
+        format!("{}; ", self.optional(Site::LentCheck { func: f }, check))
+    }
+
     /// The function that counts a call as holding, or no longer holding, a place of this kind,
     /// for a `var` view given to a call. Such holds are always kept.
     fn shared_hold_fn(&mut self, o: &Origin) -> String {
@@ -5965,7 +6068,7 @@ impl<'a> Gen<'a> {
                 o = Some(Origin { object: self.lname(&object), ty: Ty::Poison, path: vec![], deep: true, guard, region: 0, dynamic: true, outer: o.map(Box::new), held });
             }
             let o = o.expect("a guard");
-            self.point_guard(&o, origin);
+            self.point_guard(&o, origin, from.span);
             self.origins.insert(id, o);
             return;
         }
@@ -5974,7 +6077,7 @@ impl<'a> Gen<'a> {
             o.path.extend_from_slice(path);
             o.deep = element;
         }
-        self.remember(&mut o);
+        self.remember(&mut o, from.span);
         if l.by_ref && l.mutable {
             let mut via = vec![];
             if let Some(r) = crate::check::place_root(from).filter(|r| *r != id && self.mutable_view(*r) && self.origins.contains_key(r)) {
@@ -5991,10 +6094,10 @@ impl<'a> Gen<'a> {
     /// place`, a `for mut` element, a `mut` binding) is checked too: changes made through it
     /// are counted, and it takes the counters again after each, so only changes made through
     /// other handles stop it (`shared_bump`).
-    fn remember(&mut self, o: &mut Origin) {
+    fn remember(&mut self, o: &mut Origin, span: Span) {
         if let Some(outer) = &mut o.outer {
             let mut outer = (**outer).clone();
-            self.remember(&mut outer);
+            self.remember(&mut outer, span);
             o.outer = Some(Box::new(outer));
         }
         let object = self.fresh_name("gb");
@@ -6002,6 +6105,8 @@ impl<'a> Gen<'a> {
         self.line(&d);
         o.object = self.lname(&object);
         o.guard = None;
+        let check = self.lent_check(o, span);
+        self.line(check.trim_end());
         let f = self.shared_check_fn(o, false);
         let seen = self.fresh_name("gs");
         let d = self.decl("uint32_t", &seen, &format!("{}({})", f, o.object));
@@ -6024,7 +6129,7 @@ impl<'a> Gen<'a> {
     /// Sets the variables of a `var` view's guards for the value it was just given: the
     /// innermost for the place it points into, those before it for the places holding a
     /// handle on the way, and none for the rest.
-    fn point_guard(&mut self, guard: &Origin, value: Option<Origin>) {
+    fn point_guard(&mut self, guard: &Origin, value: Option<Origin>, span: Span) {
         let slots = Self::links(guard);
         let mut values = value.map(|v| Self::links(&v)).unwrap_or_default();
         // `handle_depth` counts every place on the way, so this does not happen.
@@ -6047,7 +6152,8 @@ impl<'a> Gen<'a> {
                     let vf = self.shared_check_fn(o, false);
                     self.kept_checks.insert(vf.clone());
                     let hf = self.shared_hold_fn(o);
-                    self.line(&format!("{} = (void *)({}); {} = {}({}); {} = {}; {} = {};", slot.object, o.object, seen, vf, slot.object, f, vf, h, hf));
+                    let check = self.lent_check(o, span);
+                    self.line(&format!("{}{} = (void *)({}); {} = {}({}); {} = {}; {} = {};", check, slot.object, o.object, seen, vf, slot.object, f, vf, h, hf));
                 }
             }
         }
@@ -6099,6 +6205,10 @@ impl<'a> Gen<'a> {
             let d = self.decl("void *", &object, &format!("(void *)({})", o.object));
             self.line(&d);
             let object = self.lname(&object);
+            let mut at = o.clone();
+            at.object = object.clone();
+            let check = self.lent_check(&at, seq.span);
+            self.line(check.trim_end());
             let d = self.decl("uint32_t", &seen, &format!("{}({})", f, object));
             self.line(&d);
             let region = self.view_regions.last().copied().unwrap_or(0);
@@ -6177,6 +6287,10 @@ impl<'a> Gen<'a> {
                 _ => given.push((e, mode)),
             }
         }
+        // A view given to a call lasts until it returns, and only something the call is given
+        // can change, meanwhile, a place lent as `mut` to a call in progress: such a view is
+        // checked against those (`lent_check`) when the call may change something.
+        let changes = args.iter().any(|(e, mode)| *mode == ParamMode::Mut || matches!(&e.kind, K::Closure(c) if !c.owned));
         let mut region = None;
         let mut held: Vec<(&ir::Expr, ParamMode, Origin)> = vec![];
         for (e, mode) in given {
@@ -6207,8 +6321,10 @@ impl<'a> Gen<'a> {
                 // It is held as it is now, through the function its guard keeps.
                 let (Some((_, f)), Some(h)) = (&o.guard, &o.held) else { continue };
                 let (seen, hf) = (self.fresh_name("gs"), self.fresh_name("gh"));
-                before.push_str(&format!("void *{} = {}; uni_hold_fn {} = {}; uint32_t {} = 0; if ({}) {{ {} = {}({}); {}({}, 1); }} ", object, o.object, hf, h, seen, object, seen, f, object, hf, object));
-                after.push_str(&format!("if ({}) {{ {}({}, -1); uni_view_check({}({}), {}, {}); }} ", object, hf, object, f, object, seen, self.loc(span)));
+                // A place given as `mut` counts in the upper half of its hold (`uni_lent_check`).
+                let n = if mode == ParamMode::Mut { "0x10000" } else { "1" };
+                before.push_str(&format!("void *{} = {}; uni_hold_fn {} = {}; uint32_t {} = 0; if ({}) {{ {} = {}({}); {}({}, {}); }} ", object, o.object, hf, h, seen, object, seen, f, object, hf, object, n));
+                after.push_str(&format!("if ({}) {{ {}({}, -{}); uni_view_check({}({}), {}, {}); }} ", object, hf, object, n, f, object, seen, self.loc(span)));
                 continue;
             }
             let rt = self.rc_type(&o.ty);
@@ -6218,13 +6334,19 @@ impl<'a> Gen<'a> {
                 let check = self.optional(Site::HoldCheck { func: held.clone() }, format!("uni_hold_check({}({}), {})", held, o.object, self.loc(e.span)));
                 before.push_str(&format!("{}; ", check));
                 self.own_holds.insert((e.span.lo, e.span.hi));
+            } else if changes {
+                // The view the call is given is made here.
+                let check = self.lent_check(&o, e.span);
+                before.push_str(&check);
             }
             let r = *region.get_or_insert_with(|| self.open_region());
             let j = Self::class_index(&mut self.shared_holds, &o.ty, (o.path.clone(), o.deep));
-            self.sites.push(Site::Hold { region: r, ty: o.ty.clone(), j });
+            let lent = mode == ParamMode::Mut;
+            self.sites.push(Site::Hold { region: r, ty: o.ty.clone(), j, lent });
             let site = self.sites.len() - 1;
-            before.push_str(&format!("{} *{} = ({} *)({}); {}; ", rt, object, rt, o.object, Self::optional_again(site, format!("{}->hold[\u{4}]++", object))));
-            after.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]--", object))));
+            let (inc, dec) = if lent { ("+= 0x10000", "-= 0x10000") } else { ("++", "--") };
+            before.push_str(&format!("{} *{} = ({} *)({}); {}; ", rt, object, rt, o.object, Self::optional_again(site, format!("{}->hold[\u{4}]{}", object, inc))));
+            after.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]{}", object, dec))));
         }
         (before, after, region)
     }
@@ -6236,11 +6358,12 @@ impl<'a> Gen<'a> {
     fn late_holds(&mut self, given: &[(&ir::Expr, ParamMode)], out: &mut [String], region: Option<usize>) -> String {
         let mut after = String::new();
         let Some(region) = region else { return after };
+        let changes = given.iter().any(|(e, mode)| *mode == ParamMode::Mut || matches!(&e.kind, K::Closure(c) if !c.owned));
         for (i, &(e, mode)) in given.iter().enumerate() {
             if !self.viewed(e, mode) || !computed_handle(e) || i >= out.len() {
                 continue;
             }
-            let (code, dec) = self.late_hold(e, &out[i], false, region);
+            let (code, dec) = self.late_hold(e, &out[i], false, region, mode == ParamMode::Mut, changes);
             out[i] = code;
             after.push_str(&dec);
         }
@@ -6250,17 +6373,23 @@ impl<'a> Gen<'a> {
     /// Holds what `e`, whose C is `code`, points into from when it has been worked out (see
     /// `late_holds`). Returns the C for `e` that does that, a place still when `place`, and
     /// the C that gives the hold back.
-    fn late_hold(&mut self, e: &ir::Expr, code: &str, place: bool, region: usize) -> (String, String) {
+    fn late_hold(&mut self, e: &ir::Expr, code: &str, place: bool, region: usize, mutable: bool, changes: bool) -> (String, String) {
         let Some(o) = self.shared_origin(e).filter(|o| !o.dynamic) else { return (code.to_string(), String::new()) };
         let (mut inc, mut dec) = (String::new(), String::new());
-        for o in Self::links(&o) {
+        let links = Self::links(&o);
+        for (k, o) in links.iter().enumerate() {
+            let lent = mutable && k + 1 == links.len();
+            if !lent && changes {
+                inc.push_str(&self.lent_check(o, e.span));
+            }
             let rt = self.rc_type(&o.ty);
             let j = Self::class_index(&mut self.shared_holds, &o.ty, (o.path.clone(), o.deep));
-            self.sites.push(Site::Hold { region, ty: o.ty.clone(), j });
+            self.sites.push(Site::Hold { region, ty: o.ty.clone(), j, lent });
             let site = self.sites.len() - 1;
             let object = format!("(({} *)({}))", rt, o.object);
-            inc.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]++", object))));
-            dec.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]--", object))));
+            let (up, down) = if lent { ("+= 0x10000", "-= 0x10000") } else { ("++", "--") };
+            inc.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]{}", object, up))));
+            dec.push_str(&format!("{}; ", Self::optional_again(site, format!("{}->hold[\u{4}]{}", object, down))));
         }
         let a = self.fresh_name("a");
         let code = if place {
@@ -6459,7 +6588,7 @@ impl<'a> Gen<'a> {
             if let Some(i) = self.late_parts.iter().position(|(p, _)| *p == key) {
                 let (_, region) = self.late_parts.remove(i);
                 let code = self.expr(e);
-                let (code, dec) = self.late_hold(e, &code, is_lvalue(self.p, e), region);
+                let (code, dec) = self.late_hold(e, &code, is_lvalue(self.p, e), region, false, true);
                 self.late_after.push_str(&dec);
                 return code;
             }
@@ -8251,4 +8380,38 @@ impl<'a> Gen<'a> {
     }
 }
 
+/// The types a value of `t` is directly made of: an element, a payload, a tuple's parts.
+fn type_children(t: &Ty) -> Vec<&Ty> {
+    match t {
+        Ty::Slice(e)
+        | Ty::Array(e, _)
+        | Ty::List(e)
+        | Ty::Boxed(e)
+        | Ty::Option(e)
+        | Ty::Range(e)
+        | Ty::Iter(e)
+        | Ty::Shared(e, _)
+        | Ty::Weak(e, _)
+        | Ty::Task(e)
+        | Ty::Mutex(e)
+        | Ty::Channel(e)
+        | Ty::RwLock(e)
+        | Ty::Atomic(e)
+        | Ty::Set(e)
+        | Ty::Ptr(e) => vec![e],
+        Ty::Result(a, b) | Ty::Map(a, b) => vec![a, b],
+        Ty::Tuple(ts) => ts.iter().collect(),
+        Ty::Fn(ps, r, _) | Ty::CFn(ps, r) => ps.iter().chain(std::iter::once(&**r)).collect(),
+        _ => vec![],
+    }
+}
 
+/// Adds the types of the objects `t` names as `shared mut` or `weak mut`, written anywhere in it.
+fn shared_mut_objects(t: &Ty, out: &mut Vec<Ty>) {
+    if let Ty::Shared(e, true) | Ty::Weak(e, true) = t {
+        out.push((**e).clone());
+    }
+    for c in type_children(t) {
+        shared_mut_objects(c, out);
+    }
+}

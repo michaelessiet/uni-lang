@@ -1069,6 +1069,12 @@ print(first)                        // E0308 if this line is added
   `apply(() => names.clear(), names[0])`. Arguments that are copied (numbers,
   plain structs) are free: `items.push(items.len)`. A function value is given
   its arguments as a function is. <!--§10.3/call-arguments-->
+- **A place inside a `shared mut` object given as `mut`** (`mut bag.items`, or
+  `bag.update()` for a `mut self` method) cannot be given together with another
+  argument that is, or holds, a `shared mut` or `weak mut` handle to an object
+  of the same type (E0208): it may be the same object, through which the call
+  could view the place while changing it. A value given to `own` is not looked
+  into, and a closure argument is checked as it runs (section 15). <!--§10.3/call-arguments-handles-->
 - **Operands are worked out in order, like arguments** (E0208): a later operand
   of an operator, or a later part of a tuple or list, may not change what an
   earlier one points into, as in `names[0] == take(mut names)`. <!--§10.3/operands-->
@@ -1153,8 +1159,9 @@ print(lists)                        // fine: `first` is not used again
   cannot be used after an `await` (E0214); name the place again. A view into a
   local's data may cross an `await`: no other task can reach it. <!--§10.3/mut-await-->
 - **`shared mut`.** Through one handle the rules above apply. A change made
-  through another handle while the view is in use stops a debug build where
-  the view is next used (section 15). <!--§10.3/mut-shared-->
+  through another handle while the view is in use stops the program where
+  the view is next used, and so does a view made through another handle of a
+  place a call is changing through a `mut` parameter (section 15). <!--§10.3/mut-shared-->
 - In C it is a pointer to the place, so it costs nothing. <!--§10.3/mut-cost-->
 
 ### 10.4 Why this is enough
@@ -2717,6 +2724,15 @@ object keeps two kinds of counters for the places inside it: <!--§15/shared-mut
   kept in a `shared mut` one. A handle worked out by a call or an index, as in
   `bags[i].items`, is checked the same way as one in a variable, from when it
   has been worked out. <!--§15/handles-inside-->
+- **Places lent as `mut`.** A call given a place inside the object as `mut`
+  (a `mut` argument such as `mut bag.items`, or the object itself for a `mut
+  self` method) changes it through its parameter, which no counter sees. While
+  it runs, making a view of that place through a handle, as a variable, a
+  `for` loop, an iterator chain or an argument, stops the program with "a
+  `shared mut` value was viewed while a call was changing it". This is how a
+  child that keeps a `weak mut` handle to its parent is stopped from viewing
+  the parent's list while a `mut self` method of the parent clears it. Reading
+  a plain value through a handle sees the changes made so far. <!--§15/lent-->
 
 Places are told apart exactly as in section 10.3, so code the compiler accepts
 through one handle is never stopped through two. <!--§15/places-->
@@ -2780,7 +2796,7 @@ one file per source file, each compiled only when its C changes
 | Plain `enum` | `enum` |
 | `enum` with payloads | `struct { tag; union { ... }; }` |
 | Read-only parameter | By value when small, otherwise a pointer the function only reads |
-| `mut` parameter | `T *restrict` |
+| `mut` parameter | `T *restrict`, or `T *` when a `shared mut` object of the program may hold a `T`, which a handle may then reach too |
 | `str`, `[T]` | `struct { const T *ptr; int64_t len; }` |
 | `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
 | Generic function | One `static` function per instantiation |
