@@ -117,4 +117,10 @@ its file was made after `open`, and modified if it changed since; a change from 
 is not reported. A file made and removed, or made and moved away, before its event is read is
 not reported either, as inotify's events would cancel out in the batch.
 
+One case still differs. FSEvents goes on flagging a file that came by a rename as renamed for a
+while, and macOS cannot tell that from a file moved in from outside. So a file replaced
+atomically (as `fs.write_text` and many editors write) may then be reported as created when it
+is next written, even when the rename came just before `open`, and one made that way and removed
+at once as removed. Linux reports these as modified, or not at all.
+
 A change made in the moment `open` starts may be reported or not, on either system.

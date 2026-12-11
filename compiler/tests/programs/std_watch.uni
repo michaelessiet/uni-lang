@@ -61,18 +61,19 @@ async fn quiet(w: watch.Watcher, ms: i64): bool {
     return true
 }
 
-// File work may wait, so async code does it on a worker thread.
-async fn put(own path: String, own text: String) {
-    await spawn(() => fs.write_text(path, text) ?? panic("cannot write {path}"))
+/// Writes a file in place, as editors that do not save atomically do. `fs.write_text` writes a
+/// new file and renames it over the old one, and FSEvents goes on flagging a file that came by a
+/// rename as renamed for a while, which these steps are not about: the atomic replacement below
+/// does it by hand.
+@blocking
+fn write(path: str, text: str) {
+    const f = file.create(path) ?? panic("cannot open {path}")
+    f.write(text) ?? panic("cannot write {path}")
 }
 
-// A file changed in place. `fs.write_text` replaces a file with a new one renamed over it, which
-// is seen as made, as an atomic replacement is.
-async fn overwrite(own path: String, own text: String) {
-    await spawn(() => {
-        const f = file.create(path) ?? panic("cannot open {path}")
-        f.write(text) ?? panic("cannot write {path}")
-    })
+// File work may wait, so async code does it on a worker thread.
+async fn put(own path: String, own text: String) {
+    await spawn(() => write(path, text))
 }
 
 async fn add(own path: String, own text: String) {
@@ -102,8 +103,8 @@ async fn main(): Result<void> {
     const r = root.copy()
     await spawn(() => {
         fs.create_dir("{r}/sub") ?? panic("mkdir")
-        fs.write_text("{r}/old.txt", "1") ?? panic("write")
-        fs.write_text("{r}/sub/deep.txt", "1") ?? panic("write")
+        write("{r}/old.txt", "1")
+        write("{r}/sub/deep.txt", "1")
     })
 
     // A folder and its subfolders.
@@ -123,7 +124,7 @@ async fn main(): Result<void> {
     await add("{root}/old.txt", "3")
     ok = expect("modify twice", await next(w, "modify"), root, ["modified D/old.txt"]) && ok
 
-    await overwrite("{root}/sub/deep.txt", "2")
+    await put("{root}/sub/deep.txt", "2")
     ok = expect("in a subfolder", await next(w, "deep"), root, ["modified D/sub/deep.txt"]) && ok
 
     await mv("{root}/a.txt", "{root}/b.txt")
@@ -158,7 +159,7 @@ async fn main(): Result<void> {
         }
     }
     print("new folder: {dirs == 1}, its file: {inner}")
-    await overwrite("{root}/new/inner.txt", "y")
+    await put("{root}/new/inner.txt", "y")
     ok = expect("in the new folder", await next(w, "inner"), root, ["modified D/new/inner.txt"]) && ok
     w.close()
 
@@ -183,7 +184,7 @@ async fn main(): Result<void> {
     await put("{target}.tmp", "\{\"a\":1\}")
     await mv("{target}.tmp", target.copy())
     ok = expect("file replaced", await next(one, "replaced"), root, ["created D/settings.json"]) && ok
-    await overwrite(target.copy(), "\{\"a\":2\}")
+    await put(target.copy(), "\{\"a\":2\}")
     ok = expect("file written", await next(one, "written"), root, ["modified D/settings.json"]) && ok
     await rm(target.copy())
     ok = expect("file removed", await next(one, "removed"), root, ["removed D/settings.json"]) && ok
@@ -222,7 +223,7 @@ async fn main(): Result<void> {
             // Each file is two events: made, then written.
             await spawn(() => {
                 for i in 0..(limit / 2 + 200) {
-                    fs.write_text("{r5}/f{i}", "x") ?? panic("write")
+                    write("{r5}/f{i}", "x")
                 }
             })
             const lost = await next(flood, "flood")
