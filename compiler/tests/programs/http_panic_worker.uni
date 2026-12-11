@@ -1,0 +1,30 @@
+// exit: 101
+// §7/panic-request: a panic in blocking code that a handler runs with `spawn` is on a worker
+// thread, and still ends the program with status 101.
+import http
+
+fn third(xs: [i64]): i64 {
+    return xs[2]
+}
+
+async fn boom(req: http.Request): http.Response {
+    const xs = [1, 2]
+    return http.text(200, "{third(xs)}")
+}
+
+async fn work(req: http.Request): http.Response {
+    const n = await spawn(() => third([1, 2]))
+    return http.text(200, "{n}")
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.get("/boom", boom)
+    r.get("/work", work)
+    const server = http.listen(0, host: "127.0.0.1")?
+    const running = server.serve(r)
+    const base = "http://127.0.0.1:{server.port()}"
+    print((await http.get("{base}/boom")?).status)
+    print((await http.get("{base}/work")?).status)
+    print("not reached")
+}

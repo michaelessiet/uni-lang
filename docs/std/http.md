@@ -327,6 +327,17 @@ does not control; most programs need not change them. What to look at:
   database holds its connection for as long as it waits. Set it to what the slowest route
   should ever take, such as `handler_timeout_ms: 30000`. Cleanup belongs in `defer`, which
   runs when the handler is cancelled.
+- **A handler that panics** (an index out of bounds, `opt!` on `None`) fails its request
+  alone: the panic's message and place go to standard error, the client gets `500` with the
+  body `internal server error` and its connection closes, and the server goes on with the
+  others. Nothing unwinds the function that panicked: its `defer`s do not run, what its
+  variables held stays allocated (about 700 bytes for a small `GET`, more for a larger
+  request and for whatever the handler had built), and what it was changing stays half
+  changed, also behind a `Mutex`, whose lock is released. Treat each panic as a bug to fix:
+  watch standard error, and restart the process if they become frequent. A panic in blocking
+  code the handler runs with `spawn`, in a `drop`, or in a function C calls still ends the
+  program, and `run_blocking` and `handle_one_blocking` do not contain panics (SPEC.md
+  section 7).
 - **Size limits to what the routes take.** `max_body` is 10 MiB for every route; a JSON API
   wants less, an upload route more. Check sizes again in the handler when a route allows less.
 - **Slow clients** cannot hold connections: a request's headers must arrive within
@@ -359,7 +370,8 @@ Client calls fail with the network error (see [`net`](net.md#errors)) or a messa
 bad URL or response; a status such as 404 or 500 is not an error, so check `r.status` or
 `r.is_success()`. On the server, a handler always returns a `Response`; requests that are too large,
 too slow or ambiguous are answered with 400, 408, 413, 414, 431, 501 or 505 before they reach
-it, and a handler that takes longer than `handler_timeout_ms` is answered with 503.
+it, a handler that takes longer than `handler_timeout_ms` is answered with 503, and one that
+panics with 500 (see [Running in production](#running-in-production)).
 
 Client errors about limits: `the server's response headers are larger than N bytes`,
 `the response body is larger than N bytes`, `cannot decompress gzip data: it decompresses to

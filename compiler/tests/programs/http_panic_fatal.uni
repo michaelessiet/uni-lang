@@ -1,0 +1,21 @@
+// exit: 101
+// §7/panic: a panic outside a request's handler still ends the program with status 101, also
+// in a program whose server has just contained a panic in a handler (§7/panic-request).
+import http
+
+async fn boom(req: http.Request): http.Response {
+    const xs = [1, 2]
+    return http.text(200, "{xs[req.path().len]}")
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.get("/boom", boom)
+    const server = http.listen(0, host: "127.0.0.1")?
+    const running = server.serve(r)
+    const res = await http.get("http://127.0.0.1:{server.port()}/boom")?
+    print("{res.status} {res.text().trim()}")
+    const limits = [10, 20]
+    print(limits[res.status])
+    print("not reached")
+}

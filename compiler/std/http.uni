@@ -37,6 +37,7 @@ import json
 import net
 import os
 import random
+import sys
 import time
 
 /// What answers a request.
@@ -992,13 +993,16 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                 }
                 sent_continue = false
                 const started = time.now_ms()
-                var res = if cfg.handler_timeout_ms > 0 {
-                    await answer_within(r, req, cfg.handler_timeout_ms)
+                const answering = if cfg.handler_timeout_ms > 0 {
+                    answer_within(r, req, cfg.handler_timeout_ms)
                 } else if r.cors_origin.len == 0 && r.middleware.len == 0 {
-                    await route_request(r, req)
+                    route_request(r, req)
                 } else {
-                    await dispatch(r, req)
+                    dispatch(r, req)
                 }
+                // A panic in the handler fails this request alone, with `panicked()`.
+                sys.contain_panic(answering, panicked)
+                var res = await answering
                 if res.upgrade >= 0 {
                     const s = r.sockets[res.upgrade]
                     const h = s.handler
@@ -1007,7 +1011,9 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                             if cfg.log {
                                 print("{req.method} {req.target} 101 websocket")
                             }
-                            await h(req, ws)
+                            const talking = h(req, ws)
+                            sys.contain_panic(talking)
+                            await talking
                         }
                         Err(_) => {}
                     }
@@ -1076,6 +1082,14 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
         }
     }
     conn.close()
+}
+
+/// The response to a request whose handler panicked: the panic's message is for the server's
+/// operator, on standard error, not for the client.
+fn panicked(): Response {
+    var res = text(500, "internal server error\n")
+    res.headers["connection"] = "close".copy()
+    return res
 }
 
 /// The handler's response, or 503 if it takes longer than `ms`; then its task is cancelled.

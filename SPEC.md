@@ -452,7 +452,30 @@ defer file.close()              // runs when the enclosing block exits
   checked in debug builds and in tests, and removed in release builds,
   condition and all. <!--§7/assert-->
 - `panic("message")` stops the program in every build, writing the message
-  and its place to standard error, with exit status 101. <!--§7/panic-->
+  and its place to standard error, with exit status 101. So does every other
+  panic (an index out of bounds, `opt!` on `None`, a trap of section 15),
+  except one that fails a single request, as the next item says. <!--§7/panic-->
+- A panic in a handler that an HTTP server's `serve`, `run` or `handle_one`
+  calls (section 13), WebSocket handlers and middleware included, in a task
+  the handler started (or one those started), or in a function either calls,
+  fails that request alone while the request is being answered. Its message
+  and place go to standard error as for any panic; the client gets status 500
+  with a body that does not show the message, and its connection closes; the
+  server goes on answering the others. The async function the panic happened
+  in, and the calls it was making, stop where they are: their deferred
+  expressions do not run and what their variables hold is never dropped nor
+  freed, but the locks they took are released and the `shared mut` places
+  their calls held are let go. What they were changing stays as far as they
+  got, in a value behind a `Mutex` too. The handler's task, if the panic was
+  not in it, is cancelled as `cancel()` cancels a task, with the tasks it
+  holds, so what they hold is dropped; a task that only the stopped function
+  held runs on to its end. A task that a panic stopped has no value: awaiting
+  it is a panic. A panic still ends the program in blocking code the handler
+  runs with `spawn` (it runs on another thread), in a `drop`, in a function C
+  called (section 14), while a cancelled task frees what it holds, in a task
+  the handler left running after its request was answered, and in `uni test`,
+  where it fails the test as before. A bug a release build does not check
+  (section 15) is not a panic there. <!--§7/panic-request-->
 
 ## 8. Functions [core]
 
@@ -1227,7 +1250,9 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   statement for a temporary, and when a task that holds it is cancelled.
   `drop` runs while the value is whole, and its fields are dropped after it.
   A value that was moved is dropped by its new owner only. A panic or
-  `os.exit` ends the program without running it. <!--§10.7/when-->
+  `os.exit` ends the program without running it, and a panic that fails only a
+  request leaves undropped what the function that panicked and the calls it
+  was in hold (section 7). <!--§10.7/when-->
 - **Owned, never plain.** A type with `drop`, and any type that holds one in a
   field, a variant, a list, map, optional or `Box`, is owned: assigning it,
   passing it to `own` or returning it moves it. It is never copied: not by
@@ -2132,7 +2157,7 @@ async fn main(): Result<void> {
 | `http` server | <!--§13/http-server--> |
 |---|---|
 | `http.listen(port, config, host)`, `http.listen_tls(port, cert_file, key_file, config, host)` | `Result<Server>`; every address, or `host` alone |
-| `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then idle connections close, the others finish their request for up to `shutdown_timeout_ms`, and `serve` returns |
+| `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then idle connections close, the others finish their request for up to `shutdown_timeout_ms`, and `serve` returns. A handler that panics fails its request alone, with 500 (section 7) |
 | `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
 | `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
 | `Config { max_body, max_header, max_request_line, max_headers, max_parts, header_timeout_ms, body_timeout_ms, idle_timeout_ms, write_timeout_ms, handler_timeout_ms, tls_timeout_ms, max_connections, shutdown_timeout_ms, ws_max_message, ws_ping_ms, log }` | Defaults: 10 MiB, 64 KiB, 8 KiB, 100, 100, 10 s, 60 s, 60 s, 30 s, none, 10 s, 1024, 30 s, 16 MiB, 30 s, no log. Too large a body gets 413, too large headers or too many 431, too long a request line 414, a slow request 408, a slow handler 503; ambiguous framing (`content-length` with `transfer-encoding`, repeated lengths, obsolete line folding) gets 400 |
@@ -2463,8 +2488,8 @@ fn sort(p: *i64, n: i64) {
   `@blocking` if it may block, as any function is (section 21), and it may
   `spawn` work and collect it with `task.wait()`, but it does not reach the
   event loop, since only async code calls async functions (E0704). A panic in it,
-  or in anything it calls, ends the whole program with status 101 as a panic
-  anywhere does: nothing unwinds through C's frames. A function C calls reports
+  or in anything it calls, ends the whole program with status 101, even in an
+  HTTP server's handler (section 7): nothing unwinds through C's frames. A function C calls reports
   failure as C expects, with a status it returns, rather than with a
   panic. <!--§14/export-panic-->
 - `extern fn(i32, *void): i32` is the type of a C function pointer: one word
