@@ -39,7 +39,7 @@ static inline uint64_t uni_hash_combine(uint64_t h, uint64_t x) {
  * The hash is of the family of Go's runtime hash, aHash's fallback and foldhash: keyed and fast,
  * not a cryptographic function of the key. Its step is the folded multiply below, whose two
  * operands both carry key bits. SipHash-1-3, which Rust's maps use, made a word count 41% slower
- * (decision 0027). */
+ * (decision 0034). */
 
 /* The 128-bit product of `a` and `b`, its halves folded together. */
 static inline uint64_t uni_fold_mul(uint64_t a, uint64_t b) {

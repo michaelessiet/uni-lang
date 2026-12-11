@@ -1,4 +1,4 @@
-# 0027: Map and Set keys are hashed with a fast keyed hash, not SipHash
+# 0034: Map and Set keys are hashed with a fast keyed hash, not SipHash
 
 - Status: accepted
 - Date: 2026-12-11
