@@ -291,6 +291,9 @@ UNI_GLOBAL _Thread_local void *uni_altstack;
 /* TEMPORARY, for finding why macOS does not end the program in run_killed_by_signal: with
    UNI_FAULT_DEBUG=1 the handler says what it found and what it does. Only async-signal-safe
    calls. Values that differ from run to run (addresses) are not printed. */
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
 UNI_GLOBAL bool uni_fault_debug;
 static void uni_stack_fault(int sig, siginfo_t *info, void *ctx);
 #define uni_stack_fault_ptr uni_stack_fault
@@ -396,7 +399,7 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
     sigaction(sig, old, NULL);
     if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_DFL) {
         /* Nothing else handles it: the program ends by the signal here and now, whether it was a
-           fault or sent by `kill` or `raise`, which macOS gives a fault's code (SEGV_MAPERR) so
+           fault or sent by `kill` or `raise`, which macOS gives a fault's code (SEGV_ACCERR) so
            that the two cannot be told apart there. It is unblocked first, as a signal sent while
            its handler runs waits, and macOS does not deliver it as the handler returns. */
         sigset_t set;
@@ -408,14 +411,15 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
         if (uni_fault_debug) uni_fault_say("fault-debug: raise returned\n");
         _exit(128 + sig);
     }
-    /* Another handler: a fault happens again when this one returns, and goes to it; a signal
-       sent by `kill` or `raise` is sent again. */
-    if (uni_fault_debug) {
-        uni_fault_say("fault-debug: returning, raising again=");
-        uni_fault_num(sent);
-        uni_fault_say("\n");
-    }
-    if (sent) raise(sig);
+    if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_IGN) return;
+    /* Another handler, installed before `uni_init` (on macOS one always is): it is called as
+       the system would have called it, since a signal sent by `kill` or `raise` cannot be told
+       from a fault there, and a sent one does not happen again when this handler returns. A
+       fault it returns from happens again, and goes to it, as it would without this handler. */
+    if (uni_fault_debug) uni_fault_say("fault-debug: calling the earlier handler\n");
+    if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, ctx);
+    else old->sa_handler(sig);
+    if (uni_fault_debug) uni_fault_say("fault-debug: the earlier handler returned\n");
 }
 
 /* A stack for the handler on this thread; the first call also installs the handler. */
@@ -448,6 +452,17 @@ static void uni_stack_guard(void) {
             uni_fault_disposition(&now);
             uni_fault_blocked(SIGSEGV);
             uni_fault_say("\n");
+#ifdef __APPLE__
+            Dl_info di;
+            void *h = (uni_segv_old.sa_flags & SA_SIGINFO) ? (void *)uni_segv_old.sa_sigaction : (void *)uni_segv_old.sa_handler;
+            if (h != (void *)SIG_DFL && h != (void *)SIG_IGN && dladdr(h, &di)) {
+                uni_fault_say("fault-debug: earlier handler in ");
+                uni_fault_say(di.dli_fname ? di.dli_fname : "?");
+                uni_fault_say(" as ");
+                uni_fault_say(di.dli_sname ? di.dli_sname : "?");
+                uni_fault_say("\n");
+            }
+#endif
         }
     }
 #endif
