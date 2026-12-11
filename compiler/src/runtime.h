@@ -135,7 +135,7 @@ UNI_GLOBAL _Thread_local bool uni_is_main;
 UNI_GLOBAL int uni_test_quiet;
 /* The key of the hash of every `Map` and `Set` (runtime_map.h), chosen at random when the
  * program starts, so nobody outside it can tell which keys collide. */
-UNI_GLOBAL uint64_t uni_hash_key[2];
+UNI_GLOBAL uint64_t uni_hash_key[4];
 
 /* ---------- failure ---------- */
 
@@ -1223,7 +1223,7 @@ static bool uni_parse_float(uni_str s, bool single, double *out) {
  * process number and where the stack and the code were placed are mixed: weaker, but still
  * not known to anyone outside. */
 static void uni_hash_seed(void) {
-    uint64_t k[2] = {0, 0};
+    uint64_t k[4] = {0, 0, 0, 0};
     bool ok = false;
 #if defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__OpenBSD__)
     arc4random_buf(k, sizeof k);
@@ -1236,9 +1236,10 @@ static void uni_hash_seed(void) {
         clock_gettime(CLOCK_REALTIME, &ts);
         k[0] = (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ULL ^ (uint64_t)ts.tv_sec ^ ((uint64_t)getpid() << 32);
         k[1] = (uint64_t)(uintptr_t)&ts * 0xD1B54A32D192ED03ULL ^ (uint64_t)(uintptr_t)&uni_hash_seed ^ (uint64_t)uni_clock_ns();
+        k[2] = (k[0] ^ (uint64_t)(uintptr_t)&k) * 0xBF58476D1CE4E5B9ULL ^ (uint64_t)uni_clock_ns();
+        k[3] = (k[1] ^ (uint64_t)clock()) * 0x94D049BB133111EBULL ^ (k[0] >> 29);
     }
-    uni_hash_key[0] = k[0];
-    uni_hash_key[1] = k[1];
+    for (int i = 0; i < 4; i++) uni_hash_key[i] = k[i];
 }
 
 static void uni_init(int argc, char **argv, const char *path) {

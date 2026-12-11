@@ -30,18 +30,16 @@ static inline uint64_t uni_hash_combine(uint64_t h, uint64_t x) {
     return uni_hash_mix(h ^ (x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2)));
 }
 
-/* Text is hashed with SipHash-1-3 under the process's random key (`uni_hash_key`, runtime.h),
- * as Rust's maps hash it, and numbers with a keyed multiply (below). An unkeyed hash can be inverted: keys that all land in
- * one slot can be worked out offline, and a request body of them (JSON objects and forms are
- * maps of text) makes every insert walk all the others, seconds of work for a few megabytes.
- * With a key nobody outside the process knows, no one can tell which keys collide. */
-#define UNI_SIPROUND(v0, v1, v2, v3)                                                               \
-    do {                                                                                           \
-        v0 += v1; v1 = (v1 << 13) | (v1 >> 51); v1 ^= v0; v0 = (v0 << 32) | (v0 >> 32);           \
-        v2 += v3; v3 = (v3 << 16) | (v3 >> 48); v3 ^= v2;                                          \
-        v0 += v3; v3 = (v3 << 21) | (v3 >> 43); v3 ^= v0;                                          \
-        v2 += v1; v1 = (v1 << 17) | (v1 >> 47); v1 ^= v2; v2 = (v2 << 32) | (v2 >> 32);           \
-    } while (0)
+/* Map and Set keys are hashed under the process's random key (`uni_hash_key`, runtime.h). An
+ * unkeyed hash can be inverted: keys that all land in one slot can be worked out offline, and a
+ * request body of them (JSON objects and forms are maps of text) makes every insert walk all
+ * the others, seconds of work for a few megabytes. With a key nobody outside the process knows,
+ * no one can tell which keys collide.
+ *
+ * The hash is of the family of Go's runtime hash, aHash's fallback and foldhash: keyed and fast,
+ * not a cryptographic function of the key. Its step is the folded multiply below, whose two
+ * operands both carry key bits. SipHash-1-3, which Rust's maps use, made a word count 41% slower
+ * (decision 0027). */
 
 /* The 128-bit product of `a` and `b`, its halves folded together. */
 static inline uint64_t uni_fold_mul(uint64_t a, uint64_t b) {
@@ -49,12 +47,11 @@ static inline uint64_t uni_fold_mul(uint64_t a, uint64_t b) {
     return (uint64_t)r ^ (uint64_t)(r >> 64);
 }
 
-/* A number is one 64-bit word, for which SipHash's four rounds would cost twice what a map of
- * numbers spends on everything else. It is hashed as aHash hashes one (the hash of Rust's
- * `hashbrown` before foldhash): the word, xored with half of the key, is multiplied by a
- * constant and the 128-bit product folded, and the result folded by a multiply with the other
- * half; that keyed product decides the position, and no one who does not know the key can tell
- * which numbers land together. */
+/* A number is one 64-bit word. It is hashed as aHash hashes one (the hash of Rust's `hashbrown`
+ * before foldhash): the word, xored with half of the key, is multiplied by a constant and the
+ * 128-bit product folded, and the result folded by a multiply with the other half; that keyed
+ * product decides the position, and no one who does not know the key can tell which numbers
+ * land together. */
 static inline uint64_t uni_hash_int(uint64_t m) {
     uint64_t b = uni_fold_mul(m ^ uni_hash_key[0], 0x5851f42d4c957f2dULL);
     uint64_t h = uni_fold_mul(b, uni_hash_key[1] | 1);
@@ -62,41 +59,66 @@ static inline uint64_t uni_hash_int(uint64_t m) {
     return (h << r) | (h >> ((64 - r) & 63));
 }
 
-static uint64_t uni_hash_bytes(const uint8_t *p, int64_t n) {
-    uint64_t v0 = uni_hash_key[0] ^ 0x736f6d6570736575ULL, v1 = uni_hash_key[1] ^ 0x646f72616e646f6dULL;
-    uint64_t v2 = uni_hash_key[0] ^ 0x6c7967656e657261ULL, v3 = uni_hash_key[1] ^ 0x7465646279746573ULL;
-    uint64_t last = (uint64_t)n << 56;
-    while (n >= 8) {
-        uint64_t m;
-        memcpy(&m, p, 8);
-        v3 ^= m;
-        UNI_SIPROUND(v0, v1, v2, v3);
-        v0 ^= m;
-        p += 8;
-        n -= 8;
+static inline uint64_t uni_load64(const uint8_t *p) {
+    uint64_t v;
+    memcpy(&v, p, 8);
+    return v;
+}
+
+static inline uint64_t uni_load32(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+/* Text and bytes, under the key's other two words (k2, k3):
+ *
+ * - Up to 16 bytes are read as two words `a` and `b`: the first and last 8 bytes, the first and
+ *   last 4, or the first, middle and last byte. The reads overlap rather than pad, so for a
+ *   given length every byte is read and the two words decide the input. Loads of a fixed size
+ *   matter: a `memcpy` of `n` bytes is a call that stores the bytes in pieces the next load
+ *   cannot be forwarded from, and a word count spent 40% longer than C waiting on that.
+ * - Longer input folds each 16 bytes but the last into a running state, `s = fold(x ^ k2, y ^ s)`,
+ *   and then takes its last 16 bytes (overlapping the chunk before) as `a` and `b` against `s`.
+ * - The result is `fold(fold(a ^ k2, b ^ s) ^ k3, length ^ k2)`, where `s` starts as k3: the
+ *   length is mixed in, so inputs that read the same words at different lengths ("ab" and "abb"
+ *   read 'a', 'b', 'b') still differ.
+ *
+ * Why there are no collisions that hold whatever the key: the known ones in fast hashes
+ * (MurmurHash2/3, CityHash) are differentials that pass through steps the key does not enter,
+ * multiplies by constants and shifts, so a pair of inputs that cancel does so under every seed.
+ * Here every multiply takes input xored with a secret word in one operand and with a secret or
+ * key-dependent state in the other, so how a difference in the input carries through a step
+ * depends on the key. A folded multiply has one weakness of its own, that an operand of zero
+ * makes the product zero whatever the other ("blinding"), which here needs an input word equal
+ * to a word of the key. What the hash does not promise is a cryptographic PRF's: a program that
+ * shows an attacker enough of its hashes, or the order they produce, may let the key be learnt. */
+static inline uint64_t uni_hash_bytes(const uint8_t *p, int64_t n) {
+    const uint64_t k2 = uni_hash_key[2], k3 = uni_hash_key[3];
+    uint64_t s = k3, a, b;
+    if (__builtin_expect(n <= 16, 1)) {
+        if (n >= 8) {
+            a = uni_load64(p);
+            b = uni_load64(p + n - 8);
+        } else if (n >= 4) {
+            a = uni_load32(p);
+            b = uni_load32(p + n - 4);
+        } else if (n > 0) {
+            a = ((uint64_t)p[0] << 16) | ((uint64_t)p[n >> 1] << 8) | p[n - 1];
+            b = 0;
+        } else {
+            a = b = 0;
+        }
+    } else {
+        const uint8_t *end = p + n;
+        while (end - p > 16) {
+            s = uni_fold_mul(uni_load64(p) ^ k2, uni_load64(p + 8) ^ s);
+            p += 16;
+        }
+        a = uni_load64(end - 16);
+        b = uni_load64(end - 8);
     }
-    /* The last 0 to 7 bytes, by loads of a fixed size: two 4-byte loads that overlap when there
-       are fewer than 8, or the first, middle and last byte when there are fewer than 4, each
-       shifted to where it belongs, so the block is SipHash's own. A `memcpy` of `n` bytes would
-       be a call that stores the bytes in pieces the next load cannot be forwarded from, so the
-       load waited for the store to reach the cache, at the start of every lookup of a short
-       key: a word count spent 40% longer than C in that wait. */
-    if (n >= 4) {
-        uint32_t a, b;
-        memcpy(&a, p, 4);
-        memcpy(&b, p + n - 4, 4);
-        last |= (uint64_t)a | ((uint64_t)b << ((n - 4) * 8));
-    } else if (n > 0) {
-        last |= (uint64_t)p[0] | ((uint64_t)p[n >> 1] << ((n >> 1) * 8)) | ((uint64_t)p[n - 1] << ((n - 1) * 8));
-    }
-    v3 ^= last;
-    UNI_SIPROUND(v0, v1, v2, v3);
-    v0 ^= last;
-    v2 ^= 0xff;
-    UNI_SIPROUND(v0, v1, v2, v3);
-    UNI_SIPROUND(v0, v1, v2, v3);
-    UNI_SIPROUND(v0, v1, v2, v3);
-    return v0 ^ v1 ^ v2 ^ v3;
+    return uni_fold_mul(uni_fold_mul(a ^ k2, b ^ s) ^ k3, (uint64_t)n ^ k2);
 }
 
 static inline uint64_t uni_hash_str(uni_str s) {

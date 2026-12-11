@@ -35,6 +35,7 @@ replaces.
 | [0024](0024-target.md) | `@target(...)` keeps declarations and imports for some systems only, with `@target(else)` as the fallback; files named for systems (`notify.macos.uni`) stand in for a module there; `os.TARGET` names the system | 2026-12-09 |
 | [0025](0025-assets.md) | A project's assets are the files of its `assets` folder, named by their path: `assets.read`, `assets.text` and `ui.asset` check the path when compiling; `uni run` reads the folder and `uni build` puts the files into the program; editors complete the paths | 2026-12-10 |
 | [0026](0026-release-traps.md) | Release builds keep the traps on division and remainder by zero and on `!` of `None`; W0005 warns on an `assert` whose condition changes something; every build passes `-fno-strict-aliasing` | 2026-12-10 |
+| [0027](0027-keyed-map-hash.md) | Map and Set keys are hashed under a random per-process key with a fast folded-multiply hash (as Go's runtime and foldhash do), not SipHash | 2026-12-11 |
 
 ## Writing one
 
