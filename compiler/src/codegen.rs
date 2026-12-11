@@ -2110,6 +2110,7 @@ impl<'a> Gen<'a> {
             }
             F::SysClose => format!("uni_sys_close({}, {})", a[0], a[1]),
             F::SysShutdownWrite => format!("uni_sys_shutdown_write({}, {})", a[0], a[1]),
+            F::SysIdle => format!("uni_sys_idle({})", a[0]),
             F::SysShutdown => format!("uni_sys_shutdown({}, {})", a[0], a[1]),
             F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTlsConnectUnverified => result(Some("int64_t"), false, format!("uni_sys_tls_connect_unverified({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),

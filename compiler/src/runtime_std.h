@@ -1312,6 +1312,17 @@ static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
     else shutdown((int)fd, SHUT_WR);
 }
 
+/* Whether a socket is open with nothing come in that has not been read, found without
+ * waiting: a peek that cannot block. The end, any bytes (a TLS session's close_notify
+ * included) or an error mean it is not. */
+static bool uni_sys_idle(int64_t fd) {
+    uint8_t b;
+    ssize_t n;
+    do n = recv((int)fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+    while (n < 0 && errno == EINTR);
+    return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+}
+
 /* Invalid sequences become U+FFFD. */
 static uni_String uni_string_from_utf8_lossy(uni_str b) {
     uni_String s = {0};

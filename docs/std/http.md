@@ -324,8 +324,8 @@ written, or its method is one that does the same done twice as once (`GET`, `HEA
 closed connection fails, since the server may have acted on it before closing:
 `the server closed a kept connection without answering, after the request was sent; a POST
 is not sent again by itself, ...`. Before sending one on a kept connection, the client checks
-that the server has not closed it already, which costs at most a millisecond, so the usual case
-of a server that closes idle connections sooner than the client does is not an error. A
+that the server has not closed it already (`conn.is_idle()`, which does not wait), so the usual
+case of a server that closes idle connections sooner than the client does is not an error. A
 `POST` that must be retried needs an idempotency key or a check that it took effect, which
 only the program can do.
 

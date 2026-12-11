@@ -2093,6 +2093,7 @@ out of time fails with an error that `net.is_timeout(e)` recognizes. <!--§13/ne
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | `close` takes `c` and ends the connection for every copy. Copies of a `Conn` or `Listener` share the socket, which is freed with the last one |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
+| `c.is_idle()` | Whether the connection is open with nothing unread on it, found without waiting |
 | `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `l.accept_plain_blocking`, `l.handshake_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 

@@ -100,6 +100,7 @@ One end of a connection. Copies refer to the same connection.
 | `c.write_bytes(data): Task<Result<void>>` | `c.write_bytes_blocking(data)` | Writes all of the bytes |
 | `c.write_parts(head, body): Task<Result<void>>` | `c.write_parts_blocking(head, body)` | Writes the text `head` and then the bytes `body` in one write, so a short message and its header cost one system call |
 | `c.finish_writing()` | | Tells the other side nothing more will be written; reading still works |
+| `c.is_idle(): bool` | | Whether the connection is open with nothing come on it that has not been read, found at once without waiting: what a connection kept between requests should be before another is sent on it. The other side having closed it, any bytes it sent (a TLS `close_notify` included) and errors make it `false` |
 | `c.close()` | | Ends the connection now, for every copy: the other side sees the end and waiting reads finish. It takes `c` |
 | `c.with_timeout(ms): Conn` | | The same connection, with a limit on each read and write |
 | `c.timeout_ms` | | The current limit, a field; 0 for none |

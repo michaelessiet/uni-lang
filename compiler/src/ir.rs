@@ -438,6 +438,7 @@ pub enum StdFn {
     SysWriteBytes,
     SysClose,
     SysShutdownWrite,
+    SysIdle,
     SysShutdown,
     SysTlsConnect,
     SysTlsConnectUnverified,

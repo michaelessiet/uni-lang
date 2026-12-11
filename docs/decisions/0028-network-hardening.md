@@ -39,7 +39,8 @@ how a type was made, and that goes wrong in production:
   and got no answer fails with an error that says it was not sent again. So that the common
   case, a server that closes idle connections sooner than the client, does not turn into
   errors, the client first checks that a kept connection is still open before sending a
-  non-idempotent request on it, by reading from it for at most a millisecond.
+  non-idempotent request on it, with `net.Conn.is_idle()`: a peek at the socket that never
+  waits, where the end, any bytes or an error mean the connection is not used again.
 - **`http.stream` and `http.event_stream` take an optional `gone: Channel<bool>`,** which the
   server closes once the stream is over for any reason: the client went away, a write failed
   or timed out, the server stopped, or the pieces' channel was closed. While a stream waits

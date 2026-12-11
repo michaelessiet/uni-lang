@@ -195,6 +195,24 @@ async fn main(): Result<void> {
     print("POSTs the server got: {posts2.lock()}")
     c.close()
     c2.close()
+    // On a kept connection that is open, a POST goes at once: the check that the server has
+    // not closed it does not wait.
+    const posts3 = Mutex.new(0)
+    const steady = net.listen("127.0.0.1", 0)?
+    const steady_server = keep_alive_server(steady, false, false, "POST", posts3, closes)
+    var c3 = http.Client {}
+    const steady_url = "http://127.0.0.1:{steady.port}/charge"
+    const warm3 = await c3.post(steady_url, "\{\}")?
+    const t0 = time.now_ms()
+    for i in 0..200 {
+        const res = await c3.post("{steady_url}?n={i}", "\{\}")?
+    }
+    const took = time.now_ms() - t0
+    if took >= 100 {
+        eprint("200 POSTs took {took} ms")
+    }
+    print("201 POSTs on one kept connection: {posts3.lock()} received, the last 200 in under 100 ms: {took < 100}")
+    c3.close()
 
     print("-- the pool")
     // A connection kept for one server is closed once it has waited too long, when the client
@@ -221,6 +239,7 @@ async fn main(): Result<void> {
     await serving?
     await flaky_server
     await closer_server
+    await steady_server
     await one_server
     await two_server
 }
