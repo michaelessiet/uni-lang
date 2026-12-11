@@ -1966,7 +1966,7 @@ versions for a `main` that is not async, tests and worker threads. <!--§13/uni-
 | `encoding` | <!--§13/encoding--> |
 |---|---|
 | `encoding.base64(bytes)`, `encoding.base64url(bytes)` | Standard base64 with padding; the URL-safe alphabet without it |
-| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional |
+| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional; text no encoder writes (alphabets mixed, misplaced or extra `=`, a bad length, bits left over) is an error |
 | `encoding.hex(bytes)`, `encoding.hex_decode(text)` | Lower-case hexadecimal |
 
 | `crypto` | <!--§13/crypto--> |
