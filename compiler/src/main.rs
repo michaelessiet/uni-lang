@@ -801,6 +801,9 @@ fn c_flags(opts: &BuildOptions) -> Vec<String> {
     } else {
         flags.extend(["-O0".into(), "-ffp-contract=off".into()]);
     }
+    // Unsafe code may read memory through a pointer of another type (`p as *u32` on a `*f32`),
+    // which C's type-based aliasing rules would let the optimiser reorder or drop.
+    flags.push("-fno-strict-aliasing".into());
     // Uni's own messages carry source positions already; `-g` is for stepping through the C.
     if opts.debug_info {
         flags.push("-g".into());

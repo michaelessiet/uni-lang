@@ -450,7 +450,10 @@ defer file.close()              // runs when the enclosing block exits
   `defer` is E0301. <!--§7/defer-->
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds,
-  condition and all. <!--§7/assert-->
+  condition and all. Outside a `test` function, a condition that calls
+  something given a place as `mut` (a mutating method such as `pop`
+  included), or that awaits, warns (W0005), since the two builds would then
+  do different things; the fix works the condition out in a `const` first. <!--§7/assert-->
 - `panic("message")` stops the program in every build, writing the message
   and its place to standard error, with exit status 101. <!--§7/panic-->
 
@@ -2641,17 +2644,19 @@ declares an item never warn, and neither do warnings in the standard library
 
 Uni treats the following as bugs. A debug build stops with a message naming
 the file, line and values involved. A release build stops in the same way, with
-the same message, on the first and the last, which would otherwise let safe code
-read or write memory it does not own. It does not check the four between them,
+the same message, on an index out of bounds and on a `shared mut` change, which
+would otherwise let safe code read or write memory it does not own, and on a
+division by zero and `!` on `None`. It does not check overflow, shifts and `as`,
 whose behaviour is then undefined, exactly as in C, and it leaves out `assert`. <!--§15/bugs-->
 
 | Bug | Debug build | Release build <!--§15/traps--> |
 |---|---|---|
 | Index or slice out of bounds | Trap | Trap |
-| Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1`, division by zero | Trap | Unchecked |
+| Integer division or remainder by zero | Trap | Trap |
+| Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1` | Trap | Unchecked |
 | A shift by a negative amount or by the type's width or more | Trap | Unchecked |
 | `as` to a type that cannot hold the value | Trap | Unchecked |
-| `opt!` on `None` | Trap | Unchecked |
+| `opt!` on `None` | Trap | Trap |
 | `assert` failing | Trap | Removed |
 | Modifying a `shared mut` object while it is viewed elsewhere | Trap | Trap |
 
@@ -2664,6 +2669,12 @@ every build with "stack overflow: calls are nested too deeply" and exit status
 101, on the main thread and on the threads that run `spawn`. Dropping a chain
 whose values each hold one box or `shared` handle to the next (a linked list)
 uses no stack in proportion to its length. <!--§15/stack-overflow-->
+
+Division and remainder by zero stop with "division by zero: 7 / 0" (or `7 % 0`),
+and `!` on `None` with "unwrapped `None` with `!`", in every build, because
+each is one comparison next to the work it guards and a program that gets past
+one without a message misbehaves far from the cause. `MIN / -1` stays unchecked
+in a release build, like the other overflows (decision 0026). <!--§15/release-traps-->
 
 **Bounds.** Every build checks `x[i]` and `x[a..b]` on lists, arrays, slices
 and text, and the positions given to `insert`, `remove` and `swap`, and stops
@@ -2790,7 +2801,9 @@ build is one C file the C compiler sees the whole program at once.
 Floating-point contraction is off (`-ffp-contract=off`), which is what section
 6 promises. Every function starts on a 64-byte boundary
 (`-falign-functions=64`), so a hot function's speed does not depend on how much
-code comes before it. Debug builds add the checks section 15 leaves out of a release
+code comes before it. Every build turns off C's type-based aliasing rules
+(`-fno-strict-aliasing`), so reading memory through a pointer cast to another
+type in unsafe code (section 14) reads what is there. Debug builds add the checks section 15 leaves out of a release
 build, and line information that maps back to `.uni` files. <!--§17/release-flags-->
 
 The C-parity rule is enforced by `bench/run.py`: each benchmark kernel is

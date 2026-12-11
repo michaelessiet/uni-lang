@@ -180,7 +180,7 @@ fn keywords_are_the_listed_ones() {
 ///   returns, `List.filled` with zeros asks for zeroed memory, and `@reorder` enables reordering
 ///   for one function.
 /// - §17/release-flags: release builds use `-O3` and `-ffp-contract=off`, so floating point is
-///   never fused (§6/float-exact).
+///   never fused (§6/float-exact), and every build `-fno-strict-aliasing`.
 /// - §16/costs: a view is a pointer and a length, an optional of a pointer-like type costs no
 ///   tag (§9.3/nullable), a `mut` name is a pointer (§10.3/mut-cost).
 #[test]
@@ -213,6 +213,7 @@ fn generated_c() {
     assert!(failed.is_empty(), "not in the generated C: {:?}", failed);
     let main = std::fs::read_to_string(root().join("compiler/src/main.rs")).unwrap();
     assert!(main.contains("flags.extend([\"-O3\".into(), \"-ffp-contract=off\".into()]);"), "release flags");
+    assert!(main.contains("flags.push(\"-fno-strict-aliasing\".into());"), "no type-based aliasing");
     let run = uni(&["run", file]);
     let out = String::from_utf8_lossy(&run.stdout);
     // str, [i64], String, List, Box<Point>?, shared Point?; then Direction, Point, i64?, Handle.

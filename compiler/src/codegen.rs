@@ -5244,7 +5244,9 @@ impl<'a> Gen<'a> {
                 let v = self.expr(value);
                 if Self::simple_place(place) {
                     let pl = self.place(place);
-                    if !self.debug() && (ty.is_float() || matches!(&ty, Ty::Int(k) if k.bits() >= 32)) && !(ty.is_float() && op == BinOp::Rem) && !matches!(op, BinOp::Shl | BinOp::Shr) {
+                    // Integer `/=` and `%=` check for zero in every build (`arith`).
+                    let int_div = ty.is_int() && matches!(op, BinOp::Div | BinOp::Rem);
+                    if !self.debug() && !int_div && (ty.is_float() || matches!(&ty, Ty::Int(k) if k.bits() >= 32)) && !(ty.is_float() && op == BinOp::Rem) && !matches!(op, BinOp::Shl | BinOp::Shr) {
                         self.line(&format!("{} {}= {};", pl, op.text(), v));
                     } else {
                         let r = self.arith(op, &ty, &pl, &v, span);
@@ -6881,19 +6883,17 @@ impl<'a> Gen<'a> {
             K::Unwrap(inner) => {
                 let ot = self.c_type(&inner.ty);
                 let ptr = inner.ty.is_nullable_ptr_option();
+                // `!` on `None` stops the program in every build.
                 if is_lvalue(self.p, inner) {
                     let pl = self.expr(inner);
-                    if !self.debug() {
-                        return if ptr { pl } else { format!("{}.value", pl) };
-                    }
                     let u = self.fresh_name("u");
                     let (test, val) = if ptr { (format!("*{}", u), u.clone()) } else { (format!("{}->has", u), format!("&{}->value", u)) };
-                    format!("(*({{ {} *{} = &{}; if (!({})) uni_trap({}, \"unwrapped `None` with `!`\"); {}; }}))", ot, u, pl, test, self.loc(span), val)
+                    format!("(*({{ {} *{} = &{}; if (__builtin_expect(!({}), 0)) uni_trap({}, \"unwrapped `None` with `!`\"); {}; }}))", ot, u, pl, test, self.loc(span), val)
                 } else {
                     let v = self.expr(inner);
                     let u = self.fresh_name("u");
                     let (has, val) = self.opt_parts(&inner.ty, &u);
-                    let check = if self.debug() { format!("if (!{}) uni_trap({}, \"unwrapped `None` with `!`\"); ", has, self.loc(span)) } else { String::new() };
+                    let check = format!("if (__builtin_expect(!{}, 0)) uni_trap({}, \"unwrapped `None` with `!`\"); ", has, self.loc(span));
                     format!("({{ {} {} = {}; {}{}; }})", ot, u, v, check, val)
                 }
             }
@@ -7333,6 +7333,11 @@ impl<'a> Gen<'a> {
                                 BinOp::Div => "div",
                                 _ => "rem",
                             };
+                            format!("uni_{}_{}({}, {}, {})", f, name, a, b, self.loc(span))
+                        } else if matches!(op, BinOp::Div | BinOp::Rem) {
+                            // Division by zero stops the program in a release build too, with the
+                            // debug build's message: one test, which a constant divisor removes.
+                            let f = if op == BinOp::Div { "rdiv" } else { "rrem" };
                             format!("uni_{}_{}({}, {}, {})", f, name, a, b, self.loc(span))
                         } else {
                             plain(op.text())

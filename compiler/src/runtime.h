@@ -534,6 +534,31 @@ static inline int64_t uni_check_step(int64_t step, int line, int col) {
         return (T)(a >> b);                                                                                       \
     }
 
+/* Release builds: division by zero stops the program as in a debug build; the rest of the
+ * division is C's. */
+#define UNI_DIVIDE(NAME, T, FMT, CAST)                                                                           \
+    static UNI_NORETURN UNI_COLD void uni_trap_div_##NAME(T a, bool rem, int line, int col) {                    \
+        if (rem) uni_trap(line, col, "division by zero: " FMT " %% 0", (CAST)a);                                 \
+        uni_trap(line, col, "division by zero: " FMT " / 0", (CAST)a);                                           \
+    }                                                                                                             \
+    static inline T uni_rdiv_##NAME(T a, T b, int line, int col) {                                               \
+        if (__builtin_expect(b == 0, 0)) uni_trap_div_##NAME(a, false, line, col);                                \
+        return (T)(a / b);                                                                                        \
+    }                                                                                                             \
+    static inline T uni_rrem_##NAME(T a, T b, int line, int col) {                                               \
+        if (__builtin_expect(b == 0, 0)) uni_trap_div_##NAME(a, true, line, col);                                 \
+        return (T)(a % b);                                                                                        \
+    }
+
+UNI_DIVIDE(i8, int8_t, "%lld", long long)
+UNI_DIVIDE(i16, int16_t, "%lld", long long)
+UNI_DIVIDE(i32, int32_t, "%lld", long long)
+UNI_DIVIDE(i64, int64_t, "%lld", long long)
+UNI_DIVIDE(u8, uint8_t, "%llu", unsigned long long)
+UNI_DIVIDE(u16, uint16_t, "%llu", unsigned long long)
+UNI_DIVIDE(u32, uint32_t, "%llu", unsigned long long)
+UNI_DIVIDE(u64, uint64_t, "%llu", unsigned long long)
+
 UNI_CHECKED(i8, int8_t, "%lld", long long)
 UNI_CHECKED(i16, int16_t, "%lld", long long)
 UNI_CHECKED(i32, int32_t, "%lld", long long)
