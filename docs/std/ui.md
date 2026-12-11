@@ -541,7 +541,13 @@ While something moves, it draws one at each refresh of the screen the window is 
 times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
 A window that cannot be seen, covered, minimised or on another space, is not drawn, and its
 animations skip ahead rather than run; it is drawn when it shows again. Closing the window
-ends `ui.run`.
+ends `ui.run`, and so does quitting the application (Cmd-Q, Quit in the Dock's menu, logging
+out), which AppKit would otherwise do by ending the process: `ui.run` returns, and what the
+program does after it (saving, closing a database, its `defer`s) runs. (The system sees the
+application decline to quit, so a logout stops there; logging out again after the program has
+ended goes through.) While AppKit tracks a
+menu or a live resize, the tasks effects started still run; their results reach the view when
+it is done. When `ui.run` returns, the window and everything it held are freed.
 
 With `UNI_UI_STATS=1` the window writes a line on standard error for each second in which it
 drew or built anything:

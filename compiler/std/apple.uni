@@ -37,6 +37,11 @@ pub extern objc class NSObject {
     fn hash(self): u64
     fn isKindOfClass(self, cls: *void): bool
     fn respondsToSelector(self, sel: *void): bool
+    /// Sends `selector` to the object after `delay` seconds, when the run loop runs in one of
+    /// `modes`; the run loop keeps the object until then.
+    fn performSelector_withObject_afterDelay_inModes(self, selector: *void, object: NSObject?, delay: f64, modes: NSArray)
+    /// Forgets what `performSelector_withObject_afterDelay_inModes` was to send to `target`.
+    fn cancelPreviousPerformRequestsWithTarget(target: NSObject)
 }
 
 @framework("Foundation")
@@ -234,10 +239,10 @@ pub fn media_time(): f64 {
 
 // ---- Core Foundation's run loop: watching a file descriptor.
 
-/// Calls `callout` on the main thread's run loop, in its default mode, each time `fd` becomes
-/// readable, until the watch is released. The callout calls `enable_fd_callbacks` again to hear
-/// of the next time. (Every mode would be `kCFRunLoopCommonModes`, which Core Foundation knows
-/// by its address alone: a string of the same name is a mode of that name, which nothing runs.)
+/// Calls `callout` on the main thread's run loop, in every mode it runs in (its common modes:
+/// the default one, and those AppKit runs it in while it tracks a menu, a live resize or a
+/// modal panel), each time `fd` becomes readable, until the watch is released. The callout
+/// calls `enable_fd_callbacks` again to hear of the next time.
 pub fn watch_fd(fd: i64, callout: extern fn(*void, u64, *void)): *void {
     unsafe {
         const watch = __objc<*void>(c"rt:CFFileDescriptorCreate@CoreFoundation", null, fd as i32, false, callout, null)
@@ -247,10 +252,33 @@ pub fn watch_fd(fd: i64, callout: extern fn(*void, u64, *void)): *void {
         enable_fd_callbacks(watch)
         const source = __objc<*void>(c"rt:CFFileDescriptorCreateRunLoopSource@CoreFoundation", null, watch, 0 as i64)
         const run_loop = __objc<*void>(c"rt:CFRunLoopGetMain@CoreFoundation")
-        const mode = ns_string(NS_DEFAULT_RUN_LOOP_MODE)
-        __objc<void>(c"rt:CFRunLoopAddSource@CoreFoundation", run_loop, source, mode.raw())
+        // `kCFRunLoopCommonModes`, which Core Foundation knows by its address alone: a string
+        // of the same name would be a mode of that name, which nothing runs.
+        const common = __objc<*void>(c"rt:dlsym", (-2 as i64) as *void, c"kCFRunLoopCommonModes")
+        if common != null {
+            __objc<void>(c"rt:CFRunLoopAddSource@CoreFoundation", run_loop, source, (common as **void)[0])
+        } else {
+            const mode = ns_string(NS_DEFAULT_RUN_LOOP_MODE)
+            __objc<void>(c"rt:CFRunLoopAddSource@CoreFoundation", run_loop, source, mode.raw())
+        }
         __objc<void>(c"rt:CFRelease@CoreFoundation", source)
         return watch
+    }
+}
+
+/// The mode the main thread's run loop runs in now (`NS_DEFAULT_RUN_LOOP_MODE`, or
+/// `NS_EVENT_TRACKING_RUN_LOOP_MODE` while AppKit tracks a menu or a live resize), or `""` when
+/// it is not running.
+pub fn current_mode(): String {
+    unsafe {
+        const run_loop = __objc<*void>(c"rt:CFRunLoopGetMain@CoreFoundation")
+        const mode = __objc<*void>(c"rt:CFRunLoopCopyCurrentMode@CoreFoundation", run_loop)
+        if mode == null {
+            return ""
+        }
+        const name = text(NSString.from_raw(mode))
+        __objc<void>(c"rt:CFRelease@CoreFoundation", mode)
+        return name
     }
 }
 
@@ -291,6 +319,8 @@ pub extern objc class NSApplication: NSResponder {
     fn setWindowsMenu(self, menu: NSMenu)
     fn setHelpMenu(self, menu: NSMenu?)
     fn terminate(self, sender: NSObject?)
+    fn setDelegate(self, delegate: NSObject?)
+    fn delegate(self): NSObject?
     fn effectiveAppearance(self): NSAppearance
     fn setAppearance(self, appearance: NSAppearance?)
 }
@@ -313,7 +343,8 @@ pub extern objc class NSWindow: NSResponder {
     fn contentView(self): NSView?
     fn backingScaleFactor(self): f64
     fn setReleasedWhenClosed(self, flag: bool)
-    fn setDelegate(self, delegate: NSObject)
+    fn setDelegate(self, delegate: NSObject?)
+    fn orderOut(self, sender: NSObject?)
     fn makeFirstResponder(self, responder: NSResponder?): bool
     fn setAcceptsMouseMovedEvents(self, flag: bool)
     fn isVisible(self): bool
@@ -632,6 +663,7 @@ pub extern objc class NSMenuItem: NSObject {
 pub const NS_PASTEBOARD_TYPE_STRING = "public.utf8-plain-text"
 /// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
 pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
+pub const NS_EVENT_TRACKING_RUN_LOOP_MODE = "NSEventTrackingRunLoopMode"
 
 /// `NSControlStateValueOn`: a menu item's check mark.
 pub const NS_CONTROL_STATE_ON: i64 = 1

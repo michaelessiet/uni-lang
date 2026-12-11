@@ -44,7 +44,9 @@ On other systems the module compiles, and using a class traps; `apple.available(
   and `NSMenuItem`, with the numbers of their
   enumerations as constants (`NS_WINDOW_TITLED`, `NS_FLAG_COMMAND`, `NS_EVENT_MASK_ANY`, ...).
   `watch_fd`, `enable_fd_callbacks` and `unwatch_fd` wake a run loop when a file descriptor can
-  be read, which is how the `ui` loop hears of finished tasks.
+  be read, which is how the `ui` loop hears of finished tasks; `current_mode()` names the mode
+  the main run loop runs in (`NS_EVENT_TRACKING_RUN_LOOP_MODE` while AppKit tracks a menu or a
+  live resize).
   `NSRunningApplication` is a program in the user's session, as the Dock knows it: found by
   its process id (`runningApplicationWithProcessIdentifier`), asked to quit (`terminate`,
   which lets it save its work) or stopped (`forceTerminate`). `NSImage`,

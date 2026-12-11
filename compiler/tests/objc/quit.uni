@@ -1,0 +1,33 @@
+// Quitting the application on macOS (Cmd-Q, Quit in the Dock's menu, logging out) ends the
+// window's loop: `ui.run` returns, and what the program does after it runs, its `defer`s too.
+// AppKit would otherwise call `exit` inside `terminate:`.
+@experimental import ui
+@experimental import apple
+
+struct Quit implements ui.Component {
+    name: String = ""
+
+    fn view(self): ui.View<Quit> {
+        return Window(self.name, width: 240, height: 120) {
+            Text(self.name)
+            Effect(key: 0, run: () => ready(), then: (mut me, _: bool) => me.quit())
+        }
+    }
+
+    fn quit(mut self) {
+        print("{self.name}: quitting")
+        unsafe {
+            apple.NSApplication.sharedApplication().terminate(None)
+        }
+    }
+}
+
+async fn ready(): bool {
+    return true
+}
+
+fn main() {
+    defer print("deferred")
+    ui.run(Quit { name: "first" })
+    print("first: ui.run returned")
+}
