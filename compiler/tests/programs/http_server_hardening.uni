@@ -3,6 +3,7 @@
 // byte by byte with `net`.
 import http
 import net
+import time
 
 async fn redirect(req: http.Request): http.Response {
     return http.redirect(req.query("next") ?? "/".copy())
@@ -36,6 +37,42 @@ async fn not_modified(req: http.Request): http.Response {
 
 async fn no_content(req: http.Request): http.Response {
     return http.text(204, "SHOULD-NOT-BE-SENT")
+}
+
+// Server-sent events every 10 ms until the server says the client has gone.
+async fn feed(req: http.Request, stopped: Mutex<bool>): http.Response {
+    const events = Channel<String>.new()
+    const gone = Channel<bool>.new()
+    tick(events, gone, stopped).detach()
+    return http.event_stream(events, gone)
+}
+
+async fn tick(events: Channel<String>, gone: Channel<bool>, stopped: Mutex<bool>) {
+    var n = 0
+    while true {
+        n += 1
+        events.send(http.event("tick {n}"))
+        select {
+            await gone.receive() => break
+            await time.sleep(10) => {}
+        }
+    }
+    stopped.lock() = true
+}
+
+// Three pieces, 20 ms apart, then the end.
+async fn three(req: http.Request): http.Response {
+    const pieces = Channel<String>.new()
+    slowly(pieces).detach()
+    return http.stream(200, "text/plain", pieces)
+}
+
+async fn slowly(pieces: Channel<String>) {
+    for i in 1..=3 {
+        await time.sleep(20)
+        pieces.send("piece {i};")
+    }
+    pieces.close()
 }
 
 // Writes `text` on a new connection and gives what the server answers until it closes the
@@ -94,6 +131,9 @@ async fn main(): Result<void> {
     r.post("/size", size)
     r.get("/not-modified", not_modified)
     r.get("/no-content", no_content)
+    const stopped = Mutex.new(false)
+    r.get("/feed", (req) => feed(req, stopped))
+    r.get("/three", three)
     const server = http.listen(0, http.Config { max_body: 1000, max_header: 4000 })?
     const port = server.port()
     const serving = server.serve(r)
@@ -139,6 +179,24 @@ async fn main(): Result<void> {
         const status = head_of(answer, [])
         print("chunked ({body.len} bytes): {status} {answer[(answer.find("\r\n\r\n") ?? answer.len - 4) + 4..answer.len].trim()}")
     }
+
+    // A client that leaves a stream of events is noticed while the stream waits, and the task
+    // that sends the events is told.
+    const conn = (await net.connect("127.0.0.1", port, 2000)?).with_timeout(3000)
+    await conn.write("GET /feed HTTP/1.1\r\nhost: x\r\n\r\n")?
+    const start = await conn.read()?
+    print("events: {String.from_utf8_lossy(start).contains("text/event-stream")}")
+    conn.close()
+    var waited = 0
+    while !stopped.lock() && waited < 3000 {
+        await time.sleep(10)
+        waited += 10
+    }
+    print("the event task stopped once the client had gone: {stopped.lock()}")
+
+    // A request sent while a stream is still going is answered after it.
+    const after = await send(port, "GET /three HTTP/1.1\r\nhost: x\r\n\r\nGET /header?v=after HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n")
+    print("stream then another request: {head_of(after, ["x-echo"])}; {after.contains("piece 3;")}")
 
     server.stop()
     await serving?

@@ -190,6 +190,8 @@ pub struct Response implements Display {
     pub cookies: List<String> = List<String>.new()
     /// When set, the server sends the body as these pieces arrive, until the channel closes.
     stream: Channel<String>? = None
+    /// Closed by the server once a streamed body is over, to tell the task sending it.
+    gone: Channel<bool>? = None
     /// Set by a WebSocket route: the index of its handler.
     upgrade: i64 = -1
     /// Why the server may not send this response as it is, as `set_cookie` finds; "" if
@@ -380,15 +382,53 @@ pub fn redirect(location: str, status: i64 = 302): Response {
 }
 
 /// A response whose body is sent in pieces as they are sent to `chunks`, until it is closed.
-pub fn stream(status: i64, content_type: str, chunks: Channel<String>): Response {
-    var r = Response { status: status, stream: Some(chunks) }
+/// The server closes `gone`, if given, once the stream is over for any reason: the client went
+/// away, a write failed or took longer than `write_timeout_ms`, the server stopped, or `chunks`
+/// was closed. The task that sends the pieces should stop then, as with
+/// `select { await gone.receive() => break ... }` or `gone.is_closed()`; without it, nothing
+/// tells that task the client has gone, and what it sends piles up in the channel.
+pub fn stream(status: i64, content_type: str, chunks: Channel<String>, gone: Channel<bool>? = None): Response {
+    var r = Response { status: status, stream: Some(chunks), gone: gone.copy() }
     r.headers["content-type"] = content_type.copy()
     return r
 }
 
-/// Server-sent events: send each event, made with `http.event`, to `events`.
-pub fn event_stream(events: Channel<String>): Response {
-    var r = stream(200, "text/event-stream", events)
+/// Server-sent events: send each event, made with `http.event`, to `events`. The server closes
+/// `gone` once the stream is over, as for `stream`.
+///
+/// ```uni,no_run
+/// import http
+/// import time
+///
+/// async fn feed(req: http.Request): http.Response {
+///     const events = Channel<String>.new()
+///     const gone = Channel<bool>.new()
+///     tick(events, gone).detach()
+///     return http.event_stream(events, gone)
+/// }
+///
+/// async fn tick(events: Channel<String>, gone: Channel<bool>) {
+///     var n = 0
+///     while true {
+///         n += 1
+///         events.send(http.event("tick {n}"))
+///         select {
+///             await gone.receive() => break
+///             await time.sleep(1000) => {}
+///         }
+///     }
+///     events.close()
+/// }
+///
+/// async fn main(): Result<void> {
+///     var r = http.Router {}
+///     r.get("/feed", feed)
+///     const server = http.listen(8080)?
+///     await server.serve(r)?
+/// }
+/// ```
+pub fn event_stream(events: Channel<String>, gone: Channel<bool>? = None): Response {
+    var r = stream(200, "text/event-stream", events, gone)
     r.headers["cache-control"] = "no-cache".copy()
     return r
 }
@@ -1090,10 +1130,22 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                 } else {
                     const keep = req.keep_alive() && !server.stopping() && !asks_close(res)
                     const head_only = req.method == "HEAD" || bodiless(res.status)
-                    const ok = if res.stream == None && !head_only && res.body.len <= 65536 {
-                        (await conn.write_parts(response_head(res, false, keep, clock.date()), res.body)).is_ok()
+                    var ok = true
+                    if res.stream != None {
+                        match await write_stream(conn, res, head_only, keep) {
+                            Some(early) => {
+                                if early.len > 0 {
+                                    rd.add(early)
+                                }
+                            }
+                            None => {
+                                ok = false
+                            }
+                        }
+                    } else if !head_only && res.body.len <= 65536 {
+                        ok = (await conn.write_parts(response_head(res, false, keep, clock.date()), res.body)).is_ok()
                     } else {
-                        await write_response(conn, res, head_only, keep)
+                        ok = await write_response(conn, res, head_only, keep)
                     }
                     if cfg.log {
                         print("{req.method} {req.target} {res.status} {time.now_ms() - started}ms")
@@ -1581,42 +1633,96 @@ struct Clock {
     }
 }
 
-/// Writes a response; whether it all went out.
-async fn write_response(conn: net.Conn, res: Response, head_only: bool, keep: bool): bool {
-    const head = response_head(res, head_only, keep, http_date(date.unix_ms()))
-    if const ch = res.stream {
-        if head_only {
-            return (await conn.write(head)).is_ok()
-        }
-        // The pieces that have arrived go out together, with the head before the first and the
-        // end after the last, in one write each time; what is pending goes out before waiting,
-        // so a client sees each piece as soon as nothing more is ready.
-        var out = head
-        while true {
-            var piece = ch.try_receive()
-            if piece == None {
-                if out.len > 0 {
-                    if (await conn.write(out)).is_error() {
-                        return false
-                    }
-                    out = String.new()
-                }
-                piece = await ch.receive()
-            }
-            const p = piece ?? break
-            if p.len > 0 {
-                out.push("{hex_of(p.len)}\r\n{p}\r\n")
-            }
-            if out.len >= 65536 {
+/// Closes a stream's `gone` channel, if it has one: the stream is over.
+fn signal_gone(gone: Channel<bool>?) {
+    if const g = gone {
+        g.close()
+    }
+}
+
+/// Writes a streamed response: once it has all gone out, the bytes the client sent meanwhile
+/// (its next request), or `None` if it did not go out. The pieces that have arrived go out
+/// together, with the head before the first and the end after the last, in one write each
+/// time; what is pending goes out before waiting, so a client sees each piece as soon as
+/// nothing more is ready. While it waits for a piece it also watches the connection, so that a
+/// client that has gone is noticed then, not at the next write; once the client sends
+/// something, the watch stops. However the stream ends, the response's `gone` channel is
+/// closed, which tells the task sending the pieces to stop.
+async fn write_stream(conn: net.Conn, res: Response, head_only: bool, keep: bool): List<u8>? {
+    defer signal_gone(res.gone)
+    var out = response_head(res, head_only, keep, http_date(date.unix_ms()))
+    var early = List<u8>.new()
+    if head_only {
+        return if (await conn.write(out)).is_ok() { Some(early) } else { None }
+    }
+    const ch = match res.stream {
+        Some(c) => c,
+        None => return None,
+    }
+    var watching = true
+    while true {
+        var piece = ch.try_receive()
+        if piece == None {
+            if out.len > 0 {
                 if (await conn.write(out)).is_error() {
-                    return false
+                    return None
                 }
                 out = String.new()
             }
+            if !watching {
+                piece = await ch.receive()
+            } else {
+                // The read goes first: when both are ready, the bytes are kept and the piece
+                // goes back to the channel.
+                var ended = false
+                var received = false
+                select {
+                    const got = await conn.with_timeout(0).read() => {
+                        match got {
+                            Ok(part) => {
+                                if part.len == 0 {
+                                    ended = true
+                                } else {
+                                    early = part.copy()
+                                    watching = false
+                                }
+                            }
+                            Err(_) => {
+                                ended = true
+                            }
+                        }
+                    }
+                    const p = await ch.receive() => {
+                        piece = p
+                        received = true
+                    }
+                }
+                if ended {
+                    return None
+                }
+                if !received {
+                    continue
+                }
+            }
         }
-        out.push("0\r\n\r\n")
-        return (await conn.write(out)).is_ok()
+        const p = piece ?? break
+        if p.len > 0 {
+            out.push("{hex_of(p.len)}\r\n{p}\r\n")
+        }
+        if out.len >= 65536 {
+            if (await conn.write(out)).is_error() {
+                return None
+            }
+            out = String.new()
+        }
     }
+    out.push("0\r\n\r\n")
+    return if (await conn.write(out)).is_ok() { Some(early) } else { None }
+}
+
+/// Writes a response that is not streamed; whether it all went out.
+async fn write_response(conn: net.Conn, res: Response, head_only: bool, keep: bool): bool {
+    const head = response_head(res, head_only, keep, http_date(date.unix_ms()))
     if (await conn.write(head)).is_error() {
         return false
     }

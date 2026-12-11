@@ -17,3 +17,6 @@ chunked (15 bytes): HTTP/1.1 400 Bad Request a chunk extension holds a control c
 chunked (13 bytes): HTTP/1.1 400 Bad Request a chunk size followed by something other than `;`
 chunked (19 bytes): HTTP/1.1 400 Bad Request a trailer line holds a control character
 chunked (10145 bytes): HTTP/1.1 400 Bad Request the chunk size lines and extensions are too long
+events: true
+the event task stopped once the client had gone: true
+stream then another request: HTTP/1.1 200 OK | HTTP/1.1 200 OK | x-echo: after; true

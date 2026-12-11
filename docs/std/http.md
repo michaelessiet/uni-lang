@@ -207,14 +207,44 @@ Fields: `method`, `target` (the path with its query), `version`, `headers`
 | `http.respond(status, body, content_type)` | Text with any content type |
 | `http.empty(status)` | No body |
 | `http.redirect(location, status = 302)` | A redirect |
-| `http.stream(status, content_type, chunks: Channel<String>)` | A body sent in pieces as they arrive on the channel, until it is closed |
-| `http.event_stream(events: Channel<String>)`, `http.event(data, name = "", id = "")` | Server-sent events, each made with `http.event` |
+| `http.stream(status, content_type, chunks: Channel<String>, gone: Channel<bool>? = None)` | A body sent in pieces as they arrive on the channel, until it is closed; `gone` is closed once the stream is over (below) |
+| `http.event_stream(events: Channel<String>, gone: Channel<bool>? = None)`, `http.event(data, name = "", id = "")` | Server-sent events, each made with `http.event` |
 
 A `Response` has `status`, `headers` and `body`, and the methods
 `res.set_header(name, value)`, `res.header(name)` and
 `res.set_cookie(name, value, max_age = -1, path = "/", http_only = true, secure = false, same_site = "Lax")`
 (a `max_age` of 0 deletes the cookie). Headers and cookies that could break the response
 apart get 500 instead (see [What the server refuses](#what-the-server-refuses)).
+
+A streamed body is sent by a task of its own, and a channel never makes its sender wait, so
+that task must be told when to stop. The server closes `gone` once the stream is over for any
+reason: the client went away (noticed while the stream waits for its next piece, or when a
+write fails or takes longer than `write_timeout_ms`), the server stopped, or `chunks` was
+closed. The server never closes `chunks` itself, since sending on a closed channel is a panic.
+
+```uni
+async fn feed(req: http.Request): http.Response {
+    const events = Channel<String>.new()
+    const gone = Channel<bool>.new()
+    tick(events, gone).detach()
+    return http.event_stream(events, gone)
+}
+
+async fn tick(events: Channel<String>, gone: Channel<bool>) {
+    var n = 0
+    while true {
+        n += 1
+        events.send(http.event("tick {n}"))
+        select {
+            await gone.receive() => break      // the client has gone
+            await time.sleep(1000) => {}
+        }
+    }
+    events.close()
+}
+```
+
+Without `gone`, nothing tells the task, which goes on sending to a channel nobody reads.
 
 ## Clients
 
@@ -392,6 +422,9 @@ does not control; most programs need not change them. What to look at:
   together for large downloads.
 - **TLS** is checked by default. `verify: false` is for tests only; use `ca_file` for a
   private certificate authority.
+- **Streams** (`http.stream`, `http.event_stream`) need their `gone` channel, so that the
+  task sending the pieces stops when the client leaves; otherwise it sends for ever to a
+  channel that nobody reads, and its memory grows.
 
 ## Errors
 

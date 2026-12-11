@@ -2146,7 +2146,7 @@ async fn main(): Result<void> {
 | `req.text()`, `req.json()`, `req.form()`, `req.multipart()`, `req.cookie(name)`, `req.cookies()` | Parts have `name`, `filename`, `content_type`, `headers` and `data` |
 | `http.text(status, body)`, `http.html`, `http.json(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
 | `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | A header name that is not a token, a value or cookie with CR, LF or NUL, or a cookie part with `;`, gets 500 instead of the response, and the reason on standard error |
-| `http.stream(status, type, chunks)`, `http.event_stream(events)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events |
+| `http.stream(status, type, chunks, gone)`, `http.event_stream(events, gone)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events. The server closes the optional `gone: Channel<bool>` once the stream is over, the client having gone included, to tell the task sending the pieces to stop |
 
 Connections stay open for more requests (HTTP/1.1 keep-alive, also several
 sent at once), chunked request bodies are read, `expect: 100-continue` is
