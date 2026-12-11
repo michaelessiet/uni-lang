@@ -1,0 +1,4 @@
+panic: index 2 is out of bounds for length 2
+  --> compiler/tests/programs/http_panic_worker.uni:7:12
+panic: index 2 is out of bounds for length 2
+  --> compiler/tests/programs/http_panic_worker.uni:7:12

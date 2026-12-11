@@ -53,7 +53,7 @@ typedef struct uni_held_lock {
 } uni_held_lock;
 
 UNI_GLOBAL _Thread_local uni_held_lock uni_held[16];
-UNI_GLOBAL _Thread_local int uni_nheld;
+/* How many: `uni_nheld`, in the async runtime, whose event loop notes it. */
 
 static void uni_lock_enter(void *lock, const char *what, int line, int col) {
     for (int i = 0; i < uni_nheld; i++) {
@@ -683,6 +683,10 @@ static int uni_select_await(uni_task **ts, int n, uni_task *me) {
  * when one of the tasks has already finished, so that value is not lost. */
 static bool uni_select_stops(uni_task *t, uni_task **ts, int n) {
     if (!t->cancel_seen) {
+        /* Not past one a panic stopped (`uni_contain`), which has no value to give. */
+        for (int i = 0; i < n; i++) {
+            if (ts[i]->panicked) return true;
+        }
         for (int i = 0; i < n; i++) {
             if (ts[i]->done) {
                 t->cancel_seen = true;
@@ -740,4 +744,88 @@ static int uni_select_blocking(uni_chan **chans, uni_recv **arms, int n, int64_t
     pthread_mutex_destroy(&s.mu);
     pthread_cond_destroy(&s.cv);
     return won;
+}
+
+/* ---------- a panic that fails one request ---------- */
+
+/* An HTTP server hands each request's task to `uni_contain` (`sys.contain_panic` in
+ * std/http.uni). A panic on the main thread in that task, or in a task started under it, then
+ * fails the request instead of ending the program. The event loop's `setjmp` is gone back to
+ * (`uni_run_loop`); the task that panicked stops where it was, and what its frame and the
+ * synchronous calls it was in held is not freed, since how far they got is not known; the
+ * locks and holds those calls took are given back; the request's task is cancelled as
+ * `cancel()` does, freeing what the tasks waiting under it hold; and whoever awaits it gets
+ * the response `fallback` writes. SPEC.md section 7 says which panics stay fatal. */
+UNI_GLOBAL uni_task **uni_guards;
+UNI_GLOBAL int64_t uni_guard_count, uni_guard_cap, uni_guard_seq;
+/* Set while the loop cleans up after a contained panic: a panic then ends the program. */
+UNI_GLOBAL bool uni_containing;
+UNI_GLOBAL uni_task *uni_contained_task, *uni_contained_request;
+
+static void uni_guard_release(uni_task *t) {
+    int64_t i = t->guard_at - 1;
+    uni_task *last = uni_guards[--uni_guard_count];
+    uni_guards[i] = last;
+    last->guard_at = i + 1;
+    t->guard_at = 0;
+}
+
+/* A panic is contained when it happened in an async function's poll that the event loop
+ * started, on the main thread, under a request whose task has not finished, outside a
+ * cancellation (where a poll may run inside another), a `drop` and a function C called, and
+ * while the thread's holds are all known. */
+static void uni_contain_check(void) {
+    uni_task *t = uni_polling;
+    if (!uni_loop_at || uni_containing || !t || t->cancelled || !t->guard || uni_no_contain || uni_holds_lost) return;
+    for (int64_t i = 0; i < uni_guard_count; i++) {
+        uni_task *g = uni_guards[i];
+        if (g->guard != t->guard) continue;
+        if (g->done || g->cancelled) return;
+        uni_contained_task = t;
+        uni_contained_request = g;
+        longjmp(uni_loop_at->jb, 1);
+    }
+}
+
+/* Back in the loop after a contained panic. */
+static void uni_contained(uni_loop_mark *m) {
+    uni_task *t = uni_contained_task, *g = uni_contained_request;
+    uni_containing = true;
+    uni_polling = NULL;
+    t->running = false;
+    uni_unlock_to(m->nheld);
+    while (uni_nholds > m->nholds) {
+        uni_nholds--;
+        --*uni_holds[uni_nholds];
+    }
+    if (t == g) {
+        /* The request's own task: it finishes with the fallback as its result. */
+        t->failed = true;
+        t->result_taken = true;
+        uni_task_finish(t);
+    } else {
+        t->panicked = true;
+        t->result_taken = true;
+        uni_task_finish(t);
+        uni_task *w = g->waiter;
+        g->failed = true;
+        uni_task_cancel(g);
+        /* Cancelling forgets who waits; the request's awaiter still takes the fallback. */
+        if (!g->done) g->waiter = w;
+        else if (w) uni_ready(w);
+    }
+    uni_containing = false;
+}
+
+/* `sys.contain_panic(task, fallback)`, on a task that has not run yet. */
+static void uni_contain(uni_task *t, void (*fallback)(void *)) {
+    if (!t->poll || t->guard_at) return;
+    if (uni_guard_count == uni_guard_cap) uni_grow((void **)&uni_guards, &uni_guard_cap, uni_guard_count + 1, sizeof *uni_guards);
+    t->guard = ++uni_guard_seq;
+    t->fallback = fallback;
+    t->on_release = uni_guard_release;
+    uni_guards[uni_guard_count++] = t;
+    t->guard_at = uni_guard_count;
+    uni_panic_hook = uni_contain_check;
+    uni_loop_contained = uni_contained;
 }

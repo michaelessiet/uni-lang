@@ -417,6 +417,9 @@ pub enum StdFn {
     SysFileRealPath,
     SysTempMake,
     SysPid,
+    /// `sys.contain_panic(task, fallback)`: checked and generated on its own, since it takes
+    /// a task of any type.
+    SysContainPanic,
     SysSignalNumber,
     SysSignalListen,
     SysSignalAdd,

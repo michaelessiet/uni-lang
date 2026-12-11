@@ -11137,6 +11137,9 @@ impl<'a> Checker<'a> {
             }
             return self.mk(K::Builtin(b, out), rt, span);
         }
+        if m == "sys" && name.name == "contain_panic" {
+            return self.contain_panic_call(args, span);
+        }
         if m == "os" && name.name == "args" {
             if !args.is_empty() {
                 self.arity_error("`os.args`", 0, args.len(), span);
@@ -11204,6 +11207,40 @@ impl<'a> Checker<'a> {
             out.push(ir::Arg { expr: x, mode: ParamMode::Read });
         }
         self.mk(K::Builtin(b, out), t, span)
+    }
+
+    /// `sys.contain_panic(task, fallback)`, for std/http.uni: a panic in `task`, an async
+    /// function's task that has not run yet, or in a task started under it, fails that task
+    /// instead of ending the program, and what awaits it gets `fallback()`, a named function
+    /// (none for a `Task<void>`).
+    fn contain_panic_call(&mut self, args: &[ast::Arg], span: Span) -> ir::Expr {
+        if args.is_empty() || args.len() > 2 {
+            self.arity_error("`sys.contain_panic`", 2, args.len(), span);
+            return ir::Expr::poison(span);
+        }
+        self.no_named(&args[0]);
+        let task = self.expr(&args[0].value, None);
+        let Ty::Task(inner) = task.ty.clone() else {
+            self.err(Diagnostic::new("E0505", "`sys.contain_panic` takes a task", args[0].value.span, "not a `Task`"));
+            return ir::Expr::poison(span);
+        };
+        let mut out = vec![ir::Arg { expr: task, mode: ParamMode::Read }];
+        if *inner != Ty::Void || args.len() == 2 {
+            if args.len() != 2 {
+                self.arity_error("`sys.contain_panic`", 2, args.len(), span);
+                return ir::Expr::poison(span);
+            }
+            self.no_named(&args[1]);
+            let ft = Ty::Fn(vec![], inner, Modes::READ);
+            let f = self.expr(&args[1].value, Some(&ft));
+            let f = self.coerce(f, &ft);
+            if !matches!(f.kind, K::FnRef(..)) {
+                self.err(Diagnostic::new("E0505", "the fallback of `sys.contain_panic` is a named function", args[1].value.span, "not a function's name"));
+                return ir::Expr::poison(span);
+            }
+            out.push(ir::Arg { expr: f, mode: ParamMode::Read });
+        }
+        self.mk(K::Builtin(Builtin::Std(ir::StdFn::SysContainPanic), out), Ty::Void, span)
     }
 
     fn static_call(&mut self, ty: Ty, ty_span: Span, name: &ast::Ident, args: &[ast::Arg], span: Span, exp: Option<&Ty>, targs: Option<(&[ast::TypeExpr], Span)>) -> ir::Expr {

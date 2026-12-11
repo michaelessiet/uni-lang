@@ -208,6 +208,14 @@ static void uni_bench_run(const char *name, void (*f)(void)) {
     fflush(stdout);
 }
 
+/* Set once a server contains panics (`uni_contain`, in the async runtime): a panic on the main
+ * thread calls it, and it goes back to the event loop when the panic can fail only the request
+ * it happened in, or returns. */
+UNI_GLOBAL void (*uni_panic_hook)(void);
+/* Code a panic must end the program in even there: a `drop` running, or a Uni function that C
+ * called, whose C frames cannot be gone back through. */
+UNI_GLOBAL _Thread_local int uni_no_contain;
+
 static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
     fflush(stdout);
     va_list ap;
@@ -226,6 +234,7 @@ static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
     /* A test's own failure goes back to the test; on any other thread the jump would land on a
      * stack that is not this thread's, so a panic there ends the program. */
     if (uni_test_active && uni_is_main) longjmp(uni_test_jmp, 1);
+    if (uni_panic_hook && uni_is_main) uni_panic_hook();
     exit(101);
 }
 
@@ -238,6 +247,37 @@ typedef void (*uni_hold_fn)(void *, int32_t);
 /* A `shared mut` object is changed while a call in progress was given what is changed. */
 static inline void uni_hold_check(uint32_t held, int line, int col) {
     if (__builtin_expect(held != 0, 0)) uni_trap(line, col, "a `shared mut` value was changed while a call was using it");
+}
+
+/* The places that calls on this thread hold now, so that a panic contained in a request can
+ * let go of those that the frames it skipped held. `uni_hold_off` takes its place out wherever
+ * it is, since a call's holds end in the order they began. A thread that ever holds more than
+ * fit stops keeping them, and panics on it are no longer contained. */
+#define UNI_HOLDS 256
+UNI_GLOBAL _Thread_local uint32_t *uni_holds[UNI_HOLDS];
+UNI_GLOBAL _Thread_local int uni_nholds;
+UNI_GLOBAL _Thread_local bool uni_holds_lost;
+
+static inline void uni_hold_on(uint32_t *h) {
+    ++*h;
+    if (__builtin_expect(uni_nholds < UNI_HOLDS, 1)) uni_holds[uni_nholds] = h;
+    else uni_holds_lost = true;
+    uni_nholds++;
+}
+
+static void uni_hold_unlist(uint32_t *h, int n) {
+    for (int i = n - 1; i >= 0; i--) {
+        if (uni_holds[i] == h) {
+            uni_holds[i] = uni_holds[n];
+            return;
+        }
+    }
+}
+
+static inline void uni_hold_off(uint32_t *h) {
+    --*h;
+    int n = --uni_nholds;
+    if (__builtin_expect(n < UNI_HOLDS && uni_holds[n] != h, 0)) uni_hold_unlist(h, n);
 }
 
 /* A new shared object: its change and hold counters, which follow the value, start at zero.

@@ -1,0 +1,16 @@
+panic: index 2 is out of bounds for length 2
+  --> compiler/tests/programs/http_handler_panic.uni:15:12
+panic: index 2 is out of bounds for length 2
+  --> compiler/tests/programs/http_handler_panic.uni:15:12
+panic: index 3 is out of bounds for length 1
+  --> compiler/tests/programs/http_handler_panic.uni:30:12
+panic: index 4 is out of bounds for length 1
+  --> compiler/tests/programs/http_handler_panic.uni:30:12
+panic: index 5 is out of bounds for length 0
+  --> compiler/tests/programs/http_handler_panic.uni:51:5
+panic: index 4 is out of bounds for length 1
+  --> compiler/tests/programs/http_handler_panic.uni:63:15
+panic: index 2 is out of bounds for length 2
+  --> compiler/tests/programs/http_handler_panic.uni:15:12
+panic: index 3 is out of bounds for length 1
+  --> compiler/tests/programs/http_handler_panic.uni:30:12

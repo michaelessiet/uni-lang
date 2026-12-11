@@ -1,0 +1,38 @@
+// exit: 101
+// §7/panic-request: a panic in a `drop` ends the program with status 101 even in a request's
+// handler, since the value it was dropping, or the list it was in, is left half freed.
+import http
+
+struct Ticket {
+    n: i64
+
+    fn drop(mut self) {
+        const xs = [1, 2]
+        print(xs[self.n])
+    }
+}
+
+async fn boom(req: http.Request): http.Response {
+    const xs = [1, 2]
+    return http.text(200, "{xs[req.path().len]}")
+}
+
+async fn ticket(req: http.Request): http.Response {
+    var held: List<Ticket> = []
+    held.push(Ticket { n: 0 })
+    held.push(Ticket { n: 5 })
+    held.clear()
+    return http.text(200, "dropped")
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.get("/boom", boom)
+    r.get("/ticket", ticket)
+    const server = http.listen(0, host: "127.0.0.1")?
+    const running = server.serve(r)
+    const base = "http://127.0.0.1:{server.port()}"
+    print((await http.get("{base}/boom")?).status)
+    print((await http.get("{base}/ticket")?).status)
+    print("not reached")
+}
