@@ -351,7 +351,7 @@
 §21/wait compiler/tests/programs/task_wait.uni compiler/tests/errors/wait_in_async.uni
 §21/network compiler/tests/programs/net_async.uni compiler/tests/programs/http_async.uni compiler/tests/programs/std_process.uni
 §21/threads compiler/tests/programs/closure_tasks.uni compiler/tests/errors/spawn_view.uni compiler/tests/errors/spawn_param.uni compiler/tests/errors/spawn_shared_mut.uni explain:E0706
-§21/mutex compiler/tests/programs/mutex.uni compiler/tests/programs/mutex_two_locks.uni compiler/tests/errors/mutex_locked_twice.uni compiler/tests/errors/lock_temporary.uni compiler/tests/errors/lock_view.uni compiler/tests/errors/mutex_of_view.uni explain:E0158 explain:E0712 explain:E0713
+§21/mutex compiler/tests/programs/mutex.uni compiler/tests/programs/defer_lock_released.uni compiler/tests/programs/mutex_two_locks.uni compiler/tests/errors/mutex_locked_twice.uni compiler/tests/errors/lock_temporary.uni compiler/tests/errors/lock_view.uni compiler/tests/errors/mutex_of_view.uni explain:E0158 explain:E0712 explain:E0713
 §21/channels compiler/tests/programs/channels.uni compiler/tests/errors/receive_outside_async.uni
 §21/channel-methods compiler/tests/programs/channels.uni compiler/tests/examples.rs
 §21/blocking compiler/tests/errors/blocking_call.uni compiler/tests/errors/blocking_in_async.uni compiler/tests/errors/blocking_async_fn.uni compiler/tests/errors/fs_needs_blocking.uni explain:E0702 explain:E0703

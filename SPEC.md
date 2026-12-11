@@ -3378,9 +3378,10 @@ copy refers to the same value, so closures on any thread may capture it.
 a place that may be read and changed, as in `hits.lock() += 1` or
 `log.lock().push(line)`. The mutex is held until the statement that locks it
 ends (or, in the head of an `if`, loop or `match`, until that expression has
-its value), including when the statement leaves early through `?`, `return`
-or `break`. So nothing can keep a view into the locked value (E0713): take a
-number or a `.copy()` instead. `lock()` needs a mutex in a variable or field
+its value, and in a `defer`, until the deferred expression has run),
+including when the statement leaves early through `?`, `return` or `break`.
+So nothing can keep a view into the locked value (E0713): take a number or a
+`.copy()` instead. `lock()` needs a mutex in a variable or field
 (E0712). Locking the same mutex twice in one statement, as in
 `m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
 in a statement of its own. In an iterator chain each element locks and

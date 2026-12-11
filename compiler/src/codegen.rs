@@ -4907,7 +4907,12 @@ impl<'a> Gen<'a> {
                 }
                 self.use_checks = !checks.is_empty();
                 self.ran = false;
-                let code = self.standalone(e);
+                let mut code = self.standalone(e);
+                // A mutex it locks is released when it has run, as at the end of a statement.
+                if expr_locks(e) {
+                    let mk = self.fresh_name("mk");
+                    code = format!("{{ int {} = uni_lock_mark(); {} uni_unlock_to({}); }}", mk, code, mk);
+                }
                 let code = if checks.is_empty() { code } else { format!("{{ {}{} }}", checks, code) };
                 self.scopes.last_mut().unwrap().drops.push((code, Ty::Never));
             }
