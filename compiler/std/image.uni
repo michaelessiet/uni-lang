@@ -259,8 +259,8 @@ pub fn png_info(data: [u8]): Result<PngInfo> {
 /// The image in a PNG. It fails for data that is not a valid PNG, with the byte where it
 /// goes wrong, and for an image of more than `max_pixels` pixels (`MAX_PIXELS` unless said
 /// otherwise; 0 for no limit), before the pixels are decompressed. The image data is inflated
-/// a piece at a time and each row turned into pixels as it comes, so the memory it takes is
-/// the image's (4 bytes a pixel) and two rows, beside `data`.
+/// a piece at a time and its rows turned into pixels as they come, so the memory it takes is
+/// the image's (4 bytes a pixel) and a little more for the piece and a row or two, beside `data`.
 pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
     const info = read_header(data)?
     if max_pixels > 0 && info.width * info.height > max_pixels {
@@ -340,6 +340,7 @@ pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
         Ok(d) => d
         Err(e) => return inflate_error(e)
     }
+    var work = List<u8>.new()
     var sink = RowSink { info: info, px: Pixels { palette: palette, trns: trns }, bpp: bytes_per_pixel(info), img: Image { width: info.width, height: info.height, pixels: List<u8>.new() } }
     sink.start_pass(if info.interlaced { 0 } else { -1 })
     for (from, len) in idat {
@@ -349,14 +350,14 @@ pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
         while i < from + len {
             const end = if from + len - i > 2048 { i + 2048 } else { from + len }
             match inflater.write(data[i..end]) {
-                Ok(piece) => sink.take(piece)
+                Ok(piece) => sink.take(mut work, piece)
                 Err(e) => return inflate_error(e)
             }
             i = end
         }
     }
     match inflater.finish() {
-        Ok(piece) => sink.take(piece)
+        Ok(piece) => sink.take(mut work, piece)
         Err(e) => return inflate_error(e)
     }
     if sink.received < want {
@@ -375,9 +376,11 @@ fn inflate_error(own e: Error): Error {
     return error("invalid PNG: the image data cannot be decompressed: {e.message}")
 }
 
-/// Takes the image data as it is inflated: once a row is whole, it is unfiltered against the
-/// row before it and written into the image, so two rows are kept, never the whole data.
-/// Rows go into the image as they come, which grows with them when it is not interlaced.
+/// Takes the image data as it is inflated: each piece is added to the bytes not yet used, the
+/// rows that are whole are unfiltered there in place, each against the row before it, and
+/// written into the image together. Only the last row and a part of the next are kept between
+/// pieces, never the whole data. Bytes are moved with unchecked copies and the image is made
+/// zeroed, not grown, as checked copies a byte at a time took more time than the inflating.
 struct RowSink {
     info: PngInfo
     px: Pixels
@@ -388,18 +391,19 @@ struct RowSink {
     w: i64 = 0
     h: i64 = 0
     size: i64 = 0
-    // The row of the pass being filled.
+    // The row of the pass that starts at `pos`.
     y: i64 = 0
-    // The row before, then the row being filled, each with its filter byte first.
-    rows: List<u8> = List<u8>.new()
-    have: i64 = 0
+    // The bytes not yet used are `pos` to `end` in the list the caller keeps them in (`work`,
+    // kept apart so that unfiltering it is fast), which may have room after them; the row
+    // before them, unfiltered, is just before them when `y` > 0.
+    pos: i64 = 0
+    end: i64 = 0
     done: bool = false
     // All the bytes the data inflated to.
     received: i64 = 0
     // The first row whose filter type does not exist: said once the data is known to be whole,
     // as the data's own errors come first.
     bad: String = ""
-    blank_row: List<u8> = List<u8>.new()
 
     /// Starts pass `p`, or the next pass after it that has pixels; the image when -1.
     fn start_pass(mut self, p: i64) {
@@ -422,68 +426,108 @@ struct RowSink {
         self.pass = q
         self.size = row_size(self.info, self.w)
         self.y = 0
-        self.have = 0
-        self.rows = List<u8>.filled(0, 2 * (self.size + 1))
     }
 
-    fn take(mut self, bytes: [u8]) {
-        self.received += bytes.len
-        var i = 0
-        while i < bytes.len && !self.done {
-            const base = self.size + 1
-            var k = self.have
-            while k < base && i < bytes.len {
-                self.rows[base + k] = bytes[i]
-                k += 1
-                i += 1
-            }
-            self.have = k
-            if k == base {
-                self.row_done()
-            }
-        }
-    }
-
-    fn row_done(mut self) {
-        const base = self.size + 1
-        if self.bad.len == 0 {
-            match unfilter_row(mut self.rows, base, self.size, self.bpp, self.y > 0, self.y) {
-                Ok(_) => self.write_row()
-                Err(e) => self.bad = e.message.copy()
-            }
-        }
-        for k in 0..base {
-            self.rows[k] = self.rows[base + k]
-        }
-        self.have = 0
-        self.y += 1
-        if self.y == self.h {
-            if self.pass < 0 {
-                self.done = true
-            } else {
-                self.start_pass(self.pass + 1)
-            }
-        }
-    }
-
-    fn write_row(mut self) {
-        const base = self.size + 1
-        if self.pass < 0 {
-            // Not interlaced: the rows come in order, and the image grows by one.
-            if self.blank_row.len == 0 {
-                self.blank_row = List<u8>.filled(0, self.info.width * 4)
-                // Room for the whole image, which the memory only holds as rows fill it.
-                self.img.pixels = List<u8>.with_capacity(self.info.width * self.info.height * 4)
-            }
-            self.img.pixels.extend(self.blank_row)
-            self.px.rows(self.info, self.rows, base, self.w, 1, 0, self.y, 1, 1, mut self.img)
+    fn take(mut self, mut work: List<u8>, own piece: List<u8>) {
+        self.received += piece.len
+        if self.done || self.bad.len > 0 {
             return
         }
+        if self.y == 0 && self.pos == self.end {
+            // Nothing kept: the piece is used where it is.
+            work = piece
+            self.pos = 0
+            self.end = work.len
+        } else {
+            self.append(mut work, piece)
+        }
+        self.use_rows(mut work)
+        if self.done || self.bad.len > 0 {
+            work = List<u8>.new()
+            self.pos = 0
+            self.end = 0
+        }
+    }
+
+    /// Puts `piece` after the bytes kept in `work`. When there is no room after them, they are
+    /// first moved to the front, the rows used dropped but the last, or into a list twice as
+    /// large as they and the piece need: so each byte is moved about once more, and the list
+    /// stays a few times the size of a row and a piece.
+    fn append(mut self, mut work: List<u8>, piece: [u8]) {
+        if self.end + piece.len > work.len {
+            const keep = if self.y > 0 { self.pos - self.size - 1 } else { self.pos }
+            const live = self.end - keep
+            if live + piece.len > work.len {
+                var larger = List<u8>.filled(0, 2 * (live + piece.len))
+                // `keep` to `end` is inside `work`, and `larger` holds it.
+                unsafe {
+                    for i in 0..live {
+                        larger.get_unchecked(i) = work.get_unchecked(keep + i)
+                    }
+                }
+                work = larger
+            } else {
+                unsafe {
+                    for i in 0..live {
+                        work.get_unchecked(i) = work.get_unchecked(keep + i)
+                    }
+                }
+            }
+            self.pos -= keep
+            self.end = live
+        }
+        const at = self.end
+        unsafe {
+            for i in 0..piece.len {
+                work.get_unchecked(at + i) = piece.get_unchecked(i)
+            }
+        }
+        self.end += piece.len
+    }
+
+    /// Unfilters and writes the rows that are whole, pass by pass.
+    fn use_rows(mut self, mut work: List<u8>) {
+        while !self.done {
+            const step = self.size + 1
+            var n = (self.end - self.pos) / step
+            if n > self.h - self.y {
+                n = self.h - self.y
+            }
+            if n == 0 {
+                return
+            }
+            match unfilter(mut work, self.pos, n, self.size, self.bpp, self.y) {
+                Ok(_) => {}
+                Err(e) => {
+                    self.bad = e.message.copy()
+                    return
+                }
+            }
+            self.write_rows(work, n)
+            self.pos += n * step
+            self.y += n
+            if self.y == self.h {
+                if self.pass < 0 {
+                    self.done = true
+                } else {
+                    self.start_pass(self.pass + 1)
+                }
+            }
+        }
+    }
+
+    /// Writes the `n` unfiltered rows at `pos` into the image.
+    fn write_rows(mut self, work: [u8], n: i64) {
         if self.img.pixels.len == 0 {
+            // Zeroed: memory as large as this is mostly given only as rows are written to it.
             self.img.pixels = List<u8>.filled(0, self.info.width * self.info.height * 4)
         }
+        if self.pass < 0 {
+            self.px.rows(self.info, work, self.pos, self.w, n, 0, self.y, 1, 1, mut self.img)
+            return
+        }
         const p = self.pass
-        self.px.rows(self.info, self.rows, base, self.w, 1, PASS_X[p], PASS_Y[p] + self.y * PASS_DY[p], PASS_DX[p], PASS_DY[p], mut self.img)
+        self.px.rows(self.info, work, self.pos, self.w, n, PASS_X[p], PASS_Y[p] + self.y * PASS_DY[p], PASS_DX[p], PASS_DY[p], mut self.img)
     }
 }
 
@@ -492,40 +536,45 @@ fn bytes_per_pixel(info: PngInfo): i64 {
     return if bits < 8 { 1 } else { bits / 8 }
 }
 
-/// Undoes the filter of the row at `row` (its filter byte, then `size` bytes) in place, the
-/// row before it just before it; `has_above` is false for the first row of a pass, whose row
-/// above is zeros. `y` is its number, for the error.
-fn unfilter_row(mut raw: List<u8>, row: i64, size: i64, bpp: i64, has_above: bool, y: i64): Result<void> {
-    const kind = raw[row]
-    const first = row + 1
-    const above = row - size
-    if kind == 0 {
-        // None.
-    } else if kind == 1 {
-        for i in bpp..size {
-            raw[first + i] = raw[first + i] +% raw[first + i - bpp]
-        }
-    } else if kind == 2 {
-        if has_above {
-            for i in 0..size {
-                raw[first + i] = raw[first + i] +% raw[above + i]
+/// Undoes the filters of `rows` rows of `size` bytes each (each after its filter byte),
+/// starting at `start`, in place. The first is row `y0` of its pass: unless it is row 0, the
+/// row before it, unfiltered, is just before it; the row above row 0 is zeros.
+fn unfilter(mut raw: List<u8>, start: i64, rows: i64, size: i64, bpp: i64, y0: i64): Result<void> {
+    var row = start
+    for y in y0..y0 + rows {
+        const kind = raw[row]
+        const first = row + 1
+        const above = row - size
+        const has_above = y > 0
+        if kind == 0 {
+            // None.
+        } else if kind == 1 {
+            for i in bpp..size {
+                raw[first + i] = raw[first + i] +% raw[first + i - bpp]
             }
+        } else if kind == 2 {
+            if has_above {
+                for i in 0..size {
+                    raw[first + i] = raw[first + i] +% raw[above + i]
+                }
+            }
+        } else if kind == 3 {
+            for i in 0..size {
+                const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
+                const up = if has_above { raw[above + i] as i64 } else { 0 }
+                raw[first + i] = raw[first + i] +% ((left + up) / 2) as u8
+            }
+        } else if kind == 4 {
+            for i in 0..size {
+                const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
+                const up = if has_above { raw[above + i] as i64 } else { 0 }
+                const corner = if has_above && i >= bpp { raw[above + i - bpp] as i64 } else { 0 }
+                raw[first + i] = raw[first + i] +% paeth(left, up, corner)
+            }
+        } else {
+            return error("invalid PNG: row {y} has filter type {kind}, which does not exist")
         }
-    } else if kind == 3 {
-        for i in 0..size {
-            const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
-            const up = if has_above { raw[above + i] as i64 } else { 0 }
-            raw[first + i] = raw[first + i] +% ((left + up) / 2) as u8
-        }
-    } else if kind == 4 {
-        for i in 0..size {
-            const left = if i >= bpp { raw[first + i - bpp] as i64 } else { 0 }
-            const up = if has_above { raw[above + i] as i64 } else { 0 }
-            const corner = if has_above && i >= bpp { raw[above + i - bpp] as i64 } else { 0 }
-            raw[first + i] = raw[first + i] +% paeth(left, up, corner)
-        }
-    } else {
-        return error("invalid PNG: row {y} has filter type {kind}, which does not exist")
+        row += size + 1
     }
 }
 

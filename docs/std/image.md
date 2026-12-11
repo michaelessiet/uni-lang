@@ -93,12 +93,12 @@ that is not a valid PNG, and says where:
 4096, unless given; 0 for none) is refused from its header, before anything is decompressed.
 The image data is read where it is in the file, inflated a couple of kilobytes of it at a time
 with a limit of the size the header implies (plus 1 KB), so a few bytes made to inflate to
-gigabytes stop there, and each row is unfiltered and turned into pixels as it comes; only the
-row before it is kept. So the memory decoding takes, beside the file itself, is the image's own:
-4 bytes a pixel, 64 MiB at the default limit, plus two rows and a few megabytes at most for a
-piece being inflated. An image that is not interlaced grows a row at a time, so a file that
-claims a large image but holds little data stops having used little; an interlaced one takes
-the whole image's memory once its first row is read.
+gigabytes stop there, and the rows that are whole are unfiltered and turned into pixels as
+they come; only the last of them and a part of the next are kept. So the memory decoding takes,
+beside the file itself, is the image's own: 4 bytes a pixel, 64 MiB at the default limit, plus
+a few megabytes at most for the piece being inflated and the rows kept. The pixels are allocated
+once the first row is whole, zeroed, so a file that claims a large image but holds no whole row
+takes little.
 
 ```
 invalid PNG at byte 29: the CRC of chunk IHDR is wrong
