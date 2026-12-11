@@ -453,23 +453,46 @@ fn seconds(s: f64) -> String {
 }
 
 #[cfg(unix)]
-fn signal_of(s: &std::process::ExitStatus) -> Option<i32> {
+pub fn signal_of(s: &std::process::ExitStatus) -> Option<i32> {
     use std::os::unix::process::ExitStatusExt;
     s.signal()
 }
 
 #[cfg(not(unix))]
-fn signal_of(_: &std::process::ExitStatus) -> Option<i32> {
+pub fn signal_of(_: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
-fn signal_name(n: i32) -> &'static str {
-    match n {
-        6 => " (abort)",
-        8 => " (floating point exception)",
-        9 => " (killed)",
-        11 => " (segmentation fault)",
-        _ => "",
+/// A signal's name and what it means, where this system numbers it so.
+fn signal_names(n: i32) -> Option<(&'static str, &'static str)> {
+    let bus = if cfg!(target_os = "macos") || cfg!(target_os = "ios") { 10 } else { 7 };
+    Some(match n {
+        1 => ("SIGHUP", "hangup"),
+        2 => ("SIGINT", "interrupt"),
+        3 => ("SIGQUIT", "quit"),
+        4 => ("SIGILL", "illegal instruction"),
+        5 => ("SIGTRAP", "trace trap"),
+        6 => ("SIGABRT", "abort"),
+        8 => ("SIGFPE", "floating point exception"),
+        9 => ("SIGKILL", "killed"),
+        11 => ("SIGSEGV", "segmentation fault"),
+        13 => ("SIGPIPE", "broken pipe"),
+        14 => ("SIGALRM", "alarm clock"),
+        15 => ("SIGTERM", "terminated"),
+        _ if n == bus => ("SIGBUS", "bus error"),
+        _ => return None,
+    })
+}
+
+fn signal_name(n: i32) -> String {
+    signal_names(n).map(|(_, what)| format!(" ({})", what)).unwrap_or_default()
+}
+
+/// `SIGSEGV (segmentation fault)`, or `signal 42`.
+pub fn signal_text(n: i32) -> String {
+    match signal_names(n) {
+        Some((name, what)) => format!("{} ({})", name, what),
+        None => format!("signal {}", n),
     }
 }
 

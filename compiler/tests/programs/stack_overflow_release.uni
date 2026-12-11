@@ -1,0 +1,21 @@
+// A release build reports a stack overflow as a debug build does. Copying a chain of boxes is a
+// call for each box (dropping one is a loop), so a long enough chain overflows the stack of the
+// worker thread that copies it.
+// uni: run --release
+// exit: 101
+
+struct Node {
+    value: i64
+    next: Box<Node>?
+}
+
+fn main() {
+    var head: Box<Node>? = None
+    for i in 0..4000000 {
+        head = Box.new(Node { value: i, next: head })
+    }
+    print("built")
+    const t = spawn(() => head.copy())
+    const copy = t.wait()
+    print("copied")
+}

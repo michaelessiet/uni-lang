@@ -179,6 +179,8 @@ struct Ctx {
     ret: Ty,
     ret_span: Option<Span>,
     fn_name: String,
+    /// A `test` function, which always runs in a debug build: its `assert`s always run (W0005).
+    in_test: bool,
     loops: u32,
     local_refs: Vec<Vec<Span>>,
     /// Locals a `defer` uses: they are used when the block ends, after any use written later.
@@ -270,6 +272,7 @@ impl Ctx {
             ret: Ty::Void,
             ret_span: None,
             fn_name: String::new(),
+            in_test: false,
             loops: 0,
             local_refs: vec![],
             deferred: vec![],
@@ -317,6 +320,10 @@ pub struct Checker<'a> {
     diags: Vec<Diagnostic>,
     /// Warnings, kept apart from `diags` so that they never stop a program from building.
     warnings: Vec<Diagnostic>,
+    /// The names W0005's fixes have given out in this file, so that two fixes never clash.
+    /// The names W0005's fixes give, by the `assert` they are for: one checked again (a body
+    /// checked twice, or an editor's second look) keeps its name.
+    assert_names: Vec<(u32, String)>,
     structs: Vec<StructInfo<'a>>,
     enums: Vec<EnumInfo<'a>>,
     fns: Vec<FnInfo<'a>>,
@@ -939,6 +946,7 @@ impl<'a> Checker<'a> {
             src,
             diags: vec![],
             warnings: vec![],
+            assert_names: vec![],
             structs: vec![],
             enums: vec![],
             fns: vec![],
@@ -3510,6 +3518,7 @@ impl<'a> Checker<'a> {
         let is_extern = self.fns[fid].is_extern;
         self.cur.is_async = is_async;
         self.cur.unsafe_ok = self.fns[fid].is_unsafe;
+        self.cur.in_test = test_name.is_some();
         // `drop` may run in async code, wherever a value ends, so it cannot wait either.
         self.cur.blocking = if is_async || (name == "drop" && self.fns[fid].owner.is_some()) {
             Blocking::Async
@@ -3903,6 +3912,7 @@ impl<'a> Checker<'a> {
             }
             ast::Stmt::Assert { cond, span } => {
                 let c = self.expr_as(cond, &Ty::Bool);
+                self.assert_effects(&c, cond.span, *span);
                 out.push(ir::Stmt::Assert(c, *span));
             }
         }
@@ -6044,6 +6054,72 @@ impl<'a> Checker<'a> {
                 format!("write the braces: change `{}` to `{}`", whole, escaped),
                 vec![edit(Span { lo: open as u32, hi: open as u32 + 1 }, "\\{"), edit(Span { lo: close as u32, hi: close as u32 + 1 }, "\\}")],
             );
+        self.warn(d);
+    }
+
+    /// A release build leaves `assert` out, condition and all (SPEC.md section 7), so a
+    /// condition that changes something makes the two builds do different things: a call
+    /// given a place as `mut` (a mutating method included) or an `await`. W0005, with the
+    /// condition moved into a `const` before the `assert` as the fix. A `test` function always
+    /// runs in a debug build, so its `assert`s do not warn.
+    fn assert_effects(&mut self, c: &ir::Expr, cond: Span, span: Span) {
+        if self.cur.in_test {
+            return;
+        }
+        let mut found: Option<(Span, &'static str)> = None;
+        ir::walk_expr(c, &mut |e| {
+            if found.is_some() {
+                return;
+            }
+            let args = match &e.kind {
+                K::Call(_, _, a, _) | K::IfaceCall(_, a, _) | K::DynCall(_, _, a, _) | K::Builtin(_, a) | K::CCall(_, a) => a,
+                K::Await(_) => {
+                    found = Some((e.span, "an `await`"));
+                    return;
+                }
+                _ => return,
+            };
+            let changes = args.iter().any(|a| {
+                a.mode == ParamMode::Mut
+                    && !matches!(a.expr.kind, K::Call(..) | K::IfaceCall(..) | K::DynCall(..) | K::Builtin(..) | K::CCall(..) | K::StructLit(..) | K::ListLit(..) | K::Hoisted(..))
+            });
+            if changes {
+                found = Some((e.span, "a call that changes its `mut` argument"));
+            }
+        });
+        let Some((at, what)) = found else { return };
+        let text = &self.src.text;
+        // Only the assert's own file: the combined text holds other modules too, more of them in
+        // an editor than in `uni check`, and the fix must name the same variable in both.
+        let file = &self.src.files[self.src.file_index(span.lo)];
+        let own = &text[file.base..file.base + file.len];
+        let used = |name: &str| {
+            let text = own;
+            text.match_indices(name).any(|(i, _)| {
+                let before = text[..i].chars().next_back().is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+                let after = text[i + name.len()..].chars().next().is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+                !before && !after
+            })
+        };
+        let name = match self.assert_names.iter().find(|(at, _)| *at == span.lo) {
+            Some((_, name)) => name.clone(),
+            None => {
+                let mut name = "holds".to_string();
+                let mut n = 2;
+                while used(&name) || self.assert_names.iter().any(|(_, taken)| *taken == name) {
+                    name = format!("holds{}", n);
+                    n += 1;
+                }
+                self.assert_names.push((span.lo, name.clone()));
+                name
+            }
+        };
+        let line_start = text[..span.lo as usize].rfind('\n').map_or(0, |i| i + 1);
+        let indent: String = text[line_start..span.lo as usize].chars().take_while(|ch| *ch == ' ' || *ch == '\t').collect();
+        let replace = format!("const {} = {}\n{}assert {}", name, self.text(cond), indent, name);
+        let d = Diagnostic::warning("W0005", "this `assert` condition changes the program, and a release build leaves it out", at, what)
+            .related(span, "a release build does not run this `assert`, so this change is made only in a debug build")
+            .fix(format!("work the condition out before the `assert`, in `{}`", name), vec![edit(span, replace)]);
         self.warn(d);
     }
 

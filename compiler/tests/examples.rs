@@ -626,6 +626,39 @@ fn bounds_traps_in_every_build() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// §15/traps §15/release-traps: every build stops on an integer division or remainder by zero
+/// and on `!` of `None`, with the same message at the same place: a debug build, a plain release
+/// build and a `--checked` one. A release build used to divide by zero with a bare SIGFPE and to
+/// carry on from `!` with a zero value. What ran before still ran.
+#[test]
+fn division_and_unwrap_trap_in_every_build() {
+    let dir = std::env::temp_dir().join(format!("uni-release-traps-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("fn main() {\n    print(\"before\")\n    var z = 0\n    print(10 / z)\n}\n", "division by zero: 10 / 0", ":4:11"),
+        ("fn main() {\n    print(\"before\")\n    var z: u8 = 0\n    const a: u8 = 7\n    print(a % z)\n}\n", "division by zero: 7 % 0", ":5:11"),
+        ("fn main() {\n    print(\"before\")\n    var z: i32 = 0\n    var a: i32 = -3\n    a /= z\n    print(a)\n}\n", "division by zero: -3 / 0", ":5:7"),
+        ("fn main() {\n    print(\"before\")\n    var z = 0\n    var a = 9\n    a %= z\n    print(a)\n}\n", "division by zero: 9 % 0", ":5:7"),
+        ("fn get(): i64? {\n    return None\n}\nfn main() {\n    print(\"before\")\n    print(get()!)\n}\n", "unwrapped `None` with `!`", ":6:11"),
+        ("fn main() {\n    print(\"before\")\n    var name: String? = None\n    print(name!.len)\n}\n", "unwrapped `None` with `!`", ":4:11"),
+        ("struct Node {\n    next: Box<Node>?\n}\nfn main() {\n    print(\"before\")\n    const n = Node { next: None }\n    print(n.next!.next.is_none())\n}\n", "unwrapped `None` with `!`", ":7:11"),
+    ];
+    for (i, (src, msg, at)) in cases.iter().enumerate() {
+        let path = dir.join(format!("trap{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        for mode in [&["run"][..], &["run", "--release"], &["run", "--release", "--checked"]] {
+            let mut args = mode.to_vec();
+            args.push(path.to_str().unwrap());
+            let out = uni(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "case {} {:?}: {}", i, mode, stderr);
+            assert!(stderr.contains(&format!("panic: {}", msg)) && stderr.contains(at), "case {} {:?}: {}", i, mode, stderr);
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n", "case {} {:?}", i, mode);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// §14/get-unchecked-builds: `get_unchecked` out of bounds stops a debug build, `uni test`
 /// and a `--checked` build as `x[i]` does; a plain release build leaves its check out of the C
 /// and keeps the one of `x[i]` beside it.

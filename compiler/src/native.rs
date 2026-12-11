@@ -499,7 +499,7 @@ fn base_flags(opts: &BuildOptions) -> Vec<String> {
     let mut flags: Vec<String> = crate::c_flags(opts)
         .into_iter()
         .skip(skip)
-        .filter(|f| !matches!(f.as_str(), "-std=gnu11" | "-fno-builtin-calloc" | "-fbracket-depth=4096" | "-static" | "-DUNI_STATIC" | "-s" | "-ffp-contract=off"))
+        .filter(|f| !matches!(f.as_str(), "-std=gnu11" | "-fno-builtin-calloc" | "-fbracket-depth=4096" | "-static" | "-DUNI_STATIC" | "-s" | "-ffp-contract=off" | "-fno-strict-aliasing"))
         .collect();
     if opts.release && !opts.checked {
         flags.push("-DNDEBUG".into());

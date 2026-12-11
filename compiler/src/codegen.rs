@@ -476,6 +476,9 @@ struct Gen<'a> {
     /// once it is worked out, until `late_after` runs.
     late_parts: Vec<(usize, usize)>,
     late_after: String,
+    /// The `String`, by address, whose byte the place being generated writes (`s[i] = b`, `mut
+    /// s[i]`): its text is made its own first, as text shared with a literal is read-only.
+    string_write: usize,
     /// Inside a release build's `for i in a..b` loop: a variable indexed by `i` whose length
     /// the loop cannot change, the loop's variable, and the C variable that says, worked out
     /// once before the loop, whether every `i` of the loop is in bounds (`in_range_bases`).
@@ -653,6 +656,7 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         handle_vars: HashMap::new(),
         late_parts: vec![],
         late_after: String::new(),
+        string_write: 0,
         in_range: vec![],
         handle_depth: None,
         sites: vec![],
@@ -843,6 +847,14 @@ fn moves_read(items: &[(&ir::Expr, Pass)]) -> bool {
         walk(e, &mut moved, &mut used, &mut opaque);
     }
     !moved.is_empty() && (opaque || moved.iter().any(|id| used.contains(id) || moved.iter().filter(|m| *m == id).count() > 1))
+}
+
+/// The `String` whose byte `place` is, by address, when it is one (`s[i]`); 0 otherwise.
+fn string_byte(place: &ir::Expr) -> usize {
+    match &place.kind {
+        K::Index(b, _) if b.ty == Ty::String => &**b as *const ir::Expr as usize,
+        _ => 0,
+    }
 }
 
 /// Whether a place is reached through a `shared mut` handle worked out by a call or an index,
@@ -1410,11 +1422,18 @@ impl<'a> Gen<'a> {
                 let ct = self.c_type(t);
                 self.protos.push_str(&format!("static inline void {}({} *x);\nstatic __attribute__((noinline)) void {}({} p);\n", name, ct, free_name, ct));
                 let d = self.drop_stmt(&inner, "p");
+                // A chain of boxes, as a linked list is, is freed in a loop along the box it
+                // ends in, taken out before the rest is dropped: a call for each box would use
+                // the stack in proportion to the chain, and a million boxes overflowed it.
+                let body = match self.chain_drop(t, &inner, "(*p)") {
+                    Some(dc) => format!("    do {{\n        {ct} next = NULL;\n        {dc}\n        free(p);\n        p = next;\n    }} while (p);\n", ct = ct, dc = dc),
+                    None => format!("    {} free(p);\n", d),
+                };
                 self.helpers_out.push_str(&format!(
-                    "static __attribute__((noinline)) void {free}({ct} p) {{\n    {d} free(p);\n}}\n\nstatic inline void {name}({ct} *x) {{\n    {ct} p = *x;\n    if (p) {free}(p);\n}}\n\n",
+                    "static __attribute__((noinline)) void {free}({ct} p) {{\n{body}}}\n\nstatic inline void {name}({ct} *x) {{\n    {ct} p = *x;\n    if (p) {free}(p);\n}}\n\n",
                     free = free_name,
                     ct = ct,
-                    d = d,
+                    body = body,
                     name = name
                 ));
             }
@@ -1429,15 +1448,23 @@ impl<'a> Gen<'a> {
             match &t {
                 Ty::Error => b.push_str("    uni_string_drop(&x->message);\n"),
                 Ty::Fn(..) => b.push_str("    if (x->drop) x->drop(x->env);\n"),
+                // A chain of handles each holding the last one to the next is freed in a loop,
+                // as a chain of boxes is (above).
                 Ty::Shared(e, _) if g.atomic_types.contains(e) => {
                     let d = g.drop_stmt(e, "&p->value");
                     let free = if g.has_weak(e) { "if (__atomic_sub_fetch(&p->weak, 1, __ATOMIC_ACQ_REL) == 0) free(p);" } else { "free(p);" };
-                    b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && __atomic_sub_fetch(&p->strong, 1, __ATOMIC_ACQ_REL) == 0) {{ {} {} }}\n", d, free));
+                    match g.chain_drop(&t, e, "p->value") {
+                        Some(dc) => b.push_str(&format!("    __typeof__(*x) p = *x;\n    while (p && __atomic_sub_fetch(&p->strong, 1, __ATOMIC_ACQ_REL) == 0) {{\n        __typeof__(*x) next = NULL;\n        {}\n        {}\n        p = next;\n    }}\n", dc, free)),
+                        None => b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && __atomic_sub_fetch(&p->strong, 1, __ATOMIC_ACQ_REL) == 0) {{ {} {} }}\n", d, free)),
+                    }
                 }
                 Ty::Shared(e, _) => {
                     let d = g.drop_stmt(e, "&p->value");
                     let free = if g.has_weak(e) { "if (--p->weak == 0) free(p);" } else { "free(p);" };
-                    b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && --p->strong == 0) {{ {} {} }}\n", d, free));
+                    match g.chain_drop(&t, e, "p->value") {
+                        Some(dc) => b.push_str(&format!("    __typeof__(*x) p = *x;\n    while (p && --p->strong == 0) {{\n        __typeof__(*x) next = NULL;\n        {}\n        {}\n        p = next;\n    }}\n", dc, free)),
+                        None => b.push_str(&format!("    __typeof__(*x) p = *x;\n    if (p && --p->strong == 0) {{ {} {} }}\n", d, free)),
+                    }
                 }
                 Ty::Weak(e, _) if g.atomic_types.contains(e) => {
                     b.push_str("    __typeof__(*x) p = *x;\n    if (p && __atomic_sub_fetch(&p->weak, 1, __ATOMIC_ACQ_REL) == 0 && __atomic_load_n(&p->strong, __ATOMIC_ACQUIRE) == 0) free(p);\n")
@@ -1514,6 +1541,108 @@ impl<'a> Gen<'a> {
             }
             b
         })
+    }
+
+    /// For freeing a chain of `t` (a box or a `shared` handle of `inner`) in a loop: C that drops
+    /// `value` (the `inner` the handle points to) but for its link to the next, which it moves
+    /// into `next`. The link is the one field of type `t` or `t?` of a struct, or of each variant
+    /// of an enum. None when `inner` has no such field, or has its own `drop`, which must see the
+    /// value whole, or has two, as a tree does: its depth is usually the logarithm of its size,
+    /// and freeing each node before its last child changed the order the allocator hands memory
+    /// back in, which made building and walking the next tree slower.
+    fn chain_drop(&mut self, t: &Ty, inner: &Ty, value: &str) -> Option<String> {
+        let is_link = |f: &Ty| f == t || matches!(f, Ty::Option(o) if **o == *t);
+        match inner {
+            Ty::Struct(id) => {
+                let st = &self.p.structs[*id];
+                if st.drop_fn.is_some() {
+                    return None;
+                }
+                let fields = st.fields.clone();
+                if fields.iter().filter(|f| is_link(&f.ty)).count() != 1 {
+                    return None;
+                }
+                let link = fields.iter().position(|f| is_link(&f.ty))?;
+                let mut b = format!("next = {}.{};", value, field_name(&fields[link].name));
+                for (i, f) in fields.iter().enumerate() {
+                    if i != link {
+                        let d = self.drop_stmt(&f.ty, &format!("&{}.{}", value, field_name(&f.name)));
+                        if !d.is_empty() {
+                            b.push(' ');
+                            b.push_str(&d);
+                        }
+                    }
+                }
+                Some(b)
+            }
+            Ty::Enum(id) => {
+                let en = self.p.enums[*id].clone();
+                let links = |v: &ir::VariantDef| v.fields.iter().filter(|f| is_link(&f.ty)).count();
+                if en.drop_fn.is_some() || !en.variants.iter().any(|v| links(v) == 1) || en.variants.iter().any(|v| links(v) > 1) {
+                    return None;
+                }
+                let mut b = format!("switch ({}.tag) {{ ", value);
+                for v in &en.variants {
+                    let link = v.fields.iter().rposition(|f| is_link(&f.ty));
+                    let mut case = String::new();
+                    for (i, f) in v.fields.iter().enumerate() {
+                        let place = format!("{}.u.{}.{}", value, v.name, field_name(&f.name));
+                        if Some(i) == link {
+                            case.push_str(&format!("next = {}; ", place));
+                        } else {
+                            let d = self.drop_stmt(&f.ty, &format!("&{}", place));
+                            if !d.is_empty() {
+                                case.push_str(&d);
+                                case.push(' ');
+                            }
+                        }
+                    }
+                    if !case.is_empty() {
+                        b.push_str(&format!("case {}_{}: {}break; ", en.name, v.name, case));
+                    }
+                }
+                b.push_str("default: break; }");
+                Some(b)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether dropping a value of type `t` may run a `drop` method of the program's, or code
+    /// that may (a closure's environment, a value behind `any`). `seen` holds the types being
+    /// looked at, for recursive ones.
+    fn drop_runs_code(&self, t: &Ty, seen: &mut Vec<Ty>) -> bool {
+        if seen.contains(t) {
+            return false;
+        }
+        match t {
+            Ty::Fn(..) | Ty::Task(_) => true,
+            Ty::Boxed(e) if matches!(**e, Ty::Any(_)) => true,
+            Ty::List(e) | Ty::Array(e, _) | Ty::Option(e) | Ty::Boxed(e) | Ty::Shared(e, _) | Ty::Mutex(e) | Ty::RwLock(e) | Ty::Channel(e) => self.drop_runs_code(e, seen),
+            Ty::Result(a, b) => self.drop_runs_code(a, seen) || self.drop_runs_code(b, seen),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.drop_runs_code(t, seen)),
+            Ty::Map(..) | Ty::Set(_) => {
+                let (k, v) = map_parts(t);
+                self.drop_runs_code(&k, seen) || v.is_some_and(|v| self.drop_runs_code(&v, seen))
+            }
+            Ty::Struct(id) => {
+                let st = &self.p.structs[*id];
+                if st.drop_fn.is_some() {
+                    return true;
+                }
+                seen.push(t.clone());
+                st.fields.iter().any(|f| self.drop_runs_code(&f.ty, seen))
+            }
+            Ty::Enum(id) => {
+                let en = &self.p.enums[*id];
+                if en.drop_fn.is_some() {
+                    return true;
+                }
+                seen.push(t.clone());
+                en.variants.iter().any(|v| v.fields.iter().any(|f| self.drop_runs_code(&f.ty, seen)))
+            }
+            _ => false,
+        }
     }
 
     /// The start of the drop function of a type with `drop`: its `drop` runs once, while the
@@ -1783,6 +1912,43 @@ impl<'a> Gen<'a> {
                 let f = self.fmt_fn(t);
                 format!("{}({}, {}, {});", f, o, v, nested)
             }
+        }
+    }
+
+    /// Whether writing a value of type `t` runs only the runtime's own code: no `display`
+    /// method of the program's. `seen` holds the types being looked at, for recursive ones.
+    fn fmt_pure(&self, t: &Ty, seen: &mut Vec<Ty>) -> bool {
+        if seen.contains(t) {
+            return true;
+        }
+        match t {
+            Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Bool | Ty::Char | Ty::Str | Ty::String | Ty::CString | Ty::Error | Ty::Ptr(_) => true,
+            Ty::Void | Ty::Never | Ty::Poison | Ty::Range(_) => true,
+            Ty::Boxed(e) if matches!(**e, Ty::Any(_)) => false,
+            Ty::List(e) | Ty::Slice(e) | Ty::Array(e, _) | Ty::Option(e) | Ty::Boxed(e) | Ty::Shared(e, _) => self.fmt_pure(e, seen),
+            Ty::Result(a, b) => self.fmt_pure(a, seen) && self.fmt_pure(b, seen),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.fmt_pure(t, seen)),
+            Ty::Map(..) | Ty::Set(_) => {
+                let (k, v) = map_parts(t);
+                self.fmt_pure(&k, seen) && v.is_none_or(|v| self.fmt_pure(&v, seen))
+            }
+            Ty::Struct(id) => {
+                let st = &self.p.structs[*id];
+                if st.display_fn.is_some() {
+                    return false;
+                }
+                seen.push(t.clone());
+                st.fields.iter().all(|f| self.fmt_pure(&f.ty, seen))
+            }
+            Ty::Enum(id) => {
+                let en = &self.p.enums[*id];
+                if en.display_fn.is_some() {
+                    return false;
+                }
+                seen.push(t.clone());
+                en.variants.iter().all(|v| v.fields.iter().all(|f| self.fmt_pure(&f.ty, seen)))
+            }
+            _ => false,
         }
     }
 
@@ -2235,7 +2401,7 @@ impl<'a> Gen<'a> {
             F::IoReadAll => "uni_io_read_all()".into(),
             F::IoWrite | F::IoEwrite => {
                 let o = if f == F::IoWrite { "&uni_stdout_v" } else { "&uni_stderr_v" };
-                format!("({{ uni_str {} = {}; uni_write({}, {}.ptr, {}.len); }})", v, a[0], o, v, v)
+                format!("uni_write_locked({}, {})", o, a[0])
             }
             F::IoFlush => "((void)fflush(stdout))".into(),
             F::OsExit => format!("uni_os_exit({})", a[0]),
@@ -3119,8 +3285,11 @@ impl<'a> Gen<'a> {
 
     fn hash_expr(&mut self, t: &Ty, v: &str) -> String {
         match t {
-            Ty::Int(_) | Ty::Bool | Ty::Char => format!("uni_hash_mix((uint64_t)({}))", v),
-            Ty::Ptr(_) | Ty::CFn(..) => format!("uni_hash_mix((uint64_t)(uintptr_t)({}))", v),
+            // Numbers and characters by the keyed hash, which no one can find collisions of;
+            // a type of a few values cannot be flooded, and is only mixed.
+            Ty::Int(_) | Ty::Char => format!("uni_hash_int((uint64_t)({}))", v),
+            Ty::Bool => format!("uni_hash_mix((uint64_t)({}))", v),
+            Ty::Ptr(_) | Ty::CFn(..) => format!("uni_hash_int((uint64_t)(uintptr_t)({}))", v),
             Ty::Enum(id) if self.is_plain_enum(*id) => format!("uni_hash_mix((uint64_t)({}))", v),
             Ty::Str => format!("uni_hash_str({})", v),
             Ty::String => format!("uni_hash_str(uni_as_str({}))", v),
@@ -3237,6 +3406,10 @@ impl<'a> Gen<'a> {
                 let dv = self.drop_stmt(v.as_ref().unwrap(), "&v");
                 let (proto, found, ret) = if op == "slot" {
                     (format!("static {} *{}({} *m, {} k, {} v)", vt, name, ct, lkt, vt), format!("{{ {} return &m->vals[e]; }}", dv), "    return &m->vals[e];\n")
+                } else if self.drop_runs_code(v.as_ref().unwrap(), &mut vec![]) {
+                    // The old value is moved out before its drop runs, which may change the map.
+                    let dold = self.drop_stmt(v.as_ref().unwrap(), "&old");
+                    (format!("static void {}({} *m, {} k, {} v)", name, ct, lkt, vt), format!("{{ {} old = m->vals[e]; m->vals[e] = v; {} return; }}", vt, dold), "")
                 } else {
                     let dold = self.drop_stmt(v.as_ref().unwrap(), "&m->vals[e]");
                     (format!("static void {}({} *m, {} k, {} v)", name, ct, lkt, vt), format!("{{ {} m->vals[e] = v; return; }}", dold), "")
@@ -3959,7 +4132,7 @@ impl<'a> Gen<'a> {
                 s.push_str(&format!("    if (uni_only >= 0 ? uni_only == {} : (!uni_filter || strstr({}, uni_filter)))\n", n, name));
                 let rt = self.c_type(&f.ret);
                 s.push_str(&format!(
-                    "    {{\n    int64_t started = uni_clock_us();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n    }}\n",
+                    "    {{\n    int64_t started = uni_clock_us();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n    }}\n",
                     rt, f.c_name, name, name, name
                 ));
             }
@@ -3975,7 +4148,7 @@ impl<'a> Gen<'a> {
             } else {
                 let rt = self.c_type(&f.ret);
                 s.push_str(&format!(
-                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
                     rt, rt
                 ));
             }
@@ -3986,7 +4159,7 @@ impl<'a> Gen<'a> {
         } else {
             let rt = self.c_type(&f.ret);
             s.push_str(&format!(
-                "    {} r = {}();\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                "    {} r = {}();\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
                 rt, f.c_name
             ));
         }
@@ -5032,6 +5205,14 @@ impl<'a> Gen<'a> {
         }
         let ty = place.ty.clone();
         let ct = self.c_type(&ty);
+        let saved = self.string_write;
+        self.string_write = string_byte(place);
+        self.assign_place(place, op, value, span, &ty, &ct);
+        self.string_write = saved;
+    }
+
+    fn assign_place(&mut self, place: &ir::Expr, op: Option<BinOp>, value: &ir::Expr, span: Span, ty: &Ty, ct: &str) {
+        let (ty, ct) = (ty.clone(), ct.to_string());
         match op {
             None => {
                 let target_view = crate::check::place_root(place).map(|r| self.local(r).kind == LocalKind::View && !(self.local(r).by_ref && self.local(r).mutable)).unwrap_or(false);
@@ -5047,8 +5228,18 @@ impl<'a> Gen<'a> {
                     let pl = self.place(place);
                     let a = self.fresh_name("a");
                     let p = self.fresh_name("p");
-                    let d = self.drop_stmt(&ty, &p);
-                    self.line(&format!("{{ {} {} = {}; {} *{} = &{}; {} *{} = {}; }}", ct, a, v, ct, p, pl, d, p, a));
+                    if self.drop_runs_code(&ty, &mut vec![]) {
+                        // A `drop` of the program's may change the place it is dropped from
+                        // (through a `shared mut` handle): the old value is moved out and the
+                        // new one put in first, so the drop sees a whole value there, and
+                        // what it does to the place acts on the new one.
+                        let o = self.fresh_name("o");
+                        let d = self.drop_stmt(&ty, &format!("&{}", o));
+                        self.line(&format!("{{ {} {} = {}; {} *{} = &{}; {} {} = *{}; *{} = {}; {} }}", ct, a, v, ct, p, pl, ct, o, p, p, a, d));
+                    } else {
+                        let d = self.drop_stmt(&ty, &p);
+                        self.line(&format!("{{ {} {} = {}; {} *{} = &{}; {} *{} = {}; }}", ct, a, v, ct, p, pl, d, p, a));
+                    }
                 } else {
                     let v = if target_view { self.borrow(value) } else { self.expr(value) };
                     let pl = self.place(place);
@@ -5059,7 +5250,9 @@ impl<'a> Gen<'a> {
                 let v = self.expr(value);
                 if Self::simple_place(place) {
                     let pl = self.place(place);
-                    if !self.debug() && (ty.is_float() || matches!(&ty, Ty::Int(k) if k.bits() >= 32)) && !(ty.is_float() && op == BinOp::Rem) && !matches!(op, BinOp::Shl | BinOp::Shr) {
+                    // Integer `/=` and `%=` check for zero in every build (`arith`).
+                    let int_div = ty.is_int() && matches!(op, BinOp::Div | BinOp::Rem);
+                    if !self.debug() && !int_div && (ty.is_float() || matches!(&ty, Ty::Int(k) if k.bits() >= 32)) && !(ty.is_float() && op == BinOp::Rem) && !matches!(op, BinOp::Shl | BinOp::Shr) {
                         self.line(&format!("{} {}= {};", pl, op.text(), v));
                     } else {
                         let r = self.arith(op, &ty, &pl, &v, span);
@@ -5570,7 +5763,9 @@ impl<'a> Gen<'a> {
             self.late_after.push_str(&dec);
             return code;
         }
+        let saved = std::mem::replace(&mut self.string_write, string_byte(e));
         let lv = self.lvalue(e);
+        self.string_write = saved;
         match self.shared_bump(e, e.span) {
             // The handle is known once the place is worked out.
             Some(bump) if computed_handle(e) => {
@@ -6694,19 +6889,17 @@ impl<'a> Gen<'a> {
             K::Unwrap(inner) => {
                 let ot = self.c_type(&inner.ty);
                 let ptr = inner.ty.is_nullable_ptr_option();
+                // `!` on `None` stops the program in every build.
                 if is_lvalue(self.p, inner) {
                     let pl = self.expr(inner);
-                    if !self.debug() {
-                        return if ptr { pl } else { format!("{}.value", pl) };
-                    }
                     let u = self.fresh_name("u");
                     let (test, val) = if ptr { (format!("*{}", u), u.clone()) } else { (format!("{}->has", u), format!("&{}->value", u)) };
-                    format!("(*({{ {} *{} = &{}; if (!({})) uni_trap({}, \"unwrapped `None` with `!`\"); {}; }}))", ot, u, pl, test, self.loc(span), val)
+                    format!("(*({{ {} *{} = &{}; if (__builtin_expect(!({}), 0)) uni_trap({}, \"unwrapped `None` with `!`\"); {}; }}))", ot, u, pl, test, self.loc(span), val)
                 } else {
                     let v = self.expr(inner);
                     let u = self.fresh_name("u");
                     let (has, val) = self.opt_parts(&inner.ty, &u);
-                    let check = if self.debug() { format!("if (!{}) uni_trap({}, \"unwrapped `None` with `!`\"); ", has, self.loc(span)) } else { String::new() };
+                    let check = format!("if (__builtin_expect(!{}, 0)) uni_trap({}, \"unwrapped `None` with `!`\"); ", has, self.loc(span));
                     format!("({{ {} {} = {}; {}{}; }})", ot, u, v, check, val)
                 }
             }
@@ -7055,6 +7248,17 @@ impl<'a> Gen<'a> {
         }
         let arr = matches!(b.ty, Ty::Array(..));
         let field = if arr { "a" } else { "ptr" };
+        // A byte written into a `String` whose text came from a literal (capacity 0, in
+        // read-only memory and shared with every copy) goes into a copy of its own.
+        if b.ty == Ty::String && self.string_write == b as *const ir::Expr as usize {
+            self.string_write = 0;
+            let lv = self.lvalue(b);
+            let p = self.fresh_name("b");
+            if !check {
+                return format!("(*({{ uni_String *{} = uni_string_own(&{}); &{}->ptr[{}]; }}))", p, lv, p, idx);
+            }
+            return format!("(*({{ uni_String *{} = uni_string_own(&{}); &{}->ptr[uni_check_index({}, {}->len, {})]; }}))", p, lv, p, idx, p, self.loc(span));
+        }
         // A base held once it is worked out (`in_order`) is worked out before the index.
         let late = self.late_parts.iter().any(|(p, _)| *p == b as *const ir::Expr as usize);
         if !self.debug() && !late {
@@ -7135,6 +7339,11 @@ impl<'a> Gen<'a> {
                                 BinOp::Div => "div",
                                 _ => "rem",
                             };
+                            format!("uni_{}_{}({}, {}, {})", f, name, a, b, self.loc(span))
+                        } else if matches!(op, BinOp::Div | BinOp::Rem) {
+                            // Division by zero stops the program in a release build too, with the
+                            // debug build's message: one test, which a constant divisor removes.
+                            let f = if op == BinOp::Div { "rdiv" } else { "rrem" };
                             format!("uni_{}_{}({}, {}, {})", f, name, a, b, self.loc(span))
                         } else {
                             plain(op.text())
@@ -7496,7 +7705,7 @@ impl<'a> Gen<'a> {
                 })
             }
             "with_capacity" => self.helper(&name, format!("static {} {}(int64_t n)", lt, name), move |_| {
-                format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc(sizeof *l.ptr * (size_t)n); l.cap = n; }}\n    return l;\n", lt)
+                format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc_n(n, sizeof *l.ptr); l.cap = n; }}\n    return l;\n", lt)
             }),
             "zeroed" => {
                 let lt2 = lt.clone();
@@ -7515,7 +7724,7 @@ impl<'a> Gen<'a> {
                     "    for (int64_t i = 0; i < n; i++) l.ptr[i] = v;\n".to_string()
                 };
                 self.helper(&name, format!("static {} {}({} v, int64_t n)", lt, name, et), move |_| {
-                    format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc(sizeof *l.ptr * (size_t)n); l.len = n; l.cap = n; }}\n{}    return l;\n", lt2, fill)
+                    format!("    {} l = {{0}};\n    if (n > 0) {{ l.ptr = uni_alloc_n(n, sizeof *l.ptr); l.len = n; l.cap = n; }}\n{}    return l;\n", lt2, fill)
                 })
             }
             "clear" => {
@@ -7684,7 +7893,23 @@ impl<'a> Gen<'a> {
                 format!("{}({})", f, vals.join(", "))
             }
             Builtin::Print | Builtin::Eprint => {
-                let o = if b == Builtin::Print { "&uni_stdout_v" } else { "&uni_stderr_v" };
+                let file = if b == Builtin::Print { "&uni_stdout_v" } else { "&uni_stderr_v" };
+                // A line is written whole, though other threads print too. When working out
+                // its values runs nothing but the runtime's own code, the stream is locked
+                // around the line (`flockfile`); when it may call something, which may wait
+                // for a thread that prints, or leave with `?`, the line is made in a buffer
+                // the thread keeps (a statement temporary, dropped if the statement is left)
+                // and written with one call.
+                let parts: Vec<&ir::Expr> = match args.first().map(|a| &a.expr.kind) {
+                    Some(K::Interp(ps)) => ps.iter().filter_map(|p| if let ir::IPart::Expr(e, _) = p { Some(e) } else { None }).collect(),
+                    _ => args.first().map(|a| &a.expr).into_iter().collect(),
+                };
+                let mut seen = vec![];
+                let lock = parts.iter().all(|e| is_simple(e) && self.fmt_pure(&e.ty, &mut seen));
+                let buf = if lock { String::new() } else { self.add_temp(&Ty::String, true) };
+                let out = self.fresh_name("pl");
+                let line = format!("&{}", out);
+                let o = if lock { file } else { line.as_str() };
                 let mut code = String::new();
                 if let Some(a) = args.first() {
                     if let K::Interp(parts) = &a.expr.kind {
@@ -7698,8 +7923,12 @@ impl<'a> Gen<'a> {
                         code.push(' ');
                     }
                 }
-                code.push_str(&format!("uni_write({}, \"\\n\", 1);", o));
-                format!("({{ {} }})", code)
+                code.push_str(&format!("uni_write_byte({}, '\\n');", o));
+                if lock {
+                    format!("({{ uni_out_lock({f}); {} uni_out_unlock({f}); }})", code, f = file)
+                } else {
+                    format!("({{ {b} = uni_line_take(); uni_out {} = uni_out_string(&{b}); {} uni_line_put({}, &{b}); }})", out, code, file, b = buf)
+                }
             }
             Builtin::Panic => {
                 let v = arg(self, 0);
@@ -7750,8 +7979,10 @@ impl<'a> Gen<'a> {
                         )
                     }
                     _ => format!(
-                        "    {} r = {{0}};\n    double d;\n    if (uni_parse_float(s, &d)) r.ok = ({})d;\n    else {{ r.is_err = true; r.err = uni_error_parse(\"invalid number: \", s); }}\n    return r;\n",
-                        rt, it
+                        "    {} r = {{0}};\n    double d;\n    if (uni_parse_float(s, {}, &d)) r.ok = ({})d;\n    else {{ r.is_err = true; r.err = uni_error_parse(\"invalid number: \", s); }}\n    return r;\n",
+                        rt,
+                        inner == Ty::F32,
+                        it
                     ),
                 });
                 let v = arg(self, 0);

@@ -85,9 +85,11 @@ with `+`.
 ## Numbers
 
 `T.parse(text)` for any integer or float type `T` gives a `Result<T>`; the error is
-`invalid integer: "<text>"` or `invalid number: "<text>"`. `as` converts between numeric
-types and between integers and `char`. `+%`, `-%` and `*%` wrap on overflow; the plain
-operators treat overflow as a bug, caught in debug builds.
+`invalid integer: "<text>"` or `invalid number: "<text>"`. A float is written in decimal
+with a point (`-1.5e3`), whatever the C library's locale; one too large for the type
+(`1e999`) is an error, not infinity. Floats print with a point too. `as` converts between
+numeric types and between integers and `char`. `+%`, `-%` and `*%` wrap on overflow; the
+plain operators treat overflow as a bug, caught in debug builds.
 
 ## `List<T>`, arrays and slices
 

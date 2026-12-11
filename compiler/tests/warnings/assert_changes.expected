@@ -1,0 +1,7 @@
+warning[W0005]: this `assert` condition changes the program, and a release build leaves it out
+  --> compiler/tests/warnings/assert_changes.uni:3:12
+   |
+ 3 |     assert stack.pop() == Some(3)
+   |            ^^^^^^^^^^^ a call that changes its `mut` argument
+   |     ----------------------------- a release build does not run this `assert`, so this change is made only in a debug build
+fix: work the condition out before the `assert`, in `holds`

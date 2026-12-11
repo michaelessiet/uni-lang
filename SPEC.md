@@ -450,7 +450,10 @@ defer file.close()              // runs when the enclosing block exits
   `defer` is E0301. <!--§7/defer-->
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds,
-  condition and all. <!--§7/assert-->
+  condition and all. Outside a `test` function, a condition that calls
+  something given a place as `mut` (a mutating method such as `pop`
+  included), or that awaits, warns (W0005), since the two builds would then
+  do different things; the fix works the condition out in a `const` first. <!--§7/assert-->
 - `panic("message")` stops the program in every build, writing the message
   and its place to standard error, with exit status 101. <!--§7/panic-->
 
@@ -1226,8 +1229,10 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   dropped, when the last `shared` handle to it goes, at the end of the
   statement for a temporary, and when a task that holds it is cancelled.
   `drop` runs while the value is whole, and its fields are dropped after it.
-  A value that was moved is dropped by its new owner only. A panic or
-  `os.exit` ends the program without running it. <!--§10.7/when-->
+  An assignment puts the new value in its place before the old value's
+  `drop` runs, so a `drop` that changes that place (through a `shared mut`
+  handle) changes the new value. A value that was moved is dropped by its new
+  owner only. A panic or `os.exit` ends the program without running it. <!--§10.7/when-->
 - **Owned, never plain.** A type with `drop`, and any type that holds one in a
   field, a variant, a list, map, optional or `Box`, is owned: assigning it,
   passing it to `own` or returning it moves it. It is never copied: not by
@@ -1775,7 +1780,10 @@ Image(ui.asset("logo.png"), "Logo")                  // a picture, in a view
 
 **Printing.** `print(value)` writes any value and a newline to standard
 output through C stdio; `eprint` writes to standard error. Passing an
-interpolated string directly to `print` does not allocate. <!--§13/print-->
+interpolated string directly to `print` does not allocate. Each `print` writes
+its line whole: lines printed by several threads at once never mix, and the
+values in the line are worked out before any of it is written, so what a call
+among them prints comes first. <!--§13/print-->
 
 | Value | Printed as <!--§13/printed-as--> |
 |---|---|
@@ -1820,7 +1828,7 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 | `to_upper()`, `to_lower()`, `copy()` | Return a new `String`; the case of ASCII letters changes, other characters stay |
 | `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
-| `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"` |
+| `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"`. A float is decimal with a point, whatever the C locale, and one too large for its type is an error |
 
 `String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
 `String.from_utf8(bytes)` checks bytes and copies them into a `Result<String>`.
@@ -1860,7 +1868,9 @@ with a `str` and nothing is allocated. `get_or_insert` and `map[key] = value`
 copy the key only when they insert. Keys and set elements need `==` and a
 hash: numbers other than floats, `bool`, `char`, text, and lists, tuples,
 optionals, structs and enums made of them (E0130 otherwise). Maps and sets
-cannot be compared with `==`. <!--§13/keys-->
+cannot be compared with `==`. The hash of numbers and text is keyed with a
+random key chosen when the program starts, so keys that all collide cannot be
+worked out from outside it to slow a program down. <!--§13/keys-->
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
 `all`, `to_list()`. A chain is finished by one of the last five, or looped
@@ -2636,22 +2646,37 @@ declares an item never warn, and neither do warnings in the standard library
 
 Uni treats the following as bugs. A debug build stops with a message naming
 the file, line and values involved. A release build stops in the same way, with
-the same message, on the first and the last, which would otherwise let safe code
-read or write memory it does not own. It does not check the four between them,
+the same message, on an index out of bounds and on a `shared mut` change, which
+would otherwise let safe code read or write memory it does not own, and on a
+division by zero and `!` on `None`. It does not check overflow, shifts and `as`,
 whose behaviour is then undefined, exactly as in C, and it leaves out `assert`. <!--§15/bugs-->
 
 | Bug | Debug build | Release build <!--§15/traps--> |
 |---|---|---|
 | Index or slice out of bounds | Trap | Trap |
-| Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1`, division by zero | Trap | Unchecked |
+| Integer division or remainder by zero | Trap | Trap |
+| Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1` | Trap | Unchecked |
 | A shift by a negative amount or by the type's width or more | Trap | Unchecked |
 | `as` to a type that cannot hold the value | Trap | Unchecked |
-| `opt!` on `None` | Trap | Unchecked |
+| `opt!` on `None` | Trap | Trap |
 | `assert` failing | Trap | Removed |
 | Modifying a `shared mut` object while it is viewed elsewhere | Trap | Trap |
 
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
 mutation of `const` data are compile errors in both builds. <!--§15/compile-errors-->
+
+Calls nested too deeply for a thread's stack, by endless recursion or by
+copying, printing or comparing a very long chain of boxes, stop the program in
+every build with "stack overflow: calls are nested too deeply" and exit status
+101, on the main thread and on the threads that run `spawn`. Dropping a chain
+whose values each hold one box or `shared` handle to the next (a linked list)
+uses no stack in proportion to its length. <!--§15/stack-overflow-->
+
+Division and remainder by zero stop with "division by zero: 7 / 0" (or `7 % 0`),
+and `!` on `None` with "unwrapped `None` with `!`", in every build, because
+each is one comparison next to the work it guards and a program that gets past
+one without a message misbehaves far from the cause. `MIN / -1` stays unchecked
+in a release build, like the other overflows (decision 0026). <!--§15/release-traps-->
 
 **Bounds.** Every build checks `x[i]` and `x[a..b]` on lists, arrays, slices
 and text, and the positions given to `insert`, `remove` and `swap`, and stops
@@ -2778,7 +2803,9 @@ build is one C file the C compiler sees the whole program at once.
 Floating-point contraction is off (`-ffp-contract=off`), which is what section
 6 promises. Every function starts on a 64-byte boundary
 (`-falign-functions=64`), so a hot function's speed does not depend on how much
-code comes before it. Debug builds add the checks section 15 leaves out of a release
+code comes before it. Every build turns off C's type-based aliasing rules
+(`-fno-strict-aliasing`), so reading memory through a pointer cast to another
+type in unsafe code (section 14) reads what is there. Debug builds add the checks section 15 leaves out of a release
 build, and line information that maps back to `.uni` files. <!--§17/release-flags-->
 
 The C-parity rule is enforced by `bench/run.py`: each benchmark kernel is

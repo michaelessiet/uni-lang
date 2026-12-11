@@ -29,6 +29,14 @@
 #include <stdarg.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
+#include <locale.h>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #define UNI_PI 3.14159265358979323846
 #define UNI_E 2.71828182845904523536
@@ -125,6 +133,9 @@ UNI_GLOBAL int uni_test_active;
 UNI_GLOBAL _Thread_local bool uni_is_main;
 /* Set when one test runs alone for `uni test`: no result lines, only the exit status. */
 UNI_GLOBAL int uni_test_quiet;
+/* The key of the hash of every `Map` and `Set` (runtime_map.h), chosen at random when the
+ * program starts, so nobody outside it can tell which keys collide. */
+UNI_GLOBAL uint64_t uni_hash_key[4];
 
 /* ---------- failure ---------- */
 
@@ -254,6 +265,220 @@ static UNI_NORETURN void uni_oom(void) {
     exit(101);
 }
 
+/* ---------- stack overflow ---------- */
+
+/* Calls nested too deeply (endless recursion, or copying, printing or comparing a very long
+ * chain of boxes) run into the guard page below a thread's stack. Without a handler that is a
+ * bare SIGSEGV, which `uni run` could only report as a signal; with one, the program panics
+ * as it does for any other bug. The handler runs on a stack of its own (`sigaltstack`), set up
+ * for the main thread in `uni_init` and for each worker thread as it starts; a fault that is not
+ * next to the stack pointer is not an overflow and goes to the handler that was there before
+ * (the system's, which ends the program with the signal). Sanitizers report overflows
+ * themselves, so their builds keep their own handlers. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define UNI_NO_STACK_HANDLER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define UNI_NO_STACK_HANDLER 1
+#endif
+#endif
+
+UNI_GLOBAL struct sigaction uni_segv_old;
+UNI_GLOBAL struct sigaction uni_bus_old;
+/* The handler's stack on this thread, kept where leak checkers see it. */
+UNI_GLOBAL _Thread_local void *uni_altstack;
+
+/* TEMPORARY, for finding why macOS does not end the program in run_killed_by_signal: with
+   UNI_FAULT_DEBUG=1 the handler says what it found and what it does. Only async-signal-safe
+   calls. Values that differ from run to run (addresses) are not printed. */
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
+UNI_GLOBAL bool uni_fault_debug;
+static void uni_stack_fault(int sig, siginfo_t *info, void *ctx);
+#define uni_stack_fault_ptr uni_stack_fault
+static void uni_fault_say(const char *s) {
+    ssize_t w = write(2, s, strlen(s));
+    (void)w;
+}
+static void uni_fault_num(long v) {
+    char b[24];
+    int i = sizeof b;
+    bool neg = v < 0;
+    unsigned long u = neg ? 0UL - (unsigned long)v : (unsigned long)v;
+    do {
+        b[--i] = (char)('0' + u % 10);
+        u /= 10;
+    } while (u);
+    if (neg) b[--i] = '-';
+    ssize_t w = write(2, b + i, sizeof b - i);
+    (void)w;
+}
+static void uni_fault_disposition(const struct sigaction *a) {
+    uni_fault_say(" siginfo=");
+    uni_fault_num((a->sa_flags & SA_SIGINFO) != 0);
+    uni_fault_say(" handler=");
+    if (a->sa_flags & SA_SIGINFO) uni_fault_say(a->sa_sigaction == uni_stack_fault_ptr ? "ours" : "other");
+    else uni_fault_say(a->sa_handler == SIG_DFL ? "dfl" : a->sa_handler == SIG_IGN ? "ign" : "other");
+}
+static void uni_fault_blocked(int sig) {
+    sigset_t cur;
+    sigemptyset(&cur);
+    pthread_sigmask(SIG_BLOCK, NULL, &cur);
+    uni_fault_say(" blocked=");
+    uni_fault_num(sigismember(&cur, sig));
+}
+
+/* The stack pointer where the fault happened; 0 where it cannot be read. */
+static uintptr_t uni_fault_sp(void *ctx) {
+    ucontext_t *uc = (ucontext_t *)ctx;
+    (void)uc;
+#if defined(__APPLE__) && defined(__x86_64__)
+    return (uintptr_t)uc->uc_mcontext->__ss.__rsp;
+#elif defined(__APPLE__) && defined(__aarch64__) && defined(__darwin_arm_thread_state64_get_sp)
+    return (uintptr_t)__darwin_arm_thread_state64_get_sp(uc->uc_mcontext->__ss);
+#elif defined(__APPLE__) && defined(__aarch64__)
+    return (uintptr_t)uc->uc_mcontext->__ss.__sp;
+#elif defined(__linux__) && defined(__x86_64__)
+    return (uintptr_t)uc->uc_mcontext.gregs[15]; /* REG_RSP */
+#elif defined(__linux__) && defined(__i386__)
+    return (uintptr_t)uc->uc_mcontext.gregs[7]; /* REG_ESP */
+#elif defined(__linux__) && defined(__aarch64__)
+    return (uintptr_t)uc->uc_mcontext.sp;
+#elif defined(__linux__) && defined(__arm__)
+    return (uintptr_t)uc->uc_mcontext.arm_sp;
+#else
+    return 0;
+#endif
+}
+
+static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
+    uintptr_t at = (uintptr_t)info->si_addr, sp = uni_fault_sp(ctx);
+    /* Sent by `kill` or `raise` rather than by a fault: Linux numbers those 0 or below, but macOS
+       gives `SI_USER` and `SI_QUEUE` positive numbers. */
+    bool sent = info->si_code <= 0 || info->si_code == SI_USER || info->si_code == SI_QUEUE;
+    if (uni_fault_debug) {
+        uni_fault_say("fault-debug: handler sig=");
+        uni_fault_num(sig);
+        uni_fault_say(" code=");
+        uni_fault_num(info->si_code);
+        uni_fault_say(" sent=");
+        uni_fault_num(sent);
+        uni_fault_say(" main=");
+        uni_fault_num(uni_is_main);
+        uni_fault_blocked(sig);
+        uni_fault_say("\n");
+#ifdef __APPLE__
+        uni_fault_say("fault-debug: apple pid_is_self=");
+        uni_fault_num(info->si_pid == getpid());
+        uni_fault_say(" pid_is_zero=");
+        uni_fault_num(info->si_pid == 0);
+        uni_fault_say(" addr_is_zero=");
+        uni_fault_num(info->si_addr == NULL);
+        uni_fault_say("\n");
+#endif
+    }
+    /* An overflow faults just below the stack pointer (a frame being pushed, or a probe of a
+       large one) or above it, inside a large frame that went past the end: memory there is the
+       thread's own stack, which only faults where it ends. Any other address is some other
+       fault. */
+    if (!sent && sp && at < sp + 1024 * 1024 && at + 256 * 1024 > sp) {
+        fflush(stdout);
+        static const char plain[] = "panic: stack overflow: calls are nested too deeply\n";
+        static const char color[] = "\x1b[1;31mpanic:\x1b[0m \x1b[1mstack overflow: calls are nested too deeply\x1b[0m\n";
+        if (uni_color_known == 1) {
+            ssize_t w = write(2, color, sizeof color - 1);
+            (void)w;
+        } else {
+            ssize_t w = write(2, plain, sizeof plain - 1);
+            (void)w;
+        }
+        _exit(101);
+    }
+    const struct sigaction *old = sig == SIGSEGV ? &uni_segv_old : &uni_bus_old;
+    if (uni_fault_debug) {
+        struct sigaction now;
+        sigaction(sig, NULL, &now);
+        uni_fault_say("fault-debug: now");
+        uni_fault_disposition(&now);
+        uni_fault_say("; old");
+        uni_fault_disposition(old);
+        uni_fault_say("\n");
+    }
+    sigaction(sig, old, NULL);
+    if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_DFL) {
+        /* Nothing else handles it: the program ends by the signal here and now, whether it was a
+           fault or sent by `kill` or `raise`, which macOS gives a fault's code (SEGV_ACCERR) so
+           that the two cannot be told apart there. It is unblocked first, as a signal sent while
+           its handler runs waits, and macOS does not deliver it as the handler returns. */
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, sig);
+        pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+        if (uni_fault_debug) uni_fault_say("fault-debug: raising again\n");
+        raise(sig);
+        if (uni_fault_debug) uni_fault_say("fault-debug: raise returned\n");
+        _exit(128 + sig);
+    }
+    if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_IGN) return;
+    /* Another handler, installed before `uni_init` (on macOS one always is): it is called as
+       the system would have called it, since a signal sent by `kill` or `raise` cannot be told
+       from a fault there, and a sent one does not happen again when this handler returns. A
+       fault it returns from happens again, and goes to it, as it would without this handler. */
+    if (uni_fault_debug) uni_fault_say("fault-debug: calling the earlier handler\n");
+    if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, ctx);
+    else old->sa_handler(sig);
+    if (uni_fault_debug) uni_fault_say("fault-debug: the earlier handler returned\n");
+}
+
+/* A stack for the handler on this thread; the first call also installs the handler. */
+static void uni_stack_guard(void) {
+#ifndef UNI_NO_STACK_HANDLER
+    stack_t ss;
+    ss.ss_size = 64 * 1024;
+    ss.ss_sp = malloc(ss.ss_size);
+    ss.ss_flags = 0;
+    if (!ss.ss_sp || sigaltstack(&ss, NULL) != 0) {
+        free(ss.ss_sp);
+        return;
+    }
+    uni_altstack = ss.ss_sp;
+    if (uni_is_main) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_sigaction = uni_stack_fault;
+        sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGSEGV, &sa, &uni_segv_old);
+        sigaction(SIGBUS, &sa, &uni_bus_old);
+        uni_fault_debug = getenv("UNI_FAULT_DEBUG") != NULL;
+        if (uni_fault_debug) {
+            /* A hang in an earlier handler ends by SIGALRM, so that the test shows what it got. */
+            alarm(20);
+            struct sigaction now;
+            sigaction(SIGSEGV, NULL, &now);
+            uni_fault_say("fault-debug: installed, before");
+            uni_fault_disposition(&uni_segv_old);
+            uni_fault_say("; now");
+            uni_fault_disposition(&now);
+            uni_fault_blocked(SIGSEGV);
+            uni_fault_say("\n");
+#ifdef __APPLE__
+            Dl_info di;
+            void *h = (uni_segv_old.sa_flags & SA_SIGINFO) ? (void *)uni_segv_old.sa_sigaction : (void *)uni_segv_old.sa_handler;
+            if (h != (void *)SIG_DFL && h != (void *)SIG_IGN && dladdr(h, &di)) {
+                uni_fault_say("fault-debug: earlier handler in ");
+                uni_fault_say(di.dli_fname ? di.dli_fname : "?");
+                uni_fault_say(" as ");
+                uni_fault_say(di.dli_sname ? di.dli_sname : "?");
+                uni_fault_say("\n");
+            }
+#endif
+        }
+    }
+#endif
+}
+
 static inline void *uni_alloc(size_t size) {
     void *p = malloc(size);
     if (__builtin_expect(p == NULL && size != 0, 0)) uni_oom();
@@ -327,9 +552,25 @@ static void uni_arena_release(uni_arena *a) {
     a->ptr = a->end = NULL;
 }
 
+/* Room for `n` values of `elem` bytes: `List.with_capacity(n)` and `List.filled(v, n)`. A count
+ * whose size does not fit in memory is out of memory, not a small block that the next write
+ * runs past. */
+static inline void *uni_alloc_n(int64_t n, size_t elem) {
+    if (elem && (uint64_t)n > SIZE_MAX / elem) uni_oom();
+    return uni_alloc((size_t)n * elem);
+}
+
+/* The next capacity of something that holds `cap` and needs `need`: doubled until it is enough,
+ * or `need` itself where doubling would overflow. */
+static inline int64_t uni_grown(int64_t cap, int64_t need) {
+    int64_t c = cap;
+    while (c < need) c = c > INT64_MAX / 2 ? need : c * 2;
+    return c;
+}
+
 static void uni_grow(void **ptr, int64_t *cap, int64_t need, size_t elem) {
-    int64_t c = *cap > 0 ? *cap : 4;
-    while (c < need) c *= 2;
+    int64_t c = uni_grown(*cap > 0 ? *cap : 4, need);
+    if (elem && (uint64_t)c > SIZE_MAX / elem) uni_oom();
     void *p = realloc(*ptr, (size_t)c * elem);
     if (p == NULL) uni_oom();
     *ptr = p;
@@ -412,6 +653,31 @@ static inline int64_t uni_check_step(int64_t step, int line, int col) {
         return (T)(a >> b);                                                                                       \
     }
 
+/* Release builds: division by zero stops the program as in a debug build; the rest of the
+ * division is C's. */
+#define UNI_DIVIDE(NAME, T, FMT, CAST)                                                                           \
+    static UNI_NORETURN UNI_COLD void uni_trap_div_##NAME(T a, bool rem, int line, int col) {                    \
+        if (rem) uni_trap(line, col, "division by zero: " FMT " %% 0", (CAST)a);                                 \
+        uni_trap(line, col, "division by zero: " FMT " / 0", (CAST)a);                                           \
+    }                                                                                                             \
+    static inline T uni_rdiv_##NAME(T a, T b, int line, int col) {                                               \
+        if (__builtin_expect(b == 0, 0)) uni_trap_div_##NAME(a, false, line, col);                                \
+        return (T)(a / b);                                                                                        \
+    }                                                                                                             \
+    static inline T uni_rrem_##NAME(T a, T b, int line, int col) {                                               \
+        if (__builtin_expect(b == 0, 0)) uni_trap_div_##NAME(a, true, line, col);                                 \
+        return (T)(a % b);                                                                                        \
+    }
+
+UNI_DIVIDE(i8, int8_t, "%lld", long long)
+UNI_DIVIDE(i16, int16_t, "%lld", long long)
+UNI_DIVIDE(i32, int32_t, "%lld", long long)
+UNI_DIVIDE(i64, int64_t, "%lld", long long)
+UNI_DIVIDE(u8, uint8_t, "%llu", unsigned long long)
+UNI_DIVIDE(u16, uint16_t, "%llu", unsigned long long)
+UNI_DIVIDE(u32, uint32_t, "%llu", unsigned long long)
+UNI_DIVIDE(u64, uint64_t, "%llu", unsigned long long)
+
 UNI_CHECKED(i8, int8_t, "%lld", long long)
 UNI_CHECKED(i16, int16_t, "%lld", long long)
 UNI_CHECKED(i32, int32_t, "%lld", long long)
@@ -447,10 +713,10 @@ static inline uni_str uni_as_str(uni_String s) {
 }
 
 static void uni_string_reserve(uni_String *s, int64_t extra) {
-    int64_t need = s->len + extra;
+    int64_t need;
+    if (__builtin_add_overflow(s->len, extra, &need)) uni_oom();
     if (need <= s->cap) return;
-    int64_t c = s->cap > 0 ? s->cap : 16;
-    while (c < need) c *= 2;
+    int64_t c = uni_grown(s->cap > 0 ? s->cap : 16, need);
     uint8_t *p;
     if (s->cap == 0) {
         p = (uint8_t *)uni_alloc((size_t)c);
@@ -463,9 +729,11 @@ static void uni_string_reserve(uni_String *s, int64_t extra) {
     s->cap = c;
 }
 
-static void uni_string_push_bytes(uni_String *s, const void *p, int64_t n) {
+/* Inline, so that a copy of a known size (a piece of an interpolation) is a store or two and
+ * only growing the buffer is a call. A literal's text (`cap` 0) has no room, so it is copied. */
+static inline void uni_string_push_bytes(uni_String *s, const void *p, int64_t n) {
     if (n <= 0) return;
-    uni_string_reserve(s, n);
+    if (__builtin_expect(s->cap - s->len < n, 0)) uni_string_reserve(s, n);
     memcpy(s->ptr + s->len, p, (size_t)n);
     s->len += n;
 }
@@ -545,6 +813,19 @@ static uni_String uni_str_to_c(uni_str t) {
     if (t.len) memcpy(s.ptr, t.ptr, (size_t)t.len);
     s.ptr[t.len] = 0;
     s.len = t.len;
+    return s;
+}
+
+/* `s` before a byte of it is written in place (`s[i] = b`, `mut s[i]`): text that came from a
+ * literal (capacity 0) is in read-only memory and shared with every copy of it, so it is
+ * copied first, into memory of its own. */
+static inline uni_String *uni_string_own(uni_String *s) {
+    if (__builtin_expect(s->cap == 0 && s->len > 0, 0)) {
+        uint8_t *p = (uint8_t *)uni_alloc((size_t)s->len);
+        memcpy(p, s->ptr, (size_t)s->len);
+        s->ptr = p;
+        s->cap = s->len;
+    }
     return s;
 }
 
@@ -663,13 +944,80 @@ static inline uni_out uni_out_string(uni_String *s) {
     return (uni_out){NULL, s};
 }
 
+/* Writes to a stream go through its lock, taken once around a whole line (`uni_out_lock`), so
+ * each write inside uses the C library's calls that do not take it again where they exist:
+ * glibc, and bionic from Android 9; macOS has `putc_unlocked` but not `fwrite_unlocked`. */
+#if defined(__GLIBC__) || (defined(__ANDROID__) && __ANDROID_API__ >= 28 && defined(__USE_BSD))
+/* (Bionic declares `fwrite_unlocked` only with its BSD extensions, which strict C turns off.) */
+#define UNI_FWRITE_UNLOCKED fwrite_unlocked
+#else
+#define UNI_FWRITE_UNLOCKED fwrite
+#endif
+#if defined(__ANDROID__) && __ANDROID_API__ < 28
+#define UNI_PUTC_UNLOCKED putc
+#else
+#define UNI_PUTC_UNLOCKED putc_unlocked
+#endif
+
+/* Writes `n` bytes to `o`. To a stream, only with its lock held (`uni_out_lock`). Inline, with
+ * `uni_string_push_bytes`: a call for each part of a line cost a third of a `print`. */
 static inline void uni_write(uni_out *o, const void *p, int64_t n) {
     /* An empty `String` or view may have no buffer, which C does not allow passing even for 0 bytes. */
     if (o->file) {
-        if (n > 0) fwrite(p, 1, (size_t)n, o->file);
+        if (n > 0) UNI_FWRITE_UNLOCKED(p, 1, (size_t)n, o->file);
     } else {
         uni_string_push_bytes(o->buf, p, n);
     }
+}
+
+/* One byte, such as the newline that ends a `print`; to a stream, only with its lock held. */
+static inline void uni_write_byte(uni_out *o, uint8_t c) {
+    if (o->file) {
+        UNI_PUTC_UNLOCKED(c, o->file);
+    } else {
+        uni_string_push_bytes(o->buf, &c, 1);
+    }
+}
+
+/* Around one `print`, so that its line is not mixed with another thread's, and around any
+ * other write to a stream. */
+static inline void uni_out_lock(uni_out *o) {
+    if (o->file) flockfile(o->file);
+}
+
+static inline void uni_out_unlock(uni_out *o) {
+    if (o->file) funlockfile(o->file);
+}
+
+/* `io.write`, `io.ewrite` and the error a `main` returns: text written as it is, under the lock. */
+static void uni_write_locked(uni_out *o, uni_str s) {
+    uni_out_lock(o);
+    uni_write(o, s.ptr, s.len);
+    uni_out_unlock(o);
+}
+
+/* The buffer a `print` whose values call something makes its line in, kept for the thread's
+ * next one, so that printing allocates nothing once the buffer is large enough. A `print`
+ * inside another's call takes a buffer of its own. */
+UNI_GLOBAL _Thread_local uni_String uni_line_spare;
+
+static inline uni_String uni_line_take(void) {
+    uni_String s = uni_line_spare;
+    uni_line_spare = (uni_String){0};
+    s.len = 0;
+    return s;
+}
+
+/* Writes the line in `s` to `o` with one call, and keeps the buffer (a small one) for the next. */
+static void uni_line_put(uni_out *o, uni_String *s) {
+    uni_write_locked(o, uni_as_str(*s));
+    if (s->cap > uni_line_spare.cap && s->cap <= 65536) {
+        uni_string_drop(&uni_line_spare);
+        uni_line_spare = *s;
+    } else {
+        uni_string_drop(s);
+    }
+    *s = (uni_String){0};
 }
 
 static inline void uni_write_cstr(uni_out *o, const char *s) {
@@ -708,10 +1056,45 @@ static void uni_fmt_hex(uni_out *o, uint64_t v) {
     uni_write(o, buf, n);
 }
 
+/* The C library writes and reads numbers in the locale a program has set, and a C library a
+ * program links (GTK, readline) sets the user's: under `de_DE`, `printf("%f")` writes `1,5` and
+ * `strtod` stops at the point of `1.5`. Uni writes and reads numbers with a point everywhere, so
+ * around each such call the thread uses the C locale, made once (`uselocale`, a thread-local
+ * switch that costs a few instructions). */
+UNI_GLOBAL locale_t uni_c_locale;
+
+static locale_t uni_numeric_begin(void) {
+    locale_t c = __atomic_load_n(&uni_c_locale, __ATOMIC_ACQUIRE);
+    if (!c) {
+        locale_t made = newlocale(LC_ALL_MASK, "C", (locale_t)0), none = (locale_t)0;
+        if (!made) return (locale_t)0;
+        if (__atomic_compare_exchange_n(&uni_c_locale, &none, made, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            c = made;
+        } else {
+            freelocale(made);
+            c = none;
+        }
+    }
+    return uselocale(c);
+}
+
+static inline void uni_numeric_end(locale_t old) {
+    if (old) uselocale(old);
+}
+
 /* `v` with `prec` digits after the point, rounded exactly as `printf("%.*f")` rounds: to the
  * nearest, and to an even last digit when the exact value lies halfway. Values below 2^53 with
  * up to 18 digits are done in integers, which is several times faster than `snprintf`. */
 static void uni_fmt_fixed(uni_out *o, double v, int prec) {
+    /* As `print` writes them, whatever the sign of a NaN. */
+    if (isnan(v)) {
+        uni_write_cstr(o, "nan");
+        return;
+    }
+    if (isinf(v)) {
+        uni_write_cstr(o, v < 0 ? "-inf" : "inf");
+        return;
+    }
     uint64_t bits;
     memcpy(&bits, &v, sizeof bits);
     int bexp = (int)((bits >> 52) & 0x7FF);
@@ -751,10 +1134,16 @@ static void uni_fmt_fixed(uni_out *o, double v, int prec) {
         uni_write(o, p, end - p);
         return;
     }
-    char buf[512];
-    int n = snprintf(buf, sizeof buf, "%.*f", prec, v);
-    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    uni_write(o, buf, n);
+    /* At most 309 digits before the point, the sign and the point, then `prec` digits. */
+    char small[512];
+    size_t size = (size_t)(prec > 0 ? prec : 0) + 320;
+    char *buf = size <= sizeof small ? small : (char *)uni_alloc(size);
+    locale_t old = uni_numeric_begin();
+    int n = snprintf(buf, size, "%.*f", prec, v);
+    uni_numeric_end(old);
+    if (n >= (int)size) n = (int)size - 1;
+    if (n > 0) uni_write(o, buf, n);
+    if (buf != small) free(buf);
 }
 
 /* Writes the digits of `%.*e` output as Uni prints floats: shortest round trip, always a decimal point. */
@@ -811,10 +1200,12 @@ static void uni_fmt_f64(uni_out *o, double v) {
         return;
     }
     char buf[64];
+    locale_t old = uni_numeric_begin();
     for (int prec = 1; prec <= 17; prec++) {
         snprintf(buf, sizeof buf, "%.*e", prec - 1, v);
         if (strtod(buf, NULL) == v) break;
     }
+    uni_numeric_end(old);
     uni_fmt_float_digits(o, buf);
 }
 
@@ -832,10 +1223,12 @@ static void uni_fmt_f32(uni_out *o, float v) {
         return;
     }
     char buf[64];
+    locale_t old = uni_numeric_begin();
     for (int prec = 1; prec <= 9; prec++) {
         snprintf(buf, sizeof buf, "%.*e", prec - 1, (double)v);
         if (strtof(buf, NULL) == v) break;
     }
+    uni_numeric_end(old);
     uni_fmt_float_digits(o, buf);
 }
 
@@ -952,27 +1345,62 @@ static bool uni_parse_int(uni_str s, bool is_signed, int64_t min, uint64_t max, 
     return true;
 }
 
-static bool uni_parse_float(uni_str s, double *out) {
-    if (s.len == 0 || s.len > 255) return false;
-    char buf[256];
-    memcpy(buf, s.ptr, (size_t)s.len);
-    buf[s.len] = 0;
+/* Parses a number written in decimal, with a sign, a point and an exponent if it likes, and
+ * rounded to `float` when `single`. Returns false if the text is not one, or is one too large
+ * for the type: `1e999` is not infinity. */
+static bool uni_parse_float(uni_str s, bool single, double *out) {
+    if (s.len == 0) return false;
     bool digit = false;
     for (int64_t i = 0; i < s.len; i++) {
-        char c = buf[i];
+        uint8_t c = s.ptr[i];
         if (c >= '0' && c <= '9') digit = true;
         else if (!(c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-')) return false;
     }
     if (!digit) return false;
+    /* A long number (hundreds of digits are valid) is copied to the heap to end it with NUL. */
+    char small[256];
+    char *buf = s.len < (int64_t)sizeof small ? small : (char *)uni_alloc((size_t)s.len + 1);
+    memcpy(buf, s.ptr, (size_t)s.len);
+    buf[s.len] = 0;
     char *end;
-    *out = strtod(buf, &end);
-    return *end == 0;
+    locale_t old = uni_numeric_begin();
+    double d = single ? (double)strtof(buf, &end) : strtod(buf, &end);
+    uni_numeric_end(old);
+    bool ok = *end == 0 && !isinf(d);
+    if (buf != small) free(buf);
+    if (ok) *out = d;
+    return ok;
 }
 
 /* ---------- program start ---------- */
 
+/* Fills `uni_hash_key` from the operating system's random source. Without one, the time, the
+ * process number and where the stack and the code were placed are mixed: weaker, but still
+ * not known to anyone outside. */
+static void uni_hash_seed(void) {
+    uint64_t k[4] = {0, 0, 0, 0};
+    bool ok = false;
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__OpenBSD__)
+    arc4random_buf(k, sizeof k);
+    ok = true;
+#elif defined(__linux__) && defined(SYS_getrandom)
+    ok = syscall(SYS_getrandom, k, sizeof k, 1 /* GRND_NONBLOCK */) == (long)sizeof k;
+#endif
+    if (!ok) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        k[0] = (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ULL ^ (uint64_t)ts.tv_sec ^ ((uint64_t)getpid() << 32);
+        k[1] = (uint64_t)(uintptr_t)&ts * 0xD1B54A32D192ED03ULL ^ (uint64_t)(uintptr_t)&uni_hash_seed ^ (uint64_t)uni_clock_ns();
+        k[2] = (k[0] ^ (uint64_t)(uintptr_t)&k) * 0xBF58476D1CE4E5B9ULL ^ (uint64_t)uni_clock_ns();
+        k[3] = (k[1] ^ (uint64_t)clock()) * 0x94D049BB133111EBULL ^ (k[0] >> 29);
+    }
+    for (int i = 0; i < 4; i++) uni_hash_key[i] = k[i];
+}
+
 static void uni_init(int argc, char **argv, const char *path) {
     uni_is_main = true;
+    uni_hash_seed();
+    uni_stack_guard();
     uni_source_path = path;
     /* Under `uni dev` and `uni run --watch` each line is shown as it is printed. */
     if (getenv("UNI_LINE_OUTPUT")) setvbuf(stdout, NULL, _IOLBF, 0);

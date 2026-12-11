@@ -1,0 +1,5 @@
+fault-debug: installed, before siginfo=0 handler=dfl; now siginfo=1 handler=ours blocked=0
+fault-debug: handler sig=11 code=-6 sent=1 main=1 blocked=1
+fault-debug: now siginfo=1 handler=ours; old siginfo=0 handler=dfl
+fault-debug: raising again
+uni: the program was killed by SIGSEGV (segmentation fault)

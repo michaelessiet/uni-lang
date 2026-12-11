@@ -1,0 +1,17 @@
+// §15/stack-overflow
+// Calls nested too deeply end the program as any other bug does: a panic that says what went
+// wrong, and exit status 101. Before, the program died of a bare SIGSEGV with no message.
+// What it printed before is still written out.
+// exit: 101
+
+fn depth(n: i64): i64 {
+    if n < 0 {
+        return 0
+    }
+    return depth(n + 1) + 1
+}
+
+fn main() {
+    print("going down")
+    print(depth(0))
+}

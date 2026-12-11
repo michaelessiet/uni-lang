@@ -1,0 +1,41 @@
+// Map and Set hashes are keyed with a random key chosen when the program starts, so no one can
+// work out keys that all land in one slot. These numbers are the ones that did with the hash
+// the runtime used before, which was the same in every process and could be undone: each of
+// them hashed to a value whose low 32 bits are zero, so every insert walked past all the keys
+// before it, and 40,000 of them took seconds. With the keyed hash they take milliseconds.
+import time
+
+// What the old hash of a number did, undone: the finalizer of SplitMix64, inverted.
+fn unmix(h: u64): u64 {
+    var x = h
+    x = x ^ (x >> 31) ^ (x >> 62)
+    x = x *% 0x319642b2d24d8ec3
+    x = x ^ (x >> 27) ^ (x >> 54)
+    x = x *% 0x96de1b173f119089
+    x = x ^ (x >> 30) ^ (x >> 60)
+    return x
+}
+
+fn main() {
+    const n = 40000
+    var keys: List<u64> = []
+    for i in 1..n + 1 {
+        keys.push(unmix((i as u64) << 32))
+    }
+    const t0 = time.now_ms()
+    var seen = Set<u64>.new()
+    var index = Map<u64, u64>.new()
+    for k in keys {
+        seen.insert(k)
+        index[k] = k / 2
+    }
+    var found = 0
+    for k in keys {
+        if seen.contains(k) && index[k] == k / 2 {
+            found += 1
+        }
+    }
+    const took = time.now_ms() - t0
+    print("{seen.len} {index.len} {found}")
+    print("fast: {took < 1500}")
+}

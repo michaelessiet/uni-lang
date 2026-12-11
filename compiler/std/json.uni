@@ -331,9 +331,11 @@ fn number_value(t: str, mut pos: i64): Result<Value> {
             return fail(t, pos, "expected a digit in the exponent")
         }
     }
+    // The text is a number by now, so only one too large for an `f64` fails to parse: it is
+    // kept as an infinity, which `encode` writes as `null`.
     return match f64.parse(t[start..pos]) {
         Ok(n) => Value.Number(n),
-        Err(_) => fail(t, start, "invalid number"),
+        Err(_) => Value.Number(if t[start] == 45 { -math.INF } else { math.INF }),
     }
 }
 

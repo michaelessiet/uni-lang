@@ -332,6 +332,7 @@ UNI_GLOBAL _Thread_local bool uni_is_loop;
 static void *uni_worker_main(void *arg) {
     (void)arg;
     uni_is_worker = true;
+    uni_stack_guard();
     pthread_mutex_lock(&uni_mu);
     for (;;) {
         while (!uni_jobs_head) pthread_cond_wait(&uni_work_cv, &uni_mu);
