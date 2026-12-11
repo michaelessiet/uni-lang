@@ -93,6 +93,10 @@ A file of the folder that cannot be read stops the build.
 (`"../main.uni"`, `"/etc/hostname"`), names a folder or a file whose name starts with `.`, or has
 an empty part, is not an asset and gives an error, as it does in the built program.
 
+An Android app (`uni build --app --target android`) is the exception: the files are the APK's
+`assets/`, beside the program rather than in it, and the program reads them from there with
+Android's `AAssetManager`, as Android apps do ([Android apps](../guide/building.md#android-apps)).
+
 ## Editors
 
 In `uni lsp`, typing in the string of `assets.read`, `assets.text` or `ui.asset` completes the
@@ -106,4 +110,4 @@ definition opens the file.
 - `ui.asset` shows PNG files only; JPEG, WebP and SVG are planned
   ([docs/proposals/platforms.md](../proposals/platforms.md), section 8).
 - `logo@2x.png` beside `logo.png` is not chosen for the screen's scale yet.
-- iOS and Android builds, which will read from the bundle and the APK.
+- iOS builds, which will read from the bundle.

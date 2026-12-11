@@ -9,7 +9,8 @@
 //! A path given to `ui.asset`, `assets.read` or `assets.text` is checked when compiling: it is
 //! written out as a string, and names a file of the folder. `uni run`, `uni test` and `uni dev`
 //! read the files from the folder, so a changed file shows at once; `uni build` puts every file
-//! of the folder into the executable, which then needs nothing beside it. Either way the
+//! of the folder into the executable, which then needs nothing beside it, except in an Android
+//! app, whose files are the APK's `assets/`, read with `AAssetManager`. Either way the
 //! program sees the same: the C this module writes (`c_source`) answers for the files, and
 //! `std assets` asks it.
 
@@ -44,6 +45,14 @@ static EMBED: AtomicBool = AtomicBool::new(false);
 /// `uni build` puts the files into the executable; the other commands read the folder.
 pub fn set_embed(embed: bool) {
     EMBED.store(embed, Ordering::Relaxed);
+}
+
+static IN_APK: AtomicBool = AtomicBool::new(false);
+
+/// An Android app's assets are files in its APK, which the program reads there
+/// (`AAssetManager`): the library holds neither them nor a path of this machine.
+pub fn set_in_apk(in_apk: bool) {
+    IN_APK.store(in_apk, Ordering::Relaxed);
 }
 
 /// The folder of a project, by its root.
@@ -169,7 +178,8 @@ pub fn size_text(n: u64) -> String {
 /// file of the folder that cannot be read is an error, rather than an asset missing from the
 /// executable.
 pub fn c_source(root: &Path) -> Result<String, String> {
-    let embed = EMBED.load(Ordering::Relaxed);
+    let in_apk = IN_APK.load(Ordering::Relaxed);
+    let embed = EMBED.load(Ordering::Relaxed) && !in_apk;
     let mut c = String::from("// The assets of a Uni program (compiler/src/assets.rs).\n#include <stdint.h>\n#include <string.h>\n\n");
     let mut entries = vec![];
     if embed {
@@ -185,7 +195,7 @@ pub fn c_source(root: &Path) -> Result<String, String> {
     c.push_str("typedef struct { const char *name; int64_t name_len; const unsigned char *data; int64_t len; } uni_asset_entry;\n");
     c.push_str(&format!("static const uni_asset_entry uni_asset_table[] = {{\n{}    {{ 0, 0, 0, 0 }}\n}};\n", entries.concat()));
     // Read from the folder: its path. Built in: none, and no path of the machine it was built on.
-    let dir = if embed { String::new() } else { folder(root).canonicalize().unwrap_or(folder(root)).display().to_string() };
+    let dir = if embed || in_apk { String::new() } else { folder(root).canonicalize().unwrap_or(folder(root)).display().to_string() };
     c.push_str(&format!("static const char uni_asset_folder_path[] = {};\n\n", c_string(&dir)));
     c.push_str(
         r#"#include <dirent.h>
@@ -264,8 +274,32 @@ static FILE *uni_asset_open(const uint8_t *name, int64_t len, int64_t *size) {
     return f;
 }
 
+#ifdef UNI_ANDROID_APP
+/* In an Android app the assets are the APK's (`src/android_app.c`). */
+#include <android/asset_manager.h>
+extern AAssetManager *uni_android_assets;
+
+static AAsset *uni_asset_android(const uint8_t *name, int64_t len) {
+    if (!uni_android_assets) return 0;
+    char *path = (char *)malloc((size_t)len + 1);
+    if (!path) return 0;
+    memcpy(path, name, (size_t)len);
+    path[len] = 0;
+    AAsset *a = AAssetManager_open(uni_android_assets, path, AASSET_MODE_STREAMING);
+    free(path);
+    return a;
+}
+#endif
+
 /* The size of an asset, or -1 when there is none of this name. */
 int64_t uni_asset_size(const uint8_t *name, int64_t len) {
+#ifdef UNI_ANDROID_APP
+    AAsset *a = uni_asset_android(name, len);
+    if (!a) return -1;
+    int64_t size = (int64_t)AAsset_getLength64(a);
+    AAsset_close(a);
+    return size;
+#endif
     const uni_asset_entry *e = uni_asset_find(name, len);
     if (e) return e->len;
     int64_t n = -1;
@@ -277,6 +311,22 @@ int64_t uni_asset_size(const uint8_t *name, int64_t len) {
 
 /* Copies at most `cap` bytes of an asset into `out`: how many, or -1 when it cannot be read. */
 int64_t uni_asset_copy(const uint8_t *name, int64_t len, uint8_t *out, int64_t cap) {
+#ifdef UNI_ANDROID_APP
+    AAsset *a = uni_asset_android(name, len);
+    if (!a) return -1;
+    int64_t total = 0;
+    while (total < cap) {
+        int got = AAsset_read(a, out + total, (size_t)(cap - total < (1 << 30) ? cap - total : (1 << 30)));
+        if (got < 0) {
+            total = -1;
+            break;
+        }
+        if (got == 0) break;
+        total += got;
+    }
+    AAsset_close(a);
+    return total;
+#endif
     const uni_asset_entry *e = uni_asset_find(name, len);
     if (e) {
         int64_t n = e->len < cap ? e->len : cap;

@@ -31,12 +31,13 @@ jobs:
       - name: musl, aarch64 cross compilers and qemu (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
-      # The Android NDK comes with GitHub's Ubuntu image (ANDROID_NDK_HOME), for
-      # compiler/tests/build.rs `android_programs`, which must not skip here.
-      - name: Android NDK (Linux)
+      # The Android NDK and SDK come with GitHub's Ubuntu image (ANDROID_NDK_HOME, ANDROID_HOME),
+      # for compiler/tests/build.rs `android_programs` and `android_app`, which must not skip here.
+      - name: Android NDK and SDK (Linux)
         if: runner.os == 'Linux'
         run: |
           test -d "$ANDROID_NDK_HOME/toolchains/llvm" || { echo "no Android NDK at ANDROID_NDK_HOME=$ANDROID_NDK_HOME"; exit 1; }
+          ls "$ANDROID_HOME"/build-tools/*/aapt2 "$ANDROID_HOME"/platforms/*/android.jar > /dev/null || { echo "no Android build tools or platform in ANDROID_HOME=$ANDROID_HOME"; exit 1; }
           echo "UNI_REQUIRE_ANDROID=1" >> "$GITHUB_ENV"
       # Mesa's software Vulkan (lavapipe) and the loader, for the GPU renderer's pixel tests
       # (compiler/tests/gpu.rs, programs/ui_gpu.uni and ui_render.uni, against golden images),
@@ -166,6 +167,54 @@ jobs:
           name: fuzz-failures
           path: compiler/fuzz/work/**/failures/
           if-no-files-found: ignore
+
+  # An APK from `uni build --app --target android`, installed and opened on an emulator of
+  # Android 10, the oldest the apps run on: compiler/tests/build.rs `android_app_on_a_device`
+  # reads what the program prints from the device's log, and `android_app_lives_on_a_device`
+  # touches the app, presses Back, and has a program panic.
+  android:
+    name: Android emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    # One folder for the emulator's device, for both avdmanager, which makes it, and the
+    # emulator: newer avdmanagers otherwise make it where the emulator does not look.
+    env:
+      ANDROID_AVD_HOME: ${{ github.workspace }}/../avd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emulator and Android 10 image
+        run: |
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install emulator platform-tools "system-images;android-29;default;x86_64" > /dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n uni -k "system-images;android-29;default;x86_64" --force
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -x uni
+      - name: Build the compiler and its tests
+        working-directory: compiler
+        run: cargo test --release --test build --no-run
+      # Waits up to ten minutes for Android to finish starting; if it does not, says why from the
+      # emulator's own log. The emulator gets no input, so it cannot wait on a question.
+      - name: Start the emulator
+        run: |
+          "$ANDROID_HOME/emulator/emulator" -accel-check || true
+          nohup "$ANDROID_HOME/emulator/emulator" -avd uni -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none -camera-front none < /dev/null > emulator.log 2>&1 &
+          booted() { [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; }
+          for i in $(seq 200); do booted && break; sleep 3; done
+          booted || { echo "Android did not finish starting; the emulator's log:"; tail -100 emulator.log; adb devices; exit 1; }
+          echo "Android started in about $((i * 3)) seconds"
+      - name: The app on the emulator
+        working-directory: compiler
+        env:
+          UNI_ANDROID_DEVICE: "1"
+        run: cargo test --release --test build on_a_device -- --nocapture --test-threads 1
 
   editors:
     name: Editors and highlighters

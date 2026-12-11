@@ -527,7 +527,7 @@ fn app_bundle() {
     let out = uni_in(&dir, &["build", "shower", "--app"]);
     if !cfg!(target_os = "macos") {
         assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-        assert!(text(&out.stderr).contains("packages for macOS so far"), "{}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("packages for macOS and Android so far"), "{}", text(&out.stderr));
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
@@ -617,5 +617,326 @@ fn app_signing_and_disk_images() {
     assert!(text(&out.stderr).contains("hello.dmg"), "{}", text(&out.stderr));
     let verified = Command::new("hdiutil").args(["verify"]).arg(dir.join("hello.dmg")).output().unwrap();
     assert!(verified.status.success(), "{}{}", text(&verified.stdout), text(&verified.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The Android SDK's build tools and the NDK, from where `uni` looks for them, for checking
+/// the APKs it makes. `None` where there are none.
+fn android_tools() -> Option<(PathBuf, PathBuf)> {
+    let ndk = ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT", "ANDROID_NDK", "ANDROID_NDK_LATEST_HOME"].iter().filter_map(|v| std::env::var(v).ok()).find(|d| !d.is_empty()).map(PathBuf::from);
+    let mut sdks: Vec<PathBuf> = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].iter().filter_map(|v| std::env::var(v).ok()).filter(|d| !d.is_empty()).map(PathBuf::from).collect();
+    if let Some(sdk) = ndk.as_ref().and_then(|n| n.parent()).filter(|p| p.ends_with("ndk")).and_then(|p| p.parent()) {
+        sdks.push(sdk.to_path_buf());
+    }
+    let key = |p: &Path| p.file_name().unwrap().to_string_lossy().split(['.', '-']).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let build_tools = sdks.iter().find_map(|s| std::fs::read_dir(s.join("build-tools")).ok().and_then(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.join("aapt2").is_file()).max_by_key(|p| key(p))))?;
+    let ndk = ndk.or_else(|| sdks.iter().find_map(|s| std::fs::read_dir(s.join("ndk")).ok().and_then(|rd| rd.flatten().map(|e| e.path()).max_by_key(|p| key(p)))))?;
+    Some((build_tools, ndk))
+}
+
+/// A zip file's entries, by name: whether each is compressed, and its bytes as stored.
+fn zip_entries(zip: &[u8]) -> Vec<(String, bool, Vec<u8>)> {
+    let u16_at = |at: usize| u16::from_le_bytes([zip[at], zip[at + 1]]) as usize;
+    let u32_at = |at: usize| u32::from_le_bytes([zip[at], zip[at + 1], zip[at + 2], zip[at + 3]]) as usize;
+    let end = (0..zip.len() - 21).rev().find(|&i| zip[i..i + 4] == [0x50, 0x4b, 0x05, 0x06]).expect("a zip file");
+    let (count, mut at) = (u16_at(end + 10), u32_at(end + 16));
+    let mut out = vec![];
+    for _ in 0..count {
+        let (method, size, n, x, c, local) = (u16_at(at + 10), u32_at(at + 20), u16_at(at + 28), u16_at(at + 30), u16_at(at + 32), u32_at(at + 42));
+        let data_at = local + 30 + u16_at(local + 26) + u16_at(local + 28);
+        out.push((text(&zip[at + 46..at + 46 + n]), method != 0, zip[data_at..data_at + size].to_vec()));
+        at += 46 + n + x + c;
+    }
+    out
+}
+
+const ANDROID_APP: &str = "@experimental import assets
+import os
+
+fn main(): Result<void> {
+    for k, a in os.args() {
+        if k > 0 {
+            print(\"arg: {a}\")
+        }
+    }
+    print(assets.text(\"notes/hello.txt\")?.trim())
+    print(\"done\")
+}
+";
+
+/// Makes the project the Android tests build: an icon, an asset, arguments and a permission.
+fn android_project(dir: &Path) -> PathBuf {
+    android_project_of(dir, ANDROID_APP, "[\"--greet\", \"two words\"]")
+}
+
+/// The same project with another program and other `[app]` arguments.
+fn android_project_of(dir: &Path, program: &str, args: &str) -> PathBuf {
+    let p = dir.join("notes");
+    std::fs::create_dir_all(p.join("assets/notes")).unwrap();
+    std::fs::write(p.join("main.uni"), program).unwrap();
+    std::fs::write(p.join("assets/notes/hello.txt"), "hello from an asset\n").unwrap();
+    std::fs::copy(root().join("compiler/tests/app/icon.png"), p.join("icon.png")).unwrap();
+    std::fs::write(p.join("uni.toml"), format!("[package]\nname = \"notes\"\nversion = \"1.2.3\"\n\n[app]\nname = \"Notes\"\nid = \"dev.example.notes\"\nicon = \"icon.png\"\nargs = {}\n\n[app.android]\npermissions = [\"INTERNET\"]\n", args)).unwrap();
+    p
+}
+
+/// A program that runs until it is stopped, or panics, as its argument says.
+const ANDROID_LIVE: &str = "import io
+import os
+@experimental import signal
+
+fn main(): Result<void> {
+    const mode = os.args()[1]
+    if mode == \"panic\" {
+        print(\"about to panic\")
+        const xs: List<i64> = [1, 2]
+        print(xs[mode.len])
+    }
+    const listener = signal.listen([signal.Signal.Terminate])?
+    print(\"waiting\")
+    io.write(\"half a line\")
+    io.flush()
+    const s = listener.receive_blocking()?
+    print(\"stopped by {s}\")
+}
+";
+
+/// `uni build --app --target android`: an APK, checked with the Android SDK's own tools: its
+/// manifest, icons, assets and library, aligned and signed. §19/app-android
+#[test]
+fn android_app() {
+    let dir = scratch("android-app");
+    let project = android_project(&dir);
+    let Some((build_tools, ndk)) = android_tools() else {
+        assert!(std::env::var("UNI_REQUIRE_ANDROID").is_err(), "UNI_REQUIRE_ANDROID is set and no Android SDK and NDK were found");
+        eprintln!("skipped: no Android SDK and NDK (set ANDROID_HOME and ANDROID_NDK_HOME)");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let build = |args: &[&str], env: &[(&str, &str)]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_uni"));
+        cmd.arg("build").args(args).current_dir(&dir).env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache")).env("ANDROID_USER_HOME", dir.join("android-home"));
+        cmd.env_remove("UNI_ANDROID_KEYSTORE_PASSWORD").env_remove("UNI_ANDROID_KEY_PASSWORD");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    };
+    // What is wrong is said before anything is built.
+    for (args, says) in [
+        (vec!["notes", "--app", "--target", "android", "-o", "notes.zip"], "ends in `.apk`"),
+        (vec!["notes", "--app", "--target", "android", "--sign", "-"], "`--sign` is for macOS apps"),
+        (vec!["notes", "--app", "--target", "android", "--static"], "does not go with `--static`"),
+    ] {
+        let out = build(&args, &[]);
+        assert_eq!(out.status.code(), Some(2), "{:?}: {}", args, text(&out.stderr));
+        assert!(text(&out.stderr).contains(says), "{:?}: {}", args, text(&out.stderr));
+    }
+    let out = build(&["notes", "--app", "--target", "android", "-o", "dist/notes.apk"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("dist/notes.apk for Android 10 and later on arm64-v8a, signed with the debug key"), "{}", text(&out.stderr));
+    assert!(dir.join("android-home/debug.keystore").is_file(), "the debug key was not made");
+    let apk = dir.join("dist/notes.apk");
+    let tool = |name: &str, args: &[&str]| {
+        let out = Command::new(build_tools.join(name)).args(args).output().unwrap();
+        assert!(out.status.success(), "{} {:?}: {}{}", name, args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let badging = tool("aapt2", &["dump", "badging", apk.to_str().unwrap()]);
+    for want in [
+        "package: name='dev.example.notes' versionCode='1002003' versionName='1.2.3'",
+        "minSdkVersion:'29'",
+        "uses-permission: name='android.permission.INTERNET'",
+        "application-label:'Notes'",
+        "application-icon-160:'res/mipmap-mdpi-v4/ic_launcher.png'",
+        "application-icon-640:'res/mipmap-xxxhdpi-v4/ic_launcher.png'",
+        "launchable-activity: name='android.app.NativeActivity'",
+        "native-code: 'arm64-v8a'",
+    ] {
+        assert!(badging.contains(want), "no {:?} in\n{}", want, badging);
+    }
+    tool("zipalign", &["-c", "-P", "16", "4", apk.to_str().unwrap()]);
+    let java = |args: &[&str]| {
+        let out = Command::new("java").arg("-jar").arg(build_tools.join("lib/apksigner.jar")).args(args).output().unwrap();
+        assert!(out.status.success(), "apksigner {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let verified = java(&["verify", "--verbose", "--print-certs", apk.to_str().unwrap()]);
+    assert!(verified.contains("Verified using v3 scheme (APK Signature Scheme v3): true") && verified.contains("CN=Android Debug"), "{}", verified);
+    let entries = zip_entries(&std::fs::read(&apk).unwrap());
+    let entry = |name: &str| entries.iter().find(|e| e.0 == name).unwrap_or_else(|| panic!("no {} in {:?}", name, entries.iter().map(|e| &e.0).collect::<Vec<_>>()));
+    assert_eq!(entry("assets/notes/hello.txt").2, b"hello from an asset\n");
+    // The library is stored as it is, for Android to map from the APK.
+    let (_, compressed, library) = entry("lib/arm64-v8a/libmain.so");
+    assert!(!compressed);
+    assert_eq!(&library[..4], b"\x7fELF");
+    assert!(!library.windows(b"hello from an asset".len()).any(|w| w == b"hello from an asset"), "the asset is built into the library too");
+    let readelf = ndk.join("toolchains/llvm/prebuilt").join(if cfg!(target_os = "macos") { "darwin-x86_64" } else { "linux-x86_64" }).join("bin/llvm-readelf");
+    std::fs::write(dir.join("libmain.so"), library).unwrap();
+    let syms = Command::new(&readelf).args(["--dyn-syms", "-d", "-l"]).arg(dir.join("libmain.so")).output().unwrap();
+    let syms = text(&syms.stdout);
+    assert!(syms.contains("ANativeActivity_onCreate") && syms.contains("[libandroid.so]") && syms.contains("[liblog.so]") && syms.contains("[libmain.so]"), "{}", syms);
+    assert!(syms.lines().filter(|l| l.trim_start().starts_with("LOAD")).all(|l| l.trim_end().ends_with("0x4000")), "not aligned to 16 KB pages:\n{}", syms);
+    // A release keystore, its password from the environment, and an adaptive icon.
+    let keystore = dir.join("notes/release.jks");
+    // Made for this keystore alone, which goes with it when the test ends, and given to keytool
+    // and to `uni` as apksigner takes it: in the environment, not on a command line.
+    let made_for_test = format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos());
+    let made = Command::new("keytool")
+        .args(["-genkeypair", "-keystore", keystore.to_str().unwrap(), "-storepass:env", "UNI_ANDROID_KEYSTORE_PASSWORD", "-alias", "upload", "-keypass:env", "UNI_ANDROID_KEYSTORE_PASSWORD"])
+        .args(["-keyalg", "RSA", "-keysize", "2048", "-validity", "365", "-dname", "CN=Notes Release"])
+        .env("UNI_ANDROID_KEYSTORE_PASSWORD", &made_for_test)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", text(&made.stderr));
+    std::fs::write(
+        project.join("uni.toml"),
+        "[app]\nname = \"Notes\"\nid = \"dev.example.notes\"\nversion = \"2.0\"\n\n[app.android]\nversion_code = 40\nicon_foreground = \"icon.png\"\nicon_background = \"#1E1E2E\"\nkeystore = \"release.jks\"\nkey_alias = \"upload\"\n",
+    )
+    .unwrap();
+    let out = build(&["notes", "--app", "--target", "x86_64-linux-android31", "--release"], &[]);
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("needs its password in UNI_ANDROID_KEYSTORE_PASSWORD"), "{}", text(&out.stderr));
+    let out = build(&["notes", "--app", "--target", "x86_64-linux-android31", "--release"], &[("UNI_ANDROID_KEYSTORE_PASSWORD", &made_for_test)]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("Notes.apk for Android 12 and later on x86_64, signed with "), "{}", text(&out.stderr));
+    let apk = dir.join("Notes.apk");
+    let badging = tool("aapt2", &["dump", "badging", apk.to_str().unwrap()]);
+    for want in ["versionCode='40' versionName='2.0'", "minSdkVersion:'31'", "native-code: 'x86_64'", "application-icon-160:'res/mipmap-anydpi-v26/ic_launcher.xml'"] {
+        assert!(badging.contains(want), "no {:?} in\n{}", want, badging);
+    }
+    let verified = java(&["verify", "--print-certs", apk.to_str().unwrap()]);
+    assert!(verified.contains("CN=Notes Release"), "{}", verified);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The APK of `android_app` installed and opened on a device or emulator, where its output
+/// reaches the log: only where `UNI_ANDROID_DEVICE=1` says `adb` has one to use, as CI's
+/// Android emulator job does. §19/app-android
+#[test]
+fn android_app_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        eprintln!("skipped: no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-device");
+    android_project(&dir);
+    let abi = Command::new("adb").args(["shell", "getprop", "ro.product.cpu.abi"]).output().unwrap();
+    let triple = if text(&abi.stdout).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    // An APK another test installed is signed with another debug key, and cannot be updated.
+    let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+    adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+    // The device's log from now on: what was in it before is left alone, and is not read.
+    // `adb shell` gives the device's shell one line, which splits it again: the format is quoted.
+    let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+    adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+    let want = ["arg: --greet", "arg: two words", "hello from an asset", "done"];
+    let started = std::time::Instant::now();
+    let mut log = String::new();
+    while started.elapsed() < std::time::Duration::from_secs(60) {
+        log = adb(&["logcat", "-d", "-T", &since, "-v", "raw", "-s", "Notes:*"]);
+        if log.contains("done") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let lines: Vec<&str> = log.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("---------")).collect();
+    assert_eq!(lines, want, "the app's log:\n{}", log);
+    // The app's process ends with `main`.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let pid = Command::new("adb").args(["shell", "pidof", "dev.example.notes"]).output().unwrap();
+    assert!(text(&pid.stdout).trim().is_empty(), "the app is still running: {}", text(&pid.stdout));
+    let _ = adb(&["uninstall", "dev.example.notes"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What an app does on a device while its program runs: it answers touch (Android calls an app
+/// that leaves input unanswered for five seconds not responding), Back stops the program with
+/// SIGTERM, and a panic ends the app with its message in the log, without Android opening it
+/// again. Only where `UNI_ANDROID_DEVICE=1`, as `android_app_on_a_device`. §19/app-android
+#[test]
+fn android_app_lives_on_a_device() {
+    if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
+        eprintln!("skipped: no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        return;
+    }
+    let dir = scratch("android-live");
+    let abi = Command::new("adb").args(["shell", "getprop", "ro.product.cpu.abi"]).output().unwrap();
+    let triple = if text(&abi.stdout).trim() == "x86_64" { "x86_64-linux-android" } else { "aarch64-linux-android" };
+    let adb = |args: &[&str]| {
+        let out = Command::new("adb").args(args).output().unwrap();
+        assert!(out.status.success(), "adb {:?}: {}{}", args, text(&out.stdout), text(&out.stderr));
+        text(&out.stdout)
+    };
+    let pid = || text(&Command::new("adb").args(["shell", "pidof", "dev.example.notes"]).output().unwrap().stdout).trim().to_string();
+    // Installs the program with `mode` as its argument, opens it, and gives back the time the log
+    // is read from.
+    let open = |mode: &str| {
+        let _ = std::fs::remove_dir_all(dir.join("notes"));
+        android_project_of(&dir, ANDROID_LIVE, &format!("[\"{}\"]", mode));
+        let out = Command::new(env!("CARGO_BIN_EXE_uni")).args(["build", "notes", "--app", "--target", triple]).current_dir(&dir).env("ANDROID_USER_HOME", dir.join("android-home")).output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let _ = Command::new("adb").args(["uninstall", "dev.example.notes"]).output();
+        adb(&["install", "-r", dir.join("Notes.apk").to_str().unwrap()]);
+        let since = adb(&["shell", "date '+%m-%d %H:%M:%S.000'"]).trim().to_string();
+        adb(&["shell", "am", "start", "-W", "-n", "dev.example.notes/android.app.NativeActivity"]);
+        since
+    };
+    // The app's log once it holds `last`, as lines.
+    let log_until = |since: &str, last: &str| {
+        let started = std::time::Instant::now();
+        let mut log = String::new();
+        while started.elapsed() < std::time::Duration::from_secs(60) {
+            log = adb(&["logcat", "-d", "-T", since, "-v", "raw", "-s", "Notes:*"]);
+            if log.contains(last) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        log.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty() && !l.starts_with("---------")).collect::<Vec<_>>()
+    };
+    let gone = |what: &str| {
+        let started = std::time::Instant::now();
+        while !pid().is_empty() && started.elapsed() < std::time::Duration::from_secs(15) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        assert!(pid().is_empty(), "the app is still running after {}", what);
+    };
+
+    // Everything the device logged since `since`, for a failure's message.
+    let device_log = |since: &str| adb(&["logcat", "-d", "-T", since, "-v", "brief"]);
+    let since = open("wait");
+    assert_eq!(log_until(&since, "half a line"), ["waiting", "half a line"], "{}", device_log(&since));
+    // Touch twice (Android finds an app not responding when an event waits on one it has not
+    // answered), then wait longer than Android does for an answer. Not a volume key: its panel
+    // would take the Back pressed next.
+    adb(&["shell", "input", "tap", "200", "300"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    adb(&["shell", "input", "tap", "220", "320"]);
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let system = adb(&["logcat", "-d", "-T", &since]);
+    assert!(!system.contains("ANR in dev.example.notes"), "Android found the app not responding:\n{}", system);
+    assert!(!pid().is_empty(), "the app ended before Back:\n{}", device_log(&since));
+    adb(&["shell", "input", "keyevent", "KEYCODE_BACK"]);
+    let lines = log_until(&since, "stopped by");
+    assert_eq!(lines, ["waiting", "half a line", "stopped by SIGTERM"], "{}", device_log(&since));
+    gone("Back");
+
+    let since = open("panic");
+    let lines = log_until(&since, "out of bounds");
+    assert_eq!(lines.first().map(|l| l.as_str()), Some("about to panic"), "{:?}", lines);
+    assert!(lines.iter().any(|l| l.starts_with("panic: index 5 is out of bounds for length 2")), "the panic is not in the log: {:?}\n{}", lines, device_log(&since));
+    gone("a panic");
+    // Android does not take the ending for a crash and open the app again.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(pid().is_empty(), "Android opened the app again after it ended");
+    let _ = adb(&["uninstall", "dev.example.notes"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
