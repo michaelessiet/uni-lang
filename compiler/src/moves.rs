@@ -807,7 +807,7 @@ impl<'a> Mc<'a> {
         }
         let held = self.value_held(e);
         let r = self.refs_of(&[e], st, false);
-        let Some(root) = r.borrows.iter().map(|b| b.root).find(|root| self.freed.contains_key(root) && self.storage_of(*root) & held != 0) else { return };
+        let Some(root) = r.borrows.iter().map(|b| b.root).find(|root| self.freed.contains_key(root) && !self.reported_freed.contains(root) && self.storage_of(*root) & held != 0) else { return };
         let d = if self.temporary(root) {
             Diagnostic::new("E0318", format!("this value points into a temporary value, which is freed {}", end), at, "a view into it, used after it is freed")
                 .related(self.owner_span(root), "the temporary value")
@@ -2202,7 +2202,9 @@ impl<'a> Mc<'a> {
                     }
                 }
                 self.close(st);
-                if let Some(outer) = self.scopes.last_mut() {
+                // They go where a temporary made here would: not to the bindings of a `match`
+                // arm around the block, which are freed as the arm ends.
+                if let Some(outer) = self.scopes.iter_mut().rev().find(|s| s.temps) {
                     outer.exits.extend(kept);
                 }
                 if let Some(t) = tail {

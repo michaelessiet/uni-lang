@@ -54,6 +54,14 @@ fn match_on_temporary() {
     print(v)
 }
 
+// The same inside an arm of another `match`: reported once, where the matched value is freed.
+fn match_in_arm(n: i64) {
+    print(match n {
+        1 => "a"
+        _ => (match maybe() { Some(x) => x[0..2], None => "" })
+    })
+}
+
 fn block_value() {
     const v: str = if best_len() == 1 {
         const t = text("inner")
@@ -95,6 +103,7 @@ fn main() {
     of_temporary()
     last_of_temporary_loop()
     match_on_temporary()
+    match_in_arm(2)
     block_value()
     chain()
     deferred()
