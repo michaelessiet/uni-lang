@@ -1994,10 +1994,11 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `json` | <!--§13/json--> |
 |---|---|
 | `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
-| `enum Value { Null, Bool, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order |
+| `enum Value { Null, Bool, Int, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order. A number with no fraction or exponent that fits in an `i64` is an `Int`, kept exactly; any other is a `Number` (`f64`) |
 | `v.get(key)`, `v.at(i)` | A copy of a field or element, `Null` when missing, so lookups chain: `v.get("user").get("name")` |
+| `v.items()`, `v.items_of(key)` | The elements of an array, or of the array in a field, as a slice, without copying |
 | `v.as_text()`, `v.as_number()`, `v.as_int()`, `v.as_bool()`, `v.is_null()`, `v.has(key)`, `v.len()` | |
-| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
+| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()`. Whole numbers inside the range of `i64` are written as integers |
 | `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
 
 | `regex` | <!--§13/regex--> |
