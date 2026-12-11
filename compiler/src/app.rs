@@ -1,5 +1,6 @@
 //! `uni build --app`: a macOS application bundle around the executable, described by the
-//! `[app]` table of the project's `uni.toml`:
+//! `[app]` table of the project's `uni.toml` (for Android, an APK: `apk.rs`, from the same
+//! table and `[app.android]`, which this reads):
 //!
 //! ```toml
 //! [app]
@@ -43,6 +44,23 @@ pub struct App {
     pub icon: Option<PathBuf>,
     pub args: Vec<String>,
     pub mac: Mac,
+    pub android: Android,
+}
+
+/// The `[app.android]` table (`src/apk.rs`).
+#[derive(Debug, Default)]
+pub struct Android {
+    /// Permissions the app asks for, as `android.permission.INTERNET`.
+    pub permissions: Vec<String>,
+    /// `versionCode`, which a newer version must raise; by default made from `version`.
+    pub version_code: Option<u32>,
+    /// An adaptive icon's foreground, a square PNG whose middle two thirds are always shown.
+    pub icon_foreground: Option<PathBuf>,
+    /// An adaptive icon's background colour, as `#1E1E2E`.
+    pub icon_background: Option<String>,
+    /// The keystore that signs a release, and its key's alias; by default the debug key.
+    pub keystore: Option<PathBuf>,
+    pub key_alias: Option<String>,
 }
 
 /// The `[app.macos]` table.
@@ -74,13 +92,15 @@ const PLIST_KEYS: &[&str] = &[
     "NSPrincipalClass",
 ];
 
-/// The platforms whose `[app.NAME]` tables are known. Only macOS's is read so far; the others
-/// are accepted, so that a project can describe them now (docs/proposals/platforms.md).
+/// The platforms whose `[app.NAME]` tables are known. macOS's and Android's are read, each when
+/// building for it; the others are accepted, so that a project can describe them now
+/// (docs/proposals/platforms.md).
 const PLATFORMS: &[&str] = &["macos", "ios", "android", "windows", "linux"];
 
-/// The app the `uni.toml` in `root` describes; every setting has a default, from `[package]`
-/// or from `stem`, the name of the file or folder being built.
-pub fn read(root: &Path, stem: &str) -> Result<App, String> {
+/// The app the `uni.toml` in `root` describes, for `platform` (`macos`, `android`); every
+/// setting has a default, from `[package]` or from `stem`, the name of the file or folder
+/// being built.
+pub fn read(root: &Path, stem: &str, platform: &str) -> Result<App, String> {
     let path = root.join("uni.toml");
     let doc = match std::fs::read_to_string(&path) {
         Ok(text) => Some(crate::toml::parse(&text).map_err(|e| format!("{}: {}", path.display(), e))?),
@@ -141,8 +161,12 @@ pub fn read(root: &Path, stem: &str) -> Result<App, String> {
             }
         }
     }
-    let mac = read_mac(root, &path, doc.as_ref().and_then(|d| d.table("app.macos")))?;
-    Ok(App { name, id, version, icon, args, mac })
+    // Only the table of the platform being built for is read: a project gains a platform by
+    // adding its table, and what is wrong in one does not stop a build for another.
+    let table_of = |name: &str| doc.as_ref().and_then(|d| d.table(&format!("app.{}", name))).filter(|_| platform == name);
+    let mac = read_mac(root, &path, table_of("macos"))?;
+    let android = read_android(root, &path, table_of("android"))?;
+    Ok(App { name, id, version, icon, args, mac, android })
 }
 
 fn read_mac(root: &Path, path: &Path, table: Option<&std::collections::BTreeMap<String, Value>>) -> Result<Mac, String> {
@@ -183,6 +207,59 @@ fn read_mac(root: &Path, path: &Path, table: Option<&std::collections::BTreeMap<
         }
     }
     Ok(mac)
+}
+
+fn read_android(root: &Path, path: &Path, table: Option<&std::collections::BTreeMap<String, Value>>) -> Result<Android, String> {
+    let mut android = Android::default();
+    let Some(table) = table else { return Ok(android) };
+    let at = |e: String| format!("{}: [app.android]: {}", path.display(), e);
+    for (key, v) in table {
+        match (key.as_str(), v) {
+            ("permissions", Value::Array(items)) => {
+                for item in items {
+                    let Some(p) = item.as_str() else { return Err(at("`permissions` is a list of strings, as in [\"android.permission.INTERNET\"]".into())) };
+                    // `INTERNET` is short for `android.permission.INTERNET`.
+                    let p = if p.contains('.') { p.to_string() } else { format!("android.permission.{}", p) };
+                    let parts: Vec<&str> = p.split('.').collect();
+                    if parts.iter().any(|x| x.is_empty() || !x.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+                        return Err(at(format!("`{}` is not a permission's name, as in \"android.permission.INTERNET\"", p)));
+                    }
+                    if !android.permissions.contains(&p) {
+                        android.permissions.push(p);
+                    }
+                }
+            }
+            // Google Play takes version codes up to 2100000000.
+            ("version_code", Value::Int(n)) if (1..=2_100_000_000).contains(n) => android.version_code = Some(*n as u32),
+            ("icon_foreground", Value::Str(s)) if !s.is_empty() => android.icon_foreground = Some(root.join(s)),
+            ("icon_background", Value::Str(s)) => {
+                let hex = s.strip_prefix('#').unwrap_or("");
+                if !(hex.len() == 6 || hex.len() == 8) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(at(format!("`{}` is not a colour: `#` and six hex digits, as in \"#1E1E2E\"", s)));
+                }
+                android.icon_background = Some(s.clone());
+            }
+            ("keystore", Value::Str(s)) if !s.is_empty() => {
+                let p = root.join(s);
+                if !p.is_file() {
+                    return Err(at(format!("the keystore {} is not there", p.display())));
+                }
+                android.keystore = Some(p);
+            }
+            ("key_alias", Value::Str(s)) if !s.is_empty() => android.key_alias = Some(s.clone()),
+            ("permissions", _) => return Err(at("`permissions` is a list of strings, as in [\"android.permission.INTERNET\"]".into())),
+            ("version_code", _) => return Err(at("`version_code` is a whole number from 1 to 2100000000".into())),
+            ("icon_foreground" | "icon_background" | "keystore" | "key_alias", _) => return Err(at(format!("`{}` is a string, in quotes, not empty", key))),
+            _ => return Err(at(format!("unknown setting `{}`; it takes permissions, version_code, icon_foreground, icon_background, keystore and key_alias", key))),
+        }
+    }
+    if android.icon_foreground.is_some() != android.icon_background.is_some() {
+        return Err(at("an adaptive icon needs both `icon_foreground` and `icon_background`".into()));
+    }
+    if android.key_alias.is_some() && android.keystore.is_none() {
+        return Err(at("`key_alias` names a key in `keystore`, which is not given".into()));
+    }
+    Ok(android)
 }
 
 /// A TOML value as a property list value.
@@ -561,7 +638,7 @@ mod tests {
     use super::*;
 
     fn app() -> App {
-        App { name: "Activity & Co".into(), id: "dev.example.activity".into(), version: "1.2.0".into(), icon: None, args: vec![], mac: Mac::default() }
+        App { name: "Activity & Co".into(), id: "dev.example.activity".into(), version: "1.2.0".into(), icon: None, args: vec![], mac: Mac::default(), android: Android::default() }
     }
 
     #[test]
@@ -642,7 +719,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let read_with = |toml: &str| {
             std::fs::write(dir.join("uni.toml"), toml).unwrap();
-            read(&dir, "stem")
+            read(&dir, "stem", "macos")
         };
         let a = read_with("").unwrap();
         assert_eq!((a.name.as_str(), a.id.as_str(), a.version.as_str()), ("stem", "dev.uni.stem", "0.1.0"));
@@ -661,12 +738,44 @@ mod tests {
     }
 
     #[test]
+    fn android_table() {
+        let dir = std::env::temp_dir().join(format!("uni-app-android-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("release.jks"), "").unwrap();
+        let read_with = |table: &str| {
+            std::fs::write(dir.join("uni.toml"), format!("[app.android]\n{}", table)).unwrap();
+            read(&dir, "stem", "android").map(|a| a.android)
+        };
+        let a = read_with("permissions = [\"INTERNET\", \"android.permission.CAMERA\", \"INTERNET\"]\nversion_code = 12\nicon_foreground = \"fg.png\"\nicon_background = \"#1e1e2e\"\nkeystore = \"release.jks\"\nkey_alias = \"upload\"\n").unwrap();
+        assert_eq!(a.permissions, vec!["android.permission.INTERNET".to_string(), "android.permission.CAMERA".to_string()]);
+        assert_eq!((a.version_code, a.icon_foreground, a.icon_background.as_deref()), (Some(12), Some(dir.join("fg.png")), Some("#1e1e2e")));
+        assert_eq!((a.keystore, a.key_alias.as_deref()), (Some(dir.join("release.jks")), Some("upload")));
+        for (bad, says) in [
+            ("permissions = \"INTERNET\"", "is a list of strings"),
+            ("permissions = [\"android..X\"]", "not a permission's name"),
+            ("version_code = 0", "from 1 to 2100000000"),
+            ("version_code = \"3\"", "from 1 to 2100000000"),
+            ("icon_foreground = \"fg.png\"", "needs both"),
+            ("icon_foreground = \"fg.png\"\nicon_background = \"navy\"", "is not a colour"),
+            ("keystore = \"missing.jks\"", "is not there"),
+            ("key_alias = \"upload\"", "`key_alias` names a key in `keystore`"),
+            ("sign = \"x\"", "unknown setting `sign`"),
+        ] {
+            let e = read_with(bad).unwrap_err();
+            assert!(e.contains("[app.android]") && e.contains(says), "{}: {}", bad, e);
+        }
+        // Not read when building for another platform.
+        assert!(read(&dir, "stem", "macos").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn macos_table_reaches_the_plist() {
         let dir = std::env::temp_dir().join(format!("uni-app-mac-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let read_with = |toml: &str| {
             std::fs::write(dir.join("uni.toml"), toml).unwrap();
-            read(&dir, "stem")
+            read(&dir, "stem", "macos")
         };
         std::fs::write(dir.join("app.entitlements"), "<plist/>").unwrap();
         let a = read_with("[app]\nname = \"Lens\"\n[app.macos]\nsign = \"Developer ID Application: A (T)\"\nentitlements = \"app.entitlements\"\nminimum = \"14.0\"\ninfo = { NSMicrophoneUsageDescription = \"To <listen>\", LSUIElement = true }\n[app.android]\nminimum = 29\n").unwrap();

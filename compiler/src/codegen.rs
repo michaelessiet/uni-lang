@@ -226,6 +226,9 @@ pub struct Options {
     /// program's functions go through a table, and the same C serves as the host program
     /// (`-DUNI_DEV_HOST`) and as a library loaded into it later (`-DUNI_DEV_LIB`).
     pub dev: bool,
+    /// `uni build --app --target android`: the program is a library that Android's
+    /// NativeActivity loads, which `src/android_app.c`, written after `main`, starts.
+    pub android_app: bool,
 }
 
 /// What `uni dev` compares between two versions of a program to decide how the new one can
@@ -3559,6 +3562,9 @@ impl<'a> Gen<'a> {
         }
         self.generate_needed();
         let mut main = self.main_fn();
+        if self.opts.android_app {
+            main.push_str(include_str!("android_app.c"));
+        }
         self.generate_needed();
         self.fn_texts.sort_by_key(|(i, _)| *i);
         // The whole program is known: the pieces of the `shared mut` checks are decided.

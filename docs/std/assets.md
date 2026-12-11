@@ -86,6 +86,10 @@ program reads them from itself, and needs no folder beside it: it works when mov
 app is opened from the Finder, whose current folder is `/`. Every file is put in, used or not,
 since `read_named` can name any of them; keep files the program does not read out of the folder.
 
+An Android app (`uni build --app --target android`) is the exception: the files are the APK's
+`assets/`, beside the program rather than in it, and the program reads them from there with
+Android's `AAssetManager`, as Android apps do ([Android apps](../guide/building.md#android-apps)).
+
 ## Editors
 
 In `uni lsp`, typing in the string of `assets.read`, `assets.text` or `ui.asset` completes the
@@ -99,4 +103,4 @@ definition opens the file.
 - `ui.asset` shows PNG files only; JPEG, WebP and SVG are planned
   ([docs/proposals/platforms.md](../proposals/platforms.md), section 8).
 - `logo@2x.png` beside `logo.png` is not chosen for the screen's scale yet.
-- iOS and Android builds, which will read from the bundle and the APK.
+- iOS builds, which will read from the bundle.

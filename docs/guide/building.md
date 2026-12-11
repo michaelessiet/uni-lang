@@ -3,7 +3,7 @@
 `uni build` turns a program into one executable. This page covers the options for the
 builds you test with and the builds you ship: sanitizers, profiling, static executables,
 other machines, stripped and reproducible builds, the `[build]` table of `uni.toml`, and macOS
-apps.
+and Android apps.
 
 | Option | Does | Commands |
 |---|---|---|
@@ -17,7 +17,7 @@ apps.
 | `--cpu native` | Use every instruction this machine's processor has | `build` |
 | `-g` | Debug information for lldb and gdb | `build` |
 | `--emit-c` | Write the generated C instead of building | `build` |
-| `--app` | A macOS application bundle ([below](#macos-apps)) | `build` |
+| `--app` | A macOS application bundle ([below](#macos-apps)), or with `--target android` an APK ([below](#android-apps)) | `build` |
 
 A release build says where it put the executable and how large it is, on a terminal and
 through a pipe alike:
@@ -156,8 +156,9 @@ adb push app /data/local/tmp/ && adb shell /data/local/tmp/app
 A `--static` build runs on Linux too, natively for x86_64 and under `qemu-aarch64` for
 aarch64, which is how the tests run it. Give qemu a phone's processor, `qemu-aarch64 -cpu
 cortex-a76 ./app`: with its default, which has every newer instruction, Android's C library
-chooses ones qemu emulates slowly. Apps, with a window, an icon and an APK, come next
-(docs/proposals/platforms.md). Android does not let programs load its own OpenSSL and SQLite,
+chooses ones qemu emulates slowly. `uni build --app --target android` puts a program in an
+APK, with an icon, that a phone installs ([Android apps](#android-apps)); a window drawn with
+Vulkan comes next (docs/proposals/platforms.md). Android does not let programs load its own OpenSSL and SQLite,
 so TLS (`net`, `http` over https) and `sqlite` do not work there yet; zlib does.
 
 **What is supported.** The runtime is written for POSIX systems and has code for Linux,
@@ -270,7 +271,7 @@ arguments of its own, `Activity.app/Contents/MacOS/Activity --tour`, it gets tho
 `Contents/MacOS` holds the executable alone: building again after the name changed removes the
 old one. macOS file names ignore case, so a second file there whose name differed only in case
 would be the same file. `--app` needs a macOS target: a Mac, or `--target aarch64-apple-darwin`
-elsewhere. With `-g` the debug information is `NAME.app.dSYM`, beside the bundle.
+elsewhere; with an Android target it makes an APK ([below](#android-apps)). With `-g` the debug information is `NAME.app.dSYM`, beside the bundle.
 
 ### Signing, disk images and notarizing
 
@@ -327,6 +328,95 @@ Signing, disk images and notarizing need a Mac: `codesign`, `hdiutil` and `notar
 Xcode's command-line tools. A bundle built elsewhere with `--target aarch64-apple-darwin` is
 left unsigned, with a warning. Notarizing is refused before anything is built when it cannot
 work: with an ad-hoc signature, without the hardened runtime, or without credentials.
+
+## Android apps
+
+`uni build --app --target android` builds the program into an APK, which a phone installs and
+shows among its apps, from the same `[app]` table, with an `[app.android]` table for what only
+Android has:
+
+```toml
+[app]
+name = "Notes"
+id = "dev.example.notes"            # Android's application ID
+version = "1.2.3"
+icon = "icon.png"                   # a square PNG, best 192 by 192 or larger
+args = ["--greet"]                  # the arguments the program always gets
+
+[app.android]
+permissions = ["INTERNET"]          # short for android.permission.INTERNET
+version_code = 7                    # by default from version: 1.2.3 is 1002003
+icon_foreground = "icon-fg.png"     # an adaptive icon: its foreground, best 432 by 432,
+icon_background = "#1E1E2E"         # and its background colour
+keystore = "android/release.jks"    # by default the debug key
+key_alias = "upload"
+```
+
+```
+$ uni build --release --app --target android
+made Notes.apk for Android 10 and later on arm64-v8a, signed with the debug key (612 KB)
+$ adb install Notes.apk
+$ adb shell am start -n dev.example.notes/android.app.NativeActivity
+$ adb logcat -s Notes
+```
+
+`--target android` is for phones and tablets (aarch64); `--target x86_64-linux-android` is
+for the emulator on an x86_64 machine, and an API level after `android` raises the oldest
+Android the app installs on, as `--target aarch64-linux-android31` for Android 12.
+
+**How it runs.** The APK holds no Java: the program is a library, `lib/arm64-v8a/libmain.so`,
+for Android's own NativeActivity, which loads it when the app opens. The program's `main` runs
+on a thread of its own, with its name and the `[app]` arguments in `os.args()`, in the app's own
+folder (which is also `HOME`), so files it writes stay with the app, and `TMPDIR` is the app's
+cache folder (Android has no `/tmp`). What it prints goes to the device's log under the app's
+name, a line at a time, standard output as information and standard error as warnings;
+`adb logcat -s Notes` shows it, a panic's message included. When the program ends, by `main`
+returning, a panic or `os.exit`, the app closes and its process ends with it. Back closes the
+app while the program is still running, and sends the program `SIGTERM`, as closing a terminal
+does: a program that listens for `signal.Terminate` can finish what it is doing first, and
+one that does not ends there. The app goes on running when the screen turns or a setting such
+as the font size or dark mode changes.
+The app shows a black window meanwhile, and answers touch so that Android does not find it
+not responding: drawing in the window, and touch the program can read, come with the `ui` layer
+(docs/proposals/platforms.md).
+
+| In the APK | Holds |
+|---|---|
+| `AndroidManifest.xml` | The id, the versions, the permissions, the label and the activity |
+| `lib/ABI/libmain.so` | The program, uncompressed and on a 16 KB boundary, so Android maps it from the APK |
+| `assets/` | The [assets folder](../std/assets.md), which `std assets` and `ui.asset` read through Android's `AAssetManager` |
+| `res/` | The name and the icon |
+
+**The icon** is made at Android's five densities, 48 to 192 pixels, from the `[app]` icon, with
+a warning when it is smaller than 192. Every Android from 8 shows icons in a shape of its
+launcher's choosing, and draws an icon that is not adaptive smaller, on white, inside that shape;
+`icon_foreground` and `icon_background` give an adaptive icon instead, whose foreground is 108
+by 108 density-independent pixels, of which the middle 72 are always shown and the middle 66 are
+safe from the shape.
+
+**Signing.** An APK must be signed to install. Without a keystore it is signed with the debug
+key, the one Android Studio uses, made the first time in `~/.android/debug.keystore`
+(`ANDROID_USER_HOME` moves it); such an APK installs on any device for testing, but Google Play
+does not take it. For a release, give a keystore (`keytool -genkeypair -keystore release.jks
+-alias upload -keyalg RSA -keysize 2048 -validity 10000` makes one) and its password in
+`UNI_ANDROID_KEYSTORE_PASSWORD`, and the key's own in `UNI_ANDROID_KEY_PASSWORD` if it has a
+different one: passwords are never read from `uni.toml`. The signature is APK Signature Scheme
+v3.
+
+**What it needs.** The NDK, as for command-line programs ([Android](#android)); the SDK's build
+tools (`aapt2`, `zipalign`, `apksigner`) and a platform, the newest of each being used and the
+platform giving the app's target API level; and Java, for `apksigner`. Build tools 35 or later
+put the library on a 16 KB page boundary; older ones align it to 4 KB, which phones with 16 KB
+pages cannot load, and `uni` warns when only those are there. Android Studio brings
+all of them: its SDK Manager installs the NDK, build tools and platforms, and `uni` finds
+the Java it comes with. The SDK is found through `ANDROID_HOME` or `ANDROID_SDK_ROOT`, the
+SDK the NDK is in, or Android Studio's folder.
+
+In CI the tests check each APK with the SDK's own tools (`aapt2 dump badging`, `apksigner
+verify`, `zipalign -c`), and install and open them on an emulator of Android 10: reading what
+the program printed from the log, touching the app, pressing Back, and having a program panic.
+With a device or emulator attached, `UNI_ANDROID_DEVICE=1 cargo test --release --test build
+on_a_device -- --test-threads 1` does the same there.
 
 ## Metal shaders
 
