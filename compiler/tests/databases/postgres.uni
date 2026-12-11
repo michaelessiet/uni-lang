@@ -56,6 +56,14 @@ fn blocking(db: postgres.Database): Result<void> {
     print("blocking, closed: {again.query_blocking("select 1")}")
 }
 
+@blocking
+fn receive_one(l: postgres.Listener): String {
+    return match l.receive_blocking() {
+        Ok(Some(n)) => "{n.channel} {n.payload}",
+        other => "{other}",
+    }
+}
+
 async fn main(): Result<void> {
     const url = os.env("UNI_TEST_POSTGRES_URL") ?? "".copy()
     if url.is_empty() {
@@ -177,6 +185,26 @@ async fn main(): Result<void> {
     const other = l.copy()
     l.close()
     print("listener closed: {await other.receive()}")
+    // `listen` while another task waits in `receive`.
+    const l2 = await db.listen("uni_test_a")?
+    const pending = l2.receive()
+    await time.sleep(50)
+    await l2.listen("uni_test_b")?
+    await db.notify("uni_test_b", "on b")?
+    const nb = (await pending?)!
+    print("listened while receiving: {nb.channel} {nb.payload}")
+    await l2.unlisten("uni_test_a")?
+    l2.close()
+    // The same on threads: `listen_blocking` while another thread waits in `receive_blocking`.
+    const l3 = await db.listen("uni_test_c")?
+    const l4 = l3.copy()
+    const receiving = spawn(() => receive_one(l4))
+    await time.sleep(50)
+    const l5 = l3.copy()
+    await spawn(() => l5.listen_blocking("uni_test_d"))?
+    await db.notify("uni_test_d", "on d")?
+    print("listened while receiving, blocking: {await receiving}")
+    l3.close()
 
     // Time limits: a read that waits too long, and the server's statement_timeout.
     const quick = await postgres.connect("{url}{sep}timeout_ms=200&statement_timeout=5000")?
@@ -215,6 +243,15 @@ async fn main(): Result<void> {
         print("{option}: a new connection: {p1 != p2}")
         await short.close()
     }
+    // A kept connection the server ended, as a restart does, is replaced, and the statement goes
+    // on the new one.
+    const ended = await postgres.connect("{url}{sep}max_connections=1")?
+    const p1 = (await ended.query("select pg_backend_pid() as p")?)[0].int("p")
+    _ = await db.query("select pg_terminate_backend($1::int)", [sql.int(p1)])?
+    await time.sleep(100)
+    const p2 = (await ended.query("select pg_backend_pid() as p")?)[0].int("p")
+    print("after the server ended it: a new connection: {p1 != p2}")
+    await ended.close()
 
     // The blocking versions, here on a worker thread.
     const d2 = db.copy()

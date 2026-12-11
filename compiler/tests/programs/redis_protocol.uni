@@ -279,6 +279,7 @@ async fn client(): Result<void> {
         "+OK\r\n:2\r\n$-1\r\n-ERR no\r\n".copy(),
         "".copy(),
         "+PONG\r\n".copy(),
+        "+OK\r\n+QUEUED\r\n*-1\r\n".copy(),
     ]
     const server = fake(l, answers, 3)
     var cfg = redis.parse_url("redis://127.0.0.1:{l.port}")?
@@ -301,6 +302,10 @@ async fn client(): Result<void> {
     print("{redis.is_timeout(e)} {e.message.replace("{l.port}", "PORT")}")
     await time.sleep(250)
     print(await r.ping())
+    // EXEC gives nil when the transaction did not run: an error, not an empty success.
+    var m = redis.Pipeline {}
+    m.cmd(["SET", "a", "2"])
+    print(await r.multi(m))
     r.copy().close()
     print(await r.ping())
     await server?

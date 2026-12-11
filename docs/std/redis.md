@@ -202,7 +202,7 @@ print(await r.multi(p)?)             // the same between MULTI and EXEC
 
 | | |
 |---|---|
-| `r.multi(p): Result<List<Reply>>`, `r.multi_blocking(p)` | Runs the pipeline between `MULTI` and `EXEC`. When a command cannot be queued (a wrong number of arguments) none runs, and this gives the error |
+| `r.multi(p): Result<List<Reply>>`, `r.multi_blocking(p)` | Runs the pipeline between `MULTI` and `EXEC`. When a command cannot be queued (a wrong number of arguments) none runs, and this gives the error; so does an `EXEC` that gives nil, when Redis did not run the transaction |
 | `r.transaction(body): Result<List<Reply>?>` | An optimistic transaction: `body: fn(Client): Task<Result<Pipeline>>` gets a client that holds one connection, where it may `watch` keys and read them, and gives back the commands to run. Gives `None`, having run nothing, when a watched key changed before `EXEC`; try again then. An error from `body` runs nothing and comes back |
 | `r.transaction_blocking(body)` | `body: fn(Client): Result<Pipeline>` |
 | `tx.watch(keys: [str])`, `tx.unwatch()` and their `_blocking` versions | `Result<void>` |
@@ -220,6 +220,10 @@ async fn deposit(r: redis.Client): Result<bool> {
     return replies != None
 }
 ```
+
+The connection goes back to the pool once `EXEC` (or the `UNWATCH` after an error from `body`)
+has run on it. A transaction that ends any other way, as when its task is cancelled, closes its
+connection, which may still be watching keys.
 
 ## Publish and subscribe
 
@@ -313,7 +317,9 @@ way, and a score an `f64`.
 A connection kept in the pool that the server has closed meanwhile (after its `timeout`, or a
 restart) is noticed when a command on it gets no reply at all; the command then goes on
 another connection. One that waited `idle_timeout_ms` or lived `max_lifetime_ms` is closed
-rather than used, and a command waits at most `acquire_timeout_ms` for a connection. Every
+rather than used, and a command waits at most `acquire_timeout_ms` for a connection; those
+waiting get connections in the order they asked, and one cancelled meanwhile gives its place
+back. Every
 connection has TCP keep-alive, so a server that vanishes is noticed within about two minutes.
 
 ## TLS

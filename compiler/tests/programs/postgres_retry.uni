@@ -1,0 +1,116 @@
+// When `postgres` sends a statement again on a new connection. A kept connection the server
+// ended before it read the request (shut down or restarted: it says goodbye with a FATAL error
+// of class 57P and hangs up) is replaced, and the statement goes on the new one. A statement
+// whose read ran out of time is never sent again: the server may still be running it, and a
+// second INSERT would add a second row. (Both used to go the other way.)
+import net
+import postgres
+import time
+
+// The next bytes from a connection; `None` once it has closed.
+async fn more(conn: net.Conn): List<u8>? {
+    const part = await conn.read() ?? return None
+    return if part.len == 0 { None } else { Some(part) }
+}
+
+fn be32(d: [u8], at: i64): i64 {
+    return (d[at] as i64 << 24) | (d[at + 1] as i64 << 16) | (d[at + 2] as i64 << 8) | d[at + 3] as i64
+}
+
+fn message(kind: u8, body: [u8]): List<u8> {
+    const n = body.len + 4
+    var out: List<u8> = [kind, ((n >> 24) & 255) as u8, ((n >> 16) & 255) as u8, ((n >> 8) & 255) as u8, (n & 255) as u8]
+    out.extend(body)
+    return out
+}
+
+fn done(tag: str): List<u8> {
+    var out = message('C', "{tag}\0".bytes().to_list())
+    out.extend(message('Z', ['I']))
+    return out
+}
+
+// Signs anyone in. Answers simple queries: never `insert` (but counts it); `goodbye` as usual,
+// and then ends the session on its own a little later, as a server shutting down does.
+async fn serve(conn: net.Conn, inserts: Mutex<i64>, sessions: Mutex<i64>) {
+    sessions.lock() += 1
+    var buf = List<u8>.new()
+    while buf.len < 4 || buf.len < be32(buf, 0) {
+        buf.extend(await more(conn) ?? return)
+    }
+    buf = buf[be32(buf, 0)..buf.len].iter().to_list()
+    var hello = message('R', [0, 0, 0, 0])
+    hello.extend(message('Z', ['I']))
+    _ = await conn.write_bytes(hello)
+    while true {
+        while buf.len < 5 || buf.len < 1 + be32(buf, 1) {
+            buf.extend(await more(conn) ?? return)
+        }
+        const m = buf[0..1 + be32(buf, 1)].iter().to_list()
+        buf = buf[m.len..buf.len].iter().to_list()
+        if m[0] == 'X' {
+            return
+        }
+        const q = String.from_utf8_lossy(m[5..m.len - 1])
+        if q.starts_with("insert") {
+            inserts.lock() += 1
+            continue
+        }
+        _ = await conn.write_bytes(done("SELECT 1"))
+        if q == "goodbye" {
+            await time.sleep(20)
+            var b = List<u8>.new()
+            for (code, text) in [('S', "FATAL"), ('V', "FATAL"), ('C', "57P01"), ('M', "terminating connection due to administrator command")] {
+                b.push(code as u8)
+                b.extend(text.bytes().to_list())
+                b.push(0)
+            }
+            b.push(0)
+            _ = await conn.write_bytes(message('E', b))
+            conn.close()
+            return
+        }
+    }
+}
+
+async fn fake(l: net.Listener, inserts: Mutex<i64>, sessions: Mutex<i64>) {
+    while true {
+        match await l.accept() {
+            Ok(conn) => serve(conn, inserts, sessions).detach(),
+            Err(_) => {
+                return
+            }
+        }
+    }
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const inserts = Mutex.new(0)
+    const sessions = Mutex.new(0)
+    fake(l, inserts, sessions).detach()
+    const db = await postgres.connect("postgres://u@127.0.0.1:{l.port}/d?sslmode=disable&timeout_ms=200&max_connections=1")?
+
+    print("-- a statement that runs out of time")
+    print(await db.exec("select 1"))
+    const r = await db.exec("insert into t values (1)")
+    print("timed out: {postgres.is_timeout(r.err()!)}")
+    await time.sleep(50)
+    print("inserts the server saw: {inserts.lock()}")
+
+    print("-- the server ends a kept connection")
+    print(await db.exec("goodbye"))
+    await time.sleep(60)
+    print(await db.exec("select 1"))
+    print("sessions: {sessions.lock()}")
+    // The same for a transaction's `begin`.
+    print(await db.exec("goodbye"))
+    await time.sleep(60)
+    print(await db.transaction(async (tx) => {
+        await tx.exec("select 2")?
+    }))
+    print("sessions: {sessions.lock()}")
+
+    await db.close()
+    l.close()
+}

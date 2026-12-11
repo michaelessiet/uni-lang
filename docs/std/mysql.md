@@ -129,6 +129,8 @@ is used, since the server (or something in between) may have closed it; one that
 replaced by a new one. A connection whose statement failed in the network, ran out of time or was
 cancelled is closed, not put back; the server then ends what it was doing and rolls back its
 transaction. So a transaction whose task is cancelled is rolled back, and the pool goes on.
+Statements waiting for a connection get one in the order they asked, and one cancelled while
+it waits gives its place back.
 
 ## `Tx`
 
