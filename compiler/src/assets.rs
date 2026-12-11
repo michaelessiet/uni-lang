@@ -188,7 +188,8 @@ pub fn c_source(root: &Path) -> Result<String, String> {
     let dir = if embed { String::new() } else { folder(root).canonicalize().unwrap_or(folder(root)).display().to_string() };
     c.push_str(&format!("static const char uni_asset_folder_path[] = {};\n\n", c_string(&dir)));
     c.push_str(
-        r#"#include <stdio.h>
+        r#"#include <dirent.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 
@@ -216,6 +217,30 @@ static int uni_asset_name_ok(const uint8_t *name, int64_t len) {
     return 1;
 }
 
+/* Whether each part of `path` after its first `dir` bytes is spelled as its folder holds it:
+   byte for byte, as a built program looks names up. On a file system that ignores case or
+   Unicode form (macOS's), `Words.txt` would otherwise open `words.txt`. */
+static int uni_asset_spelled(char *path, size_t dir) {
+    size_t at = dir + 1;
+    for (;;) {
+        char *slash = strchr(path + at, '/');
+        if (slash) *slash = 0;
+        path[at - 1] = 0;
+        DIR *d = opendir(path);
+        path[at - 1] = '/';
+        int found = 0;
+        if (d) {
+            struct dirent *e;
+            while (!found && (e = readdir(d))) found = strcmp(e->d_name, path + at) == 0;
+            closedir(d);
+        }
+        if (!slash) return found;
+        *slash = '/';
+        if (!found) return 0;
+        at = (size_t)(slash - path) + 1;
+    }
+}
+
 /* The file of an asset in the folder, opened for reading, with its size; null when there is no
    such file, or the name is a folder's or names no asset. */
 static FILE *uni_asset_open(const uint8_t *name, int64_t len, int64_t *size) {
@@ -227,7 +252,7 @@ static FILE *uni_asset_open(const uint8_t *name, int64_t len, int64_t *size) {
     path[dir] = '/';
     memcpy(path + dir + 1, name, (size_t)len);
     path[dir + 1 + len] = 0;
-    FILE *f = fopen(path, "rb");
+    FILE *f = uni_asset_spelled(path, dir) ? fopen(path, "rb") : 0;
     free(path);
     if (!f) return 0;
     struct stat st;
