@@ -543,9 +543,10 @@ A window that cannot be seen, covered, minimised or on another space, is not dra
 animations skip ahead rather than run; it is drawn when it shows again. Closing the window
 ends `ui.run`, and so does quitting the application (Cmd-Q, Quit in the Dock's menu, logging
 out), which AppKit would otherwise do by ending the process: `ui.run` returns, and what the
-program does after it (saving, closing a database, its `defer`s) runs. (The system sees the
-application decline to quit, so a logout stops there; logging out again after the program has
-ended goes through.) While AppKit tracks a
+program does after it (saving, closing a database, its `defer`s) runs. When the system asked
+(logging out, restarting, shutting down), its request is left unanswered while the program
+ends, and the logout carries on once it has; if the program shows a window again instead, the
+request is answered then as declined, and the logout stops. While AppKit tracks a
 menu or a live resize, the tasks effects started still run; their results reach the view when
 it is done. When `ui.run` returns, the window and everything it held are freed.
 

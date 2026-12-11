@@ -952,11 +952,17 @@ const TERMINATE_CANCEL: u64 = 0
 /// application to terminate, which AppKit does by calling `exit` inside its own code: `ui.run`
 /// would never return, and what the program does after it (saving, closing a database, its
 /// `defer`s) would never run. The window's loop ends instead, and `ui.run` returns.
+///
+/// The answer is `NSTerminateCancel`, not `NSTerminateLater`: with that one `terminate:` runs
+/// a loop of its own until it is answered, under the window's loop, which could then not end.
+/// What the system asked with an Apple Event is held unanswered (`hold_quit_event`), so that
+/// declining does not stop a logout.
 objc class UniAppDelegate: apple.NSObject, NSApplicationDelegate {
     host: shared mut Host
 
     fn applicationShouldTerminate(self, sender: apple.NSObject): u64 {
         self.host.closed = true
+        hold_quit_event()
         wake_window(null, 0, null)
         return TERMINATE_CANCEL
     }
@@ -968,6 +974,52 @@ objc class UniAppDelegate: apple.NSObject, NSApplicationDelegate {
         if apple.current_mode() == apple.NS_EVENT_TRACKING_RUN_LOOP_MODE {
             turn_while_tracking()
         }
+    }
+}
+
+/// The key under which the application keeps the quit event held (`hold_quit_event`).
+fn quit_event_key(): *void {
+    return apple.selector("uniQuitEvent")
+}
+
+/// The system asks the application to quit (logging out, restarting, shutting down, Quit in
+/// the Dock's menu) with an Apple Event, and waits for the answer: had the application declined,
+/// the system would stop logging out ("... cancelled log out"). The event is held unanswered
+/// instead, while the program goes on to end; once it has, the system carries on. If the program
+/// shows a window again, the event is answered then (`answer_quit_event`).
+fn hold_quit_event() {
+    unsafe {
+        const events = apple.NSAppleEventManager.sharedAppleEventManager()
+        const event = events.currentAppleEvent() ?? return
+        if event.eventClass() != apple.AE_CORE_EVENT_CLASS || event.eventID() != apple.AE_QUIT_APPLICATION {
+            return
+        }
+        answer_quit_event()
+        const id = events.suspendCurrentAppleEvent()
+        if id == null {
+            return
+        }
+        const held = apple.NSNumber.numberWithLongLong(id as i64)
+        const app = apple.NSApplication.sharedApplication()
+        __objc<void>(c"rt:objc_setAssociatedObject", app.raw(), quit_event_key(), held.raw(), 1 as u64)
+    }
+}
+
+/// Answers the quit event `hold_quit_event` held, if there is one, as the user declining: the
+/// program did not end, it shows a window again.
+fn answer_quit_event() {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const held = __objc<*void>(c"rt:objc_getAssociatedObject", app.raw(), quit_event_key())
+        if held == null {
+            return
+        }
+        const id = apple.NSNumber.from_raw(held).longLongValue() as *void
+        __objc<void>(c"rt:objc_setAssociatedObject", app.raw(), quit_event_key(), null, 1 as u64)
+        const events = apple.NSAppleEventManager.sharedAppleEventManager()
+        const declined = apple.NSAppleEventDescriptor.descriptorWithInt32(apple.AE_USER_CANCELED)
+        events.replyAppleEventForSuspensionID(id).setParamDescriptor_forKeyword(declined, apple.AE_KEY_ERROR_NUMBER)
+        events.resumeWithSuspensionID(id)
     }
 }
 
@@ -1862,7 +1914,9 @@ fn run_window(own rt: Runtime): Result<void> {
     unsafe {
         const app = apple.NSApplication.sharedApplication()
         _ = app.setActivationPolicy(apple.NS_ACTIVATION_REGULAR)
-        // Quitting the application closes the window rather than ending the program.
+        // Quitting the application closes the window rather than ending the program. A quit
+        // the system asked for before, when an earlier window was open, is declined now.
+        answer_quit_event()
         const app_delegate = UniAppDelegate.new(host: h).as_NSObject()
         app.setDelegate(app_delegate.copy())
         h.menu_target = UniMenuTarget.new(host: h).as_NSObject()
