@@ -126,6 +126,15 @@ jobs:
       - name: Tests
         working-directory: compiler
         run: cargo test --release --no-fail-fast
+      # The regression programs, examples and conformance suite again with GCC, which works out
+      # a call's arguments in another order than Clang: the generated C must not depend on the
+      # order C leaves unspecified (SPEC.md section 6, decision 0003).
+      - name: Programs built with GCC (Linux)
+        if: runner.os == 'Linux'
+        working-directory: compiler
+        env:
+          UNI_CC: gcc
+        run: cargo test --release --no-fail-fast --test examples --test conformance -- regression_programs runnable_examples conformance
       # Compile time on a generated 50,000-line project, as ratios to a small build on the same
       # runner, so that checking or building a large program cannot become quadratic again
       # unnoticed (docs/compile-performance.md).

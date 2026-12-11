@@ -854,6 +854,32 @@ fn moves_read(items: &[(&ir::Expr, Pass)]) -> bool {
     !moved.is_empty() && (opaque || moved.iter().any(|id| used.contains(id) || moved.iter().filter(|m| *m == id).count() > 1))
 }
 
+/// A value that reads nothing: a literal, or one worked out from literals.
+fn is_constant(e: &ir::Expr) -> bool {
+    match &e.kind {
+        K::Int(_) | K::Float(_) | K::Bool(_) | K::Char(_) | K::StrLit(_) | K::StringLit(_) | K::MathConst(_) | K::NoneLit => true,
+        K::Unary(_, b) | K::Coerce(_, b) | K::Cast(b) => is_constant(b),
+        _ => false,
+    }
+}
+
+/// Whether operands must be worked out into temporaries for them to run left to right, as
+/// C leaves the order of a call's arguments and of an operator's operands unspecified: one
+/// does more than read (a call, an assignment, a move, something that may trap), and another
+/// reads something it could change, as in `pair(i, next(mut i))`.
+fn needs_order<'e>(items: impl IntoIterator<Item = &'e ir::Expr>) -> bool {
+    let (mut effects, mut reads) = (0, 0);
+    for e in items {
+        // Making a closure runs nothing: what it does runs when it is called.
+        if matches!(e.kind, K::Closure(_)) {
+            continue;
+        }
+        effects += usize::from(!is_simple(e));
+        reads += usize::from(!is_constant(e));
+    }
+    effects >= 1 && reads >= 2
+}
+
 /// Whether a place is reached through a `shared mut` handle worked out by a call or an index,
 /// which is known only once the place is generated (`Gen::handle_vars`).
 fn computed_handle(e: &ir::Expr) -> bool {
@@ -6536,7 +6562,7 @@ impl<'a> Gen<'a> {
             leaves_after[k] = leaves_after[k + 1] || may_leave(items[k + 1].0);
         }
         let moves_wait = items.iter().enumerate().any(|(k, (e, p))| *p == Pass::Value && matches!(e.kind, K::Move(_)) && leaves_after[k]);
-        let hoist = force || moves_wait || moves_read(items) || items.iter().filter(|(e, _)| !is_simple(e) || self.uses_checked_view(e)).count() >= 2;
+        let hoist = force || moves_wait || moves_read(items) || needs_order(items.iter().map(|(e, _)| *e)) || items.iter().filter(|(e, _)| !is_simple(e) || self.uses_checked_view(e)).count() >= 2;
         let mut prelude = String::new();
         let mut out = vec![];
         for (k, (e, p)) in items.iter().enumerate() {
@@ -7758,7 +7784,7 @@ impl<'a> Gen<'a> {
         }
         // Builtins that take several arguments get them evaluated left to right.
         let special = matches!(b, Builtin::Print | Builtin::Eprint | Builtin::ListContains | Builtin::ListFilled);
-        if !special && args.len() >= 2 && args.iter().filter(|a| !is_simple(&a.expr)).count() >= 2 {
+        if !special && args.len() >= 2 && needs_order(args.iter().map(|a| &a.expr)) {
             let items: Vec<(&ir::Expr, Pass)> = args
                 .iter()
                 .map(|a| {

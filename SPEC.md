@@ -345,8 +345,9 @@ Precedence, highest first. Binary operators of one level group to the left,
   never reordered or fused. `@reorder` (section 14) lifts this for one
   function. <!--§6/float-exact-->
 - Operands, arguments and the parts of a tuple or list literal are worked out
-  from left to right. `&&`, `||` and `??` work out their right side only
-  when it is needed. <!--§6/evaluation-order-->
+  from left to right, whatever the C compiler: in `pair(i, next(mut i))`, `i`
+  is read before `next` changes it. `&&`, `||` and `??` work out their
+  right side only when it is needed. <!--§6/evaluation-order-->
 - Named fields and arguments are worked out in the order they are written,
   whatever order they are declared in: the fields of a struct literal, the
   fields of a variant given by name, and arguments passed by name. As with
