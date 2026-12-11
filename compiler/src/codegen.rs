@@ -2077,6 +2077,9 @@ impl<'a> Gen<'a> {
             F::SysFileSymlink => result(None, false, format!("uni_sys_file_symlink({}, {}, {})", a[0], a[1], er)),
             F::SysFileReadLink => result(Some("uni_String"), false, format!("uni_sys_file_read_link({}, {}, {})", a[0], vr, er)),
             F::SysFileRealPath => result(Some("uni_String"), false, format!("uni_sys_file_real_path({}, {}, {})", a[0], vr, er)),
+            F::SysFileClose => result(None, false, format!("uni_sys_file_close({}, {})", a[0], er)),
+            F::SysFileCopy => result(Some("int64_t"), false, format!("uni_sys_file_copy({}, {}, {}, {})", a[0], a[1], vr, er)),
+            F::SysFileRemoveAll => result(None, false, format!("uni_sys_file_remove_all({}, {})", a[0], er)),
             F::SysTempMake => result(Some("uni_String"), false, format!("uni_sys_temp_make({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysPid => "uni_sys_pid()".into(),
             F::SysSignalNumber => format!("uni_sys_signal_number({})", a[0]),
@@ -2088,6 +2091,7 @@ impl<'a> Gen<'a> {
             F::SysWatchOpen => result(Some("int64_t"), false, format!("uni_sys_watch_open({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysWatchRead => result(Some("uni_String"), true, format!("uni_sys_watch_read({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysWatchClose => format!("uni_sys_watch_close({})", a[0]),
+            F::SysWatchFree => format!("uni_sys_watch_free({})", a[0]),
             F::SysWatchReadAsync => {
                 let (st, finish, rdrop) = self.net_task(ty);
                 format!(
@@ -2201,9 +2205,11 @@ impl<'a> Gen<'a> {
             }
             F::SysProcCollect => {
                 let b = self.fresh_name("b");
-                let call = result(Some("int64_t"), false, format!("uni_sys_proc_collect({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {}, {}, {})", a[0], b, b, a[2], a[3], vr, er));
+                let call = result(Some("int64_t"), false, format!("uni_sys_proc_collect({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {}, {}, {}, {})", a[0], b, b, a[2], a[3], a[4], vr, er));
                 format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
             }
+            F::SysProcAbandon => format!("uni_sys_proc_abandon({}, {})", a[0], a[1]),
+            F::SysProcForget => format!("uni_sys_proc_forget({})", a[0]),
             F::SysProcTake => {
                 let lt = self.c_type(ty);
                 format!("({{ uni_String _r = uni_sys_proc_take({}, {}); {} _l; memcpy(&_l, &_r, sizeof _l); _l; }})", a[0], a[1], lt)
@@ -2234,7 +2240,7 @@ impl<'a> Gen<'a> {
                 let o = if f == F::IoWrite { "&uni_stdout_v" } else { "&uni_stderr_v" };
                 format!("({{ uni_str {} = {}; uni_write({}, {}.ptr, {}.len); }})", v, a[0], o, v, v)
             }
-            F::IoFlush => "((void)fflush(stdout))".into(),
+            F::IoFlush => "uni_flush_stdout()".into(),
             F::OsExit => format!("uni_os_exit({})", a[0]),
         }
     }

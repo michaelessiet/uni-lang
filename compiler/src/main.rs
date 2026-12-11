@@ -66,7 +66,11 @@ fn main() {
         signal(13, 0);
     }
     timings::start();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not UTF-8 (`uni run prog.uni $'\xff'`) is read with U+FFFD in place
+    // of what is not; the program that `uni run` starts is given the bytes as they came.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let _ = RAW_ARGS.set(raw);
     let Some(cmd) = args.first() else {
         eprint!("{}", usage(ui::Stream::Err));
         exit(2);
@@ -1140,8 +1144,18 @@ fn build_shown(l: &Loaded, out: &Path, shown: &Path, opts: &BuildOptions) -> boo
     true
 }
 
+/// The command line as it came, for the arguments `uni run` passes on.
+static RAW_ARGS: std::sync::OnceLock<Vec<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// Runs the program with `args`, the last arguments of `uni`'s own command line: they are
+/// passed on as they came, bytes that are not UTF-8 included.
 fn run_binary(path: &Path, args: &[String]) -> i32 {
-    match Command::new(path).args(args).status() {
+    let raw = RAW_ARGS.get().and_then(|r| r.len().checked_sub(args.len()).map(|start| &r[start..]));
+    let passed: Vec<std::ffi::OsString> = match raw {
+        Some(r) => r.to_vec(),
+        None => args.iter().map(|a| a.into()).collect(),
+    };
+    match Command::new(path).args(&passed).status() {
         Ok(s) => s.code().unwrap_or(101),
         Err(e) => {
             ui::error(&format!("cannot run {}: {}", path.display(), e));

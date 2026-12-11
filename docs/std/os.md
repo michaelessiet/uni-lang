@@ -39,6 +39,11 @@ held memory: true
 | `os.TARGET: str` | The system the program is built for: `windows`, `linux`, `macos`, `ios` or `android` ([`@target`](../../SPEC.md#122-code-for-some-systems)) |
 | `os.exit(code: i64)` | Ends the program at once with `code` (0 to 255), after writing out buffered output |
 
+Arguments, variables and the folder name come from the system as bytes, usually UTF-8. Where
+they are not, the `String` has U+FFFD in place of each byte sequence that is not, as
+`String.from_utf8_lossy` does: a file name given as an argument in another encoding can be
+printed, but no longer names the file.
+
 `os.exit` does not return, so it can end a branch that would otherwise need a value.
 Values are not dropped and `defer` does not run; return from `main` instead when cleanup
 matters. A `main` that returns an error exits with status 1.

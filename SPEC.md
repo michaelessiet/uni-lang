@@ -1879,7 +1879,14 @@ values. <!--§13/split-lines-->
 system is `@blocking` (section 21), except the `process` functions without
 `_blocking`, which are async; everything that can fail returns a `Result`
 whose message names the operation, the path and the reason:
-`cannot read "notes.txt": No such file or directory`. Paths are `str`. <!--§13/os-io-->
+`cannot read "notes.txt": No such file or directory`. Paths are `str`. Text
+the system gives as bytes (arguments, environment variables, file names,
+standard input, a child's output) is read with U+FFFD in place of what is not
+UTF-8, so that every `String` is valid; a path, argument or variable with a
+zero byte in it is refused with an error. Standard output that cannot be
+written ends the program: quietly, by `SIGPIPE`, when its reader has gone;
+otherwise with a message and exit status 1 when it ends. A write to any other
+closed pipe is an error that the write returns. <!--§13/os-io-->
 
 | `io` | <!--§13/io--> |
 |---|---|
@@ -1892,7 +1899,7 @@ whose message names the operation, the path and the reason:
 |---|---|
 | `fs.read_text(path): Result<String>` | An error if the file is not valid UTF-8 |
 | `fs.read_bytes(path): Result<List<u8>>` | |
-| `fs.write_text(path, text)`, `fs.write_bytes(path, bytes)`, `fs.append_text(path, text)` | `Result<void>`; writing replaces the file |
+| `fs.write_text(path, text)`, `fs.write_bytes(path, bytes)`, `fs.append_text(path, text)` | `Result<void>`; writing replaces the file, through a new file renamed over it, so that it is never seen half written |
 | `fs.exists(path): bool`, `fs.is_dir(path): bool` | |
 | `fs.list_dir(path): Result<List<String>>` | Entry names, sorted, without `.` and `..` |
 | `fs.create_dir(path)` | `Result<void>`; creates missing parents, and an existing directory is fine |
@@ -1915,10 +1922,11 @@ whose message names the operation, the path and the reason:
 | `cmd.arg(a)`, `cmd.cwd(dir)`, `cmd.env(name, value)`, `cmd.env_remove(name)`, `cmd.clear_env()` | One more argument, the folder, and the environment, which starts as this program's |
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`, written while the program runs and then closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | `Stdio.Inherit`, `Stdio.Piped` or `Stdio.Null` |
-| `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b` |
+| `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b`. Such a command runs once |
+| `cmd.timeout_ms(ms)` | A time limit for `output` and `status`; a program still running then is killed and waited for, and the call fails with an error that `process.is_timeout` recognizes |
 | `cmd.new_process_group()`, `cmd.new_session()` | Starts the program as the leader of a process group of its own (`setpgid`), or of a new session (`setsid`) |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking()` | Runs to the end with standard output and error collected apart, read together so that neither fills up; standard input is empty unless given |
-| `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error |
+| `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error. When the task running `output` or `status` is cancelled, the program is killed (its whole group, for a leader) and waited for |
 | `cmd.spawn(): Result<Child>` | Starts it without waiting; each stream is shared unless set |
 | `Output { status, stdout, stderr }`, `o.text()`, `o.error_text()` | The streams as `List<u8>`, and as text with U+FFFD where they are not UTF-8 |
 | `Status { code, signal }`, `s.is_success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |

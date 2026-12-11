@@ -310,7 +310,7 @@ fn regression_programs() {
 /// beside the next one.
 #[test]
 fn process_waits_without_pidfds() {
-    for name in ["process_wait_race", "std_process_group"] {
+    for name in ["process_wait_race", "std_process_group", "process_cancel"] {
         let rel = format!("compiler/tests/programs/{}.uni", name);
         let out = Command::new(env!("CARGO_BIN_EXE_uni"))
             .args(["run", &rel])
@@ -339,7 +339,7 @@ fn sanitized_programs() {
     let mut failures = vec![];
     let mut built = vec![];
     for cc in ["clang", "gcc"] {
-        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers", "c_export", "c_qsort", "c_annotations", "c_user_data", "c_structs", "c_threads", "std_watch", "float_literals", "closure_modes", "closure_field_copies", "children_blocks", "implicit_members", "field_calls", "ui_handlers", "ui_components", "ui_elements", "pointer_generics", "loop_break_in_expression", "std_layout", "std_unicode_segments", "std_unicode_bidi", "mut_field_arguments", "method_type_bounds", "std_font_shape", "std_font_render", "std_font_atlas", "std_font_unicode", "std_text_layout", "std_text_hit", "ui_text_field", "ui_text_gallery", "ui_gpu", "ui_render", "std_image_png", "std_vector_mesh", "std_vector_raster", "ui_icons", "ui_pictures", "math_atan2", "task_wait_async", "closure_inference_order", "ui_controls", "ui_editing", "ui_effects", "ui_keymap", "ui_motion", "ui_overlays", "ui_scrolling", "ui_palette", "ui_gallery", "std_process_group", "std_diff"] {
+        for name in ["cancel_cleanup", "sqlite_cancelled_transaction", "generic_keep_copy", "shared_mut_nested", "interp_try_leak", "moved_argument_order", "concurrency_service", "named_order", "empty_buffers", "c_export", "c_qsort", "c_annotations", "c_user_data", "c_structs", "c_threads", "std_watch", "float_literals", "closure_modes", "closure_field_copies", "children_blocks", "implicit_members", "field_calls", "ui_handlers", "ui_components", "ui_elements", "pointer_generics", "loop_break_in_expression", "std_layout", "std_unicode_segments", "std_unicode_bidi", "mut_field_arguments", "method_type_bounds", "std_font_shape", "std_font_render", "std_font_atlas", "std_font_unicode", "std_text_layout", "std_text_hit", "ui_text_field", "ui_text_gallery", "ui_gpu", "ui_render", "std_image_png", "std_vector_mesh", "std_vector_raster", "ui_icons", "ui_pictures", "math_atan2", "task_wait_async", "closure_inference_order", "ui_controls", "ui_editing", "ui_effects", "ui_keymap", "ui_motion", "ui_overlays", "ui_scrolling", "ui_palette", "ui_gallery", "std_process_group", "std_diff", "process_cancel", "watch_close_race", "signal_close_wakes", "file_safety", "file_closed_pipe", "process_inputs"] {
             let rel = format!("compiler/tests/programs/{}.uni", name);
             // A program of tests is run with `uni test`, as its `// uni:` line says.
             let src = read(&rel);
@@ -1169,6 +1169,96 @@ fn args_and_log_in_a_program() {
     assert_eq!(err, "{\"level\":\"info\",\"msg\":\"hello\"}\n");
     let (_, _, err) = run(&["ada"], &[("UNI_LOG", "loud")]);
     assert!(err.starts_with("WARN  ignoring UNI_LOG: unknown log level \"loud\""), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Builds `src` into an executable in `dir`, for the tests that run a program with what `uni
+/// run` cannot set up: a closed pipe, a full disk, few descriptors.
+#[cfg(unix)]
+fn build_program(dir: &Path, name: &str, src: &str) -> PathBuf {
+    let path = dir.join(format!("{}.uni", name));
+    std::fs::write(&path, src).unwrap();
+    let exe = dir.join(name);
+    let out = uni(&["build", path.to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    exe
+}
+
+/// Text from the system that is not UTF-8 (an argument, a variable, standard input) reaches
+/// the program as a valid `String`, with U+FFFD in place of what is not UTF-8. `uni run` once
+/// stopped on such an argument with a panic of its own; it now passes it on as it came.
+#[cfg(unix)]
+#[test]
+fn system_text_is_made_valid() {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir().join(format!("uni-system-text-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "import io\nimport os\n\nfn main() {\n    const args = os.args()\n    print(args[args.len - 1])\n    print(os.env(\"UNI_ODD\") ?? \"none\")\n    print(io.read_line() ?? \"none\")\n    print(io.read_all())\n}\n";
+    let exe = build_program(&dir, "text", src);
+    let file = dir.join("text.uni");
+    let uni_exe = std::ffi::OsStr::new(env!("CARGO_BIN_EXE_uni"));
+    for runner in [vec![uni_exe, std::ffi::OsStr::new("run"), file.as_os_str()], vec![exe.as_os_str()]] {
+        let mut child = Command::new(runner[0])
+            .args(&runner[1..])
+            .arg(std::ffi::OsStr::from_bytes(b"x\xff"))
+            .env("UNI_ODD", std::ffi::OsStr::from_bytes(b"v\xfew"))
+            .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run");
+        child.stdin.take().unwrap().write_all(b"a\xffb\nc\xc3\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "x\u{fffd}\nv\u{fffd}w\na\u{fffd}b\nc\u{fffd}\n\n", "{:?}: {}", runner, stderr);
+        assert!(std::str::from_utf8(&out.stdout).is_ok() && out.status.success(), "{:?}: {}", runner, stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Standard output that cannot be written: into a pipe whose reader has gone, the program ends
+/// quietly, killed by SIGPIPE as other command-line tools are (`prog | head -1`); on a full
+/// disk it says so and exits with 1 rather than 0.
+#[cfg(unix)]
+#[test]
+fn standard_output_failures() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::ExitStatusExt;
+    let dir = std::env::temp_dir().join(format!("uni-stdout-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let many = build_program(&dir, "many", "fn main() {\n    for i in 0..1000000 {\n        print(\"line {i}\")\n    }\n}\n");
+    let mut child = Command::new(&many).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(first, "line 0\n");
+    assert_eq!(out.status.signal(), Some(13), "{:?}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+
+    #[cfg(target_os = "linux")]
+    {
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let out = Command::new(&many).stdout(full).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "error: cannot write to standard output: No space left on device\n");
+        assert_eq!(out.status.code(), Some(1));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `crypto.random_bytes` and `uuid.v4` in a program that has used up its file descriptors (a
+/// busy server): they once needed one for `/dev/urandom` and ended the program without it.
+#[cfg(unix)]
+#[test]
+fn random_without_descriptors() {
+    let dir = std::env::temp_dir().join(format!("uni-random-fds-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "import crypto\nimport file\nimport uuid\n\nfn main(): Result<void> {\n    const dir = file.temp_dir()?\n    var held = List<file.File>.new()\n    while true {\n        match file.create(\"{dir}/f{held.len}\") {\n            Ok(f) => held.push(f),\n            Err(_) => break,\n        }\n    }\n    print(\"files: {held.len > 10}\")\n    print(\"{uuid.v4()}\".len)\n    print(crypto.random_bytes(16).len)\n    held.clear()\n    file.remove_all(dir)?\n}\n";
+    let exe = build_program(&dir, "fds", src);
+    let out = Command::new("sh").arg("-c").arg("ulimit -n 32 && exec \"$0\"").arg(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "files: true\n36\n16\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

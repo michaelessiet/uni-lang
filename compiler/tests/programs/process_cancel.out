@@ -1,0 +1,20 @@
+output given up on
+gone: true
+status given up on
+gone: true
+timed out: true: cannot run "sh": timed out
+gone: true
+status timed out: true
+gone: true
+in time: hi exit status 0
+group timed out: true
+leader gone: true, the program it started gone: true
+output_blocking: true: cannot run "sh": timed out
+status_blocking: true
+with input: true
+blocking in time: true
+blocking gone: true true true
+the source's pipe is left closed: true
+first run: piped
+second run: cannot run "cat": its input, the pipe given to `stdin_from`, went to the program when the command first ran
+pipes of commands never started are closed: true

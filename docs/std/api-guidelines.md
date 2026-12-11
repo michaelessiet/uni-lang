@@ -216,6 +216,14 @@ String`). Given back as `String`, or as `str` when it is part of the argument
 the bytes version ends in `_bytes`: `write` and `write_bytes`, `get` and `get_bytes`,
 `stdin_text` and `stdin_bytes`.
 
+**Text from the system (checked).** Names and text the system gives as bytes that are usually
+UTF-8 (arguments, environment variables, file names, link targets, standard input, a child's
+output read as text) come back as a `String` with U+FFFD in place of what is not UTF-8, never as
+an error and never as a `String` that is not valid. Text the program asked to read as text from
+a file it chose is checked instead: `fs.read_text` is an error for bytes that are not UTF-8.
+Text going to the system is refused with an error when it holds a zero byte, where C would cut
+it short: `the path holds a zero byte`. See [decision 0031](../decisions/0031-system-text-and-output.md).
+
 **Lists, not iterators.** A function gives a `List<T>` of what it found
 (`path.walk`, `find_all`, `query`). What may be too large to hold, or arrives over time, is
 read one at a time from a value with `next()` or `receive()` (a `Cursor`, a `csv.Reader`, a

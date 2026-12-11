@@ -1,0 +1,34 @@
+// `Listener.close` wakes a `receive` that waits on it, which fails, as the docs say. And the
+// listener's pipe stays open until the waiting task is done with it, so a listener made right
+// after the close, which would get the same descriptor numbers, does not see its signals taken by
+// the old wait.
+// §13/signal
+@experimental import signal
+import time
+
+async fn waiter(l: signal.Listener): Result<signal.Signal> {
+    return await l.receive()
+}
+
+async fn main(): Result<void> {
+    const stop = signal.shutdown()?
+    const w = waiter(stop)
+    await time.sleep(50)
+    stop.close()
+    const reload = signal.listen([signal.Signal.User1])?
+    signal.raise(signal.Signal.User1)?
+    select {
+        const r = await w => print("the closed listener's receive: {r.err()!.message}")
+        await time.sleep(2000) => print("the closed listener's receive is still waiting")
+    }
+    print("the new listener has: {await reload.receive()?}")
+
+    // On a thread, the same.
+    const l = signal.listen([signal.Signal.User2])?
+    const l2 = l.copy()
+    const t = spawn(() => l2.receive_blocking())
+    await time.sleep(50)
+    l.close()
+    print("on a thread: {(await t).err()!.message}")
+    reload.close()
+}

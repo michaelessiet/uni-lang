@@ -1,0 +1,16 @@
+Err(Error { message: "cannot write \"DIR/upload.sh\\0.png\": the path holds a zero byte" })
+false
+0
+Err(Error { message: "cannot open \"a\\0b\": the path holds a zero byte" })
+Err(Error { message: "cannot create the directory \"\": No such file or directory" })
+Err(Error { message: "cannot copy \"DIR/data.txt\" to \"DIR/data.txt\": they are the same file" })
+false
+important data
+
+15
+important data
+
+tree: false, kept: kept
+new data true true
+both
+5

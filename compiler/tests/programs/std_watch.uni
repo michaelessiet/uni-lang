@@ -61,9 +61,19 @@ async fn quiet(w: watch.Watcher, ms: i64): bool {
     return true
 }
 
+/// Writes a file in place, as editors that do not save atomically do. `fs.write_text` writes a
+/// new file and renames it over the old one, and FSEvents goes on flagging a file that came by a
+/// rename as renamed for a while, which these steps are not about: the atomic replacement below
+/// does it by hand.
+@blocking
+fn write(path: str, text: str) {
+    const f = file.create(path) ?? panic("cannot open {path}")
+    f.write(text) ?? panic("cannot write {path}")
+}
+
 // File work may wait, so async code does it on a worker thread.
 async fn put(own path: String, own text: String) {
-    await spawn(() => fs.write_text(path, text) ?? panic("cannot write {path}"))
+    await spawn(() => write(path, text))
 }
 
 async fn add(own path: String, own text: String) {
@@ -93,8 +103,8 @@ async fn main(): Result<void> {
     const r = root.copy()
     await spawn(() => {
         fs.create_dir("{r}/sub") ?? panic("mkdir")
-        fs.write_text("{r}/old.txt", "1") ?? panic("write")
-        fs.write_text("{r}/sub/deep.txt", "1") ?? panic("write")
+        write("{r}/old.txt", "1")
+        write("{r}/sub/deep.txt", "1")
     })
 
     // A folder and its subfolders.
@@ -213,7 +223,7 @@ async fn main(): Result<void> {
             // Each file is two events: made, then written.
             await spawn(() => {
                 for i in 0..(limit / 2 + 200) {
-                    fs.write_text("{r5}/f{i}", "x") ?? panic("write")
+                    write("{r5}/f{i}", "x")
                 }
             })
             const lost = await next(flood, "flood")

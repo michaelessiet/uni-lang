@@ -1,0 +1,22 @@
+// Writing to a named pipe whose reader has gone (a log shipper that stopped) is an error the
+// program sees and can carry on from. It was the end of the program: SIGPIPE killed it.
+import file
+import process
+
+fn main(): Result<void> {
+    const dir = file.temp_dir("closed-pipe-")?
+    defer file.remove_all(dir) ?? print("could not remove the directory")
+    const fifo = "{dir}/fifo"
+    process.run_blocking("mkfifo", [fifo])?
+    // The reader takes one byte and leaves.
+    var reader = process.command("sh", ["-c", "head -c 1 \"$0\" > /dev/null", fifo]).spawn()?
+    const f = file.open_with(fifo, file.Options { read: false, write: true })?
+    f.write("x")?
+    print(reader.wait_blocking()?)
+    match f.write("more") {
+        Ok(_) => print("written"),
+        Err(e) => print("not written: {e.message.contains("Broken pipe")}"),
+    }
+    f.close()
+    print("still running")
+}

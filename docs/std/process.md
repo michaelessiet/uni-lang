@@ -57,14 +57,15 @@ async fn main(): Result<void> {
 | Function | |
 |---|---|
 | `process.run(program, args): Task<Result<i64>>`, `process.run_blocking` | Runs `program` with this program's standard input, output and error, and gives its exit status: 128 plus the signal number if a signal stopped it |
-| `process.output(program, args): Task<Result<String>>`, `process.output_blocking` | Runs `program` and gives what it wrote to standard output; its standard input and error are this program's. An error if it cannot start or exits with a status other than 0 |
+| `process.output(program, args): Task<Result<String>>`, `process.output_blocking` | Runs `program` and gives what it wrote to standard output, with U+FFFD where it is not UTF-8; its standard input and error are this program's. An error if it cannot start or exits with a status other than 0 |
 | `process.command(program, args): Command` | A command to set up and run |
 | `process.is_timeout(e): bool` | Whether an error is a pipe read or write that ran out of time |
 
 ## Command
 
 Each setting method gives back the command, so calls chain. Settings apply when the command
-runs, and one command can run more than once, except one given a pipe with `stdin_from`.
+runs, and one command can run more than once, except one given a pipe with `stdin_from`: the
+pipe goes to the first program run, and running the command again is an error.
 
 | Method | |
 |---|---|
@@ -75,7 +76,8 @@ runs, and one command can run more than once, except one given a pipe with `stdi
 | `cmd.clear_env()` | Starts from an empty environment; later `env` calls add to it |
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`. It is written while the program runs, then standard input is closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | Where each stream goes: a `Stdio` |
-| `cmd.stdin_from(mut pipe)` | Standard input from another child's pipe, such as its `stdout`. The pipe moves to the new program, and `pipe` is left closed. A pipe that is not open gives empty input |
+| `cmd.stdin_from(mut pipe)` | Standard input from another child's pipe, such as its `stdout`. The pipe moves to the command, then to its program when it starts, and `pipe` is left closed. A pipe that is not open gives empty input. A command dropped without running closes the pipe |
+| `cmd.timeout_ms(ms)` | A time limit for `output` and `status` and their `_blocking` versions; 0, the default, for none. A program still running when it runs out is killed, with its group if it leads one, and waited for; the call fails with `cannot run "<program>": timed out`, which `process.is_timeout` recognizes |
 | `cmd.new_process_group()` | Starts the program in a new process group that it leads (`setpgid`). A signal to the group reaches the program and every program it starts, unless one of them makes a group of its own. Signals to this program's group, such as Ctrl-C at a terminal, no longer reach it |
 | `cmd.new_session()` | Starts the program in a new session that it leads (`setsid`): a new process group with no controlling terminal, for programs that must outlive this program's terminal and for terminals of their own |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking(): Result<Output>` | Runs to the end. Standard output and error are collected apart and read together, so neither fills up and stops the program. Standard input is empty unless given |
@@ -85,6 +87,11 @@ runs, and one command can run more than once, except one given a pipe with `stdi
 A stream set with `stdin`, `stdout` or `stderr` is used by every way of running. With
 `status`, a stream set to `Stdio.Piped` goes nowhere, since nothing would read it. With
 `output`, a stream not piped is empty in the result.
+
+`output` and `status` leave nothing running. When the task running one is cancelled (a
+`select` took another arm, say), the program is killed with `SIGKILL`, its whole group if it
+leads one, and waited for, so that it is neither left running nor left in the process table.
+A program started with `spawn` is the caller's: it runs until it ends or is stopped.
 
 ## Types
 
@@ -130,7 +137,12 @@ Errors name the program and the reason:
 - `cannot write to the process: Broken pipe`, when writing to a child that has closed its
   input or ended. It does not stop this program. `output` and `status` ignore it: the
   program simply did not read all its input.
-- `cannot read from the process: timed out`, after `with_timeout`.
+- `cannot read from the process: timed out`, after `with_timeout`, and `cannot run "make":
+  timed out`, after `cmd.timeout_ms`.
+- `cannot run "echo": an argument holds a zero byte`, and the same for the program's name,
+  its folder or an environment variable: the system would take the text only up to that byte.
+- `cannot run "sort": its input, the pipe given to stdin_from, went to the program when the
+  command first ran`, when a command given a pipe runs a second time.
 - `the child's standard output is not a pipe here; ask for one with Stdio.Piped`, when
   reading a pipe that was not asked for.
 - `stdin_text` or `stdin_bytes` with `spawn` is an error; write to `child.stdin` instead.
