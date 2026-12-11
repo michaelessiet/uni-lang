@@ -421,7 +421,7 @@ does not control; most programs need not change them. What to look at:
   and keeps at most 64 connections to one server. Raise `max_body` and `total_timeout_ms`
   together for large downloads.
 - **TLS** is checked by default. `verify: false` is for tests only; use `ca_file` for a
-  private certificate authority.
+  private certificate authority. Clients and servers speak TLS 1.2 or newer.
 - **Streams** (`http.stream`, `http.event_stream`) need their `gone` channel, so that the
   task sending the pieces stops when the client leaves; otherwise it sends for ever to a
   channel that nobody reads, and its memory grows.

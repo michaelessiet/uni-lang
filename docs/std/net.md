@@ -121,7 +121,8 @@ handle. `start_tls` takes the plain connection and gives it back with TLS.
 ## TLS
 
 TLS uses the system's OpenSSL (libssl 1.1 or 3). It is loaded the first time a program uses
-TLS, so programs build and run without it until then. Certificates are checked against the
+TLS, so programs build and run without it until then. Clients and servers speak TLS 1.2 or
+newer, whatever the system's OpenSSL configuration allows; 1.0 and 1.1 are refused. Certificates are checked against the
 system's trusted ones, or the file named by `SSL_CERT_FILE`. On macOS, OpenSSL is found
 where Homebrew or MacPorts install it; `UNI_LIBSSL` and `UNI_LIBCRYPTO` name the library
 files otherwise. Without it, a TLS call fails with
