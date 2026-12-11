@@ -828,7 +828,8 @@ static inline uni_out uni_out_string(uni_String *s) {
 /* Writes to a stream go through its lock, taken once around a whole line (`uni_out_lock`), so
  * each write inside uses the C library's calls that do not take it again where they exist:
  * glibc, and bionic from Android 9; macOS has `putc_unlocked` but not `fwrite_unlocked`. */
-#if defined(__GLIBC__) || (defined(__ANDROID__) && __ANDROID_API__ >= 28)
+#if defined(__GLIBC__) || (defined(__ANDROID__) && __ANDROID_API__ >= 28 && defined(__USE_BSD))
+/* (Bionic declares `fwrite_unlocked` only with its BSD extensions, which strict C turns off.) */
 #define UNI_FWRITE_UNLOCKED fwrite_unlocked
 #else
 #define UNI_FWRITE_UNLOCKED fwrite
