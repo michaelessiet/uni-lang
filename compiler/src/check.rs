@@ -321,7 +321,9 @@ pub struct Checker<'a> {
     /// Warnings, kept apart from `diags` so that they never stop a program from building.
     warnings: Vec<Diagnostic>,
     /// The names W0005's fixes have given out in this file, so that two fixes never clash.
-    assert_names: Vec<String>,
+    /// The names W0005's fixes give, by the `assert` they are for: one checked again (a body
+    /// checked twice, or an editor's second look) keeps its name.
+    assert_names: Vec<(u32, String)>,
     structs: Vec<StructInfo<'a>>,
     enums: Vec<EnumInfo<'a>>,
     fns: Vec<FnInfo<'a>>,
@@ -6087,20 +6089,31 @@ impl<'a> Checker<'a> {
         });
         let Some((at, what)) = found else { return };
         let text = &self.src.text;
+        // Only the assert's own file: the combined text holds other modules too, more of them in
+        // an editor than in `uni check`, and the fix must name the same variable in both.
+        let file = &self.src.files[self.src.file_index(span.lo)];
+        let own = &text[file.base..file.base + file.len];
         let used = |name: &str| {
+            let text = own;
             text.match_indices(name).any(|(i, _)| {
                 let before = text[..i].chars().next_back().is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
                 let after = text[i + name.len()..].chars().next().is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
                 !before && !after
             })
         };
-        let mut name = "holds".to_string();
-        let mut n = 2;
-        while used(&name) || self.assert_names.contains(&name) {
-            name = format!("holds{}", n);
-            n += 1;
-        }
-        self.assert_names.push(name.clone());
+        let name = match self.assert_names.iter().find(|(at, _)| *at == span.lo) {
+            Some((_, name)) => name.clone(),
+            None => {
+                let mut name = "holds".to_string();
+                let mut n = 2;
+                while used(&name) || self.assert_names.iter().any(|(_, taken)| *taken == name) {
+                    name = format!("holds{}", n);
+                    n += 1;
+                }
+                self.assert_names.push((span.lo, name.clone()));
+                name
+            }
+        };
         let line_start = text[..span.lo as usize].rfind('\n').map_or(0, |i| i + 1);
         let indent: String = text[line_start..span.lo as usize].chars().take_while(|ch| *ch == ' ' || *ch == '\t').collect();
         let replace = format!("const {} = {}\n{}assert {}", name, self.text(cond), indent, name);
