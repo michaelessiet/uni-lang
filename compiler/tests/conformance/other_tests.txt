@@ -101,7 +101,7 @@
 §10.3/rules examples/12_views.uni
 §10.3/short-lived examples/errors/stored_view.uni compiler/tests/errors/closure_captures_view.uni compiler/tests/errors/shared_view.uni explain:E0302 explain:E0307
 §10.3/frozen compiler/tests/errors/view_after_owner_changed.uni compiler/tests/errors/view_owner_changed.uni explain:E0308
-§10.3/returned-views compiler/tests/errors/view_of_local.uni compiler/tests/errors/view_of_temporary.uni compiler/tests/errors/return_slice_of_array_literal.uni explain:E0304 explain:E0305
+§10.3/returned-views compiler/tests/errors/view_of_local.uni compiler/tests/errors/view_of_temporary.uni compiler/tests/errors/return_slice_of_array_literal.uni explain:E0304 explain:E0305 compiler/tests/errors/return_view_of_temporary.uni
 §10.3/mut-views compiler/tests/errors/view_modified.uni compiler/tests/errors/map_slot_copied.uni compiler/tests/programs/mut_views.uni explain:E0206 explain:E0211
 §10.3/flow compiler/tests/programs/views_and_changes.uni compiler/tests/errors/view_owner_changed_in_loop.uni
 §10.3/change compiler/tests/errors/view_owner_assigned.uni compiler/tests/errors/view_owner_moved.uni compiler/tests/errors/view_owner_changed_by_closure.uni compiler/tests/errors/view_owner_changed_in_closure.uni
@@ -112,6 +112,9 @@
 §10.3/for-freezes compiler/tests/errors/loop_changes_its_list.uni compiler/tests/errors/loop_changes_self.uni compiler/tests/programs/views_and_changes.uni explain:E0309
 §10.3/mut-change compiler/tests/programs/mut_views.uni compiler/tests/programs/mut_views_shared.uni
 §10.3/defer-views compiler/tests/errors/view_used_in_defer.uni compiler/tests/errors/mut_view_in_defer.uni
+§10.3/outlives-owner compiler/tests/errors/view_outlives_owner.uni compiler/tests/programs/views_outlived_by_owners.uni explain:E0318
+§10.3/stored-views compiler/tests/errors/view_stored_in_container.uni
+§10.3/generic-views compiler/tests/errors/generic_view_escapes.uni compiler/tests/errors/generic_enum_view.uni
 §10.3/view-returning-call compiler/tests/errors/view_of_returned_view.uni compiler/tests/errors/returned_view_shared_mut.uni explain:E0317
 §10.3/copy-to-keep compiler/tests/programs/views_and_changes.uni
 §10.3/mutable-views compiler/tests/programs/mut_views.uni compiler/tests/errors/mut_view_of_slice.uni compiler/tests/errors/mut_view_temporary.uni compiler/tests/errors/mut_view_of_lock.uni compiler/tests/errors/mut_view_of_const.uni explain:E0213

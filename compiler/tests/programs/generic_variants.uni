@@ -24,7 +24,7 @@ fn has<T>(w: Wrap<T>): bool {
 
 fn main() {
     print(wrap_or_not(5, false))
-    print(wrap_or_not("a", true))
+    print(wrap_or_not("a".copy(), true))
     print(has(wrap(5)))
-    print(has(Wrap<str>.Nothing))
+    print(has(Wrap<String>.Nothing))
 }

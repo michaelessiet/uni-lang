@@ -1017,7 +1017,8 @@ The rules: <!--§10.3/rules-->
    to its last use, the data it points into cannot be modified, moved or freed.
    Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
 3. **Returned views come from parameters.** A function may return a view only
-   if it is derived from its parameters or from static data. The return type
+   if it is derived from its parameters or from static data, not from a local
+   or a temporary (E0304), even through a view variable pointed at one. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view. <!--§10.3/returned-views-->
 4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
@@ -1081,6 +1082,27 @@ print(first)                        // E0308 if this line is added
 - **A deferred expression** uses its views when its block exits, so they must
   still be good then: `const first = names[0]`, `defer print(first)`, then
   `names.clear()` is E0308. <!--§10.3/defer-views-->
+- **A view cannot outlive what it points into** (E0318). A local is freed at
+  the end of its block, and a temporary, a value made for one statement such
+  as the result of a call that is not kept, at the end of its statement. A
+  declaration keeps the temporaries of its value to the end of its block, and
+  a `for` loop or `match` over one keeps it until the loop or `match` ends. So
+  `best = up` inside a loop that declares `up`, then `print(best)` after it, is
+  refused, and so are `v = id(make())` then `print(v)`, a block or `match`
+  whose value is a view of a local or temporary of its own, a borrowed closure
+  pointing a variable of the enclosing function at one of its locals, and a
+  deferred expression using a view of a local declared after the `defer`. <!--§10.3/outlives-owner-->
+- **A stored view is still a view.** Storing a view into a view-bound value,
+  as in `names.push(word)`, `names[0] = word`, `counts[word] = 1` for a
+  `Map<str, i64>` or `pair.0 = word`, makes that value view what `word` points
+  into, so the owner is frozen, and must live, while the value is used. A
+  function given a view-bound value as `mut` may store its other arguments in
+  it: after `add(mut names, word)`, `names` views what `word` does. A `mut`
+  parameter outlives the call, so a view of the function's own locals or
+  temporaries cannot be stored in it (E0318). <!--§10.3/stored-views-->
+- **A type parameter given a view type holds a view.** `wrap<str>(word)` views
+  what `word` points into, through an `own` parameter as well. A generic
+  struct or enum cannot be given a view type (E0302), as rule 1 says. <!--§10.3/generic-views-->
 - A function returning a view is taken to view every argument it got by view,
   so `const top = longest(names)` freezes `names` while `top` is used. It
   cannot return a view reached through a `shared mut` handle (E0317), as in

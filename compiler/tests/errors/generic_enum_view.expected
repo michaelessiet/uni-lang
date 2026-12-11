@@ -1,0 +1,7 @@
+error[E0302]: `Opt<str>` would store the view type `str` in a field
+  --> compiler/tests/errors/generic_enum_view.uni:9:15
+   |
+ 4 |     Yes(v: T)
+   |         - this field
+ 9 |     const o = Opt.Yes(xs[0][0..1])
+   |               ^^^^^^^^^^^^^^^^^^^^ a view cannot be stored

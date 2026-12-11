@@ -32,7 +32,7 @@ fn describe<T>(w: Wrap<T>): str {
 
 fn main() {
     print(attempt(1, true))
-    print(attempt("x", false))
+    print(attempt("x".copy(), false))
     print(describe(attempt(2.5, false)))
     print(describe(nothing<i64>()))
     print(attempt(3, false).retry(4))

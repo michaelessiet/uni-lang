@@ -1,0 +1,21 @@
+error[E0304]: cannot return a view of a temporary value
+   --> compiler/tests/errors/return_view_of_temporary.uni:12:12
+    |
+ 12 |     return text(a)[0..1]
+    |            ^^^^^^^^^^^^^ this value is freed when `slice_of_temporary` returns
+    |            ------- the temporary value
+
+error[E0304]: cannot return a view of a temporary value
+   --> compiler/tests/errors/return_view_of_temporary.uni:16:12
+    |
+ 16 |     return id(text(a))
+    |            ^^^^^^^^^^^ this value is freed when `call_on_temporary` returns
+    |               ------- the temporary value
+
+error[E0304]: cannot return a view of `t`, which is freed when `repointed` returns
+   --> compiler/tests/errors/return_view_of_temporary.uni:23:12
+    |
+ 21 |     const t = text("local")
+    |           - owned by this function
+ 23 |     return v
+    |            ^ this refers to a local value

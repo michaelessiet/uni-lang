@@ -779,7 +779,7 @@ fn stmt_locks(s: &Stmt) -> bool {
     found
 }
 
-fn produces_new(p: &Program, e: &ir::Expr) -> bool {
+pub(crate) fn produces_new(p: &Program, e: &ir::Expr) -> bool {
     match &e.kind {
         K::Coerce(Coerce::SharedDeref, _) | K::Builtin(Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => false,
         K::Call(f, _, _, _) if p.fns[*f].ret_ref => false,

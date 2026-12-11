@@ -94,6 +94,47 @@ enum Why {
     /// The owner was used directly; by the declaration of this other mutable view, if any.
     Use(Option<LocalId>),
     Await,
+    /// The owner was freed: a local at the end of its scope, a temporary value at the end of
+    /// its statement (or block, for a `const` or `var`).
+    Freed(Life),
+}
+
+/// Where an owner's life ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Life {
+    /// The end of the block it is declared in.
+    Block,
+    /// The end of the statement it is made in.
+    Statement,
+    /// The end of the step of an iterator chain it is made in.
+    Element,
+}
+
+/// Borrows of temporary values (a call's result, a literal) have roots from here on: the
+/// temporary's number is added to it.
+const TEMP0: usize = usize::MAX / 2;
+
+/// What a value may point at, or own: the bytes of text (`str` into a `String`), or the
+/// elements of a sequence (a slice into a list or an array).
+const BYTES: u8 = 1;
+const ELEMS: u8 = 2;
+const ALL: u8 = BYTES | ELEMS;
+
+/// What ends when a scope ends, in the order it began: a local or a temporary is freed,
+/// a deferred expression runs.
+#[derive(Clone)]
+enum Exit {
+    Defer(Vec<LocalId>, Span, ir::Expr),
+    Free(usize),
+}
+
+/// A block, or a statement with the temporaries it makes.
+struct Scope {
+    exits: Vec<Exit>,
+    life: Life,
+    /// The temporaries made in it are freed when it ends. The scope of a binding, as of a
+    /// `match` arm, leaves them to the statement around it.
+    temps: bool,
 }
 
 /// A value for each local of a function, held in chunks that copies of a state share until one
@@ -198,6 +239,9 @@ struct Shared {
     changes: HashMap<FnId, Vec<usize>>,
     /// For each closure, pairs of its capture locals: the first is a view into the second.
     aliases: HashMap<FnId, Vec<(LocalId, LocalId)>>,
+    /// For each closure, the captures (by position) of view variables that it points
+    /// somewhere else.
+    repoints: HashMap<FnId, Vec<usize>>,
     queue: Vec<FnId>,
     queued: HashSet<FnId>,
 }
@@ -232,11 +276,23 @@ struct Mc<'a> {
     binding: Option<LocalId>,
     /// For each local, whether it is a mutable view into a `shared mut` object.
     into_shared: Vec<bool>,
-    /// For each block being checked, innermost last: the views its `defer`s use, which must
-    /// still be good when the block exits.
-    defers: Vec<Vec<(Vec<LocalId>, Span, ir::Expr)>>,
-    /// For each loop being checked: how many blocks were open when it started.
+    /// The blocks and statements being checked, innermost last: the locals and temporaries
+    /// freed when each ends, and the deferred expressions it runs then, whose views must
+    /// still be good.
+    scopes: Vec<Scope>,
+    /// For each loop being checked: how many scopes were open when it started.
     loop_defers: Vec<usize>,
+    /// The temporary values met so far, by the expression that makes them: each one's place
+    /// and type. A temporary's borrows have root `TEMP0` plus its number.
+    temps: std::cell::RefCell<(Vec<(Span, Ty)>, HashMap<(usize, bool), usize>)>,
+    /// The locals and temporaries whose scope has ended, with where it ended; a declaration
+    /// (or a temporary made again, in a loop) takes it out.
+    freed: HashMap<usize, Life>,
+    /// The captures of this closure that it points somewhere else.
+    repointed: Vec<usize>,
+    /// What freed values a value was found to point into, so that the views made from that
+    /// value are not reported again.
+    reported_freed: Vec<usize>,
     /// The uses being checked are those of deferred expressions, as the block exits.
     exiting: bool,
     /// The function's mutable views.
@@ -247,8 +303,9 @@ struct Mc<'a> {
     pointers: Vec<LocalId>,
 }
 
-/// Checks one function; returns what it reports and the captures it may change.
-fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: bool) -> (Vec<Diagnostic>, Vec<usize>) {
+/// Checks one function; returns what it reports, the captures it may change and the view
+/// captures it points somewhere else.
+fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: bool) -> (Vec<Diagnostic>, Vec<usize>, Vec<usize>) {
     let f = &p.fns[fid];
     let n = f.locals.len();
     let mut st = State { moved: Locals::new(n, vec![]), borrows: Locals::new(n, vec![]), via: Locals::new(n, vec![]), stale: Locals::new(n, None), loops: vec![], dead: false };
@@ -276,14 +333,18 @@ fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: boo
         diags: vec![],
         binding: None,
         into_shared: vec![false; n],
-        defers: vec![],
+        scopes: vec![],
         loop_defers: vec![],
+        temps: Default::default(),
+        freed: HashMap::new(),
+        repointed: vec![],
+        reported_freed: vec![],
         exiting: false,
         exclusives: (0..n).filter(|&i| f.locals[i].by_ref && f.locals[i].mutable && matches!(f.locals[i].kind, LocalKind::View | LocalKind::Owning)).collect(),
         pointers,
     };
     mc.block(&f.body, &mut st);
-    (mc.diags, mc.changed_captures)
+    (mc.diags, mc.changed_captures, mc.repointed)
 }
 
 pub fn check(p: &Program, src: &Source) -> Vec<Diagnostic> {
@@ -444,38 +505,60 @@ fn path_of(e: &ir::Expr) -> Option<(LocalId, Path)> {
 
 impl<'a> Mc<'a> {
     fn block(&mut self, b: &ir::Block, st: &mut State) {
-        self.defers.push(vec![]);
+        self.open(Life::Block);
         for s in &b.stmts {
             self.stmt(s, st);
         }
-        let mine = self.defers.pop().unwrap_or_default();
-        self.run_defers(&mine, st);
-        // What the deferred expressions move is moved now, as the block ends.
-        if !st.dead {
-            self.deferred_moves(&mine, st);
-        }
+        self.close(st);
     }
 
-    /// The block exits: its deferred expressions use their views now.
-    fn run_defers(&mut self, list: &[(Vec<LocalId>, Span, ir::Expr)], st: &State) {
-        let was = std::mem::replace(&mut self.exiting, true);
-        for (ids, at, _) in list.iter().rev() {
-            for id in ids {
-                self.use_view(*id, *at, st);
+    fn open(&mut self, life: Life) {
+        self.scopes.push(Scope { exits: vec![], life, temps: true });
+    }
+
+    /// The scope of bindings, such as those of a `match` arm, which frees them when it ends.
+    fn open_bindings(&mut self) {
+        self.scopes.push(Scope { exits: vec![], life: Life::Block, temps: false });
+    }
+
+    /// The innermost scope ends: what it holds is freed and its deferred expressions run, the
+    /// last first.
+    fn close(&mut self, st: &mut State) {
+        let scope = self.scopes.pop().expect("a scope is open");
+        self.exit(&scope.exits, scope.life, st, false);
+    }
+
+    /// A scope ends, in the state `st`. With `early`, by `return`, `?`, `break` or `continue`,
+    /// while the code after it still sees it open.
+    fn exit(&mut self, exits: &[Exit], life: Life, st: &mut State, early: bool) {
+        for x in exits.iter().rev() {
+            match x {
+                Exit::Free(root) => self.free(*root, life, st, early),
+                Exit::Defer(ids, at, e) => {
+                    // The deferred expression uses its views now.
+                    let was = std::mem::replace(&mut self.exiting, true);
+                    for id in ids {
+                        self.use_view(*id, *at, st);
+                    }
+                    self.exiting = was;
+                    // What it moves is moved now, as the block ends.
+                    if !st.dead {
+                        self.deferred(e, st);
+                    }
+                }
             }
         }
-        self.exiting = was;
     }
 
-    /// The deferred expressions run as their block ends: they may not use what was moved since
-    /// they were written, and what they move is moved from then on. Each problem is reported
-    /// once, however many ways out of the block there are.
-    fn deferred_moves(&mut self, list: &[(Vec<LocalId>, Span, ir::Expr)], st: &mut State) {
+    /// A deferred expression runs as its block ends: it may not use what was moved since it
+    /// was written, and what it moves is moved from then on. Each problem is reported once,
+    /// however many ways out of the block there are.
+    fn deferred(&mut self, e: &ir::Expr, st: &mut State) {
         let (was_defer, was_exiting) = (std::mem::replace(&mut self.in_defer, true), std::mem::replace(&mut self.exiting, true));
         let before = self.diags.len();
-        for (_, _, e) in list.iter().rev() {
-            self.expr(e, st);
-        }
+        self.open(Life::Statement);
+        self.expr(e, st);
+        self.close(st);
         let mut fresh = self.diags.split_off(before);
         fresh.retain(|d| !self.diags.iter().any(|o| o.code == d.code && o.span == d.span));
         self.diags.extend(fresh);
@@ -483,14 +566,320 @@ impl<'a> Mc<'a> {
         self.exiting = was_exiting;
     }
 
-    /// Leaving the blocks from `from` outwards, by `return`, `?`, `break` or `continue`.
-    fn exit_blocks(&mut self, from: usize, st: &State) {
-        let open: Vec<_> = self.defers[from.min(self.defers.len())..].iter().rev().cloned().collect();
-        let mut after = st.clone();
-        for list in open {
-            self.run_defers(&list, &after);
-            if !after.dead {
-                self.deferred_moves(&list, &mut after);
+    /// Leaving the scopes from `from` outwards, by `return`, `?`, `break` or `continue`, in
+    /// the state `st` that leaves.
+    fn exit_scopes(&mut self, from: usize, st: &mut State) {
+        let open: Vec<(Vec<Exit>, Life)> = self.scopes[from.min(self.scopes.len())..].iter().rev().map(|s| (s.exits.clone(), s.life)).collect();
+        for (exits, life) in open {
+            self.exit(&exits, life, st, true);
+        }
+    }
+
+    /// A local or a temporary that holds data is freed: the views into that data end. Unless
+    /// `early`, its scope has ended, and a value made from it afterwards points at nothing.
+    fn free(&mut self, root: usize, life: Life, st: &mut State, early: bool) {
+        if !early {
+            self.freed.insert(root, life);
+        }
+        if st.dead {
+            return;
+        }
+        let owned = self.storage_of(root);
+        if owned == 0 {
+            return;
+        }
+        for k in 0..self.pointers.len() {
+            let v = self.pointers[k];
+            if v == root || st.stale[v].is_some() || !st.borrows[v].iter().any(|b| b.root == root) || self.held(v) & owned == 0 {
+                continue;
+            }
+            st.stale[v] = Some(Stale { at: self.owner_span(root), owner: root, moved: false, why: Why::Freed(life) });
+        }
+    }
+
+    /// A local is declared here: it is freed when the innermost scope ends, if it holds data.
+    fn declared(&mut self, id: LocalId) {
+        self.freed.remove(&id);
+        let l = &self.f.locals[id];
+        if l.kind == LocalKind::Owning && !l.by_ref && self.storage(&l.ty, &mut vec![]) != 0 {
+            if let Some(s) = self.scopes.last_mut() {
+                s.exits.push(Exit::Free(id));
+            }
+        }
+    }
+
+    /// `e` makes a new value that nothing owns yet: it is freed when the innermost scope ends,
+    /// unless it is moved somewhere first, and a view into it ends then.
+    fn note_temp(&mut self, e: &ir::Expr, views: bool) {
+        let root = self.temp_root(e, views);
+        self.freed.remove(&root);
+        if let Some(s) = self.scopes.iter_mut().rev().find(|s| s.temps) {
+            if !s.exits.iter().any(|x| matches!(x, Exit::Free(r) if *r == root)) {
+                s.exits.push(Exit::Free(root));
+            }
+        }
+    }
+
+    /// The root of borrows of the temporary value `e`, or with `views`, of the array of views
+    /// made for it (`Coerce::Views`).
+    fn temp_root(&self, e: &ir::Expr, views: bool) -> usize {
+        let mut t = self.temps.borrow_mut();
+        // Expressions made by the checker may share a place in the source, so each is told
+        // apart by where it is.
+        let key = (e as *const ir::Expr as usize, views);
+        if let Some(&i) = t.1.get(&key) {
+            return TEMP0 + i;
+        }
+        let i = t.0.len();
+        // The array of views owns its elements, the views, and nothing they point at.
+        let ty = if views { Ty::List(Box::new(Ty::Void)) } else { e.ty.clone() };
+        t.0.push((e.span, ty));
+        t.1.insert(key, i);
+        TEMP0 + i
+    }
+
+    fn temp_borrow(&self, e: &ir::Expr, views: bool) -> Borrow {
+        Borrow { root: self.temp_root(e, views), path: vec![], deep: false }
+    }
+
+    /// Where a local is declared, or a temporary is made.
+    fn owner_span(&self, root: usize) -> Span {
+        if root >= TEMP0 {
+            return self.temps.borrow().0[root - TEMP0].0;
+        }
+        self.f.locals[root].decl
+    }
+
+    /// Whether the function frees what `root` owns as it returns: a temporary, a local
+    /// that owns its value or an `own` parameter.
+    fn dies_on_return(&self, root: usize) -> bool {
+        if root >= TEMP0 {
+            return true;
+        }
+        let l = &self.f.locals[root];
+        matches!(l.kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own)) && !l.by_ref
+    }
+
+    /// Whether `id` belongs to the caller, so that what is stored in it outlives this
+    /// function: a `mut` parameter, or a variable of the enclosing function that this
+    /// borrowed closure uses.
+    fn outlives_call(&self, id: LocalId) -> bool {
+        matches!(self.f.locals[id].kind, LocalKind::Param(ParamMode::Mut) | LocalKind::Capture(true))
+    }
+
+    /// Whether the value of `t` owns heap data or a handle, so that a value of it used where a
+    /// view is expected is a view of it.
+    fn owns(&self, t: &Ty, seen: &mut Vec<usize>) -> bool {
+        match t {
+            Ty::String | Ty::List(_) | Ty::Boxed(_) | Ty::Error | Ty::Fn(..) | Ty::Shared(..) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) | Ty::Map(..) | Ty::Set(_) | Ty::CString | Ty::Param(_) | Ty::Any(_) => true,
+            Ty::Option(e) | Ty::Array(e, _) => self.owns(e, seen),
+            Ty::Result(a, b) => self.owns(a, seen) || self.owns(b, seen),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.owns(t, seen)),
+            Ty::Struct(id) => {
+                if seen.contains(id) {
+                    return false;
+                }
+                seen.push(*id);
+                let s = &self.p.structs[*id];
+                s.has_drop() || s.fields.iter().any(|f| self.owns(&f.ty, seen))
+            }
+            Ty::Enum(id) => {
+                if seen.contains(&(usize::MAX - id)) {
+                    return false;
+                }
+                seen.push(usize::MAX - id);
+                let e = &self.p.enums[*id];
+                e.has_drop() || e.variants.iter().any(|v| v.fields.iter().any(|f| self.owns(&f.ty, seen)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `e` makes a new owned value: a temporary until it is moved somewhere.
+    fn fresh(&self, e: &ir::Expr) -> bool {
+        !matches!(e.kind, K::Move(_) | K::Closure(_)) && self.owns(&e.ty, &mut vec![]) && crate::codegen::produces_new(self.p, e)
+    }
+
+    /// What a value of `t` owns (`BYTES`, `ELEMS`): what a view into it may point at.
+    fn storage(&self, t: &Ty, seen: &mut Vec<usize>) -> u8 {
+        match t {
+            Ty::String | Ty::CString | Ty::Error => BYTES,
+            Ty::List(e) | Ty::Array(e, _) | Ty::Set(e) => ELEMS | self.storage(e, seen),
+            Ty::Map(k, v) => ELEMS | self.storage(k, seen) | self.storage(v, seen),
+            Ty::Boxed(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Mutex(e) | Ty::RwLock(e) | Ty::Channel(e) | Ty::Atomic(e) | Ty::Task(e) | Ty::Option(e) => self.storage(e, seen),
+            Ty::Result(a, b) => self.storage(a, seen) | self.storage(b, seen),
+            Ty::Tuple(ts) => ts.iter().fold(0, |k, t| k | self.storage(t, seen)),
+            Ty::Struct(_) | Ty::Enum(_) => self.fields_kinds(t, seen, true),
+            Ty::Param(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) => ALL,
+            _ => 0,
+        }
+    }
+
+    /// What the views in a value of `t` may point at (`BYTES`, `ELEMS`).
+    fn pointees(&self, t: &Ty, seen: &mut Vec<usize>) -> u8 {
+        match t {
+            Ty::Str => BYTES,
+            Ty::Slice(e) => ELEMS | self.pointees(e, seen),
+            Ty::List(e) | Ty::Array(e, _) | Ty::Set(e) | Ty::Boxed(e) | Ty::Shared(e, _) | Ty::Weak(e, _) | Ty::Mutex(e) | Ty::RwLock(e) | Ty::Channel(e) | Ty::Atomic(e) | Ty::Task(e) | Ty::Option(e) => self.pointees(e, seen),
+            Ty::Map(a, b) | Ty::Result(a, b) => self.pointees(a, seen) | self.pointees(b, seen),
+            Ty::Tuple(ts) => ts.iter().fold(0, |k, t| k | self.pointees(t, seen)),
+            Ty::Struct(_) | Ty::Enum(_) => self.fields_kinds(t, seen, false),
+            // A `fn` value kept in a variable or a field is an owned closure, and a value
+            // boxed as `any I` is of a type with no views.
+            Ty::Param(_) | Ty::Iter(_) => ALL,
+            _ => 0,
+        }
+    }
+
+    fn fields_kinds(&self, t: &Ty, seen: &mut Vec<usize>, storage: bool) -> u8 {
+        let (key, fields): (usize, Vec<&Ty>) = match t {
+            Ty::Struct(id) => (*id, self.p.structs[*id].fields.iter().map(|f| &f.ty).collect()),
+            Ty::Enum(id) => (usize::MAX - id, self.p.enums[*id].variants.iter().flat_map(|v| v.fields.iter().map(|f| &f.ty)).collect()),
+            _ => return 0,
+        };
+        if seen.contains(&key) {
+            return 0;
+        }
+        seen.push(key);
+        fields.into_iter().fold(0, |k, f| k | if storage { self.storage(f, seen) } else { self.pointees(f, seen) })
+    }
+
+    /// What `root` owns: what a view into it may point at.
+    fn storage_of(&self, root: usize) -> u8 {
+        if root >= TEMP0 {
+            let ty = self.temps.borrow().0[root - TEMP0].1.clone();
+            return self.storage(&ty, &mut vec![]);
+        }
+        self.storage(&self.f.locals[root].ty, &mut vec![])
+    }
+
+    /// What the local `v` may point at. A view of an owned value (`const first = names[0]`)
+    /// may point at anything inside it.
+    fn held(&self, v: LocalId) -> u8 {
+        let l = &self.f.locals[v];
+        if l.kind == LocalKind::View || (l.by_ref && !matches!(l.kind, LocalKind::Param(_))) {
+            return ALL;
+        }
+        self.pointees(&l.ty, &mut vec![])
+    }
+
+    /// What the value of `e` may point at.
+    fn value_held(&self, e: &ir::Expr) -> u8 {
+        if self.owns(&e.ty, &mut vec![]) && !self.fresh(e) && !matches!(e.kind, K::Move(_)) {
+            return ALL;
+        }
+        self.pointees(&e.ty, &mut vec![])
+    }
+
+    /// Where the life of what `life` frees ends, for a message.
+    fn life_end(life: Life) -> &'static str {
+        match life {
+            Life::Block => "at the end of its block",
+            Life::Statement => "at the end of its statement",
+            Life::Element => "before the iterator chain moves on to the next element",
+        }
+    }
+
+    /// A block, `match` or iterator chain gives its value: it may not point into what was
+    /// freed as it ended (E0318). `end` says when that was.
+    fn check_freed_value(&mut self, e: &ir::Expr, at: Span, end: &str, st: &State) {
+        if st.dead || !self.holds_pointer(&e.ty, &mut vec![]) || self.freed.is_empty() {
+            return;
+        }
+        let held = self.value_held(e);
+        let r = self.refs_of(&[e], st, false);
+        let Some(root) = r.borrows.iter().map(|b| b.root).find(|root| self.freed.contains_key(root) && self.storage_of(*root) & held != 0) else { return };
+        let d = if self.temporary(root) {
+            Diagnostic::new("E0318", format!("this value points into a temporary value, which is freed {}", end), at, "a view into it, used after it is freed")
+                .related(self.owner_span(root), "the temporary value")
+        } else {
+            let owner = self.name(root);
+            Diagnostic::new("E0318", format!("this value points into `{}`, which is freed {}", owner, end), at, format!("a view into `{}`, used after `{}` is freed", owner, owner))
+                .related(self.owner_span(root), format!("`{}` is declared here", owner))
+        };
+        self.diags.push(d);
+        self.reported_freed.push(root);
+    }
+
+    /// `return value`: the function frees its locals and temporaries as it returns, so the
+    /// value may not point into them (E0304).
+    fn returned(&mut self, e: &ir::Expr, st: &State) {
+        if st.dead || !self.holds_pointer(&e.ty, &mut vec![]) {
+            return;
+        }
+        let held = if self.f.ret_ref { ALL } else { self.value_held(e) };
+        let r = self.refs_of(&[e], st, false);
+        let Some(root) = r.borrows.iter().map(|b| b.root).find(|r| self.dies_on_return(*r) && self.storage_of(*r) & held != 0) else { return };
+        let fname = self.fn_label();
+        let d = if self.temporary(root) {
+            Diagnostic::new("E0304", "cannot return a view of a temporary value", e.span, format!("this value is freed when {} returns", fname)).related(self.owner_span(root), "the temporary value")
+        } else {
+            let l = &self.f.locals[root];
+            Diagnostic::new("E0304", format!("cannot return a view of `{}`, which is freed when {} returns", l.name, fname), e.span, "this refers to a local value").related(l.decl, "owned by this function")
+        };
+        self.diags.push(d);
+    }
+
+    /// The function, as a message names it.
+    fn fn_label(&self) -> String {
+        if self.f.closure.is_some() {
+            "the closure".to_string()
+        } else {
+            format!("`{}`", self.f.name)
+        }
+    }
+
+    /// A value goes into `target`, which belongs to the caller: it may not point into what
+    /// this function frees as it returns (E0318).
+    fn escapes(&mut self, target: LocalId, r: &Refs, value: Span, st: &State) {
+        if st.dead || !self.outlives_call(target) {
+            return;
+        }
+        let held = self.held(target);
+        let Some(root) = r.borrows.iter().map(|b| b.root).find(|r| self.dies_on_return(*r) && self.storage_of(*r) & held != 0) else { return };
+        let (tname, fname) = (self.name(target), self.fn_label());
+        let whose = if self.f.closure.is_some() { "the enclosing function" } else { "the caller" };
+        let d = if self.temporary(root) {
+            Diagnostic::new("E0318", format!("`{}` would point into a value that is freed at the end of this statement", tname), value, "this value is new, and nothing keeps it")
+        } else {
+            let oname = self.name(root);
+            Diagnostic::new("E0318", format!("`{}` would point into `{}`, which is freed when {} returns", tname, oname, fname), value, format!("this points into `{}`", oname))
+                .related(self.owner_span(root), format!("`{}` belongs to {}", oname, fname))
+        };
+        self.diags.push(d.related(self.f.locals[target].decl, format!("`{}` belongs to {}, and outlives the call", tname, whose)));
+    }
+
+    /// A value goes into data that outlives the statement: `vs.push(v)`, `vs[i] = v`,
+    /// `t.0 = v`, or a `mut` argument. The data now points where the value points.
+    fn store_into(&mut self, place: &ir::Expr, r: &Refs, value: Span, st: &mut State) {
+        if st.dead || r.borrows.is_empty() {
+            return;
+        }
+        let Some(p) = place_of(place) else { return };
+        let targets: Vec<LocalId> = if self.f.locals[p.root].kind == LocalKind::View || self.exclusive(p.root) {
+            st.borrows[p.root].iter().map(|b| b.root).filter(|r| *r < TEMP0).collect()
+        } else {
+            vec![p.root]
+        };
+        for t in targets {
+            self.escapes(t, r, value, st);
+            if self.pointers.binary_search(&t).is_err() {
+                continue;
+            }
+            let held = self.held(t);
+            let mut cur = st.borrows[t].clone();
+            let mut gone = None;
+            for b in &r.borrows {
+                if b.root != t && self.storage_of(b.root) & held != 0 && !cur.contains(b) {
+                    if let Some(life) = self.freed.get(&b.root) {
+                        gone = Some((b.root, *life));
+                    }
+                    cur.push(b.clone());
+                }
+            }
+            st.borrows.set(t, cur);
+            if let (Some((root, life)), None) = (gone, &st.stale[t]) {
+                st.stale[t] = Some(Stale { at: self.owner_span(root), owner: root, moved: false, why: Why::Freed(life) });
             }
         }
     }
@@ -641,6 +1030,10 @@ impl<'a> Mc<'a> {
         if !force && !self.holds_pointer(&e.ty, &mut vec![]) {
             return;
         }
+        // An array of views made for a call, freed when its statement ends.
+        if let K::Coerce(Coerce::Views, _) = e.kind {
+            out.borrows.push(self.temp_borrow(e, true));
+        }
         if let Some(p) = place_of(e) {
             if self.f.locals[p.root].kind == LocalKind::View {
                 out.borrows.extend(st.borrows[p.root].iter().cloned());
@@ -665,6 +1058,9 @@ impl<'a> Mc<'a> {
         let args_of = |args: &[ir::Arg], out: &mut Refs| {
             for a in args {
                 if a.mode != ParamMode::Own {
+                    self.refs_into(&a.expr, st, out);
+                } else if is_view_type(&a.expr.ty) {
+                    // A view given to generic code as an owned value, as `T` with `T = str`.
                     self.refs(&a.expr, st, false, out);
                 }
             }
@@ -678,8 +1074,10 @@ impl<'a> Mc<'a> {
                 }
                 None => self.refs(b, st, false, out),
             },
+            // A value wrapped in another takes along what it points into.
+            K::Coerce(Coerce::Some | Coerce::Ok | Coerce::Err | Coerce::ToAny(_) | Coerce::FnModes(_), b) => self.refs(b, st, false, out),
             K::Coerce(_, b) | K::Try(b, _) | K::Unwrap(b) | K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => {
-                self.refs(b, st, false, out)
+                self.refs_into(b, st, out)
             }
             K::Coalesce(a, b, _) | K::If(_, a, b) => {
                 self.refs(a, st, false, out);
@@ -711,19 +1109,22 @@ impl<'a> Mc<'a> {
                     };
                     for (i, a) in args.iter().enumerate() {
                         if modes.get(i) != ParamMode::Own {
-                            self.refs(a, st, false, out);
+                            self.refs_into(a, st, out);
                         }
                     }
                 }
             }
             K::Builtin(b, args) => {
                 if matches!(b, Builtin::MapGet | Builtin::MapSlot | Builtin::StrTrim | Builtin::ListFirst | Builtin::ListLast) {
-                    self.refs(&args[0].expr, st, false, out);
+                    self.refs_into(&args[0].expr, st, out);
                 } else if is_view_type(&e.ty) {
                     args_of(args, out);
                 }
             }
             K::Iter(l) => {
+                if self.fresh(&l.seq) {
+                    out.borrows.push(self.temp_borrow(&l.seq, false));
+                }
                 self.refs(&l.seq, st, true, out);
                 for stage in &l.stages {
                     if let (ir::StageKind::Map, Some(b)) = (stage.kind, &stage.body) {
@@ -744,6 +1145,15 @@ impl<'a> Mc<'a> {
             }
             _ => {}
         }
+    }
+
+    /// What a view into the value of `b` points into: `b` itself when nothing owns it yet,
+    /// and what `b` points into.
+    fn refs_into(&self, b: &ir::Expr, st: &State, out: &mut Refs) {
+        if self.fresh(b) {
+            out.borrows.push(self.temp_borrow(b, false));
+        }
+        self.refs(b, st, false, out);
     }
 
     fn refs_of(&self, from: &[&ir::Expr], st: &State, force: bool) -> Refs {
@@ -782,11 +1192,25 @@ impl<'a> Mc<'a> {
         let l = &self.f.locals[local];
         let points = l.by_ref || ((l.kind == LocalKind::View || is_view_type(&l.ty)) && self.holds_pointer(&l.ty, &mut vec![]));
         let mut r = if points { self.refs_of(from, st, true) } else { Refs::default() };
+        // A view of a value that nothing owns, such as the element of a list being made for
+        // the loop, or a binding into a `match` on a call, points into that temporary.
+        if points && (l.by_ref || l.kind == LocalKind::View || element) {
+            for e in from {
+                if self.fresh(e) {
+                    r.borrows.push(self.temp_borrow(e, false));
+                }
+            }
+        }
         for b in r.borrows.iter_mut().chain(r.via.iter_mut()) {
             if !b.deep {
                 b.path.extend_from_slice(path);
                 b.deep = element;
             }
+        }
+        // A value made from something already freed points at nothing.
+        let held = self.held(local);
+        if let Some((root, life)) = r.borrows.iter().find_map(|b| self.freed.get(&b.root).map(|l| (b.root, *l))).filter(|(root, _)| *root != local && !self.reported_freed.contains(root) && self.storage_of(*root) & held != 0) {
+            st.stale[local] = Some(Stale { at: self.owner_span(root), owner: root, moved: false, why: Why::Freed(life) });
         }
         st.borrows.set(local, r.borrows);
         st.via.set(local, r.via);
@@ -796,7 +1220,16 @@ impl<'a> Mc<'a> {
     }
 
     fn name(&self, id: LocalId) -> String {
-        self.f.locals[id].name.clone()
+        match self.f.locals.get(id) {
+            Some(l) => l.name.clone(),
+            None => "a temporary value".to_string(),
+        }
+    }
+
+    /// Whether `root` is a value with no name of its own: a temporary, or a hidden local
+    /// that holds one, such as the value a `match` on a call looks at.
+    fn temporary(&self, root: usize) -> bool {
+        root >= TEMP0 || self.f.locals[root].name == "_"
     }
 
     /// A view is read, or written through: its owner must not have changed since it was made.
@@ -806,6 +1239,11 @@ impl<'a> Mc<'a> {
         }
         let Some(s) = &st.stale[id] else { return };
         self.reported_stale[id] = true;
+        if let Why::Freed(life) = s.why {
+            let s = s.clone();
+            self.freed_view_used(id, &s, life, span);
+            return;
+        }
         if self.exclusive(id) {
             let s = s.clone();
             // The other view of the pair is not reported again.
@@ -832,6 +1270,27 @@ impl<'a> Mc<'a> {
             }
         }
         self.diags.push(d);
+    }
+
+    /// A view is used after what it points into was freed (E0318).
+    fn freed_view_used(&mut self, id: LocalId, s: &Stale, life: Life, span: Span) {
+        let view = self.name(id);
+        let decl = self.f.locals[id].decl;
+        let (message, label, note) = if self.temporary(s.owner) {
+            (
+                format!("`{}` is used after the value it points into was freed", view),
+                if self.exiting { "deferred to the end of the block, after that value was freed".to_string() } else { format!("`{}` points into that value", view) },
+                format!("this value is freed {}", Self::life_end(life)),
+            )
+        } else {
+            let owner = self.name(s.owner);
+            (
+                format!("`{}` is used after `{}` was freed", view, owner),
+                if self.exiting { format!("deferred to the end of the block, after `{}` was freed", owner) } else { format!("`{}` points into `{}`", view, owner) },
+                format!("`{}` is freed {}", owner, Self::life_end(life)),
+            )
+        };
+        self.diags.push(Diagnostic::new("E0318", message, span, label).related(s.at, note).related(decl, format!("`{}` is a view, not a copy", view)));
     }
 
     /// A mutable view is used after its owner was used directly (E0212), or after an
@@ -1020,6 +1479,25 @@ impl<'a> Mc<'a> {
                 }
             }
         }
+        // A `mut` argument that holds views may be given what the other arguments point into,
+        // as `vs.push(s)` or `add(mut vs, s)` do: from now on it points there too.
+        for (i, a) in args.iter().enumerate() {
+            if a.mode != ParamMode::Mut || !is_view_type(&a.expr.ty) {
+                continue;
+            }
+            for (j, b) in args.iter().enumerate() {
+                // A closure passed to the call is not kept: only an owned one could be.
+                if i == j || matches!(b.expr.kind, K::Closure(_)) || matches!(b.expr.ty, Ty::Fn(..)) {
+                    continue;
+                }
+                let mut r = Refs::default();
+                match b.mode {
+                    ParamMode::Own => self.refs(&b.expr, st, false, &mut r),
+                    _ => self.refs_into(&b.expr, st, &mut r),
+                }
+                self.store_into(&a.expr, &r, b.expr.span, st);
+            }
+        }
         for a in args {
             if a.mode == ParamMode::Mut {
                 self.changed(&a.expr, span, false, st);
@@ -1105,7 +1583,7 @@ impl<'a> Mc<'a> {
         if let Some(s) = seq {
             self.seqs.push(s);
         }
-        self.loop_defers.push(self.defers.len());
+        self.loop_defers.push(self.scopes.len());
         for _ in 0..4 {
             let mut s = head.clone();
             if has_seq {
@@ -1165,6 +1643,16 @@ impl<'a> Mc<'a> {
                 if l.kind != LocalKind::View && !matches!(l.ty, Ty::Str | Ty::Slice(_)) {
                     self.changed(place, span, false, st);
                 }
+                // A variable of the enclosing function that this closure points elsewhere.
+                if let Some(k) = self.f.closure.as_ref().and_then(|caps| caps.iter().position(|(c, by_ref)| *c == id && *by_ref)) {
+                    if !self.repointed.contains(&k) {
+                        self.repointed.push(k);
+                    }
+                }
+                if self.outlives_call(id) {
+                    let r = self.refs_of(&[value], st, false);
+                    self.escapes(id, &r, value.span, st);
+                }
                 let moved = st.moved[id].clone();
                 self.bind(id, &[value], st);
                 st.moved[id] = moved;
@@ -1176,6 +1664,15 @@ impl<'a> Mc<'a> {
                 self.use_view(p.root, place.span, st);
             }
         }
+        // The data the place is in now points where the value points, and a map where its
+        // key points. An owned value is moved or copied in, and points at nothing else.
+        let mut r = if is_view_type(&place.ty) { self.refs_of(&[value], st, false) } else { Refs::default() };
+        if let K::Index(b, k) = &place.kind {
+            if matches!(&b.ty, Ty::Map(key, _) if is_view_type(key)) {
+                self.refs(k, st, false, &mut r);
+            }
+        }
+        self.store_into(place, &r, value.span, st);
         match &place.kind {
             // `map[key] = value` may add an entry, which changes the map itself.
             K::Index(b, _) if matches!(b.ty, Ty::Map(..)) => self.changed(b, span, false, st),
@@ -1184,12 +1681,26 @@ impl<'a> Mc<'a> {
     }
 
     fn stmt(&mut self, s: &ir::Stmt, st: &mut State) {
+        // A `const` or `var` keeps the temporaries of its value until its block ends, with the
+        // value; a block or a deferred expression has scopes of its own. Any other statement
+        // frees its temporaries when it ends.
+        if matches!(s, ir::Stmt::Let { .. } | ir::Stmt::LetTuple { .. } | ir::Stmt::Block(_) | ir::Stmt::Defer(_) | ir::Stmt::Break | ir::Stmt::Continue) {
+            self.stmt_inner(s, st);
+            return;
+        }
+        self.open(Life::Statement);
+        self.stmt_inner(s, st);
+        self.close(st);
+    }
+
+    fn stmt_inner(&mut self, s: &ir::Stmt, st: &mut State) {
         match s {
             ir::Stmt::Let { local, init } => {
                 let me = if self.exclusive(*local) { Some(*local) } else { None };
                 let was = std::mem::replace(&mut self.binding, me);
                 self.consumed(init, st, Some(*local), None);
                 self.binding = was;
+                self.declared(*local);
                 self.bind(*local, &[init], st);
                 if matches!(init.kind, K::Local(_) | K::Field(..) | K::TupleField(..) | K::Index(..) | K::SliceRange(..) | K::Unwrap(_)) {
                     self.init[*local] = Some(init.span);
@@ -1199,6 +1710,7 @@ impl<'a> Mc<'a> {
                 self.consumed(init, st, None, None);
                 for (k, l) in locals.iter().enumerate() {
                     if let Some(l) = l {
+                        self.declared(*l);
                         self.bind_part(*l, &[init], &[0x1_0000 | k as u32], false, st);
                     }
                 }
@@ -1236,10 +1748,14 @@ impl<'a> Mc<'a> {
                     }
                 }
                 let mut a = st.clone();
+                // A binding that takes the value out of a temporary owns it until the block ends.
+                self.open_bindings();
                 if let Some((l, opt)) = binding {
+                    self.declared(l);
                     self.bind_part(l, &[opt], &[0xF_0001], false, &mut a);
                 }
                 self.block(then, &mut a);
+                self.close(&mut a);
                 let mut b = st.clone();
                 if let Some(e) = els {
                     self.block(e, &mut b);
@@ -1247,7 +1763,10 @@ impl<'a> Mc<'a> {
                 *st = merge(&a, &b);
             }
             ir::Stmt::While { cond, body } => self.looped(st, None, |mc, s| {
+                // The condition's temporaries are freed before the body runs.
+                mc.open(Life::Statement);
                 mc.expr(cond, s);
+                mc.close(s);
                 mc.block(body, s);
             }),
             ir::Stmt::ForRange { lo, hi, step, body, .. } => {
@@ -1262,10 +1781,13 @@ impl<'a> Mc<'a> {
                 self.expr(seq, st);
                 let going = self.seq_of(seq, st);
                 self.looped(st, going, |mc, s| {
+                    mc.open_bindings();
                     if let Some(e) = elem {
+                        mc.declared(*e);
                         mc.bind_part(*e, &[seq], &[], true, s);
                     }
-                    mc.block(body, s)
+                    mc.block(body, s);
+                    mc.close(s);
                 });
             }
             ir::Stmt::ForSource { source, seq, body, first, second } => {
@@ -1275,10 +1797,13 @@ impl<'a> Mc<'a> {
                 self.expr(seq, st);
                 let going = self.seq_of(seq, st);
                 self.looped(st, going, |mc, s| {
+                    mc.open_bindings();
                     for l in [first, second].into_iter().flatten() {
+                        mc.declared(*l);
                         mc.bind_part(*l, &[seq], &[], true, s);
                     }
-                    mc.block(body, s)
+                    mc.block(body, s);
+                    mc.close(s);
                 });
             }
             ir::Stmt::Block(b) => self.block(b, st),
@@ -1288,7 +1813,10 @@ impl<'a> Mc<'a> {
             // the state.
             ir::Stmt::Defer(e) => {
                 let was = std::mem::replace(&mut self.in_defer, true);
-                self.expr(e, &mut st.clone());
+                self.open(Life::Statement);
+                let mut copy = st.clone();
+                self.expr(e, &mut copy);
+                self.close(&mut copy);
                 self.in_defer = was;
                 let mut views = vec![];
                 ir::walk_expr(e, &mut |x| {
@@ -1302,28 +1830,37 @@ impl<'a> Mc<'a> {
                     let l = &self.f.locals[*id];
                     l.kind == LocalKind::View || is_view_type(&l.ty) || (l.by_ref && l.mutable && matches!(l.kind, LocalKind::Owning))
                 });
-                if let Some(top) = self.defers.last_mut() {
-                    top.push((views, e.span, e.clone()));
+                if let Some(top) = self.scopes.last_mut() {
+                    top.exits.push(Exit::Defer(views, e.span, e.clone()));
                 }
             }
             ir::Stmt::Match(m) => self.match_(m, st),
             ir::Stmt::Return(e) => {
                 if let Some(e) = e {
                     self.consumed(e, st, None, None);
+                    self.returned(e, st);
                 }
-                self.exit_blocks(0, st);
+                let mut after = st.clone();
+                self.exit_scopes(0, &mut after);
                 st.dead = true;
             }
             ir::Stmt::Await { dest, task, .. } => {
                 self.consumed(task, st, None, None);
                 self.awaited(task.span, st);
                 if let Some(d) = dest {
+                    // Declared in the block around the statement.
+                    let n = self.scopes.len();
+                    if n >= 2 {
+                        let top = self.scopes.pop().unwrap();
+                        self.declared(*d);
+                        self.scopes.push(top);
+                    }
                     self.bind(*d, &[], st);
                 }
             }
             ir::Stmt::Break | ir::Stmt::Continue => {
                 let from = self.loop_defers.last().copied().unwrap_or(0);
-                self.exit_blocks(from, st);
+                self.exit_scopes(from, st);
                 if let (false, Some(j)) = (st.dead, self.jumps.last_mut()) {
                     merge_into(if matches!(s, ir::Stmt::Break) { &mut j.breaks } else { &mut j.continues }, st);
                 }
@@ -1337,13 +1874,21 @@ impl<'a> Mc<'a> {
     /// changed here, and it is checked later knowing which of its captures share data.
     fn borrowed_closure(&mut self, c: &ir::ClosureLit, span: Span, st: &mut State) {
         if !self.shared.changes.contains_key(&c.fid) {
-            let found = analyze(self.p, self.src, c.fid, self.shared, true).1;
+            let (_, found, repoints) = analyze(self.p, self.src, c.fid, self.shared, true);
             self.shared.changes.insert(c.fid, found);
+            self.shared.repoints.insert(c.fid, repoints);
         }
         for k in self.shared.changes[&c.fid].clone() {
             if let Some(x) = c.captures.get(k) {
                 self.changed(x, span, false, st);
             }
+        }
+        // A view variable the closure points elsewhere may point into anything it uses.
+        for k in self.shared.repoints.get(&c.fid).cloned().unwrap_or_default() {
+            let Some(x) = c.captures.get(k) else { continue };
+            let others: Vec<&ir::Expr> = c.captures.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, y)| y).collect();
+            let r = self.refs_of(&others, st, true);
+            self.store_into(x, &r, span, st);
         }
         if self.quiet || st.dead {
             return;
@@ -1379,17 +1924,24 @@ impl<'a> Mc<'a> {
             let mut s = before.clone();
             let mut binds = vec![];
             arm.pats.iter().for_each(|p| pat_binds(p, &mut vec![], &mut binds));
+            // A binding that takes its value out of the matched value owns it until the arm ends.
+            self.open_bindings();
             for (b, path) in binds {
+                self.declared(b);
                 self.bind_part(b, &[&m.scrut], &path, false, &mut s);
             }
             if let Some(g) = &arm.guard {
+                // The guard's temporaries are freed before the arm runs.
+                self.open(Life::Statement);
                 self.expr(g, &mut s);
+                self.close(&mut s);
                 before = merge(&before, &s);
             }
             match &arm.body {
                 ir::ArmBody::Block(b) => self.block(b, &mut s),
                 ir::ArmBody::Expr(e) => self.consumed(e, &mut s, None, None),
             }
+            self.close(&mut s);
             out = Some(match out {
                 None => s,
                 Some(o) => merge(&o, &s),
@@ -1404,6 +1956,9 @@ impl<'a> Mc<'a> {
         if let Some((id, path)) = path_of(e) {
             self.use_local(id, &path, e.span, st);
             return;
+        }
+        if self.fresh(e) {
+            self.note_temp(e, false);
         }
         match &e.kind {
             K::Move(inner) => {
@@ -1423,7 +1978,6 @@ impl<'a> Mc<'a> {
             | K::Len(b)
             | K::Unary(_, b)
             | K::Cast(b)
-            | K::Coerce(_, b)
             | K::Unwrap(b)
             | K::ErrorNew(b)
             | K::WeakNew(b)
@@ -1432,10 +1986,17 @@ impl<'a> Mc<'a> {
             | K::HandleCopy(b, _) => {
                 self.expr(b, st)
             }
+            K::Coerce(c, b) => {
+                self.expr(b, st);
+                if *c == Coerce::Views {
+                    self.note_temp(e, true);
+                }
+            }
             // An error passed on leaves every block, running their deferred expressions.
             K::Try(b, _) => {
                 self.expr(b, st);
-                self.exit_blocks(0, st);
+                let mut after = st.clone();
+                self.exit_scopes(0, &mut after);
             }
             K::Binary(BinOp::And | BinOp::Or, a, b) | K::Range(a, b) => {
                 self.expr(a, st);
@@ -1475,9 +2036,12 @@ impl<'a> Mc<'a> {
                 let going = self.seq_of(&l.seq, st);
                 // The steps run once per element.
                 self.looped(st, going, |mc, s| {
+                    // What a step makes is freed before the next element.
+                    mc.open(Life::Element);
                     let mut from: Vec<&ir::Expr> = vec![&l.seq];
                     for stage in &l.stages {
                         if let Some(p) = stage.param {
+                            mc.declared(p);
                             mc.bind_part(p, &from, &[], true, s);
                         }
                         if let Some(b) = &stage.body {
@@ -1488,12 +2052,15 @@ impl<'a> Mc<'a> {
                         }
                     }
                     if let Some(p) = l.param {
+                        mc.declared(p);
                         mc.bind_part(p, &from, &[], true, s);
                     }
                     if let Some(b) = &l.body {
                         mc.expr(b, s);
                     }
+                    mc.close(s);
                 });
+                self.check_freed_value(e, e.span, "before the iterator chain moves on to the next element", st);
             }
             K::IfaceCall(_, args, order) | K::DynCall(_, _, args, order) => {
                 self.arguments(&ir::in_order(args, order), None, st);
@@ -1527,11 +2094,35 @@ impl<'a> Mc<'a> {
                 self.consumed(b, &mut s2, None, None);
                 *st = merge(&s1, &s2);
             }
-            K::Match(m) => self.match_(m, st),
+            K::Match(m) => {
+                self.match_(m, st);
+                self.check_freed_value(e, e.span, "when its arm ends", st);
+            }
             K::Block(b, tail) => {
-                self.block(b, st);
+                self.open(Life::Block);
+                for s in &b.stmts {
+                    self.stmt(s, st);
+                }
+                let mut kept = vec![];
                 if let Some(t) = tail {
+                    self.open(Life::Block);
                     self.consumed(t, st, None, None);
+                    // The temporaries of a value that is a view belong to the statement
+                    // around the block; those of an owned value are freed with the block.
+                    if self.owns(&t.ty, &mut vec![]) {
+                        self.close(st);
+                    } else {
+                        kept = self.scopes.pop().map(|s| s.exits).unwrap_or_default();
+                    }
+                }
+                self.close(st);
+                if let Some(outer) = self.scopes.last_mut() {
+                    outer.exits.extend(kept);
+                }
+                if let Some(t) = tail {
+                    // A `match` on a new value is a block that holds the value.
+                    let end = if matches!(t.kind, K::Match(_)) { "when the `match` ends" } else { "at the end of its block" };
+                    self.check_freed_value(e, t.span, end, st);
                 }
             }
             K::StructLit(_, items, order) | K::Variant(_, _, items, order) => {
