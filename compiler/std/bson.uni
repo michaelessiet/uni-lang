@@ -1299,6 +1299,7 @@ fn json_value(v: json.Value, depth: i64): Result<Value> {
     return match v {
         Null => Value.Null,
         Bool(b) => Value.Bool(b),
+        Int(i) => if i >= -2147483648 && i <= 2147483647 { Value.Int32(i as i32) } else { Value.Int64(i) },
         Number(n) => {
             if n == math.floor(n) && n >= -2147483648.0 && n <= 2147483647.0 {
                 return Value.Int32(n as i32)

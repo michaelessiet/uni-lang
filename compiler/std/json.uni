@@ -17,7 +17,10 @@ pub enum Value implements Display {
     Null
     /// `true` or `false`
     Bool(value: bool)
-    /// A number. JSON does not tell integers apart; `as_int` reads one back.
+    /// A whole number written without a fraction or an exponent, as `42`, that fits in an
+    /// `i64`: kept exactly, so that 64-bit ids read and written again do not change.
+    Int(value: i64)
+    /// Any other number, as `1.5`, `1e3` or one too large for an `i64`.
     Number(value: f64)
     /// A string.
     Text(value: String)
@@ -27,7 +30,8 @@ pub enum Value implements Display {
     Object(fields: Map<String, Value>)
 
     /// A copy of an object's field; `Null` when there is none, so lookups chain:
-    /// `v.get("user").get("name").as_text()`.
+    /// `v.get("user").get("name").as_text()`. The copy is of the whole field, so to go through
+    /// a large array, take it once or use `items`, not `get` or `at` for each element.
     pub fn get(self, key: str): Value {
         return match self {
             Object(fields) => match fields.get(key) {
@@ -43,6 +47,35 @@ pub enum Value implements Display {
         return match self {
             Array(items) => if index >= 0 && index < items.len { items[index].copy() } else { Value.Null },
             _ => Value.Null,
+        }
+    }
+
+    /// The elements of an array, without copying them; empty for other values.
+    ///
+    /// ```uni
+    /// const v = json.parse("\{\"ids\": [1, 2, 3]\}")?
+    /// var sum = 0
+    /// for id in v.get("ids").items() {
+    ///     sum += id.as_int() ?? 0
+    /// }
+    /// assert sum == 6
+    /// ```
+    pub fn items(self): [Value] {
+        return match self {
+            Array(items) => items[0..items.len],
+            _ => [],
+        }
+    }
+
+    /// The elements of the array in the field `key` of an object, without copying them; empty
+    /// when there is no such array.
+    pub fn items_of(self, key: str): [Value] {
+        return match self {
+            Object(fields) => match fields.get(key) {
+                Some(v) => v.items(),
+                None => [],
+            },
+            _ => [],
         }
     }
 
@@ -62,17 +95,21 @@ pub enum Value implements Display {
         }
     }
 
-    /// The number; `None` for other values.
+    /// The number, as a float; an `Int` beyond 2^53 is rounded to the nearest float. `None`
+    /// for other values.
     pub fn as_number(self): f64? {
         return match self {
+            Int(i) => Some(i as f64),
             Number(n) => Some(n),
             _ => None,
         }
     }
 
-    /// A number with no fraction, as an integer.
+    /// The number as an integer, exactly: an `Int`, or a `Number` with no fraction that is
+    /// no larger than 2^53, so that it is certain not to have been rounded. `None` otherwise.
     pub fn as_int(self): i64? {
         return match self {
+            Int(i) => Some(i),
             Number(n) => if n == math.floor(n) && n >= -9007199254740992.0 && n <= 9007199254740992.0 { Some(n as i64) } else { None },
             _ => None,
         }
@@ -161,10 +198,9 @@ pub fn number(n: f64): Value {
     return Value.Number(n)
 }
 
-/// A number value from an integer. Integers above 2^53 lose precision, as in every JSON reader
-/// that uses doubles.
+/// A number value from an integer, kept exactly.
 pub fn int(n: i64): Value {
-    return Value.Number(n as f64)
+    return Value.Int(n)
 }
 
 /// A boolean value.
@@ -308,7 +344,9 @@ fn number_value(t: str, mut pos: i64): Result<Value> {
             pos += 1
         }
     }
+    var whole = true
     if pos < t.len && t[pos] == 46 {
+        whole = false
         pos += 1
         const digits_at = pos
         while pos < t.len && t[pos] >= 48 && t[pos] <= 57 {
@@ -319,6 +357,7 @@ fn number_value(t: str, mut pos: i64): Result<Value> {
         }
     }
     if pos < t.len && (t[pos] == 101 || t[pos] == 69) {
+        whole = false
         pos += 1
         if pos < t.len && (t[pos] == 43 || t[pos] == 45) {
             pos += 1
@@ -329,6 +368,12 @@ fn number_value(t: str, mut pos: i64): Result<Value> {
         }
         if pos == digits_at {
             return fail(t, pos, "expected a digit in the exponent")
+        }
+    }
+    if whole {
+        // Too large for an `i64`, it is read as a float like the others.
+        if const i = i64.parse(t[start..pos]).ok() {
+            return Value.Int(i)
         }
     }
     return match f64.parse(t[start..pos]) {
@@ -445,10 +490,12 @@ fn write_text(s: str, mut out: String) {
     out.push("\"")
 }
 
+/// A float as JSON: a whole one inside the range of `i64` as an integer (`1000000000000000`,
+/// not `1e15` or `1000000000000000.0`), NaN and the infinities as `null`.
 fn write_number(n: f64, mut out: String) {
     if n != n || n == math.INF || n == -math.INF {
         out.push("null")
-    } else if n == math.floor(n) && n > -1e15 && n < 1e15 {
+    } else if n == math.floor(n) && n >= -9223372036854775808.0 && n < 9223372036854775808.0 {
         out.push("{n as i64}")
     } else {
         out.push("{n}")
@@ -466,6 +513,7 @@ fn write(v: Value, mut out: String, indent: i64, level: i64) {
     match v {
         Null => out.push("null"),
         Bool(b) => out.push(if b { "true" } else { "false" }),
+        Int(i) => out.push("{i}"),
         Number(n) => write_number(n, mut out),
         Text(s) => write_text(s, mut out),
         Array(items) => {

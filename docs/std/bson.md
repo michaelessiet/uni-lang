@@ -118,9 +118,9 @@ its hexadecimal.
 
 Relaxed Extended JSON writes numbers as JSON numbers and dates from 1970 to 9999 as ISO 8601
 text; canonical Extended JSON wraps every number (`{"$numberInt": "1"}`) so the types come
-back exactly. Through `json.Value`, numbers are `f64`, so `to_json` keeps an `Int64` beyond
-2^53 as `$numberLong`, and a JSON number read back becomes an `Int32` or `Int64` when it has no
-fraction (`1.0` becomes `1`).
+back exactly. Readers that hold numbers as `f64` lose digits beyond 2^53, so `to_json` keeps an
+`Int64` beyond 2^53 as `$numberLong`, and a JSON number read back becomes an `Int32` or `Int64`
+when it has no fraction (`1.0` becomes `1`).
 
 ## Tests
 

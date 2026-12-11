@@ -1,0 +1,22 @@
+/redirect?next=/home: HTTP/1.1 302 Found | location: /home
+/redirect?next=/x%0d%0aSet-Cookie:%20admin=1: HTTP/1.1 500 Internal Server Error
+/redirect?next=/x%0aadmin:%201: HTTP/1.1 500 Internal Server Error
+/redirect?next=/x%00y: HTTP/1.1 500 Internal Server Error
+/header?v=plain%20text: HTTP/1.1 200 OK | x-echo: plain text
+/header?v=a%0d%0a%0d%0a<html>: HTTP/1.1 500 Internal Server Error
+/cookie?lang=fr: HTTP/1.1 200 OK | set-cookie: lang=fr; Path=/; HttpOnly; SameSite=Lax
+/cookie?lang=fr%0d%0aadmin:%201: HTTP/1.1 500 Internal Server Error
+/cookie?lang=fr;%20Domain=evil.example: HTTP/1.1 500 Internal Server Error
+/bad-name: HTTP/1.1 500 Internal Server Error
+/not-modified: HTTP/1.1 304 Not Modified | HTTP/1.1 200 OK | x-echo: next | content-length: 3; body sent: false
+/no-content: HTTP/1.1 204 No Content | HTTP/1.1 200 OK | x-echo: next | content-length: 3; body sent: false
+chunked (30 bytes): HTTP/1.1 200 OK got 5
+chunked (2014 bytes): HTTP/1.1 400 Bad Request a chunk size line is too long
+chunked (15 bytes): HTTP/1.1 400 Bad Request a chunk extension holds a control character
+chunked (15 bytes): HTTP/1.1 400 Bad Request a chunk extension holds a control character
+chunked (13 bytes): HTTP/1.1 400 Bad Request a chunk size followed by something other than `;`
+chunked (19 bytes): HTTP/1.1 400 Bad Request a trailer line holds a control character
+chunked (10145 bytes): HTTP/1.1 400 Bad Request the chunk size lines and extensions are too long
+events: true
+the event task stopped once the client had gone: true
+stream then another request: HTTP/1.1 200 OK | HTTP/1.1 200 OK | x-echo: after; true

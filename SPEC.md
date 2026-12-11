@@ -1966,7 +1966,7 @@ versions for a `main` that is not async, tests and worker threads. <!--§13/uni-
 | `encoding` | <!--§13/encoding--> |
 |---|---|
 | `encoding.base64(bytes)`, `encoding.base64url(bytes)` | Standard base64 with padding; the URL-safe alphabet without it |
-| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional |
+| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional; text no encoder writes (alphabets mixed, misplaced or extra `=`, a bad length, bits left over) is an error |
 | `encoding.hex(bytes)`, `encoding.hex_decode(text)` | Lower-case hexadecimal |
 
 | `crypto` | <!--§13/crypto--> |
@@ -1994,10 +1994,11 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `json` | <!--§13/json--> |
 |---|---|
 | `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
-| `enum Value { Null, Bool, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order |
+| `enum Value { Null, Bool, Int, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order. A number with no fraction or exponent that fits in an `i64` is an `Int`, kept exactly; any other is a `Number` (`f64`) |
 | `v.get(key)`, `v.at(i)` | A copy of a field or element, `Null` when missing, so lookups chain: `v.get("user").get("name")` |
+| `v.items()`, `v.items_of(key)` | The elements of an array, or of the array in a field, as a slice, without copying |
 | `v.as_text()`, `v.as_number()`, `v.as_int()`, `v.as_bool()`, `v.is_null()`, `v.has(key)`, `v.len()` | |
-| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
+| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()`. Whole numbers inside the range of `i64` are written as integers |
 | `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
 
 | `regex` | <!--§13/regex--> |
@@ -2092,6 +2093,7 @@ out of time fails with an error that `net.is_timeout(e)` recognizes. <!--§13/ne
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | `close` takes `c` and ends the connection for every copy. Copies of a `Conn` or `Listener` share the socket, which is freed with the last one |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
+| `c.is_idle()` | Whether the connection is open with nothing unread on it, found without waiting |
 | `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `l.accept_plain_blocking`, `l.handshake_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
@@ -2145,12 +2147,13 @@ async fn main(): Result<void> {
 | `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |
 | `req.text()`, `req.json()`, `req.form()`, `req.multipart()`, `req.cookie(name)`, `req.cookies()` | Parts have `name`, `filename`, `content_type`, `headers` and `data` |
 | `http.text(status, body)`, `http.html`, `http.json(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
-| `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | |
-| `http.stream(status, type, chunks)`, `http.event_stream(events)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events |
+| `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | A header name that is not a token, a value or cookie with CR, LF or NUL, or a cookie part with `;`, gets 500 instead of the response, and the reason on standard error |
+| `http.stream(status, type, chunks, gone)`, `http.event_stream(events, gone)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events. The server closes the optional `gone: Channel<bool>` once the stream is over, the client having gone included, to tell the task sending the pieces to stop |
 
 Connections stay open for more requests (HTTP/1.1 keep-alive, also several
 sent at once), chunked request bodies are read, `expect: 100-continue` is
-answered, and responses carry `date`, `content-length` or chunked encoding. <!--§13/http-keepalive-->
+answered, and responses carry `date`, `content-length` or chunked encoding;
+204, 304 and 1xx responses carry no body. <!--§13/http-keepalive-->
 
 **HTTP clients.** <!--info-->
 
@@ -2168,7 +2171,11 @@ Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `deflate` is decompressed, to at most `max_body` bytes, and that header and `content-length` removed. A redirect to another server does not carry `authorization` or `cookie`. The client reads a response up to its
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
-for hosts in `no_proxy` and this computer. <!--§13/http-redirects-->
+for hosts in `no_proxy` and this computer. A URL with a space or a control
+character, or a host that is not a name or an IPv6 address in brackets, is an
+error; the fragment is not sent. A request that met a kept connection the
+server had closed is sent again on a new one only if it had not all been
+written or its method is `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` or `DELETE`. <!--§13/http-redirects-->
 
 **SQLite.** `import sqlite` opens databases with the system's libsqlite3,
 loaded when the first one is opened, so programs need no SQLite to build. On

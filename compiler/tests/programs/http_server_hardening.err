@@ -1,0 +1,7 @@
+http: GET /redirect: answered 500 instead of the handler's response: the value of the header `location` holds a line break or NUL
+http: GET /redirect: answered 500 instead of the handler's response: the value of the header `location` holds a line break or NUL
+http: GET /redirect: answered 500 instead of the handler's response: the value of the header `location` holds a line break or NUL
+http: GET /header: answered 500 instead of the handler's response: the value of the header `x-echo` holds a line break or NUL
+http: GET /cookie: answered 500 instead of the handler's response: the cookie `lang` holds `;` or a control character
+http: GET /cookie: answered 500 instead of the handler's response: the cookie `lang` holds `;` or a control character
+http: GET /bad-name: answered 500 instead of the handler's response: `x bad` cannot be a header name

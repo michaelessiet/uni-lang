@@ -20,25 +20,62 @@ pub fn base64url(data: [u8]): String {
     return encode64(data, URL_ALPHABET, false)
 }
 
-/// Reads either alphabet, with or without padding; spaces and line breaks are skipped.
+/// Reads either alphabet, with or without padding; spaces and line breaks are skipped. It is
+/// strict, so that one text means one thing: the two alphabets mixed (`+` with `_`), `=`
+/// anywhere but at the end or more of it than the length needs, a length no encoder gives
+/// (one character past a multiple of four), and bits left over that are not zero are errors.
+///
+/// ```uni
+/// assert encoding.base64_decode("aGk=")? == "hi".bytes().to_list()
+/// assert encoding.base64_decode("aGk")? == "hi".bytes().to_list()
+/// assert encoding.base64_decode("aGk=aGk=").is_error()
+/// assert encoding.base64_decode("a+b_").is_error()
+/// ```
 pub fn base64_decode(text: str): Result<List<u8>> {
     var out = List<u8>.new()
     var acc = 0
     var bits = 0
+    var chars = 0
+    var pad = 0
+    // `+` and `/` say the standard alphabet; `-` and `_` the URL-safe one.
+    var standard = false
+    var url_safe = false
     for c in text.bytes() {
-        if c == 61 || c == 32 || c == 10 || c == 13 || c == 9 {
+        if c == 32 || c == 10 || c == 13 || c == 9 {
             continue
+        }
+        if c == '=' {
+            pad += 1
+            continue
+        }
+        if pad > 0 {
+            return error("invalid base64: text after the `=` padding")
         }
         const v = value64(c)
         if v < 0 {
-            return error("invalid base64: unexpected {c as char}")
+            return error(if c > 32 && c < 127 { "invalid base64: unexpected {c as char}" } else { "invalid base64: unexpected byte {c}" })
         }
-        acc = (acc << 6) | v
+        standard = standard || c == '+' || c == '/'
+        url_safe = url_safe || c == '-' || c == '_'
+        if standard && url_safe {
+            return error("invalid base64: the standard and URL-safe alphabets mixed")
+        }
+        chars += 1
+        acc = ((acc << 6) | v) & 4095
         bits += 6
         if bits >= 8 {
             bits -= 8
             out.push(((acc >> bits) & 255) as u8)
         }
+    }
+    if chars % 4 == 1 {
+        return error("invalid base64: the length is not one an encoder gives")
+    }
+    if pad > 2 || (pad > 0 && (chars + pad) % 4 != 0) {
+        return error("invalid base64: the `=` padding does not fit the length")
+    }
+    if acc & ((1 << bits) - 1) != 0 {
+        return error("invalid base64: the last character has bits left over")
     }
     return out
 }

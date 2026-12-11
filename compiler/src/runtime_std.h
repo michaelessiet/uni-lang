@@ -563,6 +563,7 @@ UNI_GLOBAL struct uni_ssl_api {
     void (*SSL_CTX_set_verify)(void *, int, void *);
     void (*SSL_set_verify)(void *, int, void *);
     uint64_t (*SSL_CTX_set_options)(void *, uint64_t);
+    long (*SSL_CTX_ctrl)(void *, int, long, void *);
     int (*SSL_CTX_use_certificate_chain_file)(void *, const char *);
     int (*SSL_CTX_use_PrivateKey_file)(void *, const char *, int);
     int (*SSL_CTX_check_private_key)(const void *);
@@ -588,6 +589,12 @@ UNI_GLOBAL struct uni_ssl_api {
 } uni_ssl;
 
 UNI_GLOBAL pthread_once_t uni_ssl_once UNI_INIT(PTHREAD_ONCE_INIT);
+
+/* TLS 1.2 or newer, whatever the system's OpenSSL configuration allows: 1.0 and 1.1 are
+ * broken (RFC 8996). `SSL_CTX_set_min_proto_version` is a macro over `SSL_CTX_ctrl`. */
+static bool uni_ssl_min_version(void *ctx) {
+    return uni_ssl.SSL_CTX_ctrl(ctx, 123 /* SSL_CTRL_SET_MIN_PROTO_VERSION */, 0x0303 /* TLS1_2_VERSION */, NULL) == 1;
+}
 
 static void uni_ssl_load_once(void) {
 #ifdef UNI_STATIC
@@ -620,6 +627,7 @@ static void uni_ssl_load_once(void) {
     UNI_SSL_SYM(h, TLS_server_method);
     UNI_SSL_SYM(h, SSL_CTX_new);
     UNI_SSL_SYM(h, SSL_CTX_free);
+    UNI_SSL_SYM(h, SSL_CTX_ctrl);
     UNI_SSL_SYM(h, SSL_CTX_set_default_verify_paths);
     UNI_SSL_SYM(h, SSL_CTX_set_verify);
     UNI_SSL_SYM(h, SSL_set_verify);
@@ -654,7 +662,7 @@ static void uni_ssl_load_once(void) {
         return;
     }
     void *ctx = uni_ssl.SSL_CTX_new(uni_ssl.TLS_client_method());
-    if (!ctx || uni_ssl.SSL_CTX_set_default_verify_paths(ctx) != 1) {
+    if (!ctx || !uni_ssl_min_version(ctx) || uni_ssl.SSL_CTX_set_default_verify_paths(ctx) != 1) {
         uni_ssl.problem = "cannot set up TLS: the system's certificates could not be loaded";
         return;
     }
@@ -689,7 +697,7 @@ static bool uni_sys_tls_server(uni_str cert, uni_str key, int64_t *out, uni_Stri
     void *ctx = uni_ssl.SSL_CTX_new(uni_ssl.TLS_server_method());
     char *c = uni_cpath(cert), *k = uni_cpath(key);
     char buf[256];
-    bool ok = ctx && uni_ssl.SSL_CTX_use_certificate_chain_file(ctx, c) == 1 && uni_ssl.SSL_CTX_use_PrivateKey_file(ctx, k, 1 /* PEM */) == 1 &&
+    bool ok = ctx && uni_ssl_min_version(ctx) && uni_ssl.SSL_CTX_use_certificate_chain_file(ctx, c) == 1 && uni_ssl.SSL_CTX_use_PrivateKey_file(ctx, k, 1 /* PEM */) == 1 &&
               uni_ssl.SSL_CTX_check_private_key(ctx) == 1;
     free(c);
     free(k);
@@ -1030,7 +1038,8 @@ static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str hos
     op->host = uni_cpath(host);
     if (!uni_ssl_ready(&op->err)) return false;
     void *ctx = uni_ssl.SSL_CTX_new(uni_ssl.TLS_client_method());
-    if (!ctx) {
+    if (!ctx || !uni_ssl_min_version(ctx)) {
+        if (ctx) uni_ssl.SSL_CTX_free(ctx);
         op->err = uni_net_error("start TLS with", host, -1, "OpenSSL could not make a context");
         return false;
     }
@@ -1301,6 +1310,17 @@ static void uni_sys_shutdown(int64_t fd, int64_t tls) {
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
     if (tls) UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
     else shutdown((int)fd, SHUT_WR);
+}
+
+/* Whether a socket is open with nothing come in that has not been read, found without
+ * waiting: a peek that cannot block. The end, any bytes (a TLS session's close_notify
+ * included) or an error mean it is not. */
+static bool uni_sys_idle(int64_t fd) {
+    uint8_t b;
+    ssize_t n;
+    do n = recv((int)fd, &b, 1, MSG_PEEK | MSG_DONTWAIT);
+    while (n < 0 && errno == EINTR);
+    return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
 }
 
 /* Invalid sequences become U+FFFD. */

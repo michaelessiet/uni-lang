@@ -190,8 +190,13 @@ pub struct Response implements Display {
     pub cookies: List<String> = List<String>.new()
     /// When set, the server sends the body as these pieces arrive, until the channel closes.
     stream: Channel<String>? = None
+    /// Closed by the server once a streamed body is over, to tell the task sending it.
+    gone: Channel<bool>? = None
     /// Set by a WebSocket route: the index of its handler.
     upgrade: i64 = -1
+    /// Why the server may not send this response as it is, as `set_cookie` finds; "" if
+    /// nothing is wrong.
+    fault: String = String.new()
 
     /// A header by name, in any case.
     pub fn header(self, name: str): String? {
@@ -204,8 +209,18 @@ pub struct Response implements Display {
     }
 
     /// Adds a `set-cookie` header. A `max_age` of 0 or more sets how many seconds it lasts;
-    /// 0 deletes the cookie.
+    /// 0 deletes the cookie. A name that is not a token, or a value, path or `same_site` with a
+    /// `;` or a control character, would let the text set more than this cookie: the server
+    /// then answers 500 instead of sending the response.
     pub fn set_cookie(mut self, name: str, value: str, max_age: i64 = -1, path: str = "/", http_only: bool = true, secure: bool = false, same_site: str = "Lax") {
+        if name.len == 0 || !name.bytes().all((c) => token_char(c)) {
+            self.fault = "`{name}` cannot be a cookie name"
+            return
+        }
+        if !cookie_part(value) || !cookie_part(path) || !cookie_part(same_site) {
+            self.fault = "the cookie `{name}` holds `;` or a control character"
+            return
+        }
         var c = "{name}={value}; Path={path}"
         if max_age >= 0 {
             c.push("; Max-Age={max_age}")
@@ -247,6 +262,65 @@ pub struct Response implements Display {
     pub fn display(self): String {
         return "{self.status} {reason(self.status)} ({self.body.len} bytes)"
     }
+}
+
+/// Whether `text` may be part of a `set-cookie` line: no `;`, which would start another
+/// attribute, and no control character.
+fn cookie_part(text: str): bool {
+    for c in text.bytes() {
+        if c < 32 || c == 127 || c == ';' {
+            return false
+        }
+    }
+    return true
+}
+
+/// Whether `text` holds CR, LF or NUL, any of which could end a header line early.
+fn breaks_line(text: str): bool {
+    for c in text.bytes() {
+        if c == 13 || c == 10 || c == 0 {
+            return true
+        }
+    }
+    return false
+}
+
+/// Why a handler's response cannot be sent as it is, or "": a status that is not three
+/// digits, a header name that is not a token, or a header value or cookie with CR, LF or NUL,
+/// any of which would let text from a request (`http.redirect(req.query("next")!)`) add
+/// headers or a second response of its own.
+fn response_fault(r: Response): String {
+    if r.fault.len > 0 {
+        return r.fault.copy()
+    }
+    if r.status < 100 || r.status > 999 {
+        return "{r.status} is not a status code"
+    }
+    for name, value in r.headers {
+        if name.len == 0 || !name.bytes().all((c) => token_char(c)) {
+            return "`{name}` cannot be a header name"
+        }
+        if breaks_line(value) {
+            return "the value of the header `{name}` holds a line break or NUL"
+        }
+    }
+    for c in r.cookies {
+        if breaks_line(c) {
+            return "a cookie holds a line break or NUL"
+        }
+    }
+    return String.new()
+}
+
+/// The handler's response, or 500 if it cannot be sent as it is (`response_fault`); then why
+/// is written to standard error, since only the program can put it right.
+fn sendable(own res: Response, req: Request): Response {
+    const why = response_fault(res)
+    if why.len == 0 {
+        return res
+    }
+    eprint("http: {req.method} {req.path()}: answered 500 instead of the handler's response: {why}")
+    return text(500, "internal server error\n")
 }
 
 /// A header from headers kept in lower case; a name already in lower case is looked up as it is.
@@ -308,15 +382,53 @@ pub fn redirect(location: str, status: i64 = 302): Response {
 }
 
 /// A response whose body is sent in pieces as they are sent to `chunks`, until it is closed.
-pub fn stream(status: i64, content_type: str, chunks: Channel<String>): Response {
-    var r = Response { status: status, stream: Some(chunks) }
+/// The server closes `gone`, if given, once the stream is over for any reason: the client went
+/// away, a write failed or took longer than `write_timeout_ms`, the server stopped, or `chunks`
+/// was closed. The task that sends the pieces should stop then, as with
+/// `select { await gone.receive() => break ... }` or `gone.is_closed()`; without it, nothing
+/// tells that task the client has gone, and what it sends piles up in the channel.
+pub fn stream(status: i64, content_type: str, chunks: Channel<String>, gone: Channel<bool>? = None): Response {
+    var r = Response { status: status, stream: Some(chunks), gone: gone.copy() }
     r.headers["content-type"] = content_type.copy()
     return r
 }
 
-/// Server-sent events: send each event, made with `http.event`, to `events`.
-pub fn event_stream(events: Channel<String>): Response {
-    var r = stream(200, "text/event-stream", events)
+/// Server-sent events: send each event, made with `http.event`, to `events`. The server closes
+/// `gone` once the stream is over, as for `stream`.
+///
+/// ```uni,no_run
+/// import http
+/// import time
+///
+/// async fn feed(req: http.Request): http.Response {
+///     const events = Channel<String>.new()
+///     const gone = Channel<bool>.new()
+///     tick(events, gone).detach()
+///     return http.event_stream(events, gone)
+/// }
+///
+/// async fn tick(events: Channel<String>, gone: Channel<bool>) {
+///     var n = 0
+///     while true {
+///         n += 1
+///         events.send(http.event("tick {n}"))
+///         select {
+///             await gone.receive() => break
+///             await time.sleep(1000) => {}
+///         }
+///     }
+///     events.close()
+/// }
+///
+/// async fn main(): Result<void> {
+///     var r = http.Router {}
+///     r.get("/feed", feed)
+///     const server = http.listen(8080)?
+///     await server.serve(r)?
+/// }
+/// ```
+pub fn event_stream(events: Channel<String>, gone: Channel<bool>? = None): Response {
+    var r = stream(200, "text/event-stream", events, gone)
     r.headers["cache-control"] = "no-cache".copy()
     return r
 }
@@ -773,13 +885,13 @@ pub struct Server {
             match p {
                 Done(req) => {
                     sent_continue = false
-                    const res = handler(req)
+                    const res = sendable(handler(req), req)
                     const keep = req.keep_alive() && !self.state.lock().stopping && !asks_close(res)
                     const w = conn.write_blocking(response_head(res, req.method == "HEAD", keep, http_date(date.unix_ms())))
                     if w.is_error() {
                         break
                     }
-                    if req.method != "HEAD" && conn.write_bytes_blocking(res.body).is_error() {
+                    if req.method != "HEAD" && !bodiless(res.status) && conn.write_bytes_blocking(res.body).is_error() {
                         break
                     }
                     if !keep {
@@ -999,6 +1111,9 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                 } else {
                     await dispatch(r, req)
                 }
+                if res.upgrade < 0 {
+                    res = sendable(res, req)
+                }
                 if res.upgrade >= 0 {
                     const s = r.sockets[res.upgrade]
                     const h = s.handler
@@ -1014,11 +1129,23 @@ async fn connection(server: Server, r: shared Router, base: net.Conn, id: i64) {
                     close = true
                 } else {
                     const keep = req.keep_alive() && !server.stopping() && !asks_close(res)
-                    const head_only = req.method == "HEAD"
-                    const ok = if res.stream == None && !head_only && res.body.len <= 65536 {
-                        (await conn.write_parts(response_head(res, false, keep, clock.date()), res.body)).is_ok()
+                    const head_only = req.method == "HEAD" || bodiless(res.status)
+                    var ok = true
+                    if res.stream != None {
+                        match await write_stream(conn, res, head_only, keep) {
+                            Some(early) => {
+                                if early.len > 0 {
+                                    rd.add(early)
+                                }
+                            }
+                            None => {
+                                ok = false
+                            }
+                        }
+                    } else if !head_only && res.body.len <= 65536 {
+                        ok = (await conn.write_parts(response_head(res, false, keep, clock.date()), res.body)).is_ok()
                     } else {
-                        await write_response(conn, res, head_only, keep)
+                        ok = await write_response(conn, res, head_only, keep)
                     }
                     if cfg.log {
                         print("{req.method} {req.target} {res.status} {time.now_ms() - started}ms")
@@ -1113,19 +1240,22 @@ struct Reader {
     /// How many requests have been read.
     served: i64 = 0
 
-    /// Bytes that arrived.
+    /// Bytes that arrived. Those no longer needed are dropped once they are all of the buffer
+    /// or more than 64 KiB: before the request being read, then before its body once the
+    /// headers are read, and before the next chunk of a chunked body, so that the size lines
+    /// and extensions of a body in many small chunks do not pile up.
     fn add(mut self, data: [u8]) {
-        if self.at > 0 && (self.at == self.w.buf.len || self.at > 65536) {
-            const shift = self.at
+        const keep = if self.head == None { self.at } else if self.want < 0 { self.w.at } else { self.body_at }
+        if keep > 0 && (keep == self.w.buf.len || keep > 65536) {
             var rest = List<u8>.new()
-            rest.extend(self.w.buf[shift..self.w.buf.len])
+            rest.extend(self.w.buf[keep..self.w.buf.len])
             self.w.buf = rest
-            self.at = 0
-            self.scanned = if self.scanned > shift { self.scanned - shift } else { 0 }
-            self.body_at = if self.body_at > shift { self.body_at - shift } else { 0 }
-            self.w.moved(shift)
+            self.at = if self.at > keep { self.at - keep } else { 0 }
+            self.scanned = if self.scanned > keep { self.scanned - keep } else { 0 }
+            self.body_at = if self.body_at > keep { self.body_at - keep } else { 0 }
+            self.w.moved(keep)
         }
-        if self.w.buf.len == self.at && self.served > 0 {
+        if self.head == None && self.w.buf.len == self.at && self.served > 0 {
             self.started_ms = time.now_ms()
         }
         self.w.buf.extend(data)
@@ -1244,6 +1374,8 @@ struct Wire {
     /// Past the last chunk, reading trailer lines.
     trailers: bool = false
     trailer_bytes: i64 = 0
+    /// The bytes of the body that are not its contents: size lines, extensions, line ends.
+    framing: i64 = 0
 
     /// The bytes before `shift` were dropped.
     fn moved(mut self, shift: i64) {
@@ -1256,12 +1388,18 @@ struct Wire {
         self.out.clear()
         self.trailers = false
         self.trailer_bytes = 0
+        self.framing = 0
     }
 }
 
+/// The longest chunk size line, extensions included.
+const MAX_CHUNK_LINE: i64 = 1024
+
 /// Goes on from `c.at` with the chunks that have arrived: where the body ends once it has, or
-/// -1 while more is needed. A body longer than `max`, or trailers longer than `max_trailers`,
-/// is an error.
+/// -1 while more is needed. A body longer than `max`, trailers longer than `max_trailers`,
+/// size lines, extensions and line ends that come to more than both together, or a size or
+/// trailer line with a control character in it (a lone CR or LF, which another reader might
+/// take for the end of the line), is an error.
 fn more_chunks(mut c: Wire, max: i64, max_trailers: i64): Result<i64> {
     while true {
         const i = c.at
@@ -1273,6 +1411,11 @@ fn more_chunks(mut c: Wire, max: i64, max_trailers: i64): Result<i64> {
             if nl < 0 || c.trailer_bytes + nl - i > max_trailers {
                 return error("the trailers are too long")
             }
+            for k in i..nl {
+                if (c.buf[k] < 32 && c.buf[k] != '\t') || c.buf[k] == 127 {
+                    return error("a trailer line holds a control character")
+                }
+            }
             c.at = nl + 2
             if nl == i {
                 return nl + 2
@@ -1281,7 +1424,7 @@ fn more_chunks(mut c: Wire, max: i64, max_trailers: i64): Result<i64> {
             continue
         }
         // A size line: hexadecimal digits, then perhaps `;` and extensions.
-        const nl = find_crlf_in(c.buf, i, i + 4096)
+        const nl = find_crlf_in(c.buf, i, i + MAX_CHUNK_LINE)
         if nl == -1 {
             return -1
         }
@@ -1298,15 +1441,31 @@ fn more_chunks(mut c: Wire, max: i64, max_trailers: i64): Result<i64> {
             size = size * 16 + hex(c.buf[j])
             j += 1
         }
-        if j == i || (j < nl && c.buf[j] != ';' && c.buf[j] != ' ' && c.buf[j] != '\t') {
+        if j == i {
             return error("a chunk without a size")
+        }
+        while j < nl && (c.buf[j] == ' ' || c.buf[j] == '\t') {
+            j += 1
+        }
+        if j < nl && c.buf[j] != ';' {
+            return error("a chunk size followed by something other than `;`")
+        }
+        for k in j..nl {
+            if (c.buf[k] < 32 && c.buf[k] != '\t') || c.buf[k] == 127 {
+                return error("a chunk extension holds a control character")
+            }
+        }
+        // Each chunk costs its size line and two line ends besides its contents.
+        c.framing += nl - i + 4
+        if c.framing - max_trailers > max {
+            return error("the chunk size lines and extensions are too long")
         }
         if size == 0 {
             c.trailers = true
             c.at = nl + 2
             continue
         }
-        if c.out.len + size > max {
+        if size > max - c.out.len {
             return error("the body is too large")
         }
         const data = nl + 2
@@ -1474,42 +1633,96 @@ struct Clock {
     }
 }
 
-/// Writes a response; whether it all went out.
-async fn write_response(conn: net.Conn, res: Response, head_only: bool, keep: bool): bool {
-    const head = response_head(res, head_only, keep, http_date(date.unix_ms()))
-    if const ch = res.stream {
-        if head_only {
-            return (await conn.write(head)).is_ok()
-        }
-        // The pieces that have arrived go out together, with the head before the first and the
-        // end after the last, in one write each time; what is pending goes out before waiting,
-        // so a client sees each piece as soon as nothing more is ready.
-        var out = head
-        while true {
-            var piece = ch.try_receive()
-            if piece == None {
-                if out.len > 0 {
-                    if (await conn.write(out)).is_error() {
-                        return false
-                    }
-                    out = String.new()
-                }
-                piece = await ch.receive()
-            }
-            const p = piece ?? break
-            if p.len > 0 {
-                out.push("{hex_of(p.len)}\r\n{p}\r\n")
-            }
-            if out.len >= 65536 {
+/// Closes a stream's `gone` channel, if it has one: the stream is over.
+fn signal_gone(gone: Channel<bool>?) {
+    if const g = gone {
+        g.close()
+    }
+}
+
+/// Writes a streamed response: once it has all gone out, the bytes the client sent meanwhile
+/// (its next request), or `None` if it did not go out. The pieces that have arrived go out
+/// together, with the head before the first and the end after the last, in one write each
+/// time; what is pending goes out before waiting, so a client sees each piece as soon as
+/// nothing more is ready. While it waits for a piece it also watches the connection, so that a
+/// client that has gone is noticed then, not at the next write; once the client sends
+/// something, the watch stops. However the stream ends, the response's `gone` channel is
+/// closed, which tells the task sending the pieces to stop.
+async fn write_stream(conn: net.Conn, res: Response, head_only: bool, keep: bool): List<u8>? {
+    defer signal_gone(res.gone)
+    var out = response_head(res, head_only, keep, http_date(date.unix_ms()))
+    var early = List<u8>.new()
+    if head_only {
+        return if (await conn.write(out)).is_ok() { Some(early) } else { None }
+    }
+    const ch = match res.stream {
+        Some(c) => c,
+        None => return None,
+    }
+    var watching = true
+    while true {
+        var piece = ch.try_receive()
+        if piece == None {
+            if out.len > 0 {
                 if (await conn.write(out)).is_error() {
-                    return false
+                    return None
                 }
                 out = String.new()
             }
+            if !watching {
+                piece = await ch.receive()
+            } else {
+                // The read goes first: when both are ready, the bytes are kept and the piece
+                // goes back to the channel.
+                var ended = false
+                var received = false
+                select {
+                    const got = await conn.with_timeout(0).read() => {
+                        match got {
+                            Ok(part) => {
+                                if part.len == 0 {
+                                    ended = true
+                                } else {
+                                    early = part.copy()
+                                    watching = false
+                                }
+                            }
+                            Err(_) => {
+                                ended = true
+                            }
+                        }
+                    }
+                    const p = await ch.receive() => {
+                        piece = p
+                        received = true
+                    }
+                }
+                if ended {
+                    return None
+                }
+                if !received {
+                    continue
+                }
+            }
         }
-        out.push("0\r\n\r\n")
-        return (await conn.write(out)).is_ok()
+        const p = piece ?? break
+        if p.len > 0 {
+            out.push("{hex_of(p.len)}\r\n{p}\r\n")
+        }
+        if out.len >= 65536 {
+            if (await conn.write(out)).is_error() {
+                return None
+            }
+            out = String.new()
+        }
     }
+    out.push("0\r\n\r\n")
+    return if (await conn.write(out)).is_ok() { Some(early) } else { None }
+}
+
+/// Writes a response that is not streamed; whether it all went out.
+async fn write_response(conn: net.Conn, res: Response, head_only: bool, keep: bool): bool {
+    const head = response_head(res, head_only, keep, http_date(date.unix_ms()))
     if (await conn.write(head)).is_error() {
         return false
     }
@@ -1538,6 +1751,13 @@ fn hex_of(n: i64): String {
     return String.from_utf8_lossy(rev)
 }
 
+/// Whether a response with `status` has no body, whatever the handler put in it: 1xx, 204 No
+/// Content and 304 Not Modified. Bytes sent after such a head would be read as the start of
+/// the next response.
+fn bodiless(status: i64): bool {
+    return status < 200 || status == 204 || status == 304
+}
+
 /// The status line and headers, ending in the blank line.
 fn response_head(r: Response, head_only: bool, keep: bool, now: str): String {
     var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\n"
@@ -1550,9 +1770,11 @@ fn response_head(r: Response, head_only: bool, keep: bool, now: str): String {
         out.push("set-cookie: {c}\r\n")
     }
     out.push("date: {now}\r\n")
-    if r.stream != None {
+    if bodiless(r.status) {
+        // No body, and so no length either.
+    } else if r.stream != None {
         out.push("transfer-encoding: chunked\r\n")
-    } else if r.status != 204 && r.status != 304 && r.status >= 200 {
+    } else {
         out.push("content-length: {r.body.len}\r\n")
     }
     out.push(if keep { "connection: keep-alive\r\n\r\n" } else { "connection: close\r\n\r\n" })
@@ -2083,6 +2305,54 @@ struct Host {
     }
 }
 
+/// The connections a client keeps, by server.
+struct Pool {
+    hosts: Map<String, Host> = Map<String, Host>.new()
+    /// When the kept connections to every server were last looked at.
+    swept: i64 = 0
+
+    /// What a request to the server `key` gets: `Host.pick`, with the connections to close
+    /// that have waited longer than `idle_ms`, to this server and, at most once a second, to
+    /// every other.
+    fn pick(mut self, key: str, now: i64, idle_ms: i64, reuse: bool, max: i64): Pick {
+        var p = self.hosts.get_or_insert(key.copy(), Host {}).pick(now, idle_ms, reuse, max)
+        if idle_ms > 0 && now - self.swept >= 1000 {
+            self.swept = now
+            var others: List<String> = []
+            for other, _ in self.hosts {
+                if other != key {
+                    others.push(other.copy())
+                }
+            }
+            for other in others {
+                var host = self.hosts.remove(other)!
+                while host.idle.len > 0 && now - host.idle[0].since > idle_ms {
+                    p.stale.push(host.idle[0].conn.copy())
+                    host.idle.remove(0)
+                }
+                if host.idle.len > 0 || host.busy > 0 {
+                    self.hosts[other] = host
+                }
+            }
+        }
+        return p
+    }
+
+    /// A connection to the server `key` is no longer in use; a server with no connection left
+    /// is forgotten.
+    fn given_back(mut self, key: str) {
+        var gone = false
+        if const host = self.hosts.get(key) {
+            gone = host.busy <= 1 && host.idle.len == 0
+        }
+        if gone {
+            _ = self.hosts.remove(key)
+        } else {
+            self.hosts.get_or_insert(key.copy(), Host {}).busy -= 1
+        }
+    }
+}
+
 /// Makes requests. It keeps connections open for later requests to the same server, follows
 /// redirects, and holds every request to the time and size limits below. The defaults suit
 /// talking to servers on the internet; to change a limit for one request, change a copy of the
@@ -2126,7 +2396,7 @@ pub struct Client {
     pub verify: bool = true
     /// A PEM file of the certificates to trust for `https`, instead of the system's.
     pub ca_file: String = ""
-    pool: Mutex<Map<String, Host>> = Mutex.new(Map<String, Host>.new())
+    pool: Mutex<Pool> = Mutex.new(Pool {})
 
     /// A `GET` request, following redirects.
     pub async fn get(self, url: str): Result<Response> {
@@ -2162,7 +2432,8 @@ pub struct Client {
     }
 
     /// One request, without following redirects. A connection kept from before may have been
-    /// closed by the server; then the request is tried once more on a new one.
+    /// closed by the server; then the request is tried once more on a new one, if it had not
+    /// all been written or its method may be repeated (`idempotent`).
     async fn once(self, method: str, url: str, headers: Map<String, String>, body: [u8], deadline: i64, first: bool): Result<Response> {
         const u = parse_url(url)?
         const proxy = proxy_for(u)
@@ -2186,12 +2457,19 @@ pub struct Client {
             Some(c) => c.copy(),
             None => await open(u, proxy, self, deadline)?,
         }
+        if !fresh && !idempotent(method) && !conn.is_idle() {
+            conn.close()
+            return Ok(None)
+        }
         var inc = Incoming { head_only: method == "HEAD" }
         var failed: Error? = None
+        var written = false
         match left_of(deadline, self.timeout_ms) {
             Ok(ms) => {
                 if const e = (await conn.with_timeout(ms).write_bytes(request)).err() {
                     failed = Some(e.copy())
+                } else {
+                    written = true
                 }
             }
             Err(e) => {
@@ -2217,7 +2495,7 @@ pub struct Client {
                             if part.len == 0 {
                                 inc.ended = true
                             } else {
-                                inc.w.buf.extend(part)
+                                inc.add(part)
                             }
                         }
                         Err(e) => {
@@ -2232,6 +2510,9 @@ pub struct Client {
         }
         if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
             conn.close()
+            if written && !idempotent(method) {
+                return error(unanswered(method, u))
+            }
             return Ok(None)
         }
         if const e = failed {
@@ -2250,7 +2531,7 @@ pub struct Client {
     /// Waits for leave to use a connection to a server: a kept one, or `None` to open one.
     async fn slot(self, key: str, deadline: i64, reuse: bool): Result<net.Conn?> {
         while true {
-            const p = self.pool.lock().get_or_insert(key.copy(), Host {}).pick(time.now_ms(), self.idle_timeout_ms, reuse, self.max_per_host)
+            const p = self.pool.lock().pick(key, time.now_ms(), self.idle_timeout_ms, reuse, self.max_per_host)
             for c in p.stale {
                 c.copy().close()
             }
@@ -2327,12 +2608,19 @@ pub struct Client {
             Some(c) => c.copy(),
             None => open_blocking(u, proxy, self, deadline)?,
         }
+        if !fresh && !idempotent(method) && !conn.is_idle() {
+            conn.close()
+            return Ok(None)
+        }
         var inc = Incoming { head_only: method == "HEAD" }
         var failed: Error? = None
+        var written = false
         match left_of(deadline, self.timeout_ms) {
             Ok(ms) => {
                 if const e = conn.with_timeout(ms).write_bytes_blocking(request).err() {
                     failed = Some(e.copy())
+                } else {
+                    written = true
                 }
             }
             Err(e) => {
@@ -2358,7 +2646,7 @@ pub struct Client {
                             if part.len == 0 {
                                 inc.ended = true
                             } else {
-                                inc.w.buf.extend(part)
+                                inc.add(part)
                             }
                         }
                         Err(e) => {
@@ -2373,6 +2661,9 @@ pub struct Client {
         }
         if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
             conn.close()
+            if written && !idempotent(method) {
+                return error(unanswered(method, u))
+            }
             return Ok(None)
         }
         if const e = failed {
@@ -2391,7 +2682,7 @@ pub struct Client {
     @blocking
     fn slot_blocking(self, key: str, deadline: i64, reuse: bool): Result<net.Conn?> {
         while true {
-            const p = self.pool.lock().get_or_insert(key.copy(), Host {}).pick(time.now_ms(), self.idle_timeout_ms, reuse, self.max_per_host)
+            const p = self.pool.lock().pick(key, time.now_ms(), self.idle_timeout_ms, reuse, self.max_per_host)
             for c in p.stale {
                 c.copy().close()
             }
@@ -2409,12 +2700,12 @@ pub struct Client {
 
     /// One connection to a server is no longer in use.
     fn given_back(self, key: str) {
-        self.pool.lock().get_or_insert(key.copy(), Host {}).busy -= 1
+        self.pool.lock().given_back(key)
     }
 
     /// Keeps a connection for later requests to its server.
     fn keep(self, key: str, conn: net.Conn) {
-        const extra = self.pool.lock().get_or_insert(key.copy(), Host {}).keep(conn, time.now_ms(), self.max_idle_per_host, self.idle_timeout_ms)
+        const extra = self.pool.lock().hosts.get_or_insert(key.copy(), Host {}).keep(conn, time.now_ms(), self.max_idle_per_host, self.idle_timeout_ms)
         for c in extra {
             c.copy().close()
         }
@@ -2452,14 +2743,28 @@ pub struct Client {
     /// Closes the connections kept for later requests, for every copy of the client. Those
     /// left are closed when the last copy is dropped.
     pub fn close(own self) {
-        const pool = self.pool.lock().copy()
-        self.pool.lock().clear()
+        const pool = self.pool.lock().hosts.copy()
+        self.pool.lock().hosts.clear()
         for _, host in pool {
             for k in host.idle {
                 k.conn.copy().close()
             }
         }
     }
+}
+
+/// Whether a request may be sent again when a kept connection closed with no answer after it
+/// was written: the server may have acted on it before closing, and only these methods mean
+/// the same done twice as once (RFC 9110, 9.2.2).
+fn idempotent(method: str): bool {
+    return method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "TRACE" || method == "PUT" || method == "DELETE"
+}
+
+/// The error for a request that was written on a kept connection which then closed with no
+/// answer, and that is not sent again.
+fn unanswered(method: str, u: Url): String {
+    const scheme = if u.tls { "https" } else { "http" }
+    return "cannot fetch {scheme}://{u.host_header}{u.target}: the server closed a kept connection without answering, after the request was sent; a {method} is not sent again by itself, since the server may have acted on it"
 }
 
 /// Headers that carry credentials, which go only to the server they were meant for.
@@ -2505,6 +2810,25 @@ struct Incoming {
     ended: bool = false
     /// The headers framed the body in two ways (`content-length` and chunked).
     conflict: bool = false
+    /// The bytes of informational answers skipped so far.
+    informational: i64 = 0
+
+    /// Bytes that arrived. Those no longer needed are dropped once they are all of the buffer
+    /// or more than 64 KiB, as `Reader.add` does, so that informational answers and the size
+    /// lines of a body in many small chunks do not pile up.
+    fn add(mut self, data: [u8]) {
+        const keep = if !self.has_head { self.at } else if self.want == -1 { self.w.at } else { self.body_at }
+        if keep > 0 && (keep == self.w.buf.len || keep > 65536) {
+            var rest = List<u8>.new()
+            rest.extend(self.w.buf[keep..self.w.buf.len])
+            self.w.buf = rest
+            self.at = if self.at > keep { self.at - keep } else { 0 }
+            self.scanned = if self.scanned > keep { self.scanned - keep } else { 0 }
+            self.body_at = if self.body_at > keep { self.body_at - keep } else { 0 }
+            self.w.moved(keep)
+        }
+        self.w.buf.extend(data)
+    }
 
     /// Whether the whole response has arrived; an error for one that is malformed, too large,
     /// or ends too soon.
@@ -2535,7 +2859,11 @@ struct Incoming {
             }
             if status < 200 && status != 101 {
                 // An informational answer, as `100 Continue` or `103 Early Hints`: the real
-                // one follows.
+                // one follows. Together they may be no larger than the headers may.
+                self.informational += end + 4 - self.at
+                if self.informational > max_header {
+                    return error("the server's informational responses are larger than {max_header} bytes")
+                }
                 self.at = end + 4
                 self.scanned = self.at
                 continue
@@ -2717,6 +3045,9 @@ fn resolve(base: str, location: str): Result<String> {
         return "{scheme}://{u.host_header}{location}"
     }
     const path = u.target[0..(u.target.find("?") ?? u.target.len)]
+    if location.starts_with("?") || location.starts_with("#") || location.len == 0 {
+        return "{scheme}://{u.host_header}{path}{location}"
+    }
     var dir = path
     var i = path.len - 1
     while i >= 0 {
@@ -2731,7 +3062,7 @@ fn resolve(base: str, location: str): Result<String> {
 
 fn pool_key(u: Url): String {
     const scheme = if u.tls { "https" } else { "http" }
-    return "{scheme}://{u.host}:{u.port}"
+    return "{scheme}://{host_port(u)}"
 }
 
 /// Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
@@ -2883,34 +3214,94 @@ pub fn encode(text: str): String {
 
 struct Url {
     tls: bool
+    /// The name or address to connect to: `::1` for `[::1]`.
     host: String
+    /// The host and port as the URL wrote them, for the `host` header: `[::1]:8080`.
     host_header: String
     port: i64
+    /// The path and query; the fragment after `#` is the client's own and is not sent.
     target: String
 }
 
+/// The parts of an `http://` or `https://` URL, checked so that they cannot change the
+/// request they are written into: a space or a control character anywhere is an error, as is
+/// a host that is not a name or an address. The fragment is left out.
 fn parse_url(url: str): Result<Url> {
     const tls = url.starts_with("https://")
     if !tls && !url.starts_with("http://") {
-        return error("cannot fetch {url}: the URL must start with http:// or https://")
+        return error("cannot fetch {shown(url)}: the URL must start with http:// or https://")
     }
-    const rest = url[if tls { 8 } else { 7 }..url.len]
-    const slash = rest.find("/") ?? rest.len
-    const authority = rest[0..slash]
-    const target = if slash < rest.len { rest[slash..rest.len] } else { "/" }
+    for c in url.bytes() {
+        if c <= 32 || c == 127 {
+            return error("cannot fetch {shown(url)}: a URL may not hold a space or a control character; `url.encode` makes text safe for one")
+        }
+    }
+    const hash = url.find("#") ?? url.len
+    const rest = url[if tls { 8 } else { 7 }..hash]
+    var end = 0
+    while end < rest.len && rest[end] != '/' && rest[end] != '?' {
+        end += 1
+    }
+    const authority = rest[0..end]
+    const target = if end == rest.len { "/".copy() } else if rest[end] == '?' { "/{rest[end..rest.len]}" } else { rest[end..rest.len].copy() }
     var host = authority
+    var port_text = ""
+    if authority.starts_with("[") {
+        // An IPv6 address, as `[::1]:8080`.
+        const close = authority.find("]") ?? -1
+        if close < 0 || !(close + 1 == authority.len || authority[close + 1] == ':') {
+            return error("cannot fetch {shown(url)}: an IPv6 address must be written as [address] or [address]:port")
+        }
+        host = authority[1..close]
+        if host.len == 0 || !host.bytes().all((c) => hex(c) >= 0 || c == ':' || c == '.') {
+            return error("cannot fetch {shown(url)}: `{host}` is not an IPv6 address")
+        }
+        port_text = if close + 1 < authority.len { authority[close + 2..authority.len] } else { "-" }
+    } else {
+        if const colon = authority.find(":") {
+            host = authority[0..colon]
+            port_text = authority[colon + 1..authority.len]
+        } else {
+            port_text = "-"
+        }
+        if !host.bytes().all((c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_' || c == '~') {
+            return error("cannot fetch {shown(url)}: `{host}` is not a host name")
+        }
+    }
     var port = if tls { 443 } else { 80 }
-    if const colon = authority.find(":") {
-        host = authority[0..colon]
-        port = i64.parse(authority[colon + 1..authority.len]) ?? -1
+    if port_text != "-" {
+        port = if port_text.len > 0 && port_text.len <= 5 && port_text.bytes().all((c) => c >= '0' && c <= '9') { i64.parse(port_text) ?? -1 } else { -1 }
         if port < 1 || port > 65535 {
-            return error("cannot fetch {url}: invalid port")
+            return error("cannot fetch {shown(url)}: invalid port")
         }
     }
     if host.len == 0 {
-        return error("cannot fetch {url}: no host")
+        return error("cannot fetch {shown(url)}: no host")
     }
-    return Url { tls: tls, host: host.copy(), host_header: authority.copy(), port: port, target: target.copy() }
+    return Url { tls: tls, host: host.copy(), host_header: authority.copy(), port: port, target: target }
+}
+
+/// The host and port of `u` as a `CONNECT` names them: `[::1]:443` for an IPv6 address.
+fn host_port(u: Url): String {
+    return if u.host.contains(":") { "[{u.host}]:{u.port}" } else { "{u.host}:{u.port}" }
+}
+
+/// Text to put in a message: control characters and spaces as `%XX`, so that a URL that holds
+/// them cannot add lines to a log.
+fn shown(text: str): String {
+    const digits = "0123456789ABCDEF"
+    var out = String.new()
+    var run = 0
+    for i in 0..text.len {
+        const c = text[i]
+        if c <= 32 || c == 127 {
+            out.push(text[run..i])
+            out.push("%{digits[(c / 16) as i64..(c / 16) as i64 + 1]}{digits[(c % 16) as i64..(c % 16) as i64 + 1]}")
+            run = i + 1
+        }
+    }
+    out.push(text[run..text.len])
+    return out
 }
 
 // Through a proxy, plain HTTP names the whole URL; HTTPS goes through a `CONNECT` tunnel.
@@ -2994,7 +3385,8 @@ fn bypass(host: str): bool {
 
 fn tunnel_request(u: Url, p: Proxy): String {
     const auth = if p.auth.len > 0 { "proxy-authorization: Basic {p.auth}\r\n" } else { "".copy() }
-    return "CONNECT {u.host}:{u.port} HTTP/1.1\r\nhost: {u.host}:{u.port}\r\n{auth}\r\n"
+    const to = host_port(u)
+    return "CONNECT {to} HTTP/1.1\r\nhost: {to}\r\n{auth}\r\n"
 }
 
 /// The proxy's answer to `CONNECT`, once its headers have arrived.
@@ -3098,13 +3490,20 @@ fn header_end(b: [u8]): i64? {
     return None
 }
 
-/// Header lines after the first, into `headers`; the first line is returned.
+/// Header lines after the first, into `headers`; the first line is returned. A CR, LF or NUL
+/// inside a line is an error, since another reader could take it for the end of the line.
 fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
     const nl = text.find("\r\n") ?? text.len
+    if breaks_line(text[0..nl]) {
+        return error("the first line holds a line break or NUL of its own")
+    }
     const rest = if nl < text.len { text[nl + 2..text.len] } else { "" }
     for line in rest.split("\r\n") {
         if line.len == 0 {
             continue
+        }
+        if breaks_line(line) {
+            return error("a header line holds a line break or NUL of its own")
         }
         const colon = line.find(":") ?? -1
         if colon <= 0 {
