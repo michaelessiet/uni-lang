@@ -1,0 +1,21 @@
+// exit: 101
+// A task, timer or wait on a socket started on a worker thread used to be put on the event
+// loop's queues from that thread, with no lock, and the program crashed or hung. The checker
+// refuses async calls in a closure given to `spawn` (E0704); one reached through a function
+// value that returns a task stops the program with a panic instead.
+import time
+
+async fn tick(n: i64): i64 {
+    await time.sleep(1)
+    return n
+}
+
+fn start(f: fn(i64): Task<i64>) {
+    f(1).detach()
+}
+
+async fn main() {
+    const j = spawn(() => start(tick))
+    await j
+    print("not reached")
+}

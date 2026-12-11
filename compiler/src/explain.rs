@@ -398,7 +398,7 @@ pub const ENTRIES: &[Entry] = &[
       Some("import time\n\nasync fn main() {\n    time.sleep_blocking(10)\n}\n"),
       Some("import time\n\nasync fn main() {\n    await time.sleep(10)\n}\n")),
     e("E0704", "an async function called from sync code",
-      "Calling an `async fn` starts a task, which only async code can wait for.",
+      "Calling an `async fn` starts a task, which only async code can wait for. A closure given to `spawn` runs on a worker thread, where no task can start either: call the `_blocking` version there.",
       Some("async fn answer(): i64 {\n    return 42\n}\n\nfn main() {\n    print(answer())\n}\n"),
       Some("async fn answer(): i64 {\n    return 42\n}\n\nasync fn main() {\n    print(await answer())\n}\n")),
     e("E0705", "an async parameter the task cannot keep",

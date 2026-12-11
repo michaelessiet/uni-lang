@@ -305,9 +305,9 @@ fn regression_programs() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
-/// The programs that wait for children, again with `UNI_NO_PIDFD=1`: an async wait then blocks
-/// in a worker thread, as it always does on macOS, where a wait that `select` gave up on runs on
-/// beside the next one.
+/// The programs that wait for children, again with `UNI_NO_PIDFD=1`: an async wait then reads
+/// a pipe that a thread of its own closes when the child ends, as it always does on macOS, where
+/// that thread runs on after a wait that `select` gave up on, beside the next one.
 #[test]
 fn process_waits_without_pidfds() {
     for name in ["process_wait_race", "std_process_group"] {

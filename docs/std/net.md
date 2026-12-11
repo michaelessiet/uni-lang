@@ -66,8 +66,8 @@ fn fetch(port: i64): Result<String> {
 
 | Async | Blocking | Does |
 |---|---|---|
-| `net.connect(host, port, timeout_ms = 0): Task<Result<Conn>>` | `net.connect_blocking` | Connects to `host` (a name or an address). The name is looked up on a worker thread. A `timeout_ms` above 0 limits the whole of it: the lookup, and every address the name gives, together |
-| `net.connect_tls(host, port, timeout_ms = 0): Task<Result<Conn>>` | `net.connect_tls_blocking` | Connects and starts TLS, checking the server's certificate and that it is valid for `host`, and sending `host` in the handshake (SNI). Connecting and the handshake may each take `timeout_ms` |
+| `net.connect(host, port, timeout_ms = 30000): Task<Result<Conn>>` | `net.connect_blocking` | Connects to `host` (a name or an address). The name is looked up on a thread of its own, and the connection waits in the event loop. `timeout_ms` limits the whole of it: the lookup, and every address the name gives, together. It is 30 seconds unless given; 0 means no limit |
+| `net.connect_tls(host, port, timeout_ms = 30000): Task<Result<Conn>>` | `net.connect_tls_blocking` | Connects and starts TLS, checking the server's certificate and that it is valid for `host`, and sending `host` in the handshake (SNI). Connecting and the handshake may each take `timeout_ms` |
 | `net.start_tls(conn, host, verify = true, any_host = false, ca_file = ""): Task<Result<Conn>>` | `net.start_tls_blocking` | TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's request for TLS. With `verify` false the certificate is not checked: the connection is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the certificates to trust instead of the system's |
 | `net.listen(host, port): Result<Listener>` | | Listens on `port` of `host`: `""` for every address, `"127.0.0.1"` for this computer only. Port 0 picks a free one |
 | `net.listen_tls(host, port, cert_file, key_file): Result<Listener>` | | The same, with TLS, given a certificate chain and its key as PEM files |
@@ -135,7 +135,19 @@ failed and the operating system's reason, as in
 limit fails with an error that `net.is_timeout` recognizes, such as
 `cannot accept a connection: timed out`.
 
+Connecting waits at most 30 seconds unless `timeout_ms` says otherwise, so that a host that
+never answers (a firewall that drops what is sent to it) fails in time, not after the system's
+own limit of about two minutes; pass 0 for no limit.
+
 Looking up a name in code that is not async (`connect_blocking`) cannot be interrupted, so
 it takes as long as the system's resolver allows (the `timeout` and `attempts` options of
-`/etc/resolv.conf`) before `timeout_ms` is checked; in async code, `connect` stops waiting for
-it at `timeout_ms`.
+`/etc/resolv.conf`) before `timeout_ms` is checked. In async code, `connect` stops waiting for
+it at `timeout_ms`, or when its task is cancelled. Lookups run on a small pool of threads of
+their own, at most 16 at a time, and connecting itself waits in the event loop, so neither
+holds up a worker thread of `spawn`, nor file reads, nor SQLite.
+
+Two tasks may write to one connection at once: their writes take turns, each sent whole before
+the next begins, so their bytes never mix. Dropping the last copy of a `Conn` while a task
+still waits to read or write on it makes that wait fail with
+`... the connection was closed`, and `l.close()` makes a waiting `accept` fail with
+`cannot accept a connection: the listener was closed`.
