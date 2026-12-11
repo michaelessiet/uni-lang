@@ -21,6 +21,12 @@ const MAX_ENTRY_BYTES: u64 = 1 << 30;
 /// killed) must be before it is removed: older than any build still writing it.
 const STALE: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
 
+/// How long a file made or used stays whatever the limits: a build that is still going may link
+/// it. Several builds at once (a test suite, a CI job building in parallel, after a compiler
+/// update that misses every object) can make thousands of files while one large program is
+/// compiled, and its first objects would be the oldest by the time it links.
+const RECENT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 pub fn dir() -> PathBuf {
     match std::env::var("UNI_CACHE_DIR") {
         Ok(d) if !d.is_empty() => PathBuf::from(d),
@@ -159,8 +165,8 @@ pub fn store(staged: &Path, key: &str) -> Option<PathBuf> {
 }
 
 /// Removes the oldest files of a folder beyond `keep` files or `bytes` in all, keeping the
-/// newest whatever its size, and what builds that were killed left there long ago: files and
-/// folders with `.tmp` in their names (`STALE`).
+/// newest whatever its size and what was made or used lately (`RECENT`), and what builds that
+/// were killed left there long ago: files and folders with `.tmp` in their names (`STALE`).
 pub fn prune(d: &Path, keep: usize, bytes: u64) {
     let Ok(rd) = std::fs::read_dir(d) else { return };
     let now = SystemTime::now();
@@ -180,8 +186,8 @@ pub fn prune(d: &Path, keep: usize, bytes: u64) {
     }
     entries.sort();
     let (mut count, mut total) = (entries.len(), entries.iter().map(|e| e.1).sum::<u64>());
-    for (_, len, p) in &entries {
-        if count <= 1 || (count <= keep && total <= bytes) {
+    for (t, len, p) in &entries {
+        if count <= 1 || (count <= keep && total <= bytes) || now.duration_since(*t).map_or(true, |age| age < RECENT) {
             break;
         }
         if std::fs::remove_file(p).is_ok() {
@@ -307,10 +313,10 @@ mod tests {
             f.set_modified(SystemTime::now() - std::time::Duration::from_secs(secs_ago)).unwrap();
         };
         // Files, the oldest first: a, b, c, d; and what killed builds left, long ago and now.
-        at("a", 100, 400);
-        at("b", 100, 300);
-        at("c", 500, 200);
-        at("d", 100, 100);
+        at("a", 100, 4000);
+        at("b", 100, 3000);
+        at("c", 500, 2000);
+        at("d", 100, 1000);
         at("key1.tmp42/", 0, 7 * 3600);
         at("key2.o.tmp42-1", 10, 7 * 3600);
         at("key3.tmp43/", 0, 10);
@@ -328,6 +334,11 @@ mod tests {
         // The newest stays whatever its size.
         prune(&d, 10, 1);
         assert_eq!(left(), ["d", "key3.tmp43"]);
+        // What was made or used lately stays beyond the limits, as a build may still link it.
+        at("e", 100, 30);
+        at("f", 100, 5);
+        prune(&d, 1, 1);
+        assert_eq!(left(), ["e", "f", "key3.tmp43"]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

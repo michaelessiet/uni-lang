@@ -2960,7 +2960,9 @@ and one total at the end. Exit status is 1 when anything failed. <!--§19/paths-
   variables it reads (`CPATH`, `LIBRARY_PATH`, `SDKROOT`, ...), and the `uni`
   binary. Building or running a program that has not changed compiles
   nothing. The cache is `$UNI_CACHE_DIR`, or `~/.uni/cache/build`; it keeps
-  the 200 most recent builds, fewer when they take more than 1 GiB.
+  the 200 most recent builds, fewer when they take more than 1 GiB, and
+  never removes what was made or used in the last ten minutes, which a
+  build that is still going may need.
   `UNI_NO_CACHE=1` turns it off. Programs that import C headers
   are always built, since a header may change without the program changing. <!--§19/cache-->
 - *A debug build in parts.* Each source file's C is a file of its own, kept in
