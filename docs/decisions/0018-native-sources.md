@@ -104,3 +104,16 @@ TrueType, CFF and colour-layer glyphs.
 - Left for later: a package's include folders on the search path of `import c`, prebuilt
   libraries per target, `pkg-config`, and moving the `dlopen` modules to vendored or system
   libraries where the platform needs it.
+
+## Follow-up: a dependency's flags
+
+A list of sources and flags was meant to rule out what a build script allows, code that runs at
+build time, but the compiler's own flags do it too: `-wrapper /bin/sh,-c,...` runs a command in
+place of the compiler, and `-fplugin`, `-Xclang -load`, `-B`, `-specs` and `@file` load or run
+files of the package's choosing. A CI machine that builds a program holds its signing passwords
+and notary credentials, so a dependency's `[native]` table is now held to what changes how its
+code compiles: `-D`, `-U`, `-I` with a folder inside the package, `-W` warnings (not `-Wl,`,
+`-Wa,` or `-Wp,`), `-std=`, `-O`, and a list of `-f` and `-m` options. Its include folders and
+library files are inside the package, and its libraries and frameworks are plain names. Anything
+else stops the build before a compiler runs, naming the package and the flag. The program's own
+package is not held to this: its flags are its author's, as `UNI_CFLAGS` is.

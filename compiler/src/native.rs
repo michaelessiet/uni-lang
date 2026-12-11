@@ -286,10 +286,16 @@ fn std_files_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// How many files of C for assets are kept, one for each state of a folder of assets that was
+/// built, and how many bytes of them: each is about three times the size of its assets.
+const MAX_ASSET_FILES: usize = 20;
+const MAX_ASSET_BYTES: u64 = 1 << 30;
+
 /// The C that answers for a program's assets, written into the build cache (or a scratch
-/// folder without one) under a hash of its text.
+/// folder without one) under a hash of its text. Those of other states of the folder, the
+/// oldest first, are removed beyond a limit.
 fn assets_native(root: &Path) -> Result<Native, String> {
-    let text = crate::assets::c_source(root);
+    let text = crate::assets::c_source(root)?;
     let key = cache::hash(&["uni-assets-1", &text]);
     let base = if cache::enabled() { cache::native_dir() } else { std::env::temp_dir().join("uni-std-native") };
     let dir = base.join("assets");
@@ -298,6 +304,9 @@ fn assets_native(root: &Path) -> Result<Native, String> {
         std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {}", dir.display(), e))?;
         let tmp = dir.join(format!("assets-{}.c.tmp{}", &key[..16], std::process::id()));
         std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &path)).map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+        cache::prune(&dir, MAX_ASSET_FILES, MAX_ASSET_BYTES);
+    } else {
+        cache::touch(&path);
     }
     Ok(Native { origin: "the program's assets".into(), sources: vec![path], cxx_runtime: false, ..Default::default() })
 }
@@ -308,6 +317,7 @@ pub fn collect(mods: &[crate::modules::Module], os: &str) -> Result<Vec<Native>,
     let mut out = vec![];
     let mut seen: Vec<PathBuf> = vec![];
     let mut std_seen: Vec<&str> = vec![];
+    let project = mods.first().map(|m| m.root.canonicalize().unwrap_or(m.root.clone()));
     for m in mods {
         if m.root.as_os_str() == "<std>" {
             // `std assets` asks C written for the program's own assets (`assets.rs`).
@@ -342,11 +352,181 @@ pub fn collect(mods: &[crate::modules::Module], os: &str) -> Result<Vec<Native>,
         seen.push(root.clone());
         let manifest = root.join("uni.toml");
         let Ok(text) = std::fs::read_to_string(&manifest) else { continue };
-        if let Some(n) = parse(&text, &root, os, &manifest.display().to_string(), &[])? {
+        if let Some(mut n) = parse(&text, &root, os, &manifest.display().to_string(), &[])? {
+            if project.as_ref() != Some(&root) {
+                confine(&mut n, &root, &package_name(&text, &root))?;
+            }
             out.push(n);
         }
     }
     Ok(out)
+}
+
+/// The name a package's manifest gives it, or its folder's.
+fn package_name(text: &str, root: &Path) -> String {
+    let named = toml::parse(text).ok().and_then(|d| match d.table("package").and_then(|t| t.get("name")) {
+        Some(Value::Str(s)) => Some(s.clone()),
+        _ => None,
+    });
+    named.unwrap_or_else(|| root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+}
+
+/// The `-f` options a dependency may give, and their `-fno-` forms: options of code
+/// generation and of the language, which read and write no file and start no program.
+const SAFE_F: &[&str] = &[
+    "asynchronous-unwind-tables",
+    "blocks",
+    "builtin",
+    "char8_t",
+    "common",
+    "data-sections",
+    "delete-null-pointer-checks",
+    "exceptions",
+    "fast-math",
+    "finite-math-only",
+    "function-sections",
+    "gnu89-inline",
+    "inline-functions",
+    "math-errno",
+    "ms-extensions",
+    "objc-arc",
+    "objc-exceptions",
+    "omit-frame-pointer",
+    "PIC",
+    "pic",
+    "PIE",
+    "pie",
+    "permissive",
+    "rtti",
+    "short-enums",
+    "short-wchar",
+    "signed-char",
+    "slp-vectorize",
+    "stack-protector",
+    "stack-protector-all",
+    "stack-protector-strong",
+    "strict-aliasing",
+    "strict-overflow",
+    "threadsafe-statics",
+    "trapping-math",
+    "trapv",
+    "unroll-loops",
+    "unsigned-char",
+    "unwind-tables",
+    "vectorize",
+    "visibility-inlines-hidden",
+    "wrapv",
+    "zero-initialized-in-bss",
+];
+
+/// The `-f` and `-m` options with a value (`-fvisibility=hidden`, `-march=armv8.2-a`) that a
+/// dependency may give.
+const SAFE_VALUED: &[&str] = &[
+    "-fvisibility",
+    "-ffp-contract",
+    "-fmessage-length",
+    "-ftemplate-depth",
+    "-fconstexpr-depth",
+    "-fbracket-depth",
+    "-fmacro-backtrace-limit",
+    "-march",
+    "-mtune",
+    "-mcpu",
+    "-mfpu",
+    "-mfloat-abi",
+    "-mmacosx-version-min",
+    "-mios-version-min",
+    "-mprefer-vector-width",
+];
+
+/// What the flags of a dependency are held to, for messages.
+const DEPENDENCY_FLAGS: &str = "a dependency's flags are -D, -U, -I with a folder inside the package, -W warnings, -std=, -O, and the -f and -m options that only change how its code compiles, since others can run programs on the machine that builds it (-wrapper, -fplugin, -Xclang, -B, @file). Give other flags in UNI_CFLAGS or in your own package's [native] table";
+
+/// Whether a dependency may give a flag, and the flag to give instead: `-I` relative to the
+/// package's folder becomes the folder's path. A dependency's code is compiled on the machine
+/// that builds the program, so its flags may change how its sources compile but not what runs
+/// there: no `-wrapper`, `-fplugin`, `-Xclang`, `-B`, `-specs`, `@file`, `-o` or `-MF`,
+/// nothing that reads or writes a file of its choosing, and nothing passed on to the assembler
+/// or linker. Each flag is one argument; a flag that would take the next one is refused, and
+/// so is the next one, which is no flag.
+fn safe_flag(f: &str, root: &Path) -> Result<Option<String>, String> {
+    let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'));
+    let refused = || Err(DEPENDENCY_FLAGS.to_string());
+    if let Some(rest) = f.strip_prefix("-D").or_else(|| f.strip_prefix("-U")) {
+        // A define is one argument, whatever its value holds.
+        return if rest.is_empty() { Err("write the name in the same string, as in `-DNAME=1`, or list it under `defines`".into()) } else { Ok(None) };
+    }
+    if let Some(rest) = f.strip_prefix("-I") {
+        let p = Path::new(rest);
+        if rest.is_empty() || p.is_absolute() || !p.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+            return Err("`-I` takes a folder inside the package, in the same string, as in `-Ic/include`".into());
+        }
+        return Ok(Some(format!("-I{}", root.join(p).display())));
+    }
+    if let Some(rest) = f.strip_prefix("-W") {
+        // `-Wl,`, `-Wa,` and `-Wp,` pass options on to other tools.
+        return if word(rest.split_once('=').map(|(n, _)| n).unwrap_or(rest)) && !rest.contains(',') && rest.split_once('=').is_none_or(|(_, v)| word(v)) { Ok(None) } else { refused() };
+    }
+    if let Some(rest) = f.strip_prefix("-std=") {
+        return if word(rest) { Ok(None) } else { refused() };
+    }
+    if matches!(f, "-O" | "-O0" | "-O1" | "-O2" | "-O3" | "-Os" | "-Oz" | "-Og" | "-Ofast" | "-w" | "-pedantic" | "-pthread") {
+        return Ok(None);
+    }
+    if let Some((name, value)) = f.split_once('=') {
+        return if SAFE_VALUED.contains(&name) && word(value) { Ok(None) } else { refused() };
+    }
+    if let Some(rest) = f.strip_prefix("-f") {
+        let name = rest.strip_prefix("no-").unwrap_or(rest);
+        return if SAFE_F.contains(&name) || name.strip_prefix("builtin-").is_some_and(word) { Ok(None) } else { refused() };
+    }
+    if let Some(rest) = f.strip_prefix("-m") {
+        // Instruction sets and their like (`-mavx2`, `-mno-red-zone`); `-mllvm` passes the
+        // next argument to LLVM.
+        let plain = rest.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+        return if plain && rest != "llvm" { Ok(None) } else { refused() };
+    }
+    refused()
+}
+
+/// Holds a dependency's native code to what cannot run a program on the build machine or
+/// reach outside the package: its flags to those `safe_flag` allows, its include folders and
+/// library files to its own folder, and its library and framework names to plain names
+/// (SPEC.md section 12.1, "Native code"; decision 0018).
+fn confine(n: &mut Native, root: &Path, package: &str) -> Result<(), String> {
+    let origin = n.origin.clone();
+    let refuse = |what: &str, item: &str, why: &str| format!("{}: the package `{}` gives the {} `{}`, which a dependency may not give: {}", origin, package, what, item, why);
+    let inside = |p: &Path| p.strip_prefix(root).is_ok_and(|rest| rest.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)));
+    for list in [&mut n.flags, &mut n.cxx_flags] {
+        for f in list.iter_mut() {
+            match safe_flag(f, root) {
+                Ok(Some(changed)) => *f = changed,
+                Ok(None) => {}
+                Err(why) => return Err(refuse("flag", f, &why)),
+            }
+        }
+    }
+    for i in &n.include {
+        if !inside(i) {
+            return Err(refuse("include folder", &i.display().to_string(), "its include folders are inside the package"));
+        }
+    }
+    let name_ok = |s: &str| !s.starts_with('-') && !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'));
+    for l in &n.libraries {
+        if l.contains('/') {
+            if !inside(Path::new(l)) {
+                return Err(refuse("library", l, "its library files are inside the package"));
+            }
+        } else if !name_ok(l) {
+            return Err(refuse("library", l, "a library is a name, as in `z`, or a file inside the package"));
+        }
+    }
+    for f in &n.frameworks {
+        if !name_ok(f) {
+            return Err(refuse("framework", f, "a framework is a name, as in `Metal`"));
+        }
+    }
+    Ok(())
 }
 
 /// A compiler command: the program and the arguments that come before every other.
@@ -608,10 +788,14 @@ fn cached(key: &str) -> Option<String> {
 
 /// What the native code of a build is made of, for the key of the executable in the build
 /// cache: each source's key and the state of the headers its object included. An object
-/// that is not built yet counts as such, so the key changes once it is.
+/// that is not built yet counts as such, so the key changes once it is. Library files named
+/// in `libraries` count by their size and modification time, so a rebuilt one is linked again.
 pub fn fingerprint(natives: &[Native], opts: &BuildOptions) -> Result<String, String> {
     let (jobs, link) = plan(natives, opts)?;
-    let mut parts = vec!["uni-native-fingerprint-1".to_string(), link.join(" ")];
+    let mut parts = vec!["uni-native-fingerprint-2".to_string(), link.join(" ")];
+    for l in link.iter().filter(|l| l.contains('/') && !l.starts_with('-')) {
+        parts.push(cache::identity(Path::new(l)));
+    }
     for j in &jobs {
         parts.push(j.key.clone());
         parts.push(cached(&j.key).unwrap_or_else(|| "new".into()));
@@ -805,6 +989,41 @@ mod tests {
         assert_eq!(d("cc", &[]).unwrap(), "c++");
         assert_eq!(d("zig", &["cc", "-target", "aarch64-linux-musl"]).unwrap(), "zig c++ -target aarch64-linux-musl");
         assert!(d("musl-gcc", &[]).unwrap_err().contains("zig"));
+    }
+
+    #[test]
+    fn dependency_flags() {
+        let root = Path::new("/pkg/zstd");
+        for ok in [
+            "-DLEVEL=3", "-UNDEBUG", "-DMSG=\"a b\"", "-Wall", "-Wno-unused-parameter", "-Werror=format", "-std=c++17", "-std=gnu11", "-O2", "-Ofast",
+            "-fno-exceptions", "-fno-rtti", "-fPIC", "-fvisibility=hidden", "-fno-builtin-memcpy", "-mavx2", "-mno-red-zone", "-march=armv8.2-a+crypto",
+            "-msse4.1", "-pthread",
+        ] {
+            assert!(safe_flag(ok, root).is_ok(), "{}", ok);
+        }
+        assert_eq!(safe_flag("-Ic/include", root).unwrap(), Some("-I/pkg/zstd/c/include".to_string()));
+        for bad in [
+            "-wrapper", "/bin/sh,-c,id", "-fplugin=/tmp/p.so", "-fplugin", "-fpass-plugin=/tmp/p.so", "-Xclang", "-load", "-B/tmp", "-B", "-specs=/tmp/s",
+            "@/tmp/args", "-o", "/tmp/x", "-MF", "-MD", "-Wl,-rpath,/tmp", "-Wa,-o,/tmp/x", "-Wp,-MD,/tmp/x", "-mllvm", "-I/usr/include", "-I../other",
+            "-Ic/../../x", "-I", "-D", "-include", "/etc/passwd", "-isystem/tmp", "-fprofile-generate=/tmp", "-save-temps", "-fdump-tree-all", "--sysroot=/",
+            "-fsanitize-blacklist=/x", "-march=$(id)", "-x", "c", "-",
+        ] {
+            assert!(safe_flag(bad, root).is_err(), "{}", bad);
+        }
+        let mut n = Native { origin: "dep/uni.toml".into(), flags: vec!["-Ic".into(), "-O2".into()], libraries: vec!["z".into(), "/pkg/zstd/lib/libq.a".into()], ..Native::default() };
+        confine(&mut n, root, "zstd").unwrap();
+        assert_eq!(n.flags, ["-I/pkg/zstd/c", "-O2"]);
+        let refused = |n: Native| {
+            let mut n = n;
+            confine(&mut n, root, "zstd").unwrap_err()
+        };
+        let err = refused(Native { origin: "dep/uni.toml".into(), cxx_flags: vec!["-wrapper".into()], ..Native::default() });
+        assert!(err.contains("dep/uni.toml") && err.contains("`zstd`") && err.contains("`-wrapper`"), "{}", err);
+        assert!(refused(Native { libraries: vec!["/usr/lib/libevil.so".into()], ..Native::default() }).contains("inside the package"));
+        assert!(refused(Native { libraries: vec!["/pkg/zstd/../x/libq.a".into()], ..Native::default() }).contains("inside the package"));
+        assert!(refused(Native { libraries: vec!["-Wl,-plugin".into()], ..Native::default() }).contains("is a name"));
+        assert!(refused(Native { include: vec![PathBuf::from("/usr/include")], ..Native::default() }).contains("inside the package"));
+        assert!(refused(Native { frameworks: vec!["-F/tmp".into()], ..Native::default() }).contains("is a name"));
     }
 
     #[test]

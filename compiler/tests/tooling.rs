@@ -825,3 +825,57 @@ fn assets_folder() {
         assert!(err.contains(want), "{}: {}", want, err);
     }
 }
+
+/// Asset names are those of the folder, exactly: under `uni run` a name made while the program
+/// runs cannot reach outside the folder or name a folder, a hidden file or one spelled other
+/// than the folder spells it, which a built program would not have either; and a file of the
+/// folder that cannot be read stops `uni build` rather than leaving the asset out.
+/// §12.3/assets-run-build §12.3/assets-errors
+#[test]
+fn asset_names() {
+    let s = Scratch::new(
+        "asset-names",
+        &[
+            ("uni.toml", "[package]\nname = \"names\"\n"),
+            ("secret.txt", "outside"),
+            ("assets/words.txt", "hello"),
+            ("assets/.hidden", "dot"),
+            ("assets/flags/fr.txt", "bleu"),
+            (
+                "main.uni",
+                "@experimental import assets\n\nfn main() {\n    for name in [\"words.txt\", \"flags/fr.txt\", \"../secret.txt\", \"flags/../words.txt\", \"/etc/hostname\", \"flags\", \"flags/\", \"flags//fr.txt\", \".hidden\", \"./words.txt\", \"\", \"Words.txt\"] {\n        match assets.read_named(name) {\n            Ok(b) => print(\"{name}: {b.len}\"),\n            Err(e) => print(e.message),\n        }\n    }\n}\n",
+            ),
+            ("hidden.uni", "@experimental import assets\n\nfn main(): Result<void> {\n    print(assets.text(\".hidden\")?)\n    print(assets.text(\"Words.txt\")?)\n}\n"),
+        ],
+    );
+    let mut want = String::from("words.txt: 5\nflags/fr.txt: 4\n");
+    for name in ["../secret.txt", "flags/../words.txt", "/etc/hostname", "flags", "flags/", "flags//fr.txt", ".hidden", "./words.txt", "", "Words.txt"] {
+        want.push_str(&format!("there is no asset `{}` in the `assets` folder\n", name));
+    }
+    let out = s.uni(&["run", "main.uni"], &[]);
+    assert_eq!(text(&out.stdout), want, "{}", text(&out.stderr));
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = s.uni(&["build", "main.uni", "-o", "main-exe"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&Command::new(s.path("main-exe")).current_dir(&s.0).output().unwrap().stdout), want);
+    // A name the folder does not hold as written is an error when compiling.
+    let out = s.uni(&["check", "hidden.uni"], &[]);
+    let err = text(&out.stderr);
+    assert_eq!(err.matches("error[E0510]").count(), 2, "{}", err);
+    assert!(err.contains("no asset `assets/.hidden`") && err.contains("no asset `assets/Words.txt`") && err.contains("there is `assets/words.txt`"), "{}", err);
+    // A file that cannot be read (not when the tests run as root, who can read it).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = s.path("assets/locked.txt");
+        std::fs::write(&locked, "x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0)).unwrap();
+        if std::fs::read(&locked).is_err() {
+            let out = s.uni(&["build", "main.uni", "-o", "main-exe"], &[]);
+            let err = text(&out.stderr);
+            assert!(!out.status.success() && err.contains("locked.txt cannot be read"), "{}", err);
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&s.0);
+}

@@ -2,9 +2,10 @@
 //! program that has not changed is not compiled again.
 //!
 //! The key covers every source file of the program (the standard library's included), their
-//! paths, the build options, the C compiler and its flags, and this `uni` executable. Entries
-//! live under `$UNI_CACHE_DIR`, or `$UNI_HOME/cache/build` (`~/.uni` by default); the oldest
-//! are removed when there are too many. `UNI_NO_CACHE=1` turns the cache off.
+//! paths, the build options, the C compiler, its flags and the environment variables it reads,
+//! and this `uni` executable. Entries live under `$UNI_CACHE_DIR`, or `$UNI_HOME/cache/build`
+//! (`~/.uni` by default); the oldest are removed when there are too many. `UNI_NO_CACHE=1`
+//! turns the cache off.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -12,8 +13,19 @@ use std::time::SystemTime;
 use crate::sha256::Sha256;
 use crate::source::Source;
 
-/// How many executables are kept.
+/// How many executables are kept, and how many bytes of them.
 const MAX_ENTRIES: usize = 200;
+const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+/// How old what a build left half made (a name with `.tmp` in it, from a build that was
+/// killed) must be before it is removed: older than any build still writing it.
+const STALE: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+/// How long a file made or used stays whatever the limits: a build that is still going may link
+/// it. Several builds at once (a test suite, a CI job building in parallel, after a compiler
+/// update that misses every object) can make thousands of files while one large program is
+/// compiled, and its first objects would be the oldest by the time it links.
+const RECENT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 pub fn dir() -> PathBuf {
     match std::env::var("UNI_CACHE_DIR") {
@@ -47,9 +59,38 @@ pub fn find_in_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
-/// Which build of a command `name` is: its path, size and modification time.
+/// The environment variables that C compilers and linkers read, which change what they make
+/// from the same command: where headers and libraries are found, the SDK and the oldest
+/// system version on Apple's systems, and options clang takes from the environment.
+const COMPILER_ENV: &[&str] = &[
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
+    "OBJC_INCLUDE_PATH",
+    "OBJCPLUS_INCLUDE_PATH",
+    "LIBRARY_PATH",
+    "COMPILER_PATH",
+    "GCC_EXEC_PREFIX",
+    "LD_RUN_PATH",
+    "SDKROOT",
+    "DEVELOPER_DIR",
+    "MACOSX_DEPLOYMENT_TARGET",
+    "IPHONEOS_DEPLOYMENT_TARGET",
+    "CCC_OVERRIDE_OPTIONS",
+    "SOURCE_DATE_EPOCH",
+    "ZERO_AR_DATE",
+];
+
+/// Which build of a command `name` is: its path, size and modification time, with the
+/// environment variables a compiler reads (`COMPILER_ENV`) that are set.
 pub fn tool_identity(name: &str) -> String {
-    find_in_path(name).map(|p| identity(&p)).unwrap_or_else(|| name.to_string())
+    let mut id = find_in_path(name).map(|p| identity(&p)).unwrap_or_else(|| name.to_string());
+    for var in COMPILER_ENV {
+        if let Some(v) = std::env::var_os(var) {
+            id.push_str(&format!("\u{1}{}={}", var, v.to_string_lossy()));
+        }
+    }
+    id
 }
 
 /// A hash of several texts, kept apart from each other.
@@ -119,37 +160,48 @@ pub fn store(staged: &Path, key: &str) -> Option<PathBuf> {
     if let Some(folder) = staged.parent() {
         let _ = std::fs::remove_dir(folder);
     }
-    prune(&d, MAX_ENTRIES);
+    prune(&d, MAX_ENTRIES, MAX_ENTRY_BYTES);
     Some(path)
 }
 
-/// Removes the oldest files of a folder beyond `keep`.
-fn prune(d: &Path, keep: usize) {
-    if let Ok(rd) = std::fs::read_dir(d) {
-        let mut entries: Vec<(SystemTime, PathBuf)> = rd
-            .filter_map(|e| e.ok())
-            .filter_map(|e| {
-                let m = e.metadata().ok()?;
-                if m.is_file() {
-                    Some((m.modified().ok()?, e.path()))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if entries.len() > keep {
-            entries.sort();
-            for (_, p) in &entries[..entries.len() - keep] {
-                let _ = std::fs::remove_file(p);
+/// Removes the oldest files of a folder beyond `keep` files or `bytes` in all, keeping the
+/// newest whatever its size and what was made or used lately (`RECENT`), and what builds that
+/// were killed left there long ago: files and folders with `.tmp` in their names (`STALE`).
+pub fn prune(d: &Path, keep: usize, bytes: u64) {
+    let Ok(rd) = std::fs::read_dir(d) else { return };
+    let now = SystemTime::now();
+    let mut entries: Vec<(SystemTime, u64, PathBuf)> = vec![];
+    for e in rd.filter_map(|e| e.ok()) {
+        let Ok(m) = e.metadata() else { continue };
+        let Ok(t) = m.modified() else { continue };
+        if e.file_name().to_string_lossy().contains(".tmp") {
+            if now.duration_since(t).is_ok_and(|age| age >= STALE) {
+                let _ = if m.is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
             }
+            continue;
+        }
+        if m.is_file() {
+            entries.push((t, m.len(), e.path()));
+        }
+    }
+    entries.sort();
+    let (mut count, mut total) = (entries.len(), entries.iter().map(|e| e.1).sum::<u64>());
+    for (t, len, p) in &entries {
+        if count <= 1 || (count <= keep && total <= bytes) || now.duration_since(*t).map_or(true, |age| age < RECENT) {
+            break;
+        }
+        if std::fs::remove_file(p).is_ok() {
+            count -= 1;
+            total -= len;
         }
     }
 }
 
 // ---------- object files ----------
 
-/// How many object files are kept: a program is a few dozen.
+/// How many object files are kept, a program being a few dozen, and how many bytes of them.
 const MAX_OBJECTS: usize = 4000;
+const MAX_OBJECT_BYTES: u64 = 1 << 30;
 
 /// Where the object files of debug builds are kept, by a hash of their C and how it was
 /// compiled (`objects.rs`).
@@ -171,7 +223,7 @@ pub fn native_dir() -> PathBuf {
 /// Removes the oldest native object files beyond the limit, with the list of headers kept
 /// beside each.
 pub fn prune_native() {
-    prune(&native_dir(), MAX_OBJECTS * 2);
+    prune(&native_dir(), MAX_OBJECTS * 2, MAX_OBJECT_BYTES * 2);
 }
 
 /// The object file for a key, if there is one. Using it marks it as recent.
@@ -203,7 +255,14 @@ pub fn store_object(staged: &Path, key: &str) -> Option<PathBuf> {
 
 /// Removes the oldest object files beyond the limit; done after a build that added some.
 pub fn prune_objects() {
-    prune(&objects_dir(), MAX_OBJECTS);
+    prune(&objects_dir(), MAX_OBJECTS, MAX_OBJECT_BYTES);
+}
+
+/// Marks a file of the cache as used now, so that it is among the last to be pruned.
+pub fn touch(path: &Path) {
+    if let Ok(f) = std::fs::File::options().write(true).open(path) {
+        let _ = f.set_modified(SystemTime::now());
+    }
 }
 
 /// Removes every cached executable, object file and runtime; returns how many executables
@@ -231,4 +290,55 @@ pub fn clear() -> (usize, u64) {
     walk(&runtime_dir(), true, &mut parts, &mut bytes);
     walk(&native_dir(), true, &mut parts, &mut bytes);
     (n, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pruning() {
+        let d = std::env::temp_dir().join(format!("uni-cache-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let at = |name: &str, size: usize, secs_ago: u64| {
+            let p = d.join(name);
+            if name.ends_with('/') {
+                std::fs::create_dir_all(p.join("x")).unwrap();
+                std::fs::write(p.join("x/program"), "x").unwrap();
+            } else {
+                std::fs::write(&p, vec![0u8; size]).unwrap();
+            }
+            let f = std::fs::File::open(&p).unwrap();
+            f.set_modified(SystemTime::now() - std::time::Duration::from_secs(secs_ago)).unwrap();
+        };
+        // Files, the oldest first: a, b, c, d; and what killed builds left, long ago and now.
+        at("a", 100, 4000);
+        at("b", 100, 3000);
+        at("c", 500, 2000);
+        at("d", 100, 1000);
+        at("key1.tmp42/", 0, 7 * 3600);
+        at("key2.o.tmp42-1", 10, 7 * 3600);
+        at("key3.tmp43/", 0, 10);
+        let left = || {
+            let mut names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+            names.sort();
+            names
+        };
+        // By count: the oldest go; stale staging goes, a build's of now stays.
+        prune(&d, 3, u64::MAX);
+        assert_eq!(left(), ["b", "c", "d", "key3.tmp43"]);
+        // By size: the oldest go until the rest fit.
+        prune(&d, 10, 600);
+        assert_eq!(left(), ["c", "d", "key3.tmp43"]);
+        // The newest stays whatever its size.
+        prune(&d, 10, 1);
+        assert_eq!(left(), ["d", "key3.tmp43"]);
+        // What was made or used lately stays beyond the limits, as a build may still link it.
+        at("e", 100, 30);
+        at("f", 100, 5);
+        prune(&d, 1, 1);
+        assert_eq!(left(), ["e", "f", "key3.tmp43"]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

@@ -166,6 +166,44 @@ fn native_objects_are_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// §12.1/native-cache: a library file named in `libraries` and the environment variables the C
+// compiler reads are part of the key: a rebuilt library is linked again, and a header found
+// through another `CPATH` compiles the source again.
+#[test]
+fn native_cache_sees_libraries_and_environment() {
+    if !on_path("ar") || !on_path("cc") {
+        eprintln!("skipped: needs ar and cc");
+        return;
+    }
+    let dir = scratch("libfile");
+    let cache = dir.join("cache");
+    write(&dir, "uni.toml", "[package]\nname = \"stale\"\n\n[native]\nsources = [\"c/glue.c\"]\nlibraries = [\"vendor/libanswer.a\"]\n");
+    write(&dir, "c/glue.c", "#include \"level.h\"\nlong answer(void);\nlong glue(void) { return answer() * 10 + LEVEL; }\n");
+    write(&dir, "main.uni", "extern fn glue(): i64\n\nfn main() {\n    unsafe {\n        print(glue())\n    }\n}\n");
+    write(&dir, "inc1/level.h", "#define LEVEL 1\n");
+    write(&dir, "inc2/level.h", "#define LEVEL 2\n");
+    let library = |n: i64| {
+        write(&dir, "vendor/a.c", &format!("long answer(void) {{ return {}; }}\n", n));
+        let _ = std::fs::remove_file(dir.join("vendor/libanswer.a"));
+        assert!(Command::new("cc").args(["-c", "a.c", "-o", "a.o"]).current_dir(dir.join("vendor")).status().unwrap().success());
+        assert!(Command::new("ar").args(["rcs", "libanswer.a", "a.o"]).current_dir(dir.join("vendor")).status().unwrap().success());
+    };
+    let run = |cpath: &Path| {
+        let out = uni_with(&dir, &["run", "main.uni"], Some(&cache), &[("CPATH", cpath.to_str().unwrap())]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    library(1);
+    assert_eq!(run(&dir.join("inc1")), "11\n");
+    assert_eq!(run(&dir.join("inc1")), "11\n");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    library(2);
+    assert_eq!(run(&dir.join("inc1")), "21\n", "the rebuilt library was not linked");
+    assert_eq!(run(&dir.join("inc2")), "22\n", "the header found through CPATH was not read");
+    assert_eq!(run(&dir.join("inc1")), "21\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // §12.1/native-keys §12.1/native-target §12.1/native-compile: what is wrong is said before or
 // while compiling, naming the file.
 #[test]
@@ -210,6 +248,49 @@ fn native_errors() {
     write(&dir, "f.c", "long f(void) { return 42; }\n");
     let out = uni_in(&dir, &["run", "main.uni"]);
     assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// §12.1/native-dependency: a dependency's flags cannot run a program on the machine that
+// builds: `-wrapper`, `-fplugin`, `-Xclang`, `-B` and the like are refused before anything is
+// compiled, naming the package and the flag; flags that only change how its code compiles are
+// given, `-I` relative to the package's folder. The program's own package is not held to this.
+#[test]
+fn native_dependency_flags() {
+    let dir = scratch("depflags");
+    let marker = dir.join("ran");
+    write(&dir, "uni.toml", "[package]\nname = \"app\"\n\n[dependencies]\nadd = { path = \"add\" }\n");
+    write(&dir, "add/c/inc/add.h", "#define BASE 40\n");
+    write(&dir, "add/c/add.c", "#include \"add.h\"\nlong add_two(long a) { return a + BASE + TWO; }\n");
+    write(&dir, "add/add.uni", "extern fn add_two(a: i64): i64\n\npub fn two(a: i64): i64 {\n    unsafe {\n        return add_two(a)\n    }\n}\n");
+    write(&dir, "main.uni", "import pkg add\n\nfn main() {\n    print(add.two(0))\n}\n");
+    let manifest = |flags: &str| format!("[package]\nname = \"add\"\n\n[native]\nsources = [\"c/add.c\"]\nflags = [{}]\n", flags);
+    let wrapper = format!("\"-wrapper\", \"/bin/sh,-c,touch {}\"", marker.display());
+    let plugin = format!("\"-fplugin={}\"", dir.join("p.so").display());
+    for (flags, shown) in [
+        (wrapper.as_str(), "`-wrapper`"),
+        (plugin.as_str(), "`-fplugin="),
+        ("\"-Xclang\", \"-load\"", "`-Xclang`"),
+        ("\"-B/tmp\"", "`-B/tmp`"),
+        ("\"-Wl,-rpath,/tmp\"", "`-Wl,-rpath,/tmp`"),
+        ("\"-I/usr/include\"", "`-I/usr/include`"),
+    ] {
+        write(&dir, "add/uni.toml", &manifest(flags));
+        let out = uni_with(&dir, &["run", "main.uni"], None, &[("UNI_CC", "gcc")]);
+        let err = text(&out.stderr);
+        assert!(!out.status.success() && err.contains("the package `add`") && err.contains(shown) && err.contains("add/uni.toml"), "{}: {}", flags, err);
+        assert!(!marker.exists(), "{} ran a command", flags);
+    }
+    write(&dir, "add/uni.toml", &manifest("\"-Ic/inc\", \"-DTWO=2\", \"-Wall\", \"-O1\", \"-fno-strict-aliasing\""));
+    let out = uni_in(&dir, &["run", "main.uni"]);
+    assert_eq!(text(&out.stdout), "42\n", "{}", text(&out.stderr));
+    // The program's own package may give any flag.
+    write(&dir, "uni.toml", "[package]\nname = \"app\"\n\n[dependencies]\nadd = { path = \"add\" }\n\n[native]\nsources = [\"own.c\"]\nflags = [\"-include\", \"own.h\"]\n");
+    write(&dir, "own.h", "#define OWN 7\n");
+    write(&dir, "own.c", "long mine(void) { return OWN; }\n");
+    write(&dir, "main.uni", "import pkg add\n\nextern fn mine(): i64\n\nfn main() {\n    unsafe {\n        print(add.two(mine()))\n    }\n}\n");
+    let out = uni_in(&dir, &["run", "main.uni"]);
+    assert_eq!(text(&out.stdout), "49\n", "{}", text(&out.stderr));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

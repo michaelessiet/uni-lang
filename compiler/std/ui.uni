@@ -2829,6 +2829,21 @@ struct Runtime {
         }
         for p in gone {
             self.instances.remove(p)
+            self.builds.remove(p)
+        }
+        // What the framework keeps for elements goes with them too, or a program that shows
+        // documents one after another would keep each one's text field undo steps, editor and
+        // terminal state and scroll offsets for good. One that comes back starts afresh.
+        if self.fields.len + self.editors.len + self.terminals.len + self.scroll.len + self.scroll_max.len + self.velocity.len + self.lists.len > 0 {
+            var here: Set<String> = Set<String> {}
+            element_paths(self.tree, mut here)
+            forget_gone(mut self.fields, here, path)
+            forget_gone(mut self.editors, here, path)
+            forget_gone(mut self.terminals, here, path)
+            forget_gone(mut self.scroll, here, path)
+            forget_gone(mut self.scroll_max, here, path)
+            forget_gone(mut self.velocity, here, path)
+            forget_gone(mut self.lists, here, path)
         }
         if self.focus.len > 0 && !has_node(self.tree, self.focus) {
             self.focus = ""
@@ -4193,6 +4208,28 @@ fn drag_handle_at(n: Node, x: f64, y: f64): String? {
         return n.path.copy()
     }
     return None
+}
+
+/// The paths of an element and of every element inside it.
+fn element_paths(n: Node, mut out: Set<String>) {
+    out.insert(n.path.copy())
+    for c in n.children {
+        element_paths(c, mut out)
+    }
+}
+
+/// Removes what a map keeps for the elements under `path` (every element, when it is empty)
+/// that are not among `here`.
+fn forget_gone<V>(mut m: Map<String, V>, here: Set<String>, path: str) {
+    var gone: List<String> = []
+    for p in m.keys() {
+        if (path.len == 0 || under(p, path)) && !here.contains(p) {
+            gone.push(p.copy())
+        }
+    }
+    for p in gone {
+        _ = m.remove(p)
+    }
 }
 
 fn has_node(n: Node, path: str): bool {
