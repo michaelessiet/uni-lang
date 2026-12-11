@@ -288,6 +288,44 @@ UNI_GLOBAL struct sigaction uni_bus_old;
 /* The handler's stack on this thread, kept where leak checkers see it. */
 UNI_GLOBAL _Thread_local void *uni_altstack;
 
+/* TEMPORARY, for finding why macOS does not end the program in run_killed_by_signal: with
+   UNI_FAULT_DEBUG=1 the handler says what it found and what it does. Only async-signal-safe
+   calls. Values that differ from run to run (addresses) are not printed. */
+UNI_GLOBAL bool uni_fault_debug;
+static void uni_stack_fault(int sig, siginfo_t *info, void *ctx);
+#define uni_stack_fault_ptr uni_stack_fault
+static void uni_fault_say(const char *s) {
+    ssize_t w = write(2, s, strlen(s));
+    (void)w;
+}
+static void uni_fault_num(long v) {
+    char b[24];
+    int i = sizeof b;
+    bool neg = v < 0;
+    unsigned long u = neg ? 0UL - (unsigned long)v : (unsigned long)v;
+    do {
+        b[--i] = (char)('0' + u % 10);
+        u /= 10;
+    } while (u);
+    if (neg) b[--i] = '-';
+    ssize_t w = write(2, b + i, sizeof b - i);
+    (void)w;
+}
+static void uni_fault_disposition(const struct sigaction *a) {
+    uni_fault_say(" siginfo=");
+    uni_fault_num((a->sa_flags & SA_SIGINFO) != 0);
+    uni_fault_say(" handler=");
+    if (a->sa_flags & SA_SIGINFO) uni_fault_say(a->sa_sigaction == uni_stack_fault_ptr ? "ours" : "other");
+    else uni_fault_say(a->sa_handler == SIG_DFL ? "dfl" : a->sa_handler == SIG_IGN ? "ign" : "other");
+}
+static void uni_fault_blocked(int sig) {
+    sigset_t cur;
+    sigemptyset(&cur);
+    pthread_sigmask(SIG_BLOCK, NULL, &cur);
+    uni_fault_say(" blocked=");
+    uni_fault_num(sigismember(&cur, sig));
+}
+
 /* The stack pointer where the fault happened; 0 where it cannot be read. */
 static uintptr_t uni_fault_sp(void *ctx) {
     ucontext_t *uc = (ucontext_t *)ctx;
@@ -316,6 +354,18 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
     /* Sent by `kill` or `raise` rather than by a fault: Linux numbers those 0 or below, but macOS
        gives `SI_USER` and `SI_QUEUE` positive numbers. */
     bool sent = info->si_code <= 0 || info->si_code == SI_USER || info->si_code == SI_QUEUE;
+    if (uni_fault_debug) {
+        uni_fault_say("fault-debug: handler sig=");
+        uni_fault_num(sig);
+        uni_fault_say(" code=");
+        uni_fault_num(info->si_code);
+        uni_fault_say(" sent=");
+        uni_fault_num(sent);
+        uni_fault_say(" main=");
+        uni_fault_num(uni_is_main);
+        uni_fault_blocked(sig);
+        uni_fault_say("\n");
+    }
     /* An overflow faults just below the stack pointer (a frame being pushed, or a probe of a
        large one) or above it, inside a large frame that went past the end: memory there is the
        thread's own stack, which only faults where it ends. Any other address is some other
@@ -334,6 +384,15 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
         _exit(101);
     }
     const struct sigaction *old = sig == SIGSEGV ? &uni_segv_old : &uni_bus_old;
+    if (uni_fault_debug) {
+        struct sigaction now;
+        sigaction(sig, NULL, &now);
+        uni_fault_say("fault-debug: now");
+        uni_fault_disposition(&now);
+        uni_fault_say("; old");
+        uni_fault_disposition(old);
+        uni_fault_say("\n");
+    }
     sigaction(sig, old, NULL);
     if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_DFL) {
         /* Nothing else handles it: the program ends by the signal here and now, whether it was a
@@ -344,11 +403,18 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
         sigemptyset(&set);
         sigaddset(&set, sig);
         pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+        if (uni_fault_debug) uni_fault_say("fault-debug: raising again\n");
         raise(sig);
+        if (uni_fault_debug) uni_fault_say("fault-debug: raise returned\n");
         _exit(128 + sig);
     }
     /* Another handler: a fault happens again when this one returns, and goes to it; a signal
        sent by `kill` or `raise` is sent again. */
+    if (uni_fault_debug) {
+        uni_fault_say("fault-debug: returning, raising again=");
+        uni_fault_num(sent);
+        uni_fault_say("\n");
+    }
     if (sent) raise(sig);
 }
 
@@ -372,6 +438,17 @@ static void uni_stack_guard(void) {
         sigemptyset(&sa.sa_mask);
         sigaction(SIGSEGV, &sa, &uni_segv_old);
         sigaction(SIGBUS, &sa, &uni_bus_old);
+        uni_fault_debug = getenv("UNI_FAULT_DEBUG") != NULL;
+        if (uni_fault_debug) {
+            struct sigaction now;
+            sigaction(SIGSEGV, NULL, &now);
+            uni_fault_say("fault-debug: installed, before");
+            uni_fault_disposition(&uni_segv_old);
+            uni_fault_say("; now");
+            uni_fault_disposition(&now);
+            uni_fault_blocked(SIGSEGV);
+            uni_fault_say("\n");
+        }
     }
 #endif
 }

@@ -1,6 +1,7 @@
 // `uni run` says which signal killed the program and exits as a shell does, with 128 and the
 // signal's number. Before, it exited with 101, as for a panic, and said nothing.
 // exit: 139
+// env: UNI_FAULT_DEBUG=1
 
 extern fn raise(sig: i32): i32
 
