@@ -368,6 +368,15 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
         uni_fault_num(uni_is_main);
         uni_fault_blocked(sig);
         uni_fault_say("\n");
+#ifdef __APPLE__
+        uni_fault_say("fault-debug: apple pid_is_self=");
+        uni_fault_num(info->si_pid == getpid());
+        uni_fault_say(" pid_is_zero=");
+        uni_fault_num(info->si_pid == 0);
+        uni_fault_say(" addr_is_zero=");
+        uni_fault_num(info->si_addr == NULL);
+        uni_fault_say("\n");
+#endif
     }
     /* An overflow faults just below the stack pointer (a frame being pushed, or a probe of a
        large one) or above it, inside a large frame that went past the end: memory there is the
@@ -444,6 +453,8 @@ static void uni_stack_guard(void) {
         sigaction(SIGBUS, &sa, &uni_bus_old);
         uni_fault_debug = getenv("UNI_FAULT_DEBUG") != NULL;
         if (uni_fault_debug) {
+            /* A hang in an earlier handler ends by SIGALRM, so that the test shows what it got. */
+            alarm(20);
             struct sigaction now;
             sigaction(SIGSEGV, NULL, &now);
             uni_fault_say("fault-debug: installed, before");
