@@ -2199,6 +2199,54 @@ struct Host {
     }
 }
 
+/// The connections a client keeps, by server.
+struct Pool {
+    hosts: Map<String, Host> = Map<String, Host>.new()
+    /// When the kept connections to every server were last looked at.
+    swept: i64 = 0
+
+    /// What a request to the server `key` gets: `Host.pick`, with the connections to close
+    /// that have waited longer than `idle_ms`, to this server and, at most once a second, to
+    /// every other.
+    fn pick(mut self, key: str, now: i64, idle_ms: i64, reuse: bool, max: i64): Pick {
+        var p = self.hosts.get_or_insert(key.copy(), Host {}).pick(now, idle_ms, reuse, max)
+        if idle_ms > 0 && now - self.swept >= 1000 {
+            self.swept = now
+            var others: List<String> = []
+            for other, _ in self.hosts {
+                if other != key {
+                    others.push(other.copy())
+                }
+            }
+            for other in others {
+                var host = self.hosts.remove(other)!
+                while host.idle.len > 0 && now - host.idle[0].since > idle_ms {
+                    p.stale.push(host.idle[0].conn.copy())
+                    host.idle.remove(0)
+                }
+                if host.idle.len > 0 || host.busy > 0 {
+                    self.hosts[other] = host
+                }
+            }
+        }
+        return p
+    }
+
+    /// A connection to the server `key` is no longer in use; a server with no connection left
+    /// is forgotten.
+    fn given_back(mut self, key: str) {
+        var gone = false
+        if const host = self.hosts.get(key) {
+            gone = host.busy <= 1 && host.idle.len == 0
+        }
+        if gone {
+            _ = self.hosts.remove(key)
+        } else {
+            self.hosts.get_or_insert(key.copy(), Host {}).busy -= 1
+        }
+    }
+}
+
 /// Makes requests. It keeps connections open for later requests to the same server, follows
 /// redirects, and holds every request to the time and size limits below. The defaults suit
 /// talking to servers on the internet; to change a limit for one request, change a copy of the
@@ -2242,7 +2290,7 @@ pub struct Client {
     pub verify: bool = true
     /// A PEM file of the certificates to trust for `https`, instead of the system's.
     pub ca_file: String = ""
-    pool: Mutex<Map<String, Host>> = Mutex.new(Map<String, Host>.new())
+    pool: Mutex<Pool> = Mutex.new(Pool {})
 
     /// A `GET` request, following redirects.
     pub async fn get(self, url: str): Result<Response> {
@@ -2377,7 +2425,7 @@ pub struct Client {
     /// Waits for leave to use a connection to a server: a kept one, or `None` to open one.
     async fn slot(self, key: str, deadline: i64, reuse: bool): Result<net.Conn?> {
         while true {
-            const p = self.pool.lock().get_or_insert(key.copy(), Host {}).pick(time.now_ms(), self.idle_timeout_ms, reuse, self.max_per_host)
+            const p = self.pool.lock().pick(key, time.now_ms(), self.idle_timeout_ms, reuse, self.max_per_host)
             for c in p.stale {
                 c.copy().close()
             }
@@ -2528,7 +2576,7 @@ pub struct Client {
     @blocking
     fn slot_blocking(self, key: str, deadline: i64, reuse: bool): Result<net.Conn?> {
         while true {
-            const p = self.pool.lock().get_or_insert(key.copy(), Host {}).pick(time.now_ms(), self.idle_timeout_ms, reuse, self.max_per_host)
+            const p = self.pool.lock().pick(key, time.now_ms(), self.idle_timeout_ms, reuse, self.max_per_host)
             for c in p.stale {
                 c.copy().close()
             }
@@ -2546,12 +2594,12 @@ pub struct Client {
 
     /// One connection to a server is no longer in use.
     fn given_back(self, key: str) {
-        self.pool.lock().get_or_insert(key.copy(), Host {}).busy -= 1
+        self.pool.lock().given_back(key)
     }
 
     /// Keeps a connection for later requests to its server.
     fn keep(self, key: str, conn: net.Conn) {
-        const extra = self.pool.lock().get_or_insert(key.copy(), Host {}).keep(conn, time.now_ms(), self.max_idle_per_host, self.idle_timeout_ms)
+        const extra = self.pool.lock().hosts.get_or_insert(key.copy(), Host {}).keep(conn, time.now_ms(), self.max_idle_per_host, self.idle_timeout_ms)
         for c in extra {
             c.copy().close()
         }
@@ -2589,8 +2637,8 @@ pub struct Client {
     /// Closes the connections kept for later requests, for every copy of the client. Those
     /// left are closed when the last copy is dropped.
     pub fn close(own self) {
-        const pool = self.pool.lock().copy()
-        self.pool.lock().clear()
+        const pool = self.pool.lock().hosts.copy()
+        self.pool.lock().hosts.clear()
         for _, host in pool {
             for k in host.idle {
                 k.conn.copy().close()

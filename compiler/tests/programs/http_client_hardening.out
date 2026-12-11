@@ -26,3 +26,5 @@ POSTs the server got: 1
 GET sent again: 200
 POST after the server closed the kept connection: 200
 POSTs the server got: 1
+-- the pool
+the idle connection to the first server was closed: true

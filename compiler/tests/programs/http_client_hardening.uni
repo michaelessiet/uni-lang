@@ -6,11 +6,11 @@ import net
 import time
 
 // One request from `conn`, its line and headers and a body of `content-length`; "" once the
-// connection has ended.
+// connection has ended, or nothing has come for 10 s.
 async fn read_request(conn: net.Conn): String {
     var buf = String.new()
     while !buf.contains("\r\n\r\n") {
-        match await conn.with_timeout(3000).read() {
+        match await conn.with_timeout(10000).read() {
             Ok(part) => {
                 if part.len == 0 {
                     return String.new()
@@ -28,7 +28,7 @@ async fn read_request(conn: net.Conn): String {
         }
     }
     while buf.len < end + want {
-        match await conn.with_timeout(3000).read() {
+        match await conn.with_timeout(10000).read() {
             Ok(part) => {
                 if part.len == 0 {
                     break
@@ -193,9 +193,34 @@ async fn main(): Result<void> {
         Err(e) => print("POST after the server closed the kept connection: {e.message}"),
     }
     print("POSTs the server got: {posts2.lock()}")
+    c.close()
+    c2.close()
+
+    print("-- the pool")
+    // A connection kept for one server is closed once it has waited too long, when the client
+    // is next used for any server.
+    const swept = Mutex.new(0)
+    const unused = Mutex.new(0)
+    const one = net.listen("127.0.0.1", 0)?
+    const two = net.listen("127.0.0.1", 0)?
+    const one_server = keep_alive_server(one, false, false, "", unused, swept)
+    const two_server = keep_alive_server(two, false, false, "", unused, swept)
+    var pool = http.Client { idle_timeout_ms: 100 }
+    const p1 = await pool.get("http://127.0.0.1:{one.port}/")?
+    await time.sleep(1100)
+    const p2 = await pool.get("http://127.0.0.1:{two.port}/")?
+    var waited = 0
+    while swept.lock() == 0 && waited < 2000 {
+        await time.sleep(10)
+        waited += 10
+    }
+    print("the idle connection to the first server was closed: {swept.lock() == 1}")
+    pool.close()
 
     server.stop()
     await serving?
     await flaky_server
     await closer_server
+    await one_server
+    await two_server
 }

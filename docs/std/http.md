@@ -299,7 +299,9 @@ of a server that closes idle connections sooner than the client does is not an e
 `POST` that must be retried needs an idempotency key or a check that it took effect, which
 only the program can do.
 
-A response whose end is not known from its headers (no `content-length` and not chunked) is
+Kept connections that wait longer than `idle_timeout_ms` are closed the next time the client
+is used, for any server; servers the client no longer has connections to are forgotten. A
+response whose end is not known from its headers (no `content-length` and not chunked) is
 read until the server closes, and its connection is not kept.
 
 Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a `GET` where HTTP
