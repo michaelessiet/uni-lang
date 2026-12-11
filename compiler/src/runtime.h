@@ -692,10 +692,23 @@ static void uni_flush_stdout(void) {
     if (fflush(stdout) != 0) uni_out_failed(stdout);
 }
 
-static inline void uni_write(uni_out *o, const void *p, int64_t n) {
+/* Inlined into every `print` in an optimized build: a write that fails is handled out of line, in
+ * `uni_out_failed`. A build that is not optimized keeps one copy, which is faster there. */
+#ifdef __OPTIMIZE__
+#define UNI_ALWAYS_INLINE __attribute__((always_inline))
+#else
+#define UNI_ALWAYS_INLINE
+#endif
+static inline UNI_ALWAYS_INLINE void uni_write(uni_out *o, const void *p, int64_t n) {
     /* An empty `String` or view may have no buffer, which C does not allow passing even for 0 bytes. */
     if (o->file) {
-        if (n > 0 && fwrite(p, 1, (size_t)n, o->file) != (size_t)n) uni_out_failed(o->file);
+        /* One byte known when compiling, such as the newline of `print`, goes through `fputc`,
+         * which is cheaper; a length known only when running is not tested for it. */
+        if (__builtin_constant_p(n) && n == 1) {
+            if (fputc(*(const unsigned char *)p, o->file) == EOF) uni_out_failed(o->file);
+        } else if (n > 0 && fwrite(p, 1, (size_t)n, o->file) != (size_t)n) {
+            uni_out_failed(o->file);
+        }
     } else {
         uni_string_push_bytes(o->buf, p, n);
     }
