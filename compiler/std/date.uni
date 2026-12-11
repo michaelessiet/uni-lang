@@ -59,12 +59,17 @@ pub struct DateTime implements Display {
     pub ms: i64 = 0
     /// Minutes east of UTC the other fields are given in; 0 for UTC.
     pub offset_min: i64 = 0
+    /// Milliseconds east of UTC beyond `offset_min`, for an offset that is not a whole number of
+    /// minutes: the local mean time places kept before standard time (Paris was 9 min 21 s east
+    /// of UTC until 1911), as a `Zone` gives it. From -59,999 to 59,999, with the sign of
+    /// `offset_min`; 0 otherwise.
+    pub offset_extra_ms: i64 = 0
 
     /// Milliseconds since 1970-01-01T00:00:00Z.
     pub fn unix_ms(self): i64 {
         const days = days_from_civil(self.year, self.month, self.day)
         const secs = days * 86400 + self.hour * 3600 + self.minute * 60 + self.second - self.offset_min * 60
-        return secs * 1000 + self.ms
+        return secs * 1000 + self.ms - self.offset_extra_ms
     }
 
     /// The day of the week.
@@ -88,7 +93,7 @@ pub struct DateTime implements Display {
 
     /// The moment `ms` milliseconds later (earlier when negative), at the same offset.
     pub fn add_ms(self, ms: i64): DateTime {
-        return at_offset(self.unix_ms() + ms, self.offset_min)
+        return at_offset_ms(self.unix_ms() + ms, offset_ms(self))
     }
 
     /// The moment `days` days of 24 hours later (earlier when negative), at the same offset.
@@ -101,19 +106,15 @@ pub struct DateTime implements Display {
         return at_offset(self.unix_ms(), 0)
     }
 
-    /// ISO 8601, as in `2024-03-09T14:05:00.250Z` or `2024-03-09T15:05:00+01:00`.
+    /// ISO 8601, as in `2024-03-09T14:05:00.250Z` or `2024-03-09T15:05:00+01:00`; an offset
+    /// that is not a whole number of minutes has its seconds, as `+00:09:21`.
     pub fn to_iso(self): String {
         var s = "{pad(self.year, 4)}-{pad(self.month, 2)}-{pad(self.day, 2)}T{pad(self.hour, 2)}:{pad(self.minute, 2)}:{pad(self.second, 2)}"
         if self.ms != 0 {
             s.push(".{pad(self.ms, 3)}")
         }
-        if self.offset_min == 0 {
-            s.push("Z")
-        } else {
-            const sign = if self.offset_min < 0 { "-" } else { "+" }
-            const off = if self.offset_min < 0 { -self.offset_min } else { self.offset_min }
-            s.push("{sign}{pad(off / 60, 2)}:{pad(off % 60, 2)}")
-        }
+        const off = offset_ms(self)
+        s.push(if off == 0 { "Z".copy() } else { offset_text(off, true) })
         return s
     }
 
@@ -131,7 +132,7 @@ pub struct DateTime implements Display {
     /// | `%H` `%I` `%M` `%S` `%L` `%p` | hours (24 and 12), minutes, seconds, milliseconds as three digits, `AM` or `PM` |
     /// | `%b` `%B` `%a` `%A` | `Mar`, `March`, `Sat`, `Saturday` |
     /// | `%j` `%u` | the day of the year (`069`), the day of the week from 1 for Monday |
-    /// | `%z` `%:z` `%Z` | the offset as `+0100`, `+01:00`, and `UTC` or `+01:00` |
+    /// | `%z` `%:z` `%Z` | the offset as `+0100`, `+01:00`, and `UTC` or `+01:00`; with its seconds when it has some, as `+000921` |
     /// | `%s` | seconds since 1970-01-01T00:00:00Z |
     /// | `%F` `%T` `%R` `%%` | `%Y-%m-%d`, `%H:%M:%S`, `%H:%M`, `%` |
     ///
@@ -195,9 +196,9 @@ pub struct DateTime implements Display {
             } else if c == 'u' {
                 out.push("{weekday_number(self.weekday())}")
             } else if c == 'z' {
-                out.push(offset_text(self.offset_min, colon))
+                out.push(offset_text(offset_ms(self), colon))
             } else if c == 'Z' {
-                out.push(if self.offset_min == 0 { "UTC".copy() } else { offset_text(self.offset_min, true) })
+                out.push(if offset_ms(self) == 0 { "UTC".copy() } else { offset_text(offset_ms(self), true) })
             } else if c == 's' {
                 out.push("{floor_div(self.unix_ms(), 1000)}")
             } else if c == 'F' {
@@ -236,7 +237,7 @@ pub struct DateTime implements Display {
     /// ```
     pub fn in_zone(self, zone: Zone): DateTime {
         const ms = self.unix_ms()
-        return at_offset(ms, zone.offset_min_at(ms))
+        return at_offset_ms(ms, zone.offset_ms_at(ms))
     }
 
     /// ISO 8601, as `to_iso` gives.
@@ -288,6 +289,38 @@ pub fn at_offset(unix_ms: i64, offset_min: i64): DateTime {
     }
 }
 
+/// A moment at `offset` milliseconds east of UTC: whole minutes in `offset_min`, the rest in
+/// `offset_extra_ms`.
+fn at_offset_ms(unix_ms: i64, offset: i64): DateTime {
+    const minutes = offset / 60000
+    var d = at_offset(unix_ms + offset - minutes * 60000, minutes)
+    d.offset_extra_ms = offset - minutes * 60000
+    return d
+}
+
+/// The whole offset of `d` east of UTC, in milliseconds.
+fn offset_ms(d: DateTime): i64 {
+    return d.offset_min * 60000 + d.offset_extra_ms
+}
+
+/// A time with second 60 is a leap second, which there only is in the last minute of a day in
+/// UTC: `23:59:60Z`, or `00:59:60+01:00`. Unix time does not count it, so it is the same moment
+/// as the second after it, and reads as that: `1998-12-31T23:59:60Z` is
+/// `1999-01-01T00:00:00Z`, so that `to_iso` and `unix_ms` agree. Anywhere else, `None`.
+fn settle_leap_second(own d: DateTime): DateTime? {
+    if d.second != 60 {
+        return d
+    }
+    const off = offset_ms(d)
+    const after = d.hour * 3600000 + d.minute * 60000 + 60000 - off
+    if floor_mod(after, 86400000) != 0 {
+        return None
+    }
+    var before = d
+    before.second = 59
+    return at_offset_ms(before.unix_ms() + 1000, off)
+}
+
 /// A calendar date at midnight UTC; an error if there is no such day.
 pub fn ymd(year: i64, month: i64, day: i64): Result<DateTime> {
     if month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) {
@@ -297,8 +330,10 @@ pub fn ymd(year: i64, month: i64, day: i64): Result<DateTime> {
 }
 
 /// Reads ISO 8601: `2024-03-09`, `2024-03-09T14:05`, `2024-03-09T14:05:00`, with optional
-/// `.250` milliseconds (more digits are dropped) and `Z`, `+01:00`, `+0100` or `+01`. A space
-/// may stand for the `T`, as databases write it. A time without a zone is taken as UTC.
+/// `.250` milliseconds (more digits are dropped) and `Z`, `+01:00`, `+0100` or `+01` (or
+/// `+00:09:21` and `+000921`, with seconds, as `to_iso` writes such an offset). A space may stand
+/// for the `T`, as databases write it. A time without a zone is taken as UTC. Second 60 is read
+/// only as a leap second, in the last minute of a day in UTC, and gives the moment after it.
 pub fn parse(text: str): Result<DateTime> {
     const t = text.trim()
     const bad = "invalid date: \"{t}\""
@@ -336,22 +371,26 @@ pub fn parse(text: str): Result<DateTime> {
     if d.hour > 23 || d.minute > 59 || d.second > 60 || d.ms < 0 {
         return error(bad)
     }
-    if i == t.len {
-        return d
-    }
-    if t[i] == 90 && i + 1 == t.len {
-        return d
-    }
-    // `+01:00`, `+0100` or `+01`.
-    const zone = t.len - i
-    if (t[i] == 43 || t[i] == 45) && (zone == 3 || zone == 5 || (zone == 6 && t[i + 3] == 58)) {
-        const h = digits(t, i + 1, 2) ?? 99
-        const m = if zone == 3 { 0 } else { digits(t, t.len - 2, 2) ?? 99 }
-        if h > 23 || m > 59 {
+    if i < t.len && !(t[i] == 90 && i + 1 == t.len) {
+        // `+01:00`, `+0100` or `+01`; `+00:09:21` or `+000921`.
+        const zone = t.len - i
+        const colons = (zone == 6 && t[i + 3] == 58) || (zone == 9 && t[i + 3] == 58 && t[i + 6] == 58)
+        if !((t[i] == 43 || t[i] == 45) && (zone == 3 || zone == 5 || zone == 7 || colons)) {
             return error(bad)
         }
-        d.offset_min = if t[i] == 45 { -(h * 60 + m) } else { h * 60 + m }
-        return d
+        const h = digits(t, i + 1, 2) ?? 99
+        const m_at = if colons { i + 4 } else { i + 3 }
+        const m = if zone == 3 { 0 } else { digits(t, m_at, 2) ?? 99 }
+        const sec = if zone == 7 || zone == 9 { digits(t, t.len - 2, 2) ?? 99 } else { 0 }
+        if h > 23 || m > 59 || sec > 59 {
+            return error(bad)
+        }
+        const sign = if t[i] == 45 { -1 } else { 1 }
+        d.offset_min = sign * (h * 60 + m)
+        d.offset_extra_ms = sign * sec * 1000
+    }
+    if const settled = settle_leap_second(d) {
+        return settled
     }
     return error(bad)
 }
@@ -451,11 +490,17 @@ fn weekday_number(w: Weekday): i64 {
     }
 }
 
-fn offset_text(offset_min: i64, colon: bool): String {
-    const sign = if offset_min < 0 { "-" } else { "+" }
-    const off = if offset_min < 0 { -offset_min } else { offset_min }
+/// An offset of `offset` milliseconds as `+01:00` (`+0100` without `colon`), with its seconds
+/// when it has some.
+fn offset_text(offset: i64, colon: bool): String {
+    const sign = if offset < 0 { "-" } else { "+" }
+    const secs = (if offset < 0 { -offset } else { offset }) / 1000
     const sep = if colon { ":" } else { "" }
-    return "{sign}{pad(off / 60, 2)}{sep}{pad(off % 60, 2)}"
+    var out = "{sign}{pad(secs / 3600, 2)}{sep}{pad(secs / 60 % 60, 2)}"
+    if secs % 60 != 0 {
+        out.push("{sep}{pad(secs % 60, 2)}")
+    }
+    return out
 }
 
 /// What `parse_format` has read so far.
@@ -561,7 +606,7 @@ pub fn parse_format(text: str, pattern: str): Result<DateTime> {
     if f.month < 1 || f.month > 12 || f.day < 1 || f.day > days_in_month(f.year, f.month) || f.hour > 23 || f.minute > 59 || f.second > 60 {
         return error(bad)
     }
-    return DateTime {
+    const d = DateTime {
         year: f.year,
         month: f.month,
         day: f.day,
@@ -571,6 +616,10 @@ pub fn parse_format(text: str, pattern: str): Result<DateTime> {
         ms: f.ms,
         offset_min: f.offset_min,
     }
+    if const settled = settle_leap_second(d) {
+        return settled
+    }
+    return error(bad)
 }
 
 /// The directives of `sub` read from `text` at `at`: where reading stopped, and whether all
@@ -819,9 +868,15 @@ pub struct Zone implements Display {
     // The rule for times after the last change, from the end of the file.
     rule: Rule? = None
 
-    /// The offset in minutes east of UTC at the moment `unix_ms`.
+    /// The offset in minutes east of UTC at the moment `unix_ms`, rounded down: the offsets of
+    /// local mean time, before standard time, were not whole minutes.
     pub fn offset_min_at(self, unix_ms: i64): i64 {
         return floor_div(self.offset_seconds(floor_div(unix_ms, 1000)), 60)
+    }
+
+    /// The offset in milliseconds east of UTC at the moment `unix_ms`, exactly.
+    pub fn offset_ms_at(self, unix_ms: i64): i64 {
+        return self.offset_seconds(floor_div(unix_ms, 1000)) * 1000
     }
 
     /// The abbreviation in use at the moment `unix_ms`, as `CET` or `CEST`.
@@ -875,12 +930,12 @@ pub struct Zone implements Display {
             }
         }
         const at = best ?? wall - before
-        return at_offset(at, self.offset_min_at(at))
+        return at_offset_ms(at, self.offset_ms_at(at))
     }
 
     /// The moment `unix_ms` as the clocks in this zone show it.
     pub fn at(self, unix_ms: i64): DateTime {
-        return at_offset(unix_ms, self.offset_min_at(unix_ms))
+        return at_offset_ms(unix_ms, self.offset_ms_at(unix_ms))
     }
 
     /// The zone's name.
@@ -1005,8 +1060,11 @@ pub fn fixed_zone(name: str, offset_min: i64): Zone {
     return z
 }
 
+/// Where Android keeps the time zone database: every zone in one file, newest first.
+const ANDROID_BUNDLES: [str; 3] = ["/apex/com.android.tzdata/etc/tz/tzdata", "/apex/com.android.runtime/etc/tz/tzdata", "/system/usr/share/zoneinfo/tzdata"]
+
 /// The zone named `name` in the IANA time zone database, as `Europe/Paris` or `America/New_York`,
-/// read from `TZDIR` or `/usr/share/zoneinfo`.
+/// read from `TZDIR` or `/usr/share/zoneinfo`, or on Android from the system's `tzdata` file.
 @blocking
 pub fn zone(name: str): Result<Zone> {
     if name == "UTC" || name == "Etc/UTC" {
@@ -1023,11 +1081,63 @@ pub fn zone(name: str): Result<Zone> {
         const data = fs.read_bytes("{d}/{name}") ?? continue
         return zone_from_tzif(name, data)
     }
+    for path in ANDROID_BUNDLES {
+        const bundle = fs.read_bytes(path) ?? continue
+        if const data = bundle_entry(bundle, name) {
+            return zone_from_tzif(name, data)
+        }
+    }
     return error("unknown time zone \"{name}\": it is not in the time zone database")
 }
 
+/// The zone `name` from a file of the whole database as Android keeps it, as
+/// `/apex/com.android.tzdata/etc/tz/tzdata`; an error if it is not there. `zone` reads that file
+/// itself on Android.
+pub fn zone_from_tzdata(name: str, data: [u8]): Result<Zone> {
+    if const tzif = bundle_entry(data, name) {
+        return zone_from_tzif(name, tzif)
+    }
+    return error("unknown time zone \"{name}\": it is not in this time zone database")
+}
+
+/// The compiled zone file for `name` in a file of the whole database as Android keeps it
+/// (bionic's `tzdata`): a 24-byte header (`tzdata` and its version in 12 bytes, then where the
+/// index starts, where the data starts and where the zone list starts, big-endian), then an
+/// index of 52-byte entries (a name of up to 40 bytes, padded with zeros, where its file starts
+/// in the data, its length, and 4 unused bytes). `None` if it is not there or the file is not
+/// such a file.
+fn bundle_entry(bundle: [u8], name: str): List<u8>? {
+    if bundle.len < 24 || String.from_utf8_lossy(bundle[0..6]) != "tzdata" {
+        return None
+    }
+    const index = be(bundle, 12, 4)
+    const start = be(bundle, 16, 4)
+    if index < 24 || index > start || start > bundle.len {
+        return None
+    }
+    var at = index
+    while at + 52 <= start {
+        var end = at
+        while end < at + 40 && bundle[end] != 0 {
+            end += 1
+        }
+        if String.from_utf8_lossy(bundle[at..end]) == name {
+            const from = start + be(bundle, at + 40, 4)
+            const len = be(bundle, at + 44, 4)
+            if from + len > bundle.len {
+                return None
+            }
+            return bundle[from..from + len].copy()
+        }
+        at += 52
+    }
+    return None
+}
+
 /// The computer's own zone: from `TZ` (a name, or a POSIX rule such as `EST5EDT`) or
-/// `/etc/localtime`; UTC when neither says.
+/// `/etc/localtime`; UTC when neither says, as the C library takes it. Android has neither: there
+/// it is the zone its settings name (the system property `persist.sys.timezone`), and an error
+/// when that is not set or not in the database.
 @blocking
 pub fn local_zone(): Result<Zone> {
     var tz = fs_env("TZ")
@@ -1046,7 +1156,38 @@ pub fn local_zone(): Result<Zone> {
     if const data = fs.read_bytes("/etc/localtime").ok() {
         return zone_from_tzif("Local", data)
     }
+    if os.TARGET == "android" {
+        const name = system_zone_name()
+        if name.len == 0 {
+            return error("the system does not say its time zone: persist.sys.timezone is not set")
+        }
+        return zone(name)
+    }
     return utc_zone()
+}
+
+@target(android)
+extern fn __system_property_get(name: *u8, value: *u8): i32
+
+/// The name of the zone Android's settings are set to, as `Europe/Paris`; empty if none.
+@target(android)
+fn system_zone_name(): String {
+    // PROP_VALUE_MAX is 92 bytes, the zero at the end included.
+    var value = List<u8>.filled(0, 92)
+    var n: i64 = 0
+    unsafe {
+        const key = "persist.sys.timezone".to_c()
+        n = __system_property_get(key.ptr, &value[0]) as i64
+    }
+    if n <= 0 || n > 91 {
+        return String.new()
+    }
+    return String.from_utf8_lossy(value[0..n])
+}
+
+@target(else)
+fn system_zone_name(): String {
+    return String.new()
 }
 
 fn fs_env(name: str): String {

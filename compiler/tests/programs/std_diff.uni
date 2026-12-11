@@ -6,6 +6,7 @@
 // Every git patch is written back as git wrote it.
 // §13/diff
 @experimental import diff
+import time
 
 fn show(name: str, p: diff.Patch) {
     print("{name}: {p.files.len} file(s), +{p.additions()} -{p.deletions()}")
@@ -101,4 +102,11 @@ fn main() {
     print("empty: {empty.files.len} files, header \"{empty.header}\"")
     const junk = diff.patch("not a patch\n@@ -1 +1 @@\n-a\n+b\n")
     print("junk: {junk.files.len} files, header lines {junk.header.split("\n").count() - 1}")
+
+    // Writing a patch back takes time in proportion to its files. Each file looked ahead
+    // through all the files after it, so 40,000 files with nothing in them took about 14 s.
+    const many = diff.patch("--- a\n+++ b\n".repeat(40000))
+    const started = time.now_ms()
+    const many_text = many.to_text()
+    print("{many.files.len} files written back as {many_text.len} bytes, in under 2 s: {time.now_ms() - started < 2000}")
 }

@@ -140,3 +140,5 @@ on the pixel grid: 28.59 x 45.00, baseline 17.50
     font 0 span 0 ltr x 0.00 w 28.03 3 glyphs "two"
 cache: 1 found, 1 made
 after two frames: 0 layouts kept
+colours: ff0000ff then ffff
+stale spans with find: 1 line, 2 spans

@@ -89,17 +89,22 @@ that is not a valid PNG, and says where:
   image data that does not inflate, or inflates to less than the image needs, or a row with a
   filter type over 4.
 
-**Limits.** An image of more than `max_pixels` pixels (`image.MAX_PIXELS`, 64 Mi, unless given;
-0 for none) is refused from its header, before anything is decompressed. The image data is
-inflated with a limit of the size the header implies (plus 1 KB), so a few bytes made to
-inflate to gigabytes stop there; the pixels are only allocated once the data is known to be
-enough for them.
+**Limits.** An image of more than `max_pixels` pixels (`image.MAX_PIXELS`, 16 Mi, as 4096 by
+4096, unless given; 0 for none) is refused from its header, before anything is decompressed.
+The image data is read where it is in the file, inflated a couple of kilobytes of it at a time
+with a limit of the size the header implies (plus 1 KB), so a few bytes made to inflate to
+gigabytes stop there, and the rows that are whole are unfiltered and turned into pixels as
+they come; only the last of them and a part of the next are kept. So the memory decoding takes,
+beside the file itself, is the image's own: 4 bytes a pixel, 64 MiB at the default limit, plus
+a few megabytes at most for the piece being inflated and the rows kept. The pixels are allocated
+once the first row is whole, zeroed, so a file that claims a large image but holds no whole row
+takes little.
 
 ```
 invalid PNG at byte 29: the CRC of chunk IHDR is wrong
 invalid PNG at byte 24: colour type 2 cannot have bit depth 3
-invalid PNG at byte 16: the image is 40000 by 40000 pixels, more than the limit of 67108864
-invalid PNG: the image data is 8001 bytes, not 64008000
+invalid PNG at byte 16: the image is 40000 by 40000 pixels, more than the limit of 16777216
+invalid PNG: the image data is 4001 bytes, not 16004000
 invalid PNG: row 0 has filter type 5, which does not exist
 ```
 

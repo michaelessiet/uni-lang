@@ -89,4 +89,11 @@ fn main(): Result<void> {
     // Headers and dotted keys count toward the nesting limit (found by uni-fuzz: the stack ran out).
     show("[{"a.".repeat(200)}a]")
     show("x = \{ {"b.".repeat(200)}b = 1 \}")
+    // A byte-order mark at the start is skipped; before, "a key was expected".
+    show("\u{FEFF}a = 1\n[t]\nb = 2")
+    show("a = 1\n\u{FEFF}b = 2")
+    // A float too large is an error, not infinity; before, `1e999` read as `inf`.
+    show("f = 1e999")
+    show("f = -1_000e1_000")
+    show("f = 1.7976931348623157e308\ng = 1e-999\nh = -inf")
 }

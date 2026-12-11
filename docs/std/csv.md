@@ -63,7 +63,8 @@ fn main(): Result<void> {
 | `csv.decoder(options): Decoder` | A reader for pieces that arrive one by one |
 
 Fields in quotes may hold the delimiter, line breaks and quotes written twice. Records end at
-`\n` or `\r\n`; empty lines are skipped; a last line without a line break counts.
+`\n` or `\r\n`; empty lines are skipped; a last line without a line break counts. A UTF-8
+byte-order mark (U+FEFF) at the very start, as spreadsheets write, is skipped.
 
 | | |
 |---|---|
@@ -83,8 +84,9 @@ Fields in quotes may hold the delimiter, line breaks and quotes written twice. R
 | `csv.create(path, options): Result<Writer>` | A writer to a new (or emptied) file, buffered. `@blocking` |
 
 A field is quoted when it holds the delimiter, the quote, a line break or the comment byte, or
-starts or ends with a space or a tab. A `Writer` has `write_row(fields)`, `flush()` and `close()`;
-call `close` at the end.
+starts or ends with a space or a tab. A record of one empty field is written `""`, since an
+empty line would be skipped when read back. A `Writer` has `write_row(fields)`, `flush()` and
+`close()`; call `close` at the end.
 
 ## `Options`
 

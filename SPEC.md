@@ -1954,14 +1954,14 @@ versions for a `main` that is not async, tests and worker threads. <!--§13/uni-
 | `date.now()`, `date.now_local()`, `date.unix_ms()` | The current moment, in UTC or the computer's time zone |
 | `date.from_unix_ms(ms)`, `date.at_offset(ms, minutes)` | A `DateTime` for milliseconds since 1970 |
 | `date.ymd(y, m, d): Result<DateTime>`, `date.parse(text): Result<DateTime>` | From parts, or ISO 8601 text such as `2024-03-09T14:05:00.250+01:00` |
-| `d.year`, `d.month`, `d.day`, `d.hour`, `d.minute`, `d.second`, `d.ms`, `d.offset_min` | Fields |
+| `d.year`, `d.month`, `d.day`, `d.hour`, `d.minute`, `d.second`, `d.ms`, `d.offset_min`, `d.offset_extra_ms` | Fields; `offset_extra_ms` is the part of an offset that is not whole minutes, as local mean time had |
 | `d.unix_ms()`, `d.weekday()`, `d.day_of_year()`, `d.add_ms(n)`, `d.add_days(n)`, `d.to_utc()` | |
 | `d.to_iso()`, `d.date_text()` | ISO 8601 text; `print(d)` shows `to_iso()` |
 | `date.is_leap_year(y)`, `date.days_in_month(y, m)` | |
 | `d.format(pattern)`, `date.parse_format(text, pattern)` | `strftime` directives: `%Y %m %d %H %M %S %L %b %a %z` and the others in `docs/std/date.md` |
 | `d.to_rfc2822()`, `d.to_http()`, `date.parse_rfc2822(text)`, `date.parse_http(text)` | Email and HTTP dates |
-| `date.zone(name)`, `date.local_zone()`, `date.zone_from_tzif(name, bytes)`, `date.zone_from_posix(name, rule)` | A `Zone` from the IANA database (`@blocking`), a TZif file or a POSIX `TZ` rule |
-| `z.at(ms)`, `z.local(y, m, d, h, mi, s, ms)`, `z.offset_min_at(ms)`, `z.abbreviation_at(ms)`, `d.in_zone(z)` | Moments as a zone's clocks show them, and back |
+| `date.zone(name)`, `date.local_zone()`, `date.zone_from_tzif(name, bytes)`, `date.zone_from_tzdata(name, bytes)`, `date.zone_from_posix(name, rule)` | A `Zone` from the IANA database (`@blocking`), a TZif file, Android's one-file database or a POSIX `TZ` rule |
+| `z.at(ms)`, `z.local(y, m, d, h, mi, s, ms)`, `z.offset_min_at(ms)`, `z.offset_ms_at(ms)`, `z.abbreviation_at(ms)`, `d.in_zone(z)` | Moments as a zone's clocks show them, and back |
 
 | `encoding` | <!--§13/encoding--> |
 |---|---|

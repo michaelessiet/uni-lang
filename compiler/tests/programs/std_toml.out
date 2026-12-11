@@ -74,3 +74,8 @@ error: invalid TOML on line 1: a control character in a string
 { k = "a\tb", m = "\tc" }
 error: invalid TOML on line 1: arrays and tables are nested too deeply
 error: invalid TOML on line 1: arrays and tables are nested too deeply
+{ a = 1, t = { b = 2 } }
+error: invalid TOML on line 2: a key was expected
+error: invalid TOML on line 1: "1e999" is too large for a float
+error: invalid TOML on line 1: "-1_000e1_000" is too large for a float
+{ f = 1.7976931348623157e308, g = 0.0, h = -inf }

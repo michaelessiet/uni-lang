@@ -146,12 +146,12 @@ hang at line ends.
 ## The typesetter
 
 `Typesetter` lays out with its `fonts` and keeps two caches: its `shapes` (a
-`font.ShapeCache`, by font, size, run and text) and its layouts, by text, spans and options.
-`setter.layout(text, style, options)` and `setter.layout_rich(text, spans, options)` give a
-`shared Layout`, found or made; `setter.end_frame()` keeps what the frame did not use one
-frame more and then forgets it, as GPUI's text system does, so steady frames lay out and shape
-nothing and the caches hold only what is on screen. `hits`, `misses` and `len()` say how it
-does.
+`font.ShapeCache`, by font, size, run and text) and its layouts, by text, spans (every part of
+their styles, colour too) and options. `setter.layout(text, style, options)` and
+`setter.layout_rich(text, spans, options)` give a `shared Layout`, found or made;
+`setter.end_frame()` keeps what the frame did not use one frame more and then forgets it, as
+GPUI's text system does, so steady frames lay out and shape nothing and the caches hold only
+what is on screen. `hits`, `misses` and `len()` say how it does.
 
 A typesetter's `find` (a `text.FindFace`, `fn(u32, i64, bool): font.Font?`) finds faces its
 fonts lack as text needs them: before a layout it does not have, each character no face has,

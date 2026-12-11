@@ -471,8 +471,8 @@ fn grapheme_pair_break(a: u8, b: u8): bool {
 }
 
 /// The end of the grapheme cluster that starts at `start`, which must be a boundary: no rule
-/// looks back past one.
-fn grapheme_end(text: str, start: i64): i64 {
+/// looks back past one. With a `limit`, a cluster that ends after it may give any end after it.
+fn grapheme_end(text: str, start: i64, limit: i64 = NO_LIMIT): i64 {
     const n = text.len
     if start >= n {
         return n
@@ -500,6 +500,9 @@ fn grapheme_end(text: str, start: i64): i64 {
     var emoji = if p & GB_PICTOGRAPHIC != 0 { 1 } else { 0 }
     var linked = (p >> 4) & 3 == INCB_LINKER
     while i < n {
+        if i > limit {
+            return i
+        }
         const (c2, len2) = decode(text, i)
         const q = gb_value(c2)
         const a = p & 15
@@ -530,15 +533,27 @@ fn grapheme_end(text: str, start: i64): i64 {
     return n
 }
 
+/// How far back, in bytes, the functions that find one boundary near an offset look for a
+/// place to start from. Where the text has no such place that near, as in a run of thousands of
+/// flags, combining marks or letters, they start from there as if it were a boundary, so that a
+/// cursor moving through the run costs about this many bytes a move, not the length of the run.
+const LOOK_BACK: i64 = 4096
+
+/// No limit for the `*_end` functions.
+const NO_LIMIT: i64 = 0x7fffffffffffffff
+
 /// A boundary at or before `offset` that holds whatever comes before it: the start of the text,
 /// or a place where the characters on each side break apart by the rules that look at them
-/// alone.
+/// alone; or, if there is none within `LOOK_BACK` bytes, the character there.
 fn grapheme_safe_start(text: str, offset: i64): i64 {
     var i = char_start(text, offset)
     if i >= text.len {
         return text.len
     }
     while i > 0 {
+        if offset - i >= LOOK_BACK {
+            return i
+        }
         const j = prev_start(text, i)
         const p = gb_value(decode(text, j).0)
         const q = gb_value(decode(text, i).0)
@@ -628,7 +643,7 @@ pub fn prev_grapheme_boundary(text: str, offset: i64): i64 {
     const o = if offset > text.len { text.len } else { offset }
     var s = grapheme_safe_start(text, o - 1)
     while true {
-        const e = grapheme_end(text, s)
+        const e = grapheme_end(text, s, o)
         if e >= o {
             return s
         }
@@ -649,7 +664,7 @@ pub fn is_grapheme_boundary(text: str, offset: i64): bool {
     }
     var s = grapheme_safe_start(text, offset)
     while s < offset {
-        s = grapheme_end(text, s)
+        s = grapheme_end(text, s, offset)
     }
     return s == offset
 }
@@ -784,8 +799,9 @@ fn word_breaks(before: u8, a: WordUnit, b: WordUnit, after: u8, ri: i64): bool {
 }
 
 /// The end of the word segment that starts at `start`, which must be a boundary: no rule needs
-/// what comes before one.
-fn word_end(text: str, start: i64): i64 {
+/// what comes before one. With a `limit`, a segment that ends after it may give any end after
+/// it.
+fn word_end(text: str, start: i64, limit: i64 = NO_LIMIT): i64 {
     const n = text.len
     if start >= n {
         return n
@@ -798,6 +814,9 @@ fn word_end(text: str, start: i64): i64 {
     var before = WB_NONE
     var ri = if a.class == WB_RI { 1 } else { 0 }
     while true {
+        if b.start > limit {
+            return b.start
+        }
         const has_after = b.end < n
         const after = if has_after { word_unit(text, b.end) } else { WordUnit {} }
         if word_breaks(before, a, b, after.class, ri) {
@@ -815,13 +834,17 @@ fn word_end(text: str, start: i64): i64 {
 }
 
 /// A word boundary at or before `offset` that holds whatever comes before it: the start of the
-/// text, a line end, or a place after a space or a character no rule joins to the next.
+/// text, a line end, or a place after a space or a character no rule joins to the next; or, if
+/// there is none within `LOOK_BACK` bytes, the character there.
 fn word_safe_start(text: str, offset: i64): i64 {
     var i = char_start(text, offset)
     if i >= text.len {
         return text.len
     }
     while i > 0 {
+        if offset - i >= LOOK_BACK {
+            return i
+        }
         const q = wb_value(decode(text, i).0) & 31
         const j = prev_start(text, i)
         const p = wb_value(decode(text, j).0) & 31
@@ -883,7 +906,7 @@ pub fn prev_word_boundary(text: str, offset: i64): i64 {
     const o = if offset > text.len { text.len } else { offset }
     var s = word_safe_start(text, o - 1)
     while true {
-        const e = word_end(text, s)
+        const e = word_end(text, s, o)
         if e >= o {
             return s
         }
@@ -899,7 +922,7 @@ pub fn is_word_boundary(text: str, offset: i64): bool {
     }
     var s = word_safe_start(text, offset)
     while s < offset {
-        s = word_end(text, s)
+        s = word_end(text, s, offset)
     }
     return s == offset
 }
@@ -980,14 +1003,24 @@ pub fn next_word_end(text: str, offset: i64): i64 {
 /// assert unicode.prev_word_start(text, 5) == 0
 /// ```
 pub fn prev_word_start(text: str, offset: i64): i64 {
+    // The segments from a place to start before `offset` up to it, the last word among them;
+    // if there is none, the same again from that place. Each segment is looked at once.
     var t = if offset > text.len { text.len } else { offset }
     while t > 0 {
-        const s = prev_word_boundary(text, t)
-        const e = word_end(text, s)
-        if is_word(text[s..e]) {
-            return s
+        const from = word_safe_start(text, t - 1)
+        var s = from
+        var found = -1
+        while s < t {
+            const e = word_end(text, s, t + LOOK_BACK)
+            if is_word(text[s..e]) {
+                found = s
+            }
+            s = e
         }
-        t = s
+        if found >= 0 {
+            return found
+        }
+        t = from
     }
     return 0
 }
@@ -1567,8 +1600,9 @@ fn sentence_unit(text: str, i: i64): (u8, i64) {
     return (k, end)
 }
 
-/// The end of the sentence that starts at `start`, which must be a boundary.
-fn sentence_end(text: str, start: i64): i64 {
+/// The end of the sentence that starts at `start`, which must be a boundary. With a `limit`, a
+/// sentence that ends after it may give any end after it.
+fn sentence_end(text: str, start: i64, limit: i64 = NO_LIMIT): i64 {
     const n = text.len
     if start >= n {
         return n
@@ -1579,6 +1613,9 @@ fn sentence_end(text: str, start: i64): i64 {
     var state = if a == SB_ATERM || a == SB_STERM { 1 } else { 0 }
     var aterm = a == SB_ATERM
     while i < n {
+        if i > limit {
+            return i
+        }
         const (b, end) = sentence_unit(text, i)
         var join = true
         if a == SB_CR && b == SB_LF {
@@ -1638,13 +1675,17 @@ fn sentence_lower_follows(text: str, i: i64): bool {
 }
 
 /// The start of the paragraph that holds `offset`: after the last paragraph separator before it.
-/// No sentence rule looks back past one.
+/// No sentence rule looks back past one. If there is none within `LOOK_BACK` bytes, the
+/// character there.
 fn sentence_safe_start(text: str, offset: i64): i64 {
     var i = char_start(text, offset)
     if i >= text.len {
         return text.len
     }
     while i > 0 {
+        if offset - i >= LOOK_BACK {
+            return i
+        }
         const j = prev_start(text, i)
         const p = sb_value(decode(text, j).0)
         if p == SB_SEP || p == SB_LF || (p == SB_CR && text[i] != '\n') {
@@ -1697,7 +1738,7 @@ pub fn prev_sentence_boundary(text: str, offset: i64): i64 {
     const o = if offset > text.len { text.len } else { offset }
     var s = sentence_safe_start(text, o - 1)
     while true {
-        const e = sentence_end(text, s)
+        const e = sentence_end(text, s, o)
         if e >= o {
             return s
         }
@@ -1713,7 +1754,7 @@ pub fn is_sentence_boundary(text: str, offset: i64): bool {
     }
     var s = sentence_safe_start(text, offset)
     while s < offset {
-        s = sentence_end(text, s)
+        s = sentence_end(text, s, offset)
     }
     return s == offset
 }

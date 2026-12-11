@@ -9,7 +9,8 @@ takes](#how-long-matching-takes)). Matches are leftmost-first, as in Perl, Pytho
 JavaScript: alternatives are tried in order, and greedy quantifiers prefer to take more.
 
 Text is UTF-8. `.` and classes match whole characters; offsets are in bytes, as everywhere
-else in Uni.
+else in Uni. A byte that does not start a whole character, as in text cut in the middle of
+one, is read as U+FFFD on its own.
 
 ```uni
 import regex
@@ -118,7 +119,10 @@ invalid regex: the pattern is too large once its repetitions are written out
 ```
 
 A pattern may have at most 100,000 instructions once its repetitions are written out, so
-`(?:a{1000}){1000}` is refused rather than allowed to use a lot of memory.
+`(?:a{1000}){1000}` is refused rather than allowed to use a lot of memory. The size is worked
+out before anything is written, and parts that come to nothing, as in `(?:(?:){1000}){1000}`,
+are not written at all, so compiling any pattern takes time in proportion to its length plus
+its instructions.
 
 ## How long matching takes
 

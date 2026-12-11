@@ -39,7 +39,9 @@ fn main(): Result<void> {
 
 `*` is any run of characters but `/`, `?` one character, `[a-z]` and `[!a-z]` one in or not in
 a set, and `\` takes the next character as itself (`\#`, `\!`, `\ `). Trailing spaces are dropped
-unless written `\ `. Unlike a shell glob, `*` also matches names that start with `.`.
+unless written `\ `. Unlike a shell glob, `*` also matches names that start with `.`. Matching
+a path takes at most its length times the pattern's, however many `*` and `**` the pattern
+has, so a `.gitignore` from an untrusted repository cannot make a walk hang.
 
 | Method of `Rules` | Gives |
 |---|---|

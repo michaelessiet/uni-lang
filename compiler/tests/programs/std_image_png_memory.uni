@@ -1,0 +1,50 @@
+// std image: decoding a PNG takes the memory of its pixels and little more. A 16-bit RGBA
+// image of 2048 by 2048 inflates to 32 MiB of rows for 16 MiB of pixels; the decoder held both
+// whole, and the compressed data copied, about 48 MiB. It now inflates a piece at a time and
+// turns each row into pixels as it comes. The file is made a row at a time too, so that it
+// takes little memory itself.
+@experimental import image
+import compress
+import hash
+import os
+
+fn be32(mut out: List<u8>, v: i64) {
+    for k in 0..4 {
+        out.push(((v >> (24 - 8 * k)) & 0xFF) as u8)
+    }
+}
+
+fn chunk(mut out: List<u8>, kind: str, body: [u8]) {
+    be32(mut out, body.len)
+    var typed = List<u8>.new()
+    typed.extend(kind.bytes().to_list())
+    typed.extend(body)
+    out.extend(typed)
+    be32(mut out, hash.crc32(typed) as i64)
+}
+
+fn main(): Result<void> {
+    const side = 2048
+    var z = compress.zlib_encoder(9)?
+    var idat = List<u8>.new()
+    var row = List<u8>.filled(0, side * 8 + 1)
+    for y in 0..side {
+        row[1] = (y % 256) as u8
+        idat.extend(z.write(row)?)
+    }
+    idat.extend(z.finish()?)
+    var png: List<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    var ihdr = List<u8>.new()
+    be32(mut ihdr, side)
+    be32(mut ihdr, side)
+    ihdr.extend([16, 6, 0, 0, 0])
+    chunk(mut png, "IHDR", ihdr)
+    chunk(mut png, "IDAT", idat)
+    chunk(mut png, "IEND", [])
+    const before = os.peak_memory()
+    const img = image.decode_png(png)?
+    const grew = os.peak_memory() - before
+    print("{img.width}x{img.height} from {png.len} bytes, first pixels {img.pixel(0, 1).r} {img.pixel(0, 2).r}")
+    // 16 MiB of pixels, and less than 8 MiB more.
+    print("peak memory grew by less than 24 MiB: {grew < 24 * 1048576}")
+}
