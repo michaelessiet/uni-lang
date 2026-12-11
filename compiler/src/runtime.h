@@ -333,16 +333,22 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
         }
         _exit(101);
     }
-    /* A fault happens again when the handler returns, and goes to the old handler; a signal
-       sent by `kill` or `raise` is sent again. */
     const struct sigaction *old = sig == SIGSEGV ? &uni_segv_old : &uni_bus_old;
     sigaction(sig, old, NULL);
-#ifdef __APPLE__
-    /* macOS gives a signal sent by `raise` the code of a fault (SEGV_MAPERR), so the two cannot
-       be told apart there. With no other handler the signal is sent again in both cases: a fault
-       then ends the program as it would have, before the instruction runs again. */
-    if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_DFL) sent = true;
-#endif
+    if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_DFL) {
+        /* Nothing else handles it: the program ends by the signal here and now, whether it was a
+           fault or sent by `kill` or `raise`, which macOS gives a fault's code (SEGV_MAPERR) so
+           that the two cannot be told apart there. It is unblocked first, as a signal sent while
+           its handler runs waits, and macOS does not deliver it as the handler returns. */
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, sig);
+        pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+        raise(sig);
+        _exit(128 + sig);
+    }
+    /* Another handler: a fault happens again when this one returns, and goes to it; a signal
+       sent by `kill` or `raise` is sent again. */
     if (sent) raise(sig);
 }
 
