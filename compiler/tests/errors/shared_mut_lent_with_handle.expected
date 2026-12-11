@@ -1,0 +1,13 @@
+error[E0208]: this call changes a `shared mut Sh` object while another argument may reach the same object
+   --> compiler/tests/errors/shared_mut_lent_with_handle.uni:28:5
+    |
+ 28 |     h.steal(h2)
+    |     ^ changed by the call
+    |             -- this can reach a `shared mut Sh`, which may be the same object; pass what the call needs instead
+
+error[E0208]: this call changes a `shared mut Sh` object while another argument may reach the same object
+   --> compiler/tests/errors/shared_mut_lent_with_handle.uni:29:14
+    |
+ 29 |     work(mut h.items, Ctx { h: h2 })
+    |              ^^^^^^^ changed by the call
+    |                       ------------- this can reach a `shared mut Sh`, which may be the same object; pass what the call needs instead

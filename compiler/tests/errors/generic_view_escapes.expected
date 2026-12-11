@@ -1,0 +1,19 @@
+error[E0308]: `l` is used after `xs` was changed
+   --> compiler/tests/errors/generic_view_escapes.uni:15:11
+    |
+ 13 |     const l = wrap<str>(xs[0])
+    |           - `l` is a view of `xs`, not a copy
+ 14 |     xs.clear()
+    |     ---------- `xs` is changed here
+ 15 |     print(l)
+    |           ^ `l` points into `xs` as it was before
+
+error[E0308]: `v` is used after `xs` was changed
+   --> compiler/tests/errors/generic_view_escapes.uni:22:11
+    |
+ 20 |     const v = ident<str>(xs[0])
+    |           - `v` is a view of `xs`, not a copy
+ 21 |     xs.clear()
+    |     ---------- `xs` is changed here
+ 22 |     print(v)
+    |           ^ `v` points into `xs` as it was before

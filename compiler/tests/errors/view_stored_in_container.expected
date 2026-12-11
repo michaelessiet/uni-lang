@@ -1,0 +1,87 @@
+error[E0308]: `vs` is used after `xs` was changed
+   --> compiler/tests/errors/view_stored_in_container.uni:12:11
+    |
+  9 |     var vs: List<str> = []
+    |         -- `vs` is a view of `xs`, not a copy
+ 11 |     xs.clear()
+    |     ---------- `xs` is changed here
+ 12 |     print(vs[0])
+    |           ^^ `vs` points into `xs` as it was before
+
+error[E0318]: `counts` is used after `line` was freed
+   --> compiler/tests/errors/view_stored_in_container.uni:20:26
+    |
+ 16 |     var counts = Map<str, i64>.new()
+    |         ------ `counts` is a view, not a copy
+ 18 |         const line = text("word{i % 2} other")
+    |               ---- `line` is freed at the end of its block
+ 20 |             counts[w] = (counts.get(w) ?? 0) + 1
+    |                          ^^^^^^ `counts` points into `line`
+
+error[E0308]: `vs` is used after `xs` was changed
+   --> compiler/tests/errors/view_stored_in_container.uni:31:11
+    |
+ 28 |     var vs: List<str> = ["lit"]
+    |         -- `vs` is a view of `xs`, not a copy
+ 30 |     xs.clear()
+    |     ---------- `xs` is changed here
+ 31 |     print(vs[0])
+    |           ^^ `vs` points into `xs` as it was before
+
+error[E0308]: `t` is used after `xs` was changed
+   --> compiler/tests/errors/view_stored_in_container.uni:39:11
+    |
+ 36 |     var t: (str, i64) = ("lit", 1)
+    |         - `t` is a view of `xs`, not a copy
+ 38 |     xs.clear()
+    |     ---------- `xs` is changed here
+ 39 |     print(t.0)
+    |           ^^^ `t` points into `xs` as it was before
+
+error[E0304]: cannot return a view of `up`, which is freed when `upper_words` returns
+   --> compiler/tests/errors/view_stored_in_container.uni:46:12
+    |
+ 44 |     const up = t.to_upper()
+    |           -- owned by this function
+ 46 |     return out
+    |            ^^^ this refers to a local value
+
+error[E0318]: `vs` is used after the value it points into was freed
+   --> compiler/tests/errors/view_stored_in_container.uni:52:11
+    |
+ 50 |     var vs: List<str> = []
+    |         -- `vs` is a view, not a copy
+ 51 |     vs.push(text("tmp"))
+    |             ----------- this value is freed at the end of its statement
+ 52 |     print(vs)
+    |           ^^ `vs` points into that value
+
+error[E0318]: `vs` would point into `s`, which is freed when `add_local` returns
+   --> compiler/tests/errors/view_stored_in_container.uni:61:13
+    |
+ 59 | fn add_local(mut vs: List<str>) {
+    |                  -- `vs` belongs to the caller, and outlives the call
+ 60 |     const s = "local {vs.len}"
+    |           - `s` belongs to `add_local`
+ 61 |     vs.push(s)
+    |             ^ this points into `s`
+
+error[E0318]: `rest` would point into `local`, which is freed when `repoint` returns
+   --> compiler/tests/errors/view_stored_in_container.uni:66:12
+    |
+ 64 | fn repoint(mut rest: str) {
+    |                ---- `rest` belongs to the caller, and outlives the call
+ 65 |     const local = text("callee local")
+    |           ----- `local` belongs to `repoint`
+ 66 |     rest = local
+    |            ^^^^^ this points into `local`
+
+error[E0308]: `vs` is used after `xs` was changed
+   --> compiler/tests/errors/view_stored_in_container.uni:74:11
+    |
+ 71 |     var vs: List<str> = []
+    |         -- `vs` is a view of `xs`, not a copy
+ 73 |     xs.clear()
+    |     ---------- `xs` is changed here
+ 74 |     print(vs[0])
+    |           ^^ `vs` points into `xs` as it was before

@@ -1652,13 +1652,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The enum for `Template<args>`, created on first use.
-    fn enum_instance(&mut self, tid: usize, args: Vec<Ty>) -> usize {
+    /// The enum for `Template<args>`, created on first use; `span` is where it is used.
+    fn enum_instance(&mut self, tid: usize, args: Vec<Ty>, span: Span) -> usize {
         let params = self.enums[tid].tparams.clone();
         if args.iter().zip(&params).all(|(a, p)| *a == Ty::Param(*p)) {
             return tid;
         }
         if let Some(&id) = self.enum_instances.get(&(tid, args.clone())) {
+            // Made first where its errors were thrown away, as while type arguments are
+            // inferred: each use is checked.
+            if self.enums[id].filled {
+                self.enum_view_field(id, span);
+            }
             return id;
         }
         let id = self.enums.len();
@@ -1679,12 +1684,12 @@ impl<'a> Checker<'a> {
         };
         self.enums.push(info);
         if self.fields_resolved {
-            self.fill_enum_instance(id);
+            self.fill_enum_instance(id, Some(span));
         }
         id
     }
 
-    fn fill_enum_instance(&mut self, id: usize) {
+    fn fill_enum_instance(&mut self, id: usize, use_span: Option<Span>) {
         if self.enums[id].filled {
             return;
         }
@@ -1706,6 +1711,22 @@ impl<'a> Checker<'a> {
         self.enums[id].owned = owned;
         self.enums[id].methods = self.enums[tid].methods.clone();
         self.enums[id].implements = self.enums[tid].implements.clone();
+        if let Some(us) = use_span {
+            self.enum_view_field(id, us);
+        }
+    }
+
+    /// As for structs (`fill_instance`): an instance of a generic enum whose variant would
+    /// hold a view is E0302, reported once where it is used.
+    fn enum_view_field(&mut self, id: usize, us: Span) {
+        let Some(f) = self.enums[id].variants.iter().flat_map(|v| &v.fields).find(|f| is_view_type(&f.ty)) else { return };
+        if self.diags.iter().any(|d| d.code == "E0302" && d.span == us) {
+            return;
+        }
+        let shown = self.show(&f.ty);
+        let ename = self.enums[id].name.clone();
+        let fspan = f.span;
+        self.err(Diagnostic::new("E0302", format!("`{}` would store the view type `{}` in a field", ename, shown), us, "a view cannot be stored").related(fspan, "this field"));
     }
 
     /// The instance a generic enum's variant belongs to, from the expected type; `None` when it
@@ -1842,7 +1863,8 @@ impl<'a> Checker<'a> {
             Ty::Enum(id) => match self.enums[*id].template.clone() {
                 Some((tid, args)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
-                    Ty::Enum(self.enum_instance(tid, new))
+                    let span = self.enums[*id].span;
+                    Ty::Enum(self.enum_instance(tid, new, span))
                 }
                 None => t.clone(),
             },
@@ -2649,7 +2671,7 @@ impl<'a> Checker<'a> {
             self.fill_instance(id, None);
         }
         for id in 0..self.enums.len() {
-            self.fill_enum_instance(id);
+            self.fill_enum_instance(id, None);
         }
         // A type with `drop` owns what it stands for, whatever its fields are.
         for s in &mut self.structs {
@@ -3104,7 +3126,7 @@ impl<'a> Checker<'a> {
                         if targs.iter().any(|t| t.is_poison()) {
                             return Ty::Poison;
                         }
-                        Ty::Enum(self.enum_instance(id, targs))
+                        Ty::Enum(self.enum_instance(id, targs, *span))
                     }
                     Some(Sym::Iface(i)) => {
                         self.err(Diagnostic::new(
@@ -11510,7 +11532,7 @@ impl<'a> Checker<'a> {
                             return ir::Expr::poison(span);
                         }
                         let targs: Vec<Ty> = params.iter().map(|p| subst[p].clone()).collect();
-                        self.enum_instance(tid, targs)
+                        self.enum_instance(tid, targs, span)
                     }
                 };
                 return self.static_call(Ty::Enum(inst), ty_span, name, args, span, exp, None);

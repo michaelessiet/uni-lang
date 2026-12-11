@@ -1,0 +1,15 @@
+// A generic enum cannot be given a view type: its variant would store the view.
+enum Opt<T> {
+    Nope
+    Yes(v: T)
+}
+
+fn main() {
+    var xs: List<String> = ["ab".copy()]
+    const o = Opt.Yes(xs[0][0..1])
+    xs.clear()
+    match o {
+        Yes(v) => print(v)
+        Nope => {}
+    }
+}

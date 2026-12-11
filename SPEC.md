@@ -345,8 +345,9 @@ Precedence, highest first. Binary operators of one level group to the left,
   never reordered or fused. `@reorder` (section 14) lifts this for one
   function. <!--§6/float-exact-->
 - Operands, arguments and the parts of a tuple or list literal are worked out
-  from left to right. `&&`, `||` and `??` work out their right side only
-  when it is needed. <!--§6/evaluation-order-->
+  from left to right, whatever the C compiler: in `pair(i, next(mut i))`, `i`
+  is read before `next` changes it. `&&`, `||` and `??` work out their
+  right side only when it is needed. <!--§6/evaluation-order-->
 - Named fields and arguments are worked out in the order they are written,
   whatever order they are declared in: the fields of a struct literal, the
   fields of a variant given by name, and arguments passed by name. As with
@@ -1017,7 +1018,8 @@ The rules: <!--§10.3/rules-->
    to its last use, the data it points into cannot be modified, moved or freed.
    Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
 3. **Returned views come from parameters.** A function may return a view only
-   if it is derived from its parameters or from static data. The return type
+   if it is derived from its parameters or from static data, not from a local
+   or a temporary (E0304), even through a view variable pointed at one. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view. <!--§10.3/returned-views-->
 4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
@@ -1068,6 +1070,12 @@ print(first)                        // E0308 if this line is added
   `apply(() => names.clear(), names[0])`. Arguments that are copied (numbers,
   plain structs) are free: `items.push(items.len)`. A function value is given
   its arguments as a function is. <!--§10.3/call-arguments-->
+- **A place inside a `shared mut` object given as `mut`** (`mut bag.items`, or
+  `bag.update()` for a `mut self` method) cannot be given together with another
+  argument that is, or holds, a `shared mut` or `weak mut` handle to an object
+  of the same type (E0208): it may be the same object, through which the call
+  could view the place while changing it. A value given to `own` is not looked
+  into, and a closure argument is checked as it runs (section 15). <!--§10.3/call-arguments-handles-->
 - **Operands are worked out in order, like arguments** (E0208): a later operand
   of an operator, or a later part of a tuple or list, may not change what an
   earlier one points into, as in `names[0] == take(mut names)`. <!--§10.3/operands-->
@@ -1081,6 +1089,27 @@ print(first)                        // E0308 if this line is added
 - **A deferred expression** uses its views when its block exits, so they must
   still be good then: `const first = names[0]`, `defer print(first)`, then
   `names.clear()` is E0308. <!--§10.3/defer-views-->
+- **A view cannot outlive what it points into** (E0318). A local is freed at
+  the end of its block, and a temporary, a value made for one statement such
+  as the result of a call that is not kept, at the end of its statement. A
+  declaration keeps the temporaries of its value to the end of its block, and
+  a `for` loop or `match` over one keeps it until the loop or `match` ends. So
+  `best = up` inside a loop that declares `up`, then `print(best)` after it, is
+  refused, and so are `v = id(make())` then `print(v)`, a block or `match`
+  whose value is a view of a local or temporary of its own, a borrowed closure
+  pointing a variable of the enclosing function at one of its locals, and a
+  deferred expression using a view of a local declared after the `defer`. <!--§10.3/outlives-owner-->
+- **A stored view is still a view.** Storing a view into a view-bound value,
+  as in `names.push(word)`, `names[0] = word`, `counts[word] = 1` for a
+  `Map<str, i64>` or `pair.0 = word`, makes that value view what `word` points
+  into, so the owner is frozen, and must live, while the value is used. A
+  function given a view-bound value as `mut` may store its other arguments in
+  it: after `add(mut names, word)`, `names` views what `word` does. A `mut`
+  parameter outlives the call, so a view of the function's own locals or
+  temporaries cannot be stored in it (E0318). <!--§10.3/stored-views-->
+- **A type parameter given a view type holds a view.** `wrap<str>(word)` views
+  what `word` points into, through an `own` parameter as well. A generic
+  struct or enum cannot be given a view type (E0302), as rule 1 says. <!--§10.3/generic-views-->
 - A function returning a view is taken to view every argument it got by view,
   so `const top = longest(names)` freezes `names` while `top` is used. It
   cannot return a view reached through a `shared mut` handle (E0317), as in
@@ -1131,8 +1160,9 @@ print(lists)                        // fine: `first` is not used again
   cannot be used after an `await` (E0214); name the place again. A view into a
   local's data may cross an `await`: no other task can reach it. <!--§10.3/mut-await-->
 - **`shared mut`.** Through one handle the rules above apply. A change made
-  through another handle while the view is in use stops a debug build where
-  the view is next used (section 15). <!--§10.3/mut-shared-->
+  through another handle while the view is in use stops the program where
+  the view is next used, and so does a view made through another handle of a
+  place a call is changing through a `mut` parameter (section 15). <!--§10.3/mut-shared-->
 - In C it is a pointer to the place, so it costs nothing. <!--§10.3/mut-cost-->
 
 ### 10.4 Why this is enough
@@ -2695,6 +2725,15 @@ object keeps two kinds of counters for the places inside it: <!--§15/shared-mut
   kept in a `shared mut` one. A handle worked out by a call or an index, as in
   `bags[i].items`, is checked the same way as one in a variable, from when it
   has been worked out. <!--§15/handles-inside-->
+- **Places lent as `mut`.** A call given a place inside the object as `mut`
+  (a `mut` argument such as `mut bag.items`, or the object itself for a `mut
+  self` method) changes it through its parameter, which no counter sees. While
+  it runs, making a view of that place through a handle, as a variable, a
+  `for` loop, an iterator chain or an argument, stops the program with "a
+  `shared mut` value was viewed while a call was changing it". This is how a
+  child that keeps a `weak mut` handle to its parent is stopped from viewing
+  the parent's list while a `mut self` method of the parent clears it. Reading
+  a plain value through a handle sees the changes made so far. <!--§15/lent-->
 
 Places are told apart exactly as in section 10.3, so code the compiler accepts
 through one handle is never stopped through two. <!--§15/places-->
@@ -2758,7 +2797,7 @@ one file per source file, each compiled only when its C changes
 | Plain `enum` | `enum` |
 | `enum` with payloads | `struct { tag; union { ... }; }` |
 | Read-only parameter | By value when small, otherwise a pointer the function only reads |
-| `mut` parameter | `T *restrict` |
+| `mut` parameter | `T *restrict`, or `T *` when a `shared mut` object of the program may hold a `T`, which a handle may then reach too |
 | `str`, `[T]` | `struct { const T *ptr; int64_t len; }` |
 | `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
 | Generic function | One `static` function per instantiation |
@@ -3339,9 +3378,10 @@ copy refers to the same value, so closures on any thread may capture it.
 a place that may be read and changed, as in `hits.lock() += 1` or
 `log.lock().push(line)`. The mutex is held until the statement that locks it
 ends (or, in the head of an `if`, loop or `match`, until that expression has
-its value), including when the statement leaves early through `?`, `return`
-or `break`. So nothing can keep a view into the locked value (E0713): take a
-number or a `.copy()` instead. `lock()` needs a mutex in a variable or field
+its value, and in a `defer`, until the deferred expression has run),
+including when the statement leaves early through `?`, `return` or `break`.
+So nothing can keep a view into the locked value (E0713): take a number or a
+`.copy()` instead. `lock()` needs a mutex in a variable or field
 (E0712). Locking the same mutex twice in one statement, as in
 `m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
 in a statement of its own. In an iterator chain each element locks and

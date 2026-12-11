@@ -240,6 +240,13 @@ static inline void uni_hold_check(uint32_t held, int line, int col) {
     if (__builtin_expect(held != 0, 0)) uni_trap(line, col, "a `shared mut` value was changed while a call was using it");
 }
 
+/* A view is made, through a handle, of a `shared mut` place a call in progress was given as `mut`:
+   the call may change it through its parameter while the view is used. Such holds count in the
+   upper half of a hold counter. */
+static inline void uni_lent_check(uint32_t lent, int line, int col) {
+    if (__builtin_expect(lent != 0, 0)) uni_trap(line, col, "a `shared mut` value was viewed while a call was changing it");
+}
+
 /* A new shared object: its change and hold counters, which follow the value, start at zero.
    A type with none has nothing after the value but padding. */
 #define UNI_RC_ZERO(p)                                                                                             \
