@@ -610,9 +610,11 @@ static void uni_string_reserve(uni_String *s, int64_t extra) {
     s->cap = c;
 }
 
-static void uni_string_push_bytes(uni_String *s, const void *p, int64_t n) {
+/* Inline, so that a copy of a known size (a piece of an interpolation) is a store or two and
+ * only growing the buffer is a call. A literal's text (`cap` 0) has no room, so it is copied. */
+static inline void uni_string_push_bytes(uni_String *s, const void *p, int64_t n) {
     if (n <= 0) return;
-    uni_string_reserve(s, n);
+    if (__builtin_expect(s->cap - s->len < n, 0)) uni_string_reserve(s, n);
     memcpy(s->ptr + s->len, p, (size_t)n);
     s->len += n;
 }
@@ -823,22 +825,55 @@ static inline uni_out uni_out_string(uni_String *s) {
     return (uni_out){NULL, s};
 }
 
+/* Writes to a stream go through its lock, taken once around a whole line (`uni_out_lock`), so
+ * each write inside uses the C library's calls that do not take it again where they exist:
+ * glibc, and bionic from Android 9; macOS has `putc_unlocked` but not `fwrite_unlocked`. */
+#if defined(__GLIBC__) || (defined(__ANDROID__) && __ANDROID_API__ >= 28)
+#define UNI_FWRITE_UNLOCKED fwrite_unlocked
+#else
+#define UNI_FWRITE_UNLOCKED fwrite
+#endif
+#if defined(__ANDROID__) && __ANDROID_API__ < 28
+#define UNI_PUTC_UNLOCKED putc
+#else
+#define UNI_PUTC_UNLOCKED putc_unlocked
+#endif
+
+/* Writes `n` bytes to `o`. To a stream, only with its lock held (`uni_out_lock`). Inline, with
+ * `uni_string_push_bytes`: a call for each part of a line cost a third of a `print`. */
 static inline void uni_write(uni_out *o, const void *p, int64_t n) {
     /* An empty `String` or view may have no buffer, which C does not allow passing even for 0 bytes. */
     if (o->file) {
-        if (n > 0) fwrite(p, 1, (size_t)n, o->file);
+        if (n > 0) UNI_FWRITE_UNLOCKED(p, 1, (size_t)n, o->file);
     } else {
         uni_string_push_bytes(o->buf, p, n);
     }
 }
 
-/* Around one `print`, so that its line is not mixed with another thread's. */
+/* One byte, such as the newline that ends a `print`; to a stream, only with its lock held. */
+static inline void uni_write_byte(uni_out *o, uint8_t c) {
+    if (o->file) {
+        UNI_PUTC_UNLOCKED(c, o->file);
+    } else {
+        uni_string_push_bytes(o->buf, &c, 1);
+    }
+}
+
+/* Around one `print`, so that its line is not mixed with another thread's, and around any
+ * other write to a stream. */
 static inline void uni_out_lock(uni_out *o) {
     if (o->file) flockfile(o->file);
 }
 
 static inline void uni_out_unlock(uni_out *o) {
     if (o->file) funlockfile(o->file);
+}
+
+/* `io.write`, `io.ewrite` and the error a `main` returns: text written as it is, under the lock. */
+static void uni_write_locked(uni_out *o, uni_str s) {
+    uni_out_lock(o);
+    uni_write(o, s.ptr, s.len);
+    uni_out_unlock(o);
 }
 
 /* The buffer a `print` whose values call something makes its line in, kept for the thread's
@@ -855,7 +890,7 @@ static inline uni_String uni_line_take(void) {
 
 /* Writes the line in `s` to `o` with one call, and keeps the buffer (a small one) for the next. */
 static void uni_line_put(uni_out *o, uni_String *s) {
-    uni_write(o, s->ptr, s->len);
+    uni_write_locked(o, uni_as_str(*s));
     if (s->cap > uni_line_spare.cap && s->cap <= 65536) {
         uni_string_drop(&uni_line_spare);
         uni_line_spare = *s;

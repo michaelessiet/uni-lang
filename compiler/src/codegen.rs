@@ -2398,7 +2398,7 @@ impl<'a> Gen<'a> {
             F::IoReadAll => "uni_io_read_all()".into(),
             F::IoWrite | F::IoEwrite => {
                 let o = if f == F::IoWrite { "&uni_stdout_v" } else { "&uni_stderr_v" };
-                format!("({{ uni_str {} = {}; uni_write({}, {}.ptr, {}.len); }})", v, a[0], o, v, v)
+                format!("uni_write_locked({}, {})", o, a[0])
             }
             F::IoFlush => "((void)fflush(stdout))".into(),
             F::OsExit => format!("uni_os_exit({})", a[0]),
@@ -4126,7 +4126,7 @@ impl<'a> Gen<'a> {
                 s.push_str(&format!("    if (uni_only >= 0 ? uni_only == {} : (!uni_filter || strstr({}, uni_filter)))\n", n, name));
                 let rt = self.c_type(&f.ret);
                 s.push_str(&format!(
-                    "    {{\n    int64_t started = uni_clock_us();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_str(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n    }}\n",
+                    "    {{\n    int64_t started = uni_clock_us();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n    }}\n",
                     rt, f.c_name, name, name, name
                 ));
             }
@@ -4142,7 +4142,7 @@ impl<'a> Gen<'a> {
             } else {
                 let rt = self.c_type(&f.ret);
                 s.push_str(&format!(
-                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                    "    {} r = *({} *)uni_task_take(mt);\n    uni_task_drop(&mt);\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
                     rt, rt
                 ));
             }
@@ -4153,7 +4153,7 @@ impl<'a> Gen<'a> {
         } else {
             let rt = self.c_type(&f.ret);
             s.push_str(&format!(
-                "    {} r = {}();\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_str(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
+                "    {} r = {}();\n    if (r.is_err) {{\n        uni_error_prefix();\n        uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message));\n        fputc('\\n', stderr);\n        uni_string_drop(&r.err.message);\n        return 1;\n    }}\n    return 0;\n}}\n",
                 rt, f.c_name
             ));
         }
@@ -7917,7 +7917,7 @@ impl<'a> Gen<'a> {
                         code.push(' ');
                     }
                 }
-                code.push_str(&format!("uni_write({}, \"\\n\", 1);", o));
+                code.push_str(&format!("uni_write_byte({}, '\\n');", o));
                 if lock {
                     format!("({{ uni_out_lock({f}); {} uni_out_unlock({f}); }})", code, f = file)
                 } else {
