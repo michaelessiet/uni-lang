@@ -3,9 +3,12 @@
 // finished, and sent behind the others to let the loop look around.
 import time
 
+// Logs when its timer was due. Tasks start at slightly different times, so this is the deadline
+// and not `ms`; the task reads the clock just before its timer does, so one may be due 1 ms later.
 async fn ordered(ms: i64, log: Mutex<List<i64>>) {
+    const due = time.now_ms() + ms
     await time.sleep(ms)
-    log.lock().push(ms)
+    log.lock().push(due)
 }
 
 // Keeps the loop busy until every timer is due, so that they all fire in one turn.
@@ -29,7 +32,7 @@ async fn main() {
     const fired = log.lock().copy()
     var in_order = true
     for i in 1..fired.len {
-        if fired[i] < fired[i - 1] {
+        if fired[i] < fired[i - 1] - 1 {
             in_order = false
         }
     }
