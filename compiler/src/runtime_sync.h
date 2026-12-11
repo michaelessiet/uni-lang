@@ -694,7 +694,7 @@ static int uni_select_await(uni_task **ts, int n, uni_task *me) {
              * run, so what other tasks and threads finished would never reach their tasks:
              * one that may be about to give a value back, or close a channel this one waits
              * on. As an `await` does, every so often it yields once. */
-            if (__builtin_expect(uni_yield_due(), 0)) {
+            if (__builtin_expect(uni_yield_due(me), 0)) {
                 uni_ready(me);
                 return -1;
             }
@@ -704,6 +704,7 @@ static int uni_select_await(uni_task **ts, int n, uni_task *me) {
     }
     uni_streak = 0;
     for (int i = 0; i < n; i++) ts[i]->waiter = me;
+    me->waited = true;
     return -1;
 }
 

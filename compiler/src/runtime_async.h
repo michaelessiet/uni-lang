@@ -42,6 +42,8 @@ struct uni_task {
     bool running;                  /* async functions: its poll function is on the stack */
     bool awaited;                  /* an `await` of it went on after it finished */
     bool cancel_seen;              /* cancelled, and went on past an `await` that had finished */
+    bool waited;                   /* async functions: waiting at an `await` or `select`, so the
+                                    * next one it reaches is where it was woken, not a new one */
 };
 
 UNI_GLOBAL uni_task *uni_ready_head, *uni_ready_tail;
@@ -213,7 +215,15 @@ static uni_task *uni_task_new(size_t size, int (*poll)(uni_task *)) {
 UNI_GLOBAL int uni_streak;
 UNI_GLOBAL bool uni_look_now;
 
-static bool uni_yield_due(void) {
+static bool uni_yield_due(uni_task *me) {
+    /* A task woken where it waited has let the loop run: only an `await` that never waited counts,
+     * and a task that did wait goes on at once, keeping its place among the tasks woken with it
+     * (timers that fire together wake their tasks in deadline order). */
+    if (me->waited) {
+        me->waited = false;
+        uni_streak = 0;
+        return false;
+    }
     if (++uni_streak < UNI_YIELD_EVERY) return false;
     uni_streak = 0;
     uni_look_now = true;
@@ -224,7 +234,7 @@ static bool uni_yield_due(void) {
  * again after the loop has looked around, and then finds `t` finished). */
 static int uni_task_await(uni_task *t, uni_task *me) {
     if (t->done) {
-        if (__builtin_expect(uni_yield_due(), 0)) {
+        if (__builtin_expect(uni_yield_due(me), 0)) {
             uni_ready(me);
             return 0;
         }
@@ -233,6 +243,7 @@ static int uni_task_await(uni_task *t, uni_task *me) {
     }
     uni_streak = 0;
     t->waiter = me;
+    me->waited = true;
     return 0;
 }
 

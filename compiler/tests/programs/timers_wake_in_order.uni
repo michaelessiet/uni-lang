@@ -1,0 +1,37 @@
+// Timers that come due together wake their tasks in deadline order, and each task runs in that
+// order: a task woken where it waited is not taken for one whose `await` found its task already
+// finished, and sent behind the others to let the loop look around.
+import time
+
+async fn ordered(ms: i64, log: Mutex<List<i64>>) {
+    await time.sleep(ms)
+    log.lock().push(ms)
+}
+
+// Keeps the loop busy until every timer is due, so that they all fire in one turn.
+async fn busy(ms: i64) {
+    const end = time.now_ms() + ms
+    while time.now_ms() < end {}
+}
+
+async fn main() {
+    const log = Mutex.new(List<i64>.new())
+    var tasks: List<Task<void>> = []
+    for i in 0..1000 {
+        // Deadlines from 50 to 99 ms, out of the order the tasks start in.
+        tasks.push(ordered(50 + (i * 37) % 50, log))
+    }
+    const hold = busy(200)
+    await hold
+    while const t = tasks.pop() {
+        await t
+    }
+    const fired = log.lock().copy()
+    var in_order = true
+    for i in 1..fired.len {
+        if fired[i] < fired[i - 1] {
+            in_order = false
+        }
+    }
+    print("{fired.len} timers woke their tasks in deadline order: {in_order}")
+}
