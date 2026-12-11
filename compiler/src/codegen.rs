@@ -5584,7 +5584,11 @@ impl<'a> Gen<'a> {
     /// `place` when the result is a place, which it stays.
     fn in_order_modes(&mut self, parts: &[(&ir::Expr, ParamMode)], ty: &Ty, span: Span, place: bool, gen: impl FnOnce(&mut Self) -> String) -> String {
         let last = parts.iter().rposition(|(e, _)| !is_simple(e)).unwrap_or(0);
-        let given: Vec<(&ir::Expr, ParamMode)> = parts[..last].to_vec();
+        // A builtin that changes one part reads the others while it does, as `text.push(other)`
+        // copies from `other` after making room in `text`: what they point into is held until
+        // it is done, the last part's too, so that a change to the same place traps.
+        let upto = if parts.iter().any(|(_, m)| *m == ParamMode::Mut) { parts.len() } else { last };
+        let given: Vec<(&ir::Expr, ParamMode)> = parts[..upto].to_vec();
         let (before, mut after, region) = self.call_guards(&given, span);
         // A part reached through a handle worked out by a call or an index is held from when
         // it has been worked out (`expr`).
@@ -5617,6 +5621,18 @@ impl<'a> Gen<'a> {
             return format!("(*({{ {}{} *{} = &({}); {}{}; }}))", before, ct, r, code, after, r);
         }
         format!("({{ {}{} {} = {}; {}{}; }})", before, ct, r, code, after, r)
+    }
+
+    /// Whether the place `e` may be inside a `shared mut` object: reached through a handle, or
+    /// through a view that may point into one.
+    fn inside_shared(&self, e: &ir::Expr) -> bool {
+        match &e.kind {
+            K::Coerce(Coerce::SharedDeref, h) => matches!(h.ty, Ty::Shared(_, true)) || self.inside_shared(h),
+            K::Local(id) => self.origins.contains_key(id),
+            K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => self.inside_shared(b),
+            K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => self.inside_shared(&args[0].expr),
+            _ => false,
+        }
     }
 
     /// Whether a call given `e` this way reads what it points into.
@@ -7718,8 +7734,9 @@ impl<'a> Gen<'a> {
             });
         }
         // `text.push("{a},{b}\n")` writes the pieces straight into `text`, with no string in
-        // between, unless a piece reads `text` itself.
-        if b == Builtin::StringPush {
+        // between, unless a piece reads `text` itself, or `text` is inside a `shared mut`
+        // object, which a piece may read through another handle while `text` grows.
+        if b == Builtin::StringPush && !self.inside_shared(&args[0].expr) {
             let inner = match &args[1].expr.kind {
                 K::Coerce(Coerce::StrView, x) => &**x,
                 _ => &args[1].expr,

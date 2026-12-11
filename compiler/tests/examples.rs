@@ -552,6 +552,18 @@ fn debug_traps() {
             "a `shared mut` value was viewed while a call was changing it",
             ":26:14",
         ),
+        // A builtin that changes one part of an object copies from another part of the same
+        // object, reached through a second handle: what it copies from is held while it runs.
+        (
+            "struct Doc {\n    text: String\n    nums: List<i64>\n}\n\nfn merge(dst: shared mut Doc, src: shared mut Doc) {\n    dst.text.push(src.text)\n}\n\nfn main() {\n    const a = shared mut Doc { text: \"hello world, this is some text\".copy(), nums: [1, 2, 3] }\n    const b = a\n    merge(a, b)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":7:5",
+        ),
+        (
+            "struct Doc {\n    text: String\n    nums: List<i64>\n}\n\nfn merge(dst: shared mut Doc, src: shared mut Doc) {\n    dst.nums.extend(src.nums)\n}\n\nfn main() {\n    const a = shared mut Doc { text: \"hello world, this is some text\".copy(), nums: [1, 2, 3] }\n    const b = a\n    merge(a, b)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":7:5",
+        ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));
