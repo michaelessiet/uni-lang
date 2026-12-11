@@ -425,6 +425,12 @@ does not control; most programs need not change them. What to look at:
 - **Streams** (`http.stream`, `http.event_stream`) need their `gone` channel, so that the
   task sending the pieces stops when the client leaves; otherwise it sends for ever to a
   channel that nobody reads, and its memory grows.
+- **A panic in a handler ends the whole process**, with every connection it has open: an
+  index past the end of a list, a `!` on `None`, a failed `assert` or a `panic(...)` in any
+  handler (SPEC.md section 7). A client that finds a request which causes one can send it
+  again after each restart. In handlers, check indexes against `len`, and use `?` and `??`
+  rather than `!` on what a client sent; run the server under a process manager that
+  restarts it.
 
 ## Errors
 
