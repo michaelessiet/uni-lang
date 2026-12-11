@@ -1619,7 +1619,8 @@ struct SvgReader {
                 self.at = mark
             }
         }
-        const v = f64.parse(self.text[start..self.at]) ?? 0.0
+        // The text is a number by now, so only one too large for an `f64` fails to parse.
+        const v = f64.parse(self.text[start..self.at]) ?? math.INF
         if !finite(v) {
             const shown = self.text[start..self.at].copy()
             self.at = start
