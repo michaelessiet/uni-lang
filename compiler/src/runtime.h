@@ -313,11 +313,14 @@ static uintptr_t uni_fault_sp(void *ctx) {
 
 static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
     uintptr_t at = (uintptr_t)info->si_addr, sp = uni_fault_sp(ctx);
+    /* Sent by `kill` or `raise` rather than by a fault: Linux numbers those 0 or below, but macOS
+       gives `SI_USER` and `SI_QUEUE` positive numbers. */
+    bool sent = info->si_code <= 0 || info->si_code == SI_USER || info->si_code == SI_QUEUE;
     /* An overflow faults just below the stack pointer (a frame being pushed, or a probe of a
        large one) or above it, inside a large frame that went past the end: memory there is the
        thread's own stack, which only faults where it ends. Any other address is some other
        fault. */
-    if (info->si_code > 0 && sp && at < sp + 1024 * 1024 && at + 256 * 1024 > sp) {
+    if (!sent && sp && at < sp + 1024 * 1024 && at + 256 * 1024 > sp) {
         fflush(stdout);
         static const char plain[] = "panic: stack overflow: calls are nested too deeply\n";
         static const char color[] = "\x1b[1;31mpanic:\x1b[0m \x1b[1mstack overflow: calls are nested too deeply\x1b[0m\n";
@@ -333,7 +336,7 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
     /* A fault happens again when the handler returns, and goes to the old handler; a signal
        sent by `kill` or `raise` is sent again. */
     sigaction(sig, sig == SIGSEGV ? &uni_segv_old : &uni_bus_old, NULL);
-    if (info->si_code <= 0) raise(sig);
+    if (sent) raise(sig);
 }
 
 /* A stack for the handler on this thread; the first call also installs the handler. */
