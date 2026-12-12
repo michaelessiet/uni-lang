@@ -2,8 +2,9 @@
 //! arrive, and writing them with quotes where they are needed.
 //!
 //! Fields in double quotes may hold the delimiter, quotes (written twice) and line breaks.
-//! Records end at `\n` or `\r\n`; empty lines are skipped. Other delimiters, such as `\t` or
-//! `;`, and comment lines are set with `Options`.
+//! Records end at `\n` or `\r\n`; empty lines are skipped, and so is a UTF-8 byte-order mark
+//! at the start. Other delimiters, such as `\t` or `;`, and comment lines are set with
+//! `Options`.
 //!
 //! ```uni
 //! const rows = csv.parse("name,langs\nAda,\"uni, c\"\n\"Grace \"\"Amazing\"\" Hopper\",cobol\n")?
@@ -111,9 +112,36 @@ pub struct Decoder {
     width: i64 = -1
     // Whether the current line so far is a comment.
     comment: bool = false
+    // Whether the first bytes, which may be a byte-order mark, have been seen, and how many of
+    // the mark's bytes have come so far.
+    begun: bool = false
+    bom: i64 = 0
 
     /// The records that end in `data`, with what came before it.
     pub fn feed(mut self, data: [u8]): Result<List<List<String>>> {
+        // A UTF-8 byte-order mark at the very start, as spreadsheets write, is skipped. It may
+        // come in pieces.
+        var i = 0
+        if !self.begun {
+            while self.bom < 3 && i < data.len && data[i] == bom_byte(self.bom) {
+                self.bom += 1
+                i += 1
+            }
+            if self.bom < 3 && i == data.len {
+                return List<List<String>>.new()
+            }
+            self.begun = true
+            if self.bom > 0 && self.bom < 3 {
+                // Not a mark after all: the bytes held back are data.
+                var out = self.read(held_bom(self.bom))?
+                out.extend(self.read(data[i..data.len])?)
+                return out
+            }
+        }
+        return self.read(data[i..data.len])
+    }
+
+    fn read(mut self, data: [u8]): Result<List<List<String>>> {
         var out = List<List<String>>.new()
         const delim = self.options.delimiter
         const quote = self.options.quote
@@ -228,6 +256,10 @@ pub struct Decoder {
     /// field was left open.
     pub fn finish(mut self): Result<List<List<String>>> {
         var out = List<List<String>>.new()
+        if !self.begun {
+            self.begun = true
+            out = self.read(held_bom(self.bom))?
+        }
         if self.state == QUOTED {
             return error("invalid CSV on line {self.record_line}: a quoted field is not closed")
         }
@@ -274,6 +306,20 @@ pub struct Decoder {
         self.record_bytes = 0
         self.record_line = self.line
     }
+}
+
+/// Byte `k` of the UTF-8 byte-order mark, U+FEFF.
+fn bom_byte(k: i64): u8 {
+    return if k == 0 { 0xEF } else if k == 1 { 0xBB } else { 0xBF }
+}
+
+/// The first `n` bytes of the byte-order mark.
+fn held_bom(n: i64): List<u8> {
+    var out = List<u8>.new()
+    for k in 0..n {
+        out.push(bom_byte(k))
+    }
+    return out
 }
 
 const START: i64 = 0
@@ -343,6 +389,11 @@ pub fn reader(own f: file.File, options: Options = Options {}): Reader {
 /// delimiter, the quote, a line break, or starts or ends with a space.
 pub fn format_row(fields: [str], options: Options = Options {}): String {
     var out = String.new()
+    if fields.len == 1 && fields[0].len == 0 {
+        // A record of one empty field is `""`: an empty line would be skipped when read.
+        out.push_char(options.quote as char)
+        out.push_char(options.quote as char)
+    }
     for i, f in fields {
         if i > 0 {
             out.push_char(options.delimiter as char)

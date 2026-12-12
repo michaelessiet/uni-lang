@@ -3,6 +3,7 @@
 // Built with the sanitizers too.
 
 @experimental import unicode
+import time
 
 /// The pieces of `text` between consecutive boundaries, each in brackets.
 fn pieces(text: str, bounds: [i64]): String {
@@ -100,4 +101,31 @@ fn main() {
     print("lossy: {unicode.grapheme_count(broken)} clusters in {broken.len} bytes")
     const cut = "né"[0..2]
     print("cut in a character: {unicode.grapheme_boundaries(cut)} {unicode.word_boundaries(cut)} {unicode.line_breaks(cut).len}")
+
+    // A cursor moving in a run with no place to start from nearer than its start (one word,
+    // one cluster, one paragraph of 400,000 bytes) looks back a bounded way. Before, each move
+    // read back to the start of the run: 12 to 36 ms a move, 20 s for these.
+    print("-- long runs")
+    const letters = "a".repeat(400000)
+    const marks = "a{"\u{301}".repeat(200000)}"
+    const flags = "\u{1F1EB}".repeat(100000)
+    const one_sentence = "hello world. ".repeat(30000)
+    const commas = ",".repeat(400000)
+    const started = time.now_ms()
+    var moved = 0
+    for k in 0..200 {
+        moved += letters.len - unicode.prev_word_boundary(letters, letters.len - k)
+        moved += marks.len - unicode.prev_grapheme_boundary(marks, marks.len - k)
+        moved += flags.len - unicode.prev_grapheme_boundary(flags, flags.len - k)
+        moved += one_sentence.len - unicode.prev_sentence_boundary(one_sentence, one_sentence.len - k)
+        _ = unicode.is_word_boundary(letters, letters.len - k - 1)
+        _ = unicode.is_grapheme_boundary(marks, marks.len - k - 1)
+        _ = unicode.is_sentence_boundary(one_sentence, one_sentence.len - k - 1)
+    }
+    print("each move looks back at most 4096 bytes and a character: {moved <= 800 * 4100}")
+    print("a word left over 400,000 commas: {unicode.prev_word_start(commas, commas.len)}")
+    print("in under 3 s: {time.now_ms() - started < 3000}")
+    // Runs shorter than that are exact, as everywhere above.
+    const short_flags = "\u{1F1EB}".repeat(1000)
+    print("flags: {unicode.prev_grapheme_boundary(short_flags, short_flags.len)} {unicode.is_grapheme_boundary(short_flags, short_flags.len - 4)}")
 }
