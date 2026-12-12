@@ -1,0 +1,48 @@
+// Files and folders in the cases that lost data or misbehaved: a path with a zero byte in it,
+// an empty folder name, copying a file onto itself, removing a tree with a link out of it,
+// and replacing a file's text.
+import file
+import fs
+import process
+
+fn main(): Result<void> {
+    const dir = file.temp_dir("file-safety-")?
+    defer file.remove_all(dir) ?? print("could not remove the directory")
+
+    // A zero byte would cut the path short in C: "upload.sh\0.png" was written as "upload.sh".
+    print("{fs.write_text("{dir}/upload.sh\0.png", "x")}".replace(dir, "DIR"))
+    print(fs.exists("{dir}/upload.sh\0.png"))
+    print(fs.list_dir(dir)?.len)
+    print(file.open("a\0b"))
+
+    // The empty path is no folder to make (it read past the end of the text).
+    print(fs.create_dir(""))
+
+    // A file copied onto itself, or onto a link to it, kept nothing.
+    const data = "{dir}/data.txt"
+    fs.write_text(data, "important data\n")?
+    print("{file.copy(data, data)}".replace(dir, "DIR"))
+    file.symlink(data, "{dir}/link")?
+    print(file.copy(data, "{dir}/link").is_ok())
+    print(fs.read_text(data)?)
+    print(file.copy(data, "{dir}/copy.txt")?)
+    print(fs.read_text("{dir}/copy.txt")?)
+
+    // Removing a tree removes a link in it, not what the link points to.
+    fs.create_dir("{dir}/keep")?
+    fs.write_text("{dir}/keep/file.txt", "kept")?
+    fs.create_dir("{dir}/tree/deep")?
+    file.symlink("{dir}/keep", "{dir}/tree/deep/out")?
+    file.remove_all("{dir}/tree")?
+    print("tree: {fs.exists("{dir}/tree")}, kept: {fs.read_text("{dir}/keep/file.txt")?}")
+
+    // Replacing a file's text keeps its mode, writes through a link to the file it points to,
+    // and changes every name of a file with more than one.
+    file.set_mode(data, 0o640)?
+    fs.write_text("{dir}/link", "new data\n")?
+    print("{fs.read_text(data)?.trim()} {file.info(data)?.mode == 0o640} {file.link_info("{dir}/link")?.is_symlink()}")
+    process.run_blocking("ln", [data, "{dir}/hard"])?
+    fs.write_text("{dir}/hard", "both\n")?
+    print(fs.read_text(data)?.trim())
+    print(fs.list_dir(dir)?.len)
+}

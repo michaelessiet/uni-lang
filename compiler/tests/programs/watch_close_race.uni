@@ -1,0 +1,51 @@
+// Closing a watcher while another thread waits in `receive_blocking`, as a program shuts down:
+// the waiting thread ends with an error, and the watcher is freed once, after both are done
+// with it. The sanitized test runs this under AddressSanitizer, which saw it read freed memory
+// and free it twice.
+// §13/watch
+@experimental import watch
+import file
+import fs
+import time
+
+@blocking
+fn taker(w: watch.Watcher): bool {
+    while true {
+        const r = w.receive_blocking()
+        if const e = r.err() {
+            return e.message.ends_with("the watcher was closed")
+        }
+    }
+    return false
+}
+
+@blocking
+fn churn(dir: String, ms: i64): i64 {
+    const until = time.now_ms() + ms
+    var i = 0
+    while time.now_ms() < until {
+        _ = fs.write_text("{dir}/f{i % 20}", "x")
+        i += 1
+    }
+    return i
+}
+
+fn main(): Result<void> {
+    const dir = file.temp_dir("uni-watch-close-")?
+    var ended = 0
+    for round in 0..20 {
+        const w = watch.open(dir, debounce_ms: 1)?
+        const w2 = w.copy()
+        const d = dir.copy()
+        const c = spawn(() => churn(d, 20))
+        const t = spawn(() => taker(w2))
+        time.sleep_blocking(5 + round % 7)
+        w.close()
+        if t.wait() {
+            ended += 1
+        }
+        _ = c.wait()
+    }
+    print("{ended} of 20 waiting threads ended with the watcher closed")
+    file.remove_all(dir)?
+}

@@ -24,6 +24,24 @@ static int uni_close(int fd) {
     return close(fd);
 }
 
+/* An environment variable that names a library to load (`UNI_LIBSSL` and the others): none in
+ * a program that runs with more rights than whoever started it (set-user-ID), who must not
+ * choose the code it runs. */
+#if defined(__linux__)
+#include <sys/auxv.h>
+#ifndef AT_SECURE
+#define AT_SECURE 23
+#endif
+#endif
+static const char *uni_lib_env(const char *name) {
+#if defined(__linux__)
+    if (getauxval(AT_SECURE)) return NULL;
+#elif defined(__APPLE__)
+    if (issetugid()) return NULL;
+#endif
+    return getenv(name);
+}
+
 typedef struct uni_Strings {
     uni_String *ptr;
     int64_t len;
@@ -35,6 +53,32 @@ static char *uni_cpath(uni_str s) {
     if (s.len) memcpy(p, s.ptr, (size_t)s.len);
     p[s.len] = 0;
     return p;
+}
+
+/* Whether `s` holds a zero byte, where the system would cut it short: a path, an argument or an
+ * environment variable with one is refused rather than taken for a shorter one. */
+static bool uni_has_nul(uni_str s) {
+    return s.len > 0 && memchr(s.ptr, 0, (size_t)s.len) != NULL;
+}
+
+/* `s` for a message, with `\0` for each zero byte. */
+static void uni_push_shown(uni_String *e, uni_str s) {
+    for (int64_t i = 0; i < s.len; i++) {
+        if (s.ptr[i]) uni_string_push_bytes(e, s.ptr + i, 1);
+        else uni_string_push(e, (uni_str){(const uint8_t *)"\\0", 2});
+    }
+}
+
+/* `cannot <what> "<path>": the path holds a zero byte` */
+static UNI_COLD uni_String uni_nul_error(const char *what, uni_str path) {
+    uni_String e = {0};
+    uni_string_push(&e, (uni_str){(const uint8_t *)"cannot ", 7});
+    uni_string_push(&e, (uni_str){(const uint8_t *)what, (int64_t)strlen(what)});
+    uni_string_push(&e, (uni_str){(const uint8_t *)" \"", 2});
+    uni_push_shown(&e, path);
+    const char *r = "\": the path holds a zero byte";
+    uni_string_push(&e, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+    return e;
 }
 
 /* `cannot <what> "<path>": <reason>` */
@@ -91,17 +135,116 @@ static bool uni_read_fd(int fd, uni_String *out) {
 
 /* ---------- fs ---------- */
 
+/* Text the system gave, such as a name in a folder or a line of input: invalid UTF-8 becomes
+ * U+FFFD, as `String.from_utf8_lossy` makes it, so that every `String` is valid UTF-8. */
+static uni_String uni_string_from_utf8_lossy(uni_str b);
+static uni_String uni_text_of(const void *p, int64_t n) {
+    uni_str s = {(const uint8_t *)p, n};
+    if (uni_utf8_valid(s.ptr, s.len)) return uni_str_to_string(s);
+    return uni_string_from_utf8_lossy(s);
+}
+
+/* All of `n` bytes; false with `errno` set when a write fails. */
+static bool uni_write_all(int fd, const uint8_t *p, int64_t n) {
+    while (n > 0) {
+        ssize_t w = write(fd, p, (size_t)(n > (1 << 30) ? (1 << 30) : n));
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        p += w;
+        n -= w;
+    }
+    return true;
+}
+
+/* `close` with its result: an error the system found only now, such as a full disk on a network
+ * file system. `EINTR` leaves the descriptor closed on Linux and macOS, so it is no failure. */
+static int uni_close_checked(int fd) {
+    int r = uni_close(fd);
+    return r != 0 && errno == EINTR ? 0 : r;
+}
+
+static uint64_t uni_sys_random_u64(void);
+
+/* A new file in the folder of `path`, named `.<name>.<random>.tmp`, to be renamed over `path`
+ * once written. Its descriptor, with `*tmp` its path; -1 with `errno` set. */
+static int uni_temp_beside(const char *path, mode_t mode, char **tmp) {
+    size_t n = strlen(path);
+    const char *slash = strrchr(path, '/');
+    size_t dir = slash ? (size_t)(slash - path) + 1 : 0;
+    char *t = (char *)uni_alloc(n + 32);
+    int code = EEXIST;
+    for (int tries = 0; tries < 100 && code == EEXIST; tries++) {
+        memcpy(t, path, dir);
+        snprintf(t + dir, n - dir + 32, ".%s.%08x.tmp", path + dir, (unsigned)(uni_sys_random_u64() & 0xFFFFFFFFu));
+        int fd;
+        do fd = open(t, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+        while (fd < 0 && errno == EINTR);
+        if (fd >= 0) {
+            *tmp = t;
+            return fd;
+        }
+        code = errno;
+    }
+    free(t);
+    errno = code;
+    return -1;
+}
+
+/* Begins replacing the file `target`: a new file beside it, which `uni_replace_end` renames over
+ * it once written, so that the file is never seen half written, or emptied by a write that
+ * failed. The new file has the permissions and the owner of the one it replaces. Only a regular
+ * file with one name, or none, is replaced so: -1 for anything else, or when no file can be
+ * made in its folder or given the owner, for the caller to write in place. */
+static int uni_replace_begin(const char *target, char **tmp) {
+    struct stat st;
+    bool exists = stat(target, &st) == 0;
+    if (exists ? !S_ISREG(st.st_mode) || st.st_nlink != 1 : errno != ENOENT) return -1;
+    /* Renaming would replace a file that this program may not write. */
+    if (exists && access(target, W_OK) != 0) return -1;
+    int fd = uni_temp_beside(target, 0666, tmp);
+    if (fd < 0 || !exists) return fd;
+    struct stat mine;
+    bool same = fstat(fd, &mine) == 0 && mine.st_uid == st.st_uid && mine.st_gid == st.st_gid;
+    if (!same && fchown(fd, st.st_uid, st.st_gid) != 0) {
+        uni_close(fd);
+        unlink(*tmp);
+        free(*tmp);
+        *tmp = NULL;
+        return -1;
+    }
+    fchmod(fd, st.st_mode & 07777);
+    return fd;
+}
+
+/* Closes the new file and renames it over `target`; with `code` (an errno) or a failure here,
+ * removes it instead. Gives the errno, or 0. */
+static int uni_replace_end(int fd, char *tmp, const char *target, int code) {
+    if (uni_close_checked(fd) != 0 && !code) code = errno;
+    if (!code && rename(tmp, target) != 0) code = errno;
+    if (code) unlink(tmp);
+    free(tmp);
+    return code;
+}
+
 static bool uni_fs_read(uni_str path, bool text, uni_String *out, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("read", path);
+        return false;
+    }
     char *p = uni_cpath(path);
-    FILE *f = fopen(p, "rb");
+    int fd;
+    do fd = open(p, O_RDONLY | O_CLOEXEC);
+    while (fd < 0 && errno == EINTR);
     free(p);
-    if (!f) {
+    if (fd < 0) {
         *err = uni_io_error("read", path, errno);
         return false;
     }
-    bool ok = uni_read_fd(fileno(f), out);
+    bool ok = uni_read_fd(fd, out);
     int code = errno;
-    fclose(f);
+    uni_close(fd);
     if (!ok) {
         uni_string_drop(out);
         *err = uni_io_error("read", path, code);
@@ -116,25 +259,52 @@ static bool uni_fs_read(uni_str path, bool text, uni_String *out, uni_String *er
     return true;
 }
 
+/* The file that writing to `p` replaces: `p`, or the file a link there names; NULL for a link to
+ * nothing, which is written through to make the file. */
+static char *uni_replace_target(const char *p) {
+    struct stat st;
+    if (lstat(p, &st) != 0 || !S_ISLNK(st.st_mode)) return strdup(p);
+    return realpath(p, NULL);
+}
+
+/* A whole file is replaced through a file beside it (`uni_replace_begin`). Appending, and what
+ * cannot be replaced so, is written in place. */
 static bool uni_fs_write(uni_str path, uni_str data, bool append, uni_String *err) {
-    char *p = uni_cpath(path);
-    FILE *f = fopen(p, append ? "ab" : "wb");
-    free(p);
-    if (!f) {
-        *err = uni_io_error("write", path, errno);
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("write", path);
         return false;
     }
-    bool ok = data.len == 0 || fwrite(data.ptr, 1, (size_t)data.len, f) == (size_t)data.len;
-    int code = errno;
-    if (fclose(f) != 0 && ok) {
-        ok = false;
-        code = errno;
+    char *p = uni_cpath(path);
+    int code = 0;
+    bool done = false;
+    if (!append) {
+        char *target = uni_replace_target(p), *tmp = NULL;
+        int fd = target ? uni_replace_begin(target, &tmp) : -1;
+        if (fd >= 0) {
+            int wrote = uni_write_all(fd, data.ptr, data.len) ? 0 : errno;
+            code = uni_replace_end(fd, tmp, target, wrote);
+            done = true;
+        }
+        free(target);
     }
-    if (!ok) *err = uni_io_error("write", path, code);
-    return ok;
+    if (!done) {
+        int fd;
+        do fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0666);
+        while (fd < 0 && errno == EINTR);
+        if (fd < 0) {
+            code = errno;
+        } else {
+            if (!uni_write_all(fd, data.ptr, data.len)) code = errno;
+            if (uni_close_checked(fd) != 0 && !code) code = errno;
+        }
+    }
+    free(p);
+    if (code) *err = uni_io_error("write", path, code);
+    return code == 0;
 }
 
 static bool uni_fs_exists(uni_str path) {
+    if (uni_has_nul(path)) return false;
     char *p = uni_cpath(path);
     struct stat st;
     bool r = stat(p, &st) == 0;
@@ -143,6 +313,7 @@ static bool uni_fs_exists(uni_str path) {
 }
 
 static bool uni_fs_is_dir(uni_str path) {
+    if (uni_has_nul(path)) return false;
     char *p = uni_cpath(path);
     struct stat st;
     bool r = stat(p, &st) == 0 && S_ISDIR(st.st_mode);
@@ -154,7 +325,12 @@ static int uni_cmp_strings(const void *a, const void *b) {
     return uni_str_cmp(uni_as_str(*(const uni_String *)a), uni_as_str(*(const uni_String *)b));
 }
 
+/* A name that is not UTF-8 is given with U+FFFD in it (`uni_text_of`). */
 static bool uni_fs_list_dir(uni_str path, uni_Strings *out, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("list", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     DIR *d = opendir(p);
     free(p);
@@ -166,7 +342,7 @@ static bool uni_fs_list_dir(uni_str path, uni_Strings *out, uni_String *err) {
     while ((e = readdir(d)) != NULL) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         if (out->len == out->cap) uni_grow((void **)&out->ptr, &out->cap, out->len + 1, sizeof *out->ptr);
-        out->ptr[out->len++] = uni_str_to_string((uni_str){(const uint8_t *)e->d_name, (int64_t)strlen(e->d_name)});
+        out->ptr[out->len++] = uni_text_of(e->d_name, (int64_t)strlen(e->d_name));
     }
     closedir(d);
     if (out->len > 1) qsort(out->ptr, (size_t)out->len, sizeof *out->ptr, uni_cmp_strings);
@@ -175,8 +351,13 @@ static bool uni_fs_list_dir(uni_str path, uni_Strings *out, uni_String *err) {
 
 /* Creates the directory and any missing parents; one that already exists is fine. */
 static bool uni_fs_create_dir(uni_str path, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("create the directory", path);
+        return false;
+    }
     char *p = uni_cpath(path);
-    for (char *q = p + 1; *q; q++) {
+    /* The first byte is a name's, or the root's `/`; "" has none. */
+    for (char *q = p[0] ? p + 1 : p; *q; q++) {
         if (*q != '/') continue;
         *q = 0;
         if (mkdir(p, 0777) != 0 && errno != EEXIST) {
@@ -196,6 +377,10 @@ static bool uni_fs_create_dir(uni_str path, uni_String *err) {
 }
 
 static bool uni_fs_remove(uni_str path, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("remove", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     bool ok = remove(p) == 0;
     int code = errno;
@@ -205,6 +390,10 @@ static bool uni_fs_remove(uni_str path, uni_String *err) {
 }
 
 static bool uni_fs_rename(uni_str from, uni_str to, uni_String *err) {
+    if (uni_has_nul(from) || uni_has_nul(to)) {
+        *err = uni_nul_error("rename", uni_has_nul(from) ? from : to);
+        return false;
+    }
     char *a = uni_cpath(from), *b = uni_cpath(to);
     bool ok = rename(a, b) == 0;
     int code = errno;
@@ -216,38 +405,50 @@ static bool uni_fs_rename(uni_str from, uni_str to, uni_String *err) {
 
 /* ---------- io ---------- */
 
-/* A line of standard input without its line ending; false at the end of input. */
+/* A line of standard input without its line ending; false at the end of input. Bytes that are
+ * not UTF-8 become U+FFFD. */
 static bool uni_io_read_line(uni_String *out) {
-    fflush(stdout);
+    uni_flush_stdout();
     int c;
     bool any = false;
+    uni_String raw = {0};
     while ((c = getchar()) != EOF) {
         any = true;
         if (c == '\n') break;
         uint8_t b = (uint8_t)c;
-        uni_string_push_bytes(out, &b, 1);
+        uni_string_push_bytes(&raw, &b, 1);
     }
-    if (out->len && out->ptr[out->len - 1] == '\r') out->len--;
+    if (raw.len && raw.ptr[raw.len - 1] == '\r') raw.len--;
+    if (uni_utf8_valid(raw.ptr, raw.len)) {
+        *out = raw;
+    } else {
+        *out = uni_string_from_utf8_lossy(uni_as_str(raw));
+        uni_string_drop(&raw);
+    }
     return any;
 }
 
 static uni_String uni_io_read_all(void) {
-    fflush(stdout);
+    uni_flush_stdout();
     uni_String s = {0};
     uint8_t buf[65536];
     size_t n;
     while ((n = fread(buf, 1, sizeof buf, stdin)) > 0) uni_string_push_bytes(&s, buf, (int64_t)n);
-    return s;
+    if (uni_utf8_valid(s.ptr, s.len)) return s;
+    uni_String t = uni_string_from_utf8_lossy(uni_as_str(s));
+    uni_string_drop(&s);
+    return t;
 }
 
 /* ---------- os ---------- */
 
 static bool uni_os_env(uni_str name, uni_String *out) {
+    if (uni_has_nul(name)) return false;
     char *n = uni_cpath(name);
     const char *v = getenv(n);
     free(n);
     if (!v) return false;
-    *out = uni_str_to_string((uni_str){(const uint8_t *)v, (int64_t)strlen(v)});
+    *out = uni_text_of(v, (int64_t)strlen(v));
     return true;
 }
 
@@ -257,7 +458,7 @@ static bool uni_os_cwd(uni_String *out, uni_String *err) {
         *err = uni_io_error("read the current directory", (uni_str){0}, errno);
         return false;
     }
-    *out = uni_str_to_string((uni_str){(const uint8_t *)buf, (int64_t)strlen(buf)});
+    *out = uni_text_of(buf, (int64_t)strlen(buf));
     return true;
 }
 
@@ -273,117 +474,9 @@ static int64_t uni_os_peak_memory(void) {
 }
 
 static UNI_NORETURN void uni_os_exit(int64_t code) {
-    fflush(stdout);
+    uni_flush_stdout();
     fflush(stderr);
     exit((int)(code & 255));
-}
-
-/* ---------- process ---------- */
-
-/* Starts `program` (looked up on PATH) with `args`; `out_fd` is where its standard output
- * goes, or -1 to share ours. */
-static bool uni_spawn(uni_str program, uni_Slice_str args, int out_fd, pid_t *pid, uni_String *err) {
-    fflush(stdout);
-    fflush(stderr);
-    char **argv = (char **)uni_alloc(sizeof(char *) * (size_t)(args.len + 2));
-    argv[0] = uni_cpath(program);
-    for (int64_t i = 0; i < args.len; i++) argv[i + 1] = uni_cpath(args.ptr[i]);
-    argv[args.len + 1] = NULL;
-#if defined(__ANDROID__)
-    /* Android's posix_spawn reports a program that cannot start as one that exited with
-     * status 127. So fork and exec, with a pipe closed on exec that carries exec's error back:
-     * a missing program is an error, as on Linux and macOS. */
-    int code = 0;
-    int report[2];
-    if (pipe(report) != 0) {
-        code = errno;
-    } else {
-        fcntl(report[0], F_SETFD, FD_CLOEXEC);
-        fcntl(report[1], F_SETFD, FD_CLOEXEC);
-        pid_t child = fork();
-        if (child == 0) {
-            close(report[0]);
-            if (out_fd >= 0 && out_fd != 1) dup2(out_fd, 1);
-            execvp(argv[0], argv);
-            int e = errno;
-            (void)!write(report[1], &e, sizeof e);
-            _exit(127);
-        }
-        close(report[1]);
-        if (child < 0) {
-            code = errno;
-        } else {
-            int e = 0;
-            ssize_t n;
-            do n = read(report[0], &e, sizeof e); while (n < 0 && errno == EINTR);
-            if (n == (ssize_t)sizeof e) {
-                code = e;
-                waitpid(child, NULL, 0);
-            } else {
-                *pid = child;
-            }
-        }
-        close(report[0]);
-    }
-#else
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    if (out_fd >= 0) posix_spawn_file_actions_adddup2(&fa, out_fd, 1);
-    int code = posix_spawnp(pid, argv[0], &fa, NULL, argv, environ);
-    posix_spawn_file_actions_destroy(&fa);
-#endif
-    for (int64_t i = 0; i < args.len + 1; i++) free(argv[i]);
-    free(argv);
-    if (code != 0) {
-        *err = uni_io_error("run", program, code);
-        return false;
-    }
-    return true;
-}
-
-/* The exit status, or 128 plus the signal that stopped the process. */
-static int64_t uni_wait(pid_t pid) {
-    int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-    return 1;
-}
-
-static bool uni_process_run(uni_str program, uni_Slice_str args, int64_t *out, uni_String *err) {
-    pid_t pid;
-    if (!uni_spawn(program, args, -1, &pid, err)) return false;
-    *out = uni_wait(pid);
-    return true;
-}
-
-static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *out, uni_String *err) {
-    int fds[2];
-    if (pipe(fds) != 0) {
-        *err = uni_io_error("run", program, errno);
-        return false;
-    }
-    pid_t pid;
-    if (!uni_spawn(program, args, fds[1], &pid, err)) {
-        uni_close(fds[0]);
-        uni_close(fds[1]);
-        return false;
-    }
-    uni_close(fds[1]);
-    uni_read_fd(fds[0], out);
-    uni_close(fds[0]);
-    int64_t status = uni_wait(pid);
-    if (status != 0) {
-        uni_string_drop(out);
-        *err = (uni_String){0};
-        char msg[64];
-        snprintf(msg, sizeof msg, "\" exited with status %lld", (long long)status);
-        uni_string_push(err, (uni_str){(const uint8_t *)"\"", 1});
-        uni_string_push(err, program);
-        uni_string_push(err, (uni_str){(const uint8_t *)msg, (int64_t)strlen(msg)});
-        return false;
-    }
-    return true;
 }
 
 /* ---------- `sys`: what the standard library's Uni modules ask of the operating system ---------- */
@@ -427,16 +520,68 @@ static void uni_sock_keepalive(int fd) {
 #endif
 }
 
+/* `n` bytes from the operating system's cryptographic generator, without a descriptor where the
+ * system has a call for it: `getrandom` on Linux, `arc4random_buf` on macOS and Android (where
+ * it is fed by `getrandom` and cannot fail). Only a Linux older than 3.17, or a sandbox that
+ * refuses the call, reads /dev/urandom, opened once and kept. False, with `errno` set, only when
+ * that cannot be opened even after waiting a moment for a descriptor to come free. */
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sys/syscall.h>
+extern long syscall(long number, ...);
+UNI_GLOBAL int uni_urandom_fd UNI_INIT(-1);
+#endif
+
+static bool uni_os_random(void *buf, size_t n) {
+#if defined(__APPLE__) || defined(__ANDROID__)
+    arc4random_buf(buf, n);
+    return true;
+#else
+    uint8_t *p = (uint8_t *)buf;
+    while (n > 0) {
+        long r = -1;
+#ifdef SYS_getrandom
+        r = syscall(SYS_getrandom, p, n > (1u << 25) ? (size_t)(1u << 25) : n, 0);
+        if (r < 0 && errno == EINTR) continue;
+#endif
+        if (r < 0) {
+            int fd = __atomic_load_n(&uni_urandom_fd, __ATOMIC_ACQUIRE);
+            for (int tries = 0; fd < 0; tries++) {
+                fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+                if (fd >= 0) {
+                    int none = -1;
+                    if (!__atomic_compare_exchange_n(&uni_urandom_fd, &none, fd, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                        close(fd);
+                        fd = none;
+                    }
+                } else if ((errno == EMFILE || errno == ENFILE || errno == EINTR) && tries < 100) {
+                    /* Out of descriptors for now: another thread may close one. */
+                    struct timespec ms10 = {0, 10000000};
+                    nanosleep(&ms10, NULL);
+                } else {
+                    return false;
+                }
+            }
+            r = read(fd, p, n);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) {
+                if (r == 0) errno = EIO;
+                return false;
+            }
+        }
+        p += r;
+        n -= (size_t)r;
+    }
+    return true;
+#endif
+}
+
 /* Randomness from the operating system, mixed into a per-thread generator. */
 UNI_GLOBAL _Thread_local uint64_t uni_rng_state[2];
 UNI_GLOBAL _Thread_local bool uni_rng_seeded;
 static uint64_t uni_sys_random_u64(void) {
     uint64_t *s = uni_rng_state;
     if (!uni_rng_seeded) {
-        int fd = open("/dev/urandom", O_RDONLY);
-        bool ok = fd >= 0 && read(fd, s, sizeof uni_rng_state) == (ssize_t)sizeof uni_rng_state;
-        if (fd >= 0) uni_close(fd);
-        if (!ok) {
+        if (!uni_os_random(s, sizeof uni_rng_state)) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             s[0] = (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ull ^ (uint64_t)ts.tv_sec;
@@ -459,24 +604,8 @@ static uni_String uni_sys_secure_random(int64_t n) {
     if (n <= 0) return b;
     b.ptr = (uint8_t *)uni_alloc((size_t)n);
     b.len = b.cap = n;
-    int64_t got = 0;
-#if defined(__APPLE__)
-    arc4random_buf(b.ptr, (size_t)n);
-    got = n;
-#else
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    while (fd >= 0 && got < n) {
-        ssize_t r = read(fd, b.ptr + got, (size_t)(n - got));
-        if (r <= 0) {
-            if (r < 0 && errno == EINTR) continue;
-            break;
-        }
-        got += r;
-    }
-    if (fd >= 0) uni_close(fd);
-#endif
-    if (got < n) {
-        fputs("panic: the operating system gave no random bytes\n", stderr);
+    if (!uni_os_random(b.ptr, (size_t)n)) {
+        fprintf(stderr, "panic: the operating system gave no random bytes: %s\n", strerror(errno));
         exit(101);
     }
     return b;
@@ -597,11 +726,11 @@ static void uni_ssl_load_once(void) {
 #endif
     /* Linux sonames, then macOS: Homebrew (Apple silicon and Intel), MacPorts, and 1.1. The
      * system's own /usr/lib/libssl.dylib is left out: macOS stops programs that load it. */
-    const char *names[] = {getenv("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
+    const char *names[] = {uni_lib_env("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
                            "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib", "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
                            "/opt/homebrew/lib/libssl.3.dylib", "/usr/local/lib/libssl.3.dylib", "/opt/local/lib/libssl.3.dylib",
                            "/opt/homebrew/opt/openssl@1.1/lib/libssl.1.1.dylib", "/usr/local/opt/openssl@1.1/lib/libssl.1.1.dylib"};
-    const char *crypto[] = {getenv("UNI_LIBCRYPTO"), "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.3.dylib",
+    const char *crypto[] = {uni_lib_env("UNI_LIBCRYPTO"), "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so", "libcrypto.3.dylib",
                             "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib", "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
                             "/opt/homebrew/lib/libcrypto.3.dylib", "/usr/local/lib/libcrypto.3.dylib", "/opt/local/lib/libcrypto.3.dylib",
                             "/opt/homebrew/opt/openssl@1.1/lib/libcrypto.1.1.dylib", "/usr/local/opt/openssl@1.1/lib/libcrypto.1.1.dylib"};
@@ -1351,36 +1480,45 @@ static int64_t uni_proc_status(int status) {
 }
 
 /* Children already waited for, with how they ended: waiting again gives the same answer, and
- * no signal goes to a process that may have been given the same number since. */
+ * no signal goes to a process that may have been given the same number since. Each record is
+ * three numbers: the child's, how it ended, and whether the process group it led was found
+ * empty since, after which its number may be another group's. A record goes when the last copy
+ * of the `Child` is dropped (`proc_forget`), so there are only as many as children held. */
 UNI_GLOBAL pthread_mutex_t uni_reaped_mu UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
 UNI_GLOBAL int64_t *uni_reaped;
 UNI_GLOBAL int64_t uni_reaped_len;
 UNI_GLOBAL int64_t uni_reaped_cap;
 
-/* The two below with `uni_reaped_mu` held. */
+/* Whether a process group is gone. On macOS a group whose members have all exited but are not
+ * yet waited for answers EPERM, and counts as gone. */
+static bool uni_group_gone(int64_t pid) {
+    return kill(-(pid_t)pid, 0) != 0 && (errno == ESRCH || errno == EPERM);
+}
+
+/* The ones below with `uni_reaped_mu` held. */
+static int64_t *uni_reaped_slot_locked(int64_t pid) {
+    for (int64_t i = 0; i < uni_reaped_len; i += 3)
+        if (uni_reaped[i] == pid) return &uni_reaped[i];
+    return NULL;
+}
+
 static bool uni_reaped_find_locked(int64_t pid, int64_t *status) {
-    for (int64_t i = 0; i < uni_reaped_len; i += 2) {
-        if (uni_reaped[i] == pid) {
-            *status = uni_reaped[i + 1];
-            return true;
-        }
-    }
-    return false;
+    int64_t *r = uni_reaped_slot_locked(pid);
+    if (r) *status = r[1];
+    return r != NULL;
 }
 
 static void uni_reaped_note_locked(int64_t pid, int64_t status, bool add) {
-    for (int64_t i = 0; i < uni_reaped_len; i += 2) {
-        if (uni_reaped[i] == pid) {
-            uni_reaped[i] = uni_reaped[uni_reaped_len - 2];
-            uni_reaped[i + 1] = uni_reaped[uni_reaped_len - 1];
-            uni_reaped_len -= 2;
-            break;
-        }
+    int64_t *r = uni_reaped_slot_locked(pid);
+    if (r) {
+        memcpy(r, &uni_reaped[uni_reaped_len - 3], 3 * sizeof *r);
+        uni_reaped_len -= 3;
     }
     if (add) {
-        if (uni_reaped_len + 2 > uni_reaped_cap) uni_grow((void **)&uni_reaped, &uni_reaped_cap, uni_reaped_len + 2, sizeof *uni_reaped);
+        if (uni_reaped_len + 3 > uni_reaped_cap) uni_grow((void **)&uni_reaped, &uni_reaped_cap, uni_reaped_len + 3, sizeof *uni_reaped);
         uni_reaped[uni_reaped_len++] = pid;
         uni_reaped[uni_reaped_len++] = status;
+        uni_reaped[uni_reaped_len++] = uni_group_gone(pid);
     }
 }
 
@@ -1396,6 +1534,18 @@ static void uni_reaped_note(int64_t pid, int64_t status, bool add) {
     pthread_mutex_lock(&uni_reaped_mu);
     uni_reaped_note_locked(pid, status, add);
     pthread_mutex_unlock(&uni_reaped_mu);
+}
+
+/* Whether the group of a child that was waited for may hold another program's processes now:
+ * it was found empty since, so its number is free to be taken. Notes that it is empty when it
+ * is. False for a child not waited for, whose number is still its own. */
+static bool uni_group_recycled(int64_t pid) {
+    pthread_mutex_lock(&uni_reaped_mu);
+    int64_t *r = uni_reaped_slot_locked(pid);
+    if (r && !r[2]) r[2] = uni_group_gone(pid);
+    bool gone = r && r[2];
+    pthread_mutex_unlock(&uni_reaped_mu);
+    return gone;
 }
 
 /* 1 when the child has ended (`status` set), 0 while it runs (only without `hang`), -1 on error.
@@ -1462,11 +1612,23 @@ static int uni_fd_keep(int fd) {
     return n;
 }
 
+/* Held to read while a pipe is made where there is no `pipe2` (macOS), until both ends are
+ * closed on exec, and to write around `fork`: a child started meanwhile by another thread
+ * would keep the ends open for as long as it runs, and a read of the pipe would not end. */
+UNI_GLOBAL pthread_rwlock_t uni_fork_lock UNI_INIT(PTHREAD_RWLOCK_INITIALIZER);
+
 static bool uni_pipe_open(int p[2]) {
 #if defined(__linux__)
     if (pipe2(p, O_CLOEXEC) != 0) return false;
 #else
-    if (pipe(p) != 0) return false;
+    pthread_rwlock_rdlock(&uni_fork_lock);
+    if (pipe(p) != 0) {
+        pthread_rwlock_unlock(&uni_fork_lock);
+        return false;
+    }
+    fcntl(p[0], F_SETFD, FD_CLOEXEC);
+    fcntl(p[1], F_SETFD, FD_CLOEXEC);
+    pthread_rwlock_unlock(&uni_fork_lock);
 #endif
     p[0] = uni_fd_keep(p[0]);
     p[1] = uni_fd_keep(p[1]);
@@ -1506,6 +1668,24 @@ static char *uni_proc_find(const char *program, const char *path, int *code) {
  * Gives the child's number and our ends of its pipes, -1 where there is none. */
 static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
                                int64_t err_mode, int64_t group, uni_I64s *out, uni_String *err) {
+    /* A zero byte would cut a name, an argument or a variable short. */
+    const char *nul = uni_has_nul(program) ? "its name" : uni_has_nul(dir) ? "the folder" : NULL;
+    for (int64_t i = 0; i < args.len && !nul; i++)
+        if (uni_has_nul(args.ptr[i])) nul = "an argument";
+    for (int64_t i = 0; i < env.len && !nul; i++)
+        if (uni_has_nul(env.ptr[i])) nul = "an environment variable";
+    if (nul) {
+        int64_t given[3] = {in_mode, out_mode, err_mode};
+        for (int i = 0; i < 3; i++)
+            if (given[i] >= 0) uni_close((int)given[i]);
+        *err = (uni_String){0};
+        uni_string_push(err, (uni_str){(const uint8_t *)"cannot run \"", 12});
+        uni_push_shown(err, program);
+        uni_string_push(err, (uni_str){(const uint8_t *)"\": ", 3});
+        uni_string_push(err, (uni_str){(const uint8_t *)nul, (int64_t)strlen(nul)});
+        uni_string_push(err, (uni_str){(const uint8_t *)" holds a zero byte", 18});
+        return false;
+    }
     char **argv = (char **)uni_alloc(sizeof(char *) * (size_t)(args.len + 2));
     argv[0] = uni_cpath(program);
     for (int64_t i = 0; i < args.len; i++) argv[i + 1] = uni_cpath(args.ptr[i]);
@@ -1580,9 +1760,29 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
     if (ok) {
         fflush(stdout);
         fflush(stderr);
+        /* No signal is handled between `fork` and `execve`: a handler of ours run in the child
+         * would write to the pipe of a signal listener of ours as if we had the signal. So
+         * signals wait in the parent until the child has its own copy of the handlers, and the
+         * child sets each one back to the default (as `execve` would) before it takes them. */
+        sigset_t all, old;
+        sigfillset(&all);
+        pthread_rwlock_wrlock(&uni_fork_lock);
+        pthread_sigmask(SIG_BLOCK, &all, &old);
         pid = fork();
+        if (pid != 0) {
+            pthread_sigmask(SIG_SETMASK, &old, NULL);
+            pthread_rwlock_unlock(&uni_fork_lock);
+        }
         if (pid == 0) {
             /* The child: only calls that are safe after `fork` in a program with threads. */
+            for (int s = 1; s < 65; s++) {
+                struct sigaction sa;
+                if (sigaction(s, NULL, &sa) == 0 && sa.sa_handler != SIG_DFL && sa.sa_handler != SIG_IGN) {
+                    memset(&sa, 0, sizeof sa);
+                    sa.sa_handler = SIG_DFL;
+                    sigaction(s, &sa, NULL);
+                }
+            }
             sigset_t none;
             sigemptyset(&none);
             sigprocmask(SIG_SETMASK, &none, NULL);
@@ -1726,12 +1926,14 @@ static bool uni_sys_proc_kill(int64_t pid, int64_t sig, uni_String *err) {
 /* Sends a signal to the process group the child leads (one started with `group` 1 or 2). The
  * group outlives its leader while any member runs, so it is signalled even after the child has
  * been waited for; a group with no members left is not an error. Its number cannot be another
- * process's while any member of the group lives. */
+ * process's while any member of the group lives; once the group of a child that was waited for
+ * has been seen empty, its number may be another program's, and nothing is sent. */
 static bool uni_sys_proc_kill_group(int64_t pid, int64_t sig, uni_String *err) {
     if (pid <= 1) {
         *err = uni_proc_error("signal the group of", pid, ESRCH);
         return false;
     }
+    if (uni_group_recycled(pid)) return true;
     /* macOS answers EPERM for a group whose members have all exited but are not yet waited for. */
     if (kill(-(pid_t)pid, (int)sig) != 0 && errno != ESRCH && errno != EPERM) {
         *err = uni_proc_error("signal the group of", pid, errno);
@@ -1743,8 +1945,48 @@ static bool uni_sys_proc_kill_group(int64_t pid, int64_t sig, uni_String *err) {
 /* Whether any process of the group is left. On macOS a group whose members have all exited
  * answers EPERM, and counts as gone. */
 static bool uni_sys_proc_group_alive(int64_t pid) {
-    if (pid <= 1) return false;
+    if (pid <= 1 || uni_group_recycled(pid)) return false;
     return kill(-(pid_t)pid, 0) == 0;
+}
+
+/* Forgets how a child ended, once no `Child` refers to it. */
+static void uni_sys_proc_forget(int64_t pid) {
+    if (pid > 0) uni_reaped_note(pid, 0, false);
+}
+
+static void *uni_proc_reaper(void *arg) {
+    int64_t pid = (int64_t)(intptr_t)arg, st;
+    int code;
+    uni_proc_reap(pid, true, &st, &code);
+    uni_reaped_note(pid, 0, false);
+    return NULL;
+}
+
+/* A child that nobody will wait for, as when the task running a command is cancelled or the
+ * command ran out of time: unless it has been waited for, it is stopped at once (`SIGKILL`, to
+ * the whole group it leads with `group`) and waited for, so that it does not stay in the process
+ * table. One that does not end at once is waited for on a thread of its own. */
+static void uni_sys_proc_abandon(int64_t pid, bool group) {
+    int64_t st;
+    int code;
+    if (pid <= 0 || uni_reaped_find(pid, &st)) return;
+    /* Until it is waited for, its number, and so its group's, is still its own. */
+    if (group) kill(-(pid_t)pid, SIGKILL);
+    kill((pid_t)pid, SIGKILL);
+    for (int i = 0; i < 5; i++) {
+        if (uni_proc_reap(pid, false, &st, &code) != 0) {
+            uni_reaped_note(pid, 0, false);
+            return;
+        }
+        struct timespec ms = {0, 1000000};
+        nanosleep(&ms, NULL);
+    }
+    pthread_t t;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&t, &a, uni_proc_reaper, (void *)(intptr_t)pid) != 0) uni_proc_reaper((void *)(intptr_t)pid);
+    pthread_attr_destroy(&a);
 }
 
 /* Waiting from async code. On Linux the loop's `poll()` watches a pidfd; elsewhere, or on a
@@ -1805,11 +2047,13 @@ typedef struct uni_collected {
     uni_String out, err;
 } uni_collected;
 
-static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, int64_t err_fd, int64_t *out, uni_String *errp) {
+static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, int64_t err_fd, int64_t timeout_ms, int64_t *out, uni_String *errp) {
     uni_collected *c = (uni_collected *)uni_alloc_zeroed(1, sizeof *c);
     int fds[3] = {(int)in_fd, (int)out_fd, (int)err_fd};
     int64_t sent = 0;
     int code = 0;
+    /* With a time limit (0: none), `ETIMEDOUT` once it has passed. */
+    int64_t until = timeout_ms > 0 ? uni_clock_us() / 1000 + timeout_ms : 0;
     if (fds[0] >= 0 && data.len == 0) {
         uni_close(fds[0]);
         fds[0] = -1;
@@ -1818,8 +2062,18 @@ static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, in
     while (!code && (fds[0] >= 0 || fds[1] >= 0 || fds[2] >= 0)) {
         struct pollfd p[3];
         for (int i = 0; i < 3; i++) p[i] = (struct pollfd){fds[i], (short)(i == 0 ? POLLOUT : POLLIN), 0};
-        if (poll(p, 3, -1) < 0) {
-            if (errno != EINTR) code = errno;
+        int wait = -1;
+        if (until) {
+            int64_t left = until - uni_clock_us() / 1000;
+            if (left <= 0) {
+                code = ETIMEDOUT;
+                break;
+            }
+            wait = left > 1000000 ? 1000000 : (int)left;
+        }
+        int ready = poll(p, 3, wait);
+        if (ready <= 0) {
+            if (ready < 0 && errno != EINTR) code = errno;
             continue;
         }
         if (fds[0] >= 0 && p[0].revents) {
@@ -1872,6 +2126,65 @@ static uni_String uni_sys_proc_take(int64_t h, int64_t which) {
     return s;
 }
 
+/* `process.run_blocking` and `process.output_blocking`: the child starts as every other does, with
+ * its standard input and error shared, and is waited for here. */
+static bool uni_process_wait(int64_t pid, int64_t *status, uni_String *err) {
+    int64_t raw;
+    int code = 0;
+    bool ok = uni_proc_reap(pid, true, &raw, &code) > 0;
+    uni_reaped_note(pid, 0, false);
+    if (!ok) {
+        *err = uni_proc_error("wait for", pid, code);
+        return false;
+    }
+    /* The exit status, or 128 plus the signal that stopped it. */
+    *status = raw < 0 ? 128 - raw : raw;
+    return true;
+}
+
+static bool uni_process_run(uni_str program, uni_Slice_str args, int64_t *out, uni_String *err) {
+    uni_I64s ids = {0};
+    if (!uni_sys_proc_spawn(program, args, (uni_str){0}, (uni_Slice_str){0}, false, -1, -1, -1, 0, &ids, err)) return false;
+    int64_t pid = ids.ptr[0];
+    free(ids.ptr);
+    return uni_process_wait(pid, out, err);
+}
+
+/* What the program wrote to its standard output, with U+FFFD where it is not UTF-8, as
+ * `Output.text()` gives it. */
+static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *out, uni_String *err) {
+    uni_I64s ids = {0};
+    if (!uni_sys_proc_spawn(program, args, (uni_str){0}, (uni_Slice_str){0}, false, -1, -2, -1, 0, &ids, err)) return false;
+    int64_t pid = ids.ptr[0], h = 0;
+    uni_String read_err = {0};
+    bool collected = uni_sys_proc_collect(-1, (uni_str){0}, ids.ptr[2], -1, 0, &h, &read_err);
+    free(ids.ptr);
+    uni_String got = uni_sys_proc_take(h, 1), none = uni_sys_proc_take(h, 2);
+    uni_string_drop(&none);
+    int64_t status = 0;
+    if (!uni_process_wait(pid, &status, err) || !collected) {
+        uni_string_drop(&got);
+        if (!collected) {
+            uni_string_drop(err);
+            *err = read_err;
+        }
+        return false;
+    }
+    if (status != 0) {
+        uni_string_drop(&got);
+        *err = (uni_String){0};
+        char msg[64];
+        snprintf(msg, sizeof msg, "\" exited with status %lld", (long long)status);
+        uni_string_push(err, (uni_str){(const uint8_t *)"\"", 1});
+        uni_string_push(err, program);
+        uni_string_push(err, (uni_str){(const uint8_t *)msg, (int64_t)strlen(msg)});
+        return false;
+    }
+    *out = uni_text_of(got.ptr, got.len);
+    uni_string_drop(&got);
+    return true;
+}
+
 /* ---------- files held open, for the `file` module ---------- */
 #include <sys/file.h>
 
@@ -1884,6 +2197,10 @@ static bool uni_sys_file_open(uni_str path, int64_t flags, int64_t mode, int64_t
     if (flags & 8) f |= O_CREAT;
     if (flags & 16) f |= O_TRUNC;
     if (flags & 32) f |= O_CREAT | O_EXCL;
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("open", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     int fd;
     do fd = open(p, f | O_CLOEXEC, (mode_t)mode);
@@ -1998,6 +2315,9 @@ static bool uni_sys_file_stat(uni_str path, int64_t fd, bool follow, uni_I64s *o
     int r;
     if (fd >= 0) {
         r = fstat((int)fd, &st);
+    } else if (uni_has_nul(path)) {
+        *err = uni_nul_error("read the details of", path);
+        return false;
     } else {
         char *p = uni_cpath(path);
         r = follow ? stat(p, &st) : lstat(p, &st);
@@ -2017,6 +2337,10 @@ static bool uni_sys_file_stat(uni_str path, int64_t fd, bool follow, uni_I64s *o
 }
 
 static bool uni_sys_file_chmod(uni_str path, int64_t mode, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("change the permissions of", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     int r = chmod(p, (mode_t)mode);
     free(p);
@@ -2028,6 +2352,10 @@ static bool uni_sys_file_chmod(uni_str path, int64_t mode, uni_String *err) {
 }
 
 static bool uni_sys_file_symlink(uni_str target, uni_str link, uni_String *err) {
+    if (uni_has_nul(target) || uni_has_nul(link)) {
+        *err = uni_nul_error("make the link", uni_has_nul(link) ? link : target);
+        return false;
+    }
     char *t = uni_cpath(target), *l = uni_cpath(link);
     int r = symlink(t, l);
     free(t);
@@ -2039,7 +2367,12 @@ static bool uni_sys_file_symlink(uni_str target, uni_str link, uni_String *err) 
     return true;
 }
 
+/* A target that is not UTF-8 is given with U+FFFD in it. */
 static bool uni_sys_file_read_link(uni_str path, uni_String *out, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("read the link", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     char buf[4096];
     ssize_t n = readlink(p, buf, sizeof buf);
@@ -2048,12 +2381,16 @@ static bool uni_sys_file_read_link(uni_str path, uni_String *out, uni_String *er
         *err = uni_io_error("read the link", path, errno);
         return false;
     }
-    *out = uni_str_to_string((uni_str){(const uint8_t *)buf, (int64_t)n});
+    *out = uni_text_of(buf, (int64_t)n);
     return true;
 }
 
 /* The absolute path of `path` with every symbolic link, `.` and `..` resolved (realpath). */
 static bool uni_sys_file_real_path(uni_str path, uni_String *out, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("resolve", path);
+        return false;
+    }
     char *p = uni_cpath(path);
     char *r = realpath(p, NULL);
     int code = errno;
@@ -2062,7 +2399,7 @@ static bool uni_sys_file_real_path(uni_str path, uni_String *out, uni_String *er
         *err = uni_io_error("resolve", path, code);
         return false;
     }
-    *out = uni_str_to_string((uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+    *out = uni_text_of(r, (int64_t)strlen(r));
     free(r);
     return true;
 }
@@ -2070,6 +2407,10 @@ static bool uni_sys_file_real_path(uni_str path, uni_String *out, uni_String *er
 /* A new directory, or an empty file when `dir` is false, named `prefix` and six random
  * characters; gives its path. */
 static bool uni_sys_temp_make(uni_str prefix, bool dir, uni_String *out, uni_String *err) {
+    if (uni_has_nul(prefix)) {
+        *err = uni_nul_error(dir ? "make a temporary directory at" : "make a temporary file at", prefix);
+        return false;
+    }
     char *t = (char *)uni_alloc((size_t)prefix.len + 7);
     if (prefix.len) memcpy(t, prefix.ptr, (size_t)prefix.len);
     memcpy(t + prefix.len, "XXXXXX", 7);
@@ -2089,6 +2430,187 @@ static bool uni_sys_temp_make(uni_str prefix, bool dir, uni_String *out, uni_Str
     *out = uni_str_to_string((uni_str){(const uint8_t *)t, (int64_t)strlen(t)});
     free(t);
     return true;
+}
+
+/* Closes a file, with the error that only closing finds, such as a full disk on a network file
+ * system. */
+static bool uni_sys_file_close(int64_t fd, uni_String *err) {
+    if (fd >= 0 && uni_close_checked((int)fd) != 0) {
+        *err = uni_io_error("write the file", (uni_str){0}, errno);
+        return false;
+    }
+    return true;
+}
+
+/* Copies the file `from` to `to` with its permission bits, and gives the number of bytes. A `to`
+ * that is `from` itself, or a link to it, is refused, since replacing it would empty it. `to` is
+ * replaced as `fs.write_bytes` replaces a file (`uni_replace_begin`), so that it is never seen
+ * half copied; a link there is followed. */
+static bool uni_sys_file_copy(uni_str from, uni_str to, int64_t *out, uni_String *err) {
+    if (uni_has_nul(from) || uni_has_nul(to)) {
+        *err = uni_nul_error("copy", uni_has_nul(from) ? from : to);
+        return false;
+    }
+    char *a = uni_cpath(from), *b = uni_cpath(to);
+    int in;
+    do in = open(a, O_RDONLY | O_CLOEXEC);
+    while (in < 0 && errno == EINTR);
+    int code = in < 0 ? errno : 0;
+    struct stat si, so;
+    if (!code && fstat(in, &si) != 0) code = errno;
+    if (!code && S_ISDIR(si.st_mode)) code = EISDIR;
+    if (code) {
+        if (in >= 0) uni_close(in);
+        free(a);
+        free(b);
+        *err = uni_io_error("copy", from, code);
+        return false;
+    }
+    if (stat(b, &so) == 0 && so.st_dev == si.st_dev && so.st_ino == si.st_ino) {
+        uni_close(in);
+        free(a);
+        free(b);
+        *err = uni_io_error("copy", from, 0);
+        uni_string_push(err, (uni_str){(const uint8_t *)" to \"", 5});
+        uni_string_push(err, to);
+        const char *r = "\": they are the same file";
+        uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+        return false;
+    }
+    char *target = uni_replace_target(b), *tmp = NULL;
+    int fd = target ? uni_replace_begin(target, &tmp) : -1;
+    bool replacing = fd >= 0;
+    if (!replacing) {
+        do fd = open(b, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, si.st_mode & 07777);
+        while (fd < 0 && errno == EINTR);
+    }
+    int64_t n = 0;
+    if (fd < 0) {
+        code = errno;
+    } else {
+        uint8_t *buf = (uint8_t *)uni_alloc(1 << 20);
+        for (;;) {
+            ssize_t r = read(in, buf, 1 << 20);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) {
+                if (r < 0) code = errno;
+                break;
+            }
+            if (!uni_write_all(fd, buf, r)) {
+                code = errno;
+                break;
+            }
+            n += r;
+        }
+        free(buf);
+        if (!code && fchmod(fd, si.st_mode & 07777) != 0) code = errno;
+        int closed = replacing ? uni_replace_end(fd, tmp, target, code) : uni_close_checked(fd) != 0 ? errno : 0;
+        if (!code) code = closed;
+    }
+    uni_close(in);
+    free(target);
+    free(a);
+    free(b);
+    if (code) {
+        *err = uni_io_error("copy", from, 0);
+        uni_string_push(err, (uni_str){(const uint8_t *)" to \"", 5});
+        uni_string_push(err, to);
+        uni_string_push(err, (uni_str){(const uint8_t *)"\": ", 3});
+        const char *r = strerror(code);
+        uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
+        return false;
+    }
+    *out = n;
+    return true;
+}
+
+/* Removes what the folder open as `dfd` holds, and closes it; `shown` is its path, for messages.
+ * Folders are opened by descriptor and never through a link, so a folder replaced by a link
+ * while this runs is removed as a link: nothing outside the tree is touched. */
+static bool uni_remove_tree_at(int dfd, uni_String *shown, uni_String *err) {
+    DIR *d = fdopendir(dfd);
+    if (!d) {
+        int code = errno;
+        uni_close(dfd);
+        *err = uni_io_error("remove", uni_as_str(*shown), code);
+        return false;
+    }
+    bool ok = true, removed = true;
+    /* Again until nothing is left to remove: a listing changed while it is read may skip names. */
+    while (ok && removed) {
+        removed = false;
+        rewinddir(d);
+        struct dirent *e;
+        while (ok && (e = readdir(d)) != NULL) {
+            const char *name = e->d_name;
+            if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+            int64_t at = shown->len;
+            uni_string_push(shown, (uni_str){(const uint8_t *)"/", 1});
+            uni_string_push(shown, (uni_str){(const uint8_t *)name, (int64_t)strlen(name)});
+            struct stat st;
+            int r;
+            if (fstatat(dirfd(d), name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode)) {
+                int sub;
+                do sub = openat(dirfd(d), name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                while (sub < 0 && errno == EINTR);
+                if (sub >= 0) {
+                    ok = uni_remove_tree_at(sub, shown, err);
+                    r = ok ? unlinkat(dirfd(d), name, AT_REMOVEDIR) : 0;
+                } else {
+                    /* No longer a folder: a link put in its place. */
+                    r = errno == ELOOP || errno == ENOTDIR ? unlinkat(dirfd(d), name, 0) : -1;
+                }
+            } else {
+                r = unlinkat(dirfd(d), name, 0);
+            }
+            if (ok && r != 0 && errno != ENOENT) {
+                *err = uni_io_error("remove", uni_as_str(*shown), errno);
+                ok = false;
+            }
+            removed = removed || r == 0;
+            if (ok) shown->len = at;
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+/* Removes a file, or a folder and everything in it; links are removed, not followed. A path that
+ * is not there is not an error. */
+static bool uni_sys_file_remove_all(uni_str path, uni_String *err) {
+    if (uni_has_nul(path)) {
+        *err = uni_nul_error("remove", path);
+        return false;
+    }
+    char *p = uni_cpath(path);
+    struct stat st;
+    bool ok = true;
+    int code = 0;
+    if (lstat(p, &st) != 0) {
+        if (errno != ENOENT) code = errno;
+    } else if (S_ISDIR(st.st_mode)) {
+        int fd;
+        do fd = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        while (fd < 0 && errno == EINTR);
+        if (fd >= 0) {
+            uni_String shown = uni_str_to_string(path);
+            ok = uni_remove_tree_at(fd, &shown, err);
+            uni_string_drop(&shown);
+            if (ok && rmdir(p) != 0 && errno != ENOENT) code = errno;
+        } else if (errno == ELOOP || errno == ENOTDIR) {
+            if (unlink(p) != 0 && errno != ENOENT) code = errno;
+        } else if (errno != ENOENT) {
+            code = errno;
+        }
+    } else if (unlink(p) != 0 && errno != ENOENT) {
+        code = errno;
+    }
+    free(p);
+    if (code) {
+        *err = uni_io_error("remove", path, code);
+        ok = false;
+    }
+    return ok;
 }
 
 static int64_t uni_sys_pid(void) {
@@ -2189,10 +2711,13 @@ static bool uni_sys_signal_add(int64_t wfd, int64_t sig, uni_String *err) {
 }
 
 /* Stops a listener: a signal no other listener wants goes back to what the system does with it
- * by default, and the pipe is closed. */
+ * by default, and the ends of its pipe given are closed. `Listener.close` closes the write end
+ * alone, which wakes every read waiting at the read end with the end of the pipe; the read end
+ * is closed with the last copy of the listener, so that no read waits on a descriptor that has
+ * become another file's. */
 static void uni_sys_signal_close(int64_t rfd, int64_t wfd) {
     pthread_mutex_lock(&uni_sig_mu);
-    for (int s = 1; s < UNI_SIG_COUNT; s++) {
+    for (int s = 1; s < UNI_SIG_COUNT && wfd >= 0; s++) {
         bool had = false, left = false;
         for (int i = 0; i < UNI_SIG_SLOTS; i++) {
             if (uni_sig_fds[s][i] == wfd + 1) {
@@ -2265,6 +2790,7 @@ typedef struct uni_watch {
     int refs;         /* the Uni value's, and one for each operation waiting */
     bool closed;
     bool recursive;
+    bool overflowed;  /* the queue was full: it holds one `O` record until taken */
     char *dir;        /* the folder watched, for the system */
     char *shown;      /* how event paths start: the path given, or its folder for a file */
     char *only;       /* watching one file: its name in `dir`; NULL for a folder */
@@ -2289,7 +2815,28 @@ typedef struct uni_watch {
 #endif
 } uni_watch;
 
+/* The most that waits to be taken, in bytes (`UNI_WATCH_QUEUE_MAX` sets it, for the tests). Past
+ * it what waits is dropped for one `O` record for the root, as when the system's own queue
+ * overflows, until it is taken: changes that come faster than the program takes them do not
+ * fill the memory (macOS has no limit of its own). */
+UNI_GLOBAL int64_t uni_watch_max;
+
 static void uni_watch_push(uni_watch *w, char kind, bool is_dir, const char *path, const char *to) {
+    if (w->overflowed) return;
+    int64_t max = __atomic_load_n(&uni_watch_max, __ATOMIC_RELAXED);
+    if (!max) {
+        const char *e = getenv("UNI_WATCH_QUEUE_MAX");
+        max = e && atoll(e) > 0 ? atoll(e) : (int64_t)8 << 20;
+        __atomic_store_n(&uni_watch_max, max, __ATOMIC_RELAXED);
+    }
+    if (w->queue.len + 4 + (int64_t)strlen(path) + (to ? (int64_t)strlen(to) : 0) > max) {
+        const char *root = w->only ? w->dir : w->shown;
+        w->queue.len = 0;
+        w->overflowed = true;
+        uni_string_push_bytes(&w->queue, "O1", 2);
+        uni_string_push_bytes(&w->queue, root, (int64_t)strlen(root) + 1);
+        return;
+    }
     char head[2] = {kind, is_dir ? '1' : '0'};
     uni_string_push_bytes(&w->queue, head, 2);
     uni_string_push_bytes(&w->queue, path, (int64_t)strlen(path) + 1);
@@ -3064,21 +3611,33 @@ static int uni_watch_take(uni_watch *w, uni_String *out) {
     if (w->queue.len) {
         *out = w->queue;
         w->queue = (uni_String){0};
+        w->overflowed = false;
         r = 1;
     }
     pthread_mutex_unlock(&w->mu);
     return r;
 }
 
-/* Stops watching and wakes every operation still waiting; the Uni value's reference goes. */
+/* Stops watching and wakes every operation still waiting, which then finds the watcher closed.
+ * The watcher stays until `uni_sys_watch_free`, when the last copy of the Uni value is dropped:
+ * a thread that read the handle before the close still holds a copy, and so a watcher. */
 static void uni_sys_watch_close(int64_t h) {
     uni_watch *w = (uni_watch *)(intptr_t)h;
     if (!w) return;
     pthread_mutex_lock(&w->mu);
+    bool was = w->closed;
     w->closed = true;
     pthread_mutex_unlock(&w->mu);
+    if (was) return;
     uni_watch_stop(w);
     uni_watch_wake(w);
+}
+
+/* The Uni value's reference goes; the watcher is freed with the last operation's. */
+static void uni_sys_watch_free(int64_t h) {
+    uni_watch *w = (uni_watch *)(intptr_t)h;
+    if (!w) return;
+    uni_sys_watch_close(h);
     uni_watch_unref(w);
 }
 
@@ -3169,7 +3728,7 @@ static void uni_z_load_once(void) {
     return;
 #endif
     /* Linux, then macOS, whose own zlib may be loaded. */
-    const char *names[] = {getenv("UNI_LIBZ"), "libz.so.1", "libz.so", "/usr/lib/libz.1.dylib", "libz.1.dylib"};
+    const char *names[] = {uni_lib_env("UNI_LIBZ"), "libz.so.1", "libz.so", "/usr/lib/libz.1.dylib", "libz.1.dylib"};
     void *h = NULL;
     for (size_t i = 0; i < sizeof names / sizeof *names && !h; i++)
         if (names[i] && names[i][0]) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
@@ -3402,7 +3961,7 @@ static void uni_sqlite_load_once(void) {
 #endif
     /* Linux sonames, then macOS: the system's own library, Homebrew (Apple silicon and Intel)
      * and MacPorts. */
-    const char *names[] = {getenv("UNI_LIBSQLITE3"), "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",
+    const char *names[] = {uni_lib_env("UNI_LIBSQLITE3"), "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",
                            "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib", "/usr/local/opt/sqlite/lib/libsqlite3.dylib",
                            "/opt/local/lib/libsqlite3.dylib", "libsqlite3.dylib"};
     void *h = NULL;

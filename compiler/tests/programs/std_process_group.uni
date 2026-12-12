@@ -14,6 +14,19 @@ async fn alive(pid: str): bool {
     return state.len > 0 && !state.starts_with("Z")
 }
 
+/// Whether `pid` is still running after up to five seconds: a program killed by a signal sent to
+/// its group, while only the group's leader was waited for, may take a moment to end on a
+/// loaded machine.
+async fn still_alive(pid: str): bool {
+    for _ in 0..250 {
+        if !await alive(pid) {
+            return false
+        }
+        await time.sleep(20)
+    }
+    return true
+}
+
 /// Starts `script` under `sh` in the way `start` says and reads the line it prints first: the
 /// number of the background program it started.
 async fn start(script: str, session: bool): (process.Child, String) {
@@ -63,7 +76,7 @@ async fn main() {
     const (manual, kid) = await start("sleep 30 & echo $!; wait", false)
     manual.kill_group() ?? panic("kill_group failed")
     print("killed by hand: {await manual.wait() ?? panic("wait failed")}")
-    print("its sleep after kill_group: {await alive(kid)}")
+    print("its sleep after kill_group: {await still_alive(kid)}")
     const (blocking, sleeping) = await start("trap '' TERM; sleep 30 & echo $!; wait", false)
     print("blocking: {await spawn(() => blocking.terminate_blocking(200)) ?? panic("terminate failed")}")
     print("its sleep after terminate_blocking: {await alive(sleeping)}")
