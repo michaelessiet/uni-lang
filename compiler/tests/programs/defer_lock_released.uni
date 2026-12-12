@@ -1,0 +1,29 @@
+// A mutex locked by a deferred expression is released once it has run, as at the end of a
+// statement, so the next `lock()` does not find it still held.
+struct Count {
+    n: i64 = 0
+
+    fn bump(mut self) {
+        self.n += 1
+    }
+}
+
+fn work(m: Mutex<Count>) {
+    defer m.lock().bump()
+    print("working")
+}
+
+fn each(m: Mutex<Count>) {
+    for _ in 0..3 {
+        defer m.lock().bump()
+        print(m.lock().n)
+    }
+}
+
+fn main() {
+    const m = Mutex.new(Count {})
+    work(m)
+    print(m.lock().n)
+    each(m)
+    print(m.lock().n)
+}

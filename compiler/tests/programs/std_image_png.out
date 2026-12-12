@@ -45,10 +45,10 @@ width 0: invalid PNG at byte 16: the image is 0 by 1 pixels
 width 2^31: invalid PNG at byte 16: the image is 2147483648 by 1 pixels
 interlace method 2: invalid PNG at byte 28: interlace method 2 does not exist
 chunk length 2^32 - 1: invalid PNG at byte 33: a chunk of 4294967295 bytes is cut short
-40000 x 40000: invalid PNG at byte 16: the image is 40000 by 40000 pixels, more than the limit of 67108864
+40000 x 40000: invalid PNG at byte 16: the image is 40000 by 40000 pixels, more than the limit of 16777216
 20 x 20 with one row: invalid PNG: the image data is 5 bytes, not 420
 over max_pixels: invalid PNG at byte 16: the image is 20 by 20 pixels, more than the limit of 100
-8000 x 8000 with one row: invalid PNG: the image data is 8001 bytes, not 64008000
+4000 x 4000 with one row: invalid PNG: the image data is 4001 bytes, not 16004000
 1-bit gray: 255 0 255 255 0 0 255 255 255 255
 2-bit gray, interlaced 3x3: 255 0 85 | 170 0 255 | 170 85 255
 16-bit gray with a key: 1/0 1

@@ -129,7 +129,25 @@ connection closes:
   value, and more than one `host`;
 - a request line that is not `METHOD target HTTP/1.x` with single spaces, or an HTTP version
   other than 1.0 and 1.1 (505);
-- a chunked body whose size line or chunk does not end in `\r\n` where it should.
+- a chunked body whose size line or chunk does not end in `\r\n` where it should, whose
+  size is followed by anything but `;` and extensions, whose size line or trailer holds a
+  control character (a lone CR or LF, which a proxy could take for the end of the line), or
+  whose size line is longer than 1 KiB.
+
+A chunked body counts against `max_body` as it arrives, and the bytes of its size lines and
+extensions may come to no more than `max_body` and `max_header` together; the server keeps
+only the decoded body, not the size lines, so a body sent in many small chunks takes no more
+memory than its contents.
+
+A response's headers are checked too, since they often hold text from the request, as in
+`http.redirect(req.query("next") ?? "/")`. A header name that is not a token, a header value
+or cookie with CR, LF or NUL, which would let that text add headers or a second response of
+its own, or a cookie name, value, path or `same_site` with `;` or another control character,
+which would add attributes to the cookie: the server sends `500 Internal Server Error`
+instead of the response and writes why to standard error, as
+`http: GET /login: answered 500 instead of the handler's response: the value of the header
+\`location\` holds a line break or NUL`. A 204, 304 or 1xx response is sent without a body,
+whatever the handler put in it.
 
 ### Keep-alive and shutdown
 
@@ -189,13 +207,44 @@ Fields: `method`, `target` (the path with its query), `version`, `headers`
 | `http.respond(status, body, content_type)` | Text with any content type |
 | `http.empty(status)` | No body |
 | `http.redirect(location, status = 302)` | A redirect |
-| `http.stream(status, content_type, chunks: Channel<String>)` | A body sent in pieces as they arrive on the channel, until it is closed |
-| `http.event_stream(events: Channel<String>)`, `http.event(data, name = "", id = "")` | Server-sent events, each made with `http.event` |
+| `http.stream(status, content_type, chunks: Channel<String>, gone: Channel<bool>? = None)` | A body sent in pieces as they arrive on the channel, until it is closed; `gone` is closed once the stream is over (below) |
+| `http.event_stream(events: Channel<String>, gone: Channel<bool>? = None)`, `http.event(data, name = "", id = "")` | Server-sent events, each made with `http.event` |
 
 A `Response` has `status`, `headers` and `body`, and the methods
 `res.set_header(name, value)`, `res.header(name)` and
 `res.set_cookie(name, value, max_age = -1, path = "/", http_only = true, secure = false, same_site = "Lax")`
-(a `max_age` of 0 deletes the cookie).
+(a `max_age` of 0 deletes the cookie). Headers and cookies that could break the response
+apart get 500 instead (see [What the server refuses](#what-the-server-refuses)).
+
+A streamed body is sent by a task of its own, and a channel never makes its sender wait, so
+that task must be told when to stop. The server closes `gone` once the stream is over for any
+reason: the client went away (noticed while the stream waits for its next piece, or when a
+write fails or takes longer than `write_timeout_ms`), the server stopped, or `chunks` was
+closed. The server never closes `chunks` itself, since sending on a closed channel is a panic.
+
+```uni
+async fn feed(req: http.Request): http.Response {
+    const events = Channel<String>.new()
+    const gone = Channel<bool>.new()
+    tick(events, gone).detach()
+    return http.event_stream(events, gone)
+}
+
+async fn tick(events: Channel<String>, gone: Channel<bool>) {
+    var n = 0
+    while true {
+        n += 1
+        events.send(http.event("tick {n}"))
+        select {
+            await gone.receive() => break      // the client has gone
+            await time.sleep(1000) => {}
+        }
+    }
+    events.close()
+}
+```
+
+Without `gone`, nothing tells the task, which goes on sending to a channel nobody reads.
 
 ## Clients
 
@@ -269,9 +318,21 @@ when the last copy of the client is dropped. Copies share the kept connections, 
 limit for one request, change a copy: `var big = client.copy()`, `big.max_body = 1 << 30`.
 
 A kept connection the server has closed is noticed when nothing comes back on it, and the
-request is sent once more on a new connection. A response whose end is not known from its
-headers (no `content-length` and not chunked) is read until the server closes, and its
-connection is not kept.
+request is sent once more on a new connection, but only if it may be: if it had not all been
+written, or its method is one that does the same done twice as once (`GET`, `HEAD`,
+`OPTIONS`, `TRACE`, `PUT`, `DELETE`). A `POST` or `PATCH` that was written and then met a
+closed connection fails, since the server may have acted on it before closing:
+`the server closed a kept connection without answering, after the request was sent; a POST
+is not sent again by itself, ...`. Before sending one on a kept connection, the client checks
+that the server has not closed it already (`conn.is_idle()`, which does not wait), so the usual
+case of a server that closes idle connections sooner than the client does is not an error. A
+`POST` that must be retried needs an idempotency key or a check that it took effect, which
+only the program can do.
+
+Kept connections that wait longer than `idle_timeout_ms` are closed the next time the client
+is used, for any server; servers the client no longer has connections to are forgotten. A
+response whose end is not known from its headers (no `content-length` and not chunked) is
+read until the server closes, and its connection is not kept.
 
 Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a `GET` where HTTP
 says to. A redirect to another server (scheme, host or port) does not carry `authorization`,
@@ -282,7 +343,16 @@ HTTPS and `proxy-authorization` from `http://user:password@host:port`, except fo
 OpenSSL; see [`net`](net.md#tls).
 
 Header names and values given to a request are checked: a name that is not a token, or a
-value with a line break, is an error rather than a second request.
+value with a line break, is an error rather than a second request. So is the URL: a space or
+a control character anywhere in it, a host that is not a name or an address, or a port that
+is not a number is an error, so that text put into a URL
+(`http.get("http://api/users/{name}")`) cannot add a request of its own; `url.encode` makes
+such text safe. An IPv6 address is written in brackets, `http://[::1]:8080/`. The fragment
+after `#` is not sent. A redirect's `location` is checked the same way, and a response whose
+header lines hold a lone CR or LF is an error. Informational responses (`100 Continue`,
+`103 Early Hints`) skipped before the real one may together be no larger than `max_header`,
+and a chunked response is read by the same rules as a chunked request (see
+[What the server refuses](#what-the-server-refuses)).
 
 ## WebSockets
 
@@ -351,7 +421,16 @@ does not control; most programs need not change them. What to look at:
   and keeps at most 64 connections to one server. Raise `max_body` and `total_timeout_ms`
   together for large downloads.
 - **TLS** is checked by default. `verify: false` is for tests only; use `ca_file` for a
-  private certificate authority.
+  private certificate authority. Clients and servers speak TLS 1.2 or newer.
+- **Streams** (`http.stream`, `http.event_stream`) need their `gone` channel, so that the
+  task sending the pieces stops when the client leaves; otherwise it sends for ever to a
+  channel that nobody reads, and its memory grows.
+- **A panic in a handler ends the whole process**, with every connection it has open: an
+  index past the end of a list, a `!` on `None`, a failed `assert` or a `panic(...)` in any
+  handler (SPEC.md section 7). A client that finds a request which causes one can send it
+  again after each restart. In handlers, check indexes against `len`, and use `?` and `??`
+  rather than `!` on what a client sent; run the server under a process manager that
+  restarts it.
 
 ## Errors
 

@@ -1,0 +1,111 @@
+// Views that would outlive what they point into: a local freed at the end of its block, a
+// temporary freed at the end of its statement, a value freed as a loop or an iterator chain
+// moves on, or a `match`, block or closure ends.
+fn text(t: str): String {
+    return "{t}!"
+}
+
+fn texts(): List<String> {
+    return [text("a"), text("b")]
+}
+
+fn maybe(): String? {
+    return text("c")
+}
+
+fn id(t: str): str {
+    return t
+}
+
+fn apply(f: fn()) {
+    f()
+}
+
+fn longest() {
+    var best = ""
+    for line in ["aa", "b"] {
+        const up = line.to_upper()
+        if up.len > best.len {
+            best = up
+        }
+    }
+    print(best)
+}
+
+fn of_temporary() {
+    var v: str = "a"
+    v = id(text("t"))
+    print(v)
+}
+
+fn last_of_temporary_loop() {
+    var best: str = ""
+    for x in texts() {
+        best = x
+    }
+    print(best)
+}
+
+fn match_on_temporary() {
+    const v = match maybe() {
+        Some(x) => x[0..2]
+        None => ""
+    }
+    print(v)
+}
+
+// The same inside an arm of another `match`: reported once, where the matched value is freed.
+fn match_in_arm(n: i64) {
+    print(match n {
+        1 => "a"
+        _ => (match maybe() { Some(x) => x[0..2], None => "" })
+    })
+}
+
+fn block_value() {
+    const v: str = if best_len() == 1 {
+        const t = text("inner")
+        t[0..3]
+    } else {
+        "lit"
+    }
+    print(v)
+}
+
+fn best_len(): i64 {
+    return 1
+}
+
+fn chain() {
+    const xs = texts()
+    const firsts = xs.iter().map((x) => x.to_upper()[0..1]).to_list()
+    print(firsts)
+}
+
+fn deferred() {
+    var v: str = "lit"
+    defer print(v)
+    const owner = text("declared after the defer")
+    v = owner
+}
+
+fn closure() {
+    var v: str = ""
+    apply(() => {
+        const t = text("in closure")
+        v = t
+    })
+    print(v)
+}
+
+fn main() {
+    longest()
+    of_temporary()
+    last_of_temporary_loop()
+    match_on_temporary()
+    match_in_arm(2)
+    block_value()
+    chain()
+    deferred()
+    closure()
+}

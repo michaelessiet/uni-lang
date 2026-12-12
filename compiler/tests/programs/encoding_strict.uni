@@ -1,0 +1,42 @@
+// `encoding.base64_decode` is strict: each text it accepts is one an encoder gives, with only
+// spaces and line breaks besides.
+import encoding
+
+fn main() {
+    for text in [
+        "aGk=",
+        "aGk",
+        "aGkgdGhlcmU/",
+        "aGkgdGhlcmU_",
+        "QUJD\n QUJD",
+        "QUJD",
+        "",
+        "QUJD=QUJD",
+        "QUJDQ",
+        "Q",
+        "QU-_+/",
+        "a+b_",
+        "QUJ=",
+        "QUI=",
+        "QQ===",
+        "QUJD====",
+        "QQ=",
+        "QUI==",
+        "QUJ\u{0}",
+    ] {
+        match encoding.base64_decode(text) {
+            Ok(b) => print("[{text.replace("\n", "\\n").replace("\u{0}", "\\0")}] ok {b}"),
+            Err(e) => print("[{text.replace("\n", "\\n").replace("\u{0}", "\\0")}] {e.message}"),
+        }
+    }
+    // Every length round-trips, in both alphabets.
+    var all_ok = true
+    var data: List<u8> = []
+    for i in 0..300 {
+        for t in [encoding.base64(data), encoding.base64url(data)] {
+            all_ok = all_ok && (encoding.base64_decode(t) ?? [1 as u8]) == data
+        }
+        data.push((i * 37 % 256) as u8)
+    }
+    print("round trips: {all_ok}")
+}

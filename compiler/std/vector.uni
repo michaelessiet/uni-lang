@@ -868,6 +868,9 @@ fn fill_lines(lines: [Polyline], rule: FillRule, fw: f64): Mesh {
     var active: List<i64> = []
     var next = 0
     var open: List<Trap> = []
+    // For each edge, the open trapezoid whose left side it is, or -1: kept for the length of
+    // one cut, then cleared, so matching costs the trapezoids and not a map rebuilt each time.
+    var left_of = List<i64>.filled(-1, edges.len)
     var sides: List<Side> = []
     var above: List<(f64, f64)> = []
     const h = fw / 2
@@ -875,9 +878,15 @@ fn fill_lines(lines: [Polyline], rule: FillRule, fw: f64): Mesh {
         const ya = levels[k]
         const yb = levels[k + 1]
         active.retain((e) => edges[e].yb > ya)
+        // The edges that start here go into their places in the list, which stays in order from
+        // band to band.
+        const old_len = active.len
         while next < order.len && edges[order[next]].yt <= ya {
             active.push(order[next])
             next += 1
+        }
+        if active.len > old_len {
+            merge_new(edges, mut active, old_len, ya, yb)
         }
         var cuts: List<f64> = [ya]
         crossings(edges, mut active, ya, yb, mut cuts)
@@ -896,14 +905,14 @@ fn fill_lines(lines: [Polyline], rule: FillRule, fw: f64): Mesh {
             }
             horizontal(mut out, above, below, y0, h)
             // Trapezoids that go on with the same two edges grow; the others end here.
-            var by_pair = Map<i64, i64>.new()
             for j, t in open {
-                by_pair[t.l * edges.len + t.r] = j
+                left_of[t.l] = j
             }
             var going_on = List<bool>.filled(false, open.len)
             var kept: List<Trap> = []
             for sp in spans {
-                if const j = by_pair.get(sp.0 * edges.len + sp.1) {
+                const j = left_of[sp.0]
+                if j >= 0 && open[j].r == sp.1 {
                     kept.push(open[j])
                     going_on[j] = true
                 } else {
@@ -911,6 +920,7 @@ fn fill_lines(lines: [Polyline], rule: FillRule, fw: f64): Mesh {
                 }
             }
             for j, t in open {
+                left_of[t.l] = -1
                 if !going_on[j] {
                     trapezoid(mut out, edges, t, y0, mut sides)
                 }
@@ -950,13 +960,14 @@ fn fill_lines(lines: [Polyline], rule: FillRule, fw: f64): Mesh {
 }
 
 /// Adds to `cuts` the heights inside the band from `ya` to `yb` where active edges cross, in
-/// order, so that between two cuts the edges keep their order.
+/// order, so that between two cuts the edges keep their order. The edges are put in order at
+/// `yb` by insertion from their order at `ya`: each swap is a pair that crosses, so this takes
+/// time in proportion to the edges and their crossings, not to every pair of edges.
 fn crossings(edges: [Edge], mut active: List<i64>, ya: f64, yb: f64, mut cuts: List<f64>) {
     sort_at(edges, mut active, ya, yb)
-    const byx = active.copy()
     var tangled = false
-    for i in 1..byx.len {
-        if edges[byx[i]].x_at(yb) < edges[byx[i - 1]].x_at(yb) {
+    for i in 1..active.len {
+        if edges[active[i]].x_at(yb) < edges[active[i - 1]].x_at(yb) {
             tangled = true
             break
         }
@@ -964,28 +975,82 @@ fn crossings(edges: [Edge], mut active: List<i64>, ya: f64, yb: f64, mut cuts: L
     if !tangled {
         return
     }
+    var byx = active.copy()
+    var at_b: List<f64> = []
+    for e in byx {
+        at_b.push(edges[e].x_at(yb))
+    }
     var found: List<f64> = []
-    for i in 0..byx.len {
-        const ei = edges[byx[i]]
-        const ai = ei.x_at(ya)
-        const bi = ei.x_at(yb)
-        for j in i + 1..byx.len {
-            const ej = edges[byx[j]]
-            const da = ai - ej.x_at(ya)
-            const db = bi - ej.x_at(yb)
-            if (da < 0 && db > 0) || (da > 0 && db < 0) {
+    for i in 1..byx.len {
+        const e = byx[i]
+        const xb = at_b[i]
+        var j = i
+        while j > 0 && at_b[j - 1] > xb {
+            // `byx[j - 1]` is left of `e` at `ya` and right of it at `yb`.
+            const left = edges[byx[j - 1]]
+            const da = left.x_at(ya) - edges[e].x_at(ya)
+            const db = at_b[j - 1] - xb
+            if da < 0 && db > 0 {
                 const y = ya + (yb - ya) * da / (da - db)
                 if y > ya && y < yb {
                     found.push(y)
                 }
             }
+            byx[j] = byx[j - 1]
+            at_b[j] = at_b[j - 1]
+            j -= 1
         }
+        byx[j] = e
+        at_b[j] = xb
     }
     found.sort()
     for y in found {
         if y > cuts[cuts.len - 1] {
             cuts.push(y)
         }
+    }
+}
+
+/// Puts the edges from `from` on, just added, into their places among the others, which are in
+/// order: each by a binary search for its x at `ya` (then at `yb`), rather than by moving it
+/// past the edges one at a time.
+fn merge_new(edges: [Edge], mut active: List<i64>, from: i64, ya: f64, yb: f64) {
+    // The new edges in order, those alike in the order they came, as insertion would leave them.
+    var keys: List<(f64, f64, i64)> = []
+    for k in from..active.len {
+        keys.push((edges[active[k]].x_at(ya), edges[active[k]].x_at(yb), k))
+    }
+    keys.sort_by((a, b) => a.0 < b.0 || (a.0 == b.0 && (a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))))
+    var merged: List<i64> = []
+    var i = 0
+    for key in keys {
+        const e = active[key.2]
+        const xa = key.0
+        const xb = key.1
+        // The first of the others that goes after `e`.
+        var lo = i
+        var hi = from
+        while lo < hi {
+            const mid = (lo + hi) / 2
+            const m = edges[active[mid]]
+            if m.x_at(ya) < xa || (m.x_at(ya) == xa && m.x_at(yb) <= xb) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        while i < lo {
+            merged.push(active[i])
+            i += 1
+        }
+        merged.push(e)
+    }
+    while i < from {
+        merged.push(active[i])
+        i += 1
+    }
+    for k in 0..merged.len {
+        active[k] = merged[k]
     }
 }
 
@@ -1059,21 +1124,53 @@ fn horizontal(mut out: Builder, above: [(f64, f64)], below: [(f64, f64)], y: f64
     if above == below {
         return
     }
-    // Every interval's ends, then the stretches between them inside one side only.
+    // Every interval's ends, then the stretches between them inside one side only. Intervals
+    // the same above and below make no outline, so only those between the first and the last
+    // that differ are looked at.
+    var first = 0
+    while first < above.len && first < below.len && above[first] == below[first] {
+        first += 1
+    }
+    var a_end = above.len
+    var b_end = below.len
+    while a_end > first && b_end > first && above[a_end - 1] == below[b_end - 1] {
+        a_end -= 1
+        b_end -= 1
+    }
+    var up_marks: List<(f64, i64)> = []
+    for iv in above[first..a_end] {
+        if iv.1 > iv.0 {
+            up_marks.push((iv.0, 1))
+            up_marks.push((iv.1, -1))
+        }
+    }
+    var down_marks: List<(f64, i64)> = []
+    for iv in below[first..b_end] {
+        if iv.1 > iv.0 {
+            down_marks.push((iv.0, 2))
+            down_marks.push((iv.1, -2))
+        }
+    }
+    // Each list is in order already, as the spans are; merged, and sorted only if rounding has
+    // put two ends out of order.
     var marks: List<(f64, i64)> = []
-    for iv in above {
-        if iv.1 > iv.0 {
-            marks.push((iv.0, 1))
-            marks.push((iv.1, -1))
+    var ui = 0
+    var di = 0
+    while ui < up_marks.len || di < down_marks.len {
+        if di >= down_marks.len || (ui < up_marks.len && up_marks[ui].0 <= down_marks[di].0) {
+            marks.push(up_marks[ui])
+            ui += 1
+        } else {
+            marks.push(down_marks[di])
+            di += 1
         }
     }
-    for iv in below {
-        if iv.1 > iv.0 {
-            marks.push((iv.0, 2))
-            marks.push((iv.1, -2))
+    for i in 1..marks.len {
+        if marks[i].0 < marks[i - 1].0 {
+            marks.sort_by((a, b) => a.0 < b.0)
+            break
         }
     }
-    marks.sort_by((a, b) => a.0 < b.0)
     var up = 0
     var down = 0
     var run_start = 0.0

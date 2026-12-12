@@ -345,8 +345,9 @@ Precedence, highest first. Binary operators of one level group to the left,
   never reordered or fused. `@reorder` (section 14) lifts this for one
   function. <!--§6/float-exact-->
 - Operands, arguments and the parts of a tuple or list literal are worked out
-  from left to right. `&&`, `||` and `??` work out their right side only
-  when it is needed. <!--§6/evaluation-order-->
+  from left to right, whatever the C compiler: in `pair(i, next(mut i))`, `i`
+  is read before `next` changes it. `&&`, `||` and `??` work out their
+  right side only when it is needed. <!--§6/evaluation-order-->
 - Named fields and arguments are worked out in the order they are written,
   whatever order they are declared in: the fields of a struct literal, the
   fields of a variant given by name, and arguments passed by name. As with
@@ -1020,7 +1021,9 @@ The rules: <!--§10.3/rules-->
    to its last use, the data it points into cannot be modified, moved or freed.
    Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
 3. **Returned views come from parameters.** A function may return a view only
-   if it is derived from its parameters or from static data. The return type
+   if it is derived from its parameters or from static data, not from a local
+   or a temporary (E0304), even through a view variable pointed at one. An empty
+   `[]` owns nothing and may be returned as a `[T]`. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view. <!--§10.3/returned-views-->
 4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
@@ -1071,6 +1074,12 @@ print(first)                        // E0308 if this line is added
   `apply(() => names.clear(), names[0])`. Arguments that are copied (numbers,
   plain structs) are free: `items.push(items.len)`. A function value is given
   its arguments as a function is. <!--§10.3/call-arguments-->
+- **A place inside a `shared mut` object given as `mut`** (`mut bag.items`, or
+  `bag.update()` for a `mut self` method) cannot be given together with another
+  argument that is, or holds, a `shared mut` or `weak mut` handle to an object
+  of the same type (E0208): it may be the same object, through which the call
+  could view the place while changing it. A value given to `own` is not looked
+  into, and a closure argument is checked as it runs (section 15). <!--§10.3/call-arguments-handles-->
 - **Operands are worked out in order, like arguments** (E0208): a later operand
   of an operator, or a later part of a tuple or list, may not change what an
   earlier one points into, as in `names[0] == take(mut names)`. <!--§10.3/operands-->
@@ -1084,6 +1093,27 @@ print(first)                        // E0308 if this line is added
 - **A deferred expression** uses its views when its block exits, so they must
   still be good then: `const first = names[0]`, `defer print(first)`, then
   `names.clear()` is E0308. <!--§10.3/defer-views-->
+- **A view cannot outlive what it points into** (E0318). A local is freed at
+  the end of its block, and a temporary, a value made for one statement such
+  as the result of a call that is not kept, at the end of its statement. A
+  declaration keeps the temporaries of its value to the end of its block, and
+  a `for` loop or `match` over one keeps it until the loop or `match` ends. So
+  `best = up` inside a loop that declares `up`, then `print(best)` after it, is
+  refused, and so are `v = id(make())` then `print(v)`, a block or `match`
+  whose value is a view of a local or temporary of its own, a borrowed closure
+  pointing a variable of the enclosing function at one of its locals, and a
+  deferred expression using a view of a local declared after the `defer`. <!--§10.3/outlives-owner-->
+- **A stored view is still a view.** Storing a view into a view-bound value,
+  as in `names.push(word)`, `names[0] = word`, `counts[word] = 1` for a
+  `Map<str, i64>` or `pair.0 = word`, makes that value view what `word` points
+  into, so the owner is frozen, and must live, while the value is used. A
+  function given a view-bound value as `mut` may store its other arguments in
+  it: after `add(mut names, word)`, `names` views what `word` does. A `mut`
+  parameter outlives the call, so a view of the function's own locals or
+  temporaries cannot be stored in it (E0318). <!--§10.3/stored-views-->
+- **A type parameter given a view type holds a view.** `wrap<str>(word)` views
+  what `word` points into, through an `own` parameter as well. A generic
+  struct or enum cannot be given a view type (E0302), as rule 1 says. <!--§10.3/generic-views-->
 - A function returning a view is taken to view every argument it got by view,
   so `const top = longest(names)` freezes `names` while `top` is used. It
   cannot return a view reached through a `shared mut` handle (E0317), as in
@@ -1134,8 +1164,9 @@ print(lists)                        // fine: `first` is not used again
   cannot be used after an `await` (E0214); name the place again. A view into a
   local's data may cross an `await`: no other task can reach it. <!--§10.3/mut-await-->
 - **`shared mut`.** Through one handle the rules above apply. A change made
-  through another handle while the view is in use stops a debug build where
-  the view is next used (section 15). <!--§10.3/mut-shared-->
+  through another handle while the view is in use stops the program where
+  the view is next used, and so does a view made through another handle of a
+  place a call is changing through a `mut` parameter (section 15). <!--§10.3/mut-shared-->
 - In C it is a pointer to the place, so it costs nothing. <!--§10.3/mut-cost-->
 
 ### 10.4 Why this is enough
@@ -1988,19 +2019,19 @@ versions for a `main` that is not async, tests and worker threads. <!--§13/uni-
 | `date.now()`, `date.now_local()`, `date.unix_ms()` | The current moment, in UTC or the computer's time zone |
 | `date.from_unix_ms(ms)`, `date.at_offset(ms, minutes)` | A `DateTime` for milliseconds since 1970 |
 | `date.ymd(y, m, d): Result<DateTime>`, `date.parse(text): Result<DateTime>` | From parts, or ISO 8601 text such as `2024-03-09T14:05:00.250+01:00` |
-| `d.year`, `d.month`, `d.day`, `d.hour`, `d.minute`, `d.second`, `d.ms`, `d.offset_min` | Fields |
+| `d.year`, `d.month`, `d.day`, `d.hour`, `d.minute`, `d.second`, `d.ms`, `d.offset_min`, `d.offset_extra_ms` | Fields; `offset_extra_ms` is the part of an offset that is not whole minutes, as local mean time had |
 | `d.unix_ms()`, `d.weekday()`, `d.day_of_year()`, `d.add_ms(n)`, `d.add_days(n)`, `d.to_utc()` | |
 | `d.to_iso()`, `d.date_text()` | ISO 8601 text; `print(d)` shows `to_iso()` |
 | `date.is_leap_year(y)`, `date.days_in_month(y, m)` | |
 | `d.format(pattern)`, `date.parse_format(text, pattern)` | `strftime` directives: `%Y %m %d %H %M %S %L %b %a %z` and the others in `docs/std/date.md` |
 | `d.to_rfc2822()`, `d.to_http()`, `date.parse_rfc2822(text)`, `date.parse_http(text)` | Email and HTTP dates |
-| `date.zone(name)`, `date.local_zone()`, `date.zone_from_tzif(name, bytes)`, `date.zone_from_posix(name, rule)` | A `Zone` from the IANA database (`@blocking`), a TZif file or a POSIX `TZ` rule |
-| `z.at(ms)`, `z.local(y, m, d, h, mi, s, ms)`, `z.offset_min_at(ms)`, `z.abbreviation_at(ms)`, `d.in_zone(z)` | Moments as a zone's clocks show them, and back |
+| `date.zone(name)`, `date.local_zone()`, `date.zone_from_tzif(name, bytes)`, `date.zone_from_tzdata(name, bytes)`, `date.zone_from_posix(name, rule)` | A `Zone` from the IANA database (`@blocking`), a TZif file, Android's one-file database or a POSIX `TZ` rule |
+| `z.at(ms)`, `z.local(y, m, d, h, mi, s, ms)`, `z.offset_min_at(ms)`, `z.offset_ms_at(ms)`, `z.abbreviation_at(ms)`, `d.in_zone(z)` | Moments as a zone's clocks show them, and back |
 
 | `encoding` | <!--§13/encoding--> |
 |---|---|
 | `encoding.base64(bytes)`, `encoding.base64url(bytes)` | Standard base64 with padding; the URL-safe alphabet without it |
-| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional |
+| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional; text no encoder writes (alphabets mixed, misplaced or extra `=`, a bad length, bits left over) is an error |
 | `encoding.hex(bytes)`, `encoding.hex_decode(text)` | Lower-case hexadecimal |
 
 | `crypto` | <!--§13/crypto--> |
@@ -2028,10 +2059,11 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `json` | <!--§13/json--> |
 |---|---|
 | `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
-| `enum Value { Null, Bool, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order |
+| `enum Value { Null, Bool, Int, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order. A number with no fraction or exponent that fits in an `i64` is an `Int`, kept exactly; any other is a `Number` (`f64`) |
 | `v.get(key)`, `v.at(i)` | A copy of a field or element, `Null` when missing, so lookups chain: `v.get("user").get("name")` |
+| `v.items()`, `v.items_of(key)` | The elements of an array, or of the array in a field, as a slice, without copying |
 | `v.as_text()`, `v.as_number()`, `v.as_int()`, `v.as_bool()`, `v.is_null()`, `v.has(key)`, `v.len()` | |
-| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
+| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()`. Whole numbers inside the range of `i64` are written as integers |
 | `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
 
 | `regex` | <!--§13/regex--> |
@@ -2126,6 +2158,7 @@ out of time fails with an error that `net.is_timeout(e)` recognizes. <!--§13/ne
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | `close` takes `c` and ends the connection for every copy. Copies of a `Conn` or `Listener` share the socket, which is freed with the last one |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
+| `c.is_idle()` | Whether the connection is open with nothing unread on it, found without waiting |
 | `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `l.accept_plain_blocking`, `l.handshake_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
@@ -2179,12 +2212,13 @@ async fn main(): Result<void> {
 | `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |
 | `req.text()`, `req.json()`, `req.form()`, `req.multipart()`, `req.cookie(name)`, `req.cookies()` | Parts have `name`, `filename`, `content_type`, `headers` and `data` |
 | `http.text(status, body)`, `http.html`, `http.json(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
-| `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | |
-| `http.stream(status, type, chunks)`, `http.event_stream(events)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events |
+| `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | A header name that is not a token, a value or cookie with CR, LF or NUL, or a cookie part with `;`, gets 500 instead of the response, and the reason on standard error |
+| `http.stream(status, type, chunks, gone)`, `http.event_stream(events, gone)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events. The server closes the optional `gone: Channel<bool>` once the stream is over, the client having gone included, to tell the task sending the pieces to stop |
 
 Connections stay open for more requests (HTTP/1.1 keep-alive, also several
 sent at once), chunked request bodies are read, `expect: 100-continue` is
-answered, and responses carry `date`, `content-length` or chunked encoding. <!--§13/http-keepalive-->
+answered, and responses carry `date`, `content-length` or chunked encoding;
+204, 304 and 1xx responses carry no body. <!--§13/http-keepalive-->
 
 **HTTP clients.** <!--info-->
 
@@ -2202,7 +2236,11 @@ Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `deflate` is decompressed, to at most `max_body` bytes, and that header and `content-length` removed. A redirect to another server does not carry `authorization` or `cookie`. The client reads a response up to its
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
-for hosts in `no_proxy` and this computer. <!--§13/http-redirects-->
+for hosts in `no_proxy` and this computer. A URL with a space or a control
+character, or a host that is not a name or an IPv6 address in brackets, is an
+error; the fragment is not sent. A request that met a kept connection the
+server had closed is sent again on a new one only if it had not all been
+written or its method is `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` or `DELETE`. <!--§13/http-redirects-->
 
 **SQLite.** `import sqlite` opens databases with the system's libsqlite3,
 loaded when the first one is opened, so programs need no SQLite to build. On
@@ -2750,6 +2788,15 @@ object keeps two kinds of counters for the places inside it: <!--§15/shared-mut
   kept in a `shared mut` one. A handle worked out by a call or an index, as in
   `bags[i].items`, is checked the same way as one in a variable, from when it
   has been worked out. <!--§15/handles-inside-->
+- **Places lent as `mut`.** A call given a place inside the object as `mut`
+  (a `mut` argument such as `mut bag.items`, or the object itself for a `mut
+  self` method) changes it through its parameter, which no counter sees. While
+  it runs, making a view of that place through a handle, as a variable, a
+  `for` loop, an iterator chain or an argument, stops the program with "a
+  `shared mut` value was viewed while a call was changing it". This is how a
+  child that keeps a `weak mut` handle to its parent is stopped from viewing
+  the parent's list while a `mut self` method of the parent clears it. Reading
+  a plain value through a handle sees the changes made so far. <!--§15/lent-->
 
 Places are told apart exactly as in section 10.3, so code the compiler accepts
 through one handle is never stopped through two. <!--§15/places-->
@@ -2813,7 +2860,7 @@ one file per source file, each compiled only when its C changes
 | Plain `enum` | `enum` |
 | `enum` with payloads | `struct { tag; union { ... }; }` |
 | Read-only parameter | By value when small, otherwise a pointer the function only reads |
-| `mut` parameter | `T *restrict` |
+| `mut` parameter | `T *restrict`, or `T *` when a `shared mut` object of the program may hold a `T`, which a handle may then reach too |
 | `str`, `[T]` | `struct { const T *ptr; int64_t len; }` |
 | `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
 | Generic function | One `static` function per instantiation |
@@ -3414,9 +3461,10 @@ copy refers to the same value, so closures on any thread may capture it.
 a place that may be read and changed, as in `hits.lock() += 1` or
 `log.lock().push(line)`. The mutex is held until the statement that locks it
 ends (or, in the head of an `if`, loop or `match`, until that expression has
-its value), including when the statement leaves early through `?`, `return`
-or `break`. So nothing can keep a view into the locked value (E0713): take a
-number or a `.copy()` instead. `lock()` needs a mutex in a variable or field
+its value, and in a `defer`, until the deferred expression has run),
+including when the statement leaves early through `?`, `return` or `break`.
+So nothing can keep a view into the locked value (E0713): take a number or a
+`.copy()` instead. `lock()` needs a mutex in a variable or field
 (E0712). Locking the same mutex twice in one statement, as in
 `m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
 in a statement of its own. In an iterator chain each element locks and

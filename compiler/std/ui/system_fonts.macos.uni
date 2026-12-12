@@ -86,7 +86,7 @@ unsafe fn face_of_ct(ct: *void, c: u32, weight: i64): font.Font? {
     defer __objc<void>(c"rt:CFRelease@CoreFoundation", ct)
     const url = __objc<*void>(c"rt:CTFontCopyAttribute@CoreText", ct, ct_key(c"kCTFontURLAttribute"))
     const path = file_path(url)
-    var name = ""
+    var name = String.new()
     const ps = __objc<*void>(c"rt:CTFontCopyPostScriptName@CoreText", ct)
     if ps != null {
         name = apple.text(apple.NSString.from_owned(ps))
@@ -162,7 +162,7 @@ fn any_face(c: u32, weight: i64): font.Font? {
             const d = __objc<*void>(c"rt:CFArrayGetValueAtIndex@CoreFoundation", found, i)
             i += 1
             const path = file_path(__objc<*void>(c"rt:CTFontDescriptorCopyAttribute@CoreText", d, ct_key(c"kCTFontURLAttribute")))
-            var name = ""
+            var name = String.new()
             const ps = __objc<*void>(c"rt:CTFontDescriptorCopyAttribute@CoreText", d, ct_key(c"kCTFontNameAttribute"))
             if ps != null {
                 name = apple.text(apple.NSString.from_owned(ps))
