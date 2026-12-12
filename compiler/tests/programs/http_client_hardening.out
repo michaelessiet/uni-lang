@@ -1,0 +1,31 @@
+-- URLs
+error: cannot fetch http://127.0.0.1:PORT/users/ada%20HTTP/1.1%0D%0AHost:%20x%0D%0A%0D%0ADELETE%20/admin%20HTTP/1.1%0D%0Ax:%20: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+error: cannot fetch http://127.0.0.1:PORT/a%0Ab: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+error: cannot fetch http://127.0.0.1:PORT/a%20b: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+error: cannot fetch http://127.0.0.1%0D%0Ax:PORT/: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+error: cannot fetch http://exa%20mple.com/: a URL may not hold a space or a control character; `url.encode` makes text safe for one
+200 /page
+200 /?x=1
+200 /
+error: cannot fetch http://127.0.0.1:PORTx/: invalid port
+error: cannot fetch http://[::1/: an IPv6 address must be written as [address] or [address]:port
+error: cannot fetch http://[::1]x/: an IPv6 address must be written as [address] or [address]:port
+error: cannot fetch http://[g::1]/: `g::1` is not an IPv6 address
+ipv6: tried to connect: true
+-- odd servers
+bare LF in location: a header line holds a line break or NUL of its own
+1000 informational answers: the server's informational responses are larger than 1000 bytes
+chunked: a chunk extension holds a control character
+chunked: a chunk extension holds a control character
+chunked: a chunk size followed by something other than `;`
+chunked: a trailer line holds a control character
+chunked: 200 x
+-- retries
+POST: cannot fetch http://127.0.0.1:PORT/charge: the server closed a kept connection without answering, after the request was sent; a POST is not sent again by itself, since the server may have acted on it
+POSTs the server got: 1
+GET sent again: 200
+POST after the server closed the kept connection: 200
+POSTs the server got: 1
+201 POSTs on one kept connection: 201 received, the last 200 in under 100 ms: true
+-- the pool
+the idle connection to the first server was closed: true

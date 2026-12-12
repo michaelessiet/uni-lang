@@ -24,9 +24,15 @@ fn main(): Result<void> {
     print(out.pretty())
 
     match v.get("age") {
+        Int(n) => print("a whole number: {n}")
         Number(n) => print("a number: {n}")
         _ => print("something else")
     }
+    var sum = 0
+    for id in json.parse("[9007199254740993, 1, 2]")?.items() {
+        sum += id.as_int() ?? 0
+    }
+    print(sum)
     match json.parse("[1, 2") {
         Ok(_) => print("unexpected")
         Err(e) => print(e.message)
@@ -47,7 +53,8 @@ Ada
     1.5
   ]
 }
-a number: 36.0
+a whole number: 36
+9007199254740996
 invalid JSON at byte 5: expected `,` or `]`
 ```
 
@@ -60,6 +67,7 @@ usually comes from a file or a request instead: `json.parse(fs.read_text(path)?)
 pub enum Value {
     Null
     Bool(value: bool)
+    Int(value: i64)
     Number(value: f64)
     Text(value: String)
     Array(items: List<Value>)
@@ -67,16 +75,31 @@ pub enum Value {
 }
 ```
 
-A `match` on a value uses these variants directly. The methods:
+A `match` on a value uses these variants directly. A number written without a fraction or an
+exponent that fits in an `i64`, as `42` or a 64-bit id such as `9007199254740993`, is read
+as an `Int` and kept exactly; every other number (`1.5`, `1e3`, or an integer too large for
+an `i64`) is a `Number`. `json.int(n)` makes an `Int`, and an `Int` is written back as the
+same digits. A whole `Number` inside the range of `i64` is written without a fraction or an
+exponent too: `json.number(1e15)` writes `1000000000000000`. NaN and the infinities are
+written as `null`.
+
+`get` and `at` give a copy of the field or element, so that lookups chain. The copy is of
+everything in it: to go through a large array, use `items` or `items_of`, which give the
+elements as a slice without copying, or take the array once with `get`. A loop that calls
+`v.get("items").at(i)` for each element copies the whole array each time.
+
+The methods:
 
 | Method | Gives |
 |---|---|
 | `v.get(key: str): Value` | A copy of an object's field; `Null` when there is none or `v` is not an object, so lookups chain |
 | `v.at(index: i64): Value` | A copy of an array's element; `Null` when there is none |
+| `v.items(): [Value]` | The elements of an array, without copying them; empty for other values |
+| `v.items_of(key: str): [Value]` | The elements of the array in an object's field `key`, without copying them; empty when there is none |
 | `v.has(key: str): bool` | Whether an object has the field |
 | `v.as_text(): String?` | The text of a `Text` value |
-| `v.as_number(): f64?` | The number of a `Number` value |
-| `v.as_int(): i64?` | A number with no fraction, as an integer |
+| `v.as_number(): f64?` | The number of an `Int` or `Number`, as a float; an `Int` past 2^53 is rounded |
+| `v.as_int(): i64?` | An `Int`, exactly, or a `Number` with no fraction no larger than 2^53; `None` for any other, never a rounded value |
 | `v.as_bool(): bool?` | The value of a `Bool` |
 | `v.is_null(): bool` | |
 | `v.len(): i64` | The number of elements or fields; 0 for other values |
@@ -91,7 +114,7 @@ A `match` on a value uses these variants directly. The methods:
 |---|---|
 | `json.parse(text: str): Result<Value>` | The value the text holds |
 | `json.object()`, `json.array()` | An empty object or array |
-| `json.text(s: str)`, `json.number(n: f64)`, `json.int(n: i64)`, `json.boolean(b: bool)` | A value of each kind |
+| `json.text(s: str)`, `json.number(n: f64)`, `json.int(n: i64)`, `json.boolean(b: bool)` | A value of each kind; `json.int` makes an `Int`, kept exactly |
 
 ## Errors
 
