@@ -6,7 +6,7 @@ import fs
 
 fn show(text: str, o: csv.Options = csv.Options {}) {
     match csv.parse(text, o) {
-        Ok(rows) => print(rows),
+        Ok(last) => print(last),
         Err(e) => print("error: {e.message}"),
     }
 }
@@ -46,4 +46,33 @@ fn main(): Result<void> {
         print(row)
     }
     print(fs.read_text("{dir}/x.csv")?)
+
+    // A record of one empty field is written `""` and read back; before, it was an empty line,
+    // which reading skips, so the rows after it moved up.
+    const gaps: List<List<String>> = [["a"], [""], ["b"], [""]]
+    const gap_text = csv.format(gaps)
+    print(gap_text.replace("\n", "|"))
+    print(csv.parse(gap_text)? == gaps)
+    print(csv.format_row([]).len)
+
+    // A byte-order mark at the start is skipped, whole or in pieces; one later is data, and
+    // bytes that only start like one are kept.
+    const marked = "\u{FEFF}id,name\n1,Ada\n"
+    print(csv.parse_table(marked)?.get(0, "id"))
+    print(csv.parse("a,\u{FEFF}b\n\u{FEFF}c\n")?)
+    const bytes = marked.bytes().to_list()
+    var pieces = csv.decoder()
+    var got = List<List<String>>.new()
+    for i in 0..bytes.len {
+        got.extend(pieces.feed(bytes[i..i + 1])?)
+    }
+    got.extend(pieces.finish()?)
+    print(got)
+    print(csv.parse("\u{FEC0},x\n")?)
+    var short = csv.decoder()
+    print(short.feed("\u{FEFF}".bytes().to_list()[0..2])?)
+    match short.finish() {
+        Ok(last) => print(last),
+        Err(e) => print(e.message),
+    }
 }

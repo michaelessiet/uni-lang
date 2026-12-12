@@ -38,9 +38,19 @@ fn main() {
 Every position is a **byte offset** into the `str` given, as slicing takes, and always falls
 between characters. Functions that list every boundary return a `List<i64>` that starts at 0 and
 ends at `text.len` (an empty text gives `[0]`), so the pieces are `text[b[i]..b[i + 1]]`.
-Functions that find one boundary near an offset, as cursor movement needs, look at only a few
-characters around it. Text that is not valid UTF-8 is read with each byte that does not start a
-valid sequence as U+FFFD, one byte long.
+Functions that find one boundary near an offset, as cursor movement needs, look back from it to
+the nearest place where the rules can start again (after a space or a line end, say) and read
+forward from there, which is usually a few characters. They look back at most 4,096 bytes: in a
+run longer than that with no such place, as one word, one cluster of combining marks, a row of
+flags or a paragraph with no sentence end that long, they start from 4,096 bytes back as if a
+boundary were there. A cursor then moves through the run with each move costing about 4 KB of
+reading, not the length of the run, but within the run it may stop where there is no boundary
+(and, in a row of more than 512 flags, between the two halves of one). The `prev_` and `is_`
+functions also read forward no further than the offset (`prev_word_start` up to 4 KB past it, to
+see whether the segment there is a word); `next_` functions and `word_at` read on to the end of
+the segment, however far. The functions that list every boundary are always exact. Text that is
+not valid UTF-8 is read with each byte that does not start a valid sequence as U+FFFD, one byte
+long.
 
 ## Grapheme clusters
 

@@ -279,6 +279,20 @@ async fn pool(url: str, protocol: i64): Result<void> {
     await time.sleep(20)
     stuck.cancel()
     print(await single.incr("together")?)
+    // A transaction cancelled between commands, still watching a key, closes its connection
+    // rather than give it back watching: a later MULTI on it would not run once the key changed.
+    const watching = single.transaction(async (tx) => {
+        await tx.watch(["together"])?
+        await time.sleep(5000)
+        return redis.Pipeline {}
+    })
+    await time.sleep(20)
+    watching.cancel()
+    _ = await r.incr("together")?
+    var p = redis.Pipeline {}
+    p.cmd(["SET", "after-watch", "ran"])
+    print(await single.multi(p))
+    print(await r.get("after-watch"))
     single.close()
     // acquire_timeout_ms: the one connection waits in BLPOP, so another command gives up.
     var starving = config(url, protocol)?

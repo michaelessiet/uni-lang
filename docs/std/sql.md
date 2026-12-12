@@ -88,7 +88,9 @@ in a column, or one bound to a placeholder. A database without booleans (SQLite)
 A row of a query's result. Typed getters take the column's name, or, ending in `_at`, its
 position from 0. They convert as SQLite does: NULL is 0, `false`, empty text or no bytes; a
 real gives its whole part as an integer; text is read as a number (and as a boolean from
-`t`, `true`, `yes`, `on` or a number other than 0); numbers give their text. Naming a column
+`t`, `true`, `yes`, `on` or a number other than 0); numbers give their text. As an integer,
+text gives the whole number it starts with, so a decimal such as PostgreSQL's and MySQL's
+`NUMERIC` `12.75` gives 12; a number beyond `i64`, text or real, gives the nearest `i64`. Naming a column
 the row does not have stops the program, with the names of the ones it has.
 
 | | |
@@ -162,6 +164,9 @@ A `Box<any sql.Database>` cannot be sent to another thread; give `spawn` the dri
 
 `Tx` is the transaction in progress that `transaction` gives its body. Use it, not the
 database, inside the body: the database's other statements wait until the transaction ends.
+Its statements run one at a time, and the transaction ends once the one running has finished.
+A copy of `tx` used after that, as by a task the body started and did not wait for, gives the
+error `the transaction has ended`, in every driver, rather than run outside the transaction.
 
 | | |
 |---|---|

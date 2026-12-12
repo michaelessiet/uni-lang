@@ -188,7 +188,10 @@ release build, the spread of three runs:
 
 Paths that cross themselves a great deal cost in proportion to their crossings; the shapes of
 an interface (icons, charts, rounded shapes) are tessellated in microseconds, and `ui` keeps each
-icon's mesh for its size.
+icon's mesh for its size. A fill does work for each band in proportion to the edges that pass
+through it, so a shape with thousands of edges that all span much of its height, as a comb or
+an area chart of thousands of noisy samples, takes time that grows with the square of its
+edges: about a second for a comb of 1,200 teeth or a chart of 4,000 samples in a debug build.
 
 ## Not yet
 

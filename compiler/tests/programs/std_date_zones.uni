@@ -2,6 +2,7 @@
 // from POSIX rules.
 // §13/date
 import date
+import fs
 
 fn main(): Result<void> {
     const d = date.parse("2024-03-09T14:05:07.042+01:00")?
@@ -55,4 +56,59 @@ fn main(): Result<void> {
     print(date.zone("Nowhere/City").is_error())
     print(date.zone("../etc/passwd").is_error())
     print(date.utc_zone().at(0))
+
+    // Local mean time had offsets of whole seconds: Paris was 9 min 21 s east of UTC until
+    // 1911. They are kept, so the wall clock is right and goes back to the same moment; before,
+    // the seconds were dropped (23:59:39+00:09 for midnight).
+    const lmt = paris.local(1900, 1, 1)?
+    print("{lmt} {lmt.offset_min} {lmt.offset_extra_ms} {lmt.unix_ms()} {paris.offset_ms_at(lmt.unix_ms())}")
+    print(date.parse(lmt.to_iso())? == lmt)
+    print(date.parse("1900-01-01T00:00:00+000921")?.unix_ms() == lmt.unix_ms())
+    print(lmt.format("%z %:z %Z"))
+    print(lmt.add_days(1))
+    print(date.parse("1900-01-01T00:00:00-00:25:21")?.to_utc())
+    print(date.parse("1900-01-01T00:00:00+00:09:60").is_error())
+
+    // Second 60 is a leap second only in the last minute of a day in UTC, and is the moment
+    // after it; before, `14:05:60` was taken, and printed as written while it meant 14:06:00.
+    print(date.parse("2016-12-31T23:59:60Z")?)
+    print(date.parse("2016-12-31T23:59:60.500Z")?.unix_ms() == date.parse("2017-01-01T00:00:00.500Z")?.unix_ms())
+    print(date.parse("2017-01-01T00:59:60+01:00")?)
+    print(date.parse("2024-03-09T14:05:60Z").is_error())
+    print(date.parse("2016-12-31T23:59:60+01:00").is_error())
+    print(date.parse_format("31/Dec/2016:23:59:60 +0000", "%d/%b/%Y:%H:%M:%S %z")?)
+    print(date.parse_format("09/Mar/2024:14:05:60 +0000", "%d/%b/%Y:%H:%M:%S %z").is_error())
+
+    // Android keeps the whole database in one file, which `zone` reads there, and which
+    // `zone_from_tzdata` reads: here one made of two entries, both the system's Europe/Paris.
+    const paris_file = fs.read_bytes("/usr/share/zoneinfo/Europe/Paris")?
+    var bundle = List<u8>.new()
+    bundle.extend("tzdata2024a".bytes().to_list())
+    bundle.push(0)
+    const data_start = 24 + 2 * 52
+    for v in [24, data_start, data_start + paris_file.len] {
+        push_be32(mut bundle, v)
+    }
+    for name in ["Africa/Abidjan", "Europe/Paris"] {
+        bundle.extend(name.bytes().to_list())
+        for _ in name.len..40 {
+            bundle.push(0)
+        }
+        push_be32(mut bundle, 0)
+        push_be32(mut bundle, paris_file.len)
+        push_be32(mut bundle, 0)
+    }
+    bundle.extend(paris_file)
+    const from_bundle = date.zone_from_tzdata("Europe/Paris", bundle)?
+    print("{from_bundle} {from_bundle.at(date.parse("2024-07-01T12:00:00Z")?.unix_ms())}")
+    print(date.zone_from_tzdata("Europe/Pari", bundle).is_error())
+    print(date.zone_from_tzdata("Europe/Paris", bundle[0..bundle.len - 1]).is_error())
+    print(date.zone_from_tzdata("Europe/Paris", bundle[0..30]).is_error())
+    print(date.zone_from_tzdata("Europe/Paris", paris_file).is_error())
+}
+
+fn push_be32(mut out: List<u8>, v: i64) {
+    for k in 0..4 {
+        out.push(((v >> (24 - 8 * k)) & 0xFF) as u8)
+    }
 }

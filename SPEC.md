@@ -1641,6 +1641,14 @@ extern fn blur(pixels: *u8, width: i32, height: i32, radius: f32)
   is compiled. <!--§12.1/native-keys-->
 - `[native.target.OS]` adds to `[native]` for builds for one system: `linux`,
   `macos`, `android` or `ios`. <!--§12.1/native-target-->
+- A dependency's table cannot run a program on the machine that builds: its
+  `flags` and `cxx_flags` are limited to `-D`, `-U`, `-I` with a folder inside
+  the package, `-W` warnings (not `-Wl,`, `-Wa,` or `-Wp,`), `-std=`, `-O`, and
+  `-f` and `-m` options that only change how its code compiles; its `include`
+  folders and library files are inside the package, and its `libraries` and
+  `frameworks` are names. Any other flag (`-wrapper`, `-fplugin`, `-Xclang`,
+  `-B`, `@file`, ...) is an error that names the package and the flag, before
+  anything is compiled. The program's own package is not limited. <!--§12.1/native-dependency-->
 - Each source is compiled with the program's C compiler, C++ with the C++
   compiler that goes with it (`clang++` for `clang`, `g++` for a `gcc`, `zig
   c++` for `zig cc`, or `UNI_CXX`), and with the program's flags: debug or
@@ -1654,7 +1662,10 @@ extern fn blur(pixels: *u8, width: i32, height: i32, radius: f32)
 - The objects are kept in the build cache by compiler, flags, path and text,
   with the headers each one included, and compiled in parallel: a build compiles
   only the sources whose text, headers or flags changed, and a program whose Uni
-  and native code did not change is not built at all. <!--§12.1/native-cache-->
+  and native code did not change is not built at all. The library files named in
+  `libraries` and the environment variables the C compiler reads (`CPATH`,
+  `LIBRARY_PATH`, `SDKROOT`, `MACOSX_DEPLOYMENT_TARGET` and the like) are part of
+  the key too. <!--§12.1/native-cache-->
 - Modules of the standard library that are built on C libraries compile them
   the same way, from sources that come with the compiler, so that nothing has to
   be installed on any target: `font` compiles HarfBuzz and FreeType the first
@@ -1752,12 +1763,17 @@ Image(ui.asset("logo.png"), "Logo")                  // a picture, in a view
   `uni dev` and `--watch` start the program again when a file of the folder
   changes, is added or is removed. `uni build` puts every file of the folder
   into the executable, which reads them from itself and needs no folder
-  beside it. A program sees the same files either way. <!--§12.3/assets-run-build-->
+  beside it, and a file of the folder it cannot read stops the build. A
+  program sees the same files either way: under `uni run` too,
+  `read_named` gives an error for a path outside the folder, a folder, a
+  name with an empty part or one whose part starts with `.`. <!--§12.3/assets-run-build-->
 - The path given to `assets.read`, `assets.text` or `ui.asset` is checked
   when compiling, and is E0510 when it is not a string written out in the
   call (a name, or a string with `{...}` in it), when it is empty or is not a
   path inside the folder (it starts with `/`, or has a `\`, `.` or `..`
-  part), when it names a folder, or when the folder has no such file. The
+  part), when it names a folder, or when the folder has no such file, spelled
+  exactly so (the case of its letters and their Unicode form count, on every
+  system, whatever the file system's rules). The
   last says which file is nearest the name, when one is, with a fix that
   writes it. `read_named` is not checked. <!--§12.3/assets-errors-->
 - `ui.asset(path)` is a `Picture` of an image in the folder, for `Image` and
@@ -1879,7 +1895,14 @@ values. <!--§13/split-lines-->
 system is `@blocking` (section 21), except the `process` functions without
 `_blocking`, which are async; everything that can fail returns a `Result`
 whose message names the operation, the path and the reason:
-`cannot read "notes.txt": No such file or directory`. Paths are `str`. <!--§13/os-io-->
+`cannot read "notes.txt": No such file or directory`. Paths are `str`. Text
+the system gives as bytes (arguments, environment variables, file names,
+standard input, a child's output) is read with U+FFFD in place of what is not
+UTF-8, so that every `String` is valid; a path, argument or variable with a
+zero byte in it is refused with an error. Standard output that cannot be
+written ends the program: quietly, by `SIGPIPE`, when its reader has gone;
+otherwise with a message and exit status 1 when it ends. A write to any other
+closed pipe is an error that the write returns. <!--§13/os-io-->
 
 | `io` | <!--§13/io--> |
 |---|---|
@@ -1892,7 +1915,7 @@ whose message names the operation, the path and the reason:
 |---|---|
 | `fs.read_text(path): Result<String>` | An error if the file is not valid UTF-8 |
 | `fs.read_bytes(path): Result<List<u8>>` | |
-| `fs.write_text(path, text)`, `fs.write_bytes(path, bytes)`, `fs.append_text(path, text)` | `Result<void>`; writing replaces the file |
+| `fs.write_text(path, text)`, `fs.write_bytes(path, bytes)`, `fs.append_text(path, text)` | `Result<void>`; writing replaces the file, through a new file renamed over it, so that it is never seen half written |
 | `fs.exists(path): bool`, `fs.is_dir(path): bool` | |
 | `fs.list_dir(path): Result<List<String>>` | Entry names, sorted, without `.` and `..` |
 | `fs.create_dir(path)` | `Result<void>`; creates missing parents, and an existing directory is fine |
@@ -1915,10 +1938,11 @@ whose message names the operation, the path and the reason:
 | `cmd.arg(a)`, `cmd.cwd(dir)`, `cmd.env(name, value)`, `cmd.env_remove(name)`, `cmd.clear_env()` | One more argument, the folder, and the environment, which starts as this program's |
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`, written while the program runs and then closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | `Stdio.Inherit`, `Stdio.Piped` or `Stdio.Null` |
-| `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b` |
+| `cmd.stdin_from(mut pipe)` | Input from another child's pipe, which moves to this one: `a.stdout` feeding `b`. Such a command runs once |
+| `cmd.timeout_ms(ms)` | A time limit for `output` and `status`; a program still running then is killed and waited for, and the call fails with an error that `process.is_timeout` recognizes |
 | `cmd.new_process_group()`, `cmd.new_session()` | Starts the program as the leader of a process group of its own (`setpgid`), or of a new session (`setsid`) |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking()` | Runs to the end with standard output and error collected apart, read together so that neither fills up; standard input is empty unless given |
-| `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error |
+| `cmd.status(): Task<Result<Status>>`, `cmd.status_blocking()` | Runs to the end with this program's standard input, output and error. When the task running `output` or `status` is cancelled, the program is killed (its whole group, for a leader) and waited for |
 | `cmd.spawn(): Result<Child>` | Starts it without waiting; each stream is shared unless set |
 | `Output { status, stdout, stderr }`, `o.text()`, `o.error_text()` | The streams as `List<u8>`, and as text with U+FFFD where they are not UTF-8 |
 | `Status { code, signal }`, `s.is_success()` | `code` as `run` gives it; `signal` is 0 unless one stopped the program. Prints as `exit status 3` or `killed by signal 9` |
@@ -1954,14 +1978,14 @@ versions for a `main` that is not async, tests and worker threads. <!--§13/uni-
 | `date.now()`, `date.now_local()`, `date.unix_ms()` | The current moment, in UTC or the computer's time zone |
 | `date.from_unix_ms(ms)`, `date.at_offset(ms, minutes)` | A `DateTime` for milliseconds since 1970 |
 | `date.ymd(y, m, d): Result<DateTime>`, `date.parse(text): Result<DateTime>` | From parts, or ISO 8601 text such as `2024-03-09T14:05:00.250+01:00` |
-| `d.year`, `d.month`, `d.day`, `d.hour`, `d.minute`, `d.second`, `d.ms`, `d.offset_min` | Fields |
+| `d.year`, `d.month`, `d.day`, `d.hour`, `d.minute`, `d.second`, `d.ms`, `d.offset_min`, `d.offset_extra_ms` | Fields; `offset_extra_ms` is the part of an offset that is not whole minutes, as local mean time had |
 | `d.unix_ms()`, `d.weekday()`, `d.day_of_year()`, `d.add_ms(n)`, `d.add_days(n)`, `d.to_utc()` | |
 | `d.to_iso()`, `d.date_text()` | ISO 8601 text; `print(d)` shows `to_iso()` |
 | `date.is_leap_year(y)`, `date.days_in_month(y, m)` | |
 | `d.format(pattern)`, `date.parse_format(text, pattern)` | `strftime` directives: `%Y %m %d %H %M %S %L %b %a %z` and the others in `docs/std/date.md` |
 | `d.to_rfc2822()`, `d.to_http()`, `date.parse_rfc2822(text)`, `date.parse_http(text)` | Email and HTTP dates |
-| `date.zone(name)`, `date.local_zone()`, `date.zone_from_tzif(name, bytes)`, `date.zone_from_posix(name, rule)` | A `Zone` from the IANA database (`@blocking`), a TZif file or a POSIX `TZ` rule |
-| `z.at(ms)`, `z.local(y, m, d, h, mi, s, ms)`, `z.offset_min_at(ms)`, `z.abbreviation_at(ms)`, `d.in_zone(z)` | Moments as a zone's clocks show them, and back |
+| `date.zone(name)`, `date.local_zone()`, `date.zone_from_tzif(name, bytes)`, `date.zone_from_tzdata(name, bytes)`, `date.zone_from_posix(name, rule)` | A `Zone` from the IANA database (`@blocking`), a TZif file, Android's one-file database or a POSIX `TZ` rule |
+| `z.at(ms)`, `z.local(y, m, d, h, mi, s, ms)`, `z.offset_min_at(ms)`, `z.offset_ms_at(ms)`, `z.abbreviation_at(ms)`, `d.in_zone(z)` | Moments as a zone's clocks show them, and back |
 
 | `encoding` | <!--§13/encoding--> |
 |---|---|
@@ -2368,7 +2392,10 @@ fn open_db(path: str): Result<*c.sqlite3> {
   constant macros available under `c.`. Several headers share the `c`
   namespace unless renamed with `as`. <!--§14/import-c-->
 - The generated C includes the header directly, so calls cost nothing.
-  Signatures are read from the C compiler's own parse of the header. <!--§14/header-direct-->
+  Signatures are read from the C compiler's own parse of the header, for the
+  machine built for: a build with `--target` reads that machine's headers with
+  its compiler and system root, so `--target android` reaches `android/log.h`
+  and a declaration that differs by system has the target's types. <!--§14/header-direct-->
 - Mapping: `int` is `i32`, `long` is `i64` (on 64-bit Linux and macOS),
   `size_t` is `u64`, `char *` is `*u8`, `double` is `f64`, `void *` is
   `*void`, enums are `i32`, a pointer to a function is an `extern fn` type
@@ -2937,10 +2964,14 @@ and one total at the end. Exit status is 1 when anything failed. <!--§19/paths-
 
 - *The build cache.* An executable is kept under a hash of everything that
   went into it: every source file of the program (the standard library's
-  included), the options, the C compiler and its flags, and the `uni` binary.
-  Building or running a program that has not changed compiles nothing. The
-  cache is `$UNI_CACHE_DIR`, or `~/.uni/cache/build`; it keeps the 200 most
-  recent builds. `UNI_NO_CACHE=1` turns it off. Programs that import C headers
+  included), the options, the C compiler, its flags and the environment
+  variables it reads (`CPATH`, `LIBRARY_PATH`, `SDKROOT`, ...), and the `uni`
+  binary. Building or running a program that has not changed compiles
+  nothing. The cache is `$UNI_CACHE_DIR`, or `~/.uni/cache/build`; it keeps
+  the 200 most recent builds, fewer when they take more than 1 GiB, and
+  never removes what was made or used in the last ten minutes, which a
+  build that is still going may need.
+  `UNI_NO_CACHE=1` turns it off. Programs that import C headers
   are always built, since a header may change without the program changing. <!--§19/cache-->
 - *A debug build in parts.* Each source file's C is a file of its own, kept in
   the cache as an object file by a hash of its C, so an edit compiles only the
@@ -3046,8 +3077,8 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
 - `uni build --app` builds a macOS application bundle, `NAME.app`, from the
   `[app]` table of `uni.toml`: `name`, `id`, `version`, `icon` (a
   square PNG, below) and `args`, the arguments the program gets when it is opened
-  with none. It packages for macOS so far, and is refused for other
-  targets. On a Mac the bundle is signed, ad-hoc unless `--sign IDENTITY` or
+  with none. It packages for macOS, and for Android with `--target android`
+  (below); other targets are refused. On a Mac the bundle is signed, ad-hoc unless `--sign IDENTITY` or
   `[app.macos] sign` gives an identity; `--dmg` puts it in a disk image and
   `--notarize` has Apple notarize it and staples the ticket. <!--§19/app-bundle-->
 - The app's icon is a PNG of any colour type and bit depth, square and at
@@ -3056,6 +3087,20 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
   1024 pixels, in `AppIcon.icns`), made from the image, which is used as it
   is at its own size. Sizes above the image's are left out, with a warning
   when it is smaller than 1024. <!--§19/app-icon-->
+- `uni build --app --target android` builds an APK, `NAME.apk`, with the
+  build tools and newest platform of the Android SDK (found as the NDK is) and
+  Java. The program is a library, `lib/ABI/libmain.so`, for Android's own
+  NativeActivity: when the app opens, its `main` runs on a thread of its own
+  with the `[app]` arguments, in the app's own folder, and what it prints goes
+  to the device's log under the app's name; when `main` returns the app's
+  process ends. The assets folder is the APK's `assets/`. The icon is made at
+  Android's five densities, or `[app.android] icon_foreground` and
+  `icon_background` give an adaptive icon. `[app.android]` also takes
+  `permissions` and `version_code` (by default 1.2.3 is 1002003). The APK is
+  signed with the debug key, made the first time in `~/.android` (or
+  `ANDROID_USER_HOME`), or with `[app.android] keystore` and `key_alias`, the
+  keystore's password from `UNI_ANDROID_KEYSTORE_PASSWORD`. `--static`,
+  `--sign`, `--dmg` and `--notarize` are refused. <!--§19/app-android-->
 
 **Debugging.** `uni build -g` records which Uni line every line of the
 generated C came from, so `lldb` and `gdb` step through the `.uni` files,

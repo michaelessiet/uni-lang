@@ -1,0 +1,6 @@
+Err(Error { message: "cannot run \"echo\": an argument holds a zero byte" })
+Err(Error { message: "cannot run \"true\": an environment variable holds a zero byte" })
+Err(Error { message: "cannot run \"no\\0such\": its name holds a zero byte" })
+false
+Err(Error { message: "cannot run \"no-such-program-uni\": its input, the pipe given to `stdin_from`, went to the program when the command first ran" })
+Ok()

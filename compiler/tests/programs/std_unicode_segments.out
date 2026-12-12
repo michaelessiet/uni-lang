@@ -42,3 +42,8 @@ a line breaker found 3, then None
 -- text that is not valid UTF-8
 lossy: 5 clusters in 13 bytes
 cut in a character: [0, 1, 2] [0, 1, 2] 1
+-- long runs
+each move looks back at most 4096 bytes and a character: true
+a word left over 400,000 commas: 0
+in under 3 s: true
+flags: 3992 false
