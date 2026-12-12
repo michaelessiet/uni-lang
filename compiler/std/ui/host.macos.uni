@@ -944,6 +944,104 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     }
 }
 
+/// What `applicationShouldTerminate:` answers to keep the application running
+/// (`NSTerminateCancel`).
+const TERMINATE_CANCEL: u64 = 0
+
+/// The application's delegate. Cmd-Q, Quit in the Dock's menu and logging out ask the
+/// application to terminate, which AppKit does by calling `exit` inside its own code: `ui.run`
+/// would never return, and what the program does after it (saving, closing a database, its
+/// `defer`s) would never run. The window's loop ends instead, and `ui.run` returns.
+///
+/// The answer is `NSTerminateCancel`, not `NSTerminateLater`: with that one `terminate:` runs
+/// a loop of its own until it is answered, under the window's loop, which could then not end.
+/// What the system asked with an Apple Event is held unanswered (`hold_quit_event`), so that
+/// declining does not stop a logout.
+objc class UniAppDelegate: apple.NSObject, NSApplicationDelegate {
+    host: shared mut Host
+
+    fn applicationShouldTerminate(self, sender: apple.NSObject): u64 {
+        self.host.closed = true
+        hold_quit_event()
+        wake_window(null, 0, null)
+        return TERMINATE_CANCEL
+    }
+
+    /// While AppKit tracks a menu or a live resize, the async loop turns now and then
+    /// (`turn_while_tracking`).
+    @selector("uniTurn:")
+    fn turn(self, sender: apple.NSObject?) {
+        if apple.current_mode() == apple.NS_EVENT_TRACKING_RUN_LOOP_MODE {
+            turn_while_tracking()
+        }
+    }
+}
+
+/// The key under which the application keeps the quit event held (`hold_quit_event`).
+fn quit_event_key(): *void {
+    return apple.selector("uniQuitEvent")
+}
+
+/// The system asks the application to quit (logging out, restarting, shutting down, Quit in
+/// the Dock's menu) with an Apple Event, and waits for the answer: had the application declined,
+/// the system would stop logging out ("... cancelled log out"). The event is held unanswered
+/// instead, while the program goes on to end; once it has, the system carries on. If the program
+/// shows a window again, the event is answered then (`answer_quit_event`).
+fn hold_quit_event() {
+    unsafe {
+        const events = apple.NSAppleEventManager.sharedAppleEventManager()
+        const event = events.currentAppleEvent() ?? return
+        if event.eventClass() != apple.AE_CORE_EVENT_CLASS || event.eventID() != apple.AE_QUIT_APPLICATION {
+            return
+        }
+        answer_quit_event()
+        const id = events.suspendCurrentAppleEvent()
+        if id == null {
+            return
+        }
+        const held = apple.NSNumber.numberWithLongLong(id as i64)
+        const app = apple.NSApplication.sharedApplication()
+        __objc<void>(c"rt:objc_setAssociatedObject", app.raw(), quit_event_key(), held.raw(), 1 as u64)
+    }
+}
+
+/// Answers the quit event `hold_quit_event` held, if there is one, as the user declining: the
+/// program did not end, it shows a window again.
+fn answer_quit_event() {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const held = __objc<*void>(c"rt:objc_getAssociatedObject", app.raw(), quit_event_key())
+        if held == null {
+            return
+        }
+        const id = apple.NSNumber.from_raw(held).longLongValue() as *void
+        __objc<void>(c"rt:objc_setAssociatedObject", app.raw(), quit_event_key(), null, 1 as u64)
+        const events = apple.NSAppleEventManager.sharedAppleEventManager()
+        const declined = apple.NSAppleEventDescriptor.descriptorWithInt32(apple.AE_USER_CANCELED)
+        events.replyAppleEventForSuspensionID(id).setParamDescriptor_forKeyword(declined, apple.AE_KEY_ERROR_NUMBER)
+        events.resumeWithSuspensionID(id)
+    }
+}
+
+/// One turn of the async loop while AppKit runs its own loop in its tracking mode, tracking a
+/// menu or a live resize, and the window's loop waits for it: the program's tasks go on (their
+/// results reach the view when the window's loop turns again). Another turn comes when the next
+/// timer or deadline is due, if AppKit's loop still runs then.
+fn turn_while_tracking() {
+    unsafe {
+        const next = __objc<i64>(c"loop:turn")
+        const app = apple.NSApplication.sharedApplication()
+        const d = app.delegate() ?? return
+        apple.NSObject.cancelPreviousPerformRequestsWithTarget(d)
+        if next < 0 {
+            return
+        }
+        const modes = apple.NSMutableArray.arrayWithCapacity(1)
+        modes.addObject(apple.ns_string(apple.NS_EVENT_TRACKING_RUN_LOOP_MODE).as_NSObject())
+        d.performSelector_withObject_afterDelay_inModes(apple.selector("uniTurn:"), None, next as f64 / 1000, modes.as_NSArray())
+    }
+}
+
 /// Runs the menu bar's items when they are chosen there or by their key equivalents.
 objc class UniMenuTarget: apple.NSObject {
     host: shared mut Host
@@ -1600,9 +1698,15 @@ fn window_title(rt: Runtime): String {
 }
 
 /// Called by the run loop when another thread has something for the async loop: an event of
-/// the application's own wakes `nextEventMatchingMask`, and the loop turns.
+/// the application's own wakes `nextEventMatchingMask`, and the loop turns. While AppKit runs
+/// its own loop instead, tracking a menu or a live resize, the async loop turns here.
 fn wake_window(watch: *void, flags: u64, info: *void) {
     unsafe {
+        if watch != null && apple.current_mode() == apple.NS_EVENT_TRACKING_RUN_LOOP_MODE {
+            turn_while_tracking()
+            apple.enable_fd_callbacks(watch)
+            return
+        }
         const app = apple.NSApplication.sharedApplication()
         const e = apple.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(apple.NS_EVENT_APPLICATION_DEFINED, apple.CGPoint { x: 0, y: 0 }, 0, 0, 0, None, 0, 0, 0)
         app.postEvent_atStart(e, false)
@@ -1810,6 +1914,11 @@ fn run_window(own rt: Runtime): Result<void> {
     unsafe {
         const app = apple.NSApplication.sharedApplication()
         _ = app.setActivationPolicy(apple.NS_ACTIVATION_REGULAR)
+        // Quitting the application closes the window rather than ending the program. A quit
+        // the system asked for before, when an earlier window was open, is declined now.
+        answer_quit_event()
+        const app_delegate = UniAppDelegate.new(host: h).as_NSObject()
+        app.setDelegate(app_delegate.copy())
         h.menu_target = UniMenuTarget.new(host: h).as_NSObject()
         sync_menu_bar(h)
         app.finishLaunching()
@@ -1984,12 +2093,34 @@ fn run_window(own rt: Runtime): Result<void> {
         if const link = h.link {
             link.invalidate()
         }
+        h.link = None
+        apple.NSObject.cancelPreviousPerformRequestsWithTarget(app_delegate)
+        app.setDelegate(None)
         h.menu_target = None
         // The elements hold the host: let them go with the window.
         h.access_elements.clear()
         h.access.clear()
         colors.removeObserver(delegate.as_NSObject())
         workspace.removeObserver(delegate.as_NSObject())
+        // The host holds the window and the view, and they hold it: the window is closed
+        // (it is still open when the application was asked to quit) and told to forget its
+        // delegate, and the host lets go of them, so that all of it is freed.
+        window.setDelegate(None)
+        if window.isVisible() {
+            window.orderOut(None)
+        }
+        _ = window.makeFirstResponder(None)
+        window.setContentView(apple.NSView.alloc().initWithFrame(apple.rect(0, 0, 0, 0)))
+        h.window = None
+        h.view = None
+        h.glass = None
+        h.surface = None
+        // The block the sheets called, unless a sheet is still showing, which AppKit would call.
+        if h.answer != null && h.sheet == None {
+            free(h.answer.descriptor)
+            free(h.answer)
+            h.answer = null
+        }
     }
     return
 }

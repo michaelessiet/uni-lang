@@ -175,7 +175,7 @@ struct Unit {
 }
 
 fn dev_options() -> codegen::Options {
-    codegen::Options { release: false, test: false, lines: false, dev: true }
+    codegen::Options { release: false, test: false, lines: false, dev: true, android_app: false }
 }
 
 fn gen_unit(l: &Loaded) -> Option<Unit> {

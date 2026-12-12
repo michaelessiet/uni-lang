@@ -27,6 +27,7 @@ python3 bench/run.py           # finds compiler/target/release/uni and applies t
 | `uni build FILE.uni [--release] [--cpu native] [-o PATH]` | Build an executable (`-o` makes its folder if needed) |
 | `uni build FILE.uni --emit-c [-o PATH]` | Write the generated C instead (`-o -` for standard output) |
 | `uni build DIR --app [-o NAME.app]` | A macOS application bundle, from the `[app]` table of `uni.toml` ([guide](../docs/guide/building.md#macos-apps)) |
+| `uni build DIR --app --target android [-o NAME.apk]` | An Android APK, from the `[app]` and `[app.android]` tables, signed with the debug key or a keystore ([guide](../docs/guide/building.md#android-apps)) |
 | `uni build DIR --app [--sign ID] [--dmg] [--notarize]` | The bundle signed with a Developer ID, in a disk image, notarized ([guide](../docs/guide/building.md#signing-disk-images-and-notarizing)) |
 | `uni check [PATHS] [--json]` | Report errors without building (SPEC.md section 18) |
 | `uni check [PATHS] --target SYSTEM`, `--all-targets` | Check for another system, or for all five, with their `@target` declarations and files named for them, as `notify.macos.uni` (SPEC.md section 12.2) |

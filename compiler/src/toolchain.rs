@@ -175,7 +175,7 @@ pub fn parse_target(triple: &str) -> Result<Target, String> {
 }
 
 /// The Android version of an API level, for messages.
-fn android_version(api: u32) -> &'static str {
+pub fn android_version(api: u32) -> &'static str {
     match api {
         29 => "10",
         30 => "11",

@@ -22,7 +22,7 @@ macOS, iOS and Android, and replaces its non-goal of Windows and desktop Linux.
 | Linux x86_64, aarch64, riscv64 | Built and run in CI (`docs/guide/building.md`) |
 | macOS x86_64, aarch64 | Built and run in CI; `ui` windows with AppKit and Metal; `uni build --app` makes a `.app` (#30) |
 | Windows | Refused by `toolchain::parse_target`: the runtime has no Windows code |
-| Android aarch64, x86_64 | Command-line programs built with the NDK (`--target android`, Android 10 and later); static builds run on Linux in CI, aarch64 under qemu. No apps yet |
+| Android aarch64, x86_64 | Command-line programs built with the NDK (`--target android`, Android 10 and later); static builds run on Linux in CI, aarch64 under qemu. APKs with `uni build --app --target android`, run on an Android 10 emulator in CI; no window yet |
 | iOS | Refused by `toolchain::parse_target` |
 | `ui` | macOS, and a headless Linux renderer (Vulkan on lavapipe) for tests. The macOS layer is `ui/host.macos.uni`, taken only when building for macOS; every other system takes `ui/host.uni`, which paints headless |
 | Native code | `[native.target.OS]` in `uni.toml` for `linux`, `macos`, `android`, `ios` |
@@ -154,7 +154,7 @@ same targets.
 | Platform | Work |
 |---|---|
 | Linux, macOS | None: the runtime is written for them |
-| Android | Small, as expected (done for command-line programs): the runtime compiled for bionic unchanged except for starting processes, which forks and execs itself, since Android's `posix_spawn` reports a missing program as exit status 127. Android lets programs load its zlib but not its OpenSSL or SQLite, so apps will bring their own. An app's output goes to `logcat` |
+| Android | Small, as expected (done for command-line programs): the runtime compiled for bionic unchanged except for starting processes, which forks and execs itself, since Android's `posix_spawn` reports a missing program as exit status 127. Android lets programs load its zlib but not its OpenSSL or SQLite, so apps will bring their own. An app's output goes to `logcat` (done) |
 | iOS | No processes and no libraries loaded at run time: OpenSSL, zlib and SQLite are linked (zlib and SQLite from the SDK) |
 | Windows | Large: threads, an event loop on IOCP in place of epoll and kqueue, `CreateProcessW` with job objects in place of process groups, UTF-16 file APIs and `\` paths, console control events in place of signals, `LoadLibraryW`, ConPTY for terminals |
 
@@ -187,7 +187,7 @@ section 9). The packager makes what each platform needs from it:
 |---|---|
 | macOS | `AppIcon.icns` with its sizes, 16 to 1024 (done) |
 | iOS | An asset catalogue compiled with `actool`, from the one 1024 image; the image must be opaque, which is checked |
-| Android | Launcher PNGs at the five densities (48 to 192 pixels), and an adaptive icon from `icon_foreground` and `icon_background` when they are given (layers of 108 dp, 108 to 432 pixels) |
+| Android | Launcher PNGs at the five densities (48 to 192 pixels), and an adaptive icon from `icon_foreground` and `icon_background` when they are given (layers of 108 dp, 108 to 432 pixels) (done) |
 | Windows | A `.ico` holding PNGs of 16 to 256 pixels, compiled into the `.exe` as a resource with its manifest |
 | Linux | PNGs of 16 to 512 pixels for the icon theme, named in the `.desktop` file; the AppImage's `.DirIcon` |
 
@@ -225,7 +225,7 @@ The path is checked when compiling (E0510), and editors complete it.
 | `uni run`, `uni test`, `uni dev` | The project's folder, so a change shows at once; `uni dev` starts the program again |
 | `uni build`, and the macOS app | The executable: a build puts every asset into it, so the program is one file (done) |
 | iOS app | The bundle (later) |
-| Android | The APK's `assets/`, through `AAssetManager` (later) |
+| Android | The APK's `assets/`, through `AAssetManager` (done) |
 | Windows, Linux | The executable, as now; `resources/` beside it if one file grows too large (later) |
 
 The draft's `[assets]` table, with its `folders` and `embed` lists, is not needed for this: one
@@ -270,8 +270,9 @@ looks the same everywhere and in the golden tests.
    adding a platform touches no program.
 3. **Android**: its renderer is the headless one, so it is the cheapest second platform.
    Command-line programs with the NDK first (done); then `uni build --app` for an APK, with its
-   manifest, icons at the five densities, signing and assets inside it; then the `ui` host, a
-   window and touch drawn with Vulkan.
+   manifest, icons at the five densities, signing and assets inside it (done: the program is a
+   library for Android's NativeActivity, so the APK has no Java, and the SDK's aapt2, zipalign
+   and apksigner put it together); then the `ui` host, a window and touch drawn with Vulkan.
 4. **iOS**: the Metal and CoreText code of macOS, with UIKit.
 5. **Linux desktop**: Wayland, then X11.
 6. **Windows**: the runtime port, command-line programs first, then COM and the `ui` layer.
