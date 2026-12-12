@@ -2670,7 +2670,10 @@ copying, printing or comparing a very long chain of boxes, stop the program in
 every build with "stack overflow: calls are nested too deeply" and exit status
 101, on the main thread and on the threads that run `spawn`. Dropping a chain
 whose values each hold one box or `shared` handle to the next (a linked list)
-uses no stack in proportion to its length. <!--§15/stack-overflow-->
+uses no stack in proportion to its length. Any other SIGSEGV or SIGBUS, from a
+fault elsewhere in memory or sent by `kill` or `raise`, ends the program by its
+signal (status 139 for SIGSEGV under a shell or `uni run`), or goes to a handler
+installed before the program began, as in a C program. <!--§15/stack-overflow-->
 
 Division and remainder by zero stop with "division by zero: 7 / 0" (or `7 % 0`),
 and `!` on `None` with "unwrapped `None` with `!`", in every build, because

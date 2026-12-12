@@ -271,10 +271,11 @@ static UNI_NORETURN void uni_oom(void) {
  * chain of boxes) run into the guard page below a thread's stack. Without a handler that is a
  * bare SIGSEGV, which `uni run` could only report as a signal; with one, the program panics
  * as it does for any other bug. The handler runs on a stack of its own (`sigaltstack`), set up
- * for the main thread in `uni_init` and for each worker thread as it starts; a fault that is not
- * next to the stack pointer is not an overflow and goes to the handler that was there before
- * (the system's, which ends the program with the signal). Sanitizers report overflows
- * themselves, so their builds keep their own handlers. */
+ * for the main thread in `uni_init` and for each worker thread as it starts. A fault that is not
+ * next to the stack pointer, or a SIGSEGV or SIGBUS sent by `kill` or `raise`, is not an
+ * overflow: it ends the program by its signal, or goes to a handler installed before `uni_init`,
+ * as it would without this one. Sanitizers report overflows themselves, so their builds keep
+ * their own handlers. */
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define UNI_NO_STACK_HANDLER 1
 #elif defined(__has_feature)
@@ -287,47 +288,6 @@ UNI_GLOBAL struct sigaction uni_segv_old;
 UNI_GLOBAL struct sigaction uni_bus_old;
 /* The handler's stack on this thread, kept where leak checkers see it. */
 UNI_GLOBAL _Thread_local void *uni_altstack;
-
-/* TEMPORARY, for finding why macOS does not end the program in run_killed_by_signal: with
-   UNI_FAULT_DEBUG=1 the handler says what it found and what it does. Only async-signal-safe
-   calls. Values that differ from run to run (addresses) are not printed. */
-#ifdef __APPLE__
-#include <dlfcn.h>
-#endif
-UNI_GLOBAL bool uni_fault_debug;
-static void uni_stack_fault(int sig, siginfo_t *info, void *ctx);
-#define uni_stack_fault_ptr uni_stack_fault
-static void uni_fault_say(const char *s) {
-    ssize_t w = write(2, s, strlen(s));
-    (void)w;
-}
-static void uni_fault_num(long v) {
-    char b[24];
-    int i = sizeof b;
-    bool neg = v < 0;
-    unsigned long u = neg ? 0UL - (unsigned long)v : (unsigned long)v;
-    do {
-        b[--i] = (char)('0' + u % 10);
-        u /= 10;
-    } while (u);
-    if (neg) b[--i] = '-';
-    ssize_t w = write(2, b + i, sizeof b - i);
-    (void)w;
-}
-static void uni_fault_disposition(const struct sigaction *a) {
-    uni_fault_say(" siginfo=");
-    uni_fault_num((a->sa_flags & SA_SIGINFO) != 0);
-    uni_fault_say(" handler=");
-    if (a->sa_flags & SA_SIGINFO) uni_fault_say(a->sa_sigaction == uni_stack_fault_ptr ? "ours" : "other");
-    else uni_fault_say(a->sa_handler == SIG_DFL ? "dfl" : a->sa_handler == SIG_IGN ? "ign" : "other");
-}
-static void uni_fault_blocked(int sig) {
-    sigset_t cur;
-    sigemptyset(&cur);
-    pthread_sigmask(SIG_BLOCK, NULL, &cur);
-    uni_fault_say(" blocked=");
-    uni_fault_num(sigismember(&cur, sig));
-}
 
 /* The stack pointer where the fault happened; 0 where it cannot be read. */
 static uintptr_t uni_fault_sp(void *ctx) {
@@ -357,27 +317,6 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
     /* Sent by `kill` or `raise` rather than by a fault: Linux numbers those 0 or below, but macOS
        gives `SI_USER` and `SI_QUEUE` positive numbers. */
     bool sent = info->si_code <= 0 || info->si_code == SI_USER || info->si_code == SI_QUEUE;
-    if (uni_fault_debug) {
-        uni_fault_say("fault-debug: handler sig=");
-        uni_fault_num(sig);
-        uni_fault_say(" code=");
-        uni_fault_num(info->si_code);
-        uni_fault_say(" sent=");
-        uni_fault_num(sent);
-        uni_fault_say(" main=");
-        uni_fault_num(uni_is_main);
-        uni_fault_blocked(sig);
-        uni_fault_say("\n");
-#ifdef __APPLE__
-        uni_fault_say("fault-debug: apple pid_is_self=");
-        uni_fault_num(info->si_pid == getpid());
-        uni_fault_say(" pid_is_zero=");
-        uni_fault_num(info->si_pid == 0);
-        uni_fault_say(" addr_is_zero=");
-        uni_fault_num(info->si_addr == NULL);
-        uni_fault_say("\n");
-#endif
-    }
     /* An overflow faults just below the stack pointer (a frame being pushed, or a probe of a
        large one) or above it, inside a large frame that went past the end: memory there is the
        thread's own stack, which only faults where it ends. Any other address is some other
@@ -396,17 +335,8 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
         _exit(101);
     }
     const struct sigaction *old = sig == SIGSEGV ? &uni_segv_old : &uni_bus_old;
-    if (uni_fault_debug) {
-        struct sigaction now;
-        sigaction(sig, NULL, &now);
-        uni_fault_say("fault-debug: now");
-        uni_fault_disposition(&now);
-        uni_fault_say("; old");
-        uni_fault_disposition(old);
-        uni_fault_say("\n");
-    }
     sigaction(sig, old, NULL);
-    if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_DFL) {
+    if (old->sa_handler == SIG_DFL) {
         /* Nothing else handles it: the program ends by the signal here and now, whether it was a
            fault or sent by `kill` or `raise`, which macOS gives a fault's code (SEGV_ACCERR) so
            that the two cannot be told apart there. It is unblocked first, as a signal sent while
@@ -415,20 +345,41 @@ static void uni_stack_fault(int sig, siginfo_t *info, void *ctx) {
         sigemptyset(&set);
         sigaddset(&set, sig);
         pthread_sigmask(SIG_UNBLOCK, &set, NULL);
-        if (uni_fault_debug) uni_fault_say("fault-debug: raising again\n");
         raise(sig);
-        if (uni_fault_debug) uni_fault_say("fault-debug: raise returned\n");
         _exit(128 + sig);
     }
-    if (!(old->sa_flags & SA_SIGINFO) && old->sa_handler == SIG_IGN) return;
-    /* Another handler, installed before `uni_init` (on macOS one always is): it is called as
-       the system would have called it, since a signal sent by `kill` or `raise` cannot be told
-       from a fault there, and a sent one does not happen again when this handler returns. A
-       fault it returns from happens again, and goes to it, as it would without this handler. */
-    if (uni_fault_debug) uni_fault_say("fault-debug: calling the earlier handler\n");
+    if (old->sa_handler == SIG_IGN) return;
+    /* A handler installed before `uni_init` (by a library's constructor, say) is called as the
+       system would have called it: with its own mask, and after going back to the default if it
+       asked for that. A signal sent by `kill` or `raise` cannot be told from a fault on macOS,
+       and a sent one does not happen again when this handler returns; a fault the earlier
+       handler returns from happens again, and goes to it, as it would without this handler. */
+    pthread_sigmask(SIG_BLOCK, &old->sa_mask, NULL);
+    if (old->sa_flags & SA_NODEFER) {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, sig);
+        pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    }
+    if (old->sa_flags & SA_RESETHAND) {
+        struct sigaction dfl;
+        memset(&dfl, 0, sizeof dfl);
+        dfl.sa_handler = SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        sigaction(sig, &dfl, NULL);
+    }
     if (old->sa_flags & SA_SIGINFO) old->sa_sigaction(sig, info, ctx);
     else old->sa_handler(sig);
-    if (uni_fault_debug) uni_fault_say("fault-debug: the earlier handler returned\n");
+}
+
+/* What was there before, with a default or ignored disposition told by its handler alone.
+   macOS keeps `SA_SIGINFO` in the flags it reports for a signal whose handler a parent had
+   installed with it, after `exec` has put the default back: under `uni run` or `cargo test`,
+   whose Rust runtime handles SIGSEGV and SIGBUS, the old disposition reads as `SA_SIGINFO` with
+   a null handler, which the handler above would call. Its flags are cleared, so that it is
+   taken, and put back, as the plain default it is. */
+static void uni_fault_old(struct sigaction *old) {
+    if (old->sa_handler == SIG_DFL || old->sa_handler == SIG_IGN) old->sa_flags = 0;
 }
 
 /* A stack for the handler on this thread; the first call also installs the handler. */
@@ -451,30 +402,8 @@ static void uni_stack_guard(void) {
         sigemptyset(&sa.sa_mask);
         sigaction(SIGSEGV, &sa, &uni_segv_old);
         sigaction(SIGBUS, &sa, &uni_bus_old);
-        uni_fault_debug = getenv("UNI_FAULT_DEBUG") != NULL;
-        if (uni_fault_debug) {
-            /* A hang in an earlier handler ends by SIGALRM, so that the test shows what it got. */
-            alarm(20);
-            struct sigaction now;
-            sigaction(SIGSEGV, NULL, &now);
-            uni_fault_say("fault-debug: installed, before");
-            uni_fault_disposition(&uni_segv_old);
-            uni_fault_say("; now");
-            uni_fault_disposition(&now);
-            uni_fault_blocked(SIGSEGV);
-            uni_fault_say("\n");
-#ifdef __APPLE__
-            Dl_info di;
-            void *h = (uni_segv_old.sa_flags & SA_SIGINFO) ? (void *)uni_segv_old.sa_sigaction : (void *)uni_segv_old.sa_handler;
-            if (h != (void *)SIG_DFL && h != (void *)SIG_IGN && dladdr(h, &di)) {
-                uni_fault_say("fault-debug: earlier handler in ");
-                uni_fault_say(di.dli_fname ? di.dli_fname : "?");
-                uni_fault_say(" as ");
-                uni_fault_say(di.dli_sname ? di.dli_sname : "?");
-                uni_fault_say("\n");
-            }
-#endif
-        }
+        uni_fault_old(&uni_segv_old);
+        uni_fault_old(&uni_bus_old);
     }
 #endif
 }
