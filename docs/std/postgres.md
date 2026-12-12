@@ -62,7 +62,7 @@ Parts of a URL may be `%`-escaped, and an IPv6 address is written in brackets,
 database to the user's name. Besides `host`, `port`, `user`, `password`, `dbname`,
 `sslmode`, `sslrootcert`, `application_name` and `connect_timeout` (in seconds, as in libpq),
 the options may be `connect_timeout_ms`, `timeout_ms`, `query_timeout_ms`, `max_connections`,
-`acquire_timeout_ms`, `idle_timeout_ms` and `max_lifetime_ms`. Any other name is a run-time
+`acquire_timeout_ms`, `idle_timeout_ms`, `max_lifetime_ms` and `password_without_tls`. Any other name is a run-time
 setting sent to the server when connecting, as `search_path=app`, `TimeZone=UTC` or
 `statement_timeout=5000`; the server refuses names it does not know. Other options only libpq
 uses for files (`sslcert`, `passfile`, ...) are an error. Only TCP is supported, not Unix
@@ -80,6 +80,7 @@ is given beside it:
 | `password` | `""` | |
 | `database` | `""` | Empty for the one named like the user |
 | `tls` | `net.TlsMode.Prefer` | `sslmode`; see TLS below |
+| `password_without_tls` | `false` | `password_without_tls=true`: whether the password may go in clear text or as MD5 on a connection without TLS; see Signing in |
 | `ca_file` | `""` | `sslrootcert`: a PEM file of the certificates to trust for `VerifyCa` and `VerifyFull`, instead of the system's |
 | `app_name` | `""` | `application_name`: shown in `pg_stat_activity` |
 | `connect_timeout_ms` | `10000` | How long connecting and signing in may take; 0 for no limit |
@@ -97,11 +98,26 @@ there and not at the first query.
 ## Signing in
 
 Each way PostgreSQL asks for: SCRAM-SHA-256 (the default since PostgreSQL 14), MD5, a
-password in clear (use it only over TLS), and no password (`trust`). SCRAM is done without
-channel binding. Its password goes through SASLprep as far as it can without Unicode tables:
-other kinds of space become a plain space and characters that mean nothing are dropped, but
-there is no Unicode normalization, so a password that normalization would change, such as one
-with a decomposed accent, may be refused. Kerberos, GSSAPI and SSPI are not supported.
+password in clear, and no password (`trust`). SCRAM is done without channel binding. Its
+password goes through SASLprep as far as it can without Unicode tables: other kinds of space
+become a plain space and characters that mean nothing are dropped, but there is no Unicode
+normalization, so a password that normalization would change, such as one with a decomposed
+accent, may be refused. Kerberos, GSSAPI and SSPI are not supported.
+
+A password in clear, or as MD5 (which can be replayed to the server and guessed at offline),
+is sent only over TLS. On a connection without it, because `sslmode` is `disable` or because
+the server did not offer TLS to `prefer`, a server that asks for one is refused: anyone on the
+way could be pretending to be the server just to be sent the password. Set
+`password_without_tls=true` (`Config.password_without_tls`) to send it anyway, on a network
+you trust. SCRAM is always allowed, since it never sends the password, and the server must
+prove that it knows the password too before the client takes the login as done. (Earlier
+versions sent any password without TLS, as libpq does, and took a SCRAM login the server ended
+without its proof; see decision 0029.)
+
+SCRAM's salted password (PBKDF2, thousands of rounds of SHA-256, a few hundred milliseconds)
+is worked out on a thread of its own in the async functions, so other tasks go on meanwhile,
+and a pool keeps it for the salt and iteration count the server gives: only the pool's first
+connection pays for it.
 
 ## TLS
 
@@ -135,7 +151,8 @@ is noticed within about two minutes even with no time limit set.
 - **Each read or write** may wait `timeout_ms` (no limit). It is the bluntest limit: a long
   query that sends nothing for that long fails, and its connection is closed.
 - **Waiting for a connection** when all `max_connections` are in use may take
-  `acquire_timeout_ms` (30 s).
+  `acquire_timeout_ms` (30 s). Connections that come free go to the tasks and threads waiting
+  in the order they asked.
 - **Kept connections** are closed rather than used once they have waited `idle_timeout_ms`
   (10 min) or lived `max_lifetime_ms` (1 h), so a pool follows a server that was restarted or
   failed over. A connection is given back only in a clean state: one left inside a
@@ -194,7 +211,7 @@ inside a transaction by a plain `db.exec("begin")` is closed, not kept for other
 | | |
 |---|---|
 | `l.receive(): Task<Result<Notification?>>` | The next notification, waiting for it; `None` once the listener is closed |
-| `l.listen(channel)`, `l.unlisten(channel)` | Listens on another channel too, or stops |
+| `l.listen(channel)`, `l.unlisten(channel)` | Listens on another channel too, or stops; also while another task or thread waits in `receive`, which gives way for it |
 | `l.close()` | Closes its connection now, for every copy; it takes `l`. A listener that is dropped is closed with its last copy |
 | `l.receive_blocking()`, `listen_blocking`, `unlisten_blocking` | On this thread |
 | `Notification { channel, payload, pid }` | What `NOTIFY` sent, and the server process that sent it |
@@ -208,7 +225,7 @@ Columns come back in PostgreSQL's text form and are read by their type:
 | `boolean` | `Bool` |
 | `smallint`, `integer`, `bigint`, `oid` | `Int` |
 | `real`, `double precision` | `Real`; `NaN` and `Infinity` too |
-| `numeric` | `Text`, exact: `"12.50"`; `row.real` and `row.int` read it as a number |
+| `numeric` | `Text`, exact: `"12.50"`; `row.real` reads it as a number, `row.int` takes its whole part (the nearest `i64` beyond that range) |
 | `text`, `varchar`, `char`, `name` | `Text` (`char(n)` keeps its padding) |
 | `bytea` | `Blob` |
 | `date`, `timestamp`, `timestamptz`, `time`, `interval` | `Text` in ISO form, as `2024-03-09 13:05:00.25+00`; `row.datetime(name)` reads the first three as a `date.DateTime` (to the millisecond) |
@@ -257,15 +274,20 @@ server (`RAISE NOTICE`) are not errors and are dropped.
 ## Notes
 
 - A statement sent on a kept connection that the server had closed (after a restart, say) is
-  sent again on a new connection, once, when nothing at all came back.
+  sent again on a new connection, once: when nothing at all came back before the connection
+  ended, or when the first thing that came was the server ending the session (a FATAL error
+  of SQLSTATE class 57P, as on a shutdown or `pg_terminate_backend`). A statement whose read
+  ran past `timeout_ms` is never sent again, since the server may still be running it. A kept
+  connection that waited in the pool for more than ten seconds is checked with an empty
+  exchange before it is used, and replaced when it does not answer.
 - `COPY ... FROM STDIN` is refused, and `COPY ... TO STDOUT` gives no rows; use `insert` and
   `select`.
 - Prepared statements are not kept: each statement is parsed by the server each time.
 - A task cancelled during a statement leaves its connection in an unknown state, so the pool
   closes that connection. A transaction whose task is cancelled is rolled back that way: the
   server ends it when its connection closes, and the pool goes on with the others. A task
-  cancelled while it waits for a connection, or while one is being opened, gives its place
-  in the pool back.
+  cancelled while it waits for a connection, while one is being opened, or just as one came
+  free for it, gives its place in the pool back.
 
 ## Old names
 

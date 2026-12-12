@@ -40,20 +40,43 @@ pub struct Probed {
     pub fn_params: HashMap<String, Vec<Option<String>>>,
 }
 
-/// The compiler used to read headers: `$UNI_CC` if it is clang, otherwise `clang`.
-fn clang() -> String {
+/// The compiler of a build for another machine (`toolchain::resolve`), when there is one:
+/// its program and the arguments before every other, and the target triple.
+static CROSS: std::sync::Mutex<Option<(String, Vec<String>, String)>> = std::sync::Mutex::new(None);
+
+/// Headers are read for the machine a build is for: `cc` is the build's C compiler, chosen for
+/// `--target`, with its arguments, or `None` for this machine.
+pub fn set_target(cc: Option<&crate::toolchain::Cc>) {
+    *CROSS.lock().unwrap() = cc.and_then(|c| Some((c.program.clone(), c.args.clone(), c.target.clone()?)));
+}
+
+/// The compiler used to read headers, with the arguments before every other. For this machine
+/// it is `$UNI_CC` if that is clang, otherwise `clang`. For another it is the build's own
+/// compiler when that is clang (the Android NDK's, or clang with `UNI_SYSROOT`) or `zig cc`,
+/// which is clang, so that the headers are those of the target, with its types; otherwise, as
+/// for a cross gcc, `clang --target=TRIPLE`, which finds the same GCC installation's headers.
+fn clang() -> (String, Vec<String>) {
+    if let Some((program, args, triple)) = CROSS.lock().unwrap().clone() {
+        let name = Path::new(&program).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if name.contains("clang") || (name == "zig" && args.first().is_some_and(|a| a == "cc")) {
+            return (program, args);
+        }
+        return ("clang".into(), vec![format!("--target={}", triple)]);
+    }
     if let Ok(cc) = std::env::var("UNI_CC") {
         if cc.contains("clang") {
-            return cc;
+            return (cc, vec![]);
         }
     }
-    "clang".to_string()
+    ("clang".to_string(), vec![])
 }
 
 /// Clang, set to read C as the headers are read for a program: from `include_dir` and the
-/// directories `$UNI_CFLAGS` names.
+/// directories `$UNI_CFLAGS` names, for the machine the program is built for.
 pub fn clang_command(include_dir: &Path) -> Command {
-    let mut cmd = Command::new(clang());
+    let (program, args) = clang();
+    let mut cmd = Command::new(program);
+    cmd.args(args);
     // Blocks are on, as Apple's clang has them, so that a header declaring one (`int (^)(int)`)
     // still parses on other systems; only what uses one is out of reach.
     cmd.args(["-x", "c", "-std=gnu11", "-w", "-fblocks"]);

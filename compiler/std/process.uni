@@ -10,6 +10,10 @@
 //! stopped together with every program it started: `child.terminate` asks the whole group to
 //! stop (`SIGTERM`) and kills what is left after a grace period (`SIGKILL`).
 //!
+//! A command run to the end (`output`, `status`) that is given up on, because its task was
+//! cancelled (by a `select` that took another arm) or its `timeout_ms` ran out, is killed
+//! (`SIGKILL`, to its whole group if it leads one) and waited for: nothing of it is left running.
+//!
 //! ```uni,no_run
 //! const text = process.output_blocking("echo", ["hello"])?
 //! assert text == "hello\n"
@@ -82,11 +86,13 @@ pub enum Stdio {
 }
 
 /// How each stream of a child is connected, as `sys.proc_spawn` takes it: -1 inherit, -2 a
-/// pipe, -3 /dev/null, or a descriptor to give the child. -4 is the default of each way to run.
+/// pipe, -3 /dev/null, or a descriptor to give the child. -4 is the default of each way to run,
+/// and -5 the pipe a command holds from `stdin_from`.
 const INHERIT = -1
 const PIPED = -2
 const NULL = -3
 const UNSET = -4
+const FROM_PIPE = -5
 
 /// How long `terminate` waits, after `SIGKILL`, for the members of a group to be gone: they end
 /// at once, but the system takes a moment to remove them.
@@ -116,6 +122,10 @@ pub struct Command {
     err_mode: i64 = -4
     /// 0: this program's process group; 1: a new group; 2: a new session.
     group: i64 = 0
+    /// The pipe from `stdin_from`, held until the command starts; closed if it never does.
+    in_pipe: Pipe = Pipe { end: Mutex.new(PipeFd {}) }
+    /// How long `output` and `status` may take, in milliseconds; 0 for no limit.
+    limit_ms: i64 = 0
 
     /// One more argument.
     pub fn arg(own self, a: str): Command {
@@ -198,11 +208,22 @@ pub struct Command {
     }
 
     /// Standard input read from a pipe of another child, such as its `stdout`, so that one
-    /// program feeds the next. The pipe moves to the new program and is closed here; a pipe
-    /// that is not open gives empty input.
+    /// program feeds the next. The pipe moves to the command, and to its program when it starts,
+    /// and is left closed here; a pipe that is not open gives empty input. The command holds the
+    /// pipe until then, and closes it if it is dropped without starting. It can start once.
     pub fn stdin_from(own self, mut pipe: Pipe): Command {
         const fd = pipe.take_fd()
-        self.in_mode = if fd >= 0 { fd } else { NULL }
+        self.in_pipe = Pipe { end: Mutex.new(PipeFd { fd: fd }) }
+        self.in_mode = if fd >= 0 { FROM_PIPE } else { NULL }
+        return self
+    }
+
+    /// A time limit for `output` and `status` (and their `_blocking` versions), in
+    /// milliseconds; 0, the default, for none. A program still running when it runs out is
+    /// killed (`SIGKILL`, to its whole group if it leads one) and waited for, and the call
+    /// fails with an error that `is_timeout` recognizes.
+    pub fn timeout_ms(own self, ms: i64): Command {
+        self.limit_ms = if ms > 0 { ms } else { 0 }
         return self
     }
 
@@ -218,7 +239,20 @@ pub struct Command {
     /// Runs the program to the end, with its standard output and error collected and its input
     /// written. Standard input is empty unless given.
     pub async fn output(self): Result<Output> {
+        if self.limit_ms == 0 {
+            return await self.run_output()
+        }
+        select {
+            const r = await self.run_output() => return r
+            await time.sleep(self.limit_ms) => {}
+        }
+        return error(self.timed_out())
+    }
+
+    async fn run_output(self): Result<Output> {
         const child = self.start(NULL, PIPED, PIPED, false)?
+        // Given up on (cancelled), or ended by an error, it is not left running.
+        defer child.abandon()
         const feeding = feed(child.stdin, self.input)
         const err_task = child.stderr.read_all()
         const out = await child.stdout.read_all()
@@ -233,18 +267,32 @@ pub struct Command {
     /// `output` for code that is not async.
     @blocking
     pub fn output_blocking(self): Result<Output> {
+        const until = self.deadline()
         const child = self.start(NULL, PIPED, PIPED, false)?
-        const h = sys.proc_collect(child.stdin.take_fd(), self.input, child.stdout.take_fd(), child.stderr.take_fd())?
+        defer child.abandon()
+        const h = self.in_time(sys.proc_collect(child.stdin.take_fd(), self.input, child.stdout.take_fd(), child.stderr.take_fd(), self.left(until)))?
         const out = sys.proc_take(h, 1)
         const err = sys.proc_take(h, 2)
-        const status = child.wait_blocking()?
+        const status = self.wait_until(child, until)?
         return Output { status: status, stdout: out, stderr: err }
     }
 
     /// Runs the program to the end with this program's standard input, output and error, or the
     /// input given, and tells how it ended.
     pub async fn status(self): Result<Status> {
+        if self.limit_ms == 0 {
+            return await self.run_status()
+        }
+        select {
+            const r = await self.run_status() => return r
+            await time.sleep(self.limit_ms) => {}
+        }
+        return error(self.timed_out())
+    }
+
+    async fn run_status(self): Result<Status> {
         const child = self.start(INHERIT, INHERIT, INHERIT, true)?
+        defer child.abandon()
         await feed(child.stdin, self.input)
         return await child.wait()
     }
@@ -252,13 +300,67 @@ pub struct Command {
     /// `status` for code that is not async.
     @blocking
     pub fn status_blocking(self): Result<Status> {
+        const until = self.deadline()
         const child = self.start(INHERIT, INHERIT, INHERIT, true)?
+        defer child.abandon()
         if child.stdin.is_open() {
-            const h = sys.proc_collect(child.stdin.take_fd(), self.input, -1, -1)?
+            const h = self.in_time(sys.proc_collect(child.stdin.take_fd(), self.input, -1, -1, self.left(until)))?
             _ = sys.proc_take(h, 1)
             _ = sys.proc_take(h, 2)
         }
-        return child.wait_blocking()
+        return self.wait_until(child, until)
+    }
+
+    /// When the time limit runs out, by `time.now_ms`; 0 for none.
+    fn deadline(self): i64 {
+        return if self.limit_ms > 0 { time.now_ms() + self.limit_ms } else { 0 }
+    }
+
+    /// What is left until `until`, at least 1; 0 for no limit.
+    fn left(self, until: i64): i64 {
+        if until == 0 {
+            return 0
+        }
+        const ms = until - time.now_ms()
+        return if ms > 1 { ms } else { 1 }
+    }
+
+    /// The error of a call that ran out of time.
+    fn timed_out(self): String {
+        return "cannot run \"{self.program}\": timed out"
+    }
+
+    /// A result, with the command's own message when it ran out of time.
+    fn in_time<T>(self, own r: Result<T>): Result<T> {
+        if const e = r.err() {
+            if self.limit_ms > 0 && is_timeout(e) {
+                return error(self.timed_out())
+            }
+        }
+        return r
+    }
+
+    /// Waits for `child`, until `until` (0: without a limit).
+    @blocking
+    fn wait_until(self, child: Child, until: i64): Result<Status> {
+        if until == 0 {
+            return child.wait_blocking()
+        }
+        var pause = 1
+        while true {
+            if const s = child.try_wait()? {
+                return s
+            }
+            const left = until - time.now_ms()
+            if left <= 0 {
+                break
+            }
+            time.sleep_blocking(if pause < left { pause } else { left })
+            if pause < 50 {
+                pause *= 2
+            }
+        }
+        return error(self.timed_out())
     }
 
     /// Starts the program, with the given way for each stream that was not set. Output that
@@ -267,6 +369,11 @@ pub struct Command {
         var i = if self.in_mode == UNSET { stdin } else { self.in_mode }
         if self.has_input {
             i = PIPED
+        } else if i == FROM_PIPE {
+            i = self.in_pipe.take_fd()
+            if i < 0 {
+                return error("cannot run \"{self.program}\": its input, the pipe given to `stdin_from`, went to the program when the command first ran")
+            }
         }
         var o = if self.out_mode == UNSET { stdout } else { self.out_mode }
         var e = if self.err_mode == UNSET { stderr } else { self.err_mode }
@@ -277,7 +384,14 @@ pub struct Command {
             e = NULL
         }
         const ids = sys.proc_spawn(self.program, self.args, self.dir, self.env_changes, self.env_cleared, i, o, e, self.group)?
-        return Child { pid: ids[0], stdin: pipe(ids[1], 0), stdout: pipe(ids[2], 1), stderr: pipe(ids[3], 2), leader: self.group != 0 }
+        return Child {
+            pid: ids[0],
+            stdin: pipe(ids[1], 0),
+            stdout: pipe(ids[2], 1),
+            stderr: pipe(ids[3], 2),
+            leader: self.group != 0,
+            record: Mutex.new(Record { pid: ids[0] }),
+        }
     }
 }
 
@@ -360,6 +474,8 @@ pub struct Child {
     pub stderr: Pipe
     /// Whether it leads a process group of its own.
     leader: bool = false
+    /// How it ended, kept by the runtime for its copies once waited for; forgotten with the last.
+    record: Mutex<Record> = Mutex.new(Record {})
 
     /// Whether the program leads a process group of its own (`new_process_group`,
     /// `new_session`), whose number is its `pid`.
@@ -482,6 +598,11 @@ pub struct Child {
         return status
     }
 
+    /// Kills and waits for the program unless it was waited for: one that nobody will wait for.
+    fn abandon(self) {
+        sys.proc_abandon(self.pid, self.leader)
+    }
+
     /// The signal to the group the program leads, or to the program alone.
     fn stop_signal(self, number: i64): Result<void> {
         if self.leader {
@@ -512,11 +633,22 @@ pub struct Child {
     /// `output` for code that is not async.
     @blocking
     pub fn output_blocking(self): Result<Output> {
-        const h = sys.proc_collect(self.stdin.take_fd(), List<u8>.new(), self.stdout.take_fd(), self.stderr.take_fd())?
+        const h = sys.proc_collect(self.stdin.take_fd(), List<u8>.new(), self.stdout.take_fd(), self.stderr.take_fd(), 0)?
         const out = sys.proc_take(h, 1)
         const err = sys.proc_take(h, 2)
         const status = self.wait_blocking()?
         return Output { status: status, stdout: out, stderr: err }
+    }
+}
+
+/// How a child ended, which the runtime keeps once it has been waited for so that waiting again
+/// gives the same answer and no signal reaches a process given its number since. Shared by the
+/// copies of a `Child`, and forgotten when the last is dropped.
+struct Record {
+    pid: i64 = 0
+
+    fn drop(mut self) {
+        sys.proc_forget(self.pid)
     }
 }
 
@@ -656,11 +788,10 @@ pub struct Pipe {
         return self.end.lock().fd
     }
 
-    /// The descriptor, for a function that closes it; the pipe is then not open.
+    /// The descriptor, for a function that closes it; the pipe is then not open. Taken under
+    /// one lock, so that of two threads taking it at once only one gets it.
     fn take_fd(self): i64 {
-        const fd = self.end.lock().fd
-        self.end.lock().fd = -1
-        return fd
+        return take(mut self.end.lock())
     }
 
     fn check(self): Result<void> {
@@ -669,6 +800,12 @@ pub struct Pipe {
             return error("the child's standard {name} is not a pipe here; ask for one with `Stdio.Piped`")
         }
     }
+}
+
+fn take(mut end: PipeFd): i64 {
+    const fd = end.fd
+    end.fd = -1
+    return fd
 }
 
 fn pipe(fd: i64, which: i64): Pipe {

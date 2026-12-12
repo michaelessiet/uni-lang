@@ -45,7 +45,7 @@ fn crc_table() -> &'static [u32; 256] {
 }
 
 /// The CRC-32 of the parts, one after another, as PNG's chunks carry it.
-fn crc32(parts: &[&[u8]]) -> u32 {
+pub fn crc32(parts: &[&[u8]]) -> u32 {
     let t = crc_table();
     let mut c = 0xffff_ffffu32;
     for p in parts {

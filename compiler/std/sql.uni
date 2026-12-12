@@ -310,14 +310,53 @@ fn to_bool(v: Value): bool {
     }
 }
 
+/// A value as an integer, as SQLite's `CAST(v AS INTEGER)` gives it: a real or a decimal
+/// loses its fraction, and a number beyond `i64` gives the nearest `i64`.
 fn to_int(v: Value): i64 {
     return match v {
         Int(n) => n,
         Bool(b) => if b { 1 } else { 0 },
-        Real(x) => if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x as i64 } else { 0 },
-        Text(s) => i64.parse(s.trim()) ?? 0,
+        Real(x) => {
+            if x >= 9223372036854775807.0 {
+                9223372036854775807
+            } else if x <= -9223372036854775808.0 {
+                -9223372036854775807 - 1
+            } else if x == x {
+                x as i64
+            } else {
+                0
+            }
+        }
+        Text(s) => leading_int(s),
         _ => 0,
     }
+}
+
+/// The integer at the start of `s`, as SQLite reads text as an integer: spaces, a sign and
+/// digits, ignoring what follows (as the fraction of `12.5`), and the nearest `i64` when the
+/// digits go beyond it; 0 when there are no digits.
+fn leading_int(s: str): i64 {
+    const t = s.trim()
+    var i = 0
+    var negative = false
+    if i < t.len && (t[i] == '-' || t[i] == '+') {
+        negative = t[i] == '-'
+        i += 1
+    }
+    // Counted below zero, which reaches one further than above it.
+    var n = 0
+    while i < t.len && t[i] >= '0' && t[i] <= '9' {
+        const d = (t[i] - '0') as i64
+        if n < (-9223372036854775807 - 1 + d) / 10 {
+            return if negative { -9223372036854775807 - 1 } else { 9223372036854775807 }
+        }
+        n = n * 10 - d
+        i += 1
+    }
+    if negative {
+        return n
+    }
+    return if n == -9223372036854775807 - 1 { 9223372036854775807 } else { -n }
 }
 
 fn to_real(v: Value): f64 {
