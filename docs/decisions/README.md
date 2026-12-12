@@ -39,6 +39,7 @@ replaces.
 | [0030](0030-views-outlive-nothing.md) | A view never outlives what it points into (E0318), views stored in values and generics are tracked, and a place lent as `mut` inside a `shared mut` object is not viewed through another handle | 2026-12-11 |
 | [0031](0031-system-text-and-output.md) | Text the system gives is made valid with U+FFFD, text with a zero byte is refused, `fs.write_*` and `file.copy` replace a file through a rename, and standard output that cannot be written ends the program (quietly for a closed pipe, with status 1 otherwise) | 2026-12-10 |
 | [0032](0032-date-offsets-leap-seconds-android.md) | `date` keeps the seconds of offsets (`offset_extra_ms`), reads a second of 60 only as a leap second and as the moment after it, and reads Android's zone setting and one-file database | 2026-12-10 |
+| [0035](0035-a-panic-fails-its-request.md) | A panic in an HTTP server's handler fails that request with 500 and the server goes on; panics elsewhere still end the program | 2026-12-11 |
 
 ## Writing one
 

@@ -31,6 +31,10 @@ struct uni_task {
     void (*on_release)(uni_task *);/* runs when the last reference goes, before the task is freed */
     void (*on_take)(uni_task *);   /* channel receives: runs when the value is taken */
     int64_t detached_at;           /* detached tasks: index in `uni_detached` */
+    int64_t guard;                 /* the request it runs for (`uni_contain`), as the task that
+                                      started it did; 0 for none */
+    int64_t guard_at;              /* a request's own task: 1 + index in `uni_guards`, or 0 */
+    void (*fallback)(void *);      /* a request's own task: writes the result of a failed one */
     int state;                     /* async functions: where to resume */
     int refs;                      /* the handle and the scheduler */
     bool done, cancelled, result_taken, queued;
@@ -40,7 +44,13 @@ struct uni_task {
     bool running;                  /* async functions: its poll function is on the stack */
     bool awaited;                  /* an `await` of it went on after it finished */
     bool cancel_seen;              /* cancelled, and went on past an `await` that had finished */
+    bool panicked;                 /* stopped by a panic it contained: it has no result */
+    bool failed;                   /* a request's own task, cancelled because of such a panic */
 };
+
+/* The async function whose poll is running on this thread: the tasks it starts run for the
+ * same request (`uni_contain`). */
+UNI_GLOBAL _Thread_local uni_task *uni_polling;
 
 UNI_GLOBAL uni_task *uni_ready_head, *uni_ready_tail;
 UNI_GLOBAL uni_task **uni_timers;
@@ -158,6 +168,11 @@ static void uni_task_finish(uni_task *t) {
         t->result_taken = true;
         t->drop_result(t->result);
     }
+    /* A request that failed gives its awaiter the response for that instead. */
+    if (__builtin_expect(t->failed, 0)) {
+        if (t->fallback) t->fallback(t->result);
+        t->result_taken = false;
+    }
     uni_task *w = t->waiter;
     t->waiter = NULL;
     if (w) uni_ready(w);
@@ -171,13 +186,27 @@ static uni_task *uni_task_new(size_t size, int (*poll)(uni_task *)) {
     __atomic_add_fetch(&uni_tasks_live, 1, __ATOMIC_RELAXED);
     t->poll = poll;
     t->refs = 2;
+    if (uni_polling) t->guard = uni_polling->guard;
     if (poll) uni_ready(t);
     return t;
 }
 
 /* `await`: 1 if `t` has finished; otherwise `me` is woken when it does. */
+/* An `await` or `wait()` of a task that a contained panic stopped (`uni_contain`): there is no
+ * value to give, so the code waiting panics too. */
+static UNI_NORETURN void uni_await_panicked(void) {
+    fflush(stdout);
+    bool color = uni_color_err();
+    fputs(color ? "\x1b[1;31mpanic:\x1b[0m " : "panic: ", stderr);
+    fputs("a task this one waits for was stopped by a panic\n", stderr);
+    if (uni_test_active && uni_is_main) longjmp(uni_test_jmp, 1);
+    if (uni_panic_hook && uni_is_main) uni_panic_hook();
+    exit(101);
+}
+
 static int uni_task_await(uni_task *t, uni_task *me) {
     if (t->done) {
+        if (__builtin_expect(t->panicked, 0)) uni_await_panicked();
         t->awaited = true;
         return 1;
     }
@@ -188,7 +217,7 @@ static int uni_task_await(uni_task *t, uni_task *me) {
 /* A cancelled task at an `await`: whether it stops there. It goes on once, to take the value of
  * a task that had already finished, so that value is never lost; it stops at the next one. */
 static bool uni_task_stops(uni_task *t, uni_task *aw) {
-    if (aw->done && !t->cancel_seen) {
+    if (aw->done && !aw->panicked && !t->cancel_seen) {
         t->cancel_seen = true;
         return false;
     }
@@ -203,9 +232,12 @@ static void *uni_task_take(uni_task *t) {
 
 /* An async function's poll, from the loop or from a cancellation. */
 static void uni_task_step(uni_task *t) {
+    uni_task *outer = uni_polling;
+    uni_polling = t;
     t->running = true;
     int finished = t->poll(t);
     t->running = false;
+    uni_polling = outer;
     if (finished) uni_task_finish(t);
 }
 
@@ -219,8 +251,14 @@ static void uni_task_cancel(uni_task *t) {
     t->waiter = NULL;
     if (t->poll) {
         /* A task that is running, or about to, stops at its next `await` instead. */
-        if (t->running || t->queued) uni_ready(t);
-        else uni_task_step(t);
+        if (t->running || t->queued) {
+            uni_ready(t);
+        } else {
+            /* Freeing what it holds: a panic in a `drop` there is not contained. */
+            uni_no_contain++;
+            uni_task_step(t);
+            uni_no_contain--;
+        }
     } else if (t->on_cancel) {
         t->on_cancel(t);
     }
@@ -495,6 +533,7 @@ static void uni_task_wait(uni_task *t, int line, int col) {
         if (uni_is_loop) uni_trap(line, col, "`wait()` on an async task cannot run while async code is running: write `await` in an async function");
         if (!uni_is_main) uni_trap(line, col, "`wait()` on an async task works only on the main thread, where async tasks run");
         if (!t->done) uni_run_loop(t, false);
+        if (t->panicked) uni_await_panicked();
         return;
     }
     pthread_mutex_lock(&uni_mu);
@@ -896,6 +935,19 @@ static void uni_loop_init(void) {
     }
 }
 
+/* The innermost event loop running on this thread: where a panic contained in one of its
+ * tasks goes back to, with the locks and holds the thread had when the loop started. */
+typedef struct uni_loop_mark {
+    jmp_buf jb;
+    int nheld;
+    int nholds;
+} uni_loop_mark;
+UNI_GLOBAL uni_loop_mark *uni_loop_at;
+/* What the loop does after such a panic (`uni_contained`, with the locks). */
+UNI_GLOBAL void (*uni_loop_contained)(uni_loop_mark *);
+/* How many locks this thread holds until a statement ends (`uni_held`, in runtime_sync.h). */
+UNI_GLOBAL _Thread_local int uni_nheld;
+
 /* Runs tasks until `until` is done: `main`'s task (`top`), which then cancels the detached
  * tasks and ends the timers, or a task that `wait()` waits for outside async code, which
  * leaves the others to the next loop. */
@@ -903,6 +955,13 @@ static void uni_run_loop(uni_task *until, bool top) {
     uni_task *main_task = until;
     uni_loop_init();
     uni_is_loop = true;
+    uni_loop_mark here;
+    here.nheld = uni_nheld;
+    here.nholds = uni_nholds;
+    uni_loop_mark *outer = uni_loop_at;
+    uni_loop_at = &here;
+    /* A panic in a request's handler comes back here, and the loop goes on. */
+    if (setjmp(here.jb)) uni_loop_contained(&here);
     int steps = 0;
     for (;;) {
         uni_task *t = steps < 256 ? uni_pop_ready() : NULL;
@@ -955,6 +1014,7 @@ static void uni_run_loop(uni_task *until, bool top) {
         if (uni_stats_path && (timeout < 0 || timeout > 1000)) timeout = 1000;
         uni_io_wait(timeout);
     }
+    uni_loop_at = outer;
     uni_is_loop = false;
     if (__atomic_load_n(&uni_wakes_pending, __ATOMIC_ACQUIRE)) uni_take_completions();
     if (!top) return;

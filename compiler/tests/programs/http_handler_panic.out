@@ -1,0 +1,16 @@
+200 fine keep-alive -
+500 internal server error close -
+200 fine keep-alive -
+HTTP/1.1 500 Internal Server Error false
+500 internal server error close -
+500 internal server error close -
+500 internal server error close -
+200 1 in the list keep-alive -
+200 2 in the list keep-alive -
+500 internal server error close -
+200 1 hit keep-alive -
+200 fine keep-alive -
+500 internal server error close -
+500 internal server error close -
+200 fine keep-alive yes
+stopped

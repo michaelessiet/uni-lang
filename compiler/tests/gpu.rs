@@ -168,7 +168,7 @@ fn without_vulkan() {
 
     let png = scratch("none").join("hello.png");
     let out = uni(&["run", "compiler/tests/gpu/hello.uni"], &[none[0], none[1], ("UNI_UI_RENDER", png.to_str().unwrap())]);
-    assert!(out.status.success());
+    assert!(out.status.success(), "{:?}\n{}{}", out.status, text(&out.stdout), text(&out.stderr));
     assert_eq!(text(&out.stderr), "UNI_UI_RENDER: cannot open a GPU: no Vulkan library on this machine (libvulkan); install a Vulkan driver, such as Mesa's\n");
     assert!(!png.exists());
 }

@@ -1,0 +1,35 @@
+// exit: 101
+// §14/export-panic: a panic in a Uni function that C called ends the program with status 101
+// even in a request's handler, since nothing goes back through C's frames.
+import c "c_export.h"
+import http
+
+fn twice_checked(n: i32): i32 {
+    const limits = [10, 20]
+    return (limits[n as i64] * 2) as i32
+}
+
+async fn boom(req: http.Request): http.Response {
+    const xs = [1, 2]
+    return http.text(200, "{xs[req.path().len]}")
+}
+
+async fn callback(req: http.Request): http.Response {
+    var n: i32 = 0
+    unsafe {
+        n = c.apply_twice(twice_checked, 1)
+    }
+    return http.text(200, "{n}")
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.get("/boom", boom)
+    r.get("/callback", callback)
+    const server = http.listen(0, host: "127.0.0.1")?
+    const running = server.serve(r)
+    const base = "http://127.0.0.1:{server.port()}"
+    print((await http.get("{base}/boom")?).status)
+    print((await http.get("{base}/callback")?).status)
+    print("not reached")
+}
