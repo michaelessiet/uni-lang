@@ -1,0 +1,47 @@
+// JSON integers are kept exactly, as 64-bit ids need, and written without `.0` or an exponent;
+// large arrays are gone through without copying each element's array again.
+import json
+import time
+
+fn main(): Result<void> {
+    // Integers past 2^53 read and written back unchanged.
+    print(json.int(9007199254740993).to_json())
+    print(json.int(-9223372036854775807 - 1).to_json())
+    const v = json.parse("[9007199254740993, 1234567890123456789, -9223372036854775808, 12345678901234567890, 1e2, 1.0, -0, 0.1]")?
+    print(v.to_json())
+    for item in v.items() {
+        print("{item} as_int {item.as_int()} as_number {item.as_number()}")
+    }
+    match v.at(0) {
+        Int(i) => print("an Int: {i}"),
+        _ => print("not an Int"),
+    }
+    match v.at(4) {
+        Number(n) => print("a Number: {n}"),
+        _ => print("not a Number"),
+    }
+
+    // Whole floats inside the range of `i64` are written as integers.
+    for n in [1e15, 1e18, 123456789012345678.0, -1e15, 1e20, 0.5, -0.0] {
+        print(json.number(n).to_json())
+    }
+
+    // `items` and `items_of` view the elements of an array; looping over 100,000 of them takes
+    // no longer than reading them, where `get(...).at(i)` in a loop copies the array each time.
+    var text = "\{\"items\":[".copy()
+    for i in 0..100000 {
+        if i > 0 {
+            text.push(",")
+        }
+        text.push("\{\"id\":{i}\}")
+    }
+    text.push("]\}")
+    const big = json.parse(text)?
+    const start = time.now_ms()
+    var sum = 0
+    for item in big.items_of("items") {
+        sum += item.get("id").as_int() ?? 0
+    }
+    print("sum {sum}, quick: {time.now_ms() - start < 2000}")
+    print("{big.items_of("missing").len} {json.text("x").items().len}")
+}

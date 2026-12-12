@@ -76,6 +76,22 @@ fn rows(): Result<void> {
     print(r.json("data"))
 }
 
+// Decimals, as PostgreSQL and MySQL send NUMERIC, and numbers beyond `i64`, read as integers
+// as SQLite's CAST reads them: the whole part, and the nearest `i64`.
+fn decimals() {
+    const names = shared ["n"].iter().map((s) => s.copy()).to_list()
+    var ints: List<i64> = []
+    for t in ["12.75", "-3.9", " 7 ", "+8", "1e3", "99999999999999999999.5", "-99999999999999999999", "-9223372036854775808", "abc", ""] {
+        ints.push(sql.Row.new(names, [sql.text(t)]).int("n"))
+    }
+    print("decimals as int: {ints}")
+    ints.clear()
+    for x in [1e20, -1e20, -2.9, 0.0 / 0.0] {
+        ints.push(sql.Row.new(names, [sql.real(x)]).int("n"))
+    }
+    print("reals as int: {ints}")
+}
+
 fn placeholders() {
     print(sql.numbered("select ? + ?"))
     print(sql.numbered("select '?', \"a?\", ? -- what?\n, ? /* ? */, 'it''s ?', ?"))
@@ -85,6 +101,7 @@ fn placeholders() {
 async fn main(): Result<void> {
     values()
     rows()?
+    decimals()
     placeholders()
     print(sql.Changes {})
     print(sql.Changes { rows: 2, rowid: 5 }.count())

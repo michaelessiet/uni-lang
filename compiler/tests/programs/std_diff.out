@@ -84,3 +84,4 @@ cut: 1 file(s), +1 -2
 cut hunk written with the lines it has: @@ -11,4 +11,3 @@ fn helper() {
 empty: 0 files, header ""
 junk: 0 files, header lines 4
+40000 files written back as 0 bytes, in under 2 s: true

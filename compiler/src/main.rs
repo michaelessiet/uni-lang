@@ -1,5 +1,6 @@
 //! `uni`: the Uni compiler. Uni source goes in, C comes out, and the system C compiler builds it.
 
+mod apk;
 mod app;
 mod assets;
 mod ast;
@@ -66,7 +67,11 @@ fn main() {
         signal(13, 0);
     }
     timings::start();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // An argument that is not UTF-8 (`uni run prog.uni $'\xff'`) is read with U+FFFD in place
+    // of what is not; the program that `uni run` starts is given the bytes as they came.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let _ = RAW_ARGS.set(raw);
     let Some(cmd) = args.first() else {
         eprint!("{}", usage(ui::Stream::Err));
         exit(2);
@@ -685,6 +690,9 @@ struct BuildOptions {
     /// `uni build --app`: the arguments the program gets when it is opened with none, from
     /// the `[app]` table of `uni.toml`.
     app_args: Vec<String>,
+    /// `uni build --app --target android`: a library for Android's NativeActivity
+    /// (`src/android_app.c`), whose output goes to the log under this tag, the app's name.
+    android_app: Option<String>,
 }
 
 impl BuildOptions {
@@ -764,7 +772,10 @@ impl BuildOptions {
     /// Chooses the C compiler the options need.
     fn resolve(&mut self) -> Result<(), String> {
         self.implied();
-        toolchain::resolve(self)
+        toolchain::resolve(self)?;
+        // `import c` reads the headers of the machine built for.
+        cimport::set_target(self.cc.as_ref());
+        Ok(())
     }
 }
 
@@ -851,6 +862,11 @@ fn c_flags(opts: &BuildOptions) -> Vec<String> {
     // An app's arguments, for when the Finder or the Dock opens it with none (`uni_init`).
     if !opts.app_args.is_empty() {
         flags.push(format!("-DUNI_APP_ARGS={}", app::c_strings(&opts.app_args)));
+    }
+    // An Android app's library: Android loads it at any address, and its pages may be 16 KB.
+    if let Some(tag) = &opts.android_app {
+        flags.extend(["-shared".into(), "-fPIC".into(), "-DUNI_ANDROID_APP".into(), format!("-DUNI_ANDROID_TAG={}", app::c_strings(std::slice::from_ref(tag)))]);
+        flags.extend(["-Wl,-z,max-page-size=16384".into(), "-Wl,-soname,libmain.so".into(), "-landroid".into(), "-llog".into()]);
     }
     // Extra C compiler flags, for example sanitizers when testing the compiler itself.
     if let Ok(extra) = std::env::var("UNI_CFLAGS") {
@@ -1002,7 +1018,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
         key = settings(&natives).ok().map(|s| cache::key(src, &s, &cc_of(opts)));
     }
     let native_link: Vec<String> = built.as_ref().map(|b| b.link_args()).unwrap_or_default();
-    let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false };
+    let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false, android_app: opts.android_app.is_some() };
     if objects::wanted(&program, opts) {
         // A debug build: a C file per Uni file, each compiled only when its C changed.
         let parts = timings::time("codegen", || codegen::generate_parts(&program, src, &copts));
@@ -1140,8 +1156,18 @@ fn build_shown(l: &Loaded, out: &Path, shown: &Path, opts: &BuildOptions) -> boo
     true
 }
 
+/// The command line as it came, for the arguments `uni run` passes on.
+static RAW_ARGS: std::sync::OnceLock<Vec<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// Runs the program with `args`, the last arguments of `uni`'s own command line: they are
+/// passed on as they came, bytes that are not UTF-8 included.
 fn run_binary(path: &Path, args: &[String]) -> i32 {
-    match Command::new(path).args(args).status() {
+    let raw = RAW_ARGS.get().and_then(|r| r.len().checked_sub(args.len()).map(|start| &r[start..]));
+    let passed: Vec<std::ffi::OsString> = match raw {
+        Some(r) => r.to_vec(),
+        None => args.iter().map(|a| a.into()).collect(),
+    };
+    match Command::new(path).args(&passed).status() {
         Ok(s) => s.code().unwrap_or(101),
         Err(e) => {
             ui::error(&format!("cannot run {}: {}", path.display(), e));
@@ -1222,7 +1248,8 @@ fn cmd_build(args: &[String]) -> i32 {
             "--checked" => checked = true,
             "-g" => debug_info = true,
             "--emit-c" => emit_c = true,
-            // A macOS application bundle, described by the `[app]` table of `uni.toml`.
+            // A macOS application bundle, or with an Android target an APK, described by the
+            // `[app]` table of `uni.toml`.
             "--app" => app_bundle = true,
             // With `--app`, on a Mac: how the bundle is signed, a disk image, notarizing.
             "--sign" => {
@@ -1303,8 +1330,8 @@ fn cmd_build(args: &[String]) -> i32 {
         ui::error(&format!("`--app` builds the program itself; it does not go with `{}`", if emit_c { "--emit-c" } else { "--test" }));
         return 2;
     }
-    if app_bundle && toolchain::target_os(&opts) != "macos" {
-        ui::error(&format!("`--app` packages for macOS so far, not yet for {}: build on a Mac, or with `--target aarch64-apple-darwin`", toolchain::target_os(&opts)));
+    if app_bundle && !matches!(toolchain::target_os(&opts), "macos" | "android") {
+        ui::error(&format!("`--app` packages for macOS and Android so far, not yet for {}: build with `--target android`, or on a Mac", toolchain::target_os(&opts)));
         return 2;
     }
     let (release, debug_info, checked) = (opts.release, opts.debug_info, opts.checked);
@@ -1313,7 +1340,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let stem = stem.unwrap_or_else(|| "a.out".into());
     if emit_c {
         let Some(program) = front_end(&src, opts.test, false) else { return 1 };
-        let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: opts.test, lines: debug_info, dev: false }));
+        let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: opts.test, lines: debug_info, dev: false, android_app: false }));
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);
@@ -1322,6 +1349,9 @@ fn cmd_build(args: &[String]) -> i32 {
             return 2;
         }
         return 0;
+    }
+    if app_bundle && toolchain::target_os(&opts) == "android" {
+        return build_apk(&src, &project, &stem, out, &ship, &mut opts);
     }
     if app_bundle {
         return build_app(&src, &project, &stem, out, &ship, &mut opts);
@@ -1366,7 +1396,7 @@ fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
         ui::error(e);
         1
     };
-    let app = match app::read(project, stem) {
+    let app = match app::read(project, stem, "macos") {
         Ok(app) => app,
         Err(e) => {
             ui::error(&e);
@@ -1471,6 +1501,90 @@ fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
         shipped(&format!("Notarized and stapled {}", dmg.as_deref().unwrap_or(&out).display()));
     }
     0
+}
+
+/// `uni build --app --target android`: the program, built as a library for Android's
+/// NativeActivity, in an APK at `out` (by default `NAME.apk`) that `apk::package` makes with
+/// the Android SDK's tools, from the `[app]` and `[app.android]` tables of `uni.toml`.
+fn build_apk(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship: &Ship, opts: &mut BuildOptions) -> i32 {
+    let refuse = |e: &str| {
+        ui::error(e);
+        2
+    };
+    let app = match app::read(project, stem, "android") {
+        Ok(app) => app,
+        Err(e) => return refuse(&e),
+    };
+    if ship.sign.is_some() || ship.dmg || ship.notarize {
+        let flag = if ship.sign.is_some() { "--sign" } else if ship.dmg { "--dmg" } else { "--notarize" };
+        return refuse(&format!("`{}` is for macOS apps; an APK is signed with the debug key, or with `keystore` in [app.android]", flag));
+    }
+    if opts.static_link {
+        return refuse("an Android app's program is a library that Android loads, so `--app` does not go with `--static`");
+    }
+    let out = PathBuf::from(out.unwrap_or_else(|| format!("{}.apk", app.name)));
+    if out.extension().is_none_or(|e| e != "apk") {
+        return refuse(&format!("an Android app's name ends in `.apk`: `-o {}.apk`", out.display()));
+    }
+    if out.is_dir() {
+        return refuse(&format!("{} is a folder; it is left as it is", out.display()));
+    }
+    let target = match toolchain::parse_target(opts.target.as_deref().unwrap_or("android")) {
+        Ok(t) => t,
+        Err(e) => return refuse(&e),
+    };
+    let Some(abi) = apk::abi(&target.arch) else {
+        return refuse(&format!("an APK holds programs for aarch64 and x86_64, not {}", target.arch));
+    };
+    // What can go wrong before anything is built is said first.
+    let env = |k: &str| std::env::var(k).ok();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let ndk = toolchain::android_ndk(env, home.clone()).ok();
+    let sdk = match apk::find_sdk(env, home.clone(), ndk.as_deref()) {
+        Ok(s) => s,
+        Err(e) => return refuse(&e),
+    };
+    let java = match apk::java_bin(env, home.clone()) {
+        Ok(j) => j,
+        Err(e) => return refuse(&e),
+    };
+    let signing = match apk::Signing::of(&app, env, home) {
+        Ok(s) => s,
+        Err(e) => return refuse(&e),
+    };
+    if let Err(e) = apk::resources(&app) {
+        return refuse(&e);
+    }
+    if !sdk.aligns_16k() {
+        ui::warning(&format!("the newest build tools here, {}, align the program to 4 KB pages only: phones with 16 KB pages cannot load it, and Google Play refuses it; install build tools 35 or later with Android Studio's SDK Manager", sdk.build_tools.display()));
+    }
+    if let Some((path, size, want)) = apk::small_icon(&app) {
+        ui::warning(&format!("the icon {} is {} by {} pixels: the largest Android screens show it at {} by {}, so it will look soft there", path.display(), size, size, want, want));
+    }
+    opts.app_args = app.args.clone();
+    opts.android_app = Some(app.name.clone());
+    assets::set_in_apk(true);
+    let work = scratch_dir();
+    let library = work.join("libmain.so");
+    let result = if build_shown(src, &library, &out, opts) {
+        let parts = apk::Parts { app: &app, sdk: &sdk, java: &java, signing: &signing, library: &library, abi, api: target.api, root: project, work: &work.join("apk") };
+        apk::package(&parts, &out).map(Some)
+    } else {
+        Ok(None)
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    match result {
+        Ok(Some(())) => {
+            let size = std::fs::metadata(&out).map(|m| ui::size(m.len())).unwrap_or_default();
+            shipped(&format!("Made {} for Android {} and later on {}, signed {} ({})", out.display(), toolchain::android_version(target.api), abi, signing.describe(), size));
+            0
+        }
+        Ok(None) => 1,
+        Err(e) => {
+            ui::error(&e);
+            1
+        }
+    }
 }
 
 /// With the hardened runtime macOS loads only libraries signed by Apple or by the app's own

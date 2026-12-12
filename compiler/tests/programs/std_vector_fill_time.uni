@@ -1,0 +1,20 @@
+// std vector: filling a shape of many edges that are all in play at once takes time in
+// proportion to the bands times the edges, not more. A comb of 1,200 teeth (4,800 edges, the
+// closing edge crossing many of them) took about 15 s: every band where edges crossed compared
+// every pair of edges, and every cut rebuilt a map of the open trapezoids. It now takes about a
+// second; the bound is generous for a loaded machine.
+@experimental import vector
+import time
+
+fn main() {
+    var comb = vector.Path {}
+    comb.move_to(0, 0)
+    for i in 0..1200 {
+        comb.line_to(i as f64 * 2 + 1, 100 + (i % 7) as f64 * 0.01 + i as f64 * 0.001)
+        comb.line_to(i as f64 * 2 + 2, (i % 5) as f64 * 0.01 + i as f64 * 0.0001)
+    }
+    comb.close_path()
+    const started = time.now_ms()
+    const mesh = vector.fill(comb)
+    print("comb of 1200 teeth: {mesh.triangle_count()} triangles, in under 6 s: {time.now_ms() - started < 6000}")
+}

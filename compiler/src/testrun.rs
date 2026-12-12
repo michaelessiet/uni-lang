@@ -975,7 +975,7 @@ impl Coverage {
     fn build(&mut self, l: &Loaded, opts: &BuildOptions) -> Option<PathBuf> {
         let test = opts.test;
         let program = crate::front_end(l, test, false)?;
-        let copts = crate::codegen::Options { release: false, test, lines: true, dev: false };
+        let copts = crate::codegen::Options { release: false, test, lines: true, dev: false, android_app: false };
         let c = crate::codegen::generate(&program, &l.src, &copts);
         // After each function the C's own lines are named again, so the code between
         // functions is not counted as the Uni lines after the last statement. A function's

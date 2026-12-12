@@ -285,8 +285,9 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
 
 - **Identity.** An element is known by its position among its parent's children, or by its
   `key`: a path such as `root/v/0/#12/1`. A component's `@state`, and what belongs to the screen
-  (hover, press, focus, a list's scroll offset), are kept by identity, and dropped when the
-  element leaves.
+  (hover, press, focus, scroll offsets, a text field's selection and undo steps, what an editor
+  or a terminal keeps besides its buffer), are kept by identity, and dropped when the element
+  leaves: one that comes back with the same identity starts afresh.
 - **Handlers.** A handler runs against the component that built it. Events it calls queue the
   parent's handlers, which run right after it, innermost component first, in the order queued.
 - **Building again.** After handlers run, only the components that ran one are built again,
@@ -540,7 +541,14 @@ While something moves, it draws one at each refresh of the screen the window is 
 times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
 A window that cannot be seen, covered, minimised or on another space, is not drawn, and its
 animations skip ahead rather than run; it is drawn when it shows again. Closing the window
-ends `ui.run`.
+ends `ui.run`, and so does quitting the application (Cmd-Q, Quit in the Dock's menu, logging
+out), which AppKit would otherwise do by ending the process: `ui.run` returns, and what the
+program does after it (saving, closing a database, its `defer`s) runs. When the system asked
+(logging out, restarting, shutting down), its request is left unanswered while the program
+ends, and the logout carries on once it has; if the program shows a window again instead, the
+request is answered then as declined, and the logout stops. While AppKit tracks a
+menu or a live resize, the tasks effects started still run; their results reach the view when
+it is done. When `ui.run` returns, the window and everything it held are freed.
 
 With `UNI_UI_STATS=1` the window writes a line on standard error for each second in which it
 drew or built anything:
