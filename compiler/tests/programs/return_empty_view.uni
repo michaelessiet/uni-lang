@@ -1,0 +1,21 @@
+// An empty `[]` given back as a view owns no memory, so a function may return it where it
+// would otherwise return a view of its argument, as `json.Value.items` does.
+fn all_or_none(xs: List<i64>, all: bool): [i64] {
+    return if all { xs[0..xs.len] } else { [] }
+}
+
+fn tail(xs: List<i64>): [i64] {
+    return match xs.len {
+        0 => [],
+        _ => xs[1..xs.len],
+    }
+}
+
+fn main() {
+    var xs: List<i64> = [2, 4, 6]
+    print(all_or_none(xs, true).len)
+    print(all_or_none(xs, false).len)
+    print(tail(xs))
+    var none: List<i64> = []
+    print(tail(none).len)
+}

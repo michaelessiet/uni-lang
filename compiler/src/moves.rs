@@ -1169,6 +1169,11 @@ impl<'a> Mc<'a> {
     /// What a view into the value of `b` points into: `b` itself when nothing owns it yet,
     /// and what `b` points into.
     fn refs_into(&self, b: &ir::Expr, st: &State, out: &mut Refs) {
+        // An empty list or array made here owns no memory: a view of it (`[]` given as a
+        // `[T]`) points at nothing that is freed, and may be returned.
+        if matches!(&b.kind, K::ListLit(items) | K::Array(items) if items.is_empty()) {
+            return;
+        }
         if self.fresh(b) {
             out.borrows.push(self.temp_borrow(b, false));
         }

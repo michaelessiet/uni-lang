@@ -1019,7 +1019,8 @@ The rules: <!--§10.3/rules-->
    Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
 3. **Returned views come from parameters.** A function may return a view only
    if it is derived from its parameters or from static data, not from a local
-   or a temporary (E0304), even through a view variable pointed at one. The return type
+   or a temporary (E0304), even through a view variable pointed at one. An empty
+   `[]` owns nothing and may be returned as a `[T]`. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view. <!--§10.3/returned-views-->
 4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
