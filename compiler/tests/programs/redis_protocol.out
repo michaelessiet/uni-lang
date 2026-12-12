@@ -89,5 +89,6 @@ Some("WRONGTYPE Operation against a key holding the wrong kind of value")
 [OK, 2, nil, (error) ERR no]
 true Redis at 127.0.0.1:PORT: cannot read from the connection: timed out
 Ok()
+Err(Error { message: "Redis did not run the transaction: EXEC gave nil, as it does when a key watched on the connection changed" })
 Err(Error { message: "the Redis client is closed" })
 Some("cannot connect to Redis at 127.0.0.1:1: Connection refused")

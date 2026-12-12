@@ -216,6 +216,46 @@ fn git(dir: Option<&Path>, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// A folder of its own to make `dir` in, beside it, for this process: two `uni` processes
+/// fetching the same package at once each make their own. Those that processes killed long
+/// ago left are removed.
+fn staging(dir: &Path) -> PathBuf {
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if let Some(Ok(rd)) = dir.parent().map(std::fs::read_dir) {
+        for e in rd.flatten() {
+            let stale = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() >= 6 * 3600);
+            if stale && e.file_name().to_string_lossy().starts_with(&format!("{}.tmp", name)) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let tmp = dir.with_file_name(format!("{}.tmp{}", name, std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    tmp
+}
+
+/// Puts a folder made by `staging` in place, unless another process put one there first,
+/// which is then kept: both are the same.
+fn place(tmp: &Path, dir: &Path, done: impl Fn(&Path) -> bool) -> Result<(), String> {
+    match std::fs::rename(tmp, dir) {
+        Ok(()) => Ok(()),
+        Err(_) if done(dir) => {
+            let _ = std::fs::remove_dir_all(tmp);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(tmp);
+            Err(format!("cannot write {}: {}", dir.display(), e))
+        }
+    }
+}
+
+/// Whether a text is a commit's name as git writes it (SHA-1 or SHA-256, in hexadecimal),
+/// which no option of git's can be mistaken for.
+fn is_commit(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 struct Cache {
     /// Repositories already fetched in this run.
     fetched: HashSet<String>,
@@ -240,10 +280,13 @@ impl Cache {
             git(Some(&dir), &["fetch", "--quiet", "--prune", "--tags", "origin", "+refs/heads/*:refs/heads/*"]).map_err(|e| format!("cannot fetch {}: {}", url, e))?;
         } else {
             let _ = std::fs::create_dir_all(dir.parent().unwrap());
-            let tmp = dir.with_extension("tmp");
-            let _ = std::fs::remove_dir_all(&tmp);
-            git(None, &["clone", "--quiet", "--mirror", url, tmp.to_str().unwrap()]).map_err(|e| format!("cannot clone {}: {}", url, e))?;
-            std::fs::rename(&tmp, &dir).map_err(|e| format!("cannot write {}: {}", dir.display(), e))?;
+            let tmp = staging(&dir);
+            // `--`: a URL is never taken for an option.
+            git(None, &["clone", "--quiet", "--mirror", "--", url, tmp.to_str().unwrap()]).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&tmp);
+                format!("cannot clone {}: {}", url, e)
+            })?;
+            place(&tmp, &dir, |d| d.join("HEAD").is_file())?;
         }
         self.fetched.insert(url.to_string());
         Ok(dir)
@@ -258,19 +301,27 @@ impl Cache {
     }
 
     fn commit_of(&mut self, url: &str, rev: &str) -> Result<String, String> {
+        // A revision is never taken for an option either.
+        if rev.starts_with('-') {
+            return Err(format!("`{}` is not a branch, tag or commit", rev));
+        }
         let m = self.mirror(url)?;
         git(Some(&m), &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", rev)]).map(|s| s.trim().to_string()).map_err(|_| format!("{} has no branch, tag or commit `{}`", url, rev))
     }
 
     /// The files of one commit, unpacked once and never changed after.
     fn checkout(&mut self, url: &str, commit: &str) -> Result<PathBuf, String> {
+        // The commit comes from `uni.lock` or from git: a name, never an option or a path.
+        if !is_commit(commit) {
+            return Err(format!("`{}` is not a commit of {}", commit, url));
+        }
         let dir = home().join("pkg").join(url_key(url)).join(commit);
         if dir.is_dir() {
             return Ok(dir);
         }
         let m = self.mirror(url)?;
-        let tmp = dir.with_extension("tmp");
-        let _ = std::fs::remove_dir_all(&tmp);
+        let _ = std::fs::create_dir_all(dir.parent().unwrap());
+        let tmp = staging(&dir);
         std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
         let archive = Command::new("git")
             .arg("--git-dir")
@@ -279,15 +330,17 @@ impl Cache {
             .output()
             .map_err(|e| format!("cannot run git: {}", e))?;
         if !archive.status.success() {
+            let _ = std::fs::remove_dir_all(&tmp);
             return Err(format!("cannot read {} at {}: {}", url, commit, String::from_utf8_lossy(&archive.stderr).trim()));
         }
         let mut tar = Command::new("tar").args(["-x", "-C"]).arg(&tmp).stdin(std::process::Stdio::piped()).spawn().map_err(|e| format!("cannot run tar: {}", e))?;
         use std::io::Write;
         tar.stdin.take().unwrap().write_all(&archive.stdout).map_err(|e| e.to_string())?;
         if !tar.wait().map(|s| s.success()).unwrap_or(false) {
+            let _ = std::fs::remove_dir_all(&tmp);
             return Err(format!("cannot unpack {} at {}", url, commit));
         }
-        std::fs::rename(&tmp, &dir).map_err(|e| format!("cannot write {}: {}", dir.display(), e))?;
+        place(&tmp, &dir, |d| d.is_dir())?;
         Ok(dir)
     }
 }

@@ -1,0 +1,226 @@
+// The pools of `postgres`, `mysql` and `redis` lose nothing when the requests waiting for them
+// are cancelled. Each pool has one connection, to a small server in this file that answers every
+// request a few milliseconds late. Many requests at once each race a timer of their own, so
+// that some are cancelled while they wait for the connection, some just as it comes back to
+// them, and some while they use it. Afterwards the pool must still give out its connection.
+// (A permit passed to a waiting request through a private channel used to be lost with that
+// channel when the request was cancelled at that moment, and the pool was dead after a while.)
+import mysql
+import net
+import postgres
+import redis
+import time
+
+const ROUNDS = 150
+
+// ---------- the servers ----------
+
+// The next bytes from a connection; `None` once it has closed.
+async fn more(conn: net.Conn): List<u8>? {
+    const part = await conn.read() ?? return None
+    return if part.len == 0 { None } else { Some(part) }
+}
+
+fn be32(d: [u8], at: i64): i64 {
+    return (d[at] as i64 << 24) | (d[at + 1] as i64 << 16) | (d[at + 2] as i64 << 8) | d[at + 3] as i64
+}
+
+fn le24(d: [u8]): i64 {
+    return d[0] as i64 | (d[1] as i64 << 8) | (d[2] as i64 << 16)
+}
+
+fn drop_front(b: [u8], n: i64): List<u8> {
+    return b[n..b.len].iter().to_list()
+}
+
+fn pg_message(kind: u8, body: [u8]): List<u8> {
+    const n = body.len + 4
+    var out: List<u8> = [kind, ((n >> 24) & 255) as u8, ((n >> 16) & 255) as u8, ((n >> 8) & 255) as u8, (n & 255) as u8]
+    out.extend(body)
+    return out
+}
+
+// PostgreSQL: signs anyone in, and answers each simple query with `SELECT 0`.
+async fn pg_serve(conn: net.Conn) {
+    var buf = List<u8>.new()
+    while buf.len < 4 || buf.len < be32(buf, 0) {
+        buf.extend(await more(conn) ?? return)
+    }
+    buf = drop_front(buf, be32(buf, 0))
+    var hello = pg_message('R', [0, 0, 0, 0])
+    hello.extend(pg_message('Z', ['I']))
+    _ = await conn.write_bytes(hello)
+    while true {
+        while buf.len < 5 || buf.len < 1 + be32(buf, 1) {
+            buf.extend(await more(conn) ?? return)
+        }
+        const kind = buf[0]
+        buf = drop_front(buf, 1 + be32(buf, 1))
+        if kind == 'X' {
+            return
+        }
+        await time.sleep(3)
+        var reply = pg_message('C', "SELECT 0\0".bytes().to_list())
+        reply.extend(pg_message('Z', ['I']))
+        _ = await conn.write_bytes(reply)
+    }
+}
+
+fn my_packet(seq: i64, payload: [u8]): List<u8> {
+    var out: List<u8> = [(payload.len & 255) as u8, ((payload.len >> 8) & 255) as u8, ((payload.len >> 16) & 255) as u8, seq as u8]
+    out.extend(payload)
+    return out
+}
+
+// MySQL: greets with mysql_native_password, takes any login, and answers each command with OK.
+async fn my_serve(conn: net.Conn) {
+    var g: List<u8> = [10]
+    g.extend("8.0.0-fake\0".bytes().to_list())
+    g.extend([1, 0, 0, 0])
+    g.extend("abcdefgh\0".bytes().to_list())
+    // A database named when logging in, protocol 4.1, secure connection and plugin
+    // authentication, in two halves.
+    const caps = 8 | 512 | 32768 | 524288
+    g.extend([(caps & 255) as u8, ((caps >> 8) & 255) as u8, 45, 2, 0, ((caps >> 16) & 255) as u8, ((caps >> 24) & 255) as u8, 21])
+    g.extend(List<u8>.filled(0, 10))
+    g.extend("ijklmnopqrst\0mysql_native_password\0".bytes().to_list())
+    _ = await conn.write_bytes(my_packet(0, g))
+    const ok: List<u8> = [0, 0, 0, 2, 0, 0, 0]
+    var buf = List<u8>.new()
+    var first = true
+    while true {
+        while buf.len < 4 || buf.len < 4 + le24(buf) {
+            buf.extend(await more(conn) ?? return)
+        }
+        const command = buf[4]
+        buf = drop_front(buf, 4 + le24(buf))
+        if first {
+            first = false
+            _ = await conn.write_bytes(my_packet(2, ok))
+            continue
+        }
+        if command == 1 {
+            return
+        }
+        await time.sleep(3)
+        _ = await conn.write_bytes(my_packet(1, ok))
+    }
+}
+
+// Redis: answers each command (an array of one bulk string here) with `+PONG`.
+async fn redis_serve(conn: net.Conn) {
+    var buf = List<u8>.new()
+    while true {
+        while String.from_utf8_lossy(buf).split("\r\n").count() < 4 {
+            buf.extend(await more(conn) ?? return)
+        }
+        const lines = String.from_utf8_lossy(buf).split("\r\n").to_list()
+        buf = drop_front(buf, lines[0].len + lines[1].len + lines[2].len + 6)
+        await time.sleep(3)
+        _ = await conn.write("+PONG\r\n")
+    }
+}
+
+async fn accept_all(l: net.Listener, kind: str) {
+    while true {
+        match await l.accept() {
+            Ok(conn) => {
+                if kind == "pg" {
+                    pg_serve(conn).detach()
+                } else if kind == "my" {
+                    my_serve(conn).detach()
+                } else {
+                    redis_serve(conn).detach()
+                }
+            }
+            Err(_) => {
+                return
+            }
+        }
+    }
+}
+
+// ---------- the clients ----------
+
+// 1 when the request finished first, 0 when its timer did.
+async fn race(own work: Task<bool>, limit: i64): i64 {
+    select {
+        _ = await work => {
+            return 1
+        }
+        await time.sleep(limit) => {
+            return 0
+        }
+    }
+    return 2
+}
+
+async fn pg_one(db: postgres.Database): bool {
+    return (await db.exec("select")).is_ok()
+}
+
+async fn my_one(db: mysql.Database): bool {
+    return (await db.exec("select")).is_ok()
+}
+
+async fn redis_one(c: redis.Client): bool {
+    return (await c.ping()).is_ok()
+}
+
+// Rounds of requests, each with a time limit of its own; how many finished.
+async fn storm(kind: str, port: i64): Result<i64> {
+    var answered = 0
+    if kind == "pg" {
+        const db = await postgres.connect("postgres://u@127.0.0.1:{port}/d?sslmode=disable&max_connections=1&acquire_timeout_ms=1000")?
+        for round in 0..ROUNDS {
+            var tasks: List<Task<i64>> = []
+            for i in 0..30 {
+                tasks.push(race(pg_one(db), 1 + (i * 7 + round) % 15))
+            }
+            while const t = tasks.pop() {
+                answered += await t
+            }
+        }
+        await db.exec("select")?
+        await db.close()
+    } else if kind == "my" {
+        const db = await mysql.connect("mysql://u@127.0.0.1:{port}/d?ssl-mode=disabled&max-connections=1&acquire-timeout=1000")?
+        for round in 0..ROUNDS {
+            var tasks: List<Task<i64>> = []
+            for i in 0..30 {
+                tasks.push(race(my_one(db), 1 + (i * 7 + round) % 15))
+            }
+            while const t = tasks.pop() {
+                answered += await t
+            }
+        }
+        await db.exec("select")?
+        await db.close()
+    } else {
+        const c = await redis.connect("redis://127.0.0.1:{port}?max_connections=1&acquire_timeout_ms=1000")?
+        for round in 0..ROUNDS {
+            var tasks: List<Task<i64>> = []
+            for i in 0..30 {
+                tasks.push(race(redis_one(c), 1 + (i * 7 + round) % 15))
+            }
+            while const t = tasks.pop() {
+                answered += await t
+            }
+        }
+        await c.ping()?
+        c.close()
+    }
+    return answered
+}
+
+async fn main(): Result<void> {
+    for kind in ["pg", "my", "redis"] {
+        const l = net.listen("127.0.0.1", 0)?
+        accept_all(l, kind).detach()
+        match await storm(kind, l.port) {
+            Ok(_) => print("{kind}: the pool still works"),
+            Err(e) => print("{kind}: {e.message.replace(":{l.port}", ":PORT")}"),
+        }
+        l.close()
+    }
+}

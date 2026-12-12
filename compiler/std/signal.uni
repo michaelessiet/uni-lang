@@ -63,16 +63,29 @@ pub enum Signal implements Display {
     }
 }
 
-/// The ends of a listener's pipe, closed when the last copy of the listener is dropped.
+/// The ends of a listener's pipe. `close` closes the write end, which wakes every `receive`
+/// waiting at the read end; the read end is closed when the last copy of the listener is
+/// dropped, so that no wait goes on at a descriptor that has become another file's.
 struct Ends {
     read_fd: i64 = -1
     write_fd: i64 = -1
+    closed: bool = false
 
     fn drop(mut self) {
         if self.read_fd >= 0 {
-            sys.signal_close(self.read_fd, self.write_fd)
+            sys.signal_close(self.read_fd, if self.closed { -1 } else { self.write_fd })
         }
     }
+}
+
+/// Marks the listener closed and gives its write end to close, or -1 if it was closed already:
+/// under one lock, so that of two threads closing it at once only one closes the pipe.
+fn shut(mut ends: Ends): i64 {
+    if ends.closed || ends.read_fd < 0 {
+        return -1
+    }
+    ends.closed = true
+    return ends.write_fd
 }
 
 /// Signals caught for the program to take one at a time, in the order they came. Copies refer
@@ -115,10 +128,7 @@ pub struct Listener {
 
     /// A signal that has arrived and not been taken, without waiting.
     pub fn try_receive(self): Signal? {
-        const fd = self.ends.lock().read_fd
-        if fd < 0 {
-            return None
-        }
+        const fd = self.fd() ?? return None
         while true {
             const n = sys.signal_poll(fd)
             if n == 0 {
@@ -151,23 +161,20 @@ pub struct Listener {
     }
 
     /// Stops listening, for every copy; the signals do what they do by default again unless
-    /// another listener holds them. It takes the listener, as `close` does everywhere.
+    /// another listener holds them. A `receive` waiting on another task or thread ends with an
+    /// error. It takes the listener, as `close` does everywhere.
     pub fn close(own self) {
-        const rfd = self.ends.lock().read_fd
-        const wfd = self.ends.lock().write_fd
-        self.ends.lock().read_fd = -1
-        self.ends.lock().write_fd = -1
-        if rfd >= 0 {
-            sys.signal_close(rfd, wfd)
+        const wfd = shut(mut self.ends.lock())
+        if wfd >= 0 {
+            sys.signal_close(-1, wfd)
         }
     }
 
     fn fd(self): Result<i64> {
-        const fd = self.ends.lock().read_fd
-        if fd < 0 {
+        if self.ends.lock().closed {
             return error("the signal listener was closed")
         }
-        return fd
+        return self.ends.lock().read_fd
     }
 }
 

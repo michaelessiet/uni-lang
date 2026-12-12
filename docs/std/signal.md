@@ -83,7 +83,9 @@ A signal that arrives again before it is taken may be counted once.
 ## Errors
 
 `listen` fails when the system has no descriptors left, or more than 16 listeners hold one
-signal. `receive` fails once the listener is closed. `send` fails with the system's reason, as
+signal. `receive` fails once the listener is closed, and a `receive` or `receive_blocking`
+that is waiting when another thread closes it ends with that error. `send` fails with the
+system's reason, as
 `cannot signal process 4242: No such process`.
 
 ## Old names
