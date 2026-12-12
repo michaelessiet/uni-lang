@@ -35,12 +35,17 @@ invalid hex: an odd number of digits
 |---|---|
 | `encoding.base64(data: [u8]): String` | Standard base64 (`+` and `/`), with `=` padding |
 | `encoding.base64url(data: [u8]): String` | The URL-safe alphabet (`-` and `_`), without padding, as JWTs use |
-| `encoding.base64_decode(text: str): Result<List<u8>>` | Reads either alphabet, with or without padding; spaces and line breaks are skipped |
+| `encoding.base64_decode(text: str): Result<List<u8>>` | Reads either alphabet, with or without padding; spaces and line breaks are skipped. Strict (below) |
 | `encoding.hex(data: [u8]): String` | Lower-case hexadecimal, two digits per byte |
 | `encoding.hex_decode(text: str): Result<List<u8>>` | Reads upper or lower case |
 
 To go between text and bytes: `text.bytes().to_list()` gives a `List<u8>`, and
 `String.from_utf8(bytes)` or `String.from_utf8_lossy(bytes)` gives the text back.
+
+`base64_decode` accepts only text an encoder could have written, so that one text always
+means one thing: the two alphabets mixed (`+` or `/` with `-` or `_`), `=` anywhere but at the
+end, more `=` than the length needs, a length one past a multiple of four, and a last
+character whose unused bits are not zero (`QUJ=` for `QUI=`) are errors.
 
 ## Errors
 

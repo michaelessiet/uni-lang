@@ -1,0 +1,90 @@
+// A view stored into a list, a map, a tuple or a `mut` parameter must not outlive what it
+// points into.
+fn text(t: str): String {
+    return "{t}!"
+}
+
+fn pushed() {
+    var xs: List<String> = ["a".copy()]
+    var vs: List<str> = []
+    vs.push(xs[0])
+    xs.clear()
+    print(vs[0])
+}
+
+fn map_keys() {
+    var counts = Map<str, i64>.new()
+    for i in 0..3 {
+        const line = text("word{i % 2} other")
+        for w in line.split(" ") {
+            counts[w] = (counts.get(w) ?? 0) + 1
+        }
+    }
+    print(counts)
+}
+
+fn index_assigned() {
+    var xs: List<String> = ["a".copy()]
+    var vs: List<str> = ["lit"]
+    vs[0] = xs[0]
+    xs.clear()
+    print(vs[0])
+}
+
+fn tuple_field() {
+    var xs: List<String> = ["a".copy()]
+    var t: (str, i64) = ("lit", 1)
+    t.0 = xs[0]
+    xs.clear()
+    print(t.0)
+}
+
+fn upper_words(t: str): List<str> {
+    var out: List<str> = []
+    const up = t.to_upper()
+    out.push(up)
+    return out
+}
+
+fn pushed_temporary() {
+    var vs: List<str> = []
+    vs.push(text("tmp"))
+    print(vs)
+}
+
+fn add(mut vs: List<str>, s: str) {
+    vs.push(s)
+}
+
+fn add_local(mut vs: List<str>) {
+    const s = "local {vs.len}"
+    vs.push(s)
+}
+
+fn repoint(mut rest: str) {
+    const local = text("callee local")
+    rest = local
+}
+
+fn through_parameter() {
+    var xs: List<String> = ["a".copy()]
+    var vs: List<str> = []
+    add(mut vs, xs[0])
+    xs.clear()
+    print(vs[0])
+}
+
+fn main() {
+    pushed()
+    map_keys()
+    index_assigned()
+    tuple_field()
+    print(upper_words("abc"))
+    pushed_temporary()
+    through_parameter()
+    var vs: List<str> = []
+    add_local(mut vs)
+    var rest: str = "lit"
+    repoint(mut rest)
+    print("{vs} {rest}")
+}

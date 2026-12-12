@@ -119,6 +119,14 @@ pub struct Conn {
         return sys.write_bytes(self.sock.fd, self.sock.tls, data, self.timeout_ms)
     }
 
+    /// Whether the connection is open and nothing has come on it that has not been read, found
+    /// at once, without waiting: what a connection kept between requests should be before
+    /// another is sent on it. The other side having closed it, bytes it sent (a TLS
+    /// `close_notify` included) and errors all make it `false`.
+    pub fn is_idle(self): bool {
+        return sys.idle(self.sock.fd)
+    }
+
     /// Tells the other side nothing more will be written; reading still works.
     pub fn finish_writing(self) {
         sys.shutdown_write(self.sock.fd, self.sock.tls)

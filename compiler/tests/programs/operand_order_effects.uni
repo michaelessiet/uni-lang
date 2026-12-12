@@ -1,0 +1,121 @@
+// §6/evaluation-order: operands and arguments are worked out left to right, also when only
+// a later one has an effect: an earlier read sees the value before a later `mut` argument
+// changes it or a later one moves it away, whichever C compiler builds the program (CI runs
+// this with GCC too).
+struct Cur {
+    pos: i64
+}
+
+struct Count {
+    n: i64
+}
+
+struct Wrap {
+    inner: String
+}
+
+struct Sh {
+    items: List<i64>
+}
+
+struct Ctx {
+    h: shared mut Sh
+}
+
+struct Window {
+    app: shared mut App
+    title: String
+}
+
+struct App {
+    windows: List<Window>
+    count: i64
+
+    fn add(mut self, own w: Window) {
+        self.windows.push(w)
+        self.count += 1
+    }
+}
+
+struct Doc {
+    text: String
+}
+
+fn pair(a: i64, b: i64): i64 {
+    return a * 100 + b
+}
+
+fn next(mut i: i64): i64 {
+    i += 1
+    return i
+}
+
+fn advance(mut c: Cur): i64 {
+    c.pos += 1
+    return c.pos
+}
+
+fn grow(mut xs: List<i64>): i64 {
+    xs.push(9)
+    return xs.len
+}
+
+fn bump(c: shared mut Count): i64 {
+    c.n += 1
+    return c.n
+}
+
+fn text(t: str): String {
+    return "{t}!"
+}
+
+fn wrap(own x: String): Wrap {
+    return Wrap { inner: x }
+}
+
+fn show(n: i64, w: Wrap): i64 {
+    return n * 1000 + w.inner.len
+}
+
+fn count(n: i64, c: Ctx): i64 {
+    return n * 1000 + c.h.items.len
+}
+
+fn open(app: shared mut App, title: str) {
+    const mine = app
+    mine.windows.push(Window { app: mine, title: title.copy() })
+}
+
+fn main() {
+    var i = 1
+    print(pair(i, next(mut i)))
+    var c = Cur { pos: 1 }
+    print(pair(c.pos, advance(mut c)))
+    var xs: List<i64> = [1]
+    print(pair(xs.len, grow(mut xs)))
+    const k = shared mut Count { n: 1 }
+    print(pair(k.n, bump(k)))
+    var j = 1
+    print(j * 100 + next(mut j))
+    var t = (1, 2)
+    print(pair(t.0, next(mut t.0)))
+    const a = text("abcd")
+    print(show(a.len, wrap(a)))
+    const b = text("abcd")
+    print(show(b.len, Wrap { inner: b }))
+    const e = text("abcd")
+    print(e.len * 1000 + wrap(e).inner.len)
+    const h = shared mut Sh { items: [1, 2, 3] }
+    print(count(h.items.len, Ctx { h: h }))
+    const app = shared mut App { windows: [], count: 0 }
+    open(app, "one")
+    app.add(Window { app: app, title: "two".copy() })
+    print("{app.windows.len} {app.count}")
+    app.windows.clear()
+    // A string inside a `shared mut` object given an interpolation that reads it through
+    // another handle: the interpolation is made first.
+    const d = shared mut Doc { text: "ab".copy() }
+    const d2 = d
+    d.text.push("{d2.text}!")
+    print(d.text)
+}

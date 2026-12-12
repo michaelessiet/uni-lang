@@ -52,16 +52,21 @@ AAssetManager *uni_android_assets;
 
 /* ---- output to the log ---- */
 
+/* Standard output or standard error, going to the log. */
 typedef struct {
-    int fd;       /* the pipe's read end; its write end is file descriptor 1 or 2 */
-    int wake[2];  /* a byte here tells the pump to send what is left and stop */
+    int fd;       /* the pipe's read end, its write end being file descriptor 1 or 2; -1 once
+                     ended, or when it could not be made */
     int priority;
-    pthread_t thread;
-    int running;
-    int done;
-} uni_android_pipe;
+    char buf[8192 + 1];
+    size_t have;  /* the bytes of a line not ended yet */
+} uni_android_stream;
 
-static uni_android_pipe uni_android_out, uni_android_err;
+/* One thread takes both, standard output first, so that their lines reach the log in the order
+   they were written (`uni_android_pump`). */
+static uni_android_stream uni_android_out = {-1}, uni_android_err = {-1};
+static int uni_android_wake[2] = {-1, -1}; /* a byte here tells the pump to send what is left and stop */
+static pthread_t uni_android_thread;
+static int uni_android_running, uni_android_done;
 static pthread_mutex_t uni_android_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t uni_android_cond = PTHREAD_COND_INITIALIZER;
 
@@ -97,84 +102,109 @@ static size_t uni_android_whole(const char *s, size_t n) {
     return n - (j - 1) >= len ? n : j - 1;
 }
 
-/* Sends what is written to a pipe to the log, a line at a time. A line not ended yet is sent
-   once nothing more is waiting in the pipe, so a prompt written with `io.flush()` shows. */
-static void *uni_android_pump(void *arg) {
-    uni_android_pipe *p = (uni_android_pipe *)arg;
+/* Takes what one stream's pipe holds and sends it to the log, a line at a time. A line not
+   ended yet is sent once nothing more is waiting in the pipe, so a prompt written with
+   `io.flush()` shows. The stream ends at the end of its pipe. */
+static void uni_android_take(uni_android_stream *p) {
     static const size_t cap = 8192;
-    char buf[8192 + 1];
-    size_t have = 0;
+    ssize_t n = read(p->fd, p->buf + p->have, cap - p->have);
+    if (n < 0 && errno == EINTR) return;
+    if (n <= 0) {
+        if (p->have) uni_android_log(p->priority, p->buf, p->have);
+        p->have = 0;
+        close(p->fd);
+        p->fd = -1;
+        return;
+    }
+    p->have += (size_t)n;
+    size_t start = 0;
+    for (size_t i = 0; i < p->have; i++) {
+        if (p->buf[i] == '\n') {
+            uni_android_log(p->priority, p->buf + start, i - start);
+            start = i + 1;
+        }
+    }
+    memmove(p->buf, p->buf + start, p->have - start);
+    p->have -= start;
+    struct pollfd more = {p->fd, POLLIN, 0};
+    if (p->have == cap || (p->have > 0 && poll(&more, 1, 0) == 0)) {
+        size_t k = uni_android_whole(p->buf, p->have);
+        if (k == 0 && p->have == cap) k = p->have;
+        if (k > 0) {
+            uni_android_log(p->priority, p->buf, k);
+            memmove(p->buf, p->buf + k, p->have - k);
+            p->have -= k;
+        }
+    }
+}
+
+/* Sends what is written to standard output and standard error to the log. Standard output is
+   taken first whenever it holds anything: what a program wrote there before a line of standard
+   error (as the runtime flushes standard output before a panic's message) is in its pipe by the
+   time that line is in the other, so it is logged first. Two threads, one a pipe, logged them in
+   whatever order they woke. */
+static void *uni_android_pump(void *arg) {
+    (void)arg;
+    uni_android_stream *out = &uni_android_out, *err = &uni_android_err;
     int stopping = 0;
-    for (;;) {
-        struct pollfd fds[2] = {{p->fd, POLLIN, 0}, {p->wake[0], POLLIN, 0}};
-        int r = poll(fds, stopping ? 1 : 2, stopping ? 0 : -1);
+    while (out->fd >= 0 || err->fd >= 0) {
+        struct pollfd fds[3] = {{out->fd, POLLIN, 0}, {err->fd, POLLIN, 0}, {uni_android_wake[0], POLLIN, 0}};
+        int r = poll(fds, stopping ? 2 : 3, stopping ? 0 : -1);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0 && stopping) break;
-        if (!stopping && (fds[1].revents & POLLIN)) {
-            /* Told to stop: take what the pipe still holds without waiting, then stop, even if
-               a child process still holds the pipe's other end. */
+        if (!stopping && (fds[2].revents & POLLIN)) {
+            /* Told to stop: take what the pipes still hold without waiting, then stop, even if
+               a child process still holds their other ends. */
             stopping = 1;
             continue;
         }
-        if (r <= 0 || !(fds[0].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-        ssize_t n = read(p->fd, buf + have, cap - have);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) break;
-        have += (size_t)n;
-        size_t start = 0;
-        for (size_t i = 0; i < have; i++) {
-            if (buf[i] == '\n') {
-                uni_android_log(p->priority, buf + start, i - start);
-                start = i + 1;
-            }
-        }
-        memmove(buf, buf + start, have - start);
-        have -= start;
-        struct pollfd more = {p->fd, POLLIN, 0};
-        if (have == cap || (have > 0 && poll(&more, 1, 0) == 0)) {
-            size_t k = uni_android_whole(buf, have);
-            if (k == 0 && have == cap) k = have;
-            if (k > 0) {
-                uni_android_log(p->priority, buf, k);
-                memmove(buf, buf + k, have - k);
-                have -= k;
-            }
+        if (r <= 0) continue;
+        if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+            uni_android_take(out);
+        } else if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            uni_android_take(err);
         }
     }
-    if (have) uni_android_log(p->priority, buf, have);
+    if (out->have) uni_android_log(out->priority, out->buf, out->have);
+    if (err->have) uni_android_log(err->priority, err->buf, err->have);
     pthread_mutex_lock(&uni_android_lock);
-    p->done = 1;
+    uni_android_done = 1;
     pthread_cond_broadcast(&uni_android_cond);
     pthread_mutex_unlock(&uni_android_lock);
     return NULL;
 }
 
-/* Points file descriptor `fd` at a pipe whose other end goes to the log. Where that cannot be
-   done, `fd` stays as Android left it (`/dev/null`). */
-static void uni_android_to_log(int fd, uni_android_pipe *p, int priority) {
+/* Points file descriptor `fd` at a pipe whose other end goes to the log through `p`. Where that
+   cannot be done, `fd` stays as Android left it (`/dev/null`). */
+static void uni_android_to_log(int fd, uni_android_stream *p, int priority) {
     int ends[2];
     if (pipe2(ends, O_CLOEXEC) != 0) return;
-    if (pipe2(p->wake, O_CLOEXEC) != 0) {
-        close(ends[0]);
-        close(ends[1]);
-        return;
-    }
     p->fd = ends[0];
     p->priority = priority;
-    p->running = pthread_create(&p->thread, NULL, uni_android_pump, p) == 0;
-    if (!p->running) {
-        close(ends[0]);
-        close(ends[1]);
-        close(p->wake[0]);
-        close(p->wake[1]);
-        return;
-    }
     /* `dup2` leaves the new descriptor without close-on-exec, as standard output should be. */
     dup2(ends[1], fd);
     close(ends[1]);
 }
 
-/* Sends what is still in the pipes to the log, and stops the pumps: at most `ms` milliseconds,
+/* Standard output and standard error go to the log, through one pump. */
+static void uni_android_logging(void) {
+    if (pipe2(uni_android_wake, O_CLOEXEC) != 0) return;
+    uni_android_to_log(1, &uni_android_out, ANDROID_LOG_INFO);
+    uni_android_to_log(2, &uni_android_err, ANDROID_LOG_WARN);
+    uni_android_running = pthread_create(&uni_android_thread, NULL, uni_android_pump, NULL) == 0;
+    if (!uni_android_running) {
+        /* Nothing would read the pipes, and a full one would stop the program: back to
+           `/dev/null`. */
+        int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (null >= 0) {
+            dup2(null, 1);
+            dup2(null, 2);
+            close(null);
+        }
+    }
+}
+
+/* Sends what is still in the pipes to the log, and stops the pump: at most `ms` milliseconds,
    so a child process holding the pipes cannot keep the app open. Descriptors 1 and 2 then go to
    `/dev/null`, so they are not free for the next file opened to take. */
 static void uni_android_drain(int ms) {
@@ -186,12 +216,9 @@ static void uni_android_drain(int ms) {
         dup2(null, 2);
         close(null);
     }
-    uni_android_pipe *pipes[2] = {&uni_android_out, &uni_android_err};
-    for (int i = 0; i < 2; i++) {
-        if (pipes[i]->running) {
-            char c = 0;
-            (void)!write(pipes[i]->wake[1], &c, 1);
-        }
+    if (uni_android_running) {
+        char c = 0;
+        (void)!write(uni_android_wake[1], &c, 1);
     }
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
@@ -202,24 +229,24 @@ static void uni_android_drain(int ms) {
         until.tv_nsec -= 1000000000L;
     }
     pthread_mutex_lock(&uni_android_lock);
-    while ((uni_android_out.running && !uni_android_out.done) || (uni_android_err.running && !uni_android_err.done)) {
+    while (uni_android_running && !uni_android_done) {
         if (pthread_cond_timedwait(&uni_android_cond, &uni_android_lock, &until) == ETIMEDOUT) break;
     }
     pthread_mutex_unlock(&uni_android_lock);
 }
 
-/* Waits until the pipes hold nothing the pumps have not read: at most `ms` milliseconds. */
+/* Waits until the pipes hold nothing the pump has not read: at most `ms` milliseconds. */
 static void uni_android_settle(int ms) {
     fflush(stdout);
     fflush(stderr);
     for (int waited = 0; waited < ms; waited += 10) {
         int out = 0, err = 0;
-        if (uni_android_out.running) ioctl(uni_android_out.fd, FIONREAD, &out);
-        if (uni_android_err.running) ioctl(uni_android_err.fd, FIONREAD, &err);
+        if (uni_android_running && uni_android_out.fd >= 0) ioctl(uni_android_out.fd, FIONREAD, &out);
+        if (uni_android_running && uni_android_err.fd >= 0) ioctl(uni_android_err.fd, FIONREAD, &err);
         if (out == 0 && err == 0) break;
         usleep(10000);
     }
-    usleep(20000); /* for the pumps to log what they took last */
+    usleep(20000); /* for the pump to log what it took last */
 }
 
 /* ---- the activity ---- */
@@ -389,8 +416,7 @@ __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActi
         if (chdir(activity->internalDataPath) == 0) setenv("HOME", activity->internalDataPath, 1);
         uni_android_temp(activity->internalDataPath);
     }
-    uni_android_to_log(1, &uni_android_out, ANDROID_LOG_INFO);
-    uni_android_to_log(2, &uni_android_err, ANDROID_LOG_WARN);
+    uni_android_logging();
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IOLBF, 0);
     atexit(uni_android_at_exit);

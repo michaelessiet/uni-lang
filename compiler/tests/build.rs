@@ -310,6 +310,36 @@ fn android_programs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `import c` in a build for another machine reads that machine's headers, with the build's
+/// own compiler: Android's `android/log.h`, which this machine has not, and a declaration that
+/// differs by system has the target's types. §14/header-direct
+#[test]
+fn android_import_c() {
+    let dir = scratch("android-import-c");
+    std::fs::write(dir.join("plat.h"), "#ifdef __ANDROID__\nstatic inline int width(int x) { return x; }\n#else\nstatic inline long width(long x) { return x; }\n#endif\n").unwrap();
+    std::fs::write(dir.join("wide.uni"), "import c \"plat.h\" as plat\n\nfn main() {\n    unsafe {\n        print(plat.width(4294967298))\n    }\n}\n").unwrap();
+    std::fs::create_dir_all(dir.join("alog")).unwrap();
+    std::fs::write(dir.join("alog/uni.toml"), "[package]\nname = \"alog\"\n\n[native.target.android]\nlibraries = [\"log\"]\n").unwrap();
+    std::fs::write(dir.join("alog/main.uni"), "import c \"android/log.h\" as alog\n\nfn main() {\n    unsafe {\n        _ = alog.__android_log_write(alog.ANDROID_LOG_INFO, c\"uni\", c\"hello\")\n    }\n}\n").unwrap();
+    let out = uni_in(&dir, &["build", "--target", "android", "alog", "-o", "alog-android"]);
+    if text(&out.stderr).contains("no Android NDK was found") {
+        assert!(std::env::var("UNI_REQUIRE_ANDROID").is_err(), "UNI_REQUIRE_ANDROID is set and no Android NDK was found");
+        eprintln!("skipped: no Android NDK (set ANDROID_NDK_HOME)");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    // On this machine `width` takes a `long`; on Android an `int`, which 4294967298 does not fit.
+    let out = uni_in(&dir, &["build", "--target", "android", "wide.uni", "-o", "wide-android"]);
+    let err = text(&out.stderr);
+    assert!(!out.status.success() && err.contains("does not fit in `i32`"), "{}", err);
+    if cfg!(target_pointer_width = "64") && cfg!(target_os = "linux") {
+        let out = uni_in(&dir, &["run", "wide.uni"]);
+        assert_eq!(text(&out.stdout), "4294967298\n", "{}", text(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn release_builds_are_reproducible() {
     // Built from two folders with different paths: neither path, nor the scratch folder the

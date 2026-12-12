@@ -1457,7 +1457,9 @@ pub struct Typesetter {
         }
         self.misses += 1
         if self.find != None {
-            for s in spans {
+            // The spans as the layout reads them: in order, inside the text, covering it. A
+            // span left past the end of the text by an edit read out of bounds before.
+            for s in covering(text, spans) {
                 var i = s.start
                 while i < s.end {
                     const (c, n) = decode(text, i)
@@ -1543,7 +1545,8 @@ fn layout_key(text: str, spans: [Span], options: Options): String {
     key.push("{width}|{options.align}|{options.direction}|{options.max_lines}|{options.ellipsis}|{options.wrap}|{options.line_height}|{options.scale}|")
     for s in spans {
         const st = s.style
-        key.push("{s.start},{s.end},{st.size},{st.weight},{st.italic},{st.underline},{st.strikethrough},{st.language}")
+        // Every part of the style, colour too: a layout keeps the styles it was given.
+        key.push("{s.start},{s.end},{st.size},{st.weight},{st.italic},{st.color},{st.underline},{st.strikethrough},{st.language}")
         for f in st.features {
             key.push(",{f.tag}={f.value}[{f.start}:{f.end}]")
         }

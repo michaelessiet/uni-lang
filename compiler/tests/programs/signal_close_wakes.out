@@ -1,0 +1,3 @@
+the closed listener's receive: the signal listener was closed
+the new listener has: SIGUSR1
+on a thread: the signal listener was closed

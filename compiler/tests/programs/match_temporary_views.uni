@@ -13,7 +13,22 @@ fn count(xs: [String]): i64 {
     return n
 }
 
+fn size(s: str): i64 {
+    return s.len
+}
+
+// The same inside an arm of another `match`: the copy lives until the end of the statement,
+// not only until the end of the outer arm.
+fn nested(n: i64, e: E): i64 {
+    return size(match n {
+        1 => "ab",
+        _ => (match e { B(s) => s.copy(), _ => "x" }),
+    })
+}
+
 fn main() {
     print(count(match E.B("x") { A => ["d"], B(_) => ["e", "fg"] }))
     print(count(match E.A { A => ["hij"], B(s) => [s.copy()] }))
+    print(size(match 3 { 1 => "ab", _ => (match E.B("klmn".copy()) { B(s) => s.copy(), _ => "x" }) }))
+    print(nested(2, E.B("opqrs".copy())))
 }

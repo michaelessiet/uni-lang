@@ -24,7 +24,6 @@
 //! assert lines == ["first", "second"]
 //! assert file.info(path)?.size == 13
 //! ```
-import fs
 import os
 import sys
 
@@ -211,8 +210,17 @@ pub struct File {
         _ = self.ctx(sys.file_lock(self.fd, 0))?
     }
 
-    /// Closes the file now; dropping it does the same.
+    /// Closes the file now; dropping it does the same. An error the system reports only on
+    /// closing, as some network file systems report a full disk, is lost here: `Writer.close`
+    /// reports it.
     pub fn close(own self) {}
+
+    /// Closes the file, with the error that only closing finds.
+    fn finish(mut self): Result<void> {
+        const fd = self.fd
+        self.fd = -1
+        return self.ctx(sys.file_close(fd))
+    }
 
     /// The result, with the path in place of "the file" in an error.
     fn ctx<T>(self, own r: Result<T>): Result<T> {
@@ -455,11 +463,13 @@ pub struct Writer {
         }
     }
 
-    /// Flushes and closes the file.
+    /// Flushes and closes the file. An error writing, or one the system reports only on
+    /// closing, is returned.
     @blocking
     pub fn close(own self): Result<void> {
         var w = self
         w.flush()?
+        w.file.finish()?
     }
 
     /// Flushes, and gives back the file.
@@ -533,14 +543,15 @@ pub fn is_permission_denied(e: Error): bool {
     return e.message.ends_with(": Permission denied") || e.message.ends_with(": Operation not permitted")
 }
 
-/// The directory for temporary files: `TMPDIR`, or `/tmp`.
+/// The directory for temporary files: `TMPDIR`, or else `/tmp`, or `/data/local/tmp` on
+/// Android, which has no `/tmp`.
 pub fn temp_root(): String {
-    var root = os.env("TMPDIR") ?? "/tmp".copy()
+    var root = os.env("TMPDIR") ?? "".copy()
     while root.len > 1 && root.ends_with("/") {
         root = root[0..root.len - 1].copy()
     }
     if root.len == 0 {
-        return "/tmp"
+        return if os.TARGET == "android" { "/data/local/tmp" } else { "/tmp" }
     }
     return root
 }
@@ -562,47 +573,20 @@ pub fn temp_file(prefix: str = "uni-"): Result<String> {
 }
 
 /// Copies a file's contents and permission bits to `to`, replacing it, and gives the number of
-/// bytes copied.
+/// bytes copied. The copy is written beside `to` and renamed over it once complete, as
+/// `fs.write_bytes` writes, so `to` is never seen half copied; a link at `to` is followed. A `to`
+/// that is `from` itself, or a link to it, is an error: they are the same file.
 @blocking
 pub fn copy(from: str, to: str): Result<i64> {
-    const src = open(from)?
-    const mode = src.info()?.mode
-    const dst = open_with(to, Options { read: false, write: true, create: true, truncate: true, mode: mode })?
-    var n = 0
-    while true {
-        const part = src.read(1048576)?
-        if part.len == 0 {
-            break
-        }
-        dst.write_bytes(part)?
-        n += part.len
-    }
-    set_mode(to, mode)?
-    return n
+    return sys.file_copy(from, to)
 }
 
 /// Removes a file, or a directory and everything in it. Symbolic links are removed, not
-/// followed. A path that is not there is not an error.
+/// followed, even one put in place of a directory while this runs: nothing outside the tree is
+/// removed. A path that is not there is not an error.
 @blocking
 pub fn remove_all(path: str): Result<void> {
-    const found = link_info(path)
-    if found.is_error() {
-        if !fs.exists(path) && !is_link(path) {
-            return
-        }
-    }
-    const i = found?
-    if i.kind == Kind.Dir {
-        for name in fs.list_dir(path)? {
-            remove_all("{path}/{name}")?
-        }
-    }
-    fs.remove(path)?
-}
-
-@blocking
-fn is_link(path: str): bool {
-    return sys.file_read_link(path).is_ok()
+    return sys.file_remove_all(path)
 }
 
 fn check_prefix(prefix: str): Result<void> {

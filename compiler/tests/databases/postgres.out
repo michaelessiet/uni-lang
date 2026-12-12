@@ -67,6 +67,8 @@ Err(Error { message: "cannot run \"select * from uni_test_people where name = 'a
 still works: two: 2
 notified: uni_test_channel hello, again
 listener closed: Ok(None)
+listened while receiving: uni_test_b on b
+listened while receiving, blocking: uni_test_d on d
 timed out: true
 then: three: 3
 Err(Error { message: "cannot run \"select pg_sleep(2)\": canceling statement due to statement timeout (SQLSTATE 57014)" })
@@ -76,6 +78,7 @@ starved: true true
 busy one: true
 idle_timeout_ms=50: a new connection: true
 max_lifetime_ms=50: a new connection: true
+after the server ended it: a new connection: true
 blocking: name: Blo, age: 50
 blocking rollback: Err(Error { message: "no" })
 blocking, inside: 51

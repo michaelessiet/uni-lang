@@ -1,0 +1,35 @@
+// uni: run --release
+// A `mut` parameter may point into a `shared mut` object that the function also reaches
+// through a handle, here the weak handle a child keeps to its parent: reads through the
+// handle see the changes made through the parameter, in an optimised build too.
+struct Child {
+    parent: weak mut Parent?
+
+    fn seen(self): i64 {
+        if const w = self.parent {
+            if const p = w.get() {
+                return p.count
+            }
+        }
+        return -1
+    }
+}
+
+struct Parent {
+    count: i64
+    kids: List<Child>
+
+    fn update(mut self): i64 {
+        self.count = 1
+        const a = self.kids[0].seen()
+        self.count = 2
+        const b = self.kids[0].seen()
+        return a * 10 + b
+    }
+}
+
+fn main() {
+    const p = shared mut Parent { count: 0, kids: [] }
+    p.kids.push(Child { parent: weak p })
+    print(p.update())
+}

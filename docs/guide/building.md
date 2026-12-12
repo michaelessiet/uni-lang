@@ -369,8 +369,8 @@ for Android's own NativeActivity, which loads it when the app opens. The program
 on a thread of its own, with its name and the `[app]` arguments in `os.args()`, in the app's own
 folder (which is also `HOME`), so files it writes stay with the app, and `TMPDIR` is the app's
 cache folder (Android has no `/tmp`). What it prints goes to the device's log under the app's
-name, a line at a time, standard output as information and standard error as warnings;
-`adb logcat -s Notes` shows it, a panic's message included. When the program ends, by `main`
+name, a line at a time, standard output as information and standard error as warnings, in
+the order the program wrote them; `adb logcat -s Notes` shows it, a panic's message included. When the program ends, by `main`
 returning, a panic or `os.exit`, the app closes and its process ends with it. Back closes the
 app while the program is still running, and sends the program `SIGTERM`, as closing a terminal
 does: a program that listens for `signal.Terminate` can finish what it is doing first, and

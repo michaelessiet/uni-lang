@@ -796,7 +796,7 @@ static void uni_contained(uni_loop_mark *m) {
     uni_unlock_to(m->nheld);
     while (uni_nholds > m->nholds) {
         uni_nholds--;
-        --*uni_holds[uni_nholds];
+        *uni_holds[uni_nholds] -= uni_hold_by[uni_nholds];
     }
     if (t == g) {
         /* The request's own task: it finishes with the fallback as its result. */

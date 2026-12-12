@@ -7,15 +7,17 @@ struct Res {
     items: List<String>
 }
 
-async fn inner(own tag: String): i64 {
+// `waiting` hears when it is waiting, so that the test cancels it there and not by the clock.
+async fn inner(own tag: String, own waiting: Channel<bool>): i64 {
     const held = "inner {tag}".to_upper()
     defer print("  inner defer {tag}")
+    waiting.send(true)
     await time.sleep(10000)
     print("not reached {held}")
     return 1
 }
 
-async fn worker(own tag: String): i64 {
+async fn worker(own tag: String, own waiting: Channel<bool>): i64 {
     const r = Res { name: tag.copy(), items: ["a".to_upper(), "b".to_upper()] }
     defer print("  worker defer {r.name}")
     var total = 0
@@ -24,7 +26,7 @@ async fn worker(own tag: String): i64 {
         defer print("  loop defer {i}")
         if i == 1 {
             // Cancelled in the middle of an expression: the temporary is freed too.
-            total += combine(piece.copy(), await inner(tag.copy()))
+            total += combine(piece.copy(), await inner(tag.copy(), waiting))
         }
         await time.sleep(1)
     }
@@ -68,13 +70,14 @@ async fn spawned(): i64 {
 
 async fn main() {
     print("cancel:")
-    const a = worker("a".to_upper())
-    await time.sleep(30)
+    const waiting = Channel<bool>.new()
+    const a = worker("a".to_upper(), waiting)
+    _ = await waiting.receive()
     a.cancel()
     print("dropped at the end of a block:")
     if true {
-        const d = worker("d".to_upper())
-        await time.sleep(30)
+        const d = worker("d".to_upper(), waiting)
+        _ = await waiting.receive()
     }
     print("cancelled while a worker thread runs its job:")
     const c = spawned()
@@ -109,8 +112,8 @@ async fn main() {
     print(ch.try_receive() ?? "taken".copy())
 
     // Tasks still running when `main` ends are cancelled, detached ones too.
-    const e = worker("e".to_upper())
+    const e = worker("e".to_upper(), waiting)
     e.detach()
-    await time.sleep(5)
+    _ = await waiting.receive()
     print("main ends")
 }

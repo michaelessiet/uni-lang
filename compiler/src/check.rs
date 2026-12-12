@@ -814,6 +814,9 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "file_symlink") => (F::SysFileSymlink, vec![Ty::Str, Ty::Str], res(Ty::Void), true),
         ("sys", "file_read_link") => (F::SysFileReadLink, vec![Ty::Str], res(Ty::String), true),
         ("sys", "file_real_path") => (F::SysFileRealPath, vec![Ty::Str], res(Ty::String), true),
+        ("sys", "file_close") => (F::SysFileClose, vec![I64], res(Ty::Void), false),
+        ("sys", "file_copy") => (F::SysFileCopy, vec![Ty::Str, Ty::Str], res(I64), true),
+        ("sys", "file_remove_all") => (F::SysFileRemoveAll, vec![Ty::Str], res(Ty::Void), true),
         ("sys", "temp_make") => (F::SysTempMake, vec![Ty::Str, Ty::Bool], res(Ty::String), true),
         ("sys", "pid") => (F::SysPid, vec![], I64, false),
         ("sys", "signal_number") => (F::SysSignalNumber, vec![I64], I64, false),
@@ -830,6 +833,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "watch_read") => (F::SysWatchRead, vec![I64, I64], res(Ty::List(Box::new(Ty::Int(IntKind::U8)))), true),
         ("sys", "watch_read_async") => (F::SysWatchReadAsync, vec![I64, I64], task(res(Ty::List(Box::new(Ty::Int(IntKind::U8))))), false),
         ("sys", "watch_close") => (F::SysWatchClose, vec![I64], Ty::Void, false),
+        ("sys", "watch_free") => (F::SysWatchFree, vec![I64], Ty::Void, false),
         // The last `i64` of a network operation is its timeout in milliseconds; 0 for none.
         ("sys", "tcp_connect") => (F::SysTcpConnect, vec![Ty::Str, I64, I64], res(I64), true),
         ("sys", "tcp_listen") => (F::SysTcpListen, vec![Ty::Str, I64], res(I64), false),
@@ -841,6 +845,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, I64, bytes.clone(), I64], res(Ty::Void), true),
         ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
+        ("sys", "idle") => (F::SysIdle, vec![I64], Ty::Bool, false),
         ("sys", "shutdown") => (F::SysShutdown, vec![I64, I64], Ty::Void, false),
         ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_connect_unverified") => (F::SysTlsConnectUnverified, vec![I64, Ty::Str, I64], res(I64), true),
@@ -894,7 +899,11 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "proc_kill_group") => (F::SysProcKillGroup, vec![I64, I64], res(Ty::Void), false),
         ("sys", "proc_group_alive") => (F::SysProcGroupAlive, vec![I64], Ty::Bool, false),
         ("sys", "proc_wait_async") => (F::SysProcWaitAsync, vec![I64], task(res(I64)), false),
-        ("sys", "proc_collect") => (F::SysProcCollect, vec![I64, bytes.clone(), I64, I64], res(I64), true),
+        // The last `i64` is a time limit in milliseconds, 0 for none.
+        ("sys", "proc_collect") => (F::SysProcCollect, vec![I64, bytes.clone(), I64, I64, I64], res(I64), true),
+        // A child nobody will wait for: killed (its group with `true`) and waited for.
+        ("sys", "proc_abandon") => (F::SysProcAbandon, vec![I64, Ty::Bool], Ty::Void, false),
+        ("sys", "proc_forget") => (F::SysProcForget, vec![I64], Ty::Void, false),
         ("sys", "proc_take") => (F::SysProcTake, vec![I64, I64], Ty::List(Box::new(Ty::Int(IntKind::U8))), false),
         // Compression: whether to compress, the format (0 deflate, 1 zlib, 2 gzip, 3 either of
         // the last two) and the level.
@@ -1652,13 +1661,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The enum for `Template<args>`, created on first use.
-    fn enum_instance(&mut self, tid: usize, args: Vec<Ty>) -> usize {
+    /// The enum for `Template<args>`, created on first use; `span` is where it is used.
+    fn enum_instance(&mut self, tid: usize, args: Vec<Ty>, span: Span) -> usize {
         let params = self.enums[tid].tparams.clone();
         if args.iter().zip(&params).all(|(a, p)| *a == Ty::Param(*p)) {
             return tid;
         }
         if let Some(&id) = self.enum_instances.get(&(tid, args.clone())) {
+            // Made first where its errors were thrown away, as while type arguments are
+            // inferred: each use is checked.
+            if self.enums[id].filled {
+                self.enum_view_field(id, span);
+            }
             return id;
         }
         let id = self.enums.len();
@@ -1679,12 +1693,12 @@ impl<'a> Checker<'a> {
         };
         self.enums.push(info);
         if self.fields_resolved {
-            self.fill_enum_instance(id);
+            self.fill_enum_instance(id, Some(span));
         }
         id
     }
 
-    fn fill_enum_instance(&mut self, id: usize) {
+    fn fill_enum_instance(&mut self, id: usize, use_span: Option<Span>) {
         if self.enums[id].filled {
             return;
         }
@@ -1706,6 +1720,22 @@ impl<'a> Checker<'a> {
         self.enums[id].owned = owned;
         self.enums[id].methods = self.enums[tid].methods.clone();
         self.enums[id].implements = self.enums[tid].implements.clone();
+        if let Some(us) = use_span {
+            self.enum_view_field(id, us);
+        }
+    }
+
+    /// As for structs (`fill_instance`): an instance of a generic enum whose variant would
+    /// hold a view is E0302, reported once where it is used.
+    fn enum_view_field(&mut self, id: usize, us: Span) {
+        let Some(f) = self.enums[id].variants.iter().flat_map(|v| &v.fields).find(|f| is_view_type(&f.ty)) else { return };
+        if self.diags.iter().any(|d| d.code == "E0302" && d.span == us) {
+            return;
+        }
+        let shown = self.show(&f.ty);
+        let ename = self.enums[id].name.clone();
+        let fspan = f.span;
+        self.err(Diagnostic::new("E0302", format!("`{}` would store the view type `{}` in a field", ename, shown), us, "a view cannot be stored").related(fspan, "this field"));
     }
 
     /// The instance a generic enum's variant belongs to, from the expected type; `None` when it
@@ -1842,7 +1872,8 @@ impl<'a> Checker<'a> {
             Ty::Enum(id) => match self.enums[*id].template.clone() {
                 Some((tid, args)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
-                    Ty::Enum(self.enum_instance(tid, new))
+                    let span = self.enums[*id].span;
+                    Ty::Enum(self.enum_instance(tid, new, span))
                 }
                 None => t.clone(),
             },
@@ -2649,7 +2680,7 @@ impl<'a> Checker<'a> {
             self.fill_instance(id, None);
         }
         for id in 0..self.enums.len() {
-            self.fill_enum_instance(id);
+            self.fill_enum_instance(id, None);
         }
         // A type with `drop` owns what it stands for, whatever its fields are.
         for s in &mut self.structs {
@@ -3104,7 +3135,7 @@ impl<'a> Checker<'a> {
                         if targs.iter().any(|t| t.is_poison()) {
                             return Ty::Poison;
                         }
-                        Ty::Enum(self.enum_instance(id, targs))
+                        Ty::Enum(self.enum_instance(id, targs, *span))
                     }
                     Some(Sym::Iface(i)) => {
                         self.err(Diagnostic::new(
@@ -11547,7 +11578,7 @@ impl<'a> Checker<'a> {
                             return ir::Expr::poison(span);
                         }
                         let targs: Vec<Ty> = params.iter().map(|p| subst[p].clone()).collect();
-                        self.enum_instance(tid, targs)
+                        self.enum_instance(tid, targs, span)
                     }
                 };
                 return self.static_call(Ty::Enum(inst), ty_span, name, args, span, exp, None);

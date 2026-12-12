@@ -341,18 +341,23 @@ pub struct Patch {
 
     /// The patch as text: its header, then each file as `FileDiff.to_text` writes it.
     pub fn to_text(self): String {
-        var out = self.header.copy()
-        for i, f in self.files {
-            // The next file that writes anything, if it is not git's, starts with `---`.
-            var next_is_plain = false
-            for j in i + 1..self.files.len {
-                const next = self.files[j]
-                if next.git || next.hunks.len > 0 {
-                    next_is_plain = !next.git
-                    break
-                }
+        // For each file, whether the next file that writes anything is not git's, and so
+        // starts with `---`: worked out from the end in one pass, not by looking ahead from
+        // each file, which took time quadratic in the number of files.
+        var next_is_plain = List<bool>.filled(false, self.files.len)
+        var plain = false
+        var i = self.files.len - 1
+        while i >= 0 {
+            next_is_plain[i] = plain
+            const f = self.files[i]
+            if f.git || f.hunks.len > 0 {
+                plain = !f.git
             }
-            out.push(f.text(next_is_plain))
+            i -= 1
+        }
+        var out = self.header.copy()
+        for k, f in self.files {
+            out.push(f.text(next_is_plain[k]))
         }
         return out
     }

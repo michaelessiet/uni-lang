@@ -1,0 +1,78 @@
+error[E0318]: `best` is used after `up` was freed
+   --> compiler/tests/errors/view_outlives_owner.uni:28:21
+    |
+ 25 |     var best = ""
+    |         ---- `best` is a view, not a copy
+ 27 |         const up = line.to_upper()
+    |               -- `up` is freed at the end of its block
+ 28 |         if up.len > best.len {
+    |                     ^^^^ `best` points into `up`
+
+error[E0318]: `v` is used after the value it points into was freed
+   --> compiler/tests/errors/view_outlives_owner.uni:38:11
+    |
+ 36 |     var v: str = "a"
+    |         - `v` is a view, not a copy
+ 37 |     v = id(text("t"))
+    |            --------- this value is freed at the end of its statement
+ 38 |     print(v)
+    |           ^ `v` points into that value
+
+error[E0318]: `best` is used after the value it points into was freed
+   --> compiler/tests/errors/view_outlives_owner.uni:46:11
+    |
+ 42 |     var best: str = ""
+    |         ---- `best` is a view, not a copy
+ 43 |     for x in texts() {
+    |              ------- this value is freed at the end of its statement
+ 46 |     print(best)
+    |           ^^^^ `best` points into that value
+
+error[E0318]: this value points into a temporary value, which is freed when the `match` ends
+   --> compiler/tests/errors/view_outlives_owner.uni:50:15
+    |
+ 50 |     const v = match maybe() {
+    |               ^^^^^^^^^^^^^^^ a view into it, used after it is freed
+    |                     ------- the temporary value
+
+error[E0318]: this value points into a temporary value, which is freed when the `match` ends
+   --> compiler/tests/errors/view_outlives_owner.uni:61:15
+    |
+ 61 |         _ => (match maybe() { Some(x) => x[0..2], None => "" })
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a view into it, used after it is freed
+    |                     ------- the temporary value
+
+error[E0318]: this value points into `t`, which is freed at the end of its block
+   --> compiler/tests/errors/view_outlives_owner.uni:68:9
+    |
+ 67 |         const t = text("inner")
+    |               - `t` is declared here
+ 68 |         t[0..3]
+    |         ^^^^^^^ a view into `t`, used after `t` is freed
+
+error[E0318]: this value points into a temporary value, which is freed before the iterator chain moves on to the next element
+   --> compiler/tests/errors/view_outlives_owner.uni:81:20
+    |
+ 81 |     const firsts = xs.iter().map((x) => x.to_upper()[0..1]).to_list()
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a view into it, used after it is freed
+    |                                         ------------ the temporary value
+
+error[E0318]: `v` is used after `owner` was freed
+   --> compiler/tests/errors/view_outlives_owner.uni:87:11
+    |
+ 86 |     var v: str = "lit"
+    |         - `v` is a view, not a copy
+ 87 |     defer print(v)
+    |           ^^^^^^^^ deferred to the end of the block, after `owner` was freed
+ 88 |     const owner = text("declared after the defer")
+    |           ----- `owner` is freed at the end of its block
+
+error[E0318]: `v` would point into `t`, which is freed when the closure returns
+   --> compiler/tests/errors/view_outlives_owner.uni:96:13
+    |
+ 93 |     var v: str = ""
+    |         - `v` belongs to the enclosing function, and outlives the call
+ 95 |         const t = text("in closure")
+    |               - `t` belongs to the closure
+ 96 |         v = t
+    |             ^ this points into `t`
