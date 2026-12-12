@@ -48,7 +48,7 @@ fn main() {
         t = insert(t, v)
     }
     print(t.size())
-    const words = Tree.Node("hi", Box.new(Tree<str>.Leaf), Box.new(Tree<str>.Leaf))
+    const words = Tree.Node("hi".copy(), Box.new(Tree<String>.Leaf), Box.new(Tree<String>.Leaf))
     print(words.size())
     print(parse("42"))
     print(parse("x"))

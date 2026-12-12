@@ -1,0 +1,74 @@
+// Views used only while what they point into lives: a declaration keeps its temporaries to
+// the end of its block, a view parameter and the pieces cut from it outlive the function, a
+// `defer` written after the owner runs before the owner is freed, and a `match` or `if const`
+// over a temporary produces a value of its own.
+fn first_word(text: str): str {
+    var all: List<str> = []
+    for line in text.split("\n") {
+        const words = line.split(" ").to_list()
+        all.extend(words)
+    }
+    return all[0]
+}
+
+fn longest(words: List<String>): str {
+    var best = ""
+    for w in words {
+        if w.len > best.len {
+            best = w
+        }
+    }
+    return best
+}
+
+fn next(mut rest: str): str {
+    rest = rest[1..rest.len]
+    return rest[0..1]
+}
+
+fn count(text: str): i64 {
+    var counts = Map<str, i64>.new()
+    for w in text.split(" ") {
+        counts[w] = (counts.get(w) ?? 0) + 1
+    }
+    return counts.len
+}
+
+fn pick(xs: [String], i: i64): str {
+    const parts = xs[i].split(",").to_list()
+    return parts[0]
+}
+
+fn mk(): String {
+    return "made {1 + 1}"
+}
+
+fn id(s: str): str {
+    return s
+}
+
+fn main() {
+    print(first_word("a b\nc d"))
+    print(longest(["ab".copy(), "abc".copy()]))
+    var r = "xyz"
+    print(next(mut r))
+    print(r)
+    print(count("a b a"))
+    print(pick(["p,q".copy()], 0))
+    const owner = mk()
+    var v: str = ""
+    defer print(v)
+    v = owner
+    const t = id(mk())
+    print(t)
+    for x in [mk(), mk()] {
+        print(x)
+    }
+    const shown = if const n = Some(3) { "{n}" } else { "none" }
+    print(shown)
+    const ok = match Some(mk()) {
+        Some(s) => s.len
+        None => 0
+    }
+    print(ok)
+}

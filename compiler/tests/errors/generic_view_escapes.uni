@@ -1,0 +1,28 @@
+// A generic function or type given a view type holds a view: what it returns points into
+// what it was given.
+fn wrap<T>(own x: T): List<T> {
+    return [x]
+}
+
+fn ident<T>(own x: T): T {
+    return x
+}
+
+fn wrapped() {
+    var xs: List<String> = ["a".copy(), "b".copy()]
+    const l = wrap<str>(xs[0])
+    xs.clear()
+    print(l)
+}
+
+fn identity() {
+    var xs: List<String> = ["a".copy(), "b".copy()]
+    const v = ident<str>(xs[0])
+    xs.clear()
+    print(v)
+}
+
+fn main() {
+    wrapped()
+    identity()
+}

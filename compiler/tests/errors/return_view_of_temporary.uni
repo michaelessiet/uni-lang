@@ -1,0 +1,30 @@
+// A function cannot return a view of a temporary, or of a local a view parameter was
+// pointed at: both are freed when it returns.
+fn text(t: str): String {
+    return "{t}!"
+}
+
+fn id(t: str): str {
+    return t
+}
+
+fn slice_of_temporary(a: str): str {
+    return text(a)[0..1]
+}
+
+fn call_on_temporary(a: str): str {
+    return id(text(a))
+}
+
+fn repointed(a: str): str {
+    var v: str = a
+    const t = text("local")
+    v = t
+    return v
+}
+
+fn main() {
+    print(slice_of_temporary("x"))
+    print(call_on_temporary("x"))
+    print(repointed("x"))
+}
