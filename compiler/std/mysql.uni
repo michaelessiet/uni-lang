@@ -422,8 +422,8 @@ pub struct Database implements common.Database, common.Executor {
     /// Runs `sql` with `params` bound to its `?` placeholders, in order. Without parameters,
     /// `sql` may hold several statements separated by `;`, as a schema script does.
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
-        const s = await self.acquire()?
-        defer self.release(s)
+        const lease = await self.acquire()?
+        const s = lease.session.copy()
         const r = await run_exec(s, sql, params)
         s.finish()
         return r
@@ -431,8 +431,8 @@ pub struct Database implements common.Database, common.Executor {
 
     /// The rows of a statement. With several statements, those of the first that gives rows.
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        const s = await self.acquire()?
-        defer self.release(s)
+        const lease = await self.acquire()?
+        const s = lease.session.copy()
         const r = await run_query(s, sql, params)
         s.finish()
         return r
@@ -441,10 +441,14 @@ pub struct Database implements common.Database, common.Executor {
     /// Runs `body` in a transaction on one connection: committed when it returns `Ok`, rolled
     /// back when it returns an error. Gives back what `body` returns.
     pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
-        const s = await self.acquire()?
-        defer self.release(s)
+        const lease = await self.acquire()?
+        const s = lease.session.copy()
         _ = await run_exec(s, "start transaction", [])?
-        const result = await body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: gate() })))
+        const g = gate()
+        defer g.send(false)
+        const result = await body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: g })))
+        // Waits for a statement of the transaction still running; none runs after this.
+        _ = await g.receive()
         const ended = await run_exec(s, if result.is_ok() { "commit" } else { "rollback" }, [])
         if const e = ended.err() {
             return Err(e.copy())
@@ -455,8 +459,8 @@ pub struct Database implements common.Database, common.Executor {
 
     /// Checks that the server answers.
     pub async fn ping(self): Result<void> {
-        const s = await self.acquire()?
-        defer self.release(s)
+        const lease = await self.acquire()?
+        const s = lease.session.copy()
         await ping_session(s)?
         s.finish()
     }
@@ -474,8 +478,8 @@ pub struct Database implements common.Database, common.Executor {
     /// `exec` for code that is not async.
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
-        const s = self.acquire_blocking()?
-        defer self.release(s)
+        const lease = self.acquire_blocking()?
+        const s = lease.session.copy()
         const r = run_exec_blocking(s, sql, params)
         s.finish()
         return r
@@ -484,8 +488,8 @@ pub struct Database implements common.Database, common.Executor {
     /// `query` for code that is not async.
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        const s = self.acquire_blocking()?
-        defer self.release(s)
+        const lease = self.acquire_blocking()?
+        const s = lease.session.copy()
         const r = run_query_blocking(s, sql, params)
         s.finish()
         return r
@@ -494,10 +498,13 @@ pub struct Database implements common.Database, common.Executor {
     /// `transaction` for code that is not async.
     @blocking
     pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
-        const s = self.acquire_blocking()?
-        defer self.release(s)
+        const lease = self.acquire_blocking()?
+        const s = lease.session.copy()
         _ = run_exec_blocking(s, "start transaction", [])?
-        const result = body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: gate() })))
+        const g = gate()
+        defer g.send(false)
+        const result = body(common.Tx.new(Box.new(TxConn { session: s.copy(), gate: g })))
+        _ = g.receive_blocking()
         const ended = run_exec_blocking(s, if result.is_ok() { "commit" } else { "rollback" }, [])
         if const e = ended.err() {
             return Err(e.copy())
@@ -509,8 +516,8 @@ pub struct Database implements common.Database, common.Executor {
     /// `ping` for code that is not async.
     @blocking
     pub fn ping_blocking(self): Result<void> {
-        const s = self.acquire_blocking()?
-        defer self.release(s)
+        const lease = self.acquire_blocking()?
+        const s = lease.session.copy()
         ping_session_blocking(s)?
         s.finish()
     }
@@ -526,95 +533,109 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     /// A connection to use: one kept, or a new one. It waits while `max_connections` are in use.
-    /// The slot taken goes back unless a connection leaves with it, also when the task is
-    /// cancelled.
-    async fn acquire(self): Result<Session> {
-        if !(await take_slot(self.slots, self.config.acquire_timeout_ms)) {
-            return error(self.busy_message())
+    /// The connection and its slot go back to the pool when the lease is dropped: also when the
+    /// task is cancelled, or when it ends before its caller takes the lease.
+    async fn acquire(self): Result<Lease> {
+        const slot = match await take_slot(self.slots, self.config.acquire_timeout_ms) {
+            Some(s) => s,
+            None => {
+                return error(self.busy_message())
+            }
         }
-        var handed = false
-        defer self.give_back(handed)
         while true {
             if self.idle.lock().closed {
                 return Err(closed_error())
             }
             const kept = self.idle.lock().sessions.pop()
             if const s = kept {
-                if !self.fresh(s, true) {
+                if !self.fresh(s) {
                     s.discard()
                 } else if time.now_ms() - s.used_ms < IDLE_CHECK_MS || await still_open(s) {
-                    s.state.lock() = BUSY
-                    handed = true
-                    return s.copy()
+                    return self.lease(s, slot)
                 }
             } else {
                 break
             }
         }
-        const made = await open_session(self.config)
-        handed = made.is_ok()
-        return made
+        const made = await open_session(self.config)?
+        return self.lease(made, slot)
     }
 
     @blocking
-    fn acquire_blocking(self): Result<Session> {
-        if !take_slot_blocking(self.slots, self.config.acquire_timeout_ms) {
-            return error(self.busy_message())
+    fn acquire_blocking(self): Result<Lease> {
+        const slot = match take_slot_blocking(self.slots, self.config.acquire_timeout_ms) {
+            Some(s) => s,
+            None => {
+                return error(self.busy_message())
+            }
         }
-        var handed = false
-        defer self.give_back(handed)
         while true {
             if self.idle.lock().closed {
                 return Err(closed_error())
             }
             const kept = self.idle.lock().sessions.pop()
             if const s = kept {
-                if !self.fresh(s, true) {
+                if !self.fresh(s) {
                     s.discard()
                 } else if time.now_ms() - s.used_ms < IDLE_CHECK_MS || still_open_blocking(s) {
-                    s.state.lock() = BUSY
-                    handed = true
-                    return s.copy()
+                    return self.lease(s, slot)
                 }
             } else {
                 break
             }
         }
-        const made = open_session_blocking(self.config)
-        handed = made.is_ok()
-        return made
+        const made = open_session_blocking(self.config)?
+        return self.lease(made, slot)
     }
 
-    fn give_back(self, handed: bool) {
-        if !handed {
-            self.slots.send(true)
-        }
+    fn lease(self, s: Session, own slot: Slot): Lease {
+        s.state.lock() = BUSY
+        return Lease { idle: self.idle, max_lifetime_ms: self.config.max_lifetime_ms, session: s.copy(), slot: slot }
     }
 
-    /// Whether a connection may still be used: younger than `max_lifetime_ms`, and, when it
-    /// was kept unused, not for longer than `idle_timeout_ms`.
-    fn fresh(self, s: Session, idle: bool): bool {
-        const now = time.now_ms()
-        if self.config.max_lifetime_ms > 0 && now - s.born_ms > self.config.max_lifetime_ms {
-            return false
-        }
-        return !idle || self.config.idle_timeout_ms <= 0 || now - s.used_ms <= self.config.idle_timeout_ms
+    /// Whether a kept connection may still be used: younger than `max_lifetime_ms`, and not
+    /// kept unused for longer than `idle_timeout_ms`.
+    fn fresh(self, s: Session): bool {
+        return young(s, self.config.max_lifetime_ms) && (self.config.idle_timeout_ms <= 0 || time.now_ms() - s.used_ms <= self.config.idle_timeout_ms)
     }
 
     fn busy_message(self): String {
         return "cannot get a connection to MySQL at {self.config.host}:{self.config.port}: all {self.config.max_connections} are in use, and none came free within acquire_timeout_ms ({self.config.acquire_timeout_ms} ms): timed out"
     }
+}
 
-    /// Puts a connection back when its work finished cleanly; closes it otherwise, as when a task
-    /// was cancelled in the middle of a statement or a transaction.
-    fn release(self, s: Session) {
-        const clean = s.state.lock() == DONE && self.fresh(s, false)
+/// Whether a connection has lived no longer than `max_ms` (0: no limit).
+fn young(s: Session, max_ms: i64): bool {
+    return max_ms <= 0 || time.now_ms() - s.born_ms <= max_ms
+}
+
+/// One of the pool's slots, given back when it is dropped, so that none is lost: not when the
+/// task that holds it is cancelled, nor when that task ends before its caller takes it.
+struct Slot {
+    slots: Channel<bool>
+
+    fn drop(mut self) {
+        self.slots.send(true)
+    }
+}
+
+/// A connection taken from the pool, with its slot. Dropped, it goes back: kept for later when
+/// its work finished cleanly, else closed, as when a task was cancelled in the middle of a
+/// statement or a transaction; then the slot goes back too.
+struct Lease {
+    idle: Mutex<Idle>
+    max_lifetime_ms: i64
+    session: Session
+    slot: Slot
+
+    fn drop(mut self) {
+        const s = self.session.copy()
+        const clean = s.state.lock() == DONE && young(s, self.max_lifetime_ms)
         var back = s.copy()
         back.used_ms = time.now_ms()
         if !clean || !self.idle.lock().keep(back) {
             s.discard()
         }
-        self.slots.send(true)
     }
 }
 
@@ -640,60 +661,30 @@ fn discard_unless(s: Session, keep: bool) {
     }
 }
 
-/// Takes a slot from `slots`, waiting at most `ms` (0: for ever); false when the time ran out.
-/// The wait is raced against a timer; a slot that arrives just as the time runs out goes back.
-async fn take_slot(slots: Channel<bool>, ms: i64): bool {
-    if slots.try_receive() != None {
-        return true
-    }
+/// A slot from `slots`, waiting at most `ms` (0: for ever); `None` when the time ran out. The
+/// slot is taken with one receive, so a cancelled wait takes none.
+async fn take_slot(slots: Channel<bool>, ms: i64): Slot? {
     if ms <= 0 {
         _ = await slots.receive()
-        return true
+        return Slot { slots: slots }
     }
-    const got = Channel<bool>.new()
-    const waiter = pass_slot(slots, got)
-    const timer = slot_timer(ms, got)
-    const first = (await got.receive()) ?? false
-    waiter.cancel()
-    timer.cancel()
-    if first {
-        return true
+    return match await slots.receive_timeout(ms) {
+        Ok(_) => Some(Slot { slots: slots }),
+        Err(_) => None,
     }
-    while const v = got.try_receive() {
-        if v {
-            slots.send(true)
-        }
-    }
-    return false
 }
 
-async fn pass_slot(slots: Channel<bool>, to: Channel<bool>) {
-    _ = await slots.receive()
-    to.send(true)
-}
-
-async fn slot_timer(ms: i64, to: Channel<bool>) {
-    await time.sleep(ms)
-    to.send(false)
-}
-
+/// `take_slot` for code that is not async. Threads get slots in the order they asked.
 @blocking
-fn take_slot_blocking(slots: Channel<bool>, ms: i64): bool {
+fn take_slot_blocking(slots: Channel<bool>, ms: i64): Slot? {
     if ms <= 0 {
         _ = slots.receive_blocking()
-        return true
+        return Slot { slots: slots }
     }
-    const deadline = time.now_ms() + ms
-    while true {
-        if slots.try_receive() != None {
-            return true
-        }
-        if time.now_ms() >= deadline {
-            return false
-        }
-        time.sleep_blocking(2)
+    return match slots.receive_timeout_blocking(ms) {
+        Ok(_) => Some(Slot { slots: slots }),
+        Err(_) => None,
     }
-    return false
 }
 
 /// Whether an error is a time limit that ran out: a statement past `query_timeout_ms`, a wait
@@ -712,33 +703,50 @@ fn gate(): Channel<bool> {
     return g
 }
 
-/// The connection a transaction runs its statements on, one at a time.
+/// The error of a statement of a transaction that has ended. The gate stays shut.
+fn tx_ended(gate: Channel<bool>): Error {
+    gate.send(false)
+    return error("the transaction has ended")
+}
+
+/// The connection a transaction runs its statements on, one at a time. `gate` holds `true`
+/// while no statement runs, and `false` for good once the transaction has ended: a copy of the
+/// `Tx` used after that must not run a statement in the transaction of whoever has the
+/// connection then.
 struct TxConn implements common.Executor {
     session: Session
     gate: Channel<bool>
 
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
-        _ = await self.gate.receive()
+        if !(await self.gate.receive() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
         defer self.gate.send(true)
         return await run_exec(self.session, sql, params)
     }
 
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        _ = await self.gate.receive()
+        if !(await self.gate.receive() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
         defer self.gate.send(true)
         return await run_query(self.session, sql, params)
     }
 
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
-        _ = self.gate.receive_blocking()
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
         defer self.gate.send(true)
         return run_exec_blocking(self.session, sql, params)
     }
 
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
-        _ = self.gate.receive_blocking()
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
         defer self.gate.send(true)
         return run_query_blocking(self.session, sql, params)
     }
@@ -1548,6 +1556,10 @@ struct Auth implements Exchange {
             }
             if self.asked_key && (self.plugin == SHA2 || self.plugin == SHA256) {
                 self.asked_key = false
+                if self.nonce.len == 0 {
+                    // The password is mixed with the challenge before it is encrypted.
+                    return error("the server's challenge is empty, so the password cannot be sent to it")
+                }
                 var plain = with_nul(self.password.bytes().to_list())
                 for i in 0..plain.len {
                     plain[i] = plain[i] ^ self.nonce[i % self.nonce.len]

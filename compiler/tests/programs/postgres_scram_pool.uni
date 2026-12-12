@@ -1,0 +1,144 @@
+// Signing in with SCRAM-SHA-256 works out PBKDF2 of the password: thousands of rounds of
+// SHA-256. `postgres` does that on a thread of its own, so the event loop goes on meanwhile,
+// and once for each salt a pool sees, not for every connection. (It used to do it on the event
+// loop, for every connection.)
+import crypto
+import encoding
+import net
+import postgres
+import time
+
+const PASSWORD = "pencil"
+const SALT = "salt of the fake server"
+const ITERATIONS = 4096
+
+// The next bytes from a connection; `None` once it has closed.
+async fn more(conn: net.Conn): List<u8>? {
+    const part = await conn.read() ?? return None
+    return if part.len == 0 { None } else { Some(part) }
+}
+
+fn be32(d: [u8], at: i64): i64 {
+    return (d[at] as i64 << 24) | (d[at + 1] as i64 << 16) | (d[at + 2] as i64 << 8) | d[at + 3] as i64
+}
+
+fn message(kind: u8, body: [u8]): List<u8> {
+    const n = body.len + 4
+    var out: List<u8> = [kind, ((n >> 24) & 255) as u8, ((n >> 16) & 255) as u8, ((n >> 8) & 255) as u8, (n & 255) as u8]
+    out.extend(body)
+    return out
+}
+
+fn auth(code: u8, data: str): List<u8> {
+    var body: List<u8> = [0, 0, 0, code]
+    body.extend(data.bytes().to_list())
+    return message('R', body)
+}
+
+// The next message the client sends, its type byte first.
+async fn next(conn: net.Conn, buf: Mutex<List<u8>>): List<u8>? {
+    var b = buf.lock().copy()
+    buf.lock().clear()
+    while b.len < 5 || b.len < 1 + be32(b, 1) {
+        b.extend(await more(conn)?)
+    }
+    const m = b[0..1 + be32(b, 1)].iter().to_list()
+    buf.lock().extend(b[m.len..b.len])
+    return m
+}
+
+// One session: SCRAM as PostgreSQL does it, with the password's key worked out beforehand,
+// then any query answers `SELECT 1`.
+async fn serve(conn: net.Conn, salted: List<u8>, sessions: Mutex<i64>) {
+    sessions.lock() += 1
+    var start = List<u8>.new()
+    while start.len < 4 || start.len < be32(start, 0) {
+        start.extend(await more(conn) ?? return)
+    }
+    const buf = Mutex.new(start[be32(start, 0)..start.len].iter().to_list())
+    _ = await conn.write_bytes(auth(10, "SCRAM-SHA-256\0\0"))
+    // `SCRAM-SHA-256`, a zero, the length, then `n,,n=,r=nonce`.
+    const initial = await next(conn, buf) ?? return
+    const first = String.from_utf8_lossy(initial[5 + 14 + 4..initial.len])
+    const bare = first[3..first.len].copy()
+    const server_first = "{bare[bare.find("r=")! ..bare.len]}server,s={encoding.base64(SALT.bytes().to_list())},i={ITERATIONS}"
+    _ = await conn.write_bytes(auth(11, server_first))
+    const last = await next(conn, buf) ?? return
+    const client_final = String.from_utf8_lossy(last[5..last.len])
+    const without_proof = client_final[0..client_final.find(",p=")!]
+    const signed = "{bare},{server_first},{without_proof}".bytes().to_list()
+    const server_key = crypto.hmac_sha256(salted, "Server Key".bytes().to_list())
+    var hello = auth(12, "v={encoding.base64(crypto.hmac_sha256(server_key, signed))}")
+    hello.extend(auth(0, ""))
+    hello.extend(message('Z', ['I']))
+    _ = await conn.write_bytes(hello)
+    while true {
+        const m = await next(conn, buf) ?? return
+        if m[0] == 'X' {
+            return
+        }
+        var reply = message('C', "SELECT 1\0".bytes().to_list())
+        reply.extend(message('Z', ['I']))
+        _ = await conn.write_bytes(reply)
+    }
+}
+
+async fn fake(l: net.Listener, salted: List<u8>, sessions: Mutex<i64>) {
+    while true {
+        match await l.accept() {
+            Ok(conn) => serve(conn, salted.copy(), sessions).detach(),
+            Err(_) => {
+                return
+            }
+        }
+    }
+}
+
+// Counts how often it wakes up, every 2 ms, until told to stop.
+async fn tick(ticks: Mutex<i64>, stop: Channel<bool>) {
+    while stop.try_receive() == None {
+        await time.sleep(2)
+        ticks.lock() += 1
+    }
+}
+
+@blocking
+fn blocking(url: str): Result<void> {
+    const db = postgres.connect_blocking(url)?
+    print("blocking: {db.exec_blocking("select 1")?}")
+    db.close_blocking()
+}
+
+async fn main(): Result<void> {
+    const salted = await spawn(() => crypto.pbkdf2_sha256(PASSWORD.bytes().to_list(), SALT.bytes().to_list(), ITERATIONS, 32))
+    const l = net.listen("127.0.0.1", 0)?
+    const sessions = Mutex.new(0)
+    fake(l, salted, sessions).detach()
+    const url = "postgres://u:{PASSWORD}@127.0.0.1:{l.port}/d?sslmode=disable&max_connections=2"
+
+    const ticks = Mutex.new(0)
+    const stop = Channel<bool>.new()
+    const ticking = tick(ticks, stop)
+    const started = time.now_ms()
+    const db = await postgres.connect(url)?
+    const first_ms = time.now_ms() - started
+    stop.send(true)
+    await ticking
+    // Salting takes a few hundred milliseconds; the old way, the loop did not wake at all.
+    print("the event loop went on while signing in: {ticks.lock() >= 10}")
+
+    // A second connection, while the first is in a transaction, uses the same salt.
+    const other = db.copy()
+    print(await db.transaction(async (tx) => {
+        await tx.exec("select 1")?
+        const again = time.now_ms()
+        await other.exec("select 1")?
+        const second_ms = time.now_ms() - again
+        print("the second sign-in reused the salted password: {second_ms * 3 < first_ms}")
+        print("sessions: {sessions.lock()}")
+    }))
+    await db.close()
+
+    print(await spawn(() => blocking(url)))
+    l.close()
+}
