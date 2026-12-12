@@ -5,6 +5,7 @@ import encoding
 import net
 import postgres
 import sql
+import time
 
 fn configs() {
     const texts = [
@@ -20,10 +21,12 @@ fn configs() {
         "postgres://h/d?sslcert=client.pem",
         "user=x password='unclosed",
         "user",
+        "postgres://h/d?password_without_tls=true",
+        "postgres://h/d?password_without_tls=maybe",
     ]
     for t in texts {
         match postgres.parse_url(t) {
-            Ok(c) => print("{c} user={c.user} password={c.password} app={c.app_name} connect={c.connect_timeout_ms} timeout={c.timeout_ms} pool={c.max_connections} settings={c.settings}"),
+            Ok(c) => print("{c} user={c.user} password={c.password} app={c.app_name} connect={c.connect_timeout_ms} timeout={c.timeout_ms} pool={c.max_connections} settings={c.settings} password_without_tls={c.password_without_tls}"),
             Err(e) => print("error: {e.message}"),
         }
     }
@@ -309,7 +312,13 @@ fn serve(l: net.Listener, scenarios: [String]): Result<void> {
             w.send('R', auth(3, []))?
             const (_, p) = w.message()?
             print("server: cleartext password {strings(p, 0)[0]}")
-        } else if scenario == "scram" || scenario == "scram, bad server" {
+        } else if scenario == "md5, not sent" || scenario == "cleartext, not sent" {
+            // The client hangs up rather than send the password.
+            w.send('R', auth(if scenario == "md5, not sent" { 5 } else { 3 }, [1, 2, 3, 4]))?
+            print("server: {scenario}: {w.message().is_error()}")
+            conn.close()
+            continue
+        } else if scenario == "scram" || scenario == "scram, bad server" || scenario == "scram, no proof" {
             var mechanisms = List<u8>.new()
             cstr(mut mechanisms, "SCRAM-SHA-256-PLUS")
             cstr(mut mechanisms, "SCRAM-SHA-256")
@@ -340,8 +349,15 @@ fn serve(l: net.Listener, scenarios: [String]): Result<void> {
             }
             print("server: proof right: {crypto.equal(crypto.sha256(key), stored)}")
             const server_sig = if scenario == "scram" { crypto.hmac_sha256(crypto.hmac_sha256(salted, bytes("Server Key")), message) } else { List<u8>.filled(0, 32) }
+            // A server that pretends skips the proof, as it cannot give it.
+            if scenario == "scram, no proof" {
+                w.send('R', auth(0, []))?
+                print("server: {scenario}: {w.message().is_error()}")
+                conn.close()
+                continue
+            }
             w.send('R', auth(12, bytes("v={encoding.base64(server_sig)}")))?
-            if scenario != "scram" {
+            if scenario == "scram, bad server" {
                 _ = w.message()
                 conn.close()
                 continue
@@ -409,8 +425,15 @@ fn show(r: Result<postgres.Database>, port: i64) {
     }
 }
 
+async fn late(tx: postgres.Tx) {
+    await time.sleep(20)
+    print("a statement after the transaction: {await tx.exec("insert")}")
+}
+
 async fn client(port: i64): Result<void> {
-    const base = "postgres://ana:secret@127.0.0.1:{port}/shop?sslmode=disable&application_name=t&connect_timeout_ms=5000"
+    const strict = "postgres://ana:secret@127.0.0.1:{port}/shop?sslmode=disable&application_name=t&connect_timeout_ms=5000"
+    // MD5 and a password in clear are sent without TLS only when the config says so.
+    const base = "{strict}&password_without_tls=true"
 
     // md5, then the extended protocol with every kind of value, and the simple one.
     const db = await postgres.connect(base)?
@@ -434,10 +457,23 @@ async fn client(port: i64): Result<void> {
     show(await postgres.connect(base.replace("secret", "pencil")), port)
     show(await postgres.connect(base), port)
     show(await postgres.connect(base), port)
+    // Not when it does not; and a SCRAM server has to prove it knows the password. (Each
+    // waits for the server to say what it got first.)
+    for url in [strict.copy(), strict.replace("disable", "prefer"), base.replace("secret", "pencil")] {
+        const refused = await postgres.connect(url)
+        await time.sleep(100)
+        show(refused, port)
+    }
 
     // A kept connection the server has closed is tried again on a new one.
     const pool = await postgres.connect(base)?
     print(await pool.exec("create table y (a int)"))
+    // A copy of `tx` used after its transaction ended is refused, rather than run on the
+    // connection, which the pool has given back.
+    await pool.transaction(async (tx) => {
+        late(tx).detach()
+    })?
+    await time.sleep(50)
     await pool.close()
 }
 
@@ -447,7 +483,7 @@ async fn main(): Result<void> {
     print("{postgres.sqlstate(error("cannot run: x (SQLSTATE 23505). Detail: y"))} {postgres.sqlstate(error("x"))}")
 
     const l = net.listen("127.0.0.1", 0)?
-    const scenarios: List<String> = ["md5", "no tls", "cleartext", "scram", "scram, bad server", "refused", "kerberos", "hang up", "md5"]
+    const scenarios: List<String> = ["md5", "no tls", "cleartext", "scram", "scram, bad server", "refused", "kerberos", "md5, not sent", "cleartext, not sent", "scram, no proof", "hang up", "md5"]
     const port = l.port
     const server = spawn(() => serve(l, scenarios))
     const done = await client(port)

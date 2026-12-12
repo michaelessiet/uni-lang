@@ -1,0 +1,6 @@
+the event loop went on while signing in: true
+the second sign-in reused the salted password: true
+sessions: 2
+Ok()
+blocking: Changes { rows: 0, rowid: 0 }
+Ok()

@@ -72,6 +72,10 @@ pub struct Config implements Display {
     /// `VerifyFull` checks that the certificate is signed by a trusted authority and is for
     /// `host`; `VerifyCa` only the first. `Require` encrypts without checking.
     pub tls: net.TlsMode = net.TlsMode.Prefer
+    /// Whether the password may go to a server that asks for it in clear text or as MD5 when
+    /// the connection has no TLS, where anyone on the way could read it or replay it: the
+    /// URL's `password_without_tls=true`. Otherwise that is an error; SCRAM is always allowed.
+    pub password_without_tls: bool = false
     /// A PEM file of the certificates to trust for `VerifyCa` and `VerifyFull`, instead of the
     /// system's (or `SSL_CERT_FILE`): the URL's `sslrootcert`.
     pub ca_file: String = ""
@@ -115,8 +119,8 @@ pub struct Config implements Display {
 /// (`postgresql://` too), or libpq's `key=value` words, `host=localhost user=app dbname=shop`.
 /// Besides `sslmode`, `sslrootcert`, `application_name` and `connect_timeout` (in seconds, as in
 /// libpq), the options may be `connect_timeout_ms`, `timeout_ms`, `query_timeout_ms`,
-/// `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms` and `max_lifetime_ms`; any other
-/// name is a setting sent to the server. An error starts `invalid PostgreSQL URL:`.
+/// `max_connections`, `acquire_timeout_ms`, `idle_timeout_ms`, `max_lifetime_ms` and
+/// `password_without_tls`; any other name is a setting sent to the server. An error starts `invalid PostgreSQL URL:`.
 pub fn parse_url(text: str): Result<Config> {
     const c = read_url(text)
     if const e = c.err() {
@@ -228,6 +232,13 @@ fn option(mut c: Config, key: str, value: str): Result<void> {
             }
         }
         "application_name" => c.app_name = value.copy()
+        "password_without_tls" => {
+            c.password_without_tls = match value {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => return error("password_without_tls must be true or false, not \"{value}\""),
+            }
+        }
         "connect_timeout" => c.connect_timeout_ms = number(key, value)? * 1000
         "connect_timeout_ms" => c.connect_timeout_ms = number(key, value)?
         "timeout_ms" => c.timeout_ms = number(key, value)?
@@ -395,7 +406,7 @@ pub fn connect_blocking(url: str): Result<Database> {
 /// wrong address or password is an error here; the others are opened as they are needed.
 pub async fn connect_with(c: Config): Result<Database> {
     const db = pool(c)?
-    const conn = await open_conn(c)?
+    const conn = await open_conn(c, db.pool.keys)?
     db.pool.idle.lock().push(conn)
     return db
 }
@@ -404,7 +415,7 @@ pub async fn connect_with(c: Config): Result<Database> {
 @blocking
 pub fn connect_with_blocking(c: Config): Result<Database> {
     const db = pool(c)?
-    const conn = open_conn_blocking(c)?
+    const conn = open_conn_blocking(c, db.pool.keys)?
     db.pool.idle.lock().push(conn)
     return db
 }
@@ -433,10 +444,14 @@ fn pool(c: Config): Result<Database> {
     for _ in 0..c.max_connections {
         permits.send(true)
     }
-    return Database { cfg: c.copy(), pool: Pool { permits: permits, idle: Mutex.new(List<Conn>.new()), closed: Mutex.new(false) } }
+    return Database { cfg: c.copy(), pool: Pool { permits: permits, idle: Mutex.new(List<Conn>.new()), closed: Mutex.new(false), keys: Mutex.new(Map<String, List<u8>>.new()) } }
 }
 
 // ---------- the pool ----------
+
+/// How long a connection may wait in the pool before it is checked when taken out: the server,
+/// or something between, may have closed it meanwhile.
+const IDLE_CHECK_MS = 10000
 
 struct Pool {
     /// One value for each connection that may be open: taken while a connection is in use.
@@ -444,6 +459,9 @@ struct Pool {
     /// Open connections nobody is using.
     idle: Mutex<List<Conn>>
     closed: Mutex<bool>
+    /// The salted passwords of SCRAM logins, by salt and iteration count, so that working one
+    /// out (thousands of rounds of SHA-256) is done once, not for every connection.
+    keys: Mutex<Map<String, List<u8>>>
 }
 
 /// A pool of connections to one database. Copies refer to the same pool; close it when done.
@@ -461,10 +479,9 @@ pub struct Database implements common.Database, common.Executor {
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
         var tries = 0
         while true {
-            const (c, kept) = await self.acquire()?
-            defer self.release(c)
-            const r = await c.exec(sql, params)
-            if r.is_error() && kept && tries == 0 && c.unheard() {
+            const lease = await self.acquire()?
+            const r = await lease.conn.exec(sql, params)
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.stale(r.err()!) {
                 // A kept connection the server had closed.
                 tries += 1
                 continue
@@ -478,10 +495,9 @@ pub struct Database implements common.Database, common.Executor {
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
         var tries = 0
         while true {
-            const (c, kept) = await self.acquire()?
-            defer self.release(c)
-            const r = await c.query(sql, params)
-            if r.is_error() && kept && tries == 0 && c.unheard() {
+            const lease = await self.acquire()?
+            const r = await lease.conn.query(sql, params)
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.stale(r.err()!) {
                 tries += 1
                 continue
             }
@@ -495,19 +511,35 @@ pub struct Database implements common.Database, common.Executor {
     /// failed, PostgreSQL rolls the transaction back even if `body` returns `Ok`, and that is an
     /// error too. Inside, use `tx`.
     pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T> {
-        const (c, _) = await self.acquire()?
-        defer self.release(c)
-        await c.exec("begin", [])?
-        const result = await body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
-        if result.is_ok() {
-            const tag = await c.simple_tag("commit")?
-            if tag == "ROLLBACK" {
-                return error("the transaction was rolled back, because a statement in it failed")
+        var tries = 0
+        while true {
+            const lease = await self.acquire()?
+            const c = lease.conn.copy()
+            const begun = await c.exec("begin", [])
+            if const e = begun.err() {
+                if lease.kept && tries == 0 && c.stale(e) {
+                    // A kept connection the server had closed.
+                    tries += 1
+                    continue
+                }
+                return Err(e.copy())
             }
+            const gate = tx_gate()
+            defer gate.send(false)
+            const result = await body(common.Tx.new(Box.new(TxConn { conn: c.copy(), gate: gate })))
+            // Waits for a statement of the transaction still running; none runs after this.
+            _ = await gate.receive()
+            if result.is_ok() {
+                const tag = await c.simple_tag("commit")?
+                if tag == "ROLLBACK" {
+                    return error("the transaction was rolled back, because a statement in it failed")
+                }
+                return result
+            }
+            _ = await c.exec("rollback", [])
             return result
         }
-        _ = await c.exec("rollback", [])
-        return result
+        return error("unreachable")
     }
 
     /// Waits for the next notification on `channel` (PostgreSQL's `LISTEN` and `NOTIFY`), on a
@@ -516,8 +548,8 @@ pub struct Database implements common.Database, common.Executor {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        const c = await open_conn(self.cfg)?
-        const l = Listener { conn: c }
+        const c = await open_conn(self.cfg, self.pool.keys)?
+        const l = Listener { conn: c, wants: Channel<bool>.new(), done: Channel<bool>.new() }
         await l.listen(channel)?
         return l
     }
@@ -545,10 +577,9 @@ pub struct Database implements common.Database, common.Executor {
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
         var tries = 0
         while true {
-            const (c, kept) = self.acquire_blocking()?
-            defer self.release(c)
-            const r = c.exec_blocking(sql, params)
-            if r.is_error() && kept && tries == 0 && c.unheard() {
+            const lease = self.acquire_blocking()?
+            const r = lease.conn.exec_blocking(sql, params)
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.stale(r.err()!) {
                 tries += 1
                 continue
             }
@@ -562,10 +593,9 @@ pub struct Database implements common.Database, common.Executor {
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
         var tries = 0
         while true {
-            const (c, kept) = self.acquire_blocking()?
-            defer self.release(c)
-            const r = c.query_blocking(sql, params)
-            if r.is_error() && kept && tries == 0 && c.unheard() {
+            const lease = self.acquire_blocking()?
+            const r = lease.conn.query_blocking(sql, params)
+            if r.is_error() && lease.kept && tries == 0 && lease.conn.stale(r.err()!) {
                 tries += 1
                 continue
             }
@@ -577,19 +607,33 @@ pub struct Database implements common.Database, common.Executor {
     /// `transaction` for code that is not async.
     @blocking
     pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T> {
-        const (c, _) = self.acquire_blocking()?
-        defer self.release(c)
-        c.exec_blocking("begin", [])?
-        const result = body(common.Tx.new(Box.new(TxConn { conn: c.copy() })))
-        if result.is_ok() {
-            const tag = c.simple_tag_blocking("commit")?
-            if tag == "ROLLBACK" {
-                return error("the transaction was rolled back, because a statement in it failed")
+        var tries = 0
+        while true {
+            const lease = self.acquire_blocking()?
+            const c = lease.conn.copy()
+            const begun = c.exec_blocking("begin", [])
+            if const e = begun.err() {
+                if lease.kept && tries == 0 && c.stale(e) {
+                    tries += 1
+                    continue
+                }
+                return Err(e.copy())
             }
+            const gate = tx_gate()
+            defer gate.send(false)
+            const result = body(common.Tx.new(Box.new(TxConn { conn: c.copy(), gate: gate })))
+            _ = gate.receive_blocking()
+            if result.is_ok() {
+                const tag = c.simple_tag_blocking("commit")?
+                if tag == "ROLLBACK" {
+                    return error("the transaction was rolled back, because a statement in it failed")
+                }
+                return result
+            }
+            _ = c.exec_blocking("rollback", [])
             return result
         }
-        _ = c.exec_blocking("rollback", [])
-        return result
+        return error("unreachable")
     }
 
     /// `listen` for code that is not async.
@@ -598,8 +642,8 @@ pub struct Database implements common.Database, common.Executor {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        const c = open_conn_blocking(self.cfg)?
-        const l = Listener { conn: c }
+        const c = open_conn_blocking(self.cfg, self.pool.keys)?
+        const l = Listener { conn: c, wants: Channel<bool>.new(), done: Channel<bool>.new() }
         l.listen_blocking(channel)?
         return l
     }
@@ -638,40 +682,41 @@ pub struct Database implements common.Database, common.Executor {
         return conns
     }
 
-    /// A connection to use, and whether it was kept from before. The permit goes back when no
-    /// connection is handed out, a cancelled task's too.
-    async fn acquire(self): Result<(Conn, bool)> {
+    /// A connection to use, and its permit, which go back to the pool when the lease is
+    /// dropped: also when the task is cancelled, or when it ends before its caller takes the
+    /// lease.
+    async fn acquire(self): Result<Lease> {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        if !(await take_permit(self.pool.permits, self.cfg.acquire_timeout_ms)) {
-            return error(self.busy_message())
+        const permit = match await take_permit(self.pool.permits, self.cfg.acquire_timeout_ms) {
+            Some(p) => p,
+            None => {
+                return error(self.busy_message())
+            }
         }
-        var handed = false
-        defer self.give_back(handed)
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        if const c = self.kept() {
-            handed = true
-            return (c, true)
+        while const c = self.kept() {
+            if time.now_ms() - c.state.lock().used_ms < IDLE_CHECK_MS || await c.still_open() {
+                return self.lease(c, true, permit)
+            }
+            c.abandon()
         }
-        const opened = await open_conn(self.cfg)
-        handed = opened.is_ok()
-        return (opened?, false)
+        const c = await open_conn(self.cfg, self.pool.keys)?
+        return self.lease(c, false, permit)
     }
 
-    fn give_back(self, handed: bool) {
-        if !handed {
-            self.pool.permits.send(true)
-        }
+    fn lease(self, c: Conn, kept: bool, own permit: Permit): Lease {
+        return Lease { pool: self.pool.copy(), max_lifetime_ms: self.cfg.max_lifetime_ms, conn: c.copy(), kept: kept, permit: permit }
     }
 
     /// A kept connection that has not waited longer than `idle_timeout_ms` nor lived longer
     /// than `max_lifetime_ms`; those that have are closed.
     fn kept(self): Conn? {
         while const c = self.pool.idle.lock().pop() {
-            if self.fresh(c, true) {
+            if self.fresh(c) {
                 return c
             }
             c.abandon()
@@ -679,16 +724,11 @@ pub struct Database implements common.Database, common.Executor {
         return None
     }
 
-    /// Whether a connection may still be used: young enough, and, when `idle`, not kept unused
-    /// too long.
-    fn fresh(self, c: Conn, idle: bool): bool {
+    /// Whether a kept connection may still be used: young enough, and not kept unused too long.
+    fn fresh(self, c: Conn): bool {
         const now = time.now_ms()
-        const born = c.state.lock().born_ms
         const used = c.state.lock().used_ms
-        if self.cfg.max_lifetime_ms > 0 && now - born > self.cfg.max_lifetime_ms {
-            return false
-        }
-        return !idle || self.cfg.idle_timeout_ms <= 0 || now - used <= self.cfg.idle_timeout_ms
+        return young(c, self.cfg.max_lifetime_ms) && (self.cfg.idle_timeout_ms <= 0 || now - used <= self.cfg.idle_timeout_ms)
     }
 
     fn busy_message(self): String {
@@ -696,118 +736,146 @@ pub struct Database implements common.Database, common.Executor {
     }
 
     @blocking
-    fn acquire_blocking(self): Result<(Conn, bool)> {
+    fn acquire_blocking(self): Result<Lease> {
         if self.pool.closed.lock() {
             return error("the database is closed")
         }
-        if !take_permit_blocking(self.pool.permits, self.cfg.acquire_timeout_ms) {
-            return error(self.busy_message())
+        const permit = match take_permit_blocking(self.pool.permits, self.cfg.acquire_timeout_ms) {
+            Some(p) => p,
+            None => {
+                return error(self.busy_message())
+            }
         }
         if self.pool.closed.lock() {
-            self.pool.permits.send(true)
             return error("the database is closed")
         }
-        if const c = self.kept() {
-            return (c, true)
+        while const c = self.kept() {
+            if time.now_ms() - c.state.lock().used_ms < IDLE_CHECK_MS || c.still_open_blocking() {
+                return self.lease(c, true, permit)
+            }
+            c.abandon()
         }
-        const opened = open_conn_blocking(self.cfg)
-        if const e = opened.err() {
-            self.pool.permits.send(true)
-            return Err(e.copy())
-        }
-        return (opened.ok()!, false)
+        const c = open_conn_blocking(self.cfg, self.pool.keys)?
+        return self.lease(c, false, permit)
     }
+}
 
-    /// Gives a connection back: kept for later if it is in a clean state, else closed.
-    fn release(self, c: Conn) {
-        if self.pool.closed.lock() || !c.reusable() || !self.fresh(c, false) {
+/// Whether a connection has lived no longer than `max_ms` (0: no limit).
+fn young(c: Conn, max_ms: i64): bool {
+    return max_ms <= 0 || time.now_ms() - c.state.lock().born_ms <= max_ms
+}
+
+/// One of the pool's permits, given back when it is dropped, so that none is lost: not when
+/// the task that holds it is cancelled, nor when that task ends before its caller takes it.
+struct Permit {
+    permits: Channel<bool>
+
+    fn drop(mut self) {
+        self.permits.send(true)
+    }
+}
+
+/// A connection taken from the pool, with its permit. Dropped, it goes back: kept for later
+/// when it is in a clean state, else closed; then the permit goes back too.
+struct Lease {
+    pool: Pool
+    max_lifetime_ms: i64
+    conn: Conn
+    /// Whether the connection was kept from before, so the server may have closed it since.
+    kept: bool
+    permit: Permit
+
+    fn drop(mut self) {
+        const c = self.conn.copy()
+        if self.pool.closed.lock() || !c.reusable() || !young(c, self.max_lifetime_ms) {
             c.net.copy().close()
         } else {
             c.state.lock().used_ms = time.now_ms()
             self.pool.idle.lock().push(c.copy())
         }
-        self.pool.permits.send(true)
     }
 }
 
-/// Takes a permit from `permits`, waiting at most `ms` (0: for ever); false when the time ran
-/// out. The wait is raced against a timer; a permit that arrives just as the time runs out goes
-/// back.
-async fn take_permit(permits: Channel<bool>, ms: i64): bool {
-    if permits.try_receive() != None {
-        return true
-    }
+/// A permit from `permits`, waiting at most `ms` (0: for ever); `None` when the time ran out.
+/// The permit is taken with one receive, so a cancelled wait takes none.
+async fn take_permit(permits: Channel<bool>, ms: i64): Permit? {
     if ms <= 0 {
         _ = await permits.receive()
-        return true
+        return Permit { permits: permits }
     }
-    const got = Channel<bool>.new()
-    const waiter = pass_permit(permits, got)
-    const timer = permit_timer(ms, got)
-    const first = (await got.receive()) ?? false
-    waiter.cancel()
-    timer.cancel()
-    if first {
-        return true
+    return match await permits.receive_timeout(ms) {
+        Ok(_) => Some(Permit { permits: permits }),
+        Err(_) => None,
     }
-    while const v = got.try_receive() {
-        if v {
-            permits.send(true)
-        }
-    }
-    return false
 }
 
-async fn pass_permit(permits: Channel<bool>, to: Channel<bool>) {
-    _ = await permits.receive()
-    to.send(true)
-}
-
-async fn permit_timer(ms: i64, to: Channel<bool>) {
-    await time.sleep(ms)
-    to.send(false)
-}
-
+/// `take_permit` for code that is not async. Threads get permits in the order they asked.
 @blocking
-fn take_permit_blocking(permits: Channel<bool>, ms: i64): bool {
+fn take_permit_blocking(permits: Channel<bool>, ms: i64): Permit? {
     if ms <= 0 {
         _ = permits.receive_blocking()
-        return true
+        return Permit { permits: permits }
     }
-    const deadline = time.now_ms() + ms
-    while true {
-        if permits.try_receive() != None {
-            return true
-        }
-        if time.now_ms() >= deadline {
-            return false
-        }
-        time.sleep_blocking(2)
+    return match permits.receive_timeout_blocking(ms) {
+        Ok(_) => Some(Permit { permits: permits }),
+        Err(_) => None,
     }
-    return false
 }
 
-/// The connection a transaction runs its statements on.
+/// The connection a transaction runs its statements on, one at a time. `gate` holds `true`
+/// while no statement runs, and `false` for good once the transaction has ended: a copy of the
+/// `Tx` used after that must not run a statement in the transaction of whoever has the
+/// connection then.
 struct TxConn implements common.Executor {
     conn: Conn
+    gate: Channel<bool>
 
     pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
+        defer self.gate.send(true)
         return await self.conn.exec(sql, params)
     }
 
     pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        if !(await self.gate.receive() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
+        defer self.gate.send(true)
         return await self.conn.query(sql, params)
     }
 
     @blocking
     pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
+        defer self.gate.send(true)
         return self.conn.exec_blocking(sql, params)
     }
 
     @blocking
     pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>> {
+        if !(self.gate.receive_blocking() ?? false) {
+            return Err(tx_ended(self.gate))
+        }
+        defer self.gate.send(true)
         return self.conn.query_blocking(sql, params)
     }
+}
+
+/// The gate of a new transaction, open.
+fn tx_gate(): Channel<bool> {
+    const g = Channel<bool>.new()
+    g.send(true)
+    return g
+}
+
+/// The error of a statement of a transaction that has ended. The gate stays shut.
+fn tx_ended(gate: Channel<bool>): Error {
+    gate.send(false)
+    return error("the transaction has ended")
 }
 
 // ---------- notifications ----------
@@ -825,10 +893,19 @@ pub struct Notification {
 /// A connection that listens for notifications. Close it when done.
 pub struct Listener {
     conn: Conn
+    /// A value for each `listen` or `unlisten` that needs the connection, which a `receive`
+    /// waiting for a notification then gives up until that one is `done`.
+    wants: Channel<bool>
+    done: Channel<bool>
 
     /// The next notification, waiting for one to arrive; `None` once the listener is closed.
     pub async fn receive(self): Result<Notification?> {
+        var gave = false
         while true {
+            if gave {
+                gave = false
+                _ = await self.done.receive()
+            }
             if self.conn.state.lock().notes.len > 0 {
                 return Some(self.conn.state.lock().notes.remove(0))
             }
@@ -839,26 +916,54 @@ pub struct Listener {
                 return Ok(None)
             }
             defer self.conn.gate.send(true)
-            const m = await self.conn.next()?
-            self.conn.background(m)?
+            if const m = take(mut self.conn.inbox.lock()) {
+                self.conn.background(m)?
+                continue
+            }
+            // Waits for the server, or for a `listen` or `unlisten` that needs the connection:
+            // then the read stops (taking nothing), the gate goes to it, and this waits again.
+            select {
+                const part = await self.conn.net.read() => {
+                    const bytes = part?
+                    if bytes.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    self.conn.inbox.lock().data.extend(bytes)
+                }
+                await self.wants.receive() => {
+                    gave = true
+                }
+            }
         }
         return Ok(None)
     }
 
     /// Listens on another channel too.
     pub async fn listen(self, channel: str): Result<void> {
+        self.wants.send(true)
+        defer self.done.send(true)
         await self.conn.exec("listen {quote_name(channel)}", [])?
     }
 
     /// Stops listening on a channel.
     pub async fn unlisten(self, channel: str): Result<void> {
+        self.wants.send(true)
+        defer self.done.send(true)
         await self.conn.exec("unlisten {quote_name(channel)}", [])?
     }
 
-    /// `receive` for code that is not async.
+    /// `receive` for code that is not async. It reads in turns of at most 100 ms, and in between
+    /// gives the connection to a `listen` or `unlisten` that needs it.
     @blocking
     pub fn receive_blocking(self): Result<Notification?> {
+        const limit = self.conn.net.timeout_ms
+        var quiet = 0
+        var gave = false
         while true {
+            if gave {
+                gave = false
+                _ = self.done.receive_blocking()
+            }
             if self.conn.state.lock().notes.len > 0 {
                 return Some(self.conn.state.lock().notes.remove(0))
             }
@@ -869,8 +974,31 @@ pub struct Listener {
                 return Ok(None)
             }
             defer self.conn.gate.send(true)
-            const m = self.conn.next_blocking()?
-            self.conn.background(m)?
+            if self.wants.try_receive() != None {
+                gave = true
+                continue
+            }
+            if const m = take(mut self.conn.inbox.lock()) {
+                quiet = 0
+                self.conn.background(m)?
+                continue
+            }
+            const turn = if limit > 0 && limit - quiet < 100 { limit - quiet } else { 100 }
+            match self.conn.net.with_timeout(turn).read_blocking() {
+                Ok(bytes) => {
+                    if bytes.len == 0 {
+                        return error("the server closed the connection")
+                    }
+                    quiet = 0
+                    self.conn.inbox.lock().data.extend(bytes)
+                }
+                Err(e) => {
+                    quiet += turn
+                    if !net.is_timeout(e) || (limit > 0 && quiet >= limit) {
+                        return Err(e.copy())
+                    }
+                }
+            }
         }
         return Ok(None)
     }
@@ -878,12 +1006,16 @@ pub struct Listener {
     /// `listen` for code that is not async.
     @blocking
     pub fn listen_blocking(self, channel: str): Result<void> {
+        self.wants.send(true)
+        defer self.done.send(true)
         self.conn.exec_blocking("listen {quote_name(channel)}", [])?
     }
 
     /// `unlisten` for code that is not async.
     @blocking
     pub fn unlisten_blocking(self, channel: str): Result<void> {
+        self.wants.send(true)
+        defer self.done.send(true)
         self.conn.exec_blocking("unlisten {quote_name(channel)}", [])?
     }
 
@@ -927,6 +1059,9 @@ struct State {
     busy: bool = false
     /// Whether anything arrived during the last exchange.
     heard: bool = false
+    /// Whether the last exchange began with the server ending the session, as it does when it
+    /// is shut down or restarted, before it read the request.
+    farewell: bool = false
     closed: bool = false
     notes: List<Notification> = []
 }
@@ -951,8 +1086,25 @@ struct Conn {
         return !busy && status == 'I'
     }
 
-    fn unheard(self): bool {
-        return !self.state.lock().heard
+    /// Whether the last exchange failed with `e` because the server had closed the connection
+    /// before it read the request, so the request may go on another: nothing came back but the
+    /// end of the connection, or the first thing that came was the server ending the session.
+    /// Never after a time limit ran out, when the server may still be running the statement.
+    fn stale(self, e: Error): bool {
+        const heard = self.state.lock().heard
+        const farewell = self.state.lock().farewell
+        return farewell || (!heard && !net.is_timeout(e))
+    }
+
+    /// Whether a kept connection still answers: an empty exchange (`Sync`, answered by
+    /// `ReadyForQuery`). One that does not is closed.
+    async fn still_open(self): bool {
+        return (await self.round(message('S', []), "", false)).is_ok()
+    }
+
+    @blocking
+    fn still_open_blocking(self): bool {
+        return self.round_blocking(message('S', []), "", false).is_ok()
     }
 
     /// The next whole message, reading as needed.
@@ -999,9 +1151,14 @@ struct Conn {
         const limit = self.state.lock().query_ms
         var deadline = if limit > 0 { time.now_ms() + limit } else { 0 }
         var cancelled = false
+        var first = true
         while !o.done {
             const got = await self.next_until(deadline)?
             if const m = got {
+                if first && m.kind == 'E' && farewell(m.body) {
+                    self.state.lock().farewell = true
+                }
+                first = false
                 o.add(m.copy(), self)
             } else if !cancelled {
                 // The statement ran past `query_timeout_ms`: ask the server to cancel it, and
@@ -1094,9 +1251,14 @@ struct Conn {
         const limit = self.state.lock().query_ms
         var deadline = if limit > 0 { time.now_ms() + limit } else { 0 }
         var cancelled = false
+        var first = true
         while !o.done {
             const got = self.next_until_blocking(deadline)?
             if const m = got {
+                if first && m.kind == 'E' && farewell(m.body) {
+                    self.state.lock().farewell = true
+                }
+                first = false
                 o.add(m.copy(), self)
             } else if !cancelled {
                 cancelled = true
@@ -1171,6 +1333,7 @@ struct Conn {
     fn start(self) {
         self.state.lock().busy = true
         self.state.lock().heard = false
+        self.state.lock().farewell = false
     }
 
     async fn exec(self, sql: str, params: [Value]): Result<Changes> {
@@ -1443,6 +1606,27 @@ fn server_error(prefix: str, mut b: Body): Error {
         out.push("{if out.ends_with(".") { " " } else { ". " }}Hint: {h}")
     }
     return error(out)
+}
+
+/// Whether an `ErrorResponse` is the server ending the session on its own: FATAL, with a
+/// SQLSTATE of class 57P (shut down, restarted, the session idle too long, ...).
+fn farewell(body: [u8]): bool {
+    var b = Body { data: body.iter().to_list() }
+    var fatal = false
+    var operator = false
+    while b.pos < b.data.len {
+        const code = b.byte() as u8
+        if code == 0 {
+            break
+        }
+        const value = b.cstr()
+        if code == 'V' || code == 'S' {
+            fatal = fatal || value == "FATAL"
+        } else if code == 'C' {
+            operator = value.starts_with("57P")
+        }
+    }
+    return fatal && operator
 }
 
 /// Whether an error is a time limit that ran out: a statement past `query_timeout_ms`, a wait
@@ -1768,11 +1952,12 @@ fn tls_wanted(c: Config): (bool, bool, bool) {
     }
 }
 
-async fn open_conn(c: Config): Result<Conn> {
+async fn open_conn(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Conn> {
     // On every way out but success, a cancelled task's too, the connection is dropped, which
     // closes it.
     var n = (await net.connect(c.host, c.port, c.connect_timeout_ms)?).with_timeout(c.connect_timeout_ms)
     const (ask, must, verify) = tls_wanted(c)
+    var tls = false
     if ask {
         const sent = await n.write_bytes(ssl_request())
         const answer = if sent.is_ok() { await n.read(1) } else { Err(sent.err()!) }
@@ -1782,12 +1967,13 @@ async fn open_conn(c: Config): Result<Conn> {
         }
         if yes {
             n = (await net.start_tls(n, c.host, verify, c.tls == net.TlsMode.VerifyCa, c.ca_file))?
+            tls = true
         } else if must {
             return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.tls} asks for")
         }
     }
     const conn = new_conn(n)
-    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c) }
+    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c), keys: keys, exposed_ok: tls || c.password_without_tls }
     const first = await n.write_bytes(startup(c))
     if const e = first.err() {
         return Err(e.copy())
@@ -1797,7 +1983,16 @@ async fn open_conn(c: Config): Result<Conn> {
         if const e = m.err() {
             return Err(login.failed(e.message))
         }
-        const reply = login.step(m.ok()!, conn)
+        var reply = login.step(m.ok()!, conn)
+        if !login.salting.is_empty() {
+            // PBKDF2 takes a while, so it is worked out on a thread of its own, not on the event
+            // loop, where it would hold up every other task.
+            const password = login.scram.password.bytes().to_list()
+            const salt = login.salt.copy()
+            const iterations = login.iterations
+            const salted = await spawn(() => crypto.pbkdf2_sha256(password, salt, iterations, 32))
+            reply = login.salted(salted)
+        }
         if const e = reply.err() {
             return Err(e.copy())
         }
@@ -1814,9 +2009,10 @@ async fn open_conn(c: Config): Result<Conn> {
 }
 
 @blocking
-fn open_conn_blocking(c: Config): Result<Conn> {
+fn open_conn_blocking(c: Config, keys: Mutex<Map<String, List<u8>>>): Result<Conn> {
     var n = net.connect_blocking(c.host, c.port, c.connect_timeout_ms)?.with_timeout(c.connect_timeout_ms)
     const (ask, must, verify) = tls_wanted(c)
+    var tls = false
     if ask {
         const sent = n.write_bytes_blocking(ssl_request())
         const answer = if sent.is_ok() { n.read_blocking(1) } else { Err(sent.err()!) }
@@ -1827,13 +2023,14 @@ fn open_conn_blocking(c: Config): Result<Conn> {
         }
         if yes {
             n = net.start_tls_blocking(n, c.host, verify, c.tls == net.TlsMode.VerifyCa, c.ca_file)?
+            tls = true
         } else if must {
             n.close()
             return error("cannot connect to PostgreSQL at {place(c)}: the server does not offer TLS, which sslmode={c.tls} asks for")
         }
     }
     const conn = new_conn(n)
-    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c) }
+    var login = Login { user: c.user.copy(), password: c.password.copy(), place: place(c), keys: keys, exposed_ok: tls || c.password_without_tls }
     const first = n.write_bytes_blocking(startup(c))
     if const e = first.err() {
         n.close()
@@ -1845,7 +2042,10 @@ fn open_conn_blocking(c: Config): Result<Conn> {
             n.close()
             return Err(login.failed(e.message))
         }
-        const reply = login.step(m.ok()!, conn)
+        var reply = login.step(m.ok()!, conn)
+        if !login.salting.is_empty() {
+            reply = login.salted(crypto.pbkdf2_sha256(login.scram.password.bytes().to_list(), login.salt, login.iterations, 32))
+        }
         if const e = reply.err() {
             n.close()
             return Err(e.copy())
@@ -1868,7 +2068,21 @@ struct Login {
     user: String
     password: String
     place: String
+    /// The pool's salted passwords; see `Pool.keys`.
+    keys: Mutex<Map<String, List<u8>>>
+    /// Whether the password may be sent in clear text or as MD5: over TLS, or when the
+    /// config allows it without.
+    exposed_ok: bool
     scram: Scram = Scram {}
+    /// Whether a SCRAM login has begun, and whether the server has proved it knows the
+    /// password, which it must before the login is done.
+    scram_begun: bool = false
+    scram_proved: bool = false
+    /// While the salted password is to be worked out: the server's first SCRAM message, and
+    /// the salt and iteration count it gives. `salted` goes on.
+    salting: String = ""
+    salt: List<u8> = []
+    iterations: i64 = 0
     done: bool = false
 
     fn failed(self, why: str): Error {
@@ -1911,10 +2125,19 @@ struct Login {
     fn auth(mut self, mut b: Body): Result<List<u8>> {
         const code = b.i32()
         if code == 0 {
+            // A server that skips SCRAM's last message has not shown that it knows the
+            // password: it may be someone in between, pretending.
+            if self.scram_begun && !self.scram_proved {
+                return Err(self.failed("the server ended the SCRAM login without proving that it knows the password"))
+            }
             return List<u8>.new()
         }
         if (code == 3 || code == 5 || code == 10) && self.password.is_empty() {
             return Err(self.failed("the server asks for a password, and none was given"))
+        }
+        if (code == 3 || code == 5) && !self.exposed_ok {
+            const how = if code == 3 { "in clear text" } else { "as MD5" }
+            return Err(self.failed("the server asks for the password {how} on a connection without TLS, where it could be read on the way, so it is not sent; use TLS (sslmode=require or stricter), have the server use SCRAM (password_encryption = scram-sha-256), or set password_without_tls=true"))
         }
         match code {
             3 => {
@@ -1942,6 +2165,7 @@ struct Login {
                 }
                 // PostgreSQL takes the user from the startup message, not from SCRAM.
                 self.scram = Scram.new("", self.password)
+                self.scram_begun = true
                 const first = self.scram.client_first()
                 var out = List<u8>.new()
                 put_cstr(mut out, "SCRAM-SHA-256")
@@ -1953,17 +2177,26 @@ struct Login {
             }
             11 => {
                 const server_first = String.from_utf8_lossy(b.rest())
-                const reply = self.scram.client_final(server_first)
-                if const e = reply.err() {
+                const checked = self.scram.salt_of(server_first)
+                if const e = checked.err() {
                     return Err(self.failed(e.message))
                 }
-                return message('p', reply.ok()!.bytes().to_list())
+                const (salt, iterations) = checked.ok()!
+                const known = self.keys.lock().get(salt_key(salt, iterations))?.copy() ?? List<u8>.new()
+                if known.len > 0 {
+                    return self.answer(server_first, known)
+                }
+                self.salting = server_first
+                self.salt = salt
+                self.iterations = iterations
+                return List<u8>.new()
             }
             12 => {
                 const done = self.scram.verify(String.from_utf8_lossy(b.rest()))
                 if const e = done.err() {
                     return Err(self.failed(e.message))
                 }
+                self.scram_proved = true
                 return List<u8>.new()
             }
             other => {
@@ -1977,6 +2210,31 @@ struct Login {
             }
         }
     }
+
+    /// The answer to the server's first SCRAM message, given the salted password `step` asked
+    /// for, which the pool keeps.
+    fn salted(mut self, own salted: List<u8>): Result<List<u8>> {
+        const server_first = self.salting.copy()
+        self.salting = ""
+        // A server sends the same salt each time; a few more are kept in case it is changed.
+        if self.keys.lock().len >= 8 {
+            self.keys.lock().clear()
+        }
+        self.keys.lock()[salt_key(self.salt, self.iterations)] = salted.copy()
+        return self.answer(server_first, salted)
+    }
+
+    fn answer(mut self, server_first: str, salted: [u8]): Result<List<u8>> {
+        const reply = self.scram.final_with(server_first, salted)
+        if const e = reply.err() {
+            return Err(self.failed(e.message))
+        }
+        return message('p', reply.ok()!.bytes().to_list())
+    }
+}
+
+fn salt_key(salt: [u8], iterations: i64): String {
+    return "{iterations}:{encoding.base64(salt)}"
 }
 
 /// `md5` and the hex MD5 of the hex MD5 of the password and user, then the salt.
@@ -2015,27 +2273,23 @@ pub struct Scram {
 
     /// `c=biws,r=nonce,p=proof`, answering the server's `r=nonce,s=salt,i=iterations`.
     pub fn client_final(mut self, server_first: str): Result<String> {
-        var r = ""
-        var s = ""
-        var iterations = ""
-        for part in server_first.split(",") {
-            if part.starts_with("r=") {
-                r = part[2..part.len]
-            } else if part.starts_with("s=") {
-                s = part[2..part.len]
-            } else if part.starts_with("i=") {
-                iterations = part[2..part.len]
-            }
-        }
+        const (salt, iterations) = self.salt_of(server_first)?
+        return self.final_with(server_first, crypto.pbkdf2_sha256(self.password.bytes().to_list(), salt, iterations, 32))
+    }
+
+    /// The salt and iteration count of the server's first message, once it is checked.
+    fn salt_of(self, server_first: str): Result<(List<u8>, i64)> {
+        const r = scram_field(server_first, "r")
         if !r.starts_with(self.nonce) || r.len <= self.nonce.len {
             return error("the server's SCRAM nonce does not extend the client's")
         }
-        const salt = match encoding.base64_decode(s) {
+        const salt = match encoding.base64_decode(scram_field(server_first, "s")) {
             Ok(b) => b,
             Err(_) => {
                 return error("the server's SCRAM salt is not base64")
             }
         }
+        const iterations = scram_field(server_first, "i")
         const i = i64.parse(iterations) ?? 0
         if i < 1 {
             return error("the server's SCRAM iteration count \"{iterations}\" is not a positive number")
@@ -2044,10 +2298,16 @@ pub struct Scram {
         if i > 1000000 {
             return error("the server's SCRAM iteration count, {i}, is more than 1000000")
         }
-        const salted = crypto.pbkdf2_sha256(self.password.bytes().to_list(), salt, i, 32)
+        return (salt, i)
+    }
+
+    /// `client_final` with the salted password (PBKDF2 of the password, the salt and the
+    /// iteration count) worked out already.
+    fn final_with(mut self, server_first: str, salted: [u8]): Result<String> {
+        self.salt_of(server_first)?
         const client_key = crypto.hmac_sha256(salted, "Client Key".bytes().to_list())
         const stored = crypto.sha256(client_key)
-        const without_proof = "c=biws,r={r}"
+        const without_proof = "c=biws,r={scram_field(server_first, "r")}"
         const auth = "{self.bare},{server_first},{without_proof}".bytes().to_list()
         const signature = crypto.hmac_sha256(stored, auth)
         var proof = List<u8>.new()
@@ -2073,6 +2333,16 @@ pub struct Scram {
             return error("the server's SCRAM signature is wrong, so it does not know the password")
         }
     }
+}
+
+/// The value of `name=` in a SCRAM message such as `r=nonce,s=salt,i=4096`; empty if none.
+fn scram_field(m: str, name: str): String {
+    for part in m.split(",") {
+        if part.starts_with("{name}=") {
+            return part[name.len + 1..part.len].copy()
+        }
+    }
+    return "".copy()
 }
 
 /// SASLprep (RFC 4013) as far as it goes without Unicode tables: spaces of other kinds become

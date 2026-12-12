@@ -78,15 +78,28 @@ pub struct Event implements Display {
     }
 }
 
-/// The system's watcher, closed when the last copy of the `Watcher` is dropped.
+/// The system's watcher, freed when the last copy of the `Watcher` is dropped. `close` stops it
+/// and wakes what waits on it, which then finds it closed; it stays until the drop, since a
+/// thread that read the handle before the close still holds a copy and uses it.
 struct Handle {
     h: i64 = 0
+    closed: bool = false
 
     fn drop(mut self) {
         if self.h != 0 {
-            sys.watch_close(self.h)
+            sys.watch_free(self.h)
         }
     }
+}
+
+/// Marks the watcher closed and gives its handle to close, or 0 if it was closed already: under
+/// one lock, so that of two threads closing it at once only one closes it.
+fn shut(mut handle: Handle): i64 {
+    if handle.closed {
+        return 0
+    }
+    handle.closed = true
+    return handle.h
 }
 
 /// Watches a folder or a file. Copies refer to the same watcher.
@@ -157,19 +170,17 @@ pub struct Watcher {
     /// Stops watching, for every copy. A `receive` that is waiting ends with an error. It takes
     /// the watcher, as `close` does everywhere.
     pub fn close(own self) {
-        const h = self.handle.lock().h
-        self.handle.lock().h = 0
+        const h = shut(mut self.handle.lock())
         if h != 0 {
             sys.watch_close(h)
         }
     }
 
     fn id(self): Result<i64> {
-        const h = self.handle.lock().h
-        if h == 0 {
+        if self.handle.lock().closed {
             return error("cannot watch for changes: the watcher was closed")
         }
-        return h
+        return self.handle.lock().h
     }
 }
 

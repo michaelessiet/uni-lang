@@ -50,7 +50,11 @@ files are not reported.
 
 When the system loses changes, because they came faster than the program took them (inotify's
 queue holds `/proc/sys/fs/inotify/max_queued_events` of them, 16384 by default), a batch holds
-a `Rescan` event: what is under its path must be read again.
+a `Rescan` event: what is under its path must be read again. The changes a watcher holds for
+the program are limited too, to 8 MB of paths (`UNI_WATCH_QUEUE_MAX`, in bytes, sets another
+limit): past it they are dropped for one `Rescan` of the watched path, rather than held without
+end while the program does not take them. This is what bounds a macOS watcher, whose FSEvents
+stream has no limit of its own.
 
 On Linux each folder of a watched tree uses one of the system's inotify watches, of which a
 user has a limited number (`/proc/sys/fs/inotify/max_user_watches`); `open` fails when they run
@@ -112,5 +116,11 @@ a path it reported that still has the same file was modified; a path new to it w
 its file was made after `open`, and modified if it changed since; a change from before `open`
 is not reported. A file made and removed, or made and moved away, before its event is read is
 not reported either, as inotify's events would cancel out in the batch.
+
+One case still differs. FSEvents goes on flagging a file that came by a rename as renamed for a
+while, and macOS cannot tell that from a file moved in from outside. So a file replaced
+atomically (as `fs.write_text` and many editors write) may then be reported as created when it
+is next written, even when the rename came just before `open`, and one made that way and removed
+at once as removed. Linux reports these as modified, or not at all.
 
 A change made in the moment `open` starts may be reported or not, on either system.

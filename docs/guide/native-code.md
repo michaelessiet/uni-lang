@@ -101,7 +101,10 @@ use it. A static build with `musl-gcc` cannot compile C++ (it has no C++ compile
 zig.
 
 Objects are kept in the build cache by compiler, flags, path and text, and with each the list of
-headers it included, so an edit compiles only the sources it touched, in parallel.
+headers it included, so an edit compiles only the sources it touched, in parallel. A library
+file named in `libraries` that changed is linked again, and so is everything when an
+environment variable the compiler reads (`CPATH`, `LIBRARY_PATH`, `SDKROOT`,
+`MACOSX_DEPLOYMENT_TARGET`, ...) changed.
 `UNI_BUILD_LOG=1` says what each build compiled and what it reused:
 
 ```
@@ -118,6 +121,28 @@ build: compiled native simd.cc in 412ms
 A dependency's `[native]` table comes with it: a program that imports one of the package's
 files compiles and links the package's sources. A package that wraps a C library this way
 works on every target the C compiles for, and its users install nothing.
+
+A dependency's table can change how its code compiles, but not run anything on the machine that
+builds it, since some compiler flags do (`-wrapper` runs a command in place of the compiler,
+`-fplugin` loads a library into it). Its `flags` and `cxx_flags` may be:
+
+- `-DNAME`, `-DNAME=VALUE` and `-UNAME`;
+- `-Ipath`, with a folder inside the package, relative to its `uni.toml`;
+- `-W` warnings, such as `-Wall` and `-Wno-unused-parameter` (not `-Wl,`, `-Wa,` or `-Wp,`);
+- `-std=`, `-O0` to `-O3`, `-Os`, `-Oz`, `-Ofast`, `-pthread`;
+- `-f` options of code generation and of the language, such as `-fno-exceptions`,
+  `-fno-rtti`, `-fPIC`, `-fno-strict-aliasing`, `-fwrapv` and `-fvisibility=hidden`;
+- `-m` options for the processor, such as `-mavx2`, `-mno-red-zone` and `-march=armv8.2-a`.
+
+Its `include` folders and library files are inside the package, and its `libraries` and
+`frameworks` are names. Any other flag stops the build before anything is compiled:
+
+```
+error: ~/.uni/pkg/.../uni.toml: the package `zstd` gives the flag `-fplugin=x.so`, which a dependency may not give: ...
+```
+
+Your own package's table is not limited: what it needs beyond the list goes there, or in
+`UNI_CFLAGS`.
 
 ## The standard library
 

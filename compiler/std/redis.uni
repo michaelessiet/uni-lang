@@ -1491,57 +1491,60 @@ pub struct Client {
     /// For the connection a transaction holds, which cannot be replaced by another.
     pinned: bool = false
 
-    /// A link with an open connection, opening one in an empty slot. Whatever goes wrong,
-    /// and when the task is cancelled, the slot goes back.
-    async fn take(self): Result<Link> {
-        const slot = self.fresh(await take_link(self.slots, if self.pinned { 0 } else { self.config.acquire_timeout_ms }) ?? self.busy()?)
-        var taken = false
-        defer self.unless_taken(slot, taken)
+    /// A link with an open connection, opening one in an empty slot. The link goes back to
+    /// the pool when it is dropped, whatever goes wrong: also when the task is cancelled, or
+    /// when it ends before its caller takes the link.
+    async fn take(self): Result<Held> {
+        var held = match await take_link(self.slots, self.state, if self.pinned { 0 } else { self.config.acquire_timeout_ms }) {
+            Some(h) => h,
+            None => {
+                return error(self.busy_message())
+            }
+        }
+        held.link = self.fresh(held.link)
         if self.state.lock().closed {
             return error("the Redis client is closed")
         }
-        if slot.conn != None {
-            taken = true
-            // A copy: the deferred call still names `slot`, though it does nothing then.
-            return slot.copy()
+        if held.link.conn != None {
+            return held
         }
         if self.pinned {
             return error("the connection of the transaction was lost")
         }
-        const conn = await dial(self.config)?
-        taken = true
-        return Link { conn: Some(conn), born_ms: time.now_ms() }
+        held.link = Link { conn: Some(await dial(self.config)?), born_ms: time.now_ms() }
+        return held
     }
 
     @blocking
-    fn take_blocking(self): Result<Link> {
-        const slot = self.fresh(take_link_blocking(self.slots, if self.pinned { 0 } else { self.config.acquire_timeout_ms }) ?? self.busy()?)
-        var taken = false
-        defer self.unless_taken(slot, taken)
+    fn take_blocking(self): Result<Held> {
+        var held = match take_link_blocking(self.slots, self.state, if self.pinned { 0 } else { self.config.acquire_timeout_ms }) {
+            Some(h) => h,
+            None => {
+                return error(self.busy_message())
+            }
+        }
+        held.link = self.fresh(held.link)
         if self.state.lock().closed {
             return error("the Redis client is closed")
         }
-        if slot.conn != None {
-            taken = true
-            // A copy: the deferred call still names `slot`, though it does nothing then.
-            return slot.copy()
+        if held.link.conn != None {
+            return held
         }
         if self.pinned {
             return error("the connection of the transaction was lost")
         }
-        const conn = dial_blocking(self.config)?
-        taken = true
-        return Link { conn: Some(conn), born_ms: time.now_ms() }
+        held.link = Link { conn: Some(dial_blocking(self.config)?), born_ms: time.now_ms() }
+        return held
     }
 
     /// The error when no connection came free within `acquire_timeout_ms`.
-    fn busy(self): Result<Link> {
-        return error("cannot get a connection to Redis at {address(self.config)}: all {self.size} are in use, and none came free within acquire_timeout_ms ({self.config.acquire_timeout_ms} ms): timed out")
+    fn busy_message(self): String {
+        return "cannot get a connection to Redis at {address(self.config)}: all {self.size} are in use, and none came free within acquire_timeout_ms ({self.config.acquire_timeout_ms} ms): timed out"
     }
 
     /// A link whose connection has waited too long or lived too long becomes an empty slot,
     /// its connection closed.
-    fn fresh(self, own link: Link): Link {
+    fn fresh(self, link: Link): Link {
         if const c = link.conn {
             const now = time.now_ms()
             const old = self.config.max_lifetime_ms > 0 && now - link.born_ms > self.config.max_lifetime_ms
@@ -1551,26 +1554,7 @@ pub struct Client {
                 return Link {}
             }
         }
-        return link
-    }
-
-    fn unless_taken(self, slot: Link, taken: bool) {
-        if !taken {
-            const closed = self.state.lock().closed
-            self.give(slot, !closed)
-        }
-    }
-
-    /// Puts a link back; one that is not healthy has its connection closed.
-    fn give(self, link: Link, healthy: bool) {
-        if const c = link.conn {
-            if healthy && !self.state.lock().closed {
-                self.slots.send(Link { conn: Some(c.copy()), used: true, born_ms: link.born_ms, since_ms: time.now_ms() })
-                return
-            }
-            c.copy().close()
-        }
-        self.slots.send(Link {})
+        return link.copy()
     }
 
     /// Sends `req` and reads `n` replies on a connection from the pool. A kept connection the
@@ -1578,20 +1562,21 @@ pub struct Client {
     async fn call(self, req: List<u8>, n: i64, limit: i64): Result<List<Reply>> {
         var tries = 0
         while true {
-            const link = await self.take()?
-            var healthy = false
-            defer self.give(link, healthy)
-            const t = await talk(self.config, link.conn!, req, n, limit)
+            var held = await self.take()?
+            // Until the exchange ends cleanly the connection may be out of step, so a task
+            // cancelled meanwhile closes it.
+            held.healthy = false
+            const t = await talk(self.config, held.link.conn!, req, n, limit)
             if const e = t.failure {
                 // A kept connection the server had closed goes, and another is tried; not after
                 // a time limit, when the server may still be running the command.
-                if link.used && !t.received && !net.is_timeout(e) && tries < self.size {
+                if held.link.used && !t.received && !net.is_timeout(e) && tries < self.size {
                     tries += 1
                     continue
                 }
                 return Err(e.copy())
             }
-            healthy = t.clean
+            held.healthy = t.clean
             return t.replies
         }
         return error("unreachable")
@@ -1601,20 +1586,21 @@ pub struct Client {
     fn call_blocking(self, req: [u8], n: i64, limit: i64): Result<List<Reply>> {
         var tries = 0
         while true {
-            const link = self.take_blocking()?
-            var healthy = false
-            defer self.give(link, healthy)
-            const t = talk_blocking(self.config, link.conn!, req, n, limit)
+            var held = self.take_blocking()?
+            // Until the exchange ends cleanly the connection may be out of step, so a task
+            // cancelled meanwhile closes it.
+            held.healthy = false
+            const t = talk_blocking(self.config, held.link.conn!, req, n, limit)
             if const e = t.failure {
                 // A kept connection the server had closed goes, and another is tried; not after
                 // a time limit, when the server may still be running the command.
-                if link.used && !t.received && !net.is_timeout(e) && tries < self.size {
+                if held.link.used && !t.received && !net.is_timeout(e) && tries < self.size {
                     tries += 1
                     continue
                 }
                 return Err(e.copy())
             }
-            healthy = t.clean
+            held.healthy = t.clean
             return t.replies
         }
         return error("unreachable")
@@ -1700,14 +1686,14 @@ pub struct Client {
     /// none runs and this gives the error.
     pub async fn multi(self, p: Pipeline): Result<List<Reply>> {
         const replies = await self.call(multi_request(p), p.count + 2, self.config.timeout_ms)?
-        return (exec_result(replies)?) ?? List<Reply>.new()
+        return ran(exec_result(replies)?)
     }
 
     /// `multi` for code that is not async.
     @blocking
     pub fn multi_blocking(self, p: Pipeline): Result<List<Reply>> {
         const replies = self.call_blocking(multi_request(p), p.count + 2, self.config.timeout_ms)?
-        return (exec_result(replies)?) ?? List<Reply>.new()
+        return ran(exec_result(replies)?)
     }
 
     /// An optimistic transaction. `body` gets a client that holds one connection, on which it
@@ -1718,15 +1704,22 @@ pub struct Client {
         if self.pinned {
             return error("a transaction cannot start inside another")
         }
-        const inner = self.pin(await self.take()?)
-        defer self.reclaim(inner)
+        // The connection may be watching keys until `EXEC` or `UNWATCH` has run on it, so it
+        // goes back to the pool only then; on any other way out, as when the task is cancelled,
+        // it is closed.
+        var held = await self.take()?
+        held.healthy = false
+        const inner = self.pin(held.link)
         const made = await body(inner)
         if const e = made.err() {
-            _ = await inner.one(encode(["UNWATCH"]))
+            const unwatched = await inner.one(encode(["UNWATCH"]))
+            held.reclaim(inner, unwatched.is_ok())
             return Err(e.copy())
         }
         const p = made?
-        return exec_result(await inner.call(multi_request(p), p.count + 2, self.config.timeout_ms)?)
+        const replies = await inner.call(multi_request(p), p.count + 2, self.config.timeout_ms)
+        held.reclaim(inner, replies.is_ok())
+        return exec_result(replies?)
     }
 
     /// `transaction` for code that is not async.
@@ -1735,15 +1728,19 @@ pub struct Client {
         if self.pinned {
             return error("a transaction cannot start inside another")
         }
-        const inner = self.pin(self.take_blocking()?)
-        defer self.reclaim(inner)
+        var held = self.take_blocking()?
+        held.healthy = false
+        const inner = self.pin(held.link)
         const made = body(inner)
         if const e = made.err() {
-            _ = inner.one_blocking(encode(["UNWATCH"]))
+            const unwatched = inner.one_blocking(encode(["UNWATCH"]))
+            held.reclaim(inner, unwatched.is_ok())
             return Err(e.copy())
         }
         const p = made?
-        return exec_result(inner.call_blocking(multi_request(p), p.count + 2, self.config.timeout_ms)?)
+        const replies = inner.call_blocking(multi_request(p), p.count + 2, self.config.timeout_ms)
+        held.reclaim(inner, replies.is_ok())
+        return exec_result(replies?)
     }
 
     /// A client for one connection, which a transaction holds. It does not open another when
@@ -1752,12 +1749,6 @@ pub struct Client {
         const inner = Client { config: self.config, slots: Channel<Link>.new(), pinned: true }
         inner.slots.send(link.copy())
         return inner
-    }
-
-    /// Puts the connection of a transaction back in the pool; a failed one was closed and
-    /// left an empty slot.
-    fn reclaim(self, inner: Client) {
-        self.give(inner.slots.try_receive() ?? Link {}, true)
     }
 
     /// Watches keys for `transaction`: if one changes before `EXEC`, the transaction does not run.
@@ -2371,57 +2362,68 @@ pub struct Client {
     }
 }
 
+/// A link taken from a pool's slots, which goes back to them when it is dropped, so that none
+/// is lost: not when the task that holds it is cancelled, nor when that task ends before its
+/// caller takes it. Unless it is `healthy`, its connection is closed and an empty slot goes
+/// back.
+struct Held {
+    slots: Channel<Link>
+    state: Mutex<PoolState>
+    link: Link
+    /// Whether the connection is in step with the server, with no exchange left half done.
+    healthy: bool = true
+
+    fn drop(mut self) {
+        if const c = self.link.conn {
+            if self.healthy && !self.state.lock().closed {
+                self.slots.send(Link { conn: Some(c.copy()), used: true, born_ms: self.link.born_ms, since_ms: time.now_ms() })
+                return
+            }
+            c.copy().close()
+        }
+        self.slots.send(Link {})
+    }
+
+    /// Takes back the connection of a transaction from the client that held it, which a
+    /// failure left an empty slot; `clean` when it may be used again.
+    fn reclaim(mut self, inner: Client, clean: bool) {
+        self.link = inner.slots.try_receive() ?? Link {}
+        self.healthy = clean
+    }
+}
+
 /// A link from `slots`, waiting at most `ms` (0: for ever); `None` when the time ran out. The
-/// wait is raced against a timer; a link that arrives just as the time runs out goes back.
-async fn take_link(slots: Channel<Link>, ms: i64): Link? {
-    if const l = slots.try_receive() {
-        return l.copy()
-    }
+/// link is taken with one receive, so a cancelled wait takes none.
+async fn take_link(slots: Channel<Link>, state: Mutex<PoolState>, ms: i64): Held? {
     if ms <= 0 {
-        return (await slots.receive()) ?? Link {}
+        const l = (await slots.receive()) ?? Link {}
+        return Held { slots: slots, state: state, link: l }
     }
-    const got = Channel<Link?>.new()
-    const waiter = pass_link(slots, got)
-    const timer = link_timer(ms, got)
-    const first = (await got.receive()) ?? None
-    waiter.cancel()
-    timer.cancel()
-    if const l = first {
-        return l.copy()
+    return match await slots.receive_timeout(ms) {
+        Ok(l) => Some(Held { slots: slots, state: state, link: (l ?? Link {}).copy() }),
+        Err(_) => None,
     }
-    while const late = got.try_receive() {
-        if const l = late {
-            slots.send(l.copy())
-        }
-    }
-    return None
 }
 
-async fn pass_link(slots: Channel<Link>, to: Channel<Link?>) {
-    to.send(Some((await slots.receive()) ?? Link {}))
-}
-
-async fn link_timer(ms: i64, to: Channel<Link?>) {
-    await time.sleep(ms)
-    to.send(None)
-}
-
+/// `take_link` for code that is not async. Threads get links in the order they asked.
 @blocking
-fn take_link_blocking(slots: Channel<Link>, ms: i64): Link? {
+fn take_link_blocking(slots: Channel<Link>, state: Mutex<PoolState>, ms: i64): Held? {
     if ms <= 0 {
-        return slots.receive_blocking() ?? Link {}
+        const l = slots.receive_blocking() ?? Link {}
+        return Held { slots: slots, state: state, link: l }
     }
-    const deadline = time.now_ms() + ms
-    while true {
-        if const l = slots.try_receive() {
-            return l.copy()
-        }
-        if time.now_ms() >= deadline {
-            return None
-        }
-        time.sleep_blocking(2)
+    return match slots.receive_timeout_blocking(ms) {
+        Ok(l) => Some(Held { slots: slots, state: state, link: (l ?? Link {}).copy() }),
+        Err(_) => None,
     }
-    return None
+}
+
+/// The replies of a transaction `multi` ran; an error when Redis did not run it.
+fn ran(replies: List<Reply>?): Result<List<Reply>> {
+    if const r = replies {
+        return r.copy()
+    }
+    return error("Redis did not run the transaction: EXEC gave nil, as it does when a key watched on the connection changed")
 }
 
 fn new_client(cfg: shared Config, conn: net.Conn): Client {
