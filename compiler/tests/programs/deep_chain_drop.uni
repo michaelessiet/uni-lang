@@ -1,0 +1,53 @@
+// §15/stack-overflow
+// A long chain of boxes or `shared` handles, as a linked list is, is freed in a loop along the
+// links, not by a call for each link: before, dropping two million boxes overflowed the
+// stack. Lists built as a struct with an optional box, as an enum with a box in a variant, and as
+// `shared` handles. (A tree, with two boxes in a node, is still freed by a call for each node.)
+
+struct Node {
+    value: i64
+    next: Box<Node>?
+}
+
+enum Chain {
+    Link(value: i64, next: Box<Chain>)
+    End
+}
+
+struct Cell {
+    value: i64
+    rest: shared Cell?
+}
+
+fn main() {
+    const n = 2000000
+    var head: Box<Node>? = None
+    for i in 0..n {
+        head = Box.new(Node { value: i, next: head })
+    }
+    var total = 0
+    if const h = head {
+        total = h.value
+    }
+    head = None
+    print("boxes freed, last was {total}")
+
+    var chain = Box.new(Chain.End)
+    for i in 0..n {
+        chain = Box.new(Chain.Link(value: i, next: chain))
+    }
+    print("chain built")
+    chain = Box.new(Chain.End)
+    print("chain freed")
+
+    var cells: shared Cell? = None
+    for i in 0..n {
+        cells = shared Cell { value: i, rest: cells }
+    }
+    const kept = cells
+    cells = None
+    print("one handle left")
+    if const c = kept {
+        print("first cell {c.value}")
+    }
+}

@@ -1,0 +1,10 @@
+// `List.filled` with a count whose size in bytes does not fit in memory is out of memory. Before,
+// the size was multiplied without a check: 2^61 values of 8 bytes made a block of 0 bytes, and
+// filling it wrote past the end.
+// exit: 101
+
+fn main() {
+    const n = 2305843009213693952
+    const xs = List<i64>.filled(7, n)
+    print(xs.len)
+}

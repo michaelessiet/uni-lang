@@ -1,0 +1,31 @@
+// Parsing and formatting numbers at their limits:
+// - a number too large for the type is an error, not infinity: `f64.parse("1e999")` gave
+//   `Ok(inf)`, and `f32.parse("1e40")` too; one too small rounds to zero, as it should;
+// - `f32.parse` rounds the text once, to the nearest `f32`;
+// - a valid number of any length parses (those over 255 bytes were refused);
+// - `{x:.600}` writes all 600 digits (it was cut at 511 bytes);
+// - a NaN writes `nan` with a precision as without, whatever its sign bit (was `-nan`).
+
+fn main() {
+    for t in ["1e999", "-1e999", "1e308", "1e-999", "2.5e-324"] {
+        print("{t}: {f64.parse(t)}")
+    }
+    for t in ["1e40", "-3.5e38", "3.4e38", "1e-50", "16777217", "0.1"] {
+        print("{t}: {f32.parse(t)}")
+    }
+    const long = "0.{"0".repeat(300)}1"
+    print(f64.parse(long))
+    const big = "1{"0".repeat(300)}"
+    print(f64.parse(big))
+    print(f64.parse("1{"0".repeat(400)}").is_ok())
+    const third = 1.0 / 3.0
+    const digits = "{third:.600}"
+    print("{digits.len} {digits[0..12]} {digits[598..602]}")
+    print("{1e300:.2}".len)
+    const zero = f64.parse("0") ?? 1.0
+    const nan = zero / zero
+    const other = -nan
+    print("{nan} {other} {nan:.2} {other:.2} {nan:8.1}|")
+    const inf = 1.0 / zero
+    print("{inf:.3} {-inf:.3}")
+}

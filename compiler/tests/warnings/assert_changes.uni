@@ -1,0 +1,6 @@
+fn main() {
+    var stack: List<i64> = [1, 2, 3]
+    assert stack.pop() == Some(3)
+    assert stack.len == 2
+    print(stack.len)
+}

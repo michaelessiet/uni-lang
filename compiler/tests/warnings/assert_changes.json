@@ -1,0 +1,37 @@
+{
+  "code": "W0005",
+  "severity": "warning",
+  "message": "this `assert` condition changes the program, and a release build leaves it out",
+  "file": "compiler/tests/warnings/assert_changes.uni",
+  "span": {
+    "line": 3,
+    "col": 12,
+    "end_col": 23
+  },
+  "label": "a call that changes its `mut` argument",
+  "source_line": "    assert stack.pop() == Some(3)",
+  "related": [
+    {
+      "file": "compiler/tests/warnings/assert_changes.uni",
+      "line": 3,
+      "col": 5,
+      "end_col": 34,
+      "note": "a release build does not run this `assert`, so this change is made only in a debug build"
+    }
+  ],
+  "fixes": [
+    {
+      "description": "work the condition out before the `assert`, in `holds`",
+      "confidence": "safe",
+      "edits": [
+        {
+          "file": "compiler/tests/warnings/assert_changes.uni",
+          "line": 3,
+          "col": 5,
+          "end_col": 34,
+          "replace": "const holds = stack.pop() == Some(3)\n    assert holds"
+        }
+      ]
+    }
+  ]
+}

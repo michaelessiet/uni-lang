@@ -1,0 +1,56 @@
+// A `String` made from a literal shares the literal's text, which is in read-only memory. Writing
+// a byte into it (`s[i] = b`, `s[i] += 1`, `mut s[i]`) copies the text first, so the write lands in
+// memory of its own: before, it crashed, and only for the inputs that took the literal's path.
+// Other strings made from the same literal keep its text.
+
+struct Rec {
+    code: String = "0000"
+}
+
+fn pad_code(n: i64): String {
+    if n < 0 {
+        return "0000"
+    }
+    var s = String.new()
+    s.push("{n}")
+    return s
+}
+
+fn stamp(mut code: String, at: i64, digit: u8) {
+    code[at] = digit
+}
+
+fn bump(mut b: u8) {
+    b += 1
+}
+
+fn main() {
+    for n in [1001, -1] {
+        var code = pad_code(n)
+        for i in 0..code.len {
+            if code[i] == 48 {
+                code[i] = 45
+            }
+        }
+        print(code)
+    }
+    var r = Rec {}
+    stamp(mut r.code, 1, 57)
+    print("{r.code} {Rec {}.code}")
+    const a: String = "abcd"
+    var b = a.copy()
+    stamp(mut b, 2, 57)
+    print("{a} {b}")
+    var names: List<String> = ["abcd", "efgh"]
+    stamp(mut names[1], 0, 90)
+    names[0][3] += 1
+    print(names)
+    var s: String = "abc"
+    bump(mut s[0])
+    print(s)
+    var empty: String = ""
+    empty.push("x")
+    empty[0] = 121
+    print(empty)
+    print(pad_code(-1))
+}
