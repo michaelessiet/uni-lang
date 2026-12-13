@@ -124,7 +124,9 @@ fn main() {
     }
     print("each move looks back at most 4096 bytes and a character: {moved <= 800 * 4100}")
     print("a word left over 400,000 commas: {unicode.prev_word_start(commas, commas.len)}")
-    print("in under 3 s: {time.now_ms() - started < 3000}")
+    // 0.3 s in a release build, 1.6 s with the sanitizers on Linux and slower on macOS's; the
+    // unbounded look-back took 20 s in a release build.
+    print("in under 10 s: {time.now_ms() - started < 10000}")
     // Runs shorter than that are exact, as everywhere above.
     const short_flags = "\u{1F1EB}".repeat(1000)
     print("flags: {unicode.prev_grapheme_boundary(short_flags, short_flags.len)} {unicode.is_grapheme_boundary(short_flags, short_flags.len - 4)}")

@@ -1,0 +1,8 @@
+// A repeat longer than memory can hold is out of memory. Before, the buffer's capacity was
+// doubled until it was enough, which for more than 2^62 bytes overflowed and never ended.
+// exit: 101
+
+fn main() {
+    const s = "ab".repeat(2400000000000000000)
+    print(s.len)
+}

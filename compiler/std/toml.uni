@@ -1044,7 +1044,12 @@ fn parse_float(word: str): f64? {
         // No fraction and no exponent: an integer, not a float.
         return None
     }
-    return f64.parse(text).ok()
+    // The text is a well-formed number by now: `f64.parse` refuses it only when it is too
+    // large for a float, which the caller reports as that.
+    return match f64.parse(text) {
+        Ok(x) => x,
+        Err(_) => if neg { -1.0 / 0.0 } else { 1.0 / 0.0 },
+    }
 }
 
 // ---------- writing ----------

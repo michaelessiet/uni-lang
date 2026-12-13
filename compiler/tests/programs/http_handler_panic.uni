@@ -1,0 +1,165 @@
+// §7/panic-request: a panic in a request's handler, or in a task the handler started, fails
+// that request alone. The client gets 500 and the connection closes; the panic's message goes
+// to standard error; the server goes on serving other connections and paths. A lock the
+// handler held and a `shared mut` place its call held are let go, so later requests can take
+// and change them.
+import http
+import net
+import time
+
+struct Stats {
+    hits: List<i64>
+}
+
+fn third(xs: [i64]): i64 {
+    return xs[2]
+}
+
+async fn fine(req: http.Request): http.Response {
+    return http.text(200, "fine")
+}
+
+async fn boom(req: http.Request): http.Response {
+    const xs = [1, 2]
+    return http.text(200, "{third(xs)}")
+}
+
+async fn deep(n: i64): i64 {
+    await time.sleep(1)
+    const xs = [n]
+    return xs[n]
+}
+
+// The panic is in a task the handler waits for.
+async fn awaits(req: http.Request): http.Response {
+    const v = await deep(3)
+    return http.text(200, "{v}")
+}
+
+// The panic is in a task the handler started and is not waiting for yet; the handler is
+// cancelled while it waits on another.
+async fn alongside(req: http.Request): http.Response {
+    const slow = time.sleep(200)
+    const failing = deep(4)
+    await slow
+    return http.text(200, "{await failing}")
+}
+
+// Panics while it holds the lock: the value is worked out, then the lock is taken for the
+// place, whose index is out of bounds.
+async fn locked(m: Mutex<List<i64>>, req: http.Request): http.Response {
+    m.lock()[5] = req.body.len
+    return http.text(200, "set")
+}
+
+async fn count(m: Mutex<List<i64>>, req: http.Request): http.Response {
+    m.lock().push(1)
+    return http.text(200, "{m.lock().len} in the list")
+}
+
+fn add_hit(mut hits: List<i64>, n: i64) {
+    hits.push(n)
+    const limits = [10]
+    hits.push(limits[n])
+}
+
+// Panics in a call that holds a place in a `shared mut` value.
+async fn hit(stats: shared mut Stats, req: http.Request): http.Response {
+    add_hit(mut stats.hits, req.path().len)
+    return http.text(200, "hit")
+}
+
+async fn hits(stats: shared mut Stats, req: http.Request): http.Response {
+    stats.hits.clear()
+    stats.hits.push(7)
+    return http.text(200, "{stats.hits.len} hit")
+}
+
+async fn noted(req: http.Request, next: http.Next): http.Response {
+    var res = await next.run(req)
+    res.set_header("x-noted", "yes")
+    return res
+}
+
+// Sends raw bytes on one connection and returns everything the server answers.
+async fn raw(port: i64, text: str): Result<String> {
+    const conn = (await net.connect("127.0.0.1", port)?).with_timeout(2000)
+    await conn.write(text)?
+    var out = String.new()
+    while true {
+        match await conn.read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                out.push(String.from_utf8_lossy(part))
+            }
+            Err(_) => {
+                break
+            }
+        }
+    }
+    conn.close()
+    return out
+}
+
+async fn show(c: http.Client, url: str) {
+    match await c.get(url) {
+        Ok(res) => print("{res.status} {res.text().trim()} {res.header("connection") ?? "-"} {res.header("x-noted") ?? "-"}"),
+        Err(e) => print("error: {e.message}"),
+    }
+}
+
+async fn main(): Result<void> {
+    const m = Mutex.new(List<i64>.new())
+    const stats = shared mut Stats { hits: [] }
+    var r = http.Router {}
+    r.get("/fine", fine)
+    r.get("/boom", boom)
+    r.get("/awaits", awaits)
+    r.get("/alongside", alongside)
+    r.get("/locked", (req) => locked(m, req))
+    r.get("/count", (req) => count(m, req))
+    r.get("/hit", (req) => hit(stats, req))
+    r.get("/hits", (req) => hits(stats, req))
+    const server = http.listen(0, host: "127.0.0.1")?
+    const port = server.port()
+    const base = "http://127.0.0.1:{port}"
+    const running = server.serve(r)
+
+    const c = http.Client { timeout_ms: 2000 }
+    await show(c, "{base}/fine")
+    await show(c, "{base}/boom")
+    await show(c, "{base}/fine")
+    // On one connection: the request after the one that failed is not answered.
+    const two = await raw(port, "GET /boom HTTP/1.1\r\nhost: x\r\n\r\nGET /fine HTTP/1.1\r\nhost: x\r\n\r\n")?
+    print("{two.lines().to_list()[0]} {two.contains("fine")}")
+    await show(c, "{base}/awaits")
+    await show(c, "{base}/alongside")
+    await show(c, "{base}/locked")
+    await show(c, "{base}/count")
+    await show(c, "{base}/count")
+    await show(c, "{base}/hit")
+    await show(c, "{base}/hits")
+    await show(c, "{base}/fine")
+
+    // Through middleware and a time limit on handlers.
+    var r2 = http.Router {}
+    r2.use(noted)
+    r2.get("/fine", fine)
+    r2.get("/boom", boom)
+    r2.get("/awaits", awaits)
+    const server2 = http.listen(0, http.Config { handler_timeout_ms: 1000 }, host: "127.0.0.1")?
+    const base2 = "http://127.0.0.1:{server2.port()}"
+    const running2 = server2.serve(r2)
+    await show(c, "{base2}/boom")
+    await show(c, "{base2}/awaits")
+    await show(c, "{base2}/fine")
+
+    c.close()
+    server.stop()
+    server2.stop()
+    await running?
+    await running2?
+    print("stopped")
+}

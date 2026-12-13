@@ -127,7 +127,7 @@ fn main() {
     }
     print(g)
     const t = Tree.Node(1, Box.new(Tree.Leaf), Box.new(Tree.Leaf))
-    const empty = Tree<str>.Leaf
+    const empty = Tree<String>.Leaf
     const expected: Tree<f64> = Tree.Leaf
     print("{t} {empty} {expected}")
 }

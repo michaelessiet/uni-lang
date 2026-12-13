@@ -1,0 +1,18 @@
+1e999: Err(Error { message: "invalid number: \"1e999\"" })
+-1e999: Err(Error { message: "invalid number: \"-1e999\"" })
+1e308: Ok(1e308)
+1e-999: Ok(0.0)
+2.5e-324: Ok(5e-324)
+1e40: Err(Error { message: "invalid number: \"1e40\"" })
+-3.5e38: Err(Error { message: "invalid number: \"-3.5e38\"" })
+3.4e38: Ok(3.4e38)
+1e-50: Ok(0.0)
+16777217: Ok(16777216.0)
+0.1: Ok(0.1)
+Ok(1e-301)
+Ok(1e300)
+false
+602 0.3333333333 0000
+304
+nan nan nan nan      nan|
+inf -inf

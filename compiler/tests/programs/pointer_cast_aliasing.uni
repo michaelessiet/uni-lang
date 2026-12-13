@@ -1,0 +1,21 @@
+// §17/release-flags: an optimised build reads memory written through a pointer cast to
+// another type, since C's type-based aliasing rules are off. With them on, the compiler may
+// assume `b.* = 2.0` cannot change `a.*` and return 1.
+// uni: run --release
+
+@noinline
+fn store_both(a: *i32, b: *f32): i32 {
+    unsafe {
+        a.* = 1
+        b.* = 2.0
+        return a.*
+    }
+}
+
+fn main() {
+    unsafe {
+        const p = alloc<i32>(1)
+        print(store_both(p, p as *f32))
+        free(p)
+    }
+}

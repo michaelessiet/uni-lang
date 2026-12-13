@@ -1,0 +1,30 @@
+// Numbers print and parse with a point whatever locale the C library has been set to: a C
+// library a program links (GTK, readline) calls `setlocale(LC_ALL, "")`, which under a German
+// locale made `print(1.5)` write `1.,5` and `f64.parse("1.5")` fail. Where no locale with a
+// decimal comma is installed the program checks the C locale only, and prints the same.
+
+extern fn setlocale(category: i32, name: *u8): *u8
+
+fn main() {
+    var set = false
+    for name in ["de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "ru_RU.UTF-8"] {
+        if !set {
+            unsafe {
+                const c = name.to_c()
+                // LC_ALL is 6 on Linux and Android, 0 on macOS and iOS: both are set.
+                const linux = setlocale(6, c.ptr)
+                const apple = setlocale(0, c.ptr)
+                set = linux != null || apple != null
+            }
+        }
+    }
+    const x = 1.5
+    print(x)
+    print("{x:.2} {x:8.3} {x:.20}")
+    print(0.1 + 0.2)
+    const small: f32 = 0.25
+    print(small)
+    print(f64.parse("1.5"))
+    print(f32.parse("2.75"))
+    print(f64.parse("1,5").is_ok())
+}

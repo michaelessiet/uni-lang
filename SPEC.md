@@ -345,8 +345,9 @@ Precedence, highest first. Binary operators of one level group to the left,
   never reordered or fused. `@reorder` (section 14) lifts this for one
   function. <!--§6/float-exact-->
 - Operands, arguments and the parts of a tuple or list literal are worked out
-  from left to right. `&&`, `||` and `??` work out their right side only
-  when it is needed. <!--§6/evaluation-order-->
+  from left to right, whatever the C compiler: in `pair(i, next(mut i))`, `i`
+  is read before `next` changes it. `&&`, `||` and `??` work out their
+  right side only when it is needed. <!--§6/evaluation-order-->
 - Named fields and arguments are worked out in the order they are written,
   whatever order they are declared in: the fields of a struct literal, the
   fields of a variant given by name, and arguments passed by name. As with
@@ -450,9 +451,35 @@ defer file.close()              // runs when the enclosing block exits
   `defer` is E0301. <!--§7/defer-->
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds,
-  condition and all. <!--§7/assert-->
+  condition and all. Outside a `test` function, a condition that calls
+  something given a place as `mut` (a mutating method such as `pop`
+  included), or that awaits, warns (W0005), since the two builds would then
+  do different things; the fix works the condition out in a `const` first. <!--§7/assert-->
 - `panic("message")` stops the program in every build, writing the message
-  and its place to standard error, with exit status 101. <!--§7/panic-->
+  and its place to standard error, with exit status 101. So does every other
+  panic (an index out of bounds, `opt!` on `None`, a trap of section 15),
+  except one that fails a single request, as the next item says. <!--§7/panic-->
+- A panic in a handler that an HTTP server's `serve`, `run` or `handle_one`
+  calls (section 13), WebSocket handlers and middleware included, in a task
+  the handler started (or one those started), or in a function either calls,
+  fails that request alone while the request is being answered. Its message
+  and place go to standard error as for any panic; the client gets status 500
+  with a body that does not show the message, and its connection closes; the
+  server goes on answering the others. The async function the panic happened
+  in, and the calls it was making, stop where they are: their deferred
+  expressions do not run and what their variables hold is never dropped nor
+  freed, but the locks they took are released and the `shared mut` places
+  their calls held are let go. What they were changing stays as far as they
+  got, in a value behind a `Mutex` too. The handler's task, if the panic was
+  not in it, is cancelled as `cancel()` cancels a task, with the tasks it
+  holds, so what they hold is dropped; a task that only the stopped function
+  held runs on to its end. A task that a panic stopped has no value: awaiting
+  it is a panic. A panic still ends the program in blocking code the handler
+  runs with `spawn` (it runs on another thread), in a `drop`, in a function C
+  called (section 14), while a cancelled task frees what it holds, in a task
+  the handler left running after its request was answered, and in `uni test`,
+  where it fails the test as before. A bug a release build does not check
+  (section 15) is not a panic there. <!--§7/panic-request-->
 
 ## 8. Functions [core]
 
@@ -1017,7 +1044,9 @@ The rules: <!--§10.3/rules-->
    to its last use, the data it points into cannot be modified, moved or freed.
    Using a view after its owner changed is E0308. The details are below. <!--§10.3/frozen-->
 3. **Returned views come from parameters.** A function may return a view only
-   if it is derived from its parameters or from static data. The return type
+   if it is derived from its parameters or from static data, not from a local
+   or a temporary (E0304), even through a view variable pointed at one. An empty
+   `[]` owns nothing and may be returned as a `[T]`. The return type
    is written `str`, `[T]`, or `&T` for a view of a single value. The caller
    treats the result as viewing every argument it passed by view. <!--§10.3/returned-views-->
 4. **Mutable views are named with `mut`.** `mut first = lists[0]` names a
@@ -1068,6 +1097,12 @@ print(first)                        // E0308 if this line is added
   `apply(() => names.clear(), names[0])`. Arguments that are copied (numbers,
   plain structs) are free: `items.push(items.len)`. A function value is given
   its arguments as a function is. <!--§10.3/call-arguments-->
+- **A place inside a `shared mut` object given as `mut`** (`mut bag.items`, or
+  `bag.update()` for a `mut self` method) cannot be given together with another
+  argument that is, or holds, a `shared mut` or `weak mut` handle to an object
+  of the same type (E0208): it may be the same object, through which the call
+  could view the place while changing it. A value given to `own` is not looked
+  into, and a closure argument is checked as it runs (section 15). <!--§10.3/call-arguments-handles-->
 - **Operands are worked out in order, like arguments** (E0208): a later operand
   of an operator, or a later part of a tuple or list, may not change what an
   earlier one points into, as in `names[0] == take(mut names)`. <!--§10.3/operands-->
@@ -1081,6 +1116,27 @@ print(first)                        // E0308 if this line is added
 - **A deferred expression** uses its views when its block exits, so they must
   still be good then: `const first = names[0]`, `defer print(first)`, then
   `names.clear()` is E0308. <!--§10.3/defer-views-->
+- **A view cannot outlive what it points into** (E0318). A local is freed at
+  the end of its block, and a temporary, a value made for one statement such
+  as the result of a call that is not kept, at the end of its statement. A
+  declaration keeps the temporaries of its value to the end of its block, and
+  a `for` loop or `match` over one keeps it until the loop or `match` ends. So
+  `best = up` inside a loop that declares `up`, then `print(best)` after it, is
+  refused, and so are `v = id(make())` then `print(v)`, a block or `match`
+  whose value is a view of a local or temporary of its own, a borrowed closure
+  pointing a variable of the enclosing function at one of its locals, and a
+  deferred expression using a view of a local declared after the `defer`. <!--§10.3/outlives-owner-->
+- **A stored view is still a view.** Storing a view into a view-bound value,
+  as in `names.push(word)`, `names[0] = word`, `counts[word] = 1` for a
+  `Map<str, i64>` or `pair.0 = word`, makes that value view what `word` points
+  into, so the owner is frozen, and must live, while the value is used. A
+  function given a view-bound value as `mut` may store its other arguments in
+  it: after `add(mut names, word)`, `names` views what `word` does. A `mut`
+  parameter outlives the call, so a view of the function's own locals or
+  temporaries cannot be stored in it (E0318). <!--§10.3/stored-views-->
+- **A type parameter given a view type holds a view.** `wrap<str>(word)` views
+  what `word` points into, through an `own` parameter as well. A generic
+  struct or enum cannot be given a view type (E0302), as rule 1 says. <!--§10.3/generic-views-->
 - A function returning a view is taken to view every argument it got by view,
   so `const top = longest(names)` freezes `names` while `top` is used. It
   cannot return a view reached through a `shared mut` handle (E0317), as in
@@ -1131,8 +1187,9 @@ print(lists)                        // fine: `first` is not used again
   cannot be used after an `await` (E0214); name the place again. A view into a
   local's data may cross an `await`: no other task can reach it. <!--§10.3/mut-await-->
 - **`shared mut`.** Through one handle the rules above apply. A change made
-  through another handle while the view is in use stops a debug build where
-  the view is next used (section 15). <!--§10.3/mut-shared-->
+  through another handle while the view is in use stops the program where
+  the view is next used, and so does a view made through another handle of a
+  place a call is changing through a `mut` parameter (section 15). <!--§10.3/mut-shared-->
 - In C it is a pointer to the place, so it costs nothing. <!--§10.3/mut-cost-->
 
 ### 10.4 Why this is enough
@@ -1226,8 +1283,12 @@ fn work(free: Mutex<i64>, fail: bool): Result<void> {
   dropped, when the last `shared` handle to it goes, at the end of the
   statement for a temporary, and when a task that holds it is cancelled.
   `drop` runs while the value is whole, and its fields are dropped after it.
-  A value that was moved is dropped by its new owner only. A panic or
-  `os.exit` ends the program without running it. <!--§10.7/when-->
+  An assignment puts the new value in its place before the old value's
+  `drop` runs, so a `drop` that changes that place (through a `shared mut`
+  handle) changes the new value. A value that was moved is dropped by its new
+  owner only. A panic or `os.exit` ends the program without running it, and a
+  panic that fails only a request leaves undropped what the function that
+  panicked and the calls it was in hold (section 7). <!--§10.7/when-->
 - **Owned, never plain.** A type with `drop`, and any type that holds one in a
   field, a variant, a list, map, optional or `Box`, is owned: assigning it,
   passing it to `own` or returning it moves it. It is never copied: not by
@@ -1791,7 +1852,10 @@ Image(ui.asset("logo.png"), "Logo")                  // a picture, in a view
 
 **Printing.** `print(value)` writes any value and a newline to standard
 output through C stdio; `eprint` writes to standard error. Passing an
-interpolated string directly to `print` does not allocate. <!--§13/print-->
+interpolated string directly to `print` does not allocate. Each `print` writes
+its line whole: lines printed by several threads at once never mix, and the
+values in the line are worked out before any of it is written, so what a call
+among them prints comes first. <!--§13/print-->
 
 | Value | Printed as <!--§13/printed-as--> |
 |---|---|
@@ -1836,7 +1900,7 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 | `to_upper()`, `to_lower()`, `copy()` | Return a new `String`; the case of ASCII letters changes, other characters stay |
 | `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
-| `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"` |
+| `T.parse(text)` for any numeric `T` | Returns `Result<T>`; the error message is `invalid integer: "<text>"` or `invalid number: "<text>"`. A float is decimal with a point, whatever the C locale, and one too large for its type is an error |
 
 `String` adds `String.new()`, `push(text)`, `push_char(c)` and `clear()`.
 `String.from_utf8(bytes)` checks bytes and copies them into a `Result<String>`.
@@ -1876,7 +1940,9 @@ with a `str` and nothing is allocated. `get_or_insert` and `map[key] = value`
 copy the key only when they insert. Keys and set elements need `==` and a
 hash: numbers other than floats, `bool`, `char`, text, and lists, tuples,
 optionals, structs and enums made of them (E0130 otherwise). Maps and sets
-cannot be compared with `==`. <!--§13/keys-->
+cannot be compared with `==`. The hash of numbers and text is keyed with a
+random key chosen when the program starts, so keys that all collide cannot be
+worked out from outside it to slow a program down. <!--§13/keys-->
 
 **Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
 `all`, `to_list()`. A chain is finished by one of the last five, or looped
@@ -1990,7 +2056,7 @@ versions for a `main` that is not async, tests and worker threads. <!--§13/uni-
 | `encoding` | <!--§13/encoding--> |
 |---|---|
 | `encoding.base64(bytes)`, `encoding.base64url(bytes)` | Standard base64 with padding; the URL-safe alphabet without it |
-| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional |
+| `encoding.base64_decode(text): Result<List<u8>>` | Either alphabet, padding optional; text no encoder writes (alphabets mixed, misplaced or extra `=`, a bad length, bits left over) is an error |
 | `encoding.hex(bytes)`, `encoding.hex_decode(text)` | Lower-case hexadecimal |
 
 | `crypto` | <!--§13/crypto--> |
@@ -2018,10 +2084,11 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `json` | <!--§13/json--> |
 |---|---|
 | `json.parse(text): Result<Value>` | RFC 8259; errors give the byte offset |
-| `enum Value { Null, Bool, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order |
+| `enum Value { Null, Bool, Int, Number, Text, Array, Object }` | Objects are `Map<String, Value>` and keep their key order. A number with no fraction or exponent that fits in an `i64` is an `Int`, kept exactly; any other is a `Number` (`f64`) |
 | `v.get(key)`, `v.at(i)` | A copy of a field or element, `Null` when missing, so lookups chain: `v.get("user").get("name")` |
+| `v.items()`, `v.items_of(key)` | The elements of an array, or of the array in a field, as a slice, without copying |
 | `v.as_text()`, `v.as_number()`, `v.as_int()`, `v.as_bool()`, `v.is_null()`, `v.has(key)`, `v.len()` | |
-| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()` |
+| `v.to_json()`, `v.pretty()` | Compact text, or indented by two spaces; `print(v)` is `to_json()`. Whole numbers inside the range of `i64` are written as integers |
 | `json.object()`, `json.array()`, `json.text(s)`, `json.number(f)`, `json.int(n)`, `json.boolean(b)`; `v.set(key, value)`, `v.push(value)` | Building values |
 
 | `regex` | <!--§13/regex--> |
@@ -2116,6 +2183,7 @@ out of time fails with an error that `net.is_timeout(e)` recognizes. <!--§13/ne
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | `close` takes `c` and ends the connection for every copy. Copies of a `Conn` or `Listener` share the socket, which is freed with the last one |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
+| `c.is_idle()` | Whether the connection is open with nothing unread on it, found without waiting |
 | `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `l.accept_plain_blocking`, `l.handshake_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
@@ -2156,7 +2224,7 @@ async fn main(): Result<void> {
 | `http` server | <!--§13/http-server--> |
 |---|---|
 | `http.listen(port, config, host)`, `http.listen_tls(port, cert_file, key_file, config, host)` | `Result<Server>`; every address, or `host` alone |
-| `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then idle connections close, the others finish their request for up to `shutdown_timeout_ms`, and `serve` returns |
+| `s.serve(router)`, `s.run(handler)` | Answer every connection in a task of its own until `s.stop()`; then idle connections close, the others finish their request for up to `shutdown_timeout_ms`, and `serve` returns. A handler that panics fails its request alone, with 500 (section 7) |
 | `s.stop()`, `s.port()`, `s.close()`, `s.handle_one(handler)` | |
 | `s.run_blocking(handler)`, `s.handle_one_blocking(handler)` | One connection at a time on this thread, with `handler: fn(Request): Response` |
 | `Config { max_body, max_header, max_request_line, max_headers, max_parts, header_timeout_ms, body_timeout_ms, idle_timeout_ms, write_timeout_ms, handler_timeout_ms, tls_timeout_ms, max_connections, shutdown_timeout_ms, ws_max_message, ws_ping_ms, log }` | Defaults: 10 MiB, 64 KiB, 8 KiB, 100, 100, 10 s, 60 s, 60 s, 30 s, none, 10 s, 1024, 30 s, 16 MiB, 30 s, no log. Too large a body gets 413, too large headers or too many 431, too long a request line 414, a slow request 408, a slow handler 503; ambiguous framing (`content-length` with `transfer-encoding`, repeated lengths, obsolete line folding) gets 400 |
@@ -2169,12 +2237,13 @@ async fn main(): Result<void> {
 | `req.path()`, `req.param(name)`, `req.query(name)`, `req.queries()`, `req.header(name)` | |
 | `req.text()`, `req.json()`, `req.form()`, `req.multipart()`, `req.cookie(name)`, `req.cookies()` | Parts have `name`, `filename`, `content_type`, `headers` and `data` |
 | `http.text(status, body)`, `http.html`, `http.json(status, value)`, `http.bytes(status, data, type)`, `http.empty(status)`, `http.redirect(location, status)`, `http.respond(status, body, type)` | Responses |
-| `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | |
-| `http.stream(status, type, chunks)`, `http.event_stream(events)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events |
+| `res.set_header(name, value)`, `res.set_cookie(name, value, max_age, path, http_only, secure, same_site)` | A header name that is not a token, a value or cookie with CR, LF or NUL, or a cookie part with `;`, gets 500 instead of the response, and the reason on standard error |
+| `http.stream(status, type, chunks, gone)`, `http.event_stream(events, gone)`, `http.event(data, name, id)` | A body sent as pieces arrive on a `Channel<String>`, until it closes; server-sent events. The server closes the optional `gone: Channel<bool>` once the stream is over, the client having gone included, to tell the task sending the pieces to stop |
 
 Connections stay open for more requests (HTTP/1.1 keep-alive, also several
 sent at once), chunked request bodies are read, `expect: 100-continue` is
-answered, and responses carry `date`, `content-length` or chunked encoding. <!--§13/http-keepalive-->
+answered, and responses carry `date`, `content-length` or chunked encoding;
+204, 304 and 1xx responses carry no body. <!--§13/http-keepalive-->
 
 **HTTP clients.** <!--info-->
 
@@ -2192,7 +2261,11 @@ Redirects (301, 302, 303, 307, 308) are followed, turning a `POST` into a
 `deflate` is decompressed, to at most `max_body` bytes, and that header and `content-length` removed. A redirect to another server does not carry `authorization` or `cookie`. The client reads a response up to its
 `content-length` or last chunk, and goes through the proxy named by
 `https_proxy` or `http_proxy` (either case) with `CONNECT` for HTTPS, except
-for hosts in `no_proxy` and this computer. <!--§13/http-redirects-->
+for hosts in `no_proxy` and this computer. A URL with a space or a control
+character, or a host that is not a name or an IPv6 address in brackets, is an
+error; the fragment is not sent. A request that met a kept connection the
+server had closed is sent again on a new one only if it had not all been
+written or its method is `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` or `DELETE`. <!--§13/http-redirects-->
 
 **SQLite.** `import sqlite` opens databases with the system's libsqlite3,
 loaded when the first one is opened, so programs need no SQLite to build. On
@@ -2490,8 +2563,8 @@ fn sort(p: *i64, n: i64) {
   `@blocking` if it may block, as any function is (section 21), and it may
   `spawn` work and collect it with `task.wait()`, but it does not reach the
   event loop, since only async code calls async functions (E0704). A panic in it,
-  or in anything it calls, ends the whole program with status 101 as a panic
-  anywhere does: nothing unwinds through C's frames. A function C calls reports
+  or in anything it calls, ends the whole program with status 101, even in an
+  HTTP server's handler (section 7): nothing unwinds through C's frames. A function C calls reports
   failure as C expects, with a status it returns, rather than with a
   panic. <!--§14/export-panic-->
 - `extern fn(i32, *void): i32` is the type of a C function pointer: one word
@@ -2663,22 +2736,40 @@ declares an item never warn, and neither do warnings in the standard library
 
 Uni treats the following as bugs. A debug build stops with a message naming
 the file, line and values involved. A release build stops in the same way, with
-the same message, on the first and the last, which would otherwise let safe code
-read or write memory it does not own. It does not check the four between them,
+the same message, on an index out of bounds and on a `shared mut` change, which
+would otherwise let safe code read or write memory it does not own, and on a
+division by zero and `!` on `None`. It does not check overflow, shifts and `as`,
 whose behaviour is then undefined, exactly as in C, and it leaves out `assert`. <!--§15/bugs-->
 
 | Bug | Debug build | Release build <!--§15/traps--> |
 |---|---|---|
 | Index or slice out of bounds | Trap | Trap |
-| Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1`, division by zero | Trap | Unchecked |
+| Integer division or remainder by zero | Trap | Trap |
+| Integer overflow with `+ - *`, `MIN / -1` or `MIN % -1` | Trap | Unchecked |
 | A shift by a negative amount or by the type's width or more | Trap | Unchecked |
 | `as` to a type that cannot hold the value | Trap | Unchecked |
-| `opt!` on `None` | Trap | Unchecked |
+| `opt!` on `None` | Trap | Trap |
 | `assert` failing | Trap | Removed |
 | Modifying a `shared mut` object while it is viewed elsewhere | Trap | Trap |
 
 Use-after-move, dangling views, missing `match` cases, unhandled errors and
 mutation of `const` data are compile errors in both builds. <!--§15/compile-errors-->
+
+Calls nested too deeply for a thread's stack, by endless recursion or by
+copying, printing or comparing a very long chain of boxes, stop the program in
+every build with "stack overflow: calls are nested too deeply" and exit status
+101, on the main thread and on the threads that run `spawn`. Dropping a chain
+whose values each hold one box or `shared` handle to the next (a linked list)
+uses no stack in proportion to its length. Any other SIGSEGV or SIGBUS, from a
+fault elsewhere in memory or sent by `kill` or `raise`, ends the program by its
+signal (status 139 for SIGSEGV under a shell or `uni run`), or goes to a handler
+installed before the program began, as in a C program. <!--§15/stack-overflow-->
+
+Division and remainder by zero stop with "division by zero: 7 / 0" (or `7 % 0`),
+and `!` on `None` with "unwrapped `None` with `!`", in every build, because
+each is one comparison next to the work it guards and a program that gets past
+one without a message misbehaves far from the cause. `MIN / -1` stays unchecked
+in a release build, like the other overflows (decision 0026). <!--§15/release-traps-->
 
 **Bounds.** Every build checks `x[i]` and `x[a..b]` on lists, arrays, slices
 and text, and the positions given to `insert`, `remove` and `swap`, and stops
@@ -2722,6 +2813,15 @@ object keeps two kinds of counters for the places inside it: <!--§15/shared-mut
   kept in a `shared mut` one. A handle worked out by a call or an index, as in
   `bags[i].items`, is checked the same way as one in a variable, from when it
   has been worked out. <!--§15/handles-inside-->
+- **Places lent as `mut`.** A call given a place inside the object as `mut`
+  (a `mut` argument such as `mut bag.items`, or the object itself for a `mut
+  self` method) changes it through its parameter, which no counter sees. While
+  it runs, making a view of that place through a handle, as a variable, a
+  `for` loop, an iterator chain or an argument, stops the program with "a
+  `shared mut` value was viewed while a call was changing it". This is how a
+  child that keeps a `weak mut` handle to its parent is stopped from viewing
+  the parent's list while a `mut self` method of the parent clears it. Reading
+  a plain value through a handle sees the changes made so far. <!--§15/lent-->
 
 Places are told apart exactly as in section 10.3, so code the compiler accepts
 through one handle is never stopped through two. <!--§15/places-->
@@ -2785,7 +2885,7 @@ one file per source file, each compiled only when its C changes
 | Plain `enum` | `enum` |
 | `enum` with payloads | `struct { tag; union { ... }; }` |
 | Read-only parameter | By value when small, otherwise a pointer the function only reads |
-| `mut` parameter | `T *restrict` |
+| `mut` parameter | `T *restrict`, or `T *` when a `shared mut` object of the program may hold a `T`, which a handle may then reach too |
 | `str`, `[T]` | `struct { const T *ptr; int64_t len; }` |
 | `String`, `List<T>` | `struct { T *ptr; int64_t len; int64_t cap; }` |
 | Generic function | One `static` function per instantiation |
@@ -2805,7 +2905,9 @@ build is one C file the C compiler sees the whole program at once.
 Floating-point contraction is off (`-ffp-contract=off`), which is what section
 6 promises. Every function starts on a 64-byte boundary
 (`-falign-functions=64`), so a hot function's speed does not depend on how much
-code comes before it. Debug builds add the checks section 15 leaves out of a release
+code comes before it. Every build turns off C's type-based aliasing rules
+(`-fno-strict-aliasing`), so reading memory through a pointer cast to another
+type in unsafe code (section 14) reads what is there. Debug builds add the checks section 15 leaves out of a release
 build, and line information that maps back to `.uni` files. <!--§17/release-flags-->
 
 The C-parity rule is enforced by `bench/run.py`: each benchmark kernel is
@@ -3399,9 +3501,10 @@ copy refers to the same value, so closures on any thread may capture it.
 a place that may be read and changed, as in `hits.lock() += 1` or
 `log.lock().push(line)`. The mutex is held until the statement that locks it
 ends (or, in the head of an `if`, loop or `match`, until that expression has
-its value), including when the statement leaves early through `?`, `return`
-or `break`. So nothing can keep a view into the locked value (E0713): take a
-number or a `.copy()` instead. `lock()` needs a mutex in a variable or field
+its value, and in a `defer`, until the deferred expression has run),
+including when the statement leaves early through `?`, `return` or `break`.
+So nothing can keep a view into the locked value (E0713): take a number or a
+`.copy()` instead. `lock()` needs a mutex in a variable or field
 (E0712). Locking the same mutex twice in one statement, as in
 `m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
 in a statement of its own. In an iterator chain each element locks and

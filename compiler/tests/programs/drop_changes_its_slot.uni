@@ -1,0 +1,48 @@
+// §10.7/when
+// A `drop` method may change, through a `shared mut` handle, the place its value is being
+// dropped from. Replacing a value moves the old one out and puts the new one in before the old
+// one's `drop` runs, so the drop sees its value whole, and what it does to the place acts on the
+// new value. Before, the drop ran with its value still in the place: clearing the place there
+// zeroed the value mid-drop (its name printed empty) and leaked its fields. A map's value is
+// replaced the same way.
+
+struct Res {
+    owner: shared mut Holder
+    name: String
+
+    fn drop(mut self) {
+        print("dropping {self.name}")
+        // Cleanup that clears the owner's slot: the slot is where this value was.
+        self.owner.item = None
+        print("dropped {self.name}")
+    }
+}
+
+struct Holder {
+    item: Res?
+}
+
+struct Entry {
+    log: shared mut List<String>
+    name: String
+
+    fn drop(mut self) {
+        self.log.push("dropped {self.name}")
+    }
+}
+
+fn main() {
+    const h = shared mut Holder { item: None }
+    h.item = Res { owner: h, name: "first resource name".copy() }
+    h.item = Res { owner: h, name: "second resource name".copy() }
+    print("replaced, item is set: {h.item.is_some()}")
+    h.item = Res { owner: h, name: "third resource name".copy() }
+    h.item = None
+    print("end, item is set: {h.item.is_some()}")
+
+    const log = shared mut List<String>.new()
+    var m = Map<String, Entry>.new()
+    m["a"] = Entry { log: log, name: "one".copy() }
+    m["a"] = Entry { log: log, name: "two".copy() }
+    print("{m.len} {m["a"].name} {log}")
+}

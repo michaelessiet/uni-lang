@@ -1,0 +1,245 @@
+// The HTTP client with URLs built from untrusted text, servers that answer in ways meant to
+// smuggle a second request or fill its memory, connections that close under a request, and
+// many servers in one pool. The odd servers are written byte by byte with `net`.
+import http
+import net
+import time
+
+// One request from `conn`, its line and headers and a body of `content-length`; "" once the
+// connection has ended, or nothing has come for 10 s.
+async fn read_request(conn: net.Conn): String {
+    var buf = String.new()
+    while !buf.contains("\r\n\r\n") {
+        match await conn.with_timeout(10000).read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    return String.new()
+                }
+                buf.push(String.from_utf8_lossy(part))
+            }
+            Err(_) => return String.new(),
+        }
+    }
+    const end = buf.find("\r\n\r\n")! + 4
+    var want = 0
+    for line in buf[0..end].lines() {
+        if line.to_lower().starts_with("content-length:") {
+            want = i64.parse(line[15..line.len].trim()) ?? 0
+        }
+    }
+    while buf.len < end + want {
+        match await conn.with_timeout(10000).read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    break
+                }
+                buf.push(String.from_utf8_lossy(part))
+            }
+            Err(_) => break,
+        }
+    }
+    return buf
+}
+
+// Answers one connection with `answer` to its first request, then closes it.
+async fn answer_once(l: net.Listener, answer: String) {
+    const conn = match await l.accept(3000) {
+        Ok(c) => c,
+        Err(_) => return,
+    }
+    const req = await read_request(conn)
+    const w = await conn.write(answer)
+    conn.close()
+}
+
+// Answers every request on every connection with a kept-alive 200, and closes a connection
+// after its first request when `drop_after_one` (without saying so), or before it answers its
+// second request when `drop_second`. Counts the requests whose line starts with `count`.
+async fn keep_alive_server(l: net.Listener, drop_after_one: bool, drop_second: bool, count: str, counted: Mutex<i64>, closed: Mutex<i64>) {
+    while true {
+        const conn = match await l.accept(4000) {
+            Ok(c) => c,
+            Err(_) => return,
+        }
+        serve_conn(conn, drop_after_one, drop_second, count.copy(), counted, closed).detach()
+    }
+}
+
+async fn serve_conn(conn: net.Conn, drop_after_one: bool, drop_second: bool, count: String, counted: Mutex<i64>, closed: Mutex<i64>) {
+    var n = 0
+    while true {
+        const req = await read_request(conn)
+        if req.len == 0 {
+            closed.lock() += 1
+            return
+        }
+        n += 1
+        if count.len > 0 && req.starts_with(count) {
+            counted.lock() += 1
+        }
+        if drop_second && n == 2 {
+            conn.close()
+            return
+        }
+        const w = await conn.write("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+        if drop_after_one {
+            conn.close()
+            return
+        }
+    }
+}
+
+async fn targets(req: http.Request): http.Response {
+    return http.text(200, req.target)
+}
+
+// `text` with the port in it as `PORT`.
+fn no_port(text: str, port: i64): String {
+    return text.replace("{port}", "PORT")
+}
+
+async fn main(): Result<void> {
+    var r = http.Router {}
+    r.any("/*rest", targets)
+    const server = http.listen(0)?
+    const port = server.port()
+    const serving = server.serve(r)
+    const base = "http://127.0.0.1:{port}"
+
+    print("-- URLs")
+    for url in [
+        "{base}/users/ada HTTP/1.1\r\nHost: x\r\n\r\nDELETE /admin HTTP/1.1\r\nx: ",
+        "{base}/a\nb",
+        "{base}/a b",
+        "http://127.0.0.1\r\nx:{port}/",
+        "http://exa mple.com/",
+        "{base}/page#fragment",
+        "{base}?x=1",
+        "{base}#top",
+        "http://127.0.0.1:{port}x/",
+        "http://[::1/",
+        "http://[::1]x/",
+        "http://[g::1]/",
+    ] {
+        match await http.get(url) {
+            Ok(res) => print("{res.status} {res.text()}"),
+            Err(e) => print("error: {no_port(e.message, port)}"),
+        }
+    }
+    // An IPv6 address is connected to, whether or not this computer has IPv6.
+    match await http.get("http://[::1]:1/") {
+        Ok(_) => print("ipv6: answered?"),
+        Err(e) => print("ipv6: tried to connect: {e.message.starts_with("cannot connect to ::1")}"),
+    }
+
+    print("-- odd servers")
+    const odd = net.listen("127.0.0.1", 0)?
+    const odd_url = "http://127.0.0.1:{odd.port}/start"
+    // A `location` with a bare line feed in it, which would add lines to the next request.
+    const a = answer_once(odd, "HTTP/1.1 302 Found\r\nlocation: /next HTTP/1.1\nhost: internal\r\ncontent-length: 0\r\n\r\n".copy())
+    match await http.get(odd_url) {
+        Ok(res) => print("bare LF in location: {res.status} {res.text()}"),
+        Err(e) => print("bare LF in location: {e.message}"),
+    }
+    await a
+    // A thousand `100 Continue`s before the answer.
+    const b = answer_once(odd, "{"HTTP/1.1 100 Continue\r\n\r\n".repeat(1000)}HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+    var small = http.Client { max_header: 1000, keep_alive: false }
+    match await small.get(odd_url) {
+        Ok(res) => print("1000 informational answers: {res.status}"),
+        Err(e) => print("1000 informational answers: {e.message}"),
+    }
+    await b
+    // Chunk extensions with a line feed or NUL, and a size followed by text that is not one.
+    for body in ["1;a\nb\r\nx\r\n0\r\n\r\n", "1;a\u{0}b\r\nx\r\n0\r\n\r\n", "1 x\r\nx\r\n0\r\n\r\n", "1\r\nx\r\n0\r\nt: a\nb\r\n\r\n", "1;name=\"value\"\r\nx\r\n0\r\n\r\n"] {
+        const c = answer_once(odd, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n{body}")
+        match await http.get(odd_url) {
+            Ok(res) => print("chunked: {res.status} {res.text()}"),
+            Err(e) => print("chunked: {e.message}"),
+        }
+        await c
+    }
+
+    print("-- retries")
+    // The server reads a POST on a kept connection, acts on it, and closes without answering:
+    // the POST is not sent again.
+    const posts = Mutex.new(0)
+    const closes = Mutex.new(0)
+    const flaky = net.listen("127.0.0.1", 0)?
+    const flaky_server = keep_alive_server(flaky, false, true, "POST", posts, closes)
+    var c = http.Client {}
+    const warm = await c.get("http://127.0.0.1:{flaky.port}/warm")?
+    match await c.post("http://127.0.0.1:{flaky.port}/charge", "\{\}") {
+        Ok(res) => print("POST: {res.status}"),
+        Err(e) => print("POST: {no_port(e.message, flaky.port)}"),
+    }
+    print("POSTs the server got: {posts.lock()}")
+    // A GET in the same place is sent again on a new connection.
+    const got = await c.get("http://127.0.0.1:{flaky.port}/one")?
+    match await c.get("http://127.0.0.1:{flaky.port}/two") {
+        Ok(res) => print("GET sent again: {res.status}"),
+        Err(e) => print("GET: {e.message}"),
+    }
+    // A server that closes each connection after one answer, as one with a short keep-alive
+    // time does: a POST after that goes on a new connection, once.
+    const posts2 = Mutex.new(0)
+    const closer = net.listen("127.0.0.1", 0)?
+    const closer_server = keep_alive_server(closer, true, false, "POST", posts2, closes)
+    var c2 = http.Client {}
+    const first = await c2.get("http://127.0.0.1:{closer.port}/")?
+    await time.sleep(50)
+    match await c2.post("http://127.0.0.1:{closer.port}/charge", "\{\}") {
+        Ok(res) => print("POST after the server closed the kept connection: {res.status}"),
+        Err(e) => print("POST after the server closed the kept connection: {e.message}"),
+    }
+    print("POSTs the server got: {posts2.lock()}")
+    c.close()
+    c2.close()
+    // On a kept connection that is open, a POST goes at once: the check that the server has
+    // not closed it does not wait.
+    const posts3 = Mutex.new(0)
+    const steady = net.listen("127.0.0.1", 0)?
+    const steady_server = keep_alive_server(steady, false, false, "POST", posts3, closes)
+    var c3 = http.Client {}
+    const steady_url = "http://127.0.0.1:{steady.port}/charge"
+    const warm3 = await c3.post(steady_url, "\{\}")?
+    const t0 = time.now_ms()
+    for i in 0..200 {
+        const res = await c3.post("{steady_url}?n={i}", "\{\}")?
+    }
+    const took = time.now_ms() - t0
+    if took >= 100 {
+        eprint("200 POSTs took {took} ms")
+    }
+    print("201 POSTs on one kept connection: {posts3.lock()} received, the last 200 in under 100 ms: {took < 100}")
+    c3.close()
+
+    print("-- the pool")
+    // A connection kept for one server is closed once it has waited too long, when the client
+    // is next used for any server.
+    const swept = Mutex.new(0)
+    const unused = Mutex.new(0)
+    const one = net.listen("127.0.0.1", 0)?
+    const two = net.listen("127.0.0.1", 0)?
+    const one_server = keep_alive_server(one, false, false, "", unused, swept)
+    const two_server = keep_alive_server(two, false, false, "", unused, swept)
+    var pool = http.Client { idle_timeout_ms: 100 }
+    const p1 = await pool.get("http://127.0.0.1:{one.port}/")?
+    await time.sleep(1100)
+    const p2 = await pool.get("http://127.0.0.1:{two.port}/")?
+    var waited = 0
+    while swept.lock() == 0 && waited < 2000 {
+        await time.sleep(10)
+        waited += 10
+    }
+    print("the idle connection to the first server was closed: {swept.lock() == 1}")
+    pool.close()
+
+    server.stop()
+    await serving?
+    await flaky_server
+    await closer_server
+    await steady_server
+    await one_server
+    await two_server
+}

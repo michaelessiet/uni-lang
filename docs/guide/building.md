@@ -7,7 +7,7 @@ and Android apps.
 
 | Option | Does | Commands |
 |---|---|---|
-| `--release` | Optimise, without the debug checks but for bounds and `shared mut` | `build`, `run` |
+| `--release` | Optimise, without the debug checks but for bounds, `shared mut`, division by zero and `!` on `None` | `build`, `run` |
 | `--checked` | With `--release`: optimise and keep every debug check | `build`, `run` |
 | `--sanitize=LIST` | Build with the C compiler's sanitizers: `address`, `undefined`, `thread`, `leak` | `build`, `run`, `test` |
 | `--profile`, `-p` | A release build that profilers can read ([Profiling](profiling.md)) | `build`, `run` |

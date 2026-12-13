@@ -592,6 +592,35 @@ fn debug_traps() {
             "a `shared mut` value was changed while a view of it was still in use",
             ":9:11",
         ),
+        // A call given a place as `mut` (`mut self`), during which a view of the same place is
+        // made through a handle (one a child keeps): the call could free what it views.
+        (
+            "struct Child {\n    parent: weak mut Node?\n}\n\nstruct Node {\n    items: List<String>\n    kids: List<Child>\n\n    fn wipe(mut self) {\n        const p = self.kids[0].parent!.get()!\n        const first = p.items[0]\n        self.items.clear()\n        print(first)\n    }\n\n    fn walk(mut self) {\n        const p = self.kids[0].parent!.get()!\n        for item in p.items {\n            self.items.clear()\n            print(item)\n        }\n    }\n\n    fn show(mut self) {\n        const p = self.kids[0].parent!.get()!\n        both(p.items, mut self.items)\n    }\n}\n\nfn both(items: [String], mut mine: List<String>) {\n    mine.clear()\n    print(items)\n}\n\nfn main() {\n    const n = shared mut Node { items: [\"x\".copy()], kids: [] }\n    n.kids.push(Child { parent: weak n })\n    n.wipe()\n}\n",
+            "a `shared mut` value was viewed while a call was changing it",
+            ":11:23",
+        ),
+        (
+            "struct Child {\n    parent: weak mut Node?\n}\n\nstruct Node {\n    items: List<String>\n    kids: List<Child>\n\n    fn wipe(mut self) {\n        const p = self.kids[0].parent!.get()!\n        const first = p.items[0]\n        self.items.clear()\n        print(first)\n    }\n\n    fn walk(mut self) {\n        const p = self.kids[0].parent!.get()!\n        for item in p.items {\n            self.items.clear()\n            print(item)\n        }\n    }\n\n    fn show(mut self) {\n        const p = self.kids[0].parent!.get()!\n        both(p.items, mut self.items)\n    }\n}\n\nfn both(items: [String], mut mine: List<String>) {\n    mine.clear()\n    print(items)\n}\n\nfn main() {\n    const n = shared mut Node { items: [\"x\".copy()], kids: [] }\n    n.kids.push(Child { parent: weak n })\n    n.walk()\n}\n",
+            "a `shared mut` value was viewed while a call was changing it",
+            ":18:21",
+        ),
+        (
+            "struct Child {\n    parent: weak mut Node?\n}\n\nstruct Node {\n    items: List<String>\n    kids: List<Child>\n\n    fn wipe(mut self) {\n        const p = self.kids[0].parent!.get()!\n        const first = p.items[0]\n        self.items.clear()\n        print(first)\n    }\n\n    fn walk(mut self) {\n        const p = self.kids[0].parent!.get()!\n        for item in p.items {\n            self.items.clear()\n            print(item)\n        }\n    }\n\n    fn show(mut self) {\n        const p = self.kids[0].parent!.get()!\n        both(p.items, mut self.items)\n    }\n}\n\nfn both(items: [String], mut mine: List<String>) {\n    mine.clear()\n    print(items)\n}\n\nfn main() {\n    const n = shared mut Node { items: [\"x\".copy()], kids: [] }\n    n.kids.push(Child { parent: weak n })\n    n.show()\n}\n",
+            "a `shared mut` value was viewed while a call was changing it",
+            ":26:14",
+        ),
+        // A builtin that changes one part of an object copies from another part of the same
+        // object, reached through a second handle: what it copies from is held while it runs.
+        (
+            "struct Doc {\n    text: String\n    nums: List<i64>\n}\n\nfn merge(dst: shared mut Doc, src: shared mut Doc) {\n    dst.text.push(src.text)\n}\n\nfn main() {\n    const a = shared mut Doc { text: \"hello world, this is some text\".copy(), nums: [1, 2, 3] }\n    const b = a\n    merge(a, b)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":7:5",
+        ),
+        (
+            "struct Doc {\n    text: String\n    nums: List<i64>\n}\n\nfn merge(dst: shared mut Doc, src: shared mut Doc) {\n    dst.nums.extend(src.nums)\n}\n\nfn main() {\n    const a = shared mut Doc { text: \"hello world, this is some text\".copy(), nums: [1, 2, 3] }\n    const b = a\n    merge(a, b)\n}\n",
+            "a `shared mut` value was changed while a call was using it",
+            ":7:5",
+        ),
     ];
     for (i, (src, msg, at)) in cases.iter().enumerate() {
         let path = dir.join(format!("trap{}.uni", i));
@@ -680,6 +709,39 @@ fn bounds_traps_in_every_build() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n2\n3\n");
     let out = uni(&["run", "--release", dir.join("bounds12.uni").to_str().unwrap()]);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §15/traps §15/release-traps: every build stops on an integer division or remainder by zero
+/// and on `!` of `None`, with the same message at the same place: a debug build, a plain release
+/// build and a `--checked` one. A release build used to divide by zero with a bare SIGFPE and to
+/// carry on from `!` with a zero value. What ran before still ran.
+#[test]
+fn division_and_unwrap_trap_in_every_build() {
+    let dir = std::env::temp_dir().join(format!("uni-release-traps-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("fn main() {\n    print(\"before\")\n    var z = 0\n    print(10 / z)\n}\n", "division by zero: 10 / 0", ":4:11"),
+        ("fn main() {\n    print(\"before\")\n    var z: u8 = 0\n    const a: u8 = 7\n    print(a % z)\n}\n", "division by zero: 7 % 0", ":5:11"),
+        ("fn main() {\n    print(\"before\")\n    var z: i32 = 0\n    var a: i32 = -3\n    a /= z\n    print(a)\n}\n", "division by zero: -3 / 0", ":5:7"),
+        ("fn main() {\n    print(\"before\")\n    var z = 0\n    var a = 9\n    a %= z\n    print(a)\n}\n", "division by zero: 9 % 0", ":5:7"),
+        ("fn get(): i64? {\n    return None\n}\nfn main() {\n    print(\"before\")\n    print(get()!)\n}\n", "unwrapped `None` with `!`", ":6:11"),
+        ("fn main() {\n    print(\"before\")\n    var name: String? = None\n    print(name!.len)\n}\n", "unwrapped `None` with `!`", ":4:11"),
+        ("struct Node {\n    next: Box<Node>?\n}\nfn main() {\n    print(\"before\")\n    const n = Node { next: None }\n    print(n.next!.next.is_none())\n}\n", "unwrapped `None` with `!`", ":7:11"),
+    ];
+    for (i, (src, msg, at)) in cases.iter().enumerate() {
+        let path = dir.join(format!("trap{}.uni", i));
+        std::fs::write(&path, src).unwrap();
+        for mode in [&["run"][..], &["run", "--release"], &["run", "--release", "--checked"]] {
+            let mut args = mode.to_vec();
+            args.push(path.to_str().unwrap());
+            let out = uni(&args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(101), "case {} {:?}: {}", i, mode, stderr);
+            assert!(stderr.contains(&format!("panic: {}", msg)) && stderr.contains(at), "case {} {:?}: {}", i, mode, stderr);
+            assert_eq!(String::from_utf8_lossy(&out.stdout), "before\n", "case {} {:?}", i, mode);
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

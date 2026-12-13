@@ -179,6 +179,8 @@ struct Ctx {
     ret: Ty,
     ret_span: Option<Span>,
     fn_name: String,
+    /// A `test` function, which always runs in a debug build: its `assert`s always run (W0005).
+    in_test: bool,
     loops: u32,
     local_refs: Vec<Vec<Span>>,
     /// Locals a `defer` uses: they are used when the block ends, after any use written later.
@@ -273,6 +275,7 @@ impl Ctx {
             ret: Ty::Void,
             ret_span: None,
             fn_name: String::new(),
+            in_test: false,
             loops: 0,
             local_refs: vec![],
             deferred: vec![],
@@ -321,6 +324,10 @@ pub struct Checker<'a> {
     diags: Vec<Diagnostic>,
     /// Warnings, kept apart from `diags` so that they never stop a program from building.
     warnings: Vec<Diagnostic>,
+    /// The names W0005's fixes have given out in this file, so that two fixes never clash.
+    /// The names W0005's fixes give, by the `assert` they are for: one checked again (a body
+    /// checked twice, or an editor's second look) keeps its name.
+    assert_names: Vec<(u32, String)>,
     structs: Vec<StructInfo<'a>>,
     enums: Vec<EnumInfo<'a>>,
     fns: Vec<FnInfo<'a>>,
@@ -849,6 +856,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "write_bytes") => (F::SysWriteBytes, vec![I64, I64, bytes.clone(), I64], res(Ty::Void), true),
         ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
+        ("sys", "idle") => (F::SysIdle, vec![I64], Ty::Bool, false),
         ("sys", "shutdown") => (F::SysShutdown, vec![I64, I64], Ty::Void, false),
         ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_connect_unverified") => (F::SysTlsConnectUnverified, vec![I64, Ty::Str, I64], res(I64), true),
@@ -951,6 +959,7 @@ impl<'a> Checker<'a> {
             src,
             diags: vec![],
             warnings: vec![],
+            assert_names: vec![],
             structs: vec![],
             enums: vec![],
             fns: vec![],
@@ -1664,13 +1673,18 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The enum for `Template<args>`, created on first use.
-    fn enum_instance(&mut self, tid: usize, args: Vec<Ty>) -> usize {
+    /// The enum for `Template<args>`, created on first use; `span` is where it is used.
+    fn enum_instance(&mut self, tid: usize, args: Vec<Ty>, span: Span) -> usize {
         let params = self.enums[tid].tparams.clone();
         if args.iter().zip(&params).all(|(a, p)| *a == Ty::Param(*p)) {
             return tid;
         }
         if let Some(&id) = self.enum_instances.get(&(tid, args.clone())) {
+            // Made first where its errors were thrown away, as while type arguments are
+            // inferred: each use is checked.
+            if self.enums[id].filled {
+                self.enum_view_field(id, span);
+            }
             return id;
         }
         let id = self.enums.len();
@@ -1691,12 +1705,12 @@ impl<'a> Checker<'a> {
         };
         self.enums.push(info);
         if self.fields_resolved {
-            self.fill_enum_instance(id);
+            self.fill_enum_instance(id, Some(span));
         }
         id
     }
 
-    fn fill_enum_instance(&mut self, id: usize) {
+    fn fill_enum_instance(&mut self, id: usize, use_span: Option<Span>) {
         if self.enums[id].filled {
             return;
         }
@@ -1718,6 +1732,22 @@ impl<'a> Checker<'a> {
         self.enums[id].owned = owned;
         self.enums[id].methods = self.enums[tid].methods.clone();
         self.enums[id].implements = self.enums[tid].implements.clone();
+        if let Some(us) = use_span {
+            self.enum_view_field(id, us);
+        }
+    }
+
+    /// As for structs (`fill_instance`): an instance of a generic enum whose variant would
+    /// hold a view is E0302, reported once where it is used.
+    fn enum_view_field(&mut self, id: usize, us: Span) {
+        let Some(f) = self.enums[id].variants.iter().flat_map(|v| &v.fields).find(|f| is_view_type(&f.ty)) else { return };
+        if self.diags.iter().any(|d| d.code == "E0302" && d.span == us) {
+            return;
+        }
+        let shown = self.show(&f.ty);
+        let ename = self.enums[id].name.clone();
+        let fspan = f.span;
+        self.err(Diagnostic::new("E0302", format!("`{}` would store the view type `{}` in a field", ename, shown), us, "a view cannot be stored").related(fspan, "this field"));
     }
 
     /// The instance a generic enum's variant belongs to, from the expected type; `None` when it
@@ -1854,7 +1884,8 @@ impl<'a> Checker<'a> {
             Ty::Enum(id) => match self.enums[*id].template.clone() {
                 Some((tid, args)) => {
                     let new: Vec<Ty> = args.iter().map(|a| self.subst(a, map)).collect();
-                    Ty::Enum(self.enum_instance(tid, new))
+                    let span = self.enums[*id].span;
+                    Ty::Enum(self.enum_instance(tid, new, span))
                 }
                 None => t.clone(),
             },
@@ -2661,7 +2692,7 @@ impl<'a> Checker<'a> {
             self.fill_instance(id, None);
         }
         for id in 0..self.enums.len() {
-            self.fill_enum_instance(id);
+            self.fill_enum_instance(id, None);
         }
         // A type with `drop` owns what it stands for, whatever its fields are.
         for s in &mut self.structs {
@@ -3116,7 +3147,7 @@ impl<'a> Checker<'a> {
                         if targs.iter().any(|t| t.is_poison()) {
                             return Ty::Poison;
                         }
-                        Ty::Enum(self.enum_instance(id, targs))
+                        Ty::Enum(self.enum_instance(id, targs, *span))
                     }
                     Some(Sym::Iface(i)) => {
                         self.err(Diagnostic::new(
@@ -3522,6 +3553,7 @@ impl<'a> Checker<'a> {
         let is_extern = self.fns[fid].is_extern;
         self.cur.is_async = is_async;
         self.cur.unsafe_ok = self.fns[fid].is_unsafe;
+        self.cur.in_test = test_name.is_some();
         // `drop` may run in async code, wherever a value ends, so it cannot wait either.
         self.cur.blocking = if is_async || (name == "drop" && self.fns[fid].owner.is_some()) {
             Blocking::Async
@@ -3915,6 +3947,7 @@ impl<'a> Checker<'a> {
             }
             ast::Stmt::Assert { cond, span } => {
                 let c = self.expr_as(cond, &Ty::Bool);
+                self.assert_effects(&c, cond.span, *span);
                 out.push(ir::Stmt::Assert(c, *span));
             }
         }
@@ -6056,6 +6089,72 @@ impl<'a> Checker<'a> {
                 format!("write the braces: change `{}` to `{}`", whole, escaped),
                 vec![edit(Span { lo: open as u32, hi: open as u32 + 1 }, "\\{"), edit(Span { lo: close as u32, hi: close as u32 + 1 }, "\\}")],
             );
+        self.warn(d);
+    }
+
+    /// A release build leaves `assert` out, condition and all (SPEC.md section 7), so a
+    /// condition that changes something makes the two builds do different things: a call
+    /// given a place as `mut` (a mutating method included) or an `await`. W0005, with the
+    /// condition moved into a `const` before the `assert` as the fix. A `test` function always
+    /// runs in a debug build, so its `assert`s do not warn.
+    fn assert_effects(&mut self, c: &ir::Expr, cond: Span, span: Span) {
+        if self.cur.in_test {
+            return;
+        }
+        let mut found: Option<(Span, &'static str)> = None;
+        ir::walk_expr(c, &mut |e| {
+            if found.is_some() {
+                return;
+            }
+            let args = match &e.kind {
+                K::Call(_, _, a, _) | K::IfaceCall(_, a, _) | K::DynCall(_, _, a, _) | K::Builtin(_, a) | K::CCall(_, a) => a,
+                K::Await(_) => {
+                    found = Some((e.span, "an `await`"));
+                    return;
+                }
+                _ => return,
+            };
+            let changes = args.iter().any(|a| {
+                a.mode == ParamMode::Mut
+                    && !matches!(a.expr.kind, K::Call(..) | K::IfaceCall(..) | K::DynCall(..) | K::Builtin(..) | K::CCall(..) | K::StructLit(..) | K::ListLit(..) | K::Hoisted(..))
+            });
+            if changes {
+                found = Some((e.span, "a call that changes its `mut` argument"));
+            }
+        });
+        let Some((at, what)) = found else { return };
+        let text = &self.src.text;
+        // Only the assert's own file: the combined text holds other modules too, more of them in
+        // an editor than in `uni check`, and the fix must name the same variable in both.
+        let file = &self.src.files[self.src.file_index(span.lo)];
+        let own = &text[file.base..file.base + file.len];
+        let used = |name: &str| {
+            let text = own;
+            text.match_indices(name).any(|(i, _)| {
+                let before = text[..i].chars().next_back().is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+                let after = text[i + name.len()..].chars().next().is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+                !before && !after
+            })
+        };
+        let name = match self.assert_names.iter().find(|(at, _)| *at == span.lo) {
+            Some((_, name)) => name.clone(),
+            None => {
+                let mut name = "holds".to_string();
+                let mut n = 2;
+                while used(&name) || self.assert_names.iter().any(|(_, taken)| *taken == name) {
+                    name = format!("holds{}", n);
+                    n += 1;
+                }
+                self.assert_names.push((span.lo, name.clone()));
+                name
+            }
+        };
+        let line_start = text[..span.lo as usize].rfind('\n').map_or(0, |i| i + 1);
+        let indent: String = text[line_start..span.lo as usize].chars().take_while(|ch| *ch == ' ' || *ch == '\t').collect();
+        let replace = format!("const {} = {}\n{}assert {}", name, self.text(cond), indent, name);
+        let d = Diagnostic::warning("W0005", "this `assert` condition changes the program, and a release build leaves it out", at, what)
+            .related(span, "a release build does not run this `assert`, so this change is made only in a debug build")
+            .fix(format!("work the condition out before the `assert`, in `{}`", name), vec![edit(span, replace)]);
         self.warn(d);
     }
 
@@ -11181,6 +11280,9 @@ impl<'a> Checker<'a> {
             }
             return self.mk(K::Builtin(b, out), rt, span);
         }
+        if m == "sys" && name.name == "contain_panic" {
+            return self.contain_panic_call(args, span);
+        }
         if m == "os" && name.name == "args" {
             if !args.is_empty() {
                 self.arity_error("`os.args`", 0, args.len(), span);
@@ -11248,6 +11350,40 @@ impl<'a> Checker<'a> {
             out.push(ir::Arg { expr: x, mode: ParamMode::Read });
         }
         self.mk(K::Builtin(b, out), t, span)
+    }
+
+    /// `sys.contain_panic(task, fallback)`, for std/http.uni: a panic in `task`, an async
+    /// function's task that has not run yet, or in a task started under it, fails that task
+    /// instead of ending the program, and what awaits it gets `fallback()`, a named function
+    /// (none for a `Task<void>`).
+    fn contain_panic_call(&mut self, args: &[ast::Arg], span: Span) -> ir::Expr {
+        if args.is_empty() || args.len() > 2 {
+            self.arity_error("`sys.contain_panic`", 2, args.len(), span);
+            return ir::Expr::poison(span);
+        }
+        self.no_named(&args[0]);
+        let task = self.expr(&args[0].value, None);
+        let Ty::Task(inner) = task.ty.clone() else {
+            self.err(Diagnostic::new("E0505", "`sys.contain_panic` takes a task", args[0].value.span, "not a `Task`"));
+            return ir::Expr::poison(span);
+        };
+        let mut out = vec![ir::Arg { expr: task, mode: ParamMode::Read }];
+        if *inner != Ty::Void || args.len() == 2 {
+            if args.len() != 2 {
+                self.arity_error("`sys.contain_panic`", 2, args.len(), span);
+                return ir::Expr::poison(span);
+            }
+            self.no_named(&args[1]);
+            let ft = Ty::Fn(vec![], inner, Modes::READ);
+            let f = self.expr(&args[1].value, Some(&ft));
+            let f = self.coerce(f, &ft);
+            if !matches!(f.kind, K::FnRef(..)) {
+                self.err(Diagnostic::new("E0505", "the fallback of `sys.contain_panic` is a named function", args[1].value.span, "not a function's name"));
+                return ir::Expr::poison(span);
+            }
+            out.push(ir::Arg { expr: f, mode: ParamMode::Read });
+        }
+        self.mk(K::Builtin(Builtin::Std(ir::StdFn::SysContainPanic), out), Ty::Void, span)
     }
 
     fn static_call(&mut self, ty: Ty, ty_span: Span, name: &ast::Ident, args: &[ast::Arg], span: Span, exp: Option<&Ty>, targs: Option<(&[ast::TypeExpr], Span)>) -> ir::Expr {
@@ -11554,7 +11690,7 @@ impl<'a> Checker<'a> {
                             return ir::Expr::poison(span);
                         }
                         let targs: Vec<Ty> = params.iter().map(|p| subst[p].clone()).collect();
-                        self.enum_instance(tid, targs)
+                        self.enum_instance(tid, targs, span)
                     }
                 };
                 return self.static_call(Ty::Enum(inst), ty_span, name, args, span, exp, None);

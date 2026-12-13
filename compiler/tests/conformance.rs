@@ -173,14 +173,14 @@ fn keywords_are_the_listed_ones() {
 ///
 /// - §17/types: `i64` is `int64_t`, a struct keeps its field order, a plain enum is a C `enum`
 ///   (§9.2/layout), an enum with payloads a tag and a union, a small read-only parameter is
-///   passed by value and a large one by pointer, a `mut` one as `T *restrict`, `str` and `[T]`
-///   are a pointer and a length, `String` and `List<T>` add a capacity, a generic function is one
+///   passed by value and a large one by pointer, a `mut` one as `T *restrict` unless a `shared mut`
+///   object may hold a `T`, `str` and `[T]` are a pointer and a length, `String` and `List<T>` add a capacity, a generic function is one
 ///   `static` function per instantiation, `for i in a..b` is C's loop, a type with `drop` has a
 ///   `bool uni_live` (§10.7/c-flag), `shared T` points at a count and the value, `x?` tests and
 ///   returns, `List.filled` with zeros asks for zeroed memory, and `@reorder` enables reordering
 ///   for one function.
 /// - §17/release-flags: release builds use `-O3` and `-ffp-contract=off`, so floating point is
-///   never fused (§6/float-exact).
+///   never fused (§6/float-exact), and every build `-fno-strict-aliasing`.
 /// - §16/costs: a view is a pointer and a length, an optional of a pointer-like type costs no
 ///   tag (§9.3/nullable), a `mut` name is a pointer (§10.3/mut-cost).
 #[test]
@@ -199,6 +199,7 @@ fn generated_c() {
         ("small read-only by value", c.contains("static int64_t fn_read_small(Point p_);")),
         ("large read-only by pointer", c.contains("static int64_t fn_read_big(Big *b_);")),
         ("mut as restrict", c.contains("static void fn_change(Big *restrict b_);")),
+        ("mut inside shared mut", c.contains("static void fn_count(int64_t *hits_);")),
         ("views", c.contains("static int64_t fn_length(uni_str s_, uni_Slice_i64 xs_);") && c.contains("typedef struct uni_str {\n    const uint8_t *ptr;\n    int64_t len;\n} uni_str;")),
         ("String", c.contains("    int64_t len;\n    int64_t cap;\n} uni_String;")),
         ("one static function per instantiation", c.contains("static int64_t fn_ident__i64(int64_t x_);") && c.contains("static uni_str fn_ident__str(uni_str x_);")),
@@ -213,6 +214,7 @@ fn generated_c() {
     assert!(failed.is_empty(), "not in the generated C: {:?}", failed);
     let main = std::fs::read_to_string(root().join("compiler/src/main.rs")).unwrap();
     assert!(main.contains("flags.extend([\"-O3\".into(), \"-ffp-contract=off\".into()]);"), "release flags");
+    assert!(main.contains("flags.push(\"-fno-strict-aliasing\".into());"), "no type-based aliasing");
     let run = uni(&["run", file]);
     let out = String::from_utf8_lossy(&run.stdout);
     // str, [i64], String, List, Box<Point>?, shared Point?; then Direction, Point, i64?, Handle.

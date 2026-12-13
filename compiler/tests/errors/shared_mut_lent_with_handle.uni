@@ -1,0 +1,30 @@
+// A call given a place inside a `shared mut` object as `mut` must not also be given a handle
+// that may lead to the same object: through it the call could view the place while changing
+// it.
+struct Sh {
+    items: List<String>
+    n: i64
+
+    fn steal(mut self, other: shared mut Sh) {
+        const v = other.items[0]
+        self.items.clear()
+        print(v)
+    }
+}
+
+struct Ctx {
+    h: shared mut Sh
+}
+
+fn work(mut xs: List<String>, ctx: Ctx) {
+    const v = ctx.h.items[0]
+    xs.clear()
+    print(v)
+}
+
+fn main() {
+    const h = shared mut Sh { items: ["a".copy()], n: 0 }
+    const h2 = h
+    h.steal(h2)
+    work(mut h.items, Ctx { h: h2 })
+}

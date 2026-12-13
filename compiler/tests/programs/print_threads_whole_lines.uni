@@ -1,0 +1,54 @@
+// §13/print
+// Each `print` writes its line whole, though several threads print at once: a line with
+// interpolated values was written in pieces, and another thread's could land between them (a
+// few lines in 80,000 came out torn). The program runs itself with `child`, which prints from four
+// threads, and checks every line it got back. Lines whose values are plain are written under
+// the stream's lock; a line with a call in it is made first and written with one call.
+import os
+import process
+
+fn twice(n: i64): i64 {
+    return n * 2
+}
+
+fn work(id: i64): i64 {
+    for i in 0..10000 {
+        print("worker {id} line {i} value {i * 2} end")
+        print("worker {id} line {i} value {twice(i)} end")
+    }
+    return id
+}
+
+fn whole(line: str): bool {
+    const words: List<str> = line.split(" ").to_list()
+    if words.len != 7 || words[0] != "worker" || words[2] != "line" || words[4] != "value" || words[6] != "end" {
+        return false
+    }
+    const i = i64.parse(words[3]) ?? -1
+    const v = i64.parse(words[5]) ?? -1
+    return i >= 0 && v == i * 2
+}
+
+fn main(): Result<void> {
+    const args = os.args()
+    if args.len > 1 {
+        var tasks: List<Task<i64>> = []
+        for t in 0..4 {
+            tasks.push(spawn(() => work(t)))
+        }
+        while const t = tasks.pop() {
+            const r = t.wait()
+        }
+        return
+    }
+    const out = process.output_blocking(args[0], ["child"])?
+    var good = 0
+    var total = 0
+    for line in out.lines() {
+        total += 1
+        if whole(line) {
+            good += 1
+        }
+    }
+    print("{good} of {total} lines whole")
+}
