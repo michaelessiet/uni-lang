@@ -214,7 +214,7 @@ pub struct Listener {
     /// Stops listening now, for every copy: an `accept` waiting on it ends with an error. The
     /// socket is freed when the last copy is dropped.
     pub fn close(own self) {
-        sys.shutdown(self.sock.fd, 0)
+        sys.stop_listening(self.sock.fd)
     }
 }
 

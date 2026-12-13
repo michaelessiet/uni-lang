@@ -4,10 +4,16 @@
 // limit), so a `spawn` after them waited too.
 import c "net_blackhole.h"
 import net
+import os
 import time
 
+// Where `blackhole_port` never answers: see net_blackhole.h.
+fn blackhole_host(): str {
+    return if os.TARGET == "macos" { "127.0.0.2" } else { "127.0.0.1" }
+}
+
 async fn dial(port: i64, ms: i64): String {
-    match await net.connect("127.0.0.1", port, timeout_ms: ms) {
+    match await net.connect(blackhole_host(), port, timeout_ms: ms) {
         Ok(_) => return "connected",
         Err(e) => return if net.is_timeout(e) { "timed out" } else { e.message },
     }

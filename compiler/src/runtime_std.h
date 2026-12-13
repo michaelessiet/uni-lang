@@ -1689,31 +1689,35 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
     if (fd >= 0) uni_close((int)fd);
 }
 
-/* Ends a connection, or stops a listening socket, for every handle to it: a waiting read or
- * accept wakes up, and the other side sees the end. The descriptor stays open, so it cannot be
- * reused while something still holds it; `uni_sys_close` frees it. `shutdown` does not stop a
- * listening socket on macOS and the BSDs: there an unconnected socket takes its number instead
- * (`dup2`), which closes it, and accepts on it fail from then on, as they do on Linux. */
+/* Ends a connection for every handle to it: a waiting read wakes up, and the other side sees
+ * the end. The descriptor stays open, so it cannot be reused while something still holds it;
+ * `uni_sys_close` frees it. */
 static void uni_sys_shutdown(int64_t fd, int64_t tls) {
     if (tls) UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
+    if (fd >= 0) shutdown((int)fd, SHUT_RDWR);
+}
+
+/* Stops a listening socket for every handle to it (`Listener.close`): a waiting accept fails,
+ * and so does every accept after it. `shutdown` does this on Linux but does nothing to a
+ * listening socket on macOS and the BSDs, which cannot even be asked whether a socket listens
+ * (`SO_ACCEPTCONN` is not there): so on every system an unconnected socket takes its number
+ * (`dup2`), which closes the listening one while the number stays taken, until `uni_sys_close`
+ * frees it. */
+static void uni_sys_stop_listening(int64_t fd) {
     if (fd < 0) return;
-    int listening = 0;
-    socklen_t n = sizeof listening;
-    if (getsockopt((int)fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &n) == 0 && listening) {
-        int blank = socket(AF_INET, SOCK_STREAM, 0);
-        if (blank >= 0) {
-            uni_fd_closing((int)fd);
-            if (dup2(blank, (int)fd) >= 0) {
-                fcntl((int)fd, F_SETFD, FD_CLOEXEC);
-                fcntl((int)fd, F_SETFL, fcntl((int)fd, F_GETFL) | O_NONBLOCK);
-            }
-            close(blank);
-            /* The accepts waiting on it watched the socket that was closed: they fail now. */
-            uni_io_fail_fd((int)fd, "the listener was closed");
-            return;
+    int blank = socket(AF_INET, SOCK_STREAM, 0);
+    if (blank >= 0) {
+        uni_fd_closing((int)fd);
+        if (dup2(blank, (int)fd) >= 0) {
+            fcntl((int)fd, F_SETFD, FD_CLOEXEC);
+            fcntl((int)fd, F_SETFL, fcntl((int)fd, F_GETFL) | O_NONBLOCK);
         }
+        close(blank);
+    } else {
+        shutdown((int)fd, SHUT_RDWR);
     }
-    shutdown((int)fd, SHUT_RDWR);
+    /* The accepts waiting on it watched the socket that was closed: they fail now. */
+    uni_io_fail_fd((int)fd, "the listener was closed");
 }
 
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {

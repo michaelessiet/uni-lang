@@ -858,6 +858,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
         ("sys", "idle") => (F::SysIdle, vec![I64], Ty::Bool, false),
         ("sys", "shutdown") => (F::SysShutdown, vec![I64, I64], Ty::Void, false),
+        ("sys", "stop_listening") => (F::SysStopListening, vec![I64], Ty::Void, false),
         ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_connect_unverified") => (F::SysTlsConnectUnverified, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_server") => (F::SysTlsServer, vec![Ty::Str, Ty::Str], res(I64), false),
