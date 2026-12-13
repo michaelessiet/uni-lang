@@ -1,0 +1,34 @@
+// A thread may hold any number of locks at once: a walk down a tree whose nodes each have a
+// lock holds one per level. More than 16 used to stop the program with a panic.
+struct Node {
+    value: Mutex<i64>
+    child: shared Node?
+}
+
+fn sum(n: shared Node): i64 {
+    if const c = n.child {
+        const below = n.value.lock() + sum(c)
+        return below
+    }
+    return n.value.lock()
+}
+
+fn bump(n: shared Node, by: i64): i64 {
+    if const c = n.child {
+        n.value.lock() += bump(c, by)
+        return by
+    }
+    n.value.lock() += by
+    return by
+}
+
+fn main() {
+    var top: shared Node = shared Node { value: Mutex.new(1), child: None }
+    for i in 0..40 {
+        top = shared Node { value: Mutex.new(1), child: Some(top) }
+    }
+    print(bump(top, 2))
+    print(sum(top))
+    const job = spawn(() => sum(top))
+    print(job.wait())
+}

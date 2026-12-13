@@ -1,0 +1,30 @@
+// A read still waiting when the last copy of its connection is dropped ends with an error, and
+// an accept waiting when its listener is closed does too. The read used to wait for ever, and
+// on macOS and the BSDs, where `shutdown` does nothing to a listening socket, so did the accept.
+import net
+import time
+
+// Starts a read and returns it; the connection is dropped on the way out.
+async fn start_read(port: i64): Result<Task<Result<List<u8>>>> {
+    const c = await net.connect("127.0.0.1", port)?
+    return c.read()
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const accepting = l.accept()
+    const pending = await start_read(l.port)?
+    const server = await accepting?
+    match await pending {
+        Ok(data) => print("read {data.len} bytes"),
+        Err(e) => print("read: {e.message}"),
+    }
+    const waiting = l.accept()
+    await time.sleep(10)
+    l.copy().close()
+    match await waiting {
+        Ok(_) => print("accepted"),
+        Err(e) => print("accept: {e.message}"),
+    }
+    server.close()
+}

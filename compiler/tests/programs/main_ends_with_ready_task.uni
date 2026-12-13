@@ -1,0 +1,22 @@
+// The program ends when `main` finishes, even while a detached task is ready to run: a task
+// whose awaits always found their value ready used to keep the loop busy for ever.
+import time
+
+async fn step(n: i64): i64 {
+    return n + 1
+}
+
+async fn pump(count: Atomic<i64>) {
+    var n = 0
+    while true {
+        n = await step(n)
+        count.store(n)
+    }
+}
+
+async fn main() {
+    const count = Atomic.new(0)
+    pump(count).detach()
+    await time.sleep(20)
+    print("main returns after the pump ran: {count.load() > 0}")
+}

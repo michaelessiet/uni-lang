@@ -779,7 +779,8 @@ fib(30) = 832040
 ```
 
 - Async functions run on one event loop on the main thread, taking turns at each `await`.
-  `spawn` runs a closure on a pool of worker threads, one per core.
+  `spawn` runs a closure on a pool of worker threads, one per core. Async functions do not
+  run there: inside `spawn`, call the `_blocking` versions.
 - A function that may wait on I/O is `@blocking`, and so is any function that calls one
   (the compiler offers that fix). An async function may not block: hand such work to
   `spawn`. The network modules have an async version of each operation and a `_blocking`

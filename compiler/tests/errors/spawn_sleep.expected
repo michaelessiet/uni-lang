@@ -1,0 +1,5 @@
+error[E0704]: `time.sleep` returns a task, so it cannot be called in a closure given to `spawn`, which runs on a worker thread
+  --> compiler/tests/errors/spawn_sleep.uni:6:17
+   |
+ 6 |             _ = time.sleep(5)
+   |                 ^^^^^^^^^^^^^ use `time.sleep_blocking`, which waits on the worker thread

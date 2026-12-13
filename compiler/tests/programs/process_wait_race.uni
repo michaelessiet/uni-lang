@@ -1,7 +1,7 @@
 // Two waits for one child at once. `terminate` gives up on its first wait when the grace period
-// ends, and waits again after `SIGKILL`; where there are no pidfds (macOS) the first wait still
-// blocks in a worker thread. Whichever wait takes the child, the other must find how it ended.
-// The examples test runs this with `UNI_NO_PIDFD=1` too, to use the worker threads on Linux.
+// ends, and waits again after `SIGKILL`; where there are no pidfds (macOS) the child's own
+// waiting thread runs on. Whichever wait takes the child, the other must find how it ended.
+// The examples test runs this with `UNI_NO_PIDFD=1` too, to use those threads on Linux.
 // §13/process
 import process
 

@@ -1,0 +1,5 @@
+error[E0704]: `tick` is async, so it cannot be called in a closure given to `spawn`, which runs on a worker thread
+   --> compiler/tests/errors/spawn_async_call.uni:10:19
+    |
+ 10 |         const t = tick(1)
+    |                   ^^^^^^^ start the task outside `spawn`, in async code

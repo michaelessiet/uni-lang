@@ -68,40 +68,59 @@ pub fn semaphore(permits: i64): Semaphore {
     return s
 }
 
-/// The count of a wait group and how many are waiting for it to reach zero.
+/// The count of a wait group and how many are waiting for it to reach zero. Each time it does,
+/// a round ends: the waiters of that round are woken, each by a message with the round's
+/// number, and later waiters belong to the next round.
 struct Count {
     left: i64 = 0
     waiting: i64 = 0
+    round: i64 = 0
 
-    /// One more waiter, unless the count is zero; whether to wait.
-    fn enter(mut self): bool {
+    /// One more waiter, unless the count is zero: the round it waits for, or -1.
+    fn enter(mut self): i64 {
         if self.left == 0 {
-            return false
+            return -1
         }
         self.waiting += 1
-        return true
+        return self.round
     }
 
-    /// Changes the count by `n`; the number of waiters to wake when it reaches zero.
-    fn change(mut self, n: i64): i64 {
+    /// A waiter of `round` that stopped waiting (its task was cancelled): no longer counted,
+    /// unless that round has ended, and a message was sent for it, which a later waiter
+    /// throws away.
+    fn leave(mut self, round: i64) {
+        if self.round == round && self.waiting > 0 {
+            self.waiting -= 1
+        }
+    }
+
+    /// Changes the count by `n`; the waiters to wake when it reaches zero, and their round.
+    fn change(mut self, n: i64): Wake {
         self.left += n
         if self.left < 0 {
             panic("sync.WaitGroup: done() was called more times than add() counted")
         }
-        if self.left == 0 {
-            const w = self.waiting
+        if self.left == 0 && self.waiting > 0 {
+            const w = Wake { waiters: self.waiting, round: self.round }
             self.waiting = 0
+            self.round += 1
             return w
         }
-        return 0
+        return Wake {}
     }
+}
+
+/// The waiters a change of a wait group's count wakes, with the round they waited for.
+struct Wake {
+    waiters: i64 = 0
+    round: i64 = 0
 }
 
 /// Waits until a count of jobs is done: `add` counts jobs as they start, each calls `done`
 /// when it ends, and `wait` returns once the count is back to zero.
 pub struct WaitGroup {
     count: Mutex<Count>
-    wake: Channel<bool>
+    wake: Channel<i64>
 
     /// Counts `n` more jobs.
     pub fn add(self, n: i64) {
@@ -118,29 +137,41 @@ pub struct WaitGroup {
         return self.count.lock().left
     }
 
-    /// Waits until the count is zero, without blocking other tasks.
+    /// Waits until the count is zero, without blocking other tasks. A wait that is cancelled
+    /// stops being counted, so it does not take the message of a later wait.
     pub async fn wait(self) {
-        if self.count.lock().enter() {
-            _ = await self.wake.receive()
+        const round = self.count.lock().enter()
+        if round < 0 {
+            return
         }
+        defer self.stop_waiting(round)
+        // A message of an earlier round, which a cancelled wait left, is thrown away.
+        while await self.wake.receive() != Some(round) {}
     }
 
     /// Waits until the count is zero, on this thread.
     @blocking
     pub fn wait_blocking(self) {
-        if self.count.lock().enter() {
-            _ = self.wake.receive_blocking()
+        const round = self.count.lock().enter()
+        if round < 0 {
+            return
         }
+        while self.wake.receive_blocking() != Some(round) {}
     }
 
-    fn release(self, waiters: i64) {
-        for _ in 0..waiters {
-            self.wake.send(true)
+    /// A waiter of `round` stops waiting.
+    fn stop_waiting(self, round: i64) {
+        self.count.lock().leave(round)
+    }
+
+    fn release(self, w: Wake) {
+        for _ in 0..w.waiters {
+            self.wake.send(w.round)
         }
     }
 }
 
 /// A wait group with a count of zero.
 pub fn wait_group(): WaitGroup {
-    return WaitGroup { count: Mutex.new(Count {}), wake: Channel<bool>.new() }
+    return WaitGroup { count: Mutex.new(Count {}), wake: Channel<i64>.new() }
 }

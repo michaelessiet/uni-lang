@@ -1,0 +1,14 @@
+import time
+
+async fn tick(n: i64): i64 {
+    await time.sleep(1)
+    return n
+}
+
+async fn main() {
+    const j = spawn(() => {
+        const t = tick(1)
+        t.detach()
+    })
+    await j
+}

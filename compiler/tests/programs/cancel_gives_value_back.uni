@@ -1,0 +1,100 @@
+// A task cancelled while a channel's value waited for it gives the value back to the channel,
+// so it is neither lost nor taken by a task that is stopping. A worker that waits on `select`
+// used to drop the job it had been handed; a plain `receive()` handled it after the cancel; a
+// `Semaphore` lost the permit a cancelled `acquire` had been given; and a `WaitGroup.wait()`
+// cancelled after its wake was sent made the next round's `wait()` return at once.
+@experimental import sync
+import time
+
+async fn worker(jobs: Channel<String>, quit: Channel<bool>, handled: Channel<String>) {
+    while true {
+        select {
+            const job = await jobs.receive() => {
+                if const j = job { handled.send(j.copy()) } else { return }
+            }
+            await quit.receive() => return
+        }
+    }
+}
+
+async fn plain_worker(jobs: Channel<String>, handled: Channel<String>) {
+    while const j = await jobs.receive() {
+        handled.send(j)
+    }
+}
+
+// Wakes the supervisor and hands the worker a job in the same turn, so the job reaches the
+// worker before the supervisor cancels it.
+async fn dispatcher(note: Channel<bool>, jobs: Channel<String>) {
+    note.send(true)
+    jobs.send("job-1")
+}
+
+async fn cancel_worker(with_select: bool) {
+    const jobs = Channel<String>.new()
+    const quit = Channel<bool>.new()
+    const handled = Channel<String>.new()
+    const note = Channel<bool>.new()
+    const w = if with_select { worker(jobs, quit, handled) } else { plain_worker(jobs, handled) }
+    await time.sleep(5)
+    const d = dispatcher(note, jobs)
+    _ = await note.receive()
+    w.cancel()
+    await d
+    await time.sleep(5)
+    const h = handled.try_receive()
+    const left = jobs.try_receive()
+    print("select={with_select}: handled={h ?? "-"} still in channel={left ?? "-"}")
+}
+
+async fn job(gate: sync.Semaphore) {
+    await gate.acquire()
+    defer gate.release()
+    await time.sleep(1000)
+}
+
+async fn finisher(note: Channel<bool>, gate: sync.Semaphore) {
+    note.send(true)
+    gate.release()
+}
+
+async fn cancel_acquire() {
+    const gate = sync.semaphore(1)
+    _ = gate.try_acquire()
+    const waiting = job(gate.copy())
+    await time.sleep(5)
+    const note = Channel<bool>.new()
+    const f = finisher(note, gate.copy())
+    _ = await note.receive()
+    waiting.cancel()
+    await f
+    await time.sleep(5)
+    print("semaphore: a permit is free: {gate.try_acquire()}")
+}
+
+async fn finish_later(wg: sync.WaitGroup, ms: i64) {
+    await time.sleep(ms)
+    wg.done()
+}
+
+async fn cancel_wait() {
+    const wg = sync.wait_group()
+    wg.add(1)
+    select {
+        await wg.wait() => print("round 1 done")
+        await time.sleep(10) => print("round 1: gave up waiting")
+    }
+    wg.done()
+    wg.add(1)
+    const f = finish_later(wg.copy(), 30)
+    await wg.wait()
+    print("round 2: wait() returned with pending = {wg.pending()}")
+    await f
+}
+
+async fn main() {
+    await cancel_worker(false)
+    await cancel_worker(true)
+    await cancel_acquire()
+    await cancel_wait()
+}

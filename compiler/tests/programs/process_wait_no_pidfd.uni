@@ -1,0 +1,26 @@
+// env: UNI_NO_PIDFD=1
+// Where there are no pidfds (macOS, the BSDs, and Linux with UNI_NO_PIDFD=1), waiting for a
+// child uses one thread of its own per child, however often the wait is started and given up:
+// `spawn` stays free. Each wait that `select` gave up on used to keep a worker thread of the
+// pool until the child ended, so a `spawn` after a few of them waited for the child too.
+import process
+import time
+
+async fn main(): Result<void> {
+    const child = process.command("sleep", ["2"]).spawn()?
+    var gave_up = 0
+    for i in 0..100 {
+        select {
+            const st = await child.wait() => print("the child ended early")
+            await time.sleep(2) => gave_up += 1
+        }
+    }
+    const t0 = time.now_ms()
+    const two = await spawn(() => 1 + 1)
+    print("after {gave_up} waits given up, a spawned closure returned {two} before the child ended: {time.now_ms() - t0 < 1000}")
+    const st = await child.wait()?
+    print("the child ended: {st.is_success()}")
+    const quick = process.command("true", []).spawn()?
+    await time.sleep(100)
+    print("a child that had already ended: {(await quick.wait()?).is_success()}")
+}

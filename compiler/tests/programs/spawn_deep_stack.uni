@@ -1,0 +1,13 @@
+// A worker thread has a stack as large as the main thread usually has (8 MiB), so recursion
+// that works in `main` works in a spawned job. The system's default for new threads is much
+// smaller on some systems (512 KiB on macOS, 128 KiB with musl).
+fn depth(n: i64): i64 {
+    var pad = [n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7]
+    if n == 0 { return pad[1] }
+    return depth(n - 1) + pad[0] - n
+}
+
+fn main() {
+    const job = spawn(() => depth(20000))
+    print(job.wait())
+}

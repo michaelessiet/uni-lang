@@ -1,0 +1,38 @@
+// A time limit so large that adding it to the clock would overflow means "no real limit". It
+// used to wrap to a deadline in the past, so the wait ended at once with a timeout.
+import time
+
+async fn main() {
+    const ch = Channel<i64>.new()
+    const big = 9223372036854775807
+    select {
+        const v = await ch.receive() => print("received {v ?? -1}")
+        await time.sleep(big) => print("the huge sleep ended at once")
+        await time.sleep(30) => print("the 30 ms sleep ended first")
+    }
+    const later = spawn(() => {
+        time.sleep_blocking(30)
+        ch.send(7)
+    })
+    match await ch.receive_timeout(big) {
+        Ok(v) => print("receive_timeout: {v ?? -1}"),
+        Err(e) => print("receive_timeout: {e.message}"),
+    }
+    await later
+    const waiter = spawn(() => {
+        match ch.receive_timeout_blocking(big) {
+            Ok(v) => return v ?? -1,
+            Err(e) => return -2,
+        }
+    })
+    ch.send(8)
+    print("receive_timeout_blocking: {await waiter}")
+    const sel = spawn(() => {
+        select {
+            const v = ch.receive_blocking() => return v ?? -1
+            time.sleep_blocking(big) => return -2
+        }
+    })
+    ch.send(9)
+    print("blocking select: {await sel}")
+}

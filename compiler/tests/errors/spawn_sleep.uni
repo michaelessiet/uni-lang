@@ -1,0 +1,11 @@
+import time
+
+async fn main() {
+    const j = spawn(() => {
+        const nested = () => {
+            _ = time.sleep(5)
+        }
+        nested()
+    })
+    await j
+}

@@ -1,0 +1,79 @@
+// Jobs that wait in a blocking `select` or in `receive_timeout_blocking` count as waiting, so
+// the pool starts another thread for the jobs queued behind them, as it does for
+// `receive_blocking` (see spawn_waiting_jobs.uni). They used to fill the pool, and the
+// producers spawned after them never ran.
+async fn with_select(): i64 {
+    const ch = Channel<i64>.new()
+    const quit = Channel<bool>.new()
+    const total = Mutex.new(0)
+    var consumers: List<Task<void>> = []
+    for c in 0..64 {
+        consumers.push(spawn(() => {
+            var go = true
+            while go {
+                select {
+                    const v = ch.receive_blocking() => {
+                        if const x = v { total.lock() += x } else { go = false }
+                    }
+                    quit.receive_blocking() => { go = false }
+                }
+            }
+        }))
+    }
+    var producers: List<Task<void>> = []
+    for p in 0..4 {
+        producers.push(spawn(() => {
+            for i in 1..1001 {
+                ch.send(i)
+            }
+        }))
+    }
+    while const t = producers.pop() {
+        await t
+    }
+    ch.close()
+    while const t = consumers.pop() {
+        await t
+    }
+    return total.lock()
+}
+
+async fn with_time_limit(): i64 {
+    const ch = Channel<i64>.new()
+    const total = Mutex.new(0)
+    var consumers: List<Task<void>> = []
+    for c in 0..64 {
+        consumers.push(spawn(() => {
+            var go = true
+            while go {
+                match ch.receive_timeout_blocking(600000) {
+                    Ok(v) => {
+                        if const x = v { total.lock() += x } else { go = false }
+                    }
+                    Err(e) => { go = false }
+                }
+            }
+        }))
+    }
+    var producers: List<Task<void>> = []
+    for p in 0..4 {
+        producers.push(spawn(() => {
+            for i in 1..1001 {
+                ch.send(i)
+            }
+        }))
+    }
+    while const t = producers.pop() {
+        await t
+    }
+    ch.close()
+    while const t = consumers.pop() {
+        await t
+    }
+    return total.lock()
+}
+
+async fn main() {
+    print("select: received {await with_select()}")
+    print("receive_timeout_blocking: received {await with_time_limit()}")
+}

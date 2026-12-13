@@ -82,7 +82,8 @@ may go to any task or thread. A spawned closure moves what it captures, so give 
 | `s.release()` | Gives one back |
 
 For limiting how many requests, connections or jobs run at once. `defer s.release()` right after
-`acquire` gives the permit back on every way out, cancellation included.
+`acquire` gives the permit back on every way out, cancellation included. An `acquire` cancelled
+while it waits takes no permit: one that was on its way to it stays free for the next.
 
 ## `WaitGroup`
 
@@ -96,7 +97,9 @@ For limiting how many requests, connections or jobs run at once. `defer s.releas
 | `w.wait_blocking()` | The same, on this thread. `@blocking` |
 | `w.pending(): i64` | The count now |
 
-Any number of tasks and threads may wait at once; all go on when the count reaches zero.
+Any number of tasks and threads may wait at once; all go on when the count reaches zero. A
+`wait` that is cancelled, as one a `select` with a time limit gave up on, stops counting as a
+waiter, and a later `wait` waits for its own round.
 
 ## Not here yet
 

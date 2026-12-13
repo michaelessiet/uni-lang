@@ -518,6 +518,10 @@ struct Gen<'a> {
     /// A function of `io`, `fs`, `os` or `process` is called.
     uses_std: bool,
     uses_sync: bool,
+    /// C may call a Uni function (an `@export fn`, or one given to C as an `extern fn` value),
+    /// perhaps on a thread of its own, which may send on a channel a task waits on: the event
+    /// loop then never decides that nothing can wake its tasks.
+    c_callbacks: bool,
     /// The functions the program can reach, and those still to be generated. Nothing else is
     /// written to the C file, so a program pays only for the parts of a module it uses.
     needed: Vec<bool>,
@@ -684,6 +688,7 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         uses_map: false,
         uses_std: false,
         uses_sync: false,
+        c_callbacks: false,
         needed: vec![false; p.fns.len()],
         queue: vec![],
         fn_texts: vec![],
@@ -2324,6 +2329,7 @@ impl<'a> Gen<'a> {
             F::SysShutdownWrite => format!("uni_sys_shutdown_write({}, {})", a[0], a[1]),
             F::SysIdle => format!("uni_sys_idle({})", a[0]),
             F::SysShutdown => format!("uni_sys_shutdown({}, {})", a[0], a[1]),
+            F::SysStopListening => format!("uni_sys_stop_listening({})", a[0]),
             F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTlsConnectUnverified => result(Some("int64_t"), false, format!("uni_sys_tls_connect_unverified({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
             F::SysTlsServer => result(Some("int64_t"), false, format!("uni_sys_tls_server({}, {}, {}, {})", a[0], a[1], vr, er)),
@@ -2827,6 +2833,7 @@ impl<'a> Gen<'a> {
             return f.c_name.clone();
         }
         let export = f.export.clone();
+        self.c_callbacks = true;
         let name = match &export {
             Some(_) => format!("uni_export_{}", f.c_name),
             None => format!("uni_cfn_{}", f.c_name),
@@ -3896,7 +3903,11 @@ impl<'a> Gen<'a> {
         // A reloadable build has every part of the runtime: the host defines the runtime's
         // state, and a later version may use a part the first one did not.
         let all = self.opts.dev;
-        let mut runtime = String::from(RUNTIME);
+        let mut runtime = String::new();
+        if self.c_callbacks {
+            runtime.push_str("#define UNI_C_CALLBACKS 1\n");
+        }
+        runtime.push_str(RUNTIME);
         if all || self.p.uses_async || self.uses_sync || self.uses_std {
             runtime.push_str(RUNTIME_ASYNC);
         }

@@ -1,0 +1,5 @@
+select=false: handled=- still in channel=job-1
+select=true: handled=- still in channel=job-1
+semaphore: a permit is free: true
+round 1: gave up waiting
+round 2: wait() returned with pending = 0

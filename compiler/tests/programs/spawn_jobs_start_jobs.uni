@@ -1,0 +1,39 @@
+// Jobs that start jobs of their own keep the count of unfinished jobs right. It was changed by
+// worker threads under one lock and by the event loop under none, so it drifted: the loop then
+// stopped the program with "every task is waiting" while jobs were running, or spun at full
+// speed with a finished job never taken.
+import time
+
+async fn main() {
+    var js: List<Task<i64>> = []
+    for w in 0..4 {
+        js.push(spawn(() => {
+            var n = 0
+            for i in 0..3000 {
+                spawn(() => i).detach()
+                n += 1
+            }
+            const inner = spawn(() => 5)
+            return n + inner.wait()
+        }))
+    }
+    var sum = 0
+    while const j = js.pop() { sum += await j }
+    print("nested jobs started: {sum}")
+    // Plain async code waiting only for worker jobs, as any `await spawn(...)` does.
+    var got = 0
+    for m in 1..=16 {
+        const gate = Channel<bool>.new()
+        var held: List<Task<i64>> = []
+        for k in 0..m {
+            held.push(spawn(() => {
+                _ = gate.receive_blocking()
+                time.sleep_blocking(2)
+                return 1
+            }))
+        }
+        for k in 0..m { gate.send(true) }
+        while const h = held.pop() { got += await h }
+    }
+    print("jobs waited for: {got}")
+}
