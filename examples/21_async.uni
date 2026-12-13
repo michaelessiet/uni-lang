@@ -45,8 +45,8 @@ fn fib(n: i64): i64 {
 
 async fn main(): Result<void> {
     // Two tasks share the main thread, taking turns at each `await`.
-    const fast = ticker("fast", 3, 100)
-    const slow = ticker("slow", 2, 250)
+    const fast = ticker("fast", 3, 200)
+    const slow = ticker("slow", 2, 500)
     await fast
     await slow
 
