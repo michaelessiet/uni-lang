@@ -1,0 +1,44 @@
+// How fast `image` decodes JPEG files: each file given is decoded ROUNDS times, and the fastest
+// time is printed, with megapixels a second. See docs/std/image.md for the numbers, and
+// bench/image/make_photos.py for the 12-megapixel files they were measured on.
+//
+//     uni run --release bench/image/jpeg.uni FILE... [--rounds N]
+
+@experimental import image
+
+import fs
+import os
+import time
+
+fn main(): Result<void> {
+    const args = os.args()
+    var rounds = 5
+    var files: List<String> = []
+    var i = 1
+    while i < args.len {
+        if args[i] == "--rounds" && i + 1 < args.len {
+            rounds = i64.parse(args[i + 1])?
+            i += 2
+            continue
+        }
+        files.push(args[i].copy())
+        i += 1
+    }
+    for f in files {
+        const data = fs.read_bytes(f)?
+        const info = image.jpeg_info(data)?
+        var best = -1
+        for _ in 0..rounds {
+            const start = time.now_ms()
+            const img = image.decode_jpeg(data, max_pixels: 0)?
+            const ms = time.now_ms() - start
+            if best < 0 || ms < best {
+                best = ms
+            }
+            assert img.width * img.height == info.width * info.height
+        }
+        const mp = (info.width * info.height) as f64 / 1000000
+        const kind = if info.progressive { "progressive" } else { "baseline" }
+        print("{f}: {info.width}x{info.height} {kind}, {data.len / 1024} KB: {best} ms, {mp * 1000 / (if best > 0 { best } else { 1 }) as f64:.0} MP/s")
+    }
+}
