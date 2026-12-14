@@ -1,0 +1,29 @@
+// `??` on a result held in a place (a binding, a field, an item of a list, an `own` parameter)
+// reads it: the error stays its owner's, freed once, when the place is, so a binding unwrapped
+// in a loop is not freed again at the end of each turn. A result made for the `??` (a call's)
+// is the `??`'s, and its error freed there.
+struct Holder {
+    r: Result<i64>
+}
+
+fn fails(n: i64): Result<i64> {
+    return error("failed number {n}")
+}
+
+fn take(own r: Result<i64>): i64 {
+    return r ?? 7
+}
+
+fn main(): Result<void> {
+    for i in 0..3 {
+        const r = fails(i)
+        const v = r ?? 0
+        const again = r ?? 1
+        const made = fails(i) ?? 2
+        const h = Holder { r: fails(i) }
+        const field = h.r ?? 3
+        var list: List<Result<i64>> = [fails(i)]
+        const item = list[0] ?? 4
+        print("{i}: {v} {again} {made} {field} {item} {take(fails(i))}, still an error: {!r.is_ok()}")
+    }
+}
