@@ -732,6 +732,11 @@ static void uni_ssl_load_once(void) {
     uni_ssl.problem = "TLS needs OpenSSL, which a static executable cannot load; build the program without --static to use TLS";
     return;
 #endif
+#ifdef UNI_IOS
+    /* iOS lets a program load no library of its own, and has no OpenSSL. */
+    uni_ssl.problem = "TLS is not available on iOS yet: Uni's TLS uses OpenSSL, which iOS does not have and does not let a program load";
+    return;
+#endif
     /* Linux sonames, then macOS: Homebrew (Apple silicon and Intel), MacPorts, and 1.1. The
      * system's own /usr/lib/libssl.dylib is left out: macOS stops programs that load it. */
     const char *names[] = {uni_lib_env("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
@@ -1970,6 +1975,21 @@ static char *uni_proc_find(const char *program, const char *path, int *code) {
  * the child. `group` is 0 to stay in our process group, 1 for a new process group led by the
  * child (setpgid), 2 for a new session (setsid), which also leaves our controlling terminal.
  * Gives the child's number and our ends of its pipes, -1 where there is none. */
+#ifdef UNI_IOS
+/* iOS lets an app start no other process: every child is an error, and a descriptor given for
+ * one is closed, as it would have moved to the child. */
+static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
+                               int64_t err_mode, int64_t group, uni_I64s *out, uni_String *err) {
+    (void)args, (void)dir, (void)env, (void)clear_env, (void)group, (void)out;
+    int64_t given[3] = {in_mode, out_mode, err_mode};
+    for (int i = 0; i < 3; i++)
+        if (given[i] >= 0) uni_close((int)given[i]);
+    *err = uni_io_error("run", program, 0);
+    const char *why = ": iOS does not let programs start processes";
+    uni_string_push(err, (uni_str){(const uint8_t *)why, (int64_t)strlen(why)});
+    return false;
+}
+#else
 static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
                                int64_t err_mode, int64_t group, uni_I64s *out, uni_String *err) {
     /* A zero byte would cut a name, an argument or a variable short. */
@@ -2190,6 +2210,7 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
     free(cdir);
     return ok;
 }
+#endif
 
 static bool uni_sys_proc_wait(int64_t pid, int64_t *out, uni_String *err) {
     int code = 0;
@@ -4268,6 +4289,11 @@ static void uni_z_load_once(void) {
     uni_z.problem = "compression needs zlib, which a static executable cannot load; build the program without --static to use it";
     return;
 #endif
+#ifdef UNI_IOS
+    /* iOS loads no library by name: the SDK's zlib is linked into every program built for it
+     * (`-lz`, toolchain.rs), and its functions are found among the program's own. */
+    void *h = RTLD_DEFAULT;
+#else
     /* Linux, then macOS, whose own zlib may be loaded. */
     const char *names[] = {uni_lib_env("UNI_LIBZ"), "libz.so.1", "libz.so", "/usr/lib/libz.1.dylib", "libz.1.dylib"};
     void *h = NULL;
@@ -4277,6 +4303,7 @@ static void uni_z_load_once(void) {
         uni_z.problem = "compression needs zlib (libz.so.1), which was not found; set UNI_LIBZ to its file";
         return;
     }
+#endif
     bool ok = true;
 #define UNI_Z_SYM(name) ok = ((*(void **)&uni_z.name = dlsym(h, #name)) != NULL) && ok
     UNI_Z_SYM(zlibVersion);
@@ -4500,6 +4527,11 @@ static void uni_sqlite_load_once(void) {
     uni_sqlite.problem = "SQLite needs libsqlite3, which a static executable cannot load; build the program without --static to use it";
     return;
 #endif
+#ifdef UNI_IOS
+    /* iOS loads no library by name: the SDK's SQLite is linked into every program built for it
+     * (`-lsqlite3`, toolchain.rs), and its functions are found among the program's own. */
+    void *h = RTLD_DEFAULT;
+#else
     /* Linux sonames, then macOS: the system's own library, Homebrew (Apple silicon and Intel)
      * and MacPorts. */
     const char *names[] = {uni_lib_env("UNI_LIBSQLITE3"), "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",
@@ -4512,6 +4544,7 @@ static void uni_sqlite_load_once(void) {
         uni_sqlite.problem = "SQLite needs libsqlite3, which was not found; install it (the libsqlite3-0 package on Debian and Ubuntu) or set UNI_LIBSQLITE3 to its file";
         return;
     }
+#endif
     bool ok = true;
 #define UNI_SQLITE_SYM(name) ok = ((*(void **)&uni_sqlite.name = dlsym(h, "sqlite3_" #name)) != NULL) && ok
     UNI_SQLITE_SYM(open_v2);

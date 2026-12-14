@@ -317,6 +317,97 @@ fn android_programs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What a Mach-O executable says it was built for (`LC_BUILD_VERSION`): its platform (2 iOS,
+/// 7 the iOS simulator) and the oldest version of it, as `major.minor`.
+fn macho_build_version(bytes: &[u8]) -> Option<(u32, String)> {
+    let word = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if word(0)? != 0xfeed_facf {
+        return None;
+    }
+    let (count, mut at) = (word(16)?, 32);
+    for _ in 0..count {
+        let (cmd, size) = (word(at)?, word(at + 4)? as usize);
+        if cmd == 0x32 {
+            let minos = word(at + 12)?;
+            return Some((word(at + 8)?, format!("{}.{}", minos >> 16, (minos >> 8) & 0xff)));
+        }
+        at += size;
+    }
+    None
+}
+
+/// `--target aarch64-apple-ios-sim` (or x86_64 on an Intel Mac): programs built with Xcode's
+/// clang for the simulator, for iOS 16 and later, and run on it when `UNI_IOS_SIMULATOR` names
+/// a booted device (`booted`, or its UDID): what iOS does not allow is an error there. On
+/// a Mac without Xcode, and elsewhere, the test says so and passes. §19/target-ios
+#[test]
+fn ios_programs() {
+    let has_sdk = Command::new("xcrun").args(["--sdk", "iphonesimulator", "--show-sdk-path"]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !has_sdk {
+        eprintln!("skipped: no Xcode with the iOS simulator's SDK (xcrun --sdk iphonesimulator)");
+        return;
+    }
+    let dir = scratch("ios");
+    std::fs::write(dir.join("fib.uni"), FIB).unwrap();
+    std::fs::write(dir.join("ios.uni"), IOS_LIMITS).unwrap();
+    let triple = if cfg!(target_arch = "x86_64") { "x86_64-apple-ios-sim" } else { "aarch64-apple-ios-sim" };
+    let device = std::env::var("UNI_IOS_SIMULATOR").ok().filter(|d| !d.is_empty());
+    let programs = [("fib", "6765\n".to_string()), ("ios", IOS_LIMITS_OUT.to_string())];
+    for release in [false, true] {
+        for (name, want) in &programs {
+            let exe = dir.join(format!("{}-{}", name, if release { "release" } else { "debug" }));
+            let src = format!("{}.uni", name);
+            let mut args = vec!["build", "--target", triple, &src, "-o", exe.to_str().unwrap()];
+            if release {
+                args.push("--release");
+            }
+            let out = uni_in(&dir, &args);
+            assert!(out.status.success(), "{} for {}: {}", name, triple, text(&out.stderr));
+            let bytes = std::fs::read(&exe).unwrap();
+            assert_eq!(macho_build_version(&bytes), Some((7, "16.0".to_string())), "{} is not for the iOS 16 simulator", exe.display());
+            let Some(device) = &device else { continue };
+            let ran = Command::new("xcrun").args(["simctl", "spawn", device]).arg(&exe).current_dir(&dir).output().unwrap();
+            assert_eq!(text(&ran.stdout), *want, "{} on the simulator: {}", name, text(&ran.stderr));
+        }
+    }
+    // A device's build: for iOS itself, from the same SDK's clang.
+    let out = uni_in(&dir, &["build", "--target", "aarch64-apple-ios", "fib.uni", "-o", "fib-device"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(macho_build_version(&std::fs::read(dir.join("fib-device")).unwrap()), Some((2, "16.0".to_string())));
+    if device.is_none() {
+        eprintln!("{}: built, not run (set UNI_IOS_SIMULATOR to a booted simulator, such as `booted`)", triple);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What iOS lets a program do and not: zlib and SQLite from the SDK, no other process, and no
+/// TLS yet.
+const IOS_LIMITS: &str = "import compress
+import net
+import os
+import process
+import sqlite
+
+@blocking
+fn main(): Result<void> {
+    print(os.TARGET)
+    print(process.run_blocking(\"sh\", [\"-c\", \"exit 3\"]))
+    print(String.from_utf8(compress.gzip_decode(compress.gzip(\"squeezed\".bytes().to_list())?)?)?)
+    const db = sqlite.open_blocking(\":memory:\")?
+    print(db.query_blocking(\"select 1 + 2 as n\")?[0].int(\"n\"))
+    if const e = net.listen_tls(\"127.0.0.1\", 0, \"cert.pem\", \"key.pem\").err() {
+        print(e.message)
+    }
+}
+";
+
+const IOS_LIMITS_OUT: &str = "ios
+Err(Error { message: \"cannot run \\\"sh\\\": iOS does not let programs start processes\" })
+squeezed
+3
+TLS is not available on iOS yet: Uni's TLS uses OpenSSL, which iOS does not have and does not let a program load
+";
+
 /// `import c` in a build for another machine reads that machine's headers, with the build's
 /// own compiler: Android's `android/log.h`, which this machine has not, and a declaration that
 /// differs by system has the target's types. §14/header-direct
