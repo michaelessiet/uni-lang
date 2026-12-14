@@ -398,6 +398,7 @@ pub extern objc class NSWindow: NSResponder {
     fn contentView(self): NSView?
     fn backingScaleFactor(self): f64
     fn setReleasedWhenClosed(self, flag: bool)
+    fn setAnimationBehavior(self, behavior: i64)
     fn setDelegate(self, delegate: NSObject?)
     fn orderOut(self, sender: NSObject?)
     fn makeFirstResponder(self, responder: NSResponder?): bool
@@ -737,6 +738,8 @@ pub const NS_WINDOW_MINIATURIZABLE: u64 = 4
 pub const NS_WINDOW_RESIZABLE: u64 = 8
 pub const NS_WINDOW_FULL_SCREEN: u64 = 16384
 pub const NS_WINDOW_FULL_SIZE_CONTENT_VIEW: u64 = 32768
+/// `NSWindowAnimationBehaviorNone`: a window that shows and goes without animating.
+pub const NS_WINDOW_ANIMATION_NONE: i64 = 2
 /// `NSWindowTitleHidden`.
 pub const NS_WINDOW_TITLE_HIDDEN: i64 = 1
 /// `NSWindowButton`: the traffic lights.

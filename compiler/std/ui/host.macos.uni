@@ -894,6 +894,12 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     host: shared mut Host
 
     fn windowWillClose(self, note: apple.NSObject) {
+        // Not animated as it goes: `ui.run` is about to return (`show_window`).
+        if const window = self.host.window {
+            unsafe {
+                window.setAnimationBehavior(apple.NS_WINDOW_ANIMATION_NONE)
+            }
+        }
         self.host.closed = true
     }
 
@@ -2216,8 +2222,12 @@ fn show_window(own rt: Runtime): Result<void> {
         workspace.removeObserver(delegate.as_NSObject())
         // The host holds the window and the view, and they hold it: the window is closed
         // (it is still open when the application was asked to quit) and told to forget its
-        // delegate, and the host lets go of them, so that all of it is freed.
+        // delegate, and the host lets go of them, so that all of it is freed. It goes without
+        // animating: on macOS 26 the animation holds the window until its last frame, which
+        // never comes where nothing refreshes the screen (a Mac with no display, as in CI), and
+        // would come after `ui.run` returned anyway.
         window.setDelegate(None)
+        window.setAnimationBehavior(apple.NS_WINDOW_ANIMATION_NONE)
         if window.isVisible() {
             window.orderOut(None)
         }
