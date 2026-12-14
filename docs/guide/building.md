@@ -103,6 +103,8 @@ usual ones; `unknown`, `pc` and `apple` may be left out.
 | `x86_64-linux-musl`, `aarch64-linux-musl` | Linux, static, with musl (`--static` is implied) |
 | `x86_64-apple-darwin`, `aarch64-apple-darwin` | macOS |
 | `aarch64-linux-android`, `x86_64-linux-android`, or `android` for the first | Android 10 and later; an API level after `android` asks for a later one (`aarch64-linux-android31`) |
+| `aarch64-apple-ios`, or `ios` | iPhones and iPads, iOS 16 and later ([iOS](#ios)) |
+| `aarch64-apple-ios-sim`, `x86_64-apple-ios-sim` | The iOS simulator on an Apple silicon or Intel Mac, iOS 16 and later |
 
 The C compiler is found in this order:
 
@@ -161,9 +163,47 @@ APK, with an icon, that a phone installs ([Android apps](#android-apps)); a wind
 Vulkan comes next (docs/proposals/platforms.md). Android does not let programs load its own OpenSSL and SQLite,
 so TLS (`net`, `http` over https) and `sqlite` do not work there yet; zlib does.
 
+### iOS
+
+`uni build --target aarch64-apple-ios app.uni` builds a command-line program for iPhones
+and iPads, and `--target aarch64-apple-ios-sim` one for the simulator on an Apple silicon
+Mac (`x86_64-apple-ios-sim` on an Intel one). `arm64` may be written for `aarch64`, and
+`-simulator` for `-sim`. It needs a Mac with Xcode: the C compiler is Xcode's clang for the
+target's SDK (`xcrun --sdk iphoneos --find clang`, or `iphonesimulator`), with the SDK's
+headers and libraries (`-isysroot`, from `xcrun --show-sdk-path`) and `-target
+arm64-apple-ios16.0` (`...-simulator`), so the program runs on iOS 16 and later
+(docs/proposals/platforms.md, decision 0023). Elsewhere, and on a Mac with only the Command
+Line Tools, which have no iOS SDK, the build says it needs Xcode. tvOS, watchOS, visionOS
+and Mac Catalyst are refused.
+
+The program is built for the system `ios`: `@target(ios)`, files named `*.ios.uni` and
+`os.TARGET == "ios"` are for what differs. iOS lets a program load no library of its own
+and start no other process, so on iOS:
+
+- zlib (`compress`, `http`'s gzip) and SQLite (`sqlite`) are the SDK's, linked into every
+  program (`-lz -lsqlite3`) rather than loaded when first used, and work as on macOS;
+- `process` returns an `Err`: `cannot run "sh": iOS does not let programs start processes`;
+- TLS (`net`'s TLS, `http` over https) returns an `Err` too, for now: `TLS is not available
+  on iOS yet`, since it uses OpenSSL, which iOS does not have. Whether iOS gets a bundled
+  OpenSSL or Apple's own TLS (Network.framework) is still to be decided;
+- `ui.run` says that the iOS window host is not built yet; with `UNI_UI_HEADLESS`,
+  `UNI_UI_DUMP` or `UNI_UI_RENDER` it paints its first frame headless, as on Linux.
+
+A simulator build runs on a booted simulator with `simctl` (`xcrun simctl list devices` names
+the ones installed):
+
+```
+uni build --target aarch64-apple-ios-sim app.uni
+xcrun simctl boot "iPhone 16"
+xcrun simctl spawn booted ./app
+```
+
+`uni build --app` does not package for iOS yet: an app for a device needs a bundle, a
+provisioning profile and signing, which come with the iOS window host.
+
 **What is supported.** The runtime is written for POSIX systems and has code for Linux,
-macOS and Android, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`), 32-bit
-processors, iOS and the BSDs are refused with a message saying so, rather than with errors
+macOS, iOS and Android, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`),
+32-bit processors and the BSDs are refused with a message saying so, rather than with errors
 from the C compiler. On Windows, build for Linux and run the program under WSL.
 
 | Target | Checked |
@@ -173,6 +213,7 @@ from the C compiler. On Windows, build for Linux and run the program under WSL.
 | Linux riscv64, aarch64 musl | Should work with zig or a cross gcc; not run in the tests |
 | macOS x86_64 and aarch64 | Built natively in CI; cross builds from Linux need zig or a macOS SDK as `UNI_SYSROOT`, and are not tested |
 | Android aarch64 and x86_64 | Built with the NDK in CI; static builds run on Linux in the tests (aarch64 under qemu). The examples and regression programs give the same output as on Linux, apart from TLS, SQLite and zlib, which a static build cannot load |
+| iOS aarch64, and the simulator on aarch64 and x86_64 | Built with Xcode on a Mac by the tests, which run them on a simulator when `UNI_IOS_SIMULATOR` names a booted one (`booted`); not yet in CI. The compiler's choices are unit-tested on any machine |
 
 `--sanitize` cannot be combined with `--target`; `uni run` and `uni test` do not take
 `--target`, since what they build runs on this machine.
