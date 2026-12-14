@@ -1910,9 +1910,19 @@ fn sync_menu_bar(h: shared mut Host) {
 }
 
 /// Runs a window until it is closed: the runtime given its first build, shown at the size
-/// its `Window` asks for.
+/// its `Window` asks for. What AppKit autoreleased while the window was made and taken down
+/// (the window, its views and delegates among it) is let go before this returns: the
+/// program's own code runs on after it, and nothing else drains a pool around it.
 @blocking
 fn run_window(own rt: Runtime): Result<void> {
+    const pool = apple.push_pool()
+    const done = show_window(rt)
+    apple.pop_pool(pool)
+    return done
+}
+
+@blocking
+fn show_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
     rt.clipboard = Box.new(Pasteboard {})
     const h = shared mut Host { rt: rt, device: shared device }
@@ -2106,6 +2116,12 @@ fn run_window(own rt: Runtime): Result<void> {
             link.invalidate()
         }
         h.link = None
+        // AppKit's focus ring holds on to the last first responder of the key window until it
+        // looks again, on a later turn of the run loop: the view gives it up while the window
+        // is still key, and a turn lets AppKit see that. It would otherwise keep the view (and
+        // the host with it) after the window is gone.
+        _ = window.makeFirstResponder(None)
+        apple.run_loop_once(apple.NS_DEFAULT_RUN_LOOP_MODE)
         apple.NSObject.cancelPreviousPerformRequestsWithTarget(app_delegate)
         app.setDelegate(None)
         h.menu_target = None
@@ -2121,7 +2137,6 @@ fn run_window(own rt: Runtime): Result<void> {
         if window.isVisible() {
             window.orderOut(None)
         }
-        _ = window.makeFirstResponder(None)
         window.setContentView(apple.NSView.alloc().initWithFrame(apple.rect(0, 0, 0, 0)))
         h.window = None
         h.view = None

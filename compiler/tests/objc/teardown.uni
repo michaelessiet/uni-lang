@@ -1,0 +1,112 @@
+// Taking a window down on macOS (docs/std/ui.md, "On macOS"): when `ui.run` returns, the
+// window and everything it held are freed, while the program goes on, whether the window was
+// closed or the application quit (with the window still key, and the view its first responder).
+// The program holds weak references to the window, its views, its layer and its delegates while
+// it shows, and looks at them once `ui.run` has returned.
+@experimental import ui
+@experimental import apple
+import time
+
+/// The weak references, each in a slot of its own.
+struct Held {
+    slots: List<*void> = List<*void>.new()
+}
+
+struct Teardown implements ui.Component {
+    held: shared mut Held
+    quit: bool = false
+
+    fn view(self): ui.View<Teardown> {
+        const held = self.held
+        const quit = self.quit
+        return Window("Teardown", width: 240, height: 120) {
+            Text("Teardown")
+            Effect(key: 0, run: () => take_down(held, quit), then: (mut me, _: bool) => {})
+        }
+    }
+}
+
+/// The program's window, once it is there.
+fn found(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = apple.NSArray.from_raw(__objc<*void>(c"send:windows", app.raw()))
+        var i: u64 = 0
+        while i < ws.count() {
+            const w = ws.objectAtIndex(i)
+            if apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", w.raw()))) == "Teardown" {
+                return w.raw()
+            }
+            i += 1
+        }
+        return null
+    }
+}
+
+/// A weak reference to `object`, which reads as null once it has been freed.
+fn weak_ref(held: shared mut Held, object: *void) {
+    unsafe {
+        const slot = __objc<*void>(c"rt:malloc", 8 as u64)
+        _ = __objc<*void>(c"rt:objc_initWeak", slot, object)
+        held.slots.push(slot)
+    }
+}
+
+fn alive(slot: *void): bool {
+    unsafe {
+        const o = __objc<*void>(c"rt:objc_loadWeakRetained", slot)
+        if o == null {
+            return false
+        }
+        __objc<void>(c"rt:objc_release", o)
+        return true
+    }
+}
+
+/// Once the window has shown and been key a moment, with the view its first responder: the
+/// window, its content, the view and its layer, the window's delegate and the application's;
+/// then the window is closed, or the application quits.
+async fn take_down(held: shared mut Held, quit: bool): bool {
+    var tries = 0
+    while found() == null && tries < 50 {
+        await time.sleep(100)
+        tries += 1
+    }
+    await time.sleep(500)
+    unsafe {
+        const w = found()
+        const app = apple.NSApplication.sharedApplication()
+        const view = __objc<*void>(c"send:firstResponder", w)
+        weak_ref(held, w)
+        weak_ref(held, __objc<*void>(c"send:contentView", w))
+        weak_ref(held, view)
+        weak_ref(held, __objc<*void>(c"send:layer", view))
+        weak_ref(held, __objc<*void>(c"send:delegate", w))
+        weak_ref(held, __objc<*void>(c"send:delegate", app.raw()))
+        if quit {
+            app.terminate(None)
+        } else {
+            __objc<void>(c"send:performClose:", w, null)
+        }
+    }
+    return true
+}
+
+fn count_alive(held: shared mut Held): i64 {
+    var n = 0
+    for slot in held.slots {
+        if alive(slot) {
+            n += 1
+        }
+    }
+    return n
+}
+
+fn main() {
+    const closed = shared mut Held {}
+    ui.run(Teardown { held: closed })
+    print("closed: held {closed.slots.len}, alive after ui.run: {count_alive(closed)}")
+    const quit = shared mut Held {}
+    ui.run(Teardown { held: quit, quit: true })
+    print("quit: held {quit.slots.len}, alive after ui.run: {count_alive(quit)}")
+}

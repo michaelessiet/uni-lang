@@ -548,7 +548,8 @@ program does after it (saving, closing a database, its `defer`s) runs. When the 
 ends, and the logout carries on once it has; if the program shows a window again instead, the
 request is answered then as declined, and the logout stops. While AppKit tracks a menu or a live
 resize, the tasks effects started still run, their timers too; their results reach the view when
-it is done. When `ui.run` returns, the window and everything it held are freed.
+it is done. When `ui.run` returns, the window and everything it held are freed, whether it was
+closed or the application quit.
 
 With `UNI_UI_STATS=1` the window writes a line on standard error for each second in which it
 drew or built anything:

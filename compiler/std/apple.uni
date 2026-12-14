@@ -345,6 +345,14 @@ pub fn unobserve_run_loop(observer: *void) {
     }
 }
 
+/// Runs the current thread's run loop once in `mode`, without waiting: its timers, sources and
+/// observers that are due, and what was performed on it. Events stay queued.
+pub fn run_loop_once(mode: str) {
+    unsafe {
+        _ = __objc<i32>(c"rt:CFRunLoopRunInMode@CoreFoundation", ns_string(mode).raw(), 0.0, true)
+    }
+}
+
 // ---- AppKit.
 
 @framework("AppKit")
