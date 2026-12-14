@@ -101,9 +101,14 @@ placed by the element it names (`anchor:`); tooltips that hold elements, not onl
   menu bar, opening files and URLs given to the app (`application:openURLs:`), and a URL
   scheme and document types in `uni.toml` (`[app.macos]`).
 - TLS that works on any Mac. Today `net` loads OpenSSL from Homebrew or MacPorts, so a signed
-  app that makes HTTPS requests fails on a Mac that has neither. Either the app bundle carries
-  OpenSSL (`Contents/Frameworks`, signed with the app), or TLS on Apple's systems goes through
-  Network.framework. The choice is shared with iOS (slice I3) and recorded as a decision.
+  app that makes HTTPS requests fails on a Mac that has neither. **Decided:** on Apple's
+  systems TLS goes through the system's own stack, Network.framework (`nw_connection` with
+  TLS options), not an OpenSSL carried in the app: apps stay small, certificates are checked
+  against the system's trust store and its settings (as Safari's are), and the same code
+  serves iOS (slice I3). OpenSSL stays the TLS of Linux and Android. The runtime's TLS
+  connection is a stream with a handshake, reads, writes and a close; on Apple's systems
+  those become a Network.framework connection whose callbacks run on a dispatch queue and
+  wake the event loop, the way the FSEvents watcher does. Recorded as a decision when it lands.
 
 ### M10. The U7 demo, and the benchmarks
 
@@ -141,8 +146,8 @@ under `xcrun simctl spawn`, so the regression programs run on the simulator.
 
 The runtime and std built for iOS and their tests passing on the simulator: the event loop
 (kqueue or poll, as on macOS), files inside the app's container, `os.home` and the
-caches and documents folders, TLS by the choice made in M9, and the processes that are not
-there.
+caches and documents folders, TLS through Network.framework as decided in M9, and the
+processes that are not there.
 
 ### I4. The UIKit host
 
