@@ -475,6 +475,8 @@ struct Style {
     /// How an image fills its box, and whether it is shown in grays.
     fit: Fit = Contain
     grayscale: bool = false
+    /// Whether its text can be selected and copied.
+    selectable: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -1213,6 +1215,14 @@ pub struct View<S> {
     pub fn key_context(own self, name: str): View<S> {
         var v = self
         v.context = name.copy()
+        return v
+    }
+
+    /// Lets the text of this view (a `Text` or a `RichText`) be selected with the pointer, as
+    /// a document's is, and copied with the system's Copy.
+    pub fn selectable(own self): View<S> {
+        var v = self
+        v.style.selectable = true
         return v
     }
 
@@ -2700,6 +2710,8 @@ struct Runtime {
     scroll_max: Map<String, f64> = Map<String, f64>.new()
     velocity: Map<String, f64> = Map<String, f64>.new()
     scroll_target: String = ""
+    /// What is selected in a selectable text.
+    text_selection: TextSelection = TextSelection {}
     /// Animations by element, views leaving under a transition, and last frame's elements that
     /// have one.
     anims: Map<String, Anim> = Map<String, Anim>.new()
@@ -3531,6 +3543,7 @@ struct Runtime {
         self.pointer_x = x
         self.pointer_y = y
         self.hover = self.hit(x, y)
+        select_move(mut self, x, y)
         // Dragging in a text field selects; dragging a slider's thumb sets its value.
         if self.dragging.len > 0 {
             if const f = find(self.tree, self.dragging) {
@@ -3583,6 +3596,7 @@ struct Runtime {
             return
         }
         self.pressed = self.hover.copy()
+        _ = select_down(mut self, x, y, shift, count)
         const target = self.hover.copy()
         if target.len == 0 || !in_menus(self, target) {
             self.set_focus(focusable_at(self.tree, target))
@@ -3631,6 +3645,7 @@ struct Runtime {
 
     fn pointer_up(mut self, x: f64, y: f64) {
         self.pointer_move(x, y)
+        select_up(mut self)
         self.dragging = ""
         self.sliding = ""
         const pressed = swap_out(mut self.pressed, "")
@@ -4326,7 +4341,8 @@ fn cursor_in(mut texts: TextSystem, n: Node, x: f64, y: f64): Cursor? {
     }
     return match n.kind {
         TextField | TextArea | Editor | Terminal => if n.style.disabled { None } else { IBeam }
-        RichText => if span_click_at(mut texts, n, x, y) >= 0 { PointingHand } else { None }
+        RichText => if span_click_at(mut texts, n, x, y) >= 0 { PointingHand } else if n.style.selectable { IBeam } else { None }
+        Text => if n.style.selectable { IBeam } else { None }
         _ => None
     }
 }
@@ -4716,6 +4732,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                     p.width = inner
                     rt.texts.painted[id] = p
                 }
+                paint_text_selection(mut rt, n, t, mut scene)
                 emit_text(t, n, rt.texts.painted[id], x, y, None, t.foreground, mut scene)
             } else {
                 // A text no longer laid out, as a view leaving under a transition is: set
@@ -5582,6 +5599,11 @@ pub struct Tester<C> {
 
     pub fn set_clipboard(mut self, text: str) {
         self.rt.clipboard.write_text(text)
+    }
+
+    /// What is selected in a selectable text (`.selectable()`); empty when nothing is.
+    pub fn selected_text(self): String {
+        return selected_text(self.rt) ?? ""
     }
 
     /// Gives the window another clipboard, such as one shared with another window.

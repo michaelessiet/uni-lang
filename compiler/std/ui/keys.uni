@@ -254,6 +254,9 @@ fn route_key(mut rt: Runtime, chord: str) {
     if element_key(mut rt, chord) {
         return
     }
+    if copy_selection(mut rt, chord) {
+        return
+    }
     if chord == "tab" || chord == "shift-tab" {
         rt.move_focus(chord == "tab")
         return
