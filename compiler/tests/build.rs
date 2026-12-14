@@ -164,15 +164,22 @@ fn target_errors() {
         (vec!["build", "--target", "x86_64-windows-gnu", "hello.uni"], "Uni cannot build for Windows (`x86_64-windows-gnu`) yet"),
         (vec!["build", "--target", "x86_64-pc-windows-msvc", "hello.uni"], "Uni cannot build for Windows"),
         (vec!["build", "--target", "i686-linux-gnu", "hello.uni"], "Uni does not build for `i686` machines"),
-        (vec!["build", "--target", "aarch64-unknown-freebsd", "hello.uni"], "its runtime supports Linux, macOS and Android"),
+        (vec!["build", "--target", "aarch64-unknown-freebsd", "hello.uni"], "its runtime supports Linux, macOS, iOS and Android"),
         (vec!["build", "--target", "linux", "hello.uni"], "is not a target triple"),
-        (vec!["build", "--target", "aarch64-apple-ios", "hello.uni"], "builds only for macOS"),
+        (vec!["build", "--target", "aarch64-apple-tvos", "hello.uni"], "it builds for macOS and iOS (aarch64-apple-darwin, aarch64-apple-ios), not tvOS"),
+        (vec!["build", "--target", "x86_64-apple-ios", "hello.uni"], "an iPhone with an Intel processor, and there is none"),
+        (vec!["build", "--target", "aarch64-apple-ios16.0", "hello.uni"], "names a version of iOS"),
+        (vec!["build", "--static", "--target", "aarch64-apple-ios-sim", "hello.uni"], "iOS has no fully static executables"),
         (vec!["build", "--static", "--target", "aarch64-apple-darwin", "hello.uni"], "macOS has no fully static executables"),
         (vec!["run", "--target", "aarch64-linux-gnu", "hello.uni"], "`--target` is an option of `uni build`"),
         (vec!["build", "--target"], "`--target` needs a target triple"),
         (vec!["build", "--profile", "--strip", "hello.uni"], "`--strip` removes the symbols `--profile` keeps"),
         (vec!["run", "--static", "hello.uni"], "`--static` is an option of `uni build`, not of `uni run`"),
     ];
+    // Without Xcode, iOS builds say they need it.
+    if !on_path("xcrun") {
+        cases.push((vec!["build", "--target", "aarch64-apple-ios-sim", "hello.uni"], "building for iOS needs Xcode, and `xcrun` was not found"));
+    }
     // Without zig, a cross compiler or a sysroot, the missing compiler is named.
     if !on_path("zig") && std::env::var_os("UNI_SYSROOT").is_none() && !on_path("riscv64-linux-gnu-gcc") {
         cases.push((vec!["build", "--target", "riscv64-linux-gnu", "hello.uni"], "no C compiler for riscv64-linux-gnu was found: install zig"));

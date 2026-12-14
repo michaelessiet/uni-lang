@@ -732,8 +732,8 @@ fn plan(natives: &[Native], opts: &BuildOptions) -> Result<(Vec<Job>, Vec<String
                     cxx.clone().unwrap()
                 }
             };
-            if matches!(lang, Lang::ObjC | Lang::ObjCxx) && crate::toolchain::target_os(opts) != "macos" {
-                return Err(format!("{} lists the Objective-C source {}, which builds only for macOS", n.origin, s.display()));
+            if matches!(lang, Lang::ObjC | Lang::ObjCxx) && !matches!(crate::toolchain::target_os(opts), "macos" | "ios") {
+                return Err(format!("{} lists the Objective-C source {}, which builds only for macOS and iOS", n.origin, s.display()));
             }
             let source = s.canonicalize().unwrap_or(s.clone());
             let text = std::fs::read(&source).map_err(|e| format!("{}: cannot read {}: {}", n.origin, source.display(), e))?;
@@ -754,7 +754,7 @@ fn plan(natives: &[Native], opts: &BuildOptions) -> Result<(Vec<Job>, Vec<String
     }
     if needs_cxx_runtime {
         let cxx = cxx.as_ref().unwrap();
-        if crate::toolchain::target_os(opts) == "macos" || cxx.program.ends_with("zig") {
+        if matches!(crate::toolchain::target_os(opts), "macos" | "ios") || cxx.program.ends_with("zig") {
             link.push("-lc++".into());
         } else {
             // The same GCC installation the C++ sources were compiled against.
