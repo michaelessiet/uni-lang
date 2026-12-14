@@ -95,12 +95,63 @@ async fn take_down(held: shared mut Held, quit: bool): bool {
     return true
 }
 
-/// How many are still alive; which, on standard error.
+/// How many are still alive; which, on standard error, with what may hold them (`about`).
 fn count_alive(held: shared mut Held): i64 {
     var n = 0
     for i in 0..held.slots.len {
         if alive(held.slots[i]) {
-            eprint("still alive: {held.names[i]}")
+            eprint("still alive: {held.names[i]}{about(held.slots[i])}")
+            n += 1
+        }
+    }
+    if n > 0 {
+        // Whether AppKit lets go of them on a later turn of the run loop, or not at all.
+        turn(0.0)
+        eprint("alive after a turn of the run loop: {still(held)}")
+        turn(0.25)
+        eprint("alive after 250 ms more: {still(held)}")
+    }
+    return n
+}
+
+/// For a window: whether it is the application's key or main window, or in its list of
+/// windows, and its retain count.
+fn about(slot: *void): String {
+    unsafe {
+        const o = __objc<*void>(c"rt:objc_loadWeakRetained", slot)
+        if o == null {
+            return ""
+        }
+        var s: String = ""
+        const window = __objc<*void>(c"class:NSWindow@AppKit")
+        if __objc<bool>(c"send:isKindOfClass:", o, window) {
+            const app = apple.NSApplication.sharedApplication()
+            const ws = apple.NSArray.from_raw(__objc<*void>(c"send:windows", app.raw()))
+            var listed = false
+            for i in 0..ws.count() as i64 {
+                listed = listed || ws.objectAtIndex(i as u64).raw() == o
+            }
+            const key = __objc<*void>(c"send:keyWindow", app.raw()) == o
+            const main = __objc<*void>(c"send:mainWindow", app.raw()) == o
+            // Less the one taken here.
+            const count = __objc<u64>(c"send:retainCount", o) - 1
+            s = " (key {key}, main {main}, listed {listed}, visible {__objc<bool>(c"send:isVisible", o)}, retain count {count})"
+        }
+        __objc<void>(c"rt:objc_release", o)
+        return s
+    }
+}
+
+fn turn(seconds: f64) {
+    unsafe {
+        _ = __objc<i32>(c"rt:CFRunLoopRunInMode@CoreFoundation", apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).raw(), seconds, false)
+    }
+}
+
+fn still(held: shared mut Held): i64 {
+    var n = 0
+    for slot in held.slots {
+        if alive(slot) {
             n += 1
         }
     }

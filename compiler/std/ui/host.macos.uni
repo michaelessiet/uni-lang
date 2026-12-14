@@ -2055,12 +2055,17 @@ fn step_once(h: shared mut Host): f64 {
 /// Runs a window until it is closed: the runtime given its first build, shown at the size
 /// its `Window` asks for. What AppKit autoreleased while the window was made and taken down
 /// (the window, its views and delegates among it) is let go before this returns: the
-/// program's own code runs on after it, and nothing else drains a pool around it.
+/// program's own code runs on after it, and nothing else drains a pool around it. Then the run
+/// loop turns once more, in a pool of its own: what AppKit put off until its next turn about the
+/// window it took down (the window itself, on macOS 26) lets go of it there.
 @blocking
 fn run_window(own rt: Runtime): Result<void> {
     const pool = apple.push_pool()
     const done = show_window(rt)
     apple.pop_pool(pool)
+    const after = apple.push_pool()
+    apple.run_loop_once(apple.NS_DEFAULT_RUN_LOOP_MODE)
+    apple.pop_pool(after)
     return done
 }
 
