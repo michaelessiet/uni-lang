@@ -985,8 +985,9 @@ fn quit_event_key(): *void {
 /// The system asks the application to quit (logging out, restarting, shutting down, Quit in
 /// the Dock's menu) with an Apple Event, and waits for the answer: had the application declined,
 /// the system would stop logging out ("... cancelled log out"). The event is held unanswered
-/// instead, while the program goes on to end; once it has, the system carries on. If the program
-/// shows a window again, the event is answered then (`answer_quit_event`).
+/// instead, while the program goes on to end, whatever the reason it gives; it is answered as
+/// done as the program exits (`quit_event_done`), and the system carries on. If the program
+/// shows a window again, the event is answered then as declined (`answer_quit_event`).
 fn hold_quit_event() {
     unsafe {
         const events = apple.NSAppleEventManager.sharedAppleEventManager()
@@ -1002,12 +1003,38 @@ fn hold_quit_event() {
         const held = apple.NSNumber.numberWithLongLong(id as i64)
         const app = apple.NSApplication.sharedApplication()
         __objc<void>(c"rt:objc_setAssociatedObject", app.raw(), quit_event_key(), held.raw(), 1 as u64)
+        // Once, for the first event held: the handler answers whichever is held at the end.
+        if __objc<*void>(c"rt:objc_getAssociatedObject", app.raw(), quit_done_key()) == null {
+            __objc<void>(c"rt:objc_setAssociatedObject", app.raw(), quit_done_key(), held.raw(), 1 as u64)
+            const done: extern fn() = quit_event_done
+            _ = __objc<i32>(c"rt:atexit", done)
+        }
     }
+}
+
+/// The key under which the application notes that `quit_event_done` runs at exit.
+fn quit_done_key(): *void {
+    return apple.selector("uniQuitEventDone")
 }
 
 /// Answers the quit event `hold_quit_event` held, if there is one, as the user declining: the
 /// program did not end, it shows a window again.
 fn answer_quit_event() {
+    resume_quit_event(true)
+}
+
+/// Answers the quit event `hold_quit_event` held, if there is one, as done: the program has
+/// ended. Run as it exits, after `main` returns or `os.exit`, once what it wrote is out; were it
+/// killed instead, the system would answer for it.
+fn quit_event_done() {
+    unsafe {
+        // Every stream: a failure stays on it, for the runtime to report as it exits.
+        _ = __objc<i32>(c"rt:fflush", null)
+    }
+    resume_quit_event(false)
+}
+
+fn resume_quit_event(declined: bool) {
     unsafe {
         const app = apple.NSApplication.sharedApplication()
         const held = __objc<*void>(c"rt:objc_getAssociatedObject", app.raw(), quit_event_key())
@@ -1017,8 +1044,10 @@ fn answer_quit_event() {
         const id = apple.NSNumber.from_raw(held).longLongValue() as *void
         __objc<void>(c"rt:objc_setAssociatedObject", app.raw(), quit_event_key(), null, 1 as u64)
         const events = apple.NSAppleEventManager.sharedAppleEventManager()
-        const declined = apple.NSAppleEventDescriptor.descriptorWithInt32(apple.AE_USER_CANCELED)
-        events.replyAppleEventForSuspensionID(id).setParamDescriptor_forKeyword(declined, apple.AE_KEY_ERROR_NUMBER)
+        if declined {
+            const canceled = apple.NSAppleEventDescriptor.descriptorWithInt32(apple.AE_USER_CANCELED)
+            events.replyAppleEventForSuspensionID(id).setParamDescriptor_forKeyword(canceled, apple.AE_KEY_ERROR_NUMBER)
+        }
         events.resumeWithSuspensionID(id)
     }
 }

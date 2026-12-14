@@ -1,0 +1,104 @@
+// Quitting with an Apple Event on macOS (docs/std/ui.md, "On macOS"): logging out asks each
+// application to quit with one ('aevt'/'quit', its reason kAEReallyLogOut) and waits for the
+// answer. The event ends the window's loop and is held: if the program shows a window again, it
+// is answered then as declined (the user cancelled, -128), which would stop the logout; once the
+// program ends, as done, which lets the logout carry on. The program sends the events to itself
+// from a copy of itself it starts, which prints the answers as they come.
+@experimental import ui
+@experimental import apple
+import os
+import process
+
+@framework("Foundation")
+extern objc class NSAppleEventDescriptor: apple.NSObject {
+    fn descriptorWithProcessIdentifier(pid: i32): NSAppleEventDescriptor
+    fn descriptorWithEnumCode(code: u32): NSAppleEventDescriptor
+    fn appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(class: u32, id: u32, target: NSAppleEventDescriptor, ret: i16, transaction: i32): NSAppleEventDescriptor
+    fn setParamDescriptor_forKeyword(self, descriptor: NSAppleEventDescriptor, keyword: u32)
+    fn sendEventWithOptions_timeout_error(self, options: u64, timeout: f64, error: *void): NSAppleEventDescriptor?
+    fn paramDescriptorForKeyword(self, keyword: u32): NSAppleEventDescriptor?
+    fn int32Value(self): i32
+}
+
+/// `keyAEQuitReason` ('why?') and `kAEReallyLogOut` ('rlgo').
+const QUIT_REASON: u32 = 2003401023
+const REALLY_LOG_OUT: u32 = 1919707503
+/// `NSAppleEventSendWaitForReply`.
+const WAIT_FOR_REPLY: u64 = 3
+
+/// The copies of the program that send the events, waited for before the next is sent.
+struct Senders {
+    first: process.Child? = None
+}
+
+struct Quit implements ui.Component {
+    name: String = ""
+    senders: shared mut Senders
+
+    fn view(self): ui.View<Quit> {
+        const name = self.name.copy()
+        const senders = self.senders
+        return Window(self.name, width: 240, height: 120) {
+            Text(self.name)
+            Effect(key: 0, run: () => ask(name, senders), then: (mut me, _: bool) => {})
+        }
+    }
+}
+
+/// Once the window shows, sends this program a logout's quit event from a copy of itself. The
+/// first copy has its answer as the second window shows, and the program prints it; the second
+/// copy prints its own, which comes once the program has ended.
+async fn ask(name: String, senders: shared mut Senders): bool {
+    if const first = senders.first {
+        const answer = await first.stdout.read_text() ?? "no output\n"
+        _ = await first.wait()
+        print(answer.trim())
+    }
+    var pid: i32 = 0
+    unsafe {
+        pid = __objc<i32>(c"rt:getpid")
+    }
+    var c = process.command(os.args()[0], ["send", name, "{pid}"])
+    if name == "first" {
+        c = c.stdout(process.Stdio.Piped)
+    }
+    const sender = c.spawn() ?? return false
+    if name == "first" {
+        senders.first = sender
+    }
+    return true
+}
+
+/// In the copy: sends the event and prints the answer, once it comes.
+fn send(name: str, pid: i32) {
+    unsafe {
+        const target = NSAppleEventDescriptor.descriptorWithProcessIdentifier(pid)
+        const event = NSAppleEventDescriptor.appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID(apple.AE_CORE_EVENT_CLASS, apple.AE_QUIT_APPLICATION, target, -1, 0)
+        event.setParamDescriptor_forKeyword(NSAppleEventDescriptor.descriptorWithEnumCode(REALLY_LOG_OUT), QUIT_REASON)
+        const answer = event.sendEventWithOptions_timeout_error(WAIT_FOR_REPLY, 60, null)
+        if answer == None {
+            print("{name}: no answer")
+            return
+        }
+        const reply = answer ?? return
+        if const e = reply.paramDescriptorForKeyword(apple.AE_KEY_ERROR_NUMBER) {
+            print("{name}: answered with error {e.int32Value()}")
+        } else {
+            print("{name}: answered as done")
+        }
+    }
+}
+
+fn main() {
+    const args = os.args()
+    if args.len == 4 && args[1] == "send" {
+        send(args[2], i32.parse(args[3]) ?? 0)
+        return
+    }
+    defer print("deferred")
+    const senders = shared mut Senders {}
+    ui.run(Quit { name: "first", senders: senders })
+    print("first: ui.run returned")
+    ui.run(Quit { name: "second", senders: senders })
+    print("second: ui.run returned")
+}
