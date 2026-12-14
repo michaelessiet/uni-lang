@@ -7,9 +7,10 @@
 @experimental import apple
 import time
 
-/// The weak references, each in a slot of its own.
+/// The weak references, each in a slot of its own, and what each is of.
 struct Held {
     slots: List<*void> = List<*void>.new()
+    names: List<String> = []
 }
 
 struct Teardown implements ui.Component {
@@ -26,7 +27,8 @@ struct Teardown implements ui.Component {
     }
 }
 
-/// The program's window, once it is there.
+/// The program's window, once it shows. A window taken down before is not it, if it is still
+/// about.
 fn found(): *void {
     unsafe {
         const app = apple.NSApplication.sharedApplication()
@@ -34,7 +36,7 @@ fn found(): *void {
         var i: u64 = 0
         while i < ws.count() {
             const w = ws.objectAtIndex(i)
-            if apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", w.raw()))) == "Teardown" {
+            if __objc<bool>(c"send:isVisible", w.raw()) && apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", w.raw()))) == "Teardown" {
                 return w.raw()
             }
             i += 1
@@ -44,11 +46,12 @@ fn found(): *void {
 }
 
 /// A weak reference to `object`, which reads as null once it has been freed.
-fn weak_ref(held: shared mut Held, object: *void) {
+fn weak_ref(held: shared mut Held, name: str, object: *void) {
     unsafe {
         const slot = __objc<*void>(c"rt:malloc", 8 as u64)
         _ = __objc<*void>(c"rt:objc_initWeak", slot, object)
         held.slots.push(slot)
+        held.names.push(name.copy())
     }
 }
 
@@ -77,12 +80,12 @@ async fn take_down(held: shared mut Held, quit: bool): bool {
         const w = found()
         const app = apple.NSApplication.sharedApplication()
         const view = __objc<*void>(c"send:firstResponder", w)
-        weak_ref(held, w)
-        weak_ref(held, __objc<*void>(c"send:contentView", w))
-        weak_ref(held, view)
-        weak_ref(held, __objc<*void>(c"send:layer", view))
-        weak_ref(held, __objc<*void>(c"send:delegate", w))
-        weak_ref(held, __objc<*void>(c"send:delegate", app.raw()))
+        weak_ref(held, "window", w)
+        weak_ref(held, "content view", __objc<*void>(c"send:contentView", w))
+        weak_ref(held, "view", view)
+        weak_ref(held, "layer", __objc<*void>(c"send:layer", view))
+        weak_ref(held, "window's delegate", __objc<*void>(c"send:delegate", w))
+        weak_ref(held, "application's delegate", __objc<*void>(c"send:delegate", app.raw()))
         if quit {
             app.terminate(None)
         } else {
@@ -92,10 +95,12 @@ async fn take_down(held: shared mut Held, quit: bool): bool {
     return true
 }
 
+/// How many are still alive; which, on standard error.
 fn count_alive(held: shared mut Held): i64 {
     var n = 0
-    for slot in held.slots {
-        if alive(slot) {
+    for i in 0..held.slots.len {
+        if alive(held.slots[i]) {
+            eprint("still alive: {held.names[i]}")
             n += 1
         }
     }
