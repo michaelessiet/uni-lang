@@ -85,6 +85,48 @@ pub extern objc class NSMutableArray: NSArray {
     fn addObject(self, object: NSObject)
 }
 
+/// Bytes, as Foundation keeps them.
+@framework("Foundation")
+pub extern objc class NSData: NSObject {
+    fn dataWithBytes_length(bytes: *u8, length: u64): NSData
+    fn data(): NSData
+    fn bytes(self): *u8
+    fn length(self): u64
+}
+
+@framework("Foundation")
+pub extern objc class NSDictionary: NSObject {
+    fn dictionary(): NSDictionary
+}
+
+/// Foundation's copy of `bytes`.
+pub fn data_of(bytes: [u8]): NSData {
+    unsafe {
+        if bytes.len == 0 {
+            return NSData.data()
+        }
+        return NSData.dataWithBytes_length(&bytes[0], bytes.len as u64)
+    }
+}
+
+/// The bytes Foundation keeps in `d`.
+pub fn bytes_of(d: NSData): List<u8> {
+    unsafe {
+        const n = d.length() as i64
+        var out = List<u8>.with_capacity(n)
+        const p = d.bytes()
+        if p == null {
+            return out
+        }
+        var i = 0
+        while i < n {
+            out.push(p[i])
+            i += 1
+        }
+        return out
+    }
+}
+
 @framework("Foundation")
 pub extern objc class NSURL: NSObject {
     fn fileURLWithPath(path: NSString): NSURL
@@ -533,7 +575,14 @@ pub extern objc class NSBitmapImageRep: NSObject {
     fn init_planes(own self, planes: *void, width: i64, height: i64, bits_per_sample: i64, samples_per_pixel: i64, alpha: bool, planar: bool, space: NSString, bytes_per_row: i64, bits_per_pixel: i64): NSBitmapImageRep?
     fn bitmapData(self): *u8
     fn bytesPerRow(self): i64
+    fn imageRepWithData(data: NSData): NSBitmapImageRep?
+    fn representationUsingType_properties(self, kind: u64, properties: NSDictionary): NSData?
 }
+
+/// `NSBitmapImageFileTypePNG` and `NSBitmapImageFileTypeTIFF`: what
+/// `representationUsingType:properties:` writes.
+pub const NS_BITMAP_PNG: u64 = 4
+pub const NS_BITMAP_TIFF: u64 = 0
 
 @framework("AppKit")
 pub extern objc class NSGraphicsContext: NSObject {
@@ -652,6 +701,10 @@ pub extern objc class NSPasteboard: NSObject {
     fn readObjectsForClasses_options(self, classes: NSArray, options: NSObject?): NSArray?
     fn writeObjects(self, objects: NSArray): bool
     fn releaseGlobally(self)
+    fn dataForType(self, kind: NSString): NSData?
+    fn setData_forType(self, data: NSData, kind: NSString): bool
+    fn changeCount(self): i64
+    fn types(self): NSArray?
 }
 
 /// What a view that something is dragged over is told of it: where it is, and what it holds.
@@ -717,6 +770,12 @@ pub extern objc class NSMenuItem: NSObject {
 
 /// The pasteboard's type of plain text (`NSPasteboardTypeString`).
 pub const NS_PASTEBOARD_TYPE_STRING = "public.utf8-plain-text"
+/// The pasteboard's types of HTML, of a link, of a PNG picture and of a TIFF one, which macOS
+/// programs copy pictures as (`NSPasteboardTypeHTML`, `URL`, `PNG`, `TIFF`).
+pub const NS_PASTEBOARD_TYPE_HTML = "public.html"
+pub const NS_PASTEBOARD_TYPE_URL = "public.url"
+pub const NS_PASTEBOARD_TYPE_PNG = "public.png"
+pub const NS_PASTEBOARD_TYPE_TIFF = "public.tiff"
 /// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
 pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
 pub const NS_EVENT_TRACKING_RUN_LOOP_MODE = "NSEventTrackingRunLoopMode"
