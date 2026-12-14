@@ -157,8 +157,11 @@ writes from a pinned Lucide commit: adding one is a line in its list and a run o
 
 A `ui.Picture` is an image to show: its pixels, kept once and shared by every element that shows
 it (copying one copies a handle), and a key made from them. `ui.picture(img)` makes one from an
-[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` from a PNG file's
-bytes and `ui.load_picture(path)` from a PNG file. `ui.asset(path)` is a PNG of the project's
+[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` and
+`ui.picture_jpeg(bytes)` from a PNG or a JPEG file's bytes, `ui.decode_picture(bytes)` from
+either, told apart by their first bytes, and `ui.load_picture(path)` from a PNG or JPEG file. A
+JPEG is turned upright as its EXIF orientation says, as a photo taken with the phone turned
+should be. `ui.asset(path)` is a PNG or JPEG of the project's
 `assets` folder ([`assets`](assets.md)): `Image(ui.asset("logo.png"), "Logo")`. Its path is
 checked when compiling and completed by editors, it is read the first time it is shown, and it
 is inside the program once built, so it works wherever the program is opened from. On a Mac, `apple.file_icon(path)` is the icon
@@ -1207,8 +1210,8 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
-one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,
-and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
+one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
+JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
 by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
 scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
 dragged; tooltips are text. An optional function with a result is written through a type
