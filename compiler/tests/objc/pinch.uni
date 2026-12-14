@@ -71,6 +71,11 @@ objc class Driver: apple.NSObject {
     which: i64
     i: i64 = 0
 
+    /// How many gestures it has sent.
+    fn sent(self): i64 {
+        return self.i
+    }
+
     @selector("step:")
     fn step(self, sender: apple.NSObject?) {
         unsafe {
@@ -111,11 +116,27 @@ async fn drive(step: i64): bool {
         return true
     }
     if step <= 2 {
+        // Until the driver has sent every gesture, however slowly the run loop turns: the view
+        // gives each to the element as it gets it.
+        const total = if step == 1 { 6 } else { 4 }
+        var d: Driver? = None
         unsafe {
-            const d = Driver.new(which: step)
-            __objc<void>(c"send:performSelector:withObject:afterDelay:", d.raw(), apple.selector("step:"), null, 0.0)
+            const driver = Driver.new(which: step)
+            __objc<void>(c"send:performSelector:withObject:afterDelay:", driver.raw(), apple.selector("step:"), null, 0.0)
+            d = driver
         }
-        await time.sleep(500)
+        var waited = 0
+        while waited < 20000 {
+            var sent = 0
+            unsafe {
+                sent = d!.sent()
+            }
+            if sent >= total {
+                break
+            }
+            await time.sleep(20)
+            waited += 20
+        }
     }
     return true
 }
