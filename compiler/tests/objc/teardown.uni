@@ -136,6 +136,10 @@ fn about(slot: *void): String {
             // Less the one taken here.
             const count = __objc<u64>(c"send:retainCount", o) - 1
             s = " (key {key}, main {main}, listed {listed}, visible {__objc<bool>(c"send:isVisible", o)}, retain count {count})"
+            // What still points at it, for a failure seen only where the
+            // window can't be looked at by hand.
+            const cmd = "leaks --traceTree=0x{o as u64:x} {__objc<i32>(c"rt:getpid")} 1>&2".to_c()
+            _ = __objc<i32>(c"rt:system", cmd.ptr)
         }
         __objc<void>(c"rt:objc_release", o)
         return s
