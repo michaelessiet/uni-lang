@@ -2892,51 +2892,76 @@ struct Runtime {
         var gave = false
         var i = 0
         while i < self.running.len {
-            const path = self.running[i].path.copy()
-            const key = self.running[i].key.copy()
-            const stream = self.running[i].stream
-            const found = self.effect_ref(path, key)
-            // A file dialog is given its result when it is answered (`finish_dialog`).
-            if found == None || self.running[i].dialog != None {
-                i += 1
-                continue
-            }
-            const e = found!
-            if wait && self.running[i].task != None {
+            if wait && self.running[i].task != None && self.waits_for(i) {
                 const t = take(mut self.running[i].task)!
                 t.wait()
             }
-            var finished = true
-            if const t = self.running[i].task {
-                finished = t.is_done()
-            }
-            if !finished && (!stream || !(self.running[i].ready)()) {
-                i += 1
-                continue
-            }
-            // The result, or the values, are where the task left them, which the entry keeps
-            // until they are taken.
-            const at = (self.running[i].at)()
-            const inst = self.instances[e.owner].copy()
-            if stream {
-                inst.deliver(e.slot, at)
-            } else {
-                inst.accept_effect(e.slot, at)
-            }
-            if finished {
-                self.finished.push((path.copy(), key.copy()))
-                _ = self.running.remove(i)
-            } else {
-                i += 1
-            }
-            if !stream {
-                inst.apply_effect(e.slot)
-            }
-            self.settle(e.owner)
-            gave = true
-            self.results_given += 1
+            const (next, given) = self.give(i)
+            i = next
+            gave = gave || given
         }
         return gave
+    }
+
+    /// `deliver` for the tasks finished alone, which does not wait: what the platform's loop
+    /// can call while the system runs a loop of its own.
+    fn deliver_finished(mut self): bool {
+        var gave = false
+        var i = 0
+        while i < self.running.len {
+            const (next, given) = self.give(i)
+            i = next
+            gave = gave || given
+        }
+        return gave
+    }
+
+    /// Whether the task at `i` is one `deliver` waits for: its effect is on screen, and it is
+    /// not a file dialog's (`give`).
+    fn waits_for(self, i: i64): bool {
+        return self.running[i].dialog == None && self.effect_ref(self.running[i].path, self.running[i].key) != None
+    }
+
+    /// Gives the task at `i` its effect's result, or its stream's values, if it has finished or
+    /// has values ready. The index of the next task to look at, and whether one was given.
+    fn give(mut self, i: i64): (i64, bool) {
+        const path = self.running[i].path.copy()
+        const key = self.running[i].key.copy()
+        const stream = self.running[i].stream
+        const found = self.effect_ref(path, key)
+        // A file dialog is given its result when it is answered (`finish_dialog`).
+        if found == None || self.running[i].dialog != None {
+            return (i + 1, false)
+        }
+        const e = found!
+        var finished = true
+        if const t = self.running[i].task {
+            finished = t.is_done()
+        }
+        if !finished && (!stream || !(self.running[i].ready)()) {
+            return (i + 1, false)
+        }
+        // The result, or the values, are where the task left them, which the entry keeps
+        // until they are taken.
+        const at = (self.running[i].at)()
+        const inst = self.instances[e.owner].copy()
+        if stream {
+            inst.deliver(e.slot, at)
+        } else {
+            inst.accept_effect(e.slot, at)
+        }
+        var next = i + 1
+        if finished {
+            self.finished.push((path.copy(), key.copy()))
+            _ = self.running.remove(i)
+            next = i
+        }
+        if !stream {
+            inst.apply_effect(e.slot)
+        }
+        self.settle(e.owner)
+        self.results_given += 1
+        return (next, true)
     }
 
     /// How many effects and streams have tasks running; a file dialog has none.

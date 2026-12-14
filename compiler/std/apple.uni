@@ -321,6 +321,38 @@ pub fn unwatch_fd(watch: *void) {
     }
 }
 
+/// Calls `callout` each time the main thread's run loop starts to run in `mode`
+/// (`kCFRunLoopEntry`): AppKit runs it in `NS_EVENT_TRACKING_RUN_LOOP_MODE` for each event it
+/// waits for while it tracks a menu or a live resize. Until `unobserve_run_loop`.
+pub fn observe_run_loop(mode: str, callout: extern fn(*void, u64, *void)): *void {
+    unsafe {
+        // kCFRunLoopEntry, every time.
+        const observer = __objc<*void>(c"rt:CFRunLoopObserverCreate@CoreFoundation", null, 1 as u64, true, 0 as i64, callout, null)
+        if observer == null {
+            return null
+        }
+        const run_loop = __objc<*void>(c"rt:CFRunLoopGetMain@CoreFoundation")
+        __objc<void>(c"rt:CFRunLoopAddObserver@CoreFoundation", run_loop, observer, ns_string(mode).raw())
+        return observer
+    }
+}
+
+/// Stops an observer and releases it.
+pub fn unobserve_run_loop(observer: *void) {
+    unsafe {
+        __objc<void>(c"rt:CFRunLoopObserverInvalidate@CoreFoundation", observer)
+        __objc<void>(c"rt:CFRelease@CoreFoundation", observer)
+    }
+}
+
+/// Runs the current thread's run loop once in `mode`, without waiting: its timers, sources and
+/// observers that are due, and what was performed on it. Events stay queued.
+pub fn run_loop_once(mode: str) {
+    unsafe {
+        _ = __objc<i32>(c"rt:CFRunLoopRunInMode@CoreFoundation", ns_string(mode).raw(), 0.0, true)
+    }
+}
+
 // ---- AppKit.
 
 @framework("AppKit")
@@ -366,6 +398,7 @@ pub extern objc class NSWindow: NSResponder {
     fn contentView(self): NSView?
     fn backingScaleFactor(self): f64
     fn setReleasedWhenClosed(self, flag: bool)
+    fn setAnimationBehavior(self, behavior: i64)
     fn setDelegate(self, delegate: NSObject?)
     fn orderOut(self, sender: NSObject?)
     fn makeFirstResponder(self, responder: NSResponder?): bool
@@ -705,6 +738,8 @@ pub const NS_WINDOW_MINIATURIZABLE: u64 = 4
 pub const NS_WINDOW_RESIZABLE: u64 = 8
 pub const NS_WINDOW_FULL_SCREEN: u64 = 16384
 pub const NS_WINDOW_FULL_SIZE_CONTENT_VIEW: u64 = 32768
+/// `NSWindowAnimationBehaviorNone`: a window that shows and goes without animating.
+pub const NS_WINDOW_ANIMATION_NONE: i64 = 2
 /// `NSWindowTitleHidden`.
 pub const NS_WINDOW_TITLE_HIDDEN: i64 = 1
 /// `NSWindowButton`: the traffic lights.

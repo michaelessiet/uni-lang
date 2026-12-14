@@ -117,10 +117,20 @@ its file was made after `open`, and modified if it changed since; a change from 
 is not reported. A file made and removed, or made and moved away, before its event is read is
 not reported either, as inotify's events would cancel out in the batch.
 
-One case still differs. FSEvents goes on flagging a file that came by a rename as renamed for a
-while, and macOS cannot tell that from a file moved in from outside. So a file replaced
-atomically (as `fs.write_text` and many editors write) may then be reported as created when it
-is next written, even when the rename came just before `open`, and one made that way and removed
-at once as removed. Linux reports these as modified, or not at all.
+FSEvents also goes on flagging a file that came by a rename as renamed for a while, so `watch`
+does not go by that flag. It follows each file by its inode, which FSEvents gives with each
+event: the events with one inode are its moves, from name to name, even when a file was made,
+renamed twice and removed before they were read (as `fs.write_text` and then a rename do), or
+their two halves came apart. Whether a file came by a rename is told by its times, as a rename
+changes its ctime but not its mtime. So a file written atomically (as `fs.write_text` and many
+editors write) is reported as on Linux: created where it lands, then modified when written in
+place, nothing when it was made and removed at once, and nothing for a rename made just before
+`open`.
+
+One case still differs, in the moment `open` starts. FSEvents hands over a rename made just
+before `open` after it, with nothing to tell it from one made after, and a file renamed then
+and changed or renamed again at once after `open` (a `chmod`, or a rename over a new name) may
+be reported as modified or created on macOS, where Linux reports the change, or the rename.
+Once its first events have been read, the two agree.
 
 A change made in the moment `open` starts may be reported or not, on either system.

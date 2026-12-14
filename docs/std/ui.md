@@ -545,10 +545,12 @@ ends `ui.run`, and so does quitting the application (Cmd-Q, Quit in the Dock's m
 out), which AppKit would otherwise do by ending the process: `ui.run` returns, and what the
 program does after it (saving, closing a database, its `defer`s) runs. When the system asked
 (logging out, restarting, shutting down), its request is left unanswered while the program
-ends, and the logout carries on once it has; if the program shows a window again instead, the
-request is answered then as declined, and the logout stops. While AppKit tracks a
-menu or a live resize, the tasks effects started still run; their results reach the view when
-it is done. When `ui.run` returns, the window and everything it held are freed.
+ends, whatever the reason it gives, and is answered as the program exits, once what it printed
+is out: the logout carries on then. If the program shows a window again instead, the request is
+answered then as declined, and the logout stops. While AppKit tracks a menu or a live resize,
+the tasks effects started still run, their timers too, and their results reach the view, which
+goes on changing. When `ui.run` returns, the window and everything it held are freed, whether it
+was closed or the application quit.
 
 With `UNI_UI_STATS=1` the window writes a line on standard error for each second in which it
 drew or built anything:

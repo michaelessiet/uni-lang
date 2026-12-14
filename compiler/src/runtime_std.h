@@ -3187,6 +3187,13 @@ typedef struct uni_watch {
     struct timespec start;       /* when the stream started */
     struct uni_fse_seen *seen;   /* the paths reported, by their real path (a hash table) */
     size_t seen_cap, seen_used;
+    struct uni_fse_away {        /* files seen moving away lately, whose new name may come later */
+        uint64_t ino;            /* 0: an empty slot */
+        char *path;              /* the last real path it had */
+        bool made;               /* flagged "created" there, and not reported */
+        struct timespec at;
+    } away[16];
+    int away_next;
 #endif
 } uni_watch;
 
@@ -3486,8 +3493,15 @@ UNI_GLOBAL struct uni_fse_api {
     void (*FSEventStreamRelease)(void *);
     const void *(*CFStringCreateWithFileSystemRepresentation)(const void *, const char *);
     const void *(*CFArrayCreate)(const void *, const void **, long, const void *);
+    const void *(*CFArrayGetValueAtIndex)(const void *, long);
+    const void *(*CFDictionaryGetValue)(const void *, const void *);
+    unsigned char (*CFStringGetFileSystemRepresentation)(const void *, char *, long);
+    long (*CFStringGetMaximumSizeOfFileSystemRepresentation)(const void *);
+    unsigned char (*CFNumberGetValue)(const void *, long, void *);
     void (*CFRelease)(const void *);
     const void *kCFTypeArrayCallBacks;
+    /* The keys of an event's extended data: its path, and its file's inode. */
+    const void *path_key, *file_id_key;
 } uni_fse;
 
 UNI_GLOBAL pthread_once_t uni_fse_once UNI_INIT(PTHREAD_ONCE_INIT);
@@ -3509,10 +3523,22 @@ static void uni_fse_load_once(void) {
     UNI_FSE_SYM(cs, FSEventStreamRelease);
     UNI_FSE_SYM(cf, CFStringCreateWithFileSystemRepresentation);
     UNI_FSE_SYM(cf, CFArrayCreate);
+    UNI_FSE_SYM(cf, CFArrayGetValueAtIndex);
+    UNI_FSE_SYM(cf, CFDictionaryGetValue);
+    UNI_FSE_SYM(cf, CFStringGetFileSystemRepresentation);
+    UNI_FSE_SYM(cf, CFStringGetMaximumSizeOfFileSystemRepresentation);
+    UNI_FSE_SYM(cf, CFNumberGetValue);
     UNI_FSE_SYM(cf, CFRelease);
 #undef UNI_FSE_SYM
     uni_fse.kCFTypeArrayCallBacks = dlsym(cf, "kCFTypeArrayCallBacks");
-    if (!ok || !uni_fse.kCFTypeArrayCallBacks) uni_fse.problem = "the CoreServices framework has no FSEvents";
+    if (!ok || !uni_fse.kCFTypeArrayCallBacks) {
+        uni_fse.problem = "the CoreServices framework has no FSEvents";
+        return;
+    }
+    /* kFSEventStreamEventExtendedDataPathKey and kFSEventStreamEventExtendedFileIDKey, which
+     * the headers define as these strings; kept for the life of the process. */
+    uni_fse.path_key = uni_fse.CFStringCreateWithFileSystemRepresentation(NULL, "path");
+    uni_fse.file_id_key = uni_fse.CFStringCreateWithFileSystemRepresentation(NULL, "fileID");
 }
 
 enum {
@@ -3553,18 +3579,27 @@ static char *uni_fse_shown(uni_watch *w, const char *p) {
 }
 
 /* FSEvents gives a path and flags that gather what happened to it lately: a file made and then
- * written is still "created" on the next event about it, and events from just before the
- * stream started may come after it did. So each event is decided by what is on disk now and
- * what this watcher reported before, as inotify's are by what it saw:
+ * written is still "created" on the next event about it, one that came by a rename is still
+ * "renamed", and events from just before the stream started may come after it did. So each
+ * event is decided by what is on disk now and what this watcher reported before, as inotify's
+ * are by what it saw:
  *
  * - The paths reported and their files (inodes) are remembered. A path that still has its
- *   file was modified, whatever its flags; one with another file was replaced.
- * - A path not reported before was created if its file was born after the stream started,
- *   modified if it changed since, and otherwise changed before the stream started: nothing.
+ *   file was modified, whatever its flags; one with another file was replaced: by a file that
+ *   came by a rename, or removed and made again.
+ * - A path not reported before was created if its file was born after the stream started (or
+ *   came by a rename since), modified if it changed since, and otherwise changed before the
+ *   stream started: nothing.
  * - A path that is gone was removed if it was reported, or if its folder changed since the
  *   stream started. One made and removed (or moved away) before it was reported is nothing.
- * - A rename is the two halves of a move: consecutive events, or the old path of a file
- *   reported before and the path that has its inode now. */
+ * - A file's renames are the events with its inode, in their order: from the first path
+ *   through each next one, as inotify's halves of each move are. A file made, renamed (perhaps
+ *   more than once, as `fs.write_text` and then a rename do) and removed or kept is so made
+ *   whole again; one renamed before the stream started, whose events came after, is not.
+ *
+ * Whether a file came by a rename is told by its times, not its flags: a rename changes its
+ * ctime and not its mtime, so a ctime past the mtime is a rename (or a change of attributes)
+ * since it was last written. */
 typedef struct uni_fse_seen {
     char *path; /* NULL: free; UNI_FSE_GONE: was used */
     uint64_t ino;
@@ -3656,9 +3691,13 @@ static bool uni_fse_parent_changed(uni_watch *w, const char *p) {
     return changed;
 }
 
-/* One path that exists, with what is on disk: `rename` for half of a move whose other half is
- * outside the watch, or not seen. */
-static bool uni_fse_present(uni_watch *w, const char *p, const char *shown, const struct stat *st, bool rename) {
+static bool uni_fse_later(struct timespec a, struct timespec b) {
+    return a.tv_sec > b.tv_sec || (a.tv_sec == b.tv_sec && a.tv_nsec > b.tv_nsec);
+}
+
+/* One path that exists, with what is on disk: `moved_in` when its file came by a rename whose
+ * other half is outside the watch, or not seen. */
+static bool uni_fse_present(uni_watch *w, const char *p, const char *shown, const struct stat *st, bool moved_in) {
     bool is_dir = S_ISDIR(st->st_mode);
     uint64_t was;
     bool known = uni_fse_known(w, p, &was);
@@ -3667,14 +3706,15 @@ static bool uni_fse_present(uni_watch *w, const char *p, const char *shown, cons
         uni_watch_push(w, 'M', is_dir, shown, NULL);
     } else if (known) {
         /* Another file at the path: moved over it, or removed and made again. */
-        if (!rename) uni_watch_push(w, 'D', is_dir, shown, NULL);
+        if (!moved_in) uni_watch_push(w, 'D', is_dir, shown, NULL);
         uni_watch_push(w, 'C', is_dir, shown, NULL);
-    } else if (rename || uni_fse_since_start(w, st->st_birthtimespec)) {
-        uni_watch_push(w, 'C', is_dir, shown, NULL);
-    } else if (uni_fse_since_start(w, st->st_ctimespec)) {
-        uni_watch_push(w, 'M', is_dir, shown, NULL);
-    } else {
+    } else if (!uni_fse_since_start(w, st->st_ctimespec)) {
+        /* Nothing about it changed since the stream started: an event from before. */
         return false;
+    } else if (moved_in || uni_fse_since_start(w, st->st_birthtimespec)) {
+        uni_watch_push(w, 'C', is_dir, shown, NULL);
+    } else {
+        uni_watch_push(w, 'M', is_dir, shown, NULL);
     }
     return true;
 }
@@ -3693,12 +3733,141 @@ static bool uni_fse_absent(uni_watch *w, const char *p, const char *shown, uint3
     return true;
 }
 
-static void uni_fse_callback_fn(const void *stream, void *info, size_t n, void *paths_, const uint32_t flags[], const uint64_t ids[]) {
+/* An FSEvents path as shown, or NULL when it is outside the watch or is the folder watched,
+ * whose changes are its entries'. */
+static char *uni_fse_shown_entry(uni_watch *w, const char *p) {
+    char *shown = uni_fse_shown(w, p);
+    if (shown && !w->only && !strcmp(shown, w->shown)) {
+        free(shown);
+        shown = NULL;
+    }
+    return shown;
+}
+
+/* Notes that the file `ino` moved away from `p`, for its new name if it comes in a later call:
+ * the two halves of a move may be given apart. A note is kept for a second. */
+static void uni_fse_note_away(uni_watch *w, uint64_t ino, const char *p, bool made) {
+    if (!ino) return;
+    struct uni_fse_away *a = &w->away[w->away_next];
+    w->away_next = (w->away_next + 1) % 16;
+    free(a->path);
+    a->ino = ino;
+    a->path = uni_watch_join("", p);
+    a->made = made;
+    clock_gettime(CLOCK_MONOTONIC, &a->at);
+}
+
+/* The note about the file `ino` moving away, taken: its path (the caller's to free), and
+ * whether it was flagged "created" there. NULL without one. */
+static char *uni_fse_take_away(uni_watch *w, uint64_t ino, bool *made) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    for (int i = 0; i < 16 && ino; i++) {
+        struct uni_fse_away *a = &w->away[i];
+        if (a->ino != ino) continue;
+        a->ino = 0;
+        char *p = a->path;
+        a->path = NULL;
+        if ((now.tv_sec - a->at.tv_sec) * 1000000000LL + (now.tv_nsec - a->at.tv_nsec) > 1000000000LL) {
+            free(p);
+            return NULL;
+        }
+        *made = a->made;
+        return p;
+    }
+    return NULL;
+}
+
+/* A file renamed from path to path, `names[0]` to `names[k - 1]` (k >= 2), with the flags of
+ * its first and last events, given as inotify would give them: made at the first path if it
+ * was made since the stream started, each move (or a move out of the watch, or into it), and
+ * removed if its last path is gone. `away` is 1 when the first name is a note of a file moved
+ * away that was flagged "created" there, 0 for one that was not, -1 when it is an event's. */
+static bool uni_fse_moved(uni_watch *w, const char **names, size_t k, uint32_t first_flags, uint32_t last_flags, uint64_t ino, int away) {
+    const char *first = names[0], *last = names[k - 1];
+    struct stat st;
+    bool exists = lstat(last, &st) == 0 && (uint64_t)st.st_ino == ino;
+    bool is_dir = exists ? S_ISDIR(st.st_mode) : (last_flags & UNI_FSE_IS_DIR) != 0;
+    uint64_t was;
+    /* A file noted moving away was reported gone from its first name, unless it was flagged
+     * "created" there, so the move from there is still to be given. */
+    bool known = away >= 0 ? away == 0 : uni_fse_known(w, first, &was);
+    bool created = away >= 0 ? away == 1 : (first_flags & UNI_FSE_CREATED) != 0;
+    /* Whether the file was made since the stream started, and whether it moved since. */
+    bool made, since;
+    if (away >= 0) {
+        made = away == 1;
+        since = true;
+    } else if (exists) {
+        made = !known && uni_fse_since_start(w, st.st_birthtimespec);
+        /* One still flagged "created" but made before the start was made just before it, and
+         * moved then too: a rename does not tell itself from a change of attributes by the
+         * times, so that it changed since says no more. */
+        since = known || made || (!created && uni_fse_since_start(w, st.st_ctimespec));
+    } else {
+        made = !known && created;
+        since = known || made || uni_fse_parent_changed(w, first);
+    }
+    if (!since) {
+        /* Moved before the stream started: only what changed at its last path since counts. */
+        for (size_t t = 0; t + 1 < k; t++) uni_fse_forget(w, names[t]);
+        char *shown = exists ? uni_fse_shown_entry(w, last) : NULL;
+        bool any = shown && uni_fse_present(w, last, shown, &st, false);
+        free(shown);
+        return any;
+    }
+    bool any = false;
+    char *from = uni_fse_shown_entry(w, first);
+    if (made && from) {
+        uni_watch_push(w, 'C', is_dir, from, NULL);
+        any = true;
+    }
+    for (size_t t = 1; t < k; t++) {
+        char *to = uni_fse_shown_entry(w, names[t]);
+        if (from || to) any = true;
+        if (from && to) uni_watch_push(w, 'R', is_dir, from, to);
+        else if (from) uni_watch_push(w, 'D', is_dir, from, NULL);
+        else if (to) uni_watch_push(w, 'C', is_dir, to, NULL);
+        uni_fse_forget(w, names[t - 1]);
+        free(from);
+        from = to;
+    }
+    if (exists) {
+        if (from) uni_fse_remember(w, last, ino);
+    } else {
+        /* Gone: removed, or moved on to a name still to come. */
+        if (from) uni_watch_push(w, 'D', is_dir, from, NULL);
+        uni_fse_forget(w, last);
+        uni_fse_note_away(w, ino, last, made);
+    }
+    free(from);
+    return any;
+}
+
+static void uni_fse_callback_fn(const void *stream, void *info, size_t n, void *events, const uint32_t flags[], const uint64_t ids[]) {
     (void)stream;
+    (void)ids;
     uni_watch *w = (uni_watch *)info;
-    char **paths = (char **)paths_;
-    /* The events taken already, as the second half of a rename. */
+    /* Each event's path and inode, from its extended data. */
+    char **paths = (char **)uni_alloc_zeroed(n ? n : 1, sizeof(char *));
+    uint64_t *inos = (uint64_t *)uni_alloc_zeroed(n ? n : 1, sizeof(uint64_t));
+    for (size_t i = 0; i < n; i++) {
+        const void *e = uni_fse.CFArrayGetValueAtIndex(events, (long)i);
+        const void *path = uni_fse.CFDictionaryGetValue(e, uni_fse.path_key);
+        const void *id = uni_fse.CFDictionaryGetValue(e, uni_fse.file_id_key);
+        long max = path ? uni_fse.CFStringGetMaximumSizeOfFileSystemRepresentation(path) : 0;
+        paths[i] = (char *)uni_alloc((size_t)(max > 0 ? max : 1));
+        paths[i][0] = 0;
+        /* An empty path, which no watch shows, when it cannot be had. */
+        if (max > 0 && !uni_fse.CFStringGetFileSystemRepresentation(path, paths[i], max)) paths[i][0] = 0;
+        int64_t v = 0;
+        /* kCFNumberSInt64Type */
+        if (id) uni_fse.CFNumberGetValue(id, 4, &v);
+        inos[i] = (uint64_t)v;
+    }
+    /* The events taken already, as later names of a file renamed. */
     bool *done = (bool *)uni_alloc_zeroed(n ? n : 1, sizeof(bool));
+    const char **chain = (const char **)uni_alloc(sizeof(char *) * (n ? n : 1) + sizeof(char *));
     pthread_mutex_lock(&w->mu);
     bool any = false;
     for (size_t i = 0; i < n && !w->closed; i++) {
@@ -3718,82 +3887,77 @@ static void uni_fse_callback_fn(const void *stream, void *info, size_t n, void *
             }
             continue;
         }
-        char *shown = uni_fse_shown(w, p);
         if (f & UNI_FSE_MUST_SCAN) {
+            char *shown = uni_fse_shown(w, p);
             if (shown || !w->only) uni_watch_push(w, 'O', true, shown ? shown : w->shown, NULL);
             free(shown);
             any = true;
             continue;
         }
-        /* The root's own changes are its entries', reported one by one. */
-        if (shown && !w->only && !strcmp(shown, w->shown)) {
-            free(shown);
-            continue;
-        }
-        struct stat st;
-        bool exists = lstat(p, &st) == 0;
         if (f & UNI_FSE_RENAMED) {
-            /* The other half: the next event, or the path that now has the inode of a file
-             * reported at this one. */
-            size_t other = SIZE_MAX;
-            struct stat st2;
-            if (i + 1 < n && !done[i + 1] && (flags[i + 1] & UNI_FSE_RENAMED) && ids[i + 1] == ids[i] + 1 && (lstat(paths[i + 1], &st2) == 0) != exists) {
-                other = i + 1;
-            }
-            uint64_t was;
-            if (other == SIZE_MAX && !exists && uni_fse_known(w, p, &was)) {
-                for (size_t j = i + 1; j < n; j++) {
-                    if (!done[j] && (flags[j] & UNI_FSE_RENAMED) && lstat(paths[j], &st2) == 0 && (uint64_t)st2.st_ino == was) {
-                        other = j;
-                        break;
-                    }
-                }
-            }
-            if (other != SIZE_MAX) {
-                done[other] = true;
-                size_t from_i = exists ? other : i, to_i = exists ? i : other;
-                const struct stat *to_st = exists ? &st : &st2;
-                const char *from_p = paths[from_i], *to_p = paths[to_i];
-                char *shown2 = uni_fse_shown(w, paths[other]);
-                if (shown2 && !w->only && !strcmp(shown2, w->shown)) {
-                    free(shown2);
-                    shown2 = NULL;
-                }
-                char *from = exists ? shown2 : shown, *to = exists ? shown : shown2;
-                bool is_dir = S_ISDIR(to_st->st_mode);
-                uint64_t prior;
-                bool from_known = uni_fse_known(w, from_p, &prior);
-                if (from && to) {
-                    /* Made and moved into place before it was reported, as atomic writes do. */
-                    if (!from_known && (flags[from_i] & UNI_FSE_CREATED)) uni_watch_push(w, 'C', is_dir, from, NULL);
-                    uni_fse_forget(w, from_p);
-                    uni_fse_remember(w, to_p, (uint64_t)to_st->st_ino);
-                    uni_watch_push(w, 'R', is_dir, from, to);
-                    any = true;
-                } else if (from) {
-                    any = uni_fse_absent(w, from_p, from, flags[from_i]) || any;
-                } else {
-                    uni_fse_forget(w, from_p);
-                    if (to) any = uni_fse_present(w, to_p, to, to_st, true) || any;
-                }
-                free(shown);
-                free(shown2);
+            /* The file's names: where it was seen moving away from in an earlier call, if it
+             * was, then this one and its later ones in these events, each new one a move. An
+             * event for the name it has already is a change there, taken on its own. */
+            size_t k = 0;
+            bool away_made = false;
+            char *away = uni_fse_take_away(w, inos[i], &away_made);
+            struct stat gone;
+            if (away && !strcmp(away, p) && lstat(p, &gone) != 0) {
+                /* Gone from this name already, and given so: what is left of it is a removal
+                 * there, or a move on still to come. */
+                uni_fse_note_away(w, inos[i], p, away_made);
+                free(away);
                 continue;
             }
-            if (shown) {
-                uint64_t was2;
-                bool same = exists && uni_fse_known(w, p, &was2) && was2 == (uint64_t)st.st_ino;
-                any = (exists ? uni_fse_present(w, p, shown, &st, !same) : uni_fse_absent(w, p, shown, f)) || any;
+            if (away && strcmp(away, p)) chain[k++] = away;
+            chain[k++] = p;
+            uint32_t last_flags = f;
+            for (size_t j = i + 1; j < n && inos[i]; j++) {
+                if (done[j] || !(flags[j] & UNI_FSE_RENAMED) || inos[j] != inos[i] || (flags[j] & (UNI_FSE_MUST_SCAN | UNI_FSE_ROOT_CHANGED))) continue;
+                if (!strcmp(paths[j], chain[k - 1])) continue;
+                done[j] = true;
+                chain[k++] = paths[j];
+                last_flags = flags[j];
             }
-            free(shown);
-            continue;
+            if (k > 1) {
+                int from_away = away && chain[0] == away ? (away_made ? 1 : 0) : -1;
+                any = uni_fse_moved(w, chain, k, from_away >= 0 ? 0 : f, last_flags, inos[i], from_away) || any;
+                free(away);
+                continue;
+            }
+            free(away);
         }
-        if (shown) any = (exists ? uni_fse_present(w, p, shown, &st, false) : uni_fse_absent(w, p, shown, f)) || any;
+        char *shown = uni_fse_shown_entry(w, p);
+        if (shown) {
+            struct stat st;
+            if (lstat(p, &st) == 0) {
+                /* Renamed, with the other half not seen: moved in, if the rename is its last
+                 * change. */
+                bool moved_in = (f & UNI_FSE_RENAMED) && uni_fse_later(st.st_ctimespec, st.st_mtimespec);
+                any = uni_fse_present(w, p, shown, &st, moved_in) || any;
+            } else if (f & (UNI_FSE_REMOVED | UNI_FSE_RENAMED)) {
+                /* Gone. (An event that says neither is a change read after the file went,
+                 * whose removal or move is an event of its own.) */
+                uint64_t was;
+                bool made = !uni_fse_known(w, p, &was) && (f & UNI_FSE_CREATED);
+                any = uni_fse_absent(w, p, shown, f) || any;
+                if (f & UNI_FSE_RENAMED) uni_fse_note_away(w, inos[i], p, made);
+            }
+        } else if ((f & UNI_FSE_RENAMED) && inos[i]) {
+            /* Moved away from outside what is shown (another file than the one watched): its
+             * new name may be. */
+            struct stat st;
+            if (lstat(p, &st) != 0) uni_fse_note_away(w, inos[i], p, (f & UNI_FSE_CREATED) != 0);
+        }
         free(shown);
     }
     int wake = w->wake;
     pthread_mutex_unlock(&w->mu);
+    for (size_t i = 0; i < n; i++) free(paths[i]);
+    free(paths);
+    free(inos);
     free(done);
+    free(chain);
     if (any) {
         char b = 1;
         ssize_t r = write(wake, &b, 1);
@@ -3827,10 +3991,11 @@ static bool uni_watch_start(uni_watch *w, uni_str path, uni_String *err) {
     const void *s = uni_fse.CFStringCreateWithFileSystemRepresentation(NULL, w->real);
     const void *arr = uni_fse.CFArrayCreate(NULL, &s, 1, uni_fse.kCFTypeArrayCallBacks);
     uni_fse_context ctx = {0, w, NULL, NULL, NULL};
-    /* No defer (0x2), watch root (0x4), file events (0x10); since now; 10 ms latency, the
-     * coalescing is done by `watch`. What changed before this moment is not reported. */
+    /* CF types (0x1), no defer (0x2), watch root (0x4), file events (0x10), extended data
+     * (0x40: each event's inode as well as its path); since now; 10 ms latency, the coalescing
+     * is done by `watch`. What changed before this moment is not reported. */
     clock_gettime(CLOCK_REALTIME, &w->start);
-    w->stream = uni_fse.FSEventStreamCreate(NULL, uni_fse_callback_fn, &ctx, arr, 0xFFFFFFFFFFFFFFFFull, 0.01, 0x2 | 0x4 | 0x10);
+    w->stream = uni_fse.FSEventStreamCreate(NULL, uni_fse_callback_fn, &ctx, arr, 0xFFFFFFFFFFFFFFFFull, 0.01, 0x1 | 0x2 | 0x4 | 0x10 | 0x40);
     uni_fse.CFRelease(arr);
     uni_fse.CFRelease(s);
     if (!w->stream) {
@@ -3887,6 +4052,7 @@ static void uni_watch_release(uni_watch *w) {
         if (w->seen[i].path != UNI_FSE_GONE) free(w->seen[i].path);
     }
     free(w->seen);
+    for (int i = 0; i < 16; i++) free(w->away[i].path);
 }
 #else
 static bool uni_watch_start(uni_watch *w, uni_str path, uni_String *err) {

@@ -1,0 +1,210 @@
+// Tasks go on while AppKit tracks a menu or a live resize, and runs the run loop in its own
+// mode until it ends. First a task that waits for a timer, alone, which only the window's loop
+// turned for: the async loop turns when AppKit's loop starts in its mode, and then when the
+// next timer is due. Then one that waits for another thread, whose wake the run loop sees in
+// every mode. The menu is a pop-up held open for a second; the resize is a drag of the window's
+// corner, made of mouse events posted to the application. The view goes on too while the window
+// is resized: an effect that waits 50 ms and counts in the component, again and again, ticks
+// through it.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Ticks {
+    timer: List<i64> = []
+    thread: List<i64> = []
+    view: List<i64> = []
+}
+
+struct Drag {
+    n: i64 = 0
+    from: i64 = 0
+    to: i64 = 0
+    live: bool = false
+}
+
+struct Tracking implements ui.Component {
+    @state ticks: shared mut Ticks = shared mut Ticks {}
+    @state drag: shared mut Drag = shared mut Drag {}
+    step: i64 = 0
+    counted: i64 = 0
+
+    fn view(self): ui.View<Tracking> {
+        const a = self.ticks
+        const b = self.ticks
+        const d = self.drag
+        return Window("Tracking", width: 360, height: 220) {
+            Text("Step {self.step}, counted {self.counted}")
+            Effect(key: self.counted, run: () => wait_a_tick(), then: (mut me, at: i64) => me.count(at))
+            Effect(key: self.step, run: () => settle(d), then: (mut me, _: bool) => me.next())
+            Effect(key: 0, run: () => on_timer(a), then: (mut me, _: bool) => {})
+            if self.step >= 3 {
+                Effect(key: 1, run: () => on_thread(b), then: (mut me, _: bool) => {})
+            }
+        }
+    }
+
+    fn count(mut self, at: i64) {
+        self.ticks.view.push(at)
+        self.counted += 1
+    }
+
+    fn next(mut self) {
+        match self.step {
+            0 => {
+                const from = time.now_ms()
+                hold_menu()
+                print("menu: timer ticked {count(self.ticks.timer, from, time.now_ms()) >= 5}")
+            },
+            1 => start_resize(self.drag),
+            2 => {
+                print("resize: live {self.drag.live}, timer ticked {count(self.ticks.timer, self.drag.from, self.drag.to) >= 5}, view ticked {count(self.ticks.view, self.drag.from, self.drag.to) >= 5}")
+            },
+            3 => {
+                const from = time.now_ms()
+                hold_menu()
+                print("menu: thread ticked {count(self.ticks.thread, from, time.now_ms()) >= 5}")
+            },
+            _ => {
+                unsafe {
+                    __objc<void>(c"send:performClose:", window(), null)
+                }
+            },
+        }
+        self.step += 1
+    }
+}
+
+/// The ticks between two times: a task ticks about 20 times a second, and 5 in a second is
+/// enough to say it went on.
+fn count(at: [i64], from: i64, to: i64): i64 {
+    var n = 0
+    for t in at {
+        if t > from && t < to {
+            n += 1
+        }
+    }
+    return n
+}
+
+/// A pause between steps. A drag that has started is waited out first: the view goes on while
+/// the window is resized, so this pause would end inside it.
+async fn settle(drag: shared mut Drag): bool {
+    while drag.from > 0 && drag.to == 0 {
+        await time.sleep(50)
+    }
+    await time.sleep(300)
+    return true
+}
+
+async fn wait_a_tick(): i64 {
+    await time.sleep(50)
+    return time.now_ms()
+}
+
+async fn on_timer(ticks: shared mut Ticks): bool {
+    while true {
+        await time.sleep(50)
+        ticks.timer.push(time.now_ms())
+    }
+    return true
+}
+
+fn busy(): i64 {
+    const until = time.now_ms() + 50
+    while time.now_ms() < until {}
+    return 1
+}
+
+async fn on_thread(ticks: shared mut Ticks): bool {
+    while true {
+        _ = await spawn(() => busy())
+        ticks.thread.push(time.now_ms())
+    }
+    return true
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        return __objc<*void>(c"send:objectAtIndex:", __objc<*void>(c"send:windows", app.raw()), 0 as u64)
+    }
+}
+
+/// The tracking mode, where AppKit's loop sees what is scheduled for it, and the default one.
+fn modes(): *void {
+    unsafe {
+        const all = apple.NSMutableArray.arrayWithCapacity(2)
+        all.addObject(apple.ns_string(apple.NS_EVENT_TRACKING_RUN_LOOP_MODE).as_NSObject())
+        all.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
+        return all.raw()
+    }
+}
+
+/// A pop-up menu, tracked for a second and then cancelled.
+fn hold_menu() {
+    unsafe {
+        const menu = __objc<*void>(c"send:initWithTitle:", __objc<*void>(c"send:alloc", __objc<*void>(c"class:NSMenu@AppKit")), apple.ns_string("Tracking").raw())
+        _ = __objc<*void>(c"send:addItemWithTitle:action:keyEquivalent:", menu, apple.ns_string("Item").raw(), null, apple.ns_string("").raw())
+        __objc<void>(c"send:performSelector:withObject:afterDelay:inModes:", menu, apple.selector("cancelTracking"), null, 1.0, modes())
+        const view = __objc<*void>(c"send:contentView", window())
+        _ = __objc<bool>(c"send:popUpMenuPositioningItem:atLocation:inView:", menu, null, apple.CGPoint { x: 20, y: 20 }, view)
+        __objc<void>(c"send:release", menu)
+    }
+}
+
+/// Drags the window's corner, a step every 50 ms for a second, then lets go.
+objc class Dragger: apple.NSObject {
+    drag: shared mut Drag
+    x: f64
+    y: f64
+
+    @selector("step:")
+    fn step(self, sender: apple.NSObject?) {
+        unsafe {
+            if __objc<bool>(c"send:inLiveResize", window()) {
+                self.drag.live = true
+            }
+            self.drag.n += 1
+            const n = self.drag.n
+            if n > 20 {
+                self.drag.to = time.now_ms()
+                post(LEFT_MOUSE_UP, self.x + 80, self.y - 60)
+                return
+            }
+            post(LEFT_MOUSE_DRAGGED, self.x + (n * 4) as f64, self.y - (n * 3) as f64)
+            __objc<void>(c"send:performSelector:withObject:afterDelay:inModes:", self.object().raw(), apple.selector("step:"), null, 0.05, modes())
+        }
+    }
+}
+
+/// `NSEventTypeLeftMouseDown`, `NSEventTypeLeftMouseUp` and `NSEventTypeLeftMouseDragged`.
+const LEFT_MOUSE_DOWN: u64 = 1
+const LEFT_MOUSE_UP: u64 = 2
+const LEFT_MOUSE_DRAGGED: u64 = 6
+
+fn post(kind: u64, x: f64, y: f64) {
+    unsafe {
+        const n = __objc<i64>(c"send:windowNumber", window())
+        const e = __objc<*void>(c"send:mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:", __objc<*void>(c"class:NSEvent@AppKit"), kind, apple.CGPoint { x: x, y: y }, 0 as u64, apple.media_time(), n, null, 0 as i64, 1 as i64, 1.0 as f32)
+        __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+    }
+}
+
+/// The mouse goes down on the window's bottom right corner; the window's loop takes it, and
+/// AppKit's live resize runs until the mouse goes up.
+fn start_resize(drag: shared mut Drag) {
+    unsafe {
+        const f = __objc<apple.CGRect>(c"send:frame", window())
+        const x = f.size.width - 2
+        const d = Dragger.new(drag: drag, x: x, y: 2.0)
+        drag.from = time.now_ms()
+        post(LEFT_MOUSE_DOWN, x, 2.0)
+        __objc<void>(c"send:performSelector:withObject:afterDelay:inModes:", d.raw(), apple.selector("step:"), null, 0.05, modes())
+    }
+}
+
+fn main() {
+    ui.run(Tracking {})
+    print("closed")
+}
