@@ -3,7 +3,9 @@
 // turned for: the async loop turns when AppKit's loop starts in its mode, and then when the
 // next timer is due. Then one that waits for another thread, whose wake the run loop sees in
 // every mode. The menu is a pop-up held open for a second; the resize is a drag of the window's
-// corner, made of mouse events posted to the application.
+// corner, made of mouse events posted to the application. The view goes on too while the window
+// is resized: an effect that waits 50 ms and counts in the component, again and again, ticks
+// through it.
 @experimental import ui
 @experimental import apple
 import time
@@ -11,6 +13,7 @@ import time
 struct Ticks {
     timer: List<i64> = []
     thread: List<i64> = []
+    view: List<i64> = []
 }
 
 struct Drag {
@@ -24,18 +27,26 @@ struct Tracking implements ui.Component {
     @state ticks: shared mut Ticks = shared mut Ticks {}
     @state drag: shared mut Drag = shared mut Drag {}
     step: i64 = 0
+    counted: i64 = 0
 
     fn view(self): ui.View<Tracking> {
         const a = self.ticks
         const b = self.ticks
+        const d = self.drag
         return Window("Tracking", width: 360, height: 220) {
-            Text("Step {self.step}")
-            Effect(key: self.step, run: () => settle(), then: (mut me, _: bool) => me.next())
+            Text("Step {self.step}, counted {self.counted}")
+            Effect(key: self.counted, run: () => wait_a_tick(), then: (mut me, at: i64) => me.count(at))
+            Effect(key: self.step, run: () => settle(d), then: (mut me, _: bool) => me.next())
             Effect(key: 0, run: () => on_timer(a), then: (mut me, _: bool) => {})
             if self.step >= 3 {
                 Effect(key: 1, run: () => on_thread(b), then: (mut me, _: bool) => {})
             }
         }
+    }
+
+    fn count(mut self, at: i64) {
+        self.ticks.view.push(at)
+        self.counted += 1
     }
 
     fn next(mut self) {
@@ -47,7 +58,7 @@ struct Tracking implements ui.Component {
             },
             1 => start_resize(self.drag),
             2 => {
-                print("resize: live {self.drag.live}, timer ticked {count(self.ticks.timer, self.drag.from, self.drag.to) >= 5}")
+                print("resize: live {self.drag.live}, timer ticked {count(self.ticks.timer, self.drag.from, self.drag.to) >= 5}, view ticked {count(self.ticks.view, self.drag.from, self.drag.to) >= 5}")
             },
             3 => {
                 const from = time.now_ms()
@@ -76,9 +87,19 @@ fn count(at: [i64], from: i64, to: i64): i64 {
     return n
 }
 
-async fn settle(): bool {
+/// A pause between steps. A drag that has started is waited out first: the view goes on while
+/// the window is resized, so this pause would end inside it.
+async fn settle(drag: shared mut Drag): bool {
+    while drag.from > 0 && drag.to == 0 {
+        await time.sleep(50)
+    }
     await time.sleep(300)
     return true
+}
+
+async fn wait_a_tick(): i64 {
+    await time.sleep(50)
+    return time.now_ms()
 }
 
 async fn on_timer(ticks: shared mut Ticks): bool {

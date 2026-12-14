@@ -1,4 +1,4 @@
 menu: timer ticked true
-resize: live true, timer ticked true
+resize: live true, timer ticked true, view ticked true
 menu: thread ticked true
 closed

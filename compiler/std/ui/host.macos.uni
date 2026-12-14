@@ -20,6 +20,11 @@ struct Host {
     marked: String = ""
     closed: bool = false
     frame_due: bool = true
+    /// When the window's loop last turned (`step`), for the time animations move by, and
+    /// whether it is turning: a menu tracked from inside a turn (an effect's handler popping
+    /// one up) turns the async loop alone, not the window's loop over again.
+    clock: i64 = 0
+    stepping: bool = false
     /// The window's background as AppKit was last told it, and whether it showed the glass.
     background: Rgba = Rgba { a: -1 }
     glazed: bool = false
@@ -967,12 +972,12 @@ objc class UniAppDelegate: apple.NSObject, NSApplicationDelegate {
         return TERMINATE_CANCEL
     }
 
-    /// While AppKit tracks a menu or a live resize, the async loop turns now and then
+    /// While AppKit tracks a menu or a live resize, the window's loop turns here now and then
     /// (`turn_while_tracking`).
     @selector("uniTurn:")
     fn turn(self, sender: apple.NSObject?) {
         if apple.current_mode() == apple.NS_EVENT_TRACKING_RUN_LOOP_MODE {
-            turn_while_tracking()
+            turn_while_tracking(self.host)
         }
     }
 }
@@ -1052,13 +1057,24 @@ fn resume_quit_event(declined: bool) {
     }
 }
 
-/// One turn of the async loop while AppKit runs its own loop in its tracking mode, tracking a
-/// menu or a live resize, and the window's loop waits for it: the program's tasks go on (their
-/// results reach the view when the window's loop turns again). Another turn comes when the next
-/// timer or deadline is due, if AppKit's loop still runs then.
-fn turn_while_tracking() {
+/// One turn of the window's loop (`step`) while AppKit runs its own loop in its tracking mode,
+/// tracking a menu or a live resize, and the window's loop waits for it: the program's tasks go
+/// on, and their results reach the view. Another turn comes when the next timer, deadline or
+/// frame is due, if AppKit's loop still runs then. (The display link, which runs in the default
+/// mode alone, does not tick for the frames of an animation then.)
+fn turn_while_tracking(h: shared mut Host) {
+    var next: f64 = 0
+    if h.stepping {
+        unsafe {
+            next = __objc<i64>(c"loop:turn") as f64
+        }
+    } else {
+        next = step(h)
+        if animating(h.rt) && h.visible {
+            next = soonest(next, FRAME_MS)
+        }
+    }
     unsafe {
-        const next = __objc<i64>(c"loop:turn")
         const app = apple.NSApplication.sharedApplication()
         const d = app.delegate() ?? return
         apple.NSObject.cancelPreviousPerformRequestsWithTarget(d)
@@ -1727,11 +1743,22 @@ fn window_title(rt: Runtime): String {
 }
 
 /// Called by the run loop each time AppKit runs it in its tracking mode, while it tracks a menu
-/// or a live resize: the async loop turns, and then when its next timer or deadline is due
-/// (`turn_while_tracking`). Its tasks would otherwise wait until the tracking ends, unless
-/// another thread woke the loop.
+/// or a live resize: the window's loop turns, and then when its next timer or deadline is due
+/// (`turn_while_tracking`). Its tasks and the view would otherwise wait until the tracking
+/// ends.
 fn tracking_entered(observer: *void, activity: u64, info: *void) {
-    turn_while_tracking()
+    turn_by_delegate()
+}
+
+/// Has the application's delegate, which holds the host, turn the window's loop while AppKit
+/// tracks (`UniAppDelegate.turn`).
+fn turn_by_delegate() {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        if const d = app.delegate() {
+            __objc<void>(c"send:uniTurn:", d.raw(), null)
+        }
+    }
 }
 
 /// Called by the run loop when another thread has something for the async loop: an event of
@@ -1740,7 +1767,7 @@ fn tracking_entered(observer: *void, activity: u64, info: *void) {
 fn wake_window(watch: *void, flags: u64, info: *void) {
     unsafe {
         if watch != null && apple.current_mode() == apple.NS_EVENT_TRACKING_RUN_LOOP_MODE {
-            turn_while_tracking()
+            turn_by_delegate()
             apple.enable_fd_callbacks(watch)
             return
         }
@@ -1938,6 +1965,93 @@ fn sync_menu_bar(h: shared mut Host) {
     build_menu_bar(h)
 }
 
+/// One turn of the window's loop, but for waiting for events: the async loop (the tasks that
+/// are ready, and what other threads finished), the effects' results, the system's settings,
+/// animations and timers, and a frame if one is due. Gives how long it can wait before the next
+/// turn, in milliseconds: -1 to wait for an event alone, 0 when a build may have started tasks,
+/// which the next turn runs. AppKit's loop calls it too while it tracks a menu or a live resize
+/// (`turn_while_tracking`), so that the view goes on changing then.
+fn step(h: shared mut Host): f64 {
+    h.stepping = true
+    const wait = step_once(h)
+    h.stepping = false
+    return wait
+}
+
+fn step_once(h: shared mut Host): f64 {
+    var next: i64 = 0
+    unsafe {
+        next = __objc<i64>(c"loop:turn")
+    }
+    var built = false
+    if h.system_due {
+        h.system_due = false
+        built = read_system(h)
+    }
+    const was_hidden = !h.visible
+    if h.occlusion_due {
+        h.occlusion_due = false
+        if const window = h.window {
+            unsafe {
+                h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
+            }
+        }
+    }
+    if (h.visible && h.key) != h.rt.active {
+        h.rt.set_active(h.visible && h.key)
+        rebuild(h, WHY_SYSTEM)
+        built = true
+    }
+    if h.rt.deliver_finished() {
+        rebuild(h, WHY_EFFECT)
+        built = true
+    }
+    if sync_dialog(h) {
+        built = true
+    }
+    // The clock is the machine's: animations move by the time that passed.
+    const now = time.now_ms()
+    const dt = (now - h.clock) as f64
+    h.clock = now
+    if animating(h.rt) {
+        // After a stall, animations move on 100 ms, so that the rest is seen; after time
+        // hidden, a second, so that they are over.
+        const start = stats_clock(h)
+        h.rt.advance(math.min(dt, if was_hidden { 1000.0 } else { 100.0 }))
+        count_build(h, start)
+        want_frame(h, WHY_ANIMATION)
+    } else {
+        h.rt.now += dt
+        const shown = h.rt.tip.shown
+        const keys = h.rt.pending_keys.len
+        tick_tooltip(mut h.rt)
+        tick_sequence(mut h.rt)
+        if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
+            rebuild(h, WHY_TIMER)
+            built = true
+        }
+    }
+    if h.frame_due {
+        draw_window(h)
+    }
+    report_stats(h)
+    if built {
+        return 0
+    }
+    var wait = next as f64
+    if h.rt.tip.path.len > 0 && !h.rt.tip.shown && !h.rt.tip.hidden {
+        wait = soonest(wait, TOOLTIP_DELAY_MS - (h.rt.now - h.rt.tip.since))
+    }
+    if h.rt.pending_keys.len > 0 {
+        wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
+    }
+    const report = stats_due_ms(h)
+    if report >= 0 {
+        wait = soonest(wait, report)
+    }
+    return wait
+}
+
 /// Runs a window until it is closed: the runtime given its first build, shown at the size
 /// its `Window` asks for. What AppKit autoreleased while the window was made and taken down
 /// (the window, its views and delegates among it) is let go before this returns: the
@@ -2041,85 +2155,21 @@ fn show_window(own rt: Runtime): Result<void> {
         const watch = apple.watch_fd(__objc<i64>(c"loop:fd"), wake_window)
         const tracking = apple.observe_run_loop(apple.NS_EVENT_TRACKING_RUN_LOOP_MODE, tracking_entered)
         const mode = apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE)
-        var last = time.now_ms()
+        h.clock = time.now_ms()
         while !h.closed {
             const pool = apple.push_pool()
-            // The async loop: the tasks that are ready, and what other threads finished.
-            const next = __objc<i64>(c"loop:turn")
+            var wait = step(h)
             if watch != null {
                 apple.enable_fd_callbacks(watch)
             }
-            // A build may start tasks, which the next turn runs rather than the wait.
-            var built = false
-            if h.system_due {
-                h.system_due = false
-                built = read_system(h)
-            }
-            const was_hidden = !h.visible
-            if h.occlusion_due {
-                h.occlusion_due = false
-                h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
-            }
-            if (h.visible && h.key) != h.rt.active {
-                h.rt.set_active(h.visible && h.key)
-                rebuild(h, WHY_SYSTEM)
-                built = true
-            }
-            if h.rt.deliver(false) {
-                rebuild(h, WHY_EFFECT)
-                built = true
-            }
-            if sync_dialog(h) {
-                built = true
-            }
-            // The clock is the machine's: animations move by the time that passed.
-            const now = time.now_ms()
-            const dt = (now - last) as f64
-            last = now
-            if animating(h.rt) {
-                // After a stall, animations move on 100 ms, so that the rest is seen; after
-                // time hidden, a second, so that they are over.
-                const start = stats_clock(h)
-                h.rt.advance(math.min(dt, if was_hidden { 1000.0 } else { 100.0 }))
-                count_build(h, start)
-                want_frame(h, WHY_ANIMATION)
-            } else {
-                h.rt.now += dt
-                const shown = h.rt.tip.shown
-                const keys = h.rt.pending_keys.len
-                tick_tooltip(mut h.rt)
-                tick_sequence(mut h.rt)
-                if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
-                    rebuild(h, WHY_TIMER)
-                    built = true
-                }
-            }
-            if h.frame_due {
-                draw_window(h)
-            }
-            report_stats(h)
             // Waits for an event, until the next frame, timer or deadline.
-            var wait = next as f64
             const moving = animating(h.rt) && h.visible
             if const link = h.link {
                 if link.isPaused() == moving {
                     link.setPaused(!moving)
                 }
             } else if moving {
-                wait = FRAME_MS
-            }
-            if h.rt.tip.path.len > 0 && !h.rt.tip.shown && !h.rt.tip.hidden {
-                wait = soonest(wait, TOOLTIP_DELAY_MS - (h.rt.now - h.rt.tip.since))
-            }
-            if h.rt.pending_keys.len > 0 {
-                wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
-            }
-            const report = stats_due_ms(h)
-            if report >= 0 {
-                wait = soonest(wait, report)
-            }
-            if built {
-                wait = 0
+                wait = soonest(wait, FRAME_MS)
             }
             var until = if wait < 0 { apple.NSDate.distantFuture() } else { apple.NSDate.dateWithTimeIntervalSinceNow(math.max(wait, 0.0) / 1000) }
             while const e = app.nextEventMatchingMask_untilDate_inMode_dequeue(apple.NS_EVENT_MASK_ANY, until, mode.copy(), true) {
