@@ -321,6 +321,30 @@ pub fn unwatch_fd(watch: *void) {
     }
 }
 
+/// Calls `callout` each time the main thread's run loop starts to run in `mode`
+/// (`kCFRunLoopEntry`): AppKit runs it in `NS_EVENT_TRACKING_RUN_LOOP_MODE` for each event it
+/// waits for while it tracks a menu or a live resize. Until `unobserve_run_loop`.
+pub fn observe_run_loop(mode: str, callout: extern fn(*void, u64, *void)): *void {
+    unsafe {
+        // kCFRunLoopEntry, every time.
+        const observer = __objc<*void>(c"rt:CFRunLoopObserverCreate@CoreFoundation", null, 1 as u64, true, 0 as i64, callout, null)
+        if observer == null {
+            return null
+        }
+        const run_loop = __objc<*void>(c"rt:CFRunLoopGetMain@CoreFoundation")
+        __objc<void>(c"rt:CFRunLoopAddObserver@CoreFoundation", run_loop, observer, ns_string(mode).raw())
+        return observer
+    }
+}
+
+/// Stops an observer and releases it.
+pub fn unobserve_run_loop(observer: *void) {
+    unsafe {
+        __objc<void>(c"rt:CFRunLoopObserverInvalidate@CoreFoundation", observer)
+        __objc<void>(c"rt:CFRelease@CoreFoundation", observer)
+    }
+}
+
 // ---- AppKit.
 
 @framework("AppKit")

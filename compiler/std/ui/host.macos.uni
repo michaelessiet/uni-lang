@@ -1697,6 +1697,14 @@ fn window_title(rt: Runtime): String {
     return ""
 }
 
+/// Called by the run loop each time AppKit runs it in its tracking mode, while it tracks a menu
+/// or a live resize: the async loop turns, and then when its next timer or deadline is due
+/// (`turn_while_tracking`). Its tasks would otherwise wait until the tracking ends, unless
+/// another thread woke the loop.
+fn tracking_entered(observer: *void, activity: u64, info: *void) {
+    turn_while_tracking()
+}
+
 /// Called by the run loop when another thread has something for the async loop: an event of
 /// the application's own wakes `nextEventMatchingMask`, and the loop turns. While AppKit runs
 /// its own loop instead, tracking a menu or a live resize, the async loop turns here.
@@ -1992,6 +2000,7 @@ fn run_window(own rt: Runtime): Result<void> {
         }
 
         const watch = apple.watch_fd(__objc<i64>(c"loop:fd"), wake_window)
+        const tracking = apple.observe_run_loop(apple.NS_EVENT_TRACKING_RUN_LOOP_MODE, tracking_entered)
         const mode = apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE)
         var last = time.now_ms()
         while !h.closed {
@@ -2089,6 +2098,9 @@ fn run_window(own rt: Runtime): Result<void> {
         }
         if watch != null {
             apple.unwatch_fd(watch)
+        }
+        if tracking != null {
+            apple.unobserve_run_loop(tracking)
         }
         if const link = h.link {
             link.invalidate()
