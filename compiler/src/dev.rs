@@ -78,6 +78,38 @@ fn short(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
 }
 
+/// With `UNI_DEV_TIMINGS=1`, `uni dev` reports where the time of each reload went, one line
+/// after its usual one: the file watch (from the file's modification time), loading the
+/// sources, checking, generating C, compiling it and loading the library into the program.
+static PHASES: std::sync::Mutex<Vec<(&'static str, f64)>> = std::sync::Mutex::new(Vec::new());
+
+fn timings() -> bool {
+    std::env::var("UNI_DEV_TIMINGS").is_ok_and(|v| v == "1")
+}
+
+fn phase(name: &'static str, since: Instant) {
+    if timings() {
+        PHASES.lock().unwrap().push((name, since.elapsed().as_secs_f64() * 1000.0));
+    }
+}
+
+fn report_phases() {
+    if timings() {
+        let mut p = PHASES.lock().unwrap();
+        let text: Vec<String> = p.iter().map(|(n, ms)| format!("{} {:.1} ms", n, ms)).collect();
+        if !text.is_empty() {
+            note("⏱", &format!("phases: {}", text.join(", ")));
+        }
+        p.clear();
+    }
+}
+
+/// How long ago the newest of these files was written: what the watch took to see it.
+fn watch_lag_ms(paths: &[PathBuf]) -> Option<f64> {
+    let newest = paths.iter().filter_map(|p| std::fs::metadata(p).ok()?.modified().ok()).max()?;
+    Some(SystemTime::now().duration_since(newest).ok()?.as_secs_f64() * 1000.0)
+}
+
 /// One line about what `--watch` or `dev` just did, on standard error.
 pub(crate) fn note(symbol: &str, text: &str) {
     if ui::fancy(ui::Stream::Err) {
@@ -179,8 +211,12 @@ fn dev_options() -> codegen::Options {
 }
 
 fn gen_unit(l: &Loaded) -> Option<Unit> {
+    let t = Instant::now();
     let program = crate::front_end(l, false, false)?;
+    phase("check", t);
+    let t = Instant::now();
     let (c, info) = codegen::generate_dev_parts(&program, &l.src, &dev_options(), None);
+    phase("generate C", t);
     Some(Unit { program, c, info })
 }
 
@@ -408,7 +444,16 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
     let mut first = true;
     loop {
         let started = Instant::now();
+        if timings() {
+            PHASES.lock().unwrap().clear();
+        }
+        if !pending_why.is_empty() && timings() {
+            if let Some(lag) = watch_lag_ms(&pending_why) {
+                PHASES.lock().unwrap().push(("watch", lag));
+            }
+        }
         let l = crate::load(file);
+        phase("load sources", started);
         let files = sources(&l, file);
         let names: Vec<String> = pending_why.iter().map(|p| short(p)).collect();
         let changed_text = if names.is_empty() { "a change".to_string() } else { names.join(", ") };
@@ -433,10 +478,20 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
             let built = unit.filter(|u| match &only {
                 Some(names) if names.is_empty() => true,
                 Some(names) => {
+                    let t = Instant::now();
                     let c = codegen::generate_dev_parts(&u.program, &l.src, &dev_options(), Some(names)).0;
-                    compile_unit(&l, u, &c, false, &lib)
+                    phase("generate C of the changed functions", t);
+                    let t = Instant::now();
+                    let ok = compile_unit(&l, u, &c, false, &lib);
+                    phase("compile", t);
+                    ok
                 }
-                None => compile_unit(&l, u, &u.c, false, &lib),
+                None => {
+                    let t = Instant::now();
+                    let ok = compile_unit(&l, u, &u.c, false, &lib);
+                    phase("compile", t);
+                    ok
+                }
             });
             match built.map(|u| u.info) {
                 None => {
@@ -451,10 +506,13 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
                 Some(new) => {
                     let r = running.as_mut().unwrap();
                     if layout.is_none() && !main_changed {
+                        let t = Instant::now();
                         let _ = writeln!(r.stream, "load {}", lib.display());
                         match r.expect(&["loaded", "failed"], Duration::from_secs(3)) {
                             Some(line) if line.starts_with("loaded") => {
+                                phase("load into the program (at its next safe point)", t);
                                 note("↻", &format!("reloaded {} in {} (state kept)", changed_text, ui::duration(started.elapsed())));
+                                report_phases();
                                 for (name, text, cast) in &new.fns {
                                     if only.as_ref().is_none_or(|o| o.contains(name)) {
                                         loaded.insert(name.clone(), (*text, *cast));

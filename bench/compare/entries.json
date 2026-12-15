@@ -1,5 +1,5 @@
 {
-  "_doc": "One entry per framework, run by run.py. Paths are relative to the entry's dir (itself relative to bench/compare). mode 'window': the app keeps running and prints FIRST_FRAME; 'exit': the app draws its first frame and exits by itself. ship: what would be shipped (summed for size_mb). version_cmd runs in a shell in dir. env: extra environment for the app.",
+  "_doc": "One entry per framework, run by run.py. Paths are relative to the entry's dir (itself relative to bench/compare). Every app is one program with modes (BENCH_MODE, SPEC.md); it prints FIRST_FRAME and BENCH lines. ship: what would be shipped (summed for size_mb). version_cmd runs in a shell in dir. env: extra environment for the app. build: what --build runs; clean, build_release, build_incremental and edit: the build phase (a clean release build, then the edit made and undone, each built). hot: the hot reload phase (cmd starts the app in dev mode, the edit is saved, send is written to its stdin; clip films one more edit).",
   "uni": {
     "dir": "uni",
     "build": "../../../compiler/target/release/uni build --release main.uni -o list",
@@ -11,7 +11,28 @@
       "list"
     ],
     "version_cmd": "printf 'Uni %s' \"$(git rev-parse --short HEAD)\"",
-    "notes": "Uni's ui laid out and drawn by its own renderer on Vulkan (lavapipe), the frame shown in an X11 window with Xlib: Uni has no Linux window host yet. Self-contained binary (fonts bundled); links libX11 and loads the Vulkan loader."
+    "notes": "Uni's ui laid out and drawn by its own renderer on Vulkan (lavapipe), the frame shown in an X11 window with Xlib: Uni has no Linux window host yet. Self-contained binary (fonts bundled); links libX11 and loads the Vulkan loader.",
+    "clean": "rm -f list",
+    "build_release": "UNI_NO_CACHE=1 ../../../compiler/target/release/uni build --release main.uni -o list",
+    "build_incremental": "UNI_NO_CACHE=1 ../../../compiler/target/release/uni build --release main.uni -o list",
+    "edit": {
+      "file": "main.uni",
+      "from": "\"Item number {i} of",
+      "to": "\"Item no. {i} of"
+    },
+    "hot": {
+      "cmd": "exec ../../../compiler/target/release/uni dev main.uni",
+      "env": {
+        "BENCH_DEV": "1",
+        "UNI_DEV_TIMINGS": "1"
+      },
+      "file": "main.uni",
+      "from": "\"Item number {i} of",
+      "to": "\"Item no. {i} of",
+      "settle": 3,
+      "how": "uni dev: the changed functions compiled into a library and loaded at the app's next frame (dev.checkpoint)",
+      "clip": true
+    }
   },
   "electron": {
     "dir": "electron",
@@ -25,7 +46,25 @@
       "out/List-linux-x64"
     ],
     "version_cmd": "printf 'Electron %s (Chromium %s)' \"$(cat out/List-linux-x64/version)\" \"$(ELECTRON_RUN_AS_NODE=1 out/List-linux-x64/List -p process.versions.chrome)\"",
-    "notes": "Packaged with @electron/packager (asar). --no-sandbox because the container runs as root."
+    "notes": "Packaged with @electron/packager (asar). --no-sandbox because the container runs as root.",
+    "clean": "rm -rf out app/web",
+    "build_release": "npm run build",
+    "edit": {
+      "file": "../web/src/app.js",
+      "from": "'Item number '",
+      "to": "'Item no. '"
+    },
+    "hot": {
+      "cmd": "exec node_modules/.bin/electron app --no-sandbox",
+      "env": {
+        "BENCH_DEV": "1"
+      },
+      "file": "../web/src/app.js",
+      "from": "'Item number '",
+      "to": "'Item no. '",
+      "settle": 2,
+      "how": "full reload: no bundler or dev server in this scaffold (plain HTML/JS); in dev mode main.js watches web/src and reloads the page"
+    }
   },
   "tauri": {
     "dir": "tauri",
@@ -38,7 +77,15 @@
       "src-tauri/target/release/list"
     ],
     "version_cmd": "printf 'Tauri %s (WebKitGTK %s)' \"$(awk '/^name = \"tauri\"$/{getline; print $3}' src-tauri/Cargo.lock | tr -d '\"')\" \"$(pkg-config --modversion webkit2gtk-4.1)\"",
-    "notes": "Release binary only (tauri build --no-bundle); uses the system WebKitGTK 4.1."
+    "notes": "Release binary only (tauri build --no-bundle); uses the system WebKitGTK 4.1.",
+    "clean": "cd src-tauri && cargo clean",
+    "build_release": "npm run build",
+    "edit": {
+      "file": "../web/src/app.js",
+      "from": "'Item number '",
+      "to": "'Item no. '"
+    },
+    "hot_note": "n/a: the release app embeds its web files; `tauri dev` would need a dev server (none in this plain-HTML scaffold) and a debug build"
   },
   "flutter": {
     "dir": "flutter",
@@ -51,7 +98,23 @@
       "build/linux/x64/release/bundle"
     ],
     "version_cmd": "printf 'Flutter %s' \"$(../.sdk/flutter/bin/flutter --version --machine 2>/dev/null | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d[\"frameworkVersion\"], \"(Dart\", d[\"dartSdkVersion\"] + \")\")')\"",
-    "notes": "flutter build linux --release; the bundle uses the system GTK 3."
+    "notes": "flutter build linux --release; the bundle uses the system GTK 3.",
+    "clean": "../.sdk/flutter/bin/flutter clean >/dev/null",
+    "build_release": "../.sdk/flutter/bin/flutter build linux --release",
+    "edit": {
+      "file": "lib/main.dart",
+      "from": "'Item number $i of $n'",
+      "to": "'Item no. $i of $n'"
+    },
+    "hot": {
+      "cmd": "exec ../.sdk/flutter/bin/flutter run -d linux --debug",
+      "send": "r",
+      "file": "lib/main.dart",
+      "from": "'Item number $i of $n'",
+      "to": "'Item no. $i of $n'",
+      "settle": 5,
+      "how": "flutter run (debug, JIT) and its hot reload: 'r' sent on stdin right after the save"
+    }
   },
   "gtk": {
     "dir": "gtk",
@@ -64,6 +127,14 @@
       "list"
     ],
     "version_cmd": "printf 'GTK %s (C, -O2)' \"$(pkg-config --modversion gtk4)\"",
-    "notes": "C with GTK 4, -O2, stripped; the binary relies on the system GTK 4."
+    "notes": "C with GTK 4, -O2, stripped; the binary relies on the system GTK 4.",
+    "clean": "rm -f list",
+    "build_release": "make",
+    "edit": {
+      "file": "list.c",
+      "from": "\"Item number %u of %u\"",
+      "to": "\"Item no. %u of %u\""
+    },
+    "hot_note": "n/a: C and GTK have no hot reload"
   }
 }

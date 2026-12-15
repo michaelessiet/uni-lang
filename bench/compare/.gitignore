@@ -11,6 +11,12 @@ flutter/.flutter-plugins-dependencies
 gtk/list
 uni/list
 pixelwait
+framewatch
+web/src/dist/
+electron/app/web/
+out/doc.c
+out/clips/
+out/*.log
 # Apple builds (apple/README.md)
 apple/pixelwatch
 apple/native/.build/

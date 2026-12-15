@@ -1,0 +1,11 @@
+{
+  "name": "bench-compare-web",
+  "private": true,
+  "scripts": {
+    "build": "esbuild cm-entry.js --bundle --minify --format=iife --global-name=CM --outfile=src/dist/cm.js"
+  },
+  "devDependencies": {
+    "codemirror": "6.0.2",
+    "esbuild": "0.25.12"
+  }
+}

@@ -13,6 +13,8 @@ sudo=""; [ "$(id -u)" = 0 ] || sudo="sudo"
 
 pkgs=(
   xvfb x11-utils libx11-dev imagemagick mesa-utils libgl1-mesa-dri
+  libxext-dev libxdamage-dev libxfixes-dev libxtst-dev ffmpeg   # framewatch, clips
+  mesa-vulkan-drivers libvulkan1                 # uni (lavapipe)
   build-essential clang cmake ninja-build pkg-config curl xz-utils unzip git file
   libgtk-4-dev                                   # gtk
   libgtk-3-dev liblzma-dev libstdc++-12-dev      # flutter
@@ -45,6 +47,7 @@ git config --global --add safe.directory "$SDK_DIR/flutter" 2>/dev/null || true
 "$SDK_DIR/flutter/bin/flutter" config --no-analytics --enable-linux-desktop >/dev/null
 "$SDK_DIR/flutter/bin/flutter" precache --linux
 
+(cd "$here/web" && npm ci --no-audit --no-fund && npm run build)   # CodeMirror for the doc mode
 (cd "$here/electron" && npm ci --no-audit --no-fund)
 (cd "$here/tauri" && npm ci --no-audit --no-fund)
 echo "setup done"

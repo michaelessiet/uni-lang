@@ -1,59 +1,315 @@
-// The benchmark's list in Uni: 10,000 rows of a title and a subtitle under a header.
+// The benchmark app in Uni, one mode at a time (SPEC.md, BENCH_MODE):
+//   list   a ListView of 10,000 rows; i inserts 1,000 rows at the top, t restyles every row;
+//          with BENCH_OPEN=1 it starts empty and o opens the list
+//   chat   a WhatsApp-style chat of 10,000 messages, a ListView of rows of their own heights
+//          anchored at its bottom; s scrolls from the bottom to the top at 24,000 px/s, c
+//          appends a message every 16 ms for 5 s
+//   balls  BENCH_BALLS circles bouncing, painted on one Canvas as round rectangles
+//   grid   o opens 1,000 cells (a ListView of rows of 8); t changes every cell's colour, i adds
+//          100 cells at the start
+//   doc    o opens BENCH_DOC in an Editor
 //
-// Uni has no window host on Linux yet (its windows are AppKit's, on macOS), so this program
-// lays out and draws the list exactly as a window would, with `ui`'s renderer on Vulkan
-// (lavapipe here, as the other apps draw with llvmpipe), and shows the frame in an X11 window
-// with Xlib. It prints FIRST_FRAME once the frame is on the window, then keeps the window up,
-// drawing it again when it is exposed, until it is killed.
+// Uni has no window host on Linux yet (its windows are AppKit's, on macOS), so this program is
+// its own small one: `ui.testing` runs the component, `ui`'s renderer draws each frame on
+// Vulkan (lavapipe here, as the other apps draw with llvmpipe), and the frame, read back from
+// the GPU, is put on an X11 window with MIT-SHM. The loop below is what a host does: it waits
+// for X events, gives the wheel and keys to the app, and draws a frame when something changed,
+// at most one every 1/60 s. The read-back and the copy are costs a real host would not have.
+//
+// Prints FIRST_FRAME and `BENCH first_frame_ms=` once the first frame is on the window, and
+// `BENCH <name>_ms=` from a key to the frame that shows its change.
+@experimental import dev
+@experimental import font
 @experimental import ui
+@experimental import ui.editor
+@experimental import ui.gpu
 @experimental import ui.testing
+import fs
 import io
+import math
+import os
 import c "xshim.h" link "X11"
+import c "xext.h" link "Xext"
 
 const W: i64 = 400
 const H: i64 = 700
+const FRAME_MS: f64 = 16.666666666666668
+/// What a click of the wheel scrolls, in pixels.
+const WHEEL_STEP: f64 = 60
 
-struct List10k implements ui.Component {
-    fn row(self, i: i64): ui.View<List10k> {
-        return Column(gap: 2, padding_x: 16, padding_y: 8, height: 52) {
-            Text("Row {i}", weight: Bold)
-            Text("Item number {i} of 10000", style: Caption, color: Muted)
+const WORDS: [str; 46] = ["lorem", "ipsum", "dolor", "sit", "amet", "consectetur", "adipiscing", "elit", "sed", "do", "eiusmod", "tempor", "incididunt", "ut", "labore", "et", "dolore", "magna", "aliqua", "enim", "ad", "minim", "veniam", "quis", "nostrud", "exercitation", "ullamco", "laboris", "nisi", "aliquip", "ex", "ea", "commodo", "consequat", "duis", "aute", "irure", "in", "reprehenderit", "voluptate", "velit", "esse", "cillum", "fugiat", "nulla", "pariatur"]
+
+const PALETTE: [str; 8] = ["#e53935", "#8e24aa", "#3949ab", "#039be5", "#00897b", "#7cb342", "#fdd835", "#fb8c00"]
+
+fn two(n: i64): String {
+    return if n < 10 { "0{n}" } else { "{n}" }
+}
+
+fn thousands(n: i64): String {
+    const rest = n % 1000
+    const pad = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    return "{n / 1000},{pad}{rest}"
+}
+
+/// The chat's message `i`: the same generator in every app (SPEC.md).
+struct Message {
+    text: String
+    time: String
+    sent: bool
+}
+
+fn message(i: i64): Message {
+    const h = (i * 2654435761) % 4294967296
+    var n = 1 + h % 12
+    if h % 5 == 0 {
+        n += 12 + (h / 256) % 20
+    }
+    const start = (h / 16) % WORDS.len
+    var text: String = ""
+    for k in 0..n {
+        text = if k > 0 { "{text} {WORDS[(start + k) % WORDS.len]}" } else { WORDS[(start + k) % WORDS.len].copy() }
+    }
+    text = "{text[0..1].to_upper()}{text[1..text.len]}"
+    return Message { text: text.copy(), time: "{two((9 + i / 60) % 24)}:{two(i % 60)}", sent: (h / 4096) % 2 == 0 }
+}
+
+struct Bench implements ui.Component {
+    mode: String = "list"
+    // list
+    open: bool = true
+    items: List<String> = []
+    alt: bool = false
+    // chat
+    count: i64 = 10000
+    // balls
+    balls: shared mut Balls = shared mut Balls {}
+    // grid
+    ids: List<i64> = []
+    shift: i64 = 0
+    made: i64 = 1000
+    // doc
+    buf: shared mut editor.Buffer = shared mut editor.buffer("")
+    doc_bytes: i64 = -1
+
+    fn header(self, text: str): ui.View<Bench> {
+        return Column(gap: 0, background: Hex("#eeeeee")) {
+            Text(text, size: 16, weight: Bold, color: Hex("#000000"), padding_x: 16, padding_y: 12)
+            Divider(color: Hex("#cccccc"))
         }
     }
 
-    fn view(self): ui.View<List10k> {
+    fn row(self, i: i64): ui.View<Bench> {
+        return Column(gap: 0, height: 53) {
+            Column(gap: 2, padding_x: 16, padding_y: 8, grow: 1) {
+                Text(self.items[i], weight: Bold, color: if self.alt { Hex("#1a56db") } else { Hex("#000000") })
+                Text("Item number {i} of {self.items.len}", style: Caption, color: if self.alt { Hex("#b45309") } else { Hex("#777777") })
+            }
+            Divider(color: Hex("#dddddd"))
+        }
+    }
+
+    fn list(self): ui.View<Bench> {
+        if !self.open {
+            return Column(gap: 0, grow: 1) {
+                self.header("List")
+            }
+        }
+        return Column(gap: 0, grow: 1, background: if self.alt { Hex("#fff8e1") } else { Hex("#ffffff") }) {
+            self.header("{thousands(self.items.len)} rows")
+            ListView(count: self.items.len, row_height: 53, grow: 1, row: Bench.row)
+        }
+    }
+
+    fn bubble(self, i: i64): ui.View<Bench> {
+        const m = message(i)
+        return Row(padding_x: 10, padding_y: 2) {
+            if m.sent {
+                Spacer()
+            }
+            Column(gap: 2, padding_x: 8, padding_y: 5, max_width: 280, radius: 8, background: if m.sent { Hex("#dcf8c6") } else { Hex("#ffffff") }) {
+                Text(m.text, size: 15, color: Hex("#111111"))
+                Row(gap: 4) {
+                    Spacer()
+                    Text(m.time, size: 11, color: Hex("#667781"))
+                    if m.sent {
+                        Text("✓✓", size: 11, color: Hex("#34b7f1"))
+                    }
+                }
+            }
+            if !m.sent {
+                Spacer()
+            }
+        }
+    }
+
+    fn chat(self): ui.View<Bench> {
+        return Column(gap: 0, grow: 1) {
+            Row(gap: 10, align: Center, padding_x: 12, height: 56, background: Hex("#075e54")) {
+                Text("AL", size: 14, weight: Bold, color: Hex("#075e54"), align: Center, width: 36, padding_y: 9, radius: 18, background: Hex("#c9d6df"))
+                Column(gap: 0) {
+                    Text("Alice Lee", size: 16, weight: Bold, color: Hex("#ffffff"))
+                    Text("online", size: 12, color: Hex("#d0e0dd"))
+                }
+            }
+            Column(gap: 0, grow: 1, background: Hex("#ece5dd")) {
+                ListView(count: self.count, row: Bench.bubble, estimated_height: 60, anchor: Bottom, grow: 1)
+            }
+            Row(gap: 8, align: Center, padding_x: 8, height: 56, background: Hex("#f0f0f0")) {
+                Text("Message", size: 15, color: Hex("#8696a0"), padding_x: 14, padding_y: 10, radius: 20, background: Hex("#ffffff"), grow: 1)
+                Column(width: 44, height: 44, radius: 22, background: Hex("#128c7e")) {}
+            }
+        }
+    }
+
+    fn balls(self): ui.View<Bench> {
+        const b = self.balls
+        return Canvas("Balls", grow: 1, background: Hex("#ffffff"), paint: (mut p) => {
+            for k in 0..b.x.len {
+                const r = b.r[k]
+                p.rect(b.x[k] - r, b.y[k] - r, 2 * r, 2 * r, b.c[k], radius: r)
+            }
+        })
+    }
+
+    fn cells(self, row: i64): ui.View<Bench> {
+        var cells: List<ui.View<Bench>> = []
+        for k in row * 8..row * 8 + 8 {
+            if k < self.ids.len {
+                const id = self.ids[k]
+                cells.push(Column(gap: 3, align: Center, justify: Center, width: 50, height: 56) {
+                    Column(width: 28, height: 28, radius: 4, background: Hex(PALETTE[(id + self.shift) % 8])) {}
+                    Text(if id < 1000 { "{id}" } else { "N{id - 1000}" }, size: 11, color: Hex("#333333"))
+                })
+            }
+        }
+        return Row(gap: 0, height: 56, children: cells)
+    }
+
+    fn grid(self): ui.View<Bench> {
+        if self.ids.len == 0 {
+            return Column(gap: 0, grow: 1) {
+                self.header("Grid")
+            }
+        }
+        return Column(gap: 0, grow: 1) {
+            self.header("Grid: {self.ids.len} cells")
+            ListView(count: (self.ids.len + 7) / 8, row_height: 56, grow: 1, row: Bench.cells)
+        }
+    }
+
+    fn doc(self): ui.View<Bench> {
+        if self.doc_bytes < 0 {
+            return Column(gap: 0, grow: 1) {
+                self.header("Document")
+            }
+        }
+        const mb = (self.doc_bytes / 100000) as f64 / 10
+        return Column(gap: 0, grow: 1) {
+            self.header("Document: {mb} MB")
+            Editor(self.buf, label: "doc", grow: 1)
+        }
+    }
+
+    fn view(self): ui.View<Bench> {
+        const body = if self.mode == "chat" {
+            self.chat()
+        } else if self.mode == "balls" {
+            self.balls()
+        } else if self.mode == "grid" {
+            self.grid()
+        } else if self.mode == "doc" {
+            self.doc()
+        } else {
+            self.list()
+        }
         return Window("List", width: W as f64, height: H as f64) {
-            Column(gap: 0, grow: 1) {
-                Text("10,000 rows", style: Heading, padding: 16)
-                Divider()
-                ListView(count: 10000, row_height: 53, grow: 1, row: List10k.row)
+            body
+        }
+    }
+}
+
+/// The balls: positions, velocities, radii and colours.
+struct Balls {
+    x: List<f64> = []
+    y: List<f64> = []
+    vx: List<f64> = []
+    vy: List<f64> = []
+    r: List<f64> = []
+    c: List<ui.Color> = []
+
+    /// Moves every ball on by `dt` seconds, off the walls.
+    fn step(mut self, dt: f64) {
+        const w = W as f64
+        const h = H as f64
+        for k in 0..self.x.len {
+            const r = self.r[k]
+            self.x[k] += self.vx[k] * dt
+            self.y[k] += self.vy[k] * dt
+            if self.x[k] < r {
+                self.x[k] = r
+                self.vx[k] = math.abs(self.vx[k])
+            }
+            if self.x[k] > w - r {
+                self.x[k] = w - r
+                self.vx[k] = -math.abs(self.vx[k])
+            }
+            if self.y[k] < r {
+                self.y[k] = r
+                self.vy[k] = math.abs(self.vy[k])
+            }
+            if self.y[k] > h - r {
+                self.y[k] = h - r
+                self.vy[k] = -math.abs(self.vy[k])
             }
         }
     }
 }
 
-/// The rendered frame as the X server's 24-bit TrueColor pixels: BGRX, a row after another.
-fn bgrx(pixels: [u8]): *u8 {
-    const n = W * H
-    var out: *u8 = null
-    unsafe {
-        out = alloc<u8>(n * 4)
-        for i in 0..n {
-            out[i * 4] = pixels[i * 4 + 2]
-            out[i * 4 + 1] = pixels[i * 4 + 1]
-            out[i * 4 + 2] = pixels[i * 4]
-            out[i * 4 + 3] = 255
+/// `n` balls, the same in every app (SPEC.md): a linear congruential generator from 12345.
+fn make_balls(n: i64): Balls {
+    var b = Balls {}
+    var s = 12345
+    for k in 0..n {
+        var u: List<f64> = []
+        for j in 0..10 {
+            s = (s * 1103515245 + 12345) % 2147483648
+            u.push(s as f64 / 2147483648.0)
         }
+        b.x.push(u[0] * W as f64)
+        b.y.push(u[1] * H as f64)
+        b.r.push(4 + u[2] * 8)
+        b.vx.push(if u[4] < 0.5 { -(50 + u[3] * 200) } else { 50 + u[3] * 200 })
+        b.vy.push(if u[6] < 0.5 { -(50 + u[5] * 200) } else { 50 + u[5] * 200 })
+        b.c.push(Rgb((30 + math.floor(u[7] * 200)) / 255, (30 + math.floor(u[8] * 200)) / 255, (30 + math.floor(u[9] * 200)) / 255, 1))
     }
-    return out
+    return b
+}
+
+fn say(line: str) {
+    print(line)
+    io.flush()
 }
 
 @blocking
 fn main() {
-    var app = ui.testing.start(List10k {}, width: W as f64, height: H as f64)
-    const frame = app.render().ok() ?? panic("ui: no GPU to draw with")
-    const img = frame.to_image()
-    const data = bgrx(img.pixels)
+    var root = Bench { mode: os.env("BENCH_MODE") ?? "list".copy() }
+    if root.mode == "list" {
+        root.open = (os.env("BENCH_OPEN") ?? "".copy()) != "1"
+        for i in 0..10000 {
+            root.items.push("Row {i}")
+        }
+    } else if root.mode == "balls" {
+        root.balls = shared mut make_balls(i64.parse(os.env("BENCH_BALLS") ?? "1000".copy()) ?? 1000)
+    }
+    // The chat's read ticks (✓) are not in the fonts `ui` comes with: the system's DejaVu Sans
+    // has them, as fontconfig would find on a Linux desktop.
+    var fonts: List<font.Font> = []
+    if root.mode == "chat" {
+        if const f = font.map("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf").ok() {
+            fonts.push(f)
+        }
+    }
+    var app = ui.testing.start(root, width: W as f64, height: H as f64, fonts: fonts)
     unsafe {
         const d = c.XOpenDisplay(null)
         if d == null {
@@ -63,23 +319,213 @@ fn main() {
         const win = c.XCreateSimpleWindow(d, c.XRootWindow(d, screen), 0, 0, W as u32, H as u32, 0, 0, 16777215)
         const title = "List".to_c()
         _ = c.XStoreName(d, win, title.ptr)
-        _ = c.XSelectInput(d, win, c.ExposureMask | c.StructureNotifyMask)
+        _ = c.XSelectInput(d, win, c.ExposureMask | c.StructureNotifyMask | c.KeyPressMask | c.ButtonPressMask)
         _ = c.XMapWindow(d, win)
-        const ximage = c.XCreateImage(d, c.XDefaultVisual(d, screen), 24, c.ZPixmap, 0, data, W as u32, H as u32, 32, 0)
-        // An event is a C union of at most 24 longs; its first int is its type.
+        const ximage = c.bench_shm_image(d, W as u32, H as u32)
+        // An event is a C union of at most 24 longs.
         const event = alloc<u8>(256)
+        var mapped = false
         var shown = false
+        var dirty = true
+        var last_frame = 0.0
+        var wheel = 0.0
+        // What a key started, reported at the frame that shows it.
+        var pending = ""
+        var pending_t0 = 0.0
+        // Programmatic motion: the chat's scroll and replay, the balls.
+        var scrolling = false
+        var scroll_from = 0.0
+        var replay_until = 0.0
+        var replay_t0 = 0.0
+        var replayed = 0
+        var last_tick = c.bench_now_ms()
+        const profile = (os.env("BENCH_PROFILE") ?? "".copy()) == "1"
+        // Under `uni dev` (BENCH_DEV=1): a safe point for new code every frame, and the view
+        // built again to see whether the new code shows something else. A host built into `ui`
+        // would know that code was swapped; this one compares the scenes.
+        const live = (os.env("BENCH_DEV") ?? "".copy()) == "1"
+        var last_scene: String = ""
+        var hot: String = ""
+        var hot_t = 0.0
         while true {
-            _ = c.XNextEvent(d, event as *c.XEvent)
-            const kind = (event as *i32).*
-            if kind == c.Expose || (kind == c.MapNotify && !shown) {
-                _ = c.uni_put_image(d, win, ximage, W as u32, H as u32)
-                _ = c.XSync(d, 0)
-                if !shown {
-                    shown = true
-                    print("FIRST_FRAME")
-                    io.flush()
+            // Wait for input, or for the next frame when something moves.
+            const moving = scrolling || replay_until > 0 || app.root.balls.x.len > 0 || app.is_animating()
+            var timeout = -1
+            if live {
+                timeout = 16
+            }
+            if mapped && (dirty || moving) {
+                timeout = math.max(0.0, last_frame + FRAME_MS - c.bench_now_ms()) as i64
+            }
+            if c.bench_wait(d, timeout as i32) != 0 {
+                while c.XPending(d) > 0 {
+                    _ = c.XNextEvent(d, event as *c.XEvent)
+                    const kind = c.bench_event_type(event as *c.XEvent)
+                    if kind == c.MapNotify {
+                        mapped = true
+                        dirty = true
+                    } else if kind == c.Expose {
+                        dirty = true
+                    } else if kind == c.ButtonPress {
+                        const b = c.bench_event_button(event as *c.XEvent)
+                        if b == 4 {
+                            wheel -= WHEEL_STEP
+                        } else if b == 5 {
+                            wheel += WHEEL_STEP
+                        }
+                    } else if kind == c.KeyPress {
+                        const t0 = c.bench_now_ms()
+                        const key = c.bench_event_key(event as *c.XEvent)
+                        const m = app.root.mode.copy()
+                        if key == 111 && m == "list" && !app.root.open {
+                            app.root.open = true
+                            pending = "list_open_ms"
+                        } else if key == 105 && m == "list" {
+                            var fresh: List<String> = []
+                            for k in 0..1000 {
+                                fresh.push("New row {k}")
+                            }
+                            for s in app.root.items {
+                                fresh.push(s.copy())
+                            }
+                            app.root.items = fresh
+                            pending = "insert_ms"
+                        } else if key == 116 && m == "list" {
+                            app.root.alt = !app.root.alt
+                            pending = "restyle_ms"
+                        } else if key == 115 && m == "chat" {
+                            scrolling = true
+                        } else if key == 99 && m == "chat" {
+                            replay_t0 = t0
+                            replay_until = t0 + 5000
+                            replayed = 0
+                        } else if key == 111 && m == "grid" && app.root.ids.len == 0 {
+                            for k in 0..1000 {
+                                app.root.ids.push(k)
+                            }
+                            pending = "grid_open_ms"
+                        } else if key == 116 && m == "grid" {
+                            app.root.shift += 1
+                            pending = "grid_restyle_ms"
+                        } else if key == 105 && m == "grid" {
+                            var fresh: List<i64> = []
+                            for k in 0..100 {
+                                fresh.push(app.root.made + k)
+                            }
+                            app.root.made += 100
+                            for id in app.root.ids {
+                                fresh.push(id)
+                            }
+                            app.root.ids = fresh
+                            pending = "grid_insert_ms"
+                        } else if key == 111 && m == "doc" && app.root.doc_bytes < 0 {
+                            const text = fs.read_text(os.env("BENCH_DOC") ?? "".copy()) ?? "".copy()
+                            app.root.buf.reset(text)
+                            app.root.doc_bytes = text.len
+                            pending = "doc_open_ms"
+                        }
+                        if pending.len > 0 {
+                            pending_t0 = t0
+                            app.refresh()
+                            dirty = true
+                        }
+                    }
                 }
+            }
+            if live && mapped {
+                const t0 = c.bench_now_ms()
+                dev.checkpoint()
+                const t1 = c.bench_now_ms()
+                app.refresh()
+                const scene = app.scene()
+                if scene != last_scene {
+                    if last_scene.len > 0 {
+                        // New code shows something else: report its frame once it is presented.
+                        hot = "hot_swap_ms={t1 - t0:.1} hot_build_ms={c.bench_now_ms() - t1:.1}"
+                        hot_t = c.bench_now_ms()
+                    }
+                    last_scene = scene
+                    dirty = true
+                }
+            }
+            const now = c.bench_now_ms()
+            if !mapped || now < last_frame + FRAME_MS - 0.5 {
+                continue
+            }
+            // A frame: the input and motion since the last one, then draw if anything changed.
+            const dt = math.min(0.05, (now - last_tick) / 1000)
+            last_tick = now
+            const t_step = c.bench_now_ms()
+            if wheel != 0 {
+                app.scroll_at(W as f64 / 2, H as f64 / 2, wheel)
+                wheel = 0
+                dirty = true
+            }
+            if scrolling {
+                // Up at 24,000 px/s; the list's top is reached when it no longer moves.
+                app.scroll_at(W as f64 / 2, H as f64 / 2, -24000 * dt)
+                dirty = true
+            }
+            if replay_until > 0 {
+                const due = ((math.min(now, replay_until) - replay_t0) / 16) as i64
+                if due > replayed {
+                    app.root.count += due - replayed
+                    replayed = due
+                    app.refresh()
+                    dirty = true
+                }
+                if now >= replay_until {
+                    replay_until = 0
+                }
+            }
+            if app.root.balls.x.len > 0 {
+                app.root.balls.step(dt)
+                app.refresh()
+                dirty = true
+            }
+            if app.is_animating() {
+                app.advance(FRAME_MS as i64)
+                dirty = true
+            }
+            if !dirty {
+                continue
+            }
+            var t_paint = 0.0
+            var t_batch = 0.0
+            if profile {
+                // Painting and batching once more, on their own, to see their share of render.
+                const t = c.bench_now_ms()
+                const scene = app.paint()
+                t_paint = c.bench_now_ms() - t
+                var f = gpu.Frame.new(W, H)
+                ui.draw(scene, mut f)
+                t_batch = c.bench_now_ms() - t - t_paint
+            }
+            const t_render = c.bench_now_ms()
+            const frame = app.render().ok() ?? panic("ui: no GPU to draw with")
+            const t_present = c.bench_now_ms()
+            _ = c.bench_present(d, win, ximage, &frame.pixels[0], W as u32, H as u32)
+            if profile {
+                // Where a frame's time goes: input, motion and building (handlers, the view
+                // built again, layout); render (paint the scene, batch, draw on the GPU, read
+                // back); present (to BGRX, MIT-SHM put, wait for the server).
+                const s = app.render_stats()
+                say("PROFILE at={t_step:.2} build_ms={t_render - t_step - t_paint - t_batch:.2} render_ms={t_present - t_render:.2} (paint {t_paint:.2}, batch {t_batch:.2}, GPU and read-back {t_present - t_render - t_paint - t_batch:.2}) present_ms={c.bench_now_ms() - t_present:.2} draws={s.draws} primitives={s.primitives}")
+            }
+            last_frame = now
+            dirty = false
+            if !shown {
+                shown = true
+                say("FIRST_FRAME\nBENCH first_frame_ms={c.bench_since_start_ms():.1}")
+            }
+            if hot.len > 0 {
+                say("BENCH hot_frame_ns={c.bench_realtime_ns()}")
+                say("BENCH {hot} hot_render_present_ms={c.bench_now_ms() - hot_t:.1}")
+                hot = ""
+            }
+            if pending.len > 0 {
+                say("BENCH {pending}={c.bench_now_ms() - pending_t0:.1}")
+                pending = ""
             }
         }
     }
