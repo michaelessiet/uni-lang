@@ -1,0 +1,4 @@
+rows built: 2, last shown: true, past the window: false
+quick: true
+ok      a growing list's first frame builds the rows in view
+1 passed, 0 failed

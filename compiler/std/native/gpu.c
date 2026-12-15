@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "gpu_shaders.h"
 #if defined(__APPLE__)
@@ -740,10 +741,31 @@ void uni_gpu_close(G *g);
 
 /* Opens the first device that draws, a software one first when `software` (as tests want,
  * for the same pixels everywhere). Returns null with the reason in `error`. */
+int64_t uni_gpu_clock_us(void);
+
+/* With `UNI_UI_TRACE=1`, a line on standard error for a step of opening a device, as
+ * compiler/std/ui.uni writes for the steps of a frame. Gives the time it ended. */
+static int64_t trace_open(const char *what, int64_t since) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("UNI_UI_TRACE");
+        on = e && strcmp(e, "1") == 0;
+    }
+    int64_t now = uni_gpu_clock_us();
+    if (on && since > 0) fprintf(stderr, "ui-trace %s %lldus at=%lld\n", what, (long long)(now - since), (long long)now);
+    return now;
+}
+
 G *uni_gpu_open(int32_t software, char *error, int64_t error_len) {
     G *g = calloc(1, sizeof *g);
-    if (make_instance(g) || pick_device(g, software) || make_device(g) || make_pass(g, VK_ATTACHMENT_LOAD_OP_CLEAR, &g->pass_clear) || make_pass(g, VK_ATTACHMENT_LOAD_OP_LOAD, &g->pass_load) || make_pipelines(g) ||
-        tex_make(g, &g->dummy, 1, 1, COLOR, 0)) {
+    int64_t t = trace_open("", 0);
+    int failed = make_instance(g);
+    t = trace_open("vk_instance", t);
+    failed = failed || pick_device(g, software) || make_device(g);
+    t = trace_open("vk_device", t);
+    failed = failed || make_pass(g, VK_ATTACHMENT_LOAD_OP_CLEAR, &g->pass_clear) || make_pass(g, VK_ATTACHMENT_LOAD_OP_LOAD, &g->pass_load) || make_pipelines(g);
+    t = trace_open("vk_pipelines", t);
+    if (failed || tex_make(g, &g->dummy, 1, 1, COLOR, 0)) {
         snprintf(error, (size_t)error_len, "%s", g->error);
         uni_gpu_close(g);
         return NULL;
@@ -1152,3 +1174,11 @@ const char *uni_gpu_msl(int32_t which) {
 void *uni_gpu_metallib(void) { return NULL; }
 void uni_gpu_metallib_free(void *data) { (void)data; }
 #endif
+
+/* Microseconds on the system's clock, since 1970: the timestamps `UNI_UI_TRACE=1` writes
+ * (compiler/std/ui.uni), which a harness compares with when it started the process. */
+int64_t uni_gpu_clock_us(void) {
+    struct timespec ts;
+    if (timespec_get(&ts, TIME_UTC) != TIME_UTC) return 0;
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}

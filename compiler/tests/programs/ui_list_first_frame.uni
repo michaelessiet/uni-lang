@@ -1,0 +1,29 @@
+// uni: test
+// A list that grows builds only the rows that can show, from its very first frame: before it
+// is laid out it takes the window's height, not the height of all its rows. A million rows
+// start as fast as ten would.
+@experimental import ui
+@experimental import ui.testing
+import time
+
+struct Long implements ui.Component {
+    fn row(self, i: i64): ui.View<Long> {
+        return Text("Row {i}")
+    }
+
+    fn view(self): ui.View<Long> {
+        return Window("Long", width: 300, height: 200) {
+            Column(gap: 0, grow: 1) {
+                Text("A million rows")
+                ListView(count: 1000000, row_height: 20, grow: 1, row: Long.row)
+            }
+        }
+    }
+}
+
+test "a growing list's first frame builds the rows in view" {
+    const started = time.now_ms()
+    var app = ui.testing.start(Long {})
+    print("rows built: {app.count(text: "Row 0") + app.count(text: "Row 8")}, last shown: {app.exists(text: "Row 8")}, past the window: {app.exists(text: "Row 20")}")
+    print("quick: {time.now_ms() - started < 5000}")
+}
