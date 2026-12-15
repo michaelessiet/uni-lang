@@ -1,0 +1,112 @@
+// uni: test
+// The clipboard in its forms (docs/std/ui.md, "The clipboard"): `CopyToClipboard` puts text,
+// HTML, a link, a picture or files on it as it appears, `PasteFromClipboard` reads them, a
+// field's Paste takes the text (or the link), and windows given copies of a memory clipboard
+// share it.
+@experimental import ui
+@experimental import ui.testing
+@experimental import image
+
+struct Board implements ui.Component {
+    copying: i64 = 0
+    pasting: i64 = 0
+    got: String = ""
+    field: String = ""
+
+    fn view(self): ui.View<Board> {
+        return Window("Board", width: 300, height: 200) {
+            Column(gap: 8, padding: 12) {
+                Button("Copy", on_click: (mut me) => me.copying += 1)
+                Button("Paste", on_click: (mut me) => me.pasting += 1)
+                Text(self.got, key: 10)
+                TextField(self.field, on_change: (mut me, own s: String) => me.field = s, label: "Field")
+                if self.copying == 1 {
+                    CopyToClipboard(key: "copy {self.copying}", content: ui.ClipContent { text: "Hello", html: "<b>Hello</b>" })
+                }
+                if self.copying == 2 {
+                    CopyToClipboard(key: "copy {self.copying}", content: ui.ClipContent { url: "https://example.com/" })
+                }
+                if self.copying == 3 {
+                    CopyToClipboard(key: "copy {self.copying}", content: ui.ClipContent { png: image.encode_png(image.new(2, 3)), paths: ["/tmp/a.png"] })
+                }
+                if self.pasting > 0 {
+                    PasteFromClipboard(key: "paste {self.pasting}", then: (mut me, own c: ui.ClipContent) => {
+                        me.got = describe(c)
+                    })
+                }
+            }
+        }
+    }
+}
+
+fn describe(c: ui.ClipContent): String {
+    if c.is_empty() {
+        return "nothing"
+    }
+    var out: String = "[{c.forms()}]"
+    if const t = c.text {
+        out = "{out} text \"{t}\""
+    }
+    if const h = c.html {
+        out = "{out} html \"{h}\""
+    }
+    if const u = c.url {
+        out = "{out} url \"{u}\""
+    }
+    if const p = c.png {
+        const pic = ui.picture_png(p) ?? panic("not a PNG")
+        out = "{out} png {pic.width}x{pic.height}"
+    }
+    if c.paths.len > 0 {
+        out = "{out} files {c.paths}"
+    }
+    return out
+}
+
+test "copy and paste in forms" {
+    var app = ui.testing.start(Board {})
+    app.click(text: "Paste")
+    app.run_effects()
+    print("empty: {app.text_of(key: 10)}")
+    app.click(text: "Copy")
+    print("on the clipboard: {describe(app.clipboard_content())}")
+    print("as text: \"{app.clipboard()}\"")
+    app.click(text: "Paste")
+    app.run_effects()
+    print("pasted: {app.text_of(key: 10)}")
+    app.click(text: "Copy")
+    app.click(text: "Paste")
+    app.run_effects()
+    print("pasted: {app.text_of(key: 10)}")
+    app.click(label: "Field")
+    app.press("cmd-v")
+    print("field: \"{app.text_of(label: "Field")}\"")
+    app.click(text: "Copy")
+    app.click(text: "Paste")
+    app.run_effects()
+    print("pasted: {app.text_of(key: 10)}")
+}
+
+test "another program's copy" {
+    var app = ui.testing.start(Board {})
+    app.set_clipboard_content(ui.ClipContent { text: "plain", html: "<i>plain</i>" })
+    app.click(text: "Paste")
+    app.run_effects()
+    print("pasted: {app.text_of(key: 10)}")
+    app.set_clipboard("just text")
+    app.click(text: "Paste")
+    app.run_effects()
+    print("pasted: {app.text_of(key: 10)}")
+}
+
+test "windows share a memory clipboard" {
+    const shared_board = ui.memory_clipboard()
+    var a = ui.testing.start(Board {})
+    var b = ui.testing.start(Board {})
+    a.use_clipboard(shared_board.copy())
+    b.use_clipboard(shared_board.copy())
+    a.click(text: "Copy")
+    b.click(text: "Paste")
+    b.run_effects()
+    print("b pasted: {b.text_of(key: 10)}")
+}

@@ -162,6 +162,10 @@ pub struct Modes {
     pub focus_events: bool = false
 }
 
+/// What the pointer did, for `Terminal.encode_mouse`: a button pressed or released, moved with
+/// a button held (`Drag`) or none (`Move`), or the wheel turned.
+pub enum MouseAction { Press, Release, Drag, Move, Wheel }
+
 // ---- The parser's states.
 
 const GROUND: i64 = 0
@@ -251,8 +255,11 @@ pub struct Terminal {
         }
     }
 
-    /// Gives the screen `rows` lines of `cols` columns. Lines are cut or filled at their ends,
-    /// not wrapped again; when the screen gets shorter, lines above the cursor go to the
+    /// Gives the screen `rows` lines of `cols` columns. On the main screen and in the
+    /// scrollback, lines that went on at the edge (`Line.wrapped`) are joined again and wrapped
+    /// at the new width, with the cursor kept on the same character; lines ended by a line
+    /// break stay apart. The alternate screen's lines are cut or filled at their ends, as other
+    /// terminals do. When the screen gets shorter, lines above the cursor go to the
     /// scrollback, and when it gets taller they come back from it.
     pub fn resize(mut self, rows: i64, cols: i64) {
         self.ensure()
@@ -260,6 +267,22 @@ pub struct Terminal {
         const c = if cols < 1 { 1 } else { cols }
         if r == self.rows && c == self.cols {
             return
+        }
+        // Past the edge, after a character in the last column, as the reflow left it.
+        var pending = false
+        if c != self.cols {
+            if self.alternate {
+                var main = self.saved_alt_cursor
+                const lines = swap_lines(mut self.saved_screen, [])
+                self.saved_screen = self.reflow(lines, mut main, c)
+                self.saved_alt_cursor = main
+            } else {
+                var at = self.cursor
+                const lines = swap_lines(mut self.screen, [])
+                self.screen = self.reflow(lines, mut at, c)
+                self.cursor = at
+                pending = at.pending
+            }
         }
         for k in 0..self.screen.len {
             fit(mut self.screen[k], c)
@@ -309,9 +332,162 @@ pub struct Terminal {
         self.bottom = r - 1
         self.cursor.row = math_clamp(self.cursor.row, 0, r - 1)
         self.cursor.col = math_clamp(self.cursor.col, 0, c - 1)
-        self.cursor.pending = false
+        self.cursor.pending = pending && self.cursor.col == c - 1
         self.saved.row = math_clamp(self.saved.row, 0, r - 1)
         self.saved.col = math_clamp(self.saved.col, 0, c - 1)
+        self.saved_alt_cursor.row = math_clamp(self.saved_alt_cursor.row, 0, r - 1)
+        self.saved_alt_cursor.col = math_clamp(self.saved_alt_cursor.col, 0, c - 1)
+    }
+
+    /// The scrollback and the main screen `screen`, their lines that went on at the edge
+    /// joined again and wrapped at `cols`, with `cursor` moved to the character it was on. The
+    /// screen keeps the line it had at its top, unless the cursor would then be below it. The
+    /// scrollback is changed in place; the screen, of as many lines as before, is returned.
+    fn reflow(mut self, own screen: List<Line>, mut cursor: Cursor, cols: i64): List<Line> {
+        const rows = screen.len
+        var all: List<Line> = []
+        for k in 0..self.history.len {
+            all.push(self.history[(self.history_start + k) % self.history.len].copy())
+        }
+        const hist = all.len
+        for line in screen {
+            all.push(line.copy())
+        }
+        // The lines as the program wrote them, and where the screen's top and the cursor are
+        // in them: which, and how many cells in.
+        var logical: List<List<Cell>> = []
+        var cells: List<Cell> = []
+        var top_line = 0
+        var top_off = 0
+        var cur_line = 0
+        var cur_off = 0
+        for k in 0..all.len {
+            if k == hist {
+                top_line = logical.len
+                top_off = cells.len
+            }
+            if k == hist + cursor.row {
+                cur_line = logical.len
+                cur_off = cells.len + cursor.col + (if cursor.pending { 1 } else { 0 })
+            }
+            const wrapped = all[k].wrapped && k + 1 < all.len
+            var n = all[k].cells.len
+            // The blank a wide character left at the edge when it went on to the next line.
+            if wrapped && n > 0 && all[k + 1].cells.len > 0 && all[k + 1].cells[0].width == 2 && all[k].cells[n - 1].ch == ' ' && all[k].cells[n - 1].width == 1 {
+                n -= 1
+            }
+            for j in 0..n {
+                cells.push(all[k].cells[j])
+            }
+            if !wrapped {
+                logical.push(swap_out_cells(mut cells))
+            }
+        }
+        // Each wrapped again at `cols`, without its blanks at the end.
+        var out: List<Line> = []
+        var top = 0
+        var cur_row = 0
+        var cur_col = 0
+        var cur_pending = false
+        // The last line with something in it.
+        var last = 0
+        for li in 0..logical.len {
+            const line = logical[li].copy()
+            var n = line.len
+            while n > 0 && is_blank(line[n - 1]) {
+                n -= 1
+            }
+            if li == cur_line && cur_off > n {
+                n = math_clamp(cur_off, 0, line.len)
+            }
+            var row = Line {}
+            var col = 0
+            var k = 0
+            while k < n {
+                const c = line[k]
+                const w = if c.width == 2 { 2 } else { 1 }
+                if col + w > cols && col > 0 {
+                    row.wrapped = true
+                    out.push(pad_line(row, cols))
+                    row = Line {}
+                    col = 0
+                }
+                const step = if w == 2 && k + 1 < line.len && line[k + 1].width == 0 { 2 } else { 1 }
+                if li == top_line && top_off >= k && top_off < k + step {
+                    top = out.len
+                }
+                if li == cur_line && cur_off >= k && cur_off < k + step {
+                    cur_row = out.len
+                    cur_col = col + (cur_off - k)
+                    cur_pending = false
+                }
+                if w == 2 && cols < 2 {
+                    // No room for it.
+                    row.cells.push(Cell { bg: c.bg })
+                    col += 1
+                } else if w == 2 {
+                    row.cells.push(c)
+                    var rest = c
+                    rest.ch = ' '
+                    rest.width = 0
+                    row.cells.push(rest)
+                    col += 2
+                } else {
+                    row.cells.push(c)
+                    col += 1
+                }
+                k += step
+            }
+            if li == top_line && top_off >= n {
+                top = out.len
+            }
+            if n > 0 && out.len >= top {
+                last = out.len
+            }
+            if li == cur_line && cur_off >= n {
+                // At the end of its line: after the last character, or past the edge.
+                cur_row = out.len
+                cur_col = col
+                cur_pending = false
+                if col >= cols {
+                    cur_col = cols - 1
+                    cur_pending = true
+                }
+            }
+            out.push(pad_line(row, cols))
+        }
+        // The screen starts at the line that was at its top, or lower, to show what was below
+        // it down to the last line with something in it, but not below the cursor.
+        var start = top
+        if last - rows + 1 > start {
+            start = last - rows + 1
+        }
+        if start > cur_row {
+            start = cur_row
+        }
+        if cur_row >= start + rows {
+            start = cur_row - rows + 1
+        }
+        // Above the screen: the scrollback, its newest lines as many as it keeps.
+        var history: List<Line> = []
+        const oldest = if self.scrollback_limit <= 0 { start } else { math_clamp(start - self.scrollback_limit, 0, start) }
+        for k in oldest..start {
+            history.push(out[k].copy())
+        }
+        self.history = history
+        self.history_start = 0
+        var shown: List<Line> = []
+        for k in start..start + rows {
+            if k < out.len {
+                shown.push(out[k].copy())
+            } else {
+                shown.push(blank_line(cols, DEFAULT))
+            }
+        }
+        cursor.row = cur_row - start
+        cursor.col = cur_col
+        cursor.pending = cur_pending
+        return shown
     }
 
     /// The screen's text, a line each, without the spaces at their ends.
@@ -353,6 +529,16 @@ pub struct Terminal {
     /// as it is.
     pub fn encode_key(self, chord: str): String? {
         return encode(chord, self.modes)
+    }
+
+    /// What the pointer did over cell `col` of row `row` (both from 0) sends the program, in
+    /// the mouse mode it asked for; `None` when it asked for none, or not for this (`Drag`
+    /// needs mode 1002 or 1003, `Move` 1003). `button` is 0 for the primary button, 1 the
+    /// middle and 2 the secondary; for `Wheel`, 0 is a turn up and 1 down (buttons 64 and 65).
+    /// It is `ESC [ < b ; x ; y M` (`m` for a release) in SGR mode (1006), else `ESC [ M` and
+    /// three characters, the button and the position each plus 32, the position at most 223.
+    pub fn encode_mouse(self, button: i64, col: i64, row: i64, action: MouseAction, shift: bool = false, alt: bool = false, ctrl: bool = false): String? {
+        return mouse_report(self.modes, button, col, row, action, shift, alt, ctrl)
     }
 
     /// Text pasted, as it is sent to the program: between the bracketed paste marks when the
@@ -1361,6 +1547,29 @@ fn fit(mut line: Line, cols: i64) {
     }
 }
 
+/// A cell with nothing in it a reflow keeps at a line's end.
+fn is_blank(c: Cell): bool {
+    return c.ch == ' ' && c.width == 1 && c.bg == DEFAULT && (c.flags & (INVERSE | UNDERLINE | STRIKE)) == 0 && c.link == -1
+}
+
+/// A line filled with blanks to `cols` cells.
+fn pad_line(own line: Line, cols: i64): Line {
+    var out = line
+    while out.cells.len < cols {
+        out.cells.push(Cell {})
+    }
+    return out
+}
+
+fn swap_out_cells(mut cells: List<Cell>): List<Cell> {
+    var out: List<Cell> = []
+    for c in cells {
+        out.push(c)
+    }
+    cells.clear()
+    return out
+}
+
 /// The lines of `a`, which gets `b` in their place.
 fn swap_lines(mut a: List<Line>, own b: List<Line>): List<Line> {
     var out: List<Line> = []
@@ -1519,6 +1728,40 @@ fn encode(chord: str, m: Modes): String? {
         return "{esc}{sent}"
     }
     return sent.copy()
+}
+
+// ---- The mouse.
+
+fn mouse_report(m: Modes, button: i64, col: i64, row: i64, action: MouseAction, shift: bool, alt: bool, ctrl: bool): String? {
+    if m.mouse == 0 || (action == Drag && m.mouse < 1002) || (action == Move && m.mouse < 1003) {
+        return None
+    }
+    const mods = (if shift { 4 } else { 0 }) + (if alt { 8 } else { 0 }) + (if ctrl { 16 } else { 0 })
+    var b = math_clamp(button, 0, 2)
+    if action == Wheel {
+        b = 64 + math_clamp(button, 0, 1)
+    } else if action == Move {
+        b = 3 + 32
+    } else if action == Drag {
+        b += 32
+    }
+    b += mods
+    const x = math_clamp(col, 0, 1000000) + 1
+    const y = math_clamp(row, 0, 1000000) + 1
+    if m.mouse_sgr {
+        const end = if action == Release { "m" } else { "M" }
+        return "\u{1b}[<{b};{x};{y}{end}"
+    }
+    // The normal form does not say which button was released.
+    if action == Release {
+        b = 3 + mods
+    }
+    var out: String = "\u{1b}[M"
+    // Past 127 a character is two bytes of UTF-8, since what is sent is text.
+    out.push_char((32 + b) as u8 as char)
+    out.push_char((32 + math_clamp(x, 1, 223)) as u8 as char)
+    out.push_char((32 + math_clamp(y, 1, 223)) as u8 as char)
+    return out
 }
 
 // ---- Tests.
@@ -1719,4 +1962,80 @@ test "resizing keeps the lines around the cursor" {
     assert t.text() == "1\n2\n3\n4" && t.history_len() == 0
     t.feed_str("\u{1b}[1;1Habcdef")
     assert t.text() == "abc\ndef\n3\n4"
+}
+
+test "resizing wraps again the lines that went on at the edge" {
+    var t = terminal(rows: 3, cols: 10)
+    t.feed_str("abcdefghijklmno\r\n$ ")
+    assert t.text() == "abcdefghij\nklmno\n$"
+    t.resize(3, 20)
+    assert t.text() == "abcdefghijklmno\n$\n" && t.history_len() == 0
+    assert t.cursor.row == 1 && t.cursor.col == 2
+    t.resize(3, 5)
+    assert t.history_len() == 1 && t.line(0).text() == "abcde" && t.line(0).wrapped
+    assert t.text() == "fghij\nklmno\n$"
+    assert t.cursor.row == 2 && t.cursor.col == 2
+    t.resize(3, 10)
+    assert t.text() == "abcdefghij\nklmno\n$" && t.history_len() == 0
+    // A line break keeps lines apart.
+    var u = terminal(rows: 2, cols: 4)
+    u.feed_str("ab\r\ncd")
+    u.resize(2, 8)
+    assert u.text() == "ab\ncd"
+}
+
+test "resizing keeps the cursor on its character" {
+    var t = terminal(rows: 3, cols: 10)
+    t.feed_str("0123456789abc\u{1b}[2;2H")
+    assert t.screen[t.cursor.row].cells[t.cursor.col].ch == 'b'
+    t.resize(3, 4)
+    assert t.text() == "4567\n89ab\nc" && t.cursor.row == 1 && t.cursor.col == 3
+    t.resize(3, 13)
+    assert t.text() == "0123456789abc\n\n" && t.cursor.row == 0 && t.cursor.col == 11
+    // Just past the last column, the cursor stays past the edge.
+    var u = terminal(rows: 2, cols: 4)
+    u.feed_str("abcd")
+    assert u.cursor.pending
+    u.resize(2, 2)
+    assert u.text() == "ab\ncd" && u.cursor.row == 1 && u.cursor.col == 1 && u.cursor.pending
+    u.feed_str("e")
+    assert u.text() == "cd\ne"
+}
+
+test "resizing wraps wide characters whole, and leaves the alternate screen alone" {
+    var t = terminal(rows: 2, cols: 5)
+    t.feed_str("ab日本語")
+    assert t.text() == "ab日\n本語"
+    t.resize(2, 10)
+    assert t.text() == "ab日本語\n"
+    t.resize(2, 3)
+    assert t.history_len() == 2 && t.text() == "本\n語"
+    var u = terminal(rows: 2, cols: 4)
+    u.feed_str("main\u{1b}[?1049habcdefgh")
+    u.resize(2, 8)
+    assert u.text() == "abcd\nefgh"
+    u.feed_str("\u{1b}[?1049l")
+    assert u.text() == "main\n"
+}
+
+test "the mouse, as the program asked for it" {
+    var t = terminal()
+    assert t.encode_mouse(0, 0, 0, Press) == None
+    t.feed_str("\u{1b}[?1000h")
+    assert t.encode_mouse(0, 4, 2, Press)! == "\u{1b}[M %#"
+    assert t.encode_mouse(0, 4, 2, Release)! == "\u{1b}[M#%#"
+    assert t.encode_mouse(0, 5, 2, Drag) == None && t.encode_mouse(0, 5, 2, Move) == None
+    assert t.encode_mouse(1, 0, 0, Wheel)! == "\u{1b}[Ma!!"
+    // Positions past 223 stay there.
+    assert t.encode_mouse(0, 300, 0, Press)! == "\u{1b}[M \u{ff}!"
+    t.feed_str("\u{1b}[?1002h\u{1b}[?1006h")
+    assert t.encode_mouse(0, 4, 2, Press, ctrl: true)! == "\u{1b}[<16;5;3M"
+    assert t.encode_mouse(2, 4, 2, Release)! == "\u{1b}[<2;5;3m"
+    assert t.encode_mouse(0, 300, 99, Drag, alt: true)! == "\u{1b}[<40;301;100M"
+    assert t.encode_mouse(0, 1, 1, Wheel)! == "\u{1b}[<64;2;2M"
+    assert t.encode_mouse(0, 1, 1, Move) == None
+    t.feed_str("\u{1b}[?1003h")
+    assert t.encode_mouse(0, 1, 1, Move)! == "\u{1b}[<35;2;2M"
+    t.feed_str("\u{1b}[?1003l")
+    assert t.encode_mouse(0, 1, 1, Press) == None
 }

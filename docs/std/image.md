@@ -5,13 +5,14 @@
 > `@experimental import image` or the package sets `experimental = true` under `[features]`
 > ([docs/stability.md](../stability.md)).
 
-Images as RGBA pixels and the PNG format, written in Uni
-([`compiler/std/image.uni`](../../compiler/std/image.uni)) with zlib, through
-[`compress`](compress.md), for the compression. It is what the `ui` module's pixel tests read
+Images as RGBA pixels, the PNG format and a JPEG decoder, written in Uni
+([`compiler/std/image.uni`](../../compiler/std/image.uni) and
+[`compiler/std/image/jpeg.uni`](../../compiler/std/image/jpeg.uni)) with zlib, through
+[`compress`](compress.md), for PNG's compression. It is what the `ui` module's pixel tests read
 and write ([the proposal](../proposals/ui.md), sections 3.9 and 7.1, milestone U2): a renderer
 reads its frame back into an `Image`, `encode_png` writes it, and `check_golden` compares it
-with the expected image kept beside the test. The [`vector`](vector.md) module rasterises paths
-into images.
+with the expected image kept beside the test; and it is how [`ui`](ui.md) reads the pictures it
+shows, PNG or JPEG. The [`vector`](vector.md) module rasterises paths into images.
 
 ```uni
 @experimental import image
@@ -108,6 +109,89 @@ invalid PNG: the image data is 4001 bytes, not 16004000
 invalid PNG: row 0 has filter type 5, which does not exist
 ```
 
+## JPEG
+
+| Function | |
+|---|---|
+| `image.decode_jpeg(data, max_pixels:, upright:): Result<Image>` | The image in a JPEG, opaque RGBA, turned upright as its EXIF orientation says unless `upright: false` |
+| `image.jpeg_info(data): Result<JpegInfo>` | What its header says: `width` and `height` as stored, `components` (1 grayscale, 3 colour, 4 CMYK), `progressive`, and the EXIF `orientation`, 1 to 8 (1 when there is none) |
+| `image.decode(data, max_pixels:): Result<Image>` | The image in a PNG or a JPEG, told apart by their first bytes; a JPEG is turned upright |
+
+```uni
+@experimental import image
+import fs
+
+fn main(): Result<void> {
+    const photo = image.decode(fs.read_bytes("photo.jpg")?)?
+    print("{photo.width}x{photo.height}")     // as it should stand: 3024x4032 for a portrait photo
+}
+```
+
+**Decoding** reads the JPEG files cameras, phones and editors write:
+
+- baseline and extended sequential DCT (SOF0, SOF1) and progressive DCT (SOF2), with spectral
+  selection and successive approximation, Huffman coded;
+- 8-bit samples, grayscale (one component) or colour (three): YCbCr, or RGB where an Adobe
+  marker says so (transform 0) or, without JFIF and Adobe markers, the components are named
+  `R`, `G`, `B`, as libjpeg decides;
+- any sampling factors from 1 to 4: 4:4:4, 4:2:2, 4:2:0, 4:4:0, 4:1:1 and the rest;
+- restart intervals (DRI and RST0 to RST7), and scans of one component or several, in any
+  number (up to 1000);
+- the EXIF orientation (APP1, either byte order): with `upright` (the default) the pixels are
+  turned and mirrored so that a photo taken with the phone turned stands as it was taken, and
+  `width` and `height` are swapped for orientations 5 to 8. `upright: false` gives the pixels as stored, and `jpeg_info` says the
+  orientation.
+
+The pixels are libjpeg's: the inverse DCT is its integer one (`jidctint.c`, the default of
+libjpeg and libjpeg-turbo), chroma is upsampled as its default "fancy" upsampling does
+(triangle filters for 2:1 across, down or both, on components more than 2 samples wide across;
+each sample repeated otherwise), and YCbCr becomes RGB with its fixed-point factors. Every file
+of the tests decodes to exactly what Pillow, on libjpeg-turbo, gives. Colour profiles (ICC in
+APP2) are read past, not applied, as for PNG; so are comments, thumbnails and the other
+markers.
+
+**Not decoded**, with an error that says so (`cannot decode the JPEG: ...`): CMYK and YCCK
+(four components), two components, arithmetic coding (SOF9 to SOF15), 12-bit samples,
+lossless (SOF3) and hierarchical files, and a height given only after the first scan (DNL).
+
+### Untrusted input
+
+`decode_jpeg` fails, never stops the program, for data that is not a valid JPEG, and says where
+(`invalid JPEG at byte N: ...`):
+
+- no SOI marker at the start; a segment cut short or shorter than its length field; a second
+  SOI or frame header; a scan before the frame header, or none at all;
+- a frame of 0 columns, samples of another precision, sampling factors outside 1 to 4, two
+  components with one number; a quantization or Huffman table of a class, number or precision
+  that does not exist, or a Huffman table with more codes of a length than there can be;
+- a scan that names a component the frame does not have, uses a table that is not defined, or
+  has a spectral selection or successive approximation its kind of frame cannot have;
+- entropy-coded data with a Huffman code its table does not have, a run past the end of a block,
+  or no restart marker where the interval puts one;
+- data cut short: as soon as a scan uses a bit past the end of its data, before the marker that
+  ends it or the end of the file, it fails (`progressive scan 5 is cut short: the file ends in
+  it`), and so does a progressive file that ends between its scans. A sequential file whose
+  scans are whole but that ends without its EOI marker decodes, as libjpeg decodes it.
+
+Bytes between segments that are not a marker are skipped, as libjpeg skips them. An EXIF block
+that cannot be read, or an orientation that is not 1 to 8, is passed over.
+
+**Limits.** An image of more than `max_pixels` pixels (`image.MAX_PIXELS`, 16 Mi, unless given;
+0 for none) is refused from its frame header: a 12-megapixel photo is under it, a
+48-megapixel one needs `max_pixels` given. A component's samples are allocated, zeroed, at
+the first scan that has data for it, so a file that claims a large image but holds little data
+takes little memory before it fails. A whole decode takes the image's 4 bytes a pixel, plus its
+samples (1.5 bytes a pixel for 4:2:0, 3 for 4:4:4) and, for a progressive file, 2 bytes for each
+sample's coefficient until the last scan; the file itself is read where it is.
+
+```
+invalid JPEG at byte 89: the DQT segment is cut short: it is 67 bytes, and 9 are left
+invalid JPEG at byte 730: scan 1 is cut short: the file ends in it
+invalid JPEG at byte 921: scan 1 has no restart marker after its MCU 3
+invalid JPEG at byte 163: the image is 45 by 37 pixels, more than the limit of 1000
+cannot decode the JPEG: CMYK and other images of 4 components are not supported
+```
+
 ## Comparing images
 
 | Function | |
@@ -146,10 +230,26 @@ test "the chart draws as before" {
   [`std_image_png.uni`](../../compiler/tests/programs/std_image_png.uni) encodes in each colour
   type and at each level and decodes back; and refuses every truncation of a file, every bit
   flipped in its header, and chunks damaged with their CRCs fixed up so the decoder reads on.
+- **JPEG against libjpeg.** [`std_image_jpeg.uni`](../../compiler/tests/programs/std_image_jpeg.uni)
+  decodes the files of [`compiler/tests/jpeg`](../../compiler/tests/jpeg), which
+  [`make.py`](../../compiler/tests/jpeg/make.py) writes with Pillow and ImageMagick (baseline
+  4:2:0, 4:2:2, 4:4:0, 4:1:1 and 4:4:4, grayscale, progressive colour and grayscale, restart
+  intervals in sequential and progressive files, Adobe RGB, an EXIF-rotated photo), and checks
+  each against the PNG beside it, the same file decoded by Pillow on libjpeg-turbo: the largest
+  difference of a channel must be at most 2, and the mean at most 0.25 (they are all 0). It
+  turns an image in each of the eight EXIF orientations, in either byte order, and refuses every
+  truncation of a file, CMYK, arithmetic coding, 12-bit samples, lossless and hierarchical
+  frames, a restart marker that is missing and a Huffman code that does not exist; every bit
+  flipped in a file gives an image or an error, never a stop. While it was written the decoder
+  also matched Pillow exactly on 132 more files: sizes from 1 by 1 to 100 by 3, each sampling,
+  baseline and progressive.
 - **Fuzzing.** `image` is a target of `uni-fuzz parsers`
   ([`compiler/fuzz/targets/image.uni`](../../compiler/fuzz/targets/image.uni)), seeded with
   PngSuite images: it decodes any bytes, with CRCs fixed up or not and with small pixel limits,
-  and checks that what decodes encodes back to itself.
+  and checks that what decodes encodes back to itself. JPEG is the target
+  [`jpeg.uni`](../../compiler/fuzz/targets/jpeg.uni), seeded with the files of the tests: it
+  decodes any bytes, upright or not, with small pixel limits, and checks that what decodes
+  agrees with `jpeg_info` and `image.decode`.
 
 ## Performance
 
@@ -166,7 +266,25 @@ megabytes of RGBA a second:
 Encoding is mostly the filter choice, which tries all five filters on every row; decoding is
 mostly zlib. A frame of 800 by 600 encodes in about 30 ms.
 
+[`bench/image/jpeg.uni`](../../bench/image/jpeg.uni) decodes JPEG files of 4032 by 3024 pixels
+(12.2 megapixels, a phone camera's size, written by
+[`bench/image/make_photos.py`](../../bench/image/make_photos.py)), on the same machine, the
+fastest of five decodes, the spread of three runs; Pillow 13 on libjpeg-turbo, with its SIMD,
+for comparison:
+
+| | Decode | Pillow |
+|---|---|---|
+| Baseline 4:2:0, quality 90: 2.6 MB | 116 to 122 ms (100 to 105 MP/s) | 79 ms |
+| Progressive 4:2:0, quality 90: 2.3 MB | 234 to 246 ms (50 to 52 MP/s) | 150 ms |
+| Baseline 4:4:4, quality 95: 9.1 MB | 210 to 212 ms (58 MP/s) | 141 ms |
+
+Most of the time is the Huffman decoding, a table look-up of 9 bits for each code and, for the
+common short AC values, the value with it; then the inverse DCT and the colour conversion. A
+progressive file keeps every coefficient until its last scan and goes over the blocks once a
+scan, which doubles the time.
+
 ## Not yet
 
 Writing other bit depths, palettes or interlaced files; applying gamma and colour profiles;
-APNG; other formats (JPEG, WebP, GIF), which the proposal binds from C at milestone U4.
+APNG; encoding JPEG, and decoding CMYK, arithmetic-coded and 12-bit JPEG; other formats (WebP,
+GIF, HEIC).

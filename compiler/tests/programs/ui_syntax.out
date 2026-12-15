@@ -1,0 +1,41 @@
+attribute @state | number 0x1F | comment // the count | keyword fn | function main | keyword const | string " | string n =  | escape { | number 1 | escape } | escape \n | string " | function print | constant MAX | type Some | string 'a' | function parse | number 2.5e3 | constant true | keyword const | string """ | string     text  | escape { | escape } | string     """
+attribute "name" | string "uni" | attribute "n" | number -1.5 | attribute "ok" | constant true | attribute "none" | constant null
+plain: 0 pieces
+ok      Uni and JSON in pieces
+#9b2393ff "fn" clip=40 6 352 108
+#1d1d1fff " " clip=40 6 352 108
+#326d74ff "f" clip=40 6 352 108
+#1d1d1fff "(" clip=40 6 352 108
+#1d1d1fff ")" clip=40 6 352 108
+#1d1d1fff " " clip=40 6 352 108
+#1d1d1fff "{" clip=40 6 352 108
+#1d1d1fff "    " clip=40 6 352 108
+#9b2393ff "return" clip=40 6 352 108
+#1d1d1fff " " clip=40 6 352 108
+#c41a16ff """"" clip=40 6 352 108
+#c41a16ff "    fn not code" clip=40 6 352 108
+#c41a16ff "    """" clip=40 6 352 108
+#1d1d1fff "}" clip=40 6 352 108
+dark:
+#fc5fa3ff "fn" clip=40 6 352 108
+#f5f5f7ff " " clip=40 6 352 108
+#67b7a4ff "f" clip=40 6 352 108
+#f5f5f7ff "(" clip=40 6 352 108
+#f5f5f7ff ")" clip=40 6 352 108
+#f5f5f7ff " " clip=40 6 352 108
+#f5f5f7ff "{" clip=40 6 352 108
+#f5f5f7ff "    " clip=40 6 352 108
+#fc5fa3ff "return" clip=40 6 352 108
+#f5f5f7ff " " clip=40 6 352 108
+#fc6a5dff """"" clip=40 6 352 108
+#fc6a5dff "    fn not code" clip=40 6 352 108
+#fc6a5dff "    """" clip=40 6 352 108
+#f5f5f7ff "}" clip=40 6 352 108
+disabled:
+#6e6e73ff "fn f() {" clip=40 6 352 108
+#6e6e73ff "    return """" clip=40 6 352 108
+#6e6e73ff "    fn not code" clip=40 6 352 108
+#6e6e73ff "    """" clip=40 6 352 108
+#6e6e73ff "}" clip=40 6 352 108
+ok      an editor highlights its lines
+2 passed, 0 failed

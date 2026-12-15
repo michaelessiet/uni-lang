@@ -1,0 +1,3 @@
+home: /home/ada
+caches under home: true, named for caches: true
+documents: /home/ada/Documents

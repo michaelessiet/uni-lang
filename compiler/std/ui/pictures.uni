@@ -16,7 +16,7 @@ pub struct Picture {
     asset: String = ""
 }
 
-/// The picture of an image in the project's `assets` folder, by its path there:
+/// The picture of a PNG or JPEG image in the project's `assets` folder, by its path there:
 /// `Image(ui.asset("images/logo.png"), "Logo")`. The path is checked when compiling, and
 /// editors complete it. The file is read and decoded the first time a window shows it, and
 /// kept for every element that shows it after; until then the picture's `width` and `height`
@@ -53,7 +53,7 @@ fn asset_picture(mut rt: Runtime, path: str): Picture {
         while bytes.len > n {
             _ = bytes.pop()
         }
-        match picture_png(bytes) {
+        match decode_picture(bytes) {
             Ok(decoded) => p = decoded,
             Err(e) => eprint("ui: the asset `{path}`: {e.message}"),
         }
@@ -94,10 +94,20 @@ pub fn picture_png(data: [u8]): Result<Picture> {
     return picture(image.decode_png(data)?)
 }
 
-/// The picture of the PNG file at `path`.
+/// The picture of a JPEG file's bytes, turned upright as its EXIF orientation says.
+pub fn picture_jpeg(data: [u8]): Result<Picture> {
+    return picture(image.decode_jpeg(data)?)
+}
+
+/// The picture of a PNG or JPEG file's bytes, told apart by their first bytes (`image.decode`).
+pub fn decode_picture(data: [u8]): Result<Picture> {
+    return picture(image.decode(data)?)
+}
+
+/// The picture of the PNG or JPEG file at `path`.
 @blocking
 pub fn load_picture(path: str): Result<Picture> {
-    return picture_png(fs.read_bytes(path)?)
+    return decode_picture(fs.read_bytes(path)?)
 }
 
 /// The size an image element asks for: its picture's, unless its style gives another.

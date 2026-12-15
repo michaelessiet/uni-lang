@@ -1,0 +1,72 @@
+// uni: test
+// Text that can be selected (docs/std/ui.md, "Selectable text"): a drag, a double and a triple
+// click, Shift, Select All and Escape, the system's Copy, the I-beam, and a focused field's Copy,
+// which still wins.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 300) {
+            Column(gap: 8, padding: 16) {
+                Text("The quick brown fox jumps over the lazy dog.", key: 1).selectable()
+                Text("Not selectable", key: 2)
+                RichText(key: 3) {
+                    Span("Bold ", weight: Bold)
+                    Span("and plain.")
+                }.selectable()
+            }
+        }
+    }
+}
+
+test "select and copy" {
+    var app = ui.testing.start(Page {})
+    const f = app.frame_of(key: 1)
+    app.drag(f.x + 1, f.y + f.height / 2, f.x + 60, f.y + f.height / 2)
+    print("dragged: \"{app.selected_text()}\"")
+    app.press("cmd-c")
+    print("copied: \"{app.clipboard()}\"")
+    app.double_click(key: 1)
+    print("double: \"{app.selected_text()}\"")
+    app.triple_click(key: 1)
+    print("triple: \"{app.selected_text()}\"")
+    app.click(key: 2)
+    print("clicked elsewhere: \"{app.selected_text()}\"")
+    const r = app.frame_of(key: 3)
+    app.drag(r.x + 1, r.y + r.height / 2, r.x + r.width - 1, r.y + r.height / 2)
+    print("rich: \"{app.selected_text()}\"")
+    print(app.scene())
+}
+
+struct Form implements ui.Component {
+    name: String = "typed"
+    fn view(self): ui.View<Form> {
+        return Window("Form", width: 400, height: 200) {
+            Column(gap: 8, padding: 16) {
+                Text("Hello selectable world", key: 1).selectable()
+                TextField(self.name, label: "Name", on_change: (mut me, own s: String) => me.name = s)
+            }
+        }
+    }
+}
+
+test "shift, select all, escape, cursor, and a focused field" {
+    var app = ui.testing.start(Form {})
+    const f = app.frame_of(key: 1)
+    const y = f.y + f.height / 2
+    print("cursor: {app.cursor_at(f.x + 5, y)}")
+    app.click_at(f.x + 1, y)
+    app.click_at(f.x + 40, y, shift: true)
+    print("shift: \"{app.selected_text()}\"")
+    print(app.scene())
+    app.press("cmd-a")
+    print("all: \"{app.selected_text()}\"")
+    app.press("escape")
+    print("escape: \"{app.selected_text()}\"")
+    app.double_click(key: 1)
+    app.click(label: "Name")
+    app.press("cmd-a")
+    app.press("cmd-c")
+    print("field copy: \"{app.clipboard()}\"")
+}

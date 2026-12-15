@@ -288,6 +288,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
     if matches!(crate::toolchain::target_os(opts), "linux" | "android") {
         cmd.arg("-ldl");
     }
+    cmd.args(crate::toolchain::system_libraries(crate::toolchain::target_os(opts)));
     match crate::timings::time("link", || cmd.output()) {
         Ok(o) if o.status.success() => {}
         Ok(o) => {

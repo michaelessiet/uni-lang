@@ -1,0 +1,20 @@
+thumb: quad 152 10 4 37 fill=#6e6e7380 radius=2
+dragged 50 down: 241.0 of 764.0
+dragged past the end: 764.0
+a press above the thumb: 604.0
+a press in the view: 604.0
+ok      a thumb dragged, and a page
+at rest: ""
+scrolled: quad 152 22 4 37 fill=#6e6e7380 radius=2
+animating: true
+fading: quad 152 22 4 37 fill=#6e6e7355 radius=2
+faded: "", animating: false
+the pointer over the bar: quad 152 22 4 37 fill=#6e6e7380 radius=2
+away: ""
+ok      bars when scrolling
+popover height: 292.0, inside the window: true
+its scroll view can scroll: true, its height: 276.0
+scrolled: 120.0
+beside Here: true, level with it: true
+ok      a popover's scroll view, and an anchor
+3 passed, 0 failed

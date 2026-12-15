@@ -121,13 +121,24 @@ handle. `start_tls` takes the plain connection and gives it back with TLS.
 
 ## TLS
 
-TLS uses the system's OpenSSL (libssl 1.1 or 3). It is loaded the first time a program uses
-TLS, so programs build and run without it until then. Clients and servers speak TLS 1.2 or
-newer, whatever the system's OpenSSL configuration allows; 1.0 and 1.1 are refused. Certificates are checked against the
-system's trusted ones, or the file named by `SSL_CERT_FILE`. On macOS, OpenSSL is found
-where Homebrew or MacPorts install it; `UNI_LIBSSL` and `UNI_LIBCRYPTO` name the library
-files otherwise. Without it, a TLS call fails with
+On Linux and Android, TLS uses the system's OpenSSL (libssl 1.1 or 3). It is loaded the first
+time a program uses TLS, so programs build and run without it until then. Clients and servers
+speak TLS 1.2 or newer, whatever the system's OpenSSL configuration allows; 1.0 and 1.1 are
+refused. Certificates are checked against the system's trusted ones, or the file named by
+`SSL_CERT_FILE`. Without OpenSSL, a TLS call fails with
 `TLS needs OpenSSL (libssl 1.1 or 3), which was not found; ...`.
+
+On macOS and iOS, a TLS client (`connect_tls`, `start_tls`, and so `http` over https and the
+database clients) uses Apple's Network.framework, loaded the first time a program uses TLS:
+TLS 1.2 or newer, certificates checked against the system's trusted ones, as Apple's other
+programs check them, and those in `SSL_CERT_FILE` too. A certificate signed by one the program
+gives (`ca_file`, or `SSL_CERT_FILE`), as a private authority's or a self-signed one is, is
+held to what OpenSSL checks rather than to Apple's rules for public certificates (at most 825
+days, for one): signed by one of them, within its dates, and for the host. A refused
+certificate reads as it does with OpenSSL where the reason is one both give (`hostname
+mismatch`, `certificate has expired`). A TLS server (`listen_tls`) still uses OpenSSL, found on
+macOS where Homebrew or MacPorts install it (`UNI_LIBSSL` and `UNI_LIBCRYPTO` name the library
+files otherwise); iOS has none, so there `listen_tls` returns an `Err`.
 
 ## Errors
 

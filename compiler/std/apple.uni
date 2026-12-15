@@ -688,10 +688,21 @@ pub extern objc class NSEvent: NSObject {
     fn scrollingDeltaX(self): f64
     fn scrollingDeltaY(self): f64
     fn hasPreciseScrollingDeltas(self): bool
+    /// A trackpad's pinch: how much larger (0.1 is a tenth), since the event before.
+    fn magnification(self): f64
+    /// A trackpad's rotation: degrees counterclockwise, since the event before. A `float`.
+    fn rotation(self): f32
+    /// Where a gesture is: `NS_EVENT_PHASE_BEGAN` and the others.
+    fn phase(self): u64
     fn isARepeat(self): bool
     fn timestamp(self): f64
     fn otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(kind: u64, location: CGPoint, flags: u64, time: f64, window: i64, context: NSObject?, subtype: i16, data1: i64, data2: i64): NSEvent
 }
+
+pub const NS_EVENT_PHASE_BEGAN: u64 = 1
+pub const NS_EVENT_PHASE_CHANGED: u64 = 4
+pub const NS_EVENT_PHASE_ENDED: u64 = 8
+pub const NS_EVENT_PHASE_CANCELLED: u64 = 16
 
 @framework("AppKit")
 pub extern objc class NSTextInputContext: NSObject {
@@ -699,6 +710,15 @@ pub extern objc class NSTextInputContext: NSObject {
     fn discardMarkedText(self)
     fn invalidateCharacterCoordinates(self)
 }
+
+/// How the system shows scroll bars: overlaid while scrolling (`NSScrollerStyleOverlay`), as
+/// with a trackpad, or always (`NSScrollerStyleLegacy`), as with a mouse.
+@framework("AppKit")
+pub extern objc class NSScroller: NSObject {
+    fn preferredScrollerStyle(): i64
+}
+
+pub const NS_SCROLLER_STYLE_OVERLAY: i64 = 1
 
 @framework("AppKit")
 pub extern objc class NSPasteboard: NSObject {
