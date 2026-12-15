@@ -785,12 +785,18 @@ iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the 
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
 
 - **Uniform rows**: `ListView(count:, row_height:, row:)` builds only the rows in view, from
-  their offset; 50,000 rows cost what the 20 on screen do.
+  their offset, which places them by multiplying: a million rows cost what the 20 on screen do
+  (0.10 ms a frame scrolling either, `bench/ui/trace/scroll.uni` with `ROWS=1000000`).
 - **Rows of their own heights**: with `estimated_height:`, each row is measured as it is built
-  and estimated until then, and the list's height and offsets follow as rows are measured.
+  and estimated until then, and the list's height and offsets follow as rows are measured. The
+  heights are kept summed (a Fenwick tree), so a row's top, the row at the offset and a newly
+  measured height each take a few steps whatever the count: a chat of a million messages
+  scrolls as one of ten thousand does (0.15 ms a frame). With `row_key:` the list reads each
+  row's key when it is built again, to keep each measured height with its row.
 - **Anchoring**: `row_key:` gives each row an identity (an id, not its index). When rows are
   added or removed above, the row at the top of the view keeps its place on screen, as a chat
-  that loads older messages must. `anchor: Bottom` keeps the list at its end while it is
+  that loads older messages must. The row is looked for where it was first, and among all the
+  keys only when it moved. `anchor: Bottom` keeps the list at its end while it is
   there, following new rows, and leaves it where it is once scrolled up.
 - `scroll_to: row` keeps a row in view, as the palette's selection is.
 

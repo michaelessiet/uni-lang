@@ -2,6 +2,7 @@
 // window, 240 frames of DY pixels each (30; 200 is a 24,000 pt/s fling at 120 Hz), drawing each
 // with the GPU when RENDER=1, and prints the frames' times. With UNI_UI_TRACE=1 each step of each
 // frame is timed (agg.py sums them up). HOLD=1 waits 4 s at the end, for reading its memory.
+// ROWS=1000000 gives either that many rows instead of 10,000.
 // Linux: the clock is CLOCK_MONOTONIC's number there.
 @experimental import ui
 @experimental import ui.testing
@@ -20,19 +21,21 @@ fn now_us(): f64 {
 }
 
 struct List10k implements ui.Component {
+    rows: i64 = 10000
+
     fn row(self, i: i64): ui.View<List10k> {
         return Column(gap: 2, padding_x: 16, padding_y: 8, height: 52) {
             Text("Row {i}", weight: Bold)
-            Text("Item number {i} of 10000", style: Caption, color: Muted)
+            Text("Item number {i} of {self.rows}", style: Caption, color: Muted)
         }
     }
 
     fn view(self): ui.View<List10k> {
         return Window("List", width: 393, height: 852) {
             Column(gap: 0, grow: 1) {
-                Text("10,000 rows", style: Heading, padding: 16)
+                Text("{self.rows} rows", style: Heading, padding: 16)
                 Divider()
-                ListView(count: 10000, row_height: 53, grow: 1, row: List10k.row)
+                ListView(count: self.rows, row_height: 53, grow: 1, row: List10k.row)
             }
         }
     }
@@ -64,9 +67,9 @@ struct Chat implements ui.Component {
     }
 }
 
-fn chat(): Chat {
+fn chat(rows: i64): Chat {
     var c = Chat {}
-    for i in 0..10000 {
+    for i in 0..rows {
         var s = String.new()
         const n = 2 + (i * 7919) % 23
         for k in 0..n {
@@ -95,11 +98,12 @@ fn main() {
     const frames = 240
     const dy = f64.parse(os.env("DY") ?? "30") ?? 30.0
     const render = (os.env("RENDER") ?? "") == "1"
+    const rows = i64.parse(os.env("ROWS") ?? "10000") ?? 10000
     var times: List<f64> = []
     var paints: List<f64> = []
     var renders: List<f64> = []
     if which == "list" {
-        var t = ui.testing.start(List10k {})
+        var t = ui.testing.start(List10k { rows: rows })
         if render {
             _ = t.render()
         }
@@ -120,7 +124,7 @@ fn main() {
         const s = t.text_stats()
         print("text: layouts {s.layouts} cached {s.layouts_cached} shaped {s.shaped} cached {s.shapes_cached} glyphs rendered {s.rendered} cached {s.glyphs_cached}")
     } else {
-        var t = ui.testing.start(chat())
+        var t = ui.testing.start(chat(rows))
         if render {
             _ = t.render()
         }
