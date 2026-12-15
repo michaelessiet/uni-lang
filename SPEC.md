@@ -2495,7 +2495,12 @@ fn open_db(path: str): Result<*c.sqlite3> {
   prints as a Uni struct does, `CGPoint { x: 1.0, y: 2.0 }`, and has no `==`
   (E0104). A struct the headers only declare (`typedef struct sqlite3
   sqlite3;`) has no known fields or size and is used behind a pointer
-  (`*c.sqlite3`; E0606 by value). <!--§14/c-struct-value-->
+  (`*c.sqlite3`; E0606 by value); a typedef of a pointer to one
+  (`typedef struct _XGC *GC;`) is that pointer, `*c._XGC`. A header's
+  object-like macros do not change the names of a program's own: an enum's
+  variant may be named as a macro the headers define (X11's `Bool`, `None`),
+  unless the program also reads that macro through `c.`.
+  <!--§14/c-struct-value-->
 - `c.CGRect { origin: o, size: s }` makes one. A field left out is zero, as in
   C, so `c.CGRect {}` is all zeros. A struct or union with no typedef goes by its
   tag, whatever its case: `c.timeval { tv_sec: 1 }` is a `struct timeval`. The values are worked out in the order they
