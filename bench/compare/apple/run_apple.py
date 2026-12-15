@@ -213,32 +213,41 @@ def ms_since(t0, t):
 
 # ---- macOS -------------------------------------------------------------------------------
 
-def mac_launch(e, shot=None):
-    """One launch: (ms to the rows on screen, ms to FIRST_FRAME or None, footprint MB, RSS MB,
-    processes)."""
-    watch = Watch(["--pid", "-"] + e.entry.get("watch", []))
+# What every launch is given: Uni's hosts print FIRST_FRAME only when asked.
+LAUNCH_ENV = {"UNI_UI_FIRST_FRAME": "1"}
+
+
+def mac_launch(e, shot=None, screen=True):
+    """One launch: (ms to the rows on screen, or None without `screen`, ms to FIRST_FRAME or None,
+    footprint MB, RSS MB, processes)."""
+    watch = Watch(["--pid", "-"] + e.entry.get("watch", [])) if screen else None
     before = webkit_pids()
     t0 = now_ns()
     proc = subprocess.Popen([e.exe] + e.entry.get("args", ["-ApplePersistenceIgnoreState", "YES"]), cwd=e.cwd,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            text=True, errors="replace", start_new_session=True)
+                            text=True, errors="replace", start_new_session=True, env={**os.environ, **LAUNCH_ENV})
     try:
-        watch.give_pid(proc.pid)
         out = Lines(proc.stdout)
         out.start()
-        seen, window = watch.seen()
-        if seen is None:
-            raise RuntimeError(f"its window never showed the rows (exit {proc.poll()}); "
-                               f"try: {PIXELWATCH} --pid <pid> --probe --save /tmp/look.png")
+        seen = window = None
+        if watch:
+            watch.give_pid(proc.pid)
+            seen, window = watch.seen()
+            if seen is None:
+                raise RuntimeError(f"its window never showed the rows (exit {proc.poll()}); "
+                                   f"try: {PIXELWATCH} --pid <pid> --probe --save /tmp/look.png")
+        elif not out.got.wait(TIMEOUT) or out.first_frame_ns is None:
+            raise RuntimeError(f"no FIRST_FRAME (exit {proc.poll()}, output: {out.lines[:5]})")
         time.sleep(1.0)
         pids = tree(proc.pid) + sorted(webkit_pids() - before)
         sizes = [footprint_mb(p) for p in pids]
-        if shot:
+        if shot and window:
             subprocess.run(["screencapture", "-x", "-o", f"-l{window}", shot], check=False)
         return (ms_since(t0, seen), ms_since(t0, out.first_frame_ns), sum(s for s in sizes if s),
                 rss_mb(pids), len(pids))
     finally:
-        watch.close()
+        if watch:
+            watch.close()
         stop(proc)
 
 
@@ -279,9 +288,10 @@ def ios_launch(e, udid, screen, console, shot=None):
     RSS MB, 1)."""
     watch = Watch(["--owner", "Simulator", "--baseline"] + e.entry.get("watch", [])) if screen else None
     t0 = now_ns()
+    child_env = {"SIMCTL_CHILD_" + k: v for k, v in LAUNCH_ENV.items()}
     proc = subprocess.Popen(["xcrun", "simctl", "launch", console, "--terminate-running-process", udid, e.bundle_id],
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace", start_new_session=True)
+                            text=True, errors="replace", start_new_session=True, env={**os.environ, **child_env})
     try:
         out = Lines(proc.stdout)
         out.start()
@@ -442,6 +452,13 @@ def table(results):
     return "\n".join([line(head), line(["-" * w for w in widths])] + [line(r) for r in rows])
 
 
+def screen_recording_allowed():
+    """Whether this process may see other apps' windows (CGPreflightScreenCaptureAccess)."""
+    r = subprocess.run(["xcrun", "swift", "-e", "import CoreGraphics; print(CGPreflightScreenCaptureAccess())"],
+                       capture_output=True, text=True)
+    return r.stdout.strip().endswith("true")
+
+
 def ensure_pixelwatch():
     src = PIXELWATCH + ".swift"
     if not os.path.exists(PIXELWATCH) or os.path.getmtime(PIXELWATCH) < os.path.getmtime(src):
@@ -461,6 +478,9 @@ def main():
     ap.add_argument("--no-screenshots", action="store_true")
     ap.add_argument("--device", default="iPhone 16", help="iOS: the simulator's name")
     ap.add_argument("--screen", action="store_true", help="iOS: time every app by watching the Simulator's window")
+    ap.add_argument("--log", action="store_true",
+                    help="macOS: time every app by its FIRST_FRAME line instead of watching its window (taken "
+                         "when this terminal may not record the screen)")
     ap.add_argument("--console", choices=["pty", "pipe"], default="pty",
                     help="iOS: how simctl relays the app's output (--console-pty or --console)")
     args = ap.parse_args()
@@ -488,11 +508,15 @@ def main():
     shots = {} if args.no_screenshots else {e.name: os.path.join(OUT, f"{args.platform}-{e.name}.png") for e in entries}
 
     if args.platform == "macos":
-        ensure_pixelwatch()
+        screen = not args.log and screen_recording_allowed()
+        if screen:
+            ensure_pixelwatch()
+        else:
+            print("== timing by each app's FIRST_FRAME line: no Screen Recording permission (or --log)", flush=True)
         for e in entries:
-            e.method = "screen"
+            e.method = "screen" if screen else "log"
         mach = machine("macos")
-        results = run_all(entries, args.runs, mac_launch, 1.0, shots)
+        results = run_all(entries, args.runs, lambda e, shot: mac_launch(e, shot, screen), 1.0, shots)
     else:
         udid, runtime = pick_device(args.device)
         print(f"== booting {args.device} ({runtime}, {udid})", flush=True)

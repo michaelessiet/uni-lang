@@ -49,10 +49,8 @@
       "dir": "apple/uni",
       "build": "sh make_ios_app.sh",
       "app": "build-ios/List.app",
-      "signal": "screen",
-      "enabled": false,
       "version_cmd": "printf 'Uni %s' \"$(git rev-parse --short HEAD)\"",
-      "notes": "Needs Uni's UIKit host (slice I4); until then ui.run on iOS shows nothing. Prints no FIRST_FRAME: timed by watching the screen."
+      "notes": "ui.run: a UIKit window that Uni's renderer draws with Metal, text in the system's fonts; FIRST_FRAME once the first frame is presented (UNI_UI_FIRST_FRAME=1). One self-contained executable."
     },
     "swiftui": {
       "dir": "apple/native",

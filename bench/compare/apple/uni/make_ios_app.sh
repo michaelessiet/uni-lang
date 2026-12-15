@@ -1,8 +1,7 @@
 #!/bin/sh
 # Builds main.uni for the iOS simulator and wraps it in an app bundle by hand, until
 # `uni build --app` packages for iOS (slice I5 of docs/proposals/apple-plan.md). The program
-# shows its list only once the UIKit host (slice I4) is built: before that, `ui.run` on iOS
-# says the host is not built yet and returns.
+# draws with the UIKit host (slice I4), which takes the scene UIKit connects (no delegate).
 #
 #   sh make_ios_app.sh              # build-ios/List.app, for this Mac's simulator
 #   UNI=/path/to/uni sh make_ios_app.sh
@@ -37,7 +36,14 @@ cat > "$app/Info.plist" <<'PLIST'
   <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
   <key>UILaunchScreen</key><dict/>
   <key>UIApplicationSceneManifest</key>
-  <dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
+  <dict>
+    <key>UIApplicationSupportsMultipleScenes</key><false/>
+    <key>UISceneConfigurations</key>
+    <dict>
+      <key>UIWindowSceneSessionRoleApplication</key>
+      <array><dict><key>UISceneConfigurationName</key><string>Default</string></dict></array>
+    </dict>
+  </dict>
   <key>UISupportedInterfaceOrientations</key>
   <array><string>UIInterfaceOrientationPortrait</string></array>
 </dict>
