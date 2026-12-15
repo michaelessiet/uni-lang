@@ -1,0 +1,7 @@
+badge: 3; status items: "3 new" with an image, item "Mark All Read"; "" with an image
+from the Dock's menu: unread 4, badge 4
+clicked: 1
+from the status item's menu: unread 0, badge none; status items: "0 new" with an image, item "Mark All Read"; "" with an image
+opened: ["/tmp/a note.md", "uni-services://open/42"]
+posted, and went on
+closed

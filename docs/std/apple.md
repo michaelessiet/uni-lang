@@ -35,7 +35,8 @@ On other systems the module compiles, and using a class traps; `apple.available(
 ## What is in it
 
 - **Foundation.** `NSObject`, `NSString`, `NSAttributedString`, `NSDate`, `NSError`, `NSArray`,
-  `NSURL` and `NSProcessInfo`, with the methods `ui` uses. `ns_string(s)` makes a string and
+  `NSDictionary`, `NSURL`, `NSBundle`, `NSUserDefaults` and `NSProcessInfo`, with the methods
+  `ui` uses. `ns_string(s)` makes a string and
   `text(s)` reads one back; `selector(name)` is a selector for a method that takes one
   (`setAction:`); `rect` makes a `CGRect`. `push_pool()` and `pop_pool(pool)` push and pop an
   autorelease pool, which a loop that sends messages wants each turn.
@@ -52,10 +53,18 @@ On other systems the module compiles, and using a class traps; `apple.available(
   its process id (`runningApplicationWithProcessIdentifier`), asked to quit (`terminate`,
   which lets it save its work) or stopped (`forceTerminate`). `NSImage`,
   `NSBitmapImageRep` and `NSGraphicsContext` draw AppKit's images into pixels.
+  `NSDockTile` is the application's icon in the Dock (its badge), and `NSStatusBar`,
+  `NSStatusItem` and `NSButton` the items at the right of the menu bar.
 - **Icons.** `file_icon(path, size: 64)` is the icon Finder shows for a file or folder (an
   application's own, for an `.app`), and `pixels_of(img, width, height)` any `NSImage`, both as
   an `image.Image` that [`ui.picture`](ui.md#images-canvases-and-charts) shows. AppKit draws
-  them, so they are made on the main thread.
+  them, so they are made on the main thread. `image_of(pixels, width, height)` goes the other
+  way: an `NSImage` of an `image.Image`, shown at a size in points.
+- **UserNotifications.** `UNUserNotificationCenter`, `UNMutableNotificationContent`,
+  `UNNotificationRequest`, `UNNotificationSound`, `UNNotification` and
+  `UNNotificationResponse`. The program is not linked with the framework: it loads it with
+  `load_framework("UserNotifications")` first, and asks for the notification centre only in an
+  application bundle with an identifier, since the framework raises an exception otherwise.
 - **QuartzCore.** `CALayer` and `CAMetalLayer`, and the `CAMetalDrawable` it gives.
 - **Metal.** `system_default_device()`, and the device, library, function, command queue and
   buffer, render and blit encoders, pipeline and sampler states, buffers, textures, and their
