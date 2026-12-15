@@ -19,6 +19,9 @@ struct Host {
     title: String = ""
     marked: String = ""
     closed: bool = false
+    /// The person closed the window: its `on_close` runs once the window's loop has ended
+    /// (`windowWillClose` may come while the runtime is in use, as when a handler closes it).
+    closed_by_person: bool = false
     frame_due: bool = true
     /// When the window's loop last turned (`step`), for the time animations move by, and
     /// whether it is turning: a menu tracked from inside a turn (an effect's handler popping
@@ -1415,6 +1418,8 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
                 window.setAnimationBehavior(apple.NS_WINDOW_ANIMATION_NONE)
             }
         }
+        // The person closed it: its `on_close` runs after the loop (`run_window`).
+        self.host.closed_by_person = true
         self.host.closed = true
     }
 
@@ -2330,6 +2335,14 @@ fn draw_window(h: shared mut Host) {
     announce_access(h)
 }
 
+/// The key of the window's `Window`, which its frame is saved by.
+fn window_key(rt: Runtime): String {
+    if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
+        return rt.tree.children[0].window_key.copy()
+    }
+    return ""
+}
+
 fn window_title(rt: Runtime): String {
     if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
         return rt.tree.children[0].text.copy()
@@ -2630,6 +2643,11 @@ fn step_once(h: shared mut Host): f64 {
     if h.frame_due {
         draw_window(h)
     }
+    // The program's window this one shows left the view (`Runtime.shown`), or an `App` has
+    // no window open.
+    if h.rt.has_ended() || (h.rt.wins.len > 0 && h.rt.window_index(h.rt.shown) < 0) {
+        h.closed = true
+    }
     report_stats(h)
     if built {
         return 0
@@ -2677,6 +2695,11 @@ fn show_window(own rt: Runtime): Result<void> {
         rt.scroll_bars = if apple.NSScroller.preferredScrollerStyle() == apple.NS_SCROLLER_STYLE_OVERLAY { WhenScrolling } else { Always }
     }
     const h = shared mut Host { rt: rt, device: shared device }
+    // Of a program's several windows, the view's own is shown, or an `App`'s first.
+    if h.rt.wins.len > 0 {
+        h.rt.shown = if h.rt.is_app { h.rt.front() } else { 0 }
+        h.rt.use_shown()
+    }
     if (os.env("UNI_UI_STATS") ?? "") == "1" {
         h.stats = FrameStats { on: true, since: apple.media_time() }
     }
@@ -2751,6 +2774,12 @@ fn show_window(own rt: Runtime): Result<void> {
         h.rt.sized = true
         sync_size(h)
         window.center()
+        // A window with a key comes back where it was last, and is kept there by it.
+        const key = window_key(h.rt)
+        if key.len > 0 {
+            _ = window.setFrameUsingName(apple.ns_string(key))
+            _ = window.setFrameAutosaveName(apple.ns_string(key))
+        }
         window.makeKeyAndOrderFront(None)
         app.activateIgnoringOtherApps(true)
         // Frames while something moves come at the screen's refresh.
@@ -2798,6 +2827,10 @@ fn show_window(own rt: Runtime): Result<void> {
         }
         if watch != null {
             apple.unwatch_fd(watch)
+        }
+        if h.closed_by_person {
+            h.closed_by_person = false
+            h.rt.close_window(h.rt.current)
         }
         if tracking != null {
             apple.unobserve_run_loop(tracking)

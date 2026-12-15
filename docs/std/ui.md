@@ -90,7 +90,8 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
@@ -368,7 +369,8 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   builds, lays out and paints the first frame, then returns, as the headless platform has no
   input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or
-  says on standard error why it could not). Before the frame, its effects and streams run and
+  says on standard error why it could not); a program of [several windows](#several-windows)
+  prints each. Before the frame, its effects and streams run and
   their results are given as they come, until none is running, at most 100 results. A program
   whose effects never end (a sampler that starts again after each sample, a stream that stays
   open) sets `UNI_UI_RESULTS=N`, to draw after N results (an effect's result, or the values a
@@ -764,6 +766,76 @@ Select All, which press their keys in the view); a menu of the program's titled 
 Tests choose an item by its menus' titles with `Tester.choose_menu("File > Export > PDF")`,
 which says whether there was one enabled to choose, and read the menus as text with
 `Tester.menu_bar()`.
+
+### Several windows
+
+A `Window` anywhere in the view but at its top is another window of the program's, open while
+it is in the view, as a dialog is shown while it is: a handler opens one by changing the state
+that puts it there, and closes it by taking it out. Its handlers are those of the component
+whose view it is written in, so the windows show and change the same state; a component whose
+view is a `Window` is one too, given props and sending events like any other. The components,
+their `@state`, the effects and streams (and their tasks), the clock and the clipboard are the
+program's; each window has its own tree, layout, layers, focus, pointer, scroll offsets,
+accessibility tree, keymap, menus and theme. A program of windows that come and go, none at
+the top, gives an `App`, whose children are its windows:
+
+```uni
+struct Docs implements ui.Component {
+    @state open: List<String> = ["notes.txt"]
+    @state inspector: bool = false
+
+    fn view(self): ui.View<Docs> {
+        return App(menus: [
+            MenuItem("File") {
+                MenuItem("New", on_click: (mut me) => me.open.push("untitled"), shortcut: "cmd-n")
+            },
+        ]) {
+            for name in self.open {
+                const closing = name.copy()
+                Window(name, key: name, on_close: (mut me) => me.open.retain((o) => o != closing)) {
+                    Button("Inspector", on_click: (mut me) => me.inspector = true)
+                }
+            }
+            if self.inspector {
+                Inspector(on_close: (mut me) => me.inspector = false)
+            }
+        }
+    }
+}
+```
+
+- **Keys.** `Window(key:)` names a window among the program's. It keeps its identity by its
+  key as the windows around it come and go (its elements are named after it,
+  `root/v/w:notes.txt/...`), and when a window opens again with a key one had, it opens where
+  that one was, at its size. Two windows in the view with the same key are one: the first.
+  A window without a key is known by its place in the view.
+- **The front.** A window comes to the front when it opens, and when its `focused` becomes
+  true; a window that is in the view already does not open again, so a program that asks for
+  one that is open (a Preferences item chosen twice) brings it forward with `focused`. The
+  window in front is the active one ([`on_active`](#windows)), the one keys and menus go to;
+  the others are told they are not.
+- **Closing.** The person closes a window with its close button (or Cmd-W): its `on_close`
+  handler runs, and it closes. It stays closed while it is still in the view, and opens again
+  once it has left it and come back, so a program that gives no `on_close` can still open it
+  again. Closing the window at the top of the view ends `ui.run`, whatever other windows are
+  open, as closing the one window always has. An `App` ends when no window is open, unless
+  `App(stays_open: true)`, as a Mac application stays open with its menu bar: `App(menus:)`
+  are the menus of the menu bar while no window gives its own, and of a window that gives
+  none.
+- **Headless.** `ui.run` with `UNI_UI_DUMP` prints each window's layout or scene, in the
+  order they opened, under a line naming it (`-- window "tools"`) when there are several;
+  `UNI_UI_RENDER` draws the window in front.
+- **Tests.** What a test does, it does in the window in front. `Tester.windows()` names the
+  windows open, in the order they opened, by key or else title; `window()` is the one in
+  front; `use_window(name)` brings one to the front, as a click on it would;
+  `close_window(name)` closes one (the one in front, without a name) as the person does;
+  `has_ended()` is whether `ui.run` would have returned. `move_window(x, y)` and `window_frame()`
+  place the window in front on the screen and read where it is.
+
+On macOS `ui.run` shows one window so far: the one at the top of the view, or an `App`'s first.
+The program's other windows open, run and are tested headless, but are not shown, and
+`ui.run` returns when the window shown closes. A window with a key is kept where it was put
+across runs (`NSWindow`'s frame autosave).
 
 ## Controls
 
@@ -1224,6 +1296,8 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `drag_out(..., taken: true)`, `drag_offer()`, `press_at(x, y)`, `release_at(x, y)` | A drag out of an element with `.drag_source` to another program that takes it or not, giving what it carried; what a drag in progress offers (`files "/a.txt", text "hi"`); the pointer pressed and released |
 | `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page or loading one ([above](#native-views)) |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
+| `windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
+| `move_window(x, y)`, `window_frame()` | Where the window in front is on the screen, and its size |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
 | `render()` | The window drawn with the GPU, as a `gpu.Image`; an error where there is no Vulkan. Neither it nor `Image.png()` blocks, so a tour in a function that is not `@blocking` keeps `t.render()?.png()?` and `main` writes the files (`fs.write_bytes`) |
@@ -1529,6 +1603,11 @@ sends a position past column or row 95 as two bytes of UTF-8, since `on_input` t
 its replies (`take_reply`) are the owner's to send, and elsewhere than in a window on macOS
 characters the bundled fonts lack (CJK, most symbols) are drawn as boxes. Rounded box corners
 are drawn square.
+
+On macOS a program of several windows shows only the first (the view's own, or an `App`'s
+first): the others run, and are tested, headless, the Window menu lists the one, and `ui.run`
+returns when it closes, so `App(stays_open:)` does not keep it running there yet. A program
+cannot place its windows on the screen itself.
 
 A drag out of a window is shown on macOS as the files' icons, the picture or a generic icon,
 not as the element dragged, and it may only copy, not move. File dialogs show only on macOS.
