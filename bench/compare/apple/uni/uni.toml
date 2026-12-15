@@ -1,0 +1,8 @@
+[package]
+name = "list"
+version = "1.0.0"
+
+[app]
+name = "List"
+id = "dev.uni.bench.uni"
+version = "1.0.0"

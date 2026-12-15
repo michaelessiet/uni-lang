@@ -2,7 +2,8 @@
   "name": "bench-compare-tauri",
   "private": true,
   "scripts": {
-    "build": "tauri build --no-bundle"
+    "build": "tauri build --no-bundle",
+    "build:mac": "tauri build --bundles app"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.13.1"

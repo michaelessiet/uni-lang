@@ -1,0 +1,87 @@
+{
+  "_doc": "The Apple entries run by run_apple.py, by platform. dir is relative to bench/compare; build runs in a shell in dir; app is the built .app (a glob is allowed), relative to dir. version_cmd runs in a shell in dir. args go to a macOS app's executable. signal 'screen' times an iOS entry by watching the Simulator's window even without --screen (for apps that print no FIRST_FRAME). enabled false leaves an entry out unless --only names it.",
+  "macos": {
+    "uni": {
+      "dir": "apple/uni",
+      "build": "../../../../compiler/target/release/uni build --release --app main.uni -o List.app",
+      "app": "List.app",
+      "version_cmd": "printf 'Uni %s' \"$(git rev-parse --short HEAD)\"",
+      "notes": "ui.run: an AppKit window that Uni's renderer draws with Metal, text in the system's fonts. One self-contained executable."
+    },
+    "swiftui": {
+      "dir": "apple/native",
+      "build": "swift build -c release --product ListSwiftUI && sh ../bundle.sh .build/release/ListSwiftUI build/macos/SwiftUI.app dev.uni.bench.swiftui",
+      "app": "build/macos/SwiftUI.app",
+      "version_cmd": "printf 'SwiftUI (%s)' \"$(xcrun swift --version 2>&1 | grep -o 'Swift version [0-9.]*' | head -1)\"",
+      "notes": "A plain List, built with SwiftPM (release), in a minimal bundle; SwiftUI and AppKit are the system's."
+    },
+    "appkit": {
+      "dir": "apple/native",
+      "build": "swift build -c release --product ListAppKit && sh ../bundle.sh .build/release/ListAppKit build/macos/AppKit.app dev.uni.bench.appkit",
+      "app": "build/macos/AppKit.app",
+      "version_cmd": "printf 'AppKit (%s)' \"$(xcrun swift --version 2>&1 | grep -o 'Swift version [0-9.]*' | head -1)\"",
+      "notes": "A view-based NSTableView, built with SwiftPM (release), in a minimal bundle."
+    },
+    "electron": {
+      "dir": "electron",
+      "build": "npm ci --no-audit --no-fund && npm run build:mac",
+      "app": "out/List-darwin-*/List.app",
+      "version_cmd": "printf 'Electron %s' \"$(node -p \"require('./node_modules/electron/package.json').version\")\"",
+      "notes": "Packaged with @electron/packager (asar); the same page as on Linux."
+    },
+    "tauri": {
+      "dir": "tauri",
+      "build": "npm ci --no-audit --no-fund && npm run build:mac",
+      "app": "src-tauri/target/release/bundle/macos/List.app",
+      "version_cmd": "printf 'Tauri %s (WKWebView)' \"$(awk '/^name = \"tauri\"$/{getline; print $3}' src-tauri/Cargo.lock | tr -d '\"')\"",
+      "notes": "tauri build --bundles app (release, LTO, stripped); the system's WebKit."
+    },
+    "flutter": {
+      "dir": "flutter",
+      "build": "flutter build macos --release",
+      "app": "build/macos/Build/Products/Release/list.app",
+      "version_cmd": "printf 'Flutter %s' \"$(flutter --version --machine 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"frameworkVersion\"])')\"",
+      "notes": "flutter build macos --release."
+    }
+  },
+  "ios": {
+    "uni": {
+      "dir": "apple/uni",
+      "build": "sh make_ios_app.sh",
+      "app": "build-ios/List.app",
+      "signal": "screen",
+      "enabled": false,
+      "version_cmd": "printf 'Uni %s' \"$(git rev-parse --short HEAD)\"",
+      "notes": "Needs Uni's UIKit host (slice I4); until then ui.run on iOS shows nothing. Prints no FIRST_FRAME: timed by watching the screen."
+    },
+    "swiftui": {
+      "dir": "apple/native",
+      "build": "xcodegen generate && xcodebuild -project ListBench.xcodeproj -target SwiftUIList -configuration Release -sdk iphonesimulator ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build",
+      "app": "build/Release-iphonesimulator/SwiftUIList.app",
+      "version_cmd": "printf 'SwiftUI (%s)' \"$(xcodebuild -version | head -1)\"",
+      "notes": "The same source as the macOS SwiftUI app: a plain List."
+    },
+    "uikit": {
+      "dir": "apple/native",
+      "build": "xcodegen generate && xcodebuild -project ListBench.xcodeproj -target UIKitList -configuration Release -sdk iphonesimulator ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build",
+      "app": "build/Release-iphonesimulator/UIKitList.app",
+      "version_cmd": "printf 'UIKit (%s)' \"$(xcodebuild -version | head -1)\"",
+      "notes": "A plain UITableView with the subtitle cell configuration."
+    },
+    "rn": {
+      "dir": "apple/rn/ListRN",
+      "build": "xcodebuild -workspace ios/ListRN.xcworkspace -scheme ListRN -configuration Release -sdk iphonesimulator -derivedDataPath ios/build ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build",
+      "app": "ios/build/Build/Products/Release-iphonesimulator/ListRN.app",
+      "version_cmd": "printf 'React Native %s' \"$(node -p \"require('./node_modules/react-native/package.json').version\")\"",
+      "notes": "A FlatList with getItemLayout; release build (Hermes bytecode), new architecture as the template has it."
+    },
+    "flutter": {
+      "dir": "flutter",
+      "build": "flutter build ios --simulator --debug",
+      "app": "build/ios/iphonesimulator/Runner.app",
+      "enabled": false,
+      "version_cmd": "printf 'Flutter %s (debug)' \"$(flutter --version --machine 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)[\"frameworkVersion\"])')\"",
+      "notes": "Flutter has no release mode on the simulator: this is a debug (JIT) build, not comparable. Measure it on a device."
+    }
+  }
+}

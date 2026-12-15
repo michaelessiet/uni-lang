@@ -1,0 +1,58 @@
+# The iOS apps, for XcodeGen (brew install xcodegen): `xcodegen generate` writes
+# ListBench.xcodeproj (not in git), which xcodebuild builds for the simulator:
+#
+#   xcodegen generate
+#   xcodebuild -project ListBench.xcodeproj -target SwiftUIList -configuration Release \
+#     -sdk iphonesimulator ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build    # build/Release-iphonesimulator/SwiftUIList.app
+#   (the same with -target UIKitList)
+#
+# SwiftUIList is the same source as the macOS SwiftUI app (Sources/ListSwiftUI); the first-frame
+# mark (Sources/Bench) is compiled into each app.
+name: ListBench
+options:
+  bundleIdPrefix: dev.uni.bench
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  SwiftUIList:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/ListSwiftUI
+      - Sources/Bench
+    info:
+      path: Generated/SwiftUIList-Info.plist
+      properties:
+        CFBundleDisplayName: SwiftUI
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.uni.bench.swiftui
+  UIKitList:
+    type: application
+    platform: iOS
+    sources:
+      - iOS/ListUIKit
+      - Sources/Bench
+    info:
+      path: Generated/UIKitList-Info.plist
+      properties:
+        CFBundleDisplayName: UIKit
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.uni.bench.uikit

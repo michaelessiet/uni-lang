@@ -11,3 +11,17 @@ flutter/.flutter-plugins-dependencies
 gtk/list
 uni/list
 pixelwait
+# Apple builds (apple/README.md)
+apple/pixelwatch
+apple/native/.build/
+apple/native/build/
+apple/native/Generated/
+apple/native/ListBench.xcodeproj/
+apple/uni/List.app/
+apple/uni/List.app.dSYM/
+apple/uni/build-ios/
+apple/rn/ListRN/
+flutter/macos/Flutter/ephemeral/
+flutter/ios/Flutter/ephemeral/
+flutter/ios/Pods/
+flutter/macos/Pods/

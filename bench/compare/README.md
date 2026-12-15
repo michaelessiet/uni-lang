@@ -18,6 +18,9 @@ list where it has one:
 
 Results: [out/results.json](out/results.json), screenshots of each window in [out/](out/).
 
+On macOS and the iOS Simulator, against SwiftUI, AppKit, UIKit and React Native as well:
+[apple/README.md](apple/README.md) (`apple/run_apple.py`, results in `out/apple-results.json`).
+
 ## Setup and build
 
 On Ubuntu 24.04 x86_64 with Rust (rustup) and node 20+ already installed:
@@ -149,3 +152,7 @@ and the screenshots) into 930 PNG frames, which ffmpeg joins into a 31-second cl
     ../../../compiler/target/release/uni build --release reel.uni -o reel
     mkdir -p frames && ./reel data.txt frames
     ffmpeg -framerate 30 -i frames/f%d.png -c:v libx264 -crf 18 -pix_fmt yuv420p reel.mp4
+
+The data file's `platform|...` line is the heading of its section; `video/apple_data.py` writes
+the macOS and iOS ones from `out/apple-results.json`, and [apple/README.md](apple/README.md#into-the-video)
+joins the three sections into one video.
