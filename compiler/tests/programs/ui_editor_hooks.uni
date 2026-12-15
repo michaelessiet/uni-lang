@@ -1,0 +1,167 @@
+// uni: test
+// The hooks an IDE puts on an `Editor`: marks on its text (a diagnostic's wavy line, a search
+// match behind a colour, a debugger's line lit whole), marks in its gutter (a diff's added,
+// changed and deleted lines, a breakpoint) and clicks there, a block caret, a Vim layer made of
+// key contexts (in Normal mode the keymap takes typed letters; in Insert mode they are typed),
+// a completion list placed at the caret, and the text under the pointer, for a hover. Braces in strings are written `\{`.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.testing
+
+const KEYMAP = """
+    [
+      \{"bindings": \{"?": "app::Help"\}\},
+      \{"context": "Normal", "bindings": \{"i": "vim::Insert", "x": "vim::DeleteChar", "shift-a": "vim::Append", "d d": "vim::DeleteLine", "$": "vim::LineEnd"\}\},
+      \{"context": "Insert", "bindings": \{"escape": "vim::Normal"\}\}
+    ]
+    """
+
+struct Ide implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("let a = 1\nlet b = a +\nlet c = 3\n")
+    @state marks: List<ui.TextMark> = []
+    @state gutter: List<ui.GutterMark> = []
+    @state clicked: List<i64> = []
+    @state hovered: List<i64> = []
+    @state normal: bool = false
+    @state log: List<String> = []
+    @state completing: bool = false
+
+    fn view(self): ui.View<Ide> {
+        const keymap = ui.keymap_from_json(KEYMAP) ?? ui.Keymap {}
+        return Window("Ide", width: 400, height: 300, keymap: keymap) {
+            Column(key_context: if self.normal { "Normal" } else { "Insert" }) {
+                Editor(self.buf, label: "code", marks: self.marks, gutter_marks: self.gutter,
+                    on_gutter_click: (mut me, line) => me.clicked.push(line),
+                    on_hover: (mut me, at) => me.hovered.push(at),
+                    block_caret: self.normal, height: 160, key: 1)
+                if self.completing {
+                    Popover(on_dismiss: (mut me) => me.completing = false, width: 120, anchor: 1, at_caret: true, padding: 4) {
+                        Text("count")
+                    }
+                }
+            }
+                .on_action("vim::Insert", (mut me) => me.normal = false)
+                .on_action("vim::Normal", (mut me) => me.normal = true)
+                .on_action("vim::DeleteChar", (mut me) => me.log.push("x"))
+                .on_action("vim::Append", (mut me) => me.log.push("A"))
+                .on_action("vim::DeleteLine", (mut me) => me.log.push("dd"))
+                .on_action("vim::LineEnd", (mut me) => me.log.push("$"))
+        }
+            .on_action("app::Help", (mut me) => me.log.push("help"))
+    }
+}
+
+/// The quads of a scene filled with `color`.
+fn quads(scene: str, color: str): List<String> {
+    var out: List<String> = []
+    for l in scene.split("\n") {
+        if l.starts_with("quad") && l.contains("fill={color}") {
+            out.push(l.copy())
+        }
+    }
+    return out
+}
+
+test "marks on the text" {
+    var app = ui.testing.start(Ide {})
+    // A diagnostic under `a +` (bytes 18 to 21), a match behind `let` on the last line, and
+    // the first line lit whole, as a debugger's stopped line is.
+    app.root.marks = [
+        ui.TextMark { start: 18, end: 21, underline: Some(ui.Color.Hex("#ff0000")) },
+        ui.TextMark { start: 22, end: 25, background: Some(ui.Color.Hex("#ffff00")) },
+        ui.TextMark { start: 2, end: 2, background: Some(ui.Color.Hex("#00ff00")), whole_lines: true },
+        ui.TextMark { start: 4, end: 5, underline: Some(ui.Color.Hex("#0000ff")), straight: true },
+    ]
+    app.refresh()
+    const scene = app.scene()
+    const wavy = quads(scene, "#ff0000ff")
+    // Short strokes, up and down, as wide as the three characters.
+    print(wavy.len > 10)
+    print(wavy[0])
+    print(wavy[wavy.len - 1])
+    print(quads(scene, "#ffff00ff"))
+    print(quads(scene, "#00ff00ff"))
+    for l in scene.split("\n") {
+        if l.starts_with("underline") && l.contains("#0000ffff") {
+            print(l)
+        }
+    }
+}
+
+test "marks in the gutter, and clicks there" {
+    var app = ui.testing.start(Ide {})
+    app.root.gutter = [
+        ui.GutterMark { line: 0, color: ui.Color.Hex("#00aa00") },
+        ui.GutterMark { line: 1, lines: 2, color: ui.Color.Hex("#aaaa00") },
+        ui.GutterMark { line: 3, color: ui.Color.Hex("#aa0000"), shape: Wedge },
+        ui.GutterMark { line: 2, color: ui.Color.Hex("#cc0000"), shape: Dot },
+    ]
+    app.refresh()
+    const scene = app.scene()
+    print(quads(scene, "#00aa00ff"))
+    print(quads(scene, "#aaaa00ff"))
+    print(quads(scene, "#aa0000ff").len)
+    print(quads(scene, "#cc0000ff"))
+    // A click in the gutter names the line, and leaves the caret where it was.
+    app.click_at(12, 30)
+    app.click_at(12, 52)
+    print(app.root.clicked)
+    print(app.root.buf.selections[0].head)
+}
+
+test "a Vim layer of key contexts" {
+    var app = ui.testing.start(Ide {})
+    app.click(label: "code")
+    app.press("escape")
+    print(app.root.normal)
+    // A block caret on the character after the caret, in place of the bar.
+    const scene = app.scene()
+    print(quads(scene, "#366ffb73"))
+    // Normal mode takes what is typed: a letter, a shifted one, a sequence, a symbol.
+    app.enter_text("xAdd$")
+    print(app.root.log)
+    print(app.root.buf.to_string())
+    // A key bound outside any context is typed, as text is.
+    app.enter_text("i?")
+    print(app.root.normal)
+    print(app.root.buf.to_string())
+    app.enter_text("x")
+    print(app.root.buf.to_string())
+    print(app.root.log)
+}
+
+test "a completion list at the caret" {
+    var app = ui.testing.start(Ide {})
+    app.click(label: "code")
+    app.press("cmd-up")
+    app.press("down")
+    app.press("end")
+    print(app.caret())
+    app.root.completing = true
+    app.refresh()
+    const scene = app.scene()
+    // Below the caret's line, at the caret, while the editor keeps the focus and the typing.
+    for l in scene.split("\n") {
+        if l.starts_with("text") && l.contains("\"count\"") {
+            print(l)
+        }
+    }
+    app.enter_text("b")
+    print(app.root.buf.to_string())
+    print(app.root.completing)
+}
+
+test "the text under the pointer" {
+    var app = ui.testing.start(Ide {})
+    app.scene()
+    // Over the second line's `a`, then the `+` after it, then still the `+`, past the line's
+    // end, the gutter, the `a` again, and out of the editor.
+    app.move_pointer(95, 36)
+    app.move_pointer(110, 36)
+    app.move_pointer(111, 37)
+    app.move_pointer(300, 36)
+    app.move_pointer(20, 36)
+    app.move_pointer(95, 36)
+    app.move_pointer(395, 290)
+    print(app.root.hovered)
+}

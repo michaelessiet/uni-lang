@@ -115,9 +115,9 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
-| `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
+| `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, language:, highlighter:, marks:, gutter_marks:, on_gutter_click:, on_hover:, block_caret:, folding:, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
 | `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
-| `Popover(on_dismiss:, width:, top:, placement:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
+| `Popover(on_dismiss:, width:, top:, placement:, anchor:, at_caret:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
 | `Slot(children)` | Where a component places the children its parent gave it |
 | `Effect(key:, run:, then:)`, `Stream(key:, run:, each:)` | Async work; see [below](#effects-and-streams) |
@@ -493,6 +493,35 @@ struct Code implements ui.Component {
   the mark, Cmd-End into a fold at the end) opens the folds around it. Folds are kept in the
   buffer, anchored to the text, so they move with edits around them, and one whose lines an
   edit took away goes. A fold's lines take no rows, in an editor that wraps too.
+- **Marks.** `marks:` marks ranges of the text, as an IDE marks diagnostics, matches and a
+  debugger's line: `ui.TextMark { start, end }` in bytes, with an `underline` colour (wavy,
+  as a diagnostic's, or `straight`), a `background` colour behind the range, or, with
+  `whole_lines`, behind every line it touches. An empty mark takes the width of the
+  character after it. `gutter_marks:` mark lines in a column at the gutter's left, as a
+  diff does: `ui.GutterMark { line, lines, color, shape }`, a `Bar` beside the lines, a
+  `Wedge` above `line` where lines were deleted (below the last line for `line` past it),
+  or a `Dot`, as a breakpoint is. `on_gutter_click` is given the line clicked anywhere in
+  the gutter but its fold markers, and leaves the caret where it was; the column shows
+  while there are gutter marks or a handler, so an editor that marks lines now and then
+  keeps its text still by giving `on_gutter_click`. `on_hover` is given the offset of the
+  text under the pointer each time it moves over another, and -1 when it leaves the text or
+  the editor, which is where a program shows a diagnostic's message or asks a language
+  server for its hover.
+- **Modes.** `block_caret: true` draws each caret as a block on the character after it
+  (half the line's height wide at a line's end), as Vim's Normal mode does. A character
+  typed into an editor (or a text field or area) that a key context around it binds in the
+  window's keymap runs that binding rather than going into the text, as does one that goes
+  on with a key sequence; bindings outside any context leave typed text alone. So a Vim
+  layer is two key contexts, as in Vitre:
+  `[{"context": "Normal", "bindings": {"x": "vim::DeleteChar", "d d": "vim::DeleteLine", "i":
+  "vim::Insert"}}, {"context": "Insert", "bindings": {"escape": "vim::Normal"}}]`, with the
+  editor inside `Column(key_context: if normal { "Normal" } else { "Insert" })`; the
+  program moves the selections itself (`Buffer.selections`). An uppercase letter is bound as
+  `shift-a`, a space as `space`, and other characters as themselves (`$`).
+- **Completion.** `Popover(anchor: k, at_caret: true)`, by the editor whose key is `k`, goes
+  below the editor's first caret, or above it where there is no room below; it does not
+  take the focus, so typing goes on in the editor, and the program's `on_key` bindings
+  around the editor move through the list.
 - **The pointer.** A click places the caret, Shift-click extends the selection, dragging
   selects, a double click selects a word, a triple click the line, and Option-click adds a
   caret or takes one away. The wheel scrolls.
@@ -973,6 +1002,8 @@ for each arrow key, by ten of those for Page Up and Down, and to its ends for Ho
 - **Actions.** `.on_action(name, handler)` handles an action while the focus is inside the
   view; the handler nearest the focus runs. `Tester.dispatch(name)` asks for an action as a
   screen reader or a menu bar would.
+- **Typed characters** go into a field or an editor, but one that a key context around it
+  binds, which runs its binding ([Editors](#editors), Modes).
 - **Where a key goes:** the open menus first, then the `on_key` bindings from the focus out,
   then the keymap, then what the focused control does with keys of its own (a field edits, a
   button presses, a slider moves), then Tab, scrolling keys, and Escape dismissing the topmost
@@ -987,7 +1018,8 @@ platforms.
 
 - **`Popover`** is placed `top` from the window's top and centred (`placement: Top`), in the
   middle (`Center`), or below, above or beside the element it is written in (`Below`, `Above`,
-  `End`), or the element of the same component whose `key` it names with `anchor:`, kept
+  `End`), or the element of the same component whose `key` it names with `anchor:` (by an
+  editor, with `at_caret: true`, its caret, [above](#editors)), kept
   inside the window and no taller than it: a scroll view inside scrolls what does not fit. A
   click outside it, or Escape, calls `on_dismiss`; the click goes no further.
 - **Menus** open below their `MenuButton` or `Select`, beside the item of a submenu, and at the
