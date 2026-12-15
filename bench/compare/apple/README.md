@@ -32,8 +32,12 @@ How this run differs from the method below, and why:
   presented. For the screen-watched numbers, allow Screen Recording and run again.
 - **The Mac's screen was locked** during the macOS runs (an unattended overnight run). Windows
   then draw but are not shown, which can change both time and memory: take the macOS numbers as
-  provisional, Uni's 209 MB footprint above all (on iOS, Uni's is 20.5 MB), until a run with the
-  screen unlocked. **Tauri is missing for the same reason:** WebKit holds back
+  provisional until a run with the screen unlocked.
+- **Uni's 209 MB on macOS is a spike at launch**, measured by hand after the run: `footprint`
+  shows 177 MB of graphics memory the process owns ("Owned physical footprint (unmapped)
+  (graphics)") for its first two seconds, which the driver then marks reclaimable, leaving 31 MB
+  (32 MB at 6 s). The harness samples 1 s after the first frame, inside the spike. What Uni's
+  Metal renderer allocates at launch is to be found and cut; on iOS, Uni's is 20.5 MB. **Tauri is missing for the same reason:** WebKit holds back
   `requestAnimationFrame` for a page no one can see, and its `FIRST_FRAME` waits for two.
 - **No macOS screenshots** (they need the same permission); the iOS ones are in
   [out/](../out/). Screen recordings of each iOS app's launch, from `simctl io recordVideo`, are in
