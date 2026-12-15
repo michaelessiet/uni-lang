@@ -21,8 +21,8 @@ Built, with tests in `compiler/tests/reload.rs`, and described in `SPEC.md` sect
 - **`uni run --watch`**, as in mode 1 below.
 - **`uni dev`**: the function table, libraries loaded at safe points, tasks finishing on the
   code they started with, errors shown while the old code runs, and a one-line report of
-  each change. On the test machine a function edit takes effect in about 140 ms in a small
-  program and about 190 ms in the notes service.
+  each change. On the test machine an edit inside a function's body takes effect in about
+  40 ms, measured from the file being saved to the program running the new code (below).
 - **State across layout changes**, for a program that hands its state over with
   `dev.keep` and `dev.checkpoint(mut state)`: `main` starts again in the new code and the
   state is carried over field by field. `examples/26_live_reload.uni` is written for this.
@@ -34,6 +34,45 @@ Decisions made, and where the build differs from the plan below:
   built.
 - **The host is the first build of the program itself**, not a separate executable: it is
   compiled with the runtime's state exported, and later versions are libraries that use it.
+- **A change inside one function's body is checked alone** (`compiler/src/reload.rs`). The
+  checked program, the monomorphized program and the code generator's decisions about it
+  (which types are weak or atomic, which helpers exist, which C names are taken) are kept
+  between changes. A change that edits the body of one non-generic function is parsed with
+  the file it is in, compared with the old text, and only that function is checked again.
+  The checked program holds byte offsets, so under `uni dev` each body is followed by 160
+  spaces of room (`modules::FN_ROOM`, not in the file) and each file by room of its own: a
+  body that grows or shrinks by less than that takes or gives back room, and nothing after
+  it moves. A body that outgrows its room moves the rest of its file, and the functions
+  after it are checked again too. Its instances are made again, its C is
+  generated, and the C helpers the running program already has (drop and copy functions,
+  `String` formatting) are reached through the function table rather than compiled again.
+  Anything else checks and generates the whole program as before, and says why under
+  `UNI_DEV_TIMINGS=1`: a declaration added, removed or changed, a generic function, `main`,
+  an `extern` or `@export` function, an import, several files, errors, or a change whose
+  code would need a type, helper or weak or atomic type the running program does not have.
+  The tests check that both ways give the same program, warnings and panic lines as
+  `uni run`.
+- **Panic lines do not make moved functions change.** Under `uni dev` a function's C names
+  its lines from its first line, which the library installs in the function table; a
+  function that only moved down its file keeps its C and is not compiled again.
+- **The patch compiler is waiting.** Between changes a C compiler is started with the
+  precompiled runtime header and left reading its standard input, so a change does not pay
+  for its start; the object it makes is linked with `ld -shared`. Starting clang took most
+  of the 20 ms an empty C file costs. gcc writes out every `static` function of the runtime
+  in every library, so the libraries are only fast with clang.
+- **Changes are seen by the kernel**: inotify on Linux, kqueue on macOS and the BSDs, and
+  otherwise the files' times every 5 ms (`UNI_DEV_WATCH=poll` forces that). A burst of
+  writes is waited out until the file is closed and 1 ms passes with no event (3 ms with
+  kqueue, which does not say when a file is closed; 15 ms when polling), and a save that did
+  not change a file's text does nothing.
+- **A whole check reads only the changed files again**: the standard library's parsed files
+  are handed to the next load (`modules::REUSE`, as the language server does), and the room
+  after each of the program's files stays the same while it fits, so the files after it
+  keep their offsets and their trees can be taken again.
+- **A loaded library is taken at once**: `uni dev` sends the program `SIGURG` with the
+  `load` request, which wakes a sleeping event loop or `time.sleep_blocking`, and the event
+  loop of an async program (and so `ui.run`) looks for new code at every turn as well as
+  when idle.
 - **A reload compiles only the functions that changed**, which is finer than the one C file
   per module the plan asks for. The program is checked and generated whole, which takes
   tens of milliseconds, and the text of each function is compared with what the running

@@ -9,9 +9,10 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::ui;
 use crate::{BuildOptions, Loaded};
 
-/// The files a program is made of, with when each was last written.
-pub(crate) fn sources(l: &Loaded, entry: &str) -> Vec<(PathBuf, Option<SystemTime>)> {
-    let mut files: Vec<PathBuf> = l.src.files.iter().filter(|f| !f.path.starts_with("<std>/")).map(|f| PathBuf::from(&f.path)).collect();
+/// The files a program is made of, to watch: its own source files, its `uni.toml`, and its
+/// assets and their folders when it reads assets.
+pub(crate) fn sources(l: &Loaded, entry: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = l.src.files.iter().filter(|f| !f.path.starts_with('<')).map(|f| PathBuf::from(&f.path)).collect();
     let entry = PathBuf::from(crate::entry_path(entry));
     if !files.contains(&entry) {
         files.push(entry.clone());
@@ -22,7 +23,7 @@ pub(crate) fn sources(l: &Loaded, entry: &str) -> Vec<(PathBuf, Option<SystemTim
         files.push(toml);
     }
     // A program that reads assets is run again when one changes, and when one is added or
-    // removed (its folder's time changes).
+    // removed (its folder changes).
     if uses_assets(l) {
         let folder = crate::assets::folder(&root);
         for name in crate::assets::list(&root) {
@@ -36,19 +37,21 @@ pub(crate) fn sources(l: &Loaded, entry: &str) -> Vec<(PathBuf, Option<SystemTim
             files.push(d);
         }
     }
-    // A file is stamped after it was read, so a write that ended in between would go unseen.
-    // A file whose text on disk is not the text that was read has no stamp, so it counts as
-    // changed at once: an editor that empties a file before writing it is caught this way.
-    let read: std::collections::HashMap<&str, &str> = l.src.files.iter().map(|f| (f.path.as_str(), &l.src.text[f.base..f.base + f.len])).collect();
+    files
+}
+
+/// Of the files an event was seen for, those that really changed: a source file whose text
+/// is the one the program was built from did not (an editor saving it again, or a burst of
+/// events for one change).
+fn really_changed(src: &crate::source::Source, files: Vec<PathBuf>) -> Vec<PathBuf> {
     files
         .into_iter()
-        .map(|f| {
-            let t = stamp(&f);
-            let same = match read.get(f.to_string_lossy().as_ref()) {
-                Some(text) => std::fs::read_to_string(&f).map(|now| now == *text).unwrap_or(true),
+        .filter(|p| {
+            let name = p.to_string_lossy();
+            match src.files.iter().position(|f| f.path == name) {
+                Some(i) => std::fs::read_to_string(p).map(|now| now != src.file_text(i)).unwrap_or(true),
                 None => true,
-            };
-            (f, if same { t } else { None })
+            }
         })
         .collect()
 }
@@ -65,13 +68,45 @@ fn is_asset(entry: &str, p: &Path) -> bool {
     p.starts_with(&folder) || p.canonicalize().ok().zip(folder.canonicalize().ok()).is_some_and(|(p, f)| p.starts_with(f))
 }
 
-fn stamp(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+/// How long a burst of file events must be quiet before the files are read: a write the
+/// kernel tells of is waited for until the file is closed (inotify), so a little is enough
+/// for an editor's rename to follow; kqueue does not say when a file is closed; looking at
+/// the files' times needs longer to see a write that is still going on.
+fn quiet(w: &crate::watch::Watcher) -> Duration {
+    Duration::from_millis(if w.sees_closes() { 1 } else if w.evented() { 3 } else { 15 })
 }
 
-/// The files that were written since `sources` looked at them.
-pub(crate) fn changed(files: &[(PathBuf, Option<SystemTime>)]) -> Vec<PathBuf> {
-    files.iter().filter(|(p, t)| stamp(p) != *t).map(|(p, _)| p.clone()).collect()
+/// How a program ended, for people.
+fn ended(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(0) => "the program finished".to_string(),
+        Some(n) => format!("the program stopped with status {}", n),
+        None => "the program was stopped by a signal".to_string(),
+    }
+}
+
+/// Waits until a file changes for real (`really_changed`), calling `check` now and then to
+/// look at the program. Each change is waited on until its burst of events is over.
+fn wait_for_change(w: &mut crate::watch::Watcher, src: &crate::source::Source, check: &mut dyn FnMut(), phases: &mut Phases) -> Vec<PathBuf> {
+    loop {
+        let seen = w.wait(Duration::from_millis(100));
+        check();
+        if seen.is_empty() {
+            continue;
+        }
+        phases.seen(&seen);
+        let mut all = seen;
+        for p in w.settle(quiet(w), Duration::from_millis(500)) {
+            if !all.contains(&p) {
+                all.push(p);
+            }
+        }
+        phases.settled = Some(Instant::now());
+        let now = really_changed(src, all);
+        if !now.is_empty() {
+            return now;
+        }
+    }
 }
 
 fn short(p: &Path) -> String {
@@ -85,33 +120,6 @@ pub(crate) fn note(symbol: &str, text: &str) {
         eprintln!("{} {}", p.bold_cyan(symbol), text);
     } else {
         eprintln!("uni: {}", text);
-    }
-}
-
-/// Waits until a source file changes; `exited` is told once if the program ends meanwhile.
-fn wait_for_change(files: &[(PathBuf, Option<SystemTime>)], child: &mut Option<Child>, mut on_poll: impl FnMut() -> bool) -> Vec<PathBuf> {
-    loop {
-        std::thread::sleep(Duration::from_millis(80));
-        if let Some(c) = child {
-            if let Ok(Some(status)) = c.try_wait() {
-                let how = match status.code() {
-                    Some(0) => "the program finished".to_string(),
-                    Some(n) => format!("the program stopped with status {}", n),
-                    None => "the program was stopped by a signal".to_string(),
-                };
-                note("■", &format!("{}; waiting for a change", how));
-                *child = None;
-            }
-        }
-        if !on_poll() {
-            return vec![];
-        }
-        let now = changed(files);
-        if !now.is_empty() {
-            // Editors write a file in steps: wait until it has settled.
-            std::thread::sleep(Duration::from_millis(40));
-            return now;
-        }
     }
 }
 
@@ -129,10 +137,11 @@ pub fn run_watch(file: &str, args: &[String], opts: &BuildOptions) -> i32 {
     let mut child: Option<Child> = None;
     let mut first = true;
     let mut why: Vec<PathBuf> = vec![];
+    let mut watcher = crate::watch::Watcher::new();
     loop {
         let started = Instant::now();
         let l = crate::load(file);
-        let files = sources(&l, file);
+        watcher.watch(&sources(&l, file));
         match crate::build(&l, opts) {
             Some(a) => {
                 stop(&mut child);
@@ -155,33 +164,36 @@ pub fn run_watch(file: &str, args: &[String], opts: &BuildOptions) -> i32 {
             }
         }
         first = false;
-        why = wait_for_change(&files, &mut child, || true);
+        let mut check = || {
+            if let Some(c) = child.as_mut() {
+                if let Ok(Some(status)) = c.try_wait() {
+                    note("■", &format!("{}; waiting for a change", ended(status)));
+                    child = None;
+                }
+            }
+        };
+        why = wait_for_change(&mut watcher, &l.src, &mut check, &mut Phases::default());
     }
 }
 
 // ---------- `uni dev`: live reload ----------
 
 use crate::codegen::{self, DevInfo};
+use crate::reload::{Fast, Front};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
-
-/// Builds one version of a program in the reloadable form: the host executable that starts
-/// it, or a library with new code for a host that is running.
-/// A version of the program, checked and generated but not yet compiled.
-struct Unit {
-    program: crate::ir::Program,
-    c: codegen::Parts,
-    info: DevInfo,
-}
 
 fn dev_options() -> codegen::Options {
     codegen::Options { release: false, test: false, lines: false, dev: true, android_app: false }
 }
 
-fn gen_unit(l: &Loaded) -> Option<Unit> {
-    let program = crate::front_end(l, false, false)?;
-    let (c, info) = codegen::generate_dev_parts(&program, &l.src, &dev_options(), None);
-    Some(Unit { program, c, info })
+/// The `-I` that finds the program's C headers, which are read from its folder.
+fn include_flag(entry: &str, program: &crate::ir::Program) -> Option<String> {
+    if program.c_headers.is_empty() {
+        return None;
+    }
+    let dir = Path::new(entry).parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).unwrap_or(Path::new("."));
+    Some(format!("-I{}", dir.canonicalize().unwrap_or(dir.to_path_buf()).display()))
 }
 
 /// Compiles a version with the runtime precompiled, which every version includes the same.
@@ -202,13 +214,9 @@ fn compile_precompiled(c: &codegen::Parts, out: &Path, extra: &[String]) -> bool
 }
 
 /// Compiles a version: the host executable, or a library for the running program to load.
-fn compile_unit(l: &Loaded, u: &Unit, c: &codegen::Parts, host: bool, out: &Path) -> bool {
-    let program = &u.program;
+fn compile_unit(l: &Loaded, program: &crate::ir::Program, c: &codegen::Parts, host: bool, out: &Path) -> bool {
     let mut extra: Vec<String> = vec![];
-    if !program.c_headers.is_empty() {
-        let dir = Path::new(&l.src.path).parent().map(|d| if d.as_os_str().is_empty() { Path::new(".") } else { d }).unwrap_or(Path::new("."));
-        extra.push(format!("-I{}", dir.canonicalize().unwrap_or(dir.to_path_buf()).display()));
-    }
+    extra.extend(include_flag(&l.src.path, program));
     extra.extend(program.c_links.iter().map(|l| format!("-l{}", l)));
     // Native code (`native.rs`) goes into the host, whose symbols the libraries reach.
     let native = if host { crate::native_link(l, &BuildOptions::default()) } else { None };
@@ -226,6 +234,183 @@ fn compile_unit(l: &Loaded, u: &Unit, c: &codegen::Parts, host: bool, out: &Path
         }
     }
     compile_precompiled(c, out, &extra) || crate::compile_c(&c.single(), out, &BuildOptions::default(), &extra)
+}
+
+/// The flags a library of changed functions is compiled with, the precompiled header (the
+/// runtime and the program's C headers, the same for every such library) included.
+fn patch_flags(entry: &str, program: &crate::ir::Program) -> Vec<String> {
+    let mut flags = crate::c_flags(&BuildOptions::default());
+    flags.extend(["-DUNI_DEV_LIB".to_string(), "-fPIC".to_string()]);
+    flags.extend(include_flag(entry, program));
+    flags
+}
+
+/// The C compiler of the libraries of changed functions (`codegen::generate_dev_patch`). Their
+/// header (the runtime and the program's C headers, the same for each) is precompiled, and a
+/// compiler is started before it is needed and left waiting for the library's C on its
+/// standard input: a change does not wait for the compiler to start, which is most of the
+/// time it takes to compile a few functions.
+#[derive(Default)]
+struct PatchCc {
+    cc: String,
+    flags: Vec<String>,
+    header: u64,
+    pch: Option<PathBuf>,
+    waiting: Option<(Child, PathBuf)>,
+    n: u32,
+}
+
+impl PatchCc {
+    /// Gets the header of this version ready, precompiling it if it is new.
+    fn prepare(&mut self, entry: &str, program: &crate::ir::Program, runtime: &str, prelude: &str) {
+        let header = format!("{}{}", runtime, prelude);
+        let flags = patch_flags(entry, program);
+        let key = codegen::fnv(&header) ^ codegen::fnv(&flags.join(" "));
+        if key == self.header && self.pch.is_some() {
+            return;
+        }
+        self.stop();
+        self.cc = crate::c_compiler();
+        self.pch = crate::objects::precompiled(&self.cc, &flags, &header);
+        self.flags = flags;
+        self.header = key;
+    }
+
+    /// Starts a compiler that waits for its input, if none is waiting.
+    fn start(&mut self, work: &Path) {
+        if let Some((c, _)) = self.waiting.as_mut() {
+            if matches!(c.try_wait(), Ok(None)) {
+                return;
+            }
+            self.waiting = None;
+        }
+        let Some(pch) = &self.pch else { return };
+        self.n += 1;
+        let obj = work.join(format!("patch{}.o", self.n));
+        let child = Command::new(&self.cc)
+            .args(&self.flags)
+            .arg("-include-pch")
+            .arg(pch)
+            .args(["-x", "c", "-c", "-", "-o"])
+            .arg(&obj)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn();
+        if let Ok(c) = child {
+            self.waiting = Some((c, obj));
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some((mut c, _)) = self.waiting.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    /// Compiles a library: the waiting compiler is given its C, and the object file it makes
+    /// is linked by the linker itself. False if that cannot be done here.
+    fn compile(&mut self, body: &str, work: &Path, out: &Path) -> bool {
+        self.start(work);
+        let Some((mut child, obj)) = self.waiting.take() else { return false };
+        let written = child.stdin.take().is_some_and(|mut i| i.write_all(body.as_bytes()).is_ok());
+        let ok = written && child.wait_with_output().is_ok_and(|o| o.status.success());
+        if !ok {
+            return false;
+        }
+        // The library needs nothing but the host's symbols, which it finds when loaded.
+        if cfg!(target_os = "linux") && Command::new("ld").arg("-shared").arg("-o").arg(out).arg(&obj).output().is_ok_and(|o| o.status.success()) {
+            let _ = std::fs::remove_file(&obj);
+            return true;
+        }
+        let mut link = Command::new(&self.cc);
+        link.arg("-shared").arg(&obj).arg("-o").arg(out);
+        if cfg!(target_os = "macos") {
+            link.args(["-undefined", "dynamic_lookup"]);
+        }
+        let ok = link.output().is_ok_and(|o| o.status.success());
+        let _ = std::fs::remove_file(&obj);
+        ok
+    }
+}
+
+/// Compiles a library of changed functions: by `cc`, or else whole with the C compiler.
+fn compile_patch(cc: &mut PatchCc, entry: &str, program: &crate::ir::Program, c: &codegen::Parts, work: &Path, out: &Path) -> bool {
+    cc.prepare(entry, program, &c.runtime, &c.prelude);
+    if cc.compile(&c.body(), work, out) {
+        return true;
+    }
+    let mut extra: Vec<String> = vec!["-DUNI_DEV_LIB".to_string(), "-shared".to_string(), "-fPIC".to_string()];
+    extra.extend(include_flag(entry, program));
+    if cfg!(target_os = "macos") {
+        extra.extend(["-undefined".to_string(), "dynamic_lookup".to_string()]);
+    }
+    crate::compile_c(&c.single(), out, &BuildOptions::default(), &extra)
+}
+
+/// `UNI_DEV_TIMINGS=1`: where each reload's time went, on standard error after it.
+#[derive(Default)]
+struct Phases {
+    on: bool,
+    /// When the change was seen, by the wall clock and this process's.
+    seen_ns: u128,
+    seen: Option<Instant>,
+    /// From the file's time to when the change was seen.
+    watch_ms: f64,
+    settled: Option<Instant>,
+    load: Duration,
+    check: Duration,
+    codegen: Duration,
+    compile: Duration,
+    swap: Duration,
+}
+
+fn wall_ns() -> u128 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+impl Phases {
+    /// A change was seen in these files.
+    fn seen(&mut self, files: &[PathBuf]) {
+        self.seen_ns = wall_ns();
+        self.seen = Some(Instant::now());
+        let newest = files.iter().filter_map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).max();
+        self.watch_ms = newest.and_then(|t| SystemTime::now().duration_since(t).ok()).map(ms).unwrap_or(0.0);
+    }
+
+    /// The phases of the reload that just ended: as one line for people, and as `BENCH`
+    /// lines for benchmarks (bench/compare).
+    fn report(&mut self) {
+        if !self.on || self.seen.is_none() {
+            return;
+        }
+        let settle = match (self.seen, self.settled) {
+            (Some(a), Some(b)) => ms(b.saturating_duration_since(a)),
+            _ => 0.0,
+        };
+        let parts = [("watch", self.watch_ms), ("settle", settle), ("load", ms(self.load)), ("check", ms(self.check)), ("codegen", ms(self.codegen)), ("compile", ms(self.compile)), ("swap", ms(self.swap))];
+        let line: Vec<String> = parts.iter().map(|(n, v)| format!("{} {:.1} ms", n, v)).collect();
+        note("⏱", &format!("phases: {}", line.join(", ")));
+        eprintln!("BENCH dev_seen_ns={}", self.seen_ns);
+        for (n, v) in parts {
+            eprintln!("BENCH dev_{}_ms={:.2}", n, v);
+        }
+        eprintln!("BENCH dev_loaded_ns={}", wall_ns());
+        *self = Phases { on: true, ..Phases::default() };
+    }
+}
+
+/// Times `f` into `slot`.
+fn timed<T>(slot: &mut Duration, f: impl FnOnce() -> T) -> T {
+    let t = Instant::now();
+    let out = f();
+    *slot += t.elapsed();
+    out
 }
 
 /// The code the running program has, by function: hashes of its text and its signature.
@@ -377,16 +562,92 @@ impl Running {
         }
     }
 
+    /// Wakes the program if it waits (in `poll` or a sleep), so that it reaches its next safe
+    /// point now (`uni_dev_wake` in runtime_dev.h).
+    fn wake(&self) {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // SIGURG: 23 on Linux, 16 on macOS and the BSDs.
+        let sig = if cfg!(target_os = "linux") { 23 } else { 16 };
+        unsafe {
+            kill(self.child.id() as i32, sig);
+        }
+    }
+
     fn stop(mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
+/// A library defining the functions `ids` and whatever they call that the running program
+/// does not have (a function it never reached before), generated with `seed` and the
+/// helpers the program has.
+fn patch_closed(p: &crate::ir::Program, src: &crate::source::Source, seed: &codegen::Seed, ids: Vec<crate::ir::FnId>, loaded: &LoadedFns, helpers: &std::collections::HashSet<String>, first: Option<(codegen::Parts, DevInfo)>) -> Result<(codegen::Parts, DevInfo), String> {
+    let mut ids = ids;
+    let mut out = match first {
+        Some(x) => x,
+        None => codegen::generate_dev_patch(p, src, &dev_options(), seed, &ids, helpers)?,
+    };
+    let mut by_name: Option<std::collections::HashMap<&str, crate::ir::FnId>> = None;
+    loop {
+        let defined: std::collections::HashSet<&str> = ids.iter().map(|&i| p.fns[i].c_name.as_str()).collect();
+        let missing: Vec<String> = out.1.calls.iter().filter(|n| !loaded.contains_key(*n) && !defined.contains(n.as_str())).cloned().collect();
+        if missing.is_empty() {
+            return Ok(out);
+        }
+        let map = by_name.get_or_insert_with(|| p.fns.iter().enumerate().filter(|(_, f)| f.tparams.is_empty() && !f.is_extern).map(|(i, f)| (f.c_name.as_str(), i)).collect());
+        for n in &missing {
+            match map.get(n.as_str()) {
+                Some(&i) => ids.push(i),
+                None => return Err(format!("`{}` is called but was not found", n)),
+            }
+        }
+        out = codegen::generate_dev_patch(p, src, &dev_options(), seed, &ids, helpers)?;
+    }
+}
+
+/// A library of changed functions made from `front`'s program after a change checked body by
+/// body: `Ok(None)` when no function's code changed and none moved. With the C names of the
+/// functions it defines, and what was generated of them.
+#[allow(clippy::too_many_arguments)]
+fn fast_patch(front: &Front, ids: &[crate::ir::FnId], loaded: &LoadedFns, lines: u64, seed: &codegen::Seed, helpers: &std::collections::HashSet<String>, cc: &mut PatchCc, work: &Path, lib: &Path, phases: &mut Phases) -> Result<Option<(std::collections::HashSet<String>, DevInfo)>, String> {
+    let p = front.program().ok_or("no program")?;
+    let src = front.src();
+    let ids: Vec<crate::ir::FnId> = ids.iter().copied().filter(|&i| p.fns[i].tparams.is_empty() && !p.fns[i].is_extern).collect();
+    let (c, info) = timed(&mut phases.codegen, || codegen::generate_dev_patch(p, src, &dev_options(), seed, &ids, helpers))?;
+    // Of those, the ones the running program does not have already.
+    let mut differ = std::collections::HashSet::new();
+    for (name, text, cast) in &info.fns {
+        match loaded.get(name) {
+            Some((_, c)) if c != cast => return Err("a function's signature changed".into()),
+            Some((t, _)) if t == text => {}
+            _ => {
+                differ.insert(name.clone());
+            }
+        }
+    }
+    if differ.is_empty() && lines == codegen::dev_lines_hash(p, src) {
+        return Ok(None);
+    }
+    let (first, some) = if differ.len() == ids.len() { (Some((c, info)), ids.clone()) } else { (None, ids.iter().copied().filter(|&i| differ.contains(&p.fns[i].c_name)).collect()) };
+    let (c, info) = timed(&mut phases.codegen, || patch_closed(p, src, seed, some, loaded, helpers, first))?;
+    let defined: std::collections::HashSet<String> = info.fns.iter().map(|f| f.0.clone()).collect();
+    let entry = front.loaded().map(|l| l.src.path.clone()).unwrap_or_default();
+    if !timed(&mut phases.compile, || compile_patch(cc, &entry, p, &c, work, lib)) {
+        return Err("the library did not compile".into());
+    }
+    Ok(Some((defined, info)))
+}
+
 /// `uni dev FILE [ARGS]`: runs a program and, when its files change, puts the new code into
 /// it while it runs. Its state is kept where the change allows; otherwise the program is
 /// started again, and the reason is given.
 pub fn run_dev(file: &str, args: &[String]) -> i32 {
+    // The program's C headers are read once while it is written, not at every change.
+    crate::cimport::remember_probes();
+    let mut phases = Phases { on: std::env::var("UNI_DEV_TIMINGS").is_ok_and(|v| v == "1"), ..Phases::default() };
     let dir = crate::scratch_dir();
     // A socket's path must be short, which a scratch folder's often is not.
     let sock = PathBuf::from(format!("/tmp/uni-dev-{}.sock", std::process::id()));
@@ -403,13 +664,20 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
     let mut running: Option<Running> = None;
     // What the running program was built from, and the `main` it is actually executing.
     let mut current: Option<DevInfo> = None;
+    // What its whole build decided that libraries of changed functions must agree with.
+    let mut seed: Option<codegen::Seed> = None;
     let mut loaded = LoadedFns::new();
+    // Where the functions the running program has start (`codegen::dev_lines_hash`).
+    let mut lines: u64 = 0;
+    // The helpers the running program has in cells (`codegen::DevInfo::helpers`).
+    let mut helpers: std::collections::HashSet<String> = Default::default();
+    let mut front = Front::default();
+    let mut patch_cc = PatchCc::default();
+    let mut watcher = crate::watch::Watcher::new();
     let mut pending_why: Vec<PathBuf> = vec![];
     let mut first = true;
     loop {
         let started = Instant::now();
-        let l = crate::load(file);
-        let files = sources(&l, file);
         let names: Vec<String> = pending_why.iter().map(|p| short(p)).collect();
         let changed_text = if names.is_empty() { "a change".to_string() } else { names.join(", ") };
         let alive = running.as_mut().map(|r| matches!(r.child.try_wait(), Ok(None))).unwrap_or(false);
@@ -417,6 +685,10 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
         // with the state handed over, or the whole program started again.
         let mut restart_reason: Option<String> = None;
         let mut done = false;
+        // Whether the program as it is now was checked whole this round.
+        let mut checked = false;
+        // The whole program as generated for a change that starts it again from nothing.
+        let mut fresh: Option<(codegen::Parts, DevInfo, codegen::Seed)> = None;
         // A changed asset is read again by starting the program again: the code has not
         // changed, and what it read from the asset is in its state.
         let assets_changed: Vec<String> = pending_why.iter().filter(|p| is_asset(file, p)).map(|p| short(p)).collect();
@@ -425,94 +697,211 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
         } else if let (true, Some(old)) = (alive, current.clone()) {
             version += 1;
             let lib = dir.join(format!("v{}.{}", version, if cfg!(target_os = "macos") { "dylib" } else { "so" }));
-            let unit = gen_unit(&l);
-            let layout = unit.as_ref().and_then(|u| layout_change(&old, &u.info));
-            let main_changed = unit.as_ref().is_some_and(|u| u.info.main_hash != old.main_hash);
-            // Code alone changed: only the functions that differ are compiled.
-            let only = if layout.is_none() && !main_changed { unit.as_ref().and_then(|u| changed_fns(&loaded, &u.info)) } else { None };
-            let built = unit.filter(|u| match &only {
-                Some(names) if names.is_empty() => true,
-                Some(names) => {
-                    let c = codegen::generate_dev_parts(&u.program, &l.src, &dev_options(), Some(names)).0;
-                    compile_unit(&l, u, &c, false, &lib)
+            // A change inside function bodies: those are checked again, and only the
+            // functions whose code changed are compiled.
+            let fast = match (&seed, front.fast(&pending_why)) {
+                (_, Fast::Same) => Some(Ok(None)),
+                (Some(sd), Fast::Changed(ids)) => {
+                    phases.load = front.load_time;
+                    phases.check = front.check_time;
+                    Some(fast_patch(&front, &ids, &loaded, lines, sd, &helpers, &mut patch_cc, &dir, &lib, &mut phases))
                 }
-                None => compile_unit(&l, u, &u.c, false, &lib),
-            });
-            match built.map(|u| u.info) {
-                None => {
-                    note("•", "the program keeps running the last good code");
-                    done = true;
+                (_, Fast::Full(why)) => {
+                    if phases.on {
+                        note("⏱", &format!("checking the whole program: {}", why));
+                    }
+                    None
                 }
-                Some(new) if only.as_ref().is_some_and(|n| n.is_empty()) => {
+                (None, Fast::Changed(_)) => None,
+            };
+            if let (Some(Err(why)), true) = (&fast, phases.on) {
+                note("⏱", &format!("generating the whole program: {}", why));
+            }
+            match fast {
+                Some(Ok(None)) => {
                     note("↻", &format!("{} changed, but not the program's code ({})", changed_text, ui::duration(started.elapsed())));
-                    current = Some(DevInfo { main_hash: old.main_hash, ..new });
                     done = true;
                 }
-                Some(new) => {
+                Some(Ok(Some((defined, info)))) => {
                     let r = running.as_mut().unwrap();
-                    if layout.is_none() && !main_changed {
-                        let _ = writeln!(r.stream, "load {}", lib.display());
-                        match r.expect(&["loaded", "failed"], Duration::from_secs(3)) {
-                            Some(line) if line.starts_with("loaded") => {
-                                note("↻", &format!("reloaded {} in {} (state kept)", changed_text, ui::duration(started.elapsed())));
-                                for (name, text, cast) in &new.fns {
-                                    if only.as_ref().is_none_or(|o| o.contains(name)) {
-                                        loaded.insert(name.clone(), (*text, *cast));
-                                    }
+                    let swap = Instant::now();
+                    let _ = writeln!(r.stream, "load {}", lib.display());
+                    r.wake();
+                    match r.expect(&["loaded", "failed"], Duration::from_secs(3)) {
+                        Some(line) if line.starts_with("loaded") => {
+                            phases.swap = swap.elapsed();
+                            phases.report();
+                            note("↻", &format!("reloaded {} in {} (state kept)", changed_text, ui::duration(started.elapsed())));
+                            for (name, text, cast) in &info.fns {
+                                if defined.contains(name) {
+                                    loaded.insert(name.clone(), (*text, *cast));
                                 }
-                                current = Some(DevInfo { main_hash: old.main_hash, ..new });
-                                done = true;
                             }
-                            Some(line) => restart_reason = Some(format!("the new code could not be loaded ({})", line.trim_start_matches("failed "))),
-                            None => restart_reason = Some("the program did not reach a point where code can be swapped; a loop that never waits needs `dev.checkpoint()`".to_string()),
+                            helpers.extend(info.helpers.iter().cloned());
+                            if let Some(p) = front.program() {
+                                lines = codegen::dev_lines_hash(p, front.src());
+                            }
+                            done = true;
                         }
-                    } else if old.keeps_state && new.keeps_state && old.is_async == new.is_async {
-                        // `main` starts again in the new code, and gets its state back from `dev.keep`.
-                        let why = layout.clone().unwrap_or_else(|| "`main` or a closure changed".to_string());
-                        let _ = writeln!(r.stream, "restart {}", lib.display());
-                        match r.expect(&["restarted", "failed", "busy"], Duration::from_secs(3)) {
-                            Some(line) if line.starts_with("busy") => {
-                                let n = line.trim_start_matches("busy").trim();
-                                let tasks = if n == "1" { "another task was".to_string() } else { format!("{} other tasks were", n) };
-                                restart_reason = Some(format!("{}, and {} still running with values of the old code", why, tasks));
+                        Some(line) => restart_reason = Some(format!("the new code could not be loaded ({})", line.trim_start_matches("failed "))),
+                        None => restart_reason = Some("the program did not reach a point where code can be swapped; a loop that never waits needs `dev.checkpoint()`".to_string()),
+                    }
+                }
+                Some(Err(_)) | None => {}
+            }
+            if !done && restart_reason.is_none() {
+                // The whole program, checked and generated again.
+                let t = Instant::now();
+                let ok = front.full(file);
+                checked = true;
+                phases.load = front.load_time;
+                phases.check = t.elapsed().saturating_sub(front.load_time);
+                let unit = if ok { front.program().map(|p| timed(&mut phases.codegen, || codegen::generate_dev_full(p, front.src(), &dev_options()))) } else { None };
+                let layout = unit.as_ref().and_then(|u| layout_change(&old, &u.1)).or_else(|| match (&unit, &seed) {
+                    (Some(u), Some(sd)) if !u.2.same_layouts(sd) => Some("`shared` values are laid out differently".to_string()),
+                    _ => None,
+                });
+                let main_changed = unit.as_ref().is_some_and(|u| u.1.main_hash != old.main_hash);
+                // Code alone changed: only the functions that differ are compiled.
+                let only = if layout.is_none() && !main_changed { unit.as_ref().and_then(|u| changed_fns(&loaded, &u.1)) } else { None };
+                // A program that does not hand its state over starts again from nothing: the
+                // new host is built, and no library of the whole program is needed.
+                let handover = unit.as_ref().is_some_and(|u| old.keeps_state && u.1.keeps_state && old.is_async == u.1.is_async);
+                let restarts = (layout.is_some() || main_changed) && !handover;
+                let lines_now = front.program().map(|p| codegen::dev_lines_hash(p, front.src())).unwrap_or(0);
+                let mut patch_helpers: Vec<String> = vec![];
+                let l = front.loaded().expect("loaded");
+                let built = unit.filter(|u| {
+                    let p = front.program().expect("checked");
+                    timed(&mut phases.compile, || match &only {
+                        Some(names) if names.is_empty() && lines_now == lines => true,
+                        Some(names) => match patch_closed(p, front.src(), &u.2, (0..p.fns.len()).filter(|&i| p.fns[i].tparams.is_empty() && names.contains(&p.fns[i].c_name)).collect(), &loaded, &helpers, None) {
+                            Ok((c, info)) => {
+                                patch_helpers = info.helpers;
+                                compile_patch(&mut patch_cc, &l.src.path, p, &c, &dir, &lib)
                             }
-                            Some(line) if line.starts_with("restarted") => {
-                                let kept = r.expect(&["kept", "lost"], Duration::from_secs(3)).unwrap_or_default();
-                                let state = if let Some(detail) = kept.strip_prefix("kept") {
-                                    if detail.trim().is_empty() { "state kept".to_string() } else { format!("state kept; {}", detail.trim()) }
-                                } else if let Some(detail) = kept.strip_prefix("lost") {
-                                    format!("state lost: {}", detail.trim())
-                                } else {
-                                    "state not handed over: `main` did not call `dev.keep`".to_string()
-                                };
-                                note("↻", &format!("restarted `main` in {}: {} ({})", ui::duration(started.elapsed()), why, state));
-                                loaded = new.fns.iter().map(|(n, t, c)| (n.clone(), (*t, *c))).collect();
-                                current = Some(new);
-                                done = true;
+                            Err(_) => false,
+                        },
+                        None if restarts => true,
+                        None => compile_unit(l, p, &u.0, false, &lib),
+                    })
+                });
+                match built {
+                    None => {
+                        note("•", "the program keeps running the last good code");
+                        done = true;
+                    }
+                    Some((_, new, sd)) if only.as_ref().is_some_and(|n| n.is_empty()) && lines_now == lines => {
+                        note("↻", &format!("{} changed, but not the program's code ({})", changed_text, ui::duration(started.elapsed())));
+                        current = Some(DevInfo { main_hash: old.main_hash, ..new });
+                        seed = Some(sd);
+                        done = true;
+                    }
+                    Some((c, new, sd)) => {
+                        let r = running.as_mut().unwrap();
+                        if restarts {
+                            restart_reason = Some(layout.unwrap_or_else(|| "`main` or a closure changed, and they keep the code they started with".to_string()));
+                            fresh = Some((c, new, sd));
+                        } else if layout.is_none() && !main_changed {
+                            let swap = Instant::now();
+                            let _ = writeln!(r.stream, "load {}", lib.display());
+                            r.wake();
+                            match r.expect(&["loaded", "failed"], Duration::from_secs(3)) {
+                                Some(line) if line.starts_with("loaded") => {
+                                    phases.swap = swap.elapsed();
+                                    phases.report();
+                                    note("↻", &format!("reloaded {} in {} (state kept)", changed_text, ui::duration(started.elapsed())));
+                                    for (name, text, cast) in &new.fns {
+                                        if only.as_ref().is_none_or(|o| o.contains(name)) {
+                                            loaded.insert(name.clone(), (*text, *cast));
+                                        }
+                                    }
+                                    lines = lines_now;
+                                    if only.is_some() {
+                                        helpers.extend(patch_helpers.iter().cloned());
+                                    } else {
+                                        helpers.extend(new.helpers.iter().cloned());
+                                    }
+                                    current = Some(DevInfo { main_hash: old.main_hash, ..new });
+                                    seed = Some(sd);
+                                    done = true;
+                                }
+                                Some(line) => restart_reason = Some(format!("the new code could not be loaded ({})", line.trim_start_matches("failed "))),
+                                None => restart_reason = Some("the program did not reach a point where code can be swapped; a loop that never waits needs `dev.checkpoint()`".to_string()),
                             }
-                            Some(line) => restart_reason = Some(format!("the new code could not be loaded ({})", line.trim_start_matches("failed "))),
-                            None => restart_reason = Some(format!("{}, and the program did not reach `dev.checkpoint(mut state)`", why)),
+                        } else {
+                            // `main` starts again in the new code, and gets its state back from `dev.keep`.
+                            let why = layout.clone().unwrap_or_else(|| "`main` or a closure changed".to_string());
+                            let _ = writeln!(r.stream, "restart {}", lib.display());
+                            r.wake();
+                            match r.expect(&["restarted", "failed", "busy"], Duration::from_secs(3)) {
+                                Some(line) if line.starts_with("busy") => {
+                                    let n = line.trim_start_matches("busy").trim();
+                                    let tasks = if n == "1" { "another task was".to_string() } else { format!("{} other tasks were", n) };
+                                    restart_reason = Some(format!("{}, and {} still running with values of the old code", why, tasks));
+                                }
+                                Some(line) if line.starts_with("restarted") => {
+                                    let kept = r.expect(&["kept", "lost"], Duration::from_secs(3)).unwrap_or_default();
+                                    let state = if let Some(detail) = kept.strip_prefix("kept") {
+                                        if detail.trim().is_empty() { "state kept".to_string() } else { format!("state kept; {}", detail.trim()) }
+                                    } else if let Some(detail) = kept.strip_prefix("lost") {
+                                        format!("state lost: {}", detail.trim())
+                                    } else {
+                                        "state not handed over: `main` did not call `dev.keep`".to_string()
+                                    };
+                                    phases.report();
+                                    note("↻", &format!("restarted `main` in {}: {} ({})", ui::duration(started.elapsed()), why, state));
+                                    loaded = new.fns.iter().map(|(n, t, c)| (n.clone(), (*t, *c))).collect();
+                                    lines = lines_now;
+                                    helpers = new.helpers.iter().cloned().collect();
+                                    current = Some(new);
+                                    seed = Some(sd);
+                                    done = true;
+                                }
+                                Some(line) => restart_reason = Some(format!("the new code could not be loaded ({})", line.trim_start_matches("failed "))),
+                                None => restart_reason = Some(format!("{}, and the program did not reach `dev.checkpoint(mut state)`", why)),
+                            }
                         }
-                    } else {
-                        restart_reason = Some(layout.unwrap_or_else(|| "`main` or a closure changed, and they keep the code they started with".to_string()));
                     }
                 }
             }
         }
         if !done {
-            let unit = gen_unit(&l).filter(|u| compile_unit(&l, u, &u.c, true, &exe));
-            match unit.map(|u| u.info) {
-                Some(info) => {
+            // The whole program, built again and started again.
+            let ok = if checked { front.program().is_some() } else { front.full(file) };
+            let l = front.loaded();
+            let unit = match (ok, l, front.program()) {
+                (true, Some(l), Some(p)) => {
+                    let (c, info, sd) = match fresh.take() {
+                        Some(u) => u,
+                        None => timed(&mut phases.codegen, || codegen::generate_dev_full(p, front.src(), &dev_options())),
+                    };
+                    if timed(&mut phases.compile, || compile_unit(l, p, &c, true, &exe)) {
+                        Some((info, sd, codegen::dev_lines_hash(p, front.src())))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            };
+            match unit {
+                Some((info, sd, lines_now)) => {
+                    let swap = Instant::now();
                     if let Some(r) = running.take() {
                         r.stop();
                     }
                     running = start(&exe, args, &listener, &sock);
                     let Some(r) = running.as_mut() else { return 2 };
                     let _ = r.expect(&["started"], Duration::from_secs(5));
+                    phases.swap = swap.elapsed();
                     loaded = info.fns.iter().map(|(n, t, c)| (n.clone(), (*t, *c))).collect();
+                    helpers = info.helpers.iter().cloned().collect();
+                    lines = lines_now;
                     current = Some(info);
+                    seed = Some(sd);
                     if !first {
                         let why = restart_reason.unwrap_or_else(|| "the program had stopped".to_string());
+                        phases.report();
                         note("↻", &format!("restarted: {} ({}, state lost)", why, ui::duration(started.elapsed())));
                     }
                 }
@@ -524,31 +913,25 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
             }
         }
         first = false;
-        let mut child_only = running.take();
-        let mut as_child = child_only.as_mut().map(|_| ());
+        phases = Phases { on: phases.on, ..Phases::default() };
         // Wait for the next change; the program ending is told once.
+        let Some(l) = front.loaded() else { return 2 };
+        let files = sources(l, file);
+        watcher.watch(&files);
+        // The compiler of the next change's library, ready and waiting.
+        if let (Some(p), Some(sd)) = (front.program(), &seed) {
+            patch_cc.prepare(&l.src.path, p, &sd.runtime, &sd.prelude);
+            patch_cc.start(&dir);
+        }
         let mut told = false;
-        pending_why = loop {
-            std::thread::sleep(Duration::from_millis(60));
-            if let (Some(r), false) = (child_only.as_mut(), told) {
+        let mut check = || {
+            if let (Some(r), false) = (running.as_mut(), told) {
                 if let Ok(Some(status)) = r.child.try_wait() {
-                    let how = match status.code() {
-                        Some(0) => "the program finished".to_string(),
-                        Some(n) => format!("the program stopped with status {}", n),
-                        None => "the program was stopped by a signal".to_string(),
-                    };
-                    note("■", &format!("{}; waiting for a change", how));
+                    note("■", &format!("{}; waiting for a change", ended(status)));
                     told = true;
-                    as_child = None;
                 }
             }
-            let now = changed(&files);
-            if !now.is_empty() {
-                std::thread::sleep(Duration::from_millis(40));
-                break now;
-            }
         };
-        let _ = as_child;
-        running = child_only;
+        pending_why = wait_for_change(&mut watcher, front.src(), &mut check, &mut phases);
     }
 }

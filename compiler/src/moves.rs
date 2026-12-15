@@ -372,6 +372,32 @@ pub fn check(p: &Program, src: &Source) -> Vec<Diagnostic> {
     out
 }
 
+/// As `check`, for some functions only: changed bodies under `uni dev` (`check/hot.rs`), with
+/// the closures they make among them.
+pub fn check_fns(p: &Program, src: &Source, fids: &[FnId]) -> Vec<Diagnostic> {
+    let mut out = vec![];
+    let mut shared = Shared::default();
+    for &fid in fids {
+        if p.fns[fid].closure.is_none() {
+            out.extend(analyze(p, src, fid, &mut shared, false).0);
+        }
+    }
+    let mut done = HashSet::new();
+    loop {
+        let next = match shared.queue.pop() {
+            Some(fid) => fid,
+            None => match fids.iter().copied().find(|i| p.fns[*i].closure.is_some() && !done.contains(i)) {
+                Some(fid) => fid,
+                None => break,
+            },
+        };
+        if done.insert(next) {
+            out.extend(analyze(p, src, next, &mut shared, false).0);
+        }
+    }
+    out
+}
+
 fn union<T: Clone + PartialEq>(a: &[T], b: &[T]) -> Vec<T> {
     let mut out = a.to_vec();
     for x in b {

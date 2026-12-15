@@ -3246,6 +3246,25 @@ the next one gets the new. Closures and `any` values made before the change
 run the new code when they are next called; a closure whose captures changed
 keeps the code it was made with. <!--§19/dev-->
 
+A change inside the body of one function is checked alone: the rest of the
+program, checked when it was loaded, is kept, and only that function is
+checked again, with the functions after it in its file when the change moved
+their lines. Only the functions whose C changed are compiled. Any other change
+(a declaration added, removed or changed, a generic function, `main`, an
+`extern` or `@export` function, an import, or more than one file) checks and
+generates the whole program again. Either way the code that runs, its
+warnings, and the lines its panics name are those `uni run` would give for the
+same files. <!--§19/dev-fast-->
+
+`UNI_DEV_TIMINGS=1` makes `uni dev` print, after each change it takes, where
+the time went: `watch` (from the file's modification time to the change being
+seen), `settle` (waiting for writes to stop), `load` (reading and parsing),
+`check`, `codegen`, `compile`, and `swap` (from the library being ready to its
+being loaded, or to the program being started again), as one line and as
+`BENCH dev_<phase>_ms=` lines, with `BENCH dev_seen_ns=` and
+`BENCH dev_loaded_ns=` as wall-clock times. When the change could not be
+checked alone it also says why. <!--§19/dev-timings-->
+
 Some changes cannot be swapped in: a struct or enum whose layout changed, or
 a changed `main`. Then: <!--§19/dev-restart-->
 

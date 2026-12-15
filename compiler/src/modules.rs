@@ -250,7 +250,16 @@ thread_local! {
     /// The room kept for each file open in an editor: its text and the spaces after it. While
     /// a changed file fits, the files after it keep their offsets and can be reused.
     static ROOM: std::cell::RefCell<HashMap<String, usize>> = std::cell::RefCell::new(HashMap::new());
+    /// For `uni dev`: room is left after each of the program's own files, so that a changed
+    /// one can take the place of the old one and the rest keep their offsets (`reload.rs`).
+    pub static DEV_ROOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Under `uni dev`, each of the program's files with its room, as `ROOM` is for an editor.
+    static DEV_ROOMS: std::cell::RefCell<HashMap<String, usize>> = std::cell::RefCell::new(HashMap::new());
 }
+
+/// The spaces `uni dev` leaves after each function's body (`DEV_ROOM`): a change that makes a
+/// body longer by less than this leaves everything after it where it was.
+pub const FN_ROOM: usize = 160;
 
 /// A file as parsed before, with where it was and what it said.
 pub struct Parsed {
@@ -269,6 +278,50 @@ fn parse_file(src: &mut Source, path: &str, lo: usize, hi: usize) -> (ast::Progr
     };
     // Declarations for other systems go before the file's imports are followed.
     crate::targets::filter(&mut result.0, &mut result.1);
+    // A file of the program under `uni dev` gets room to grow, after each function's body
+    // and after the file.
+    if DEV_ROOM.with(|d| d.get()) && !path.starts_with('<') {
+        let len = hi - lo;
+        let mut ends = vec![];
+        if result.1.is_empty() {
+            let mut add = |f: &ast::FnDecl| {
+                let end = f.body.span.hi as usize;
+                if !f.is_extern && f.body.span.lo < f.body.span.hi && src.text.as_bytes().get(end.wrapping_sub(1)) == Some(&b'}') {
+                    ends.push(end);
+                }
+            };
+            for item in &result.0.items {
+                match item {
+                    ast::Item::Fn(f) => add(f),
+                    ast::Item::Struct(s) => s.methods.iter().for_each(&mut add),
+                    ast::Item::Enum(e) => e.methods.iter().for_each(&mut add),
+                    ast::Item::Interface(i) => i.methods.iter().for_each(&mut add),
+                    _ => {}
+                }
+            }
+            ends.sort_unstable();
+            ends.dedup();
+        }
+        if !ends.is_empty() {
+            let hi = src.pad_last_file(&ends, FN_ROOM);
+            result = crate::parser::parse_recovering(&src.text, lo, hi);
+            crate::targets::filter(&mut result.0, &mut result.1);
+        }
+        // The same room as the last time, while the file fits: the files after it keep their
+        // offsets, and the trees of those that did not change are taken again (`REUSE`).
+        let have = src.text.len() - lo;
+        let room = DEV_ROOMS.with(|r| {
+            let mut r = r.borrow_mut();
+            let want = match r.get(path) {
+                Some(&w) if w > have => w,
+                _ => have + 4096 + len / 4,
+            };
+            r.insert(path.to_string(), want);
+            want
+        });
+        src.leave_room(room - have);
+        return result;
+    }
     // A file open in an editor gets room to grow.
     if OVERLAY.with(|o| !o.borrow().is_empty() && o.borrow().contains_key(&canon(Path::new(path)))) {
         let len = hi - lo;
