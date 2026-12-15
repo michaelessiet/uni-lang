@@ -90,7 +90,8 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
@@ -120,7 +121,10 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
 | `Slot(children)` | Where a component places the children its parent gave it |
 | `Effect(key:, run:, then:)`, `Stream(key:, run:, each:)` | Async work; see [below](#effects-and-streams) |
-| `OpenFileDialog(key:, then:, types:, multiple:, folders:, folder:, message:, button:)`, `SaveFileDialog(key:, then:, name:, types:, folder:, message:, button:)` | The platform's dialog asking for files to open, or where to save one; see [below](#file-dialogs-and-dropping) |
+| `OpenFileDialog(key:, then:, types:, multiple:, folders:, folder:, message:, button:)`, `SaveFileDialog(key:, then:, name:, types:, folder:, message:, button:)` | The platform's dialog asking for files to open, or where to save one; `types` are uniform types or extensions; see [below](#file-dialogs-and-dragging) |
+| `WebView(url, label:, on_load:, on_navigate:, size)` | A web page, in the platform's own web view over the window; see [below](#native-views) |
+| `VideoView(url, label:, playing: true, muted:, looping:, size)` | A video, played by the platform over the window |
+| `NativeView(make:, update:, label:, size)` | A view of the program's own (an `NSView` on macOS), placed over the window |
 
 Modifiers wrap any view, including one a function or a component returned:
 
@@ -130,14 +134,21 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
+| `.selectable()` | A `Text` or `RichText` whose text can be selected and copied ([below](#selectable-text)) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
-| `.on_drop(handler)` | Takes files or text dragged onto the view from another program ([below](#file-dialogs-and-dropping)) |
+| `.gradient(ui.linear_gradient([...], angle:, stops:))`, `.gradient(ui.radial_gradient([...], x:, y:, stops:))` | Fills the view with a gradient of up to eight colours in place of its background, inside its corners: linear at an angle in degrees clockwise from upwards (180, the default, top to bottom), or radial from a point (in fractions of the box) to its farthest corner, as CSS's are |
+| `.shadow(blur:, x:, y:, spread:, color:, inset:)` | A shadow under the view, as CSS's `box-shadow`: blurred, moved, grown, in the theme's shadow colour unless given; or `inset`, inside it over its background. Several are drawn in the order given |
+| `.on_drop(handler)` | Takes files, text, a link or a picture dragged onto the view ([below](#file-dialogs-and-dragging)) |
+| `.drag_source(files:, text:, url:, picture:)`, `.on_drag_end(handler)` | Lets the view be dragged out of the window, offering what it is given; told whether it was taken ([below](#file-dialogs-and-dragging)) |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
 
 `on_key:` takes a list of bindings, `on_key: [Key("up", (mut me) => me.move_by(-1))]`, which run
-while focus is inside the element, as `.on_key` does around any view.
+while focus is inside the element, as `.on_key` does around any view. The native views' `size`
+is `width`, `height`, `min_width`, `min_height`, `max_width`, `max_height`, `grow`, `background`
+and `key`: what they show is the platform's, so they take no padding, border, radius or
+opacity.
 
 ### Icons
 
@@ -289,6 +300,19 @@ fonts, so their output is the same everywhere.
   that does not change is laid out, shaped and rendered once: a frame that builds every view
   again lays out and shapes nothing (`Tester.text_stats()` counts).
 
+### Selectable text
+
+`.selectable()` lets a `Text` or `RichText` be selected, as a label in AppKit or a paragraph in
+a browser can. A drag selects from where it was pressed to the pointer, a double click a word
+and a triple click the paragraph, and a click with Shift moves the selection's end. The
+selection is drawn behind the glyphs in the theme's `selection` colour; the system's Copy
+(Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, Select All (Cmd-A, or Ctrl-A)
+widens it to the whole text, and Escape or a click elsewhere lets it go. One text holds a
+selection at a time, and a selection does not reach from one text into the next. A focused
+field takes its own keys first, so its Copy copies from the field. The pointer is an I-beam
+over a selectable text (over a link in it, a pointing hand). Tests read it with
+`Tester.selected_text()`.
+
 Colours are theme tokens, resolved when the window paints: `Foreground`, `Muted`, `Accent`,
 `Primary`, `Danger`, `Success`, `Warning`, `Border`, `Subtle`, `Surface`, `Elevated`, `Popover`,
 or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the themes.
@@ -345,7 +369,8 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   builds, lays out and paints the first frame, then returns, as the headless platform has no
   input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or
-  says on standard error why it could not). Before the frame, its effects and streams run and
+  says on standard error why it could not); a program of [several windows](#several-windows)
+  prints each. Before the frame, its effects and streams run and
   their results are given as they come, until none is running, at most 100 results. A program
   whose effects never end (a sampler that starts again after each sample, a stream that stays
   open) sets `UNI_UI_RESULTS=N`, to draw after N results (an effect's result, or the values a
@@ -384,8 +409,10 @@ same length (to capitals, say) keeps the selection, and other text puts the care
   likewise; a paste, a cut or a composition is a step of its own. A field keeps 200 steps,
   with its selection at each, by identity.
 - **The clipboard** is an interface, `ui.Clipboard`, with `read_text()` and
-  `write_text(text)`; the headless platform's (`ui.memory_clipboard()`) holds text in memory,
-  and a test may give the window its own (`Tester.use_clipboard`), as a platform will.
+  `write_text(text)`, and `read()` and `write(content)` for all its forms
+  ([below](#the-clipboard)); the headless platform's (`ui.memory_clipboard()`) holds what it
+  is given in memory, and a test may give the window its own (`Tester.use_clipboard`), as a
+  platform will. A field pastes the clipboard's text, or else its link.
 - **Painting.** The selection behind the text, the caret (a one-pixel line in the accent
   colour) while the field has the focus, the composition underlined, and text wider than the
   field scrolled to keep the caret in view and clipped to the field. Right-to-left text starts
@@ -432,6 +459,27 @@ struct Code implements ui.Component {
   are counted for the whole buffer, kept in it (`Buffer.wrapped`), and counted again when the
   text, the width or the scale changes, laying out again only lines whose text was not
   counted before.
+- **Highlighting.** `language: Uni` (or `Json`) draws the text as that language's code, in
+  the theme's `code` colours (`ui.CodeColors`: keywords, types, functions, strings and their
+  escapes and interpolations, numbers, comments, constants, attributes, operators), light and
+  dark ones built in and read from a theme file's `highlight.syntax`, as gpui-component's are.
+  Uni is read as the compiler's lexer reads it, a line at a time: a line's colours depend on
+  the line and on whether an earlier one left a `"""` string open, which is kept for each line
+  and worked out again, after an edit, only from the lines that hold `"""`. Only the lines in
+  view are read. A disabled editor is not highlighted. `ui.highlight(language, code)` gives
+  the pieces of any text (`ui.Piece`: bytes `start` to `end`, and its `ui.Token`), for a
+  program that shows code elsewhere.
+- **Folding.** With `folding: true`, a line that is not blank and the lines after it indented
+  further, up to the last of them that is not blank, fold away under it: a line indented as
+  far as the first, such as a closing brace, ends the range and stays in view. A marker in the
+  gutter beside the first line (shown while the pointer is over the editor, and always for a
+  fold) folds the range and opens it again; a folded line ends in a mark that opens it when
+  clicked. Cmd-Alt-[ folds the innermost range at each caret that is not folded already, the
+  next one out when it is, and Cmd-Alt-] opens it; with Shift, every range. Carets move past
+  what a fold hides, by arrows, words and rows; one put there anyway (a search, a click on
+  the mark, Cmd-End into a fold at the end) opens the folds around it. Folds are kept in the
+  buffer, anchored to the text, so they move with edits around them, and one whose lines an
+  edit took away goes. A fold's lines take no rows, in an editor that wraps too.
 - **The pointer.** A click places the caret, Shift-click extends the selection, dragging
   selects, a double click selects a word, a triple click the line, and Option-click adds a
   caret or takes one away. The wheel scrolls.
@@ -447,6 +495,7 @@ struct Code implements ui.Component {
   | Cmd-/ | The lines commented, or uncommented, with `//` |
   | Cmd-], Cmd-[, Tab, Shift-Tab | The lines indented, outdented (Tab indents the lines when a selection spans them) |
   | Page Up, Page Down | A page up or down |
+  | Cmd-Alt-[, Cmd-Alt-] | The range at each caret folded, opened (with `folding`; with Shift, all of them) |
 
 - **`ui.editor`** is the text without the element, and does not depend on `ui`. A `Rope` is a
   persistent tree of chunks that counts bytes, characters, UTF-16 units and lines, and
@@ -456,6 +505,9 @@ struct Code implements ui.Component {
   `select_next`, `toggle_comment`, `move_lines`, ...). `undo` and `redo` take back a group
   of edits of one kind, with the selections it had; `anchor(offset)` gives an offset that
   follows the edits; `version` counts the changes, so a program can tell when to save.
+  `fold_ranges()` gives the ranges that fold, `fold(line)`, `unfold(line)`, `toggle_fold`,
+  `fold_all` and `unfold_all` make and open folds, and `folds()` and `hidden()` say what they
+  hide.
 
 ## Markdown
 
@@ -494,9 +546,18 @@ line-drawing characters, insert and origin modes, autowrap, the title (OSC 0 and
 cursor's shape (DECSCUSR), OSC 52's clipboard, and the `Modes` a program sets for keys, pastes
 and the mouse. What runs the program sends it `encode_key(chord)` for a key in those modes (the
 arrows as `ESC O` in application cursor mode), `paste(text)` for a paste (between bracketed
-paste marks when it asked for them), and `take_reply()`, the answers to DSR and DA.
+paste marks when it asked for them), `encode_mouse(button, col, row, action, shift:, alt:,
+ctrl:)` for the pointer, and `take_reply()`, the answers to DSR and DA. `encode_mouse` gives what
+a `Press`, `Release`, `Drag` (a button held), `Move` (none held) or `Wheel` turn (button 0 up, 1
+down, sent as 64 and 65) over cell `col` of row `row` sends in the mouse mode the program asked
+for: nothing without one, drags only in 1002 and 1003, moves only in 1003; `ESC [ < b ; x ; y M`
+(`m` for a release) in SGR mode (1006), else `ESC [ M` and three characters, each 32 more than
+the button and the position (at most 223). `resize(rows, cols)` wraps again the lines of the
+main screen and the scrollback that went on at the edge (`Line.wrapped`, as against a line
+break), at the new width, with the cursor on the same character; the alternate screen's lines
+are cut or filled at their ends, as other terminals do.
 
-`Terminal(terminal, on_input:)` is the element that shows one:
+`Terminal(terminal, on_input:, on_resize:)` is the element that shows one:
 
 ```uni
 struct Shell implements ui.Component {
@@ -504,24 +565,40 @@ struct Shell implements ui.Component {
 
     fn view(self): ui.View<Shell> {
         return Window("Shell") {
-            Terminal(self.tm, on_input: (mut me, bytes) => me.send(bytes), grow: 1)
+            Terminal(self.tm, on_input: (mut me, bytes) => me.send(bytes), on_resize: (mut me, rows, cols) => me.pty_size(rows, cols), grow: 1)
         }
     }
 }
 ```
 
 - **Its size.** It asks for `rows` and `cols` (24 by 80) of text of `size` (13), and after each
-  layout resizes the terminal to as many as fit its box.
+  layout resizes the terminal to as many as fit its box, its lines wrapped again at the new
+  width. When that changed the terminal's size, `on_resize` is given the rows and columns, for
+  the program's PTY (`TIOCSWINSZ`), after the layout.
 - **Painting.** Each cell's background, then its text in Noto Sans Mono, bundled with `ui`
   (bold in its bold face, italic as an oblique, dim at a lower alpha, inverse swapped, hidden
   not drawn), underlines and strikes. Box drawing (U+2500 to U+257F, light, heavy and double,
   with their joins) and block elements (U+2580 to U+259F) are drawn as rectangles, so that they
   meet across cells; other characters come from the fallback fonts. The cursor is drawn in the
   shape the program asked for (block, underline or bar), hollow while the terminal is not
-  focused, and not at all when the program hid it or the view is scrolled back.
+  focused, and not at all when the program hid it or the view is scrolled back. While an input
+  method composes, what it composes is drawn over the cells from the cursor on, underlined,
+  with a bar after it, where the input method's candidates are shown too.
 - **Input.** What is typed, pasted (Cmd-V, Ctrl-Shift-V) and pressed is given to `on_input` as
   the bytes the program reads, and an input method's text is sent when it is committed. Without
   `on_input`, or `disabled`, it shows output alone (a log) and Tab moves on past it.
+- **The mouse.** When the program asked for mouse reports (modes 1000, 1002 or 1003, in SGR
+  form with 1006) and Shift is not held, presses and releases of the primary and secondary
+  buttons over the terminal, drags (in 1002 and 1003), moves with no button held (in 1003, once
+  a cell) and the wheel are given to `on_input` as `encode_mouse` writes them, with Option as
+  the meta modifier, and not handled by the element.
+- **Selection.** Otherwise, or with Shift held, dragging selects cells, by character, across
+  lines and the scrollback; a double click selects a word (letters, digits and `_-./~:@+%#?=&`)
+  and a triple click a line, with the lines it went on to at the edge; Shift-click extends the
+  selection. It is drawn behind the text in the theme's `selection` colour. Cmd-C (and
+  Ctrl-Shift-C) copies it to the window's clipboard: lines that went on at the edge joined,
+  others ended by a line break, without the spaces at their ends. Output that changes the text
+  selected, and anything sent to the program (typing), end it.
 - **Scrollback.** The wheel, and Shift with Page Up and Page Down, scroll back through the
   scrollback; input scrolls to the bottom again.
 
@@ -542,8 +619,9 @@ Delete) reach the field as keys. A password's text is not given to it. In a code
 sees the caret's line, counted from the start of the buffer, and composes, underlines and
 reconverts there as in a field. In a terminal it sees the composition alone, with its
 candidate window at the caret. The clipboard
-is `NSPasteboard`'s. File dialogs are sheets on the window, and files and text dragged from
-other programs reach `.on_drop` ([below](#file-dialogs-and-dropping)). The program's loop waits for
+is `NSPasteboard`'s. File dialogs are sheets on the window, files, text, links and pictures
+dragged from other programs reach `.on_drop`, and a drag out of an element is an
+`NSDraggingSession` ([below](#file-dialogs-and-dragging)). The program's loop waits for
 AppKit's events, and for the tasks effects started, and draws a frame when something changed.
 A move of the pointer changes something when it is over another element than before, drags or
 slides, or moves a menu's highlight or a tooltip; one within a row or over empty space draws
@@ -672,7 +750,7 @@ Window("Chat", on_active: (mut me, on) => me.in_front = on) {
 ### The pointer
 
 The pointer takes the shape of what is under it: an I-beam over a text field, text area,
-editor or terminal that is not disabled, a pointing hand over a link in rich text or Markdown,
+editor or terminal that is not disabled and over selectable text, a pointing hand over a link in rich text or Markdown,
 and an arrow elsewhere and behind a dialog. `.cursor(shape)` gives a view and what is inside it
 one of the `Cursor` shapes (`Arrow`, `IBeam`, `PointingHand`, `Crosshair`, `OpenHand`,
 `ClosedHand`, `ResizeLeftRight`, `ResizeUpDown`, `NotAllowed`); a view inside with a shape of
@@ -713,6 +791,141 @@ Select All, which press their keys in the view); a menu of the program's titled 
 Tests choose an item by its menus' titles with `Tester.choose_menu("File > Export > PDF")`,
 which says whether there was one enabled to choose, and read the menus as text with
 `Tester.menu_bar()`.
+
+### Several windows
+
+A `Window` anywhere in the view but at its top is another window of the program's, open while
+it is in the view, as a dialog is shown while it is: a handler opens one by changing the state
+that puts it there, and closes it by taking it out. Its handlers are those of the component
+whose view it is written in, so the windows show and change the same state; a component whose
+view is a `Window` is one too, given props and sending events like any other. The components,
+their `@state`, the effects and streams (and their tasks), the clock and the clipboard are the
+program's; each window has its own tree, layout, layers, focus, pointer, scroll offsets,
+accessibility tree, keymap, menus and theme. A program of windows that come and go, none at
+the top, gives an `App`, whose children are its windows:
+
+```uni
+struct Docs implements ui.Component {
+    @state open: List<String> = ["notes.txt"]
+    @state inspector: bool = false
+
+    fn view(self): ui.View<Docs> {
+        return App(menus: [
+            MenuItem("File") {
+                MenuItem("New", on_click: (mut me) => me.open.push("untitled"), shortcut: "cmd-n")
+            },
+        ]) {
+            for name in self.open {
+                const closing = name.copy()
+                Window(name, key: name, on_close: (mut me) => me.open.retain((o) => o != closing)) {
+                    Button("Inspector", on_click: (mut me) => me.inspector = true)
+                }
+            }
+            if self.inspector {
+                Inspector(on_close: (mut me) => me.inspector = false)
+            }
+        }
+    }
+}
+```
+
+- **Keys.** `Window(key:)` names a window among the program's. It keeps its identity by its
+  key as the windows around it come and go (its elements are named after it,
+  `root/v/w:notes.txt/...`), and when a window opens again with a key one had, it opens where
+  that one was, at its size. Two windows in the view with the same key are one: the first.
+  A window without a key is known by its place in the view.
+- **The front.** A window comes to the front when it opens, and when its `focused` becomes
+  true; a window that is in the view already does not open again, so a program that asks for
+  one that is open (a Preferences item chosen twice) brings it forward with `focused`. The
+  window in front is the active one ([`on_active`](#windows)), the one keys and menus go to;
+  the others are told they are not.
+- **Closing.** The person closes a window with its close button (or Cmd-W): its `on_close`
+  handler runs, and it closes. It stays closed while it is still in the view, and opens again
+  once it has left it and come back, so a program that gives no `on_close` can still open it
+  again. Closing the window at the top of the view ends `ui.run`, whatever other windows are
+  open, as closing the one window always has. An `App` ends when no window is open, unless
+  `App(stays_open: true)`, as a Mac application stays open with its menu bar: `App(menus:)`
+  are the menus of the menu bar while no window gives its own, and of a window that gives
+  none.
+- **Headless.** `ui.run` with `UNI_UI_DUMP` prints each window's layout or scene, in the
+  order they opened, under a line naming it (`-- window "tools"`) when there are several;
+  `UNI_UI_RENDER` draws the window in front.
+- **Tests.** What a test does, it does in the window in front. `Tester.windows()` names the
+  windows open, in the order they opened, by key or else title; `window()` is the one in
+  front; `use_window(name)` brings one to the front, as a click on it would;
+  `close_window(name)` closes one (the one in front, without a name) as the person does;
+  `has_ended()` is whether `ui.run` would have returned. `move_window(x, y)` and `window_frame()`
+  place the window in front on the screen and read where it is.
+
+On macOS `ui.run` shows one window so far: the one at the top of the view, or an `App`'s first.
+The program's other windows open, run and are tested headless, but are not shown, and
+`ui.run` returns when the window shown closes. A window with a key is kept where it was put
+across runs (`NSWindow`'s frame autosave).
+
+## The system's services
+
+A window also says what the program shows of itself outside it: the badge on its icon in the
+Dock and its items in the Dock's menu, items of its own at the right of the menu bar, and the
+notifications it posts. It is told what the user clicks there, and what the system asks it to
+open. Like the menu bar, these are what the view gives, built again with it.
+
+```uni
+Window("Mail", dock_badge: if self.unread > 0 { "{self.unread}" } else { "" }, dock_menu: [
+    MenuItem("New Message", on_click: (mut me) => me.compose()),
+], status_items: [
+    StatusItem("{self.unread}", icon: MessageSquare) {
+        MenuItem("Mark All Read", on_click: (mut me) => me.unread = 0)
+        Divider()
+        MenuItem("Pause Syncing", on_click: (mut me) => me.syncing = false, checked: !self.syncing)
+    },
+], on_notification_click: (mut me, id: String) => me.show(id), on_open_urls: (mut me, urls: List<String>) => me.open(urls)) {
+    for m in self.arrived {
+        Notification(key: m.id, title: m.from, body: m.subject)
+    }
+    // ...
+}
+```
+
+- **`dock_badge`** is the text on the program's icon in the Dock, a count or a word; none
+  when it is empty.
+- **`dock_menu`** is the program's items in the menu the Dock shows for it, above the
+  system's own (Options, Show All Windows, Hide, Quit): `MenuItem`s, `Divider()`s and
+  submenus, as in the menu bar.
+- **`status_items`** are `StatusItem`s at the right of the menu bar, each with a `title`, an
+  `icon` (drawn in the menu bar's colour, light or dark) or both, and a `label` for a screen
+  reader. With children it opens them as its menu when clicked; without, a click runs its
+  `on_click`. They stay where they are while the view changes them.
+- **`Notification(key:, title:, body:, subtitle:, sound:)`** posts a notification when it first
+  appears with its key, as an effect starts its task: staying in the view does nothing more,
+  and leaving it does not take the notification back. The key is its identity: posting
+  another with the same key replaces it in the notification centre, and a click on it gives
+  `on_notification_click` the key, as a `String`. The first one asks the user whether the
+  program may post them; until they answer, those posted wait, and if they say no, they are
+  dropped.
+- **`on_open_urls`** is given what the system asks the program to open: files opened with it
+  in the Finder or dropped on its icon in the Dock, as their paths, and links of the URL
+  schemes it registers, as written (`notes://open/42`), also when they are what started it.
+  The arguments it was started with from a terminal are its own, in `os.args()`, and do not
+  come here. What files and links reach a program is said by its bundle's `Info.plist`:
+  `[app.macos] url_schemes` and `document_types` in `uni.toml` ([Building and
+  shipping](../guide/building.md#macos-apps)).
+
+On macOS the badge is the Dock tile's `badgeLabel`, the Dock's items come from the
+application delegate's `applicationDockMenu:`, a status item is an `NSStatusItem` (its icon a
+template image drawn from the Lucide icon), the files and links come to
+`application:openURLs:`, and notifications go through `UNUserNotificationCenter`, whose
+framework is loaded when the first is posted. Only an application, built with `uni build
+--app` and signed, can post notifications: a program run on its own (`uni run`) says so on
+standard error the first time, and goes on without them. While the program is in front its
+notifications show as they do when it is not, as banners. All of it goes when `ui.run`
+returns. Where `ui.run` has no window, none of it is shown.
+
+Tests read and use them as the system would show them: `Tester.dock_badge()`,
+`dock_menu()` and `choose_dock_menu("New Message")`; `status_items()`, as text with each
+item's title, icon and label and its menu under it, and `choose_status_item("3 > Mark All
+Read")`, which clicks one named by its title (or label) or chooses in its menu; the
+notifications posted, `notifications()`, as `"m-12": title "Ada", body "Lunch?"`, and
+`click_notification("m-12")`; and `open_urls(urls)`.
 
 ## Controls
 
@@ -759,8 +972,9 @@ platforms.
 
 - **`Popover`** is placed `top` from the window's top and centred (`placement: Top`), in the
   middle (`Center`), or below, above or beside the element it is written in (`Below`, `Above`,
-  `End`), kept inside the window. A click outside it, or Escape, calls `on_dismiss`; the click
-  goes no further.
+  `End`), or the element of the same component whose `key` it names with `anchor:`, kept
+  inside the window and no taller than it: a scroll view inside scrolls what does not fit. A
+  click outside it, or Escape, calls `on_dismiss`; the click goes no further.
 - **Menus** open below their `MenuButton` or `Select`, beside the item of a submenu, and at the
   pointer for a `.context_menu`. The pointer highlights an item and opens its submenu; Up and
   Down move the highlight, going round and skipping disabled items, Right opens a submenu and
@@ -774,12 +988,17 @@ platforms.
 - **Tooltips** (`.tooltip(text)`) appear after the pointer has rested on a view for 500 ms,
   centred below it (above where there is no room), and go when the pointer leaves, a key is
   pressed or a button pressed; for 300 ms after one goes, the next appears at once. They are
-  not shown while a popover or a dialog is open.
+  not shown while a popover or a dialog is open. `.tooltip(text, content: view)` shows a view
+  instead, on a popover's surface (a name with its shortcut, a preview), at most 280 wide;
+  the text is what assistive technology reads. Its content is built with the view, and laid
+  out and drawn only while it shows.
 
 ## Scrolling and lists
 
 A `Scroll`, and a `ListView`, scroll when their content is taller than their box, with a thin
-thumb at the right while they do. The wheel scrolls the view under the pointer, stopping at
+thumb at the right while they do. One without a `height` or `grow` is as tall as its content,
+and shrinks where there is not room for it (in a popover or dialog no taller than the
+window, too). The wheel scrolls the view under the pointer, stopping at
 the ends; a fling (`Tester.fling(velocity)`) keeps moving as the clock advances, slowing as
 iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the arrows scroll
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
@@ -799,6 +1018,13 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   keys only when it moved. `anchor: Bottom` keeps the list at its end while it is
   there, following new rows, and leaves it where it is once scrolled up.
 - `scroll_to: row` keeps a row in view, as the palette's selection is.
+- **Scroll bars.** The thumb can be dragged, and a press on the bar above or below it scrolls a
+  page. Bars show as a platform's do (`ui.ScrollBars`): `Always` while a view can scroll, as
+  macOS shows them with a mouse, or `WhenScrolling`, shown while the view scrolls, while the
+  pointer is over the bar or the thumb is held, and fading 800 ms after it stops, as macOS
+  shows them with a trackpad and iOS always does. A window on macOS follows the system's
+  setting (`NSScroller.preferredScrollerStyle`); tests choose with
+  `Tester.set_scroll_bars(bars)`, `Always` otherwise.
 
 ## Touch and gestures
 
@@ -877,7 +1103,7 @@ the platform's setting later) everything arrives at once.
   type parameter, `run` would take a `Channel<T>` the task could also close or pass on, and a
   stream could be fed from another thread; the elements' signatures would otherwise stay.
 
-## File dialogs and dropping
+## File dialogs and dragging
 
 A file dialog is an element, as an effect is, because what shows it is the window and a
 program reaches the window through its view: `OpenFileDialog` and `SaveFileDialog` ask the
@@ -890,28 +1116,182 @@ if self.importing {
     OpenFileDialog(key: "import", then: (mut me, paths) => {
         me.importing = false
         me.add(paths)
-    }, types: ["png", "jpg"], multiple: true, message: "Pictures to add")
+    }, types: ["public.image"], multiple: true, message: "Pictures to add")
 }
 ```
 
 - **`OpenFileDialog`** gives `then` the paths chosen, none when it was cancelled. `types` are
-  the extensions that can be chosen, any when empty; `multiple` lets more than one be chosen;
-  `folders` chooses folders instead of files.
+  the kinds of file that can be chosen, any when empty: uniform type identifiers, a name with a
+  dot inside (`"public.image"` takes every kind of picture, `"com.adobe.pdf"`), or extensions
+  (`"png"`, `".png"`), which are turned into the system's types: `ui.uniform_type("jpg")` is
+  `"public.jpeg"`, from a table of common extensions, and macOS asks the system for those it
+  lacks. `multiple` lets more than one be chosen; `folders` chooses folders instead of files.
 - **`SaveFileDialog`** gives `then` the path chosen, or `None`. `name` is the file's name to
-  start with, `types` the extensions it may have. The dialog asks before a file there is
-  replaced; the program writes the file.
+  start with, `types` the kinds of file it may be, as `OpenFileDialog`'s; the first one's
+  extension is added to a name without one. The dialog asks before a file there is replaced;
+  the program writes the file.
 - Both take `folder`, where the dialog opens, `message`, shown at its top, and `button`, its
   button's title.
-- **`.on_drop(handler)`** takes what is dragged onto a view from another program: a
-  `ui.Dropped`, with the `paths` of files, or else `text`. While something is dragged over
-  the window, the innermost view with `.on_drop` under the pointer is tinted and ringed as the
-  focus is, and takes the drop; elsewhere the drag is refused. A disabled view takes none.
+- **`.on_drop(handler)`** takes what is dragged onto a view, from another program or out of an
+  element with `.drag_source`: a `ui.Dropped`, in the forms it came in, named as the
+  clipboard's are: the `paths` of files, or else `text`; a `url` that is not a file's, as a
+  browser's address bar drags; and a picture as the bytes of a PNG file (`png`, which
+  `picture()` decodes), as an image dragged from a browser or Preview carries. `forms()` names
+  those it holds (`"text, url"`). While something is dragged over the window, the innermost view
+  with `.on_drop` under the pointer is tinted and ringed as the focus is, and takes the drop;
+  elsewhere the drag is refused. A disabled view takes none.
+- **`.drag_source(files:, text:, url:, picture:)`** lets a view be dragged out of the window,
+  offering what it is given: pressing it and moving the pointer four points starts the drag (a
+  shorter move is a click, and the press clicks nothing once it drags), and each program takes
+  the form it can use: Finder the files, an editor the text, a browser the link, a picture
+  editor the picture. Dropped on an element of the window with `.on_drop`, it is given as a
+  `Dropped` (the picture as PNG). Not from inside a text field, an editor, a terminal or a
+  slider, nor in selectable text, where dragging selects or slides; a `.drags_window()` strip
+  does not move the window from it. Of a source and a view with `.on_pan`, the innermost takes
+  the press: a source inside a pannable view drags, a pannable view inside a source pans.
+- **`.on_drag_end(handler)`** is given whether what the drag offered was taken: false when it
+  was dropped where nothing takes it, or cancelled.
 
-On macOS a dialog is an `NSOpenPanel` or `NSSavePanel` shown as a sheet on the window, and the
-window's view is a dragging destination for file URLs and plain text. Where `ui.run` has no
-window ([above](#how-it-runs)), a file dialog is cancelled. A test answers the dialog showing
-(`file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()`, or `finish_effect(key,
-paths)`) and drags over and drops on elements (`drag_over(...)`, `drop_on(dropped, ...)`).
+```uni
+Text(file.name)
+    .drag_source(files: [file.path])
+    .on_drag_end((mut me, taken) => me.status = if taken { "Copied" } else { "" })
+```
+
+On macOS a dialog is an `NSOpenPanel` or `NSSavePanel` shown as a sheet on the window, its
+types given as `allowedContentTypes` (`UTType`s, of their identifiers or else of the
+extensions). The window's view is a dragging destination for file URLs, plain text, URLs, PNG
+and TIFF (made PNG), and the source of drags out of elements: an `NSDraggingSession` with an
+item for each file, shown as its icon, and one for the text, the link and the picture together
+(the picture as PNG and TIFF), shown as the picture or as its kind's icon; it may copy. Where
+`ui.run` has no window ([above](#how-it-runs)), a file dialog is cancelled. A test answers the
+dialog showing (`file_dialog()`, `file_dialog_types()`, `choose_files(paths)`,
+`cancel_file_dialog()`, or `finish_effect(key, paths)`), drags over and drops on elements
+(`drag_over(...)`, `drop_on(dropped, ...)`), and drags out of them (`drag_out(..., taken:)`,
+or `press_at`, `move_pointer` and `release_at`, with `drag_offer()` saying what a drag in
+progress offers).
+
+## The clipboard
+
+A program reaches the clipboard as it reaches a file dialog, through elements that do their
+work when they first appear with their `key`; another key does it again. What the clipboard
+holds is a `ui.ClipContent`, in up to five forms, which a copy usually gives several of (HTML
+and the text it shows):
+
+| Field | What it is |
+|---|---|
+| `text: String?` | Plain text |
+| `html: String?` | Rich text, as an HTML fragment |
+| `url: String?` | A link |
+| `png: List<u8>?` | A picture, as the bytes of a PNG file (`ui.picture_png`, `image.decode_png`, `image.encode_png`) |
+| `paths: List<String>` | Files |
+
+```uni
+if self.copied > 0 {
+    CopyToClipboard(key: "copy {self.copied}", content: ui.ClipContent {
+        text: self.note.text, html: self.note.html(),
+    })
+}
+if self.pasting > 0 {
+    PasteFromClipboard(key: "paste {self.pasting}", then: (mut me, own c: ui.ClipContent) => {
+        me.insert(c)
+    })
+}
+```
+
+- **`CopyToClipboard(key:, content:)`** puts `content` on the window's clipboard in all its
+  forms, in place of what it held.
+- **`PasteFromClipboard(key:, then:)`** gives `then` what the clipboard holds, as an effect
+  gives its result; `is_empty()` when it holds nothing, and `forms()` names the forms it is in.
+- An effect is known by its place among its siblings and its key, so two clipboard elements
+  that come and go after the same `if` take keys of their own (`"copy 1"`, `"paste 1"`).
+
+On macOS the clipboard is `NSPasteboard`'s general pasteboard: text is
+`public.utf8-plain-text`, HTML `public.html`, a link `public.url`, a picture `public.png`
+(and is read from `public.tiff`, which most macOS programs copy, as PNG), and files are file
+URLs. A test reads and sets the clipboard's forms (`clipboard_content()`,
+`set_clipboard_content(content)`), and runs the effects (`run_effects()`) to give a paste its
+result.
+
+## Native views
+
+A native view is a platform's own view placed in the window, over what the scene draws where
+its element is laid out: a web page, a video, or a view the program makes itself.
+
+```uni
+Column(gap: 8) {
+    Text(self.title, style: Heading)
+    WebView(self.url, label: "Help", grow: 1,
+        on_load: (mut me, title) => me.title = title,
+        on_navigate: (mut me, url) => me.url = url)
+    VideoView("file:///Users/me/Movies/intro.mp4", label: "Intro", playing: self.playing, muted: true, height: 180)
+}
+```
+
+- **`WebView(url, ...)`** goes to `url` when it appears, and again when it is given another URL
+  than it was given before that is not the page it shows. `on_navigate` is given the URL of
+  each page it goes to by itself (a link followed, a redirect, the page's script), and
+  `on_load` the title of a page that finished loading. A program that keeps the URL it is
+  given in its state (as above) follows it without sending it back to where it was; one that
+  does not keeps giving the same URL, which is no change either.
+- **`VideoView(url, ...)`** plays a video (a file's URL, or a stream's) scaled to fit its box,
+  while `playing`, without sound while `muted`, and from its start again when it ends while
+  `looping`. Another `url` starts that video.
+- **`NativeView(make:, update:, ...)`** places a view of the program's own. `make` is a
+  `fn(): ui.PlatformView` and makes it when the element appears; `update`, a
+  `fn(ui.PlatformView)`, is given it each time the element is built again, to show what
+  changed. `ui.PlatformView` is `apple.NSView` on macOS; on systems with no host for native
+  views it is an empty struct, `ui.PlatformView {}`, and neither function is ever called
+  there. A program for several systems writes its `make` with `@target` (SPEC.md section
+  12.2), one for macOS and an empty one for the others (here `MKMapView` is a class the
+  program declares with `extern objc class`):
+
+  ```uni
+  @target(macos)
+  fn make_map(): ui.PlatformView {
+      unsafe {
+          return MKMapView.alloc().initWithFrame(apple.rect(0, 0, 0, 0)).as_NSView()
+      }
+  }
+
+  @target(else)
+  fn make_map(): ui.PlatformView {
+      return ui.PlatformView {}
+  }
+  ```
+
+Each takes `label`, what a screen reader says of it, and a size: without `width` or `height`
+(or `grow`) it has none. The runtime keeps one record for each native element, by its
+identity, as it keeps an effect: made when the element appears, updated when it is built again
+with something else to show (a new URL, `playing` or `muted` changed; a `NativeView` each time
+it is built again), removed when it leaves; an element whose key stays the same but whose
+place changes is a new one. After each layout a record (`ui.NativePlacement`) has its `id`, its
+`kind` (`Web`, `Video` or `Custom`), what it shows (`url`, the page a web view is at; a video's
+`playing`, `muted` and `looping`), its `frame` in the window, `clip`, the part of it that its
+`Scroll` and `ListView` ancestors, the layer it is in and the window let show (empty when none
+does), `hidden`, true while a layer opened after its own is over it (any dialog, whose scrim
+covers the window, or a popover, menu or tooltip over part of what shows), and `version`, how
+many times it was updated. A native view covers what the scene draws over its rectangle, so a
+layer over it would be drawn under it: the host hides it instead.
+
+In the accessibility tree a web view is a `WebArea` (`web area "Help" = "https://..."`, the
+page it is at), a video a `Video` (`paused`, `muted`), and a `NativeView` a `Group` with its
+label. Headless, and in tests, a native view is an empty box of its size (its `background`, if
+it has one) and nothing is made: a test reads the records with `native_views()`, the host's
+work since it last asked with `native_changes()` (`made web "Help" https://...`, `updated video
+"Intro" paused`, `removed custom "Map"`), and plays the web view's part with
+`navigate_web(url, label:, key:)` and `finish_web_load(title, label:, key:)`.
+
+On macOS the host keeps, in the window's content view and above the view drawn with Metal, a
+flipped container view for each record, whose frame is the record's `clip`, with the
+platform's view inside it at the whole `frame`, so that it scrolls with its scroll view and is
+cut off with it; it is hidden while `hidden` or when nothing of it shows. A new one goes just
+above the one before it in the runtime's order. They are placed before each frame is drawn,
+from the records the last layout left. A `WebView` is a `WKWebView` whose navigation delegate
+tells the runtime of the pages it goes to and loads, and a `VideoView` a view hosting an
+`AVPlayerLayer` with an `AVPlayer`; WebKit and AVFoundation are loaded when the first of each
+appears (`apple.load_framework`), so a program that shows neither does not load them. This
+host has been type-checked (`uni check --target macos`) but not yet run on a Mac.
 
 ## Themes
 
@@ -980,13 +1360,15 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `events` | What a component started alone sent to the parent it does not have: `["on_search(\"rope\")"]` |
 | `click(role:, label:, text:, key:)` | Finds an element and clicks its middle; elements are found by role and label, by the text they show, or by key |
 | `click_at(x, y)`, `move_pointer(x, y)`, `hover(...)` | The pointer |
-| `click_at(x, y, shift:, count:)`, `double_click(...)`, `drag(from_x, from_y, to_x, to_y)` | The pointer, with Shift and as the `count`th click of a series |
+| `click_at(x, y, shift:, count:)`, `double_click(...)`, `drag(from_x, from_y, to_x, to_y, shift:)` | The pointer, with Shift and as the `count`th click of a series |
 | `type_text(role:, label:, key:, text:)` | Clicks a field unless it has the focus, then types at its caret; `\n` presses Enter |
 | `enter_text(text)` | Types into the focused field |
 | `press(chord)` | `"enter"`, `"tab"`, `"shift-tab"`, `"backspace"`, `"up"`, `"cmd-k"`, `"shift-alt-left"` |
 | `selection()`, `caret()` | The focused field's selection, in bytes of its text, and where its caret is drawn |
+| `selected_text()` | What is selected in a selectable text, or `""` |
 | `triple_click(...)`, `right_click(...)`, `right_click_at(x, y)`, `drag_to(..., to_x:, to_y:)` | More of the pointer: a triple click, the secondary button, a drag from an element's middle |
 | `clipboard()`, `set_clipboard(text)`, `use_clipboard(clipboard)` | The window's clipboard, and another to use in its place |
+| `clipboard_content()`, `set_clipboard_content(content)` | The clipboard in all its forms ([above](#the-clipboard)) |
 | `compose(text, selected:)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret with the clause it converts, then typed or dropped |
 | `scroll(dy, role:, label:, text:, key:)`, `scroll_at(x, y, dy)`, `fling(velocity, ...)` | The wheel over an element or a point; a fling, which the clock carries on |
 | `tap(...)`, `tap_at(x, y)`, `long_press(...)`, `swipe(from_x, from_y, to_x, to_y, ms:)` | A finger: a tap, one held until it presses long, one moved over `ms` and lifted |
@@ -997,6 +1379,9 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
+| `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |
+| `status_items()`, `choose_status_item(titles)` | The status items as text; one clicked, or an item of its menu chosen, `"Sync > Pause"` |
+| `notifications()`, `click_notification(id)`, `open_urls(urls)` | The notifications posted, and a click on one; files and URLs the system opens with the program |
 | `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
 | `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |
 | `value_of(...)`, `is_checked(...)`, `focused_label()`, `path_of(...)` | A slider's value, whether a control is checked, the focused element's label, an element's identity |
@@ -1005,19 +1390,24 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `expect_text(text)` | Stops the test unless an element shows exactly `text` |
 | `layout()`, `scene(glyphs:)`, `expect_layout(text)`, `expect_scene(text)` | Snapshots as text; `scene(glyphs: true)` shows each glyph too; an `expect_` shows both on a mismatch |
 | `effects()`, `finish_effect(key, value)` | The effects waiting, and their results |
-| `file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()` | The file dialog showing, as its key and what it asks (`"export": save, types txt, name "notes.txt"`), and its answer |
+| `file_dialog()`, `file_dialog_types()`, `choose_files(paths)`, `cancel_file_dialog()` | The file dialog showing, as its key and what it asks (`"export": save, types txt, name "notes.txt"`), the uniform types it allows (`["public.plain-text"]`), and its answer |
 | `drag_over(...)`, `drag_leave()`, `drop_target()`, `drop_on(dropped, ...)`, `drop_at(x, y, dropped)` | Something dragged from another program: over an element, away, the element that would take it, and dropped |
+| `drag_out(..., taken: true)`, `drag_offer()`, `press_at(x, y)`, `release_at(x, y)` | A drag out of an element with `.drag_source` to another program that takes it or not, giving what it carried; what a drag in progress offers (`files "/a.txt", text "hi"`); the pointer pressed and released |
+| `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page or loading one ([above](#native-views)) |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
+| `windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
+| `move_window(x, y)`, `window_frame()` | Where the window in front is on the screen, and its size |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
 | `render()` | The window drawn with the GPU, as a `gpu.Image`; an error where there is no Vulkan. Neither it nor `Image.png()` blocks, so a tour in a function that is not `@blocking` keeps `t.render()?.png()?` and `main` writes the files (`fs.write_bytes`) |
+| `unsafe render_into(pixels, row_bytes, bgra: false)` | The window drawn as `render` draws it, written into memory the caller has (rows `row_bytes` apart, BGRA when `bgra`): a program that shows the frames in a window of its own, such as the Linux benchmark's, copies each one once, into the image it shows |
 | `expect_png(path, tolerance: 3, max_differing: 0)` | Stops the test unless the window drawn matches a golden PNG file; see "Golden images" |
 | `render_stats()`, `paint()` | What the last drawing took (`gpu.Stats`); the scene itself, for `ui.draw` or `vector.draw` |
 
 Roles are `Button` (also menu buttons), `IconButton`, `Text`, `TextField`, `TextArea`,
 `Checkbox`, `Radio`, `Switch`, `Slider`, `Select`, `Menu`, `MenuItem`, `Dialog`, `Tooltip`,
 `List`, `Row` (a pressable row), `ScrollView`, `Image` (icons, images, canvases and charts), `Progress` (spinners), `Group`
-and `Window`.
+(and a `NativeView`), `Window`, `WebArea` (a `WebView`) and `Video` (a `VideoView`).
 
 ## The GPU renderer (`ui.gpu`)
 
@@ -1051,11 +1441,14 @@ fn main(): Result<void> {
 | `device.target(width, height)` | A `Target`: an offscreen surface, RGBA with 8 bits a channel, in device pixels |
 | `device.upload(mut atlas)` | Sends a `font.Atlas` to the device: only its tiles written since the last time (`take_dirty()`), or all of it when its size or `generation` changed. One byte a pixel is the coverage atlas, four the colour atlas |
 | `device.render(mut frame, target)` | Draws a frame (finishing it) and gives its `Stats`: `draws`, `primitives`, `culled`, `passes`, `blurs`, `layers`, `clips` |
-| `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied |
+| `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied. On Vulkan a frame ends with its pixels copied out in the same submission, so this waits for nothing more |
+| `unsafe device.read_into(target, pixels, row_bytes, bgra: false)` | The same pixels written into memory the caller has: rows `row_bytes` apart, blue, green, red, alpha when `bgra` (as an X11 or Windows image of 32 bits a pixel) |
 | `device.prepare_window()` | Starts making the pipelines that draw in a window on a worker thread, as the hosts do once the device is open, so that the first frame does not make them; it waits for those not ready yet. Nothing on a device that presents in no window (Vulkan's, for now) |
 | `gpu.Frame.new(width, height, clear:)` | What to draw, in device pixels from the top left, in order |
 | `frame.quad(rect, fill, border:, widths:, radii:)` | A rectangle: a fill, a border of four widths laid over it inside the edge, and four corner radii, antialiased |
 | `frame.shadow(rect, radii, blur, color)` | A rounded rectangle's shadow, as CSS's `box-shadow` blurs (the Gaussian's deviation is half of `blur`), computed in closed form with no blur pass |
+| `frame.inset_shadow(rect, radii, blur, color, dx:, dy:, spread:)` | A shadow inside a rounded rectangle, as CSS's `box-shadow: inset`: where a hole of its shape, moved and shrunk, does not reach |
+| `frame.gradient(rect, colors, stops:, radial:, from_x:, from_y:, to_x:, to_y:, radius_x:, radius_y:, radii:)` | A rounded rectangle filled with up to eight colours (`gpu.MAX_STOPS`), mixed as premultiplied colours, dithered against banding: linear from one point to another, or radial around a point to an ellipse |
 | `frame.underline(rect, color, wavy:, thickness:)` | A line under or through text, or a wave |
 | `frame.sprite(dest, tile, color)` | A monochrome sprite: a tile of the coverage atlas in a colour, such as a glyph |
 | `frame.color_sprite(dest, tile, opacity:, grayscale:, radii:)` | A polychrome sprite: a tile of the colour atlas (premultiplied BGRA), such as a colour emoji |
@@ -1076,16 +1469,22 @@ and the frame premultiplies it.
 
 - **Batching.** Each primitive is placed, as it is added, on the lowest level above every
   primitive before it that its box (grown by a pixel for its antialiased edge) meets, found
-  through a grid of 64-pixel squares. Primitives on one level do not overlap, so they may be
-  drawn in any order: a level is drawn pipeline by pipeline, starting with the pipeline the
-  level before ended with, and each run of one pipeline is one instanced draw. A list of rows
-  is a draw of backgrounds and a draw of glyphs, whatever the number of rows. A primitive
-  outside its clip is left out (`culled`).
+  through a grid of 64-pixel squares, each of which keeps its primitives by level so that the
+  search goes down from its highest and stops at the first it meets. Primitives on one level do
+  not overlap, so they may be drawn in any order: a level is drawn pipeline by pipeline,
+  starting with the pipeline the level before ended with, and each run of one pipeline is one
+  instanced draw. A list of rows is a draw of backgrounds and a draw of glyphs, whatever the
+  number of rows. Until a pass has primitives of two pipelines none is placed: they are one
+  draw in their order (a canvas of thousands of shapes batches in a few milliseconds), and the
+  first of another pipeline places those before it. A primitive outside its clip is left out
+  (`culled`).
 - **Clips.** A clip is a rectangle and, inside it, a rounded rectangle. The rectangles of a stack
   of clips intersect; the innermost rounded one is exact, and an outer rounded one clips as its
   rectangle where an inner rounded one replaces it. Every instance names its clip, which its
   vertex shader cuts its quad to and its fragment shader applies with antialiasing, so clips
-  never split a batch.
+  never split a batch. A quad, shadow, underline or sprite two pixels or more inside its clip's
+  rectangle, under no rounded clip, tells its fragment shader that it has no clip, which then
+  reads nothing for it: the clip's coverage is exactly 1 there.
 - **Layers.** A layer with an opacity below 1 ends the pass: it is drawn on a surface of its
   own, cleared, and laid on the surface below at its opacity, so that overlapping parts do not
   show through each other. Up to `gpu.MAX_LAYERS` (8) such layers nest.
@@ -1186,7 +1585,8 @@ lay a layer), which C records into one command buffer, submits and waits for.
 The shaders are GLSL (Vulkan's dialect), written once in
 [`compiler/std/ui/shaders`](../../compiler/std/ui/shaders): `common.glsl` (push constants,
 clips, the rounded rectangle's signed distance) and a vertex and fragment shader for each
-pipeline: quads, shadows, underlines, monochrome and polychrome sprites, paths, and a vertex
+pipeline: quads, shadows (under a rectangle or inside it), underlines, monochrome and polychrome
+sprites, paths, gradients, and a vertex
 shader with fragment shaders for the passes that read another surface (copying and halving,
 the Gaussian, layers, backdrops). [`build.py`](../../compiler/std/ui/shaders/build.py)
 compiles them with glslang to SPIR-V, which it writes as C arrays into
@@ -1305,40 +1705,48 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 ## Not yet
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), a window on iOS that gives `ui` its touches (they are tested headless), a scroll view that bounces at its ends, `Memo`, messages with `ui.send` (F8), and
-text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
-alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
+text inheritance from containers. Input methods are a stand-in but on macOS, and a field copies and pastes text
+alone; selectable text is selected in one element at a time; the icons of `Icon` are Lucide's alone (a program draws
 one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
-JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
-by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
-scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
-dragged; tooltips are text. An optional function with a result is written through a type
+JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
-as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
-or images other than tiles of the colour atlas, and paths come only as triangles. The editor does not
-fold or highlight syntax. The terminal cannot select or copy its text, does not report the
-mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
-show an input method's composition; its replies (`take_reply`) are the owner's to send, and
-elsewhere than in a window on macOS characters the bundled fonts lack (CJK, most symbols) are
-drawn as boxes. Rounded box corners
+as a function giving an optional. The renderer has no surfaces (video, a simulator's mirror)
+or images other than tiles of the colour atlas, and paths come only as triangles. The terminal
+reports neither the middle button nor Ctrl
+with the pointer (on macOS a Control-click is the secondary button), does not scroll while a
+selection is dragged past its edge, and its mouse reports' normal form (without mode 1006)
+sends a position past column or row 95 as two bytes of UTF-8, since `on_input` takes text;
+its replies (`take_reply`) are the owner's to send, and elsewhere than in a window on macOS
+characters the bundled fonts lack (CJK, most symbols) are drawn as boxes. Rounded box corners
 are drawn square.
 
-Nothing can be dragged out of a window to another program, and a drop is files or plain text
-alone (not an image's data, nor a URL that is not a file's). File dialogs show only on macOS,
-and an `OpenFileDialog`'s `types` are extensions, as `NSOpenPanel`'s deprecated
-`allowedFileTypes` takes them, not uniform types. An element whose key stays the same but
+On macOS a program of several windows shows only the first (the view's own, or an `App`'s
+first): the others run, and are tested, headless, the Window menu lists the one, and `ui.run`
+returns when it closes, so `App(stays_open:)` does not keep it running there yet. A program
+cannot place its windows on the screen itself.
+
+A drag out of a window is shown on macOS as the files' icons, the picture or a generic icon,
+not as the element dragged, and it may only copy, not move. File dialogs show only on macOS.
+An element whose key stays the same but
 whose place in its parent changes (an `if` before it starting to show something) is a new
 element, so an effect or a file dialog there starts again.
 
-Native views, a platform's own view placed in the window (a web view, a map, a video), are
-designed but not built. The element would name what it shows (`WebView(url, key:)`), and the
-runtime would own one platform view per element, keyed by its path and key as an effect is:
-made when the element appears, given what changed when it is built again, removed when it
-leaves. On macOS the host would keep, in the window's content view and above the Metal view,
-a flipped container view per native element whose frame is the element's laid-out rectangle
-clipped to its `Scroll` and `ListView` ancestors, with the platform view inside it at the
-unclipped rectangle, so that it scrolls and is cut off with them; the frames would be set
-after each layout, not each frame. A `WebView` would be a `WKWebView` (WebKit loaded when the
-first appears). Being above the Metal view, a native view covers what the scene draws over its
-rectangle: a popover or dialog over it would be hidden, so the host would hide native views
-under an open layer. Headless, and in tests, it is an empty box of its size, with its role,
-label and what it was given to show in the accessibility tree.
+Notifications are text, with the system's sound or none: they have no actions, replies,
+pictures or schedule, cannot be taken back, and the program is not told whether the user lets
+it post them. A status item shows a title and an icon and opens a menu, not a view of its
+own (a popover); its icons are Lucide's. Files and links that reach the program while no
+window is running (`ui.run` has not started, or has returned) are not kept for it. Only
+macOS has a Dock, status items, notifications and opening so far. In a program of [several
+windows](#several-windows), the Dock's badge and menu, the status items and the handlers of
+clicks and opening are those of one window, the window in front (on macOS, the one shown),
+not gathered from all of them; the notifications posted are the program's.
+
+Native views ([above](#native-views)) have a host on macOS alone, which has not yet been run on
+a Mac; elsewhere, and on iOS, they are empty boxes. There, a screen reader is told of a native
+view as the runtime's element (its role, label and page), not as the platform's own view's
+elements (a web page's links and text), which AppKit finds beside it; the keys go to a web
+view once it is clicked, until the window's view is clicked again. A native view is not
+animated (`.animated`, `.transition`) nor faded with an opacity, its corners are square, and
+it is hidden whole under a layer over part of it, where it could be cut around the layer. A
+`WebView` cannot run a page's script, nor go back and forward; a `VideoView` shows no
+controls and does not tell where it is in the video.

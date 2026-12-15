@@ -627,19 +627,87 @@ fn soonest(a: f64, b: f64): f64 {
     return math.max(math.min(a, b), 0.0)
 }
 
-/// UIKit's general pasteboard, as the runtime's clipboard: text.
+/// UIKit's general pasteboard, as the runtime's clipboard: text, HTML, a link, a PNG picture and
+/// files, as one item in all the forms it is in.
 struct Pasteboard implements Clipboard {
     pub fn read_text(self): String? {
         unsafe {
-            const s = apple.UIPasteboard.generalPasteboard().string() ?? return None
-            return apple.text(s)
+            if const s = apple.UIPasteboard.generalPasteboard().string() {
+                return apple.text(s)
+            }
         }
+        return self.read().url.copy()
     }
 
     pub fn write_text(self, text: str) {
+        self.write(ClipContent { text: text.copy() })
+    }
+
+    pub fn read(self): ClipContent {
+        var c = ClipContent {}
         unsafe {
-            apple.UIPasteboard.generalPasteboard().setString(apple.ns_string(text))
+            const pb = apple.UIPasteboard.generalPasteboard()
+            if const s = pb.string() {
+                c.text = apple.text(s)
+            }
+            if const h = pb.dataForPasteboardType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_HTML)) {
+                c.html = String.from_utf8_lossy(apple.bytes_of(h))
+            }
+            if const d = pb.dataForPasteboardType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG)) {
+                c.png = apple.bytes_of(d)
+            }
+            if const urls = pb.URLs() {
+                var i: u64 = 0
+                while i < urls.count() {
+                    const url = apple.NSURL.from_raw(urls.objectAtIndex(i).raw())
+                    if url.isFileURL() {
+                        if const p = url.path() {
+                            c.paths.push(apple.text(p))
+                        }
+                    } else if c.url == None {
+                        if const u = url.absoluteString() {
+                            c.url = apple.text(u)
+                        }
+                    }
+                    i += 1
+                }
+            }
         }
+        return c
+    }
+
+    pub fn write(self, content: ClipContent) {
+        unsafe {
+            const item = apple.NSMutableDictionary.dictionaryWithCapacity(5)
+            if const t = content.text {
+                put_form(item, apple.ns_string(t).as_NSObject(), apple.NS_PASTEBOARD_TYPE_STRING)
+            }
+            if const h = content.html {
+                put_form(item, apple.ns_string(h).as_NSObject(), apple.NS_PASTEBOARD_TYPE_HTML)
+            }
+            if const u = content.url {
+                if const url = apple.NSURL.URLWithString(apple.ns_string(u)) {
+                    put_form(item, url.as_NSObject(), apple.NS_PASTEBOARD_TYPE_URL)
+                }
+            }
+            if const p = content.png {
+                put_form(item, apple.data_of(p).as_NSObject(), apple.NS_PASTEBOARD_TYPE_PNG)
+            }
+            // The first file, as UIKit's pasteboard holds one value of each type in an item.
+            if content.paths.len > 0 {
+                put_form(item, apple.NSURL.fileURLWithPath(apple.ns_string(content.paths[0])).as_NSObject(), apple.NS_PASTEBOARD_TYPE_FILE_URL)
+            }
+            const items = apple.NSMutableArray.arrayWithCapacity(1)
+            items.addObject(item.as_NSObject())
+            apple.UIPasteboard.generalPasteboard().setItems(items.as_NSArray())
+        }
+    }
+}
+
+/// Puts `value` in a pasteboard item as its form named `kind`.
+fn put_form(item: apple.NSMutableDictionary, value: apple.NSObject, kind: str) {
+    unsafe {
+        item.setObject_forKey(value, apple.ns_string(kind).as_NSObject())
     }
 }
 

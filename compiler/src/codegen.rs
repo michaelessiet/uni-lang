@@ -245,6 +245,85 @@ pub struct DevInfo {
     /// Every function, by its C name: a hash of its code as generated, and of its
     /// signature. A reload compiles only the functions whose code changed.
     pub fns: Vec<(String, u64, u64)>,
+    /// The helpers this version defines and puts in cells, by name and a hash of their
+    /// declaration: later libraries call them there (`Gen::helper`).
+    pub helpers: Vec<String>,
+    /// For a library of changed functions: every function it calls through the table.
+    pub calls: Vec<String>,
+}
+
+/// What a reloadable build of the whole program decided that the code of every later version
+/// must agree with: a library with a few changed functions (`generate_dev_patch`) is
+/// generated with these instead of looking at the whole program again.
+#[derive(Clone, Default)]
+pub struct Seed {
+    weak_types: HashSet<Ty>,
+    atomic_types: HashSet<Ty>,
+    shared_parts: HashSet<Ty>,
+    shared_changes: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
+    shared_holds: Vec<(Ty, Vec<(Vec<u32>, bool)>)>,
+    c_names: std::collections::BTreeSet<String>,
+    /// The runtime and the C headers, as the whole program has them: the same text, so the
+    /// same precompiled header.
+    pub runtime: String,
+    pub prelude: String,
+}
+
+/// The first line of a function written in one of the program's own files, as panics count
+/// lines, or `None` for the standard library's and those the compiler wrote.
+fn first_line(src: &Source, f: &Function) -> Option<usize> {
+    if f.span == Span::default() {
+        return None;
+    }
+    let fi = src.file_index(f.span.lo);
+    if src.files[fi].path.starts_with('<') {
+        return None;
+    }
+    Some(fi * 1000000 + src.line_col(f.span.lo).0)
+}
+
+/// The type of a pointer to a helper declared by `proto` (`static void name(T *x)`):
+/// `void (*)(T *x)`. `None` if the declaration is not of that plain form.
+fn helper_cast(proto: &str, name: &str) -> Option<String> {
+    let at = proto.find(&format!(" {}(", name)).or_else(|| proto.find(&format!("*{}(", name)).map(|i| i + 1).map(|i| i - 1))?;
+    let mut ret = proto[..at + 1].trim();
+    for kw in ["static ", "inline "] {
+        ret = ret.strip_prefix(kw).unwrap_or(ret).trim();
+    }
+    let ret = ret.strip_prefix("inline ").unwrap_or(ret).trim();
+    if ret.is_empty() || !ret.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ' ' || c == '*') {
+        return None;
+    }
+    let params_at = proto.find(&format!("{}(", name))? + name.len();
+    let params = &proto[params_at..];
+    if !params.ends_with(')') {
+        return None;
+    }
+    Some(format!("{} (*){}", ret, params))
+}
+
+/// A hash of where every function of the program's own files starts: a library that changes
+/// no code still has to be loaded when one moved, for its panics to give the right lines.
+pub fn dev_lines_hash(p: &Program, src: &Source) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for f in &p.fns {
+        if !f.tparams.is_empty() || f.is_extern {
+            continue;
+        }
+        if let Some(l) = first_line(src, f) {
+            h = (h ^ fnv(&f.c_name)).wrapping_mul(0x100000001b3);
+            h = (h ^ l as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+impl Seed {
+    /// Whether code generated with either lays out values the same way: then a library made
+    /// with one can be loaded into a program built with the other.
+    pub fn same_layouts(&self, o: &Seed) -> bool {
+        self.weak_types == o.weak_types && self.atomic_types == o.atomic_types && self.shared_changes == o.shared_changes && self.shared_holds == o.shared_holds
+    }
 }
 
 pub fn fnv(text: &str) -> u64 {
@@ -449,6 +528,18 @@ struct Gen<'a> {
     /// every function by index, and whether `dev.keep` is used.
     dev_casts: Vec<(String, String)>,
     only: Option<&'a HashSet<String>>,
+    /// A library with only the functions in `only`, generated without looking at the rest of
+    /// the program, which `Seed` holds what was decided of.
+    patch: Option<&'a Seed>,
+    /// The functions it defines, by id: functions an earlier version of a changed one made
+    /// (its closures) may have the same C names.
+    patch_ids: Vec<usize>,
+    /// Under `uni dev`: the helpers the running program has in its cells, by name and a hash
+    /// of their declaration, which a library of changed functions calls instead of
+    /// compiling; those this unit calls so, by index in `uni_h_v`; and those it defines.
+    borrow: Option<&'a HashSet<String>>,
+    borrowed: Vec<String>,
+    own_helpers: Vec<(String, String)>,
     /// The stubs closure values point at in a reloadable build.
     dev_stubs: String,
     fn_texts_all: Vec<(usize, String)>,
@@ -568,6 +659,22 @@ impl Parts {
         format!("{}{}", self.runtime, self.program())
     }
 
+    /// The program after its runtime and C headers, for a C compiler that has both
+    /// precompiled.
+    pub fn body(&self) -> String {
+        let mut out = String::with_capacity(self.defs.len() + self.helpers.len() + self.fns.iter().map(|f| f.1.len()).sum::<usize>() + 4096);
+        out.push_str(&self.fwd);
+        out.push_str(&self.defs);
+        out.push_str(&self.protos);
+        out.push_str(&self.helpers);
+        for (_, text) in &self.fns {
+            out.push_str(text);
+        }
+        out.push_str(&self.tail);
+        out.push_str(&self.main);
+        out
+    }
+
     /// The whole program as one C file without the runtime, for a C compiler that has the
     /// runtime precompiled.
     pub fn program(&self) -> String {
@@ -625,8 +732,51 @@ pub fn generate_parts(p: &Program, src: &Source, opts: &Options) -> Parts {
 /// others are declared, and calls to them go through the function table to the code that is
 /// already loaded.
 pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Option<&HashSet<String>>) -> (Parts, DevInfo) {
+    let (c, info, _) = gen_dev(p, src, opts, only, None);
+    (c, info)
+}
+
+/// A reloadable build of the whole program, with what a library of changed functions must
+/// agree with.
+pub fn generate_dev_full(p: &Program, src: &Source, opts: &Options) -> (Parts, DevInfo, Seed) {
+    let (c, info, seed) = gen_dev(p, src, opts, None, None);
+    (c, info, seed.expect("a whole program"))
+}
+
+/// A library with new code for the functions `fns` (by C name) of a program whose whole
+/// reloadable build gave `seed`. Its `DevInfo` has only these functions. An error says why
+/// the library would not agree with the build: then the whole program is generated again.
+pub fn generate_dev_patch(p: &Program, src: &Source, opts: &Options, seed: &Seed, ids: &[usize], helpers: &HashSet<String>) -> Result<(Parts, DevInfo), String> {
+    let fns: HashSet<String> = ids.iter().map(|&i| p.fns[i].c_name.clone()).collect();
+    let (c, info, after) = gen_dev(p, src, opts, Some(&fns), Some((seed, ids, helpers)));
+    let after = after.expect("a seed");
+    if after.weak_types.len() != seed.weak_types.len() || after.atomic_types.len() != seed.atomic_types.len() {
+        return Err("the new code uses `weak` or `shared` values as no code did before".into());
+    }
+    if after.shared_changes != seed.shared_changes || after.shared_holds != seed.shared_holds {
+        return Err("the new code changes `shared mut` objects in a way no code did before".into());
+    }
+    if after.shared_parts.len() != seed.shared_parts.len() {
+        return Err("the new code holds `shared mut` objects where no code did before".into());
+    }
+    if !after.c_names.is_subset(&seed.c_names) {
+        return Err("the new code uses a C name no code did before".into());
+    }
+    Ok((c, info))
+}
+
+fn gen_dev(p: &Program, src: &Source, opts: &Options, only: Option<&HashSet<String>>, patch: Option<(&Seed, &[usize], &HashSet<String>)>) -> (Parts, DevInfo, Option<Seed>) {
+    let (patch, patch_ids, borrow) = match patch {
+        Some((s, ids, b)) => (Some(s), ids.to_vec(), Some(b)),
+        None => (None, vec![], None),
+    };
     let mut g = Gen {
         only,
+        patch,
+        patch_ids,
+        borrow,
+        borrowed: vec![],
+        own_helpers: vec![],
         p,
         src,
         opts,
@@ -701,16 +851,40 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         pending_drop: None,
         try_err: None,
     };
-    g.weak_types = weak_types(p);
-    g.atomic_types = atomic_types(p);
+    match patch {
+        Some(seed) => {
+            // What the program had, and what the new functions add, which must be nothing.
+            let fns: Vec<&Function> = g.patch_ids.iter().map(|&i| &p.fns[i]).collect();
+            g.weak_types = seed.weak_types.clone();
+            g.weak_types.extend(weak_types_in(&[], &[], &fns));
+            g.atomic_types = seed.atomic_types.clone();
+            g.atomic_types.extend(atomic_types_in(p, &fns));
+            let mut parts = seed.shared_parts.clone();
+            let mut objects = vec![];
+            for f in &fns {
+                for l in &f.locals {
+                    shared_mut_objects(&l.ty, &mut objects);
+                }
+                shared_mut_objects(&f.ret, &mut objects);
+            }
+            parts.extend(objects);
+            g.shared_parts = Some(parts);
+            g.shared_changes = seed.shared_changes.clone();
+            g.shared_holds = seed.shared_holds.clone();
+        }
+        None => {
+            g.weak_types = weak_types(p);
+            g.atomic_types = atomic_types(p);
+        }
+    }
     g.compute_owned();
     let mut info = DevInfo::default();
-    let c = g.run(&mut info);
-    (c, info)
+    let (c, seed) = g.run(&mut info);
+    (c, info, seed)
 }
 
-/// Every `T` with a `weak T` anywhere in the program.
-fn weak_types(p: &Program) -> HashSet<Ty> {
+/// Every `T` with a `weak T` anywhere in these types and functions.
+fn weak_types_in(structs: &[ir::StructDef], enums: &[ir::EnumDef], fns: &[&Function]) -> HashSet<Ty> {
     fn scan(t: &Ty, out: &mut HashSet<Ty>) {
         match t {
             Ty::Weak(e, _) => {
@@ -731,13 +905,13 @@ fn weak_types(p: &Program) -> HashSet<Ty> {
         }
     }
     let mut out = HashSet::new();
-    for s in &p.structs {
+    for s in structs {
         s.fields.iter().for_each(|f| scan(&f.ty, &mut out));
     }
-    for e in &p.enums {
+    for e in enums {
         e.variants.iter().for_each(|v| v.fields.iter().for_each(|f| scan(&f.ty, &mut out)));
     }
-    for f in &p.fns {
+    for f in fns {
         scan(&f.ret, &mut out);
         f.locals.iter().for_each(|l| scan(&l.ty, &mut out));
         ir::walk_block(&f.body, &mut |e| scan(&e.ty, &mut out));
@@ -745,8 +919,18 @@ fn weak_types(p: &Program) -> HashSet<Ty> {
     out
 }
 
+fn weak_types(p: &Program) -> HashSet<Ty> {
+    let fns: Vec<&Function> = p.fns.iter().collect();
+    weak_types_in(&p.structs, &p.enums, &fns)
+}
+
 /// Every `T` whose `shared T` handles reach a worker thread through `spawn`.
 fn atomic_types(p: &Program) -> HashSet<Ty> {
+    let fns: Vec<&Function> = p.fns.iter().collect();
+    atomic_types_in(p, &fns)
+}
+
+fn atomic_types_in(p: &Program, fns: &[&Function]) -> HashSet<Ty> {
     fn scan(p: &Program, t: &Ty, out: &mut HashSet<Ty>, seen: &mut HashSet<usize>) {
         match t {
             Ty::Shared(e, _) => {
@@ -780,7 +964,7 @@ fn atomic_types(p: &Program) -> HashSet<Ty> {
         }
     }
     let mut out = HashSet::new();
-    for f in &p.fns {
+    for f in fns {
         ir::walk_block(&f.body, &mut |e| {
             if let K::Builtin(Builtin::Spawn, args) = &e.kind {
                 scan(p, &e.ty, &mut out, &mut HashSet::new());
@@ -1295,6 +1479,20 @@ impl<'a> Gen<'a> {
 
     fn helper<F: FnOnce(&mut Self) -> String>(&mut self, name: &str, proto: String, body: F) -> String {
         if self.helpers.insert(name.to_string()) {
+            if self.opts.dev {
+                let key = format!("{}:{:x}", name, fnv(&proto));
+                // A library of changed functions calls the helpers the running program has
+                // through their cells (`dev_helpers`) rather than compiling them again.
+                if let (Some(avail), Some(cast)) = (self.borrow, helper_cast(&proto, name)) {
+                    if avail.contains(&key) {
+                        let k = self.borrowed.len();
+                        self.protos.push_str(&format!("#define {} (({})(*uni_h_v[{}]))\n", name, cast, k));
+                        self.borrowed.push(key);
+                        return name.to_string();
+                    }
+                }
+                self.own_helpers.push((key, name.to_string()));
+            }
             self.protos.push_str(&proto);
             self.protos.push_str(";\n");
             let b = body(self);
@@ -3752,7 +3950,7 @@ impl<'a> Gen<'a> {
 
     // ---------- program ----------
 
-    fn run(mut self, info: &mut DevInfo) -> Parts {
+    fn run(mut self, info: &mut DevInfo) -> (Parts, Option<Seed>) {
         // Forward declarations of every user type; plain enums in full.
         for s in self.p.structs.iter().filter(|s| !s.is_abstract() && s.tparams.is_empty()) {
             self.fwd.push_str(&format!("typedef struct {} {};\n", s.c_name, s.c_name));
@@ -3765,19 +3963,21 @@ impl<'a> Gen<'a> {
                 self.fwd.push_str(&format!("typedef struct {} {};\n", e.name, e.name));
             }
         }
+        // A library of changed functions defines only the types they use.
         for i in 0..self.p.structs.len() {
-            if !self.p.structs[i].is_abstract() && self.p.structs[i].tparams.is_empty() {
+            if self.patch.is_none() && !self.p.structs[i].is_abstract() && self.p.structs[i].tparams.is_empty() {
                 self.ensure_struct(i);
             }
         }
         for i in 0..self.p.enums.len() {
-            if self.p.enums[i].is_abstract() {
+            if self.patch.is_some() || self.p.enums[i].is_abstract() {
                 continue;
             }
             self.ensure_enum(i);
         }
         // Start from `main` (or the tests) and generate what it reaches.
-        if self.opts.test {
+        if self.patch.is_some() {
+        } else if self.opts.test {
             for t in self.p.tests.clone() {
                 self.need(t);
             }
@@ -3789,11 +3989,15 @@ impl<'a> Gen<'a> {
         }
         // C may call every `@export fn`, whether Uni calls it or not.
         for i in 0..self.p.fns.len() {
-            if self.p.fns[i].export.is_some() {
+            if self.p.fns[i].export.is_some() && self.patch.is_none() {
                 self.c_abi_fn(i);
             }
         }
-        if let Some(only) = self.only {
+        if self.patch.is_some() {
+            for i in self.patch_ids.clone() {
+                self.need(i);
+            }
+        } else if let Some(only) = self.only {
             // What is to be defined is found by name: the code that would have led to it
             // (a method reached only through `any`, say) is not generated here.
             for i in 0..self.p.fns.len() {
@@ -3803,7 +4007,7 @@ impl<'a> Gen<'a> {
             }
         }
         self.generate_needed();
-        let mut main = self.main_fn();
+        let mut main = if self.patch.is_some() { String::new() } else { self.main_fn() };
         if self.opts.android_app {
             main.push_str(include_str!("android_app.c"));
         }
@@ -3841,7 +4045,9 @@ impl<'a> Gen<'a> {
             fn_protos.push_str(&sig);
             fn_protos.push_str(";\n");
         }
-        if self.opts.dev {
+        if self.patch.is_some() {
+            main = self.dev_patch_main(&selected, &mut fn_protos, info);
+        } else if self.opts.dev {
             main = self.dev_main(&main, &selected, &mut fn_protos, info);
         }
         // One function per kind of view, adding up the counters of the changes that would end
@@ -3968,8 +4174,30 @@ impl<'a> Gen<'a> {
         if self.p.fns.iter().any(|f| f.is_extern || f.export.is_some()) {
             prelude.push_str(UNI_SYM_MACROS);
         }
+        let seed = if self.opts.dev {
+            self.shared_part(&Ty::Void);
+            let seed = Seed {
+                weak_types: std::mem::take(&mut self.weak_types),
+                atomic_types: std::mem::take(&mut self.atomic_types),
+                shared_parts: self.shared_parts.take().unwrap_or_default(),
+                shared_changes: std::mem::take(&mut self.shared_changes),
+                shared_holds: std::mem::take(&mut self.shared_holds),
+                c_names: std::mem::take(&mut self.c_names),
+                runtime: runtime.clone(),
+                prelude: prelude.clone(),
+            };
+            Some(seed)
+        } else {
+            None
+        };
+        // A library of changed functions reads the runtime and the headers as the whole
+        // program did.
+        let (runtime, prelude) = match self.patch {
+            Some(s) => (s.runtime.clone(), s.prelude.clone()),
+            None => (runtime, prelude),
+        };
         let tail = std::mem::take(&mut self.funcs);
-        Parts { runtime, prelude, fwd: self.fwd, defs: self.defs, protos: self.protos + &fn_protos, helpers: self.helpers_out, fns: fn_texts, tail, main }
+        (Parts { runtime, prelude, fwd: self.fwd, defs: self.defs, protos: self.protos + &fn_protos, helpers: self.helpers_out, fns: fn_texts, tail, main }, seed)
     }
 
     fn need(&mut self, f: usize) {
@@ -3992,6 +4220,11 @@ impl<'a> Gen<'a> {
             let mut batch = vec![];
             while let Some(i) = stack.pop() {
                 batch.push(i);
+                // A library of changed functions calls the others through the function
+                // table: they are declared, not followed.
+                if self.patch.is_some() && !self.patch_ids.contains(&i) {
+                    continue;
+                }
                 let mut found = vec![];
                 ir::walk_block(&self.p.fns[i].body, &mut |e| match &e.kind {
                     K::Call(f, _, _, _) | K::FnRef(f, _) | K::CFnRef(f) => found.push(*f),
@@ -4001,13 +4234,15 @@ impl<'a> Gen<'a> {
                 for f in found {
                     if !self.needed[f] {
                         self.needed[f] = true;
-                        stack.push(f);
+                        if self.patch.is_none() || self.patch_ids.contains(&f) {
+                            stack.push(f);
+                        }
                     }
                 }
             }
             batch.sort();
             for i in batch {
-                if self.only.is_some_and(|o| !o.contains(&self.p.fns[i].c_name)) {
+                if self.only.is_some_and(|o| !o.contains(&self.p.fns[i].c_name)) || (self.patch.is_some() && !self.patch_ids.contains(&i)) {
                     continue;
                 }
                 if !self.p.fns[i].is_extern {
@@ -4221,6 +4456,8 @@ impl<'a> Gen<'a> {
             info.fns.push((name.clone(), text, fnv(cast)));
         }
         fn_protos.push_str(&std::mem::take(&mut self.dev_stubs));
+        self.dev_lines(&mut install, fn_protos);
+        self.dev_helpers(&mut install, info);
         out.push_str(&format!(
             "__attribute__((visibility(\"default\"))) void uni_dev_entry(void) {{\n{}{}    uni_dev_current = &uni_dev_this;\n}}\n#ifdef UNI_DEV_HOST\nint main(int argc, char **argv) {{\n{}    return uni_dev_main(uni_dev_entry);\n}}\n#endif\n",
             install,
@@ -4248,6 +4485,85 @@ impl<'a> Gen<'a> {
         }
         info.keeps_state = self.dev_keeps;
         out
+    }
+
+    /// The entry point of a library with new code for some functions (`generate_dev_patch`):
+    /// it points their cells at the new code. The program's `main` and types are the ones
+    /// running.
+    fn dev_patch_main(&mut self, selected: &[usize], fn_protos: &mut String, info: &mut DevInfo) -> String {
+        let casts = std::mem::take(&mut self.dev_casts);
+        let mut slots: Vec<(String, String)> = vec![];
+        for &i in selected {
+            let f = &self.p.fns[i];
+            if f.is_extern {
+                continue;
+            }
+            if let Some((_, cast)) = casts.iter().find(|(n, _)| *n == f.c_name) {
+                if !slots.iter().any(|(n, _)| *n == f.c_name) {
+                    slots.push((f.c_name.clone(), cast.clone()));
+                }
+            }
+        }
+        fn_protos.push_str(&format!("static void **uni_slot_v[{}];\n", slots.len().max(1)));
+        let mut install = String::new();
+        for (k, (name, cast)) in slots.iter().enumerate() {
+            fn_protos.push_str(&format!("#define {}(...) (({})(*uni_slot_v[{}]))(__VA_ARGS__)\n", name, cast, k));
+            install.push_str(&format!("    uni_slot_v[{}] = uni_dev_slot({});\n", k, c_string(format!("{}:{:x}", name, fnv(cast)).as_bytes())));
+            if self.only.is_some_and(|o| o.contains(name)) {
+                install.push_str(&format!("    __atomic_store_n(uni_slot_v[{}], (void *){}, __ATOMIC_RELEASE);\n", k, name));
+                let text = self.fn_texts_all.iter().find(|(i, _)| self.p.fns[*i].c_name == *name).map(|(_, t)| fnv(t)).unwrap_or(0);
+                info.fns.push((name.clone(), text, fnv(cast)));
+            }
+        }
+        fn_protos.push_str(&std::mem::take(&mut self.dev_stubs));
+        self.dev_lines(&mut install, fn_protos);
+        self.dev_helpers(&mut install, info);
+        info.calls = slots.iter().map(|(n, _)| n.clone()).collect();
+        format!("__attribute__((visibility(\"default\"))) void uni_dev_entry(void) {{\n{}}}\n", install)
+    }
+
+    /// The cells of helpers: those this unit defines are put in theirs, and those it borrows
+    /// (`helper`) are found.
+    fn dev_helpers(&mut self, install: &mut String, info: &mut DevInfo) {
+        for (key, name) in &self.own_helpers {
+            install.push_str(&format!("    *uni_dev_slot({}) = (void *){};\n", c_string(format!("@h:{}", key).as_bytes()), name));
+        }
+        for (k, key) in self.borrowed.iter().enumerate() {
+            install.push_str(&format!("    uni_h_v[{}] = uni_dev_slot({});\n", k, c_string(format!("@h:{}", key).as_bytes())));
+        }
+        self.fwd.push_str(&format!("static void **uni_h_v[{}];\n", self.borrowed.len().max(1)));
+        info.helpers = self.own_helpers.iter().map(|(k, _)| k.clone()).collect();
+    }
+
+    /// The first line of a function written in one of the program's own files, as panics
+    /// count lines (`loc`), or `None` for the standard library's and those the compiler wrote.
+    fn dev_first_line(&self, f: &Function) -> Option<usize> {
+        first_line(self.src, f)
+    }
+
+    /// Under `uni dev`, a function of the program's own files counts the lines of its panics
+    /// from its first line, which a cell of the function table holds (`loc`): a change that
+    /// moves a function leaves its code as it was, and a new version only sets the cell. The
+    /// cells of the functions defined here, and the first line of every function.
+    fn dev_lines(&self, install: &mut String, fn_protos: &mut String) {
+        let mut k = 0;
+        for (i, _) in &self.fn_texts_all {
+            let f = &self.p.fns[*i];
+            if self.dev_first_line(f).is_some() {
+                fn_protos.push_str(&format!("#define uni_lb_{} (*(intptr_t *)uni_lb_v[{}])\n", f.c_name, k));
+                install.push_str(&format!("    uni_lb_v[{}] = uni_dev_slot({});\n", k, c_string(format!("@line:{}", f.c_name).as_bytes())));
+                k += 1;
+            }
+        }
+        fn_protos.push_str(&format!("static void **uni_lb_v[{}];\n", k.max(1)));
+        for f in &self.p.fns {
+            if !f.tparams.is_empty() || f.is_extern {
+                continue;
+            }
+            if let Some(line) = self.dev_first_line(f) {
+                install.push_str(&format!("    *(intptr_t *)uni_dev_slot({}) = {};\n", c_string(format!("@line:{}", f.c_name).as_bytes()), line));
+            }
+        }
     }
 
     /// A source path as the program shows it in a panic. A release build holds no path of the
@@ -4528,6 +4844,16 @@ impl<'a> Gen<'a> {
     fn loc(&self, span: Span) -> String {
         let (l, c) = self.src.line_col(span.lo);
         let f = self.src.file_index(span.lo);
+        if self.opts.dev {
+            // From the function's first line, when it is in the same file (`dev_lines`).
+            if let Some(func) = self.f {
+                if let Some(first) = self.dev_first_line(func) {
+                    if first / 1000000 == f {
+                        return format!("uni_lb_{} + {}, {}", func.c_name, (f * 1000000 + l) as i64 - first as i64, c);
+                    }
+                }
+            }
+        }
         format!("{}, {}", f * 1000000 + l, c)
     }
 
@@ -7158,8 +7484,11 @@ impl<'a> Gen<'a> {
                 } else {
                     let va = self.expr(a);
                     let (has, val) = self.opt_parts(&a.ty, &c);
+                    // The error is ours to drop only when `a` made the result: a result read
+                    // from a place (`r ?? 0`, with `r` a binding) is still its owner's, which
+                    // drops it, error and all.
                     let drop_err = match &a.ty {
-                        Ty::Result(_, err) => self.drop_stmt(&err.clone(), &format!("&{}.err", c)),
+                        Ty::Result(_, err) if self.fresh(a) => self.drop_stmt(&err.clone(), &format!("&{}.err", c)),
                         _ => String::new(),
                     };
                     let vb = self.expr(b);

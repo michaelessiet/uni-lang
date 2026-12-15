@@ -104,27 +104,31 @@ float rect_coverage(thread const float2& p, thread const float4& r)
 }
 
 static inline __attribute__((always_inline))
-float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_163)
+float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_169)
 {
-    Clip c;
-    c.rect = v_163.clips[clip].rect;
-    c.round_rect = v_163.clips[clip].round_rect;
-    c.radii = v_163.clips[clip].radii;
-    float2 param = p;
-    float4 param_1 = c.rect;
-    float cov = rect_coverage(param, param_1);
-    if (c.round_rect.z > 0.0)
+    float cov = 1.0;
+    if (clip >= 0)
     {
-        float2 param_2 = p;
-        float4 param_3 = c.round_rect;
-        float4 param_4 = c.radii;
-        float param_5 = sd_rounded(param_2, param_3, param_4);
-        cov *= coverage(param_5);
+        Clip c;
+        c.rect = v_169.clips[clip].rect;
+        c.round_rect = v_169.clips[clip].round_rect;
+        c.radii = v_169.clips[clip].radii;
+        float2 param = p;
+        float4 param_1 = c.rect;
+        cov = rect_coverage(param, param_1);
+        if (c.round_rect.z > 0.0)
+        {
+            float2 param_2 = p;
+            float4 param_3 = c.round_rect;
+            float4 param_4 = c.radii;
+            float param_5 = sd_rounded(param_2, param_3, param_4);
+            cov *= coverage(param_5);
+        }
     }
     return cov;
 }
 
-fragment quad_frag_out quad_frag(quad_frag_in in [[stage_in]], const device Clips& v_163 [[buffer(0)]], float4 gl_FragCoord [[position]])
+fragment quad_frag_out quad_frag(quad_frag_in in [[stage_in]], const device Clips& v_169 [[buffer(0)]], float4 gl_FragCoord [[position]])
 {
     quad_frag_out out = {};
     float2 p = gl_FragCoord.xy;
@@ -135,67 +139,67 @@ fragment quad_frag_out quad_frag(quad_frag_in in [[stage_in]], const device Clip
     float outer = coverage(param_3);
     float inner = outer;
     float4 w = in.v_widths;
-    bool _229 = w.x > 0.0;
-    bool _236;
-    if (!_229)
+    bool _233 = w.x > 0.0;
+    bool _240;
+    if (!_233)
     {
-        _236 = w.y > 0.0;
+        _240 = w.y > 0.0;
     }
     else
     {
-        _236 = _229;
+        _240 = _233;
     }
-    bool _243;
-    if (!_236)
+    bool _247;
+    if (!_240)
     {
-        _243 = w.z > 0.0;
+        _247 = w.z > 0.0;
     }
     else
     {
-        _243 = _236;
+        _247 = _240;
     }
-    bool _250;
-    if (!_243)
+    bool _254;
+    if (!_247)
     {
-        _250 = w.w > 0.0;
+        _254 = w.w > 0.0;
     }
     else
     {
-        _250 = _243;
+        _254 = _247;
     }
-    if (_250)
+    if (_254)
     {
         float4 r = float4(in.v_bounds.x + w.w, in.v_bounds.y + w.x, (in.v_bounds.z - w.y) - w.w, (in.v_bounds.w - w.x) - w.z);
         float4 radii = fast::max(in.v_radii - float4(fast::max(w.w, w.x), fast::max(w.x, w.y), fast::max(w.y, w.z), fast::max(w.z, w.w)), float4(0.0));
-        bool _310 = r.z > 0.0;
-        bool _316;
-        if (_310)
+        bool _314 = r.z > 0.0;
+        bool _320;
+        if (_314)
         {
-            _316 = r.w > 0.0;
+            _320 = r.w > 0.0;
         }
         else
         {
-            _316 = _310;
+            _320 = _314;
         }
-        float _317;
-        if (_316)
+        float _321;
+        if (_320)
         {
             float2 param_4 = p;
             float4 param_5 = r;
             float4 param_6 = radii;
             float param_7 = sd_rounded(param_4, param_5, param_6);
-            _317 = fast::min(coverage(param_7), outer);
+            _321 = fast::min(coverage(param_7), outer);
         }
         else
         {
-            _317 = 0.0;
+            _321 = 0.0;
         }
-        inner = _317;
+        inner = _321;
     }
     float4 band = in.v_border + (in.v_fill * (1.0 - in.v_border.w));
     int param_8 = in.v_clip;
     float2 param_9 = p;
-    out.out_color = ((in.v_fill * inner) + (band * (outer - inner))) * clip_coverage(param_8, param_9, v_163);
+    out.out_color = ((in.v_fill * inner) + (band * (outer - inner))) * clip_coverage(param_8, param_9, v_169);
     return out;
 }
 

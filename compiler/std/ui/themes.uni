@@ -52,6 +52,24 @@ pub fn theme_from_json(source: str, mode: str = "light", glass: f64 = 0.8): Resu
     // Laid over what is under the pointer and what is pressed: the text colour, faintly.
     theme.hover = with_alpha(theme.foreground, 0.06)
     theme.pressed = with_alpha(theme.foreground, 0.12)
+    // The colours of code, from gpui-component's `highlight.syntax`.
+    const syntax = t.get("highlight").get("syntax")
+    const code = (name: str, otherwise: Rgba) => {
+        if const hex = syntax.get(name).get("color").as_text() {
+            return parse_hex(hex)
+        }
+        return otherwise
+    }
+    theme.code.keyword = code("keyword", theme.code.keyword)
+    theme.code.type_name = code("type", theme.code.type_name)
+    theme.code.function = code("function", theme.code.function)
+    theme.code.string = code("string", theme.code.string)
+    theme.code.escape = code("string.escape", theme.code.escape)
+    theme.code.number = code("number", theme.code.number)
+    theme.code.comment = code("comment", theme.code.comment)
+    theme.code.constant = code("constant", theme.code.constant)
+    theme.code.attribute = code("attribute", theme.code.attribute)
+    theme.code.operator = code("operator", theme.code.operator)
     theme.radius = t.get("radius").as_number() ?? theme.radius
     theme.radius_large = t.get("radius.lg").as_number() ?? theme.radius_large
     return theme

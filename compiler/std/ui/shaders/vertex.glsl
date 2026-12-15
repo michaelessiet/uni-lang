@@ -19,6 +19,16 @@ vec4 clipped(vec4 r, int clip) {
     return vec4(lo, max(hi - lo, vec2(0.0)));
 }
 
+// The clip that a primitive drawing in `r` needs: -1, none, when `r` is two pixels or more
+// inside the clip's rectangle and the clip has no rounded rectangle, as the clip's coverage is
+// then exactly 1 at every pixel the primitive draws.
+int clip_for(vec4 r, int clip) {
+    Clip c = clips[clip];
+    vec2 lo = r.xy - c.rect.xy;
+    vec2 hi = (c.rect.xy + c.rect.zw) - (r.xy + r.zw);
+    return c.round_rect.z <= 0.0 && min(min(lo.x, lo.y), min(hi.x, hi.y)) >= 2.0 ? -1 : clip;
+}
+
 // The vertex of a quad covering `r`, cut to the clip.
 vec4 quad_vertex(vec4 r, int clip) {
     vec4 c = clipped(r, clip);

@@ -17,6 +17,10 @@
 //! notary_profile = "uni-notary"       # notarytool's keychain profile, for --notarize
 //! minimum = "14.0"                    # LSMinimumSystemVersion
 //! info = { NSMicrophoneUsageDescription = "…" }   # more Info.plist keys
+//! url_schemes = ["activity"]          # CFBundleURLTypes: links the app opens
+//! document_types = [                  # CFBundleDocumentTypes: files the app opens
+//!     { name = "Markdown", extensions = ["md"], role = "Editor" },
+//! ]
 //!
 //! [app.ios]
 //! team = "AB12CD34EF"                 # the Apple team that signs it for a phone (`provision.rs`)
@@ -87,7 +91,36 @@ pub struct Mac {
     pub minimum: Option<String>,
     /// More keys for `Info.plist`, in the order of the table.
     pub info: Vec<(String, Value)>,
+    /// The URL schemes whose links the system opens with the app (`CFBundleURLTypes`).
+    pub url_schemes: Vec<String>,
+    /// The kinds of file the app opens (`CFBundleDocumentTypes`).
+    pub document_types: Vec<DocumentType>,
 }
+
+/// A kind of file the app opens, from `[app.macos] document_types`: an entry of
+/// `CFBundleDocumentTypes`.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct DocumentType {
+    /// `CFBundleTypeName`, which the Finder shows as the files' kind.
+    pub name: String,
+    /// The files' extensions, without the dot (`CFBundleTypeExtensions`).
+    pub extensions: Vec<String>,
+    /// Their uniform type identifiers, as `net.daringfireball.markdown` (`LSItemContentTypes`),
+    /// which macOS goes by instead of the extensions when there are any.
+    pub types: Vec<String>,
+    /// `Editor`, `Viewer`, `Shell` or `None` (`CFBundleTypeRole`).
+    pub role: String,
+    /// Whether the app is the one to open them: `Owner`, `Default`, `Alternate` or `None`
+    /// (`LSHandlerRank`).
+    pub rank: Option<String>,
+}
+
+/// The roles and ranks a document type takes.
+const DOCUMENT_ROLES: &[&str] = &["Editor", "Viewer", "Shell", "None"];
+const HANDLER_RANKS: &[&str] = &["Owner", "Default", "Alternate", "None"];
+
+/// What `document_types` is, for its errors.
+const DOCUMENT_TYPES_SHAPE: &str = "`document_types` is a list of tables, as in [{ name = \"Markdown\", extensions = [\"md\"], role = \"Editor\" }]";
 
 /// The keys `info_plist` writes itself, which `[app.macos] info` cannot give.
 const PLIST_KEYS: &[&str] = &[
@@ -216,13 +249,85 @@ fn read_mac(root: &Path, path: &Path, table: Option<&std::collections::BTreeMap<
                     mac.info.push((k.clone(), v.clone()));
                 }
             }
+            ("url_schemes", Value::Array(items)) => {
+                for item in items {
+                    let Some(scheme) = item.as_str() else { return Err(at("`url_schemes` is a list of strings, as in [\"activity\"]".into())) };
+                    // RFC 3986: a letter, then letters, digits, `+`, `-` and `.`.
+                    if !scheme.starts_with(|c: char| c.is_ascii_alphabetic()) || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+                        return Err(at(format!("`{}` is not a URL scheme: a letter, then letters, digits, `+`, `-` and `.`, as in \"activity\" for activity://…", scheme)));
+                    }
+                    let scheme = scheme.to_ascii_lowercase();
+                    if !mac.url_schemes.contains(&scheme) {
+                        mac.url_schemes.push(scheme);
+                    }
+                }
+            }
+            ("document_types", Value::Array(items)) => {
+                for item in items {
+                    let Value::Table(t) = item else { return Err(at(DOCUMENT_TYPES_SHAPE.into())) };
+                    mac.document_types.push(document_type(t).map_err(|e| at(format!("`document_types`: {}", e)))?);
+                }
+            }
             ("sign" | "entitlements" | "notary_profile" | "minimum", _) => return Err(at(format!("`{}` is a string, in quotes, not empty", key))),
             ("hardened_runtime", _) => return Err(at("`hardened_runtime` is `true` or `false`".into())),
             ("info", _) => return Err(at("`info` is a table of Info.plist keys, as in { NSMicrophoneUsageDescription = \"…\" }".into())),
-            _ => return Err(at(format!("unknown setting `{}`; it takes sign, entitlements, hardened_runtime, notary_profile, minimum and info", key))),
+            ("url_schemes", _) => return Err(at("`url_schemes` is a list of strings, as in [\"activity\"]".into())),
+            ("document_types", _) => return Err(at(DOCUMENT_TYPES_SHAPE.into())),
+            _ => return Err(at(format!("unknown setting `{}`; it takes sign, entitlements, hardened_runtime, notary_profile, minimum, info, url_schemes and document_types", key))),
+        }
+    }
+    // What a setting of its own writes, `info` cannot write too.
+    for (key, setting, given) in [("CFBundleURLTypes", "url_schemes", !mac.url_schemes.is_empty()), ("CFBundleDocumentTypes", "document_types", !mac.document_types.is_empty())] {
+        if given && mac.info.iter().any(|(k, _)| k == key) {
+            return Err(at(format!("`info` cannot set `{}`, which `{}` sets", key, setting)));
         }
     }
     Ok(mac)
+}
+
+/// An entry of `[app.macos] document_types`.
+fn document_type(t: &std::collections::BTreeMap<String, Value>) -> Result<DocumentType, String> {
+    let mut d = DocumentType { role: "Editor".into(), ..DocumentType::default() };
+    let strings = |key: &str, v: &Value| -> Result<Vec<String>, String> {
+        let Value::Array(items) = v else { return Err(format!("`{}` is a list of strings", key)) };
+        items.iter().map(|i| i.as_str().filter(|s| !s.is_empty()).map(|s| s.to_string()).ok_or_else(|| format!("`{}` is a list of strings, none empty", key))).collect()
+    };
+    for (key, v) in t {
+        match (key.as_str(), v) {
+            ("name", Value::Str(s)) if !s.trim().is_empty() => d.name = s.clone(),
+            ("extensions", _) => {
+                for e in strings(key, v)? {
+                    // `.md` is `md`.
+                    let e = e.strip_prefix('.').unwrap_or(&e).to_string();
+                    if e.is_empty() || e.contains(['/', '.', ' ']) {
+                        return Err(format!("`{}` is not an extension: what follows the dot, as in \"md\"", e));
+                    }
+                    d.extensions.push(e);
+                }
+            }
+            ("types", _) => {
+                for u in strings(key, v)? {
+                    if !u.contains('.') || !u.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)) {
+                        return Err(format!("`{}` is not a uniform type identifier, as in \"net.daringfireball.markdown\"", u));
+                    }
+                    d.types.push(u);
+                }
+            }
+            ("role", Value::Str(s)) if DOCUMENT_ROLES.contains(&s.as_str()) => d.role = s.clone(),
+            ("rank", Value::Str(s)) if HANDLER_RANKS.contains(&s.as_str()) => d.rank = Some(s.clone()),
+            ("name", _) => return Err("`name` is a string, in quotes, not empty: the kind the Finder shows, as in \"Markdown\"".into()),
+            ("role", _) => return Err(format!("`role` is one of {}", DOCUMENT_ROLES.join(", "))),
+            ("rank", _) => return Err(format!("`rank` is one of {}", HANDLER_RANKS.join(", "))),
+            _ => return Err(format!("unknown setting `{}`; an entry takes name, extensions, types, role and rank", key)),
+        }
+    }
+    if d.name.is_empty() {
+        return Err("each entry has a `name`, the kind the Finder shows, as in \"Markdown\"".into());
+    }
+    if d.extensions.is_empty() && d.types.is_empty() {
+        return Err(format!("`{}` has neither `extensions` nor `types`, which say what files it is", d.name));
+    }
+    Ok(d)
 }
 
 fn read_android(root: &Path, path: &Path, table: Option<&std::collections::BTreeMap<String, Value>>) -> Result<Android, String> {
@@ -358,6 +463,31 @@ pub fn info_plist(app: &App, with_icon: bool) -> String {
     }
     if let Some(m) = &app.mac.minimum {
         entries.push(("LSMinimumSystemVersion", format!("<string>{}</string>", xml(m))));
+    }
+    if !app.mac.url_schemes.is_empty() {
+        let schemes = Value::Array(app.mac.url_schemes.iter().map(|s| Value::Str(s.clone())).collect());
+        let url_type = Value::Table([("CFBundleURLName".to_string(), Value::Str(app.id.clone())), ("CFBundleURLSchemes".to_string(), schemes)].into());
+        entries.push(("CFBundleURLTypes", plist_value(&Value::Array(vec![url_type])).unwrap_or_default()));
+    }
+    if !app.mac.document_types.is_empty() {
+        let list = |items: &[String]| Value::Array(items.iter().map(|s| Value::Str(s.clone())).collect());
+        let mut types = vec![];
+        for d in &app.mac.document_types {
+            let mut t = std::collections::BTreeMap::new();
+            t.insert("CFBundleTypeName".to_string(), Value::Str(d.name.clone()));
+            t.insert("CFBundleTypeRole".to_string(), Value::Str(d.role.clone()));
+            if !d.extensions.is_empty() {
+                t.insert("CFBundleTypeExtensions".to_string(), list(&d.extensions));
+            }
+            if !d.types.is_empty() {
+                t.insert("LSItemContentTypes".to_string(), list(&d.types));
+            }
+            if let Some(rank) = &d.rank {
+                t.insert("LSHandlerRank".to_string(), Value::Str(rank.clone()));
+            }
+            types.push(Value::Table(t));
+        }
+        entries.push(("CFBundleDocumentTypes", plist_value(&Value::Array(types)).unwrap_or_default()));
     }
     for (k, v) in &app.mac.info {
         entries.push((k.as_str(), plist_value(v).unwrap_or_default()));
@@ -870,6 +1000,50 @@ mod tests {
         assert!(read_with("[app.macos]\ninfo = { CFBundleName = \"x\" }\n").unwrap_err().contains("which [app] sets"));
         assert!(read_with("[app.macos]\nminimum = \"fourteen\"\n").unwrap_err().contains("not a macOS version"));
         assert!(read_with("[app.tvos]\nx = 1\n").unwrap_err().contains("is not a platform"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn url_schemes_and_document_types() {
+        let dir = std::env::temp_dir().join(format!("uni-app-types-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let read_with = |table: &str| {
+            std::fs::write(dir.join("uni.toml"), format!("[app]\nid = \"dev.example.notes\"\n[app.macos]\n{}", table)).unwrap();
+            read(&dir, "stem", "macos")
+        };
+        let a = read_with("url_schemes = [\"notes\", \"Notes-Beta\", \"notes\"]\ndocument_types = [\n    { name = \"Markdown\", extensions = [\"md\", \".markdown\"] },\n    { name = \"Notes Archive\", types = [\"dev.example.notes.archive\"], role = \"Viewer\", rank = \"Owner\" },\n]\n").unwrap();
+        assert_eq!(a.mac.url_schemes, ["notes", "notes-beta"]);
+        assert_eq!(a.mac.document_types[0], DocumentType { name: "Markdown".into(), extensions: vec!["md".into(), "markdown".into()], types: vec![], role: "Editor".into(), rank: None });
+        assert_eq!((a.mac.document_types[1].role.as_str(), a.mac.document_types[1].rank.as_deref()), ("Viewer", Some("Owner")));
+        let p = info_plist(&a, false);
+        assert!(p.contains("<key>CFBundleURLTypes</key>\n\t<array><dict><key>CFBundleURLName</key><string>dev.example.notes</string><key>CFBundleURLSchemes</key><array><string>notes</string><string>notes-beta</string></array></dict></array>\n"), "{}", p);
+        assert!(p.contains("<key>CFBundleDocumentTypes</key>\n\t<array><dict><key>CFBundleTypeExtensions</key><array><string>md</string><string>markdown</string></array><key>CFBundleTypeName</key><string>Markdown</string><key>CFBundleTypeRole</key><string>Editor</string></dict><dict><key>CFBundleTypeName</key><string>Notes Archive</string><key>CFBundleTypeRole</key><string>Viewer</string><key>LSHandlerRank</key><string>Owner</string><key>LSItemContentTypes</key><array><string>dev.example.notes.archive</string></array></dict></array>\n"), "{}", p);
+        // The keys stay in order: CFBundleDocumentTypes before CFBundleExecutable.
+        assert!(p.find("CFBundleDocumentTypes").unwrap() < p.find("CFBundleExecutable").unwrap());
+        // Neither is written when not given.
+        let none = info_plist(&read_with("").unwrap(), false);
+        assert!(!none.contains("CFBundleURLTypes") && !none.contains("CFBundleDocumentTypes"));
+        for (bad, says) in [
+            ("url_schemes = \"notes\"", "is a list of strings"),
+            ("url_schemes = [\"2notes\"]", "not a URL scheme"),
+            ("url_schemes = [\"my app\"]", "not a URL scheme"),
+            ("document_types = { name = \"Markdown\" }", "is a list of tables"),
+            ("document_types = [\"md\"]", "is a list of tables"),
+            ("document_types = [{ extensions = [\"md\"] }]", "has a `name`"),
+            ("document_types = [{ name = \"Markdown\" }]", "neither `extensions` nor `types`"),
+            ("document_types = [{ name = \"Markdown\", extensions = [\"tar.gz\"] }]", "not an extension"),
+            ("document_types = [{ name = \"Markdown\", extensions = \"md\" }]", "`extensions` is a list of strings"),
+            ("document_types = [{ name = \"Markdown\", types = [\"markdown\"] }]", "not a uniform type identifier"),
+            ("document_types = [{ name = \"Markdown\", extensions = [\"md\"], role = \"Reader\" }]", "`role` is one of Editor, Viewer, Shell, None"),
+            ("document_types = [{ name = \"Markdown\", extensions = [\"md\"], rank = \"First\" }]", "`rank` is one of Owner"),
+            ("document_types = [{ name = \"Markdown\", extensions = [\"md\"], icon = \"md.icns\" }]", "unknown setting `icon`"),
+            ("url_schemes = [\"notes\"]\ninfo = { CFBundleURLTypes = [] }", "`info` cannot set `CFBundleURLTypes`, which `url_schemes` sets"),
+        ] {
+            let e = read_with(bad).unwrap_err();
+            assert!(e.contains("[app.macos]") && e.contains(says), "{}: {}", bad, e);
+        }
+        // Without `url_schemes`, `info` may still give the URL types itself.
+        assert!(read_with("info = { CFBundleURLTypes = [] }").is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,0 +1,79 @@
+made:
+  made web "Page" https://example.com/
+  made video "Intro" file:///movies/intro.mp4, playing
+  made custom "Map"
+placed:
+  Page: Web, frame 10.0 52.0 380.0x120.0, clip 10.0 52.0 380.0x120.0, version 0, https://example.com/
+  Intro: Video, frame 10.0 242.0 380.0x80.0, clip 10.0 242.0 380.0x40.0, version 0, file:///movies/intro.mp4
+  Map: Custom, frame 10.0 322.0 380.0x40.0, clip 10.0 322.0 0.0x0.0, version 0
+window "Browser"
+  button "Open" focusable [focus, press]
+  button "Count 0" focusable [focus, press]
+  text
+  web area "Page" = "https://example.com/"
+  scroll view = "0 of 280"
+    text "Above"
+    video "Intro" = "file:///movies/intro.mp4"
+    group "Map"
+    text "Below"
+
+ok      native views are made, placed and read as what they show
+scrolled by 50.0:
+  Page: Web, frame 10.0 52.0 380.0x120.0, clip 10.0 52.0 380.0x120.0, version 0, https://example.com/
+  Intro: Video, frame 10.0 192.0 380.0x80.0, clip 10.0 192.0 380.0x80.0, version 0, file:///movies/intro.mp4
+  Map: Custom, frame 10.0 272.0 380.0x40.0, clip 10.0 272.0 380.0x10.0, version 0
+scrolled by 250.0:
+  Page: Web, frame 10.0 52.0 380.0x120.0, clip 10.0 52.0 380.0x120.0, version 0, https://example.com/
+  Intro: Video, frame 10.0 -8.0 380.0x80.0, clip 10.0 -8.0 0.0x0.0, version 0, file:///movies/intro.mp4
+  Map: Custom, frame 10.0 72.0 380.0x40.0, clip 10.0 72.0 0.0x0.0, version 0
+changes: []
+ok      a scroll view moves and cuts off the native views in it
+popover open:
+  Page: Web, frame 10.0 52.0 380.0x120.0, clip 10.0 52.0 380.0x120.0, version 0, https://example.com/, hidden
+  Intro: Video, frame 10.0 242.0 380.0x80.0, clip 10.0 242.0 380.0x40.0, version 0, file:///movies/intro.mp4
+  Map: Custom, frame 10.0 322.0 380.0x40.0, clip 10.0 322.0 0.0x0.0, version 1
+closed:
+  Page: Web, frame 10.0 52.0 380.0x120.0, clip 10.0 52.0 380.0x120.0, version 0, https://example.com/
+  Intro: Video, frame 10.0 242.0 380.0x80.0, clip 10.0 242.0 380.0x40.0, version 0, file:///movies/intro.mp4
+  Map: Custom, frame 10.0 322.0 380.0x40.0, clip 10.0 322.0 0.0x0.0, version 2
+dialog open:
+  Page: Web, frame 10.0 52.0 380.0x120.0, clip 10.0 52.0 380.0x120.0, version 0, https://example.com/, hidden
+  Intro: Video, frame 10.0 242.0 380.0x80.0, clip 10.0 242.0 380.0x40.0, version 0, file:///movies/intro.mp4, hidden
+  Map: Custom, frame 10.0 322.0 380.0x40.0, clip 10.0 322.0 0.0x0.0, version 3, hidden
+  Preview: Video, frame 20.0 164.0 360.0x40.0, clip 20.0 164.0 360.0x40.0, version 0, file:///movies/preview.mp4
+ok      a layer over a native view hides it
+built again:
+  updated custom "Map" built again
+new page, paused and muted:
+  updated web "Page" https://example.org/docs
+  updated video "Intro" paused, muted
+  updated custom "Map" built again
+  Page: Web, frame 10.0 52.0 380.0x120.0, clip 10.0 52.0 380.0x120.0, version 1, https://example.org/docs
+  Intro: Video, frame 10.0 242.0 380.0x80.0, clip 10.0 242.0 380.0x40.0, version 1, file:///movies/intro.mp4
+  Map: Custom, frame 10.0 322.0 380.0x40.0, clip 10.0 322.0 0.0x0.0, version 2
+taken away:
+  removed video "Intro"
+  removed custom "Map"
+back:
+  made video "Intro" file:///movies/intro.mp4, paused, muted
+ok      what changes is given to the views that stay
+visited ["https://example.com/about"], title "About us"
+  Page: Web, frame 10.0 52.0 380.0x120.0, clip 10.0 52.0 380.0x120.0, version 0, https://example.com/about
+  Intro: Video, frame 10.0 242.0 380.0x80.0, clip 10.0 242.0 380.0x40.0, version 0, file:///movies/intro.mp4
+  Map: Custom, frame 10.0 322.0 380.0x40.0, clip 10.0 322.0 0.0x0.0, version 2
+changes: ["updated custom \"Map\" built again", "updated custom \"Map\" built again"]
+changes: ["updated custom \"Map\" built again"]
+visited ["https://example.com/about"]
+window "Browser"
+  button "Open" focusable [focus, press]
+  button "Count 0" focusable [focus, press]
+  text "About us"
+  web area "Page" = "https://example.com/about"
+  scroll view = "0 of 280"
+    text "Above"
+    video "Intro" = "file:///movies/intro.mp4"
+    group "Map"
+    text "Below"
+
+ok      a web view tells where it went and what it loaded
+5 passed, 0 failed

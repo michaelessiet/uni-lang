@@ -217,6 +217,7 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         };
         self.placed.insert(sid);
+        self.placed_by.push((self.cur_fid, sid));
         let (Some(link_fn), Some(event_fn), Some(event_void_fn), Some(children_fn), Some(view_sid)) =
             (self.ui_fn("ui_link"), self.ui_fn("ui_event"), self.ui_fn("ui_event_void"), self.ui_fn("ui_children"), self.ui_struct("View"))
         else {
@@ -480,6 +481,7 @@ impl<'a> Checker<'a> {
                         let l = &self.cur.locals[*root];
                         if l.kind == LocalKind::Param(ParamMode::Mut) && self.is_component(*sid) && !self.is_state_field(*sid, *fi) {
                             self.prop_writes.push((span, *sid, *fi));
+                            self.prop_writes_by.push((self.cur_fid, span, *sid, *fi));
                         }
                         return;
                     }

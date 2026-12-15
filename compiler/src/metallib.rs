@@ -34,6 +34,8 @@ const SOURCES: &[(&str, &str)] = &[
     ("poly.frag", include_str!("../std/ui/shaders/msl/poly.frag.metal")),
     ("path.vert", include_str!("../std/ui/shaders/msl/path.vert.metal")),
     ("path.frag", include_str!("../std/ui/shaders/msl/path.frag.metal")),
+    ("gradient.vert", include_str!("../std/ui/shaders/msl/gradient.vert.metal")),
+    ("gradient.frag", include_str!("../std/ui/shaders/msl/gradient.frag.metal")),
     ("rect.vert", include_str!("../std/ui/shaders/msl/rect.vert.metal")),
     ("copy.frag", include_str!("../std/ui/shaders/msl/copy.frag.metal")),
     ("blur.frag", include_str!("../std/ui/shaders/msl/blur.frag.metal")),

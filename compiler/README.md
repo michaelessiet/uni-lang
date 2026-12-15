@@ -426,7 +426,12 @@ build: linked 1 of 16 C files compiled, in 40ms
 ```
 
 `uni dev` builds are one C file each (the host, and each library of changed functions), with
-the runtime precompiled when the C compiler is clang.
+the runtime precompiled when the C compiler is clang. A change inside one function's body is
+checked, generated and compiled alone (`reload.rs`, `check/hot.rs`, `mono::Kept`,
+`codegen::generate_dev_patch`), by a clang started before the change and left waiting for its
+input; [docs/live-reload.md](../docs/live-reload.md) says how. `UNI_DEV_TIMINGS=1` prints where
+each reload's time went: `watch`, `settle`, `load`, `check`, `codegen`, `compile` and `swap`,
+as a line and as `BENCH dev_<phase>_ms=` lines for `bench/compare`.
 
 `UNI_TIMINGS=1` prints, as any command ends, how long each phase took (lexing, parsing,
 checking, `typeargs`, moves, monomorphization, code generation, splitting, the runtime, the

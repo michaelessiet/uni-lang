@@ -46,6 +46,8 @@ mod typeargs;
 mod types;
 mod ui;
 mod units;
+mod watch;
+mod reload;
 
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};

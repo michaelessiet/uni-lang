@@ -2674,7 +2674,9 @@ its own if the next one is late.
 - Windows and desktop Linux as shipping targets: the platform interface allows them, and the
   headless backend is most of desktop Linux already. Not planned.
 - Multiple windows from one `view` (a `Group() { Window(...) Window(...) }` root, as SwiftUI's
-  scenes), and how a window's identity follows the state.
+  scenes), and how a window's identity follows the state. Answered: an `App` root, or a `Window`
+  inside another's view, each window known by its `key` ([docs/std/ui.md](../std/ui.md),
+  "Several windows").
 - How much of gpui-component's widget behaviour Vitre's 1:1 parity requires to be reproduced
   exactly (focus restoration rules, scroll physics), and how much may follow the platform.
 

@@ -20,6 +20,151 @@ struct Mono {
 }
 
 pub fn monomorphize(p: Program) -> Program {
+    monomorphize_keep(p).p
+}
+
+/// A monomorphized program with what was worked out to make it, which `uni dev` keeps to
+/// put the checker's new versions of some functions in (`reload.rs`).
+pub struct Kept {
+    pub p: Program,
+    fn_inst: HashMap<(FnId, Vec<Ty>), FnId>,
+    struct_inst: HashMap<(usize, Vec<Ty>), usize>,
+    enum_inst: HashMap<(usize, Vec<Ty>), usize>,
+    fn_subst: HashMap<FnId, HashMap<u32, Ty>>,
+    vtables: HashMap<(Ty, usize), Vec<FnId>>,
+    /// The checker's functions are the program's first `base`; those it made since (the
+    /// closures of changed bodies) are elsewhere, here.
+    base: usize,
+    moved: HashMap<FnId, FnId>,
+}
+
+impl Kept {
+    /// The program's id of the checker's function `cid`.
+    pub fn id_of(&self, cid: FnId) -> FnId {
+        if cid < self.base {
+            cid
+        } else {
+            self.moved.get(&cid).copied().unwrap_or(usize::MAX)
+        }
+    }
+
+    /// Puts in new versions of functions, by the checker's ids: what they call is
+    /// instantiated as for the rest of the program, and a generic one's instances are made
+    /// again from it. The program's ids of the functions whose code may differ from before:
+    /// these, and the instances made for them.
+    pub fn update(&mut self, fns: Vec<(FnId, ir::Function)>) -> Vec<FnId> {
+        let before = self.p.fns.len();
+        let (structs0, enums0) = (self.p.structs.len(), self.p.enums.len());
+        let mut ids = vec![];
+        // Ids for the new closures first, which the bodies refer to.
+        for (cid, f) in &fns {
+            if *cid >= self.base && !self.moved.contains_key(cid) {
+                let id = self.p.fns.len();
+                self.p.fns.push(f.clone());
+                self.moved.insert(*cid, id);
+            }
+        }
+        let p = std::mem::replace(&mut self.p, empty_program());
+        let mut m = Mono {
+            p,
+            fn_inst: std::mem::take(&mut self.fn_inst),
+            struct_inst: std::mem::take(&mut self.struct_inst),
+            enum_inst: std::mem::take(&mut self.enum_inst),
+            fn_subst: std::mem::take(&mut self.fn_subst),
+            queue: vec![],
+            vtables: std::mem::take(&mut self.vtables),
+        };
+        let vt0: std::collections::HashSet<(Ty, usize)> = m.vtables.keys().cloned().collect();
+        // Generic functions first, so that their instances are made from the new versions.
+        let mut fns = fns;
+        fns.sort_by_key(|(cid, f)| (f.tparams.is_empty(), *cid));
+        for (cid, mut f) in fns {
+            let id = self.id_of(cid);
+            let base = self.base;
+            let moved = &self.moved;
+            let remap = |x: &mut FnId| {
+                if *x >= base {
+                    if let Some(&to) = moved.get(x) {
+                        *x = to;
+                    }
+                }
+            };
+            ir::walk_block_mut(&mut f.body, &mut |e: &mut ir::Expr| match &mut e.kind {
+                K::Call(callee, ..) | K::FnRef(callee, _) | K::CFnRef(callee) => remap(callee),
+                K::Closure(c) => remap(&mut c.fid),
+                _ => {}
+            });
+            let generic = !f.tparams.is_empty();
+            m.p.fns[id] = f;
+            if generic {
+                let mut insts: Vec<FnId> = m.fn_inst.iter().filter(|((t, _), _)| *t == id).map(|(_, &i)| i).collect();
+                insts.sort_unstable();
+                for i in insts {
+                    let mut g = m.p.fns[id].clone();
+                    g.c_name = m.p.fns[i].c_name.clone();
+                    g.tparams = vec![];
+                    m.p.fns[i] = g;
+                    m.queue.push(i);
+                    ids.push(i);
+                }
+            } else {
+                m.rewrite(id, &HashMap::new());
+            }
+            ids.push(id);
+        }
+        finish(&mut m);
+        let mut vt: Vec<(Ty, usize, Vec<FnId>)> = m.vtables.iter().filter(|(k, _)| !vt0.contains(*k)).map(|((t, i), fs)| (t.clone(), *i, fs.clone())).collect();
+        vt.sort_by_key(|v| v.2.first().copied().unwrap_or(0));
+        m.p.vtables.extend(vt);
+        let made: Vec<FnId> = (before..m.p.fns.len()).collect();
+        let names: Vec<(usize, String)> = (structs0..m.p.structs.len()).map(|i| (i, struct_c_name(&m.p, i))).collect();
+        for (i, n) in names {
+            m.p.structs[i].c_name = n;
+        }
+        let names: Vec<(usize, String)> = (enums0..m.p.enums.len()).map(|i| (i, enum_c_name(&m.p, i))).collect();
+        for (i, n) in names {
+            m.p.enums[i].name = n;
+        }
+        ids.extend(made);
+        let layouts = layouts_of(&m.p);
+        for &id in &ids {
+            set_by_ref(&mut m.p.fns[id], &layouts);
+        }
+        self.p = m.p;
+        self.fn_inst = m.fn_inst;
+        self.struct_inst = m.struct_inst;
+        self.enum_inst = m.enum_inst;
+        self.fn_subst = m.fn_subst;
+        self.vtables = m.vtables;
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+}
+
+fn empty_program() -> Program {
+    Program {
+        structs: vec![],
+        enums: vec![],
+        fns: vec![],
+        tests: vec![],
+        benches: vec![],
+        main: None,
+        interfaces: vec![],
+        param_names: vec![],
+        vtables: vec![],
+        method_targs: HashMap::new(),
+        uses_async: false,
+        c_headers: vec![],
+        c_links: vec![],
+        c_records: HashMap::new(),
+        c_fn_params: HashMap::new(),
+    }
+}
+
+/// As `monomorphize`, keeping what `Kept::update` needs.
+pub fn monomorphize_keep(p: Program) -> Kept {
+    let base = p.fns.len();
     let mut m = Mono { p, fn_inst: HashMap::new(), struct_inst: HashMap::new(), enum_inst: HashMap::new(), fn_subst: HashMap::new(), queue: vec![], vtables: HashMap::new() };
     for (id, e) in m.p.enums.iter().enumerate() {
         if let Some((t, args)) = &e.template {
@@ -40,6 +185,17 @@ pub fn monomorphize(p: Program) -> Program {
             m.rewrite(f, &HashMap::new());
         }
     }
+    finish(&mut m);
+    let mut vt: Vec<(Ty, usize, Vec<FnId>)> = m.vtables.iter().map(|((t, i), fs)| (t.clone(), *i, fs.clone())).collect();
+    vt.sort_by_key(|v| v.2.first().copied().unwrap_or(0));
+    m.p.vtables = vt;
+    finalize(&mut m.p);
+    Kept { p: m.p, fn_inst: m.fn_inst, struct_inst: m.struct_inst, enum_inst: m.enum_inst, fn_subst: m.fn_subst, vtables: m.vtables, base, moved: HashMap::new() }
+}
+
+/// Instantiates what is waiting, and the methods the generated code calls of every type,
+/// until nothing new appears.
+fn finish(m: &mut Mono) {
     // Instantiating functions can make new struct instances, whose `display` methods are
     // instantiated in turn, until nothing new appears.
     loop {
@@ -81,11 +237,6 @@ pub fn monomorphize(p: Program) -> Program {
             break;
         }
     }
-    let mut vt: Vec<(Ty, usize, Vec<FnId>)> = m.vtables.into_iter().map(|((t, i), fs)| (t, i, fs)).collect();
-    vt.sort_by_key(|v| v.2.first().copied().unwrap_or(0));
-    m.p.vtables = vt;
-    finalize(&mut m.p);
-    m.p
 }
 
 fn mangle(p: &Program, t: &Ty) -> String {
@@ -156,13 +307,24 @@ fn finalize(p: &mut Program) {
     for (e, n) in p.enums.iter_mut().zip(names) {
         e.name = n;
     }
-    let layouts = Layouts {
+    let layouts = layouts_of(p);
+    for f in &mut p.fns {
+        set_by_ref(f, &layouts);
+    }
+}
+
+fn layouts_of(p: &Program) -> Layouts {
+    Layouts {
         structs: p.structs.iter().map(|s| s.fields.iter().map(|f| f.ty.clone()).collect()).collect(),
         enums: p.enums.iter().map(|e| e.variants.iter().map(|v| v.fields.iter().map(|f| f.ty.clone()).collect()).collect()).collect(),
-    };
-    for f in &mut p.fns {
+    }
+}
+
+/// Which of a function's parameters are passed by address.
+fn set_by_ref(f: &mut ir::Function, layouts: &Layouts) {
+    {
         if !f.tparams.is_empty() {
-            continue;
+            return;
         }
         let ret_ref = f.ret_ref;
         // A task keeps copies of its arguments, and C passes them by value.
@@ -178,7 +340,7 @@ fn finalize(p: &mut Program) {
                 LocalKind::Param(ParamMode::Mut) => true,
                 // A returned view must point at the caller's data, so such parameters are passed by address.
                 LocalKind::Param(ParamMode::Read) if ret_ref => !matches!(l.ty, Ty::Slice(_) | Ty::Str),
-                LocalKind::Param(ParamMode::Read) => !pass_by_value(&l.ty, &layouts),
+                LocalKind::Param(ParamMode::Read) => !pass_by_value(&l.ty, layouts),
                 _ => false,
             };
         }

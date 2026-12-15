@@ -1,0 +1,17 @@
+shown: "fn a() {" "    one" "    two" "}" "fn b() {" "    three" "}" "end" (0 markers, 0 folded)
+hovered: "fn a() {" "    one" "    two" "}" "fn b() {" "    three" "}" "end" (2 markers, 0 folded)
+folded: "fn a() {" "}" "fn b() {" "    three" "}" "end" (2 markers, 1 folded) [(0, 2)]
+down to line 3
+up to line 0
+cmd-alt-[ on line 4: [(0, 2), (4, 5)]
+opened: "fn a() {" "    one" "    two" "}" "fn b() {" "}" "end" (2 markers, 1 folded) [(4, 5)]
+all folded: [(0, 2), (4, 5)]
+all open: []
+up from the end: line 6, [(0, 2), (4, 5)]
+right past a fold: line 3, [(0, 2), (4, 5)]
+ok      folding by markers, keys and the mark after a folded line
+wrapped: "intro" "    a line long enough that it wraps at the width of " "this editor, more than once over" "end" (0 markers, 0 folded)
+folded: "intro" "end" (1 markers, 1 folded)
+down to line 2, [(0, 1)]
+ok      lines that wrap fold too
+2 passed, 0 failed

@@ -1,0 +1,150 @@
+// The clipboard on macOS (docs/std/ui.md, "The clipboard"): `CopyToClipboard` puts each form of
+// its content on the general pasteboard under its type, `PasteFromClipboard` reads them back,
+// and a picture another program copied as TIFF, with files, is read as PNG and paths. The
+// pasteboard is left empty at the end.
+@experimental import ui
+@experimental import apple
+@experimental import image
+import time
+
+struct Board implements ui.Component {
+    step: i64 = 0
+
+    fn view(self): ui.View<Board> {
+        return Window("Clipboard", width: 300, height: 160) {
+            Column(padding: 16) {
+                Text("Step {self.step}")
+                Effect(key: 1, run: () => ready(), then: (mut me, ok: bool) => me.step = 1)
+                if self.step >= 1 {
+                    CopyToClipboard(key: "copy", content: ui.ClipContent {
+                        text: "Hello",
+                        html: "<b>Hello</b>",
+                        url: "https://example.com/",
+                        png: image.encode_png(image.new(3, 2, image.Color { r: 255, a: 255 })),
+                    })
+                    Effect(key: 2, run: () => types(), then: (mut me, ok: bool) => me.step = 2)
+                }
+                if self.step >= 2 {
+                    PasteFromClipboard(key: "paste", then: (mut me, own c: ui.ClipContent) => {
+                        print("pasted: {describe(c)}")
+                        me.step = 3
+                    })
+                }
+                if self.step >= 3 {
+                    Effect(key: 3, run: () => copy_tiff(), then: (mut me, ok: bool) => me.step = 4)
+                }
+                if self.step >= 4 {
+                    PasteFromClipboard(key: "paste tiff", then: (mut me, own c: ui.ClipContent) => {
+                        print("pasted: {describe(c)}")
+                        me.step = 5
+                    })
+                }
+                if self.step >= 5 {
+                    Effect(key: 5, run: () => close(), then: (mut me, ok: bool) => {})
+                }
+            }
+        }
+    }
+}
+
+fn describe(c: ui.ClipContent): String {
+    var out: String = "[{c.forms()}]"
+    if const t = c.text {
+        out = "{out} text \"{t}\""
+    }
+    if const h = c.html {
+        out = "{out} html \"{h}\""
+    }
+    if const u = c.url {
+        out = "{out} url \"{u}\""
+    }
+    if const p = c.png {
+        const img = image.decode_png(p) ?? panic("not a PNG")
+        out = "{out} png {img.width}x{img.height}"
+    }
+    if c.paths.len > 0 {
+        out = "{out} files {c.paths}"
+    }
+    return out
+}
+
+/// The program's window, once it is there.
+fn window(): apple.NSWindow? {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = apple.NSArray.from_raw(__objc<*void>(c"send:windows", app.raw()))
+        var i: u64 = 0
+        while i < ws.count() {
+            const w = ws.objectAtIndex(i)
+            if apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", w.raw()))) == "Clipboard" {
+                return apple.NSWindow.from_raw(w.raw())
+            }
+            i += 1
+        }
+        return None
+    }
+}
+
+async fn ready(): bool {
+    var tries = 0
+    while window() == None && tries < 50 {
+        await time.sleep(100)
+        tries += 1
+    }
+    return true
+}
+
+/// The types the copy put on the general pasteboard.
+async fn types(): bool {
+    unsafe {
+        const pb = apple.NSPasteboard.generalPasteboard()
+        var have: Set<String> = Set<String> {}
+        if const a = pb.types() {
+            var i: u64 = 0
+            while i < a.count() {
+                have.insert(apple.text(apple.NSString.from_raw(a.objectAtIndex(i).raw())))
+                i += 1
+            }
+        }
+        for t in ["public.utf8-plain-text", "public.html", "public.url", "public.png"] {
+            print("{t}: {have.contains(t)}")
+        }
+        const html = pb.stringForType(apple.ns_string("public.html")) ?? apple.ns_string("none")
+        print("html: {apple.text(html)}")
+    }
+    return true
+}
+
+/// A copy as another program makes it: a picture as TIFF alone, and two files.
+async fn copy_tiff(): bool {
+    unsafe {
+        const png = apple.data_of(image.encode_png(image.new(4, 5, image.Color { b: 255, a: 255 })))
+        const rep = apple.NSBitmapImageRep.imageRepWithData(png) ?? panic("no picture")
+        const tiff = rep.representationUsingType_properties(apple.NS_BITMAP_TIFF, apple.NSDictionary.dictionary()) ?? panic("no TIFF")
+        const pb = apple.NSPasteboard.generalPasteboard()
+        _ = pb.clearContents()
+        // The picture is the first item; each file is an item of its own after it.
+        _ = pb.setData_forType(tiff, apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF))
+        const urls = apple.NSMutableArray.arrayWithCapacity(2)
+        urls.addObject(apple.NSURL.fileURLWithPath(apple.ns_string("/tmp/a.txt")).as_NSObject())
+        urls.addObject(apple.NSURL.fileURLWithPath(apple.ns_string("/tmp/b.txt")).as_NSObject())
+        _ = pb.writeObjects(urls.as_NSArray())
+    }
+    return true
+}
+
+async fn close(): bool {
+    unsafe {
+        const pb = apple.NSPasteboard.generalPasteboard()
+        _ = pb.clearContents()
+        if const w = window() {
+            w.performClose(None)
+        }
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Board {})
+    print("closed")
+}

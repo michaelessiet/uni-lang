@@ -10,6 +10,7 @@ use crate::source::{Source, Span};
 use crate::types::{fn_ty, mode_prefix, show, IntKind, Modes, Ty, TypeNames, I64};
 
 mod components;
+pub mod hot;
 mod stability;
 
 // ---------- tables ----------
@@ -426,6 +427,13 @@ pub struct Checker<'a> {
     /// Changes to a component's plain fields through a `mut` parameter: (where, struct, field).
     /// Each is E0409 if the component is placed by a parent.
     prop_writes: Vec<(Span, usize, usize)>,
+    /// The function whose body is being checked, or `usize::MAX`; and, for `uni dev`
+    /// (`check/hot.rs`), what each body did that the whole program is checked for after: the
+    /// components it placed, the props it changed and the warnings it gave, by function.
+    cur_fid: usize,
+    placed_by: Vec<(usize, usize)>,
+    prop_writes_by: Vec<(usize, Span, usize, usize)>,
+    warning_fids: Vec<usize>,
 }
 
 impl<'a> TypeNames for Checker<'a> {
@@ -1015,6 +1023,10 @@ impl<'a> Checker<'a> {
             ui_component: None,
             placed: HashSet::new(),
             prop_writes: vec![],
+            cur_fid: usize::MAX,
+            placed_by: vec![],
+            prop_writes_by: vec![],
+            warning_fids: vec![],
         }
     }
 
@@ -1024,6 +1036,7 @@ impl<'a> Checker<'a> {
 
     fn warn(&mut self, d: Diagnostic) {
         self.warnings.push(d);
+        self.warning_fids.push(self.cur_fid);
     }
 
     fn show(&self, t: &Ty) -> String {
@@ -1068,6 +1081,14 @@ impl<'a> Checker<'a> {
 
     /// Checks a program of one or more files; the first is the entry file.
     pub fn run_modules(mut self, mods: &'a [crate::modules::Module], test_mode: bool) -> (Option<ir::Program>, Vec<Diagnostic>) {
+        self.run_keep(mods, test_mode).0
+    }
+
+    /// Checks a program as `run_modules` does, keeping what was learnt for checking changed
+    /// function bodies again (`check/hot.rs`). With the program, its warnings by the function
+    /// whose body gave them (`usize::MAX` for none), and what the type arguments of generic
+    /// functions need of them (`typeargs.rs`).
+    pub fn run_keep(&mut self, mods: &'a [crate::modules::Module], test_mode: bool) -> ((Option<ir::Program>, Vec<Diagnostic>), Vec<(usize, Diagnostic)>, Option<crate::typeargs::Needs>) {
         let check_started = std::time::Instant::now();
         let names: Vec<String> = mods.iter().map(|m| m.name.clone()).collect();
         let progs: Vec<&'a ast::Program> = mods.iter().map(|m| &m.ast).collect();
@@ -1128,6 +1149,7 @@ impl<'a> Checker<'a> {
         for i in 0..self.fns.len() {
             self.check_fn(i);
         }
+        self.cur_fid = usize::MAX;
         self.finish_index();
         self.check_naming();
         self.enter(0);
@@ -1164,6 +1186,7 @@ impl<'a> Checker<'a> {
         self.report_prop_writes();
         // An error in the methods written for a component type comes from a mistake in the
         // type, which is reported there; one found only there is the compiler's own.
+        let mut owners = std::mem::take(&mut self.warning_fids);
         if !self.generated_files.is_empty() {
             let generated = self.generated_files.clone();
             let src = self.src;
@@ -1171,15 +1194,20 @@ impl<'a> Checker<'a> {
             if self.diags.iter().any(|d| !inside(d)) {
                 self.diags.retain(|d| !inside(d));
             }
-            self.warnings.retain(|d| !inside(d));
+            let kept: Vec<bool> = self.warnings.iter().map(|d| !inside(d)).collect();
+            let mut k = kept.iter();
+            self.warnings.retain(|_| *k.next().unwrap());
+            let mut k = kept.iter();
+            owners.retain(|_| *k.next().unwrap());
         }
         // Warnings come with the errors, or alone with a program that builds.
         let mut warnings = std::mem::take(&mut self.warnings);
+        let owned_warnings: Vec<(usize, Diagnostic)> = owners.into_iter().zip(warnings.iter().cloned()).collect();
         if !self.diags.is_empty() {
-            let mut d = self.diags;
+            let mut d = std::mem::take(&mut self.diags);
             d.append(&mut warnings);
             crate::diag::normalize(&mut d);
-            return (None, d);
+            return ((None, d), owned_warnings, None);
         }
         let structs = self
             .structs
@@ -1266,7 +1294,7 @@ impl<'a> Checker<'a> {
         };
         // `@bench` functions of the entry file, for `uni bench`.
         let benches = (0..self.fns.len()).filter(|&i| self.fns[i].owner.is_none() && self.src.file_index(self.fns[i].span.lo) == 0 && self.fns[i].decl.is_some_and(|d| d.attrs.iter().any(|a| a.name == "bench"))).collect();
-        let fns: Vec<ir::Function> = self.out.into_iter().map(|f| f.unwrap()).collect();
+        let fns: Vec<ir::Function> = std::mem::take(&mut self.out).into_iter().map(|f| f.unwrap()).collect();
         let tests = fns.iter().enumerate().filter(|(_, f)| f.is_test.is_some()).map(|(i, _)| i).collect();
         let c_records = match &self.c_items {
             Some(p) => p.records.iter().map(|(n, r)| (n.clone(), r.fields.iter().filter_map(|(f, t)| t.as_ref().ok().map(|t| (f.clone(), t.clone()))).collect())).collect(),
@@ -1291,19 +1319,19 @@ impl<'a> Checker<'a> {
             c_fn_params,
         };
         crate::timings::add("check", check_started.elapsed());
-        let mut targs = crate::timings::time("typeargs", || crate::typeargs::check(&program, &copied, &names));
+        let (mut targs, needs) = crate::timings::time("typeargs", || crate::typeargs::check_keep(&program, &copied, &names));
         if !targs.is_empty() {
             crate::diag::normalize(&mut targs);
-            return (None, targs);
+            return ((None, targs), owned_warnings, None);
         }
         let mut moves = crate::timings::time("moves", || crate::moves::check(&program, self.src));
         if !moves.is_empty() {
             moves.append(&mut warnings);
             crate::diag::normalize(&mut moves);
-            return (None, moves);
+            return ((None, moves), owned_warnings, None);
         }
         crate::diag::normalize(&mut warnings);
-        (Some(program), warnings)
+        ((Some(program), warnings), owned_warnings, Some(needs))
     }
 
     fn declare(&mut self, name: &ast::Ident, sym: Sym) {
@@ -3536,6 +3564,7 @@ impl<'a> Checker<'a> {
     }
 
     fn check_fn(&mut self, fid: usize) {
+        self.cur_fid = fid;
         self.enter(self.module_at(self.fns[fid].span));
         let info = &self.fns[fid];
         let ret = info.ret.clone();

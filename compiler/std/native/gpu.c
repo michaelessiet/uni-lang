@@ -18,6 +18,9 @@
 #include <vulkan/vulkan_core.h>
 
 #include <dlfcn.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -106,7 +109,7 @@
     X(vkCmdCopyImageToBuffer)
 
 /* The pipelines, in the order of the Uni side's numbers. */
-enum { P_QUAD, P_SHADOW, P_UNDERLINE, P_MONO, P_POLY, P_PATH, P_COPY, P_BLUR, P_LAYER, P_BACKDROP, P_COUNT };
+enum { P_QUAD, P_SHADOW, P_UNDERLINE, P_MONO, P_POLY, P_PATH, P_GRADIENT, P_COPY, P_BLUR, P_LAYER, P_BACKDROP, P_COUNT };
 
 /* The operations of a frame, as the Uni side writes them: words of a list of `int32_t`. */
 enum {
@@ -162,6 +165,8 @@ typedef struct uni_gpu {
     Tex atlas[2];
     Tex dummy;
     Buf instances, clips, staging, readback;
+    /* The target whose pixels `readback` holds, as its last frame left them, or null. */
+    struct uni_gpu_target *read_target;
     char error[512];
 } G;
 
@@ -579,11 +584,12 @@ typedef struct {
 
 static const Spec SPECS[P_COUNT] = {
     [P_QUAD] = {SPV(uni_gpu_spv_quad_vert), SPV(uni_gpu_spv_quad_frag), 6, 0, 1},
-    [P_SHADOW] = {SPV(uni_gpu_spv_shadow_vert), SPV(uni_gpu_spv_shadow_frag), 4, 0, 1},
+    [P_SHADOW] = {SPV(uni_gpu_spv_shadow_vert), SPV(uni_gpu_spv_shadow_frag), 6, 0, 1},
     [P_UNDERLINE] = {SPV(uni_gpu_spv_underline_vert), SPV(uni_gpu_spv_underline_frag), 3, 0, 1},
     [P_MONO] = {SPV(uni_gpu_spv_mono_vert), SPV(uni_gpu_spv_mono_frag), 4, 0, 1},
     [P_POLY] = {SPV(uni_gpu_spv_poly_vert), SPV(uni_gpu_spv_poly_frag), 4, 0, 1},
     [P_PATH] = {SPV(uni_gpu_spv_path_vert), SPV(uni_gpu_spv_path_frag), 2, 1, 1},
+    [P_GRADIENT] = {SPV(uni_gpu_spv_gradient_vert), SPV(uni_gpu_spv_gradient_frag), 14, 0, 1},
     [P_COPY] = {SPV(uni_gpu_spv_rect_vert), SPV(uni_gpu_spv_copy_frag), 0, 0, 0},
     [P_BLUR] = {SPV(uni_gpu_spv_rect_vert), SPV(uni_gpu_spv_blur_frag), 0, 0, 0},
     [P_LAYER] = {SPV(uni_gpu_spv_rect_vert), SPV(uni_gpu_spv_layer_frag), 0, 0, 1},
@@ -607,7 +613,7 @@ static int make_pipeline(G *g, const Spec *s, VkPipeline *out) {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main"},
     };
     VkVertexInputBindingDescription binding = {0, (uint32_t)(s->vec4s * 16), s->per_vertex ? VK_VERTEX_INPUT_RATE_VERTEX : VK_VERTEX_INPUT_RATE_INSTANCE};
-    VkVertexInputAttributeDescription attrs[8];
+    VkVertexInputAttributeDescription attrs[16];
     for (int i = 0; i < s->vec4s; i++) {
         attrs[i] = (VkVertexInputAttributeDescription){(uint32_t)i, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)(i * 16)};
     }
@@ -774,6 +780,16 @@ G *uni_gpu_open(int32_t software, char *error, int64_t error_len) {
         uni_gpu_close(g);
         return NULL;
     }
+#if defined(__GLIBC__)
+    if (g->software) {
+        /* A software renderer (lavapipe) allocates the vertices and bins of every draw anew,
+         * megabytes for a frame of thousands of primitives. With glibc's thresholds they went
+         * back to the system when freed and faulted in again the next frame: about a third of
+         * the time of the thread that runs the draws. The process keeps them instead. */
+        mallopt(M_MMAP_THRESHOLD, 32 * 1024 * 1024);
+        mallopt(M_TRIM_THRESHOLD, 128 * 1024 * 1024);
+    }
+#endif
     uint8_t clear[4] = {0, 0, 0, 0};
     if (upload(g, &g->dummy, 1, 4, clear, NULL, 0)) {
         snprintf(error, (size_t)error_len, "%s", g->error);
@@ -844,6 +860,7 @@ int32_t uni_gpu_atlas(G *g, int32_t which, int32_t width, int32_t height, const 
 void uni_gpu_target_free(G *g, T *t) {
     if (!t) return;
     g->vkDeviceWaitIdle(g->device);
+    if (g->read_target == t) g->read_target = NULL;
     tex_free(g, &t->color);
     for (int i = 0; i < MAX_LAYERS; i++) tex_free(g, &t->layers[i]);
     for (int i = 0; i < 2; i++) tex_free(g, &t->blur[i]);
@@ -1047,10 +1064,20 @@ static int blur(Frame *f, Tex *s, const float *r, float sigma) {
     return 0;
 }
 
+/* Records the copy of the target's pixels into the read-back buffer. */
+static void copy_out(G *g, T *t) {
+    transition(g, g->cmd, &t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy region = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {(uint32_t)t->w, (uint32_t)t->h, 1}};
+    g->vkCmdCopyImageToBuffer(g->cmd, t->color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g->readback.buffer, 1, &region);
+}
+
 /* Runs a frame on target `t`: `data` holds the instances and vertices the draws read (floats),
  * `clips` the clips (twelve floats each), `params` the other operations' numbers, and `ops`
- * the operations, in words. */
+ * the operations, in words. The frame ends with its pixels copied into the read-back buffer,
+ * in the same submission, so that reading them needs no other trip to the device. */
 int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const float *clips, int64_t clip_count, const float *params, int64_t params_len, const int32_t *ops, int64_t ops_len) {
+    g->read_target = NULL;
+    if (buf_reserve(g, &g->readback, (VkDeviceSize)t->w * t->h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return -1;
     if (buf_reserve(g, &g->instances, (VkDeviceSize)data_len * 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) return -1;
     if (data_len > 0) memcpy(g->instances.map, data, (size_t)data_len * 4);
     if (buf_reserve(g, &g->clips, (VkDeviceSize)(clip_count > 0 ? clip_count : 1) * 48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) return -1;
@@ -1081,7 +1108,7 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
         } else if (op == OP_DRAW && i + 3 < ops_len) {
             int32_t pipeline = ops[i + 1], first = ops[i + 2], count = ops[i + 3];
             i += 4;
-            if (!f.current || pipeline < 0 || pipeline > P_PATH || count <= 0) continue;
+            if (!f.current || pipeline < 0 || pipeline > P_GRADIENT || count <= 0) continue;
             if (use(&f, pipeline, NULL)) {
                 result = -1;
                 break;
@@ -1144,21 +1171,51 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
     }
 #undef PARAM
     end_pass(&f);
+    if (result == 0) copy_out(g, t);
     int done = submit(g);
+    if (result == 0 && done == 0) g->read_target = t;
     return result ? result : done;
+}
+
+/* Brings the target's pixels into the read-back buffer, unless its last frame put them there. */
+static int read_back(G *g, T *t) {
+    if (g->read_target == t) return 0;
+    if (buf_reserve(g, &g->readback, (VkDeviceSize)t->w * t->h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return -1;
+    if (begin(g)) return -1;
+    copy_out(g, t);
+    if (submit(g)) return -1;
+    g->read_target = t;
+    return 0;
 }
 
 /* Copies the target's pixels into `out`: width times height times four bytes, RGBA, alpha
  * premultiplied, rows from the top. */
 int32_t uni_gpu_read(G *g, T *t, uint8_t *out) {
-    VkDeviceSize bytes = (VkDeviceSize)t->w * t->h * 4;
-    if (buf_reserve(g, &g->readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return -1;
-    if (begin(g)) return -1;
-    transition(g, g->cmd, &t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    VkBufferImageCopy region = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {(uint32_t)t->w, (uint32_t)t->h, 1}};
-    g->vkCmdCopyImageToBuffer(g->cmd, t->color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g->readback.buffer, 1, &region);
-    if (submit(g)) return -1;
-    memcpy(out, g->readback.map, (size_t)bytes);
+    if (read_back(g, t)) return -1;
+    memcpy(out, g->readback.map, (size_t)t->w * t->h * 4);
+    return 0;
+}
+
+/* The same into rows `stride` bytes apart, in the order blue, green, red, alpha when `bgra`
+ * (the order of an X11 or Windows image of 32 bits a pixel), RGBA otherwise. */
+int32_t uni_gpu_read_into(G *g, T *t, uint8_t *out, int64_t stride, int32_t bgra) {
+    if (read_back(g, t)) return -1;
+    const uint8_t *src = g->readback.map;
+    size_t row = (size_t)t->w * 4;
+    for (int32_t y = 0; y < t->h; y++) {
+        const uint8_t *s = src + (size_t)y * row;
+        uint8_t *d = out + (size_t)y * (size_t)stride;
+        if (!bgra) {
+            memcpy(d, s, row);
+            continue;
+        }
+        for (int32_t x = 0; x < t->w; x++) {
+            uint32_t p;
+            memcpy(&p, s + (size_t)x * 4, 4);
+            p = (p & 0xff00ff00u) | ((p & 0xffu) << 16) | ((p >> 16) & 0xffu);
+            memcpy(d + (size_t)x * 4, &p, 4);
+        }
+    }
     return 0;
 }
 
