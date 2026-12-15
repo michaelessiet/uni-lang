@@ -1,0 +1,57 @@
+// Decoding any bytes as JPEG. The first byte says how: bits 0 to 6 are a limit of pixels, in
+// hundreds (`image.MAX_PIXELS` when 0), and bit 7 asks for the pixels as stored rather than turned upright.
+// An image that decodes must have four bytes a pixel, agree with `jpeg_info` (its size turned
+// when the EXIF orientation is applied), and come out the same from `image.decode`.
+// dict: \xff\xd8 \xff\xd9 \xff\xc0 \xff\xc2 \xff\xc4 \xff\xda \xff\xdb \xff\xdd \xff\xd0 \xff\x00 \xff\xe1 Exif\x00\x00 MM\x00\x2a II\x2a\x00 \x01\x12
+@experimental import image
+import fuzzlib
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const body = data[1..data.len]
+    const given = (data[0] & 127) as i64 * 100
+    const limit = if given > 0 { given } else { image.MAX_PIXELS }
+    const stored = data[0] & 128 != 0
+    match image.decode_jpeg(body, max_pixels: limit, upright: !stored) {
+        Ok(img) => {
+            if img.pixels.len != img.width * img.height * 4 {
+                panic("FUZZ: {img.width}x{img.height} with {img.pixels.len} bytes of pixels")
+            }
+            if limit > 0 && img.width * img.height > limit {
+                panic("FUZZ: {img.width}x{img.height} decoded past the limit of {limit} pixels")
+            }
+            match image.jpeg_info(body) {
+                Ok(info) => {
+                    const turned = !stored && info.orientation >= 5
+                    const w = if turned { info.height } else { info.width }
+                    const h = if turned { info.width } else { info.height }
+                    if w != img.width || h != img.height {
+                        panic("FUZZ: jpeg_info says {info.width}x{info.height} (orientation {info.orientation}), decoding {img.width}x{img.height}")
+                    }
+                }
+                Err(e) => panic("FUZZ: decoded, but jpeg_info fails: {e.message}")
+            }
+            if !stored && body.len >= 3 && body[2] == 0xFF {
+                match image.decode(body, max_pixels: limit) {
+                    Ok(again) => {
+                        if again != img {
+                            panic("FUZZ: image.decode gives other pixels than decode_jpeg")
+                        }
+                    }
+                    Err(e) => panic("FUZZ: decode_jpeg decodes, image.decode fails: {e.message}")
+                }
+            }
+        }
+        Err(e) => fuzzlib.check_text("decode_jpeg", e.message),
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

@@ -1838,8 +1838,8 @@ Image(ui.asset("logo.png"), "Logo")                  // a picture, in a view
   last says which file is nearest the name, when one is, with a fix that
   writes it. `read_named` is not checked. <!--§12.3/assets-errors-->
 - `ui.asset(path)` is a `Picture` of an image in the folder, for `Image` and
-  everywhere else a picture goes. Its path must name a PNG file (E0510
-  otherwise). The picture is read the first time it is shown and kept; given
+  everywhere else a picture goes. Its path must name a PNG or JPEG file
+  (`.png`, `.jpg` or `.jpeg`; E0510 otherwise). The picture is read the first time it is shown and kept; given
   only a width or only a height, an `Image` of it keeps its proportions. A
   file that cannot be read shows nothing, and the program says why once, on
   standard error. <!--§12.3/ui-asset-->

@@ -1,0 +1,186 @@
+// std image: JPEG decoding. Each file of compiler/tests/jpeg (made by make.py: baseline with
+// 4:2:0, 4:2:2, 4:4:0, 4:1:1 and 4:4:4 chroma, grayscale, progressive, restart intervals, an
+// Adobe RGB file and an EXIF-rotated one) decodes to the pixels libjpeg-turbo gives, kept beside
+// it as a PNG; the EXIF orientation turns the image upright, in each of its eight values and in
+// either byte order; and what the decoder refuses gives an error, never a stop: every truncation,
+// every bit flipped, CMYK, arithmetic coding, 12-bit samples, lossless files, a missing restart
+// marker, an image over the size limit and data that is not a JPEG.
+@experimental import image
+import fs
+import hash
+
+const DIR = "compiler/tests/jpeg"
+
+/// The largest difference of any channel, and the mean difference in thousandths.
+fn difference(a: image.Image, b: image.Image): (i64, i64) {
+    if a.width != b.width || a.height != b.height {
+        return (-1, -1)
+    }
+    var sum = 0
+    for i in 0..a.pixels.len {
+        const x = a.pixels[i] as i64
+        const y = b.pixels[i] as i64
+        sum += if x > y { x - y } else { y - x }
+    }
+    return (image.compare(a, b).largest, sum * 1000 / a.pixels.len)
+}
+
+/// The image turned as EXIF orientation `o` says, worked out apart from the decoder.
+fn turned(img: image.Image, o: i64): image.Image {
+    const w = img.width
+    const h = img.height
+    const swap = o >= 5
+    var out = image.new(if swap { h } else { w }, if swap { w } else { h })
+    for y in 0..h {
+        for x in 0..w {
+            // Where the stored pixel x, y goes.
+            const (tx, ty) = match o {
+                2 => (w - 1 - x, y)
+                3 => (w - 1 - x, h - 1 - y)
+                4 => (x, h - 1 - y)
+                5 => (y, x)
+                6 => (h - 1 - y, x)
+                7 => (h - 1 - y, w - 1 - x)
+                8 => (y, w - 1 - x)
+                _ => (x, y)
+            }
+            out.set_pixel(tx, ty, img.pixel(x, y))
+        }
+    }
+    return out
+}
+
+fn show(what: str, data: [u8]) {
+    match image.decode_jpeg(data) {
+        Ok(img) => print("{what}: {img.width}x{img.height} crc {hash.crc32(img.pixels):08x}")
+        Err(e) => print("{what}: {e.message}")
+    }
+}
+
+/// Where the first `pattern` is in `data`, or -1.
+fn find(data: [u8], pattern: [u8]): i64 {
+    for i in 0..data.len - pattern.len + 1 {
+        if data[i..i + pattern.len] == pattern {
+            return i
+        }
+    }
+    return -1
+}
+
+fn main(): Result<void> {
+    print("-- against libjpeg")
+    const names = ["baseline_420", "baseline_422", "baseline_440", "baseline_411", "baseline_444", "gray", "progressive_420", "progressive_gray", "restart_420", "restart_progressive", "adobe_rgb", "exif_6"]
+    for name in names {
+        const data = fs.read_bytes("{DIR}/{name}.jpg")?
+        const info = image.jpeg_info(data)?
+        const img = image.decode_jpeg(data, upright: false)?
+        const want = image.decode_png(fs.read_bytes("{DIR}/{name}.png")?)?
+        const (largest, mean) = difference(img, want)
+        const close = largest >= 0 && largest <= 2 && mean <= 250
+        print("{name}: {info.width}x{info.height}, {info.components} components, progressive {info.progressive}, orientation {info.orientation}: within tolerance {close} (largest {largest}, mean {mean}/1000)")
+    }
+
+    print("-- EXIF orientation")
+    const rotated = fs.read_bytes("{DIR}/exif_6.jpg")?
+    const upright = image.decode_jpeg(rotated)?
+    const (largest, _) = difference(upright, image.decode_png(fs.read_bytes("{DIR}/exif_6.upright.png")?)?)
+    print("exif_6 upright: {upright.width}x{upright.height}, as Pillow turns it: {largest == 0}")
+    print("image.decode turns it too: {image.decode(rotated)? == upright}")
+    // The orientation tag, big-endian as Pillow writes it: 0x0112, SHORT, 1 value.
+    const tag = find(rotated, [0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01])
+    const stored = image.decode_jpeg(rotated, upright: false)?
+    for o in 1..9 {
+        var data = rotated.copy()
+        data[tag + 9] = o as u8
+        const img = image.decode_jpeg(data)?
+        print("orientation {o}: {img.width}x{img.height}, turned right: {img == turned(stored, o)}")
+    }
+    // Little-endian EXIF, as many cameras write it, put after SOI: orientation 8.
+    const plain = fs.read_bytes("{DIR}/baseline_444.jpg")?
+    const exif: List<u8> = [0xFF, 0xE1, 0x00, 0x22, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0]
+    var big: List<u8> = [0xFF, 0xD8]
+    big.extend(exif)
+    big.extend(plain[2..plain.len])
+    print("little-endian: orientation {image.jpeg_info(big)?.orientation}, turned right: {image.decode_jpeg(big)? == turned(image.decode_jpeg(plain)?, 8)}")
+    // An orientation out of range, or EXIF that is cut short, is passed over.
+    var odd = big.copy()
+    odd[30] = 9
+    print("orientation 9: {image.jpeg_info(odd)?.orientation}, {image.decode_jpeg(odd)? == image.decode_jpeg(plain)?}")
+    var short: List<u8> = [0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x0C, 'E', 'x', 'i', 'f', 0, 0, 'I', 'I', 42, 0]
+    short.extend(plain[2..plain.len])
+    print("short EXIF: orientation {image.jpeg_info(short)?.orientation}")
+
+    print("-- image.decode")
+    const png = image.encode_png(image.new(3, 2, color: image.Color { r: 9 }))
+    print("PNG: {image.decode(png)?.pixel(2, 1)}")
+    print("JPEG: {image.decode(plain)?.width}")
+    print("text: {image.decode("hello".bytes().to_list()).err()!.message}")
+
+    print("-- cut short")
+    for name in ["baseline_420", "progressive_420", "restart_420"] {
+        const data = fs.read_bytes("{DIR}/{name}.jpg")?
+        var decoded: List<i64> = []
+        for n in 0..data.len {
+            if image.decode_jpeg(data[0..n]).is_ok() {
+                decoded.push(data.len - n)
+            }
+        }
+        // A sequential file whose scan is whole decodes without its EOI marker, as with libjpeg.
+        print("{name}: of {data.len} truncations, those that decode are short by {decoded}")
+        show("{name} at 0", data[0..0])
+        show("{name} at 1", data[0..1])
+        show("{name} at 100", data[0..100])
+        show("{name} at half", data[0..data.len / 2])
+        show("{name} without its last 20 bytes", data[0..data.len - 20])
+    }
+
+    print("-- refused")
+    show("CMYK", fs.read_bytes("{DIR}/cmyk.jpg")?)
+    const sof = find(plain, [0xFF, 0xC0])
+    for (m, what) in [(0xC9, "arithmetic"), (0xC3, "lossless"), (0xC5, "hierarchical")] {
+        var data = plain.copy()
+        data[sof + 1] = m as u8
+        show(what, data)
+    }
+    var twelve = plain.copy()
+    twelve[sof + 4] = 12
+    show("12-bit", twelve)
+    var dnl = plain.copy()
+    dnl[sof + 5] = 0
+    dnl[sof + 6] = 0
+    show("height 0", dnl)
+    show("not a JPEG", png)
+    show("empty", [])
+    match image.decode_jpeg(plain, max_pixels: 1000) {
+        Ok(_) => print("over the limit: decoded")
+        Err(e) => print("over the limit: {e.message}")
+    }
+    print("no limit: {image.decode_jpeg(plain, max_pixels: 0)?.width}")
+    // A restart marker that is not one.
+    var restarts = fs.read_bytes("{DIR}/restart_420.jpg")?
+    const rst = find(restarts, [0xFF, 0xD0])
+    restarts[rst + 1] = 0xFE
+    show("a restart marker missing", restarts)
+    // A Huffman code the table does not have: all ones, after the scan's header.
+    var bad = plain.copy()
+    const sos = find(bad, [0xFF, 0xDA])
+    const data_at = sos + 2 + (bad[sos + 2] as i64 << 8 | bad[sos + 3] as i64)
+    for i in data_at..data_at + 6 {
+        bad[i] = 0xFE
+    }
+    show("a bad Huffman code", bad)
+
+    print("-- every bit flipped")
+    for name in ["progressive_420", "restart_420"] {
+        const data = fs.read_bytes("{DIR}/{name}.jpg")?
+        var refused = 0
+        for i in 0..data.len {
+            var d = data.copy()
+            d[i] = d[i] ^ (1 << (i % 8)) as u8
+            if !image.decode_jpeg(d).is_ok() {
+                refused += 1
+            }
+        }
+        print("{name}: {data.len} flips, none stopped the program, {refused > 0} some refused")
+    }
+}
