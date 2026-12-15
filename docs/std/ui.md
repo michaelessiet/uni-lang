@@ -677,6 +677,71 @@ Tests choose an item by its menus' titles with `Tester.choose_menu("File > Expor
 which says whether there was one enabled to choose, and read the menus as text with
 `Tester.menu_bar()`.
 
+## The system's services
+
+A window also says what the program shows of itself outside it: the badge on its icon in the
+Dock and its items in the Dock's menu, items of its own at the right of the menu bar, and the
+notifications it posts. It is told what the user clicks there, and what the system asks it to
+open. Like the menu bar, these are what the view gives, built again with it.
+
+```uni
+Window("Mail", dock_badge: if self.unread > 0 { "{self.unread}" } else { "" }, dock_menu: [
+    MenuItem("New Message", on_click: (mut me) => me.compose()),
+], status_items: [
+    StatusItem("{self.unread}", icon: MessageSquare) {
+        MenuItem("Mark All Read", on_click: (mut me) => me.unread = 0)
+        Divider()
+        MenuItem("Pause Syncing", on_click: (mut me) => me.syncing = false, checked: !self.syncing)
+    },
+], on_notification_click: (mut me, id: String) => me.show(id), on_open_urls: (mut me, urls: List<String>) => me.open(urls)) {
+    for m in self.arrived {
+        Notification(key: m.id, title: m.from, body: m.subject)
+    }
+    // ...
+}
+```
+
+- **`dock_badge`** is the text on the program's icon in the Dock, a count or a word; none
+  when it is empty.
+- **`dock_menu`** is the program's items in the menu the Dock shows for it, above the
+  system's own (Options, Show All Windows, Hide, Quit): `MenuItem`s, `Divider()`s and
+  submenus, as in the menu bar.
+- **`status_items`** are `StatusItem`s at the right of the menu bar, each with a `title`, an
+  `icon` (drawn in the menu bar's colour, light or dark) or both, and a `label` for a screen
+  reader. With children it opens them as its menu when clicked; without, a click runs its
+  `on_click`. They stay where they are while the view changes them.
+- **`Notification(key:, title:, body:, subtitle:, sound:)`** posts a notification when it first
+  appears with its key, as an effect starts its task: staying in the view does nothing more,
+  and leaving it does not take the notification back. The key is its identity: posting
+  another with the same key replaces it in the notification centre, and a click on it gives
+  `on_notification_click` the key, as a `String`. The first one asks the user whether the
+  program may post them; until they answer, those posted wait, and if they say no, they are
+  dropped.
+- **`on_open_urls`** is given what the system asks the program to open: files opened with it
+  in the Finder or dropped on its icon in the Dock, as their paths, and links of the URL
+  schemes it registers, as written (`notes://open/42`), also when they are what started it.
+  The arguments it was started with from a terminal are its own, in `os.args()`, and do not
+  come here. What files and links reach a program is said by its bundle's `Info.plist`:
+  `[app.macos] url_schemes` and `document_types` in `uni.toml` ([Building and
+  shipping](../guide/building.md#macos-apps)).
+
+On macOS the badge is the Dock tile's `badgeLabel`, the Dock's items come from the
+application delegate's `applicationDockMenu:`, a status item is an `NSStatusItem` (its icon a
+template image drawn from the Lucide icon), the files and links come to
+`application:openURLs:`, and notifications go through `UNUserNotificationCenter`, whose
+framework is loaded when the first is posted. Only an application, built with `uni build
+--app` and signed, can post notifications: a program run on its own (`uni run`) says so on
+standard error the first time, and goes on without them. While the program is in front its
+notifications show as they do when it is not, as banners. All of it goes when `ui.run`
+returns. Where `ui.run` has no window, none of it is shown.
+
+Tests read and use them as the system would show them: `Tester.dock_badge()`,
+`dock_menu()` and `choose_dock_menu("New Message")`; `status_items()`, as text with each
+item's title, icon and label and its menu under it, and `choose_status_item("3 > Mark All
+Read")`, which clicks one named by its title (or label) or chooses in its menu; the
+notifications posted, `notifications()`, as `"m-12": title "Ada", body "Lunch?"`, and
+`click_notification("m-12")`; and `open_urls(urls)`.
+
 ## Controls
 
 Buttons are drawn as Vitre's are: `Primary` filled with the theme's primary colour, `Secondary`
@@ -906,6 +971,9 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
+| `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |
+| `status_items()`, `choose_status_item(titles)` | The status items as text; one clicked, or an item of its menu chosen, `"Sync > Pause"` |
+| `notifications()`, `click_notification(id)`, `open_urls(urls)` | The notifications posted, and a click on one; files and URLs the system opens with the program |
 | `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
 | `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |
 | `value_of(...)`, `is_checked(...)`, `focused_label()`, `path_of(...)` | A slider's value, whether a control is checked, the focused element's label, an element's identity |
@@ -1230,6 +1298,13 @@ and an `OpenFileDialog`'s `types` are extensions, as `NSOpenPanel`'s deprecated
 `allowedFileTypes` takes them, not uniform types. An element whose key stays the same but
 whose place in its parent changes (an `if` before it starting to show something) is a new
 element, so an effect or a file dialog there starts again.
+
+Notifications are text, with the system's sound or none: they have no actions, replies,
+pictures or schedule, cannot be taken back, and the program is not told whether the user lets
+it post them. A status item shows a title and an icon and opens a menu, not a view of its
+own (a popover); its icons are Lucide's. Files and links that reach the program while no
+window is running (`ui.run` has not started, or has returned) are not kept for it. Only
+macOS has a Dock, status items, notifications and opening so far.
 
 Native views, a platform's own view placed in the window (a web view, a map, a video), are
 designed but not built. The element would name what it shows (`WebView(url, key:)`), and the

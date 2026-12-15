@@ -17,6 +17,8 @@ struct Running {
     stream: bool = false
     /// A file dialog's: what it asks. It has no task; it waits for an answer.
     dialog: FileDialog? = None
+    /// A notification's: what it says. It has no task; it is posted as it starts.
+    notice: Notice? = None
 }
 
 /// Waits for `task` and leaves its result in `cell`.
