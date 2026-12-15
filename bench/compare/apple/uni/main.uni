@@ -1,34 +1,448 @@
-// The benchmark's list in Uni, in a window of its own: on macOS an AppKit window that `ui`
-// lays out and draws with Metal (compiler/std/ui/host.macos.uni); on iOS the screen of a
-// UIKit app, once the iOS host (slice I4 of docs/proposals/apple-plan.md) is built. The list
-// is the one bench/compare/uni/main.uni draws on Linux.
+// The benchmark's apps in Uni, every mode (BENCH_MODE: list, list_open, chat, chat_replay, grid,
+// doc, balls, hot; ../README.md, "The apps"), in a window of its own: on macOS an AppKit window
+// that `ui` lays out and draws with Metal (compiler/std/ui/host.macos.uni), on iOS a UIKit
+// scene (host.ios.uni).
 //
-// It prints nothing: the harness (../run_apple.py) watches the window's pixels to see when
-// the rows are drawn, as it does for every app on macOS.
+// The probe (../probe, linked through uni.toml's [native]) times the first frame by the
+// presentation of the drawable it is drawn into, and runs the mode's script; this program asks
+// it what to do next (`bench_poll_code`) from a task that looks every few milliseconds. Lists
+// scroll themselves by script (UNI_UI_BENCH_SCROLL, which run_apple.py sets from the same
+// numbers as the other apps' scrolls).
 //
-//     uni build --release --app main.uni          # macOS: List.app, from uni.toml's [app]
-//     sh make_ios_app.sh                          # iOS simulator: build-ios/List.app
+//     uni build --release --app main.uni          # macOS: Bench.app, from uni.toml's [app]
+//     sh make_ios_app.sh                          # iOS: build-ios/Bench.app
+//     BENCH_MODE=hot uni dev main.uni             # hot reload (run_apple.py hot)
 @experimental import ui
+@experimental import ui.editor
+import os
+import time
 
-struct List10k implements ui.Component {
-    fn row(self, i: i64): ui.View<List10k> {
-        return Column(gap: 2, padding_x: 16, padding_y: 8, height: 52) {
-            Text("Row {i}", weight: Bold)
-            Text("Item number {i} of 10000", style: Caption, color: Muted)
+extern fn bench_ready()
+extern fn bench_metal_install()
+extern fn bench_poll_code(arg: *i32): i32
+extern fn bench_hot_label(label: *u8)
+extern fn bench_screen_width(): f64
+
+/// What `hot` shows; run_apple.py rewrites this line to time a hot reload.
+fn hot_label(): String {
+    return "hot 0" // HOT_LABEL
+}
+
+// ---- The seeded generator and what it makes: as in ../native/Sources/Bench/BenchData.swift ----
+
+struct Rand {
+    seed: i64
+
+    fn next(mut self): i64 {
+        self.seed = self.seed * 48271 % 2147483647
+        return self.seed
+    }
+}
+
+const CHAT_COUNT: i64 = 10000
+
+fn chat_word(i: i64): str {
+    const words = ["hey", "so", "I", "was", "thinking", "about", "the", "trip", "next", "week", "do", "you", "want", "to", "grab", "lunch", "later", "sounds", "good", "what", "time", "works", "for", "me", "it", "is", "fine", "see", "there", "maybe", "tomorrow", "ok"]
+    return words[i]
+}
+
+struct Message {
+    text: String
+    sent: bool
+    time: String
+}
+
+fn two(n: i64): String {
+    return if n < 10 { "0{n}" } else { "{n}" }
+}
+
+/// The chat's 10,000 messages, oldest first.
+fn chat_messages(): List<Message> {
+    var r = Rand { seed: 42 }
+    var out: List<Message> = []
+    for i in 0..CHAT_COUNT {
+        const sent = r.next() % 2 == 0
+        const n = 1 + r.next() % 30
+        var text: String = ""
+        for w in 0..n {
+            const word = chat_word(r.next() % 32)
+            text = if w == 0 { "{word}" } else { "{text} {word}" }
+        }
+        const minutes = (480 + i / 4) % 1440
+        out.push(Message { text: text, sent: sent, time: "{two(minutes / 60)}:{two(minutes % 60)}" })
+    }
+    return out
+}
+
+struct Ball {
+    x: f64
+    y: f64
+    vx: f64
+    vy: f64
+    r: f64
+    hue: i64
+}
+
+/// Balls drawn from the generator in turn, as many as `n`, in a box of `w` by `h` points.
+fn grow_balls(mut balls: List<Ball>, mut r: Rand, n: i64, w: f64, h: f64) {
+    while balls.len < n {
+        const x = (r.next() % 10000) as f64 / 10000 * w
+        const y = (r.next() % 10000) as f64 / 10000 * h
+        const radius = (4 + r.next() % 9) as f64
+        const vx = (100 + r.next() % 300) as f64 * (if r.next() % 2 == 0 { 1.0 } else { -1.0 })
+        const vy = (100 + r.next() % 300) as f64 * (if r.next() % 2 == 0 { 1.0 } else { -1.0 })
+        balls.push(Ball { x: x, y: y, vx: vx, vy: vy, r: radius, hue: r.next() % 360 })
+    }
+}
+
+/// Where a ball that started at `p` moving at `v` is after `t` seconds, bouncing between `lo`
+/// and `hi`: the same as moving it a little each frame.
+fn bounce(p: f64, v: f64, t: f64, lo: f64, hi: f64): f64 {
+    const span = hi - lo
+    if span <= 0 {
+        return lo
+    }
+    var u = (p - lo + v * t) % (2 * span)
+    if u < 0 {
+        u += 2 * span
+    }
+    return lo + (if u > span { 2 * span - u } else { u })
+}
+
+/// A colour from its hue (0 to 360), saturation and brightness.
+fn hsv(hue: f64, s: f64, v: f64): ui.Color {
+    const h = (hue % 360) / 60
+    const i = h as i64
+    const f = h - i as f64
+    const p = v * (1 - s)
+    const q = v * (1 - s * f)
+    const t = v * (1 - s * (1 - f))
+    return match i {
+        0 => ui.Color.Rgb(v, t, p, 1)
+        1 => ui.Color.Rgb(q, v, p, 1)
+        2 => ui.Color.Rgb(p, v, t, 1)
+        3 => ui.Color.Rgb(p, q, v, 1)
+        4 => ui.Color.Rgb(t, p, v, 1)
+        _ => ui.Color.Rgb(v, p, q, 1)
+    }
+}
+
+struct Cell {
+    label: String
+    hue: f64
+}
+
+fn grid_cells(): List<Cell> {
+    var out: List<Cell> = []
+    for i in 0..1000 {
+        out.push(Cell { label: "Cell {i}", hue: ((i * 37) % 360) as f64 })
+    }
+    return out
+}
+
+fn document_text(): String {
+    var parts: List<String> = []
+    var size = 0
+    var n = 0
+    while size < 2400000 {
+        const block = "// line {n}: the quick brown fox jumps over the lazy dog\nfn item_{n}(a: i64, b: i64): i64 \{\n    return a * {n % 97} + b - {n % 13}\n\}\n\n"
+        size += block.len
+        parts.push(block)
+        n += 1
+    }
+    return parts.join("")
+}
+
+// ---- The probe's actions --------------------------------------------------------------------
+
+const OPEN: i64 = 1
+const GRID: i64 = 2
+const RESTYLE: i64 = 3
+const INSERT: i64 = 4
+const DOC_PREPARE: i64 = 5
+const DOC: i64 = 6
+const APPEND: i64 = 7
+const BALLS: i64 = 8
+/// Not an action: a frame of the balls (or of `hot`, a look at the label).
+const TICK: i64 = -1
+
+/// Asks the probe what to do next, every `every` milliseconds; in `balls`, a tick each time too,
+/// and in `hot`, a tick when the label changed (new code was put in).
+async fn poll(out: ui.Outlet<i64>, every: i64, ticks: bool, hot: bool) {
+    var last: String = hot_label()
+    while true {
+        var arg: i32 = 0
+        var code: i32 = 0
+        unsafe {
+            code = bench_poll_code(&arg)
+        }
+        if code != 0 {
+            out.send(code as i64 * 1000000 + arg as i64)
+        }
+        if ticks {
+            out.send(TICK)
+        }
+        if hot {
+            const now = hot_label()
+            if now != last {
+                last = now.copy()
+                out.send(TICK)
+            }
+        }
+        await time.sleep(every)
+    }
+}
+
+// ---- The app ----------------------------------------------------------------------------------
+
+const W: f64 = 400
+const H: f64 = 700
+
+struct Bench implements ui.Component {
+    mode: String = "list"
+    /// The content's width, for the chat's bubbles, which leave 60 points free at the other side.
+    width: f64 = 400
+    @state open: bool = false
+    @state messages: List<Message> = []
+    @state all: List<Message> = []
+    @state cells: List<Cell> = []
+    @state prepared: String = ""
+    @state doc: shared mut editor.Buffer = shared mut editor.buffer("")
+    @state doc_shown: bool = false
+    @state balls: List<Ball> = []
+    @state rand: Rand = Rand { seed: 7 }
+    @state count: i64 = 0
+    @state t0: f64 = 0
+    @state t: f64 = 0
+    @state hot: String = ""
+
+    fn act(mut self, v: i64) {
+        if v == TICK {
+            if self.mode == "hot" {
+                self.hot = hot_label()
+                return
+            }
+            const now = time.now_ms() as f64 / 1000
+            if self.t0 == 0 {
+                self.t0 = now
+            }
+            self.t = now - self.t0
+            return
+        }
+        const code = v / 1000000
+        const arg = v % 1000000
+        if code == OPEN {
+            self.open = true
+        } else if code == GRID {
+            self.cells = grid_cells()
+        } else if code == RESTYLE {
+            for i in 0..self.cells.len {
+                self.cells[i].hue = (self.cells[i].hue + 180) % 360
+            }
+        } else if code == INSERT {
+            var fresh: List<Cell> = []
+            for k in 0..100 {
+                fresh.push(Cell { label: "New {k}", hue: ((k * 37 + 90) % 360) as f64 })
+            }
+            for c in self.cells {
+                fresh.push(c.copy())
+            }
+            self.cells = fresh
+        } else if code == DOC_PREPARE {
+            self.prepared = document_text()
+        } else if code == DOC {
+            const text = self.prepared.copy()
+            self.doc.reset(text)
+            self.doc_shown = true
+        } else if code == APPEND {
+            const m = self.all[(arg * 7919) % CHAT_COUNT].copy()
+            self.messages.push(m)
+        } else if code == BALLS {
+            self.count = arg
+            grow_balls(mut self.balls, mut self.rand, arg, W, H - 44)
         }
     }
 
-    fn view(self): ui.View<List10k> {
-        return Window("List", width: 400, height: 700) {
-            Column(gap: 0, grow: 1) {
-                Text("10,000 rows", style: Heading, padding: 16)
-                Divider()
-                ListView(count: 10000, row_height: 53, grow: 1, row: List10k.row)
+    fn header(self, title: str): ui.View<Bench> {
+        return Column(height: 44, padding_x: 16, justify: Center, background: ui.Color.Rgb(0.93, 0.93, 0.93, 1)) {
+            Text(title, size: 16, weight: Bold, color: ui.Color.Rgb(0, 0, 0, 1))
+        }
+    }
+
+    fn placeholder(self, text: str): ui.View<Bench> {
+        return Column(grow: 1, justify: Center, align: Center) {
+            Text(text, size: 15, color: Muted)
+        }
+    }
+
+    fn row(self, i: i64): ui.View<Bench> {
+        return Column(gap: 2, padding_x: 16, padding_y: 8, height: 52) {
+            Text("Row {i}", size: 15, weight: Bold)
+            Text("Item number {i} of 10000", size: 13, color: Muted)
+        }
+    }
+
+    fn list(self): ui.View<Bench> {
+        return ListView(count: 10000, row_height: 53, grow: 1, row: Bench.row)
+    }
+
+    fn bubble(self, i: i64): ui.View<Bench> {
+        const m = self.messages[i].copy()
+        const fill = if m.sent { ui.Color.Rgb(0.863, 0.973, 0.776, 1) } else { ui.Color.Rgb(1, 1, 1, 1) }
+        const meta = ui.Color.Rgb(0.4, 0.467, 0.506, 1)
+        const box: ui.View<Bench> = Column(gap: 2, padding_x: 8, padding_y: 6, max_width: self.width - 76, background: fill, radius: 8) {
+            Text(m.text, size: 15, color: ui.Color.Rgb(0, 0, 0, 1))
+            Row(gap: 3, justify: End) {
+                Text(m.time, size: 11, color: meta)
+                if m.sent {
+                    Text("✓✓", size: 11, color: ui.Color.Rgb(0.204, 0.718, 0.945, 1))
+                }
+            }
+        }
+        // The other side keeps 60 points free.
+        return Row(padding_x: 8, padding_y: 2) {
+            if m.sent {
+                Column(width: 60) {}
+                Row(grow: 1, justify: End) {
+                    box
+                }
+            } else {
+                Row(grow: 1, justify: Start) {
+                    box
+                }
+                Column(width: 60) {}
+            }
+        }
+    }
+
+    fn chat(self): ui.View<Bench> {
+        const green = ui.Color.Rgb(0.027, 0.369, 0.329, 1)
+        return Column(grow: 1) {
+            Row(height: 56, gap: 10, padding_x: 12, align: Center, background: green) {
+                Column(width: 36, height: 36, radius: 18, justify: Center, align: Center, background: ui.Color.Rgb(0.875, 0.898, 0.906, 1)) {
+                    Text("A", size: 16, weight: Bold, color: green)
+                }
+                Column(gap: 1) {
+                    Text("Alice", size: 16, weight: Bold, color: ui.Color.Rgb(1, 1, 1, 1))
+                    Text("online", size: 12, color: ui.Color.Rgb(1, 1, 1, 1))
+                }
+            }
+            Column(grow: 1, background: ui.Color.Rgb(0.925, 0.898, 0.867, 1)) {
+                ListView(count: self.messages.len, row: Bench.bubble, estimated_height: 60, anchor: Bottom, grow: 1)
+            }
+            Row(height: 52, gap: 8, padding_x: 8, align: Center, background: ui.Color.Rgb(0.941, 0.941, 0.941, 1)) {
+                Column(grow: 1, height: 36, radius: 18, padding_x: 14, justify: Center, background: ui.Color.Rgb(1, 1, 1, 1)) {
+                    Text("Message", size: 15, color: Muted)
+                }
+                Column(width: 36, height: 36, radius: 18, background: ui.Color.Rgb(0.145, 0.827, 0.4, 1)) {}
+            }
+        }
+    }
+
+    fn grid_row(self, r: i64): ui.View<Bench> {
+        var cells: List<ui.View<Bench>> = []
+        for c in 0..5 {
+            const i = r * 5 + c
+            if i < self.cells.len {
+                const cell = self.cells[i].copy()
+                cells.push(Column(grow: 1, gap: 4, align: Center) {
+                    Column(width: 40, height: 40, radius: 6, background: hsv(cell.hue, 0.6, 0.9)) {}
+                    Text(cell.label, size: 12, color: ui.Color.Rgb(0, 0, 0, 1))
+                })
+            } else {
+                cells.push(Column(grow: 1) {})
+            }
+        }
+        return Row(gap: 8, padding_x: 8, padding_y: 4, height: 72, children: cells)
+    }
+
+    fn balls_view(self): ui.View<Bench> {
+        const balls = self.balls.copy()
+        const n = self.count
+        const t = self.t
+        return Stack(grow: 1) {
+            Canvas("{n} balls", grow: 1, paint: (mut p) => {
+                var colors: List<ui.Color> = []
+                for h in 0..360 {
+                    colors.push(hsv(h as f64, 0.7, 0.9))
+                }
+                const shown = if n < balls.len { n } else { balls.len }
+                for i in 0..shown {
+                    const b = balls[i].copy()
+                    const x = bounce(b.x, b.vx, t, b.r, p.width - b.r)
+                    const y = bounce(b.y, b.vy, t, b.r, p.height - b.r)
+                    p.circle(x, y, b.r, colors[b.hue].copy())
+                }
+            })
+            Text("{n} balls", size: 13, weight: Bold, padding: 8)
+        }
+    }
+
+    fn view(self): ui.View<Bench> {
+        const mode = self.mode.copy()
+        const every = if mode == "balls" { 1 } else { 4 }
+        const ticks = mode == "balls" && self.count > 0
+        const hot = mode == "hot"
+        if hot {
+            const label = self.hot.copy()
+            const c = label.to_c()
+            unsafe {
+                bench_hot_label(c.ptr)
+            }
+        }
+        return Window("Bench", width: W, height: H) {
+            Column(gap: 0, grow: 1, background: ui.Color.Rgb(1, 1, 1, 1)) {
+                Stream(key: ticks, run: (out: ui.Outlet<i64>) => poll(out, every, ticks, hot), each: (mut me, v: i64) => me.act(v))
+                if mode == "list_open" {
+                    self.header("10,000 rows")
+                    Divider()
+                    if self.open {
+                        self.list()
+                    } else {
+                        self.placeholder("The list opens in a second.")
+                    }
+                } else if mode == "chat" || mode == "chat_replay" {
+                    self.chat()
+                } else if mode == "grid" {
+                    self.header("Grid")
+                    ListView(count: (self.cells.len + 4) / 5, row_height: 72, grow: 1, row: Bench.grid_row)
+                } else if mode == "doc" {
+                    self.header("Document")
+                    if self.doc_shown {
+                        Editor(self.doc, label: "Document", line_numbers: false, grow: 1)
+                    } else {
+                        self.placeholder("The document opens in a second.")
+                    }
+                } else if mode == "balls" {
+                    self.header("Balls")
+                    self.balls_view()
+                } else if hot {
+                    Column(grow: 1, justify: Center, align: Center) {
+                        Text(self.hot, size: 28, weight: Bold)
+                    }
+                } else {
+                    self.header("10,000 rows")
+                    Divider()
+                    self.list()
+                }
             }
         }
     }
 }
 
 fn main() {
-    ui.run(List10k {})
+    const mode = os.env("BENCH_MODE") ?? "list"
+    var app = Bench { mode: mode.copy(), hot: hot_label() }
+    unsafe {
+        app.width = bench_screen_width()
+    }
+    if mode == "chat" || mode == "chat_replay" {
+        app.all = chat_messages()
+        app.messages = app.all.copy()
+    }
+    unsafe {
+        bench_metal_install()
+        bench_ready()
+    }
+    ui.run(app)
 }

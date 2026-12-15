@@ -1,8 +1,19 @@
 [package]
-name = "list"
+name = "bench"
 version = "1.0.0"
 
 [app]
-name = "List"
+name = "Bench"
 id = "dev.uni.bench.uni"
 version = "1.0.0"
+
+# The benchmark's probe (../probe/bench_probe.h), compiled into the app.
+[native]
+sources = ["../probe/bench_probe.m"]
+include = ["../probe"]
+
+[native.target.macos]
+frameworks = ["QuartzCore", "Metal", "AppKit"]
+
+[native.target.ios]
+frameworks = ["QuartzCore", "Metal", "UIKit"]

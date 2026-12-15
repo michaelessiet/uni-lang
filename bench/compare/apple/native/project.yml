@@ -1,58 +1,80 @@
 # The iOS apps, for XcodeGen (brew install xcodegen): `xcodegen generate` writes
-# ListBench.xcodeproj (not in git), which xcodebuild builds for the simulator:
+# Bench.xcodeproj (not in git), which xcodebuild builds for the simulator or a device:
 #
 #   xcodegen generate
-#   xcodebuild -project ListBench.xcodeproj -target SwiftUIList -configuration Release \
-#     -sdk iphonesimulator ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build    # build/Release-iphonesimulator/SwiftUIList.app
-#   (the same with -target UIKitList)
+#   xcodebuild -project Bench.xcodeproj -target SwiftUIBench -configuration Release \
+#     -sdk iphonesimulator ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build    # build/Release-iphonesimulator/SwiftUIBench.app
+#   (the same with -target UIKitBench; for a device: -sdk iphoneos DEVELOPMENT_TEAM=<team>
+#    -allowProvisioningUpdates, giving build/Release-iphoneos/...)
 #
-# SwiftUIList is the same source as the macOS SwiftUI app (Sources/ListSwiftUI); the first-frame
-# mark (Sources/Bench) is compiled into each app.
-name: ListBench
+# SwiftUIBench is the same source as the macOS SwiftUI app (Sources/BenchSwiftUI). The shared
+# data (Sources/Bench) and the probe (../probe, through the bridging header) are compiled into
+# each app.
+name: Bench
 options:
   bundleIdPrefix: dev.uni.bench
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
 settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
+    CLANG_ENABLE_OBJC_ARC: "YES"
+    SWIFT_OBJC_BRIDGING_HEADER: ../probe/bench_probe.h
 targets:
-  SwiftUIList:
+  SwiftUIBench:
     type: application
     platform: iOS
     sources:
-      - Sources/ListSwiftUI
+      - Sources/BenchSwiftUI
       - Sources/Bench
+      - path: ../probe/bench_probe.m
+      - path: ../probe/bench_probe.h
+        buildPhase: none
     info:
-      path: Generated/SwiftUIList-Info.plist
+      path: Generated/SwiftUIBench-Info.plist
       properties:
         CFBundleDisplayName: SwiftUI
         UILaunchScreen: {}
+        CADisableMinimumFrameDurationOnPhone: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.uni.bench.swiftui
-  UIKitList:
+  UIKitBench:
     type: application
     platform: iOS
     sources:
-      - iOS/ListUIKit
+      - iOS/BenchUIKit
       - Sources/Bench
+      - path: ../probe/bench_probe.m
+      - path: ../probe/bench_probe.h
+        buildPhase: none
     info:
-      path: Generated/UIKitList-Info.plist
+      path: Generated/UIKitBench-Info.plist
       properties:
         CFBundleDisplayName: UIKit
         UILaunchScreen: {}
+        CADisableMinimumFrameDurationOnPhone: true
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.uni.bench.uikit
