@@ -475,6 +475,9 @@ struct Style {
     /// How an image fills its box, and whether it is shown in grays.
     fit: Fit = Contain
     grayscale: bool = false
+    /// Whether it is padded by the window's safe area: a window's content, unless it says not,
+    /// and a view with `.safe_area_padding()`.
+    safe_area: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -664,6 +667,10 @@ pub struct View<S> {
     canvas: fn(mut Painter)? = None
     /// The handler of `.on_drop`.
     drop: fn(mut S, own Dropped)? = None
+    /// The handlers of `.on_pan`, `.on_pinch` and `.on_long_press`.
+    pan: fn(mut S, own Pan)? = None
+    pinch: fn(mut S, own Pinch)? = None
+    long_press: fn(mut S)? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
@@ -680,9 +687,11 @@ pub struct View<S> {
     /// whose shortcuts run them wherever the focus is. `on_active` is given false when the
     /// window stops being the one in front, the one the keys go to, or can no longer be seen,
     /// and true when it is both again: a program stops what moves only for show (a spinner,
-    /// an animated mark) while it is not.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height }
+    /// an animated mark) while it is not. Its children are kept inside its safe area, clear of
+    /// a notch, the home indicator and the on-screen keyboard; with `safe_area: false` they
+    /// reach its edges, and a view inside pads itself with `.safe_area_padding()`.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, safe_area: safe_area }
         if const t = theme {
             style.selected = t.dark
         }
@@ -1274,6 +1283,40 @@ pub struct View<S> {
         return v
     }
 
+    /// Runs `handler` as a finger, or the pointer pressed, moves over this view: `Began` once
+    /// it has moved a little (and no longer taps or clicks), `Changed` as it moves, then `Ended`,
+    /// or `Cancelled` if the system took the touch away. The innermost view with `.on_pan`, or
+    /// scroll view, under where it was pressed takes it.
+    pub fn on_pan(own self, own handler: fn(mut S, own Pan)): View<S> {
+        var v = self
+        v.pan = handler
+        return v
+    }
+
+    /// Runs `handler` as two fingers pinch or turn over this view, or as a trackpad does.
+    pub fn on_pinch(own self, own handler: fn(mut S, own Pinch)): View<S> {
+        var v = self
+        v.pinch = handler
+        return v
+    }
+
+    /// Runs `handler` when a finger is held still on this view for half a second. The finger
+    /// then taps nothing when it is lifted.
+    pub fn on_long_press(own self, own handler: fn(mut S)): View<S> {
+        var v = self
+        v.long_press = handler
+        return v
+    }
+
+    /// Pads this view by the window's safe area (`Insets`): how far the system covers each of
+    /// the window's edges, with a notch, the home indicator or the on-screen keyboard. For the
+    /// content of a `Window(safe_area: false)`, whose background reaches the edges.
+    pub fn safe_area_padding(own self): View<S> {
+        var v = self
+        v.style.safe_area = true
+        return v
+    }
+
     // ---- Used by component calls (F5): `SearchBox(...)` where a `View<S>` is expected.
 
     /// The node of a component, made by the compiler from a component call.
@@ -1413,6 +1456,8 @@ interface Instance {
     fn act(self, slot: i64)
     fn edit(self, slot: i64, own text: String)
     fn drop_in(self, slot: i64, own d: Dropped)
+    fn pan_in(self, slot: i64, own p: Pan)
+    fn pinch_in(self, slot: i64, own p: Pinch)
     fn drain(self): bool
     fn listen(self, log: shared mut EventLog)
     fn effect_size(self, slot: i64): i64
@@ -1434,6 +1479,8 @@ struct Table<C> {
     effects: List<EffectSlot<C>> = []
     values: List<fn(mut C, own f64)> = []
     drops: List<fn(mut C, own Dropped)> = []
+    pans: List<fn(mut C, own Pan)> = []
+    pinches: List<fn(mut C, own Pinch)> = []
 }
 
 /// The type-hidden handle of a component: `at` is where the component is, in the box the
@@ -1485,6 +1532,9 @@ struct Inst<C> implements Instance {
         self.table.links.clear()
         self.table.effects.clear()
         self.table.values.clear()
+        self.table.drops.clear()
+        self.table.pans.clear()
+        self.table.pinches.clear()
         var inner = Node {}
         unsafe {
             const view = (self.build)(self.at.*)
@@ -1512,6 +1562,18 @@ struct Inst<C> implements Instance {
     fn drop_in(self, slot: i64, own d: Dropped) {
         unsafe {
             self.table.drops[slot](mut self.at.*, d)
+        }
+    }
+
+    fn pan_in(self, slot: i64, own p: Pan) {
+        unsafe {
+            self.table.pans[slot](mut self.at.*, p)
+        }
+    }
+
+    fn pinch_in(self, slot: i64, own p: Pinch) {
+        unsafe {
+            self.table.pinches[slot](mut self.at.*, p)
         }
     }
 
@@ -1665,6 +1727,10 @@ struct Node {
     paint: shared fn(mut Painter)? = None
     /// Its `.on_drop` handler.
     drop: i64 = -1
+    /// Its `.on_pan`, `.on_pinch` and `.on_long_press` handlers.
+    pan: i64 = -1
+    pinch: i64 = -1
+    long_press: i64 = -1
 }
 
 /// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
@@ -1739,6 +1805,18 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     if v.drop != None {
         cx.table.drops.push(take(mut v.drop)!)
         n.drop = cx.table.drops.len - 1
+    }
+    if v.pan != None {
+        cx.table.pans.push(take(mut v.pan)!)
+        n.pan = cx.table.pans.len - 1
+    }
+    if v.pinch != None {
+        cx.table.pinches.push(take(mut v.pinch)!)
+        n.pinch = cx.table.pinches.len - 1
+    }
+    if v.long_press != None {
+        cx.table.actions.push(take(mut v.long_press)!)
+        n.long_press = cx.table.actions.len - 1
     }
     lower_keys(v.keys, cx, mut n)
     match n.kind {
@@ -2234,6 +2312,8 @@ struct Boxes {
     ids: Map<String, i64> = Map<String, i64> {}
     /// The elements laid out by the frame in progress.
     live: Set<String> = Set<String> {}
+    /// The window's safe area, which pads the elements that keep inside it.
+    insets: Insets = Insets {}
 
     fn id(mut self, path: str): i64 {
         if const id = self.ids.get(path) {
@@ -2249,7 +2329,13 @@ struct Boxes {
     fn sync(mut self, n: Node, stack: Align?, mut layers: List<String>, mut texts: TextSystem): i64 {
         const id = self.id(n.path)
         self.live.insert(n.path.copy())
-        self.tree.set_style(id, box_style(n, stack))
+        var bs = box_style(n, stack)
+        if n.style.safe_area {
+            const s = n.style
+            const e = self.insets
+            bs.padding = layout.Edges { left: Points(s.padding_left + e.left), top: Points(s.padding_top + e.top), right: Points(s.padding_right + e.right), bottom: Points(s.padding_bottom + e.bottom) }
+        }
+        self.tree.set_style(id, bs)
         if n.kind == Text || n.kind == RichText {
             // A measured leaf, laid out again when what it shows changes.
             const spec = text_spec(n, texts.scale)
@@ -2700,6 +2786,12 @@ struct Runtime {
     scroll_max: Map<String, f64> = Map<String, f64>.new()
     velocity: Map<String, f64> = Map<String, f64>.new()
     scroll_target: String = ""
+    /// The fingers on the screen and the gestures in progress.
+    touch: TouchState = TouchState {}
+    /// How far the system covers each edge of the window (a notch, the home indicator), and
+    /// how tall the on-screen keyboard over its bottom is.
+    safe_area: Insets = Insets {}
+    keyboard: f64 = 0
     /// Animations by element, views leaving under a transition, and last frame's elements that
     /// have one.
     anims: Map<String, Anim> = Map<String, Anim>.new()
@@ -3163,6 +3255,9 @@ struct Runtime {
             self.height = w.height ?? self.height
         }
         var layers: List<String> = []
+        // The keyboard covers the bottom of the window, above the home indicator.
+        const safe = self.safe_area
+        self.boxes.insets = Insets { top: safe.top, left: safe.left, right: safe.right, bottom: math.max(safe.bottom, self.keyboard) }
         const root = self.boxes.sync(self.tree, None, mut layers, mut self.texts)
         // A window the platform sized fills it, whatever size its `Window` asked for.
         if self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
@@ -3531,6 +3626,7 @@ struct Runtime {
         self.pointer_x = x
         self.pointer_y = y
         self.hover = self.hit(x, y)
+        pointer_pan_move(mut self, x, y)
         // Dragging in a text field selects; dragging a slider's thumb sets its value.
         if self.dragging.len > 0 {
             if const f = find(self.tree, self.dragging) {
@@ -3583,6 +3679,7 @@ struct Runtime {
             return
         }
         self.pressed = self.hover.copy()
+        pointer_pan_down(mut self, x, y)
         const target = self.hover.copy()
         if target.len == 0 || !in_menus(self, target) {
             self.set_focus(focusable_at(self.tree, target))
@@ -3631,6 +3728,7 @@ struct Runtime {
 
     fn pointer_up(mut self, x: f64, y: f64) {
         self.pointer_move(x, y)
+        pointer_pan_up(mut self, x, y)
         self.dragging = ""
         self.sliding = ""
         const pressed = swap_out(mut self.pressed, "")
@@ -4038,6 +4136,7 @@ struct Runtime {
             left -= dt
             tick_scrolls(mut self, dt)
             tick_anims(mut self, dt)
+            tick_touch(mut self)
             tick_tooltip(mut self)
             tick_sequence(mut self)
             self.rebuild()
@@ -5652,6 +5751,109 @@ pub struct Tester<C> {
     pub fn fling(mut self, velocity: f64, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
         const f = self.find_one(role, label, text, key, "fling").frame
         fling(mut self.rt, f.x + f.width / 2, f.y + f.height / 2, velocity)
+        self.frame()
+    }
+
+    // ---- Touch.
+
+    /// A finger goes down at a point of the window; `finger` tells several apart.
+    pub fn touch_down(mut self, x: f64, y: f64, finger: i64 = 0) {
+        touch_down(mut self.rt, finger, x, y)
+        self.frame()
+    }
+
+    /// A finger that is down moves to a point.
+    pub fn touch_move(mut self, x: f64, y: f64, finger: i64 = 0) {
+        touch_move(mut self.rt, finger, x, y)
+        self.frame()
+    }
+
+    /// A finger is lifted at a point.
+    pub fn touch_up(mut self, x: f64, y: f64, finger: i64 = 0) {
+        touch_up(mut self.rt, finger, x, y)
+        self.frame()
+    }
+
+    /// The system takes the fingers away, as when a call comes in.
+    pub fn touch_cancel(mut self) {
+        touch_cancel(mut self.rt)
+        self.frame()
+    }
+
+    /// Taps the middle of an element with a finger.
+    pub fn tap(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "tap").frame
+        self.tap_at(f.x + f.width / 2, f.y + f.height / 2)
+    }
+
+    pub fn tap_at(mut self, x: f64, y: f64) {
+        self.touch_down(x, y)
+        self.touch_up(x, y)
+    }
+
+    /// Holds a finger still on the middle of an element until it presses long, then lifts it.
+    pub fn long_press(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "long_press").frame
+        const x = f.x + f.width / 2
+        const y = f.y + f.height / 2
+        self.touch_down(x, y)
+        self.advance(LONG_PRESS_MS as i64 + 20)
+        self.touch_up(x, y)
+    }
+
+    /// Moves a finger from one point to another over `ms` milliseconds, a frame at a time, and
+    /// lifts it there: on a scroll view, it scrolls, and carries on at the speed it ended at.
+    pub fn swipe(mut self, from_x: f64, from_y: f64, to_x: f64, to_y: f64, ms: i64 = 100) {
+        self.touch_down(from_x, from_y)
+        const steps = math.max(1.0, math.ceil(ms as f64 / FRAME_MS)) as i64
+        for i in 1..steps + 1 {
+            const t = i as f64 / steps as f64
+            self.rt.advance(FRAME_MS)
+            self.touch_move(from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t)
+        }
+        self.touch_up(to_x, to_y)
+    }
+
+    /// Two fingers on either side of a point, `from` pixels apart, move until they are `to`
+    /// apart and turned by `turn` radians clockwise, in a few frames, and are lifted.
+    pub fn pinch(mut self, x: f64, y: f64, from: f64, to: f64, turn: f64 = 0) {
+        self.touch_down(x - from / 2, y, finger: 0)
+        self.touch_down(x + from / 2, y, finger: 1)
+        const steps = 4
+        var last = (0.0, 0.0, 0.0, 0.0)
+        for i in 1..steps + 1 {
+            const t = i as f64 / steps as f64
+            const d = from + (to - from) * t
+            const a = turn * t
+            const dx = math.cos(a) * d / 2
+            const dy = math.sin(a) * d / 2
+            self.rt.advance(FRAME_MS)
+            self.touch_move(x - dx, y - dy, finger: 0)
+            self.touch_move(x + dx, y + dy, finger: 1)
+            last = (x - dx, y - dy, x + dx, y + dy)
+        }
+        self.touch_up(last.2, last.3, finger: 1)
+        self.touch_up(last.0, last.1, finger: 0)
+    }
+
+    /// A trackpad pinches over a point, by `scale` (2 doubles) and `rotation` radians.
+    pub fn trackpad_pinch(mut self, x: f64, y: f64, scale: f64, rotation: f64 = 0) {
+        pad_pinch(mut self.rt, x, y, 0, 0, Began)
+        pad_pinch(mut self.rt, x, y, scale - 1, rotation, Changed)
+        pad_pinch(mut self.rt, x, y, 0, 0, Ended)
+        self.frame()
+    }
+
+    /// How far the system covers each edge of the window: a notch, the home indicator.
+    pub fn set_safe_area(mut self, insets: Insets) {
+        set_safe_area(mut self.rt, insets)
+        self.frame()
+    }
+
+    /// Shows the on-screen keyboard, `height` pixels tall over the bottom of the window, or
+    /// hides it with 0.
+    pub fn set_keyboard(mut self, height: f64) {
+        set_keyboard(mut self.rt, height)
         self.frame()
     }
 
