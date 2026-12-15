@@ -28,6 +28,7 @@ import fs
 import hash
 import json
 import math
+import io
 import os
 import time
 
