@@ -43,7 +43,7 @@ fn main(): Result<void> {
 | `assets.read(path: str): Result<List<u8>>` | The file's bytes |
 | `assets.text(path: str): Result<String>` | The file's text; an error if it is not UTF-8 |
 | `assets.read_named(path: str): Result<List<u8>>` | The bytes of a file whose path is made while running; an error if there is no such file |
-| `ui.asset(path: str): ui.Picture` | A picture of a PNG file, for `Image` ([`ui`](ui.md)) |
+| `ui.asset(path: str): ui.Picture` | A picture of a PNG or JPEG file (`.png`, `.jpg` or `.jpeg`), for `Image` ([`ui`](ui.md)); a JPEG is turned upright as its EXIF orientation says |
 
 The three `assets` functions are `@blocking`. `ui.asset` is not: the picture is read the first
 time it is shown, and kept.
@@ -65,7 +65,7 @@ E0510 when:
   an error on every system, even where the file system would find the file, since the
   executable and the APK look names up byte for byte. The error names the nearest file, when
   one is close, with a fix that writes it;
-- for `ui.asset`, the file is not a PNG.
+- for `ui.asset`, the file is not a PNG or a JPEG (by its name: `.png`, `.jpg` or `.jpeg`).
 
 ```
 error[E0510]: no asset `assets/logo.pgn`
@@ -100,14 +100,14 @@ Android's `AAssetManager`, as Android apps do ([Android apps](../guide/building.
 ## Editors
 
 In `uni lsp`, typing in the string of `assets.read`, `assets.text` or `ui.asset` completes the
-folder's folders and files, one part at a time (only PNG files for `ui.asset`). Hovering over
+folder's folders and files, one part at a time (only PNG and JPEG files for `ui.asset`). Hovering over
 the string shows the file's kind and size, and an image's size in pixels; going to its
 definition opens the file.
 
 ## Not yet
 
 - Only the entry project's `assets` folder: a dependency's own assets are not reached.
-- `ui.asset` shows PNG files only; JPEG, WebP and SVG are planned
+- `ui.asset` shows PNG and JPEG files only; WebP and SVG are planned
   ([docs/proposals/platforms.md](../proposals/platforms.md), section 8).
 - `logo@2x.png` beside `logo.png` is not chosen for the screen's scale yet.
 - iOS builds, which will read from the bundle.

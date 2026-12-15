@@ -72,6 +72,15 @@ decision [0017](../decisions/0017-component-types.md) the reasons. In short:
 Every component call also takes `key:`. A component's own event given where one of its handlers
 is expected forwards it: `Checkbox(self.done, label: self.title, on_toggle: self.on_toggle)`.
 
+A component keeps the view it built when its parent is built again with the same props and no
+handler ran in it: its `view` is not called, so a list of a thousand rows built as components
+builds only the ones whose props changed. Props are compared with `==`; events do not count,
+and the kept component is given the parent's newest ones. A prop that cannot be compared (a
+function), that holds a `shared` handle (whose object may have changed while the handle stayed
+the same) or `children` makes it build every time, as does `@memo(false)` before the struct,
+for a view that reads something other than its props and state. `ui.testing`'s
+`builds(name)` counts the builds.
+
 ## Elements
 
 The constructors of `ui.View<S>`, written without `ui.` where a view is expected. Every element
@@ -121,8 +130,11 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
+| `.selectable()` | A `Text` or `RichText` whose text can be selected and copied ([below](#selectable-text)) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
+| `.gradient(ui.linear_gradient([...], angle:, stops:))`, `.gradient(ui.radial_gradient([...], x:, y:, stops:))` | Fills the view with a gradient of up to eight colours in place of its background, inside its corners: linear at an angle in degrees clockwise from upwards (180, the default, top to bottom), or radial from a point (in fractions of the box) to its farthest corner, as CSS's are |
+| `.shadow(blur:, x:, y:, spread:, color:, inset:)` | A shadow under the view, as CSS's `box-shadow`: blurred, moved, grown, in the theme's shadow colour unless given; or `inset`, inside it over its background. Several are drawn in the order given |
 | `.on_drop(handler)` | Takes files or text dragged onto the view from another program ([below](#file-dialogs-and-dropping)) |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
@@ -157,8 +169,11 @@ writes from a pinned Lucide commit: adding one is a line in its list and a run o
 
 A `ui.Picture` is an image to show: its pixels, kept once and shared by every element that shows
 it (copying one copies a handle), and a key made from them. `ui.picture(img)` makes one from an
-[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` from a PNG file's
-bytes and `ui.load_picture(path)` from a PNG file. `ui.asset(path)` is a PNG of the project's
+[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` and
+`ui.picture_jpeg(bytes)` from a PNG or a JPEG file's bytes, `ui.decode_picture(bytes)` from
+either, told apart by their first bytes, and `ui.load_picture(path)` from a PNG or JPEG file. A
+JPEG is turned upright as its EXIF orientation says, as a photo taken with the phone turned
+should be. `ui.asset(path)` is a PNG or JPEG of the project's
 `assets` folder ([`assets`](assets.md)): `Image(ui.asset("logo.png"), "Logo")`. Its path is
 checked when compiling and completed by editors, it is read the first time it is shown, and it
 is inside the program once built, so it works wherever the program is opened from. On a Mac, `apple.file_icon(path)` is the icon
@@ -277,6 +292,19 @@ fonts, so their output is the same everywhere.
   that does not change is laid out, shaped and rendered once: a frame that builds every view
   again lays out and shapes nothing (`Tester.text_stats()` counts).
 
+### Selectable text
+
+`.selectable()` lets a `Text` or `RichText` be selected, as a label in AppKit or a paragraph in
+a browser can. A drag selects from where it was pressed to the pointer, a double click a word
+and a triple click the paragraph, and a click with Shift moves the selection's end. The
+selection is drawn behind the glyphs in the theme's `selection` colour; the system's Copy
+(Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, Select All (Cmd-A, or Ctrl-A)
+widens it to the whole text, and Escape or a click elsewhere lets it go. One text holds a
+selection at a time, and a selection does not reach from one text into the next. A focused
+field takes its own keys first, so its Copy copies from the field. The pointer is an I-beam
+over a selectable text (over a link in it, a pointing hand). Tests read it with
+`Tester.selected_text()`.
+
 Colours are theme tokens, resolved when the window paints: `Foreground`, `Muted`, `Accent`,
 `Primary`, `Danger`, `Success`, `Warning`, `Border`, `Subtle`, `Surface`, `Elevated`, `Popover`,
 or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the themes.
@@ -372,8 +400,10 @@ same length (to capitals, say) keeps the selection, and other text puts the care
   likewise; a paste, a cut or a composition is a step of its own. A field keeps 200 steps,
   with its selection at each, by identity.
 - **The clipboard** is an interface, `ui.Clipboard`, with `read_text()` and
-  `write_text(text)`; the headless platform's (`ui.memory_clipboard()`) holds text in memory,
-  and a test may give the window its own (`Tester.use_clipboard`), as a platform will.
+  `write_text(text)`, and `read()` and `write(content)` for all its forms
+  ([below](#the-clipboard)); the headless platform's (`ui.memory_clipboard()`) holds what it
+  is given in memory, and a test may give the window its own (`Tester.use_clipboard`), as a
+  platform will. A field pastes the clipboard's text, or else its link.
 - **Painting.** The selection behind the text, the caret (a one-pixel line in the accent
   colour) while the field has the focus, the composition underlined, and text wider than the
   field scrolled to keep the caret in view and clipped to the field. Right-to-left text starts
@@ -645,7 +675,7 @@ Window("Chat", on_active: (mut me, on) => me.in_front = on) {
 ### The pointer
 
 The pointer takes the shape of what is under it: an I-beam over a text field, text area,
-editor or terminal that is not disabled, a pointing hand over a link in rich text or Markdown,
+editor or terminal that is not disabled and over selectable text, a pointing hand over a link in rich text or Markdown,
 and an arrow elsewhere and behind a dialog. `.cursor(shape)` gives a view and what is inside it
 one of the `Cursor` shapes (`Arrow`, `IBeam`, `PointingHand`, `Crosshair`, `OpenHand`,
 `ClosedHand`, `ResizeLeftRight`, `ResizeUpDown`, `NotAllowed`); a view inside with a shape of
@@ -732,8 +762,9 @@ platforms.
 
 - **`Popover`** is placed `top` from the window's top and centred (`placement: Top`), in the
   middle (`Center`), or below, above or beside the element it is written in (`Below`, `Above`,
-  `End`), kept inside the window. A click outside it, or Escape, calls `on_dismiss`; the click
-  goes no further.
+  `End`), or the element of the same component whose `key` it names with `anchor:`, kept
+  inside the window and no taller than it: a scroll view inside scrolls what does not fit. A
+  click outside it, or Escape, calls `on_dismiss`; the click goes no further.
 - **Menus** open below their `MenuButton` or `Select`, beside the item of a submenu, and at the
   pointer for a `.context_menu`. The pointer highlights an item and opens its submenu; Up and
   Down move the highlight, going round and skipping disabled items, Right opens a submenu and
@@ -747,12 +778,17 @@ platforms.
 - **Tooltips** (`.tooltip(text)`) appear after the pointer has rested on a view for 500 ms,
   centred below it (above where there is no room), and go when the pointer leaves, a key is
   pressed or a button pressed; for 300 ms after one goes, the next appears at once. They are
-  not shown while a popover or a dialog is open.
+  not shown while a popover or a dialog is open. `.tooltip(text, content: view)` shows a view
+  instead, on a popover's surface (a name with its shortcut, a preview), at most 280 wide;
+  the text is what assistive technology reads. Its content is built with the view, and laid
+  out and drawn only while it shows.
 
 ## Scrolling and lists
 
 A `Scroll`, and a `ListView`, scroll when their content is taller than their box, with a thin
-thumb at the right while they do. The wheel scrolls the view under the pointer, stopping at
+thumb at the right while they do. One without a `height` or `grow` is as tall as its content,
+and shrinks where there is not room for it (in a popover or dialog no taller than the
+window, too). The wheel scrolls the view under the pointer, stopping at
 the ends; a fling (`Tester.fling(velocity)`) keeps moving as the clock advances, slowing as
 iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the arrows scroll
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
@@ -766,6 +802,57 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   that loads older messages must. `anchor: Bottom` keeps the list at its end while it is
   there, following new rows, and leaves it where it is once scrolled up.
 - `scroll_to: row` keeps a row in view, as the palette's selection is.
+- **Scroll bars.** The thumb can be dragged, and a press on the bar above or below it scrolls a
+  page. Bars show as a platform's do (`ui.ScrollBars`): `Always` while a view can scroll, as
+  macOS shows them with a mouse, or `WhenScrolling`, shown while the view scrolls, while the
+  pointer is over the bar or the thumb is held, and fading 800 ms after it stops, as macOS
+  shows them with a trackpad and iOS always does. A window on macOS follows the system's
+  setting (`NSScroller.preferredScrollerStyle`); tests choose with
+  `Tester.set_scroll_bars(bars)`, `Always` otherwise.
+
+## Touch and gestures
+
+Fingers on a screen work as the pointer does, and more. A **tap** is a click, so every control
+that clicks works by touch, and two quick taps in the same place are a double click (in a
+text field, a word). A finger shows what it presses while it is down, and leaves nothing
+hovered when it is lifted; no tooltips show for one.
+
+A finger that moves more than a little (10 pixels) stops being a tap. It **scrolls** the
+scroll view, list, editor or terminal under where it went down, following the finger, and
+lifted while still moving the view carries on as a fling does. A finger put down on a view
+that is still moving stops it, and taps nothing. A finger that goes down on a slider moves
+its thumb as the pointer does.
+
+A finger **held still** for half a second presses long: the innermost view under it with
+`.on_long_press(handler)` runs its handler; or else the context menu of the view there opens
+(as a right click opens it); or else in text it selects the word. After a long press, the
+finger taps nothing when lifted; a long press on a view with none of these still taps.
+
+Gestures are handlers on any view:
+
+- **`.on_pan((mut s, p) => ...)`** is given a `ui.Pan` as a finger, or the pointer pressed,
+  moves over the view: `phase` (`Began` once it has moved a little, then `Changed`, `Ended`,
+  or `Cancelled` when the system took the touch away), `x` and `y` in the window, `dx` and
+  `dy` since it was pressed, and `vx` and `vy`, its speed in pixels a second over the last
+  tenth of a second. A pan does not click what it started on. The innermost of the pannable
+  view and the scroll view under the finger takes it: a card that can be dragged inside a
+  list pans, a list inside a pannable sheet scrolls.
+- **`.on_pinch((mut s, p) => ...)`** is given a `ui.Pinch` as two fingers pinch or turn over
+  the view, or a trackpad does on macOS: `phase`, `x` and `y` between the fingers, `scale`
+  (2 is twice as far apart as they began) and `rotation` in radians, clockwise. A second
+  finger over a view with `.on_pinch` stops what the first was doing: a pan is cancelled.
+- **`.on_long_press(handler)`**, above.
+
+### The safe area and the keyboard
+
+Where the system covers a window's edges (a notch or the Dynamic Island, the home indicator,
+the on-screen keyboard), the window's safe area (`ui.Insets`: `top`, `left`, `bottom`,
+`right`) says how far. A `Window` keeps its children inside it: its padding grows by the
+insets, so a column that fills the window stops above the home indicator, and above the
+keyboard while it shows, and the focused field is scrolled into what is left. With
+`Window(safe_area: false)` the children reach the window's edges (a photo, a map), and a view
+inside pads itself by the insets with `.safe_area_padding()`. On a Mac the safe area is
+empty.
 
 ## Motion
 
@@ -835,6 +922,48 @@ window's view is a dragging destination for file URLs and plain text. Where `ui.
 window ([above](#how-it-runs)), a file dialog is cancelled. A test answers the dialog showing
 (`file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()`, or `finish_effect(key,
 paths)`) and drags over and drops on elements (`drag_over(...)`, `drop_on(dropped, ...)`).
+
+## The clipboard
+
+A program reaches the clipboard as it reaches a file dialog, through elements that do their
+work when they first appear with their `key`; another key does it again. What the clipboard
+holds is a `ui.ClipContent`, in up to five forms, which a copy usually gives several of (HTML
+and the text it shows):
+
+| Field | What it is |
+|---|---|
+| `text: String?` | Plain text |
+| `html: String?` | Rich text, as an HTML fragment |
+| `url: String?` | A link |
+| `png: List<u8>?` | A picture, as the bytes of a PNG file (`ui.picture_png`, `image.decode_png`, `image.encode_png`) |
+| `paths: List<String>` | Files |
+
+```uni
+if self.copied > 0 {
+    CopyToClipboard(key: "copy {self.copied}", content: ui.ClipContent {
+        text: self.note.text, html: self.note.html(),
+    })
+}
+if self.pasting > 0 {
+    PasteFromClipboard(key: "paste {self.pasting}", then: (mut me, own c: ui.ClipContent) => {
+        me.insert(c)
+    })
+}
+```
+
+- **`CopyToClipboard(key:, content:)`** puts `content` on the window's clipboard in all its
+  forms, in place of what it held.
+- **`PasteFromClipboard(key:, then:)`** gives `then` what the clipboard holds, as an effect
+  gives its result; `is_empty()` when it holds nothing, and `forms()` names the forms it is in.
+- An effect is known by its place among its siblings and its key, so two clipboard elements
+  that come and go after the same `if` take keys of their own (`"copy 1"`, `"paste 1"`).
+
+On macOS the clipboard is `NSPasteboard`'s general pasteboard: text is
+`public.utf8-plain-text`, HTML `public.html`, a link `public.url`, a picture `public.png`
+(and is read from `public.tiff`, which most macOS programs copy, as PNG), and files are file
+URLs. A test reads and sets the clipboard's forms (`clipboard_content()`,
+`set_clipboard_content(content)`), and runs the effects (`run_effects()`) to give a paste its
+result.
 
 ## Themes
 
@@ -908,10 +1037,16 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `enter_text(text)` | Types into the focused field |
 | `press(chord)` | `"enter"`, `"tab"`, `"shift-tab"`, `"backspace"`, `"up"`, `"cmd-k"`, `"shift-alt-left"` |
 | `selection()`, `caret()` | The focused field's selection, in bytes of its text, and where its caret is drawn |
+| `selected_text()` | What is selected in a selectable text, or `""` |
 | `triple_click(...)`, `right_click(...)`, `right_click_at(x, y)`, `drag_to(..., to_x:, to_y:)` | More of the pointer: a triple click, the secondary button, a drag from an element's middle |
 | `clipboard()`, `set_clipboard(text)`, `use_clipboard(clipboard)` | The window's clipboard, and another to use in its place |
+| `clipboard_content()`, `set_clipboard_content(content)` | The clipboard in all its forms ([above](#the-clipboard)) |
 | `compose(text, selected:)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret with the clause it converts, then typed or dropped |
 | `scroll(dy, role:, label:, text:, key:)`, `scroll_at(x, y, dy)`, `fling(velocity, ...)` | The wheel over an element or a point; a fling, which the clock carries on |
+| `tap(...)`, `tap_at(x, y)`, `long_press(...)`, `swipe(from_x, from_y, to_x, to_y, ms:)` | A finger: a tap, one held until it presses long, one moved over `ms` and lifted |
+| `touch_down(x, y, finger:)`, `touch_move(...)`, `touch_up(...)`, `touch_cancel()` | Fingers one event at a time, `finger` telling them apart; the system taking them away |
+| `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
+| `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
@@ -974,6 +1109,8 @@ fn main(): Result<void> {
 | `gpu.Frame.new(width, height, clear:)` | What to draw, in device pixels from the top left, in order |
 | `frame.quad(rect, fill, border:, widths:, radii:)` | A rectangle: a fill, a border of four widths laid over it inside the edge, and four corner radii, antialiased |
 | `frame.shadow(rect, radii, blur, color)` | A rounded rectangle's shadow, as CSS's `box-shadow` blurs (the Gaussian's deviation is half of `blur`), computed in closed form with no blur pass |
+| `frame.inset_shadow(rect, radii, blur, color, dx:, dy:, spread:)` | A shadow inside a rounded rectangle, as CSS's `box-shadow: inset`: where a hole of its shape, moved and shrunk, does not reach |
+| `frame.gradient(rect, colors, stops:, radial:, from_x:, from_y:, to_x:, to_y:, radius_x:, radius_y:, radii:)` | A rounded rectangle filled with up to eight colours (`gpu.MAX_STOPS`), mixed as premultiplied colours, dithered against banding: linear from one point to another, or radial around a point to an ellipse |
 | `frame.underline(rect, color, wavy:, thickness:)` | A line under or through text, or a wave |
 | `frame.sprite(dest, tile, color)` | A monochrome sprite: a tile of the coverage atlas in a colour, such as a glyph |
 | `frame.color_sprite(dest, tile, opacity:, grayscale:, radii:)` | A polychrome sprite: a tile of the colour atlas (premultiplied BGRA), such as a colour emoji |
@@ -1096,7 +1233,8 @@ lay a layer), which C records into one command buffer, submits and waits for.
 The shaders are GLSL (Vulkan's dialect), written once in
 [`compiler/std/ui/shaders`](../../compiler/std/ui/shaders): `common.glsl` (push constants,
 clips, the rounded rectangle's signed distance) and a vertex and fragment shader for each
-pipeline: quads, shadows, underlines, monochrome and polychrome sprites, paths, and a vertex
+pipeline: quads, shadows (under a rectangle or inside it), underlines, monochrome and polychrome
+sprites, paths, gradients, and a vertex
 shader with fragment shaders for the passes that read another surface (copying and halving,
 the Gaussian, layers, backdrops). [`build.py`](../../compiler/std/ui/shaders/build.py)
 compiles them with glslang to SPIR-V, which it writes as C arrays into
@@ -1214,19 +1352,14 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 ## Not yet
 
-Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
-text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
-alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
-one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,
-and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
-by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
-scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
-dragged; tooltips are text. An optional function with a result is written through a type
+Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), a window on iOS that gives `ui` its touches (they are tested headless), a scroll view that bounces at its ends, `Memo`, messages with `ui.send` (F8), and
+text inheritance from containers. Input methods are a stand-in but on macOS, and a field copies and pastes text
+alone; selectable text is selected in one element at a time; the icons of `Icon` are Lucide's alone (a program draws
+one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
+JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
-as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
-or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
-is built again whenever it ran a handler or its parent was built, even when its props did not
-change. The editor does not
+as a function giving an optional. The renderer has no surfaces (video, a simulator's mirror)
+or images other than tiles of the colour atlas, and paths come only as triangles. The editor does not
 fold or highlight syntax. The terminal cannot select or copy its text, does not report the
 mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
 show an input method's composition; its replies (`take_reply`) are the owner's to send, and

@@ -1,0 +1,36 @@
+// uni: test
+// ui: gradients and shadows. Linear gradients at an angle and radial ones from a point, with
+// stops and translucent colours, inside rounded corners; shadows under a view, moved and
+// grown, and inset shadows over its background; as scene commands, then drawn on lavapipe
+// and compared with a golden image (UNI_UPDATE_GOLDEN=1 writes it).
+@experimental import ui
+@experimental import ui.testing
+
+const GOLDEN = "compiler/tests/golden"
+
+struct Fills implements ui.Component {
+    fn view(self): ui.View<Fills> {
+        return Window("Fills", width: 360, height: 250) {
+            Row(gap: 16, padding: 16) {
+                Column(width: 96, height: 96, radius: 16, key: 1).gradient(ui.linear_gradient([Accent, Rgb(0.6, 0.2, 0.9, 1)], angle: 135))
+                Column(width: 96, height: 96, radius: 48, key: 2).gradient(ui.radial_gradient([Rgb(1, 0.9, 0.3, 1), Rgb(1, 0.4, 0.1, 1), Rgb(1, 0.4, 0.1, 0)], x: 0.35, y: 0.35, stops: [0, 0.5, 1]))
+                Column(width: 96, height: 96, key: 3).gradient(ui.linear_gradient([Rgb(0, 0, 0, 0.8), Rgb(0, 0, 0, 0)], angle: 0))
+            }
+            Row(gap: 24, padding: 16) {
+                Column(width: 96, height: 72, radius: 12, background: Surface, key: 4).shadow(blur: 16, y: 6)
+                Column(width: 96, height: 72, radius: 12, background: Rgb(0.92, 0.92, 0.94, 1), key: 5).shadow(blur: 8, y: 2, inset: true)
+                Column(width: 96, height: 72, radius: 12, key: 6).gradient(ui.linear_gradient([Rgb(0.2, 0.8, 0.5, 1), Rgb(0.1, 0.5, 0.8, 1)], angle: 90)).shadow(blur: 20, y: 8, spread: -4, color: Rgb(0.1, 0.5, 0.8, 0.5)).shadow(blur: 4, x: 0, y: -2, color: Rgb(1, 1, 1, 0.6), inset: true)
+            }
+        }
+    }
+}
+
+test "gradients and shadows as scene commands" {
+    var app = ui.testing.start(Fills {})
+    print(app.scene())
+}
+
+test "gradients and shadows, drawn" {
+    var app = ui.testing.start(Fills {})
+    app.expect_png("{GOLDEN}/ui_fills.png")
+}
