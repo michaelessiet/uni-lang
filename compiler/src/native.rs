@@ -46,8 +46,12 @@ const SYSTEMS: &[&str] = &["linux", "macos", "android", "ios"];
 
 /// The standard library modules with native code, by module: the table that lists it (read as
 /// a `uni.toml` is) and the files of its own, which are written into the build cache.
-const STD_NATIVE: &[(&str, &str)] =
-    &[("font", include_str!("../std/native/font.toml")), ("ui", include_str!("../std/native/ui.toml")), ("ui.gpu", include_str!("../std/native/gpu.toml"))];
+const STD_NATIVE: &[(&str, &str)] = &[
+    ("font", include_str!("../std/native/font.toml")),
+    ("ui", include_str!("../std/native/ui.toml")),
+    ("ui.gpu", include_str!("../std/native/gpu.toml")),
+    ("treesitter", include_str!("../std/native/treesitter.toml")),
+];
 
 const STD_FILES: &[(&str, &str)] = &[
     ("font.c", include_str!("../std/native/font.c")),
@@ -56,6 +60,7 @@ const STD_FILES: &[(&str, &str)] = &[
     ("gpu.c", include_str!("../std/native/gpu.c")),
     ("gpu_shaders.h", include_str!("../std/native/gpu_shaders.h")),
     ("gpu_msl.h", include_str!("../std/native/gpu_msl.h")),
+    ("treesitter.c", include_str!("../std/native/treesitter.c")),
 ];
 
 /// The kind of a source, by its extension.

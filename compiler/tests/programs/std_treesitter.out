@@ -1,0 +1,5 @@
+ok      JSON parsed and highlighted
+ok      predicates
+ok      an edited tree parses again
+ok      a query with a mistake
+4 passed, 0 failed

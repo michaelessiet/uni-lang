@@ -1,0 +1,15 @@
+# The native code of `std treesitter` (compiler/std/treesitter.uni), read as the [native] table
+# of a uni.toml is (SPEC.md section 12.1): tree-sitter's runtime as its one-file build
+# (`lib.c`), the JSON grammar, and treesitter.c, the C side of the module, all vendored in
+# compiler/third_party (its README.md). Other grammars come from the program's or a package's
+# own [native] table.
+[native]
+sources = [
+    "$third_party/tree-sitter/lib/src/lib.c",
+    "$third_party/tree-sitter-json/src/parser.c",
+    "$std/treesitter.c",
+]
+include = ["$third_party/tree-sitter/lib/include", "$third_party/tree-sitter/lib/src"]
+# The runtime's own sources include their headers by path; `_DEFAULT_SOURCE` gives them
+# `fdopen` and the other POSIX functions they use under the program's `-std`.
+defines = ["_DEFAULT_SOURCE", "_POSIX_C_SOURCE=200809L"]

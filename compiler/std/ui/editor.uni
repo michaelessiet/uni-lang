@@ -516,6 +516,47 @@ struct Anchor {
     bias: Bias
 }
 
+/// One change of a buffer's text, in the offsets of the text as it was just before it (each
+/// change of an edit after the ones before it): bytes `start` to `old_end` became `start` to
+/// `new_end`, with the rows and the columns (in bytes) of those offsets before and after. It
+/// is what tree-sitter needs to parse the text again from its last tree (`treesitter.Edit`).
+/// `version` is the buffer's version once the edit it is part of was made.
+pub struct TextEdit {
+    pub version: i64
+    pub start: i64
+    pub old_end: i64
+    pub new_end: i64
+    pub start_row: i64
+    pub start_column: i64
+    pub old_end_row: i64
+    pub old_end_column: i64
+    pub new_end_row: i64
+    pub new_end_column: i64
+}
+
+/// Bytes `start` to `end` of a buffer's text, and the name of what they are: a tree-sitter
+/// capture name such as `keyword`, `function.method` or `string.escape`, which an `Editor`
+/// finds its colour by, in the theme's syntax colours (by the longest of its dotted prefixes
+/// the theme names: `function.method` takes `function`'s colour when there is no other).
+pub struct Highlight {
+    pub start: i64
+    pub end: i64
+    pub name: String
+}
+
+/// What highlights a buffer's text for an `Editor(highlighter:)`, from the text as it is: a
+/// `treesitter.Highlighter`, or a program's own. The editor asks only for the lines in view,
+/// each time it paints; a highlighter keeps what it worked out (a tree) for the next time,
+/// and can follow the buffer's `edits` from the version it last read.
+pub interface Highlighter {
+    /// The highlights of `buffer`'s text that meet bytes `start` to `end`, in order and not
+    /// overlapping.
+    fn highlights(self, buffer: Buffer, start: i64, end: i64): List<Highlight>
+}
+
+/// How many changes a buffer remembers in `edits`.
+const EDIT_LOG: i64 = 256
+
 /// What an edit is, for undo: typing and deleting at the carets are grouped into one step
 /// each while they follow one another within a second; anything else is a step of its own.
 pub enum EditKind {
@@ -653,6 +694,10 @@ pub struct Buffer {
     pub foldable: Foldable = Foldable {}
     /// Goes up by one with each fold made or opened.
     pub fold_version: i64 = 0
+    /// The latest changes made by edits, oldest first, as many as `EDIT_LOG`: what a parser
+    /// reuses its last tree with. Undo, redo and `reset` put a new text in place and empty it,
+    /// so a reader that finds no change for a version it missed reads the whole text again.
+    pub edits: List<TextEdit> = []
     folds: List<Fold> = []
     anchors: List<Anchor> = []
     next_anchor: i64 = 0
@@ -673,6 +718,7 @@ pub struct Buffer {
     /// history.
     pub fn reset(mut self, s: str) {
         self.text = rope(s)
+        self.edits.clear()
         self.selections = [Selection {}]
         self.undo_steps.clear()
         self.redo_steps.clear()
@@ -710,8 +756,19 @@ pub struct Buffer {
         self.record(kind)
         var delta = 0
         for c in cs {
-            self.text.replace(c.start + delta, c.end + delta, c.text)
+            const start = c.start + delta
+            const old_end = c.end + delta
+            const start_row = self.text.line_of(start)
+            const old_end_row = self.text.line_of(old_end)
+            const old_end_column = old_end - self.text.line_start(old_end_row)
+            self.text.replace(start, old_end, c.text)
+            const new_end = start + c.text.len
+            const new_end_row = self.text.line_of(new_end)
+            self.edits.push(TextEdit { version: self.version + 1, start: start, old_end: old_end, new_end: new_end, start_row: start_row, start_column: start - self.text.line_start(start_row), old_end_row: old_end_row, old_end_column: old_end_column, new_end_row: new_end_row, new_end_column: new_end - self.text.line_start(new_end_row) })
             delta += c.text.len - (c.end - c.start)
+        }
+        while self.edits.len > EDIT_LOG {
+            self.edits.remove(0)
         }
         if const a = after {
             self.selections = a.copy()
@@ -782,6 +839,7 @@ pub struct Buffer {
 
     fn restore(mut self, step: Step) {
         self.text = step.text.copy()
+        self.edits.clear()
         self.selections = step.selections.copy()
         self.group = None
         // Anchors are not moved by the history: they keep their offsets, within the text.

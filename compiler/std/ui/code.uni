@@ -684,7 +684,23 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
     const primary = b.selections[0].head
     // Highlighted, the state each line starts in.
     const language = if n.style.disabled { Language.Plain } else { n.style.language }
-    const states = if language == Language.Plain { List<i64>.new() } else { line_states(mut rt, n.path, language, b) }
+    // Or a highlighter's highlights of the lines in view.
+    var hs: List<editor.Highlight> = []
+    var lit_by = false
+    var has_highlighter = false
+    if const h = n.highlighter {
+        has_highlighter = true
+        if !n.style.disabled && g.lines > 0 {
+            const top = line_at_row(g, b, first_row)
+            const bottom = line_at_row(g, b, if last_row > first_row { last_row } else { first_row })
+            const first = if top < g.lines - 1 { top } else { g.lines - 1 }
+            const last = if bottom < g.lines - 1 { bottom } else { g.lines - 1 }
+            hs = h.highlights(b, b.text.line_start(first), b.text.line_end(last))
+            lit_by = true
+        }
+    }
+    var next_highlight = 0
+    const states = if language == Language.Plain || has_highlighter { List<i64>.new() } else { line_states(mut rt, n.path, language, b) }
     const ends = if g.folding { fold_ends(b) } else { List<i64>.new() }
     // The markers of ranges that are open show while the pointer is over the editor.
     const marks = g.folding && rt.hover == n.path
@@ -711,7 +727,13 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
         }
         var colored = plain.copy()
         var l = editor_line(mut rt, g, shown)
-        if language != Language.Plain && i < states.len {
+        if lit_by {
+            const (pieces, next) = highlighter_pieces(t, hs, next_highlight, start, end)
+            next_highlight = next
+            const (hl, hn) = highlighted_line(mut rt, g, shown, pieces, composed_at, st.composing.len)
+            l = hl
+            colored = hn
+        } else if language != Language.Plain && i < states.len {
             const (pieces, _) = highlight_line(language, b.text.slice(start, end), states[i])
             const (hl, hn) = highlighted_line(mut rt, g, shown, pieces, composed_at, st.composing.len)
             l = hl
