@@ -1,9 +1,11 @@
-// Dropping on macOS (docs/std/ui.md, "On macOS"): the view is a dragging destination for files
-// and text. Over an element with `.on_drop` it says the drop would copy, elsewhere that it would
-// do nothing; a drop gives the element's handler the files' paths, or the text. The program
-// sends the view the messages a drag sends, with a dragging info of its own.
+// Dropping on macOS (docs/std/ui.md, "On macOS"): the view is a dragging destination for files,
+// text, links and pictures. Over an element with `.on_drop` it says the drop would copy,
+// elsewhere that it would do nothing; a drop gives the element's handler the files' paths, or
+// the text, and a link and a picture as PNG. The program sends the view the messages a drag
+// sends, with a dragging info of its own.
 @experimental import ui
 @experimental import apple
+@experimental import image
 import time
 
 struct Drop implements ui.Component {
@@ -15,11 +17,18 @@ struct Drop implements ui.Component {
                 }
                 Column(grow: 1) {
                     Text("Drop here")
-                }.on_drop((mut me, d) => print("dropped: files {d.paths}, text \"{d.text}\""))
+                }.on_drop((mut me, d) => print("dropped: files {d.paths}, text \"{d.text}\", url {d.url}, picture {picture_size(d)}"))
                 Effect(key: 1, run: () => drive(), then: (mut me, ok: bool) => {})
             }
         }
     }
+}
+
+fn picture_size(d: ui.Dropped): String {
+    if const p = d.picture() {
+        return "{p.width}x{p.height}"
+    }
+    return "none"
 }
 
 /// What a drag tells the view: where it is, in the window's coordinates, and what it holds.
@@ -141,8 +150,20 @@ async fn drive(): bool {
         const taken = perform(text)
         print("text dropped: {taken}")
 
+        // A link, as a browser's address bar drags it, and a picture.
+        const link = apple.NSPasteboard.pasteboardWithUniqueName()
+        _ = link.clearContents()
+        _ = link.setString_forType(apple.ns_string("https://example.com/uni"), apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL))
+        print("link dropped: {perform(drag_at(20, 70, link))}")
+        const picture = apple.NSPasteboard.pasteboardWithUniqueName()
+        _ = picture.clearContents()
+        _ = picture.setData_forType(apple.data_of(image.encode_png(image.new(3, 2))), apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG))
+        print("picture dropped: {perform(drag_at(20, 70, picture))}")
+
         files.releaseGlobally()
         words.releaseGlobally()
+        link.releaseGlobally()
+        picture.releaseGlobally()
         __objc<void>(c"send:performClose:", window(), null)
     }
     return true

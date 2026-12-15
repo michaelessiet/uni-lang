@@ -101,7 +101,7 @@
     X(vkCmdCopyImageToBuffer)
 
 /* The pipelines, in the order of the Uni side's numbers. */
-enum { P_QUAD, P_SHADOW, P_UNDERLINE, P_MONO, P_POLY, P_PATH, P_COPY, P_BLUR, P_LAYER, P_BACKDROP, P_COUNT };
+enum { P_QUAD, P_SHADOW, P_UNDERLINE, P_MONO, P_POLY, P_PATH, P_GRADIENT, P_COPY, P_BLUR, P_LAYER, P_BACKDROP, P_COUNT };
 
 /* The operations of a frame, as the Uni side writes them: words of a list of `int32_t`. */
 enum {
@@ -574,11 +574,12 @@ typedef struct {
 
 static const Spec SPECS[P_COUNT] = {
     [P_QUAD] = {SPV(uni_gpu_spv_quad_vert), SPV(uni_gpu_spv_quad_frag), 6, 0, 1},
-    [P_SHADOW] = {SPV(uni_gpu_spv_shadow_vert), SPV(uni_gpu_spv_shadow_frag), 4, 0, 1},
+    [P_SHADOW] = {SPV(uni_gpu_spv_shadow_vert), SPV(uni_gpu_spv_shadow_frag), 6, 0, 1},
     [P_UNDERLINE] = {SPV(uni_gpu_spv_underline_vert), SPV(uni_gpu_spv_underline_frag), 3, 0, 1},
     [P_MONO] = {SPV(uni_gpu_spv_mono_vert), SPV(uni_gpu_spv_mono_frag), 4, 0, 1},
     [P_POLY] = {SPV(uni_gpu_spv_poly_vert), SPV(uni_gpu_spv_poly_frag), 4, 0, 1},
     [P_PATH] = {SPV(uni_gpu_spv_path_vert), SPV(uni_gpu_spv_path_frag), 2, 1, 1},
+    [P_GRADIENT] = {SPV(uni_gpu_spv_gradient_vert), SPV(uni_gpu_spv_gradient_frag), 14, 0, 1},
     [P_COPY] = {SPV(uni_gpu_spv_rect_vert), SPV(uni_gpu_spv_copy_frag), 0, 0, 0},
     [P_BLUR] = {SPV(uni_gpu_spv_rect_vert), SPV(uni_gpu_spv_blur_frag), 0, 0, 0},
     [P_LAYER] = {SPV(uni_gpu_spv_rect_vert), SPV(uni_gpu_spv_layer_frag), 0, 0, 1},
@@ -602,7 +603,7 @@ static int make_pipeline(G *g, const Spec *s, VkPipeline *out) {
         {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main"},
     };
     VkVertexInputBindingDescription binding = {0, (uint32_t)(s->vec4s * 16), s->per_vertex ? VK_VERTEX_INPUT_RATE_VERTEX : VK_VERTEX_INPUT_RATE_INSTANCE};
-    VkVertexInputAttributeDescription attrs[8];
+    VkVertexInputAttributeDescription attrs[16];
     for (int i = 0; i < s->vec4s; i++) {
         attrs[i] = (VkVertexInputAttributeDescription){(uint32_t)i, 0, VK_FORMAT_R32G32B32A32_SFLOAT, (uint32_t)(i * 16)};
     }
@@ -1055,7 +1056,7 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
         } else if (op == OP_DRAW && i + 3 < ops_len) {
             int32_t pipeline = ops[i + 1], first = ops[i + 2], count = ops[i + 3];
             i += 4;
-            if (!f.current || pipeline < 0 || pipeline > P_PATH || count <= 0) continue;
+            if (!f.current || pipeline < 0 || pipeline > P_GRADIENT || count <= 0) continue;
             if (use(&f, pipeline, NULL)) {
                 result = -1;
                 break;

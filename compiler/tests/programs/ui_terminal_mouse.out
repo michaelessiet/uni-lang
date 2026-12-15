@@ -1,0 +1,29 @@
+not asked: ""
+normal: ⎋[M %#⎋[M#%#
+sgr: ⎋[<0;5;3M⎋[<0;5;3m
+1000 drag: ⎋[<0;2;2M⎋[<0;4;2m
+1002 drag: ⎋[<0;2;2M⎋[<32;4;2M⎋[<0;4;2m
+secondary: ⎋[<2;5;3M⎋[<2;5;3m
+wheel: ⎋[<64;5;3M⎋[<64;5;3M⎋[<65;5;3M
+1003 move: ⎋[<35;7;1M
+shift: "", copied "hello"
+ok      the pointer is reported to a program that asks for it
+drag: "hello"
+painted: 1
+word: "world"
+line: "second line"
+extended: "world foo⏎second"
+wrapped: true
+changed: "before"
+typed: "before", sent "x"
+ok      dragging selects, and Cmd-C copies
+first: true
+narrower: true, true
+wider: true, cursor 1,2
+unchanged: true
+ok      a resized terminal wraps its lines again and tells its owner
+before: underlined false
+composing: shown true, underlined true, caret after it true, sent ""
+committed: "にほん", true
+ok      an input method's composition is shown at the cursor
+4 passed, 0 failed

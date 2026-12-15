@@ -51,6 +51,9 @@ fn blocking_part(dir: String): bool {
     return time.now_ms() - started < 5000
 }
 
+// Twenty commands whose input pipe is never used leave no descriptors open. The count may
+// drop meanwhile but not grow: without pidfds, waiter threads of the commands killed above can
+// still be closing their pipes while this runs, and a leak would add at least one per command.
 @blocking
 fn unused_pipes(): bool {
     const before = (fs.list_dir("/dev/fd") ?? return false).len
@@ -59,7 +62,7 @@ fn unused_pipes(): bool {
         _ = process.command("cat", []).stdin_from(mut src.stdout)
         _ = src.wait_blocking()
     }
-    return (fs.list_dir("/dev/fd") ?? return false).len == before
+    return (fs.list_dir("/dev/fd") ?? return false).len <= before
 }
 
 async fn main(): Result<void> {

@@ -42,6 +42,8 @@ fn role_name(r: Role): str {
         Progress => "progress"
         Group => "group"
         Window => "window"
+        WebArea => "web area"
+        Video => "video"
     }
 }
 
@@ -68,6 +70,8 @@ fn role_of(k: Kind): Role {
         Icon | Image | Canvas => Image
         Spinner => Progress
         Window => Window
+        WebView => WebArea
+        VideoView => Video
         _ => Group
     }
 }
@@ -230,6 +234,11 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
             }
         }
         Icon | Spinner => leaf = true
+        // A native view is read as what it shows; the platform's own view is not in the tree.
+        WebView | VideoView | NativeView => {
+            native_access(rt, n, mut a)
+            leaf = true
+        }
         _ => {}
     }
     // A disabled element can be focused by a screen reader, to be read, and do nothing else.

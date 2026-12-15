@@ -1,0 +1,160 @@
+// ---- Text that can be selected (`.selectable()`): the pointer, a double or a triple click,
+// and Shift select in one text element at a time, the selection is drawn behind its glyphs,
+// and the system's Copy puts what it holds on the clipboard.
+
+/// The text selected, in one element: its path, and the selection in bytes of its text.
+struct TextSelection {
+    path: String = ""
+    sel: text.Selection = text.Selection {}
+    /// Whether the pointer is down, selecting.
+    dragging: bool = false
+}
+
+/// The innermost text with `.selectable()` at a point, in the topmost layer that holds it.
+fn selectable_at(rt: Runtime, x: f64, y: f64): String? {
+    var i = rt.layers.len - 1
+    while i >= 0 {
+        var trail: List<i64> = []
+        if find_path(rt.tree, rt.layers[i], mut trail) {
+            const layer = node_at(rt.tree, trail, 0)
+            if layer.frame.contains(x, y) {
+                return selectable_in(layer, x, y)
+            }
+            if layer.kind == Dialog {
+                return None
+            }
+        }
+        i -= 1
+    }
+    return selectable_in(rt.tree, x, y)
+}
+
+fn selectable_in(n: Node, x: f64, y: f64): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const p = selectable_in(c, x, y) {
+                return p
+            }
+        }
+        i -= 1
+    }
+    if (n.kind == Text || n.kind == RichText) && n.style.selectable && n.frame.contains(x, y) {
+        return n.path.copy()
+    }
+    return None
+}
+
+/// A text element's lines as they are drawn, and where they start in the window.
+fn selectable_layout(mut rt: Runtime, n: Node): (shared text.Layout, f64, f64) {
+    const spec = text_spec(n, rt.texts.scale)
+    var options = spec.options.copy()
+    options.width = n.frame.width - n.style.padding_left - n.style.padding_right
+    const l = rt.texts.setter.layout_rich(spec.text, spec.spans, options)
+    return (l, n.frame.x + n.style.padding_left, n.frame.y + n.style.padding_top)
+}
+
+/// The whole text of a text element, which its selection counts bytes of.
+fn selectable_text(rt: Runtime, n: Node): String {
+    return text_spec(n, rt.texts.scale).text.copy()
+}
+
+/// The pointer pressed: in a selectable text, a click puts the selection's both ends there
+/// (Shift moves only its end), a double click selects a word and a triple click the
+/// paragraph; elsewhere the selection goes. Whether it was pressed in such a text.
+fn select_down(mut rt: Runtime, x: f64, y: f64, shift: bool, count: i64): bool {
+    const found = selectable_at(rt, x, y)
+    if found == None {
+        rt.text_selection = TextSelection {}
+        return false
+    }
+    const p = found!
+    const n = find(rt.tree, p) ?? return false
+    const (l, ox, oy) = selectable_layout(mut rt, n)
+    const at = l.hit(x - ox, y - oy)
+    const whole = selectable_text(rt, n)
+    var sel = text.Selection { anchor: at.offset, focus: at.offset, upstream: at.upstream }
+    if count >= 3 {
+        sel = paragraph_selection(whole, at.offset)
+    } else if count == 2 {
+        sel = text.word_selection(whole, at.offset)
+    } else if shift && rt.text_selection.path == p {
+        sel = text.Selection { anchor: rt.text_selection.sel.anchor, focus: at.offset, upstream: at.upstream }
+    }
+    rt.text_selection = TextSelection { path: p.copy(), sel: sel, dragging: count == 1 }
+    return true
+}
+
+/// The pointer moved while selecting: the selection's end follows it, within the same text.
+fn select_move(mut rt: Runtime, x: f64, y: f64) {
+    if !rt.text_selection.dragging {
+        return
+    }
+    const n = find(rt.tree, rt.text_selection.path) ?? return
+    const (l, ox, oy) = selectable_layout(mut rt, n)
+    const at = l.hit(x - ox, y - oy)
+    rt.text_selection.sel = text.Selection { anchor: rt.text_selection.sel.anchor, focus: at.offset, upstream: at.upstream }
+}
+
+fn select_up(mut rt: Runtime) {
+    rt.text_selection.dragging = false
+}
+
+/// What is selected in a selectable text, if anything is and the text is still shown.
+fn selected_text(rt: Runtime): String? {
+    if rt.text_selection.sel.is_empty() {
+        return None
+    }
+    const n = find(rt.tree, rt.text_selection.path) ?? return None
+    const whole = selectable_text(rt, n)
+    const s = rt.text_selection.sel
+    const start = s.start()
+    const end = if s.end() < whole.len { s.end() } else { whole.len }
+    if start >= end {
+        return None
+    }
+    return whole[start..end].copy()
+}
+
+/// Copy (Cmd-C, or Ctrl-C), when no focused element took it: what is selected in a selectable
+/// text goes on the clipboard. Whether it did.
+///
+/// Select All (Cmd-A, or Ctrl-A) selects the whole of the text that holds a selection, and
+/// Escape lets the selection go.
+fn copy_selection(mut rt: Runtime, chord: str): bool {
+    if rt.text_selection.path.len == 0 {
+        return false
+    }
+    if chord == "cmd-a" || chord == "ctrl-a" {
+        const n = find(rt.tree, rt.text_selection.path) ?? return false
+        const whole = selectable_text(rt, n)
+        rt.text_selection.sel = text.Selection { anchor: 0, focus: whole.len }
+        return true
+    }
+    if chord == "escape" && !rt.text_selection.sel.is_empty() {
+        rt.text_selection = TextSelection {}
+        return true
+    }
+    if chord != "cmd-c" && chord != "ctrl-c" {
+        return false
+    }
+    const s = selected_text(rt) ?? return false
+    rt.clipboard.write_text(s)
+    return true
+}
+
+/// The selection behind a selectable text's glyphs, at the point its lines are drawn.
+fn paint_text_selection(mut rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
+    if rt.text_selection.path != n.path || rt.text_selection.sel.is_empty() {
+        return
+    }
+    const (l, ox, oy) = selectable_layout(mut rt, n)
+    const s = rt.text_selection.sel
+    for r in l.selection_rects(s.start(), s.end()) {
+        scene.commands.push(Quad(Rect { x: ox + r.x, y: oy + r.y, width: r.width, height: r.height }, t.selection, None, 0, 0))
+    }
+}
