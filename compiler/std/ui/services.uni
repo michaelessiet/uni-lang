@@ -1,0 +1,176 @@
+// ---- The system's services (docs/std/ui.md, "The system's services"): the badge on the
+// program's icon in the Dock and its menu there, status items at the right of the menu bar,
+// notifications, and the files and URLs the system asks the program to open. The runtime
+// keeps what the window's view says of each, built whole as the menu bar is; a test reads them
+// and clicks them (`Tester.dock_menu`, `Tester.notifications`, ...), and the macOS host shows
+// them.
+
+/// What a `Notification` posts: its key, as `id`, and what it says.
+struct Notice {
+    id: String = ""
+    title: String = ""
+    subtitle: String = ""
+    body: String = ""
+    sound: bool = true
+}
+
+/// The effect of a `Notification`: it has no task and no result, and is posted as it starts
+/// (`Runtime.start_effects`).
+fn notice_slot<S>(own n: Notice): EffectSlot<S> {
+    const shown = shared n
+    return EffectSlot<S> {
+        accept: (p) => {
+            _ = p
+        },
+        apply: (mut s) => {
+            _ = s
+        },
+        deliver: (mut s, p) => {
+            _ = s
+            _ = p
+        },
+        start: () => start_notice(shown),
+        size: 0,
+    }
+}
+
+fn start_notice(n: Notice): Running {
+    return Running { at: () => null, ready: () => false, notice: n.copy() }
+}
+
+/// Posts a notification, known by `key`: the runtime keeps it, and the platform shows it.
+fn post_notice(mut rt: Runtime, n: Notice, key: str) {
+    var posted = n.copy()
+    posted.id = key.copy()
+    rt.notices.push(posted)
+}
+
+/// A notification as a test sees it: `"done": title "Built", body "12 tests passed"`.
+fn describe_notice(n: Notice): String {
+    var out = "\"{n.id}\": title \"{n.title}\""
+    if n.subtitle.len > 0 {
+        out = "{out}, subtitle \"{n.subtitle}\""
+    }
+    if n.body.len > 0 {
+        out = "{out}, body \"{n.body}\""
+    }
+    if !n.sound {
+        out = "{out}, silent"
+    }
+    return out
+}
+
+/// The window's Dock badge and menu, its status items, and its handlers for a click on a
+/// notification and for opening, into the runtime as its view gives them.
+fn lower_services<S>(own badge: String, own dock: List<View<S>>, own status: List<View<S>>, own notice_click: fn(mut S, own String)?, own open_urls: fn(mut S, own List<String>)?, cx: Lower<S>, mut rt: Runtime, path: str) {
+    rt.dock_badge = badge
+    rt.dock_menu = lower_bar(dock, cx, "{path}/dock")
+    rt.status_items = lower_bar(status, cx, "{path}/status")
+    rt.notice_slot = -1
+    if notice_click != None {
+        cx.table.edits.push(take(mut notice_click)!)
+        rt.notice_owner = cx.owner.copy()
+        rt.notice_slot = cx.table.edits.len - 1
+    }
+    rt.open_slot = -1
+    if open_urls != None {
+        // Kept with the handlers of drops, which take paths too.
+        const h = shared take(mut open_urls)!
+        cx.table.drops.push((mut s, d) => {
+            var given = d
+            h(mut s, swap_out(mut given.paths, []))
+        })
+        rt.open_owner = cx.owner.copy()
+        rt.open_slot = cx.table.drops.len - 1
+    }
+}
+
+/// Runs the window's `on_notification_click` with the key of the notification clicked.
+/// Whether it has one.
+fn click_notice(mut rt: Runtime, id: str): bool {
+    if rt.notice_slot < 0 || !rt.instances.contains(rt.notice_owner) {
+        return false
+    }
+    const owner = rt.notice_owner.copy()
+    rt.run_edit(owner, rt.notice_slot, id.copy())
+    return true
+}
+
+/// Gives the window's `on_open_urls` the files and URLs the system opens with the program.
+/// Whether it has one.
+fn open_urls_in(mut rt: Runtime, own urls: List<String>): bool {
+    if rt.open_slot < 0 || !rt.instances.contains(rt.open_owner) {
+        return false
+    }
+    const owner = rt.open_owner.copy()
+    const inst = rt.instances[owner].copy()
+    inst.drop_in(rt.open_slot, Dropped { paths: urls })
+    rt.settle(owner)
+    return true
+}
+
+/// `"File > Export > PDF"` as the titles it names.
+fn menu_titles(titles: str): List<String> {
+    var names: List<String> = []
+    for t in titles.split(">") {
+        names.push(t.trim().copy())
+    }
+    return names
+}
+
+/// The name a test knows a status item by: its title, or else its label.
+fn status_name(n: Node): str {
+    return if n.text.len > 0 { n.text } else { n.label }
+}
+
+/// Clicks the status item named first in `names`, or chooses the item of its menu the others
+/// name. Whether there was one, enabled.
+fn choose_status(mut rt: Runtime, names: List<String>): bool {
+    var found: Node? = None
+    for n in rt.status_items {
+        if found == None && (n.text == names[0] || n.label == names[0]) {
+            found = Some(n.copy())
+        }
+    }
+    const item = found ?? return false
+    if names.len == 1 {
+        // With a menu, a click opens it.
+        if item.has_menu {
+            return false
+        }
+        return choose_bar_item(mut rt, item)
+    }
+    const chosen = bar_item_titled(item.children, names, 1) ?? return false
+    return choose_bar_item(mut rt, chosen)
+}
+
+/// The status items as text: a line for each, `"3 new", icon mail`, and its menu under it.
+fn describe_status(items: List<Node>, mut out: String) {
+    for n in items {
+        var parts: List<String> = []
+        if n.text.len > 0 {
+            parts.push("\"{n.text}\"")
+        }
+        if const s = n.style.symbol {
+            parts.push("icon {symbol_name(s)}")
+        }
+        if n.label.len > 0 && n.label != n.text {
+            parts.push("label \"{n.label}\"")
+        }
+        out.push(parts.join(", "))
+        out.push("\n")
+        describe_bar(n.children, 1, mut out)
+    }
+}
+
+/// An icon drawn `size` pixels square in black on clear, as the menu bar's template images
+/// are: Lucide's strokes, 2 units of its 24 wide, with round caps and joins.
+fn symbol_pixels(symbol: Symbol, size: i64): image.Image {
+    var out = image.new(size, size)
+    const k = size as f64 / 24
+    const path = vector.parse_svg_path(symbol_path(symbol)) ?? vector.Path {}
+    const style = vector.Stroke { width: 2 * k, join: Round, cap: Round }
+    const mesh = vector.stroke(path.transform(vector.scale(k, k)), style: style)
+    vector.draw(mut out, mesh, image.Color { r: 0, g: 0, b: 0, a: 255 })
+    return out
+}

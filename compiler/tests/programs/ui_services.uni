@@ -1,0 +1,131 @@
+// uni: test
+// The system's services (docs/std/ui.md, "The system's services"): the badge on the program's
+// icon in the Dock and its menu there, status items at the right of the menu bar,
+// notifications posted once as they appear and the clicks on them, and the files and URLs the
+// system opens with the program. A test reads each as the system would show it, and clicks or
+// opens as the user would.
+@experimental import ui
+@experimental import ui.testing
+
+struct Build {
+    pub name: String
+    pub passed: i64
+}
+
+struct Inbox implements ui.Component {
+    @state unread: i64 = 0
+    @state syncing: bool = true
+    @state builds: List<Build> = []
+    @state quiet: bool = false
+    @state shown: String = "inbox"
+    @state opened: List<String> = []
+    @state clicks: i64 = 0
+
+    fn view(self): ui.View<Inbox> {
+        const badge = if self.unread > 0 { "{self.unread}" } else { "" }
+        return Window("Inbox", dock_badge: badge, dock_menu: [
+            MenuItem("New Message", on_click: (mut me) => me.unread += 1),
+            MenuItem("Sync", on_click: (mut me) => me.syncing = !me.syncing, checked: self.syncing),
+            Divider(),
+            MenuItem("Mailboxes") {
+                MenuItem("Inbox", on_click: (mut me) => me.shown = "inbox")
+                MenuItem("Archive", on_click: (mut me) => me.shown = "archive", disabled: true)
+            },
+        ], status_items: [
+            StatusItem("{self.unread} new", icon: MessageSquare) {
+                MenuItem("Mark All Read", on_click: (mut me) => me.unread = 0, disabled: self.unread == 0)
+                Divider()
+                MenuItem("Pause Syncing", on_click: (mut me) => me.syncing = false, checked: !self.syncing)
+            },
+            StatusItem(icon: RefreshCw, label: "Sync now", on_click: (mut me) => me.clicks += 1),
+        ], on_notification_click: (mut me, id: String) => me.shown = id, on_open_urls: (mut me, urls: List<String>) => {
+            for u in urls {
+                me.opened.push(u.copy())
+            }
+        }) {
+            Column(padding: 12, gap: 8) {
+                Text("Showing {self.shown}")
+                Button("Finish a build", on_click: (mut me) => me.builds.push(Build { name: "build-{me.builds.len + 1}", passed: 10 + me.builds.len }))
+                Button("Clear", on_click: (mut me) => me.builds.clear())
+                for b in self.builds {
+                    Notification(key: b.name, title: "Build finished", body: "{b.passed} tests passed", subtitle: if self.quiet { "" } else { b.name }, sound: !self.quiet)
+                }
+            }
+        }
+    }
+}
+
+struct Plain implements ui.Component {
+    fn view(self): ui.View<Plain> {
+        return Window("Plain") {
+            Notification(key: 1, title: "Hello")
+        }
+    }
+}
+
+test "the Dock's badge and menu" {
+    var app = ui.testing.start(Inbox {})
+    print("badge: \"{app.dock_badge()}\"")
+    print(app.dock_menu())
+    print("chose New Message: {app.choose_dock_menu("New Message")}")
+    print("chose a disabled one: {app.choose_dock_menu("Mailboxes > Archive")}")
+    print("chose in a submenu: {app.choose_dock_menu("Mailboxes > Inbox")}")
+    print("chose what is not there: {app.choose_dock_menu("Quit")}")
+    print("badge: \"{app.dock_badge()}\"")
+    app.choose_dock_menu("Sync")
+    print(app.dock_menu())
+}
+
+test "status items, their menus and their clicks" {
+    var app = ui.testing.start(Inbox {})
+    app.choose_dock_menu("New Message")
+    app.choose_dock_menu("New Message")
+    print(app.status_items())
+    print("chose Mark All Read: {app.choose_status_item("2 new > Mark All Read")}, unread {app.root.unread}")
+    print("clicked by its label: {app.choose_status_item("Sync now")}, clicks {app.root.clicks}")
+    print("clicked one with a menu: {app.choose_status_item("0 new")}")
+    print("chose a disabled item: {app.choose_status_item("0 new > Mark All Read")}")
+    print("chose in one that is not there: {app.choose_status_item("Weather > Today")}")
+    app.choose_status_item("0 new > Pause Syncing")
+    print(app.status_items())
+}
+
+test "notifications are posted once, as they appear" {
+    var app = ui.testing.start(Inbox {})
+    print("before: {app.notifications()}")
+    app.click(label: "Finish a build")
+    app.click(label: "Finish a build")
+    for n in app.notifications() {
+        print(n)
+    }
+    // Built again, they are not posted again.
+    app.refresh()
+    print("after a build: {app.notifications().len}")
+    // Leaving and coming back, one is.
+    app.click(label: "Clear")
+    app.root.quiet = true
+    app.click(label: "Finish a build")
+    print(app.notifications()[2])
+    print("effects waiting: {app.effects()}")
+}
+
+test "clicking a notification" {
+    var app = ui.testing.start(Inbox {})
+    app.click(label: "Finish a build")
+    print("clicked: {app.click_notification("build-1")}")
+    app.expect_text("Showing build-1")
+    print("clicked one never posted: {app.click_notification("build-9")}")
+    var plain = ui.testing.start(Plain {})
+    print("plain posted: {plain.notifications()}")
+    print("clicked without a handler: {plain.click_notification("1")}")
+    print("plain has no badge: \"{plain.dock_badge()}\", no Dock menu: \"{plain.dock_menu()}\", no status items: \"{plain.status_items()}\"")
+}
+
+test "files and URLs the system opens" {
+    var app = ui.testing.start(Inbox {})
+    const urls: List<String> = ["/Users/me/Notes.md", "mail://message/42"]
+    print("opened: {app.open_urls(urls)}")
+    print("the program has: {app.root.opened}")
+    var plain = ui.testing.start(Plain {})
+    print("opened without a handler: {plain.open_urls(urls)}")
+}

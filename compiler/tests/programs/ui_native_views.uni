@@ -1,0 +1,178 @@
+// uni: test
+// ui: native views. A `WebView`, a `VideoView` and a `NativeView` are the platform's own views,
+// placed over the window by its host; headless they are empty boxes of their size. The runtime
+// keeps one record for each, by its identity: made when it appears, updated when it is given
+// something else to show, removed when it leaves. After each layout a record has its frame,
+// the part of it its scroll views let show, and whether a layer over it hides it.
+@experimental import ui
+@experimental import ui.testing
+@experimental @target(macos) import apple
+
+/// The program's own view: an `NSView` on macOS, nothing elsewhere. Only the host calls it.
+@target(macos)
+fn own_view(): ui.PlatformView {
+    unsafe {
+        return apple.NSView.alloc().initWithFrame(apple.rect(0, 0, 10, 10))
+    }
+}
+
+@target(else)
+fn own_view(): ui.PlatformView {
+    return ui.PlatformView {}
+}
+
+struct Browser implements ui.Component {
+    @state url: String = "https://example.com/"
+    @state title: String = ""
+    @state visited: List<String> = []
+    @state playing: bool = true
+    @state muted: bool = false
+    @state show_video: bool = true
+    @state show_map: bool = true
+    @state menu: bool = false
+    @state dialog: bool = false
+    @state count: i64 = 0
+
+    fn view(self): ui.View<Browser> {
+        return Window("Browser", width: 400, height: 300) {
+            Column(padding: 10, gap: 10) {
+                Row(gap: 8) {
+                    // A popover is placed by the column it is in, below the button.
+                    Column() {
+                        Button("Open", on_click: (mut me) => me.menu = true)
+                        if self.menu {
+                            Popover(placement: Below, width: 200, on_dismiss: (mut me) => me.menu = false) {
+                                Text("A popover over the page", height: 60)
+                            }
+                        }
+                    }
+                    Button("Count {self.count}", on_click: (mut me) => me.count += 1)
+                    Text(self.title)
+                }
+                WebView(self.url, label: "Page", height: 120, on_load: (mut me, title) => me.title = title, on_navigate: (mut me, url) => me.visited.push(url))
+                Scroll(height: 100) {
+                    Text("Above", height: 60)
+                    if self.show_video {
+                        VideoView("file:///movies/intro.mp4", label: "Intro", playing: self.playing, muted: self.muted, height: 80)
+                    }
+                    if self.show_map {
+                        NativeView(make: () => own_view(), update: (v) => { _ = v }, label: "Map", height: 40)
+                    }
+                    Text("Below", height: 200)
+                }
+                if self.dialog {
+                    Dialog("Sure?", on_dismiss: (mut me) => me.dialog = false) {
+                        Text("Really?")
+                        // In the dialog: over the window's, and under nothing.
+                        VideoView("file:///movies/preview.mp4", label: "Preview", playing: false, height: 40)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rect(r: ui.Rect): String {
+    return "{r.x} {r.y} {r.width}x{r.height}"
+}
+
+fn show(app: ui.Tester<Browser>) {
+    for v in app.native_views() {
+        var line = "  {v.label}: {v.kind}, frame {rect(v.frame)}, clip {rect(v.clip)}, version {v.version}"
+        if v.url.len > 0 {
+            line = "{line}, {v.url}"
+        }
+        if v.hidden {
+            line = "{line}, hidden"
+        }
+        print(line)
+    }
+}
+
+fn changes(mut app: ui.Tester<Browser>) {
+    for c in app.native_changes() {
+        print("  {c}")
+    }
+}
+
+test "native views are made, placed and read as what they show" {
+    var app = ui.testing.start(Browser {})
+    print("made:")
+    changes(mut app)
+    print("placed:")
+    show(app)
+    // Headless, an empty box: its role, label and what it shows.
+    print(app.accessibility())
+}
+
+test "a scroll view moves and cuts off the native views in it" {
+    var app = ui.testing.start(Browser {})
+    _ = app.native_changes()
+    app.scroll(50, role: ScrollView)
+    print("scrolled by {app.scroll_offset(role: ScrollView)}:")
+    show(app)
+    app.scroll(200, role: ScrollView)
+    print("scrolled by {app.scroll_offset(role: ScrollView)}:")
+    show(app)
+    // Moving is not a change to what they show.
+    print("changes: {app.native_changes()}")
+}
+
+test "a layer over a native view hides it" {
+    var app = ui.testing.start(Browser {})
+    app.click(text: "Open")
+    print("popover open:")
+    show(app)
+    app.press("escape")
+    print("closed:")
+    show(app)
+    app.root.dialog = true
+    app.refresh()
+    print("dialog open:")
+    show(app)
+}
+
+test "what changes is given to the views that stay" {
+    var app = ui.testing.start(Browser {})
+    _ = app.native_changes()
+    // Built again with the same page and video: only the program's own view is told.
+    app.click(text: "Count 0")
+    print("built again:")
+    changes(mut app)
+    app.root.url = "https://example.org/docs"
+    app.root.playing = false
+    app.root.muted = true
+    app.refresh()
+    print("new page, paused and muted:")
+    changes(mut app)
+    show(app)
+    app.root.show_video = false
+    app.root.show_map = false
+    app.refresh()
+    print("taken away:")
+    changes(mut app)
+    app.root.show_video = true
+    app.refresh()
+    print("back:")
+    changes(mut app)
+}
+
+test "a web view tells where it went and what it loaded" {
+    var app = ui.testing.start(Browser {})
+    _ = app.native_changes()
+    app.navigate_web("https://example.com/about", label: "Page")
+    app.finish_web_load("About us")
+    print("visited {app.root.visited}, title \"{app.root.title}\"")
+    // The page it went to is what it shows now; the URL it was given has not changed, so it
+    // does not go back.
+    show(app)
+    print("changes: {app.native_changes()}")
+    // A program that follows it gives it the page it is at: that is no change either.
+    app.root.url = "https://example.com/about"
+    app.refresh()
+    print("changes: {app.native_changes()}")
+    // Its own page again is no navigation.
+    app.navigate_web("https://example.com/about")
+    print("visited {app.root.visited}")
+    print(app.accessibility())
+}

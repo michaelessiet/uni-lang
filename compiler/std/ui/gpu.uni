@@ -78,8 +78,9 @@ const UNDERLINE = 2
 const MONO = 3
 const POLY = 4
 const PATH = 5
-const KINDS = 6
-const FLOATS: [i64; 6] = [24, 16, 12, 16, 16, 8]
+const GRADIENT = 6
+const KINDS = 7
+const FLOATS: [i64; 7] = [24, 24, 12, 16, 16, 8, 56]
 
 // The operations of a frame.
 const OP_BEGIN = 1
@@ -91,6 +92,9 @@ const OP_LAYER = 6
 
 /// How many layers with an opacity may be inside one another.
 pub const MAX_LAYERS = 8
+
+/// How many colours a gradient has at most.
+pub const MAX_STOPS = 8
 
 /// The side of the squares the frame is cut into to find what a primitive overlaps.
 const CELL = 64.0
@@ -296,7 +300,73 @@ pub struct Frame {
         self.put_corners(SHADOW, radii)
         self.put_color(SHADOW, color)
         self.put4(SHADOW, sigma, self.clip() as f64, 0, 0)
+        self.put4(SHADOW, 0, 0, 0, 0)
+        self.put4(SHADOW, 0, 0, 0, 0)
         self.done(SHADOW)
+    }
+
+    /// A shadow cast inside a rounded rectangle, as CSS's `box-shadow: inset` is: the box is
+    /// shaded where a hole of its shape, moved by `dx` and `dy` and shrunk by `spread`, does
+    /// not reach, blurred as `shadow` blurs.
+    pub fn inset_shadow(mut self, rect: Rect, radii: Corners, blur: f64, color: Color, dx: f64 = 0, dy: f64 = 0, spread: f64 = 0) {
+        if color.a <= 0 || rect.width <= 0 || rect.height <= 0 {
+            return
+        }
+        if !self.place(SHADOW, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height) {
+            return
+        }
+        const sigma = math.max(blur / 2, 0.01)
+        const hole = Rect { x: rect.x + dx + spread, y: rect.y + dy + spread, width: math.max(0.0, rect.width - 2 * spread), height: math.max(0.0, rect.height - 2 * spread) }
+        const shrunk = Corners { top_left: math.max(0.0, radii.top_left - spread), top_right: math.max(0.0, radii.top_right - spread), bottom_right: math.max(0.0, radii.bottom_right - spread), bottom_left: math.max(0.0, radii.bottom_left - spread) }
+        self.put4(SHADOW, hole.x, hole.y, hole.width, hole.height)
+        self.put_corners(SHADOW, shrunk)
+        self.put_color(SHADOW, color)
+        self.put4(SHADOW, sigma, self.clip() as f64, 1, 0)
+        self.put4(SHADOW, rect.x, rect.y, rect.width, rect.height)
+        self.put_corners(SHADOW, radii)
+        self.done(SHADOW)
+    }
+
+    /// A rounded rectangle filled with a gradient: `colors` at `stops` (from 0 to 1, rising;
+    /// spread evenly when empty), at most eight. Linear, from `from` to `to`; or radial, around
+    /// `from`, reaching the last colour `radius_x` across and `radius_y` down. Colours between
+    /// two stops are mixed as premultiplied colours are, so a fade to transparent keeps its hue.
+    pub fn gradient(mut self, rect: Rect, colors: [Color], stops: [f64] = [], radial: bool = false, from_x: f64 = 0, from_y: f64 = 0, to_x: f64 = 0, to_y: f64 = 0, radius_x: f64 = 0, radius_y: f64 = 0, radii: Corners = Corners {}) {
+        if colors.len == 0 || rect.width <= 0 || rect.height <= 0 {
+            return
+        }
+        if !self.place(GRADIENT, rect.x, rect.y, rect.x + rect.width, rect.y + rect.height) {
+            return
+        }
+        const n = if colors.len < MAX_STOPS { colors.len } else { MAX_STOPS }
+        var at: List<f64> = []
+        for i in 0..MAX_STOPS {
+            if i >= n {
+                at.push(1)
+            } else if stops.len == n {
+                at.push(math.max(0.0, math.min(1.0, stops[i])))
+            } else {
+                at.push(if n == 1 { 0.0 } else { i as f64 / (n - 1) as f64 })
+            }
+            // Rising: a stop before the one above it moves up to it, as CSS's do.
+            if i > 0 && at[i] < at[i - 1] {
+                at[i] = at[i - 1]
+            }
+        }
+        self.put4(GRADIENT, rect.x, rect.y, rect.width, rect.height)
+        self.put_corners(GRADIENT, radii)
+        if radial {
+            self.put4(GRADIENT, from_x, from_y, radius_x, radius_y)
+        } else {
+            self.put4(GRADIENT, from_x, from_y, to_x, to_y)
+        }
+        self.put4(GRADIENT, self.clip() as f64, if radial { 1.0 } else { 0.0 }, n as f64, 0)
+        self.put4(GRADIENT, at[0], at[1], at[2], at[3])
+        self.put4(GRADIENT, at[4], at[5], at[6], at[7])
+        for i in 0..MAX_STOPS {
+            self.put_color(GRADIENT, colors[if i < n { i } else { n - 1 }])
+        }
+        self.done(GRADIENT)
     }
 
     /// A line under or through text, filling `rect`, or a wave along it `thickness` thick.
@@ -613,7 +683,7 @@ pub struct Frame {
         var first = 0
         var floats = 0
         for level in by_level {
-            var present = [false, false, false, false, false, false]
+            var present = [false, false, false, false, false, false, false]
             for i in level {
                 present[self.items[i].kind] = true
             }
