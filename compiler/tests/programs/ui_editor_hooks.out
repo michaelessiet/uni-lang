@@ -1,0 +1,43 @@
+true
+quad 92 45 2 1 fill=#ff0000ff
+quad 111 43 1 3 fill=#ff0000ff
+["quad 48 46 17 20 fill=#ffff00ff"]
+["quad 8 6 384 20 fill=#00ff00ff"]
+underline 68 23 8 1 #0000ffff
+ok      marks on the text
+["quad 10 6 3 20 fill=#00aa00ff"]
+["quad 10 26 3 20 fill=#aaaa00ff", "quad 10 46 3 20 fill=#aaaa00ff"]
+6
+["quad 9 53 6 6 fill=#cc0000ff radius=3"]
+[1, 2]
+0
+ok      marks in the gutter, and clicks there
+true
+["quad 48 66 11 20 fill=#366ffb73"]
+["x", "A", "dd", "$"]
+let a = 1
+let b = a +
+let c = 3
+
+false
+let a = 1
+let b = a +
+let c = 3
+?
+let a = 1
+let b = a +
+let c = 3
+?x
+["x", "A", "dd", "$"]
+ok      a Vim layer of key contexts
+Rect { x: 112.0, y: 26.0, width: 1.0, height: 20.0 }
+text 116 52 38 20 #1d1d1fff size=14 "count"
+let a = 1
+let b = a +b
+let c = 3
+
+true
+ok      a completion list at the caret
+[18, 20, -1, 18, -1]
+ok      the text under the pointer
+5 passed, 0 failed

@@ -320,16 +320,41 @@ fn menu_min_width(rt: Runtime, layer: Node): f64 {
     return 180
 }
 
+/// Where the first caret is of the editor a popover at the layer `trail` leads to goes by:
+/// the one its `anchor` names, or the one it is written in.
+fn layer_caret(mut rt: Runtime, trail: [i64]): Rect? {
+    const layer = node_at(rt.tree, trail, 0)
+    var by = node_at(rt.tree, trail[0..trail.len - 1], 0)
+    if const k = layer.style.anchored_to {
+        by = keyed(rt.tree, layer.owner, k, layer.path) ?? return None
+    }
+    if by.kind != Editor || by.buffer == None {
+        return None
+    }
+    return editor_caret(mut rt, by)
+}
+
 /// Where a layer goes, `w` by `h`: a popover where its placement says, a dialog in the middle,
 /// a menu below its button, beside its item, or where it was opened; each kept inside the
 /// window.
-fn place_layer(rt: Runtime, layer: Node, trail: [i64], w: f64, h: f64): (f64, f64) {
+fn place_layer(rt: Runtime, layer: Node, trail: [i64], w: f64, h: f64, caret: Rect? = None): (f64, f64) {
     const parent = node_at(rt.tree, trail[0..trail.len - 1], 0)
     var p = parent.frame
     if const k = layer.style.anchored_to {
         if const by = keyed(rt.tree, layer.owner, k, layer.path) {
             p = by.frame
         }
+    }
+    // By an editor's caret: below its line, or above where there is no room below.
+    if const c = caret {
+        var x = c.x
+        var y = c.y + c.height + 2
+        if y + h > rt.height - 4 && c.y - h - 2 >= 4 {
+            y = c.y - h - 2
+        }
+        x = math.max(4.0, math.min(x, rt.width - w - 4))
+        y = math.max(4.0, math.min(y, rt.height - h - 4))
+        return (snap(x), snap(y))
     }
     const ww = rt.width
     const wh = rt.height

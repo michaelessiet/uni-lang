@@ -129,6 +129,54 @@ fn keymap_action(rt: Runtime, scopes: [Scope], typed: str): (String?, bool) {
     return (found, longer)
 }
 
+/// A character typed into the focused element, as the chord of its key (`"d"`, `"shift-d"`,
+/// `"$"`, `"space"`) when a key goes to a binding rather than into the text: when it goes on
+/// with a key sequence, or when a key context around the focus binds it, as the Normal mode
+/// of a Vim layer does. Bindings outside any key context leave typed text alone.
+fn typed_chord(mut rt: Runtime, c: char): String? {
+    var chord: String = ""
+    if c == ' ' {
+        chord.push("space")
+    } else if c >= 'A' && c <= 'Z' {
+        var lower: String = ""
+        lower.push_char(c)
+        chord.push("shift-")
+        chord.push(lower.to_lower())
+    } else {
+        chord.push_char(c)
+    }
+    const scopes = key_scopes(rt)
+    if rt.pending_keys.len > 0 {
+        const (action, longer) = keymap_action(rt, scopes, "{rt.pending_keys} {chord}")
+        if longer || action != None {
+            return chord
+        }
+        // The keys typed so far run what they are bound to, and this one goes on its way.
+        const before = swap_out(mut rt.pending_action, "")
+        rt.pending_keys = ""
+        if before.len > 0 {
+            _ = dispatch_action(mut rt, scopes, before)
+        }
+    }
+    const keys = canonical_keys(chord)
+    const prefix = "{keys} "
+    const map = rt.keymap ?? return None
+    for scope in scopes {
+        if scope.context.len == 0 {
+            continue
+        }
+        for b in map.bindings {
+            if b.context == scope.context {
+                const bound = canonical_keys(b.keys)
+                if bound == keys || bound.starts_with(prefix) {
+                    return chord
+                }
+            }
+        }
+    }
+    return None
+}
+
 /// Keys with each chord's modifiers in one order, ctrl, alt, shift, cmd, so that
 /// `"shift-cmd-z"` is bound by `"cmd-shift-z"`.
 fn canonical_keys(keys: str): String {

@@ -2478,7 +2478,10 @@ tests are `test` blocks in the modules, `compiler/tests/programs/ui_code_editor.
 from `compiler/third_party`, the JSON grammar bundled, others built by the program through
 `[native]`) and an `Editor(highlighter:)` that parses again from the last tree after each edit,
 tested with the Uni grammar of `editors/tree-sitter-uni` in
-`compiler/tests/programs/ui_treesitter/`; injections are not read yet. Not yet:
+`compiler/tests/programs/ui_treesitter/`; injections are not read yet. An IDE's hooks on the
+editor (marks on the text and in the gutter, gutter clicks, a block caret, typed keys taken
+by key contexts for a Vim layer, and a popover at the caret for completions) are tested in
+`compiler/tests/programs/ui_editor_hooks.uni`. Not yet:
 images other than PNG, the orbs, selecting and copying a
 terminal's text, mouse reporting and reflow in it, links
 reached by the keyboard, a true italic face (the bundled font has none, so italic is drawn as

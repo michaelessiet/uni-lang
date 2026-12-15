@@ -496,8 +496,12 @@ struct Style {
     /// fold lines with.
     language: Language = Plain
     folding: bool = false
-    /// A popover's: the key of the element it is placed by, in place of the one it is in.
+    /// An editor's caret is a block over the character after it, as in Vim's Normal mode.
+    block_caret: bool = false
+    /// A popover's: the key of the element it is placed by, in place of the one it is in, and
+    /// whether it goes by that editor's caret rather than the whole element.
     anchored_to: i64? = None
+    at_caret: bool = false
     /// Whether its text can be selected and copied.
     selectable: bool = false
     /// A gradient that fills it in place of its background, and its shadows.
@@ -819,6 +823,11 @@ pub struct View<S> {
     buffer: shared mut editor.Buffer? = None
     edited: fn(mut S)? = None
     highlighter: Box<any editor.Highlighter>? = None
+    /// An editor's marks on its text and in its gutter, and its handler for a click there.
+    marks: List<TextMark> = []
+    gutter_marks: List<GutterMark> = []
+    gutter_clicked: fn(mut S, own f64)? = None
+    hovered: fn(mut S, own f64)? = None
     /// A terminal element's terminal, and its handler for a new size.
     terminal: shared mut term.Terminal? = None
     resized: fn(mut S, own i64, own i64)? = None
@@ -1221,8 +1230,18 @@ pub struct View<S> {
     /// (`CodeColors.named`, from a theme file's `highlight.syntax`). With `folding`, a range of
     /// lines indented under one folds away under it: by the marker beside that line in the
     /// gutter, or Cmd-Alt-[ at a caret (Cmd-Alt-] opens it; with Shift, all of them); a caret
-    /// moved into what a fold hides opens it.
-    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, own highlighter: Box<any editor.Highlighter>? = None, folding: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// moved into what a fold hides opens it. `marks` mark ranges of the text: underlined,
+    /// wavy as a diagnostic is, or behind a colour, or the whole lines they touch lit, as a
+    /// debugger's line is; `gutter_marks` mark lines in the gutter, as a diff's added, changed
+    /// and deleted lines are, and `on_gutter_click` is given the line clicked there.
+    /// `on_hover` is given the offset of the text under the pointer as it moves over a new
+    /// one, and -1 when it leaves the text, for a diagnostic's message or a language server's
+    /// hover.
+    /// `block_caret` draws the caret as a block on the character after it, as Vim's Normal
+    /// mode does. A character typed in it that a key context around it binds (`key_context`
+    /// and the window's keymap) runs that binding rather than being typed, so a mode like
+    /// Vim's Normal mode is a key context.
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, own highlighter: Box<any editor.Highlighter>? = None, marks: List<TextMark> = [], gutter_marks: List<GutterMark> = [], own on_gutter_click: fn(mut S, own i64)? = None, own on_hover: fn(mut S, own i64)? = None, block_caret: bool = false, folding: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
@@ -1231,8 +1250,19 @@ pub struct View<S> {
         st.wrap = wrap
         st.language = language
         st.folding = folding
+        st.block_caret = block_caret
         st.rows = if rows < 1 { 1 } else { rows }
-        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change, highlighter: highlighter }
+        var clicked: fn(mut S, own f64)? = None
+        if on_gutter_click != None {
+            const line = shared take(mut on_gutter_click)!
+            clicked = Some((mut s, at) => line(mut s, at as i64))
+        }
+        var hovered: fn(mut S, own f64)? = None
+        if on_hover != None {
+            const over = shared take(mut on_hover)!
+            hovered = Some((mut s, at) => over(mut s, at as i64))
+        }
+        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change, highlighter: highlighter, marks: marks.copy(), gutter_marks: gutter_marks.copy(), gutter_clicked: clicked, hovered: hovered }
     }
 
     /// A terminal over a terminal of `ui.term`, which keeps the screen: the owner makes the
@@ -1284,9 +1314,12 @@ pub struct View<S> {
     /// the element of the same component whose `key` is `anchor`. A click outside it, or
     /// Escape, calls `on_dismiss`. While it is open, Tab keeps the focus inside it, and when it
     /// closes the focus goes back to where it was. It is no taller than the window: a scroll
-    /// view inside it scrolls what does not fit.
-    pub fn Popover(own on_dismiss: fn(mut S), width: f64? = None, top: f64? = None, placement: Placement = Top, anchor: i64? = None, blur: f64 = 0, gap: f64 = 0, padding: f64 = 8, key_context: str = "", own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
-        var st = Style { width: width, top: top, blur: blur, gap: gap, radius: -2, background: Popover, placement: placement, anchored_to: anchor }
+    /// view inside it scrolls what does not fit. With `at_caret`, by an `Editor`, it goes by
+    /// the editor's first caret rather than the whole editor, below the caret's line or, where
+    /// there is no room, above it, as a completion list does; the focus stays in the editor,
+    /// which keeps taking what is typed.
+    pub fn Popover(own on_dismiss: fn(mut S), width: f64? = None, top: f64? = None, placement: Placement = Top, anchor: i64? = None, at_caret: bool = false, blur: f64 = 0, gap: f64 = 0, padding: f64 = 8, key_context: str = "", own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = Style { width: width, top: top, blur: blur, gap: gap, radius: -2, background: Popover, placement: placement, anchored_to: anchor, at_caret: at_caret }
         st.padding_top = padding
         st.padding_bottom = padding
         st.padding_left = padding
@@ -2103,6 +2136,11 @@ struct Node {
     buffer: shared mut editor.Buffer? = None
     edited: i64 = -1
     highlighter: Box<any editor.Highlighter>? = None
+    /// An editor's marks on its text and in its gutter, and its `on_gutter_click`.
+    marks: List<TextMark> = []
+    gutter_marks: List<GutterMark> = []
+    gutter_click: i64 = -1
+    hovered: i64 = -1
     /// A terminal element's terminal, and its `on_resize`.
     terminal: shared mut term.Terminal? = None
     resized: i64 = -1
@@ -2228,6 +2266,16 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     }
     n.buffer = take(mut v.buffer)
     n.highlighter = take(mut v.highlighter)
+    n.marks = swap_out(mut v.marks, [])
+    n.gutter_marks = swap_out(mut v.gutter_marks, [])
+    if v.gutter_clicked != None {
+        cx.table.values.push(take(mut v.gutter_clicked)!)
+        n.gutter_click = cx.table.values.len - 1
+    }
+    if v.hovered != None {
+        cx.table.values.push(take(mut v.hovered)!)
+        n.hovered = cx.table.values.len - 1
+    }
     n.terminal = take(mut v.terminal)
     if v.resized != None {
         cx.table.sizes.push(take(mut v.resized)!)
@@ -3319,6 +3367,9 @@ struct Runtime {
     pointer_x: f64 = -1
     pointer_y: f64 = -1
     hover: String = ""
+    /// The editor with `on_hover` the pointer is over, and the offset it was last given.
+    hovered_editor: String = ""
+    hovered_at: i64 = -1
     pressed: String = ""
     focus: String = ""
     /// The element with `.on_drop` that something being dragged is over.
@@ -4485,7 +4536,8 @@ struct Runtime {
             const f = self.boxes.tree.frame(r.1)
             // How far the scroll views inside can scroll, as in the window.
             measure_scrolls(mut self, layer.copy())
-            const at = place_layer(self, layer, trail, f.width, f.height)
+            const caret = if layer.style.at_caret { layer_caret(mut self, trail) } else { None }
+            const at = place_layer(self, layer, trail, f.width, f.height, caret)
             place_at(self.boxes, mut self.tree, trail, 0, at.0, at.1, self.scroll)
         }
         for j, id in extra_ids {
@@ -4845,6 +4897,7 @@ struct Runtime {
                 }
             }
         }
+        editor_hover(mut self, x, y)
         hover_menus(mut self)
         hover_tooltip(mut self)
     }
@@ -5098,6 +5151,13 @@ struct Runtime {
                 continue
             }
             const f = find(self.tree, self.focus) ?? return
+            if f.kind == Editor || f.kind == TextField || f.kind == TextArea {
+                if const chord = typed_chord(mut self, c) {
+                    self.key(chord)
+                    self.rebuild()
+                    continue
+                }
+            }
             var piece: String = ""
             piece.push_char(c)
             if f.kind == Editor {
