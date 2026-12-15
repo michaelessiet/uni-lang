@@ -54,6 +54,13 @@ pub fn target_os(opts: &BuildOptions) -> &'static str {
     opts.cc.as_ref().map(|c| c.os).unwrap_or_else(host_os)
 }
 
+/// The Apple platform a build's Metal library is compiled for: macOS, iOS or its simulator;
+/// `None` for other systems.
+pub fn metal_platform(opts: &BuildOptions) -> Option<crate::metallib::Platform> {
+    let abi = opts.cc.as_ref().and_then(|c| c.target.as_deref()).and_then(|t| parse_target(t).ok()).map(|t| t.abi).unwrap_or_default();
+    crate::metallib::Platform::of(target_os(opts), &abi)
+}
+
 /// Reads `--sanitize=LIST`: names separated by commas, `asan`, `ubsan`, `tsan` and `lsan`
 /// accepted too. The result is in the order of `SANITIZERS`, without repeats.
 pub fn parse_sanitize(text: &str) -> Result<Vec<String>, String> {

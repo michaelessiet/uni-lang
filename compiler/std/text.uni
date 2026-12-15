@@ -26,6 +26,7 @@
 //! from the top left of the paragraph, y down.
 
 @experimental import font
+import hash
 @experimental import unicode
 import math
 
@@ -1434,8 +1435,9 @@ pub struct Typesetter {
     /// that has it is near. Each is asked for once.
     pub find: FindFace? = None
     asked: Set<String> = Set<String>.new()
-    current: Map<String, shared Layout> = Map<String, shared Layout>.new()
-    previous: Map<String, shared Layout> = Map<String, shared Layout>.new()
+    /// The layouts by a hash of what they were laid out from, each with those that hash alike.
+    current: Map<i64, List<shared LayoutEntry>> = Map<i64, List<shared LayoutEntry>>.new()
+    previous: Map<i64, List<shared LayoutEntry>> = Map<i64, List<shared LayoutEntry>>.new()
 
     /// `text` in one style, laid out.
     pub fn layout(mut self, text: str, style: Style = Style {}, options: Options = Options {}): shared Layout {
@@ -1445,15 +1447,36 @@ pub struct Typesetter {
 
     /// `text` in the styles of `spans`, laid out.
     pub fn layout_rich(mut self, text: str, spans: [Span], options: Options = Options {}): shared Layout {
-        const key = layout_key(text, spans, options)
-        if const l = self.current.get(key) {
-            self.hits += 1
-            return l
+        // By a hash of what is laid out, made without making text: a layout found under it is
+        // the one asked for when what it was laid out from is the same.
+        const key = layout_hash(text, spans, options)
+        if const bucket = self.current.get(key) {
+            for e in bucket {
+                if e.is(text, spans, options) {
+                    self.hits += 1
+                    return e.layout
+                }
+            }
         }
-        if const l = self.previous.remove(key) {
-            self.hits += 1
-            self.current[key] = l
-            return l
+        if const before = self.previous.remove(key) {
+            var found = false
+            var rest: List<shared LayoutEntry> = []
+            for e in before {
+                if !found && e.is(text, spans, options) {
+                    found = true
+                    self.current.get_or_insert(key, []).push(e)
+                } else {
+                    rest.push(e)
+                }
+            }
+            if rest.len > 0 {
+                self.previous[key] = rest
+            }
+            if found {
+                self.hits += 1
+                const held = self.current[key]
+                return held[held.len - 1].layout
+            }
         }
         self.misses += 1
         if self.find != None {
@@ -1469,7 +1492,7 @@ pub struct Typesetter {
             }
         }
         const l = shared layout(self.fonts, mut self.shapes, text, spans, options)
-        self.current[key] = l
+        self.current.get_or_insert(key, []).push(shared LayoutEntry { layout: l, text: text.copy(), spans: spans.iter().map((sp) => sp.copy()).to_list(), options: options.copy() })
         return l
     }
 
@@ -1482,7 +1505,14 @@ pub struct Typesetter {
 
     /// How many layouts it holds.
     pub fn len(self): i64 {
-        return self.current.len + self.previous.len
+        var n = 0
+        for _, b in self.current {
+            n += b.len
+        }
+        for _, b in self.previous {
+            n += b.len
+        }
+        return n
     }
 
     /// Asks `find` for a face for character `c` in a weight and slant, unless a face that has
@@ -1530,31 +1560,74 @@ pub struct Typesetter {
     }
 }
 
-fn take_layouts(mut m: Map<String, shared Layout>): Map<String, shared Layout> {
-    var out = Map<String, shared Layout>.new()
+/// A layout in the cache, with what it was laid out from.
+struct LayoutEntry {
+    layout: shared Layout
+    text: String
+    spans: List<Span>
+    options: Options
+
+    /// Whether it was laid out from these.
+    fn is(self, text: str, spans: [Span], options: Options): bool {
+        if self.text != text || self.spans.len != spans.len || self.options != options {
+            return false
+        }
+        for i in 0..spans.len {
+            if self.spans[i] != spans[i] {
+                return false
+            }
+        }
+        return true
+    }
+}
+
+fn take_layouts(mut m: Map<i64, List<shared LayoutEntry>>): Map<i64, List<shared LayoutEntry>> {
+    var out = Map<i64, List<shared LayoutEntry>>.new()
     for k, v in m {
-        out[k] = v
+        out[k] = v.copy()
     }
     m.clear()
     return out
 }
 
-fn layout_key(text: str, spans: [Span], options: Options): String {
-    var key = String.new()
-    const width = if const w = options.width { "{w}" } else { "-" }
-    key.push("{width}|{options.align}|{options.direction}|{options.max_lines}|{options.ellipsis}|{options.wrap}|{options.line_height}|{options.scale}|")
-    for s in spans {
-        const st = s.style
-        // Every part of the style, colour too: a layout keeps the styles it was given.
-        key.push("{s.start},{s.end},{st.size},{st.weight},{st.italic},{st.color},{st.underline},{st.strikethrough},{st.language}")
-        for f in st.features {
-            key.push(",{f.tag}={f.value}[{f.start}:{f.end}]")
-        }
-        key.push(";")
+/// A hash of a paragraph to lay out, from its numbers and its text: equal ones hash alike, and
+/// one that hashes like another is told from it by comparing them (`LayoutEntry.is`).
+fn layout_hash(text: str, spans: [Span], options: Options): i64 {
+    var h = mix(0x7F4A7C159E3779B9, if const w = options.width { quantized(w) } else { -1 })
+    h = mix(h, options.max_lines)
+    h = mix(h, if options.wrap { 1 } else { 0 })
+    h = mix(h, quantized(options.line_height))
+    h = mix(h, quantized(options.scale))
+    for sp in spans {
+        const st = sp.style
+        h = mix(h, sp.start)
+        h = mix(h, sp.end)
+        h = mix(h, quantized(st.size))
+        h = mix(h, st.weight)
+        h = mix(h, if st.italic { 1 } else { 0 })
+        h = mix(h, st.color as i64)
     }
-    key.push("|")
-    key.push(text)
-    return key
+    return with_text(h, text)
+}
+
+/// Mixes a number into a hash (a multiply by SplitMix64's 0x9E3779B97F4A7C15, and a shift).
+fn mix(h: i64, v: i64): i64 {
+    const x = (h ^ v) *% -7046029254386353131
+    return x ^ (x >> 29)
+}
+
+/// The hash of `text` seeded with `h`, as a positive number.
+fn with_text(h: i64, text: str): i64 {
+    return (hash.xxh64_text(text, (h & 0x7FFFFFFFFFFFFFFF) as u64) & 0x7FFFFFFFFFFFFFFF) as i64
+}
+
+/// A length as a whole number of 1/4096ths, for a hash: near lengths may hash alike, and are
+/// told apart by comparing them.
+fn quantized(x: f64): i64 {
+    if x > -1000000000000.0 && x < 1000000000000.0 {
+        return math.round(x * 4096) as i64
+    }
+    return 0
 }
 
 // ---- Small helpers

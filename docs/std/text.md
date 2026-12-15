@@ -151,7 +151,9 @@ their styles, colour too) and options. `setter.layout(text, style, options)` and
 `setter.layout_rich(text, spans, options)` give a `shared Layout`, found or made;
 `setter.end_frame()` keeps what the frame did not use one frame more and then forgets it, as
 GPUI's text system does, so steady frames lay out and shape nothing and the caches hold only
-what is on screen. `hits`, `misses` and `len()` say how it does.
+what is on screen. `hits`, `misses` and `len()` say how it does. A layout is looked up by a hash
+of the numbers of its options and spans and of its text, made without making any text, and told
+from another that hashes alike by comparing what each was laid out from, so the two are kept.
 
 A typesetter's `find` (a `text.FindFace`, `fn(u32, i64, bool): font.Font?`) finds faces its
 fonts lack as text needs them: before a layout it does not have, each character no face has,

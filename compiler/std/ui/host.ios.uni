@@ -3,15 +3,22 @@
 //
 // UIKit runs the main thread's loop (`UIApplicationMain`, which does not return: an iOS app
 // ends when the system ends it, so `ui.run` does not return either). The window's loop turns
-// when UIKit gives the view a touch or a key, when the async loop has something for it (its
-// wake descriptor, watched on the run loop), at the screen's refresh while something moves
-// (`CADisplayLink`), and when a timer it asked for is due. UIKit makes the application and its
+// when the async loop has something for it (its wake descriptor, watched on the run loop), when
+// a timer it asked for is due, and at the screen's refresh (`CADisplayLink`). Frames are drawn
+// only at the refresh, moved on to the time the frame will be shown (`targetTimestamp`): a touch,
+// a key, a new size or new traits build what changed and ask for a frame, which runs the link;
+// it runs while something moves, at up to 120 a second on a ProMotion screen, and is paused at
+// rest, when nothing is drawn. UIKit makes the application and its
 // scene itself, by name, so they cannot be handed the host: no delegate is given, and the host
 // hears of the scene, of the app going into the background and back, and of the keyboard
 // through notifications, to an observer of its own that holds it (`UniIOSObserver`).
 
 /// Whether `ui.run` opens a window on this system.
 const HAS_WINDOW = true
+/// Whether the window builds the first frame itself, once it knows its size, safe area and
+/// traits, rather than `ui.run` before it opens: UIKit makes the window when it connects the
+/// scene, as big as the screen.
+const WINDOW_BUILDS_FIRST = true
 
 struct Host {
     rt: Runtime
@@ -23,9 +30,11 @@ struct Host {
     window: *void = null
     link: apple.CADisplayLink? = None
     observer: apple.NSObject? = None
-    /// When the loop last turned, for the time animations move by, and whether it is turning.
-    clock: i64 = 0
+    /// The time the runtime's clock has reached, in milliseconds of `apple.media_time`: at a
+    /// refresh, when its frame will be shown. And whether the loop is turning.
+    clock: f64 = 0
     stepping: bool = false
+    /// A frame is due at the next refresh.
     frame_due: bool = true
     /// In the foreground, where it can be seen; in the background nothing is drawn or ticks.
     visible: bool = true
@@ -33,23 +42,78 @@ struct Host {
     drawn: i64 = 0
     /// The keyboard is up for a text field.
     typing: bool = false
+    /// `UNI_UI_FPS=1`: the frames presented in the second so far, when it began, when the
+    /// last was presented, and the gaps between them, printed once a second.
+    fps_on: bool = false
+    fps_since: f64 = 0
+    fps_last: f64 = 0
+    fps_gaps: List<f64> = []
+    /// The window is open and its first frame built: until then what the view reports is
+    /// only read, not built.
+    opened: bool = false
 }
 
-/// Asks for a frame.
+/// Now, in milliseconds of `apple.media_time`, the display link's clock.
+fn media_ms(): f64 {
+    return apple.media_time() * 1000
+}
+
+/// Asks for a frame, drawn at the screen's next refresh: the display link runs.
 fn want_frame(h: shared mut Host) {
     h.frame_due = true
+    run_link(h, true)
 }
 
-/// Builds what changed and lays it out again, and asks for a frame.
+/// Runs the display link, or pauses it. From rest, the time it rested passes on the runtime's
+/// clock first, so that what starts moving now moves from now.
+fn run_link(h: shared mut Host, on: bool) {
+    const link = h.link ?? return
+    const run = on && h.visible
+    unsafe {
+        if link.isPaused() != run {
+            return
+        }
+        if run {
+            const now = media_ms()
+            if now > h.clock {
+                h.rt.now += now - h.clock
+                h.clock = now
+            }
+        }
+        link.setPaused(!run)
+    }
+}
+
+/// Builds what changed and lays it out again, and asks for a frame; nothing before the window
+/// is open, which builds its first frame once (`open_window`).
 fn rebuild(h: shared mut Host) {
+    if !h.opened {
+        return
+    }
     h.rt.rebuild()
     want_frame(h)
+    // A build can start tasks (an `Effect`'s) whose timers the async loop learns of only as it
+    // turns: outside a turn, the loop turns again at once, so that it does.
+    if !h.stepping {
+        turn_after(h, 0)
+    }
 }
 
-/// Input changed the runtime: what it shows is built again, and the loop turns now.
+/// A turn of the window's loop in `wait` milliseconds, replacing the one asked for before.
+fn turn_after(h: shared mut Host, wait: f64) {
+    const o = h.observer ?? return
+    unsafe {
+        apple.NSObject.cancelPreviousPerformRequestsWithTarget(o.copy())
+        const modes = apple.NSMutableArray.arrayWithCapacity(1)
+        modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
+        o.performSelector_withObject_afterDelay_inModes(apple.selector("uniTurn:"), None, math.max(wait, 1.0) / 1000, modes.as_NSArray())
+    }
+}
+
+/// Input changed the runtime: what it shows is built again now, so that the next touch or key
+/// meets it, and drawn at the next refresh.
 fn changed(h: shared mut Host) {
     rebuild(h)
-    turn(h)
 }
 
 // ---- The view: touches, its size and safe area, and the keyboard's text (`UIKeyInput`).
@@ -94,10 +158,10 @@ objc class UniTouchView: apple.UIView, UIKeyInput {
         changed(self.host)
     }
 
-    /// The view was laid out: its size, its scale and the layer's drawable follow.
+    /// The view was laid out: its size, its scale and the layer's drawable follow, drawn at the
+    /// next refresh.
     fn layoutSubviews(self) {
         sync_size(self.host)
-        draw_window(self.host)
     }
 
     /// The safe area changed (rotation, the status bar, the home indicator).
@@ -107,9 +171,7 @@ objc class UniTouchView: apple.UIView, UIKeyInput {
 
     /// Dark mode or contrast changed.
     fn traitCollectionDidChange(self, previous: *void) {
-        if read_system(self.host) {
-            turn(self.host)
-        }
+        _ = read_system(self.host)
     }
 
     fn canBecomeFirstResponder(self): bool {
@@ -188,11 +250,23 @@ objc class UniIOSObserver: apple.NSObject {
         changed(self.host)
     }
 
-    /// The screen is about to refresh, or a timer the loop asked for is due, or the async
-    /// loop woke: the window's loop turns.
+    /// A timer the loop asked for is due, or the async loop woke: the window's loop turns,
+    /// without drawing.
     @selector("uniTurn:")
     fn tick(self, sender: *void) {
-        turn(self.host)
+        turn(self.host, media_ms(), false)
+    }
+
+    /// The screen is about to refresh: the loop turns, moved on to when the frame will be
+    /// shown, and draws if a frame is due.
+    @selector("uniFrame:")
+    fn frame(self, sender: *void) {
+        const link = self.host.link ?? return
+        var to = 0.0
+        unsafe {
+            to = link.targetTimestamp() * 1000
+        }
+        turn(self.host, to, true)
     }
 }
 
@@ -242,20 +316,29 @@ fn open_window(h: shared mut Host, scene: *void) {
         } else {
             eprint("ui: cannot draw with Metal in the window")
         }
+        // What the first frame is built for, read before it is built.
         _ = read_system(h)
         sync_size(h)
         sync_safe_area(h)
         __objc<void>(c"send:makeKeyAndVisible", window)
-        // Frames while something moves come at the screen's refresh.
+        // Frames come at the screen's refresh, as fast as it goes while something moves: 120 a
+        // second on a ProMotion screen, which may go down to 80 to save power.
         if const o = h.observer {
-            const link = apple.CADisplayLink.displayLinkWithTarget_selector(o.copy(), apple.selector("uniTurn:"))
+            const link = apple.CADisplayLink.displayLinkWithTarget_selector(o.copy(), apple.selector("uniFrame:"))
             link.setPaused(true)
-            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE))
+            link.setPreferredFrameRateRange(apple.CAFrameRateRange { minimum: 80, maximum: 120, preferred: 120 })
+            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.common_modes())
             h.link = link
         }
+        // The first frame: built once and presented at once, the only frame drawn outside the
+        // display link, so that the app's first sight of it is its content.
         h.rt.sized = true
-        rebuild(h)
-        turn(h)
+        h.opened = true
+        h.rt.rebuild()
+        h.clock = media_ms()
+        draw_window(h)
+        turn(h, media_ms(), false)
+        turn_after(h, 0)
     }
 }
 
@@ -268,9 +351,12 @@ fn set_visible(h: shared mut Host, on: bool) {
         rebuild(h)
     }
     if on {
-        h.clock = time.now_ms()
+        h.clock = media_ms()
+        want_frame(h)
+    } else {
+        run_link(h, false)
     }
-    turn(h)
+    turn(h, media_ms(), false)
 }
 
 /// The view's size and scale, given to the runtime when they changed, and the layer's.
@@ -302,15 +388,21 @@ fn sync_size(h: shared mut Host) {
     rebuild(h)
 }
 
-/// The safe area (the notch or Dynamic Island, the home indicator) as the layout's input.
+/// The safe area (the notch or Dynamic Island, the home indicator) as the layout's input, when
+/// it changed.
 fn sync_safe_area(h: shared mut Host) {
     const v = h.view ?? return
+    var insets = h.rt.safe_area
     unsafe {
         const s = v.safeAreaInsets()
-        set_safe_area(mut h.rt, Insets { top: s.top, left: s.left, bottom: s.bottom, right: s.right })
+        insets = Insets { top: s.top, left: s.left, bottom: s.bottom, right: s.right }
     }
+    const was = h.rt.safe_area
+    if insets.top == was.top && insets.left == was.left && insets.bottom == was.bottom && insets.right == was.right {
+        return
+    }
+    set_safe_area(mut h.rt, insets)
     rebuild(h)
-    turn(h)
 }
 
 /// Dark mode, contrast and the accent colour, from the view's traits; whether they changed.
@@ -368,14 +460,22 @@ fn draw_window(h: shared mut Host) {
     }
     const scene = h.rt.paint()
     const device = h.device
+    var since = if h.rt.trace { clock_us() } else { 0 }
     if const e = device.upload(mut h.rt.glyphs.alpha).err() {
         eprint("ui: {e.message}")
     }
     if const e = device.upload(mut h.rt.glyphs.color).err() {
         eprint("ui: {e.message}")
     }
+    if h.rt.trace {
+        since = trace_step("upload", since)
+    }
     var frame = gpu.Frame.new(w, ht)
     draw(scene, mut frame, scale: scale)
+    if h.rt.trace {
+        frame.finish()
+        _ = trace_step("draw", since, " size={w}x{ht}")
+    }
     if const s = h.surface {
         match device.present(mut frame, s) {
             Ok(stats) => h.rt.rendered = stats,
@@ -388,6 +488,40 @@ fn draw_window(h: shared mut Host) {
         print("FIRST_FRAME")
         io.flush()
     }
+    if h.rt.trace && h.drawn == 1 {
+        _ = trace_step("first_frame", clock_us())
+    }
+    if h.fps_on {
+        count_frame(h)
+    }
+}
+
+/// A frame presented, counted for `UNI_UI_FPS=1`: once a second, a line with how many there
+/// were, the rate, and the 99th percentile of the gaps between them, for benchmarks.
+fn count_frame(h: shared mut Host) {
+    const now = media_ms()
+    if h.fps_since == 0 {
+        h.fps_since = now
+        h.fps_last = now
+        return
+    }
+    h.fps_gaps.push(now - h.fps_last)
+    h.fps_last = now
+    const span = now - h.fps_since
+    if span < 1000 {
+        return
+    }
+    var gaps = h.fps_gaps.copy()
+    gaps.sort()
+    var at = (gaps.len as f64 * 0.99) as i64
+    if at > gaps.len - 1 {
+        at = gaps.len - 1
+    }
+    const p99 = gaps[at]
+    print("BENCH fps={gaps.len as f64 * 1000 / span:.1} frames={gaps.len} ms={span:.1} p99_ms={p99:.2}")
+    io.flush()
+    h.fps_since = now
+    h.fps_gaps.clear()
 }
 
 /// The keyboard comes up while a text field has the focus, and goes when none has.
@@ -419,10 +553,12 @@ fn editing(rt: Runtime): bool {
     return (f.kind == TextField || f.kind == TextArea) && f.change >= 0 && !f.style.disabled
 }
 
-/// One turn of the window's loop: the async loop's, the runtime's time, and a frame if one is
-/// due; then the display link runs while something moves, and a timer is set for the next
-/// thing due.
-fn turn(h: shared mut Host) {
+/// One turn of the window's loop, its time moved on to `to` (milliseconds of `media_time`):
+/// the async loop's work, then the runtime's time, and at a refresh (`frame`) the frame if one
+/// is due. Between refreshes, while something moves, time waits for the next one, which moves it
+/// on. Then the display link runs while something moves or a frame is due and is paused at rest,
+/// and a timer is set for the next thing due.
+fn turn(h: shared mut Host, to: f64, frame: bool) {
     if h.stepping {
         return
     }
@@ -436,36 +572,32 @@ fn turn(h: shared mut Host) {
         rebuild(h)
         built = true
     }
-    const now = time.now_ms()
-    const dt = (now - h.clock) as f64
-    h.clock = now
-    if animating(h.rt) && h.visible {
-        h.rt.advance(math.min(dt, 100.0))
-        want_frame(h)
-    } else {
-        h.rt.now += dt
-        const shown = h.rt.tip.shown
-        const keys = h.rt.pending_keys.len
-        tick_tooltip(mut h.rt)
-        tick_touch(mut h.rt)
-        tick_sequence(mut h.rt)
-        if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
-            rebuild(h)
-            built = true
+    const was_moving = animating(h.rt) && h.visible
+    if frame || !was_moving {
+        const dt = math.max(to - h.clock, 0.0)
+        h.clock = math.max(h.clock, to)
+        if was_moving {
+            h.rt.advance(math.min(dt, 100.0))
+            h.frame_due = true
+        } else {
+            h.rt.now += dt
+            const shown = h.rt.tip.shown
+            const keys = h.rt.pending_keys.len
+            tick_tooltip(mut h.rt)
+            tick_touch(mut h.rt)
+            tick_sequence(mut h.rt)
+            if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
+                rebuild(h)
+                built = true
+            }
         }
     }
-    if h.frame_due {
+    if frame && h.frame_due {
         draw_window(h)
     }
     sync_keyboard(h)
     const moving = animating(h.rt) && h.visible
-    if const link = h.link {
-        unsafe {
-            if link.isPaused() == moving {
-                link.setPaused(!moving)
-            }
-        }
-    }
+    run_link(h, moving || h.frame_due)
     var wait = next as f64
     if built {
         wait = 0
@@ -478,14 +610,11 @@ fn turn(h: shared mut Host) {
     }
     h.stepping = false
     // A timer for what is due next, replacing the one asked for before.
-    if const o = h.observer {
+    if wait >= 0 && !moving {
+        turn_after(h, wait)
+    } else if const o = h.observer {
         unsafe {
             apple.NSObject.cancelPreviousPerformRequestsWithTarget(o.copy())
-            if wait >= 0 && !moving {
-                const modes = apple.NSMutableArray.arrayWithCapacity(1)
-                modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
-                o.performSelector_withObject_afterDelay_inModes(apple.selector("uniTurn:"), None, math.max(wait, 1.0) / 1000, modes.as_NSArray())
-            }
         }
     }
 }
@@ -587,8 +716,10 @@ fn put_form(item: apple.NSMutableDictionary, value: apple.NSObject, kind: str) {
 @blocking
 fn run_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
+    device.prepare_window()
     rt.clipboard = Box.new(Pasteboard {})
     const h = shared mut Host { rt: rt, device: shared device }
+    h.fps_on = (os.env("UNI_UI_FPS") ?? "") == "1"
     unsafe {
         const observer = UniIOSObserver.new(host: h).as_NSObject()
         h.observer = observer.copy()
@@ -602,7 +733,7 @@ fn run_window(own rt: Runtime): Result<void> {
             }
         }
         _ = apple.watch_fd(__objc<i64>(c"loop:fd"), wake)
-        h.clock = time.now_ms()
+        h.clock = media_ms()
         _ = __objc<i32>(c"rt:UIApplicationMain@UIKit", 0 as i32, null, null, null)
     }
     return

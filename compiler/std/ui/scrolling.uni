@@ -7,38 +7,141 @@ struct ListState {
     heights: Map<i64, f64> = Map<i64, f64>.new()
     /// The row its scroll position is kept relative to, by key, and how far below that row's
     /// top the list's top is: rows added, removed or measured above it move nothing on screen.
+    /// `anchor_index` is where that row was, where it is looked for first.
     anchor: i64? = None
     anchor_offset: f64 = 0
+    anchor_index: i64 = -1
     /// Whether it is scrolled to its end, which a list anchored at its bottom keeps.
     at_end: bool = true
-    /// How tall it was at the last frame, and the rows it built, by key, with the heights it
-    /// gave them.
+    /// How tall it was at the last frame, and the rows it built: each one's index, key and
+    /// the height it gave it.
     viewport: f64 = 0
-    built: List<(i64, f64)> = []
+    built: List<(i64, i64, f64)> = []
+    /// A list of rows of their own heights: every row's height, measured or estimated, summed
+    /// for the tops of rows (`sums`), with the estimate and, for rows with keys, the keys they
+    /// were summed for.
+    sums: RowSums = RowSums {}
+    estimate: f64 = 0
+    keys: List<i64> = []
+}
+
+/// The heights of a list's rows, summed a prefix at a time (a Fenwick tree): a row's top, and
+/// the row at a height, in O(log n) steps, and a row's height changed in as many, so that a
+/// list of a million rows of their own heights scrolls with no work for each of its rows.
+struct RowSums {
+    /// 1-based: entry `i` sums the heights of the `i & -i` rows ending at row `i - 1`.
+    tree: List<f64> = []
+    heights: List<f64> = []
+
+    /// The sums of `heights`, made in O(n).
+    fn reset(mut self, own heights: List<f64>) {
+        const n = heights.len
+        var tree = List<f64>.filled(0, n + 1)
+        for i in 1..n + 1 {
+            tree[i] += heights[i - 1]
+            const up = i + (i & -i)
+            if up <= n {
+                tree[up] += tree[i]
+            }
+        }
+        self.tree = tree
+        self.heights = heights
+    }
+
+    fn len(self): i64 {
+        return self.heights.len
+    }
+
+    /// Row `i` is `h` tall.
+    fn set(mut self, i: i64, h: f64) {
+        if i < 0 || i >= self.heights.len {
+            return
+        }
+        const d = h - self.heights[i]
+        if d == 0 {
+            return
+        }
+        self.heights[i] = h
+        var j = i + 1
+        while j < self.tree.len {
+            self.tree[j] += d
+            j += j & -j
+        }
+    }
+
+    /// The top of row `i`: the heights of the rows before it.
+    fn top(self, i: i64): f64 {
+        var j = least(i, self.heights.len)
+        var sum = 0.0
+        while j > 0 {
+            sum += self.tree[j]
+            j -= j & -j
+        }
+        return sum
+    }
+
+    /// The row whose span holds `y` (the last whose top is at most `y`), from 0 to the last.
+    fn row_at(self, y: f64): i64 {
+        const n = self.heights.len
+        var step = 1
+        while step * 2 <= n {
+            step *= 2
+        }
+        var pos = 0
+        var left = y
+        while step > 0 {
+            if pos + step <= n && self.tree[pos + step] <= left {
+                pos += step
+                left -= self.tree[pos]
+            }
+            step /= 2
+        }
+        return most(0, least(pos, n - 1))
+    }
 }
 
 /// The rows of a list it shows: each row's key and height, the scroll offset kept to the
-/// anchor row, the rows in view, and the list's height.
+/// anchor row, the rows in view, and the list's height. Only the rows in view are visited:
+/// rows of one height are placed by multiplying, rows of their own heights by their sums
+/// (`RowSums`), and a row's key is asked for when it is built, or when the anchor row is not
+/// where it was. A list of rows of their own heights with keys reads every key, to keep each
+/// row's measured height with it.
 fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) {
     const path = n.path.copy()
     const count = rows.count
     const variable = n.style.estimated > 0
     const rh = n.style.row_height
-    var ls = if const s = rt.lists.get(path) { s.copy() } else { ListState {} }
-    var keys: List<i64> = []
-    var tops: List<f64> = []
-    var total = 0.0
-    for i in 0..count {
-        var k = i
-        if const key_of = rows.key {
-            unsafe {
-                k = key_of(cx.at.*, i)
+    const keyed = rows.key != None
+    var ls = rt.lists.remove(path) ?? ListState {}
+    if variable {
+        var fresh = ls.sums.len() != count || ls.estimate != n.style.estimated
+        if keyed {
+            if ls.keys.len != count {
+                fresh = true
+                ls.keys = List<i64>.filled(0, count)
+            }
+            for i in 0..count {
+                const k = row_key(rows, cx, i)
+                if ls.keys[i] != k {
+                    ls.keys[i] = k
+                    fresh = true
+                }
             }
         }
-        keys.push(k)
-        tops.push(total)
-        total += if variable { ls.heights.get(k) ?? n.style.estimated } else { rh }
+        if fresh {
+            var heights = List<f64>.with_capacity(count)
+            for i in 0..count {
+                const k = if keyed { ls.keys[i] } else { i }
+                heights.push(ls.heights.get(k) ?? n.style.estimated)
+            }
+            ls.sums.reset(heights)
+            ls.estimate = n.style.estimated
+        }
+    } else if ls.sums.len() > 0 || ls.keys.len > 0 {
+        ls.sums = RowSums {}
+        ls.keys = []
     }
+    const total = row_top(ls, variable, rh, count)
     var viewport = total
     if const h = n.style.height {
         viewport = h
@@ -56,10 +159,8 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     // Where it was scrolled, kept to its anchor row wherever that row is now.
     var offset = rt.scroll.get(path) ?? 0.0
     if const a = ls.anchor {
-        for i, k in keys {
-            if k == a {
-                offset = tops[i] + ls.anchor_offset
-            }
+        if const i = anchor_row(ls, a, rows, cx) {
+            offset = row_top(ls, variable, rh, i) + ls.anchor_offset
         }
     }
     if n.style.anchor == Bottom && ls.at_end {
@@ -67,10 +168,10 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     }
     const want = n.style.first_row
     if want >= 0 && want < count {
-        const top = tops[want]
-        const bottom = top + (if variable { ls.heights.get(keys[want]) ?? n.style.estimated } else { rh })
-        if top < offset {
-            offset = top
+        const t = row_top(ls, variable, rh, want)
+        const bottom = t + row_height(ls, variable, rh, want)
+        if t < offset {
+            offset = t
         }
         if bottom > offset + viewport {
             offset = bottom - viewport
@@ -79,41 +180,97 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     offset = math.max(0.0, math.min(offset, most))
     rt.scroll[path.copy()] = offset
     rt.scroll_max[path.copy()] = most
-    // The rows in view.
+    // The rows in view: the one at the offset, to the first whose top is at the bottom.
     var first = 0
-    while first + 1 < count && tops[first + 1] <= offset {
-        first += 1
-    }
-    var last = first
-    while last < count && tops[last] < offset + viewport {
-        last += 1
-    }
-    if count > 0 && last == first {
-        last = first + 1
+    var last = 0
+    if count > 0 {
+        const bottom = offset + viewport
+        if variable {
+            first = ls.sums.row_at(offset)
+            last = ls.sums.row_at(bottom)
+            if row_top(ls, variable, rh, last) < bottom {
+                last += 1
+            }
+        } else if rh > 0 {
+            first = least(math.floor(offset / rh) as i64, count - 1)
+            last = least(math.ceil(bottom / rh) as i64, count)
+        } else {
+            first = count - 1
+            last = count
+        }
+        if last < first + 1 {
+            last = first + 1
+        }
     }
     // The anchor is the row at the top.
-    ls.anchor = if count > 0 { Some(keys[first]) } else { None }
-    ls.anchor_offset = if count > 0 { offset - tops[first] } else { 0.0 }
+    const first_top = if count > 0 { row_top(ls, variable, rh, first) } else { 0.0 }
+    ls.anchor = if count > 0 { Some(row_key(rows, cx, first)) } else { None }
+    ls.anchor_index = first
+    ls.anchor_offset = if count > 0 { offset - first_top } else { 0.0 }
     ls.at_end = offset >= most - 0.5
     ls.built.clear()
     if n.style.grow == 0 || n.style.height != None {
         n.style.height = viewport
     }
     n.style.first_row = first
-    n.style.offset = if count > 0 { offset - tops[first] } else { 0.0 }
+    n.style.offset = if count > 0 { offset - first_top } else { 0.0 }
     for i in first..last {
         unsafe {
+            const k = row_key(rows, cx, i)
             const row = (rows.build)(cx.at.*, i)
-            const seg = if rows.key != None || variable { "#{keys[i]}" } else { "#{i}" }
+            const seg = if keyed || variable { "#{k}" } else { "#{i}" }
             var r = lower(row, cx, mut rt, "{path}/{seg}")
             if !variable {
                 r.style.height = rh
             }
-            ls.built.push((keys[i], if variable { ls.heights.get(keys[i]) ?? n.style.estimated } else { rh }))
+            ls.built.push((i, k, row_height(ls, variable, rh, i)))
             n.children.push(r)
         }
     }
     rt.lists[path.copy()] = ls
+}
+
+fn least(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+/// The key of row `i`: the list's own, or its index when its rows have none.
+fn row_key<S>(rows: Rows<S>, cx: Lower<S>, i: i64): i64 {
+    if const key_of = rows.key {
+        unsafe {
+            return key_of(cx.at.*, i)
+        }
+    }
+    return i
+}
+
+/// The top of row `i` of a list, from the sums of its rows' heights or, rows of one height,
+/// by multiplying.
+fn row_top(ls: ListState, variable: bool, rh: f64, i: i64): f64 {
+    return if variable { ls.sums.top(i) } else { (i as f64) * rh }
+}
+
+fn row_height(ls: ListState, variable: bool, rh: f64, i: i64): f64 {
+    return if variable { ls.sums.heights[i] } else { rh }
+}
+
+/// Where the row of key `a` is: where it was, if it still is, or else looked for among the
+/// keys; `None` when no row has it.
+fn anchor_row<S>(ls: ListState, a: i64, rows: Rows<S>, cx: Lower<S>): i64? {
+    const count = rows.count
+    if rows.key == None {
+        return if a >= 0 && a < count { Some(a) } else { None }
+    }
+    const at = ls.anchor_index
+    if at >= 0 && at < count && row_key(rows, cx, at) == a {
+        return at
+    }
+    for i in 0..count {
+        if row_key(rows, cx, i) == a {
+            return i
+        }
+    }
+    return None
 }
 
 /// After layout: each list keeps its height and the heights its rows came out at. A list whose
@@ -124,7 +281,7 @@ fn settle_lists(mut rt: Runtime): bool {
     lists_in(rt.tree, mut lists)
     var again = false
     for n in lists {
-        var ls = (rt.lists.get(n.path) ?? continue).copy()
+        var ls = rt.lists.remove(n.path) ?? continue
         var changed = false
         if n.style.grow > 0 && n.style.height == None && ls.viewport != n.frame.height {
             changed = true
@@ -135,12 +292,13 @@ fn settle_lists(mut rt: Runtime): bool {
                 if i >= ls.built.len {
                     break
                 }
-                const (k, assumed) = ls.built[i]
+                const (row, k, assumed) = ls.built[i]
                 const h = c.frame.height
                 if math.abs(h - assumed) > 0.5 {
                     changed = true
                 }
                 ls.heights[k] = h
+                ls.sums.set(row, h)
             }
         }
         rt.lists[n.path.copy()] = ls
@@ -270,11 +428,11 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
     if const n = find(rt.tree, path) {
         if n.kind == List {
             // The list is built again from the new offset, its anchor the row now at its top.
-            if const ls = rt.lists.get(path) {
-                var s = ls.copy()
-                s.anchor = None
-                s.at_end = to >= most - 0.5
-                rt.lists[path.copy()] = s
+            if const was = rt.lists.remove(path) {
+                var ls = was
+                ls.anchor = None
+                ls.at_end = to >= most - 0.5
+                rt.lists[path.copy()] = ls
             }
             rt.dirty.push(n.owner.copy())
         }
