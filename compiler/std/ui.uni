@@ -478,8 +478,10 @@ struct Style {
     /// How an image fills its box, and whether it is shown in grays.
     fit: Fit = Contain
     grayscale: bool = false
-    /// An editor's: the language its text is highlighted as.
+    /// An editor's: the language its text is highlighted as, and whether it shows markers to
+    /// fold lines with.
     language: Language = Plain
+    folding: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -1008,8 +1010,11 @@ pub struct View<S> {
     /// below it, which Up, Down, Home and End move by, as prose wants; without it, the editor
     /// scrolls sideways, as code wants. `on_change` is called after each edit, with the buffer
     /// changed already. `language` highlights its text as that language's code
-    /// (`ui.Language.Uni`, `Json`), in the theme's `code` colours.
-    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// (`ui.Language.Uni`, `Json`), in the theme's `code` colours. With `folding`, a range of
+    /// lines indented under one folds away under it: by the marker beside that line in the
+    /// gutter, or Cmd-Alt-[ at a caret (Cmd-Alt-] opens it; with Shift, all of them); a caret
+    /// moved into what a fold hides opens it.
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, folding: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
@@ -1017,6 +1022,7 @@ pub struct View<S> {
         st.gutter = line_numbers
         st.wrap = wrap
         st.language = language
+        st.folding = folding
         st.rows = if rows < 1 { 1 } else { rows }
         return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change }
     }

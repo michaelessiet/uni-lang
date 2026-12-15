@@ -430,6 +430,17 @@ struct Code implements ui.Component {
   view are read. A disabled editor is not highlighted. `ui.highlight(language, code)` gives
   the pieces of any text (`ui.Piece`: bytes `start` to `end`, and its `ui.Token`), for a
   program that shows code elsewhere.
+- **Folding.** With `folding: true`, a line that is not blank and the lines after it indented
+  further, up to the last of them that is not blank, fold away under it: a line indented as
+  far as the first, such as a closing brace, ends the range and stays in view. A marker in the
+  gutter beside the first line (shown while the pointer is over the editor, and always for a
+  fold) folds the range and opens it again; a folded line ends in a mark that opens it when
+  clicked. Cmd-Alt-[ folds the innermost range at each caret that is not folded already, the
+  next one out when it is, and Cmd-Alt-] opens it; with Shift, every range. Carets move past
+  what a fold hides, by arrows, words and rows; one put there anyway (a search, a click on
+  the mark, Cmd-End into a fold at the end) opens the folds around it. Folds are kept in the
+  buffer, anchored to the text, so they move with edits around them, and one whose lines an
+  edit took away goes. A fold's lines take no rows, in an editor that wraps too.
 - **The pointer.** A click places the caret, Shift-click extends the selection, dragging
   selects, a double click selects a word, a triple click the line, and Option-click adds a
   caret or takes one away. The wheel scrolls.
@@ -445,6 +456,7 @@ struct Code implements ui.Component {
   | Cmd-/ | The lines commented, or uncommented, with `//` |
   | Cmd-], Cmd-[, Tab, Shift-Tab | The lines indented, outdented (Tab indents the lines when a selection spans them) |
   | Page Up, Page Down | A page up or down |
+  | Cmd-Alt-[, Cmd-Alt-] | The range at each caret folded, opened (with `folding`; with Shift, all of them) |
 
 - **`ui.editor`** is the text without the element, and does not depend on `ui`. A `Rope` is a
   persistent tree of chunks that counts bytes, characters, UTF-16 units and lines, and
@@ -454,6 +466,9 @@ struct Code implements ui.Component {
   `select_next`, `toggle_comment`, `move_lines`, ...). `undo` and `redo` take back a group
   of edits of one kind, with the selections it had; `anchor(offset)` gives an offset that
   follows the edits; `version` counts the changes, so a program can tell when to save.
+  `fold_ranges()` gives the ranges that fold, `fold(line)`, `unfold(line)`, `toggle_fold`,
+  `fold_all` and `unfold_all` make and open folds, and `folds()` and `hidden()` say what they
+  hide.
 
 ## Markdown
 
@@ -1226,8 +1241,7 @@ alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64)
 as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
 or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
 is built again whenever it ran a handler or its parent was built, even when its props did not
-change. The editor does not
-fold or highlight syntax. The terminal cannot select or copy its text, does not report the
+change. The terminal cannot select or copy its text, does not report the
 mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
 show an input method's composition; its replies (`take_reply`) are the owner's to send, and
 elsewhere than in a window on macOS characters the bundled fonts lack (CJK, most symbols) are
