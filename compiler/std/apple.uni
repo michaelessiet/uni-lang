@@ -134,6 +134,18 @@ pub extern objc class NSURL: NSObject {
     fn isFileURL(self): bool
     fn path(self): NSString?
     fn absoluteString(self): NSString?
+    fn URLByDeletingLastPathComponent(self): NSURL?
+}
+
+@framework("Foundation")
+pub extern objc class NSURLRequest: NSObject {
+    fn requestWithURL(url: NSURL): NSURLRequest
+}
+
+@framework("Foundation")
+pub extern objc class NSNotification: NSObject {
+    fn name(self): NSString
+    fn object(self): NSObject?
 }
 
 @framework("Foundation")
@@ -488,6 +500,9 @@ pub extern objc class NSView: NSResponder {
     fn addSubview(self, view: NSView)
     fn addSubview_positioned_relativeTo(self, view: NSView, place: i64, other: NSView?)
     fn superview(self): NSView?
+    fn removeFromSuperview(self)
+    /// Whether what is inside it is cut off at its bounds (macOS 14 and later; before, it is).
+    fn setClipsToBounds(self, flag: bool)
     fn setFrame(self, frame: CGRect)
     fn setFrameOrigin(self, origin: CGPoint)
     fn setAutoresizingMask(self, mask: u64)
@@ -878,11 +893,15 @@ pub const NS_MODAL_RESPONSE_OK: i64 = 1
 /// `NSDragOperationNone` and `NSDragOperationCopy`.
 pub const NS_DRAG_OPERATION_NONE: u64 = 0
 pub const NS_DRAG_OPERATION_COPY: u64 = 1
-/// `NSWindowBelow`, where `addSubview_positioned_relativeTo` puts a view.
+/// `NSWindowBelow` and `NSWindowAbove`, where `addSubview_positioned_relativeTo` puts a view.
 pub const NS_WINDOW_BELOW: i64 = -1
+pub const NS_WINDOW_ABOVE: i64 = 1
 /// `NSAutoresizingMaskOptions`: a view that follows its superview's width and height.
 pub const NS_VIEW_WIDTH_SIZABLE: u64 = 2
 pub const NS_VIEW_HEIGHT_SIZABLE: u64 = 16
+/// `NSViewMinYMargin`: a view that keeps its distance from the top of its superview, which is
+/// not flipped.
+pub const NS_VIEW_MIN_Y_MARGIN: u64 = 8
 /// `NSVisualEffectMaterialUnderWindowBackground`, `NSVisualEffectBlendingModeBehindWindow`
 /// and `NSVisualEffectStateActive`.
 pub const NS_MATERIAL_UNDER_WINDOW_BACKGROUND: i64 = 21
@@ -942,6 +961,69 @@ pub extern objc class CAMetalDrawable: NSObject {
     fn texture(self): MTLTexture
     fn present(self)
 }
+
+// ---- WebKit and AVFoundation: loaded when a program first shows a web page or a video
+// (`load_framework`), not linked, so their classes are declared without `@framework`, and are
+// found when they are first used.
+
+/// Loads the system framework `name` (`"WebKit"`), unless it is loaded. Whether it is.
+pub fn load_framework(name: str): bool {
+    unsafe {
+        const path = "/System/Library/Frameworks/{name}.framework/{name}".to_c()
+        // RTLD_LAZY | RTLD_GLOBAL.
+        return __objc<*void>(c"rt:dlopen", path.ptr, 9 as i32) != null
+    }
+}
+
+/// A web page's view.
+pub extern objc class WKWebView: NSView {
+    fn alloc(): WKWebView
+    fn initWithFrame(own self, frame: CGRect): WKWebView
+    /// Goes to a page; gives the navigation, or `None`.
+    fn loadRequest(self, request: NSURLRequest): NSObject?
+    /// Opens a file, letting the page read what is under `read` too.
+    fn loadFileURL_allowingReadAccessToURL(self, url: NSURL, read: NSURL): NSObject?
+    fn URL(self): NSURL?
+    fn title(self): NSString?
+    /// Its `WKNavigationDelegate`, which it does not keep.
+    fn setNavigationDelegate(self, delegate: NSObject?)
+    fn stopLoading(self)
+}
+
+/// A time of AVFoundation's: `value` / `timescale` seconds, with `flags` 1 when it is valid.
+pub extern struct CMTime {
+    pub value: i64
+    pub timescale: i32
+    pub flags: u32
+    pub epoch: i64
+}
+
+pub extern objc class AVPlayerItem: NSObject {
+    fn playerItemWithURL(url: NSURL): AVPlayerItem
+}
+
+pub extern objc class AVPlayer: NSObject {
+    fn playerWithURL(url: NSURL): AVPlayer
+    fn play(self)
+    fn pause(self)
+    fn setMuted(self, flag: bool)
+    fn currentItem(self): AVPlayerItem?
+    fn replaceCurrentItemWithPlayerItem(self, item: AVPlayerItem?)
+    fn seekToTime(self, time: CMTime)
+    /// What it does when its item ends: `AV_PLAYER_ACTION_AT_ITEM_END_*`.
+    fn setActionAtItemEnd(self, action: i64)
+}
+
+pub extern objc class AVPlayerLayer: CALayer {
+    fn playerLayerWithPlayer(player: AVPlayer?): AVPlayerLayer
+    fn setPlayer(self, player: AVPlayer?)
+}
+
+/// `AVPlayerActionAtItemEndPause` and `AVPlayerActionAtItemEndNone`.
+pub const AV_PLAYER_ACTION_AT_ITEM_END_PAUSE: i64 = 1
+pub const AV_PLAYER_ACTION_AT_ITEM_END_NONE: i64 = 2
+/// The notification of an `AVPlayerItem` that played to its end.
+pub const AV_PLAYER_ITEM_DID_PLAY_TO_END = "AVPlayerItemDidPlayToEndTimeNotification"
 
 // ---- Metal. Its objects but the descriptors are protocols' (see the module's comment).
 

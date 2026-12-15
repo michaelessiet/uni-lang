@@ -76,6 +76,338 @@ struct Host {
     sheet_key: String = ""
     sheet_closing: bool = false
     answer: *SheetBlock = null
+    /// The platform's views of the native elements, by their ids (`place_natives`), and
+    /// whether WebKit and AVFoundation were loaded, which they are when first needed.
+    natives: Map<String, HostNative> = Map<String, HostNative>.new()
+    webkit: bool = false
+    avfoundation: bool = false
+}
+
+// ---- Native views (docs/std/ui.md, "Native views"): each in a flipped container view of its
+// own in the window's content view, above the view drawn with Metal. The container's frame is
+// the part of the element that shows, so that what its scroll views cut off is cut off; the
+// platform's view inside it is at the element's whole frame. They are placed after each
+// layout, from the runtime's records (`Runtime.natives`).
+
+/// A native element's view, as the host keeps it: its container, the platform's view in it,
+/// and what the record said when it was last placed. A web view has its navigation delegate,
+/// and a video its player and what it does when its item ends.
+struct HostNative {
+    kind: NativeKind
+    version: i64
+    /// The URL it was last asked to show.
+    url: String = ""
+    container: apple.NSView
+    view: apple.NSView
+    web: apple.WKWebView? = None
+    web_delegate: apple.NSObject? = None
+    player: apple.AVPlayer? = None
+    looper: apple.NSObject? = None
+    looping: bool = false
+    frame: Rect = Rect { width: -1 }
+    clip: Rect = Rect { width: -1 }
+    /// The content view's height when it was placed, from whose bottom its frame is counted.
+    height: f64 = -1
+    hidden: bool = false
+}
+
+/// The container of a native view: flipped, as the runtime's coordinates are, and cut off at
+/// its bounds.
+objc class UniNativeBox: apple.NSView {
+    fn isFlipped(self): bool {
+        return true
+    }
+}
+
+/// A web view's navigation delegate: tells the runtime the pages it goes to and the titles of
+/// those it loads, for the element's `on_navigate` and `on_load`.
+objc class UniWebDelegate: apple.NSObject, WKNavigationDelegate {
+    host: shared mut Host
+    id: String
+
+    fn webView_didCommitNavigation(self, web: apple.WKWebView, navigation: apple.NSObject?) {
+        unsafe {
+            const url = web.URL() ?? return
+            const text = url.absoluteString() ?? return
+            const id = self.id.copy()
+            if web_navigated(mut self.host.rt, id, apple.text(text)) {
+                changed(self.host)
+            }
+        }
+    }
+
+    fn webView_didFinishNavigation(self, web: apple.WKWebView, navigation: apple.NSObject?) {
+        unsafe {
+            const title = if const t = web.title() { apple.text(t) } else { "".copy() }
+            const id = self.id.copy()
+            if web_loaded(mut self.host.rt, id, title) {
+                changed(self.host)
+            }
+        }
+    }
+}
+
+/// What a looping video does when its item ends: back to its start, playing.
+objc class UniVideoLooper: apple.NSObject {
+    player: apple.AVPlayer
+
+    @selector("itemEnded:")
+    fn item_ended(self, note: apple.NSObject) {
+        unsafe {
+            const item = self.player.currentItem() ?? return
+            const ended = apple.NSNotification.from_raw(note.raw()).object() ?? return
+            if !ended.isEqual(item.as_NSObject()) {
+                return
+            }
+            self.player.seekToTime(apple.CMTime { value: 0, timescale: 1, flags: 1, epoch: 0 })
+            self.player.play()
+        }
+    }
+}
+
+/// An `NSURL` of a URL's text, or of a file's path.
+fn native_url(text: str): apple.NSURL? {
+    unsafe {
+        if text.starts_with("/") {
+            return apple.NSURL.fileURLWithPath(apple.ns_string(text))
+        }
+        return apple.NSURL.URLWithString(apple.ns_string(text))
+    }
+}
+
+/// The page a web view is at, or nothing.
+fn page_of(web: apple.WKWebView): String {
+    unsafe {
+        if const u = web.URL() {
+            if const t = u.absoluteString() {
+                return apple.text(t)
+            }
+        }
+    }
+    return ""
+}
+
+/// Has a web view go to `text`: a file, letting the page read its folder, or a request.
+fn load_page(web: apple.WKWebView, text: str) {
+    unsafe {
+        const url = native_url(text) ?? return
+        if url.isFileURL() {
+            const folder = url.URLByDeletingLastPathComponent() ?? url.copy()
+            _ = web.loadFileURL_allowingReadAccessToURL(url, folder)
+        } else {
+            _ = web.loadRequest(apple.NSURLRequest.requestWithURL(url))
+        }
+    }
+}
+
+/// Has a video's player play `p`'s URL, as `p` says.
+fn play_video(h: shared mut Host, mut v: HostNative, p: NativePlacement, url_changed: bool) {
+    unsafe {
+        const player = v.player ?? return
+        if url_changed {
+            if const url = native_url(p.url) {
+                player.replaceCurrentItemWithPlayerItem(apple.AVPlayerItem.playerItemWithURL(url))
+            }
+        }
+        player.setMuted(p.muted)
+        player.setActionAtItemEnd(if p.looping { apple.AV_PLAYER_ACTION_AT_ITEM_END_NONE } else { apple.AV_PLAYER_ACTION_AT_ITEM_END_PAUSE })
+        if p.looping && v.looper == None {
+            const looper = UniVideoLooper.new(player: player.copy()).as_NSObject()
+            apple.NSNotificationCenter.defaultCenter().addObserver_selector_name_object(looper.copy(), apple.selector("itemEnded:"), apple.ns_string(apple.AV_PLAYER_ITEM_DID_PLAY_TO_END), None)
+            v.looper = Some(looper)
+        }
+        v.looping = p.looping
+        if p.playing {
+            player.play()
+        } else {
+            player.pause()
+        }
+    }
+}
+
+/// Makes the platform's view of a native element, in its container; `None` when the framework
+/// it needs cannot be loaded.
+fn make_native(h: shared mut Host, p: NativePlacement): HostNative? {
+    unsafe {
+        const box = UniNativeBox.new().as_NSView()
+        // Its distance from the top kept while the window is resized, until it is placed again.
+        box.setAutoresizingMask(apple.NS_VIEW_MIN_Y_MARGIN)
+        if box.respondsToSelector(apple.selector("setClipsToBounds:")) {
+            box.setClipsToBounds(true)
+        }
+        const zero = apple.rect(0, 0, 0, 0)
+        match p.kind {
+            Web => {
+                if !h.webkit {
+                    h.webkit = apple.load_framework("WebKit")
+                }
+                if !h.webkit {
+                    return None
+                }
+                const web = apple.WKWebView.alloc().initWithFrame(zero)
+                const delegate = UniWebDelegate.new(host: h, id: p.id.copy()).as_NSObject()
+                web.setNavigationDelegate(delegate.copy())
+                load_page(web, p.url)
+                box.addSubview(web.as_NSView())
+                return HostNative { kind: Web, version: p.version, url: p.url.copy(), container: box, view: web.as_NSView(), web: web, web_delegate: delegate }
+            }
+            Video => {
+                if !h.avfoundation {
+                    h.avfoundation = apple.load_framework("AVFoundation")
+                }
+                if !h.avfoundation {
+                    return None
+                }
+                const url = native_url(p.url) ?? return None
+                const player = apple.AVPlayer.playerWithURL(url)
+                const layer = apple.AVPlayerLayer.playerLayerWithPlayer(player.copy())
+                // A layer-hosting view: the layer is given before the view wants one.
+                const view = apple.NSView.alloc().initWithFrame(zero)
+                view.setLayer(layer.as_CALayer())
+                view.setWantsLayer(true)
+                box.addSubview(view.copy())
+                var v = HostNative { kind: Video, version: p.version, url: p.url.copy(), container: box, view: view, player: player }
+                play_video(h, mut v, p, false)
+                return v
+            }
+            Custom => {
+                const at = native_at(h.rt, p.id, Custom)
+                if at < 0 {
+                    return None
+                }
+                const make = h.rt.natives[at].spec.make ?? return None
+                const view = make()
+                box.addSubview(view.copy())
+                return HostNative { kind: Custom, version: p.version, container: box, view: view }
+            }
+        }
+    }
+}
+
+/// Gives a native element's view what changed in its record.
+fn update_native(h: shared mut Host, mut v: HostNative, p: NativePlacement, url_changed: bool) {
+    match p.kind {
+        Web => {
+            if url_changed {
+                if const web = v.web {
+                    load_page(web, p.url)
+                }
+            }
+        }
+        Video => play_video(h, mut v, p, url_changed)
+        Custom => {
+            const at = native_at(h.rt, p.id, Custom)
+            if at >= 0 {
+                if const update = h.rt.natives[at].spec.update {
+                    update(v.view.copy())
+                }
+            }
+        }
+    }
+    v.version = p.version
+    v.url = p.url.copy()
+}
+
+/// Takes a native element's view out of the window.
+fn remove_native(own v: HostNative) {
+    unsafe {
+        if const web = v.web {
+            web.stopLoading()
+            web.setNavigationDelegate(None)
+        }
+        if const player = v.player {
+            player.pause()
+        }
+        if const looper = v.looper {
+            apple.NSNotificationCenter.defaultCenter().removeObserver(looper)
+        }
+        v.container.removeFromSuperview()
+    }
+}
+
+/// After a layout: the views of native elements that left the view taken out, those that
+/// appeared made, those whose element changed what it shows given it, and each container set
+/// to the part of its element that shows (hidden under an open layer, or when none shows), in
+/// the order the runtime stacks them.
+fn place_natives(h: shared mut Host) {
+    if h.rt.natives.len == 0 && h.natives.len == 0 {
+        return
+    }
+    unsafe {
+        const content = h.view?.superview() ?? return
+        const height = content.bounds().size.height
+        var gone: List<String> = []
+        for id in h.natives.keys() {
+            const kind = h.natives[id].kind
+            if native_at(h.rt, id, kind) < 0 {
+                gone.push(id.copy())
+            }
+        }
+        for id in gone {
+            if const v = h.natives.remove(id) {
+                remove_native(v)
+            }
+        }
+        var previous: apple.NSView? = None
+        for e in h.rt.natives.copy() {
+            const p = e.shown
+            var v: HostNative? = h.natives.remove(p.id)
+            var made = false
+            if v == None {
+                v = make_native(h, p)
+                made = true
+            } else if v!.version != p.version {
+                var kept = take(mut v)!
+                // A new URL to go to, unless a web view went there itself.
+                var url_changed = false
+                if p.url != kept.url {
+                    url_changed = true
+                    if const web = kept.web {
+                        url_changed = page_of(web) != p.url
+                    }
+                }
+                update_native(h, mut kept, p, url_changed)
+                v = Some(kept)
+            }
+            var placed = take(mut v) ?? continue
+            // In the runtime's order: one made goes just above the one before it, or the view
+            // drawn with Metal. Those there stay where they are, which moving would take the
+            // keys from.
+            const box = placed.container.copy()
+            if made {
+                const below: apple.NSView? = if previous != None { previous.copy() } else { h.view.copy() }
+                content.addSubview_positioned_relativeTo(box.copy(), apple.NS_WINDOW_ABOVE, below)
+            }
+            const shows = p.clip.width > 0 && p.clip.height > 0 && !p.hidden
+            if p.clip != placed.clip || p.frame != placed.frame || height != placed.height {
+                // The content view is not flipped: its y grows upward from its bottom.
+                box.setFrame(apple.rect(p.clip.x, height - p.clip.y - p.clip.height, p.clip.width, p.clip.height))
+                placed.view.setFrame(apple.rect(p.frame.x - p.clip.x, p.frame.y - p.clip.y, p.frame.width, p.frame.height))
+                placed.clip = p.clip
+                placed.frame = p.frame
+                placed.height = height
+            }
+            if made || shows == placed.hidden {
+                box.setHidden(!shows)
+                placed.hidden = !shows
+            }
+            previous = Some(box)
+            h.natives[p.id.copy()] = placed
+        }
+    }
+}
+
+/// Takes every native element's view out of the window, as it closes.
+fn remove_natives(h: shared mut Host) {
+    var ids: List<String> = []
+    for id in h.natives.keys() {
+        ids.push(id.copy())
+    }
+    for id in ids {
+        if const v = h.natives.remove(id) {
+            remove_native(v)
+        }
+    }
 }
 
 // ---- File dialogs: a sheet on the window, the first of the runtime's dialogs waiting.
@@ -1686,6 +2018,8 @@ fn ax_role(r: Role): str {
         Progress => "AXProgressIndicator",
         Group => "AXGroup",
         Window => "AXGroup",
+        WebArea => "AXWebArea",
+        Video => "AXGroup",
     }
 }
 
@@ -1950,6 +2284,7 @@ fn sync_size(h: shared mut Host) {
 /// Draws the window as it is now in the layer's next drawable.
 fn draw_window(h: shared mut Host) {
     place_traffic_lights(h)
+    place_natives(h)
     sync_background(h)
     const title = window_title(h.rt)
     if title != h.title {
@@ -2480,8 +2815,10 @@ fn show_window(own rt: Runtime): Result<void> {
         apple.NSObject.cancelPreviousPerformRequestsWithTarget(app_delegate)
         app.setDelegate(None)
         h.menu_target = None
-        // The elements hold the host: let them go with the window.
+        // The elements hold the host: let them go with the window, and the native views'
+        // delegates too.
         h.access_elements.clear()
+        remove_natives(h)
         h.access.clear()
         colors.removeObserver(delegate.as_NSObject())
         workspace.removeObserver(delegate.as_NSObject())

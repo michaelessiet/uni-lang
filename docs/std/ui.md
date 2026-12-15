@@ -121,6 +121,9 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Slot(children)` | Where a component places the children its parent gave it |
 | `Effect(key:, run:, then:)`, `Stream(key:, run:, each:)` | Async work; see [below](#effects-and-streams) |
 | `OpenFileDialog(key:, then:, types:, multiple:, folders:, folder:, message:, button:)`, `SaveFileDialog(key:, then:, name:, types:, folder:, message:, button:)` | The platform's dialog asking for files to open, or where to save one; `types` are uniform types or extensions; see [below](#file-dialogs-and-dragging) |
+| `WebView(url, label:, on_load:, on_navigate:, size)` | A web page, in the platform's own web view over the window; see [below](#native-views) |
+| `VideoView(url, label:, playing: true, muted:, looping:, size)` | A video, played by the platform over the window |
+| `NativeView(make:, update:, label:, size)` | A view of the program's own (an `NSView` on macOS), placed over the window |
 
 Modifiers wrap any view, including one a function or a component returned:
 
@@ -141,7 +144,10 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
 
 `on_key:` takes a list of bindings, `on_key: [Key("up", (mut me) => me.move_by(-1))]`, which run
-while focus is inside the element, as `.on_key` does around any view.
+while focus is inside the element, as `.on_key` does around any view. The native views' `size`
+is `width`, `height`, `min_width`, `min_height`, `max_width`, `max_height`, `grow`, `background`
+and `key`: what they show is the platform's, so they take no padding, border, radius or
+opacity.
 
 ### Icons
 
@@ -1039,6 +1045,86 @@ URLs. A test reads and sets the clipboard's forms (`clipboard_content()`,
 `set_clipboard_content(content)`), and runs the effects (`run_effects()`) to give a paste its
 result.
 
+## Native views
+
+A native view is a platform's own view placed in the window, over what the scene draws where
+its element is laid out: a web page, a video, or a view the program makes itself.
+
+```uni
+Column(gap: 8) {
+    Text(self.title, style: Heading)
+    WebView(self.url, label: "Help", grow: 1,
+        on_load: (mut me, title) => me.title = title,
+        on_navigate: (mut me, url) => me.url = url)
+    VideoView("file:///Users/me/Movies/intro.mp4", label: "Intro", playing: self.playing, muted: true, height: 180)
+}
+```
+
+- **`WebView(url, ...)`** goes to `url` when it appears, and again when it is given another URL
+  than it was given before that is not the page it shows. `on_navigate` is given the URL of
+  each page it goes to by itself (a link followed, a redirect, the page's script), and
+  `on_load` the title of a page that finished loading. A program that keeps the URL it is
+  given in its state (as above) follows it without sending it back to where it was; one that
+  does not keeps giving the same URL, which is no change either.
+- **`VideoView(url, ...)`** plays a video (a file's URL, or a stream's) scaled to fit its box,
+  while `playing`, without sound while `muted`, and from its start again when it ends while
+  `looping`. Another `url` starts that video.
+- **`NativeView(make:, update:, ...)`** places a view of the program's own. `make` is a
+  `fn(): ui.PlatformView` and makes it when the element appears; `update`, a
+  `fn(ui.PlatformView)`, is given it each time the element is built again, to show what
+  changed. `ui.PlatformView` is `apple.NSView` on macOS; on systems with no host for native
+  views it is an empty struct, `ui.PlatformView {}`, and neither function is ever called
+  there. A program for several systems writes its `make` with `@target` (SPEC.md section
+  12.2), one for macOS and an empty one for the others (here `MKMapView` is a class the
+  program declares with `extern objc class`):
+
+  ```uni
+  @target(macos)
+  fn make_map(): ui.PlatformView {
+      unsafe {
+          return MKMapView.alloc().initWithFrame(apple.rect(0, 0, 0, 0)).as_NSView()
+      }
+  }
+
+  @target(else)
+  fn make_map(): ui.PlatformView {
+      return ui.PlatformView {}
+  }
+  ```
+
+Each takes `label`, what a screen reader says of it, and a size: without `width` or `height`
+(or `grow`) it has none. The runtime keeps one record for each native element, by its
+identity, as it keeps an effect: made when the element appears, updated when it is built again
+with something else to show (a new URL, `playing` or `muted` changed; a `NativeView` each time
+it is built again), removed when it leaves; an element whose key stays the same but whose
+place changes is a new one. After each layout a record (`ui.NativePlacement`) has its `id`, its
+`kind` (`Web`, `Video` or `Custom`), what it shows (`url`, the page a web view is at; a video's
+`playing`, `muted` and `looping`), its `frame` in the window, `clip`, the part of it that its
+`Scroll` and `ListView` ancestors, the layer it is in and the window let show (empty when none
+does), `hidden`, true while a layer opened after its own is over it (any dialog, whose scrim
+covers the window, or a popover, menu or tooltip over part of what shows), and `version`, how
+many times it was updated. A native view covers what the scene draws over its rectangle, so a
+layer over it would be drawn under it: the host hides it instead.
+
+In the accessibility tree a web view is a `WebArea` (`web area "Help" = "https://..."`, the
+page it is at), a video a `Video` (`paused`, `muted`), and a `NativeView` a `Group` with its
+label. Headless, and in tests, a native view is an empty box of its size (its `background`, if
+it has one) and nothing is made: a test reads the records with `native_views()`, the host's
+work since it last asked with `native_changes()` (`made web "Help" https://...`, `updated video
+"Intro" paused`, `removed custom "Map"`), and plays the web view's part with
+`navigate_web(url, label:, key:)` and `finish_web_load(title, label:, key:)`.
+
+On macOS the host keeps, in the window's content view and above the view drawn with Metal, a
+flipped container view for each record, whose frame is the record's `clip`, with the
+platform's view inside it at the whole `frame`, so that it scrolls with its scroll view and is
+cut off with it; it is hidden while `hidden` or when nothing of it shows. A new one goes just
+above the one before it in the runtime's order. They are placed before each frame is drawn,
+from the records the last layout left. A `WebView` is a `WKWebView` whose navigation delegate
+tells the runtime of the pages it goes to and loads, and a `VideoView` a view hosting an
+`AVPlayerLayer` with an `AVPlayer`; WebKit and AVFoundation are loaded when the first of each
+appears (`apple.load_framework`), so a program that shows neither does not load them. This
+host has been type-checked (`uni check --target macos`) but not yet run on a Mac.
+
 ## Themes
 
 A theme is the colours and radii a window paints with: `ui.light()` and `ui.dark()`, or
@@ -1136,6 +1222,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `file_dialog()`, `file_dialog_types()`, `choose_files(paths)`, `cancel_file_dialog()` | The file dialog showing, as its key and what it asks (`"export": save, types txt, name "notes.txt"`), the uniform types it allows (`["public.plain-text"]`), and its answer |
 | `drag_over(...)`, `drag_leave()`, `drop_target()`, `drop_on(dropped, ...)`, `drop_at(x, y, dropped)` | Something dragged from another program: over an element, away, the element that would take it, and dropped |
 | `drag_out(..., taken: true)`, `drag_offer()`, `press_at(x, y)`, `release_at(x, y)` | A drag out of an element with `.drag_source` to another program that takes it or not, giving what it carried; what a drag in progress offers (`files "/a.txt", text "hi"`); the pointer pressed and released |
+| `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page or loading one ([above](#native-views)) |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
@@ -1146,7 +1233,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 Roles are `Button` (also menu buttons), `IconButton`, `Text`, `TextField`, `TextArea`,
 `Checkbox`, `Radio`, `Switch`, `Slider`, `Select`, `Menu`, `MenuItem`, `Dialog`, `Tooltip`,
 `List`, `Row` (a pressable row), `ScrollView`, `Image` (icons, images, canvases and charts), `Progress` (spinners), `Group`
-and `Window`.
+(and a `NativeView`), `Window`, `WebArea` (a `WebView`) and `Video` (a `VideoView`).
 
 ## The GPU renderer (`ui.gpu`)
 
@@ -1449,16 +1536,12 @@ An element whose key stays the same but
 whose place in its parent changes (an `if` before it starting to show something) is a new
 element, so an effect or a file dialog there starts again.
 
-Native views, a platform's own view placed in the window (a web view, a map, a video), are
-designed but not built. The element would name what it shows (`WebView(url, key:)`), and the
-runtime would own one platform view per element, keyed by its path and key as an effect is:
-made when the element appears, given what changed when it is built again, removed when it
-leaves. On macOS the host would keep, in the window's content view and above the Metal view,
-a flipped container view per native element whose frame is the element's laid-out rectangle
-clipped to its `Scroll` and `ListView` ancestors, with the platform view inside it at the
-unclipped rectangle, so that it scrolls and is cut off with them; the frames would be set
-after each layout, not each frame. A `WebView` would be a `WKWebView` (WebKit loaded when the
-first appears). Being above the Metal view, a native view covers what the scene draws over its
-rectangle: a popover or dialog over it would be hidden, so the host would hide native views
-under an open layer. Headless, and in tests, it is an empty box of its size, with its role,
-label and what it was given to show in the accessibility tree.
+Native views ([above](#native-views)) have a host on macOS alone, which has not yet been run on
+a Mac; elsewhere, and on iOS, they are empty boxes. There, a screen reader is told of a native
+view as the runtime's element (its role, label and page), not as the platform's own view's
+elements (a web page's links and text), which AppKit finds beside it; the keys go to a web
+view once it is clicked, until the window's view is clicked again. A native view is not
+animated (`.animated`, `.transition`) nor faded with an opacity, its corners are square, and
+it is hidden whole under a layer over part of it, where it could be cut around the layer. A
+`WebView` cannot run a page's script, nor go back and forward; a `VideoView` shows no
+controls and does not tell where it is in the video.

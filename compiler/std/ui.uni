@@ -114,6 +114,9 @@ pub enum Role {
     Progress
     Group
     Window
+    /// A web view's page, and a video.
+    WebArea
+    Video
 }
 
 /// A colour with red, green, blue and alpha from 0 to 1.
@@ -350,6 +353,9 @@ enum Kind {
     Icon
     Image
     Canvas
+    WebView
+    VideoView
+    NativeView
     Scroll
     Popover
     List
@@ -391,6 +397,9 @@ fn kind_name(k: Kind): str {
         Icon => "Icon"
         Image => "Image"
         Canvas => "Canvas"
+        WebView => "WebView"
+        VideoView => "VideoView"
+        NativeView => "NativeView"
         Scroll => "Scroll"
         Popover => "Popover"
         List => "ListView"
@@ -809,6 +818,10 @@ pub struct View<S> {
     canvas: fn(mut Painter)? = None
     /// The handler of `.on_drop`.
     drop: fn(mut S, own Dropped)? = None
+    /// A native view's: what it shows, and a web view's handlers.
+    native: NativeSpec? = None
+    loaded: fn(mut S, own String)? = None
+    navigated: fn(mut S, own String)? = None
     /// What `.drag_source` offers, and the handler of `.on_drag_end`.
     drag: DragOffer? = None
     drag_end: fn(mut S, own bool)? = None
@@ -1355,6 +1368,44 @@ pub struct View<S> {
                 t(mut s, if p.len > 0 { Some(p.remove(0)) } else { None })
             }),
         }
+    }
+
+    // ---- Native views: a platform's own view, placed over the window where the element is
+    // laid out (docs/std/ui.md, "Native views"). The runtime keeps one for each such element,
+    // by its identity: made when it appears, given what changed when it is built again, and
+    // removed when it leaves. Headless, and in tests, each is an empty box of its size. Without
+    // `width` or `height` (or `grow`), one has no size.
+
+    /// A web page, shown by the platform's web view (a `WKWebView` on macOS): it goes to `url`
+    /// when it appears, and again when it is given another URL than it was given before that
+    /// is not the page it shows. `on_navigate` is given the URL of each page it goes to by
+    /// itself (a link followed, a redirect, the page's script), and `on_load` the title of a
+    /// page that finished loading. `label` is what a screen reader says of it.
+    pub fn WebView(url: str, label: str = "", own on_load: fn(mut S, own String)? = None, own on_navigate: fn(mut S, own String)? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, key: i64? = None): View<S> {
+        const st = boxed(0, None, None, width, height, min_width, min_height, max_width, max_height, grow, background, None, 0, 1)
+        return View<S> { kind: WebView, label: label.copy(), style: st, key: key, native: NativeSpec { kind: NativeKind.Web, url: url.copy() }, loaded: on_load, navigated: on_navigate }
+    }
+
+    /// A video: `url` (a file's, or a stream's), played by the platform (an `AVPlayerLayer` on
+    /// macOS), scaled to fit its box. It plays while `playing`, without sound while `muted`, and
+    /// from its start again when it ends while `looping`; another `url` starts that video.
+    pub fn VideoView(url: str, label: str = "", playing: bool = true, muted: bool = false, looping: bool = false, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, key: i64? = None): View<S> {
+        const st = boxed(0, None, None, width, height, min_width, min_height, max_width, max_height, grow, background, None, 0, 1)
+        return View<S> { kind: VideoView, label: label.copy(), style: st, key: key, native: NativeSpec { kind: NativeKind.Video, url: url.copy(), playing: playing, muted: muted, looping: looping } }
+    }
+
+    /// A view of the program's own (an `NSView` on macOS): `make` makes it when the element
+    /// appears, and `update` is given it each time the element is built again, to show what
+    /// changed. Only the platform's host calls them: headless, and in tests, neither is called.
+    /// `label` is what a screen reader says of it.
+    pub fn NativeView(own make: fn(): PlatformView, own update: fn(PlatformView)? = None, label: str = "", width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, key: i64? = None): View<S> {
+        const st = boxed(0, None, None, width, height, min_width, min_height, max_width, max_height, grow, background, None, 0, 1)
+        const made: shared MakeView = shared make
+        var spec = NativeSpec { kind: NativeKind.Custom, make: Some(made) }
+        if update != None {
+            spec.update = Some(shared take(mut update)!)
+        }
+        return View<S> { kind: NativeView, label: label.copy(), style: st, key: key, native: spec }
     }
 
     // ---- The clipboard, which a program reaches as it reaches a file dialog: through elements
@@ -1990,6 +2041,8 @@ struct Node {
     paint: shared fn(mut Painter)? = None
     /// Its `.on_drop` handler.
     drop: i64 = -1
+    /// What a native view shows, and its handlers.
+    native: NativeSpec? = None
     /// What `.drag_source` offers, and its `.on_drag_end` handler: the action given false, and
     /// the one given true after it.
     drag: DragOffer? = None
@@ -2084,6 +2137,9 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     if v.drop != None {
         cx.table.drops.push(take(mut v.drop)!)
         n.drop = cx.table.drops.len - 1
+    }
+    if v.native != None {
+        n.native = Some(lower_native(take(mut v.native)!, take(mut v.loaded), take(mut v.navigated), cx, mut rt))
     }
     n.drag = take(mut v.drag)
     if v.drag_end != None {
@@ -3144,6 +3200,12 @@ struct Runtime {
     extra: List<Node> = []
     /// The menus' items highlighted, found while painting.
     lit: List<String> = []
+    /// The native views in the window, in the order they are stacked, as the last layout left
+    /// them, and what happened to them since a test last asked (`native_changes`).
+    natives: List<NativeEntry> = []
+    native_log: List<String> = []
+    /// Whether a native element was ever built, before which there are none to look for.
+    had_natives: bool = false
 
     /// Places a component at `path`: the one kept there, given the new value's props, or the
     /// new one when there was none of its type. Then builds its view.
@@ -3800,6 +3862,7 @@ struct Runtime {
         var resized: List<TerminalResized> = []
         fit_terminals(mut self.texts, self.tree, mut resized)
         sync_anims(mut self)
+        sync_natives(mut self)
         self.frames += 1
         self.reveal_caret()
         self.texts.setter.end_frame()
@@ -6833,6 +6896,44 @@ pub struct Tester<C> {
         const took = self.rt.drop_at(x, y, dropped)
         self.frame()
         return took
+    }
+
+    // ---- Native views.
+
+    /// The native views in the window (`WebView`, `VideoView`, `NativeView`), in the order the
+    /// platform stacks them, the last on top: what each shows, where it is laid out, the part
+    /// of it its scroll views and layers let show, and whether a layer over it hides it. They
+    /// are what the platform's host places its own views by, after each layout.
+    pub fn native_views(self): List<NativePlacement> {
+        var out: List<NativePlacement> = []
+        for e in self.rt.natives {
+            out.push(e.shown.copy())
+        }
+        return out
+    }
+
+    /// What the host was asked to do to native views since the last call, a line each, in
+    /// order: `made web "Docs" https://example.com/`, `updated video "Intro" muted`,
+    /// `removed custom "Map"` (an element without a label is named by its path).
+    pub fn native_changes(mut self): List<String> {
+        return swap_out(mut self.rt.native_log, [])
+    }
+
+    /// The web view went to `url` by itself, as when the user follows a link: it shows that
+    /// page now, its `on_navigate` is given it, and a frame runs. Without `label` or `key`, the
+    /// first web view.
+    pub fn navigate_web(mut self, url: str, label: str = "", key: i64? = None) {
+        const n = self.find_one(Some(Role.WebArea), label, "", key, "navigate_web")
+        _ = web_navigated(mut self.rt, n.path, url)
+        self.frame()
+    }
+
+    /// The web view's page finished loading, with `title`: its `on_load` is given it, and a
+    /// frame runs.
+    pub fn finish_web_load(mut self, title: str, label: str = "", key: i64? = None) {
+        const n = self.find_one(Some(Role.WebArea), label, "", key, "finish_web_load")
+        _ = web_loaded(mut self.rt, n.path, title)
+        self.frame()
     }
 
     /// The uniform types the file dialog showing allows, as the platform is given them: an
