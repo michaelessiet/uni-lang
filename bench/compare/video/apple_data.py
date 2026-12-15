@@ -18,7 +18,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 COMPARE = os.path.dirname(HERE)
 NAMES = {"uni": "Uni", "swiftui": "SwiftUI", "appkit": "AppKit", "uikit": "UIKit", "electron": "Electron",
-         "tauri": "Tauri", "flutter": "Flutter", "rn": "React Native"}
+         "tauri": "Tauri", "flutter": "Flutter", "rn": "React Native", "one": "One", "nitroui": "NitroUI"}
 HEADINGS = {"macos": "macOS", "ios": "iOS"}
 
 
@@ -29,11 +29,16 @@ def main():
     path = sys.argv[2] if len(sys.argv) > 2 else os.path.join(COMPARE, "out", "apple-results.json")
     with open(path) as f:
         doc = json.load(f)
-    results = [r for r in doc["results"] if r["platform"] == platform]
+    # Launch results only (a hot-reload result has none); on iOS, a device's when there are any.
+    results = [r for r in doc["results"] if r["platform"] == platform and r.get("launch_median_ms") is not None]
+    targets = {r.get("target") or ("macos" if platform == "macos" else "simulator") for r in results}
+    target = "device" if "device" in targets else ("simulator" if platform == "ios" else "macos")
+    results = [r for r in results if (r.get("target") or target) == target]
     if not results:
         sys.exit(f"no {platform} results in {path}")
     results.sort(key=lambda r: r["name"] != "uni")
-    mach = doc.get("machines", {}).get(platform, {})
+    machines = doc.get("machines", {})
+    mach = machines.get(f"{platform}/{target}") or machines.get(platform, {})
 
     lines = [f"platform|{HEADINGS[platform]}"]
     for r in results:
@@ -46,7 +51,10 @@ def main():
 
     runs = statistics.median(len(r["launch_ms"]) for r in results)
     methods = {r["method"] for r in results}
-    if methods == {"screen"}:
+    if methods == {"probe"}:
+        lines.append(f"launch|Launch to first frame|median of {runs:.0f} warm launches, from the process's start to its "
+                     "first frame shown · lower is better")
+    elif methods == {"screen"}:
         how = "timed by watching the window" if platform == "macos" else "timed by watching the Simulator's screen"
         lines.append(f"launch|Launch to pixels on screen|median of {runs:.0f} warm launches, {how} · lower is better")
     elif methods == {"log"}:
@@ -67,8 +75,12 @@ def main():
         lines.append("note|Size: the .app bundle; AppKit, SwiftUI, WebKit and Metal come with macOS")
         lines.append("note|Uni's window is AppKit's, drawn by Uni's own renderer with Metal")
     else:
-        lines.append(f"note|The same 10,000-row list in each, on the iOS Simulator ({mach.get('simulator', '?')}) on {chip}")
-        lines.append("note|A simulator is not a phone: times and memory on a device differ")
+        if target == "device":
+            lines.append(f"note|The same 10,000-row list in each, on {mach.get('device', 'an iPhone')}")
+        else:
+            lines.append(f"note|The same 10,000-row list in each, on the iOS Simulator "
+                         f"({mach.get('device') or mach.get('simulator', '?')}) on {chip}")
+            lines.append("note|A simulator is not a phone: times and memory on a device differ")
         if "log" in methods:
             lines.append("note|Launch: from `simctl launch` to the app's own report of its first frame with the list")
         if "screen" in methods:

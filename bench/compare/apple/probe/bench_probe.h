@@ -118,6 +118,9 @@ void bench_ready(void);
  *   shown NAME               bench_shown
  *   footprint NAME           bench_footprint
  *   meter_begin NAME | meter_end NAME
+ *   meter_begin_external NAME             a span whose frames the app times itself
+ *   meter_stop_external                   the span is over (its CPU time and length)
+ *   meter_end_external NAME METHOD T...   ... and its frames' times, in seconds: the stats
  *   scroll list|chat         the native scroll of the mode, then footprint_scrolled and done
  *   line KEY VALUE           bench_text
  *   hot LABEL...             bench_hot_label

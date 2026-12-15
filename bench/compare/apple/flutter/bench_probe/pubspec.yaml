@@ -1,0 +1,25 @@
+# bench/compare's probe (../../probe) as a Flutter plugin for the iOS and macOS runners: a
+# method channel "bench" whose "command" goes to bench_command (bench_probe.h). The app
+# (../lib/main.dart) runs each mode's script in Dart through it.
+name: bench_probe
+description: bench/compare's probe for Flutter's iOS and macOS runners.
+version: 1.0.0
+publish_to: 'none'
+
+environment:
+  sdk: ^3.5.0
+  flutter: '>=3.7.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: BenchProbePlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: BenchProbePlugin
+        sharedDarwinSource: true

@@ -1,0 +1,13 @@
+{
+  "name": "bench-one",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "one dev",
+    "build": "one build",
+    "check": "one check"
+  },
+  "dependencies": {
+    "one": "3.9.1"
+  }
+}

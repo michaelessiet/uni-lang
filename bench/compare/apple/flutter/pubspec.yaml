@@ -1,0 +1,16 @@
+# The benchmark's apps in Flutter for iOS and macOS, every mode (../README.md, "The apps").
+# The runners are Flutter's templates: `flutter create --platforms=ios,macos --org dev.uni
+# --project-name bench .` here, then `python3 -I patch_runner.py` (../README.md, "Flutter").
+name: bench
+description: bench/compare's apps in Flutter, for iOS and macOS.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  bench_probe:
+    path: bench_probe

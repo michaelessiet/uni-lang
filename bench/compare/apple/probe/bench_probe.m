@@ -17,6 +17,7 @@
 #include <math.h>
 #include <objc/runtime.h>
 #include <os/lock.h>
+#include <os/log.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,7 +77,16 @@ __attribute__((constructor)) static void bench_load(void) {
 
 // ---- Output ------------------------------------------------------------------------------
 
+// Standard output, and the unified log (subsystem dev.uni.bench), for when the app was started
+// by a tool that keeps its standard output (flutter run, Xcode, Metro): run_apple.py then reads
+// `log stream --predicate 'subsystem == "dev.uni.bench"'`.
 static void out(const char *text) {
+    static os_log_t log;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        log = os_log_create("dev.uni.bench", "bench");
+    });
+    os_log(log, "%{public}s", text);
     size_t n = strlen(text), done = 0;
     while (done < n) {
         ssize_t w = write(STDOUT_FILENO, text + done, n - done);
@@ -1024,6 +1034,8 @@ static void start_script(void) {
 
 // ---- Commands ----------------------------------------------------------------------------
 
+static double external_seconds = -1, external_cpu = 0;
+
 /// One command (bench_probe.h), on the main thread.
 static void command(NSString *line) {
     NSArray<NSString *> *w = [line componentsSeparatedByString:@" "];
@@ -1044,6 +1056,29 @@ static void command(NSString *line) {
         bench_meter_begin(a1);
     } else if ([op isEqualToString:@"meter_end"]) {
         bench_meter_end(a1);
+    } else if ([op isEqualToString:@"meter_begin_external"]) {
+        // Frames the app timed itself (Flutter's FrameTiming): the probe adds the CPU time.
+        meter.n = 0;
+        meter.ticker = NULL;
+        meter.presented = false;
+        meter.cpu0 = cpu_seconds();
+        meter.wall0 = CACurrentMediaTime();
+    } else if ([op isEqualToString:@"meter_stop_external"]) {
+        // The span is over; its frames' times come later (Flutter reports them in batches).
+        external_seconds = CACurrentMediaTime() - meter.wall0;
+        external_cpu = cpu_seconds() - meter.cpu0;
+    } else if ([op isEqualToString:@"meter_end_external"] && w.count > 2) {
+        double seconds = external_seconds >= 0 ? external_seconds : CACurrentMediaTime() - meter.wall0;
+        double cpu = external_seconds >= 0 ? external_cpu : cpu_seconds() - meter.cpu0;
+        external_seconds = -1;
+        int n = (int)w.count - 3;
+        double *t = malloc(sizeof(double) * (size_t)(n > 0 ? n : 1));
+        for (int i = 0; i < n; i++) {
+            t[i] = [w[(NSUInteger)(3 + i)] doubleValue];
+        }
+        qsort(t, (size_t)(n > 0 ? n : 0), sizeof(double), cmp_double);
+        meter_report(a1, t, n > 0 ? n : 0, seconds, cpu, [w[2] UTF8String]);
+        free(t);
     } else if ([op isEqualToString:@"scroll"]) {
         drive_scroll(a1, ^{
             finish();
