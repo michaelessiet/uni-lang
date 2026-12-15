@@ -980,6 +980,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
 | `render()` | The window drawn with the GPU, as a `gpu.Image`; an error where there is no Vulkan. Neither it nor `Image.png()` blocks, so a tour in a function that is not `@blocking` keeps `t.render()?.png()?` and `main` writes the files (`fs.write_bytes`) |
+| `unsafe render_into(pixels, row_bytes, bgra: false)` | The window drawn as `render` draws it, written into memory the caller has (rows `row_bytes` apart, BGRA when `bgra`): a program that shows the frames in a window of its own, such as the Linux benchmark's, copies each one once, into the image it shows |
 | `expect_png(path, tolerance: 3, max_differing: 0)` | Stops the test unless the window drawn matches a golden PNG file; see "Golden images" |
 | `render_stats()`, `paint()` | What the last drawing took (`gpu.Stats`); the scene itself, for `ui.draw` or `vector.draw` |
 
@@ -1020,7 +1021,8 @@ fn main(): Result<void> {
 | `device.target(width, height)` | A `Target`: an offscreen surface, RGBA with 8 bits a channel, in device pixels |
 | `device.upload(mut atlas)` | Sends a `font.Atlas` to the device: only its tiles written since the last time (`take_dirty()`), or all of it when its size or `generation` changed. One byte a pixel is the coverage atlas, four the colour atlas |
 | `device.render(mut frame, target)` | Draws a frame (finishing it) and gives its `Stats`: `draws`, `primitives`, `culled`, `passes`, `blurs`, `layers`, `clips` |
-| `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied |
+| `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied. On Vulkan a frame ends with its pixels copied out in the same submission, so this waits for nothing more |
+| `unsafe device.read_into(target, pixels, row_bytes, bgra: false)` | The same pixels written into memory the caller has: rows `row_bytes` apart, blue, green, red, alpha when `bgra` (as an X11 or Windows image of 32 bits a pixel) |
 | `gpu.Frame.new(width, height, clear:)` | What to draw, in device pixels from the top left, in order |
 | `frame.quad(rect, fill, border:, widths:, radii:)` | A rectangle: a fill, a border of four widths laid over it inside the edge, and four corner radii, antialiased |
 | `frame.shadow(rect, radii, blur, color)` | A rounded rectangle's shadow, as CSS's `box-shadow` blurs (the Gaussian's deviation is half of `blur`), computed in closed form with no blur pass |
@@ -1044,16 +1046,22 @@ and the frame premultiplies it.
 
 - **Batching.** Each primitive is placed, as it is added, on the lowest level above every
   primitive before it that its box (grown by a pixel for its antialiased edge) meets, found
-  through a grid of 64-pixel squares. Primitives on one level do not overlap, so they may be
-  drawn in any order: a level is drawn pipeline by pipeline, starting with the pipeline the
-  level before ended with, and each run of one pipeline is one instanced draw. A list of rows
-  is a draw of backgrounds and a draw of glyphs, whatever the number of rows. A primitive
-  outside its clip is left out (`culled`).
+  through a grid of 64-pixel squares, each of which keeps its primitives by level so that the
+  search goes down from its highest and stops at the first it meets. Primitives on one level do
+  not overlap, so they may be drawn in any order: a level is drawn pipeline by pipeline,
+  starting with the pipeline the level before ended with, and each run of one pipeline is one
+  instanced draw. A list of rows is a draw of backgrounds and a draw of glyphs, whatever the
+  number of rows. Until a pass has primitives of two pipelines none is placed: they are one
+  draw in their order (a canvas of thousands of shapes batches in a few milliseconds), and the
+  first of another pipeline places those before it. A primitive outside its clip is left out
+  (`culled`).
 - **Clips.** A clip is a rectangle and, inside it, a rounded rectangle. The rectangles of a stack
   of clips intersect; the innermost rounded one is exact, and an outer rounded one clips as its
   rectangle where an inner rounded one replaces it. Every instance names its clip, which its
   vertex shader cuts its quad to and its fragment shader applies with antialiasing, so clips
-  never split a batch.
+  never split a batch. A quad, shadow, underline or sprite two pixels or more inside its clip's
+  rectangle, under no rounded clip, tells its fragment shader that it has no clip, which then
+  reads nothing for it: the clip's coverage is exactly 1 there.
 - **Layers.** A layer with an opacity below 1 ends the pass: it is drawn on a surface of its
   own, cleared, and laid on the surface below at its opacity, so that overlapping parts do not
   show through each other. Up to `gpu.MAX_LAYERS` (8) such layers nest.
