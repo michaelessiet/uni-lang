@@ -673,7 +673,8 @@ impl Decls {
                 match record.as_ref().and_then(|r| self.names.get(r)) {
                     // A typedef of a struct stands for the struct, by the one name it goes by.
                     Some(n) => Ty::CNamed(n.clone()),
-                    None if record.is_some() || under.starts_with("struct ") || under.starts_with("union ") => Ty::CNamed(b.to_string()),
+                    // `typedef struct x *X` is a pointer to the struct, not the struct.
+                    None if record.is_some() || ((under.starts_with("struct ") || under.starts_with("union ")) && !under.contains(['*', '[', '('])) => Ty::CNamed(b.to_string()),
                     None => self.c_type(under, level + 1)?,
                 }
             }

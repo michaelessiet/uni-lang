@@ -1,0 +1,102 @@
+// uni: test
+// Scroll bars and scroll views in layers (docs/std/ui.md, "Scrolling and lists"): a thumb
+// dragged scrolls its view, a press on the bar beside it scrolls a page, `WhenScrolling` bars
+// show while a view scrolls and fade after, a popover is no taller than the window and its
+// scroll view scrolls, and a popover placed by the element it names with `anchor`.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state open: bool = false
+    @state anchored: bool = false
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 300) {
+            Row(gap: 8, padding: 8, grow: 1) {
+                Scroll(gap: 4, padding: 4, width: 150, height: 200, key: 1) {
+                    for i in 0..40 {
+                        Text("Line {i}")
+                    }
+                }
+                Column(gap: 8) {
+                    Button("Open", on_click: (mut me) => me.open = true)
+                    if self.open {
+                        Popover(on_dismiss: (mut me) => me.open = false, placement: Below, width: 160, key: 3) {
+                            Scroll(gap: 4, key: 2) {
+                                for i in 0..60 {
+                                    Text("Item {i}")
+                                }
+                            }
+                        }
+                    }
+                    Text("Here", key: 5)
+                    Button("Anchored", on_click: (mut me) => me.anchored = true)
+                    if self.anchored {
+                        Popover(on_dismiss: (mut me) => me.anchored = false, placement: End, anchor: 5, width: 100) {
+                            Text("Beside Here", key: 6)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn thumbs(scene: str): String {
+    var out: List<String> = []
+    for line in scene.split("\n") {
+        if line.contains("radius=2") && line.starts_with("quad") {
+            out.push(line.copy())
+        }
+    }
+    return out.join(" | ")
+}
+
+test "a thumb dragged, and a page" {
+    var app = ui.testing.start(Page {})
+    const f = app.frame_of(key: 1)
+    print("thumb: {thumbs(app.scene())}")
+    const x = f.x + f.width - 4
+    app.drag(x, f.y + 10, x, f.y + 60)
+    print("dragged 50 down: {app.scroll_offset(key: 1)} of {app.scroll_extent(key: 1)}")
+    app.drag(x, f.y + 60, x, f.y + 400)
+    print("dragged past the end: {app.scroll_offset(key: 1)}")
+    app.click_at(x, f.y + 10)
+    print("a press above the thumb: {app.scroll_offset(key: 1)}")
+    app.click_at(f.x + 20, f.y + 10)
+    print("a press in the view: {app.scroll_offset(key: 1)}")
+}
+
+test "bars when scrolling" {
+    var app = ui.testing.start(Page {})
+    app.set_scroll_bars(ui.ScrollBars.WhenScrolling)
+    const f = app.frame_of(key: 1)
+    print("at rest: \"{thumbs(app.scene())}\"")
+    app.scroll(60, key: 1)
+    print("scrolled: {thumbs(app.scene())}")
+    print("animating: {app.is_animating()}")
+    app.advance(900)
+    print("fading: {thumbs(app.scene())}")
+    app.advance(300)
+    print("faded: \"{thumbs(app.scene())}\", animating: {app.is_animating()}")
+    app.move_pointer(f.x + f.width - 4, f.y + 100)
+    print("the pointer over the bar: {thumbs(app.scene())}")
+    app.move_pointer(f.x + 20, f.y + 100)
+    print("away: \"{thumbs(app.scene())}\"")
+}
+
+test "a popover's scroll view, and an anchor" {
+    var app = ui.testing.start(Page {})
+    app.click(text: "Open")
+    const p = app.frame_of(key: 3)
+    print("popover height: {p.height}, inside the window: {p.y + p.height <= 300}")
+    const s = app.frame_of(key: 2)
+    print("its scroll view can scroll: {app.scroll_extent(key: 2) > 0}, its height: {s.height}")
+    app.scroll_at(s.x + 10, s.y + 10, 120)
+    print("scrolled: {app.scroll_offset(key: 2)}")
+    app.press("escape")
+    app.click(text: "Anchored")
+    const here = app.frame_of(key: 5)
+    const tip = app.frame_of(key: 6)
+    print("beside Here: {tip.x > here.x + here.width}, level with it: {tip.y >= here.y - 1 && tip.y <= here.y + here.height}")
+}

@@ -297,10 +297,12 @@ fn top_modal(rt: Runtime): String? {
 
 /// The layout of a layer before it is placed: a popover or dialog its width, or the window's
 /// if that is narrower; a menu as wide as its items.
-fn size_layer(mut boxes: Boxes, id: i64, layer: Node, width: f64) {
+fn size_layer(mut boxes: Boxes, id: i64, layer: Node, width: f64, height: f64) {
     var st = boxes.tree.style(id)
     if layer.kind == Popover || layer.kind == Dialog {
         st.width = Points(math.min(layer.style.width ?? 480, width))
+        // No taller than the window: a scroll view inside takes what does not fit.
+        st.max_height = Points(math.max(0.0, height - 8))
     }
     st.position = Relative
     st.margin = layout.Edges {}
@@ -323,7 +325,12 @@ fn menu_min_width(rt: Runtime, layer: Node): f64 {
 /// window.
 fn place_layer(rt: Runtime, layer: Node, trail: [i64], w: f64, h: f64): (f64, f64) {
     const parent = node_at(rt.tree, trail[0..trail.len - 1], 0)
-    const p = parent.frame
+    var p = parent.frame
+    if const k = layer.style.anchored_to {
+        if const by = keyed(rt.tree, layer.owner, k, layer.path) {
+            p = by.frame
+        }
+    }
     const ww = rt.width
     const wh = rt.height
     var x = (ww - w) / 2
@@ -389,6 +396,22 @@ fn place_layer(rt: Runtime, layer: Node, trail: [i64], w: f64, h: f64): (f64, f6
         x = (ww - w) / 2
     }
     return (snap(x), snap(y))
+}
+
+/// The element of the component at `owner` whose key is `key`, outside the layer at `inside`.
+fn keyed(n: Node, owner: str, key: i64, inside: str): Node? {
+    if n.path == inside {
+        return None
+    }
+    if n.key == Some(key) && n.owner == owner {
+        return n.copy()
+    }
+    for c in n.children {
+        if const found = keyed(c, owner, key, inside) {
+            return found
+        }
+    }
+    return None
 }
 
 /// What a dialog or popover changes about the focus when it opens and closes: a dialog that
@@ -489,7 +512,7 @@ fn tooltip_at(n: Node, x: f64, y: f64): Node? {
         }
         i -= 1
     }
-    if n.tooltip.len > 0 && n.frame.contains(x, y) {
+    if (n.tooltip.len > 0 || n.tip.len > 0) && n.frame.contains(x, y) {
         return n.copy()
     }
     return None
@@ -537,15 +560,25 @@ fn tick_tooltip(mut rt: Runtime) {
 
 /// The tooltip showing, as a layer of its own.
 fn tooltip_layers(rt: Runtime): List<Node> {
-    if !rt.tip.shown || !has_node(rt.tree, rt.tip.path) {
+    if !rt.tip.shown {
         return []
     }
-    var st = Style { radius: -1, background: Popover }
+    const owner = find(rt.tree, rt.tip.path) ?? return []
+    const path = "{rt.tip.path}/tooltip"
+    if owner.tip.len > 0 {
+        // Its content, on a popover's surface.
+        var rich = Style { radius: -2, background: Popover }
+        rich.padding_top = 8
+        rich.padding_bottom = 8
+        rich.padding_left = 8
+        rich.padding_right = 8
+        return [Node { kind: Tooltip, path: path, text: owner.tooltip.copy(), label: owner.tooltip.copy(), style: rich, children: owner.tip.copy() }]
+    }
+    var st = Style { radius: -1 }
     st.padding_top = 4
     st.padding_bottom = 4
     st.padding_left = 8
     st.padding_right = 8
-    const path = "{rt.tip.path}/tooltip"
     const label = Node { kind: Text, path: "{path}/0", text: rt.tip.text.copy(), style: Style { text_style: Caption, color: rgb_of(rt.theme.on_tooltip) } }
     return [Node { kind: Tooltip, path: path, text: rt.tip.text.copy(), label: rt.tip.text.copy(), style: st, children: [label] }]
 }

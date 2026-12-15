@@ -331,7 +331,7 @@ fn terminal_press(mut rt: Runtime, n: Node, x: f64, y: f64, shift: bool, count: 
         st.start = st.anchor
         st.end = st.anchor_end
         st.selecting = true
-        st.selected = selected_text(tm, st.start, st.end)
+        st.selected = terminal_selected_text(tm, st.start, st.end)
     }
     rt.terminals[n.path.copy()] = st
     rt.dragging = n.path.copy()
@@ -355,7 +355,7 @@ fn terminal_extend(mut rt: Runtime, n: Node, tm: shared mut term.Terminal, mut s
         st.end = if pos_before(b, st.anchor_end) { st.anchor_end } else { b }
     }
     st.selecting = true
-    st.selected = selected_text(tm, st.start, st.end)
+    st.selected = terminal_selected_text(tm, st.start, st.end)
 }
 
 /// The pointer moved while pressed on a terminal: a drag told to the program, or the selection
@@ -507,7 +507,7 @@ fn line_around(tm: shared mut term.Terminal, p: TermPos): (TermPos, TermPos) {
 
 /// The text from `a` to `b`: lines that went on at the edge joined, the others a line each
 /// without the spaces at their ends.
-fn selected_text(tm: shared mut term.Terminal, a: TermPos, b: TermPos): String {
+fn terminal_selected_text(tm: shared mut term.Terminal, a: TermPos, b: TermPos): String {
     var out: String = ""
     const total = tm.history_len() + tm.rows
     var k = a.line
@@ -551,7 +551,7 @@ fn terminal_selection(mut rt: Runtime, n: Node, tm: shared mut term.Terminal): S
     if !st.selecting {
         return ""
     }
-    const now = selected_text(tm, st.start, st.end)
+    const now = terminal_selected_text(tm, st.start, st.end)
     if now != st.selected {
         st.selecting = false
         rt.terminals[n.path.copy()] = st

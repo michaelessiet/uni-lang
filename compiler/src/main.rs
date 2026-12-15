@@ -881,7 +881,7 @@ fn c_flags(opts: &BuildOptions) -> Vec<String> {
 /// On macOS the debug information is gathered into `out.dSYM` beside the executable. Clang
 /// does this itself when it compiles and links in one step; otherwise `dsymutil` does.
 fn gather_debug_info(out: &Path, opts: &BuildOptions) {
-    if opts.debug_info && cfg!(target_os = "macos") && toolchain::target_os(opts) == "macos" {
+    if opts.debug_info && cfg!(target_os = "macos") && matches!(toolchain::target_os(opts), "macos" | "ios") {
         let mut dsym = out.as_os_str().to_owned();
         dsym.push(".dSYM");
         if !Path::new(&dsym).exists() {
@@ -903,7 +903,7 @@ fn compile_c(c_code: &str, out: &Path, opts: &BuildOptions, extra: &[String]) ->
     if opts.release {
         cmd.arg(format!("-ffile-prefix-map={}=.", dir.display()));
     }
-    cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm");
+    cmd.arg(&c_path).arg("-o").arg(out).args(extra).arg("-lm").args(toolchain::system_libraries(toolchain::target_os(opts)));
     let result = timings::time("cc+link", || cmd.output());
     let ok = match result {
         Ok(o) if o.status.success() => {

@@ -47,6 +47,9 @@ struct shadow_frag_in
     float4 v_color [[user(locn2), flat]];
     float v_sigma [[user(locn3), flat]];
     int v_clip [[user(locn4)]];
+    int v_inset [[user(locn5)]];
+    float4 v_box [[user(locn6), flat]];
+    float4 v_box_radii [[user(locn7), flat]];
 };
 
 static inline __attribute__((always_inline))
@@ -73,15 +76,6 @@ static inline __attribute__((always_inline))
 float gaussian(thread const float& x, thread const float& sigma)
 {
     return exp((-(x * x)) / ((2.0 * sigma) * sigma)) / (2.5066282749176025390625 * sigma);
-}
-
-static inline __attribute__((always_inline))
-float rect_coverage(thread const float2& p, thread const float4& r)
-{
-    float2 lo = fast::clamp((p - r.xy) + float2(0.5), float2(0.0), float2(1.0));
-    float2 hi = fast::clamp(((r.xy + r.zw) - p) + float2(0.5), float2(0.0), float2(1.0));
-    float2 m = fast::min(lo, hi);
-    return m.x * m.y;
 }
 
 static inline __attribute__((always_inline))
@@ -126,6 +120,15 @@ static inline __attribute__((always_inline))
 float coverage(thread const float& d)
 {
     return fast::clamp(0.5 - d, 0.0, 1.0);
+}
+
+static inline __attribute__((always_inline))
+float rect_coverage(thread const float2& p, thread const float4& r)
+{
+    float2 lo = fast::clamp((p - r.xy) + float2(0.5), float2(0.0), float2(1.0));
+    float2 hi = fast::clamp(((r.xy + r.zw) - p) + float2(0.5), float2(0.0), float2(1.0));
+    float2 m = fast::min(lo, hi);
+    return m.x * m.y;
 }
 
 static inline __attribute__((always_inline))
@@ -203,9 +206,17 @@ fragment shadow_frag_out shadow_frag(shadow_frag_in in [[stage_in]], const devic
         alpha += ((blur_along_x(param, param_1, param_2, param_3, param_4) * gaussian(param_5, param_6)) * step_y);
         y += step_y;
     }
-    int param_7 = in.v_clip;
-    float2 param_8 = p;
-    out.out_color = (in.v_color * alpha) * clip_coverage(param_7, param_8, v_180);
+    if (in.v_inset == 1)
+    {
+        float2 param_7 = p;
+        float4 param_8 = in.v_box;
+        float4 param_9 = in.v_box_radii;
+        float param_10 = sd_rounded(param_7, param_8, param_9);
+        alpha = (1.0 - fast::clamp(alpha, 0.0, 1.0)) * coverage(param_10);
+    }
+    int param_11 = in.v_clip;
+    float2 param_12 = p;
+    out.out_color = (in.v_color * alpha) * clip_coverage(param_11, param_12, v_180);
     return out;
 }
 
