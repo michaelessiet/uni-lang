@@ -1409,6 +1409,8 @@ pub extern objc class UIView: UIResponder {
 pub extern objc class UITraitCollection: NSObject {
     fn userInterfaceStyle(self): i64
     fn accessibilityContrast(self): i64
+    /// The screen's pixels per point.
+    fn displayScale(self): f64
 }
 
 @framework("UIKit")
