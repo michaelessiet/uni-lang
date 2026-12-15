@@ -63,8 +63,36 @@ struct Site {
     span: Span,
 }
 
+/// What each generic function needs of its type parameters, kept by `uni dev` to check the
+/// calls in a changed body without working it out again (`check/hot.rs`).
+pub struct Needs(HashMap<(FnId, u32, Need), Why>);
+
+/// The calls of generic functions in `fids` (none of them generic), checked against what was
+/// worked out for the whole program.
+pub fn check_sites(p: &Program, needs: &Needs, fids: &[FnId], names: &Names) -> Vec<Diagnostic> {
+    let mut sites = vec![];
+    for &fid in fids {
+        collect_sites(p, fid, &mut sites);
+    }
+    report(p, &needs.0, &sites, names)
+}
+
+fn collect_sites(p: &Program, fid: FnId, sites: &mut Vec<Site>) {
+    ir::walk_block(&p.fns[fid].body, &mut |e| {
+        let (callee, targs) = match &e.kind {
+            K::Call(g, targs, _, _) | K::FnRef(g, targs) => (*g, targs),
+            K::Closure(lit) => (lit.fid, &lit.targs),
+            _ => return,
+        };
+        if !targs.is_empty() && targs.len() == p.fns[callee].tparams.len() {
+            sites.push(Site { caller: fid, callee, targs: targs.clone(), span: e.span });
+        }
+    });
+}
+
+/// The calls of generic functions checked, with what was worked out of the generic functions.
 /// `copied[f][i]`: parameter `i` of async function `f` is a copy its task keeps.
-pub fn check(p: &Program, copied: &[Vec<bool>], names: &Names) -> Vec<Diagnostic> {
+pub fn check_keep(p: &Program, copied: &[Vec<bool>], names: &Names) -> (Vec<Diagnostic>, Needs) {
     let mut needs: HashMap<(FnId, u32, Need), Why> = HashMap::new();
     let mut sites = vec![];
     for (fid, f) in p.fns.iter().enumerate() {
@@ -108,8 +136,13 @@ pub fn check(p: &Program, copied: &[Vec<bool>], names: &Names) -> Vec<Diagnostic
             break;
         }
     }
+    let out = report(p, &needs, &sites, names);
+    (out, Needs(needs))
+}
+
+fn report(p: &Program, needs: &HashMap<(FnId, u32, Need), Why>, sites: &[Site], names: &Names) -> Vec<Diagnostic> {
     let mut out = vec![];
-    for s in &sites {
+    for s in sites {
         'site: for (i, &tp) in p.fns[s.callee].tparams.iter().enumerate() {
             for need in NEEDS {
                 let Some(why) = needs.get(&(s.callee, tp, need)) else { continue };

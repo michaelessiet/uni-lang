@@ -87,7 +87,48 @@ pub fn clang_command(include_dir: &Path) -> Command {
     cmd
 }
 
+/// What headers were found to say, kept by `uni dev`, which checks the same program again
+/// and again: reading the headers takes clang a good part of a second.
+static MEMO: std::sync::Mutex<Option<HashMap<String, Probed>>> = std::sync::Mutex::new(None);
+
+/// Keeps what `probe` finds for the rest of this process, while the headers it read from the
+/// program's folder are unchanged.
+pub fn remember_probes() {
+    let mut m = MEMO.lock().unwrap();
+    if m.is_none() {
+        *m = Some(HashMap::new());
+    }
+}
+
 pub fn probe(headers: &[String], names: &[String], include_dir: &Path) -> Result<Probed, String> {
+    if MEMO.lock().unwrap().is_none() {
+        return probe_now(headers, names, include_dir);
+    }
+    // The headers of the program's own folder are what may change while it is written.
+    let mut stamps: Vec<String> = std::fs::read_dir(include_dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter(|e| e.path().extension().is_some_and(|x| x == "h"))
+                .map(|e| {
+                    let m = e.metadata().ok();
+                    format!("{}:{:?}/{:?}", e.file_name().to_string_lossy(), m.as_ref().and_then(|m| m.modified().ok()), m.map(|m| m.len()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    stamps.sort();
+    let key = format!("{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}", headers.join(","), names.join(","), include_dir.display(), std::env::var("UNI_CFLAGS").unwrap_or_default(), stamps.join(","));
+    if let Some(p) = MEMO.lock().unwrap().as_ref().and_then(|m| m.get(&key).cloned()) {
+        return Ok(p);
+    }
+    let p = probe_now(headers, names, include_dir)?;
+    if let Some(m) = MEMO.lock().unwrap().as_mut() {
+        m.insert(key, p.clone());
+    }
+    Ok(p)
+}
+
+fn probe_now(headers: &[String], names: &[String], include_dir: &Path) -> Result<Probed, String> {
     let mut values: Vec<String> = names.to_vec();
     let mut types: Vec<String> = vec![];
     let mut out = Probed::default();

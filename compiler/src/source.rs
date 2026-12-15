@@ -28,6 +28,10 @@ pub struct SourceFile {
     pub len: usize,
     /// The combined text's line index of the file's first line.
     first_line: usize,
+    /// Under `uni dev`, spaces left after each function's body so that it can grow without
+    /// moving what follows (`modules::DEV_ROOM`): where each run starts in the file's text,
+    /// and how long it is. They are not in the file.
+    pub pads: Vec<(usize, usize)>,
 }
 
 pub struct Source {
@@ -59,8 +63,50 @@ impl Source {
                 self.line_starts.push(base + i + 1);
             }
         }
-        self.files.push(SourceFile { path, base, len: text.len(), first_line });
+        self.files.push(SourceFile { path, base, len: text.len(), first_line, pads: vec![] });
         (base, base + text.len())
+    }
+
+    /// Leaves `room` spaces at each of the offsets `at`, in order, in the last file added:
+    /// room for the function bodies that end there to grow (`uni dev`). The file's new end.
+    pub fn pad_last_file(&mut self, at: &[usize], room: usize) -> usize {
+        let i = self.files.len() - 1;
+        let (lo, len) = (self.files[i].base, self.files[i].len);
+        let tail = self.text.split_off(lo);
+        let mut prev = 0;
+        let mut pads = vec![];
+        for &a in at {
+            let a = a - lo;
+            self.text.push_str(&tail[prev..a]);
+            pads.push((self.text.len() - lo, room));
+            self.text.extend(std::iter::repeat(' ').take(room));
+            prev = a;
+        }
+        self.text.push_str(&tail[prev..]);
+        self.line_starts.retain(|&s| s <= lo);
+        for (k, b) in self.text[lo..].bytes().enumerate() {
+            if b == b'\n' {
+                self.line_starts.push(lo + k + 1);
+            }
+        }
+        let f = &mut self.files[i];
+        f.len = len + at.len() * room;
+        f.pads = pads;
+        lo + f.len
+    }
+
+    /// File `i`'s text as it is in the file: without the room `pad_last_file` left in it.
+    pub fn file_text(&self, i: usize) -> String {
+        let f = &self.files[i];
+        let t = &self.text[f.base..f.base + f.len];
+        let mut out = String::with_capacity(t.len());
+        let mut prev = 0;
+        for &(at, n) in &f.pads {
+            out.push_str(&t[prev..at]);
+            prev = at + n;
+        }
+        out.push_str(&t[prev..]);
+        out
     }
 
     /// Leaves `room` spaces after the last file, so a longer version of it can take their
@@ -68,6 +114,50 @@ impl Source {
     /// that did not change, whose spans hold their offsets).
     pub fn leave_room(&mut self, room: usize) {
         self.text.extend(std::iter::repeat(' ').take(room));
+    }
+
+    /// The same files with file `i`'s text replaced by `text`, with the room in it at `pads`,
+    /// which must fit in the room left after it (`leave_room`): every other file keeps its
+    /// offsets. `None` if it does not fit.
+    pub fn with_file_text(&self, i: usize, text: &str, pads: Vec<(usize, usize)>) -> Option<Source> {
+        let f = &self.files[i];
+        let end = self.files.get(i + 1).map(|g| g.base).unwrap_or(self.text.len());
+        // The room is spaces, and a line break before the next file.
+        let room = end - f.base;
+        if text.len() + 1 > room || !self.text[..end].ends_with('\n') && i + 1 < self.files.len() {
+            return None;
+        }
+        let mut out = String::with_capacity(self.text.len());
+        out.push_str(&self.text[..f.base]);
+        out.push_str(text);
+        let fill = room - text.len();
+        if i + 1 < self.files.len() {
+            out.extend(std::iter::repeat(' ').take(fill - 1));
+            out.push('\n');
+        } else {
+            out.extend(std::iter::repeat(' ').take(fill));
+        }
+        out.push_str(&self.text[end..]);
+        // Only the lines of file `i` move.
+        let before = self.line_starts.partition_point(|&s| s <= f.base);
+        let after = self.line_starts.partition_point(|&s| s <= end);
+        let mut line_starts = Vec::with_capacity(self.line_starts.len() + 64);
+        line_starts.extend_from_slice(&self.line_starts[..before]);
+        line_starts.extend(out.as_bytes()[f.base..end].iter().enumerate().filter(|(_, b)| **b == b'\n').map(|(k, _)| f.base + k + 1).filter(|&s| s <= end && s > f.base));
+        line_starts.extend_from_slice(&self.line_starts[after..]);
+        let files = self
+            .files
+            .iter()
+            .enumerate()
+            .map(|(k, g)| SourceFile {
+                path: g.path.clone(),
+                base: g.base,
+                len: if k == i { text.len() } else { g.len },
+                first_line: line_starts.partition_point(|&s| s <= g.base) - 1,
+                pads: if k == i { pads.clone() } else { g.pads.clone() },
+            })
+            .collect();
+        Some(Source { path: self.path.clone(), text: out, line_starts, files })
     }
 
     /// The file an offset belongs to.

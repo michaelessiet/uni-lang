@@ -8,6 +8,7 @@
  * calls the new ones from then on. Tasks keep the code they started with.
  */
 #include <dlfcn.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <errno.h>
@@ -55,17 +56,50 @@ UNI_GLOBAL const char *uni_dev_kept_name;
 UNI_GLOBAL uint64_t uni_dev_kept_hash;
 UNI_GLOBAL size_t uni_dev_kept_size;
 
-/* The cell for a function, by its name and signature; made on first use. */
+/* The cells by a hash of their keys: each entry is a cell's index plus one, or 0. */
+UNI_GLOBAL int64_t *uni_dev_index;
+UNI_GLOBAL int64_t uni_dev_index_cap;
+
+static uint64_t uni_dev_hash(const char *s) {
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+    for (; *s; s++) h = (h ^ (uint8_t)*s) * UINT64_C(0x100000001b3);
+    return h;
+}
+
+static void uni_dev_index_put(int64_t slot) {
+    uint64_t mask = (uint64_t)uni_dev_index_cap - 1;
+    for (uint64_t i = uni_dev_hash(uni_dev_keys[slot]) & mask;; i = (i + 1) & mask) {
+        if (!uni_dev_index[i]) {
+            uni_dev_index[i] = slot + 1;
+            return;
+        }
+    }
+}
+
+/* The cell for a function, by its name and signature; made on first use. Also the cell of
+ * a function's first line (`@line:NAME`), which a version that moved it sets. */
 UNI_UNUSED static void **uni_dev_slot(const char *key) {
-    for (int64_t i = 0; i < uni_dev_nslots; i++)
-        if (strcmp(uni_dev_keys[i], key) == 0) return uni_dev_cells[i];
+    if (uni_dev_index_cap) {
+        uint64_t mask = (uint64_t)uni_dev_index_cap - 1;
+        for (uint64_t i = uni_dev_hash(key) & mask; uni_dev_index[i]; i = (i + 1) & mask)
+            if (strcmp(uni_dev_keys[uni_dev_index[i] - 1], key) == 0) return uni_dev_cells[uni_dev_index[i] - 1];
+    }
     if (uni_dev_nslots == uni_dev_slot_cap) {
         uni_grow((void **)&uni_dev_keys, &uni_dev_slot_cap, uni_dev_nslots + 1, sizeof *uni_dev_keys);
         uni_grow((void **)&uni_dev_cells, &uni_dev_cell_cap, uni_dev_nslots + 1, sizeof *uni_dev_cells);
     }
     uni_dev_keys[uni_dev_nslots] = strdup(key);
     uni_dev_cells[uni_dev_nslots] = (void **)calloc(1, sizeof(void *));
-    return uni_dev_cells[uni_dev_nslots++];
+    int64_t slot = uni_dev_nslots++;
+    if (uni_dev_nslots * 2 > uni_dev_index_cap) {
+        free(uni_dev_index);
+        uni_dev_index_cap = uni_dev_index_cap ? uni_dev_index_cap * 2 : 4096;
+        uni_dev_index = (int64_t *)calloc((size_t)uni_dev_index_cap, sizeof *uni_dev_index);
+        for (int64_t i = 0; i < uni_dev_nslots; i++) uni_dev_index_put(i);
+    } else {
+        uni_dev_index_put(slot);
+    }
+    return uni_dev_cells[slot];
 }
 
 UNI_UNUSED static void uni_dev_say(const char *fmt, ...) {
@@ -88,10 +122,24 @@ UNI_UNUSED static void uni_dev_say(const char *fmt, ...) {
     }
 }
 
+/* `uni dev` sends SIGURG after new code, so that a program waiting in `poll` or a sleep
+ * wakes and reaches its next safe point now rather than when its wait ends. Calls that
+ * waiting can be interrupted in are restarted (SA_RESTART); `poll` and `nanosleep` return
+ * early, as they may for any signal. */
+static void uni_dev_wake(int sig) {
+    (void)sig;
+}
+
 /* Connects to `uni dev`, which says where it listens in UNI_DEV_SOCK. */
 UNI_UNUSED static void uni_dev_init(void) {
     const char *path = getenv("UNI_DEV_SOCK");
     if (!path || !*path) return;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = uni_dev_wake;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGURG, &sa, NULL);
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return;
     struct sockaddr_un addr;

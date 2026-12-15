@@ -30,6 +30,10 @@ fn lines(r: impl Read + Send + 'static) -> Receiver<String> {
 
 impl Session {
     fn start(name: &str, args: &[&str], files: &[(&str, &str)]) -> Session {
+        Self::start_with(name, args, files, &[])
+    }
+
+    fn start_with(name: &str, args: &[&str], files: &[(&str, &str)], env: &[(&str, &str)]) -> Session {
         let dir = std::env::temp_dir().join(format!("uni-reload-{}-{}", std::process::id(), name));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -37,7 +41,7 @@ impl Session {
             std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
             std::fs::write(dir.join(path), text).unwrap();
         }
-        let mut child = Command::new(env!("CARGO_BIN_EXE_uni")).args(args).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_uni")).args(args).envs(env.iter().copied()).current_dir(&dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let out = lines(child.stdout.take().unwrap());
         let err = lines(child.stderr.take().unwrap());
         Session { child, out, err, dir, seen_out: vec![], seen_err: vec![] }
@@ -354,4 +358,142 @@ fn asset_changes_start_the_program_again() {
         s.err("the restart", |l| l.contains("words.txt"));
         s.out("the second run", |l| l == "two");
     }
+}
+
+const BODIES: &str = "@experimental import dev
+import time
+
+struct State {
+    count: i64 = 0
+    tag: String = \"t\"
+}
+
+fn pad(): i64 {
+    return 1
+}
+
+fn boom(n: i64): i64 {
+    const xs = [1, 2, 3]
+    return xs[n]
+}
+
+fn unused_before(n: i64): String {
+    return \"fresh {n}\"
+}
+
+fn size<T>(xs: List<T>): i64 {
+    return xs.len
+}
+
+fn label(n: i64): String {
+    return \"count {n}\"
+}
+
+fn main() {
+    var state = dev.keep(State {})
+    while state.count < 100000 {
+        state.count += pad()
+        print(label(state.count))
+        time.sleep_blocking(20)
+        dev.checkpoint(mut state)
+    }
+}
+";
+
+/// The line of `needle` in `text`, counted from 1.
+fn line_of(text: &str, needle: &str) -> usize {
+    text[..text.find(needle).unwrap()].matches('\n').count() + 1
+}
+
+/// A change inside function bodies is checked body by body and compiled alone; anything else
+/// checks the whole program, as `uni run` would, and says why under `UNI_DEV_TIMINGS=1`.
+/// Either way the program runs the new code, as if it had been built afresh.
+/// §19/dev-fast, §19/dev-timings
+#[test]
+fn body_changes_are_checked_alone() {
+    let mut s = Session::start_with("bodies", &["dev", "b.uni"], &[("b.uni", BODIES)], &[("UNI_DEV_TIMINGS", "1")]);
+    s.out("the first line", |l| l == "count 1");
+    // One body: no whole check, and the phases of the reload are given.
+    s.edit("b.uni", "return \"count {n}\"", "return \"COUNT {n}\"");
+    let said = s.err("the reload", |l| l.contains("reloaded") || l.contains("checking the whole program"));
+    assert!(said.contains("reloaded b.uni") && said.contains("(state kept)"), "{}", said);
+    assert!(s.seen_err.iter().any(|l| l.contains("phases: watch") && l.contains("compile")), "{:?}", s.seen_err);
+    let n = number(&s.out("the new label", |l| l.starts_with("COUNT ")));
+    // A body that grows by a line moves the functions after it, which keep their code.
+    s.edit("b.uni", "fn pad(): i64 {\n    return 1\n", "fn pad(): i64 {\n    const one = 1\n    return one\n");
+    let said = s.err("the reload", |l| l.contains("reloaded") || l.contains("checking the whole program"));
+    assert!(said.contains("reloaded b.uni"), "{}", said);
+    // One that grows past the room left after it moves them in the text too: they are
+    // checked again, and still keep their code.
+    s.edit("b.uni", "    const one = 1\n", &format!("    const one = 1\n    // {}\n", "x".repeat(300)));
+    let said = s.err("the reload", |l| l.contains("reloaded") || l.contains("checking the whole program"));
+    assert!(said.contains("reloaded b.uni"), "{}", said);
+    // A function the program never called before is called now.
+    s.edit("b.uni", "return \"COUNT {n}\"", "return unused_before(n)");
+    let said = s.err("the reload", |l| l.contains("reloaded") || l.contains("checking the whole program"));
+    assert!(said.contains("reloaded b.uni"), "{}", said);
+    let m = number(&s.out("the fresh label", |l| l.starts_with("fresh ")));
+    assert!(m > n, "the count started again: {} then {}", n, m);
+    // A generic function's body: the whole program is checked again, and the reason given.
+    s.edit("b.uni", "    return xs.len\n", "    return xs.len + 0\n");
+    s.err("the reason", |l| l.contains("checking the whole program: a generic function changed"));
+    s.err("the reload", |l| l.contains("reloaded b.uni") || l.contains("changed, but not"));
+    // A signature: the same.
+    s.edits("b.uni", &[("fn unused_before(n: i64): String {\n    return \"fresh {n}\"", "fn unused_before(n: i64, word: String): String {\n    return \"{word} {n}\""), ("return unused_before(n)", "return unused_before(n, \"again\")")]);
+    s.err("the reason", |l| l.contains("checking the whole program: a declaration changed"));
+    s.out("the label of the new signature", |l| l.starts_with("again "));
+    // An error inside a body: shown as `uni run` shows it, and the old code keeps running.
+    s.edit("b.uni", "return \"{word} {n}\"", "return \"{word} {n}\" + 1");
+    s.err("the error", |l| l.contains("error["));
+    s.err("the note", |l| l.contains("keeps running the last good code"));
+    s.out("more output from the old code", |l| l.starts_with("again "));
+    // A panic in a function that moved after it was loaded gives its line as it is now.
+    s.edit("b.uni", "return \"{word} {n}\" + 1", "return \"{word} {boom(n)}\"");
+    let text = std::fs::read_to_string(s.dir.join("b.uni")).unwrap();
+    let at = format!("b.uni:{}:", line_of(&text, "xs[n]"));
+    s.err("the panic", |l| l.contains("index") || l.contains("-->"));
+    let place = s.err("where it was", |l| l.contains("-->"));
+    assert!(place.contains(&at), "{} is not at {}", place, at);
+}
+
+const SHAPES: &str = "import dev
+import time
+
+struct Point {
+    x: i64 = 1
+    y: i64 = 2
+}
+
+fn describe(p: Point): String {
+    return \"point {p.x}\"
+}
+
+fn main() {
+    var p = dev.keep(Point {})
+    var i = 0
+    while i < 100000 {
+        i += 1
+        print(describe(p))
+        time.sleep_blocking(20)
+        dev.checkpoint(mut p)
+    }
+}
+";
+
+/// A changed type is never taken in body by body: its values are carried over, or the program
+/// starts again, as the whole program's check decides.
+#[test]
+fn type_changes_check_the_whole_program() {
+    let mut s = Session::start_with("shapes", &["dev", "s.uni"], &[("s.uni", SHAPES)], &[("UNI_DEV_TIMINGS", "1")]);
+    s.out("the first line", |l| l == "point 1");
+    s.edits("s.uni", &[("    y: i64 = 2\n", "    y: i64 = 2\n    z: i64 = 7\n"), ("return \"point {p.x}\"", "return \"point {p.x} {p.z}\"")]);
+    s.err("the reason", |l| l.contains("checking the whole program: a declaration changed"));
+    let said = s.err("the restart of main", |l| l.contains("restarted"));
+    assert!(said.contains("gained the field `z`"), "{}", said);
+    s.out("the new field", |l| l == "point 1 7");
+    // And then a body again, alone.
+    s.edit("s.uni", "return \"point {p.x} {p.z}\"", "return \"P {p.x} {p.z}\"");
+    let said = s.err("the reload", |l| l.contains("reloaded") || l.contains("checking the whole program"));
+    assert!(said.contains("reloaded s.uni"), "{}", said);
+    s.out("the new label", |l| l == "P 1 7");
 }
