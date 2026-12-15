@@ -91,7 +91,7 @@ relative to `dir`, itself relative to `bench/compare`.
 ```json
 "uni": {
   "dir": "uni",
-  "build": "uni build --release list.uni -o list",
+  "build": "uni build --release main.uni -o list",
   "cmd": ["./list"],
   "mode": "exit",
   "ship": ["list"],

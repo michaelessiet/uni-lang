@@ -1,0 +1,86 @@
+// The benchmark's list in Uni: 10,000 rows of a title and a subtitle under a header.
+//
+// Uni has no window host on Linux yet (its windows are AppKit's, on macOS), so this program
+// lays out and draws the list exactly as a window would, with `ui`'s renderer on Vulkan
+// (lavapipe here, as the other apps draw with llvmpipe), and shows the frame in an X11 window
+// with Xlib. It prints FIRST_FRAME once the frame is on the window, then keeps the window up,
+// drawing it again when it is exposed, until it is killed.
+@experimental import ui
+@experimental import ui.testing
+import io
+import c "xshim.h" link "X11"
+
+const W: i64 = 400
+const H: i64 = 700
+
+struct List10k implements ui.Component {
+    fn row(self, i: i64): ui.View<List10k> {
+        return Column(gap: 2, padding_x: 16, padding_y: 8, height: 52) {
+            Text("Row {i}", weight: Bold)
+            Text("Item number {i} of 10000", style: Caption, color: Muted)
+        }
+    }
+
+    fn view(self): ui.View<List10k> {
+        return Window("List", width: W as f64, height: H as f64) {
+            Column(gap: 0, grow: 1) {
+                Text("10,000 rows", style: Heading, padding: 16)
+                Divider()
+                ListView(count: 10000, row_height: 53, grow: 1, row: List10k.row)
+            }
+        }
+    }
+}
+
+/// The rendered frame as the X server's 24-bit TrueColor pixels: BGRX, a row after another.
+fn bgrx(pixels: [u8]): *u8 {
+    const n = W * H
+    var out: *u8 = null
+    unsafe {
+        out = alloc<u8>(n * 4)
+        for i in 0..n {
+            out[i * 4] = pixels[i * 4 + 2]
+            out[i * 4 + 1] = pixels[i * 4 + 1]
+            out[i * 4 + 2] = pixels[i * 4]
+            out[i * 4 + 3] = 255
+        }
+    }
+    return out
+}
+
+@blocking
+fn main() {
+    var app = ui.testing.start(List10k {}, width: W as f64, height: H as f64)
+    const frame = app.render().ok() ?? panic("ui: no GPU to draw with")
+    const img = frame.to_image()
+    const data = bgrx(img.pixels)
+    unsafe {
+        const d = c.XOpenDisplay(null)
+        if d == null {
+            panic("no X display")
+        }
+        const screen = c.XDefaultScreen(d)
+        const win = c.XCreateSimpleWindow(d, c.XRootWindow(d, screen), 0, 0, W as u32, H as u32, 0, 0, 16777215)
+        const title = "List".to_c()
+        _ = c.XStoreName(d, win, title.ptr)
+        _ = c.XSelectInput(d, win, c.ExposureMask | c.StructureNotifyMask)
+        _ = c.XMapWindow(d, win)
+        const ximage = c.XCreateImage(d, c.XDefaultVisual(d, screen), 24, c.ZPixmap, 0, data, W as u32, H as u32, 32, 0)
+        // An event is a C union of at most 24 longs; its first int is its type.
+        const event = alloc<u8>(256)
+        var shown = false
+        while true {
+            _ = c.XNextEvent(d, event as *c.XEvent)
+            const kind = (event as *i32).*
+            if kind == c.Expose || (kind == c.MapNotify && !shown) {
+                _ = c.uni_put_image(d, win, ximage, W as u32, H as u32)
+                _ = c.XSync(d, 0)
+                if !shown {
+                    shown = true
+                    print("FIRST_FRAME")
+                    io.flush()
+                }
+            }
+        }
+    }
+}
