@@ -15,6 +15,7 @@ It is safe to run again.
 """
 import os
 import plistlib
+import re
 import sys
 
 MARK = "bench/compare: FIRST_FRAME"
@@ -29,11 +30,21 @@ HOOK = f"""
 """
 
 
+def explicit_return(src):
+    """Newer templates (0.89) end didFinishLaunching with a bare `true`, a single expression's
+    implicit return, which the hook's lines before it would break: it becomes `return true`."""
+    at = src.find("didFinishLaunchingWithOptions")
+    if at < 0:
+        return src
+    return src[:at] + re.sub(r"\n(\s+)true\n(\s*)\}", r"\n\1return true\n\2}", src[at:], count=1)
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     root = os.path.join(sys.argv[1], "ios")
-    apps = [d for d in os.listdir(root) if os.path.exists(os.path.join(root, d, "Info.plist"))]
+    # Not xcodebuild's own folder (-derivedDataPath ios/build), when patching again after a build.
+    apps = [d for d in os.listdir(root) if d not in ("build", "Pods") and os.path.exists(os.path.join(root, d, "Info.plist"))]
     if len(apps) != 1:
         sys.exit(f"expected one app folder with an Info.plist in {root}, found {apps}")
     app = os.path.join(root, apps[0])
@@ -44,6 +55,11 @@ def main():
                  "to its didFinishLaunching by hand")
     with open(delegate) as f:
         src = f.read()
+    fixed = explicit_return(src)
+    if fixed != src:
+        src = fixed
+        with open(delegate, "w") as f:
+            f.write(src)
     if MARK not in src:
         at = src.find("didFinishLaunchingWithOptions")
         brace = src.find("{", src.find("-> Bool", at)) if at >= 0 else -1
@@ -53,6 +69,7 @@ def main():
         src = src[:end + 1] + HOOK.lstrip("\n") + src[end + 1:]
         if "import React\n" not in src:
             src = "import React\n" + src
+        src = explicit_return(src)
         with open(delegate, "w") as f:
             f.write(src)
         print(f"patched {delegate}")
