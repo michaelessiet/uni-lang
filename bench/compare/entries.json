@@ -11,7 +11,7 @@
       "list"
     ],
     "version_cmd": "printf 'Uni %s' \"$(git rev-parse --short HEAD)\"",
-    "notes": "Uni's ui laid out and drawn by its own renderer on Vulkan (lavapipe), the frame shown in an X11 window with Xlib: Uni has no Linux window host yet. Self-contained binary (fonts bundled); links libX11 and loads the Vulkan loader.",
+    "notes": "Uni's ui laid out and drawn by its own renderer on Vulkan (lavapipe), the frame presented in an X11 window (made with Xlib) through Vulkan's swapchain: Uni has no Linux window host yet. Self-contained binary (fonts bundled); links libX11 and loads the Vulkan loader.",
     "clean": "rm -f list",
     "build_release": "UNI_NO_CACHE=1 ../../../compiler/target/release/uni build --release main.uni -o list",
     "build_incremental": "UNI_NO_CACHE=1 ../../../compiler/target/release/uni build --release main.uni -o list",

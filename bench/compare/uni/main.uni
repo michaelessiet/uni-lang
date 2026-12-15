@@ -11,10 +11,12 @@
 //
 // Uni has no window host on Linux yet (its windows are AppKit's, on macOS), so this program is
 // its own small one: `ui.testing` runs the component, `ui`'s renderer draws each frame on
-// Vulkan (lavapipe here, as the other apps draw with llvmpipe), and the frame, read back from
-// the GPU, is put on an X11 window with MIT-SHM. The loop below is what a host does: it waits
-// for X events, gives the wheel and keys to the app, and draws a frame when something changed,
-// at most one every 1/60 s. The read-back and the copy are costs a real host would not have.
+// Vulkan (lavapipe here, as the other apps draw with llvmpipe), and presents it in an X11
+// window through Vulkan's swapchain (`window_surface`, `present`), two frames in flight; where
+// the driver cannot, or with BENCH_PRESENT=xshm, the frame is read back from the GPU and put on
+// the window with MIT-SHM. The loop below is what a host does: it waits for X events, gives the
+// wheel and keys to the app, and draws a frame when something changed, at most one every
+// 1/60 s.
 //
 // Prints FIRST_FRAME and `BENCH first_frame_ms=` once the first frame is on the window, and
 // `BENCH <name>_ms=` from a key to the frame that shows its change.
@@ -325,7 +327,19 @@ fn main() {
         _ = c.XStoreName(d, win, title.ptr)
         _ = c.XSelectInput(d, win, c.ExposureMask | c.StructureNotifyMask | c.KeyPressMask | c.ButtonPressMask)
         _ = c.XMapWindow(d, win)
-        const ximage = c.bench_shm_image(d, W as u32, H as u32)
+        // Frames are presented in the window by the GPU's swapchain (Vulkan's
+        // VK_KHR_xlib_surface), and the next one is built while the last is drawn; with
+        // BENCH_PRESENT=xshm, or where the driver cannot present, each is read back into an
+        // MIT-SHM image and put on the window. BENCH_PRESENT=mailbox asks for mailbox mode.
+        const how = os.env("BENCH_PRESENT") ?? "".copy()
+        var surface: gpu.Surface? = None
+        if how != "xshm" {
+            match app.window_surface(gpu.NativeWindow.Xlib(d as *void, win as u64), mailbox: how == "mailbox") {
+                Ok(s) => surface = s,
+                Err(e) => eprint("bench: {e.message}; the frames go through an MIT-SHM image"),
+            }
+        }
+        const ximage = if surface == None { c.bench_shm_image(d, W as u32, H as u32) } else { null }
         // An event is a C union of at most 24 longs.
         const event = alloc<u8>(256)
         var mapped = false
@@ -514,18 +528,31 @@ fn main() {
                 t_batch = c.bench_now_ms() - t - t_paint
             }
             const t_render = c.bench_now_ms()
-            // The frame is written into the image shown, in the server's order (BGRX).
-            if app.render_into(c.bench_image_data(ximage), c.bench_image_row_bytes(ximage), bgra: true).err() != None {
+            if const s = surface {
+                // Recorded and presented; the GPU draws it while the next frame is built. A
+                // frame that is measured (the first, a key's, new code's) is waited for until
+                // it is presented, as the MIT-SHM path waits for the server.
+                const measured = !shown || pending.len > 0 || hot.len > 0
+                if const e = app.present(s, wait: measured).err() {
+                    panic("ui: {e.message}")
+                }
+            } else if app.render_into(c.bench_image_data(ximage), c.bench_image_row_bytes(ximage), bgra: true).err() != None {
+                // The frame is written into the image shown, in the server's order (BGRX).
                 panic("ui: no GPU to draw with")
             }
             const t_present = c.bench_now_ms()
-            _ = c.bench_put(d, win, ximage, W as u32, H as u32)
+            if surface == None {
+                _ = c.bench_put(d, win, ximage, W as u32, H as u32)
+            }
             if profile {
                 // Where a frame's time goes: input, motion and building (handlers, the view
-                // built again, layout); render (paint the scene, batch, draw on the GPU, read
-                // back into the image, as BGRX); present (MIT-SHM put, wait for the server).
+                // built again, layout); render (paint the scene, batch, then with the
+                // swapchain record and submit, waiting for the frame before the last, or with
+                // MIT-SHM draw on the GPU and read back into the image, as BGRX); present
+                // (MIT-SHM put, wait for the server).
                 const s = app.render_stats()
-                say("PROFILE at={t_step:.2} build_ms={t_render - t_step - t_paint - t_batch:.2} render_ms={t_present - t_render:.2} (paint {t_paint:.2}, batch {t_batch:.2}, GPU and read-back {t_present - t_render - t_paint - t_batch:.2}) present_ms={c.bench_now_ms() - t_present:.2} draws={s.draws} primitives={s.primitives}")
+                const gpu_part = if surface == None { "GPU and read-back" } else { "record, submit, present" }
+                say("PROFILE at={t_step:.2} build_ms={t_render - t_step - t_paint - t_batch:.2} render_ms={t_present - t_render:.2} (paint {t_paint:.2}, batch {t_batch:.2}, {gpu_part} {t_present - t_render - t_paint - t_batch:.2}) present_ms={c.bench_now_ms() - t_present:.2} draws={s.draws} primitives={s.primitives}")
             }
             // Frames keep to a 60 Hz cadence, as a display's would, unless one fell behind.
             last_frame = if now - last_frame < 1.5 * FRAME_MS { last_frame + FRAME_MS } else { now }

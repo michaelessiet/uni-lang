@@ -64,8 +64,8 @@ python3 -I bench/compare/run.py --only gtk,uni --phases launch,scroll --runs 5
 
 The full run takes about 70 minutes on 4 cores (the chat scrolls are about 20 of them, the
 builds about 12, Tauri's clean build alone about 4); `--quick` about 25. `BENCH_PROFILE=1`
-makes the Uni app print where each frame's time goes (build, paint, batch, GPU + read-back,
-present), e.g. `BENCH_MODE=balls BENCH_BALLS=16000 BENCH_PROFILE=1 uni/list`.
+makes the Uni app print where each frame's time goes (build, paint, batch, then record,
+submit and present with the swapchain, or GPU + read-back and the MIT-SHM put), e.g. `BENCH_MODE=balls BENCH_BALLS=16000 BENCH_PROFILE=1 uni/list`.
 
 The harness starts one Xvfb (`:99`, 1280x1024x24, no window manager) and launches every app
 with `LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GTK_A11Y=none GDK_BACKEND=x11`. Each entry is
@@ -98,7 +98,8 @@ core), from `/proc/<pid>/stat`; the X server's own share is given apart (`xserve
 - **launch** (relaunch, warm caches): `first_frame_ms` is the app's own measure, from its
   process start (`/proc/self/stat` field 22, in 10 ms ticks, against `CLOCK_BOOTTIME`) to its
   first frame with the list presented, printed as `BENCH first_frame_ms=` / `FIRST_FRAME`:
-  - Uni: after `XShmPutImage` + `XSync` of the first frame;
+  - Uni: once the first frame is drawn and presented by the Vulkan swapchain (or, with
+    `BENCH_PRESENT=xshm`, after `XShmPutImage` + `XSync`);
   - Electron and Tauri: two nested `requestAnimationFrame` callbacks after the rows are in the DOM;
   - Flutter: a post-frame callback, then another frame scheduled and its post-frame callback;
   - GTK: the frame clock's `after-paint`, the first time after the window is mapped.
@@ -175,12 +176,14 @@ relative to `dir`, itself relative to `bench/compare`. The app must take `BENCH_
 ## Caveats
 
 - **Uni has no Linux window host yet.** Its `ui` lays out and renders on Vulkan (lavapipe
-  here), then reads the frame back from the GPU into the window's MIT-SHM image, as BGRX
-  (`App.render_into`), and puts it on the window: `XShmPutImage`, `XSync`
-  ([uni/xshim.h](uni/xshim.h)). That read-back and copy is in every Uni number and would not
-  be there with a real swapchain (`BENCH_PROFILE=1`: the put is about 0.3 ms a frame at
-  400x700; the read-back is in the frame's own submission and counted with the GPU). The
-  bench's own X11 loop keeps a 60 Hz cadence at most, renders only when something changed
+  here) and presents each frame in the bench's own Xlib window through Vulkan's swapchain
+  (`VK_KHR_xlib_surface`; `App.window_surface`, `App.present`): two frames in flight, so the
+  next frame is built and recorded while lavapipe draws the last, and Mesa's presenting copies
+  it to the window (MIT-SHM). A frame that is measured (the first, a key's) is waited for until
+  it is presented. `BENCH_PRESENT=xshm`, or a driver without a swapchain, takes the old path:
+  the frame read back from the GPU into the window's MIT-SHM image as BGRX
+  (`App.render_into`), then `XShmPutImage`, `XSync` ([uni/xshim.h](uni/xshim.h));
+  `BENCH_PRESENT=mailbox` asks for mailbox mode. The bench's own X11 loop keeps a 60 Hz cadence at most, renders only when something changed
   (wheel, key, animation), and shows each wheel click's 60 px over about 100 ms, eased out
   (`BENCH_WHEEL=jump` moves them at once).
 - **The ball test under software rendering** mostly measures how fast each drawing
