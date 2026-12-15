@@ -1,0 +1,109 @@
+// The ball generator (bench/compare/SPEC.md, measure 7) as an iOS app: BENCH_BALLS circles of
+// 8 to 24 points in random colours, the same in every app (a linear congruential generator
+// from 12345), bouncing on one Canvas, every ball moved every frame. The balls move as the
+// canvas paints, by the time since the last frame, so they move once a frame presented; an
+// effect that comes back every 4 ms keeps a frame due at each refresh. With UNI_UI_FPS=1 the
+// host prints `BENCH fps=` once a second (host.ios.uni), which run_balls.py reads.
+//
+//     sh make_app.sh && python3 -I run_balls.py
+@experimental import ui
+import math
+import os
+import time
+
+/// The balls: positions, velocities, radii and colours, and the canvas they bounce in.
+struct Balls {
+    x: List<f64> = []
+    y: List<f64> = []
+    vx: List<f64> = []
+    vy: List<f64> = []
+    r: List<f64> = []
+    c: List<ui.Color> = []
+    width: f64 = 402
+    height: f64 = 800
+    last_ms: f64 = 0
+
+    /// Moves every ball on by `dt` seconds, off the walls.
+    fn step(mut self, dt: f64) {
+        const w = self.width
+        const h = self.height
+        for k in 0..self.x.len {
+            const r = self.r[k]
+            self.x[k] += self.vx[k] * dt
+            self.y[k] += self.vy[k] * dt
+            if self.x[k] < r {
+                self.x[k] = r
+                self.vx[k] = math.abs(self.vx[k])
+            }
+            if self.x[k] > w - r {
+                self.x[k] = w - r
+                self.vx[k] = -math.abs(self.vx[k])
+            }
+            if self.y[k] < r {
+                self.y[k] = r
+                self.vy[k] = math.abs(self.vy[k])
+            }
+            if self.y[k] > h - r {
+                self.y[k] = h - r
+                self.vy[k] = -math.abs(self.vy[k])
+            }
+        }
+    }
+}
+
+/// `n` balls, the same in every app (SPEC.md): a linear congruential generator from 12345.
+fn make_balls(n: i64, w: f64, h: f64): Balls {
+    var b = Balls { width: w, height: h }
+    var s = 12345
+    for k in 0..n {
+        var u: List<f64> = []
+        for j in 0..10 {
+            s = (s * 1103515245 + 12345) % 2147483648
+            u.push(s as f64 / 2147483648.0)
+        }
+        b.x.push(u[0] * w)
+        b.y.push(u[1] * h)
+        b.r.push(4 + u[2] * 8)
+        b.vx.push(if u[4] < 0.5 { -(50 + u[3] * 200) } else { 50 + u[3] * 200 })
+        b.vy.push(if u[6] < 0.5 { -(50 + u[5] * 200) } else { 50 + u[5] * 200 })
+        b.c.push(Rgb((30 + math.floor(u[7] * 200)) / 255, (30 + math.floor(u[8] * 200)) / 255, (30 + math.floor(u[9] * 200)) / 255, 1))
+    }
+    return b
+}
+
+async fn soon(): bool {
+    await time.sleep(4)
+    return true
+}
+
+struct BallsApp implements ui.Component {
+    balls: shared mut Balls = shared mut Balls {}
+    @state tick: i64 = 0
+
+    fn view(self): ui.View<BallsApp> {
+        const b = self.balls
+        return Window("Balls", width: 402, height: 874) {
+            Column(gap: 0, grow: 1) {
+                Canvas("Balls", grow: 1, background: Hex("#ffffff"), paint: (mut p) => {
+                    b.width = p.width
+                    b.height = p.height
+                    const now = time.now_ms() as f64
+                    if b.last_ms > 0 {
+                        b.step(math.min(now - b.last_ms, 100.0) / 1000)
+                    }
+                    b.last_ms = now
+                    for k in 0..b.x.len {
+                        const r = b.r[k]
+                        p.rect(b.x[k] - r, b.y[k] - r, 2 * r, 2 * r, b.c[k], radius: r)
+                    }
+                })
+                Effect(key: self.tick, run: () => soon(), then: (mut me, _: bool) => me.tick += 1)
+            }
+        }
+    }
+}
+
+fn main() {
+    const n = i64.parse(os.env("BENCH_BALLS") ?? "1000") ?? 1000
+    ui.run(BallsApp { balls: shared mut make_balls(n, 402, 800) })
+}
