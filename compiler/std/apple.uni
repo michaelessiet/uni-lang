@@ -730,6 +730,9 @@ pub extern objc class NSMenuItem: NSObject {
 pub const NS_PASTEBOARD_TYPE_STRING = "public.utf8-plain-text"
 /// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
 pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
+/// The modes marked common, the default one and UIKit's while a finger drags among them
+/// (`NSRunLoopCommonModes`).
+pub const NS_RUN_LOOP_COMMON_MODES = "kCFRunLoopCommonModes"
 pub const NS_EVENT_TRACKING_RUN_LOOP_MODE = "NSEventTrackingRunLoopMode"
 
 /// The class and id of the Apple Event that asks the application to quit (`'aevt'`, `'quit'`),
@@ -805,6 +808,21 @@ pub extern objc class CADisplayLink: NSObject {
     fn setPaused(self, flag: bool)
     fn isPaused(self): bool
     fn invalidate(self)
+    /// When the frame being drawn now is shown, in `media_time`'s seconds: what animations
+    /// move to.
+    fn targetTimestamp(self): f64
+    /// When the last frame was shown, in `media_time`'s seconds.
+    fn timestamp(self): f64
+    /// The rates the link asks the screen for (iOS 15). On an iPhone above 60 a second it
+    /// takes `CADisableMinimumFrameDurationOnPhone` in the app's Info.plist too.
+    fn setPreferredFrameRateRange(self, range: CAFrameRateRange)
+}
+
+/// A range of frame rates, in frames a second, and the one preferred in it.
+pub extern struct CAFrameRateRange {
+    pub minimum: f32
+    pub maximum: f32
+    pub preferred: f32
 }
 
 @framework("QuartzCore")

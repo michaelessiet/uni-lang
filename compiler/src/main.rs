@@ -1351,8 +1351,8 @@ fn cmd_build(args: &[String]) -> i32 {
         ui::error(&format!("`--app` builds the program itself; it does not go with `{}`", if emit_c { "--emit-c" } else { "--test" }));
         return 2;
     }
-    if app_bundle && !matches!(toolchain::target_os(&opts), "macos" | "android") {
-        ui::error(&format!("`--app` packages for macOS and Android so far, not yet for {}: build with `--target android`, or on a Mac", toolchain::target_os(&opts)));
+    if app_bundle && !matches!(toolchain::target_os(&opts), "macos" | "android" | "ios") {
+        ui::error(&format!("`--app` packages for macOS, iOS's simulator and Android so far, not yet for {}: build with `--target android`, or on a Mac", toolchain::target_os(&opts)));
         return 2;
     }
     let (release, debug_info, checked) = (opts.release, opts.debug_info, opts.checked);
@@ -1373,6 +1373,9 @@ fn cmd_build(args: &[String]) -> i32 {
     }
     if app_bundle && toolchain::target_os(&opts) == "android" {
         return build_apk(&src, &project, &stem, out, &ship, &mut opts);
+    }
+    if app_bundle && toolchain::target_os(&opts) == "ios" {
+        return build_ios_app(&src, &project, &stem, out, &ship, &mut opts);
     }
     if app_bundle {
         return build_app(&src, &project, &stem, out, &ship, &mut opts);
@@ -1521,6 +1524,64 @@ fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
         }
         shipped(&format!("Notarized and stapled {}", dmg.as_deref().unwrap_or(&out).display()));
     }
+    0
+}
+
+/// `uni build --app --target aarch64-apple-ios-sim`: the program in an app for iOS's simulator
+/// at `out` (by default `NAME.app`), a flat bundle of the executable and its `Info.plist`
+/// (`app::ios_info_plist`), from `uni.toml`'s `[app]`, signed ad hoc on a Mac, for `xcrun simctl
+/// install`. A device's app also needs a provisioning profile and a signing identity, which this
+/// does not make yet.
+fn build_ios_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship: &Ship, opts: &mut BuildOptions) -> i32 {
+    let simulator = opts.cc.as_ref().and_then(|c| c.target.as_deref()).and_then(|t| toolchain::parse_target(t).ok()).is_some_and(|t| t.abi == "sim");
+    if !simulator {
+        ui::error("`--app` packages for iOS's simulator so far: an app for a device also needs a provisioning profile and signing; build with `--target aarch64-apple-ios-sim` (or `x86_64-apple-ios-sim` on an Intel Mac)");
+        return 2;
+    }
+    if ship.sign.is_some() || ship.dmg || ship.notarize {
+        ui::error("`--sign`, `--dmg` and `--notarize` are for macOS apps; an app for iOS's simulator is signed ad hoc");
+        return 2;
+    }
+    let app = match app::read(project, stem, "ios") {
+        Ok(app) => app,
+        Err(e) => {
+            ui::error(&e);
+            return 2;
+        }
+    };
+    let out = PathBuf::from(out.unwrap_or_else(|| format!("{}.app", app.name)));
+    if out.extension().is_none_or(|e| e != "app") {
+        ui::error(&format!("an app bundle's name ends in `.app`: `-o {}.app`", out.display()));
+        return 2;
+    }
+    if out.exists() && !out.join("Info.plist").is_file() {
+        ui::error(&format!("{} is there and is not an iOS app bundle; it is left as it is", out.display()));
+        return 2;
+    }
+    opts.app_args = app.args.clone();
+    let exe = out.join(&app.name);
+    if let Err(e) = std::fs::create_dir_all(&out) {
+        ui::error(&format!("cannot write {}: {}", out.display(), e));
+        return 2;
+    }
+    if !build_shown(src, &exe, &out, opts) {
+        return 1;
+    }
+    let plist = out.join("Info.plist");
+    if let Err(e) = std::fs::write(&plist, app::ios_info_plist(&app, true)) {
+        ui::error(&format!("cannot write {}: {}", plist.display(), e));
+        return 1;
+    }
+    if !cfg!(target_os = "macos") {
+        ui::warning(&format!("{} is not signed: codesign runs only on macOS, and the simulator wants a signature, even an ad-hoc one", out.display()));
+        return 0;
+    }
+    let signing = app::Signing { identity: app::AD_HOC.to_string(), hardened: false, entitlements: None };
+    if let Err(e) = app::sign(&signing, &out) {
+        ui::error(&e);
+        return 1;
+    }
+    shipped(&format!("Signed {} (ad-hoc) for iOS's simulator: xcrun simctl install booted {}", out.display(), out.display()));
     0
 }
 

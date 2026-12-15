@@ -540,7 +540,12 @@ draw 12 frames, one for each row crossed).
 While something moves, it draws one at each refresh of the screen the window is on, 60 or 120
 times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
 A window that cannot be seen, covered, minimised or on another space, is not drawn, and its
-animations skip ahead rather than run; it is drawn when it shows again. Closing the window
+animations skip ahead rather than run; it is drawn when it shows again. On iOS frames are drawn only at the screen's refresh: a touch, a key, a new size or
+new traits build what changed at once, so that the next touch meets it, and ask for a frame,
+which the display link draws, moved on to the time the frame will be shown
+(`targetTimestamp`). The link asks for 80 to 120 frames a second, 120 preferred, which a
+ProMotion screen gives (an iPhone's only with `CADisableMinimumFrameDurationOnPhone` in the
+app's `Info.plist`, which `uni build --app` sets), and is paused at rest. Closing the window
 ends `ui.run`, and so does quitting the application (Cmd-Q, Quit in the Dock's menu, logging
 out), which AppKit would otherwise do by ending the process: `ui.run` returns, and what the
 program does after it (saving, closing a database, its `defer`s) runs. When the system asked

@@ -687,7 +687,7 @@ fn app_bundle() {
     let out = uni_in(&dir, &["build", "shower", "--app"]);
     if !cfg!(target_os = "macos") {
         assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
-        assert!(text(&out.stderr).contains("packages for macOS and Android so far"), "{}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("packages for macOS, iOS's simulator and Android so far"), "{}", text(&out.stderr));
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }

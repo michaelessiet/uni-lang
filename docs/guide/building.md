@@ -17,7 +17,7 @@ and Android apps.
 | `--cpu native` | Use every instruction this machine's processor has | `build` |
 | `-g` | Debug information for lldb and gdb | `build` |
 | `--emit-c` | Write the generated C instead of building | `build` |
-| `--app` | A macOS application bundle ([below](#macos-apps)), or with `--target android` an APK ([below](#android-apps)) | `build` |
+| `--app` | A macOS application bundle ([below](#macos-apps)), with `--target android` an APK ([below](#android-apps)), or with iOS's simulator an iOS app ([iOS](#ios)) | `build` |
 
 A release build says where it put the executable and how large it is, on a terminal and
 through a pipe alike:
@@ -193,7 +193,7 @@ and start no other process, so on iOS:
 - `ui.run` runs UIKit's loop and does not return, as an iOS app's end is the system's: the
   window is the scene's, drawn with Metal as on macOS, and takes touches, the keyboard's text
   (not yet an input method's composition), the safe area and dark mode (`host.ios.uni`). It needs
-  an app bundle, which `uni build --app` does not make for iOS yet (below).
+  an app bundle, which `uni build --app` makes for the simulator (below).
 
 A simulator build runs on a booted simulator with `simctl` (`xcrun simctl list devices` names
 the ones installed):
@@ -204,12 +204,22 @@ xcrun simctl boot "iPhone 16"
 xcrun simctl spawn booted ./app
 ```
 
-A program that calls `ui.run` runs as an app, not under `simctl spawn`. `uni build --app` does
-not package for iOS yet (a device's app also needs a provisioning profile and signing); until it
-does, a bundle made by hand runs on the simulator: the binary, and an `Info.plist` with
-`CFBundleExecutable`, `CFBundleIdentifier`, `UILaunchScreen` and a scene configuration, signed
-ad hoc (`bench/compare/apple/uni/make_ios_app.sh` makes one), then `xcrun simctl install booted
-List.app` and `xcrun simctl launch booted <bundle id>`.
+A program that calls `ui.run` runs as an app, not under `simctl spawn`. `uni build --app
+--target aarch64-apple-ios-sim` puts it in one, `NAME.app` from `uni.toml`'s `[app]` as for
+macOS ([below](#macos-apps)): the executable and an `Info.plist` beside it (an iOS bundle is
+flat), signed ad hoc. The `Info.plist` names the bundle, its version and the scene UIKit makes,
+asks for iOS 16, a launch screen and every orientation, and sets
+`CADisableMinimumFrameDurationOnPhone`, without which an iPhone's ProMotion screen gives an app
+at most 60 frames a second. Then:
+
+```
+uni build --app --target aarch64-apple-ios-sim
+xcrun simctl install booted List.app
+xcrun simctl launch booted <bundle id>
+```
+
+An app for a device also needs a provisioning profile and a signing identity, which `--app` does
+not handle yet: it refuses a device target.
 
 **What is supported.** The runtime is written for POSIX systems and has code for Linux,
 macOS, iOS and Android, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`),
@@ -322,7 +332,8 @@ arguments of its own, `Activity.app/Contents/MacOS/Activity --tour`, it gets tho
 `Contents/MacOS` holds the executable alone: building again after the name changed removes the
 old one. macOS file names ignore case, so a second file there whose name differed only in case
 would be the same file. `--app` needs a macOS target: a Mac, or `--target aarch64-apple-darwin`
-elsewhere; with an Android target it makes an APK ([below](#android-apps)). With `-g` the debug information is `NAME.app.dSYM`, beside the bundle.
+elsewhere; with an Android target it makes an APK ([below](#android-apps)), and with iOS's
+simulator an iOS app ([above](#ios)). With `-g` the debug information is `NAME.app.dSYM`, beside the bundle.
 
 ### Signing, disk images and notarizing
 

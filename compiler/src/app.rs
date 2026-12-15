@@ -340,6 +340,41 @@ pub fn info_plist(app: &App, with_icon: bool) -> String {
     s
 }
 
+/// The `Info.plist` of an iOS app (a flat bundle: the executable and this beside it), for a
+/// device or for the simulator. UIKit makes the app's scene itself from the scene
+/// configuration, and `CADisableMinimumFrameDurationOnPhone` lets an iPhone with ProMotion
+/// draw it at 120 frames a second rather than 60, as the host's display link asks while
+/// something moves.
+pub fn ios_info_plist(app: &App, simulator: bool) -> String {
+    let scenes = "<dict>\n\t\t<key>UIApplicationSupportsMultipleScenes</key>\n\t\t<false/>\n\t\t<key>UISceneConfigurations</key>\n\t\t<dict>\n\t\t\t<key>UIWindowSceneSessionRoleApplication</key>\n\t\t\t<array>\n\t\t\t\t<dict>\n\t\t\t\t\t<key>UISceneConfigurationName</key>\n\t\t\t\t\t<string>Default</string>\n\t\t\t\t</dict>\n\t\t\t</array>\n\t\t</dict>\n\t</dict>";
+    let mut entries: Vec<(&str, String)> = vec![
+        ("CADisableMinimumFrameDurationOnPhone", "<true/>".into()),
+        ("CFBundleDevelopmentRegion", "<string>en</string>".into()),
+        ("CFBundleDisplayName", format!("<string>{}</string>", xml(&app.name))),
+        ("CFBundleExecutable", format!("<string>{}</string>", xml(&app.name))),
+        ("CFBundleIdentifier", format!("<string>{}</string>", xml(&app.id))),
+        ("CFBundleInfoDictionaryVersion", "<string>6.0</string>".into()),
+        ("CFBundleName", format!("<string>{}</string>", xml(&app.name))),
+        ("CFBundlePackageType", "<string>APPL</string>".into()),
+        ("CFBundleShortVersionString", format!("<string>{}</string>", xml(&app.version))),
+        ("CFBundleSupportedPlatforms", format!("<array>\n\t\t<string>{}</string>\n\t</array>", if simulator { "iPhoneSimulator" } else { "iPhoneOS" })),
+        ("CFBundleVersion", format!("<string>{}</string>", xml(&app.version))),
+        ("LSRequiresIPhoneOS", "<true/>".into()),
+        ("MinimumOSVersion", format!("<string>{}</string>", crate::toolchain::IOS_VERSION)),
+        ("UIApplicationSceneManifest", scenes.into()),
+        ("UIDeviceFamily", "<array>\n\t\t<integer>1</integer>\n\t\t<integer>2</integer>\n\t</array>".into()),
+        ("UILaunchScreen", "<dict/>".into()),
+        ("UISupportedInterfaceOrientations", "<array>\n\t\t<string>UIInterfaceOrientationPortrait</string>\n\t\t<string>UIInterfaceOrientationLandscapeLeft</string>\n\t\t<string>UIInterfaceOrientationLandscapeRight</string>\n\t</array>".into()),
+    ];
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    let mut s = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n");
+    for (k, v) in entries {
+        s.push_str(&format!("\t<key>{}</key>\n\t{}\n", xml(k), v));
+    }
+    s.push_str("</dict>\n</plist>\n");
+    s
+}
+
 /// The images of an `.icns` file: each type, and its size in pixels. A type ending in `@2x`
 /// in Apple's names (`ic11` is 16 points at 2x) is a size twice the points it is shown at.
 const ICNS_SIZES: &[(&[u8; 4], u32)] = &[
@@ -649,6 +684,21 @@ mod tests {
         assert!(p.contains("<key>CFBundleShortVersionString</key>\n\t<string>1.2.0</string>"));
         assert!(p.contains("<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>"));
         assert!(!info_plist(&app(), false).contains("CFBundleIconFile"));
+    }
+
+    #[test]
+    fn ios_plist_asks_for_120_hz() {
+        let p = ios_info_plist(&app(), true);
+        assert!(p.contains("<key>CADisableMinimumFrameDurationOnPhone</key>\n\t<true/>"), "{}", p);
+        assert!(p.contains("<key>CFBundleExecutable</key>\n\t<string>Activity &amp; Co</string>"));
+        assert!(p.contains("<key>CFBundleIdentifier</key>\n\t<string>dev.example.activity</string>"));
+        assert!(p.contains("<string>iPhoneSimulator</string>") && !p.contains("iPhoneOS"));
+        assert!(p.contains("<key>UISceneConfigurationName</key>\n\t\t\t\t\t<string>Default</string>"));
+        assert!(p.contains("<key>MinimumOSVersion</key>\n\t<string>16.0</string>"));
+        assert!(p.contains("<key>UILaunchScreen</key>\n\t<dict/>"));
+        assert!(ios_info_plist(&app(), false).contains("<string>iPhoneOS</string>"));
+        assert_eq!(p.matches("<dict>").count(), p.matches("</dict>").count());
+        assert_eq!(p.matches("<array>").count(), p.matches("</array>").count());
     }
 
     #[test]
