@@ -5,10 +5,11 @@
 //!
 //! The parser reads CommonMark's common forms: ATX and setext headings, paragraphs with soft and
 //! hard line breaks, block quotes, bullet, numbered and task lists (nested by indentation),
-//! fenced code blocks, thematic breaks, and inline code, emphasis, strong emphasis,
-//! strikethrough (`~~`), links, images (shown as their text) and autolinks. Tables, HTML,
+//! fenced code blocks, GitHub's tables, thematic breaks, and inline code, emphasis, strong
+//! emphasis, strikethrough (`~~`), links, images (shown as their text) and autolinks. HTML,
 //! reference links and indented code blocks are not read yet: their lines are paragraphs.
 @experimental import ui
+@experimental import ui.editor
 
 // ---- The document.
 
@@ -36,6 +37,18 @@ pub enum BlockKind {
     Item
     /// A thematic break: `---`.
     Rule
+    /// A table, GitHub's: a header row, a row of `---` under it, and rows of cells between
+    /// `|`s.
+    Table
+}
+
+/// How a table's column sets its cells: as its row of `---` says, `:---`, `:---:` or `---:`,
+/// or `Auto` with no colon, which is the start of the text.
+pub enum ColumnAlign {
+    Auto
+    Left
+    Center
+    Right
 }
 
 /// A block of a document. Quotes and lists are not blocks of their own: each block says how
@@ -59,6 +72,86 @@ pub struct Block {
     /// A code block's text, and the word after its opening fence (its language).
     pub code: String = ""
     pub info: String = ""
+    /// A table's cells, row by row, the header first: as written in the source (`cells`),
+    /// and read as inline text (`rows`). Every row has as many cells as the header; a row
+    /// with fewer gets empty ones, as a table still being written does.
+    pub cells: List<List<String>> = []
+    pub rows: List<List<List<Run>>> = []
+    /// How each column of a table sets its cells.
+    pub aligns: List<ColumnAlign> = []
+    /// Where the block is in the source: its first line's start and its last line's end,
+    /// in bytes.
+    pub start: i64 = 0
+    pub end: i64 = 0
+
+    /// The text of a table's cells, without their styles, row by row, the header first.
+    pub fn cell_text(self): List<List<String>> {
+        var out: List<List<String>> = []
+        for row in self.rows {
+            var texts: List<String> = []
+            for cell in row {
+                texts.push(plain(cell))
+            }
+            out.push(texts)
+        }
+        return out
+    }
+
+    /// A table written as Markdown again, its cells as written and its columns aligned as
+    /// they were, one row a line: what a "Copy as Markdown" gives.
+    pub fn table_markdown(self): String {
+        var out = String.new()
+        for i in 0..self.cells.len {
+            if i > 0 {
+                out.push("\n")
+            }
+            out.push("|")
+            for c in self.cells[i] {
+                out.push(" ")
+                out.push(c)
+                out.push(" |")
+            }
+            if i == 0 {
+                out.push("\n|")
+                for a in self.aligns {
+                    out.push(match a {
+                        Auto => " --- |"
+                        Left => " :--- |"
+                        Center => " :---: |"
+                        Right => " ---: |"
+                    })
+                }
+            }
+        }
+        return out
+    }
+
+    /// A table's text as CSV, one row a line: a cell with a comma, a quote or a line break
+    /// is quoted, its quotes doubled, as RFC 4180 has it.
+    pub fn table_csv(self): String {
+        var out = String.new()
+        var first = true
+        for row in self.cell_text() {
+            if !first {
+                out.push("\n")
+            }
+            first = false
+            for j in 0..row.len {
+                if j > 0 {
+                    out.push(",")
+                }
+                const t = row[j]
+                if t.contains(",") || t.contains("\"") || t.contains("\n") || t.contains("\r") {
+                    out.push("\"")
+                    out.push(t.replace("\"", "\"\""))
+                    out.push("\"")
+                } else {
+                    out.push(t)
+                }
+            }
+        }
+        return out
+    }
 }
 
 pub struct Document {
@@ -155,6 +248,14 @@ struct Parser {
     fence_indent: i64 = 0
     /// The indentation of each list the last item was in, outermost first.
     lists: List<i64> = []
+    /// Whether the last block is a table that the next line can add a row to.
+    table: bool = false
+    /// The line being read: where it starts and ends in the source.
+    line_at: i64 = 0
+    line_end: i64 = 0
+    /// Where the paragraph or item being read ends so far, and where its last line starts.
+    open_end: i64 = 0
+    last_at: i64 = 0
 
     /// Ends the paragraph or list item being read.
     fn flush(mut self) {
@@ -163,18 +264,37 @@ struct Parser {
         }
         var b = swap_block(mut self.current)
         b.runs = inline(self.raw)
+        b.end = self.open_end
         self.blocks.push(b)
         self.raw = ""
         self.open = false
     }
 
-    fn push(mut self, own b: Block) {
+    fn push(mut self, own block: Block) {
         self.flush()
+        self.table = false
+        var b = block
+        b.start = self.line_at
+        b.end = self.line_end
         self.blocks.push(b)
+    }
+
+    /// Starts a paragraph or list item with the line being read, `text` of it.
+    fn open_with(mut self, own block: Block, text: str) {
+        self.table = false
+        var b = block
+        b.start = self.line_at
+        self.current = b
+        self.raw = text.copy()
+        self.open = true
+        self.open_end = self.line_end
+        self.last_at = self.line_at
     }
 
     /// Line `line`, which starts at byte `at` of the source.
     fn line(mut self, line: str, at: i64) {
+        self.line_at = at
+        self.line_end = at + line.len
         // Quote markers: `>` after at most three spaces, and the space after it.
         var s = line
         var offset = at
@@ -215,9 +335,11 @@ struct Parser {
         if self.in_code {
             if indent <= 3 && rest.starts_with(self.fence) && all_of(rest.trim(), self.fence[0], self.fence.len, false) {
                 self.in_code = false
+                self.blocks[self.blocks.len - 1].end = self.line_end
                 return
             }
             var b = self.blocks.pop()!
+            b.end = self.line_end
             if b.code.len > 0 || b.info.starts_with(" ") {
                 b.code.push("\n")
             }
@@ -232,8 +354,19 @@ struct Parser {
 
         if is_blank(s) {
             self.flush()
+            self.table = false
             return
         }
+
+        // A row of the table above, unless the line starts a block of another kind.
+        if self.table && self.blocks[self.blocks.len - 1].quote == quote && !starts_block(rest, indent) {
+            var t = self.blocks.pop()!
+            add_row(mut t, rest)
+            t.end = self.line_end
+            self.blocks.push(t)
+            return
+        }
+        self.table = false
 
         // A fenced code block.
         if indent <= 3 && (rest.starts_with("```") || rest.starts_with("~~~")) {
@@ -252,12 +385,49 @@ struct Parser {
             }
         }
 
+        // A table: its row of `---`s, under the last line of the paragraph being read, which
+        // is its header when it has as many cells.
+        if self.open && self.current.kind == Paragraph && self.current.quote == quote && indent <= 3 {
+            if const aligns = delimiter_row(rest) {
+                var cut = self.raw.len
+                while cut > 0 && self.raw[cut - 1] != 10 {
+                    cut -= 1
+                }
+                const header = split_cells(self.raw[cut..self.raw.len])
+                if header.len == aligns.len {
+                    const header_at = self.last_at
+                    if cut > 0 {
+                        self.raw = self.raw[0..cut - 1].copy()
+                        self.open_end = header_at - 1
+                        self.flush()
+                    } else {
+                        self.open = false
+                        self.raw = ""
+                    }
+                    self.lists.clear()
+                    var t = Block { kind: Table, quote: quote, aligns: aligns, start: header_at, end: self.line_end }
+                    var cells: List<String> = []
+                    var runs: List<List<Run>> = []
+                    for c in header {
+                        runs.push(inline(cell_source(c)))
+                        cells.push(c.copy())
+                    }
+                    t.cells.push(cells)
+                    t.rows.push(runs)
+                    self.blocks.push(t)
+                    self.table = true
+                    return
+                }
+            }
+        }
+
         // A setext heading's underline, under a paragraph.
         if self.open && self.current.kind == Paragraph && self.current.quote == quote && indent <= 3 {
             const t = rest.trim()
             if all_of(t, 61, 1, false) || all_of(t, 45, 1, false) {
                 self.current.kind = Heading
                 self.current.level = if t[0] == 61 { 1 } else { 2 }
+                self.open_end = self.line_end
                 self.flush()
                 return
             }
@@ -316,9 +486,7 @@ struct Parser {
                 b.task_at = content_at + 1
                 content = content[lo(4, content.len)..content.len]
             }
-            self.current = b
-            self.raw = content.copy()
-            self.open = true
+            self.open_with(b, content)
             return
         }
 
@@ -326,6 +494,8 @@ struct Parser {
         if self.open && self.current.quote == quote {
             self.raw.push("\n")
             self.raw.push(rest)
+            self.open_end = self.line_end
+            self.last_at = self.line_at
             return
         }
 
@@ -334,9 +504,7 @@ struct Parser {
         if indent < 2 {
             self.lists.clear()
         }
-        self.current = Block { kind: Paragraph, quote: quote }
-        self.raw = rest.copy()
-        self.open = true
+        self.open_with(Block { kind: Paragraph, quote: quote }, rest)
     }
 }
 
@@ -351,8 +519,105 @@ fn swap_block(mut b: Block): Block {
     out.task = b.task
     out.checked = b.checked
     out.task_at = b.task_at
+    out.start = b.start
     b = Block {}
     return out
+}
+
+/// Whether a line starts a block that ends a table: a heading, a fence, a rule or a list
+/// item.
+fn starts_block(rest: str, indent: i64): bool {
+    if indent > 3 {
+        return false
+    }
+    if rest.starts_with("#") || rest.starts_with("```") || rest.starts_with("~~~") {
+        return true
+    }
+    if all_of(rest, 45, 3, true) || all_of(rest, 42, 3, true) || all_of(rest, 95, 3, true) {
+        return true
+    }
+    return list_marker(rest) != None
+}
+
+/// A table's row of `---`s: how each column is aligned, or `None` if `s` is not one. It needs
+/// a `|`, so that a lone `---` stays a rule or a heading's underline.
+fn delimiter_row(s: str): List<ColumnAlign>? {
+    if !s.contains("|") {
+        return None
+    }
+    var out: List<ColumnAlign> = []
+    for c in split_cells(s) {
+        const t = c.trim()
+        if t.len == 0 {
+            return None
+        }
+        const left = t[0] == 58
+        const right = t[t.len - 1] == 58
+        var from = if left { 1 } else { 0 }
+        const to = if right { t.len - 1 } else { t.len }
+        if from >= to {
+            return None
+        }
+        while from < to {
+            if t[from] != 45 {
+                return None
+            }
+            from += 1
+        }
+        out.push(if left && right { Center } else if left { Left } else if right { Right } else { Auto })
+    }
+    if out.len == 0 {
+        return None
+    }
+    return Some(out)
+}
+
+/// A row's cells, as written between its `|`s: a `|` at its start and end is left out, and
+/// one after a backslash is the cell's text.
+fn split_cells(s: str): List<String> {
+    var t = s.trim()
+    if t.starts_with("|") {
+        t = t[1..t.len]
+    }
+    if t.len > 0 && t[t.len - 1] == 124 && (t.len < 2 || t[t.len - 2] != 92) {
+        t = t[0..t.len - 1]
+    }
+    var out: List<String> = []
+    var start = 0
+    var i = 0
+    while i < t.len {
+        if t[i] == 92 && i + 1 < t.len {
+            i += 2
+            continue
+        }
+        if t[i] == 124 {
+            out.push(t[start..i].trim().copy())
+            start = i + 1
+        }
+        i += 1
+    }
+    out.push(t[start..t.len].trim().copy())
+    return out
+}
+
+/// A cell's source with its `\|`s made `|`, which GitHub does before it reads the inlines,
+/// in code too.
+fn cell_source(c: str): String {
+    return c.replace("\\|", "|")
+}
+
+/// A row added to table `t`, as many cells as its header.
+fn add_row(mut t: Block, line: str) {
+    const found = split_cells(line)
+    var cells: List<String> = []
+    var runs: List<List<Run>> = []
+    for j in 0..t.aligns.len {
+        const c = if j < found.len { found[j].copy() } else { String.new() }
+        runs.push(inline(cell_source(c)))
+        cells.push(c)
+    }
+    t.cells.push(cells)
+    t.rows.push(runs)
 }
 
 fn lo(a: i64, b: i64): i64 {
@@ -745,21 +1010,218 @@ fn emphasis(mut toks: List<Tok>) {
 // ---- Showing a document.
 
 /// A document shown as elements: paragraphs and headings as rich text, list items with their
-/// bullets, numbers or checkboxes, quotes with a bar beside them, code blocks on a tinted box,
-/// and rules as dividers. Links are underlined in the accent colour, and a click on one calls
-/// `on_link` with where it goes, for the owner to open it. Ticking a task's box calls `on_task`
-/// with where its box is in `source` (`Block.task_at`), for the owner to change the text.
+/// bullets, numbers or checkboxes, quotes with a bar beside them, code blocks on a tinted box
+/// in the colours of their language, tables as a grid, and rules as dividers. Links are
+/// underlined in the accent colour, and a click on one calls `on_link` with where it goes, for
+/// the owner to open it. Ticking a task's box calls `on_task` with where its box is in
+/// `source` (`Block.task_at`), for the owner to change the text.
+///
+/// `highlight` gives a code block's highlights from its language (the first word after its
+/// fence) and its text, as `editor.Highlight`s named as tree-sitter names its captures; the
+/// theme colours them as it does an editor's. `known_highlights`, the default, knows Uni and
+/// JSON; a program with tree-sitter grammars gives its own (`treesitter.Highlighter`). It is
+/// called each time the document is shown, so a program that shows long code often keeps
+/// what it worked out. With `actions`, a code block shows its language and a Copy button, and
+/// a table buttons that copy it as Markdown and as CSV.
 pub struct Markdown implements ui.Component {
     pub source: String
     pub on_task: ui.Event<i64>
     pub on_link: ui.Event<String>
+    pub highlight: fn(str, str): List<editor.Highlight> = known_highlights
+    pub actions: bool = false
+    /// What was copied last, and how many times anything was, which keys the copy.
+    @state copied: String = ""
+    @state copies: i64 = 0
 
     fn view(self): ui.View<Markdown> {
         const doc = document(self.source)
         return Column(gap: 10) {
             for b in doc.blocks {
-                quoted(b.quote, block_view(b))
+                quoted(b.quote, self.block_view(b))
             }
+            if self.copies > 0 {
+                CopyToClipboard(self.copies, ui.ClipContent { text: Some(self.copied.copy()) })
+            }
+        }
+    }
+
+    fn copy(mut self, own text: String) {
+        self.copied = text
+        self.copies += 1
+    }
+
+    fn block_view(self, b: Block): ui.View<Markdown> {
+        return match b.kind {
+            Paragraph => rich(b.runs, 15, b.quote > 0)
+            Heading => RichText(size: heading_size(b.level), weight: Bold) {
+                for r in b.runs {
+                    span(r)
+                }
+            }
+            Code => self.code_view(b)
+            Rule => Divider()
+            Item => item_view(b)
+            Table => self.table_view(b)
+        }
+    }
+
+    fn code_view(self, b: Block): ui.View<Markdown> {
+        const language = first_word(b.info)
+        const pieces = code_pieces(b.code, self.highlight(language, b.code))
+        const code = b.code.copy()
+        const name = if language.len > 0 { language.copy() } else { "text".copy() }
+        return Column(background: Subtle, radius: 6) {
+            if self.actions {
+                Row(align: Center, padding_x: 10, padding_y: 2) {
+                    Text(name, style: Caption, color: Muted, grow: 1)
+                    Button("Copy", on_click: (mut me) => me.copy(code.copy()), style: Ghost, size: Small)
+                }
+            }
+            RichText(style: Code, padding: 10) {
+                for p in pieces {
+                    Span(b.code[p.start..p.end], code: p.name)
+                }
+            }
+        }
+    }
+
+    fn table_view(self, b: Block): ui.View<Markdown> {
+        const weights = column_weights(b)
+        const md = b.table_markdown()
+        const csv = b.table_csv()
+        return Column(gap: 6) {
+            Column(border: Border, radius: 6) {
+                for i in 0..b.rows.len {
+                    if i > 0 {
+                        Divider()
+                    }
+                    row_view(b, i, weights)
+                }
+            }
+            if self.actions {
+                Row(gap: 6, justify: End) {
+                    Button("Copy Markdown", on_click: (mut me) => me.copy(md.copy()), style: Ghost, size: Small)
+                    Button("Copy CSV", on_click: (mut me) => me.copy(csv.copy()), style: Ghost, size: Small)
+                }
+            }
+        }
+    }
+}
+
+/// The highlights of code in `language` that uni knows (`ui.Language`): Uni and JSON. Code in
+/// another language has none.
+pub fn known_highlights(language: str, code: str): List<editor.Highlight> {
+    var out: List<editor.Highlight> = []
+    const lang = language.to_lower()
+    var known = ui.Language.Plain
+    if lang == "uni" {
+        known = ui.Language.Uni
+    } else if lang == "json" || lang == "jsonc" {
+        known = ui.Language.Json
+    } else {
+        return out
+    }
+    for p in ui.highlight(known, code) {
+        const name = token_name(p.token)
+        if name.len > 0 {
+            out.push(editor.Highlight { start: p.start, end: p.end, name: name.copy() })
+        }
+    }
+    return out
+}
+
+/// A token's capture name, which `ui.capture_token` reads back to it.
+fn token_name(t: ui.Token): str {
+    return match t {
+        Plain => ""
+        Keyword => "keyword"
+        Type => "type"
+        Function => "function"
+        String => "string"
+        Escape => "string.escape"
+        Number => "number"
+        Comment => "comment"
+        Constant => "constant"
+        Attribute => "attribute"
+        Operator => "operator"
+        Punctuation => "punctuation"
+    }
+}
+
+/// A piece of a code block and the name it is highlighted as, empty for plain text.
+struct CodePiece {
+    start: i64
+    end: i64
+    name: String
+}
+
+/// The whole of `code` as pieces: its highlights, in order, and plain text between them.
+/// Highlights out of order, overlapping or past the end are cut to fit.
+fn code_pieces(code: str, hs: [editor.Highlight]): List<CodePiece> {
+    var out: List<CodePiece> = []
+    var at = 0
+    for h in hs {
+        const start = if h.start > at { h.start } else { at }
+        const end = if h.end < code.len { h.end } else { code.len }
+        if end <= start {
+            continue
+        }
+        if start > at {
+            out.push(CodePiece { start: at, end: start, name: "" })
+        }
+        out.push(CodePiece { start: start, end: end, name: h.name.copy() })
+        at = end
+    }
+    if at < code.len {
+        out.push(CodePiece { start: at, end: code.len, name: "" })
+    }
+    return out
+}
+
+fn first_word(s: str): String {
+    var i = 0
+    while i < s.len && s[i] != 32 && s[i] != 9 && s[i] != 123 {
+        i += 1
+    }
+    return s[0..i].copy()
+}
+
+/// How much of a table's width each column takes: as much as its longest cell is long, within
+/// limits, so a column of short cells stays narrow and long text wraps.
+fn column_weights(b: Block): List<f64> {
+    var out: List<f64> = []
+    for j in 0..b.aligns.len {
+        var most = 3
+        for row in b.rows {
+            const n = plain(row[j]).len
+            if n > most {
+                most = n
+            }
+        }
+        out.push((if most > 40 { 40 } else { most }) as f64)
+    }
+    return out
+}
+
+fn row_view(b: Block, i: i64, weights: [f64]): ui.View<Markdown> {
+    const background: ui.Color? = if i == 0 { Some(Subtle) } else { None }
+    return Row(background: background) {
+        for j in 0..b.rows[i].len {
+            cell_view(b.rows[i][j], i == 0, b.aligns[j], weights[j])
+        }
+    }
+}
+
+fn cell_view(runs: [Run], header: bool, align: ColumnAlign, weight: f64): ui.View<Markdown> {
+    const weight_of: ui.Weight? = if header { Some(Bold) } else { None }
+    const a = match align {
+        Center => ui.TextAlign.Center
+        Right => ui.TextAlign.End
+        _ => ui.TextAlign.Start
+    }
+    return RichText(size: 14, weight: weight_of, align: a, width: 0, grow: weight, padding_x: 10, padding_y: 6) {
+        for r in runs {
+            span(r)
         }
     }
 }
@@ -780,22 +1242,6 @@ fn heading_size(level: i64): f64 {
         2 => 21.0
         3 => 18.0
         _ => 16.0
-    }
-}
-
-fn block_view(b: Block): ui.View<Markdown> {
-    return match b.kind {
-        Paragraph => rich(b.runs, 15, b.quote > 0)
-        Heading => RichText(size: heading_size(b.level), weight: Bold) {
-            for r in b.runs {
-                span(r)
-            }
-        }
-        Code => Column(padding: 10, background: Subtle, radius: 6) {
-            Text(b.code, style: Code)
-        }
-        Rule => Divider()
-        Item => item_view(b)
     }
 }
 
@@ -857,6 +1303,24 @@ fn describe(d: Document): String {
             Heading => out.push("h{b.level}: ")
             Code => out.push("code {b.info}: ")
             Rule => out.push("---")
+            Table => {
+                out.push("table")
+                for a in b.aligns {
+                    out.push(match a {
+                        Auto => " -"
+                        Left => " :-"
+                        Center => " :-:"
+                        Right => " -:"
+                    })
+                }
+                out.push(":")
+                for row in b.rows {
+                    out.push(" |")
+                    for cell in row {
+                        out.push(" {describe_runs(cell)} |")
+                    }
+                }
+            }
             Item => {
                 for _ in 0..b.depth {
                     out.push("  ")
@@ -871,26 +1335,32 @@ fn describe(d: Document): String {
         if b.kind == Code {
             out.push(b.code.replace("\n", "⏎"))
         }
-        for r in b.runs {
-            var t = r.text.replace("\n", "⏎")
-            if r.code {
-                t = "`{t}`"
-            }
-            if r.strike {
-                t = "~~{t}~~"
-            }
-            if r.emphasis {
-                t = "_{t}_"
-            }
-            if r.strong {
-                t = "**{t}**"
-            }
-            if r.link.len > 0 {
-                t = "[{t}]({r.link})"
-            }
-            out.push(t)
-        }
+        out.push(describe_runs(b.runs))
         out.push("\n")
+    }
+    return out
+}
+
+fn describe_runs(runs: [Run]): String {
+    var out = String.new()
+    for r in runs {
+        var t = r.text.replace("\n", "⏎")
+        if r.code {
+            t = "`{t}`"
+        }
+        if r.strike {
+            t = "~~{t}~~"
+        }
+        if r.emphasis {
+            t = "_{t}_"
+        }
+        if r.strong {
+            t = "**{t}**"
+        }
+        if r.link.len > 0 {
+            t = "[{t}]({r.link})"
+        }
+        out.push(t)
     }
     return out
 }
@@ -958,4 +1428,34 @@ test "a document shown, and a task ticked through it" {
     assert t.root.opened == ""
     t.click_at(f.x + 90, f.y + f.height / 2)
     assert t.root.opened == "https://example.com"
+}
+
+test "tables, as GitHub reads them" {
+    const src = "Before\n| Name | Size | Note |\n|:-----|-----:|:----:|\n| `a\\|b` | 10 | **big**, \"x\" |\n| c |\nafter row\n\n| not | a table |\n|---|\n\n> | q |\n> |---|\n> | r |\n| a |\n|---|\n# h\n"
+    const d = document(src)
+    assert describe(d) == "p: Before\ntable :- -: :-:: | Name | Size | Note | | `a|b` | 10 | **big**, \"x\" | | c |  |  | | after row |  |  |\np: | not | a table | |---|\n> table -: | q | | r |\ntable -: | a |\nh1: h\n"
+    // Where each block is in the source: the header line is the table's, not the paragraph's.
+    assert src[d.blocks[0].start..d.blocks[0].end] == "Before"
+    assert src[d.blocks[1].start..d.blocks[1].end].starts_with("| Name") && src[d.blocks[1].start..d.blocks[1].end].ends_with("after row")
+    const t = d.blocks[1]
+    assert t.cell_text()[1] == ["a|b", "10", "big, \"x\""]
+    assert t.table_markdown() == "| Name | Size | Note |\n| :--- | ---: | :---: |\n| `a\\|b` | 10 | **big**, \"x\" |\n| c |  |  |\n| after row |  |  |"
+    assert document(t.table_markdown()).blocks[0].cell_text() == t.cell_text()
+    assert t.table_csv() == "Name,Size,Note\na|b,10,\"big, \"\"x\"\"\"\nc,,\nafter row,,"
+}
+
+test "code highlighted by language" {
+    const hs = known_highlights("uni", "const x = \"hi\" // note")
+    var names: List<String> = []
+    for h in hs {
+        names.push(h.name.copy())
+    }
+    assert names == ["keyword", "operator", "string", "string", "comment"]
+    assert known_highlights("cobol", "MOVE A TO B").len == 0
+    const pieces = code_pieces("abcdef", [editor.Highlight { start: 1, end: 3, name: "x" }, editor.Highlight { start: 2, end: 9, name: "y" }])
+    var shown: List<String> = []
+    for p in pieces {
+        shown.push("{p.start}-{p.end}:{p.name}")
+    }
+    assert shown == ["0-1:", "1-3:x", "3-6:y"]
 }

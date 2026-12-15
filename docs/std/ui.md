@@ -98,7 +98,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Scroll(gap:, box)` | A column that scrolls when its content is taller than its box; see [below](#scrolling-and-lists) |
 | `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; see "Text" below |
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, box) { Span(...) }` | One paragraph in several styles |
-| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link |
+| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
 | `Canvas(label, paint:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text |
@@ -557,17 +557,33 @@ struct Code implements ui.Component {
 
 `ui.markdown` parses the Markdown that notes and messages are written in, and shows it.
 `markdown.document(source)` reads `source` as a `Document` of blocks (paragraphs, headings, code blocks,
-list items with their depth, number and task box, rules, each with how deep it is quoted),
-whose text is a list of `Run`s of one style each: strong, emphasis, code, strikethrough, and a
-link's target. `markdown.plain(runs)` is the text alone. It reads ATX and setext headings,
-hard and soft line breaks, block quotes, nested lists, task lists, fenced code, thematic
-breaks, and inline code, emphasis by CommonMark's rules for pairing delimiters, `~~`,
-links, images (as their text), autolinks and escapes; tables, HTML, reference links and
-indented code are paragraphs.
+list items with their depth, number and task box, tables, rules, each with how deep it is
+quoted and where it is in the source, `start` to `end`), whose text is a list of `Run`s of one
+style each: strong, emphasis, code, strikethrough, and a link's target. `markdown.plain(runs)`
+is the text alone. It reads ATX and setext headings, hard and soft line breaks, block quotes,
+nested lists, task lists, fenced code, GitHub's tables, thematic breaks, and inline code,
+emphasis by CommonMark's rules for pairing delimiters, `~~`, links, images (as their text),
+autolinks and escapes; HTML, reference links and indented code are paragraphs.
 
-`markdown.Markdown(source, on_task:, on_link:)` is a component that shows a document: headings
-in four sizes, code on a subtle background, lists with their markers, quotes behind a bar, links
-in the accent colour, underlined. A task's box calls `on_task` with where its box is in the
+A table is a header row, a row of `---` with a `|` in it and as many cells, and the rows under
+it until a blank line or another kind of block; the header may be the last line of a paragraph,
+whose lines before it stay a paragraph. A `Table` block has its cells as written (`cells`) and
+as runs (`rows`), the header first, every row as wide as the header (a row with fewer cells, as
+one still being written, gets empty ones), and each column's `ColumnAlign` from its colons
+(`Auto`, `Left`, `Center`, `Right`). `cell_text()` is its cells' plain text,
+`table_markdown()` the table written again as Markdown, and `table_csv()` its text as CSV.
+
+`markdown.Markdown(source, on_task:, on_link:, highlight:, actions:)` is a component that shows
+a document: headings in four sizes, code on a subtle background in the colours of its language,
+tables as a grid of columns that line up from row to row (each as wide as its longest cell
+asks, within limits, long text wrapping), lists with their markers, quotes behind a bar, links
+in the accent colour, underlined. `highlight(language, code)` gives a code block's highlights,
+`editor.Highlight`s named as tree-sitter names captures, which the theme colours as it does
+an editor's (`Span(code:)`); the default, `markdown.known_highlights`, knows Uni and JSON, and a
+program with tree-sitter grammars passes its own, built on a `treesitter.Highlighter`
+(`compiler/tests/programs/ui_markdown_chat.uni` highlights JSON that way). It runs each time
+the component is shown. With `actions: true`, a code block shows its language and a Copy
+button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them. A task's box calls `on_task` with where its box is in the
 source (`Block.task_at`), so the owner can change the text, and a click on a link calls
 `on_link` with where it goes, for the owner to follow, as
 [`examples/28_notes.uni`](../../examples/28_notes.uni) does: a link to another note's file opens
