@@ -1,0 +1,29 @@
+["changed 3-4", "changed 8-9"]
+["deleted above 2"]
+["added 3-4"]
+ok      a git gutter
+"" became ", 3"
+ok      what changed inside a changed line
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,10 +1,11 @@
+ use std::fmt;
+ 
+-fn total(prices: &[u32]) -> u32 {
+-    prices.iter().sum()
++fn total(prices: &[u32], tax: u32) -> u32 {
++    prices.iter().sum::<u32>() + tax
+ }
+ 
+ fn main() {
+-    let t = total(&[1, 2]);
++    let t = total(&[1, 2], 3);
++    // the total, taxed
+     println!("{t}");
+ }
+
+ok      the patch
+["added 501-501", "deleted above 12002", "changed 19001-19001"]
+ok      a long file
+4 passed, 0 failed
