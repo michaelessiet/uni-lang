@@ -85,12 +85,55 @@ pub extern objc class NSMutableArray: NSArray {
     fn addObject(self, object: NSObject)
 }
 
+/// Bytes, as Foundation keeps them.
+@framework("Foundation")
+pub extern objc class NSData: NSObject {
+    fn dataWithBytes_length(bytes: *u8, length: u64): NSData
+    fn data(): NSData
+    fn bytes(self): *u8
+    fn length(self): u64
+}
+
+@framework("Foundation")
+pub extern objc class NSDictionary: NSObject {
+    fn dictionary(): NSDictionary
+}
+
+/// Foundation's copy of `bytes`.
+pub fn data_of(bytes: [u8]): NSData {
+    unsafe {
+        if bytes.len == 0 {
+            return NSData.data()
+        }
+        return NSData.dataWithBytes_length(&bytes[0], bytes.len as u64)
+    }
+}
+
+/// The bytes Foundation keeps in `d`.
+pub fn bytes_of(d: NSData): List<u8> {
+    unsafe {
+        const n = d.length() as i64
+        var out = List<u8>.with_capacity(n)
+        const p = d.bytes()
+        if p == null {
+            return out
+        }
+        var i = 0
+        while i < n {
+            out.push(p[i])
+            i += 1
+        }
+        return out
+    }
+}
+
 @framework("Foundation")
 pub extern objc class NSURL: NSObject {
     fn fileURLWithPath(path: NSString): NSURL
     fn URLWithString(text: NSString): NSURL?
     fn isFileURL(self): bool
     fn path(self): NSString?
+    fn absoluteString(self): NSString?
 }
 
 @framework("Foundation")
@@ -452,6 +495,9 @@ pub extern objc class NSView: NSResponder {
     fn updateTrackingAreas(self)
     fn layoutSubtreeIfNeeded(self)
     fn registerForDraggedTypes(self, types: NSArray)
+    /// Starts dragging `items` (`NSDraggingItem`s) from the view, as the mouse event `event`
+    /// began; `source` is told how it may end and how it ended (`NSDraggingSource`).
+    fn beginDraggingSessionWithItems_event_source(self, items: NSArray, event: NSEvent, source: NSObject): NSDraggingSession
     /// A display link that follows the screen the view is on (macOS 14 and later).
     fn displayLinkWithTarget_selector(self, target: NSObject, selector: *void): CADisplayLink
 }
@@ -502,6 +548,8 @@ pub extern objc class NSWorkspace: NSObject {
     fn accessibilityDisplayShouldReduceTransparency(self): bool
     fn accessibilityDisplayShouldIncreaseContrast(self): bool
     fn iconForFile(self, path: NSString): NSImage
+    /// The icon of files of a type: an extension or a uniform type identifier.
+    fn iconForFileType(self, kind: NSString): NSImage
 }
 
 /// A program running in the user's session, as the Dock and the application switcher know it.
@@ -521,6 +569,9 @@ pub extern objc class NSRunningApplication: NSObject {
 
 @framework("AppKit")
 pub extern objc class NSImage: NSObject {
+    fn alloc(): NSImage
+    fn initWithData(own self, data: NSData): NSImage?
+    fn TIFFRepresentation(self): NSData?
     fn size(self): CGSize
     @selector("drawInRect:fromRect:operation:fraction:")
     fn draw_in(self, rect: CGRect, from: CGRect, operation: u64, fraction: f64)
@@ -533,7 +584,14 @@ pub extern objc class NSBitmapImageRep: NSObject {
     fn init_planes(own self, planes: *void, width: i64, height: i64, bits_per_sample: i64, samples_per_pixel: i64, alpha: bool, planar: bool, space: NSString, bytes_per_row: i64, bits_per_pixel: i64): NSBitmapImageRep?
     fn bitmapData(self): *u8
     fn bytesPerRow(self): i64
+    fn imageRepWithData(data: NSData): NSBitmapImageRep?
+    fn representationUsingType_properties(self, kind: u64, properties: NSDictionary): NSData?
 }
+
+/// `NSBitmapImageFileTypePNG` and `NSBitmapImageFileTypeTIFF`: what
+/// `representationUsingType:properties:` writes.
+pub const NS_BITMAP_PNG: u64 = 4
+pub const NS_BITMAP_TIFF: u64 = 0
 
 @framework("AppKit")
 pub extern objc class NSGraphicsContext: NSObject {
@@ -652,6 +710,10 @@ pub extern objc class NSPasteboard: NSObject {
     fn readObjectsForClasses_options(self, classes: NSArray, options: NSObject?): NSArray?
     fn writeObjects(self, objects: NSArray): bool
     fn releaseGlobally(self)
+    fn dataForType(self, kind: NSString): NSData?
+    fn setData_forType(self, data: NSData, kind: NSString): bool
+    fn changeCount(self): i64
+    fn types(self): NSArray?
 }
 
 /// What a view that something is dragged over is told of it: where it is, and what it holds.
@@ -661,11 +723,46 @@ pub extern objc class NSDraggingInfo: NSObject {
     fn draggingPasteboard(self): NSPasteboard
 }
 
+/// What one thing dragged puts on the dragging pasteboard, in its forms.
+@framework("AppKit")
+pub extern objc class NSPasteboardItem: NSObject {
+    fn new(): NSPasteboardItem
+    fn setString_forType(self, text: NSString, kind: NSString): bool
+    fn setData_forType(self, data: NSData, kind: NSString): bool
+}
+
+/// One thing dragged: what it writes on the pasteboard (an `NSPasteboardItem`, an `NSURL`), and
+/// the image that shows it under the pointer, at a frame in the dragging view.
+@framework("AppKit")
+pub extern objc class NSDraggingItem: NSObject {
+    fn alloc(): NSDraggingItem
+    fn initWithPasteboardWriter(own self, writer: NSObject): NSDraggingItem
+    fn setDraggingFrame_contents(self, frame: CGRect, contents: NSObject?)
+}
+
+/// A drag that a view started (`beginDraggingSessionWithItems_event_source`).
+@framework("AppKit")
+pub extern objc class NSDraggingSession: NSObject {
+    fn setAnimatesToStartingPositionsOnCancelOrFail(self, flag: bool)
+}
+
+/// A uniform type (macOS 11 and later): what kind of file or data something is, by its
+/// identifier (`public.png`), which conforms to more general ones (`public.image`).
+@framework("UniformTypeIdentifiers")
+pub extern objc class UTType: NSObject {
+    fn typeWithIdentifier(identifier: NSString): UTType?
+    fn typeWithFilenameExtension(ext: NSString): UTType?
+    fn identifier(self): NSString
+}
+
 /// The dialog that asks where to save a file, shown as a sheet on a window.
 @framework("AppKit")
 pub extern objc class NSSavePanel: NSWindow {
     fn savePanel(): NSSavePanel
     fn setAllowedFileTypes(self, types: NSArray?)
+    /// The uniform types (`UTType`s) of the files it allows (macOS 11 and later).
+    fn setAllowedContentTypes(self, types: NSArray)
+    fn allowedContentTypes(self): NSArray
     fn setDirectoryURL(self, url: NSURL?)
     fn setMessage(self, message: NSString?)
     fn setPrompt(self, prompt: NSString?)
@@ -717,6 +814,12 @@ pub extern objc class NSMenuItem: NSObject {
 
 /// The pasteboard's type of plain text (`NSPasteboardTypeString`).
 pub const NS_PASTEBOARD_TYPE_STRING = "public.utf8-plain-text"
+/// The pasteboard's types of HTML, of a link, of a PNG picture and of a TIFF one, which macOS
+/// programs copy pictures as (`NSPasteboardTypeHTML`, `URL`, `PNG`, `TIFF`).
+pub const NS_PASTEBOARD_TYPE_HTML = "public.html"
+pub const NS_PASTEBOARD_TYPE_URL = "public.url"
+pub const NS_PASTEBOARD_TYPE_PNG = "public.png"
+pub const NS_PASTEBOARD_TYPE_TIFF = "public.tiff"
 /// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
 pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
 pub const NS_EVENT_TRACKING_RUN_LOOP_MODE = "NSEventTrackingRunLoopMode"

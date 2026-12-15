@@ -1,0 +1,171 @@
+// ---- Dragging out of a window (`.drag_source`), and the uniform types of file dialogs. A
+// drag starts when the pointer, pressed on an element with `.drag_source`, has moved a few
+// points (`Runtime.pointer_move`); headless, the runtime carries it to where it is released, an
+// element with `.on_drop` in the window or another program outside it; on macOS an
+// `NSDraggingSession` does (host.macos.uni, `begin_drag`). What it carries is a `Dropped`'s
+// forms, which are the clipboard's.
+
+/// What a drag out of an element offers (`.drag_source`): files, text, a link and a picture,
+/// whichever it was given.
+struct DragOffer {
+    paths: List<String> = []
+    text: String = ""
+    url: String = ""
+    picture: Picture? = None
+}
+
+/// What a drag out of an element carries, in the forms a drop is given: the picture as PNG.
+fn dropped_of(o: DragOffer): Dropped {
+    var d = Dropped { paths: o.paths.copy(), text: o.text.copy() }
+    if o.url.len > 0 {
+        d.url = o.url.copy()
+    }
+    if const p = o.picture {
+        if const img = p.pixels {
+            d.png = image.encode_png(img)
+        }
+    }
+    return d
+}
+
+/// A drag out of an element, as a test sees it: `files "/a.txt", text "hi", picture 16x16`.
+fn describe_offer(o: DragOffer): String {
+    var out: List<String> = []
+    if o.paths.len > 0 {
+        var quoted: List<String> = []
+        for p in o.paths {
+            quoted.push("\"{p}\"")
+        }
+        out.push("files {quoted.join(" ")}")
+    }
+    if o.text.len > 0 {
+        out.push("text \"{o.text}\"")
+    }
+    if o.url.len > 0 {
+        out.push("url \"{o.url}\"")
+    }
+    if const p = o.picture {
+        out.push("picture {p.width}x{p.height}")
+    }
+    return out.join(", ")
+}
+
+/// A press on an element with `.drag_source`, and the drag out of it once the pointer has
+/// moved far enough: the element's path, where it was pressed, and what it offers. `session`
+/// is whether the platform runs the drag (on macOS, an `NSDraggingSession`).
+struct DragOut {
+    path: String
+    x: f64
+    y: f64
+    offer: DragOffer
+    session: bool = false
+}
+
+/// How far the pointer moves, in points, while pressed on an element with `.drag_source`
+/// before a drag starts: a shorter move is a click.
+const DRAG_DISTANCE = 4.0
+
+/// The uniform type identifier a file dialog's type stands for (`OpenFileDialog(types:)`):
+/// the type itself when it is one, a name with a dot inside (`"public.png"`, `"public.image"`,
+/// `"com.adobe.pdf"`), and for an extension (`"png"`, or `".png"`) the identifier the system
+/// gives files with it, from a table of common ones. `None` for an extension the table does
+/// not have, for which macOS asks the system.
+pub fn uniform_type(t: str): String? {
+    const ext = type_extension(t) ?? return t.copy()
+    const id: str = match ext {
+        "png" => "public.png",
+        "jpg" | "jpeg" | "jpe" => "public.jpeg",
+        "gif" => "com.compuserve.gif",
+        "tif" | "tiff" => "public.tiff",
+        "heic" => "public.heic",
+        "heif" => "public.heif",
+        "webp" => "org.webmproject.webp",
+        "bmp" => "com.microsoft.bmp",
+        "ico" => "com.microsoft.ico",
+        "svg" => "public.svg-image",
+        "pdf" => "com.adobe.pdf",
+        "txt" | "text" => "public.plain-text",
+        "md" | "markdown" => "net.daringfireball.markdown",
+        "rtf" => "public.rtf",
+        "html" | "htm" => "public.html",
+        "xml" => "public.xml",
+        "json" => "public.json",
+        "yaml" | "yml" => "public.yaml",
+        "csv" => "public.comma-separated-values-text",
+        "tsv" => "public.tab-separated-values-text",
+        "js" => "com.netscape.javascript-source",
+        "c" => "public.c-source",
+        "h" => "public.c-header",
+        "cpp" | "cc" | "cxx" => "public.c-plus-plus-source",
+        "swift" => "public.swift-source",
+        "py" => "public.python-script",
+        "sh" => "public.shell-script",
+        "zip" => "public.zip-archive",
+        "gz" => "org.gnu.gnu-zip-archive",
+        "tar" => "public.tar-archive",
+        "mp3" => "public.mp3",
+        "m4a" => "com.apple.m4a-audio",
+        "wav" => "com.microsoft.waveform-audio",
+        "aif" | "aiff" => "public.aiff-audio",
+        "mp4" => "public.mpeg-4",
+        "mov" => "com.apple.quicktime-movie",
+        "ttf" => "public.truetype-ttf-font",
+        "otf" => "public.opentype-font",
+        "vcf" => "public.vcard",
+        "epub" => "org.idpf.epub-container",
+        "doc" => "com.microsoft.word.doc",
+        "docx" => "org.openxmlformats.wordprocessingml.document",
+        "xlsx" => "org.openxmlformats.spreadsheetml.sheet",
+        "pptx" => "org.openxmlformats.presentationml.presentation",
+        _ => "",
+    }
+    if id.len == 0 {
+        return None
+    }
+    return id.copy()
+}
+
+/// The extension a file dialog's type is, without its dot and in lower case; `None` when it is
+/// a uniform type identifier, a name with a dot inside.
+fn type_extension(t: str): String? {
+    const bare = if t.starts_with(".") { t[1..t.len] } else { t }
+    if bare.contains(".") {
+        return None
+    }
+    return bare.to_lower()
+}
+
+/// The uniform types a file dialog allows, as `Tester.file_dialog_types` gives them: an
+/// extension the table lacks as itself, with its dot.
+fn dialog_types(d: FileDialog): List<String> {
+    var out: List<String> = []
+    for t in d.types {
+        if const u = uniform_type(t) {
+            out.push(u)
+        } else {
+            out.push(".{type_extension(t) ?? t.copy()}")
+        }
+    }
+    return out
+}
+
+/// The innermost element with `.drag_source` at a point, inside `n`.
+fn source_in(n: Node, x: f64, y: f64): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const p = source_in(c, x, y) {
+                return p
+            }
+        }
+        i -= 1
+    }
+    if n.drag != None && !n.style.disabled && n.frame.contains(x, y) {
+        return n.path.copy()
+    }
+    return None
+}

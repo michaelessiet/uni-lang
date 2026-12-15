@@ -605,12 +605,52 @@ fn describe_dialog(d: FileDialog): String {
     return out
 }
 
-/// What was dropped on an element (`.on_drop`): the paths of files, or text.
+/// What was dropped on an element (`.on_drop`), in the forms it came in: the paths of files,
+/// text, a link, a picture. A drag often carries more than one form of the same thing (a link
+/// and its text); the element takes the one it can use best. The forms are named as the
+/// clipboard's are.
 pub struct Dropped {
     /// The paths of the files dropped, in order; none when text was dropped.
     pub paths: List<String> = []
     /// The text dropped; empty when files were.
     pub text: String = ""
+    /// A link that is not a file's (`"https://..."`), as a browser's address bar drags.
+    pub url: String? = None
+    /// A picture, as the bytes of a PNG file (`ui.picture_png`, `image.decode_png`), as an image
+    /// dragged from a browser or Preview carries.
+    pub png: List<u8>? = None
+
+    /// The picture dropped, decoded; `None` when there is none, or it cannot be decoded.
+    pub fn picture(self): Picture? {
+        const bytes = self.png ?? return None
+        match picture_png(bytes) {
+            Ok(p) => return p,
+            Err(_) => return None,
+        }
+    }
+
+    /// Whether it holds nothing.
+    pub fn is_empty(self): bool {
+        return self.paths.len == 0 && self.text.len == 0 && self.url == None && self.png == None
+    }
+
+    /// The forms it holds, for a test to print: `text, url`.
+    pub fn forms(self): String {
+        var out: List<String> = []
+        if self.text.len > 0 {
+            out.push("text")
+        }
+        if self.url != None {
+            out.push("url")
+        }
+        if self.png != None {
+            out.push("png")
+        }
+        if self.paths.len > 0 {
+            out.push("files")
+        }
+        return out.join(", ")
+    }
 }
 
 /// What a component shows: a tree of elements whose handlers change an `S`. Made by the
@@ -664,6 +704,9 @@ pub struct View<S> {
     canvas: fn(mut Painter)? = None
     /// The handler of `.on_drop`.
     drop: fn(mut S, own Dropped)? = None
+    /// What `.drag_source` offers, and the handler of `.on_drag_end`.
+    drag: DragOffer? = None
+    drag_end: fn(mut S, own bool)? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
@@ -1152,10 +1195,12 @@ pub struct View<S> {
 
     /// Asks for files to open when it first appears with this `key`, and gives `then` their
     /// paths, as an effect gives its result: none if the dialog was cancelled. `types` are the
-    /// extensions that can be chosen (`"png"`), any when empty; `multiple` lets more than one
-    /// be chosen, and `folders` chooses folders instead of files. `folder` is where the dialog
-    /// opens, `message` is shown at its top and `button` names its button. The element leaving
-    /// the view, or its key changing, closes the dialog, giving nothing.
+    /// kinds of file that can be chosen, any when empty: uniform type identifiers
+    /// (`"public.image"`, which takes every kind of picture, or `"com.adobe.pdf"`) or extensions
+    /// (`"png"`), which are turned into the system's types (`ui.uniform_type`). `multiple` lets
+    /// more than one be chosen, and `folders` chooses folders instead of files. `folder` is
+    /// where the dialog opens, `message` is shown at its top and `button` names its button. The
+    /// element leaving the view, or its key changing, closes the dialog, giving nothing.
     pub fn OpenFileDialog<K: Hash>(key: K, own then: fn(mut S, own List<String>), types: [String] = [], multiple: bool = false, folders: bool = false, folder: str = "", message: str = "", button: str = ""): View<S> {
         var d = FileDialog { multiple: multiple, folders: folders, folder: folder.copy(), message: message.copy(), button: button.copy() }
         for t in types {
@@ -1171,9 +1216,9 @@ pub struct View<S> {
 
     /// Asks where to save a file when it first appears with this `key`, and gives `then` the
     /// path chosen, or `None` if the dialog was cancelled. `name` is the file's name to start
-    /// with, `types` the extensions it may have (the first is added to a name without one);
-    /// `folder`, `message` and `button` are as `OpenFileDialog`'s. The dialog asks before a
-    /// file that is there is replaced.
+    /// with, `types` the kinds of file it may be, as `OpenFileDialog`'s (the first one's
+    /// extension is added to a name without one); `folder`, `message` and `button` are as
+    /// `OpenFileDialog`'s. The dialog asks before a file that is there is replaced.
     pub fn SaveFileDialog<K: Hash>(key: K, own then: fn(mut S, own String?), name: str = "", types: [String] = [], folder: str = "", message: str = "", button: str = ""): View<S> {
         var d = FileDialog { save: true, name: name.copy(), folder: folder.copy(), message: message.copy(), button: button.copy() }
         for t in types {
@@ -1265,12 +1310,37 @@ pub struct View<S> {
         return v
     }
 
-    /// Runs `handler` when files or text dragged from another program are dropped on this view,
-    /// giving it what was dropped. While something is dragged over it, it shows a ring; the
-    /// innermost view with `.on_drop` under the pointer takes the drop.
+    /// Runs `handler` when files, text, a link or a picture dragged from another program, or
+    /// out of an element with `.drag_source`, are dropped on this view, giving it what was
+    /// dropped. While something is dragged over it, it shows a ring; the innermost view with
+    /// `.on_drop` under the pointer takes the drop.
     pub fn on_drop(own self, own handler: fn(mut S, own Dropped)): View<S> {
         var v = self
         v.drop = handler
+        return v
+    }
+
+    /// Lets this view be dragged out of the window, to another program or onto an element with
+    /// `.on_drop`: pressing it and moving the pointer a few points starts a drag that offers
+    /// `files` (their paths), `text`, a `url` and a `picture`, whichever are given, and each
+    /// program takes the form it can use (Finder the files, an editor the text). A shorter move
+    /// is a click. Not from inside a text field, an editor, a terminal or a slider, where
+    /// dragging selects or slides.
+    pub fn drag_source(own self, files: [String] = [], text: str = "", url: str = "", picture: Picture? = None): View<S> {
+        var v = self
+        var o = DragOffer { text: text.copy(), url: url.copy(), picture: picture.copy() }
+        for f in files {
+            o.paths.push(f.copy())
+        }
+        v.drag = o
+        return v
+    }
+
+    /// Runs `handler` when a drag out of this view (`.drag_source`) ends, giving it whether what
+    /// it offered was taken: false when it was dropped where nothing takes it, or cancelled.
+    pub fn on_drag_end(own self, own handler: fn(mut S, own bool)): View<S> {
+        var v = self
+        v.drag_end = handler
         return v
     }
 
@@ -1485,6 +1555,7 @@ struct Inst<C> implements Instance {
         self.table.links.clear()
         self.table.effects.clear()
         self.table.values.clear()
+        self.table.drops.clear()
         var inner = Node {}
         unsafe {
             const view = (self.build)(self.at.*)
@@ -1665,6 +1736,10 @@ struct Node {
     paint: shared fn(mut Painter)? = None
     /// Its `.on_drop` handler.
     drop: i64 = -1
+    /// What `.drag_source` offers, and its `.on_drag_end` handler: the action given false, and
+    /// the one given true after it.
+    drag: DragOffer? = None
+    drag_end: i64 = -1
 }
 
 /// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
@@ -1739,6 +1814,13 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     if v.drop != None {
         cx.table.drops.push(take(mut v.drop)!)
         n.drop = cx.table.drops.len - 1
+    }
+    n.drag = take(mut v.drag)
+    if v.drag_end != None {
+        const h = shared take(mut v.drag_end)!
+        n.drag_end = cx.table.actions.len
+        cx.table.actions.push((mut s) => h(mut s, false))
+        cx.table.actions.push((mut s) => h(mut s, true))
     }
     lower_keys(v.keys, cx, mut n)
     match n.kind {
@@ -2614,6 +2696,13 @@ struct Runtime {
     focus: String = ""
     /// The element with `.on_drop` that something being dragged is over.
     drop_target: String = ""
+    /// A press on an element with `.drag_source`, until the pointer moves far enough to start a
+    /// drag or is released; and the drag out of it, once it started.
+    drag_press: DragOut? = None
+    drag_out: DragOut? = None
+    /// Whether a program other than this one takes what a drag out of the window drops outside
+    /// it: a test's (`Tester.drag_out`). On macOS, the system says.
+    outside_takes: bool = false
     /// Whether the focus moved by the keyboard, so that its ring shows, and whether the scroll
     /// views around it still have to bring it into view.
     focus_visible: bool = false
@@ -3085,6 +3174,81 @@ struct Runtime {
         return true
     }
 
+    // ---- Dragging out of an element (`.drag_source`).
+
+    /// The innermost element with `.drag_source` at a point, in the topmost layer that holds
+    /// it; none behind a dialog.
+    fn drag_source_at(self, x: f64, y: f64): String {
+        var i = self.layers.len - 1
+        while i >= 0 {
+            var trail: List<i64> = []
+            if find_path(self.tree, self.layers[i], mut trail) {
+                const layer = node_at(self.tree, trail, 0)
+                if layer.frame.contains(x, y) {
+                    return source_in(layer, x, y) ?? ""
+                }
+                if layer.kind == Dialog {
+                    return ""
+                }
+            }
+            i -= 1
+        }
+        return source_in(self.tree, x, y) ?? ""
+    }
+
+    /// The drag that a press at a point may start: from the element with `.drag_source` there,
+    /// unless what takes the press is a text field, an editor, a terminal or a slider, where
+    /// dragging means something else.
+    fn drag_press_at(self, x: f64, y: f64): DragOut? {
+        const path = self.drag_source_at(x, y)
+        if path.len == 0 {
+            return None
+        }
+        if const target = find(self.tree, self.hover) {
+            if under(target.path, path) {
+                match target.kind {
+                    TextField | TextArea | Editor | Terminal | Slider => return None,
+                    _ => {}
+                }
+            }
+        }
+        const n = find(self.tree, path) ?? return None
+        const offer = n.drag ?? return None
+        return DragOut { path: path, x: x, y: y, offer: offer.copy() }
+    }
+
+    /// The pointer pressed on an element with `.drag_source` moved far enough: the drag out of
+    /// it starts, and the press will not click. A picture of an asset is read now.
+    fn start_drag(mut self) {
+        var d = take(mut self.drag_press) ?? return
+        if const p = d.offer.picture {
+            if p.asset.len > 0 && p.pixels == None {
+                d.offer.picture = asset_picture(mut self, p.asset)
+            }
+        }
+        self.pressed = ""
+        self.dragging = ""
+        self.sliding = ""
+        hide_tooltip(mut self)
+        self.drag_out = d
+    }
+
+    /// Whether a point is inside the window.
+    fn inside(self, x: f64, y: f64): bool {
+        return x >= 0 && y >= 0 && x < self.width && y < self.height
+    }
+
+    /// The drag out of an element ended, what it offered `taken` or not: the element's
+    /// `.on_drag_end` handler is told, if the element is still there.
+    fn end_drag(mut self, taken: bool) {
+        const d = take(mut self.drag_out) ?? return
+        self.drop_target = ""
+        const n = find(self.tree, d.path) ?? return
+        if n.drag_end >= 0 {
+            self.run_action(n.owner, n.drag_end + if taken { 1 } else { 0 })
+        }
+    }
+
     /// The theme the window paints with: a test's, or the one its `Window` gave for the
     /// system's appearance, or the system's own light or dark one in its accent colour; under
     /// the window's glass, and with the system's contrast and transparency settings.
@@ -3128,7 +3292,7 @@ struct Runtime {
     /// Whether pressing at a point moves the window: an element there is marked
     /// `.drags_window()`, and nothing inside it takes the click.
     fn drags_window_at(self, x: f64, y: f64): bool {
-        if drag_handle_at(self.tree, x, y) == None {
+        if drag_handle_at(self.tree, x, y) == None || self.drag_source_at(x, y).len > 0 {
             return false
         }
         // Not through a control in the strip, nor through a layer over it.
@@ -3524,12 +3688,24 @@ struct Runtime {
         const menus = menu_marks(self)
         const dirty = self.dirty.len
         self.pointer_move(x, y)
-        return self.dragging.len > 0 || self.sliding.len > 0 || self.hover != hover || self.tip.path != tip || self.tip.shown != shown || menu_marks(self) != menus || self.dirty.len != dirty
+        return self.dragging.len > 0 || self.sliding.len > 0 || self.drag_out != None || self.hover != hover || self.tip.path != tip || self.tip.shown != shown || menu_marks(self) != menus || self.dirty.len != dirty
     }
 
     fn pointer_move(mut self, x: f64, y: f64) {
         self.pointer_x = x
         self.pointer_y = y
+        // Pressed on an element with `.drag_source`, a move far enough starts a drag out of it;
+        // while it goes on, what is under the pointer would take a drop, not a click.
+        if const p = self.drag_press {
+            if math.sqrt((x - p.x) * (x - p.x) + (y - p.y) * (y - p.y)) >= DRAG_DISTANCE {
+                self.start_drag()
+            }
+        }
+        if self.drag_out != None {
+            self.hover = ""
+            self.drop_target = if self.inside(x, y) { self.drop_target_at(x, y) } else { "" }
+            return
+        }
         self.hover = self.hit(x, y)
         // Dragging in a text field selects; dragging a slider's thumb sets its value.
         if self.dragging.len > 0 {
@@ -3556,6 +3732,7 @@ struct Runtime {
     /// The pointer pressed: with `shift`, as the `count`th click of a quick series (2 for a
     /// double click), and with the secondary button when `secondary`.
     fn pointer_down(mut self, x: f64, y: f64, shift: bool = false, count: i64 = 1, secondary: bool = false, alt: bool = false) {
+        self.drag_press = None
         self.pointer_move(x, y)
         self.focus_visible = false
         hide_tooltip(mut self)
@@ -3583,6 +3760,9 @@ struct Runtime {
             return
         }
         self.pressed = self.hover.copy()
+        if count == 1 {
+            self.drag_press = self.drag_press_at(x, y)
+        }
         const target = self.hover.copy()
         if target.len == 0 || !in_menus(self, target) {
             self.set_focus(focusable_at(self.tree, target))
@@ -3631,6 +3811,22 @@ struct Runtime {
 
     fn pointer_up(mut self, x: f64, y: f64) {
         self.pointer_move(x, y)
+        self.drag_press = None
+        // A drag out of an element ends: dropped in the window, on the element with `.on_drop`
+        // there, or outside it, where another program may take it. One the platform runs ends
+        // as it says (`end_drag`).
+        if const d = self.drag_out {
+            if d.session {
+                return
+            }
+            var taken = self.outside_takes
+            if self.inside(x, y) {
+                taken = self.drop_at(x, y, dropped_of(d.offer))
+            }
+            self.end_drag(taken)
+            self.hover = self.hit(x, y)
+            return
+        }
         self.dragging = ""
         self.sliding = ""
         const pressed = swap_out(mut self.pressed, "")
@@ -5459,8 +5655,22 @@ pub struct Tester<C> {
         self.click_at(f.x + f.width / 2, f.y + f.height / 2, count: 2)
     }
 
+    /// Presses the pointer at a point of the window and holds it there, as a drag begins.
+    pub fn press_at(mut self, x: f64, y: f64) {
+        self.rt.pointer_down(x, y)
+        self.frame()
+    }
+
+    /// Releases the pointer at a point, in the window or outside it.
+    pub fn release_at(mut self, x: f64, y: f64) {
+        self.rt.pointer_up(x, y)
+        self.frame()
+    }
+
     /// Presses the pointer at one point, moves it to another and releases it there: in a
-    /// text field, it selects from one to the other.
+    /// text field, it selects from one to the other. From an element with `.drag_source`, it
+    /// drags what the element offers, onto the element with `.on_drop` there, or outside the
+    /// window, where no other program takes it (`drag_out` says one does).
     pub fn drag(mut self, from_x: f64, from_y: f64, to_x: f64, to_y: f64) {
         self.rt.pointer_down(from_x, from_y)
         self.frame()
@@ -5948,6 +6158,52 @@ pub struct Tester<C> {
         const took = self.rt.drop_at(x, y, dropped)
         self.frame()
         return took
+    }
+
+    /// The uniform types the file dialog showing allows, as the platform is given them: an
+    /// extension the table of `ui.uniform_type` lacks is itself, with its dot (`".uni"`), and
+    /// macOS asks the system for its type. None when no dialog is showing, or it allows any.
+    pub fn file_dialog_types(self): List<String> {
+        const i = self.rt.waiting_dialog()
+        if i < 0 {
+            return []
+        }
+        if const d = self.rt.running[i].dialog {
+            return dialog_types(d)
+        }
+        return []
+    }
+
+    // ---- Dragging out of an element (`.drag_source`).
+
+    /// What the drag out of an element in progress offers, as `files "/a.txt", text "hi", url
+    /// "https://...", picture 16x16`; `None` when none is.
+    pub fn drag_offer(self): String? {
+        const d = self.rt.drag_out ?? return None
+        return describe_offer(d.offer)
+    }
+
+    /// Drags an element with `.drag_source` out of the window, as the user would: presses its
+    /// middle, moves the pointer far enough to start the drag, then out of the window, and
+    /// releases it there, where another program takes what it offers when `taken`. Gives what
+    /// the drag carried, in the forms a drop is given (a picture as PNG); `None` when no drag
+    /// started.
+    pub fn drag_out(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None, taken: bool = true): Dropped? {
+        const f = self.find_one(role, label, text, key, "drag_out").frame
+        const x = f.x + f.width / 2
+        const y = f.y + f.height / 2
+        self.press_at(x, y)
+        self.move_pointer(x + DRAG_DISTANCE * 2, y)
+        if self.rt.drag_out == None {
+            self.release_at(x + DRAG_DISTANCE * 2, y)
+            return None
+        }
+        const carried = dropped_of(self.rt.drag_out!.offer)
+        self.move_pointer(-20, -20)
+        self.rt.outside_takes = taken
+        self.release_at(-20, -20)
+        self.rt.outside_takes = false
+        return carried
     }
 
     // ---- What is on screen.

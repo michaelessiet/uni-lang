@@ -111,7 +111,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
 | `Slot(children)` | Where a component places the children its parent gave it |
 | `Effect(key:, run:, then:)`, `Stream(key:, run:, each:)` | Async work; see [below](#effects-and-streams) |
-| `OpenFileDialog(key:, then:, types:, multiple:, folders:, folder:, message:, button:)`, `SaveFileDialog(key:, then:, name:, types:, folder:, message:, button:)` | The platform's dialog asking for files to open, or where to save one; see [below](#file-dialogs-and-dropping) |
+| `OpenFileDialog(key:, then:, types:, multiple:, folders:, folder:, message:, button:)`, `SaveFileDialog(key:, then:, name:, types:, folder:, message:, button:)` | The platform's dialog asking for files to open, or where to save one; `types` are uniform types or extensions; see [below](#file-dialogs-and-dragging) |
 
 Modifiers wrap any view, including one a function or a component returned:
 
@@ -123,7 +123,8 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
-| `.on_drop(handler)` | Takes files or text dragged onto the view from another program ([below](#file-dialogs-and-dropping)) |
+| `.on_drop(handler)` | Takes files, text, a link or a picture dragged onto the view ([below](#file-dialogs-and-dragging)) |
+| `.drag_source(files:, text:, url:, picture:)`, `.on_drag_end(handler)` | Lets the view be dragged out of the window, offering what it is given; told whether it was taken ([below](#file-dialogs-and-dragging)) |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
 
@@ -530,8 +531,9 @@ Delete) reach the field as keys. A password's text is not given to it. In a code
 sees the caret's line, counted from the start of the buffer, and composes, underlines and
 reconverts there as in a field. In a terminal it sees the composition alone, with its
 candidate window at the caret. The clipboard
-is `NSPasteboard`'s. File dialogs are sheets on the window, and files and text dragged from
-other programs reach `.on_drop` ([below](#file-dialogs-and-dropping)). The program's loop waits for
+is `NSPasteboard`'s. File dialogs are sheets on the window, files, text, links and pictures
+dragged from other programs reach `.on_drop`, and a drag out of an element is an
+`NSDraggingSession` ([below](#file-dialogs-and-dragging)). The program's loop waits for
 AppKit's events, and for the tasks effects started, and draws a frame when something changed.
 A move of the pointer changes something when it is over another element than before, drags or
 slides, or moves a menu's highlight or a tooltip; one within a row or over empty space draws
@@ -790,7 +792,7 @@ the platform's setting later) everything arrives at once.
   type parameter, `run` would take a `Channel<T>` the task could also close or pass on, and a
   stream could be fed from another thread; the elements' signatures would otherwise stay.
 
-## File dialogs and dropping
+## File dialogs and dragging
 
 A file dialog is an element, as an effect is, because what shows it is the window and a
 program reaches the window through its view: `OpenFileDialog` and `SaveFileDialog` ask the
@@ -803,28 +805,59 @@ if self.importing {
     OpenFileDialog(key: "import", then: (mut me, paths) => {
         me.importing = false
         me.add(paths)
-    }, types: ["png", "jpg"], multiple: true, message: "Pictures to add")
+    }, types: ["public.image"], multiple: true, message: "Pictures to add")
 }
 ```
 
 - **`OpenFileDialog`** gives `then` the paths chosen, none when it was cancelled. `types` are
-  the extensions that can be chosen, any when empty; `multiple` lets more than one be chosen;
-  `folders` chooses folders instead of files.
+  the kinds of file that can be chosen, any when empty: uniform type identifiers, a name with a
+  dot inside (`"public.image"` takes every kind of picture, `"com.adobe.pdf"`), or extensions
+  (`"png"`, `".png"`), which are turned into the system's types: `ui.uniform_type("jpg")` is
+  `"public.jpeg"`, from a table of common extensions, and macOS asks the system for those it
+  lacks. `multiple` lets more than one be chosen; `folders` chooses folders instead of files.
 - **`SaveFileDialog`** gives `then` the path chosen, or `None`. `name` is the file's name to
-  start with, `types` the extensions it may have. The dialog asks before a file there is
-  replaced; the program writes the file.
+  start with, `types` the kinds of file it may be, as `OpenFileDialog`'s; the first one's
+  extension is added to a name without one. The dialog asks before a file there is replaced;
+  the program writes the file.
 - Both take `folder`, where the dialog opens, `message`, shown at its top, and `button`, its
   button's title.
-- **`.on_drop(handler)`** takes what is dragged onto a view from another program: a
-  `ui.Dropped`, with the `paths` of files, or else `text`. While something is dragged over
-  the window, the innermost view with `.on_drop` under the pointer is tinted and ringed as the
-  focus is, and takes the drop; elsewhere the drag is refused. A disabled view takes none.
+- **`.on_drop(handler)`** takes what is dragged onto a view, from another program or out of an
+  element with `.drag_source`: a `ui.Dropped`, in the forms it came in, named as the
+  clipboard's are: the `paths` of files, or else `text`; a `url` that is not a file's, as a
+  browser's address bar drags; and a picture as the bytes of a PNG file (`png`, which
+  `picture()` decodes), as an image dragged from a browser or Preview carries. `forms()` names
+  those it holds (`"text, url"`). While something is dragged over the window, the innermost view
+  with `.on_drop` under the pointer is tinted and ringed as the focus is, and takes the drop;
+  elsewhere the drag is refused. A disabled view takes none.
+- **`.drag_source(files:, text:, url:, picture:)`** lets a view be dragged out of the window,
+  offering what it is given: pressing it and moving the pointer four points starts the drag (a
+  shorter move is a click, and the press clicks nothing once it drags), and each program takes
+  the form it can use: Finder the files, an editor the text, a browser the link, a picture
+  editor the picture. Dropped on an element of the window with `.on_drop`, it is given as a
+  `Dropped` (the picture as PNG). Not from inside a text field, an editor, a terminal or a
+  slider, where dragging selects or slides; a `.drags_window()` strip does not move the window
+  from it.
+- **`.on_drag_end(handler)`** is given whether what the drag offered was taken: false when it
+  was dropped where nothing takes it, or cancelled.
 
-On macOS a dialog is an `NSOpenPanel` or `NSSavePanel` shown as a sheet on the window, and the
-window's view is a dragging destination for file URLs and plain text. Where `ui.run` has no
-window ([above](#how-it-runs)), a file dialog is cancelled. A test answers the dialog showing
-(`file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()`, or `finish_effect(key,
-paths)`) and drags over and drops on elements (`drag_over(...)`, `drop_on(dropped, ...)`).
+```uni
+Text(file.name)
+    .drag_source(files: [file.path])
+    .on_drag_end((mut me, taken) => me.status = if taken { "Copied" } else { "" })
+```
+
+On macOS a dialog is an `NSOpenPanel` or `NSSavePanel` shown as a sheet on the window, its
+types given as `allowedContentTypes` (`UTType`s, of their identifiers or else of the
+extensions). The window's view is a dragging destination for file URLs, plain text, URLs, PNG
+and TIFF (made PNG), and the source of drags out of elements: an `NSDraggingSession` with an
+item for each file, shown as its icon, and one for the text, the link and the picture together
+(the picture as PNG and TIFF), shown as the picture or as its kind's icon; it may copy. Where
+`ui.run` has no window ([above](#how-it-runs)), a file dialog is cancelled. A test answers the
+dialog showing (`file_dialog()`, `file_dialog_types()`, `choose_files(paths)`,
+`cancel_file_dialog()`, or `finish_effect(key, paths)`), drags over and drops on elements
+(`drag_over(...)`, `drop_on(dropped, ...)`), and drags out of them (`drag_out(..., taken:)`,
+or `press_at`, `move_pointer` and `release_at`, with `drag_offer()` saying what a drag in
+progress offers).
 
 ## Themes
 
@@ -914,8 +947,9 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `expect_text(text)` | Stops the test unless an element shows exactly `text` |
 | `layout()`, `scene(glyphs:)`, `expect_layout(text)`, `expect_scene(text)` | Snapshots as text; `scene(glyphs: true)` shows each glyph too; an `expect_` shows both on a mismatch |
 | `effects()`, `finish_effect(key, value)` | The effects waiting, and their results |
-| `file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()` | The file dialog showing, as its key and what it asks (`"export": save, types txt, name "notes.txt"`), and its answer |
+| `file_dialog()`, `file_dialog_types()`, `choose_files(paths)`, `cancel_file_dialog()` | The file dialog showing, as its key and what it asks (`"export": save, types txt, name "notes.txt"`), the uniform types it allows (`["public.plain-text"]`), and its answer |
 | `drag_over(...)`, `drag_leave()`, `drop_target()`, `drop_on(dropped, ...)`, `drop_at(x, y, dropped)` | Something dragged from another program: over an element, away, the element that would take it, and dropped |
+| `drag_out(..., taken: true)`, `drag_offer()`, `press_at(x, y)`, `release_at(x, y)` | A drag out of an element with `.drag_source` to another program that takes it or not, giving what it carried; what a drag in progress offers (`files "/a.txt", text "hi"`); the pointer pressed and released |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
@@ -1224,10 +1258,9 @@ elsewhere than in a window on macOS characters the bundled fonts lack (CJK, most
 drawn as boxes. Rounded box corners
 are drawn square.
 
-Nothing can be dragged out of a window to another program, and a drop is files or plain text
-alone (not an image's data, nor a URL that is not a file's). File dialogs show only on macOS,
-and an `OpenFileDialog`'s `types` are extensions, as `NSOpenPanel`'s deprecated
-`allowedFileTypes` takes them, not uniform types. An element whose key stays the same but
+A drag out of a window is shown on macOS as the files' icons, the picture or a generic icon,
+not as the element dragged, and it may only copy, not move. File dialogs show only on macOS.
+An element whose key stays the same but
 whose place in its parent changes (an `if` before it starting to show something) is a new
 element, so an effect or a file dialog there starts again.
 
