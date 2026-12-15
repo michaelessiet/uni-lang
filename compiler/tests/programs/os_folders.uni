@@ -1,0 +1,12 @@
+// env: HOME=/home/ada/ XDG_CACHE_HOME=relative/cache XDG_DOCUMENTS_DIR=relative/docs
+// The home, caches and documents folders, from HOME: a slash at its end is left out, and an
+// XDG variable that is not an absolute path does not count, so the folders are under HOME on
+// every system. §13/os
+import os
+
+fn main(): Result<void> {
+    print("home: {os.home()?}")
+    const caches = os.caches()?
+    print("caches under home: {caches.starts_with("/home/ada/")}, named for caches: {caches.ends_with("/Library/Caches") || caches.ends_with("/.cache")}")
+    print("documents: {os.documents()?}")
+}

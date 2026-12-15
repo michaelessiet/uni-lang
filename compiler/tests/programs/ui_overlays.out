@@ -142,4 +142,22 @@ after a click: false
 back at once: true
 later, waits again: false
 ok      tooltips wait out their delay
-6 passed, 0 failed
+shown: true, its shortcut: true
+below the button: true
+quad 0 0 400 200 fill=#ffffffff
+quad 8 8 69 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+quad 8 8 69 32 fill=#0000000d radius=6
+text 20 14 44 20 #1d1d1fff size=14 "Search"
+quad 84 8 57 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 96 14 32 20 #1d1d1fff size=14 "Plain"
+shadow 4 46 92 36 radius=12 blur=8 color=#00000033
+layer clip=4 46 92 36 radius=12
+quad 4 46 92 36 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+text 12 54 44 20 #1d1d1fff size=14 "Search"
+text 68 54 20 20 #6e6e73ff size=14 "⌘K"
+end layer
+
+shown after the pointer left: false
+the next at once, as text: true
+ok      a tooltip with content
+7 passed, 0 failed

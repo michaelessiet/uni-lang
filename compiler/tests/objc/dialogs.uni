@@ -1,7 +1,8 @@
 // File dialogs on macOS (docs/std/ui.md, "On macOS"): an `OpenFileDialog` is a sheet on the
 // window, an `NSOpenPanel` set up as the element asks; cancelling it gives its `then` nothing,
-// and the next dialog waiting shows. A dialog whose element leaves the view is closed, and its
-// `then` is not run. The program cancels the panels itself, as the user would.
+// and the next dialog waiting shows; its types are uniform types, extensions turned into them.
+// A dialog whose element leaves the view is closed, and its `then` is not run. The program
+// cancels the panels itself, as the user would.
 @experimental import ui
 @experimental import apple
 import time
@@ -17,7 +18,7 @@ struct Dialogs implements ui.Component {
                     OpenFileDialog(key: "open", then: (mut me, paths) => {
                         print("opened: {paths}")
                         me.step = 1
-                    }, types: ["png", "jpg"], multiple: true, folder: "/tmp", message: "Pictures to add", button: "Add")
+                    }, types: ["png", "jpg", "com.adobe.pdf"], multiple: true, folder: "/tmp", message: "Pictures to add", button: "Add")
                     Effect(key: 1, run: () => cancel_open(), then: (mut me, ok: bool) => {})
                 }
                 if self.step == 1 {
@@ -68,15 +69,14 @@ async fn sheet(open: bool): apple.NSWindow? {
     return None
 }
 
-fn strings(list: apple.NSArray?): String {
+/// The identifiers of the uniform types a panel allows.
+fn identifiers(types: apple.NSArray): String {
     var out: List<String> = []
-    if const a = list {
-        unsafe {
-            var i: u64 = 0
-            while i < a.count() {
-                out.push(apple.text(apple.NSString.from_raw(a.objectAtIndex(i).raw())))
-                i += 1
-            }
+    unsafe {
+        var i: u64 = 0
+        while i < types.count() {
+            out.push(apple.text(apple.UTType.from_raw(types.objectAtIndex(i).raw()).identifier()))
+            i += 1
         }
     }
     return "{out}"
@@ -106,7 +106,7 @@ async fn cancel_open(): bool {
         print("an open panel: {s.isKindOfClass(apple.NSOpenPanel.objc_class())}")
         const panel = apple.NSOpenPanel.from_raw(s.raw())
         print("message: {text(panel.message())}, button: {text(panel.prompt())}")
-        print("multiple: {panel.allowsMultipleSelection()}, folders: {panel.canChooseDirectories()}, types: {strings(panel.allowedFileTypes())}")
+        print("multiple: {panel.allowsMultipleSelection()}, folders: {panel.canChooseDirectories()}, types: {identifiers(panel.allowedContentTypes())}")
         var folder: String = "none"
         if const url = panel.directoryURL() {
             folder = text(url.path())
@@ -123,7 +123,7 @@ async fn look_at_save(): bool {
     unsafe {
         print("a save panel: {s.isKindOfClass(apple.NSSavePanel.objc_class())}, an open panel: {s.isKindOfClass(apple.NSOpenPanel.objc_class())}")
         const panel = apple.NSSavePanel.from_raw(s.raw())
-        print("name: {apple.text(panel.nameFieldStringValue())}, types: {strings(panel.allowedFileTypes())}")
+        print("name: {apple.text(panel.nameFieldStringValue())}, types: {identifiers(panel.allowedContentTypes())}")
     }
     // Its element leaves the view now, which closes it.
     return true

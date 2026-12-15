@@ -1,0 +1,34 @@
+after 2 points: no drag
+clicks: 1, ended: []
+after 6 points: text "Uni", url "https://example.com/uni"
+outside: target none
+clicks: 1, ended: ["link false"], after: no drag
+ok      a short move is a click; a longer one starts a drag
+files: files: files ["/docs/report.pdf", "/docs/notes.txt"]
+link: text, url: text "Uni" url "https://example.com/uni"
+picture: png: picture 3x2
+ended: ["files true", "link false"]
+from what has no drag_source: true
+ok      dragging out to another program
+over: Drop here, offer: text "Uni", url "https://example.com/uni"
+dropped: text, url: text "Uni" url "https://example.com/uni"
+ended: ["link true"]
+ended: ["link true", "link false"], clicks: 0
+dropped: png: picture 3x2
+ok      dragging onto an element of the window that takes drops
+in the field: no drag, selection: Selection { anchor: 0, focus: 5, upstream: true }
+beside it: text "the row"
+ok      a text field inside a drag source selects instead
+on the source: false, beside it: true
+ok      a drag source in a strip that moves the window does not move it
+took a link: true, text, url: text "Uni" url "https://example.com"
+took a picture: true, png: picture 4x5
+took bytes that are no picture: true, png:
+empty: true, forms: ""
+ok      drops of links and pictures
+showing: "open": open, types png .JPG public.image com.adobe.pdf uni
+types: ["public.png", "public.jpeg", "public.image", "com.adobe.pdf", ".uni"]
+after: []
+Some("public.jpeg"), Some("tar.gz"), None, Some("net.daringfireball.markdown")
+ok      a file dialog's types are uniform types
+7 passed, 0 failed

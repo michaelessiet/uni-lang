@@ -2562,6 +2562,9 @@ GPUI build.
 Targets, the Xcode toolchain, UIKit platform (scenes, touch and gestures, UITextInput, safe areas and
 the keyboard, lifecycle), WKWebView, `.app` and `.ipa` signing. *Demo*: the gallery and to-do list on
 the simulator and a device. *Tests*: the U3 suite on the simulator.
+*Built in part* ([docs/guide/building.md](../guide/building.md), "iOS"): the targets of section 5.9
+and Xcode's clang for them, iOS 16 and later; zlib and SQLite linked from the SDK, `process` and TLS
+an error, and `ui.run` saying the iOS host is not built yet (`host.ios.uni`).
 
 **U11: toward stable.** API review against what Vitre needed, documentation, `uni doc` pages, the
 section 22 text for SPEC.md, a decision record, and removing `@experimental` from what has settled.
