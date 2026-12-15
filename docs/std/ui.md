@@ -1250,6 +1250,13 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 | A frame of 16 views moving on springs | 0.19 to 0.21 ms |
 | The window drawn on lavapipe, 1024 by 720 | 7.2 to 9.2 ms |
 
+`UNI_UI_BENCH_SCROLL` scrolls a window by script, for benchmarks that scroll every toolkit's
+app the same way ([bench/compare/apple](../../bench/compare/apple/README.md)): `fling:V:N` flings
+the scroll view at the window's centre N times, at V pixels a second and then -V in turn, 1.5 s
+apart; `speed:V:S` turns the wheel over it at V pixels a second (negative is up) for S seconds.
+Either starts 1.5 s after the first frame (`:D` after them: D milliseconds), and the window
+draws at the screen's refresh until it ends.
+
 ## Not yet
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), a window on iOS that gives `ui` its touches (they are tested headless), a scroll view that bounces at its ends, `Memo`, messages with `ui.send` (F8), and

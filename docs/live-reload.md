@@ -27,6 +27,11 @@ Built, with tests in `compiler/tests/reload.rs`, and described in `SPEC.md` sect
   `dev.keep` and `dev.checkpoint(mut state)`: `main` starts again in the new code and the
   state is carried over field by field. `examples/26_live_reload.uni` is written for this.
 - **Restart with a reason** for everything else.
+- **Where a reload's time goes**: with `UNI_DEV_PHASES=1`, `uni dev` writes lines
+  `BENCH dev_<phase>=` on standard error for each reload: when the change was seen (the wall
+  clock, `dev_seen_ns`), and the milliseconds spent waiting for the file to settle, loading,
+  checking and generating, compiling and swapping the code in. A window's event loop (`ui.run`)
+  takes new code as an idle loop does.
 
 Decisions made, and where the build differs from the plan below:
 

@@ -438,3 +438,88 @@ fn scroll_thumb(rt: Runtime, n: Node): Rect? {
     const y = r.y + (r.height - h) * (at / most)
     return Rect { x: r.x + r.width - 6, y: y + 2, width: 4, height: math.max(0.0, h - 4) }
 }
+
+// ---- A scripted scroll, for benchmarks.
+
+/// What `UNI_UI_BENCH_SCROLL` asks of a window (bench/compare/apple, where every toolkit's
+/// app is scrolled the same way): `fling:V:N` flings the scroll view at the window's centre N
+/// times, at V pixels a second (down) and then -V in turn, one every 1.5 seconds; `speed:V:S`
+/// scrolls it at V pixels a second (negative is up) for S seconds, as a wheel turning at that
+/// speed would. Either starts 1.5 seconds after the window's first frame (`:D` at the end: D
+/// milliseconds). The window keeps drawing at the screen's refresh while it runs.
+struct BenchScroll {
+    on: bool = false
+    fling: bool = false
+    velocity: f64 = 0
+    count: i64 = 0
+    seconds: f64 = 0
+    delay: f64 = 1500
+    /// Milliseconds of the window's clock since the first frame, and the flings given.
+    t: f64 = 0
+    given: i64 = 0
+    finished: bool = false
+}
+
+/// How far apart a scripted scroll's flings are, in milliseconds.
+const BENCH_FLING_GAP_MS: f64 = 1500
+
+/// The scripted scroll `spec` (`UNI_UI_BENCH_SCROLL`) asks for; off when it is empty or not
+/// understood, which is said on standard error.
+fn bench_scroll(spec: str): BenchScroll {
+    if spec.len == 0 {
+        return BenchScroll {}
+    }
+    const parts = spec.split(":").to_list()
+    if parts.len < 3 || (parts[0] != "fling" && parts[0] != "speed") {
+        eprint("ui: UNI_UI_BENCH_SCROLL={spec} is not fling:V:N or speed:V:S")
+        return BenchScroll {}
+    }
+    const v = f64.parse(parts[1]).ok() ?? 0.0
+    const n = f64.parse(parts[2]).ok() ?? 0.0
+    var b = BenchScroll { on: true, fling: parts[0] == "fling", velocity: v }
+    if b.fling {
+        b.count = n as i64
+    } else {
+        b.seconds = n
+    }
+    if parts.len > 3 {
+        b.delay = f64.parse(parts[3]).ok() ?? b.delay
+    }
+    return b
+}
+
+/// Whether a scripted scroll is still to run: the window's clock keeps going until it ends.
+fn bench_scrolling(rt: Runtime): bool {
+    return rt.bench.on && !rt.bench.finished
+}
+
+/// A frame of the clock for the scripted scroll: the flings due are given, or the wheel turns
+/// by the time that passed.
+fn tick_bench(mut rt: Runtime, dt: f64) {
+    if !bench_scrolling(rt) {
+        return
+    }
+    rt.bench.t += dt
+    const t = rt.bench.t - rt.bench.delay
+    if t < 0 {
+        return
+    }
+    const x = rt.width / 2
+    const y = rt.height / 2
+    if rt.bench.fling {
+        while rt.bench.given < rt.bench.count && rt.bench.given as f64 * BENCH_FLING_GAP_MS <= t {
+            const v = if rt.bench.given % 2 == 0 { rt.bench.velocity } else { -rt.bench.velocity }
+            fling(mut rt, x, y, v)
+            rt.bench.given += 1
+        }
+        if t >= rt.bench.count as f64 * BENCH_FLING_GAP_MS {
+            rt.bench.finished = true
+        }
+        return
+    }
+    if t >= rt.bench.seconds * 1000 {
+        rt.bench.finished = true
+        return
+    }
+    wheel(mut rt, x, y, rt.bench.velocity * dt / 1000)
+}

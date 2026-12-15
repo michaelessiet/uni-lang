@@ -9,6 +9,27 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::ui;
 use crate::{BuildOptions, Loaded};
 
+/// The wall clock in nanoseconds since 1970, as other programs' clocks read it.
+fn wall_ns() -> u128 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+}
+
+/// `UNI_DEV_PHASES=1`: where the time of each reload went, on standard error as lines
+/// `BENCH dev_<phase>=<value>` for benchmarks (bench/compare/apple/run_apple.py): when the change
+/// was seen (`dev_seen_ns`, the wall clock), waiting for the file to settle, loading the program,
+/// checking it and generating its C, compiling the changed code, and the running program taking
+/// it.
+fn phase_lines(seen_ns: u128, seen: Instant, started: Instant, loaded: Instant, checked: Instant, compiled: Instant) {
+    let ms = |a: Instant, b: Instant| b.saturating_duration_since(a).as_secs_f64() * 1000.0;
+    eprintln!("BENCH dev_seen_ns={}", seen_ns);
+    eprintln!("BENCH dev_settle_ms={:.2}", ms(seen, started));
+    eprintln!("BENCH dev_load_ms={:.2}", ms(started, loaded));
+    eprintln!("BENCH dev_check_ms={:.2}", ms(loaded, checked));
+    eprintln!("BENCH dev_compile_ms={:.2}", ms(checked, compiled));
+    eprintln!("BENCH dev_swap_ms={:.2}", ms(compiled, Instant::now()));
+    eprintln!("BENCH dev_loaded_ns={}", wall_ns());
+}
+
 /// The files a program is made of, with when each was last written.
 pub(crate) fn sources(l: &Loaded, entry: &str) -> Vec<(PathBuf, Option<SystemTime>)> {
     let mut files: Vec<PathBuf> = l.src.files.iter().filter(|f| !f.path.starts_with("<std>/")).map(|f| PathBuf::from(&f.path)).collect();
@@ -387,6 +408,9 @@ impl Running {
 /// it while it runs. Its state is kept where the change allows; otherwise the program is
 /// started again, and the reason is given.
 pub fn run_dev(file: &str, args: &[String]) -> i32 {
+    let phases = std::env::var("UNI_DEV_PHASES").is_ok_and(|v| v == "1");
+    let mut seen_ns: u128 = 0;
+    let mut seen = Instant::now();
     let dir = crate::scratch_dir();
     // A socket's path must be short, which a scratch folder's often is not.
     let sock = PathBuf::from(format!("/tmp/uni-dev-{}.sock", std::process::id()));
@@ -409,6 +433,7 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
     loop {
         let started = Instant::now();
         let l = crate::load(file);
+        let loaded_at = Instant::now();
         let files = sources(&l, file);
         let names: Vec<String> = pending_why.iter().map(|p| short(p)).collect();
         let changed_text = if names.is_empty() { "a change".to_string() } else { names.join(", ") };
@@ -426,6 +451,7 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
             version += 1;
             let lib = dir.join(format!("v{}.{}", version, if cfg!(target_os = "macos") { "dylib" } else { "so" }));
             let unit = gen_unit(&l);
+            let checked_at = Instant::now();
             let layout = unit.as_ref().and_then(|u| layout_change(&old, &u.info));
             let main_changed = unit.as_ref().is_some_and(|u| u.info.main_hash != old.main_hash);
             // Code alone changed: only the functions that differ are compiled.
@@ -438,6 +464,7 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
                 }
                 None => compile_unit(&l, u, &u.c, false, &lib),
             });
+            let compiled_at = Instant::now();
             match built.map(|u| u.info) {
                 None => {
                     note("•", "the program keeps running the last good code");
@@ -454,6 +481,9 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
                         let _ = writeln!(r.stream, "load {}", lib.display());
                         match r.expect(&["loaded", "failed"], Duration::from_secs(3)) {
                             Some(line) if line.starts_with("loaded") => {
+                                if phases {
+                                    phase_lines(seen_ns, seen, started, loaded_at, checked_at, compiled_at);
+                                }
                                 note("↻", &format!("reloaded {} in {} (state kept)", changed_text, ui::duration(started.elapsed())));
                                 for (name, text, cast) in &new.fns {
                                     if only.as_ref().is_none_or(|o| o.contains(name)) {
@@ -544,6 +574,8 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
             }
             let now = changed(&files);
             if !now.is_empty() {
+                seen_ns = wall_ns();
+                seen = Instant::now();
                 std::thread::sleep(Duration::from_millis(40));
                 break now;
             }

@@ -216,7 +216,7 @@ fn tick_anims(mut rt: Runtime, dt: f64) {
 
 /// Whether anything is moving.
 fn animating(rt: Runtime): bool {
-    if rt.ghosts.len > 0 || rt.velocity.len > 0 {
+    if rt.ghosts.len > 0 || rt.velocity.len > 0 || bench_scrolling(rt) {
         return true
     }
     for _, a in rt.anims {

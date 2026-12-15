@@ -1310,6 +1310,10 @@ UNI_UNUSED static int64_t uni_loop_turn(void) {
     while (uni_timer_count && uni_timers[0]->deadline <= now) uni_timer_fire(uni_timer_pop());
     /* Drains the wake pipe too, so that the host's watch of it settles. */
     uni_io_wait(0);
+#ifdef UNI_DEV
+    /* A host's event loop (a window's) turns the loop here: a safe point to take new code. */
+    uni_dev_poll(NULL, 0, NULL, 0);
+#endif
     uni_is_loop = was;
     if (uni_ready_head) return 0;
     if (uni_completions_due()) return 0;
@@ -1322,6 +1326,10 @@ UNI_UNUSED static int64_t uni_loop_turn(void) {
     if (dl >= 0 && (next < 0 || dl < next)) next = dl;
     /* The host does not watch the sockets: it looks at them again soon. */
     if (uni_io_count && (next < 0 || next > 8)) next = 8;
+#ifdef UNI_DEV
+    /* Nor `uni dev`'s socket: it comes back within 40 ms to look for new code. */
+    if (next < 0 || next > 40) next = 40;
+#endif
     return next;
 }
 

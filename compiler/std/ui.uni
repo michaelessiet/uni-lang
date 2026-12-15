@@ -2786,6 +2786,8 @@ struct Runtime {
     /// view clicked last.
     scroll_max: Map<String, f64> = Map<String, f64>.new()
     velocity: Map<String, f64> = Map<String, f64>.new()
+    /// A scroll a benchmark scripted (`UNI_UI_BENCH_SCROLL`).
+    bench: BenchScroll = BenchScroll {}
     scroll_target: String = ""
     /// The fingers on the screen and the gestures in progress.
     touch: TouchState = TouchState {}
@@ -4136,6 +4138,7 @@ struct Runtime {
             self.now += dt
             left -= dt
             tick_scrolls(mut self, dt)
+            tick_bench(mut self, dt)
             tick_anims(mut self, dt)
             tick_touch(mut self)
             tick_tooltip(mut self)
@@ -5387,6 +5390,7 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     rt.instances["root"] = m.inst
     rt.rebuild()
     if windowed {
+        rt.bench = bench_scroll(os.env("UNI_UI_BENCH_SCROLL") ?? "")
         if const e = run_window(rt).err() {
             eprint("ui: {e.message}")
         }
