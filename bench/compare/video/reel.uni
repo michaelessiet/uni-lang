@@ -3,8 +3,17 @@
 //
 //     uni run reel.uni -- data.txt out_dir
 //
-// data.txt has one line a framework: name|version|launch_ms|rss_mb|size_mb|screenshot.png
-// (the first line is Uni), then lines `note|...` shown on the last card.
+//     uni run reel.uni -- data.txt out_dir 5     # every fifth frame only, to look it over
+//
+// data.txt has one line a framework: name|version|launch_ms|memory_mb|size_mb|screenshot.png
+// (the first line is Uni), and lines of what the cards say:
+//   platform|macOS                     a heading over the title, and on the screenshots' card
+//   launch|title|subtitle              the bars' cards, else the Linux run's words
+//   memory|title|subtitle
+//   size|title|subtitle
+//   note|...                           a line of the last card
+// apple_data.py writes one from ../out/apple-results.json for macOS or iOS; each makes a reel
+// of its own, and ffmpeg joins them (README.md).
 @experimental import ui
 @experimental import ui.testing
 import math
@@ -14,6 +23,12 @@ import os
 const FPS: i64 = 30
 const W: f64 = 1280
 const H: f64 = 720
+
+/// What a card of bars says: its title, and the line under it.
+struct Card {
+    title: String
+    subtitle: String
+}
 
 struct Entry {
     name: String
@@ -36,6 +51,9 @@ struct Reel implements ui.Component {
     @state t: f64 = 0
     entries: List<Entry> = []
     notes: List<String> = []
+    platform: String = ""
+    /// Launch, memory and size.
+    cards: List<Card> = []
 
     fn view(self): ui.View<Reel> {
         return Window("Reel", width: W, height: H) {
@@ -45,11 +63,11 @@ struct Reel implements ui.Component {
                 } else if self.t < SHOTS_END {
                     self.shots(fade(self.t, TITLE_END, SHOTS_END))
                 } else if self.t < LAUNCH_END {
-                    self.bars("Launch to pixels on screen", "median of 10 warm launches, timed by watching the screen · lower is better", 0, LAUNCH_END - 5.5)
+                    self.bars(0, LAUNCH_END - 5.5)
                 } else if self.t < MEMORY_END {
-                    self.bars("Memory", "proportional set size (PSS) of all its processes, 1 s after the first frame · lower is better", 1, MEMORY_END - 5.5)
+                    self.bars(1, MEMORY_END - 5.5)
                 } else if self.t < SIZE_END {
-                    self.bars("What you ship", "the app's own files on disk, not counting system libraries · lower is better", 2, SIZE_END - 5.5)
+                    self.bars(2, SIZE_END - 5.5)
                 } else {
                     self.notes_card(fade(self.t, SIZE_END, NOTES_END))
                 }
@@ -59,22 +77,32 @@ struct Reel implements ui.Component {
 
     fn title(self, o: f64): ui.View<Reel> {
         return Column(grow: 1, gap: 18, justify: Center, opacity: o) {
+            if self.platform.len > 0 {
+                Text(self.platform, size: 40, weight: Bold, color: Accent)
+            }
             Text("Uni UI", size: 96, weight: Bold, color: Rgb(1, 1, 1, 1))
-            Text("vs Electron, Tauri, Flutter and GTK", size: 40, color: Rgb(0.75, 0.77, 0.82, 1))
+            Text(versus(self.entries), size: 40, color: Rgb(0.75, 0.77, 0.82, 1))
             Text("the same app in each: a list of 10,000 rows", size: 26, color: Rgb(0.5, 0.53, 0.6, 1))
         }
     }
 
     fn shots(self, o: f64): ui.View<Reel> {
+        // Five screenshots 214 wide fill the card; more share its width.
+        const n = self.entries.len
+        const w = math.min(214.0, (W - 128 - 20 * ((n - 1) as f64)) / (n as f64))
+        var heading = "Same app, {count_word(n)} toolkits"
+        if self.platform.len > 0 {
+            heading = "{heading}, on {self.platform}"
+        }
         return Column(grow: 1, gap: 24, opacity: o) {
-            Text("Same app, five toolkits", size: 44, weight: Bold, color: Rgb(1, 1, 1, 1))
+            Text(heading, size: 44, weight: Bold, color: Rgb(1, 1, 1, 1))
             Row(gap: 20, grow: 1) {
                 for e in self.entries {
-                    Column(gap: 10, width: 214) {
+                    Column(gap: 10, width: w) {
                         if const p = e.shot {
-                            Image(p, e.name, fit: Contain, width: 214, height: 375, radius: 8)
+                            Image(p, e.name, fit: Contain, width: w, height: 375, radius: 8)
                         } else {
-                            Column(width: 214, height: 375, background: Rgb(0.15, 0.16, 0.2, 1), radius: 8) {}
+                            Column(width: w, height: 375, background: Rgb(0.15, 0.16, 0.2, 1), radius: 8) {}
                         }
                         Text(e.name, size: 22, weight: Bold, align: Center, color: if e.name == "Uni" { Accent } else { Rgb(0.85, 0.87, 0.9, 1) })
                     }
@@ -83,7 +111,8 @@ struct Reel implements ui.Component {
         }
     }
 
-    fn bars(self, title: str, subtitle: str, which: i64, start: f64): ui.View<Reel> {
+    fn bars(self, which: i64, start: f64): ui.View<Reel> {
+        const card = self.cards[which]
         const o = fade(self.t, start, start + 5.5)
         // The bars grow in over a second, after a moment.
         const p = ease_out(clamp((self.t - start - 0.4) / 1.2, 0.0, 1.0))
@@ -96,16 +125,19 @@ struct Reel implements ui.Component {
         for v in values {
             most = math.max(most, v.0)
         }
-        const room = W - 128 - 160 - 200
+        const room = W - 128 - 192 - 200
         const best = values[0].0
+        // Five rows fill the card; more are packed closer.
+        const many = values.len > 5
+        const tall = if many { 46.0 } else { 56.0 }
         return Column(grow: 1, gap: 14, opacity: o) {
-            Text(title, size: 44, weight: Bold, color: Rgb(1, 1, 1, 1))
-            Text(subtitle, size: 20, color: Rgb(0.55, 0.58, 0.65, 1))
-            Column(gap: 22, padding_y: 30) {
+            Text(card.title, size: 44, weight: Bold, color: Rgb(1, 1, 1, 1))
+            Text(card.subtitle, size: 20, color: Rgb(0.55, 0.58, 0.65, 1))
+            Column(gap: if many { 14.0 } else { 22.0 }, padding_y: 30) {
                 for v in values {
-                    Row(gap: 16, align: Center, height: 56) {
-                        Text(self.entries[v.1].name, size: 24, weight: Bold, width: 144, color: if self.entries[v.1].name == "Uni" { Accent } else { Rgb(0.85, 0.87, 0.9, 1) })
-                        Column(width: math.max(4.0, room * v.0 / most * p), height: 44, radius: 10, background: if self.entries[v.1].name == "Uni" { Accent } else { Rgb(0.32, 0.34, 0.4, 1) }) {}
+                    Row(gap: 16, align: Center, height: tall) {
+                        Text(self.entries[v.1].name, size: 24, weight: Bold, width: 176, color: if self.entries[v.1].name == "Uni" { Accent } else { Rgb(0.85, 0.87, 0.9, 1) })
+                        Column(width: math.max(4.0, room * v.0 / most * p), height: tall - 12, radius: 10, background: if self.entries[v.1].name == "Uni" { Accent } else { Rgb(0.32, 0.34, 0.4, 1) }) {}
                         Text(shown(v.0 * p, which), size: 24, weight: Bold, color: Rgb(1, 1, 1, 1))
                         if p >= 1 && which != 2 && v.0 > best * 1.05 {
                             Text("{format1(v.0 / best)}×", size: 20, color: Rgb(0.55, 0.58, 0.65, 1))
@@ -124,6 +156,27 @@ struct Reel implements ui.Component {
             }
         }
     }
+}
+
+/// "vs A, B and C": the names of the entries other than Uni.
+fn versus(entries: List<Entry>): String {
+    var names: List<String> = []
+    for e in entries {
+        if e.name != "Uni" {
+            names.push(e.name.copy())
+        }
+    }
+    var out: String = "vs"
+    for i, n in names {
+        const sep = if i == 0 { " " } else if i == names.len - 1 { " and " } else { ", " }
+        out = "{out}{sep}{n}"
+    }
+    return out
+}
+
+fn count_word(n: i64): String {
+    const words = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+    return if n >= 0 && n < 10 { words[n].copy() } else { "{n}" }
 }
 
 fn value_of(e: Entry, which: i64): f64 {
@@ -154,14 +207,29 @@ fn ease_out(x: f64): f64 {
 }
 
 @blocking
-fn read_entries(path: str): (List<Entry>, List<String>) {
+fn read_reel(path: str): Reel {
     var entries: List<Entry> = []
     var notes: List<String> = []
+    var platform: String = ""
+    var cards: List<Card> = [
+        Card { title: "Launch to pixels on screen", subtitle: "median of 10 warm launches, timed by watching the screen · lower is better" },
+        Card { title: "Memory", subtitle: "proportional set size (PSS) of all its processes, 1 s after the first frame · lower is better" },
+        Card { title: "What you ship", subtitle: "the app's own files on disk, not counting system libraries · lower is better" },
+    ]
     const text = fs.read_text(path).ok() ?? ""
     for line in text.split("\n") {
         const f = line.split("|").to_list()
         if f.len >= 2 && f[0] == "note" {
             notes.push(f[1].copy())
+            continue
+        }
+        if f.len >= 2 && f[0] == "platform" {
+            platform = f[1].copy()
+            continue
+        }
+        if f.len >= 3 && (f[0] == "launch" || f[0] == "memory" || f[0] == "size") {
+            const which = if f[0] == "launch" { 0 } else if f[0] == "memory" { 1 } else { 2 }
+            cards[which] = Card { title: f[1].copy(), subtitle: f[2].copy() }
             continue
         }
         if f.len < 6 {
@@ -175,24 +243,26 @@ fn read_entries(path: str): (List<Entry>, List<String>) {
         }
         entries.push(Entry { name: f[0].copy(), version: f[1].copy(), launch: f64.parse(f[2]) ?? 0.0, rss: f64.parse(f[3]) ?? 0.0, size: f64.parse(f[4]) ?? 0.0, shot: shot })
     }
-    return (entries, notes)
+    return Reel { entries: entries, notes: notes, platform: platform, cards: cards }
 }
 
 @blocking
 fn main() {
     const args = os.args()
-    const (entries, notes) = read_entries(args[1])
     const out = args[2].copy()
-    var app = ui.testing.start(Reel { entries: entries, notes: notes })
+    const step = if args.len > 3 { i64.parse(args[3]).ok() ?? 1 } else { 1 }
+    var app = ui.testing.start(read_reel(args[1]))
     app.set_theme(ui.dark())
     const frames = (NOTES_END * FPS as f64) as i64
-    for f in 0..frames {
+    var f = 0
+    while f < frames {
         app.root.t = f as f64 / FPS as f64
         app.refresh()
         const image = app.render().ok() ?? panic("no GPU")
         if const e = image.save_png("{out}/f{f}.png").err() {
             panic(e.message)
         }
+        f += if step > 1 { step } else { 1 }
     }
     print("{frames} frames")
 }

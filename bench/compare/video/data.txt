@@ -1,3 +1,4 @@
+platform|Linux
 Uni|main|88|83.8|3.65|../out/uni.png
 Electron|45.7|196|263.3|287.33|../out/electron.png
 Flutter|3.50|255|201.3|22.22|../out/flutter.png
