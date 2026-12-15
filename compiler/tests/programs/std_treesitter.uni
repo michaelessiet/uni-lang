@@ -1,0 +1,54 @@
+// uni: test
+// std treesitter (docs/std/treesitter.md): the JSON grammar the module compiles in, parsed into
+// a tree, highlighted with tree-sitter-json's own query (the first pattern of a node wins),
+// text predicates, a tree edited and parsed again, and a query with a mistake.
+@experimental import treesitter
+
+test "JSON parsed and highlighted" {
+    const code = "\{\"name\": \"uni\", \"n\": -1.5, \"ok\": true\}"
+    const tree = treesitter.parse(treesitter.json(), code)?
+    assert !tree.has_error()
+    assert tree.sexp() == "(document (object (pair key: (string (string_content)) value: (string (string_content))) (pair key: (string (string_content)) value: (number)) (pair key: (string (string_content)) value: (true))))"
+    const q = treesitter.query(treesitter.json(), treesitter.JSON_HIGHLIGHTS)?
+    var got: List<String> = []
+    for s in q.highlights(tree, code, 0, code.len) {
+        got.push("{q.capture_name(s.capture)} {code[s.start..s.end]}")
+    }
+    assert got.join(" | ") == "string.special.key \"name\" | string \"uni\" | string.special.key \"n\" | number -1.5 | string.special.key \"ok\" | constant.builtin true"
+}
+
+test "predicates" {
+    const code = "[\"A\", \"b\", \"CC\", 1]"
+    const tree = treesitter.parse(treesitter.json(), code)?
+    const q = treesitter.query(treesitter.json(), "((string (string_content) @_c) @upper (#match? @_c \"^[A-Z]+$\"))\n((string (string_content) @_c) @one (#eq? @_c \"b\"))\n((number) @n (#any-of? @n \"1\" \"2\"))\n((string (string_content) @_c) @lua (#lua-match? @_c \"^%u%u$\"))")?
+    var got: List<String> = []
+    for c in q.captures(tree, code, 0, code.len) {
+        if !q.capture_name(c.capture).starts_with("_") {
+            got.push("{q.capture_name(c.capture)} {code[c.start..c.end]}")
+        }
+    }
+    got.sort()
+    assert got.join(" | ") == "lua \"CC\" | n 1 | one \"b\" | upper \"A\" | upper \"CC\""
+}
+
+test "an edited tree parses again" {
+    var p = treesitter.Parser.new()
+    const before = "[1, 2]"
+    var tree = p.parse(treesitter.json(), before)?
+    const after = "[1, \"two\", 2]"
+    tree.edit(treesitter.edit_of(before, 4, 4, "\"two\", "))
+    const again = p.parse(treesitter.json(), after, tree.copy())?
+    assert again.sexp() == "(document (array (number) (string (string_content)) (number)))"
+    assert again.changed_since(tree).len > 0
+    var kinds: List<String> = []
+    for n in again.nodes_around(6, 6) {
+        kinds.push(n.kind.copy())
+    }
+    assert kinds.join(" ") == "string_content string array document"
+}
+
+test "a query with a mistake" {
+    const e = treesitter.query(treesitter.json(), "(pair\n  key: (nonsense) @k)")
+    assert e.is_error()
+    assert e.err()!.message.contains("line 2, column 9")
+}

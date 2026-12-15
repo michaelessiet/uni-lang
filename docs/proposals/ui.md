@@ -2474,8 +2474,12 @@ and the key and paste encodings of a program's modes, with the `Terminal` elemen
 (box drawing and block elements as rectangles) with its cursor, sends what is typed, and
 scrolls back. The demo is a markdown note taker, `examples/28_notes.uni`, in place of the workbench; the
 tests are `test` blocks in the modules, `compiler/tests/programs/ui_code_editor.uni` and
-`ui_terminal.uni`. Not yet:
-folds, tree-sitter highlighting, images other than PNG, the orbs, selecting and copying a
+`ui_terminal.uni`. tree-sitter highlighting is `std treesitter` (tree-sitter's runtime compiled
+from `compiler/third_party`, the JSON grammar bundled, others built by the program through
+`[native]`) and an `Editor(highlighter:)` that parses again from the last tree after each edit,
+tested with the Uni grammar of `editors/tree-sitter-uni` in
+`compiler/tests/programs/ui_treesitter/`; injections are not read yet. Not yet:
+images other than PNG, the orbs, selecting and copying a
 terminal's text, mouse reporting and reflow in it, links
 reached by the keyboard, a true italic face (the bundled font has none, so italic is drawn as
 an oblique of the upright face), and the 100,000-line benchmark.

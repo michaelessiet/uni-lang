@@ -10,6 +10,8 @@ machine, and nothing else of the compiler uses them.
 | HarfBuzz | 15.2.0 | Old MIT ([harfbuzz/COPYING](harfbuzz/COPYING)) | `std font`: shaping | https://github.com/harfbuzz/harfbuzz, release archive `harfbuzz-15.2.0.tar.xz`, SHA-256 `e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb` |
 | FreeType | 2.15.0 | FreeType Licence ([freetype/docs/FTL.TXT](freetype/docs/FTL.TXT)), chosen of its two (see [freetype/LICENSE.TXT](freetype/LICENSE.TXT)) | `std font`: rendering glyphs | https://github.com/freetype/freetype (the official mirror), tag `VER-2-15-0`, commit `37515cf56ba3349656049edbed89ffc6f6466f2d` |
 | Vulkan-Headers | 1.3.275 | Apache 2.0 ([vulkan/LICENSE.md](vulkan/LICENSE.md), [vulkan/LICENSES/Apache-2.0.txt](vulkan/LICENSES/Apache-2.0.txt)) | `std ui.gpu`: the Vulkan backend's C side compiles against them | https://github.com/KhronosGroup/Vulkan-Headers, tag `v1.3.275`, commit `acfab6aba75fef5a054ad0e30e4a73081ad38492` |
+| tree-sitter | 0.26.13 | MIT ([tree-sitter/LICENSE](tree-sitter/LICENSE)); its Unicode headers from ICU under the Unicode licence ([tree-sitter/lib/src/unicode/LICENSE](tree-sitter/lib/src/unicode/LICENSE)) | `std treesitter`: parsing, incremental reparsing and queries | https://github.com/tree-sitter/tree-sitter, tag `v0.26.13`, commit `d97971e24500218865c05ed1febdee2acf41bae1` |
+| tree-sitter-json | 0.24.8 | MIT ([tree-sitter-json/LICENSE](tree-sitter-json/LICENSE)) | `std treesitter`: the JSON grammar it comes with | https://github.com/tree-sitter/tree-sitter-json, tag `v0.24.8`, commit `ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24` |
 | Lucide | 1.87.0 | ISC ([lucide/LICENSE](lucide/LICENSE)) | `std ui`: its icons, as SVG path data in `compiler/std/ui/icons.uni` | https://github.com/lucide-icons/lucide, commit `63ca41480af7e4a76d8d3484b9f61fcf96d90f9a`, `icons/*.svg` |
 | Noto Sans | 2.015 | SIL Open Font License 1.1 ([fonts/OFL.txt](fonts/OFL.txt)) | `std ui`: its default font | https://github.com/notofonts/notofonts.github.io, commit `2a83f656053d14731e6b5b1596639bffe67c5ef3`, `NotoSans-Regular.ttf` and `NotoSans-Bold.ttf` (SHA-256 in `fonts/make_fonts.py`) |
 
@@ -38,6 +40,12 @@ them.
   `vulkan_core.h` includes, 1.1 MB, which `compiler/std/native/gpu.c` compiles against with
   `VK_NO_PROTOTYPES`: it loads Vulkan itself (`libvulkan.so.1`) with `dlopen` when a program
   opens a device, so programs build where Vulkan is not installed and nothing is linked.
+
+- **tree-sitter** is compiled as its single-file build `lib/src/lib.c` (824 KB of sources,
+  about 180 KB of code), with the JSON grammar's generated `parser.c`, into programs that
+  import `std treesitter` (`compiler/std/native/treesitter.toml`); its WebAssembly store is
+  compiled out, as it is unless `TREE_SITTER_FEATURE_WASM` is defined. Other grammars are a
+  program's own: their `parser.c` and `scanner.c` go in its `[native]` table.
 
 - **Noto Sans** is cut down by [fonts/make_fonts.py](fonts/make_fonts.py) (with fontTools) to
   Basic Latin, Latin-1, Latin Extended-A and the punctuation interfaces use, unhinted, with

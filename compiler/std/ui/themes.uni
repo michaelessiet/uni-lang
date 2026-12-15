@@ -54,6 +54,7 @@ pub fn theme_from_json(source: str, mode: str = "light", glass: f64 = 0.8): Resu
     theme.pressed = with_alpha(theme.foreground, 0.12)
     // The colours of code, from gpui-component's `highlight.syntax`.
     const syntax = t.get("highlight").get("syntax")
+    const styles = syntax.copy()
     const code = (name: str, otherwise: Rgba) => {
         if const hex = syntax.get(name).get("color").as_text() {
             return parse_hex(hex)
@@ -70,6 +71,23 @@ pub fn theme_from_json(source: str, mode: str = "light", glass: f64 = 0.8): Resu
     theme.code.constant = code("constant", theme.code.constant)
     theme.code.attribute = code("attribute", theme.code.attribute)
     theme.code.operator = code("operator", theme.code.operator)
+    // Every name's style, for highlighters' capture names.
+    var named: List<CodeStyle> = []
+    match styles {
+        Object(fields) => {
+            for name, st in fields {
+                var c = CodeStyle { name: name.copy() }
+                if const hex = st.get("color").as_text() {
+                    c.color = Some(parse_hex(hex))
+                }
+                c.italic = (st.get("font_style").as_text() ?? "") == "italic"
+                c.bold = (st.get("font_weight").as_number() ?? 400.0) >= 600.0
+                named.push(c)
+            }
+        }
+        _ => {}
+    }
+    theme.code.named = named
     theme.radius = t.get("radius").as_number() ?? theme.radius
     theme.radius_large = t.get("radius.lg").as_number() ?? theme.radius_large
     return theme

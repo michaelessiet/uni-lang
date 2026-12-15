@@ -469,6 +469,19 @@ struct Code implements ui.Component {
   view are read. A disabled editor is not highlighted. `ui.highlight(language, code)` gives
   the pieces of any text (`ui.Piece`: bytes `start` to `end`, and its `ui.Token`), for a
   program that shows code elsewhere.
+- **Highlighters.** `highlighter:` highlights the text in place of `language`, as any
+  language a tree-sitter grammar reads: `treesitter.highlighter(grammar, highlights)` makes
+  one from a grammar and its highlights query ([treesitter.md](treesitter.md)), and a program
+  may write its own (`editor.Highlighter`, whose `highlights(buffer, start, end)` gives
+  `editor.Highlight`s, ranges named by tree-sitter capture names). The editor asks for the
+  lines in view each time it paints; the highlighter keeps its tree, and follows the
+  buffer's changes from the version it last read (`Buffer.edits`), so that an edit is parsed
+  again from the last tree. A name is coloured by the theme's style for the longest of its
+  dotted prefixes it names (`ui.CodeColors.named`, every entry of a theme file's
+  `highlight.syntax`, with its `font_weight` and `font_style`: `function.method.call` takes
+  `function.method`'s, or `function`'s), and otherwise by its `ui.Token`
+  (`ui.capture_token(name)`); `ui.code_style(theme, name)` gives the colour, bold and
+  italic a name is drawn in.
 - **Folding.** With `folding: true`, a line that is not blank and the lines after it indented
   further, up to the last of them that is not blank, fold away under it: a line indented as
   far as the first, such as a closing brace, ends the range and stays in view. A marker in the
@@ -504,7 +517,9 @@ struct Code implements ui.Component {
   methods (`insert`, `newline`, `backspace`, `move_carets`, `add_caret_vertically`,
   `select_next`, `toggle_comment`, `move_lines`, ...). `undo` and `redo` take back a group
   of edits of one kind, with the selections it had; `anchor(offset)` gives an offset that
-  follows the edits; `version` counts the changes, so a program can tell when to save.
+  follows the edits; `version` counts the changes, so a program can tell when to save, and
+  `edits` holds the latest changes (`TextEdit`: the bytes, rows and columns before and after,
+  as tree-sitter needs them), which undo, redo and `reset` empty.
   `fold_ranges()` gives the ranges that fold, `fold(line)`, `unfold(line)`, `toggle_fold`,
   `fold_all` and `unfold_all` make and open folds, and `folds()` and `hidden()` say what they
   hide.

@@ -34,11 +34,25 @@ pub enum Token {
     Punctuation
 }
 
-/// Bytes `start` to `end` of a line, and what they are.
+/// Bytes `start` to `end` of a line, and what they are. A piece from a highlighter's capture
+/// name carries the colour and style the theme gives that name.
 pub struct Piece {
     pub start: i64
     pub end: i64
     pub token: Token
+    pub color: Rgba? = None
+    pub bold: bool = false
+    pub italic: bool = false
+}
+
+/// How a theme shows code of one name: a tree-sitter capture name (`keyword`, `string.escape`,
+/// `comment.doc`), from a theme file's `highlight.syntax`. What it leaves out is the theme's
+/// otherwise: `color` the colour of the name's `Token`, and regular upright text.
+pub struct CodeStyle {
+    pub name: String
+    pub color: Rgba? = None
+    pub bold: bool = false
+    pub italic: bool = false
 }
 
 /// The colours of code, by `Token`. Plain text and punctuation have the theme's foreground.
@@ -53,6 +67,10 @@ pub struct CodeColors {
     pub constant: Rgba = parse_hex("#6c36a9")
     pub attribute: Rgba = parse_hex("#815f03")
     pub operator: Rgba = parse_hex("#3c3c43")
+    /// Styles by capture name, which highlighted code finds its style in by the longest of the
+    /// name's dotted prefixes listed (`function.method.call` takes `function.method`'s, or else
+    /// `function`'s); a name none of whose prefixes is listed takes its `Token`'s colour.
+    pub named: List<CodeStyle> = []
 }
 
 /// The colours of code on a dark theme.
@@ -88,6 +106,53 @@ fn token_color(theme: Theme, t: Token): Rgba {
         Operator => c.operator
         Punctuation => theme.foreground
     }
+}
+
+/// The `Token` a capture name is coloured as when the theme names no style for it: by its first
+/// part, as tree-sitter's highlight queries name captures.
+pub fn capture_token(name: str): Token {
+    var head = name
+    if const dot = name.find(".") {
+        head = name[0..dot]
+    }
+    if name.starts_with("string.escape") || name.starts_with("string.special") || head == "escape" {
+        return Escape
+    }
+    return match head {
+        "keyword" | "conditional" | "repeat" | "include" | "exception" | "storageclass" | "preproc" => Keyword
+        "type" | "constructor" | "enum" | "variant" | "namespace" | "module" => Type
+        "function" | "method" => Function
+        "string" | "character" => String
+        "number" | "float" => Number
+        "comment" => Comment
+        "constant" | "boolean" => Constant
+        "attribute" | "property" | "label" | "tag" => Attribute
+        "operator" => Operator
+        "punctuation" | "delimiter" => Punctuation
+        _ => Plain
+    }
+}
+
+/// How `theme` shows code named `name` (a capture name): its colour, and whether bold and
+/// italic.
+pub fn code_style(theme: Theme, name: str): (Rgba, bool, bool) {
+    var prefix = name
+    while true {
+        for st in theme.code.named {
+            if st.name == prefix {
+                return (st.color ?? token_color(theme, capture_token(name)), st.bold, st.italic)
+            }
+        }
+        var dot = prefix.len - 1
+        while dot >= 0 && prefix[dot] != 46 {
+            dot -= 1
+        }
+        if dot < 0 {
+            break
+        }
+        prefix = prefix[0..dot]
+    }
+    return (token_color(theme, capture_token(name)), false, false)
 }
 
 /// The pieces of the whole of `code` in `language`, line by line: what a program shows
@@ -474,8 +539,9 @@ fn highlighted_line(mut rt: Runtime, g: EditorGeometry, shown: str, pieces: [Pie
             specs.push(SpanSpec { start: at, end: start, style: Style {} })
         }
         if end > start {
-            spans.push(text.Span { start: start, end: end, style: plain.copy() })
-            specs.push(SpanSpec { start: start, end: end, style: Style { color: rgb_of(token_color(rt.theme, p.token)) } })
+            const color = p.color ?? token_color(rt.theme, p.token)
+            spans.push(text.Span { start: start, end: end, style: text.Style { size: EDITOR_SIZE, weight: if p.bold { 700 } else { 400 }, italic: p.italic } })
+            specs.push(SpanSpec { start: start, end: end, style: Style { color: rgb_of(color), weight: if p.bold { Some(Weight.Bold) } else { None }, italic: p.italic } })
         }
         at = end
     }
@@ -486,4 +552,29 @@ fn highlighted_line(mut rt: Runtime, g: EditorGeometry, shown: str, pieces: [Pie
     const options = if g.wraps { text.Options { width: Some(g.wrap_width), scale: rt.texts.scale } } else { text.Options { wrap: false, scale: rt.texts.scale } }
     const l = rt.texts.setter.layout_rich(shown, spans, options)
     return (l, Node { kind: RichText, spans: specs })
+}
+
+/// The pieces of line `start` to `end` from a highlighter's highlights of the lines in view,
+/// sorted, from `from` on: the pieces in offsets of the line, and where the next line's start.
+fn highlighter_pieces(theme: Theme, hs: [editor.Highlight], from: i64, start: i64, end: i64): (List<Piece>, i64) {
+    var out: List<Piece> = []
+    var i = from
+    while i < hs.len && hs[i].end <= start {
+        i += 1
+    }
+    while i < hs.len && hs[i].start < end {
+        const h = hs[i]
+        const a = if h.start > start { h.start } else { start }
+        const e = if h.end < end { h.end } else { end }
+        if e > a {
+            const (color, bold, italic) = code_style(theme, h.name)
+            out.push(Piece { start: a - start, end: e - start, token: capture_token(h.name), color: Some(color), bold: bold, italic: italic })
+        }
+        i += 1
+    }
+    // A highlight that goes on past the line's end is the next line's first too.
+    if i > from && hs[i - 1].end > end {
+        return (out, i - 1)
+    }
+    return (out, i)
 }

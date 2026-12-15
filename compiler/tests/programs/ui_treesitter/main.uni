@@ -1,0 +1,93 @@
+// uni: test
+// An `Editor` highlighted by a tree-sitter grammar a program builds in (`[native]` in its
+// uni.toml), as an editor does for each language it opens: the Uni grammar of
+// editors/tree-sitter-uni with its highlights query, its capture names coloured by a theme
+// file's `highlight.syntax` (the longest dotted prefix it names), and the buffer's edits
+// followed by parsing again from the last tree; an undo, which records no edits, parses whole.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.testing
+@experimental import treesitter
+import fs
+
+extern fn tree_sitter_uni(): *void
+
+@blocking
+fn uni(): treesitter.Highlighter {
+    var tables: *void = null
+    unsafe {
+        tables = tree_sitter_uni()
+    }
+    const grammar = treesitter.grammar("uni", tables)
+    const query = fs.read_text("editors/tree-sitter-uni/queries/highlights.scm").ok()!
+    return treesitter.highlighter(grammar, query).ok()!
+}
+
+struct Code implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("fn twice(n: i64): i64 \{\n    // doubled\n    return n * 2\n\}")
+    highlighter: treesitter.Highlighter
+
+    fn view(self): ui.View<Code> {
+        return Window("Code", width: 400, height: 200) {
+            Editor(self.buf, label: "code", highlighter: Some(Box.new(self.highlighter.copy())), height: 120)
+        }
+    }
+}
+
+/// The colour and text of each run of glyphs the editor drew in a colour of its own (not the
+/// text's, `foreground`), but the line numbers in the gutter.
+fn glyphs(scene: str, foreground: str): String {
+    var out: List<String> = []
+    for l in scene.split("\n") {
+        if l.starts_with("text") && l.contains(" clip=40 ") && !l.contains(foreground) {
+            const halves = l.split(" size=14 ").to_list()
+            const parts = halves[0].split(" ").to_list()
+            out.push("{parts[5]} {halves[1].split(" clip=").to_list()[0]}")
+        }
+    }
+    return out.join(" ")
+}
+
+const THEME = "\{\"themes\": [\{\"name\": \"t\", \"mode\": \"light\", \"colors\": \{\}, \"highlight\": \{\"syntax\": \{\"keyword\": \{\"color\": \"#ff0000\"\}, \"function\": \{\"color\": \"#00aa00\", \"font_weight\": 700\}, \"comment\": \{\"color\": \"#888888\", \"font_style\": \"italic\"\}, \"type\": \{\"color\": \"#0000ff\"\}\}\}\}]\}"
+
+test "capture names find the theme's styles" {
+    var t = ui.theme_from_json(THEME)?
+    print(ui.code_style(t, "function.method.call"))
+    print(ui.code_style(t, "comment.doc"))
+    print(ui.code_style(t, "keyword.return") == ui.code_style(t, "keyword"))
+    // Names the theme leaves out take their kind's colour.
+    print(ui.code_style(t, "string.escape").0 == t.code.escape)
+    print(ui.code_style(t, "nothing").0 == t.foreground)
+}
+
+test "an editor highlighted by a grammar" {
+    var app = ui.testing.start(Code { highlighter: uni() })
+    app.set_theme(ui.theme_from_json(THEME)?)
+    print(glyphs(app.scene(), "#1d1d1fff"))
+    print(app.root.highlighter.parses())
+}
+
+test "edits are parsed again from the last tree" {
+    var app = ui.testing.start(Code { highlighter: uni() })
+    app.scene()
+    app.click(label: "code")
+    app.press("cmd-down")
+    app.enter_text("\n\nfn half(n: i64): i64 \{ return n / 2 \}")
+    app.scene()
+    print(app.root.buf.to_string())
+    // One whole parse when it was first painted, and one again from that tree, told of every
+    // change typed since.
+    print(app.root.highlighter.parses())
+    const tree = app.root.highlighter.tree_of(app.root.buf) ?? panic("no tree")
+    print(tree.has_error())
+    var kinds: List<String> = []
+    for n in tree.nodes_around(app.root.buf.text.len() - 6, app.root.buf.text.len() - 6) {
+        kinds.push(n.kind.copy())
+    }
+    print(kinds.join(" "))
+    print(glyphs(app.scene(), "#1d1d1fff"))
+    // An undo puts the text back whole, with no changes to follow: parsed whole.
+    app.press("cmd-z")
+    app.scene()
+    print(app.root.highlighter.parses())
+}

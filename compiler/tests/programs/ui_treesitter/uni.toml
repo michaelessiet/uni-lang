@@ -1,0 +1,8 @@
+[package]
+name = "ui_treesitter"
+
+# The Uni grammar of editors/tree-sitter-uni, built into the program as an editor built on uni
+# builds the grammars of the languages it opens.
+[native]
+sources = ["../../../../editors/tree-sitter-uni/src/parser.c", "../../../../editors/tree-sitter-uni/src/scanner.c"]
+include = ["../../../../editors/tree-sitter-uni/src"]

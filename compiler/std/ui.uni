@@ -815,9 +815,10 @@ pub struct View<S> {
     dark_theme: Theme? = None
     title_bar: TitleBar = Standard
     glass: f64? = None
-    /// An editor's buffer, and its handler for edits.
+    /// An editor's buffer, its handler for edits, and what highlights its text.
     buffer: shared mut editor.Buffer? = None
     edited: fn(mut S)? = None
+    highlighter: Box<any editor.Highlighter>? = None
     /// A terminal element's terminal, and its handler for a new size.
     terminal: shared mut term.Terminal? = None
     resized: fn(mut S, own i64, own i64)? = None
@@ -1214,11 +1215,14 @@ pub struct View<S> {
     /// below it, which Up, Down, Home and End move by, as prose wants; without it, the editor
     /// scrolls sideways, as code wants. `on_change` is called after each edit, with the buffer
     /// changed already. `language` highlights its text as that language's code
-    /// (`ui.Language.Uni`, `Json`), in the theme's `code` colours. With `folding`, a range of
+    /// (`ui.Language.Uni`, `Json`), in the theme's `code` colours; a `highlighter` highlights
+    /// it in place of `language`, as any language a tree-sitter grammar reads
+    /// (`treesitter.highlighter`), in the theme's colours for its capture names
+    /// (`CodeColors.named`, from a theme file's `highlight.syntax`). With `folding`, a range of
     /// lines indented under one folds away under it: by the marker beside that line in the
     /// gutter, or Cmd-Alt-[ at a caret (Cmd-Alt-] opens it; with Shift, all of them); a caret
     /// moved into what a fold hides opens it.
-    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, folding: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, own highlighter: Box<any editor.Highlighter>? = None, folding: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
@@ -1228,7 +1232,7 @@ pub struct View<S> {
         st.language = language
         st.folding = folding
         st.rows = if rows < 1 { 1 } else { rows }
-        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change }
+        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change, highlighter: highlighter }
     }
 
     /// A terminal over a terminal of `ui.term`, which keeps the screen: the owner makes the
@@ -2095,9 +2099,10 @@ struct Node {
     window: i64 = -1
     /// Whether it has a context menu.
     has_menu: bool = false
-    /// An editor's buffer, and its handler for edits.
+    /// An editor's buffer, its handler for edits, and what highlights its text.
     buffer: shared mut editor.Buffer? = None
     edited: i64 = -1
+    highlighter: Box<any editor.Highlighter>? = None
     /// A terminal element's terminal, and its `on_resize`.
     terminal: shared mut term.Terminal? = None
     resized: i64 = -1
@@ -2222,6 +2227,7 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         n.edited = cx.table.actions.len - 1
     }
     n.buffer = take(mut v.buffer)
+    n.highlighter = take(mut v.highlighter)
     n.terminal = take(mut v.terminal)
     if v.resized != None {
         cx.table.sizes.push(take(mut v.resized)!)
@@ -7689,7 +7695,7 @@ pub struct Tester<C> {
     /// Changes the theme, which repaints without building anything.
     pub fn set_theme(mut self, theme: Theme) {
         self.rt.forced_theme = theme.copy()
-        self.rt.theme = theme
+        self.rt.theme = theme.copy()
     }
 
     /// Builds the whole view again, for changes made to `root` directly, and runs a frame.
