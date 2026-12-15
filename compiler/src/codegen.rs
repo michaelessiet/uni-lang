@@ -2328,6 +2328,7 @@ impl<'a> Gen<'a> {
             F::SysClose => format!("uni_sys_close({}, {})", a[0], a[1]),
             F::SysShutdownWrite => format!("uni_sys_shutdown_write({}, {})", a[0], a[1]),
             F::SysIdle => format!("uni_sys_idle({})", a[0]),
+            F::SysTlsFd => format!("uni_sys_tls_fd({}, {})", a[0], a[1]),
             F::SysShutdown => format!("uni_sys_shutdown({}, {})", a[0], a[1]),
             F::SysStopListening => format!("uni_sys_stop_listening({})", a[0]),
             F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),

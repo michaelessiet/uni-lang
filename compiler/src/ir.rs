@@ -449,6 +449,7 @@ pub enum StdFn {
     SysClose,
     SysShutdownWrite,
     SysIdle,
+    SysTlsFd,
     SysShutdown,
     SysStopListening,
     SysTlsConnect,

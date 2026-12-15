@@ -41,6 +41,8 @@
 #if TARGET_OS_IPHONE
 #define UNI_IOS 1
 #endif
+/* A TLS client through Network.framework (runtime_std.h); servers still use OpenSSL. */
+#define UNI_APPLE_TLS 1
 #endif
 #if defined(__linux__)
 #include <sys/syscall.h>
