@@ -124,6 +124,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `OpenFileDialog(key:, then:, types:, multiple:, folders:, folder:, message:, button:)`, `SaveFileDialog(key:, then:, name:, types:, folder:, message:, button:)` | The platform's dialog asking for files to open, or where to save one; `types` are uniform types or extensions; see [below](#file-dialogs-and-dragging) |
 | `WebView(url, label:, on_load:, on_navigate:, size)` | A web page, in the platform's own web view over the window; see [below](#native-views) |
 | `VideoView(url, label:, playing: true, muted:, looping:, size)` | A video, played by the platform over the window |
+| `FrameView(frame, label:, fit:, size)` | Frames the program pushes, such as a device's screen; see [below](#images-canvases-and-charts) |
 | `NativeView(make:, update:, label:, size)` | A view of the program's own (an `NSView` on macOS), placed over the window |
 
 Modifiers wrap any view, including one a function or a component returned:
@@ -191,6 +192,32 @@ as `fit` says: `Contain` shows all of it, centred; `Cover` fills the box and cut
 `Fill` stretches it. It is resampled once for each size it is shown at, averaging the pixels it
 covers when made smaller, and kept in the window's colour atlas while it is shown; `radius`
 rounds its corners and `grayscale` takes out its colour.
+
+`FrameView(frame, label:, fit:, size)` shows frames as they come: a phone's or an emulator's
+screen mirrored frame by frame, or video the program decodes. Give it the latest frame's picture
+each time the view is built, such as from a `Stream` whose task reads frames from the device
+(the Android emulator's, with [`grpc`](grpc.md)) and sends each as `ui.picture(rgba)`:
+
+```uni,no_run
+struct Mirror implements ui.Component {
+    @state screen: ui.Picture = ui.Picture {}
+
+    fn view(self): ui.View<Mirror> {
+        return Column {
+            Stream(key: "screen", run: (out) => frames(out), each: (mut me, frame: ui.Picture) => me.screen = frame)
+            FrameView(self.screen, label: "Android screen", height: 640)
+        }
+    }
+}
+```
+
+It is drawn as `Image` is, but holds one tile of the window's colour atlas, which each new frame
+is resampled into and sent to the GPU again; `Image` would keep a tile for every frame it was
+given. A frame of another shape, or a box of another size, takes a new tile. Each frame is
+resampled on the CPU (about 20 ms for a 1280 by 1280 frame shown at 800 pixels); the
+platform's own frame textures (an `IOSurface`, an `AHardwareBuffer`) drawn straight by the
+GPU, as Vitre's simulator mirror does, are still to come. Screen readers are told of it as an
+image.
 
 A `Canvas` is a box its `paint` closure draws in, called with a `Painter` the size of the box,
 in logical pixels from its top left:

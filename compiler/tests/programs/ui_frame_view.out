@@ -1,0 +1,17 @@
+Mirror 0,0 240x360
+  Window "Emulator" 0,0 240x360
+    Column 0,0 240x256
+      Image (Screen) 8,8 80x160
+      Button "Next" 8,176 224x32
+      Button "Wider" 8,216 224x32
+
+first: bitmap 8 8 80 160 tile=0,0 80x160 radius=4
+second: bitmap 8 8 80 160 tile=0,0 80x160 radius=4
+same tile: true
+third, same tile: true
+square frame: bitmap 8 8 80 80 tile=0,161 80x80 radius=4
+back to the first: bitmap 8 8 80 160 tile=81,0 80x160 radius=4
+wider: bitmap 8 8 120 240 tile=0,242 120x240 radius=4
+dirty after the first frame: 1
+same tile: true, its first pixel now 7, dirty again: 1
+another size, another tile: true, holding 1
