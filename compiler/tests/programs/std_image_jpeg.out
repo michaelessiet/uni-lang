@@ -1,0 +1,66 @@
+-- against libjpeg
+baseline_420: 45x37, 3 components, progressive false, orientation 1: within tolerance true (largest 0, mean 0/1000)
+baseline_422: 45x37, 3 components, progressive false, orientation 1: within tolerance true (largest 0, mean 0/1000)
+baseline_440: 45x37, 3 components, progressive false, orientation 1: within tolerance true (largest 0, mean 0/1000)
+baseline_411: 45x37, 3 components, progressive false, orientation 1: within tolerance true (largest 0, mean 0/1000)
+baseline_444: 45x37, 3 components, progressive false, orientation 1: within tolerance true (largest 0, mean 0/1000)
+gray: 45x37, 1 components, progressive false, orientation 1: within tolerance true (largest 0, mean 0/1000)
+progressive_420: 45x37, 3 components, progressive true, orientation 1: within tolerance true (largest 0, mean 0/1000)
+progressive_gray: 45x37, 1 components, progressive true, orientation 1: within tolerance true (largest 0, mean 0/1000)
+restart_420: 45x37, 3 components, progressive false, orientation 1: within tolerance true (largest 0, mean 0/1000)
+restart_progressive: 45x37, 3 components, progressive true, orientation 1: within tolerance true (largest 0, mean 0/1000)
+adobe_rgb: 45x37, 3 components, progressive false, orientation 1: within tolerance true (largest 0, mean 0/1000)
+exif_6: 45x37, 3 components, progressive false, orientation 6: within tolerance true (largest 0, mean 0/1000)
+-- EXIF orientation
+exif_6 upright: 37x45, as Pillow turns it: true
+image.decode turns it too: true
+orientation 1: 45x37, turned right: true
+orientation 2: 45x37, turned right: true
+orientation 3: 45x37, turned right: true
+orientation 4: 45x37, turned right: true
+orientation 5: 37x45, turned right: true
+orientation 6: 37x45, turned right: true
+orientation 7: 37x45, turned right: true
+orientation 8: 37x45, turned right: true
+little-endian: orientation 8, turned right: true
+orientation 9: 1, true
+short EXIF: orientation 1
+-- image.decode
+PNG: Color { r: 9, g: 0, b: 0, a: 255 }
+JPEG: 45
+text: invalid image: it is neither a PNG nor a JPEG file
+-- cut short
+baseline_420: of 1460 truncations, those that decode are short by [2, 1]
+baseline_420 at 0: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker
+baseline_420 at 1: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker
+baseline_420 at 100: invalid JPEG at byte 89: the DQT segment is cut short: it is 67 bytes, and 9 are left
+baseline_420 at half: invalid JPEG at byte 730: scan 1 is cut short: the file ends in it
+baseline_420 without its last 20 bytes: invalid JPEG at byte 1440: scan 1 is cut short: the file ends in it
+progressive_420: of 1339 truncations, those that decode are short by []
+progressive_420 at 0: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker
+progressive_420 at 1: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker
+progressive_420 at 100: invalid JPEG at byte 89: the DQT segment is cut short: it is 67 bytes, and 9 are left
+progressive_420 at half: invalid JPEG at byte 669: progressive scan 5 is cut short: the file ends in it
+progressive_420 without its last 20 bytes: invalid JPEG at byte 1319: progressive scan 10 is cut short: the file ends in it
+restart_420: of 1472 truncations, those that decode are short by [2, 1]
+restart_420 at 0: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker
+restart_420 at 1: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker
+restart_420 at 100: invalid JPEG at byte 89: the DQT segment is cut short: it is 67 bytes, and 9 are left
+restart_420 at half: invalid JPEG at byte 736: scan 1 is cut short: the file ends in it
+restart_420 without its last 20 bytes: invalid JPEG at byte 1452: scan 1 is cut short: the file ends in it
+-- refused
+CMYK: cannot decode the JPEG: CMYK and other images of 4 components are not supported
+arithmetic: cannot decode the JPEG: arithmetic coding is not supported
+lossless: cannot decode the JPEG: lossless JPEG is not supported
+hierarchical: cannot decode the JPEG: hierarchical JPEG is not supported
+12-bit: cannot decode the JPEG: 12-bit samples are not supported
+height 0: cannot decode the JPEG: a height given after the first scan (a DNL marker) is not supported
+not a JPEG: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker
+empty: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker
+over the limit: invalid JPEG at byte 163: the image is 45 by 37 pixels, more than the limit of 1000
+no limit: 45
+a restart marker missing: invalid JPEG at byte 921: scan 1 has no restart marker after its MCU 3
+a bad Huffman code: invalid JPEG at byte 668: scan 1 has a Huffman code its table does not have, or too many coefficients in a block
+-- every bit flipped
+progressive_420: 1339 flips, none stopped the program, true some refused
+restart_420: 1472 flips, none stopped the program, true some refused

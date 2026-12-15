@@ -8,6 +8,6 @@ says how).
 | Proposal | Status |
 |---|---|
 | [User interfaces](ui.md) | In development as the experimental module `ui` (decisions [0013](../decisions/0013-ui-framework-now.md) and [0014](../decisions/0014-ui-syntax.md)) |
-| [U7, the macOS backend: what is left](ui-u7-plan.md) | The working plan for the rest of the ui proposal's U7, removed when it is done |
+| [macOS and iOS: what is left](apple-plan.md) | The working plan for the rest of the ui proposal's U7 and for U10 (iOS), removed when both are done |
 | [Five platforms from one source](platforms.md) | Scope decided ([0023](../decisions/0023-five-platforms.md)); how each part is done is proposed |
 | [`Once` and lazily initialised constants](lazy-const.md) | Deferred: not needed for 1.0 |
