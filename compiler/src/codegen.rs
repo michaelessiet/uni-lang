@@ -518,6 +518,9 @@ struct Gen<'a> {
     /// A function of `io`, `fs`, `os` or `process` is called.
     uses_std: bool,
     uses_sync: bool,
+    /// The names the program reaches through `import c` (`c.NAME` as a value or a call),
+    /// which a header's macro may stand for: kept when the headers' other macros are undone.
+    c_names: std::collections::BTreeSet<String>,
     /// C may call a Uni function (an `@export fn`, or one given to C as an `extern fn` value),
     /// perhaps on a thread of its own, which may send on a channel a task waits on: the event
     /// loop then never decides that nothing can wake its tasks.
@@ -688,6 +691,7 @@ pub fn generate_dev_parts(p: &Program, src: &Source, opts: &Options, only: Optio
         uses_map: false,
         uses_std: false,
         uses_sync: false,
+        c_names: Default::default(),
         c_callbacks: false,
         needed: vec![false; p.fns.len()],
         queue: vec![],
@@ -3926,8 +3930,35 @@ impl<'a> Gen<'a> {
         let mut prelude = String::new();
         if !self.p.c_headers.is_empty() {
             prelude.push_str("\n/* ---------- imported C headers ---------- */\n");
+            // A header's object-like macros would rewrite the generated C wherever it writes a
+            // name of Uni's own: X11's `#define Bool int` turns an enum's `Bool` variant (a
+            // member of its union) into `int`. So each variant's name that the headers make a
+            // macro of is undone after them, unless it was a macro before them (the C library's
+            // or the runtime's) or the program reads it through `c.` (a constant the header
+            // defines, or a field of one of its structs).
+            let mut names: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for e in &self.p.enums {
+                for v in &e.variants {
+                    names.insert(v.name.as_str());
+                }
+            }
+            for fields in self.p.c_records.values() {
+                for (f, _) in fields {
+                    names.remove(f.as_str());
+                }
+            }
+            for n in &self.c_names {
+                names.remove(n.as_str());
+            }
+            let names: Vec<&str> = names.into_iter().filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).collect();
+            for n in &names {
+                prelude.push_str(&format!("#ifdef {n}\n#define UNI_MACRO_BEFORE_{n}\n#endif\n"));
+            }
             for h in &self.p.c_headers {
                 prelude.push_str(&format!("#include \"{}\"\n", h));
+            }
+            for n in &names {
+                prelude.push_str(&format!("#if defined({n}) && !defined(UNI_MACRO_BEFORE_{n})\n#undef {n}\n#endif\n"));
             }
         }
         if self.p.fns.iter().any(|f| f.is_extern || f.export.is_some()) {
@@ -7296,17 +7327,22 @@ impl<'a> Gen<'a> {
             }
             K::CStr(text) => format!("((uint8_t *){})", c_string(text.as_bytes())),
             K::CValue(name) if matches!(e.ty, Ty::CFn(..)) => {
+                self.c_names.insert(name.clone());
                 // A C function as a pointer, of the type Uni gives it.
                 let ct = self.c_type(&e.ty);
                 format!("(({})&{})", ct, name)
             }
-            K::CValue(name) => format!("({})", name),
+            K::CValue(name) => {
+                self.c_names.insert(name.clone());
+                format!("({})", name)
+            }
             K::CFnRef(fid) => {
                 let ct = self.c_type(&e.ty);
                 let f = self.c_abi_fn(*fid);
                 format!("(({})&{})", ct, f)
             }
             K::CCall(name, args) => {
+                self.c_names.insert(name.clone());
                 self.note(|r| r.any = true);
                 let items: Vec<(&ir::Expr, Pass)> = args.iter().map(|a| (&a.expr, Pass::Borrow)).collect();
                 let (prelude, mut out) = self.operands(&items);
