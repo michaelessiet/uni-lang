@@ -279,3 +279,28 @@ fn main() {
           (arguments
             (argument
               (identifier))))))))
+
+================================================================================
+Strings that start with spaces and slashes
+================================================================================
+
+fn main() {
+    a = "    /// text"
+    a = "  // text"
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (string_content)))
+      (assignment_statement
+        (identifier)
+        (string_literal
+          (string_content))))))
