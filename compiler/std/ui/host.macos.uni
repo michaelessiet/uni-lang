@@ -19,6 +19,9 @@ struct Host {
     title: String = ""
     marked: String = ""
     closed: bool = false
+    /// The person closed the window: its `on_close` runs once the window's loop has ended
+    /// (`windowWillClose` may come while the runtime is in use, as when a handler closes it).
+    closed_by_person: bool = false
     frame_due: bool = true
     /// When the window's loop last turned (`step`), for the time animations move by, and
     /// whether it is turning: a menu tracked from inside a turn (an effect's handler popping
@@ -900,8 +903,8 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
                 window.setAnimationBehavior(apple.NS_WINDOW_ANIMATION_NONE)
             }
         }
-        // The person closed it: its `on_close` runs.
-        self.host.rt.close_window(self.host.rt.current)
+        // The person closed it: its `on_close` runs after the loop (`run_window`).
+        self.host.closed_by_person = true
         self.host.closed = true
     }
 
@@ -2224,6 +2227,10 @@ fn show_window(own rt: Runtime): Result<void> {
         }
         if watch != null {
             apple.unwatch_fd(watch)
+        }
+        if h.closed_by_person {
+            h.closed_by_person = false
+            h.rt.close_window(h.rt.current)
         }
         if tracking != null {
             apple.unobserve_run_loop(tracking)
