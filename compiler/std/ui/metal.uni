@@ -33,6 +33,24 @@ struct MetalPipelines {
     states: List<apple.MTLRenderPipelineState>
 }
 
+// What became of the pipelines a worker thread makes (`Metal.prepare`).
+const PREP_PENDING = 0
+const PREP_DONE = 1
+const PREP_FAILED = 2
+// The first frame came before the worker began: it made the pipelines itself.
+const PREP_GIVEN_UP = 3
+const PREP_TAKEN = 4
+
+/// The pipelines of one format, made on a worker thread while the program starts: Metal's
+/// objects cannot cross threads as Uni values, so each state is its address, holding a reference
+/// the main thread takes (`from_owned`).
+struct Prepared {
+    state: i64 = PREP_PENDING
+    format: u64 = 0
+    states: List<i64> = []
+    error: String = ""
+}
+
 /// A device's Metal objects.
 struct Metal {
     device: apple.MTLDevice
@@ -49,96 +67,78 @@ struct Metal {
     error: String = ""
     /// `UNI_UI_TRACE=1`: opening and each frame are timed (`trace_step`).
     trace: bool = (os.env("UNI_UI_TRACE") ?? "") == "1"
+    /// The pipelines a worker thread is making for windows (`prepare`), until a frame takes them.
+    prepared: Mutex<Prepared>? = None
 
-    fn function(mut self, stage: i64): Result<apple.MTLFunction> {
-        if const f = self.functions[stage] {
-            return f.copy()
+    /// Starts making the pipelines of surfaces of `format` on a worker thread, so that they are
+    /// made while the program starts rather than in its first frame, which waits for them if
+    /// they are not ready yet (`pipelines_for`).
+    fn prepare(mut self, format: u64) {
+        if const _ = self.prepared {
+            return
         }
-        if const lib = self.library {
-            unsafe {
-                if const f = lib.newFunctionWithName(apple.ns_string(STAGE_NAMES[stage])) {
-                    self.functions[stage] = f.copy()
-                    return f
-                }
+        for p in self.pipelines {
+            if p.format == format {
+                return
             }
         }
-        var source: String = ""
+        const prep = Mutex.new(Prepared { format: format })
+        self.prepared = prep
+        // The worker's references to the device and the library, which it releases.
+        var device: i64 = 0
+        var library: i64 = 0
         unsafe {
-            const p = uni_gpu_msl(stage as i32)
-            if p == null {
-                return error("the Metal library did not load and this release build holds no shader source for {STAGE_NAMES[stage]}")
+            device = __objc<*void>(c"send:retain", self.device.raw()) as i64
+            if const lib = self.library {
+                library = __objc<*void>(c"send:retain", lib.raw()) as i64
             }
-            var n = 0
-            while p[n] != 0 {
-                n += 1
-            }
-            var bytes = List<u8>.with_capacity(n)
-            for i in 0..n {
-                bytes.push(p[i])
-            }
-            source = String.from_utf8_lossy(bytes)
         }
-        unsafe {
-            var err: *void = null
-            const lib = self.device.newLibraryWithSource_options_error(apple.ns_string(source), None, &err) ?? return error("cannot compile the Metal shader {STAGE_NAMES[stage]}: {ns_error(err)}")
-            const f = lib.newFunctionWithName(apple.ns_string(STAGE_NAMES[stage])) ?? return error("the Metal shader has no function {STAGE_NAMES[stage]}")
-            self.functions[stage] = f.copy()
-            return f
-        }
+        const trace = self.trace
+        spawn(() => prepare_pipelines(mut prep.lock(), device, library, trace)).detach()
     }
 
-    /// The pipelines that draw into surfaces of `format`, made the first time.
+    /// The pipelines the worker made for `format`, once it is done with them; `None` when it
+    /// made none for it, failed, or had not begun, which it then does not.
+    fn take_prepared(mut self, format: u64): List<apple.MTLRenderPipelineState>? {
+        const prep = self.prepared ?? return None
+        const since = if self.trace { trace_clock() } else { 0 }
+        const got = claim_prepared(mut prep.lock(), format)
+        if got.format != format {
+            return None
+        }
+        self.prepared = None
+        _ = trace_step(self.trace, "metal_prepared", since, " state={got.state}")
+        if got.state == PREP_FAILED {
+            eprint("ui: {got.error}")
+        }
+        if got.state != PREP_DONE {
+            return None
+        }
+        var states: List<apple.MTLRenderPipelineState> = []
+        unsafe {
+            for at in got.states {
+                states.push(apple.MTLRenderPipelineState.from_owned(at as *void))
+            }
+        }
+        if states.len != PIPELINES {
+            return None
+        }
+        return states
+    }
+
+    /// The pipelines that draw into surfaces of `format`: those a worker made for windows, or
+    /// made here the first time.
     fn pipelines_for(mut self, format: u64): Result<List<apple.MTLRenderPipelineState>> {
         for p in self.pipelines {
             if p.format == format {
                 return p.states.copy()
             }
         }
-        var states: List<apple.MTLRenderPipelineState> = []
-        var since = if self.trace { trace_clock() } else { 0 }
-        for i in 0..PIPELINES {
-            const vert = self.function(PIPE_VERT[i])?
-            const frag = self.function(PIPE_FRAG[i])?
-            if self.trace {
-                since = trace_step(true, "metal_functions", since, " pipeline={i} from_library={self.library != None}")
-            }
-            unsafe {
-                const desc = apple.MTLRenderPipelineDescriptor.new()
-                desc.setVertexFunction(vert)
-                desc.setFragmentFunction(frag)
-                const vec4s = PIPE_VEC4S[i]
-                if vec4s > 0 {
-                    const vd = apple.MTLVertexDescriptor.vertexDescriptor()
-                    for a in 0..vec4s {
-                        const attr = vd.attributes().objectAtIndexedSubscript(a as u64)
-                        attr.setFormat(apple.MTL_VERTEX_FLOAT4)
-                        attr.setOffset((a * 16) as u64)
-                        attr.setBufferIndex(VERTEX_DATA as u64)
-                    }
-                    const layout = vd.layouts().objectAtIndexedSubscript(VERTEX_DATA as u64)
-                    layout.setStride((vec4s * 16) as u64)
-                    layout.setStepFunction(if i == PATH { apple.MTL_STEP_PER_VERTEX } else { apple.MTL_STEP_PER_INSTANCE })
-                    layout.setStepRate(1)
-                    desc.setVertexDescriptor(vd)
-                }
-                const color = desc.colorAttachments().objectAtIndexedSubscript(0)
-                color.setPixelFormat(format)
-                if PIPE_BLEND[i] {
-                    // Premultiplied alpha, source over, for colour and alpha alike, as gpu.c.
-                    color.setBlendingEnabled(true)
-                    color.setSourceRGBBlendFactor(apple.MTL_BLEND_ONE)
-                    color.setDestinationRGBBlendFactor(apple.MTL_BLEND_ONE_MINUS_SOURCE_ALPHA)
-                    color.setSourceAlphaBlendFactor(apple.MTL_BLEND_ONE)
-                    color.setDestinationAlphaBlendFactor(apple.MTL_BLEND_ONE_MINUS_SOURCE_ALPHA)
-                }
-                var err: *void = null
-                const state = self.device.newRenderPipelineStateWithDescriptor_error(desc, &err) ?? return error("cannot make the Metal pipeline of {STAGE_NAMES[PIPE_FRAG[i]]}: {ns_error(err)}")
-                states.push(state)
-            }
-            if self.trace {
-                since = trace_step(true, "metal_pipeline", since, " pipeline={i}")
-            }
+        if const states = self.take_prepared(format) {
+            self.pipelines.push(MetalPipelines { format: format, states: states.copy() })
+            return states
         }
+        const states = make_pipelines(self.device, self.library, format, mut self.functions, self.trace, "main")?
         self.pipelines.push(MetalPipelines { format: format, states: states.copy() })
         return states
     }
@@ -196,6 +196,150 @@ struct Metal {
             }
         }
     }
+}
+
+/// The function of a shader stage: from the library `uni build` compiled, or compiled here from
+/// its source.
+fn stage_function(device: apple.MTLDevice, library: apple.MTLLibrary?, stage: i64): Result<apple.MTLFunction> {
+    if const lib = library {
+        unsafe {
+            if const f = lib.newFunctionWithName(apple.ns_string(STAGE_NAMES[stage])) {
+                return f
+            }
+        }
+    }
+    var source: String = ""
+    unsafe {
+        const p = uni_gpu_msl(stage as i32)
+        if p == null {
+            return error("the Metal library did not load and this release build holds no shader source for {STAGE_NAMES[stage]}")
+        }
+        var n = 0
+        while p[n] != 0 {
+            n += 1
+        }
+        var bytes = List<u8>.with_capacity(n)
+        for i in 0..n {
+            bytes.push(p[i])
+        }
+        source = String.from_utf8_lossy(bytes)
+    }
+    unsafe {
+        var err: *void = null
+        const lib = device.newLibraryWithSource_options_error(apple.ns_string(source), None, &err) ?? return error("cannot compile the Metal shader {STAGE_NAMES[stage]}: {ns_error(err)}")
+        return lib.newFunctionWithName(apple.ns_string(STAGE_NAMES[stage])) ?? return error("the Metal shader has no function {STAGE_NAMES[stage]}")
+    }
+}
+
+/// The pipelines that draw into surfaces of `format`, with the stages' functions kept in
+/// `functions` as they are made; `thread` names where, for `UNI_UI_TRACE`.
+fn make_pipelines(device: apple.MTLDevice, library: apple.MTLLibrary?, format: u64, mut functions: List<apple.MTLFunction?>, trace: bool, thread: str): Result<List<apple.MTLRenderPipelineState>> {
+    var states: List<apple.MTLRenderPipelineState> = []
+    var since = if trace { trace_clock() } else { 0 }
+    for i in 0..PIPELINES {
+        for stage in [PIPE_VERT[i], PIPE_FRAG[i]] {
+            if functions[stage] == None {
+                functions[stage] = stage_function(device, library, stage)?
+            }
+        }
+        const vert = functions[PIPE_VERT[i]] ?? return error("no function for {STAGE_NAMES[PIPE_VERT[i]]}")
+        const frag = functions[PIPE_FRAG[i]] ?? return error("no function for {STAGE_NAMES[PIPE_FRAG[i]]}")
+        if trace {
+            since = trace_step(true, "metal_functions", since, " pipeline={i} from_library={library != None} thread={thread}")
+        }
+        states.push(make_pipeline(device, vert, frag, i, format)?)
+        if trace {
+            since = trace_step(true, "metal_pipeline", since, " pipeline={i} thread={thread}")
+        }
+    }
+    return states
+}
+
+/// Pipeline `i`, drawing into surfaces of `format`.
+fn make_pipeline(device: apple.MTLDevice, vert: apple.MTLFunction, frag: apple.MTLFunction, i: i64, format: u64): Result<apple.MTLRenderPipelineState> {
+    unsafe {
+        const desc = apple.MTLRenderPipelineDescriptor.new()
+        desc.setVertexFunction(vert)
+        desc.setFragmentFunction(frag)
+        const vec4s = PIPE_VEC4S[i]
+        if vec4s > 0 {
+            const vd = apple.MTLVertexDescriptor.vertexDescriptor()
+            for a in 0..vec4s {
+                const attr = vd.attributes().objectAtIndexedSubscript(a as u64)
+                attr.setFormat(apple.MTL_VERTEX_FLOAT4)
+                attr.setOffset((a * 16) as u64)
+                attr.setBufferIndex(VERTEX_DATA as u64)
+            }
+            const layout = vd.layouts().objectAtIndexedSubscript(VERTEX_DATA as u64)
+            layout.setStride((vec4s * 16) as u64)
+            layout.setStepFunction(if i == PATH { apple.MTL_STEP_PER_VERTEX } else { apple.MTL_STEP_PER_INSTANCE })
+            layout.setStepRate(1)
+            desc.setVertexDescriptor(vd)
+        }
+        const color = desc.colorAttachments().objectAtIndexedSubscript(0)
+        color.setPixelFormat(format)
+        if PIPE_BLEND[i] {
+            // Premultiplied alpha, source over, for colour and alpha alike, as gpu.c.
+            color.setBlendingEnabled(true)
+            color.setSourceRGBBlendFactor(apple.MTL_BLEND_ONE)
+            color.setDestinationRGBBlendFactor(apple.MTL_BLEND_ONE_MINUS_SOURCE_ALPHA)
+            color.setSourceAlphaBlendFactor(apple.MTL_BLEND_ONE)
+            color.setDestinationAlphaBlendFactor(apple.MTL_BLEND_ONE_MINUS_SOURCE_ALPHA)
+        }
+        var err: *void = null
+        return device.newRenderPipelineStateWithDescriptor_error(desc, &err) ?? return error("cannot make the Metal pipeline of {STAGE_NAMES[PIPE_FRAG[i]]}: {ns_error(err)}")
+    }
+}
+
+/// On a worker thread: the pipelines of `p.format` made with the device and library at those
+/// addresses (0 for none), whose references it takes, unless the main thread gave up on them.
+/// Each state's address holds a reference for the main thread.
+fn prepare_pipelines(mut p: Prepared, device: i64, library: i64, trace: bool) {
+    const since = if trace { trace_clock() } else { 0 }
+    unsafe {
+        const pool = apple.push_pool()
+        const dev = apple.MTLDevice.from_owned(device as *void)
+        var lib: apple.MTLLibrary? = None
+        if library != 0 {
+            lib = apple.MTLLibrary.from_owned(library as *void)
+        }
+        if p.state == PREP_PENDING {
+            var functions: List<apple.MTLFunction?> = []
+            for _ in 0..STAGE_NAMES.len {
+                functions.push(None)
+            }
+            match make_pipelines(dev, lib, p.format, mut functions, trace, "worker") {
+                Ok(states) => {
+                    for st in states {
+                        p.states.push(__objc<*void>(c"send:retain", st.raw()) as i64)
+                    }
+                    p.state = PREP_DONE
+                }
+                Err(e) => {
+                    p.error = e.message.copy()
+                    p.state = PREP_FAILED
+                }
+            }
+        }
+        apple.pop_pool(pool)
+    }
+    _ = trace_step(trace, "metal_prepare", since, " state={p.state}")
+}
+
+/// What the worker made for `format`, as it was, taken for the main thread: if it had not begun,
+/// it gives up.
+fn claim_prepared(mut p: Prepared, format: u64): Prepared {
+    if p.format != format {
+        return Prepared { format: p.format }
+    }
+    const got = p.copy()
+    if p.state == PREP_PENDING {
+        p.state = PREP_GIVEN_UP
+    } else if p.state == PREP_DONE {
+        p.state = PREP_TAKEN
+        p.states.clear()
+    }
+    return got
 }
 
 /// How a texture the CPU writes or reads is kept: managed on macOS, where the GPU can have

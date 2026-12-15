@@ -600,7 +600,9 @@ batched for the GPU); `gpu_open` (with Vulkan's `vk_instance`, `vk_device` and
 `vk_pipelines`), `gpu_render` and `gpu_read` when a frame is drawn offscreen
 (`UNI_UI_RENDER`, `render`); and with Metal `metal_device`, `metal_library` (whether the
 shaders `uni build` compiled were loaded), `metal_functions` and `metal_pipeline` for each
-pipeline the first time, `next_drawable`, `encode`, `commit` and `first_frame`.
+pipeline the first time (`thread=worker` for a window's, made while the program starts, which
+ends with `metal_prepare`; `metal_prepared` is how long the first frame waited for them),
+`next_drawable`, `encode`, `commit` and `first_frame`.
 
 ## Windows
 
@@ -1042,6 +1044,7 @@ fn main(): Result<void> {
 | `device.upload(mut atlas)` | Sends a `font.Atlas` to the device: only its tiles written since the last time (`take_dirty()`), or all of it when its size or `generation` changed. One byte a pixel is the coverage atlas, four the colour atlas |
 | `device.render(mut frame, target)` | Draws a frame (finishing it) and gives its `Stats`: `draws`, `primitives`, `culled`, `passes`, `blurs`, `layers`, `clips` |
 | `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied |
+| `device.prepare_window()` | Starts making the pipelines that draw in a window on a worker thread, as the hosts do once the device is open, so that the first frame does not make them; it waits for those not ready yet. Nothing on a device that presents in no window (Vulkan's, for now) |
 | `gpu.Frame.new(width, height, clear:)` | What to draw, in device pixels from the top left, in order |
 | `frame.quad(rect, fill, border:, widths:, radii:)` | A rectangle: a fill, a border of four widths laid over it inside the edge, and four corner radii, antialiased |
 | `frame.shadow(rect, radii, blur, color)` | A rounded rectangle's shadow, as CSS's `box-shadow` blurs (the Gaussian's deviation is half of `blur`), computed in closed form with no blur pass |
@@ -1159,8 +1162,11 @@ lay a layer), which C records into one command buffer, submits and waits for.
   the program holds and a device loads ([building](../guide/building.md#metal-shaders));
   without Xcode's Metal toolchain (a release build warns), or with `UNI_GPU_METALLIB=0` in a
   debug build, each is compiled from its Metal Shading Language the first time one is needed. With the library the first frame on an Apple M5 Max takes about 120 ms rather
-  than 760 to 880 when macOS's shader cache is cold, and 9 ms either way when it is warm. A
-  window's surface is a `CAMetalLayer`, whose drawable is the target of a frame.
+  than 760 to 880 when macOS's shader cache is cold, and 9 ms either way when it is warm. The
+  hosts make a window's pipelines on a worker thread as soon as the device is open
+  (`device.prepare_window()`), while the program builds and lays out its first frame, which
+  waits only for what is not ready. A window's surface is a `CAMetalLayer`, whose drawable is
+  the target of a frame.
 
 ### Shaders
 

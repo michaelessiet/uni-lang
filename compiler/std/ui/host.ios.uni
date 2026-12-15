@@ -562,6 +562,7 @@ struct Pasteboard implements Clipboard {
 @blocking
 fn run_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
+    device.prepare_window()
     rt.clipboard = Box.new(Pasteboard {})
     const h = shared mut Host { rt: rt, device: shared device }
     unsafe {

@@ -844,6 +844,17 @@ pub struct Device {
         return text_of(self.handle.ptr, 1)
     }
 
+    /// Starts making the pipelines that draw in a window on a worker thread, while the program
+    /// goes on starting, so that its first frame does not make them (on Metal, tens of
+    /// milliseconds from the library `uni build` compiled, and hundreds from the shaders'
+    /// source); the first frame waits for those not ready yet. A device that presents in no
+    /// window does nothing.
+    pub fn prepare_window(self) {
+        if const m = self.metal {
+            m.prepare(apple.MTL_PIXEL_BGRA8_UNORM)
+        }
+    }
+
     /// Makes a window's Core Animation layer one this device presents frames in: Metal's
     /// layer, which only a Metal device has.
     pub fn surface(self, layer: apple.CAMetalLayer): Result<Surface> {
