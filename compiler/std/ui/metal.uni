@@ -3,9 +3,10 @@
 // On Apple's systems `open` draws with Metal, through `std apple`: the same pipelines as
 // gpu.c's, from the same shaders, which build.py translated to the Metal Shading Language.
 // `uni build` compiles them into a Metal library held in the program (`uni_gpu_metallib`,
-// compiler/src/metallib.rs), which `open` loads; without Xcode's Metal toolchain, or with
-// `UNI_GPU_METALLIB=0`, each is compiled here from its source (gpu_msl.h) the first time a
-// pipeline needs it. Each operation of a frame does what gpu.c does with it.
+// compiler/src/metallib.rs), for macOS, iOS and iOS's simulator, which `open` loads; without
+// Xcode's Metal toolchain, or with `UNI_GPU_METALLIB=0`, each is compiled here from its source
+// (gpu_msl.h) the first time a pipeline needs it. A release build that holds the library
+// holds no source. Each operation of a frame does what gpu.c does with it.
 
 // The stages of build.py, in its order: a pipeline's vertex and fragment stages.
 const STAGE_NAMES: [str; 17] = ["quad_vert", "quad_frag", "shadow_vert", "shadow_frag", "underline_vert", "underline_frag", "mono_vert", "mono_frag", "poly_vert", "poly_frag", "path_vert", "path_frag", "rect_vert", "copy_frag", "blur_frag", "layer_frag", "backdrop_frag"]
@@ -65,7 +66,7 @@ struct Metal {
         unsafe {
             const p = uni_gpu_msl(stage as i32)
             if p == null {
-                return error("there is no Metal shader {STAGE_NAMES[stage]}")
+                return error("the Metal library did not load and this release build holds no shader source for {STAGE_NAMES[stage]}")
             }
             var n = 0
             while p[n] != 0 {

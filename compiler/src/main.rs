@@ -950,7 +950,7 @@ fn static_warning(l: &Loaded, opts: &BuildOptions) {
 /// link command: for builds outside `build`, the coverage build and the host of `uni dev`.
 /// `None` when it failed, which has been said.
 fn native_link(l: &Loaded, opts: &BuildOptions) -> Option<native::Built> {
-    let result = native::collect(&l.mods, toolchain::target_os(opts)).and_then(|n| native::build(&n, opts));
+    let result = native::collect(&l.mods, opts).and_then(|n| native::build(&n, opts));
     match result {
         Ok(b) => Some(b),
         Err(e) => {
@@ -971,7 +971,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let split_debug = opts.debug_info && cfg!(target_os = "macos");
     // Native code from `[native]` tables and the standard library: its sources and headers are
     // part of the key, through a fingerprint of their objects (`native.rs`).
-    let natives = match native::collect(&l.mods, toolchain::target_os(opts)) {
+    let natives = match native::collect(&l.mods, opts) {
         Ok(n) => n,
         Err(e) => {
             ui::error(&e);

@@ -1138,10 +1138,10 @@ lay a layer), which C records into one command buffer, submits and waits for.
 - **Metal.** On Apple's systems a device is Metal's
   ([`compiler/std/ui/metal.uni`](../../compiler/std/ui/metal.uni), through `std apple`): the
   same pipelines from the same shaders, and each operation of a frame done as `gpu.c` does it.
-  `uni build` compiles the shaders into a Metal library that the program holds and a device
-  loads ([building](../guide/building.md#metal-shaders)); without Xcode's Metal toolchain, or
-  with `UNI_GPU_METALLIB=0`, each is compiled from its Metal Shading Language the first time
-  one is needed. With the library the first frame on an Apple M5 Max takes about 120 ms rather
+  `uni build` compiles the shaders into a Metal library for macOS, iOS or iOS's simulator that
+  the program holds and a device loads ([building](../guide/building.md#metal-shaders));
+  without Xcode's Metal toolchain (a release build warns), or with `UNI_GPU_METALLIB=0` in a
+  debug build, each is compiled from its Metal Shading Language the first time one is needed. With the library the first frame on an Apple M5 Max takes about 120 ms rather
   than 760 to 880 when macOS's shader cache is cold, and 9 ms either way when it is warm. A
   window's surface is a `CAMetalLayer`, whose drawable is the target of a frame.
 

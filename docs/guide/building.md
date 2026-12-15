@@ -471,13 +471,17 @@ on_a_device -- --test-threads 1` does the same there.
 
 ## Metal shaders
 
-A program that draws with `ui` on macOS holds its GPU shaders compiled: `uni build` compiles
-them with Xcode's `metal` and `metallib` tools (through `xcrun`) into a Metal library, whose
+A program that draws with `ui` on macOS or iOS (a device or the simulator) holds its GPU
+shaders compiled: `uni build` compiles them with Xcode's `metal` and `metallib` tools (through
+`xcrun`, with the SDK of the target: `macosx`, `iphoneos` or `iphonesimulator`, and its oldest
+system: macOS 11, iOS 16) into a Metal library, whose
 bytes are linked into the program, and a GPU device loads it when it opens instead of
 compiling the shaders' source. The library is kept in the build cache under a hash of the
-shaders, so it is compiled once (in about a tenth of a second) and later builds reuse it. It makes the
-first frame quicker when macOS has not compiled the shaders before: about 120 ms rather than
-760 on an Apple M5 Max.
+shaders and the platform, so it is compiled once for each (in about a tenth of a second) and
+later builds reuse it. It makes the first frame quicker when the system has not compiled the
+shaders before: about 120 ms rather than 760 on an Apple M5 Max, and more on a phone, where an
+app's first launch after it is installed always finds the shader cache cold. A release build
+that holds the library leaves the shaders' source out of the program.
 
 Since Xcode 26 the Metal toolchain is a download of its own, which needs no password:
 
@@ -485,15 +489,17 @@ Since Xcode 26 the Metal toolchain is a download of its own, which needs no pass
 xcodebuild -downloadComponent MetalToolchain
 ```
 
-Without it the build goes on, and the program compiles each shader from its source when it
-first needs it, as on iOS. `UNI_BUILD_LOG=1` says which:
+Without it, or when building for Apple's systems on another, the build goes on, and the
+program compiles each shader from its source when it first needs it; a release build says so in
+a warning. `UNI_BUILD_LOG=1` says which:
 
 ```
 build: compiled the shaders into a Metal library of 87029 bytes in 111ms
 build: the shaders are compiled when the program runs: `xcrun metal`: xcrun: error: unable to find utility "metal", not a developer tool or in PATH
 ```
 
-`UNI_GPU_METALLIB=0` makes a program that holds the library compile the shaders all the same.
+`UNI_GPU_METALLIB=0` makes a debug program that holds the library compile the shaders all the
+same (a release build has no source to compile).
 
 ## Reading the C
 

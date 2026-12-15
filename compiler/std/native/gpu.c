@@ -30,7 +30,11 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 
+/* The shaders' Metal Shading Language, which a program compiles when it holds no Metal library;
+ * a release build that holds one leaves it out (compiler/src/metallib.rs). */
+#if !defined(UNI_GPU_NO_MSL)
 #include "gpu_msl.h"
+#endif
 #endif
 
 #define FUNCTIONS(X)                                                                               \
@@ -1161,7 +1165,7 @@ int32_t uni_gpu_read(G *g, T *t, uint8_t *out) {
 /* The Metal Shading Language of stage `which`, in build.py's order, for the Metal backend
  * (compiler/std/ui/metal.uni), which compiles it; null elsewhere than on Apple's systems. */
 const char *uni_gpu_msl(int32_t which) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(UNI_GPU_NO_MSL)
     if (which >= 0 && which < (int32_t)(sizeof uni_gpu_msl_sources / sizeof *uni_gpu_msl_sources)) return uni_gpu_msl_sources[which];
 #endif
     (void)which;

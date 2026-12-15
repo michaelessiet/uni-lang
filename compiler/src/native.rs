@@ -313,7 +313,8 @@ fn assets_native(root: &Path) -> Result<Native, String> {
 
 /// The native code of a program: its own package's and its dependencies' `[native]` tables,
 /// and the standard library modules it imports that have native code, for the system `os`.
-pub fn collect(mods: &[crate::modules::Module], os: &str) -> Result<Vec<Native>, String> {
+pub fn collect(mods: &[crate::modules::Module], opts: &BuildOptions) -> Result<Vec<Native>, String> {
+    let os = crate::toolchain::target_os(opts);
     let mut out = vec![];
     let mut seen: Vec<PathBuf> = vec![];
     let mut std_seen: Vec<&str> = vec![];
@@ -338,7 +339,13 @@ pub fn collect(mods: &[crate::modules::Module], os: &str) -> Result<Vec<Native>,
                 if let Some(mut n) = parse(text, Path::new("."), os, &origin, &vars)? {
                     // On Apple's systems the renderer's shaders come compiled, when they can be.
                     if *name == "ui.gpu" {
-                        n.sources.extend(crate::metallib::source(os)?);
+                        if let Some(lib) = crate::metallib::source(crate::toolchain::metal_platform(opts), opts.release)? {
+                            n.sources.push(lib.source);
+                            // A release build that holds the library holds no shader source.
+                            if lib.compiled && opts.release {
+                                n.defines.push("UNI_GPU_NO_MSL".into());
+                            }
+                        }
                     }
                     out.push(n);
                 }
