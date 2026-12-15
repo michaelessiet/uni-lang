@@ -719,6 +719,23 @@ pub struct Request<'a> {
 /// The files a program is made of, with when each was last written (`dev::sources`).
 pub type Sources = Vec<(PathBuf, Option<std::time::SystemTime>)>;
 
+/// `files` with when each was last written, for `written_since` to compare with later.
+pub fn stamped(files: Vec<PathBuf>) -> Sources {
+    files.into_iter().map(|p| {
+        let t = modified(&p);
+        (p, t)
+    }).collect()
+}
+
+fn modified(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// The files written since they were stamped.
+fn written_since(files: &[(PathBuf, Option<std::time::SystemTime>)]) -> Vec<PathBuf> {
+    files.iter().filter(|(p, t)| modified(p) != *t).map(|(p, _)| p.clone()).collect()
+}
+
 /// `uni run --ios|--android [--device NAME] [--watch] [FILE] [ARGS...]`. `build` loads the
 /// program for the device and makes its app, saying what went wrong itself, as `uni build`
 /// does; it gives the files to watch either way.
@@ -791,7 +808,7 @@ pub fn run(req: Request, build: &dyn Fn(&Device) -> (Option<Built>, Sources)) ->
                     told = true;
                 }
             }
-            let now = crate::dev::changed(&files);
+            let now = written_since(&files);
             if !now.is_empty() {
                 std::thread::sleep(Duration::from_millis(40));
                 changed = now;

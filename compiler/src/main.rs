@@ -1328,7 +1328,7 @@ fn run_on_device(file: &str, args: &[String], platform: Option<devices::Platform
             return (None, vec![]);
         }
         let l = Freed::new(load(file));
-        let files = dev::sources(&l, file);
+        let files = devices::stamped(dev::sources(&l, file));
         (make(d, &l, &mut opts), files)
     };
     devices::run(devices::Request { platform, device, args, watch }, &build)
