@@ -42,6 +42,12 @@ struct Host {
     drawn: i64 = 0
     /// The keyboard is up for a text field.
     typing: bool = false
+    /// `UNI_UI_FPS=1`: the frames presented in the second so far, when it began, when the
+    /// last was presented, and the gaps between them, printed once a second.
+    fps_on: bool = false
+    fps_since: f64 = 0
+    fps_last: f64 = 0
+    fps_gaps: List<f64> = []
     /// The window is open and its first frame built: until then what the view reports is
     /// only read, not built.
     opened: bool = false
@@ -86,6 +92,22 @@ fn rebuild(h: shared mut Host) {
     }
     h.rt.rebuild()
     want_frame(h)
+    // A build can start tasks (an `Effect`'s) whose timers the async loop learns of only as it
+    // turns: outside a turn, the loop turns again at once, so that it does.
+    if !h.stepping {
+        turn_after(h, 0)
+    }
+}
+
+/// A turn of the window's loop in `wait` milliseconds, replacing the one asked for before.
+fn turn_after(h: shared mut Host, wait: f64) {
+    const o = h.observer ?? return
+    unsafe {
+        apple.NSObject.cancelPreviousPerformRequestsWithTarget(o.copy())
+        const modes = apple.NSMutableArray.arrayWithCapacity(1)
+        modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
+        o.performSelector_withObject_afterDelay_inModes(apple.selector("uniTurn:"), None, math.max(wait, 1.0) / 1000, modes.as_NSArray())
+    }
 }
 
 /// Input changed the runtime: what it shows is built again now, so that the next touch or key
@@ -305,7 +327,7 @@ fn open_window(h: shared mut Host, scene: *void) {
             const link = apple.CADisplayLink.displayLinkWithTarget_selector(o.copy(), apple.selector("uniFrame:"))
             link.setPaused(true)
             link.setPreferredFrameRateRange(apple.CAFrameRateRange { minimum: 80, maximum: 120, preferred: 120 })
-            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_RUN_LOOP_COMMON_MODES))
+            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.common_modes())
             h.link = link
         }
         // The first frame: built once and presented at once, the only frame drawn outside the
@@ -316,6 +338,7 @@ fn open_window(h: shared mut Host, scene: *void) {
         h.clock = media_ms()
         draw_window(h)
         turn(h, media_ms(), false)
+        turn_after(h, 0)
     }
 }
 
@@ -468,6 +491,37 @@ fn draw_window(h: shared mut Host) {
     if h.rt.trace && h.drawn == 1 {
         _ = trace_step("first_frame", clock_us())
     }
+    if h.fps_on {
+        count_frame(h)
+    }
+}
+
+/// A frame presented, counted for `UNI_UI_FPS=1`: once a second, a line with how many there
+/// were, the rate, and the 99th percentile of the gaps between them, for benchmarks.
+fn count_frame(h: shared mut Host) {
+    const now = media_ms()
+    if h.fps_since == 0 {
+        h.fps_since = now
+        h.fps_last = now
+        return
+    }
+    h.fps_gaps.push(now - h.fps_last)
+    h.fps_last = now
+    const span = now - h.fps_since
+    if span < 1000 {
+        return
+    }
+    var gaps = h.fps_gaps.copy()
+    gaps.sort()
+    var at = (gaps.len as f64 * 0.99) as i64
+    if at > gaps.len - 1 {
+        at = gaps.len - 1
+    }
+    const p99 = gaps[at]
+    print("BENCH fps={gaps.len as f64 * 1000 / span:.1} frames={gaps.len} ms={span:.1} p99_ms={p99:.2}")
+    io.flush()
+    h.fps_since = now
+    h.fps_gaps.clear()
 }
 
 /// The keyboard comes up while a text field has the focus, and goes when none has.
@@ -556,14 +610,11 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
     }
     h.stepping = false
     // A timer for what is due next, replacing the one asked for before.
-    if const o = h.observer {
+    if wait >= 0 && !moving {
+        turn_after(h, wait)
+    } else if const o = h.observer {
         unsafe {
             apple.NSObject.cancelPreviousPerformRequestsWithTarget(o.copy())
-            if wait >= 0 && !moving {
-                const modes = apple.NSMutableArray.arrayWithCapacity(1)
-                modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
-                o.performSelector_withObject_afterDelay_inModes(apple.selector("uniTurn:"), None, math.max(wait, 1.0) / 1000, modes.as_NSArray())
-            }
         }
     }
 }
@@ -600,6 +651,7 @@ fn run_window(own rt: Runtime): Result<void> {
     device.prepare_window()
     rt.clipboard = Box.new(Pasteboard {})
     const h = shared mut Host { rt: rt, device: shared device }
+    h.fps_on = (os.env("UNI_UI_FPS") ?? "") == "1"
     unsafe {
         const observer = UniIOSObserver.new(host: h).as_NSObject()
         h.observer = observer.copy()
