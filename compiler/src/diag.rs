@@ -103,7 +103,8 @@ pub fn render(src: &Source, d: &Diagnostic, p: &crate::ui::Paint) -> String {
         out.push_str(&format!("{}{}\n", " ".repeat(width + 2), p.blue("|")));
         for (gline, line) in &lines {
             let text = src.global_line_text(*gline);
-            out.push_str(&format!(" {} {}\n", p.blue(&format!("{:>width$} |", line, width = width)), text));
+            // Not the room `uni dev` leaves after a function (`Source::pad_last_file`).
+            out.push_str(&format!(" {} {}\n", p.blue(&format!("{:>width$} |", line, width = width)), text.trim_end_matches(' ')));
             for (_, _, _, col, end, ch, label) in marks.iter().filter(|m| m.0 == *gline) {
                 let prefix: String = text
                     .chars()

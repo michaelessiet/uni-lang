@@ -27,12 +27,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "gpu_shaders.h"
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 
+/* The shaders' Metal Shading Language, which a program compiles when it holds no Metal library;
+ * a release build that holds one leaves it out (compiler/src/metallib.rs). */
+#if !defined(UNI_GPU_NO_MSL)
 #include "gpu_msl.h"
+#endif
 #endif
 
 #define FUNCTIONS(X)                                                                               \
@@ -746,10 +751,31 @@ void uni_gpu_close(G *g);
 
 /* Opens the first device that draws, a software one first when `software` (as tests want,
  * for the same pixels everywhere). Returns null with the reason in `error`. */
+int64_t uni_gpu_clock_us(void);
+
+/* With `UNI_UI_TRACE=1`, a line on standard error for a step of opening a device, as
+ * compiler/std/ui.uni writes for the steps of a frame. Gives the time it ended. */
+static int64_t trace_open(const char *what, int64_t since) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("UNI_UI_TRACE");
+        on = e && strcmp(e, "1") == 0;
+    }
+    int64_t now = uni_gpu_clock_us();
+    if (on && since > 0) fprintf(stderr, "ui-trace %s %lldus at=%lld\n", what, (long long)(now - since), (long long)now);
+    return now;
+}
+
 G *uni_gpu_open(int32_t software, char *error, int64_t error_len) {
     G *g = calloc(1, sizeof *g);
-    if (make_instance(g) || pick_device(g, software) || make_device(g) || make_pass(g, VK_ATTACHMENT_LOAD_OP_CLEAR, &g->pass_clear) || make_pass(g, VK_ATTACHMENT_LOAD_OP_LOAD, &g->pass_load) || make_pipelines(g) ||
-        tex_make(g, &g->dummy, 1, 1, COLOR, 0)) {
+    int64_t t = trace_open("", 0);
+    int failed = make_instance(g);
+    t = trace_open("vk_instance", t);
+    failed = failed || pick_device(g, software) || make_device(g);
+    t = trace_open("vk_device", t);
+    failed = failed || make_pass(g, VK_ATTACHMENT_LOAD_OP_CLEAR, &g->pass_clear) || make_pass(g, VK_ATTACHMENT_LOAD_OP_LOAD, &g->pass_load) || make_pipelines(g);
+    t = trace_open("vk_pipelines", t);
+    if (failed || tex_make(g, &g->dummy, 1, 1, COLOR, 0)) {
         snprintf(error, (size_t)error_len, "%s", g->error);
         uni_gpu_close(g);
         return NULL;
@@ -1196,7 +1222,7 @@ int32_t uni_gpu_read_into(G *g, T *t, uint8_t *out, int64_t stride, int32_t bgra
 /* The Metal Shading Language of stage `which`, in build.py's order, for the Metal backend
  * (compiler/std/ui/metal.uni), which compiles it; null elsewhere than on Apple's systems. */
 const char *uni_gpu_msl(int32_t which) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(UNI_GPU_NO_MSL)
     if (which >= 0 && which < (int32_t)(sizeof uni_gpu_msl_sources / sizeof *uni_gpu_msl_sources)) return uni_gpu_msl_sources[which];
 #endif
     (void)which;
@@ -1209,3 +1235,24 @@ const char *uni_gpu_msl(int32_t which) {
 void *uni_gpu_metallib(void) { return NULL; }
 void uni_gpu_metallib_free(void *data) { (void)data; }
 #endif
+
+/* Microseconds on the system's clock, since 1970: the timestamps `UNI_UI_TRACE=1` writes
+ * (compiler/std/ui.uni), which a harness compares with when it started the process. */
+int64_t uni_gpu_clock_us(void) {
+    struct timespec ts;
+    if (timespec_get(&ts, TIME_UTC) != TIME_UTC) return 0;
+    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+/* Copies `rows` rows of `row_bytes` bytes from `src`, whose rows are `src_stride` bytes apart,
+ * to `dst`, packed: the Metal backend's atlas tiles and frame buffers, written into its staging
+ * and per-frame buffers (compiler/std/ui/metal.uni). */
+void uni_gpu_copy_rows(void *dst, const void *src, int64_t src_stride, int64_t row_bytes, int64_t rows) {
+    if (row_bytes <= 0 || rows <= 0) return;
+    if (src_stride == row_bytes) {
+        memcpy(dst, src, (size_t)(row_bytes * rows));
+        return;
+    }
+    for (int64_t r = 0; r < rows; r++)
+        memcpy((char *)dst + r * row_bytes, (const char *)src + r * src_stride, (size_t)row_bytes);
+}

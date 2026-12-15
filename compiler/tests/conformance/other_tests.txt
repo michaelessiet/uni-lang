@@ -321,6 +321,8 @@
 §19/debugging compiler/tests/debug.rs
 §19/watch compiler/tests/reload.rs
 §19/dev compiler/tests/reload.rs examples/26_live_reload.uni
+§19/dev-fast compiler/tests/reload.rs
+§19/dev-timings compiler/tests/reload.rs
 §19/dev-restart compiler/tests/reload.rs
 §19/dev-handover compiler/tests/reload.rs
 §19/dev-fresh compiler/tests/reload.rs

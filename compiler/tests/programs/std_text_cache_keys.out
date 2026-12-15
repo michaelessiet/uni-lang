@@ -1,0 +1,9 @@
+same size: rendered 1, hits 3
+other size, step, slant, glyph: rendered 5, hits 3, 5 in the atlas
+packed again: true, 2 held, picture pixel 7, glyph found again true, same size true
+same run: hits 1, misses 1
+five others: hits 1, misses 6, 6 runs
+next frame: hits 2, misses 6
+same paragraph: hits 1, misses 1
+seven others: hits 1, misses 8, 8 layouts
+next frame: hits 3, misses 8

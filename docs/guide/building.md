@@ -17,7 +17,7 @@ and Android apps.
 | `--cpu native` | Use every instruction this machine's processor has | `build` |
 | `-g` | Debug information for lldb and gdb | `build` |
 | `--emit-c` | Write the generated C instead of building | `build` |
-| `--app` | A macOS application bundle ([below](#macos-apps)), or with `--target android` an APK ([below](#android-apps)) | `build` |
+| `--app` | A macOS application bundle ([below](#macos-apps)), with `--target android` an APK ([below](#android-apps)), or with iOS's simulator an iOS app ([iOS](#ios)) | `build` |
 
 A release build says where it put the executable and how large it is, on a terminal and
 through a pipe alike:
@@ -190,8 +190,10 @@ and start no other process, so on iOS:
   `os.documents()` are `Library/Caches` and `Documents` in it;
 - `watch` uses FSEvents, which the simulator has (it runs on the Mac's kernel) and a device
   does not: there `watch.open` returns an `Err`;
-- `ui.run` says that the iOS window host is not built yet; with `UNI_UI_HEADLESS`,
-  `UNI_UI_DUMP` or `UNI_UI_RENDER` it paints its first frame headless, as on Linux.
+- `ui.run` runs UIKit's loop and does not return, as an iOS app's end is the system's: the
+  window is the scene's, drawn with Metal as on macOS, and takes touches, the keyboard's text
+  (not yet an input method's composition), the safe area and dark mode (`host.ios.uni`). It needs
+  an app bundle, which `uni build --app` makes for the simulator (below).
 
 A simulator build runs on a booted simulator with `simctl` (`xcrun simctl list devices` names
 the ones installed):
@@ -202,8 +204,22 @@ xcrun simctl boot "iPhone 16"
 xcrun simctl spawn booted ./app
 ```
 
-`uni build --app` does not package for iOS yet: an app for a device needs a bundle, a
-provisioning profile and signing, which come with the iOS window host.
+A program that calls `ui.run` runs as an app, not under `simctl spawn`. `uni build --app
+--target aarch64-apple-ios-sim` puts it in one, `NAME.app` from `uni.toml`'s `[app]` as for
+macOS ([below](#macos-apps)): the executable and an `Info.plist` beside it (an iOS bundle is
+flat), signed ad hoc. The `Info.plist` names the bundle, its version and the scene UIKit makes,
+asks for iOS 16, a launch screen and every orientation, and sets
+`CADisableMinimumFrameDurationOnPhone`, without which an iPhone's ProMotion screen gives an app
+at most 60 frames a second. Then:
+
+```
+uni build --app --target aarch64-apple-ios-sim
+xcrun simctl install booted List.app
+xcrun simctl launch booted <bundle id>
+```
+
+An app for a device also needs a provisioning profile and a signing identity, which `--app` does
+not handle yet: it refuses a device target.
 
 **What is supported.** The runtime is written for POSIX systems and has code for Linux,
 macOS, iOS and Android, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`),
@@ -316,7 +332,8 @@ arguments of its own, `Activity.app/Contents/MacOS/Activity --tour`, it gets tho
 `Contents/MacOS` holds the executable alone: building again after the name changed removes the
 old one. macOS file names ignore case, so a second file there whose name differed only in case
 would be the same file. `--app` needs a macOS target: a Mac, or `--target aarch64-apple-darwin`
-elsewhere; with an Android target it makes an APK ([below](#android-apps)). With `-g` the debug information is `NAME.app.dSYM`, beside the bundle.
+elsewhere; with an Android target it makes an APK ([below](#android-apps)), and with iOS's
+simulator an iOS app ([above](#ios)). With `-g` the debug information is `NAME.app.dSYM`, beside the bundle.
 
 ### Signing, disk images and notarizing
 
@@ -490,13 +507,17 @@ on_a_device -- --test-threads 1` does the same there.
 
 ## Metal shaders
 
-A program that draws with `ui` on macOS holds its GPU shaders compiled: `uni build` compiles
-them with Xcode's `metal` and `metallib` tools (through `xcrun`) into a Metal library, whose
+A program that draws with `ui` on macOS or iOS (a device or the simulator) holds its GPU
+shaders compiled: `uni build` compiles them with Xcode's `metal` and `metallib` tools (through
+`xcrun`, with the SDK of the target: `macosx`, `iphoneos` or `iphonesimulator`, and its oldest
+system: macOS 11, iOS 16) into a Metal library, whose
 bytes are linked into the program, and a GPU device loads it when it opens instead of
 compiling the shaders' source. The library is kept in the build cache under a hash of the
-shaders, so it is compiled once (in about a tenth of a second) and later builds reuse it. It makes the
-first frame quicker when macOS has not compiled the shaders before: about 120 ms rather than
-760 on an Apple M5 Max.
+shaders and the platform, so it is compiled once for each (in about a tenth of a second) and
+later builds reuse it. It makes the first frame quicker when the system has not compiled the
+shaders before: about 120 ms rather than 760 on an Apple M5 Max, and more on a phone, where an
+app's first launch after it is installed always finds the shader cache cold. A release build
+that holds the library leaves the shaders' source out of the program.
 
 Since Xcode 26 the Metal toolchain is a download of its own, which needs no password:
 
@@ -504,15 +525,17 @@ Since Xcode 26 the Metal toolchain is a download of its own, which needs no pass
 xcodebuild -downloadComponent MetalToolchain
 ```
 
-Without it the build goes on, and the program compiles each shader from its source when it
-first needs it, as on iOS. `UNI_BUILD_LOG=1` says which:
+Without it, or when building for Apple's systems on another, the build goes on, and the
+program compiles each shader from its source when it first needs it; a release build says so in
+a warning. `UNI_BUILD_LOG=1` says which:
 
 ```
 build: compiled the shaders into a Metal library of 87029 bytes in 111ms
 build: the shaders are compiled when the program runs: `xcrun metal`: xcrun: error: unable to find utility "metal", not a developer tool or in PATH
 ```
 
-`UNI_GPU_METALLIB=0` makes a program that holds the library compile the shaders all the same.
+`UNI_GPU_METALLIB=0` makes a debug program that holds the library compile the shaders all the
+same (a release build has no source to compile).
 
 ## Reading the C
 

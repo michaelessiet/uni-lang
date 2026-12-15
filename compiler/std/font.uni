@@ -25,6 +25,7 @@
 //! ```
 
 import fs
+import hash
 import image
 import math
 
@@ -781,27 +782,49 @@ fn most(a: i64, b: i64): i64 {
 /// not use, as GPUI's text system does, so steady frames shape nothing and the cache holds
 /// only what is on screen.
 pub struct ShapeCache {
-    current: Map<String, shared Shaped> = Map<String, shared Shaped>.new()
-    previous: Map<String, shared Shaped> = Map<String, shared Shaped>.new()
+    /// The runs by a hash of what they were shaped from, each with those that hash alike.
+    current: Map<i64, List<shared ShapedEntry>> = Map<i64, List<shared ShapedEntry>>.new()
+    previous: Map<i64, List<shared ShapedEntry>> = Map<i64, List<shared ShapedEntry>>.new()
     /// Runs found in the cache, and runs shaped, since it was made.
     pub hits: i64 = 0
     pub misses: i64 = 0
 
     /// The shaped run, from the cache or shaped now.
     pub fn shape(mut self, f: Font, text: str, size: f64, run: Run = Run {}): shared Shaped {
-        const key = cache_key(f.id, text, size, run)
-        if const s = self.current.get(key) {
-            self.hits += 1
-            return s
+        // By a hash of what is shaped, made without making text: a run found under it is the
+        // one asked for when what it was shaped from is the same.
+        const key = shape_hash(f.id, text, size, run)
+        if const bucket = self.current.get(key) {
+            for e in bucket {
+                if e.is(f.id, text, size, run) {
+                    self.hits += 1
+                    return e.shaped
+                }
+            }
         }
-        if const s = self.previous.remove(key) {
-            self.hits += 1
-            self.current[key] = s
-            return s
+        if const before = self.previous.remove(key) {
+            var found = false
+            var rest: List<shared ShapedEntry> = []
+            for e in before {
+                if !found && e.is(f.id, text, size, run) {
+                    found = true
+                    self.current.get_or_insert(key, []).push(e)
+                } else {
+                    rest.push(e)
+                }
+            }
+            if rest.len > 0 {
+                self.previous[key] = rest
+            }
+            if found {
+                self.hits += 1
+                const held = self.current[key]
+                return held[held.len - 1].shaped
+            }
         }
         self.misses += 1
         const s = shared f.shape(text, size, run)
-        self.current[key] = s
+        self.current.get_or_insert(key, []).push(shared ShapedEntry { shaped: s, font: f.id, text: text.copy(), size: size, run: run.copy() })
         return s
     }
 
@@ -812,25 +835,70 @@ pub struct ShapeCache {
 
     /// How many runs it holds.
     pub fn len(self): i64 {
-        return self.current.len + self.previous.len
+        var n = 0
+        for _, b in self.current {
+            n += b.len
+        }
+        for _, b in self.previous {
+            n += b.len
+        }
+        return n
     }
 }
 
-fn take_map(mut m: Map<String, shared Shaped>): Map<String, shared Shaped> {
-    var out = Map<String, shared Shaped>.new()
+/// A shaped run in the cache, with what it was shaped from.
+struct ShapedEntry {
+    shaped: shared Shaped
+    font: i64
+    text: String
+    size: f64
+    run: Run
+
+    /// Whether it was shaped from these.
+    fn is(self, font: i64, text: str, size: f64, run: Run): bool {
+        return self.font == font && self.size == size && self.text == text && self.run == run
+    }
+}
+
+fn take_map(mut m: Map<i64, List<shared ShapedEntry>>): Map<i64, List<shared ShapedEntry>> {
+    var out = Map<i64, List<shared ShapedEntry>>.new()
     for k, v in m {
-        out[k] = v
+        out[k] = v.copy()
     }
     m.clear()
     return out
 }
 
-fn cache_key(font: i64, text: str, size: f64, run: Run): String {
-    var features = String.new()
-    for f in run.features {
-        features.push("{f.tag}={f.value}[{f.start}:{f.end}],")
+/// A hash of a run to shape, from its numbers and its text: equal runs hash alike, and a run
+/// that hashes like another is told from it by comparing them (`ShapedEntry.is`).
+fn shape_hash(font: i64, text: str, size: f64, run: Run): i64 {
+    var h = mix(0x2545F4914F6CDD1D, font)
+    h = mix(h, quantized(size))
+    h = mix(h, run.start)
+    h = mix(h, run.end)
+    h = mix(h, direction_code(run.direction) as i64)
+    h = mix(h, run.features.len)
+    return with_text(h, text)
+}
+
+/// Mixes a number into a hash (a multiply by SplitMix64's 0x9E3779B97F4A7C15, and a shift).
+fn mix(h: i64, v: i64): i64 {
+    const x = (h ^ v) *% -7046029254386353131
+    return x ^ (x >> 29)
+}
+
+/// The hash of `text` seeded with `h`, as a positive number.
+fn with_text(h: i64, text: str): i64 {
+    return (hash.xxh64_text(text, (h & 0x7FFFFFFFFFFFFFFF) as u64) & 0x7FFFFFFFFFFFFFFF) as i64
+}
+
+/// A length as a whole number of 1/4096ths, for a hash: near lengths may hash alike, and
+/// are told apart by comparing them.
+fn quantized(x: f64): i64 {
+    if x > -1000000000000.0 && x < 1000000000000.0 {
+        return math.round(x * 4096) as i64
     }
-    return "{font}|{size}|{run.start}|{run.end}|{run.script}|{direction_code(run.direction)}|{run.language}|{features}|{text}"
+    return 0
 }
 
 // ---- Rendering
@@ -920,6 +988,8 @@ pub struct Atlas {
     pub frame: i64 = 0
     shelves: List<Shelf> = []
     entries: Map<String, Entry> = Map<String, Entry>.new()
+    /// The glyphs a `GlyphCache` put in, by a key of numbers, which costs nothing to make.
+    glyphs: Map<GlyphKey, Entry> = Map<GlyphKey, Entry>.new()
     dirty: List<Tile> = []
 
     /// An empty atlas of `width` by `height` pixels.
@@ -944,6 +1014,33 @@ pub struct Atlas {
         if const t = self.get(key) {
             return t
         }
+        const tile = self.place(width, height, pixels)?
+        self.entries[key.copy()] = Entry { tile: tile, used: self.frame }
+        return tile
+    }
+
+    /// The tile of a glyph put in under `key`, marked as used in this frame.
+    fn get_glyph(mut self, key: GlyphKey): Tile? {
+        if self.glyphs.contains(key) {
+            const frame = self.frame
+            self.glyphs[key].used = frame
+            return self.glyphs[key].tile
+        }
+        return None
+    }
+
+    /// Puts in a glyph's bitmap under `key`, as `insert` an image.
+    fn insert_glyph(mut self, key: GlyphKey, width: i64, height: i64, pixels: [u8]): Tile? {
+        if const t = self.get_glyph(key) {
+            return t
+        }
+        const tile = self.place(width, height, pixels)?
+        self.glyphs[key] = Entry { tile: tile, used: self.frame }
+        return tile
+    }
+
+    /// A tile for an image, written, growing the atlas or packing it again when it is full.
+    fn place(mut self, width: i64, height: i64, pixels: [u8]): Tile? {
         var place = self.find(width, height)
         while place == None && self.grow() {
             place = self.find(width, height)
@@ -954,14 +1051,13 @@ pub struct Atlas {
         }
         const tile = place?
         self.write(tile, pixels)
-        self.entries[key.copy()] = Entry { tile: tile, used: self.frame }
         self.dirty.push(tile)
         return tile
     }
 
     /// How many images it holds.
     pub fn len(self): i64 {
-        return self.entries.len
+        return self.entries.len + self.glyphs.len
     }
 
     /// Ends a frame, for eviction by use.
@@ -1064,23 +1160,34 @@ pub struct Atlas {
     /// Takes out what this frame and the one before did not use, and packs the rest again,
     /// tallest first.
     fn repack(mut self) {
-        var kept: List<(String, Tile, List<u8>, i64)> = []
+        // An image's name, or a glyph's key, its tile, pixels and last use.
+        var kept: List<(String?, GlyphKey, Tile, List<u8>, i64)> = []
         for key, e in self.entries {
             if e.used >= self.frame - 1 {
-                kept.push((key.copy(), e.tile, self.read(e.tile), e.used))
+                kept.push((Some(key.copy()), GlyphKey {}, e.tile, self.read(e.tile), e.used))
             }
         }
-        kept.sort_by((a, b) => a.1.height > b.1.height)
+        for key, e in self.glyphs {
+            if e.used >= self.frame - 1 {
+                kept.push((None, key.copy(), e.tile, self.read(e.tile), e.used))
+            }
+        }
+        kept.sort_by((a, b) => a.2.height > b.2.height)
         self.entries.clear()
+        self.glyphs.clear()
         self.shelves.clear()
         self.dirty.clear()
         const size = self.pixels.len
         self.pixels = List<u8>.filled(0, size)
         self.generation += 1
         for k in kept {
-            if const t = self.find(k.1.width, k.1.height) {
-                self.write(t, k.2)
-                self.entries[k.0.copy()] = Entry { tile: t, used: k.3 }
+            if const t = self.find(k.2.width, k.2.height) {
+                self.write(t, k.3)
+                if const name = k.0 {
+                    self.entries[name.copy()] = Entry { tile: t, used: k.4 }
+                } else {
+                    self.glyphs[k.1.copy()] = Entry { tile: t, used: k.4 }
+                }
             }
         }
     }
@@ -1103,6 +1210,22 @@ pub struct Sprite {
     pub color: bool
 }
 
+/// A rendered glyph's key: its font, glyph, size in device pixels (in 1/4096ths, so that it is
+/// a number a map can hash: sizes nearer than that render the same), subpixel step and slant.
+/// Numbers alone, so that looking a glyph up each frame makes no text.
+struct GlyphKey {
+    font: i64 = 0
+    glyph: u32 = 0
+    size: i64 = 0
+    step: i64 = 0
+    oblique: bool = false
+}
+
+/// The key of a glyph drawn `device` pixels per em at subpixel `step`.
+fn glyph_key(font: i64, glyph: u32, device: f64, step: i64, oblique: bool): GlyphKey {
+    return GlyphKey { font: font, glyph: glyph, size: math.round(device * 4096) as i64, step: step, oblique: oblique }
+}
+
 /// Where a glyph rendered once is drawn, apart from its tile, which the atlas keeps.
 struct Placement {
     left: i64
@@ -1119,7 +1242,7 @@ pub struct GlyphCache {
     /// Glyphs rendered, and glyphs found in an atlas, since it was made.
     pub rendered: i64 = 0
     pub hits: i64 = 0
-    placed: Map<String, Placement> = Map<String, Placement>.new()
+    placed: Map<GlyphKey, Placement> = Map<GlyphKey, Placement>.new()
 
     /// The sprite of a glyph drawn at `size` logical pixels per em, `scale` device pixels to
     /// the logical one, at device position `x` (of which only the subpixel step counts),
@@ -1128,13 +1251,13 @@ pub struct GlyphCache {
     pub fn sprite(mut self, f: Font, glyph: u32, size: f64, scale: f64, x: f64, oblique: bool = false): Sprite? {
         const step = subpixel(x).1
         const device = size * scale
-        const key = if oblique { "{f.id}:{glyph}:{device}:{step}:o" } else { "{f.id}:{glyph}:{device}:{step}" }
+        const key = glyph_key(f.id, glyph, device, step, oblique)
         if const p = self.placed.get(key) {
             if p.empty {
                 self.hits += 1
                 return Sprite { tile: Tile {}, left: p.left, top: p.top, color: p.color }
             }
-            const found = if p.color { self.color.get(key) } else { self.alpha.get(key) }
+            const found = if p.color { self.color.get_glyph(key) } else { self.alpha.get_glyph(key) }
             if const tile = found {
                 self.hits += 1
                 return Sprite { tile: tile, left: p.left, top: p.top, color: p.color }
@@ -1145,9 +1268,9 @@ pub struct GlyphCache {
         const empty = bitmap.width == 0 || bitmap.height == 0
         var tile = Tile {}
         if !empty {
-            tile = if bitmap.color { self.color.insert(key, bitmap.width, bitmap.height, bitmap.pixels)? } else { self.alpha.insert(key, bitmap.width, bitmap.height, bitmap.pixels)? }
+            tile = if bitmap.color { self.color.insert_glyph(key, bitmap.width, bitmap.height, bitmap.pixels)? } else { self.alpha.insert_glyph(key, bitmap.width, bitmap.height, bitmap.pixels)? }
         }
-        self.placed[key.copy()] = Placement { left: bitmap.left, top: bitmap.top, color: bitmap.color, empty: empty }
+        self.placed[key] = Placement { left: bitmap.left, top: bitmap.top, color: bitmap.color, empty: empty }
         return Sprite { tile: tile, left: bitmap.left, top: bitmap.top, color: bitmap.color }
     }
 

@@ -103,6 +103,12 @@ pub extern objc class NSDictionary: NSObject {
     fn dictionaryWithObject_forKey(object: NSObject, key: NSObject): NSDictionary
 }
 
+@framework("Foundation")
+pub extern objc class NSMutableDictionary: NSDictionary {
+    fn dictionaryWithCapacity(n: u64): NSMutableDictionary
+    fn setObject_forKey(self, object: NSObject, key: NSObject)
+}
+
 /// Foundation's copy of `bytes`.
 pub fn data_of(bytes: [u8]): NSData {
     unsafe {
@@ -959,6 +965,23 @@ pub const NS_PASTEBOARD_TYPE_PNG = "public.png"
 pub const NS_PASTEBOARD_TYPE_TIFF = "public.tiff"
 /// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
 pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
+/// The modes marked common, the default one and UIKit's while a finger drags among them
+/// (`NSRunLoopCommonModes`).
+pub const NS_RUN_LOOP_COMMON_MODES = "kCFRunLoopCommonModes"
+
+/// The run loop's common modes (`NSRunLoopCommonModes`), the constant itself: Core Foundation
+/// knows it by its address, so a string of the same name is a mode of its own that nothing
+/// runs. The default mode where it cannot be found.
+pub fn common_modes(): NSString {
+    unsafe {
+        const at = __objc<**void>(c"rt:dlsym", (-2 as i64) as *void, c"kCFRunLoopCommonModes")
+        if at == null || at[0] == null {
+            return ns_string(NS_DEFAULT_RUN_LOOP_MODE)
+        }
+        return NSString.from_raw(at[0])
+    }
+}
+
 pub const NS_EVENT_TRACKING_RUN_LOOP_MODE = "NSEventTrackingRunLoopMode"
 
 /// The class and id of the Apple Event that asks the application to quit (`'aevt'`, `'quit'`),
@@ -1102,14 +1125,33 @@ pub fn load_framework(name: str): bool {
 
 @framework("QuartzCore")
 pub extern objc class CADisplayLink: NSObject {
+    /// iOS's: a link that sends `selector` to `target` at each refresh of the screen (on macOS
+    /// a view makes one, `NSView.displayLinkWithTarget_selector`).
+    fn displayLinkWithTarget_selector(target: NSObject, selector: *void): CADisplayLink
     fn addToRunLoop_forMode(self, run_loop: NSRunLoop, mode: NSString)
     fn setPaused(self, flag: bool)
     fn isPaused(self): bool
     fn invalidate(self)
+    /// When the frame being drawn now is shown, in `media_time`'s seconds: what animations
+    /// move to.
+    fn targetTimestamp(self): f64
+    /// When the last frame was shown, in `media_time`'s seconds.
+    fn timestamp(self): f64
+    /// The rates the link asks the screen for (iOS 15). On an iPhone above 60 a second it
+    /// takes `CADisableMinimumFrameDurationOnPhone` in the app's Info.plist too.
+    fn setPreferredFrameRateRange(self, range: CAFrameRateRange)
+}
+
+/// A range of frame rates, in frames a second, and the one preferred in it.
+pub extern struct CAFrameRateRange {
+    pub minimum: f32
+    pub maximum: f32
+    pub preferred: f32
 }
 
 @framework("QuartzCore")
 pub extern objc class CALayer: NSObject {
+    fn addSublayer(self, layer: CALayer)
     fn setContentsScale(self, scale: f64)
     fn setOpaque(self, flag: bool)
     fn setFrame(self, frame: CGRect)
@@ -1258,6 +1300,9 @@ pub extern objc class MTLRenderCommandEncoder: NSObject {
 
 pub extern objc class MTLBlitCommandEncoder: NSObject {
     fn synchronizeResource(self, resource: NSObject)
+    /// Copies `size` pixels from a buffer, whose rows are `row_bytes` apart from `offset`, into
+    /// a texture at `origin`.
+    fn copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(self, buffer: MTLBuffer, offset: u64, row_bytes: u64, image_bytes: u64, size: MTLSize, texture: MTLTexture, slice: u64, level: u64, origin: MTLOrigin)
     fn endEncoding(self)
 }
 
@@ -1445,6 +1490,8 @@ pub const MTL_STORAGE_PRIVATE: u64 = 2
 /// `MTLSamplerMinMagFilterLinear` and `MTLSamplerAddressModeClampToEdge`.
 pub const MTL_FILTER_LINEAR: u64 = 1
 pub const MTL_ADDRESS_CLAMP_TO_EDGE: u64 = 0
+/// `MTLCommandBufferStatusCompleted`: the GPU is done with it.
+pub const MTL_COMMAND_BUFFER_COMPLETED: u64 = 4
 /// `MTLCommandBufferStatusError`.
 pub const MTL_COMMAND_BUFFER_ERROR: u64 = 5
 
@@ -1723,5 +1770,83 @@ pub fn signal_process(pid: i32, force: bool = false): bool {
 pub fn user_id(): u32 {
     unsafe {
         return __objc<u32>(c"rt:getuid")
+    }
+}
+
+// ---- UIKit (iOS).
+
+/// How far in from each edge: a view's safe area, the keyboard's cover.
+pub extern struct UIEdgeInsets {
+    pub top: f64
+    pub left: f64
+    pub bottom: f64
+    pub right: f64
+}
+
+@framework("UIKit")
+pub extern objc class UIResponder: NSObject {
+    fn becomeFirstResponder(self): bool
+    fn resignFirstResponder(self): bool
+    fn isFirstResponder(self): bool
+}
+
+@framework("UIKit")
+pub extern objc class UIView: UIResponder {
+    fn alloc(): UIView
+    fn initWithFrame(own self, frame: CGRect): UIView
+    fn bounds(self): CGRect
+    fn setFrame(self, frame: CGRect)
+    fn layer(self): CALayer
+    fn setMultipleTouchEnabled(self, flag: bool)
+    fn safeAreaInsets(self): UIEdgeInsets
+    fn contentScaleFactor(self): f64
+    fn traitCollection(self): UITraitCollection
+    fn setOpaque(self, flag: bool)
+    fn setAutoresizingMask(self, mask: u64)
+    fn convertRect_toView(self, rect: CGRect, view: UIView?): CGRect
+}
+
+@framework("UIKit")
+pub extern objc class UITraitCollection: NSObject {
+    fn userInterfaceStyle(self): i64
+    fn accessibilityContrast(self): i64
+    /// The screen's pixels per point.
+    fn displayScale(self): f64
+}
+
+@framework("UIKit")
+pub extern objc class UIPasteboard: NSObject {
+    fn generalPasteboard(): UIPasteboard
+    fn string(self): NSString?
+    fn setString(self, text: NSString?)
+    fn URLs(self): NSArray?
+    fn dataForPasteboardType(self, kind: NSString): NSData?
+    /// Puts these items on the pasteboard, in place of what it held: each a dictionary of the
+    /// item's forms, from a type's name to its value.
+    fn setItems(self, items: NSArray)
+}
+
+@framework("UIKit")
+pub extern objc class UIColor: NSObject {
+    fn tintColor(): UIColor
+    fn getRed_green_blue_alpha(self, r: *f64, g: *f64, b: *f64, a: *f64): bool
+}
+
+/// `UIUserInterfaceStyleDark`: a trait collection in dark mode.
+pub const UI_USER_INTERFACE_STYLE_DARK: i64 = 2
+/// `UIAccessibilityContrastHigh`.
+pub const UI_ACCESSIBILITY_CONTRAST_HIGH: i64 = 1
+/// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
+pub const UI_VIEW_SIZABLE: u64 = 18
+
+/// The value of one of UIKit's string constants (a notification's name, a key of its
+/// `userInfo`), found by its symbol: what it holds is not always its own name.
+pub fn uikit_string(name: *u8): NSString? {
+    unsafe {
+        const at = __objc<**void>(c"rt:dlsym", (-2 as i64) as *void, name)
+        if at == null || at[0] == null {
+            return None
+        }
+        return NSString.from_raw(at[0])
     }
 }

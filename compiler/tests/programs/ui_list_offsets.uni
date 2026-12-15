@@ -1,0 +1,130 @@
+// uni: test
+// ui: where a list's rows are, found without a step for each of its rows. A million rows of
+// one height are placed by multiplying; a million rows of their own heights by the sums of
+// their heights, measured as they show and estimated until then; and rows with keys keep the
+// row at the top where it is when rows are added above it. Each frame builds only the rows in
+// view.
+@experimental import ui
+@experimental import ui.testing
+
+struct Item {
+    id: i64
+    text: String
+}
+
+struct Lists implements ui.Component {
+    @state items: List<Item> = []
+
+    fn tall(self, i: i64): ui.View<Lists> {
+        // Every seventh row takes two lines.
+        if i % 7 == 0 {
+            return Column(padding: 4) {
+                Text("Tall {i}")
+                Text("and a second line", style: Caption)
+            }
+        }
+        return Text("Tall {i}", padding: 4)
+    }
+
+    fn view(self): ui.View<Lists> {
+        return Window("Lists", width: 600, height: 400) {
+            Row(gap: 8, padding: 8, grow: 1) {
+                ListView(count: 1000000, row_height: 20, height: 200, grow: 1, key: 1, row: (me, i) => Text("Row {i}"))
+                ListView(count: 1000000, estimated_height: 30, height: 300, grow: 1, key: 2, row: (me, i) => me.tall(i))
+                ListView(count: self.items.len, row_height: 25, height: 100, grow: 1, key: 3,
+                    row_key: (me, i) => me.items[i].id,
+                    row: (me, i) => Text(me.items[i].text))
+            }
+        }
+    }
+}
+
+fn lists(): Lists {
+    var app = Lists {}
+    for i in 0..100 {
+        app.items.push(Item { id: i, text: "item {i}" })
+    }
+    return app
+}
+
+/// The rows of a list that are built, and the first and last of them.
+fn shown(app: ui.Tester<Lists>, prefix: str, from: i64, to: i64): String {
+    var first = -1
+    var last = -1
+    var n = 0
+    for i in from..to {
+        if app.exists(text: "{prefix} {i}") {
+            n += 1
+            if first < 0 {
+                first = i
+            }
+            last = i
+        }
+    }
+    return "{n} built, {first} to {last}"
+}
+
+test "a million rows of one height" {
+    var app = ui.testing.start(lists())
+    print("can scroll {app.scroll_extent(key: 1)}; {shown(app, "Row", 0, 30)}")
+    app.scroll(10000007, key: 1)
+    const list = app.frame_of(key: 1)
+    print("scrolled {app.scroll_offset(key: 1)}: {shown(app, "Row", 499990, 500030)}")
+    print("Row 500000 at {app.frame_of(text: "Row 500000").y - list.y}, Row 500001 at {app.frame_of(text: "Row 500001").y - list.y}")
+    app.scroll(100000000, key: 1)
+    print("at the end {app.scroll_offset(key: 1)}: {shown(app, "Row", 999980, 1000000)}, Row 999999 ends at {app.frame_of(text: "Row 999999").y + app.frame_of(text: "Row 999999").height - list.y}")
+}
+
+test "a million rows of their own heights" {
+    var app = ui.testing.start(lists())
+    const before = app.scroll_extent(key: 2)
+    print("can scroll {before}; {shown(app, "Tall", 0, 40)}")
+    // The rows shown were measured: two-line rows are taller than the estimate, the others
+    // shorter, and the list is as tall as their sum and the estimate of the rest.
+    const a = app.frame_of(text: "Tall 0")
+    const b = app.frame_of(text: "Tall 1")
+    const c = app.frame_of(text: "Tall 2")
+    print("Tall 1 is {b.y - a.y} below Tall 0, Tall 2 {c.y - b.y} below Tall 1; extent now {app.scroll_extent(key: 2)}")
+    // Far down, by the sums: the row at the top is where the heights before it put it.
+    app.scroll(15000000, key: 2)
+    const list = app.frame_of(key: 2)
+    print("scrolled {app.scroll_offset(key: 2)}: {shown(app, "Tall", 499980, 500020)}")
+    var edge = true
+    for i in 499990..500010 {
+        if app.exists(text: "Tall {i}") && app.exists(text: "Tall {i + 1}") {
+            const top = app.frame_of(text: "Tall {i}")
+            const next = app.frame_of(text: "Tall {i + 1}")
+            if next.y < top.y + 10 {
+                edge = false
+            }
+        }
+    }
+    print("rows one below another: {edge}, list top at {list.y}")
+    // Back up a little: the rows measured on the way keep their heights.
+    app.scroll(-50, key: 2)
+    print("up 50: {app.scroll_offset(key: 2)}: {shown(app, "Tall", 499980, 500020)}")
+    app.scroll(-100000000, key: 2)
+    print("at the top {app.scroll_offset(key: 2)}, Tall 1 still {app.frame_of(text: "Tall 1").y - app.frame_of(text: "Tall 0").y} below Tall 0")
+}
+
+test "rows with keys keep their place" {
+    var app = ui.testing.start(lists())
+    app.scroll(500, key: 3)
+    const list = app.frame_of(key: 3)
+    print("scrolled {app.scroll_offset(key: 3)}: {shown(app, "item", 0, 100)}, item 20 at {app.frame_of(text: "item 20").y - list.y}")
+    // Five rows added above: item 20 stays where it was, and the offset grows by their height.
+    var more: List<Item> = []
+    for i in 0..5 {
+        more.push(Item { id: 1000 + i, text: "new {i}" })
+    }
+    for it in app.root.items {
+        more.push(it.copy())
+    }
+    app.root.items = more
+    app.refresh()
+    print("after five above: item 20 at {app.frame_of(text: "item 20").y - list.y}, scrolled {app.scroll_offset(key: 3)}")
+    // A row removed below moves nothing; the one at the top removed, the list keeps its offset.
+    _ = app.root.items.remove(50)
+    app.refresh()
+    print("one removed below: item 20 at {app.frame_of(text: "item 20").y - list.y}")
+}

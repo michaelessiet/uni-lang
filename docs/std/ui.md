@@ -630,7 +630,14 @@ draw 12 frames, one for each row crossed).
 While something moves, it draws one at each refresh of the screen the window is on, 60 or 120
 times a second, as its display link ticks (on macOS 13 and earlier, which have none, at 60).
 A window that cannot be seen, covered, minimised or on another space, is not drawn, and its
-animations skip ahead rather than run; it is drawn when it shows again. Closing the window
+animations skip ahead rather than run; it is drawn when it shows again. On iOS frames are drawn only at the screen's refresh: a touch, a key, a new size or
+new traits build what changed at once, so that the next touch meets it, and ask for a frame,
+which the display link draws, moved on to the time the frame will be shown
+(`targetTimestamp`). The link asks for 80 to 120 frames a second, 120 preferred, which a
+ProMotion screen gives (an iPhone's only with `CADisableMinimumFrameDurationOnPhone` in the
+app's `Info.plist`, which `uni build --app` sets), and is paused at rest. The first frame is
+the exception: when UIKit connects the scene, the window reads its size, scale, safe area and
+traits, then builds the app once and presents it at once (`ui.run` builds nothing before). Closing the window
 ends `ui.run`, and so does quitting the application (Cmd-Q, Quit in the Dock's menu, logging
 out), which AppKit would otherwise do by ending the process: `ui.run` returns, and what the
 program does after it (saving, closing a database, its `defer`s) runs. When the system asked
@@ -658,6 +665,24 @@ what a frame cost on average: painting its scene and drawing it with the GPU; an
 frame's scene commands and GPU passes. A second with nothing drawn or built writes nothing,
 so a window at rest is silent. It goes through [`std apple`](apple.md), which declares the
 Objective-C classes it needs ([decision 0022](../decisions/0022-objective-c-classes.md)).
+
+With `UNI_UI_TRACE=1`, on every system and headless too, each step of starting and of each
+frame writes a line on standard error with the microseconds it took and, after `at=`, when it
+ended, in microseconds since 1970, which a harness compares with when it started the program:
+
+```
+ui-trace layout 470us at=1765790000123456 layouts=50 layouts_cached=0 shaped=25
+```
+
+The steps: `run` (entering `ui.run`), `runtime`, `fonts`, then for each round of each frame
+`build`, `effects` and `layout`, then `paint`, `upload` (the atlases) and `draw` (the scene
+batched for the GPU); `gpu_open` (with Vulkan's `vk_instance`, `vk_device` and
+`vk_pipelines`), `gpu_render` and `gpu_read` when a frame is drawn offscreen
+(`UNI_UI_RENDER`, `render`); and with Metal `metal_device`, `metal_library` (whether the
+shaders `uni build` compiled were loaded), `metal_functions` and `metal_pipeline` for each
+pipeline the first time (`thread=worker` for a window's, made while the program starts, which
+ends with `metal_prepare`; `metal_prepared` is how long the first frame waited for them),
+`next_drawable`, `encode`, `commit` and `first_frame`.
 
 ## Windows
 
@@ -979,12 +1004,18 @@ iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the 
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
 
 - **Uniform rows**: `ListView(count:, row_height:, row:)` builds only the rows in view, from
-  their offset; 50,000 rows cost what the 20 on screen do.
+  their offset, which places them by multiplying: a million rows cost what the 20 on screen do
+  (0.10 ms a frame scrolling either, `bench/ui/trace/scroll.uni` with `ROWS=1000000`).
 - **Rows of their own heights**: with `estimated_height:`, each row is measured as it is built
-  and estimated until then, and the list's height and offsets follow as rows are measured.
+  and estimated until then, and the list's height and offsets follow as rows are measured. The
+  heights are kept summed (a Fenwick tree), so a row's top, the row at the offset and a newly
+  measured height each take a few steps whatever the count: a chat of a million messages
+  scrolls as one of ten thousand does (0.15 ms a frame). With `row_key:` the list reads each
+  row's key when it is built again, to keep each measured height with its row.
 - **Anchoring**: `row_key:` gives each row an identity (an id, not its index). When rows are
   added or removed above, the row at the top of the view keeps its place on screen, as a chat
-  that loads older messages must. `anchor: Bottom` keeps the list at its end while it is
+  that loads older messages must. The row is looked for where it was first, and among all the
+  keys only when it moved. `anchor: Bottom` keeps the list at its end while it is
   there, following new rows, and leaves it where it is once scrolled up.
 - `scroll_to: row` keeps a row in view, as the palette's selection is.
 - **Scroll bars.** The thumb can be dragged, and a press on the bar above or below it scrolls a
@@ -1412,6 +1443,7 @@ fn main(): Result<void> {
 | `device.render(mut frame, target)` | Draws a frame (finishing it) and gives its `Stats`: `draws`, `primitives`, `culled`, `passes`, `blurs`, `layers`, `clips` |
 | `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied. On Vulkan a frame ends with its pixels copied out in the same submission, so this waits for nothing more |
 | `unsafe device.read_into(target, pixels, row_bytes, bgra: false)` | The same pixels written into memory the caller has: rows `row_bytes` apart, blue, green, red, alpha when `bgra` (as an X11 or Windows image of 32 bits a pixel) |
+| `device.prepare_window()` | Starts making the pipelines that draw in a window on a worker thread, as the hosts do once the device is open, so that the first frame does not make them; it waits for those not ready yet. Nothing on a device that presents in no window (Vulkan's, for now) |
 | `gpu.Frame.new(width, height, clear:)` | What to draw, in device pixels from the top left, in order |
 | `frame.quad(rect, fill, border:, widths:, radii:)` | A rectangle: a fill, a border of four widths laid over it inside the edge, and four corner radii, antialiased |
 | `frame.shadow(rect, radii, blur, color)` | A rounded rectangle's shadow, as CSS's `box-shadow` blurs (the Gaussian's deviation is half of `blur`), computed in closed form with no blur pass |
@@ -1533,12 +1565,20 @@ lay a layer), which C records into one command buffer, submits and waits for.
 - **Metal.** On Apple's systems a device is Metal's
   ([`compiler/std/ui/metal.uni`](../../compiler/std/ui/metal.uni), through `std apple`): the
   same pipelines from the same shaders, and each operation of a frame done as `gpu.c` does it.
-  `uni build` compiles the shaders into a Metal library that the program holds and a device
-  loads ([building](../guide/building.md#metal-shaders)); without Xcode's Metal toolchain, or
-  with `UNI_GPU_METALLIB=0`, each is compiled from its Metal Shading Language the first time
-  one is needed. With the library the first frame on an Apple M5 Max takes about 120 ms rather
-  than 760 to 880 when macOS's shader cache is cold, and 9 ms either way when it is warm. A
-  window's surface is a `CAMetalLayer`, whose drawable is the target of a frame.
+  `uni build` compiles the shaders into a Metal library for macOS, iOS or iOS's simulator that
+  the program holds and a device loads ([building](../guide/building.md#metal-shaders));
+  without Xcode's Metal toolchain (a release build warns), or with `UNI_GPU_METALLIB=0` in a
+  debug build, each is compiled from its Metal Shading Language the first time one is needed. With the library the first frame on an Apple M5 Max takes about 120 ms rather
+  than 760 to 880 when macOS's shader cache is cold, and 9 ms either way when it is warm. The
+  hosts make a window's pipelines on a worker thread as soon as the device is open
+  (`device.prepare_window()`), while the program builds and lays out its first frame, which
+  waits only for what is not ready. A window's surface is a `CAMetalLayer`, whose drawable is
+  the target of a frame. Up to three frames are in flight: each writes its instances and clips
+  into buffers of its own, made once and used again every third frame, and the fourth waits for
+  the first (`ring_wait` in the trace). The atlases are in the GPU's own memory: an upload copies
+  the new tiles into the frame's staging buffer, and the frame's command buffer copies them into
+  the atlas before it draws, so neither the CPU nor the GPU waits for the other when new glyphs
+  appear.
 
 ### Shaders
 
