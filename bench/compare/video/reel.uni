@@ -1,0 +1,198 @@
+// A comparison reel drawn by `ui` itself: each frame of the video is a frame of this
+// component, rendered with the GPU and written as a PNG; ffmpeg joins them.
+//
+//     uni run reel.uni -- data.txt out_dir
+//
+// data.txt has one line a framework: name|version|launch_ms|rss_mb|size_mb|screenshot.png
+// (the first line is Uni), then lines `note|...` shown on the last card.
+@experimental import ui
+@experimental import ui.testing
+import math
+import fs
+import os
+
+const FPS: i64 = 30
+const W: f64 = 1280
+const H: f64 = 720
+
+struct Entry {
+    name: String
+    version: String
+    launch: f64
+    rss: f64
+    size: f64
+    shot: ui.Picture?
+}
+
+/// When each card starts and ends, in seconds.
+const TITLE_END: f64 = 3.5
+const SHOTS_END: f64 = 8.5
+const LAUNCH_END: f64 = 14
+const MEMORY_END: f64 = 19.5
+const SIZE_END: f64 = 25
+const NOTES_END: f64 = 31
+
+struct Reel implements ui.Component {
+    @state t: f64 = 0
+    entries: List<Entry> = []
+    notes: List<String> = []
+
+    fn view(self): ui.View<Reel> {
+        return Window("Reel", width: W, height: H) {
+            Column(grow: 1, background: Rgb(0.055, 0.06, 0.075, 1), padding: 64) {
+                if self.t < TITLE_END {
+                    self.title(fade(self.t, 0, TITLE_END))
+                } else if self.t < SHOTS_END {
+                    self.shots(fade(self.t, TITLE_END, SHOTS_END))
+                } else if self.t < LAUNCH_END {
+                    self.bars("Launch to pixels on screen", "median of 10 warm launches, timed by watching the screen · lower is better", 0, LAUNCH_END - 5.5)
+                } else if self.t < MEMORY_END {
+                    self.bars("Memory", "proportional set size (PSS) of all its processes, 1 s after the first frame · lower is better", 1, MEMORY_END - 5.5)
+                } else if self.t < SIZE_END {
+                    self.bars("What you ship", "the app's own files on disk, not counting system libraries · lower is better", 2, SIZE_END - 5.5)
+                } else {
+                    self.notes_card(fade(self.t, SIZE_END, NOTES_END))
+                }
+            }
+        }
+    }
+
+    fn title(self, o: f64): ui.View<Reel> {
+        return Column(grow: 1, gap: 18, justify: Center, opacity: o) {
+            Text("Uni UI", size: 96, weight: Bold, color: Rgb(1, 1, 1, 1))
+            Text("vs Electron, Tauri, Flutter and GTK", size: 40, color: Rgb(0.75, 0.77, 0.82, 1))
+            Text("the same app in each: a list of 10,000 rows", size: 26, color: Rgb(0.5, 0.53, 0.6, 1))
+        }
+    }
+
+    fn shots(self, o: f64): ui.View<Reel> {
+        return Column(grow: 1, gap: 24, opacity: o) {
+            Text("Same app, five toolkits", size: 44, weight: Bold, color: Rgb(1, 1, 1, 1))
+            Row(gap: 20, grow: 1) {
+                for e in self.entries {
+                    Column(gap: 10, width: 214) {
+                        if const p = e.shot {
+                            Image(p, e.name, fit: Contain, width: 214, height: 375, radius: 8)
+                        } else {
+                            Column(width: 214, height: 375, background: Rgb(0.15, 0.16, 0.2, 1), radius: 8) {}
+                        }
+                        Text(e.name, size: 22, weight: Bold, align: Center, color: if e.name == "Uni" { Accent } else { Rgb(0.85, 0.87, 0.9, 1) })
+                    }
+                }
+            }
+        }
+    }
+
+    fn bars(self, title: str, subtitle: str, which: i64, start: f64): ui.View<Reel> {
+        const o = fade(self.t, start, start + 5.5)
+        // The bars grow in over a second, after a moment.
+        const p = ease_out(clamp((self.t - start - 0.4) / 1.2, 0.0, 1.0))
+        var values: List<(f64, i64)> = []
+        for i, e in self.entries {
+            values.push((value_of(e, which), i))
+        }
+        values.sort_by((a, b) => a.0 < b.0)
+        var most = 0.0
+        for v in values {
+            most = math.max(most, v.0)
+        }
+        const room = W - 128 - 160 - 200
+        const best = values[0].0
+        return Column(grow: 1, gap: 14, opacity: o) {
+            Text(title, size: 44, weight: Bold, color: Rgb(1, 1, 1, 1))
+            Text(subtitle, size: 20, color: Rgb(0.55, 0.58, 0.65, 1))
+            Column(gap: 22, padding_y: 30) {
+                for v in values {
+                    Row(gap: 16, align: Center, height: 56) {
+                        Text(self.entries[v.1].name, size: 24, weight: Bold, width: 144, color: if self.entries[v.1].name == "Uni" { Accent } else { Rgb(0.85, 0.87, 0.9, 1) })
+                        Column(width: math.max(4.0, room * v.0 / most * p), height: 44, radius: 10, background: if self.entries[v.1].name == "Uni" { Accent } else { Rgb(0.32, 0.34, 0.4, 1) }) {}
+                        Text(shown(v.0 * p, which), size: 24, weight: Bold, color: Rgb(1, 1, 1, 1))
+                        if p >= 1 && which != 2 && v.0 > best * 1.05 {
+                            Text("{format1(v.0 / best)}×", size: 20, color: Rgb(0.55, 0.58, 0.65, 1))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn notes_card(self, o: f64): ui.View<Reel> {
+        return Column(grow: 1, gap: 16, justify: Center, opacity: o) {
+            Text("How it was measured", size: 40, weight: Bold, color: Rgb(1, 1, 1, 1))
+            for n in self.notes {
+                Text("·  {n}", size: 22, color: Rgb(0.75, 0.77, 0.82, 1))
+            }
+        }
+    }
+}
+
+fn value_of(e: Entry, which: i64): f64 {
+    return if which == 0 { e.launch } else if which == 1 { e.rss } else { e.size }
+}
+
+fn shown(v: f64, which: i64): String {
+    return if which == 0 { "{math.round(v) as i64} ms" } else if v < 1.0 { "{math.round(v * 1024) as i64} KB" } else { "{format1(v)} MB" }
+}
+
+fn format1(v: f64): String {
+    const tenths = math.round(v * 10) as i64
+    return "{tenths / 10}.{tenths % 10}"
+}
+
+/// How visible a card is at `t`, between `start` and `end`: in and out over a third of a second.
+fn fade(t: f64, start: f64, end: f64): f64 {
+    return clamp(math.min((t - start) / 0.35, (end - t) / 0.35), 0.0, 1.0)
+}
+
+fn clamp(x: f64, lo: f64, hi: f64): f64 {
+    return math.max(lo, math.min(hi, x))
+}
+
+fn ease_out(x: f64): f64 {
+    const k = 1 - x
+    return 1 - k * k * k
+}
+
+@blocking
+fn read_entries(path: str): (List<Entry>, List<String>) {
+    var entries: List<Entry> = []
+    var notes: List<String> = []
+    const text = fs.read_text(path).ok() ?? ""
+    for line in text.split("\n") {
+        const f = line.split("|").to_list()
+        if f.len >= 2 && f[0] == "note" {
+            notes.push(f[1].copy())
+            continue
+        }
+        if f.len < 6 {
+            continue
+        }
+        var shot: ui.Picture? = None
+        if f[5].len > 0 {
+            if const bytes = fs.read_bytes(f[5]).ok() {
+                shot = ui.picture_png(bytes).ok()
+            }
+        }
+        entries.push(Entry { name: f[0].copy(), version: f[1].copy(), launch: f64.parse(f[2]) ?? 0.0, rss: f64.parse(f[3]) ?? 0.0, size: f64.parse(f[4]) ?? 0.0, shot: shot })
+    }
+    return (entries, notes)
+}
+
+@blocking
+fn main() {
+    const args = os.args()
+    const (entries, notes) = read_entries(args[1])
+    const out = args[2].copy()
+    var app = ui.testing.start(Reel { entries: entries, notes: notes })
+    app.set_theme(ui.dark())
+    const frames = (NOTES_END * FPS as f64) as i64
+    for f in 0..frames {
+        app.root.t = f as f64 / FPS as f64
+        app.refresh()
+        const image = app.render().ok() ?? panic("no GPU")
+        if const e = image.save_png("{out}/f{f}.png").err() {
+            panic(e.message)
+        }
+    }
+    print("{frames} frames")
+}

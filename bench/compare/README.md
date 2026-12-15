@@ -139,3 +139,13 @@ itself: launch_ms is then `exec` to exit, and rss_mb is the child's peak RSS (`r
 - **An "exit" entry is not the same measurement** as a window entry: drawing offscreen and
   exiting needs no X connection, no window, no presentation, and its peak RSS is not a
   steady-state reading 1 s after the first frame. Compare it with care.
+
+## The video
+
+`video/reel.uni` is a Uni program that turns `video/data.txt` (the medians from `out/results.json`
+and the screenshots) into 930 PNG frames, which ffmpeg joins into a 31-second clip:
+
+    cd video
+    ../../../compiler/target/release/uni build --release reel.uni -o reel
+    mkdir -p frames && ./reel data.txt frames
+    ffmpeg -framerate 30 -i frames/f%d.png -c:v libx264 -crf 18 -pix_fmt yuv420p reel.mp4

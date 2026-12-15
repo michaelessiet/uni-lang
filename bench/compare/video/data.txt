@@ -1,0 +1,11 @@
+Uni|main|88|83.8|3.65|../out/uni.png
+Electron|45.7|196|263.3|287.33|../out/electron.png
+Flutter|3.50|255|201.3|22.22|../out/flutter.png
+GTK|4.14 (C)|264|147.4|0.02|../out/gtk.png
+Tauri|2.13|873|295.2|4.73|../out/tauri.png
+note|The same 10,000-row list in each, 400×700, on Linux (Xvfb), software rendering for all
+note|Uni is drawn by its own renderer and put in an X11 window (no Linux window host yet)
+note|GTK and Tauri use the system's GTK (67 MB) and WebKitGTK (210 MB); Uni needs Vulkan (lavapipe here)
+note|Launch: median of 10 warm launches, from exec to the list's pixels appearing on screen
+note|Memory: PSS, so libraries shared between processes are counted once
+note|macOS and iOS runs against AppKit, SwiftUI and React Native are next
