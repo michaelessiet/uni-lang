@@ -45,6 +45,7 @@ extern fn uni_gpu_target(g: *void, width: i32, height: i32): *void
 extern fn uni_gpu_target_free(g: *void, t: *void)
 extern fn uni_gpu_render(g: *void, t: *void, data: *f32, data_len: i64, clips: *f32, clip_count: i64, params: *f32, params_len: i64, ops: *i32, ops_len: i64): i32
 extern fn uni_gpu_read(g: *void, t: *void, out: *u8): i32
+extern fn uni_gpu_read_into(g: *void, t: *void, out: *u8, stride: i64, bgra: i32): i32
 extern fn uni_gpu_msl(which: i32): *u8
 extern fn uni_gpu_metallib(): *void
 extern fn uni_gpu_metallib_free(data: *void)
@@ -873,6 +874,35 @@ pub struct Device {
             return error("cannot read the target: {self.last_error()}")
         }
         return Image { width: target.width, height: target.height, pixels: pixels }
+    }
+
+    /// Writes the pixels of a target into memory the caller has, as `read` gives them, but
+    /// with rows `row_bytes` apart, and in the order blue, green, red, alpha when `bgra`, as an
+    /// X11 or Windows image of 32 bits a pixel wants them: a window host copies a frame into
+    /// the image it shows with no other copy. `pixels` must hold `row_bytes` times the target's
+    /// height bytes, and `row_bytes` be at least four times its width.
+    pub unsafe fn read_into(self, target: Target, pixels: *u8, row_bytes: i64, bgra: bool = false): Result<void> {
+        if row_bytes < target.width * 4 {
+            return error("rows of {row_bytes} bytes cannot hold {target.width} pixels")
+        }
+        if self.metal != None {
+            const img = self.read(target)?
+            for y in 0..target.height {
+                for x in 0..target.width {
+                    const at = (y * target.width + x) * 4
+                    const to = y * row_bytes + x * 4
+                    pixels[to] = img.pixels[at + if bgra { 2 } else { 0 }]
+                    pixels[to + 1] = img.pixels[at + 1]
+                    pixels[to + 2] = img.pixels[at + if bgra { 0 } else { 2 }]
+                    pixels[to + 3] = img.pixels[at + 3]
+                }
+            }
+            return
+        }
+        if uni_gpu_read_into(self.handle.ptr, target.handle.ptr, pixels, row_bytes, if bgra { 1 } else { 0 }) != 0 {
+            return error("cannot read the target: {self.last_error()}")
+        }
+        return
     }
 
     fn last_error(self): String {

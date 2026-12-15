@@ -4238,6 +4238,24 @@ struct Runtime {
     /// The window as it is now, drawn with the GPU: its scene drawn into a target of its size
     /// in device pixels, with the glyphs its atlases gained sent first.
     fn render(mut self): Result<gpu.Image> {
+        self.draw_frame()?
+        if const r = self.renderer {
+            return r.device.read(r.target)
+        }
+        return error("the window has no GPU to draw with")
+    }
+
+    /// `render`, the pixels written into memory the caller has (`gpu.Device.read_into`).
+    unsafe fn render_into(mut self, pixels: *u8, row_bytes: i64, bgra: bool): Result<void> {
+        self.draw_frame()?
+        if const r = self.renderer {
+            return r.device.read_into(r.target, pixels, row_bytes, bgra: bgra)
+        }
+        return error("the window has no GPU to draw with")
+    }
+
+    /// Draws the window as it is now into the renderer's target.
+    fn draw_frame(mut self): Result<void> {
         self.open_renderer()?
         const scene = self.paint()
         const scale = self.texts.scale
@@ -4252,9 +4270,8 @@ struct Runtime {
         var frame = gpu.Frame.new(w, h)
         draw(scene, mut frame, scale: scale)
         self.rendered = r.device.render(mut frame, r.target)?
-        const image = r.device.read(r.target)?
         self.renderer = r
-        return image
+        return
     }
 }
 
@@ -6228,6 +6245,15 @@ pub struct Tester<C> {
     /// where there is no Vulkan.
     pub fn render(mut self): Result<gpu.Image> {
         return self.rt.render()
+    }
+
+    /// The window drawn as `render` draws it, its pixels written into memory the caller has:
+    /// rows `row_bytes` apart, blue, green, red and alpha when `bgra` (as an X11 or Windows image
+    /// of 32 bits a pixel), red first otherwise. A program that shows the frames in a window
+    /// of its own copies each one once this way, into the image it shows. `pixels` must hold
+    /// `row_bytes` times the window's height in device pixels.
+    pub unsafe fn render_into(mut self, pixels: *u8, row_bytes: i64, bgra: bool = false): Result<void> {
+        return self.rt.render_into(pixels, row_bytes, bgra)
     }
 
     /// What the last `render` (or `expect_png`) drew: draw calls, primitives, passes, blurs
