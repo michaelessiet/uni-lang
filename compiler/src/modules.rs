@@ -65,6 +65,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
             include_str!("../std/ui.uni"),
             include_str!("../std/ui/editing.uni"),
             include_str!("../std/ui/code.uni"),
+            include_str!("../std/ui/syntax.uni"),
             include_str!("../std/ui/terminal.uni"),
             include_str!("../std/ui/scrolling.uni"),
             include_str!("../std/ui/overlays.uni"),

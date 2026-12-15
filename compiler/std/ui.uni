@@ -165,6 +165,8 @@ pub struct Theme {
     /// The corners of buttons and fields, and of popovers, menus and dialogs.
     pub radius: f64 = 6
     pub radius_large: f64 = 12
+    /// The colours of highlighted code.
+    pub code: CodeColors = CodeColors {}
 }
 
 /// The light theme, which a window has unless it is given another.
@@ -249,6 +251,7 @@ pub fn dark(): Theme {
         scrim: parse_hex("#00000066"),
         tooltip: parse_hex("#f5f5f7e6"),
         on_tooltip: parse_hex("#1d1d1f"),
+        code: dark_code(),
     }
 }
 
@@ -475,6 +478,8 @@ struct Style {
     /// How an image fills its box, and whether it is shown in grays.
     fit: Fit = Contain
     grayscale: bool = false
+    /// An editor's: the language its text is highlighted as.
+    language: Language = Plain
     /// A popover's: the key of the element it is placed by, in place of the one it is in.
     anchored_to: i64? = None
     /// Whether its text can be selected and copied.
@@ -1105,14 +1110,16 @@ pub struct View<S> {
     /// numbers when `line_numbers`. With `wrap`, a line longer than the width goes on in rows
     /// below it, which Up, Down, Home and End move by, as prose wants; without it, the editor
     /// scrolls sideways, as code wants. `on_change` is called after each edit, with the buffer
-    /// changed already.
-    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// changed already. `language` highlights its text as that language's code
+    /// (`ui.Language.Uni`, `Json`), in the theme's `code` colours.
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
         st.disabled = disabled
         st.gutter = line_numbers
         st.wrap = wrap
+        st.language = language
         st.rows = if rows < 1 { 1 } else { rows }
         return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change }
     }
@@ -2943,6 +2950,8 @@ struct Runtime {
     /// What each editor keeps besides its buffer: how far it is scrolled, and what an input
     /// method is composing in it.
     editors: Map<String, EditorState> = Map<String, EditorState>.new()
+    /// The highlighting of each editor's buffer, line by line.
+    highlights: Map<String, Highlights> = Map<String, Highlights>.new()
     /// What each terminal keeps besides its terminal.
     terminals: Map<String, TerminalState> = Map<String, TerminalState>.new()
     /// The text field the pointer is selecting in while it is down, and the slider it drags.
@@ -3178,6 +3187,7 @@ struct Runtime {
             element_paths(self.tree, mut here)
             forget_gone(mut self.fields, here, path)
             forget_gone(mut self.editors, here, path)
+            forget_gone(mut self.highlights, here, path)
             forget_gone(mut self.terminals, here, path)
             forget_gone(mut self.scroll, here, path)
             forget_gone(mut self.scroll_max, here, path)

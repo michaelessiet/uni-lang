@@ -572,6 +572,9 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
     const first_row = math.max(0.0, math.floor(st.scroll_y / lh)) as i64
     const last_row = math.min(g.rows as f64, math.ceil((st.scroll_y + g.inner.height) / lh)) as i64
     const primary = b.selections[0].head
+    // Highlighted, the state each line starts in.
+    const language = if n.style.disabled { Language.Plain } else { n.style.language }
+    const states = if language == Language.Plain { List<i64>.new() } else { line_states(mut rt, n.path, language, b) }
     var i = line_at_row(g, b, first_row)
     while i < g.lines && row_of(g, b, i) < last_row {
         const y = g.inner.y + row_of(g, b, i) as f64 * lh - st.scroll_y
@@ -588,7 +591,14 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
             with.push(shown[composed_at..shown.len])
             shown = with
         }
-        const l = editor_line(mut rt, g, shown)
+        var colored = plain.copy()
+        var l = editor_line(mut rt, g, shown)
+        if language != Language.Plain && i < states.len {
+            const (pieces, _) = highlight_line(language, b.text.slice(start, end), states[i])
+            const (hl, hn) = highlighted_line(mut rt, g, shown, pieces, composed_at, st.composing.len)
+            l = hl
+            colored = hn
+        }
         const x = g.text_x - st.scroll_x
         var lit = false
         for s in b.selections {
@@ -629,7 +639,7 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
             const color = if lit && focused { t.foreground } else { t.muted }
             paint_text(mut rt, plain, number, snap(g.text_x - 12 - number.width), snap(y), Some(g.inner), color, mut scene)
         }
-        paint_text(mut rt, plain, l, snap(x), snap(y), Some(area), if n.style.disabled { t.muted } else { t.foreground }, mut scene)
+        paint_text(mut rt, colored, l, snap(x), snap(y), Some(area), if n.style.disabled { t.muted } else { t.foreground }, mut scene)
         if composed_at >= 0 {
             for sr in l.selection_rects(composed_at, composed_at + st.composing.len) {
                 const row = l.lines[l.line_at(sr.y + sr.height / 2)]

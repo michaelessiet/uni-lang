@@ -450,6 +450,16 @@ struct Code implements ui.Component {
   are counted for the whole buffer, kept in it (`Buffer.wrapped`), and counted again when the
   text, the width or the scale changes, laying out again only lines whose text was not
   counted before.
+- **Highlighting.** `language: Uni` (or `Json`) draws the text as that language's code, in
+  the theme's `code` colours (`ui.CodeColors`: keywords, types, functions, strings and their
+  escapes and interpolations, numbers, comments, constants, attributes, operators), light and
+  dark ones built in and read from a theme file's `highlight.syntax`, as gpui-component's are.
+  Uni is read as the compiler's lexer reads it, a line at a time: a line's colours depend on
+  the line and on whether an earlier one left a `"""` string open, which is kept for each line
+  and worked out again, after an edit, only from the lines that hold `"""`. Only the lines in
+  view are read. A disabled editor is not highlighted. `ui.highlight(language, code)` gives
+  the pieces of any text (`ui.Piece`: bytes `start` to `end`, and its `ui.Token`), for a
+  program that shows code elsewhere.
 - **The pointer.** A click places the caret, Shift-click extends the selection, dragging
   selects, a double click selects a word, a triple click the line, and Option-click adds a
   caret or takes one away. The wheel scrolls.
