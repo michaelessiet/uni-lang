@@ -55,13 +55,20 @@ From the repo root, with `B=bench/compare`:
 6. iOS on the Simulator. This is a fallback, labelled as Simulator in the results; run it even
    with a device:
    `python3 -I $B/apple/run_apple.py ios --target simulator --device "iPhone 17 Pro"`
-7. Hot reload:
+7. The ball test in the iOS Simulator, which you asked for. One's reel shows 16,000 balls at
+   60 fps; record the most balls each app holds at 60 fps, with a clip of each:
+   `python3 -I $B/apple/run_apple.py ios --target simulator --device "iPhone 17 Pro" --modes balls --clips`
+   Do the same on macOS (`macos --modes balls --clips`) and, if a device is plugged in, on it
+   (`ios --target device --modes balls --clips`). Uni's renderer for balls was sped up in PR #84
+   (branch `claude/ui-render-perf`). Merge that branch into yours locally if it isn't on main
+   yet (`git merge origin/claude/ui-render-perf`), and say which you measured.
+8. Hot reload:
    - `python3 -I $B/apple/run_apple.py macos --only hot_reload`
    - `python3 -I $B/apple/run_apple.py ios --only hot_reload`
    - Report Uni's per-phase breakdown (watch, settle, check, compile, swap, present).
-8. iOS cold launches: reboot the device, wait 2 minutes, then run, once per app:
+9. iOS cold launches: reboot the device, wait 2 minutes, then run, once per app:
    `python3 -I $B/apple/run_apple.py ios --target device --cold --runs 1 --only <app> --modes list`
-9. Uni's step-by-step trace, if branch `claude/ios-perf` exists:
+10. Uni's step-by-step trace, if branch `claude/ios-perf` exists:
    - Build Uni's list app from it.
    - Run it once with `UNI_UI_TRACE=1` on macOS and once on the device.
    - Save the `ui-trace` lines to `$B/out/trace-macos.txt` and `$B/out/trace-ios.txt`.
@@ -75,7 +82,7 @@ From the repo root, with `B=bench/compare`:
 - The clips, in `$B/out/clips/`. Re-encode each with
   `ffmpeg -i in.mov -c:v libx264 -crf 26 -preset slow -an -vf scale=-2:1080 out.mp4`, so that
   each one stays under about 8 MB.
-- The trace files from step 9, if you ran it.
+- The trace files from step 10, if you ran it.
 - In your final message, list:
   - the machine and device models, and the OS versions;
   - each app and mode that's n/a, and why;
