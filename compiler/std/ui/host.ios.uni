@@ -283,7 +283,11 @@ fn sync_size(h: shared mut Host) {
         const b = v.bounds()
         width = b.size.width
         height = b.size.height
-        scale = v.contentScaleFactor()
+        // The screen's: a view that draws nothing of its own says 1 (`contentScaleFactor`).
+        scale = v.traitCollection().displayScale()
+        if scale <= 0 {
+            scale = 1
+        }
         if const layer = h.layer {
             layer.as_CALayer().setFrame(b)
             layer.as_CALayer().setContentsScale(scale)
