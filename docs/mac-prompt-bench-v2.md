@@ -55,7 +55,7 @@ From the repo root, with `B=bench/compare`:
 6. iOS on the Simulator. This is a fallback, labelled as Simulator in the results; run it even
    with a device:
    `python3 -I $B/apple/run_apple.py ios --target simulator --device "iPhone 17 Pro"`
-7. The ball test in the iOS Simulator, which you asked for. One's reel shows 16,000 balls at
+7. The ball test in the iOS Simulator, which Michael asked for. One's reel shows 16,000 balls at
    60 fps; record the most balls each app holds at 60 fps, with a clip of each:
    `python3 -I $B/apple/run_apple.py ios --target simulator --device "iPhone 17 Pro" --modes balls --clips`
    Do the same on macOS (`macos --modes balls --clips`) and, if a device is plugged in, on it
