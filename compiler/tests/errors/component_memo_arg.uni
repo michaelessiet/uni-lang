@@ -1,0 +1,15 @@
+// §11.1/memo: `@memo` takes only `false`.
+@experimental import ui
+
+@memo(true)
+struct Card implements ui.Component {
+    title: String
+
+    fn view(self): ui.View<Card> {
+        return Text(self.title)
+    }
+}
+
+fn main() {
+    ui.run(Card { title: "x" })
+}

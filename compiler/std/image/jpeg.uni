@@ -1,0 +1,1374 @@
+// ---- JPEG
+//
+// A decoder for the JPEG files cameras, phones and image editors write: baseline and extended
+// sequential and progressive DCT, Huffman coded, 8-bit samples, grayscale or YCbCr (or RGB, as
+// an Adobe marker or the components' names say), any sampling factors, restart intervals, and
+// the EXIF orientation. The arithmetic is libjpeg's: its integer inverse DCT (`jidctint.c`),
+// its "fancy" upsampling of chroma (`jdsample.c`) and its YCbCr to RGB conversion
+// (`jdcolor.c`), so an image decodes to what libjpeg and the programs built on it give.
+
+/// What a JPEG's header says: its size as stored (before the EXIF orientation is applied), the
+/// number of components (1 grayscale, 3 colour, 4 CMYK, which `decode_jpeg` refuses), whether
+/// it is progressive, and the EXIF orientation, 1 to 8 as the TIFF tag numbers them (1 is
+/// upright, 6 needs turning 90 degrees clockwise, 8 counterclockwise, 3 half a turn, and 2, 4,
+/// 5 and 7 are their mirror images), 1 when the file has none.
+pub struct JpegInfo {
+    pub width: i64
+    pub height: i64
+    pub components: i64
+    pub progressive: bool
+    pub orientation: i64
+}
+
+/// The natural (row by row) index of each coefficient of a block, in the zigzag order the file
+/// gives them.
+const ZIGZAG: [i64; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42,
+    49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+
+/// The most scans a progressive file may have: a few dozen is a lot, and each scan goes over
+/// every block of a component however little it holds.
+const MAX_SCANS: i64 = 1000
+
+/// The bits of a Huffman code read at once, by table.
+const FAST_BITS: i64 = 9
+
+fn jpeg_invalid(at: i64, what: str): Error {
+    return error("invalid JPEG at byte {at}: {what}")
+}
+
+fn jpeg_unsupported(what: str): Error {
+    return error("cannot decode the JPEG: {what}")
+}
+
+fn be16(d: [u8], i: i64): i64 {
+    return (d[i] as i64 << 8) | d[i + 1] as i64
+}
+
+/// A Huffman table, read a code at a time: `fast` gives, for the next 9 bits, the length of the
+/// code they start with and its symbol (`length << 8 | symbol`), or 0 for a longer code, which
+/// `maxcode` and `delta` find as in the specification's F.2.2.3. For an AC table, `fast_ac`
+/// gives, where the code and the bits of the value after it fit in 9 bits, the value, the run
+/// of zeros before it and the bits used (`value << 8 | run << 4 | bits`).
+struct Huffman {
+    fast: List<i64> = []
+    fast_ac: List<i64> = []
+    values: List<u8> = []
+    maxcode: List<i64> = []
+    delta: List<i64> = []
+    defined: bool = false
+}
+
+/// The table of a DHT segment: `counts[i]` codes of `i + 1` bits, for the symbols `values`.
+fn huffman(counts: [i64], values: [u8], at: i64): Result<Huffman> {
+    var h = Huffman { defined: true }
+    h.values.extend(values)
+    h.maxcode = List<i64>.filled(0, 18)
+    h.delta = List<i64>.filled(0, 17)
+    var codes = List<i64>.filled(0, values.len)
+    var sizes = List<i64>.filled(0, values.len)
+    var code = 0
+    var k = 0
+    for j in 1..17 {
+        h.delta[j] = k - code
+        for _ in 0..counts[j - 1] {
+            codes[k] = code
+            sizes[k] = j
+            code += 1
+            k += 1
+        }
+        if code > (1 << j) {
+            return jpeg_invalid(at, "a Huffman table has more codes of {j} bits than there are")
+        }
+        h.maxcode[j] = code << (16 - j)
+        code = code << 1
+    }
+    h.maxcode[17] = 1 << 40
+    h.fast = List<i64>.filled(0, 1 << FAST_BITS)
+    for i in 0..k {
+        const s = sizes[i]
+        if s <= FAST_BITS {
+            const first = codes[i] << (FAST_BITS - s)
+            for j in 0..1 << (FAST_BITS - s) {
+                h.fast[first + j] = (s << 8) | values[i] as i64
+            }
+        }
+    }
+    // The AC values short enough to be read with their code in one look.
+    h.fast_ac = List<i64>.filled(0, 1 << FAST_BITS)
+    for i in 0..1 << FAST_BITS {
+        const f = h.fast[i]
+        if f != 0 {
+            const len = f >> 8
+            const run = (f >> 4) & 15
+            const s = f & 15
+            if s != 0 && len + s <= FAST_BITS {
+                var v = ((i << len) & ((1 << FAST_BITS) - 1)) >> (FAST_BITS - s)
+                if v < (1 << (s - 1)) {
+                    v += 1 - (1 << s)
+                }
+                h.fast_ac[i] = v * 256 + run * 16 + len + s
+            }
+        }
+    }
+    return h
+}
+
+/// A component of the frame: its sampling factors, tables, and the samples decoded so far, in a
+/// plane of whole blocks (`bw` by `bh` of them). A progressive file keeps every block's
+/// coefficients until the last scan, then turns them into samples.
+struct Component {
+    id: i64
+    h: i64
+    v: i64
+    tq: i64
+    td: i64 = 0
+    ta: i64 = 0
+    // Its samples across and down: the image's, scaled by its sampling factors.
+    w: i64 = 0
+    ht: i64 = 0
+    bw: i64 = 0
+    bh: i64 = 0
+    plane: List<u8> = []
+    coefs: List<i16> = []
+    // The quantization table, natural order, taken when the component's first scan starts.
+    quant: List<i64> = []
+    pred: i64 = 0
+    // Whether a scan has given it any data: until then it has no plane.
+    seen: bool = false
+}
+
+/// The entropy-coded data of a scan, read a bit at a time from the top of `acc`, which holds
+/// `n` bits. Stuffed zero bytes are dropped. At a marker, or the end of the file, it reads
+/// zeros: `fake` counts the bytes so made, and the scan is cut short as soon as one of their
+/// bits is used.
+struct Bits {
+    acc: u64 = 0
+    n: i64 = 0
+    pos: i64
+    // The marker that ended the data (at `pos`), or -1.
+    marker: i64 = -1
+    fake: i64 = 0
+
+    /// Fills `acc` to more than 56 bits.
+    fn fill(mut self, data: [u8]) {
+        while self.n <= 56 {
+            var c: u64 = 0
+            if self.marker < 0 {
+                if self.pos < data.len {
+                    const x = data[self.pos]
+                    if x != 255 {
+                        c = x as u64
+                        self.pos += 1
+                    } else if self.pos + 1 < data.len && data[self.pos + 1] == 0 {
+                        c = 255
+                        self.pos += 2
+                    } else {
+                        self.marker = if self.pos + 1 < data.len { data[self.pos + 1] as i64 } else { 256 }
+                    }
+                } else {
+                    self.marker = 256
+                }
+            }
+            if self.marker >= 0 {
+                self.fake += 1
+            }
+            self.acc |= c << (56 - self.n)
+            self.n += 8
+        }
+    }
+
+    /// Whether bits past the end of the scan's data have been used.
+    fn overrun(self): bool {
+        return self.n < self.fake * 8
+    }
+
+    /// The next symbol of `h`, or -1 for a code it does not have. Needs 16 bits in `acc`.
+    fn symbol(mut self, h: Huffman): i64 {
+        var f = 0
+        unsafe {
+            f = h.fast.get_unchecked((self.acc >> 55) as i64)
+        }
+        if f != 0 {
+            const len = f >> 8
+            self.acc = self.acc << len
+            self.n -= len
+            return f & 255
+        }
+        const top = (self.acc >> 48) as i64
+        var k = FAST_BITS + 1
+        while top >= h.maxcode[k] {
+            k += 1
+        }
+        if k == 17 {
+            return -1
+        }
+        const i = (top >> (16 - k)) + h.delta[k]
+        if i < 0 || i >= h.values.len {
+            return -1
+        }
+        self.acc = self.acc << k
+        self.n -= k
+        return h.values[i] as i64
+    }
+
+    /// The next `s` bits (1 to 16) as the signed value they code (the specification's EXTEND).
+    fn extend(mut self, s: i64): i64 {
+        var v = (self.acc >> (64 - s)) as i64
+        self.acc = self.acc << s
+        self.n -= s
+        if v < (1 << (s - 1)) {
+            v += 1 - (1 << s)
+        }
+        return v
+    }
+
+    /// The next `s` bits (1 to 16) as a number.
+    fn take(mut self, s: i64): i64 {
+        const v = (self.acc >> (64 - s)) as i64
+        self.acc = self.acc << s
+        self.n -= s
+        return v
+    }
+
+    fn bit(mut self, data: [u8]): bool {
+        if self.n < 1 {
+            self.fill(data)
+        }
+        const v = self.acc >> 63
+        self.acc = self.acc << 1
+        self.n -= 1
+        return v == 1
+    }
+}
+
+/// Everything read from the markers so far.
+struct Jpeg {
+    width: i64 = 0
+    height: i64 = 0
+    frame: bool = false
+    progressive: bool = false
+    comps: List<Component> = []
+    hmax: i64 = 1
+    vmax: i64 = 1
+    mcux: i64 = 0
+    mcuy: i64 = 0
+    // Four tables of 64, in zigzag order, and whether each is defined.
+    quant: List<i64> = []
+    quant_defined: List<bool> = []
+    dc: List<Huffman> = []
+    ac: List<Huffman> = []
+    restart: i64 = 0
+    orientation: i64 = 1
+    jfif: bool = false
+    // The Adobe marker's colour transform, or -1 without one.
+    transform: i64 = -1
+    scans: i64 = 0
+    eob_run: i64 = 0
+    // Scratch for a block: its coefficients, and the inverse DCT's columns.
+    blk: List<i64> = []
+    ws: List<i64> = []
+}
+
+fn new_jpeg(): Jpeg {
+    var j = Jpeg { quant: List<i64>.filled(1, 256), quant_defined: [false, false, false, false] }
+    for _ in 0..4 {
+        j.dc.push(Huffman {})
+        j.ac.push(Huffman {})
+    }
+    j.blk = List<i64>.filled(0, 64)
+    j.ws = List<i64>.filled(0, 64)
+    return j
+}
+
+/// What a JPEG's header says, without decoding its pixels: read up to the frame header, and the
+/// EXIF orientation where it comes before it, as it does in the files cameras write.
+pub fn jpeg_info(data: [u8]): Result<JpegInfo> {
+    var j = new_jpeg()
+    var at = start_markers(data)?
+    while at < data.len {
+        const (m, body, next) = next_segment(data, at)?
+        if m == 0xD9 || m < 0 {
+            break
+        }
+        if is_frame(m) {
+            if body + 6 > next {
+                return jpeg_invalid(body, "the frame header is cut short")
+            }
+            return JpegInfo { width: be16(data, body + 3), height: be16(data, body + 1), components: data[body + 5] as i64, progressive: m == 0xC2 || m == 0xC6 || m == 0xCA || m == 0xCE, orientation: j.orientation }
+        }
+        if m == 0xE1 {
+            read_exif(mut j, data[body..next])
+        }
+        at = next
+    }
+    return jpeg_invalid(at, "there is no frame header")
+}
+
+/// Whether marker `m` starts a frame (SOF0 to SOF15, but for DHT, JPG and DAC).
+fn is_frame(m: i64): bool {
+    return m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC
+}
+
+/// Where the first marker after SOI is.
+fn start_markers(data: [u8]): Result<i64> {
+    if data.len < 2 || data[0] != 0xFF || data[1] != 0xD8 {
+        return jpeg_invalid(0, "it does not start with a JPEG's SOI marker")
+    }
+    return 2
+}
+
+/// The marker at or after `at` (bytes before it that are not a marker are skipped, as libjpeg
+/// does), where its segment's body starts, and where the next marker can start. Markers without
+/// a segment (RSTn, TEM, EOI) have an empty body; the end of the data is marker -1.
+fn next_segment(data: [u8], at: i64): Result<(i64, i64, i64)> {
+    var p = at
+    while true {
+        while p < data.len && data[p] != 0xFF {
+            p += 1
+        }
+        while p < data.len && data[p] == 0xFF {
+            p += 1
+        }
+        if p >= data.len {
+            return (-1, data.len, data.len)
+        }
+        if data[p] != 0 {
+            break
+        }
+    }
+    const m = data[p] as i64
+    p += 1
+    if m == 0xD8 {
+        return jpeg_invalid(p - 2, "a second SOI marker")
+    }
+    if m == 0xD9 || m == 0x01 || (m >= 0xD0 && m <= 0xD7) {
+        return (m, p, p)
+    }
+    if p + 2 > data.len {
+        return jpeg_invalid(p - 2, "the {marker_name(m)} segment is cut short")
+    }
+    const len = be16(data, p)
+    if len < 2 {
+        return jpeg_invalid(p, "the {marker_name(m)} segment is {len} bytes, too short to hold its length")
+    }
+    if p + len > data.len {
+        return jpeg_invalid(p - 2, "the {marker_name(m)} segment is cut short: it is {len} bytes, and {data.len - p} are left")
+    }
+    return (m, p + 2, p + len)
+}
+
+/// A marker's name, for messages: `DHT`, `SOF2`, `APP1`.
+fn marker_name(m: i64): String {
+    return match m {
+        0xC4 => "DHT"
+        0xDA => "SOS"
+        0xDB => "DQT"
+        0xDD => "DRI"
+        0xFE => "COM"
+        _ => {
+            if m >= 0xC0 && m <= 0xCF {
+                return "SOF{m - 0xC0}"
+            }
+            if m >= 0xE0 && m <= 0xEF {
+                return "APP{m - 0xE0}"
+            }
+            return "0x{m:x}"
+        }
+    }
+}
+
+/// Reads the EXIF orientation from an APP1 segment's body, if it is EXIF and has one; anything
+/// it cannot read is passed over.
+fn read_exif(mut j: Jpeg, d: [u8]) {
+    if d.len < 14 || d[0] != 'E' || d[1] != 'x' || d[2] != 'i' || d[3] != 'f' || d[4] != 0 || d[5] != 0 {
+        return
+    }
+    const t = d[6..d.len]
+    const little = t[0] == 'I' && t[1] == 'I'
+    if !little && !(t[0] == 'M' && t[1] == 'M') {
+        return
+    }
+    if tiff16(t, 2, little) != 42 {
+        return
+    }
+    const ifd = tiff32(t, 4, little)
+    if ifd < 8 || ifd + 2 > t.len {
+        return
+    }
+    const count = tiff16(t, ifd, little)
+    for e in 0..count {
+        const at = ifd + 2 + e * 12
+        if at + 12 > t.len {
+            return
+        }
+        if tiff16(t, at, little) == 0x0112 && tiff16(t, at + 2, little) == 3 {
+            const o = tiff16(t, at + 8, little)
+            if o >= 1 && o <= 8 {
+                j.orientation = o
+            }
+            return
+        }
+    }
+}
+
+fn tiff16(t: [u8], i: i64, little: bool): i64 {
+    return if little { t[i] as i64 | (t[i + 1] as i64 << 8) } else { (t[i] as i64 << 8) | t[i + 1] as i64 }
+}
+
+fn tiff32(t: [u8], i: i64, little: bool): i64 {
+    return if little { tiff16(t, i, little) | (tiff16(t, i + 2, little) << 16) } else { (tiff16(t, i, little) << 16) | tiff16(t, i + 2, little) }
+}
+
+/// The image in a JPEG file, as RGBA (opaque). Baseline, extended and progressive files with
+/// Huffman coding and 8-bit samples decode, grayscale or colour, with any sampling factors and
+/// restart intervals. With `upright` (the default) the EXIF orientation is applied, so a photo
+/// taken with the camera turned comes out the way it was taken; `upright: false` gives the
+/// pixels as stored. It fails for data that is not a valid JPEG, saying where, for one that is
+/// cut short, for what it does not decode (CMYK and other 4-component images, arithmetic
+/// coding, 12-bit samples, lossless and hierarchical files), and for an image of more than
+/// `max_pixels` pixels (`MAX_PIXELS` unless said otherwise; 0 for no limit), from its header.
+pub fn decode_jpeg(data: [u8], max_pixels: i64 = MAX_PIXELS, upright: bool = true): Result<Image> {
+    var j = new_jpeg()
+    var at = start_markers(data)?
+    var ended = false
+    while at < data.len {
+        const (m, body, next) = next_segment(data, at)?
+        const seg = data[body..next]
+        if m < 0 {
+            break
+        } else if m == 0xD9 {
+            ended = true
+            break
+        } else if m == 0xC4 {
+            read_dht(mut j, data, body, next)?
+        } else if m == 0xDB {
+            read_dqt(mut j, data, body, next)?
+        } else if m == 0xDD {
+            if seg.len < 2 {
+                return jpeg_invalid(body, "the DRI segment is cut short")
+            }
+            j.restart = be16(seg, 0)
+        } else if m == 0xE0 {
+            if seg.len >= 5 && seg[0] == 'J' && seg[1] == 'F' && seg[2] == 'I' && seg[3] == 'F' && seg[4] == 0 {
+                j.jfif = true
+            }
+        } else if m == 0xE1 {
+            read_exif(mut j, seg)
+        } else if m == 0xEE {
+            if seg.len >= 12 && seg[0] == 'A' && seg[1] == 'd' && seg[2] == 'o' && seg[3] == 'b' && seg[4] == 'e' {
+                j.transform = seg[11] as i64
+            }
+        } else if is_frame(m) {
+            read_frame(mut j, m, data, body, next, max_pixels)?
+        } else if m == 0xDA {
+            at = read_scan(mut j, data, body, next)?
+            continue
+        }
+        at = next
+    }
+    if !j.frame {
+        return jpeg_invalid(at, "there is no frame header")
+    }
+    if j.scans == 0 {
+        return jpeg_invalid(at, "there is no scan: the file has no image data")
+    }
+    // Without EOI, a sequential file whose every component has had its scan decodes, as libjpeg
+    // decodes it; a progressive one may lack any number of scans.
+    var whole = !j.progressive
+    for c in j.comps {
+        whole = whole && c.seen
+    }
+    if !ended && !whole {
+        return jpeg_invalid(data.len, "the file ends after scan {j.scans}, before its EOI marker")
+    }
+    if j.progressive {
+        finish_progressive(mut j)
+    }
+    var img = to_rgba(j)
+    if upright && j.orientation != 1 {
+        img = orient(img, j.orientation)
+    }
+    return img
+}
+
+fn read_dqt(mut j: Jpeg, data: [u8], body: i64, end: i64): Result<void> {
+    var p = body
+    while p < end {
+        const pq = data[p] >> 4
+        const tq = (data[p] & 15) as i64
+        if pq > 1 || tq > 3 {
+            return jpeg_invalid(p, "a quantization table has precision {pq} and number {tq}")
+        }
+        const size = if pq == 0 { 64 } else { 128 }
+        if p + 1 + size > end {
+            return jpeg_invalid(p, "a quantization table is cut short")
+        }
+        for k in 0..64 {
+            j.quant[tq * 64 + k] = if pq == 0 { data[p + 1 + k] as i64 } else { be16(data, p + 1 + 2 * k) }
+        }
+        j.quant_defined[tq] = true
+        p += 1 + size
+    }
+}
+
+fn read_dht(mut j: Jpeg, data: [u8], body: i64, end: i64): Result<void> {
+    var p = body
+    while p < end {
+        if p + 17 > end {
+            return jpeg_invalid(p, "a Huffman table is cut short")
+        }
+        const tc = data[p] >> 4
+        const th = (data[p] & 15) as i64
+        if tc > 1 || th > 3 {
+            return jpeg_invalid(p, "a Huffman table has class {tc} and number {th}")
+        }
+        var counts = List<i64>.filled(0, 16)
+        var total = 0
+        for i in 0..16 {
+            counts[i] = data[p + 1 + i] as i64
+            total += counts[i]
+        }
+        if total > 256 || p + 17 + total > end {
+            return jpeg_invalid(p, "a Huffman table is cut short")
+        }
+        const h = huffman(counts, data[p + 17..p + 17 + total], p)?
+        if tc == 0 {
+            j.dc[th] = h
+        } else {
+            j.ac[th] = h
+        }
+        p += 17 + total
+    }
+}
+
+fn read_frame(mut j: Jpeg, m: i64, data: [u8], body: i64, end: i64, max_pixels: i64): Result<void> {
+    if j.frame {
+        return jpeg_invalid(body - 4, "a second frame header")
+    }
+    if m == 0xC3 || m == 0xC7 || m == 0xCB || m == 0xCF {
+        return jpeg_unsupported("lossless JPEG is not supported")
+    }
+    if m == 0xC5 || m == 0xC6 || m == 0xC7 || m == 0xCD || m == 0xCE || m == 0xCF {
+        return jpeg_unsupported("hierarchical JPEG is not supported")
+    }
+    if m >= 0xC9 {
+        return jpeg_unsupported("arithmetic coding is not supported")
+    }
+    if end - body < 6 {
+        return jpeg_invalid(body, "the frame header is cut short")
+    }
+    const precision = data[body] as i64
+    j.height = be16(data, body + 1)
+    j.width = be16(data, body + 3)
+    const nf = data[body + 5] as i64
+    if precision != 8 {
+        return if precision == 12 { jpeg_unsupported("12-bit samples are not supported") } else { jpeg_invalid(body, "samples of {precision} bits") }
+    }
+    if j.height == 0 {
+        return jpeg_unsupported("a height given after the first scan (a DNL marker) is not supported")
+    }
+    if j.width == 0 {
+        return jpeg_invalid(body + 3, "the image is 0 pixels wide")
+    }
+    if nf == 4 {
+        return jpeg_unsupported("CMYK and other images of 4 components are not supported")
+    }
+    if nf != 1 && nf != 3 {
+        return jpeg_unsupported("images of {nf} components are not supported")
+    }
+    if end - body < 6 + nf * 3 {
+        return jpeg_invalid(body, "the frame header is cut short")
+    }
+    if max_pixels > 0 && j.width * j.height > max_pixels {
+        return jpeg_invalid(body + 1, "the image is {j.width} by {j.height} pixels, more than the limit of {max_pixels}")
+    }
+    for i in 0..nf {
+        const p = body + 6 + i * 3
+        var c = Component { id: data[p] as i64, h: (data[p + 1] >> 4) as i64, v: (data[p + 1] & 15) as i64, tq: data[p + 2] as i64 }
+        if c.h < 1 || c.h > 4 || c.v < 1 || c.v > 4 {
+            return jpeg_invalid(p + 1, "component {c.id} has sampling factors {c.h} by {c.v}")
+        }
+        if c.tq > 3 {
+            return jpeg_invalid(p + 2, "component {c.id} has quantization table {c.tq}")
+        }
+        for o in j.comps {
+            if o.id == c.id {
+                return jpeg_invalid(p, "two components are numbered {c.id}")
+            }
+        }
+        // A single component is coded a block at a time, whatever its factors say.
+        if nf == 1 {
+            c.h = 1
+            c.v = 1
+        }
+        j.comps.push(c)
+    }
+    for c in j.comps {
+        j.hmax = if c.h > j.hmax { c.h } else { j.hmax }
+        j.vmax = if c.v > j.vmax { c.v } else { j.vmax }
+    }
+    j.mcux = (j.width + 8 * j.hmax - 1) / (8 * j.hmax)
+    j.mcuy = (j.height + 8 * j.vmax - 1) / (8 * j.vmax)
+    j.progressive = m == 0xC2
+    for mut c in j.comps {
+        c.w = (j.width * c.h + j.hmax - 1) / j.hmax
+        c.ht = (j.height * c.v + j.vmax - 1) / j.vmax
+        c.bw = j.mcux * c.h
+        c.bh = j.mcuy * c.v
+    }
+    j.frame = true
+}
+
+/// Reads a scan's header and its entropy-coded data, which starts at `end`, and gives where
+/// the marker after the data is.
+fn read_scan(mut j: Jpeg, data: [u8], body: i64, end: i64): Result<i64> {
+    if !j.frame {
+        return jpeg_invalid(body - 4, "a scan comes before the frame header")
+    }
+    j.scans += 1
+    if j.scans > MAX_SCANS {
+        return jpeg_invalid(body - 4, "more than {MAX_SCANS} scans")
+    }
+    const scan = j.scans
+    if end - body < 1 {
+        return jpeg_invalid(body, "the header of scan {scan} is cut short")
+    }
+    const ns = data[body] as i64
+    if ns < 1 || ns > 4 || end - body < 4 + 2 * ns {
+        return jpeg_invalid(body, "the header of scan {scan} is cut short or has {ns} components")
+    }
+    var picked: List<i64> = []
+    for i in 0..ns {
+        const p = body + 1 + i * 2
+        const id = data[p] as i64
+        var found = -1
+        for ci in 0..j.comps.len {
+            if j.comps[ci].id == id {
+                found = ci
+            }
+        }
+        if found < 0 || picked.contains(found) {
+            return jpeg_invalid(p, "scan {scan} names component {id}, which the frame does not have or the scan names twice")
+        }
+        mut c = j.comps[found]
+        c.td = (data[p + 1] >> 4) as i64
+        c.ta = (data[p + 1] & 15) as i64
+        if c.td > 3 || c.ta > 3 {
+            return jpeg_invalid(p + 1, "scan {scan} uses Huffman tables {c.td} and {c.ta}")
+        }
+        if c.quant.len == 0 {
+            if !j.quant_defined[c.tq] {
+                return jpeg_invalid(p, "component {id} uses quantization table {c.tq}, which is not defined")
+            }
+            c.quant = List<i64>.filled(0, 64)
+            for k in 0..64 {
+                c.quant[ZIGZAG[k]] = j.quant[c.tq * 64 + k]
+            }
+            // Made when there is data for them, zeroed, so that memory as large as this is
+            // mostly given only as blocks are written to it.
+            c.plane = List<u8>.filled(0, c.bw * c.bh * 64)
+            if j.progressive {
+                c.coefs = List<i16>.filled(0, c.bw * c.bh * 64)
+            }
+        }
+        c.seen = true
+        picked.push(found)
+    }
+    const p = body + 1 + ns * 2
+    const ss = data[p] as i64
+    const se = data[p + 1] as i64
+    const ah = (data[p + 2] >> 4) as i64
+    const al = (data[p + 2] & 15) as i64
+    if j.progressive {
+        if ss > se || se > 63 || (ss == 0 && se != 0) || (ss > 0 && ns != 1) || al > 13 || ah > 13 {
+            return jpeg_invalid(p, "progressive scan {scan} has spectral selection {ss} to {se} and approximation {ah}, {al}")
+        }
+    } else if ss != 0 || se != 63 || ah != 0 || al != 0 {
+        return jpeg_invalid(p, "sequential scan {scan} has spectral selection {ss} to {se} and approximation {ah}, {al}")
+    }
+    // The tables the scan reads.
+    for ci in picked {
+        const c = j.comps[ci]
+        if ss == 0 && ah == 0 && !j.dc[c.td].defined {
+            return jpeg_invalid(body, "scan {scan} uses DC Huffman table {c.td}, which is not defined")
+        }
+        if se > 0 && !j.ac[c.ta].defined {
+            return jpeg_invalid(body, "scan {scan} uses AC Huffman table {c.ta}, which is not defined")
+        }
+        mut cm = j.comps[ci]
+        cm.pred = 0
+    }
+    j.eob_run = 0
+    const kind = if j.progressive { "progressive scan {scan}" } else { "scan {scan}" }
+    var b = Bits { pos: end }
+    // The blocks the scan covers: every block of each MCU when it has several components, else
+    // the component's own blocks, as many as its samples need.
+    var units_x = j.mcux
+    var units_y = j.mcuy
+    if ns == 1 {
+        const c = j.comps[picked[0]]
+        units_x = (c.w + 7) / 8
+        units_y = (c.ht + 7) / 8
+    }
+    const total = units_x * units_y
+    var unit = 0
+    while unit < total {
+        const ux = unit % units_x
+        const uy = unit / units_x
+        for ci in picked {
+            mut c = j.comps[ci]
+            const nh = if ns == 1 { 1 } else { c.h }
+            const nv = if ns == 1 { 1 } else { c.v }
+            for v in 0..nv {
+                for h in 0..nh {
+                    const bx = ux * nh + h
+                    const by = uy * nv + v
+                    var ok = true
+                    if !j.progressive {
+                        ok = sequential_block(mut b, data, j.dc[c.td], j.ac[c.ta], mut c, mut j.blk)
+                        if ok {
+                            idct(j.blk, mut j.ws, mut c.plane, by * 8 * c.bw * 8 + bx * 8, c.bw * 8)
+                        }
+                    } else if ss == 0 {
+                        ok = dc_block(mut b, data, j.dc[c.td], mut c, (by * c.bw + bx) * 64, ah, al)
+                    } else if ah == 0 {
+                        ok = ac_first(mut b, data, j.ac[c.ta], mut c.coefs, (by * c.bw + bx) * 64, ss, se, al, mut j.eob_run)
+                    } else {
+                        ok = ac_refine(mut b, data, j.ac[c.ta], mut c.coefs, (by * c.bw + bx) * 64, ss, se, al, mut j.eob_run)
+                    }
+                    if !ok {
+                        return jpeg_invalid(b.pos, "{kind} has a Huffman code its table does not have, or too many coefficients in a block")
+                    }
+                }
+            }
+        }
+        if b.overrun() {
+            if b.marker == 256 {
+                return jpeg_invalid(data.len, "{kind} is cut short: the file ends in it")
+            }
+            return jpeg_invalid(b.pos, "{kind} is cut short: its data ends before its last block")
+        }
+        unit += 1
+        if j.restart > 0 && unit % j.restart == 0 && unit < total {
+            // The bits left are padding; the next bytes must be RSTn.
+            var q = b.pos
+            while q < data.len && data[q] == 0xFF {
+                q += 1
+            }
+            if q >= data.len {
+                return jpeg_invalid(data.len, "{kind} is cut short: the file ends in it")
+            }
+            if data[q] < 0xD0 || data[q] > 0xD7 || q == b.pos {
+                return jpeg_invalid(b.pos, "{kind} has no restart marker after its MCU {unit}")
+            }
+            b = Bits { pos: q + 1 }
+            j.eob_run = 0
+            for ci in picked {
+                mut c = j.comps[ci]
+                c.pred = 0
+            }
+        }
+    }
+    // The next marker: where the data stopped, or after the padding of its last byte.
+    var q = b.pos
+    while q + 1 < data.len && !(data[q] == 0xFF && data[q + 1] != 0 && data[q + 1] != 0xFF) {
+        q += 1
+    }
+    return q
+}
+
+/// One block of a sequential scan, dequantized, in natural order in `blk`. False for a code the
+/// table does not have or a run past the end of the block.
+fn sequential_block(mut b: Bits, data: [u8], dc: Huffman, ac: Huffman, mut c: Component, mut blk: List<i64>): bool {
+    unsafe {
+        for i in 0..64 {
+            blk.get_unchecked(i) = 0
+        }
+    }
+    if b.n < 32 {
+        b.fill(data)
+    }
+    const t = b.symbol(dc)
+    if t < 0 || t > 16 {
+        return false
+    }
+    if t > 0 {
+        c.pred += b.extend(t)
+    }
+    const q = c.quant
+    blk[0] = clamp16(c.pred) * q[0]
+    var k = 1
+    while k < 64 {
+        if b.n < 32 {
+            b.fill(data)
+        }
+        var f = 0
+        unsafe {
+            f = ac.fast_ac.get_unchecked((b.acc >> 55) as i64)
+        }
+        if f != 0 {
+            k += (f >> 4) & 15
+            const len = f & 15
+            b.acc = b.acc << len
+            b.n -= len
+            if k > 63 {
+                return false
+            }
+            const z = ZIGZAG[k]
+            unsafe {
+                blk.get_unchecked(z) = (f >> 8) * q.get_unchecked(z)
+            }
+            k += 1
+        } else {
+            const rs = b.symbol(ac)
+            if rs < 0 {
+                return false
+            }
+            const s = rs & 15
+            if s == 0 {
+                if rs != 0xF0 {
+                    break
+                }
+                k += 16
+            } else {
+                k += rs >> 4
+                if k > 63 {
+                    return false
+                }
+                const z = ZIGZAG[k]
+                unsafe {
+                    blk.get_unchecked(z) = b.extend(s) * q.get_unchecked(z)
+                }
+                k += 1
+            }
+        }
+    }
+    return true
+}
+
+fn clamp16(v: i64): i64 {
+    return if v < -32768 { -32768 } else if v > 32767 { 32767 } else { v }
+}
+
+/// The DC coefficient of a block of a progressive scan: its first bits, or one more bit.
+fn dc_block(mut b: Bits, data: [u8], dc: Huffman, mut c: Component, at: i64, ah: i64, al: i64): bool {
+    if b.n < 32 {
+        b.fill(data)
+    }
+    if ah == 0 {
+        const t = b.symbol(dc)
+        if t < 0 || t > 16 {
+            return false
+        }
+        if t > 0 {
+            c.pred += b.extend(t)
+        }
+        c.coefs[at] = clamp16(clamp16(c.pred) << al) as i16
+    } else if b.bit(data) {
+        c.coefs[at] = clamp16(c.coefs[at] as i64 | (1 << al)) as i16
+    }
+    return true
+}
+
+/// The first bits of coefficients `ss` to `se` of a block of a progressive scan.
+fn ac_first(mut b: Bits, data: [u8], ac: Huffman, mut coefs: List<i16>, at: i64, ss: i64, se: i64, al: i64, mut eob_run: i64): bool {
+    if eob_run > 0 {
+        eob_run -= 1
+        return true
+    }
+    var k = ss
+    while k <= se {
+        if b.n < 32 {
+            b.fill(data)
+        }
+        const rs = b.symbol(ac)
+        if rs < 0 {
+            return false
+        }
+        const r = rs >> 4
+        const s = rs & 15
+        if s == 0 {
+            if r < 15 {
+                eob_run = (1 << r) - 1
+                if r > 0 {
+                    eob_run += b.take(r)
+                }
+                break
+            }
+            k += 16
+        } else {
+            k += r
+            if k > 63 {
+                return false
+            }
+            coefs[at + ZIGZAG[k]] = clamp16(b.extend(s) * (1 << al)) as i16
+            k += 1
+        }
+    }
+    return true
+}
+
+/// One more bit of coefficients `ss` to `se` of a block of a progressive scan: those already
+/// not zero get a bit each, and the ones that become not zero are coded with their runs, as in
+/// the specification's G.1.2.3.
+fn ac_refine(mut b: Bits, data: [u8], ac: Huffman, mut coefs: List<i16>, at: i64, ss: i64, se: i64, al: i64, mut eob_run: i64): bool {
+    const bit = 1 << al
+    if eob_run > 0 {
+        eob_run -= 1
+        for k in ss..se + 1 {
+            refine(mut b, data, mut coefs, at + ZIGZAG[k], bit)
+        }
+        return true
+    }
+    var k = ss
+    while k <= se {
+        if b.n < 32 {
+            b.fill(data)
+        }
+        const rs = b.symbol(ac)
+        if rs < 0 {
+            return false
+        }
+        var r = rs >> 4
+        const s = rs & 15
+        var value = 0
+        if s == 0 {
+            if r < 15 {
+                eob_run = (1 << r) - 1
+                if r > 0 {
+                    eob_run += b.take(r)
+                }
+                r = 64
+            }
+        } else {
+            if s != 1 {
+                return false
+            }
+            value = if b.bit(data) { bit } else { -bit }
+        }
+        while k <= se {
+            const z = at + ZIGZAG[k]
+            k += 1
+            if coefs[z] != 0 {
+                refine(mut b, data, mut coefs, z, bit)
+            } else {
+                if r == 0 {
+                    coefs[z] = value as i16
+                    break
+                }
+                r -= 1
+            }
+        }
+    }
+    return true
+}
+
+/// Adds the next bit to a coefficient that is not zero, away from zero.
+fn refine(mut b: Bits, data: [u8], mut coefs: List<i16>, z: i64, bit: i64) {
+    const v = coefs[z] as i64
+    if v != 0 && b.bit(data) && v & bit == 0 {
+        coefs[z] = clamp16(if v > 0 { v + bit } else { v - bit }) as i16
+    }
+}
+
+/// The samples of every block of a progressive file, from its coefficients.
+fn finish_progressive(mut j: Jpeg) {
+    for mut c in j.comps {
+        if !c.seen {
+            continue
+        }
+        const stride = c.bw * 8
+        for by in 0..c.bh {
+            for bx in 0..c.bw {
+                const at = (by * c.bw + bx) * 64
+                for i in 0..64 {
+                    j.blk[i] = c.coefs[at + i] as i64 * c.quant[i]
+                }
+                idct(j.blk, mut j.ws, mut c.plane, by * 8 * stride + bx * 8, stride)
+            }
+        }
+        c.coefs = []
+    }
+}
+
+// The inverse DCT of libjpeg's `jidctint.c`: 13-bit constants, 2 more bits kept between the
+// passes.
+const FIX_0_298631336: i64 = 2446
+const FIX_0_390180644: i64 = 3196
+const FIX_0_541196100: i64 = 4433
+const FIX_0_765366865: i64 = 6270
+const FIX_0_899976223: i64 = 7373
+const FIX_1_175875602: i64 = 9633
+const FIX_1_501321110: i64 = 12299
+const FIX_1_847759065: i64 = 15137
+const FIX_1_961570560: i64 = 16069
+const FIX_2_053119869: i64 = 16819
+const FIX_2_562915447: i64 = 20995
+const FIX_3_072711026: i64 = 25172
+
+/// The samples of a block of dequantized coefficients (natural order), written to `out` at
+/// `at`, rows `stride` apart.
+fn idct(blk: [i64], mut ws: List<i64>, mut out: List<u8>, at: i64, stride: i64) {
+    if blk.len < 64 || ws.len < 64 || at < 0 || at + 7 * stride + 8 > out.len {
+        return
+    }
+    unsafe {
+        // Columns, into `ws`.
+        for col in 0..8 {
+            const c1 = blk.get_unchecked(col + 8)
+            const c2 = blk.get_unchecked(col + 16)
+            const c3 = blk.get_unchecked(col + 24)
+            const c4 = blk.get_unchecked(col + 32)
+            const c5 = blk.get_unchecked(col + 40)
+            const c6 = blk.get_unchecked(col + 48)
+            const c7 = blk.get_unchecked(col + 56)
+            const c0 = blk.get_unchecked(col)
+            if c1 == 0 && c2 == 0 && c3 == 0 && c4 == 0 && c5 == 0 && c6 == 0 && c7 == 0 {
+                const dc = c0 << 2
+                for r in 0..8 {
+                    ws.get_unchecked(col + r * 8) = dc
+                }
+                continue
+            }
+            var z1 = (c2 + c6) * FIX_0_541196100
+            var tmp2 = z1 - c6 * FIX_1_847759065
+            var tmp3 = z1 + c2 * FIX_0_765366865
+            var tmp0 = (c0 + c4) << 13
+            var tmp1 = (c0 - c4) << 13
+            const tmp10 = tmp0 + tmp3
+            const tmp13 = tmp0 - tmp3
+            const tmp11 = tmp1 + tmp2
+            const tmp12 = tmp1 - tmp2
+            tmp0 = c7
+            tmp1 = c5
+            tmp2 = c3
+            tmp3 = c1
+            z1 = tmp0 + tmp3
+            var z2 = tmp1 + tmp2
+            var z3 = tmp0 + tmp2
+            var z4 = tmp1 + tmp3
+            const z5 = (z3 + z4) * FIX_1_175875602
+            tmp0 = tmp0 * FIX_0_298631336
+            tmp1 = tmp1 * FIX_2_053119869
+            tmp2 = tmp2 * FIX_3_072711026
+            tmp3 = tmp3 * FIX_1_501321110
+            z1 = -z1 * FIX_0_899976223
+            z2 = -z2 * FIX_2_562915447
+            z3 = -z3 * FIX_1_961570560 + z5
+            z4 = -z4 * FIX_0_390180644 + z5
+            tmp0 += z1 + z3
+            tmp1 += z2 + z4
+            tmp2 += z2 + z3
+            tmp3 += z1 + z4
+            // DESCALE by 13 - 2 bits.
+            ws.get_unchecked(col) = (tmp10 + tmp3 + 1024) >> 11
+            ws.get_unchecked(col + 56) = (tmp10 - tmp3 + 1024) >> 11
+            ws.get_unchecked(col + 8) = (tmp11 + tmp2 + 1024) >> 11
+            ws.get_unchecked(col + 48) = (tmp11 - tmp2 + 1024) >> 11
+            ws.get_unchecked(col + 16) = (tmp12 + tmp1 + 1024) >> 11
+            ws.get_unchecked(col + 40) = (tmp12 - tmp1 + 1024) >> 11
+            ws.get_unchecked(col + 24) = (tmp13 + tmp0 + 1024) >> 11
+            ws.get_unchecked(col + 32) = (tmp13 - tmp0 + 1024) >> 11
+        }
+        // Rows, into the samples, plus 128 and clamped.
+        for row in 0..8 {
+            const w = row * 8
+            const o = at + row * stride
+            const c0 = ws.get_unchecked(w)
+            const c1 = ws.get_unchecked(w + 1)
+            const c2 = ws.get_unchecked(w + 2)
+            const c3 = ws.get_unchecked(w + 3)
+            const c4 = ws.get_unchecked(w + 4)
+            const c5 = ws.get_unchecked(w + 5)
+            const c6 = ws.get_unchecked(w + 6)
+            const c7 = ws.get_unchecked(w + 7)
+            if c1 == 0 && c2 == 0 && c3 == 0 && c4 == 0 && c5 == 0 && c6 == 0 && c7 == 0 {
+                const v = sample((c0 + 16) >> 5)
+                for x in 0..8 {
+                    out.get_unchecked(o + x) = v
+                }
+                continue
+            }
+            var z1 = (c2 + c6) * FIX_0_541196100
+            var tmp2 = z1 - c6 * FIX_1_847759065
+            var tmp3 = z1 + c2 * FIX_0_765366865
+            var tmp0 = (c0 + c4) << 13
+            var tmp1 = (c0 - c4) << 13
+            const tmp10 = tmp0 + tmp3
+            const tmp13 = tmp0 - tmp3
+            const tmp11 = tmp1 + tmp2
+            const tmp12 = tmp1 - tmp2
+            tmp0 = c7
+            tmp1 = c5
+            tmp2 = c3
+            tmp3 = c1
+            z1 = tmp0 + tmp3
+            var z2 = tmp1 + tmp2
+            var z3 = tmp0 + tmp2
+            var z4 = tmp1 + tmp3
+            const z5 = (z3 + z4) * FIX_1_175875602
+            tmp0 = tmp0 * FIX_0_298631336
+            tmp1 = tmp1 * FIX_2_053119869
+            tmp2 = tmp2 * FIX_3_072711026
+            tmp3 = tmp3 * FIX_1_501321110
+            z1 = -z1 * FIX_0_899976223
+            z2 = -z2 * FIX_2_562915447
+            z3 = -z3 * FIX_1_961570560 + z5
+            z4 = -z4 * FIX_0_390180644 + z5
+            tmp0 += z1 + z3
+            tmp1 += z2 + z4
+            tmp2 += z2 + z3
+            tmp3 += z1 + z4
+            // DESCALE by 13 + 2 + 3 bits.
+            out.get_unchecked(o) = sample((tmp10 + tmp3 + 131072) >> 18)
+            out.get_unchecked(o + 7) = sample((tmp10 - tmp3 + 131072) >> 18)
+            out.get_unchecked(o + 1) = sample((tmp11 + tmp2 + 131072) >> 18)
+            out.get_unchecked(o + 6) = sample((tmp11 - tmp2 + 131072) >> 18)
+            out.get_unchecked(o + 2) = sample((tmp12 + tmp1 + 131072) >> 18)
+            out.get_unchecked(o + 5) = sample((tmp12 - tmp1 + 131072) >> 18)
+            out.get_unchecked(o + 3) = sample((tmp13 + tmp0 + 131072) >> 18)
+            out.get_unchecked(o + 4) = sample((tmp13 - tmp0 + 131072) >> 18)
+        }
+    }
+}
+
+/// A sample from the inverse DCT's value, centred on 0.
+fn sample(v: i64): u8 {
+    const s = v + 128
+    return if s < 0 { 0 } else if s > 255 { 255 } else { s as u8 }
+}
+
+/// The decoded planes as RGBA: each component upsampled to the image's size (libjpeg's fancy
+/// upsampling for 2:1 across, down or both, else each sample repeated), then YCbCr turned into
+/// RGB as libjpeg does.
+fn to_rgba(j: Jpeg): Image {
+    const w = j.width
+    const h = j.height
+    var img = Image { width: w, height: h, pixels: List<u8>.filled(0, w * h * 4) }
+    const n = j.comps.len
+    var rows: List<List<u8>> = []
+    for _ in 0..n {
+        rows.push(List<u8>.filled(0, w + 16))
+    }
+    const rgb = n == 3 && !j.jfif && (j.transform == 0 || (j.transform < 0 && j.comps[0].id == 82 && j.comps[1].id == 71 && j.comps[2].id == 66))
+    for y in 0..h {
+        for ci in 0..n {
+            upsample_row(j, j.comps[ci], y, mut rows[ci])
+        }
+        const at = y * w * 4
+        if n == 1 {
+            gray_row(rows[0], mut img.pixels, at, w)
+        } else if rgb {
+            rgb_row(rows[0], rows[1], rows[2], mut img.pixels, at, w)
+        } else {
+            ycc_row(rows[0], rows[1], rows[2], mut img.pixels, at, w)
+        }
+    }
+    return img
+}
+
+/// Row `y` of the image's samples of component `c`, `j.width` of them, into `out`.
+fn upsample_row(j: Jpeg, c: Component, y: i64, mut out: List<u8>) {
+    const w = j.width
+    const stride = c.bw * 8
+    const p = c.plane
+    if out.len < w + 2 {
+        return
+    }
+    if p.len == 0 {
+        // A component no scan gave data for is mid-grey, as in libjpeg.
+        for x in 0..w {
+            out[x] = 128
+        }
+        return
+    }
+    const fx = j.hmax / c.h
+    const fy = j.vmax / c.v
+    const whole = j.hmax % c.h == 0 && j.vmax % c.v == 0
+    if whole && fx == 1 && fy == 1 {
+        const at = y * stride
+        unsafe {
+            for x in 0..w {
+                out.get_unchecked(x) = p.get_unchecked(at + x)
+            }
+        }
+        return
+    }
+    // libjpeg leaves fancy upsampling across to components more than 2 samples wide.
+    if whole && fx <= 2 && fy <= 2 && (fx == 1 || c.w > 2) {
+        const cy = y / fy
+        // The row nearer to this one, above or below; at the edges, the row itself.
+        var other = cy
+        if fy == 2 {
+            other = if y % 2 == 0 { cy - 1 } else { cy + 1 }
+            if other < 0 {
+                other = 0
+            }
+            if other >= c.ht {
+                other = c.ht - 1
+            }
+        }
+        const a = cy * stride
+        const b = other * stride
+        if fx == 1 {
+            // libjpeg-turbo's h1v2: three quarters of the row and a quarter of the other.
+            const bias = if y % 2 == 0 { 1 } else { 2 }
+            unsafe {
+                for x in 0..w {
+                    out.get_unchecked(x) = ((p.get_unchecked(a + x) as i64 * 3 + p.get_unchecked(b + x) as i64 + bias) >> 2) as u8
+                }
+            }
+            return
+        }
+        if fy == 1 {
+            // h2v1: each sample between the two nearest across.
+            const last = c.w - 1
+            unsafe {
+                out.get_unchecked(0) = p.get_unchecked(a)
+                out.get_unchecked(1) = ((p.get_unchecked(a) as i64 * 3 + p.get_unchecked(a + 1) as i64 + 2) >> 2) as u8
+                for i in 1..last {
+                    const v = p.get_unchecked(a + i) as i64 * 3
+                    out.get_unchecked(2 * i) = ((v + p.get_unchecked(a + i - 1) as i64 + 1) >> 2) as u8
+                    out.get_unchecked(2 * i + 1) = ((v + p.get_unchecked(a + i + 1) as i64 + 2) >> 2) as u8
+                }
+                out.get_unchecked(2 * last) = ((p.get_unchecked(a + last) as i64 * 3 + p.get_unchecked(a + last - 1) as i64 + 1) >> 2) as u8
+                out.get_unchecked(2 * last + 1) = p.get_unchecked(a + last)
+            }
+            return
+        }
+        // h2v2: the rows mixed 3 to 1, then across as for h2v1, in sixteenths.
+        const last = c.w - 1
+        unsafe {
+            var before = p.get_unchecked(a) as i64 * 3 + p.get_unchecked(b) as i64
+            var this = before
+            var after = p.get_unchecked(a + 1) as i64 * 3 + p.get_unchecked(b + 1) as i64
+            out.get_unchecked(0) = ((this * 4 + 8) >> 4) as u8
+            out.get_unchecked(1) = ((this * 3 + after + 7) >> 4) as u8
+            for i in 1..last {
+                before = this
+                this = after
+                after = p.get_unchecked(a + i + 1) as i64 * 3 + p.get_unchecked(b + i + 1) as i64
+                out.get_unchecked(2 * i) = ((this * 3 + before + 8) >> 4) as u8
+                out.get_unchecked(2 * i + 1) = ((this * 3 + after + 7) >> 4) as u8
+            }
+            before = this
+            this = after
+            out.get_unchecked(2 * last) = ((this * 3 + before + 8) >> 4) as u8
+            out.get_unchecked(2 * last + 1) = ((this * 4 + 7) >> 4) as u8
+        }
+        return
+    }
+    // Any other factors: the nearest sample, repeated.
+    var cy = y * c.v / j.vmax
+    if cy >= c.bh * 8 {
+        cy = c.bh * 8 - 1
+    }
+    const a = cy * stride
+    for x in 0..w {
+        out[x] = p[a + x * c.h / j.hmax]
+    }
+}
+
+fn gray_row(g: [u8], mut px: List<u8>, at: i64, w: i64) {
+    if g.len < w || at + w * 4 > px.len {
+        return
+    }
+    unsafe {
+        for x in 0..w {
+            const v = g.get_unchecked(x)
+            const o = at + x * 4
+            px.get_unchecked(o) = v
+            px.get_unchecked(o + 1) = v
+            px.get_unchecked(o + 2) = v
+            px.get_unchecked(o + 3) = 255
+        }
+    }
+}
+
+fn rgb_row(r: [u8], g: [u8], b: [u8], mut px: List<u8>, at: i64, w: i64) {
+    if r.len < w || g.len < w || b.len < w || at + w * 4 > px.len {
+        return
+    }
+    unsafe {
+        for x in 0..w {
+            const o = at + x * 4
+            px.get_unchecked(o) = r.get_unchecked(x)
+            px.get_unchecked(o + 1) = g.get_unchecked(x)
+            px.get_unchecked(o + 2) = b.get_unchecked(x)
+            px.get_unchecked(o + 3) = 255
+        }
+    }
+}
+
+/// YCbCr to RGB as libjpeg's `jdcolor.c` works it out: 16-bit fixed-point factors, rounded.
+fn ycc_row(ys: [u8], cbs: [u8], crs: [u8], mut px: List<u8>, at: i64, w: i64) {
+    if ys.len < w || cbs.len < w || crs.len < w || at + w * 4 > px.len {
+        return
+    }
+    unsafe {
+        for x in 0..w {
+            const y = ys.get_unchecked(x) as i64
+            const cb = cbs.get_unchecked(x) as i64 - 128
+            const cr = crs.get_unchecked(x) as i64 - 128
+            const o = at + x * 4
+            px.get_unchecked(o) = clamp_byte(y + ((91881 * cr + 32768) >> 16))
+            px.get_unchecked(o + 1) = clamp_byte(y + ((-22554 * cb - 46802 * cr + 32768) >> 16))
+            px.get_unchecked(o + 2) = clamp_byte(y + ((116130 * cb + 32768) >> 16))
+            px.get_unchecked(o + 3) = 255
+        }
+    }
+}
+
+fn clamp_byte(v: i64): u8 {
+    return if v < 0 { 0 } else if v > 255 { 255 } else { v as u8 }
+}
+
+/// The image turned and mirrored as EXIF orientation `o` (2 to 8) asks, to stand upright.
+fn orient(img: Image, o: i64): Image {
+    const w = img.width
+    const h = img.height
+    const turned = o >= 5
+    const ow = if turned { h } else { w }
+    const oh = if turned { w } else { h }
+    var out = Image { width: ow, height: oh, pixels: List<u8>.filled(0, w * h * 4) }
+    for y in 0..oh {
+        for x in 0..ow {
+            // Where in the stored image this pixel of the upright one comes from.
+            var sx = x
+            var sy = y
+            match o {
+                2 => sx = w - 1 - x
+                3 => {
+                    sx = w - 1 - x
+                    sy = h - 1 - y
+                }
+                4 => sy = h - 1 - y
+                5 => {
+                    sx = y
+                    sy = x
+                }
+                6 => {
+                    sx = y
+                    sy = h - 1 - x
+                }
+                7 => {
+                    sx = w - 1 - y
+                    sy = h - 1 - x
+                }
+                8 => {
+                    sx = w - 1 - y
+                    sy = x
+                }
+                _ => {}
+            }
+            const from = (sy * w + sx) * 4
+            const to = (y * ow + x) * 4
+            for i in 0..4 {
+                out.pixels[to + i] = img.pixels[from + i]
+            }
+        }
+    }
+    return out
+}
