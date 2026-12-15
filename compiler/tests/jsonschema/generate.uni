@@ -1,0 +1,13 @@
+// Writes the Uni file that `jsonschema.generate` makes from shapes.json; the test
+// compiler/tests/jsonschema.rs keeps project/shapes.uni the same as what this prints.
+@experimental import jsonschema
+import fs
+import json
+
+@blocking
+fn main(): Result<void> {
+    const schema = json.parse(fs.read_text("compiler/tests/jsonschema/shapes.json")?)?
+    const source = jsonschema.generate(schema, jsonschema.Options { header: "Made from compiler/tests/jsonschema/shapes.json by generate.uni." })?
+    // print ends the line the file ends with.
+    print(source[0..source.len - 1])
+}

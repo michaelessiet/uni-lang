@@ -1,0 +1,48 @@
+// uni: test
+// std jsonschema (§13/jsonschema): what `generate` writes for the parts of a schema, and what it
+// refuses. The generated code itself is compiled and run by compiler/tests/jsonschema.rs.
+@experimental import jsonschema
+import json
+
+fn lines_with(source: str, word: str): List<String> {
+    var out = List<String>.new()
+    for line in source.lines() {
+        if line.contains(word) {
+            out.push(line.trim().copy())
+        }
+    }
+    return out
+}
+
+test "definitions are named, and one that holds itself holds a box" {
+    const schema = json.parse("""
+        \{"definitions": \{
+          "Field": \{"type": "string"\},
+          "a-b": \{"type": "integer"\},
+          "AB": \{"type": "boolean"\},
+          "node": \{"type": "object", "required": ["type"], "properties": \{
+            "type": \{"type": "string"\},
+            "next": \{"$ref": "#/definitions/node"\},
+            "kids": \{"type": "array", "items": \{"$ref": "#/definitions/node"\}\}
+          \}\}
+        \}\}
+        """)?
+    const source = jsonschema.generate(schema, jsonschema.Options { header: "From a test.\n\nSecond paragraph." })?
+    for line in source.lines().to_list()[0..4] {
+        print(line)
+    }
+    for word in ["pub type ", "pub struct", "pub next", "pub kids", "pub fn decode_"] {
+        for line in lines_with(source, word) {
+            print(line)
+        }
+    }
+}
+
+test "what it refuses" {
+    for text in ["\{\}", "\{\"$defs\": [1]\}", "\{\"$defs\": \{\"A\": \{\"$ref\": \"other.json#/B\"\}\}\}", "\{\"$defs\": \{\"A\": \{\"$ref\": \"#/$defs/B\"\}\}\}"] {
+        match jsonschema.generate(json.parse(text)?) {
+            Ok(_) => print("generated")
+            Err(e) => print(e.message)
+        }
+    }
+}

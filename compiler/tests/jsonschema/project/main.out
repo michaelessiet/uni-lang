@@ -1,0 +1,37 @@
+compiler/tests/jsonschema/project/main.uni
+thread: 2 turns, 4 events in the first
+same JSON again: true
+ok      a message decodes into the types and encodes back to the same JSON
+absent: Absent, written back as nothing
+null: Null, written back as null
+set: Set("2026-12-15"), written back as "2026-12-15"
+ok      a field that may be left out or be null keeps which it was
+{"_tag":"Thread","id":"t9","status":"idle","title":"new","parent":null,"archivedAt":"2026-12-01","turns":[]}
+{"type":"message","text":"hi"}
+"paused"
+ok      values are made in Uni and encoded
+status: Unknown("archived"), written back as "archived"
+event: Unknown({"type":"tool-call","name":"grep"}), written back as {"type":"tool-call","name":"grep"}
+outcome: Unknown({"progress":0.5})
+mode: Running, Paused, Unknown("custom")
+ok      what this build does not know is kept whole
+Failure, caused by disk; same JSON again: true
+Done: ok; same JSON again: true
+text: plain text; same JSON again: true
+trees: a, then c; same JSON again: true
+12.5: V0(12.5) -> 12.5
+"NaN": NaN -> "NaN"
+"-Infinity": MinusInfinity -> "-Infinity"
+true: Unknown(true) -> true
+None
+ok      union members are tried in order
+$.turns[0].index: expected a whole number, found a string
+$.turns[0]: the field "index" is missing
+$._tag: expected "Thread", found "Thread2"
+$.status: expected a string, found a number
+$.counts.a: expected a whole number, found a string
+$.turns[0].events[0]: the field "text" is missing
+$.limits: expected an object, found an array
+$.next.name: expected a string, found a number
+ok      what is wrong fails and says where
+6 passed, 0 failed (in 1 file)

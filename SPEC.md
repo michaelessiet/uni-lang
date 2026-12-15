@@ -2036,7 +2036,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
-`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore`, `diff` and `fuzzy` are ordinary Uni source, built into the compiler and
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore`, `diff`, `fuzzy` and `jsonschema` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -2169,6 +2169,10 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 |---|---|
 | `fuzzy.matcher(needle, Options): Matcher`, `m.score(haystack): Match?` | Smith-Waterman with affine gaps, frizbee's scores; `Options { max_typos, scoring }`, `Match { score, end, exact }` |
 | `fuzzy.find(query, files, dirs, limit): Found` | Paths ranked as the fff file finder ranks them; `Item { path, modified_ms, changed }`, `Found { hits, total }`, `Hit { index, is_dir, score }` |
+
+| `jsonschema` | <!--§13/jsonschema--> |
+|---|---|
+| `jsonschema.generate(schema, Options): Result<String>` | A Uni file of the types of a JSON Schema's `$defs`, each with `decode_name(v, at)` and `encode_name(x)`: objects as structs, enums of strings and tagged or untagged `anyOf` as enums with an `Unknown` variant, `Field<T>` for a property that may be left out or be null; `Options { header }` |
 
 | `csv`, `toml`, `uuid`, `hash`, `sync` | <!--§13/csv-toml-uuid-hash-sync--> |
 |---|---|
@@ -2739,7 +2743,7 @@ numbers and fixed strings, a named one written `name: value` as in a call. <!--�
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
-`signal`, `sync`, `watch`, `ignore`, `diff`, `fuzzy`) at its import, an item marked
+`signal`, `sync`, `watch`, `ignore`, `diff`, `fuzzy`, `jsonschema`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that
