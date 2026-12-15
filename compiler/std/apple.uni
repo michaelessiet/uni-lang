@@ -133,6 +133,7 @@ pub extern objc class NSURL: NSObject {
     fn URLWithString(text: NSString): NSURL?
     fn isFileURL(self): bool
     fn path(self): NSString?
+    fn absoluteString(self): NSString?
 }
 
 @framework("Foundation")
@@ -494,6 +495,9 @@ pub extern objc class NSView: NSResponder {
     fn updateTrackingAreas(self)
     fn layoutSubtreeIfNeeded(self)
     fn registerForDraggedTypes(self, types: NSArray)
+    /// Starts dragging `items` (`NSDraggingItem`s) from the view, as the mouse event `event`
+    /// began; `source` is told how it may end and how it ended (`NSDraggingSource`).
+    fn beginDraggingSessionWithItems_event_source(self, items: NSArray, event: NSEvent, source: NSObject): NSDraggingSession
     /// A display link that follows the screen the view is on (macOS 14 and later).
     fn displayLinkWithTarget_selector(self, target: NSObject, selector: *void): CADisplayLink
 }
@@ -544,6 +548,8 @@ pub extern objc class NSWorkspace: NSObject {
     fn accessibilityDisplayShouldReduceTransparency(self): bool
     fn accessibilityDisplayShouldIncreaseContrast(self): bool
     fn iconForFile(self, path: NSString): NSImage
+    /// The icon of files of a type: an extension or a uniform type identifier.
+    fn iconForFileType(self, kind: NSString): NSImage
 }
 
 /// A program running in the user's session, as the Dock and the application switcher know it.
@@ -563,6 +569,9 @@ pub extern objc class NSRunningApplication: NSObject {
 
 @framework("AppKit")
 pub extern objc class NSImage: NSObject {
+    fn alloc(): NSImage
+    fn initWithData(own self, data: NSData): NSImage?
+    fn TIFFRepresentation(self): NSData?
     fn size(self): CGSize
     @selector("drawInRect:fromRect:operation:fraction:")
     fn draw_in(self, rect: CGRect, from: CGRect, operation: u64, fraction: f64)
@@ -734,11 +743,46 @@ pub extern objc class NSDraggingInfo: NSObject {
     fn draggingPasteboard(self): NSPasteboard
 }
 
+/// What one thing dragged puts on the dragging pasteboard, in its forms.
+@framework("AppKit")
+pub extern objc class NSPasteboardItem: NSObject {
+    fn new(): NSPasteboardItem
+    fn setString_forType(self, text: NSString, kind: NSString): bool
+    fn setData_forType(self, data: NSData, kind: NSString): bool
+}
+
+/// One thing dragged: what it writes on the pasteboard (an `NSPasteboardItem`, an `NSURL`), and
+/// the image that shows it under the pointer, at a frame in the dragging view.
+@framework("AppKit")
+pub extern objc class NSDraggingItem: NSObject {
+    fn alloc(): NSDraggingItem
+    fn initWithPasteboardWriter(own self, writer: NSObject): NSDraggingItem
+    fn setDraggingFrame_contents(self, frame: CGRect, contents: NSObject?)
+}
+
+/// A drag that a view started (`beginDraggingSessionWithItems_event_source`).
+@framework("AppKit")
+pub extern objc class NSDraggingSession: NSObject {
+    fn setAnimatesToStartingPositionsOnCancelOrFail(self, flag: bool)
+}
+
+/// A uniform type (macOS 11 and later): what kind of file or data something is, by its
+/// identifier (`public.png`), which conforms to more general ones (`public.image`).
+@framework("UniformTypeIdentifiers")
+pub extern objc class UTType: NSObject {
+    fn typeWithIdentifier(identifier: NSString): UTType?
+    fn typeWithFilenameExtension(ext: NSString): UTType?
+    fn identifier(self): NSString
+}
+
 /// The dialog that asks where to save a file, shown as a sheet on a window.
 @framework("AppKit")
 pub extern objc class NSSavePanel: NSWindow {
     fn savePanel(): NSSavePanel
     fn setAllowedFileTypes(self, types: NSArray?)
+    /// The uniform types (`UTType`s) of the files it allows (macOS 11 and later).
+    fn setAllowedContentTypes(self, types: NSArray)
+    fn allowedContentTypes(self): NSArray
     fn setDirectoryURL(self, url: NSURL?)
     fn setMessage(self, message: NSString?)
     fn setPrompt(self, prompt: NSString?)

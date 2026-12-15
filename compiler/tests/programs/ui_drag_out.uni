@@ -1,0 +1,163 @@
+// uni: test
+// ui: dragging out of a window, drops of links and pictures, and the uniform types of file
+// dialogs. `.drag_source` offers files, text, a link or a picture: pressing the element and
+// moving the pointer a few points starts a drag (a shorter move is a click), which another
+// program, or an element with `.on_drop`, takes; `.on_drag_end` is told whether one did. A
+// drop carries every form it came in (`Dropped`: paths, text, url, png). A file dialog's
+// `types` are uniform type identifiers or extensions, which are turned into types.
+@experimental import ui
+@experimental import ui.testing
+@experimental import image
+
+struct Shelf implements ui.Component {
+    @state clicks: i64 = 0
+    @state ended: List<String> = []
+    @state dropped: String = "nothing"
+    @state note: String = ""
+    @state opening: bool = false
+
+    fn view(self): ui.View<Shelf> {
+        const dot = ui.picture(image.new(3, 2))
+        return Window("Shelf", width: 400, height: 300) {
+            Column(padding: 12, gap: 8) {
+                Row(gap: 8, height: 40) {
+                    Text("report.pdf", padding: 8)
+                        .drag_source(files: ["/docs/report.pdf", "/docs/notes.txt"])
+                        .on_drag_end((mut me, taken) => me.ended.push("files {taken}"))
+                    Button("Link", on_click: (mut me) => me.clicks += 1)
+                        .drag_source(text: "Uni", url: "https://example.com/uni")
+                        .on_drag_end((mut me, taken) => me.ended.push("link {taken}"))
+                    Image(dot, "Dot", width: 30)
+                        .drag_source(picture: dot)
+                }.drags_window()
+                Row(gap: 8, height: 40) {
+                    TextField(self.note, label: "Note", on_change: (mut me, s) => me.note = s, width: 160)
+                }.drag_source(text: "the row")
+                Column(padding: 8, height: 80) {
+                    Text("Drop here")
+                }.on_drop((mut me, d) => me.dropped = describe(d))
+                Button("Open", on_click: (mut me) => me.opening = true)
+                if self.opening {
+                    OpenFileDialog(key: "open", then: (mut me, paths) => me.opening = false, types: ["png", ".JPG", "public.image", "com.adobe.pdf", "uni"])
+                }
+            }
+        }
+    }
+}
+
+fn describe(d: ui.Dropped): String {
+    var out = "{d.forms()}:"
+    if d.paths.len > 0 {
+        out = "{out} files {d.paths}"
+    }
+    if d.text.len > 0 {
+        out = "{out} text \"{d.text}\""
+    }
+    if const u = d.url {
+        out = "{out} url \"{u}\""
+    }
+    if const p = d.picture() {
+        out = "{out} picture {p.width}x{p.height}"
+    }
+    return out
+}
+
+fn middle(app: ui.Tester<Shelf>, label: str = "", text: str = ""): (f64, f64) {
+    const f = app.frame_of(label: label, text: text)
+    return (f.x + f.width / 2, f.y + f.height / 2)
+}
+
+test "a short move is a click; a longer one starts a drag" {
+    var app = ui.testing.start(Shelf {})
+    const (x, y) = middle(app, label: "Link")
+    app.press_at(x, y)
+    app.move_pointer(x + 2, y + 1)
+    print("after 2 points: {app.drag_offer() ?? "no drag"}")
+    app.release_at(x + 2, y + 1)
+    print("clicks: {app.root.clicks}, ended: {app.root.ended}")
+
+    app.press_at(x, y)
+    app.move_pointer(x + 6, y)
+    print("after 6 points: {app.drag_offer() ?? "no drag"}")
+    app.move_pointer(-30, 10)
+    print("outside: target {app.drop_target() ?? "none"}")
+    app.release_at(-30, 10)
+    print("clicks: {app.root.clicks}, ended: {app.root.ended}, after: {app.drag_offer() ?? "no drag"}")
+}
+
+test "dragging out to another program" {
+    var app = ui.testing.start(Shelf {})
+    const files = app.drag_out(text: "report.pdf")!
+    print("files: {describe(files)}")
+    const link = app.drag_out(label: "Link", taken: false)!
+    print("link: {describe(link)}")
+    const picture = app.drag_out(label: "Dot")!
+    print("picture: {describe(picture)}")
+    print("ended: {app.root.ended}")
+    print("from what has no drag_source: {app.drag_out(text: "Drop here") == None}")
+}
+
+test "dragging onto an element of the window that takes drops" {
+    var app = ui.testing.start(Shelf {})
+    const (x, y) = middle(app, label: "Link")
+    const (tx, ty) = middle(app, text: "Drop here")
+    app.press_at(x, y)
+    app.move_pointer(x + 10, y + 10)
+    app.move_pointer(tx, ty)
+    print("over: {app.drop_target() ?? "none"}, offer: {app.drag_offer() ?? "no drag"}")
+    app.release_at(tx, ty)
+    print("dropped: {app.root.dropped}")
+    print("ended: {app.root.ended}")
+
+    // Onto what takes no drop, in the window: nothing takes it.
+    const (bx, by) = middle(app, label: "Open")
+    app.drag(x, y, bx, by)
+    print("ended: {app.root.ended}, clicks: {app.root.clicks}")
+
+    const (px, py) = middle(app, label: "Dot")
+    app.drag(px, py, tx, ty)
+    print("dropped: {app.root.dropped}")
+}
+
+test "a text field inside a drag source selects instead" {
+    var app = ui.testing.start(Shelf {})
+    app.type_text(label: "Note", text: "hello")
+    const f = app.frame_of(label: "Note")
+    app.press_at(f.x + 4, f.y + f.height / 2)
+    app.move_pointer(f.x + f.width - 4, f.y + f.height / 2)
+    print("in the field: {app.drag_offer() ?? "no drag"}, selection: {app.selection()}")
+    app.release_at(f.x + f.width - 4, f.y + f.height / 2)
+    const row = app.frame_of(label: "Note")
+    app.press_at(row.x + row.width + 20, row.y + 4)
+    app.move_pointer(row.x + row.width + 40, row.y + 4)
+    print("beside it: {app.drag_offer() ?? "no drag"}")
+    app.release_at(row.x + row.width + 40, row.y + 4)
+}
+
+test "a drag source in a strip that moves the window does not move it" {
+    var app = ui.testing.start(Shelf {})
+    const (x, y) = middle(app, text: "report.pdf")
+    const strip = app.frame_of(text: "report.pdf")
+    print("on the source: {app.drags_window(x, y)}, beside it: {app.drags_window(380, strip.y + 4)}")
+}
+
+test "drops of links and pictures" {
+    var app = ui.testing.start(Shelf {})
+    const link = ui.Dropped { text: "Uni", url: "https://example.com" }
+    print("took a link: {app.drop_on(link, text: "Drop here")}, {app.root.dropped}")
+    const png = image.encode_png(image.new(4, 5))
+    print("took a picture: {app.drop_on(ui.Dropped { png: png }, text: "Drop here")}, {app.root.dropped}")
+    const broken: List<u8> = [1, 2, 3]
+    print("took bytes that are no picture: {app.drop_on(ui.Dropped { png: broken }, text: "Drop here")}, {app.root.dropped}")
+    print("empty: {ui.Dropped {}.is_empty()}, forms: \"{ui.Dropped {}.forms()}\"")
+}
+
+test "a file dialog's types are uniform types" {
+    var app = ui.testing.start(Shelf {})
+    app.click(label: "Open")
+    print("showing: {app.file_dialog() ?? "none"}")
+    print("types: {app.file_dialog_types()}")
+    app.cancel_file_dialog()
+    print("after: {app.file_dialog_types()}")
+    print("{ui.uniform_type("JPEG")}, {ui.uniform_type("tar.gz")}, {ui.uniform_type("rs")}, {ui.uniform_type(".md")}")
+}
