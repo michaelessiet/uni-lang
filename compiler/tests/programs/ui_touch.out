@@ -1,0 +1,35 @@
+taps 2, hovered false
+down: hovered true
+moved off: taps 2
+double tap selects: 0..5 "hello"
+ok      a tap is a click, and leaves nothing hovered
+followed the finger: true, still moving true
+carries on: true
+caught: stopped true, moving false
+the catching finger taps nothing: taps 0
+slow: stays true
+ok      a finger scrolls, flings, and a finger down stops the fling
+pans: ["Began 10.0 5.0", "Changed 20.0 10.0", "Changed 30.0 15.0", "Changed 40.0 20.0", "Changed 50.0 25.0", "Changed 60.0 30.0", "Ended 60.0 30.0"]
+card at 60.0, scroll view still true
+pointer: ["Changed -30.0 0.0", "Ended -30.0 0.0"]
+cancelled: Cancelled 30.0 0.0
+ok      a pannable element inside a scroll view pans
+long presses 1, and no tap after it: 0
+tapped: 1
+menu open: true
+chose Copy
+long press in text selects a word: 4..7 "two"
+ok      a long press, a context menu, a word
+pinch: ["Began 1.0 0.0", "Changed 1.13 0.0", "Changed 1.25 0.0", "Changed 1.38 0.0", "Changed 1.5 0.0", "Changed 1.63 0.0", "Changed 1.75 0.0", "Changed 1.88 0.0", "Changed 2.0 0.0", "Ended 2.0 0.0"]
+turn: Ended 1.0 0.5
+trackpad: Ended 1.5 0.0
+slider: 0.76
+ok      two fingers pinch, a trackpad pinches, a slider follows a finger
+top row at 8.0, photo ends at 600.0
+safe area: top row at 55.0, photo ends at 566.0
+keyboard: photo ends at 300.0
+keyboard gone: photo ends at 566.0
+ok      the safe area and the keyboard
+background from 0.0 to 600.0, caption at 10.0, 47.0
+ok      a window that reaches its edges, and a view that pads itself
+7 passed, 0 failed
