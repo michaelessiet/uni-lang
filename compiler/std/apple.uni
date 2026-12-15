@@ -733,6 +733,20 @@ pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
 /// The modes marked common, the default one and UIKit's while a finger drags among them
 /// (`NSRunLoopCommonModes`).
 pub const NS_RUN_LOOP_COMMON_MODES = "kCFRunLoopCommonModes"
+
+/// The run loop's common modes (`NSRunLoopCommonModes`), the constant itself: Core Foundation
+/// knows it by its address, so a string of the same name is a mode of its own that nothing
+/// runs. The default mode where it cannot be found.
+pub fn common_modes(): NSString {
+    unsafe {
+        const at = __objc<**void>(c"rt:dlsym", (-2 as i64) as *void, c"kCFRunLoopCommonModes")
+        if at == null || at[0] == null {
+            return ns_string(NS_DEFAULT_RUN_LOOP_MODE)
+        }
+        return NSString.from_raw(at[0])
+    }
+}
+
 pub const NS_EVENT_TRACKING_RUN_LOOP_MODE = "NSEventTrackingRunLoopMode"
 
 /// The class and id of the Apple Event that asks the application to quit (`'aevt'`, `'quit'`),
