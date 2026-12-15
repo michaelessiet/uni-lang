@@ -1,0 +1,68 @@
+// uni: test
+// Rebuilding less (docs/std/ui.md, "Components"): a component whose props are equal to the last
+// build's, and inside which no handler ran, keeps its view when its parent is built again.
+// Events do not count, and are still the parent's latest; a prop that is a `shared` handle or
+// a function, children given in a block, and `@memo(false)` always build again. §11.1/memo
+@experimental import ui
+@experimental import ui.testing
+
+struct Badge implements ui.Component {
+    label: String
+    count: i64
+    on_tap: ui.Event<String>
+    @state taps: i64 = 0
+
+    fn view(self): ui.View<Badge> {
+        return Button("{self.label} {self.count} ({self.taps})", on_click: (mut me) => {
+            me.taps += 1
+            me.on_tap(me.label.copy())
+        })
+    }
+}
+
+@memo(false)
+struct Always implements ui.Component {
+    label: String
+
+    fn view(self): ui.View<Always> {
+        return Text(self.label)
+    }
+}
+
+struct Page implements ui.Component {
+    @state ticks: i64 = 0
+    @state count: i64 = 0
+    @state last: String = ""
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 300) {
+            Column(gap: 4) {
+                Text("ticks {self.ticks}, last {self.last}")
+                Button("Tick", on_click: (mut me) => me.ticks += 1)
+                Button("Count", on_click: (mut me) => me.count += 1)
+                Badge(label: "a", count: self.count, on_tap: (mut me, own l) => me.last = "{l} at {me.ticks}")
+                Badge(label: "b", count: 0, on_tap: (mut me, own l) => me.last = "{l} at {me.ticks}")
+                Always(label: "always")
+            }
+        }
+    }
+}
+
+fn builds(app: ui.Tester<Page>): String {
+    return "Page {app.builds("Page")}, Badge {app.builds("Badge")}, Always {app.builds("Always")}"
+}
+
+test "a component with the same props keeps its view" {
+    var app = ui.testing.start(Page {})
+    print("first: {builds(app)}")
+    app.click(text: "Tick")
+    print("tick: {builds(app)}")
+    app.click(text: "Count")
+    print("count: {builds(app)}, shown {app.exists(text: "a 1 (0)")}")
+    // A handler inside a kept badge builds it, and its event reaches the page's latest handler.
+    app.click(text: "b 0 (0)")
+    print("tap b: {builds(app)}, {app.exists(text: "b 0 (1)")}, {app.exists(text: "ticks 1, last b at 1")}")
+    app.click(text: "Tick")
+    app.click(text: "b 0 (1)")
+    print("tap b again: {app.exists(text: "ticks 2, last b at 2")}")
+}

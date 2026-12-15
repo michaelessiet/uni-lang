@@ -72,6 +72,15 @@ decision [0017](../decisions/0017-component-types.md) the reasons. In short:
 Every component call also takes `key:`. A component's own event given where one of its handlers
 is expected forwards it: `Checkbox(self.done, label: self.title, on_toggle: self.on_toggle)`.
 
+A component keeps the view it built when its parent is built again with the same props and no
+handler ran in it: its `view` is not called, so a list of a thousand rows built as components
+builds only the ones whose props changed. Props are compared with `==`; events do not count,
+and the kept component is given the parent's newest ones. A prop that cannot be compared (a
+function), that holds a `shared` handle (whose object may have changed while the handle stayed
+the same) or `children` makes it build every time, as does `@memo(false)` before the struct,
+for a view that reads something other than its props and state. `ui.testing`'s
+`builds(name)` counts the builds.
+
 ## Elements
 
 The constructors of `ui.View<S>`, written without `ui.` where a view is expected. Every element
@@ -1265,9 +1274,7 @@ scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and
 dragged; tooltips are text. An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
 as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
-or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
-is built again whenever it ran a handler or its parent was built, even when its props did not
-change. The editor does not
+or images other than tiles of the colour atlas, and paths come only as triangles. The editor does not
 fold or highlight syntax. The terminal cannot select or copy its text, does not report the
 mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
 show an input method's composition; its replies (`take_reply`) are the owner's to send, and

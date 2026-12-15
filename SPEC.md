@@ -1455,6 +1455,13 @@ SearchBox(placeholder: "Find a book", on_search: Library.show_results)
 - `@state` before a field makes it the component's own state; its other
   fields are its **props**. `@state` on a field of a struct that is not a
   component type is E0006. <!--§11.1/state-->
+- When its parent's view is built again and gives a component props equal to
+  the ones it has (each compared with `==`, events left out), and no handler
+  of the component or of one inside it ran, the component keeps the view it
+  built last: its `view` is not called. A prop that cannot be compared, or
+  that holds a `shared` handle or children, is never equal. `@memo(false)`
+  before a component type makes it build whenever its parent does; `@memo`
+  takes only `false` (E0006). <!--§11.1/memo-->
 - Where a `ui.View<P>` is expected, a component type may be called like a
   function, which places the component in the view. The call is to a
   constructor derived from the struct's fields: one parameter for each, of the
@@ -2718,6 +2725,7 @@ objc class Clicker: NSView {
 | `@experimental` | On the same: the item is not covered by the stability guarantee (docs/stability.md), and each use in another file warns (W0003) unless accepted |
 | `@experimental` before `import` | This file accepts the experimental items of that module |
 | `@state` | On a field of a component type: the component's own state, kept between builds (section 11.1) |
+| `@memo(false)` | On a component type: its view is built whenever its parent's is, even with the same props (section 11.1) |
 
 A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
 other attribute, or one with the wrong arguments, is E0006. Arguments are

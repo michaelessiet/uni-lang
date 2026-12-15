@@ -1,6 +1,6 @@
 //! The methods the compiler writes for component types (docs/proposals/ui.md, F5 and F6).
 //!
-//! A struct that `implements ui.Component` gets three methods, written as Uni text and parsed
+//! A struct that `implements ui.Component` gets four methods, written as Uni text and parsed
 //! into its body before the program is checked, so they are checked, monomorphized and
 //! generated like any other method, in the component's own module:
 //!
@@ -9,6 +9,10 @@
 //! - `ui_props(mut self, own fresh: S)` moves the props (every field not marked `@state`) of a
 //!   new value, made by the parent's view, into the one the framework keeps, whose `@state`
 //!   fields stay;
+//! - `ui_same(self, other: S): bool` tells whether `other`'s props are this one's, each compared
+//!   with `==` where that says whether it changed (`__same_props`), so that the framework
+//!   keeps a component's view when its parent is built again with the same props; never for a
+//!   component marked `@memo(false)`;
 //! - `ui_listen(mut self, log: shared mut ui.EventLog)` points each `ui.Event<T>` field at a
 //!   log, for a component started on its own by `ui.testing`.
 //!
@@ -83,11 +87,13 @@ pub fn write_methods(src: &mut Source, mods: &mut [Module], diags: &mut Vec<Diag
             let kind = if mods[i].name.is_empty() { name.clone() } else { format!("{}.{}", mods[i].name, name) };
             let mut props = vec![];
             let mut events = vec![];
+            let mut evented: Vec<String> = vec![];
             for f in &s.fields {
                 if !f.attrs.iter().any(|a| a.name == "state") {
                     props.push(f.name.name.clone());
                 }
                 if let Some(arg) = event_arg(&f.ty, &prefix) {
+                    evented.push(f.name.name.clone());
                     let call = match arg {
                         None => format!("{}ui_log_void(log, \"{}\")", prefix, f.name.name),
                         Some(t) => {
@@ -100,7 +106,7 @@ pub fn write_methods(src: &mut Source, mods: &mut [Module], diags: &mut Vec<Diag
             }
             text.push_str(&format!("struct {} {{\n", name));
             text.push_str(&format!(
-                "    fn ui_instance(own self): {p}Mounted {{\n        return {p}ui_mount(self, \"{k}\", {n}.view, {n}.ui_props, {n}.ui_listen)\n    }}\n\n",
+                "    fn ui_instance(own self): {p}Mounted {{\n        return {p}ui_mount(self, \"{k}\", {n}.view, {n}.ui_props, {n}.ui_listen, {n}.ui_same)\n    }}\n\n",
                 p = prefix,
                 k = kind,
                 n = name
@@ -111,6 +117,21 @@ pub fn write_methods(src: &mut Source, mods: &mut [Module], diags: &mut Vec<Diag
             }
             for p in &props {
                 text.push_str(&format!("        self.{} = fresh.{}\n", p, p));
+            }
+            text.push_str("    }\n\n");
+            // Whether a new value's props are those this one has, so that its view need not be
+            // built again: never with `@memo(false)`.
+            let memo = !s.attrs.iter().any(|a| a.name == "memo" && a.arg.as_deref().map(str::trim) == Some("false"));
+            text.push_str(&format!("    fn ui_same(self, other: {}): bool {{\n", name));
+            if !memo {
+                text.push_str("        _ = other\n        return false\n");
+            } else if props.iter().all(|p| evented.contains(p)) {
+                text.push_str("        _ = other\n        return true\n");
+            } else {
+                // An event is a new function each build, which the framework gives the kept
+                // component whether or not the rest changed: it does not count.
+                let all: Vec<String> = props.iter().filter(|p| !evented.contains(p)).map(|p| format!("__same_props(self.{}, other.{})", p, p)).collect();
+                text.push_str(&format!("        return {}\n", all.join(" && ")));
             }
             text.push_str("    }\n\n");
             text.push_str(&format!("    fn ui_listen(mut self, log: shared mut {}EventLog) {{\n", prefix));
