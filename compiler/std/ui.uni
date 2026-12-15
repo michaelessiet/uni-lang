@@ -657,8 +657,9 @@ pub struct View<S> {
     /// An editor's buffer, and its handler for edits.
     buffer: shared mut editor.Buffer? = None
     edited: fn(mut S)? = None
-    /// A terminal element's terminal.
+    /// A terminal element's terminal, and its handler for a new size.
     terminal: shared mut term.Terminal? = None
+    resized: fn(mut S, own i64, own i64)? = None
     /// An image element's picture, and a canvas's painter.
     picture: Picture? = None
     canvas: fn(mut Painter)? = None
@@ -1018,10 +1019,13 @@ pub struct View<S> {
     /// terminal, feeds it what the program writes, and gives it here. The element sizes the
     /// terminal to fit it, draws its cells in a grid with their colours and attributes, and
     /// shows its cursor. What is typed, pasted and pressed in it is given to `on_input` as the
-    /// bytes the program reads, in the terminal's modes. The wheel, and Shift with Page Up and
+    /// bytes the program reads, in the terminal's modes, and so are the pointer's presses,
+    /// drags and wheel turns when the program asked for mouse reports (unless Shift is held);
+    /// otherwise dragging selects, and Cmd-C copies. The wheel, and Shift with Page Up and
     /// Page Down, scroll back through its scrollback. It asks for `rows` and `cols` of text of
-    /// `size`, unless its box says otherwise.
-    pub fn Terminal(terminal: shared mut term.Terminal, own on_input: fn(mut S, own String)? = None, label: str = "", size: f64 = 13, rows: i64 = 24, cols: i64 = 80, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// `size`, unless its box says otherwise; `on_resize` is given the rows and columns it fits
+    /// after each layout that changed them, for the program's PTY.
+    pub fn Terminal(terminal: shared mut term.Terminal, own on_input: fn(mut S, own String)? = None, own on_resize: fn(mut S, own i64, own i64)? = None, label: str = "", size: f64 = 13, rows: i64 = 24, cols: i64 = 80, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 6, padding_y ?? 4, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
@@ -1029,7 +1033,7 @@ pub struct View<S> {
         st.size = Some(size)
         st.rows = if rows < 1 { 1 } else { rows }
         st.cols = if cols < 1 { 1 } else { cols }
-        return View<S> { kind: Terminal, label: label.copy(), style: st, key: key, terminal: Some(terminal), change: on_input }
+        return View<S> { kind: Terminal, label: label.copy(), style: st, key: key, terminal: Some(terminal), change: on_input, resized: on_resize }
     }
 
     /// Where a component places the children its parent gave it, in its `children` field.
@@ -1419,6 +1423,7 @@ interface Instance {
     fn accept_effect(self, slot: i64, value: *void)
     fn apply_effect(self, slot: i64)
     fn set_value(self, slot: i64, value: f64)
+    fn set_size(self, slot: i64, rows: i64, cols: i64)
     fn start_effect(self, slot: i64): Running
     fn deliver(self, slot: i64, at: *void)
 }
@@ -1434,6 +1439,7 @@ struct Table<C> {
     effects: List<EffectSlot<C>> = []
     values: List<fn(mut C, own f64)> = []
     drops: List<fn(mut C, own Dropped)> = []
+    sizes: List<fn(mut C, own i64, own i64)> = []
 }
 
 /// The type-hidden handle of a component: `at` is where the component is, in the box the
@@ -1485,6 +1491,7 @@ struct Inst<C> implements Instance {
         self.table.links.clear()
         self.table.effects.clear()
         self.table.values.clear()
+        self.table.sizes.clear()
         var inner = Node {}
         unsafe {
             const view = (self.build)(self.at.*)
@@ -1555,6 +1562,12 @@ struct Inst<C> implements Instance {
     fn set_value(self, slot: i64, value: f64) {
         unsafe {
             self.table.values[slot](mut self.at.*, value)
+        }
+    }
+
+    fn set_size(self, slot: i64, rows: i64, cols: i64) {
+        unsafe {
+            self.table.sizes[slot](mut self.at.*, rows, cols)
         }
     }
 
@@ -1658,8 +1671,9 @@ struct Node {
     /// An editor's buffer, and its handler for edits.
     buffer: shared mut editor.Buffer? = None
     edited: i64 = -1
-    /// A terminal element's terminal.
+    /// A terminal element's terminal, and its `on_resize`.
     terminal: shared mut term.Terminal? = None
+    resized: i64 = -1
     /// An image element's picture, and what paints a canvas.
     picture: Picture? = None
     paint: shared fn(mut Painter)? = None
@@ -1731,6 +1745,10 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     }
     n.buffer = take(mut v.buffer)
     n.terminal = take(mut v.terminal)
+    if v.resized != None {
+        cx.table.sizes.push(take(mut v.resized)!)
+        n.resized = cx.table.sizes.len - 1
+    }
     n.picture = take(mut v.picture)
     lower_asset(mut rt, mut n)
     if v.canvas != None {
@@ -3248,12 +3266,17 @@ struct Runtime {
                 }
             }
         }
-        fit_terminals(mut self.texts, self.tree)
+        var resized: List<TerminalResized> = []
+        fit_terminals(mut self.texts, self.tree, mut resized)
         sync_anims(mut self)
         self.frames += 1
         self.reveal_caret()
         self.texts.setter.end_frame()
         self.glyphs.end_frame()
+        // Terminals told their new size, which builds their owners again.
+        for r in resized {
+            self.run_size(r.owner, r.slot, r.rows, r.cols)
+        }
     }
 
     // ---- Text fields: the editing state the framework keeps for each, by identity.
@@ -3538,6 +3561,10 @@ struct Runtime {
                     editor_drag(mut self, f, x, y)
                     return
                 }
+                if f.kind == Terminal {
+                    terminal_drag(mut self, f, x, y)
+                    return
+                }
                 var st = self.field_state(f)
                 const at = self.field_hit(f, x, y)
                 st.sel = text.Selection { anchor: st.sel.anchor, focus: at.offset, upstream: at.upstream }
@@ -3547,6 +3574,13 @@ struct Runtime {
         if self.sliding.len > 0 {
             if const s = find(self.tree, self.sliding) {
                 self.slide_to(s, x)
+            }
+        }
+        if self.dragging.len == 0 && self.hover.len > 0 {
+            if const h = find(self.tree, self.hover) {
+                if h.kind == Terminal {
+                    terminal_hover(mut self, h, x, y)
+                }
             }
         }
         hover_menus(mut self)
@@ -3578,6 +3612,19 @@ struct Runtime {
             }
         }
         if secondary {
+            // The secondary button goes to a terminal's program, when it asks for the mouse.
+            if const h = find(self.tree, self.hover) {
+                if h.kind == Terminal && !shift {
+                    if const tm = h.terminal {
+                        if terminal_reports(h, tm, terminal_state(self, h)) {
+                            self.set_focus(focusable_at(self.tree, h.path))
+                            self.pressed = ""
+                            terminal_press(mut self, h, x, y, shift, count, true, alt)
+                            return
+                        }
+                    }
+                }
+            }
             open_context_menu(mut self, x, y)
             self.pressed = ""
             return
@@ -3599,6 +3646,10 @@ struct Runtime {
         }
         if f.kind == Editor {
             editor_press(mut self, f, x, y, shift, alt, count)
+            return
+        }
+        if f.kind == Terminal {
+            terminal_press(mut self, f, x, y, shift, count, false, alt)
             return
         }
         // In a text field: a click places the caret, shift-click extends the selection, a
@@ -3631,6 +3682,11 @@ struct Runtime {
 
     fn pointer_up(mut self, x: f64, y: f64) {
         self.pointer_move(x, y)
+        if const d = find(self.tree, self.dragging) {
+            if d.kind == Terminal {
+                terminal_release(mut self, d, x, y)
+            }
+        }
         self.dragging = ""
         self.sliding = ""
         const pressed = swap_out(mut self.pressed, "")
@@ -3966,6 +4022,15 @@ struct Runtime {
         }
         const inst = self.instances[owner].copy()
         inst.edit(slot, text)
+        self.settle(owner)
+    }
+
+    fn run_size(mut self, owner: str, slot: i64, rows: i64, cols: i64) {
+        if slot < 0 || !self.instances.contains(owner) {
+            return
+        }
+        const inst = self.instances[owner].copy()
+        inst.set_size(slot, rows, cols)
         self.settle(owner)
     }
 
@@ -5459,10 +5524,10 @@ pub struct Tester<C> {
         self.click_at(f.x + f.width / 2, f.y + f.height / 2, count: 2)
     }
 
-    /// Presses the pointer at one point, moves it to another and releases it there: in a
-    /// text field, it selects from one to the other.
-    pub fn drag(mut self, from_x: f64, from_y: f64, to_x: f64, to_y: f64) {
-        self.rt.pointer_down(from_x, from_y)
+    /// Presses the pointer at one point (with `shift` held), moves it to another and releases
+    /// it there: in a text field, it selects from one to the other.
+    pub fn drag(mut self, from_x: f64, from_y: f64, to_x: f64, to_y: f64, shift: bool = false) {
+        self.rt.pointer_down(from_x, from_y, shift: shift)
         self.frame()
         self.rt.pointer_move(to_x, to_y)
         self.frame()
