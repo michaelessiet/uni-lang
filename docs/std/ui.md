@@ -737,7 +737,10 @@ platforms.
 - **Tooltips** (`.tooltip(text)`) appear after the pointer has rested on a view for 500 ms,
   centred below it (above where there is no room), and go when the pointer leaves, a key is
   pressed or a button pressed; for 300 ms after one goes, the next appears at once. They are
-  not shown while a popover or a dialog is open.
+  not shown while a popover or a dialog is open. `.tooltip(text, content: view)` shows a view
+  instead, on a popover's surface (a name with its shortcut, a preview), at most 280 wide;
+  the text is what assistive technology reads. Its content is built with the view, and laid
+  out and drawn only while it shows.
 
 ## Scrolling and lists
 
@@ -1211,7 +1214,7 @@ one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read fr
 and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
 by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
 scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
-dragged; tooltips are text. An optional function with a result is written through a type
+dragged. An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
 as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
 or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
