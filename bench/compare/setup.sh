@@ -12,7 +12,7 @@ FLUTTER_VERSION="${FLUTTER_VERSION:-3.50.3}"
 sudo=""; [ "$(id -u)" = 0 ] || sudo="sudo"
 
 pkgs=(
-  xvfb x11-utils imagemagick mesa-utils libgl1-mesa-dri
+  xvfb x11-utils libx11-dev imagemagick mesa-utils libgl1-mesa-dri
   build-essential clang cmake ninja-build pkg-config curl xz-utils unzip git file
   libgtk-4-dev                                   # gtk
   libgtk-3-dev liblzma-dev libstdc++-12-dev      # flutter

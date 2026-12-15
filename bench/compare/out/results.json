@@ -1,0 +1,201 @@
+{
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "kernel": "6.18.44-fc-v1782",
+    "display": "Xvfb :99 1280x1024x24, no window manager",
+    "gl": "llvmpipe (LLVM 20.1.2, 256 bits)",
+    "env": "LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 GTK_A11Y=none GDK_BACKEND=x11",
+    "loadavg_before_after": [
+      1.05,
+      0.66
+    ]
+  },
+  "memory": "rss_mb: median over runs of VmRSS summed over the process tree, 1 s after FIRST_FRAME (mode exit: the child's peak RSS); pss_mb: the same with Pss from smaps_rollup, which splits shared pages between processes",
+  "results": [
+    {
+      "name": "electron",
+      "version": "Electron 45.7.0 (Chromium 156.0.8078.129)",
+      "mode": "window",
+      "launch_ms": [
+        192.9,
+        203.6,
+        193.4,
+        192.5,
+        181.8,
+        191.4,
+        193.8,
+        187.5,
+        196.8,
+        176.6
+      ],
+      "launch_median_ms": 192.7,
+      "visible_ms": [
+        183.8,
+        186.1,
+        188.6,
+        181.8,
+        203.2,
+        187.3,
+        196.4,
+        190.6,
+        193.4,
+        187.1
+      ],
+      "visible_median_ms": 187.9,
+      "rss_mb": 608.2,
+      "pss_mb": 270.6,
+      "processes": 6,
+      "size_mb": 287.335,
+      "system_libs_mb": 77.8,
+      "system_libs_count": 109,
+      "system_libs_largest": [
+        "libicudata.so.74.2 30.8 MB",
+        "libgtk-3.so.0.2409.32 8.2 MB",
+        "libicuuc.so.74.2 2.1 MB",
+        "libgnutls.so.30.37.1 2.1 MB",
+        "libxml2.so.2.9.14 2.0 MB",
+        "libgio-2.0.so.0.8000.0 1.9 MB"
+      ],
+      "notes": "Packaged with @electron/packager (asar). --no-sandbox because the container runs as root."
+    },
+    {
+      "name": "tauri",
+      "version": "Tauri 2.13.1 (WebKitGTK 2.52.6)",
+      "mode": "window",
+      "launch_ms": [
+        834.2,
+        829.6,
+        829.7,
+        842.6,
+        830.2,
+        843.2,
+        848.5,
+        840.1,
+        839.4,
+        830.6
+      ],
+      "launch_median_ms": 836.8,
+      "visible_ms": [
+        853.7,
+        844.5,
+        845.9,
+        858.9,
+        848.1,
+        858.2,
+        820.9,
+        829.5,
+        828.8,
+        856.0
+      ],
+      "visible_median_ms": 847.0,
+      "rss_mb": 457.8,
+      "pss_mb": 302.3,
+      "processes": 3,
+      "size_mb": 4.732,
+      "system_libs_mb": 210.5,
+      "system_libs_count": 130,
+      "system_libs_largest": [
+        "libwebkit2gtk-4.1.so.0.21.10 94.9 MB",
+        "libjavascriptcoregtk-4.1.so.0.10.14 32.1 MB",
+        "libicudata.so.74.2 30.8 MB",
+        "libgtk-3.so.0.2409.32 8.2 MB",
+        "libicui18n.so.74.2 3.5 MB",
+        "libicuuc.so.74.2 2.1 MB"
+      ],
+      "notes": "Release binary only (tauri build --no-bundle); uses the system WebKitGTK 4.1."
+    },
+    {
+      "name": "flutter",
+      "version": "Flutter 3.50.3 (Dart 3.14.3)",
+      "mode": "window",
+      "launch_ms": [
+        173.6,
+        177.9,
+        181.9,
+        175.9,
+        170.8,
+        173.1,
+        179.4,
+        166.4,
+        185.9,
+        181.1
+      ],
+      "launch_median_ms": 176.9,
+      "visible_ms": [
+        246.8,
+        244.3,
+        254.9,
+        254.2,
+        243.7,
+        242.5,
+        240.5,
+        244.6,
+        233.6,
+        244.6
+      ],
+      "visible_median_ms": 244.4,
+      "rss_mb": 231.5,
+      "pss_mb": 208.2,
+      "processes": 1,
+      "size_mb": 22.224,
+      "system_libs_mb": 65.7,
+      "system_libs_count": 84,
+      "system_libs_largest": [
+        "libicudata.so.74.2 30.8 MB",
+        "libgtk-3.so.0.2409.32 8.2 MB",
+        "libicuuc.so.74.2 2.1 MB",
+        "libxml2.so.2.9.14 2.0 MB",
+        "libgio-2.0.so.0.8000.0 1.9 MB",
+        "libgcrypt.so.20.4.3 1.3 MB"
+      ],
+      "notes": "flutter build linux --release; the bundle uses the system GTK 3."
+    },
+    {
+      "name": "gtk",
+      "version": "GTK 4.14.5 (C, -O2)",
+      "mode": "window",
+      "launch_ms": [
+        254.5,
+        259.0,
+        253.2,
+        252.5,
+        256.6,
+        273.3,
+        257.8,
+        248.2,
+        261.8,
+        254.4
+      ],
+      "launch_median_ms": 255.6,
+      "visible_ms": [
+        257.1,
+        254.7,
+        279.1,
+        263.5,
+        260.1,
+        254.9,
+        244.4,
+        249.5,
+        249.8,
+        255.4
+      ],
+      "visible_median_ms": 255.2,
+      "rss_mb": 176.4,
+      "pss_mb": 154.0,
+      "processes": 1,
+      "size_mb": 0.019,
+      "system_libs_mb": 66.9,
+      "system_libs_count": 78,
+      "system_libs_largest": [
+        "libicudata.so.74.2 30.8 MB",
+        "libgtk-4.so.1.1400.5 11.8 MB",
+        "libicuuc.so.74.2 2.1 MB",
+        "libxml2.so.2.9.14 2.0 MB",
+        "libgio-2.0.so.0.8000.0 1.9 MB",
+        "libglib-2.0.so.0.8000.0 1.3 MB"
+      ],
+      "notes": "C with GTK 4, -O2, stripped; the binary relies on the system GTK 4."
+    }
+  ]
+}

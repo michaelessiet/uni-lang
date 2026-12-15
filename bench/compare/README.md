@@ -120,7 +120,8 @@ itself: launch_ms is then `exec` to exit, and rss_mb is the child's peak RSS (`r
   are in the page cache. Cold starts (after a reboot) are slower for all, and slowest for the
   ones that read the most (Electron, WebKit).
 - **No D-Bus session bus, no accessibility bus** (`NO_AT_BRIDGE=1`, `GTK_A11Y=none`).
-  Electron logs D-Bus errors and goes on.
+  Electron logs D-Bus errors and goes on. Electron also tries to reach Google's component
+  updater (`redirector.gvt1.com`) in the background; the network here refuses it at once.
 - **Root in a container.** Electron runs with `--no-sandbox` (Chromium refuses to start as
   root otherwise); WebKitGTK runs without its bubblewrap sandbox. A normal desktop launch has
   the sandboxes, which add a little time.
