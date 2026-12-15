@@ -971,6 +971,8 @@ fn asset_paths() {
     let png = |w: u8, h: u8| [b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".as_slice(), &[0, 0, 0, w, 0, 0, 0, h], &[8, 6, 0, 0, 0]].concat();
     std::fs::write(dir.0.join("assets/images/logo.png"), png(2, 3)).unwrap();
     std::fs::write(dir.0.join("assets/images/icons/x.png"), png(1, 1)).unwrap();
+    // A JPEG's start: SOI, a JFIF segment, and a frame header of 37 rows of 45.
+    std::fs::write(dir.0.join("assets/images/photo.jpg"), b"\xff\xd8\xff\xe0\0\x04ab\xff\xc0\0\x11\x08\0\x25\0\x2d\x03").unwrap();
     std::fs::write(dir.0.join("assets/images/notes.md"), "notes").unwrap();
     std::fs::write(dir.0.join("assets/words.txt"), "hello").unwrap();
     dir.file("uni.toml", "[package]\nname = \"pics\"\n");
@@ -985,10 +987,11 @@ fn asset_paths() {
     assert_eq!(items.items()[0].get("textEdit").get("newText").str(), Some("images/"));
     // `ui.asset("images/|`.
     let items = c.at("textDocument/completion", &doc, at(text, "images/logo", 0, 7));
-    assert_eq!(labels(&items), ["icons/", "logo.png"]);
+    assert_eq!(labels(&items), ["icons/", "logo.png", "photo.jpg"]);
     let logo = &items.items()[1];
     assert_eq!(logo.get("textEdit").get("newText").str(), Some("images/logo.png"));
     assert_eq!(logo.get("detail").str(), Some("PNG image, 2 × 3 pixels, 29 bytes"));
+    assert_eq!(items.items()[2].get("detail").str(), Some("JPEG image, 45 × 37 pixels, 18 bytes"));
     // `assets.text("|`: every file.
     let items = labels(&c.at("textDocument/completion", &doc, at(text, "words.txt", 0, 0)));
     assert_eq!(items, ["images/", "words.txt"]);

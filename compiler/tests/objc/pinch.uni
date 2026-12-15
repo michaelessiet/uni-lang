@@ -1,0 +1,147 @@
+// A trackpad's pinch and rotation on macOS (docs/std/ui.md, `.on_pinch`): the view's
+// `magnifyWithEvent:` and `rotateWithEvent:` give the element under the point one pinch, from
+// the first gesture that begins to the last that ends, its scale multiplied and its turn
+// clockwise in radians. AppKit makes no gesture events but its own, so the view is sent
+// stand-ins that answer what it asks of an event, from the run loop as AppKit would send them.
+@experimental import ui
+@experimental import apple
+import math
+import time
+
+struct Photo implements ui.Component {
+    @state pinches: List<String> = []
+    step: i64 = 0
+
+    fn view(self): ui.View<Photo> {
+        return Window("Pinch", width: 360, height: 300) {
+            Column(grow: 1) {
+                Text("Photo")
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, _: bool) => me.next())
+            }.on_pinch((mut me, p) => me.pinches.push("{p.phase} {math.round(p.scale * 100) / 100} {math.round(p.rotation * 100) / 100}"))
+        }
+    }
+
+    fn next(mut self) {
+        match self.step {
+            0 => {},
+            1 => print("magnify, then rotate within it: {self.pinches}"),
+            2 => print("rotate alone, a phase it does not know left out: {self.pinches}"),
+            _ => {
+                unsafe {
+                    __objc<void>(c"send:performClose:", window(), null)
+                }
+            },
+        }
+        self.pinches = []
+        self.step += 1
+    }
+}
+
+/// `NSEventPhaseBegan`, `NSEventPhaseChanged`, `NSEventPhaseEnded` and `NSEventPhaseMayBegin`.
+const BEGAN: u64 = 1
+const CHANGED: u64 = 4
+const ENDED: u64 = 8
+const MAY_BEGIN: u64 = 32
+
+/// What the view asks of a magnify or rotate event, over the middle of the window.
+objc class Gesture: apple.NSObject {
+    at_phase: u64
+    by: f64 = 0
+    degrees: f32 = 0
+
+    fn locationInWindow(self): apple.CGPoint {
+        return apple.CGPoint { x: 180, y: 150 }
+    }
+
+    fn magnification(self): f64 {
+        return self.by
+    }
+
+    fn rotation(self): f32 {
+        return self.degrees
+    }
+
+    fn phase(self): u64 {
+        return self.at_phase
+    }
+}
+
+/// Sends the view its gestures in turn, one each time the run loop turns.
+objc class Driver: apple.NSObject {
+    which: i64
+    i: i64 = 0
+
+    /// How many gestures it has sent.
+    fn sent(self): i64 {
+        return self.i
+    }
+
+    @selector("step:")
+    fn step(self, sender: apple.NSObject?) {
+        unsafe {
+            // Magnify, with a rotation that begins and ends within it; then rotate alone.
+            const steps: List<(bool, u64, f64)> = if self.which == 1 {
+                [(true, BEGAN, 0.0), (true, CHANGED, 0.5), (false, BEGAN, 0.0), (false, CHANGED, 90.0), (true, ENDED, 0.0), (false, ENDED, 0.0)]
+            } else {
+                [(false, MAY_BEGIN, 0.0), (false, BEGAN, 0.0), (false, CHANGED, -45.0), (false, ENDED, 0.0)]
+            }
+            if self.i >= steps.len {
+                return
+            }
+            const s = steps[self.i]
+            self.i += 1
+            const view = __objc<*void>(c"send:lastObject", __objc<*void>(c"send:subviews", __objc<*void>(c"send:contentView", window())))
+            if s.0 {
+                const e = Gesture.new(at_phase: s.1, by: s.2)
+                __objc<void>(c"send:magnifyWithEvent:", view, e.raw())
+            } else {
+                const e = Gesture.new(at_phase: s.1, degrees: s.2 as f32)
+                __objc<void>(c"send:rotateWithEvent:", view, e.raw())
+            }
+            __objc<void>(c"send:performSelector:withObject:afterDelay:", self.object().raw(), apple.selector("step:"), null, 0.02)
+        }
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        return __objc<*void>(c"send:objectAtIndex:", __objc<*void>(c"send:windows", app.raw()), 0 as u64)
+    }
+}
+
+async fn drive(step: i64): bool {
+    if step == 0 {
+        await time.sleep(1000)
+        return true
+    }
+    if step <= 2 {
+        // Until the driver has sent every gesture, however slowly the run loop turns: the view
+        // gives each to the element as it gets it.
+        const total = if step == 1 { 6 } else { 4 }
+        var d: Driver? = None
+        unsafe {
+            const driver = Driver.new(which: step)
+            __objc<void>(c"send:performSelector:withObject:afterDelay:", driver.raw(), apple.selector("step:"), null, 0.0)
+            d = driver
+        }
+        var waited = 0
+        while waited < 20000 {
+            var sent = 0
+            unsafe {
+                sent = d!.sent()
+            }
+            if sent >= total {
+                break
+            }
+            await time.sleep(20)
+            waited += 20
+        }
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Photo {})
+    print("closed")
+}

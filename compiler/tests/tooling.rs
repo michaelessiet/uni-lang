@@ -735,8 +735,9 @@ fn files_for_some_systems() {
 }
 
 /// The `ui` module's host is the file for the system built for (host.macos.uni on macOS,
-/// host.uni elsewhere), so the AppKit code is in a macOS program only, and checked for macOS
-/// from any machine. §12.2/target-files
+/// host.ios.uni on iOS, host.uni elsewhere), so the AppKit code is in a macOS program only,
+/// and checked for macOS from any machine. A program for iOS links Foundation and Metal, which
+/// iOS has, and no AppKit, and its `ui.run` says the iOS host is not built yet. §12.2/target-files
 #[test]
 fn ui_host_for_each_system() {
     let s = Scratch::new(
@@ -756,15 +757,21 @@ fn ui_host_for_each_system() {
     };
     assert!(c_for("aarch64-apple-darwin").contains("std_ui__place_traffic_lights"));
     assert!(!c_for("x86_64-linux-gnu").contains("std_ui__place_traffic_lights"));
+    let ios = c_for("aarch64-apple-ios-sim");
+    assert!(!ios.contains("std_ui__place_traffic_lights") && !ios.contains("AppKit") && !ios.contains("OBJC_CLASS_$_NSWindow"));
+    assert!(ios.contains("the iOS window host is not built yet") && ios.contains("\\\"Foundation\\\"") && ios.contains("\\\"Metal\\\""));
 }
 
 /// A project's `assets` folder: read by path under `uni run`, from the folder so that a change
 /// shows without building again; put into the executable by `uni build`, which then runs without
-/// the folder; pictures for `ui.asset` sized from the file; paths checked when compiling.
+/// the folder; pictures for `ui.asset` sized from the file, PNG or JPEG (turned upright as its
+/// EXIF orientation says); paths checked when compiling.
 /// §12.3/assets §12.3/assets-read §12.3/assets-run-build §12.3/assets-errors §12.3/ui-asset
 #[test]
 fn assets_folder() {
     let icons = std::fs::read(root().join("compiler/tests/vector/ui_icons.png")).unwrap();
+    // 45 by 37 as stored, to be turned a quarter: 37 by 45.
+    let photo = std::fs::read(root().join("compiler/tests/jpeg/exif_6.jpg")).unwrap();
     let s = Scratch::new(
         "assets",
         &[
@@ -777,13 +784,14 @@ fn assets_folder() {
             ),
             (
                 "window.uni",
-                "@experimental import ui\n\nstruct App implements ui.Component {\n    fn view(self): ui.View<App> {\n        return Column() {\n            Image(ui.asset(\"pics/icons.png\"), \"Icons\")\n            Image(ui.asset(\"pics/icons.png\"), \"Half\", width: 120)\n        }\n    }\n}\n\nfn main() {\n    ui.run(App {})\n}\n",
+                "@experimental import ui\n\nstruct App implements ui.Component {\n    fn view(self): ui.View<App> {\n        return Column() {\n            Image(ui.asset(\"pics/icons.png\"), \"Icons\")\n            Image(ui.asset(\"pics/icons.png\"), \"Half\", width: 120)\n            Image(ui.asset(\"pics/photo.jpg\"), \"Photo\", width: 74)\n        }\n    }\n}\n\nfn main() {\n    ui.run(App {})\n}\n",
             ),
             ("wrong.uni", "@experimental import assets\n@experimental import ui\n\nfn main(): Result<void> {\n    const name = \"words.txt\"\n    print(assets.text(\"word.txt\")?)\n    print(assets.read(name)?.len)\n    print(ui.asset(\"words.txt\").width)\n    print(assets.read(\"../uni.toml\")?.len)\n    print(assets.read(\"flags\")?.len)\n}\n"),
         ],
     );
     std::fs::create_dir_all(s.path("assets/pics")).unwrap();
     std::fs::write(s.path("assets/pics/icons.png"), &icons).unwrap();
+    std::fs::write(s.path("assets/pics/photo.jpg"), &photo).unwrap();
     let want = format!("hello\n{}\nbleu\nthere is no asset `flags/xx.txt` in the `assets` folder\n", icons.len());
     let out = s.uni(&["run", "main.uni"], &[]);
     assert_eq!(text(&out.stdout), want, "{}", text(&out.stderr));
@@ -792,7 +800,7 @@ fn assets_folder() {
     let out = s.uni(&["run", "main.uni"], &[]);
     assert!(text(&out.stdout).starts_with("changed\n"), "{}", text(&out.stderr));
     std::fs::write(s.path("assets/words.txt"), "hello").unwrap();
-    let layout = "App 0,0 800x600\n  Column 0,0 800x144\n    Image (Icons) 0,0 800x96\n    Image (Half) 0,96 120x48\n";
+    let layout = "App 0,0 800x600\n  Column 0,0 800x234\n    Image (Icons) 0,0 800x96\n    Image (Half) 0,96 120x48\n    Image (Photo) 0,144 74x90\n";
     let headless = [("UNI_UI_HEADLESS", "1"), ("UNI_UI_DUMP", "layout")];
     let out = s.uni(&["run", "window.uni"], &headless);
     assert_eq!(text(&out.stdout).trim_end(), layout.trim_end(), "{}", text(&out.stderr));

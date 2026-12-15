@@ -1,0 +1,31 @@
+// A header's macros do not rewrite the names Uni writes in the generated C (X11 defines
+// `Bool`, `None` and `Always`; Uni's own enums, the `ui` library's among them, have variants
+// so named), and a typedef of a pointer to a struct the header only declares is a pointer,
+// not the struct (X11's `GC`).
+import c "c_header_macros.h"
+
+enum Fill {
+    None
+    Always
+    Bottom(depth: i64)
+    Bool(value: bool)
+}
+
+fn describe(f: Fill): String {
+    return match f {
+        None => "none"
+        Always => "always"
+        Bottom(depth) => "bottom {depth}"
+        Bool(value) => "bool {value}"
+    }
+}
+
+fn main() {
+    for f in [Fill.None, Fill.Always, Fill.Bottom(3), Fill.Bool(true)] {
+        print(describe(f))
+    }
+    unsafe {
+        const h = c.handle_open()
+        print("open: {c.handle_is_open(h)}, none: {c.other_is_none(null)}, top: {c.Top}")
+    }
+}

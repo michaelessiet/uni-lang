@@ -1,0 +1,184 @@
+// uni: test
+// ui: touch. A tap is a click and two quick ones a double click; a finger that moves scrolls
+// the scroll view under it and flings it, stops a fling, or pans an element with `.on_pan`
+// (the innermost of the two takes it); a finger held still presses long, opens a context
+// menu or selects a word; two fingers pinch; a slider follows a finger; the pointer pans as a
+// finger does, and a trackpad pinches; the safe area and the keyboard pad the window.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Board implements ui.Component {
+    @state taps: i64 = 0
+    @state doubles: i64 = 0
+    @state long_presses: i64 = 0
+    @state chosen: String = ""
+    @state note: String = ""
+    @state level: f64 = 0
+    @state pans: List<String> = []
+    @state pinches: List<String> = []
+    @state card_x: f64 = 0
+
+    fn view(self): ui.View<Board> {
+        return Window("Board", width: 400, height: 600) {
+            Row(gap: 8, padding: 8) {
+                Button("Tap", on_click: (mut me) => me.taps += 1)
+                Pressable(on_click: (mut me) => me.doubles += 1, padding: 8) {
+                    Text("Held")
+                }.on_long_press((mut me) => me.long_presses += 1)
+                Text("Menu", padding: 8).context_menu([
+                    MenuItem("Copy", on_click: (mut me) => me.chosen = "Copy"),
+                ])
+            }
+            TextField(self.note, label: "Note", on_change: (mut me, text) => me.note = text)
+            Slider(self.level, label: "Level", on_change: (mut me, v) => me.level = v)
+            Scroll(gap: 8, grow: 1, border: Border, key: 1) {
+                for i in 0..40 {
+                    Text("Row {i}", padding: 4)
+                }
+                Text("Card", padding: 8, key: 7).on_pan((mut me, p) => {
+                    me.pans.push("{p.phase} {p.dx} {p.dy}")
+                    if p.phase == Changed || p.phase == Ended {
+                        me.card_x = p.dx
+                    }
+                })
+            }
+            Column(height: 120, border: Border, key: 2) {
+                Text("Photo")
+            }.on_pinch((mut me, p) => me.pinches.push("{p.phase} {math.round(p.scale * 100) / 100} {math.round(p.rotation * 100) / 100}"))
+        }
+    }
+}
+
+fn middle(app: ui.Tester<Board>, key: i64): (f64, f64) {
+    const f = app.frame_of(key: key)
+    return (f.x + f.width / 2, f.y + f.height / 2)
+}
+
+fn sel(app: ui.Tester<Board>): String {
+    const s = app.selection()
+    return "{s.start()}..{s.end()} \"{app.root.note[s.start()..s.end()]}\""
+}
+
+test "a tap is a click, and leaves nothing hovered" {
+    var app = ui.testing.start(Board {})
+    app.tap(role: Button, label: "Tap")
+    app.tap(role: Button, label: "Tap")
+    print("taps {app.root.taps}, hovered {app.hovered(role: Button, label: "Tap")}")
+    // Pressed and not yet lifted, it shows pressed; moved away, it no longer clicks.
+    const f = app.frame_of(role: Button, label: "Tap")
+    app.touch_down(f.x + 4, f.y + 4)
+    print("down: hovered {app.hovered(role: Button, label: "Tap")}")
+    app.touch_move(f.x + 40, f.y + 40)
+    app.touch_up(f.x + 40, f.y + 40)
+    print("moved off: taps {app.root.taps}")
+    // Two quick taps on a field select a word.
+    app.tap(role: TextField, label: "Note")
+    app.type_text(role: TextField, label: "Note", text: "hello world")
+    const t = app.frame_of(role: TextField, label: "Note")
+    app.tap_at(t.x + 14, t.y + t.height / 2)
+    app.tap_at(t.x + 14, t.y + t.height / 2)
+    print("double tap selects: {sel(app)}")
+}
+
+test "a finger scrolls, flings, and a finger down stops the fling" {
+    var app = ui.testing.start(Board {})
+    const (x, y) = middle(app, 1)
+    app.swipe(x, y + 60, x, y - 60, ms: 200)
+    const after = app.scroll_offset(key: 1)
+    print("followed the finger: {after >= 100}, still moving {app.is_animating()}")
+    app.advance(100)
+    print("carries on: {app.scroll_offset(key: 1) > after}")
+    app.touch_down(x, y)
+    const caught = app.scroll_offset(key: 1)
+    app.advance(200)
+    print("caught: stopped {app.scroll_offset(key: 1) == caught}, moving {app.is_animating()}")
+    app.touch_up(x, y)
+    print("the catching finger taps nothing: taps {app.root.taps}")
+    // Slowly, it stays where it was left.
+    app.swipe(x, y, x, y - 20, ms: 1000)
+    const left = app.scroll_offset(key: 1)
+    app.advance(200)
+    print("slow: stays {app.scroll_offset(key: 1) == left}")
+}
+
+test "a pannable element inside a scroll view pans" {
+    var app = ui.testing.start(Board {})
+    app.scroll(2000, key: 1)
+    const (x, y) = middle(app, 7)
+    const before = app.scroll_offset(key: 1)
+    app.swipe(x, y, x + 60, y + 30, ms: 100)
+    print("pans: {app.root.pans}")
+    print("card at {app.root.card_x}, scroll view still {app.scroll_offset(key: 1) == before}")
+    // The pointer pans it too, and a pan does not click.
+    app.drag(x, y, x - 30, y)
+    print("pointer: {app.root.pans[app.root.pans.len - 2..app.root.pans.len]}")
+    // Cancelled by the system.
+    app.touch_down(x, y)
+    app.touch_move(x + 30, y)
+    app.touch_cancel()
+    print("cancelled: {app.root.pans[app.root.pans.len - 1]}")
+}
+
+test "a long press, a context menu, a word" {
+    var app = ui.testing.start(Board {})
+    app.long_press(text: "Held")
+    print("long presses {app.root.long_presses}, and no tap after it: {app.root.doubles}")
+    // Shorter than that, it taps.
+    app.tap(text: "Held")
+    print("tapped: {app.root.doubles}")
+    app.long_press(text: "Menu")
+    print("menu open: {app.exists(role: MenuItem, label: "Copy")}")
+    app.tap(role: MenuItem, label: "Copy")
+    print("chose {app.root.chosen}")
+    app.tap(role: TextField, label: "Note")
+    app.type_text(role: TextField, label: "Note", text: "one two")
+    app.long_press(role: TextField, label: "Note")
+    print("long press in text selects a word: {sel(app)}")
+}
+
+test "two fingers pinch, a trackpad pinches, a slider follows a finger" {
+    var app = ui.testing.start(Board {})
+    const (x, y) = middle(app, 2)
+    app.pinch(x, y, from: 40, to: 80)
+    print("pinch: {app.root.pinches}")
+    app.pinch(x, y, from: 80, to: 80, turn: 0.5)
+    print("turn: {app.root.pinches[app.root.pinches.len - 1]}")
+    app.trackpad_pinch(x, y, 1.5)
+    print("trackpad: {app.root.pinches[app.root.pinches.len - 1]}")
+    const s = app.frame_of(role: Slider, label: "Level")
+    app.touch_down(s.x + 2, s.y + s.height / 2)
+    app.touch_move(s.x + s.width * 0.75, s.y + s.height / 2)
+    app.touch_up(s.x + s.width * 0.75, s.y + s.height / 2)
+    print("slider: {math.round(app.root.level * 100) / 100}")
+}
+
+test "the safe area and the keyboard" {
+    var app = ui.testing.start(Board {})
+    print("top row at {app.frame_of(role: Button, label: "Tap").y}, photo ends at {app.frame_of(key: 2).y + app.frame_of(key: 2).height}")
+    app.set_safe_area(ui.Insets { top: 47, bottom: 34 })
+    print("safe area: top row at {app.frame_of(role: Button, label: "Tap").y}, photo ends at {app.frame_of(key: 2).y + app.frame_of(key: 2).height}")
+    app.set_keyboard(300)
+    print("keyboard: photo ends at {app.frame_of(key: 2).y + app.frame_of(key: 2).height}")
+    app.set_keyboard(0)
+    print("keyboard gone: photo ends at {app.frame_of(key: 2).y + app.frame_of(key: 2).height}")
+}
+
+struct Photo implements ui.Component {
+    fn view(self): ui.View<Photo> {
+        return Window("Photo", width: 400, height: 600, safe_area: false) {
+            Stack(grow: 1, background: Accent, key: 1) {
+                Column(grow: 1, key: 2) {
+                    Text("Caption", key: 3)
+                }.safe_area_padding()
+            }
+        }
+    }
+}
+
+test "a window that reaches its edges, and a view that pads itself" {
+    var app = ui.testing.start(Photo {})
+    app.set_safe_area(ui.Insets { top: 47, left: 10, bottom: 34 })
+    const f = app.frame_of(key: 1)
+    print("background from {f.y} to {f.y + f.height}, caption at {app.frame_of(key: 3).x}, {app.frame_of(key: 3).y}")
+}

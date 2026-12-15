@@ -1,6 +1,7 @@
 // ---- The host on systems without windows yet: `ui.run` paints its first frame headless, as
 // with `UNI_UI_HEADLESS`. On macOS, host.macos.uni stands in for this file (SPEC.md section
-// 12.2); Windows, Linux, iOS and Android get hosts of their own (docs/proposals/platforms.md).
+// 12.2), and on iOS host.ios.uni; Windows, Linux, iOS and Android get hosts of their own
+// (docs/proposals/platforms.md).
 
 /// Whether `ui.run` opens a window on this system.
 const HAS_WINDOW = false
