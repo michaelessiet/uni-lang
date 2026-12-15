@@ -1,0 +1,603 @@
+// ---- Touch (U10): fingers on the screen and the gestures they make, the pointer's pans,
+// a trackpad's pinches, and the edges of the screen that the system covers. A tap is a
+// click; a finger that moves scrolls what is under it, or pans an element with `.on_pan`;
+// one held still presses long; two pinch an element with `.on_pinch`.
+
+/// Where a gesture is: it began, it changed, it ended, or the system took it away (a call
+/// came in, a system gesture won), in which case what it did should be undone.
+pub enum Phase { Began, Changed, Ended, Cancelled }
+
+/// A pan (`.on_pan`): a finger, or the pointer pressed, moving over an element.
+pub struct Pan {
+    pub phase: Phase = Began
+    /// Where it is now, in the window.
+    pub x: f64 = 0
+    pub y: f64 = 0
+    /// How far it has moved since it was pressed.
+    pub dx: f64 = 0
+    pub dy: f64 = 0
+    /// How fast it was moving, in pixels a second, over the last moments: as it ends, the
+    /// speed for what it moved to carry on at.
+    pub vx: f64 = 0
+    pub vy: f64 = 0
+}
+
+/// A pinch (`.on_pinch`): two fingers, or a trackpad's pinch and rotation, over an element.
+pub struct Pinch {
+    pub phase: Phase = Began
+    /// The point between the fingers, in the window.
+    pub x: f64 = 0
+    pub y: f64 = 0
+    /// How far apart the fingers are, over how far they were when it began: 2 is twice.
+    pub scale: f64 = 1
+    /// How far they have turned since it began, in radians, clockwise.
+    pub rotation: f64 = 0
+}
+
+/// How far in from each edge of the window the system covers it: a notch or the Dynamic
+/// Island, the home indicator, the on-screen keyboard. In logical pixels.
+pub struct Insets {
+    pub top: f64 = 0
+    pub left: f64 = 0
+    pub bottom: f64 = 0
+    pub right: f64 = 0
+}
+
+/// How far a finger moves before it is a pan or a scroll, not a tap; the pointer's, less.
+const TOUCH_SLOP: f64 = 10
+const POINTER_SLOP: f64 = 3
+
+/// How long a finger is held still before it is a long press.
+const LONG_PRESS_MS: f64 = 500
+
+/// Two taps this close in time and place are a double tap.
+const DOUBLE_TAP_MS: f64 = 300
+const DOUBLE_TAP_DISTANCE: f64 = 24
+
+/// The moments a pan's speed is measured over.
+const VELOCITY_MS: f64 = 100
+
+/// Slower than this, a finger lifted from a scroll view leaves it where it is.
+const FLING_MIN: f64 = 50
+
+/// What a finger, or the fingers, on the screen are doing.
+enum TouchMode {
+    /// None is down.
+    Idle,
+    /// Down, and not yet moved or held long: lifted, it taps.
+    Pending,
+    /// Down on a slider, which follows it as it follows the pointer.
+    Direct,
+    /// Scrolling the scroll view under where it went down.
+    Scrolling,
+    /// Panning the element with `.on_pan` under where it went down.
+    Panning,
+    /// Two fingers pinching the element with `.on_pinch` between them.
+    Pinching,
+    /// Done: it pressed long, or moved where nothing takes it. Nothing more until all are up.
+    Over,
+}
+
+/// A finger on the screen: where it went down and when, where it is, and where it was over
+/// the last moments, for its speed.
+struct Touch {
+    id: i64
+    x: f64
+    y: f64
+    start_x: f64
+    start_y: f64
+    start_at: f64
+    samples: List<(f64, f64, f64)> = []
+}
+
+/// A pan in progress, a finger's or the pointer's: the element it pans and where it started.
+struct PanTrack {
+    path: String = ""
+    start_x: f64 = 0
+    start_y: f64 = 0
+    began: bool = false
+    samples: List<(f64, f64, f64)> = []
+}
+
+/// The fingers down and what they do; the pointer's pan; a trackpad's pinch; the last tap,
+/// for a double tap.
+struct TouchState {
+    touches: List<Touch> = []
+    mode: TouchMode = Idle
+    /// A finger that stopped a fling does not tap.
+    no_tap: bool = false
+    /// Whether this press was checked for a long press.
+    held: bool = false
+    /// The element a pan or a pinch is given to.
+    path: String = ""
+    /// A pinch's fingers' distance and angle when it began.
+    distance: f64 = 0
+    angle: f64 = 0
+    /// The pointer's pan, pressed on an element with `.on_pan`.
+    pointer: PanTrack? = None
+    /// A trackpad's pinch: its element, scale and rotation so far.
+    pad_path: String = ""
+    pad_scale: f64 = 1
+    pad_rotation: f64 = 0
+    /// The last tap: when and where, and how many quick taps it ended.
+    tap_at: f64 = -1000000
+    tap_x: f64 = 0
+    tap_y: f64 = 0
+    taps: i64 = 0
+}
+
+// ---- Fingers, from the platform (UIKit's touches) or a test.
+
+/// A finger went down at a point of the window, `id` naming it until it is lifted.
+fn touch_down(mut rt: Runtime, id: i64, x: f64, y: f64) {
+    if rt.touch.touches.len >= 2 {
+        return
+    }
+    if rt.touch.touches.len == 1 {
+        second_finger(mut rt, id, x, y)
+        return
+    }
+    rt.touch = TouchState { pointer: take(mut rt.touch.pointer), tap_at: rt.touch.tap_at, tap_x: rt.touch.tap_x, tap_y: rt.touch.tap_y, taps: rt.touch.taps, pad_path: rt.touch.pad_path.copy(), pad_scale: rt.touch.pad_scale, pad_rotation: rt.touch.pad_rotation }
+    rt.touch.touches.push(Touch { id: id, x: x, y: y, start_x: x, start_y: y, start_at: rt.now, samples: [(rt.now, x, y)] })
+    rt.touch.mode = Pending
+    // A finger on a scroll view that is still moving stops it, and does not tap.
+    if const at = scroll_at_layers(rt, x, y) {
+        if rt.velocity.contains(at) {
+            rt.velocity.remove(at)
+            rt.touch.no_tap = true
+            return
+        }
+    }
+    const under = rt.hit(x, y)
+    if const n = find(rt.tree, focusable_at(rt.tree, under)) {
+        if n.kind == Slider && !n.style.disabled {
+            rt.pointer_down(x, y)
+            rt.touch.mode = Direct
+            return
+        }
+    }
+    // Shown pressed while it is down, as the pointer pressed on it is.
+    rt.pointer_x = x
+    rt.pointer_y = y
+    rt.hover = under.copy()
+    rt.pressed = under
+}
+
+/// A second finger: two over an element with `.on_pinch` pinch it, and whatever the first
+/// finger was doing stops. Otherwise it is not followed.
+fn second_finger(mut rt: Runtime, id: i64, x: f64, y: f64) {
+    const mode = rt.touch.mode
+    if mode != Pending && mode != Scrolling && mode != Panning {
+        return
+    }
+    const first = rt.touch.touches[0].copy()
+    const mx = (first.x + x) / 2
+    const my = (first.y + y) / 2
+    const target = gesture_target(rt, mx, my, Pinches) ?? return
+    if mode == Panning {
+        touch_pan(mut rt, pan_of(Cancelled, first.x, first.y, first.start_x, first.start_y, first.samples))
+    }
+    rt.pressed = ""
+    rt.hover = ""
+    rt.touch.touches.push(Touch { id: id, x: x, y: y, start_x: x, start_y: y, start_at: rt.now, samples: [(rt.now, x, y)] })
+    rt.touch.mode = Pinching
+    rt.touch.path = target
+    rt.touch.distance = math.max(1.0, distance(x - first.x, y - first.y))
+    rt.touch.angle = math.atan2(y - first.y, x - first.x)
+    touch_pinch(mut rt, Began)
+}
+
+/// A finger moved.
+fn touch_move(mut rt: Runtime, id: i64, x: f64, y: f64) {
+    const i = touch_index(rt, id) ?? return
+    const prev_y = rt.touch.touches[i].y
+    rt.touch.touches[i].x = x
+    rt.touch.touches[i].y = y
+    add_sample(mut rt.touch.touches[i].samples, rt.now, x, y)
+    const t = rt.touch.touches[i].copy()
+    match rt.touch.mode {
+        Direct => rt.pointer_move(x, y),
+        Pending => {
+            if distance(x - t.start_x, y - t.start_y) < TOUCH_SLOP {
+                return
+            }
+            rt.pressed = ""
+            rt.hover = ""
+            const pan = gesture_target(rt, t.start_x, t.start_y, Pans)
+            const scroll = scroll_at_layers(rt, t.start_x, t.start_y)
+            // The innermost of the two takes it: a pannable element inside a scroll view pans,
+            // a scroll view inside a pannable element scrolls.
+            var pans = pan != None
+            if const p = pan {
+                if const s = scroll {
+                    pans = !(s.starts_with(p) && s.len > p.len)
+                }
+            }
+            if pans {
+                rt.touch.mode = Panning
+                rt.touch.path = pan!.copy()
+                touch_pan(mut rt, pan_of(Began, x, y, t.start_x, t.start_y, t.samples))
+            } else if scroll != None || editor_or_terminal_at(rt, t.start_x, t.start_y) {
+                rt.touch.mode = Scrolling
+                wheel(mut rt, t.start_x, t.start_y, prev_y - y)
+            } else {
+                rt.touch.mode = Over
+            }
+        }
+        Scrolling => wheel(mut rt, t.start_x, t.start_y, prev_y - y),
+        Panning => touch_pan(mut rt, pan_of(Changed, x, y, t.start_x, t.start_y, t.samples)),
+        Pinching => {
+            if rt.touch.touches.len == 2 {
+                touch_pinch(mut rt, Changed)
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A finger was lifted.
+fn touch_up(mut rt: Runtime, id: i64, x: f64, y: f64) {
+    const i = touch_index(rt, id) ?? return
+    rt.touch.touches[i].x = x
+    rt.touch.touches[i].y = y
+    add_sample(mut rt.touch.touches[i].samples, rt.now, x, y)
+    const t = rt.touch.touches[i].copy()
+    match rt.touch.mode {
+        Direct => rt.pointer_up(x, y),
+        Pending => {
+            if !rt.touch.no_tap {
+                tap(mut rt, x, y)
+            }
+        }
+        Scrolling => {
+            const v = velocity(t.samples)
+            if math.abs(v.1) >= FLING_MIN {
+                fling(mut rt, t.start_x, t.start_y, -v.1)
+            }
+        }
+        Panning => touch_pan(mut rt, pan_of(Ended, x, y, t.start_x, t.start_y, t.samples)),
+        Pinching => {
+            if rt.touch.touches.len == 2 {
+                touch_pinch(mut rt, Ended)
+            }
+            rt.touch.mode = Over
+        }
+        _ => {}
+    }
+    rt.touch.touches.remove(i)
+    if rt.touch.touches.len == 0 {
+        lifted(mut rt)
+    }
+}
+
+/// The system took the fingers away: a pan or a pinch is cancelled, and nothing is tapped.
+fn touch_cancel(mut rt: Runtime) {
+    match rt.touch.mode {
+        Direct => {
+            rt.sliding = ""
+            rt.pressed = ""
+        }
+        Panning => {
+            if rt.touch.touches.len > 0 {
+                const t = rt.touch.touches[0].copy()
+                touch_pan(mut rt, pan_of(Cancelled, t.x, t.y, t.start_x, t.start_y, t.samples))
+            }
+        }
+        Pinching => {
+            if rt.touch.touches.len == 2 {
+                touch_pinch(mut rt, Cancelled)
+            }
+        }
+        _ => {}
+    }
+    rt.touch.touches.clear()
+    lifted(mut rt)
+}
+
+/// The last finger is up: nothing is pressed, and a finger leaves nothing hovered.
+fn lifted(mut rt: Runtime) {
+    rt.touch.mode = Idle
+    rt.pressed = ""
+    rt.hover = ""
+    rt.tip = Tip {}
+}
+
+/// A tap: a click where the finger was lifted, the second of two quick ones in the same place
+/// a double click.
+fn tap(mut rt: Runtime, x: f64, y: f64) {
+    const quick = rt.now - rt.touch.tap_at <= DOUBLE_TAP_MS && distance(x - rt.touch.tap_x, y - rt.touch.tap_y) <= DOUBLE_TAP_DISTANCE
+    rt.touch.taps = if quick { rt.touch.taps + 1 } else { 1 }
+    rt.touch.tap_at = rt.now
+    rt.touch.tap_x = x
+    rt.touch.tap_y = y
+    rt.pointer_down(x, y, count: rt.touch.taps)
+    rt.pointer_up(x, y)
+}
+
+/// A frame of the clock: a finger held still long enough presses long. The element under it
+/// with `.on_long_press` runs its handler; or else its context menu opens; or else in text it
+/// selects the word. With none of these it still taps when lifted.
+fn tick_touch(mut rt: Runtime) {
+    if rt.touch.mode != Pending || rt.touch.held || rt.touch.no_tap || rt.touch.touches.len != 1 {
+        return
+    }
+    const t = rt.touch.touches[0].copy()
+    if rt.now - t.start_at < LONG_PRESS_MS {
+        return
+    }
+    rt.touch.held = true
+    if const p = gesture_target(rt, t.start_x, t.start_y, LongPresses) {
+        if const n = find(rt.tree, p) {
+            rt.pressed = ""
+            rt.touch.mode = Over
+            rt.run_action(n.owner, n.long_press)
+            return
+        }
+    }
+    if context_menu_at(rt.tree, t.start_x, t.start_y) != None {
+        rt.pressed = ""
+        rt.touch.mode = Over
+        open_context_menu(mut rt, t.start_x, t.start_y)
+        return
+    }
+    if const n = find(rt.tree, focusable_at(rt.tree, rt.hit(t.start_x, t.start_y))) {
+        if (n.kind == TextField || n.kind == TextArea || n.kind == Editor) && !n.style.disabled {
+            rt.touch.mode = Over
+            rt.pointer_down(t.start_x, t.start_y, count: 2)
+            rt.dragging = ""
+            rt.pressed = ""
+        }
+    }
+}
+
+/// How long until a finger held still presses long, for a window that sleeps between frames.
+fn touch_wait(rt: Runtime): f64? {
+    if rt.touch.mode != Pending || rt.touch.held || rt.touch.no_tap || rt.touch.touches.len != 1 {
+        return None
+    }
+    return math.max(0.0, LONG_PRESS_MS - (rt.now - rt.touch.touches[0].start_at))
+}
+
+// ---- The screen's edges, from the platform.
+
+/// The window's safe area changed: the device turned, or the window was resized.
+fn set_safe_area(mut rt: Runtime, insets: Insets) {
+    rt.safe_area = insets
+}
+
+/// The on-screen keyboard shows, `height` pixels over the bottom of the window, or hides
+/// with 0. The window's content keeps above it, and the focused element is scrolled into
+/// what is left.
+fn set_keyboard(mut rt: Runtime, height: f64) {
+    if height == rt.keyboard {
+        return
+    }
+    rt.keyboard = math.max(0.0, height)
+    if height > 0 {
+        rt.reveal = true
+    }
+}
+
+// ---- The pointer's pans: pressed on an element with `.on_pan` and moved.
+
+fn pointer_pan_down(mut rt: Runtime, x: f64, y: f64) {
+    rt.touch.pointer = None
+    // A slider follows the pointer, and in text the pointer selects.
+    if const n = find(rt.tree, focusable_at(rt.tree, rt.hover)) {
+        if n.kind == Slider || n.kind == TextField || n.kind == TextArea || n.kind == Editor || n.kind == Terminal {
+            return
+        }
+    }
+    const p = gesture_target(rt, x, y, Pans) ?? return
+    rt.touch.pointer = PanTrack { path: p, start_x: x, start_y: y, samples: [(rt.now, x, y)] }
+}
+
+fn pointer_pan_move(mut rt: Runtime, x: f64, y: f64) {
+    if rt.touch.pointer == None {
+        return
+    }
+    var track = take(mut rt.touch.pointer)!
+    add_sample(mut track.samples, rt.now, x, y)
+    if !track.began {
+        if distance(x - track.start_x, y - track.start_y) < POINTER_SLOP {
+            rt.touch.pointer = track
+            return
+        }
+        // Panning, it no longer clicks what it pressed.
+        track.began = true
+        rt.pressed = ""
+        const pan = pan_of(Began, x, y, track.start_x, track.start_y, track.samples)
+        const path = track.path.copy()
+        rt.touch.pointer = track
+        send_pan(mut rt, path, pan)
+        return
+    }
+    const pan = pan_of(Changed, x, y, track.start_x, track.start_y, track.samples)
+    const path = track.path.copy()
+    rt.touch.pointer = track
+    send_pan(mut rt, path, pan)
+}
+
+fn pointer_pan_up(mut rt: Runtime, x: f64, y: f64) {
+    if rt.touch.pointer == None {
+        return
+    }
+    var track = take(mut rt.touch.pointer)!
+    if track.began {
+        add_sample(mut track.samples, rt.now, x, y)
+        send_pan(mut rt, track.path, pan_of(Ended, x, y, track.start_x, track.start_y, track.samples))
+    }
+}
+
+// ---- A trackpad's pinch and rotation (macOS), as `.on_pinch` takes two fingers.
+
+/// The trackpad pinched by `scale_by` (0.1 is a tenth larger) and turned by `rotate_by`
+/// radians clockwise, over a point of the window.
+fn pad_pinch(mut rt: Runtime, x: f64, y: f64, scale_by: f64, rotate_by: f64, phase: Phase) {
+    if phase == Began {
+        rt.touch.pad_path = gesture_target(rt, x, y, Pinches) ?? ""
+        rt.touch.pad_scale = 1
+        rt.touch.pad_rotation = 0
+        const path = rt.touch.pad_path.copy()
+        if path.len > 0 {
+            send_pinch(mut rt, path, Pinch { phase: Began, x: x, y: y })
+        }
+        return
+    }
+    if rt.touch.pad_path.len == 0 {
+        return
+    }
+    rt.touch.pad_scale *= 1 + scale_by
+    rt.touch.pad_rotation += rotate_by
+    const path = rt.touch.pad_path.copy()
+    if phase == Ended || phase == Cancelled {
+        rt.touch.pad_path = ""
+    }
+    const p = Pinch { phase: phase, x: x, y: y, scale: rt.touch.pad_scale, rotation: rt.touch.pad_rotation }
+    send_pinch(mut rt, path, p)
+}
+
+// ---- Gestures to handlers.
+
+enum GestureKind { Pans, Pinches, LongPresses }
+
+/// The innermost element with a handler for `kind` at a point, in the topmost layer that holds
+/// it; none behind a dialog.
+fn gesture_target(rt: Runtime, x: f64, y: f64, kind: GestureKind): String? {
+    var i = rt.layers.len - 1
+    while i >= 0 {
+        var trail: List<i64> = []
+        if find_path(rt.tree, rt.layers[i], mut trail) {
+            const layer = node_at(rt.tree, trail, 0)
+            if layer.frame.contains(x, y) {
+                return gesture_in(layer, x, y, kind)
+            }
+            if layer.kind == Dialog {
+                return None
+            }
+        }
+        i -= 1
+    }
+    return gesture_in(rt.tree, x, y, kind)
+}
+
+fn gesture_in(n: Node, x: f64, y: f64, kind: GestureKind): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const p = gesture_in(c, x, y, kind) {
+                return p
+            }
+        }
+        i -= 1
+    }
+    const slot = match kind {
+        Pans => n.pan,
+        Pinches => n.pinch,
+        LongPresses => n.long_press,
+    }
+    if slot >= 0 && !n.style.disabled && n.frame.contains(x, y) {
+        return n.path.copy()
+    }
+    return None
+}
+
+fn editor_or_terminal_at(rt: Runtime, x: f64, y: f64): bool {
+    if const n = find(rt.tree, focusable_at(rt.tree, rt.hit(x, y))) {
+        return n.kind == Editor || n.kind == Terminal
+    }
+    return false
+}
+
+/// The fingers' pan or pinch, given to the element they pan or pinch.
+fn touch_pan(mut rt: Runtime, own p: Pan) {
+    const path = rt.touch.path.copy()
+    send_pan(mut rt, path, p)
+}
+
+fn touch_pinch(mut rt: Runtime, phase: Phase) {
+    const p = pinch_now(rt, phase)
+    const path = rt.touch.path.copy()
+    send_pinch(mut rt, path, p)
+}
+
+fn send_pan(mut rt: Runtime, path: str, own p: Pan) {
+    const n = find(rt.tree, path) ?? return
+    if n.pan < 0 || !rt.instances.contains(n.owner) {
+        return
+    }
+    const inst = rt.instances[n.owner].copy()
+    inst.pan_in(n.pan, p)
+    rt.settle(n.owner)
+}
+
+fn send_pinch(mut rt: Runtime, path: str, own p: Pinch) {
+    const n = find(rt.tree, path) ?? return
+    if n.pinch < 0 || !rt.instances.contains(n.owner) {
+        return
+    }
+    const inst = rt.instances[n.owner].copy()
+    inst.pinch_in(n.pinch, p)
+    rt.settle(n.owner)
+}
+
+fn pan_of(phase: Phase, x: f64, y: f64, start_x: f64, start_y: f64, samples: [(f64, f64, f64)]): Pan {
+    const v = velocity(samples)
+    return Pan { phase: phase, x: x, y: y, dx: x - start_x, dy: y - start_y, vx: v.0, vy: v.1 }
+}
+
+/// The two fingers' pinch as they are now.
+fn pinch_now(rt: Runtime, phase: Phase): Pinch {
+    const a = rt.touch.touches[0]
+    const b = rt.touch.touches[1]
+    const d = distance(b.x - a.x, b.y - a.y)
+    var turn = math.atan2(b.y - a.y, b.x - a.x) - rt.touch.angle
+    // The shorter way round.
+    while turn > math.PI {
+        turn -= 2 * math.PI
+    }
+    while turn < -math.PI {
+        turn += 2 * math.PI
+    }
+    return Pinch { phase: phase, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, scale: d / rt.touch.distance, rotation: turn }
+}
+
+fn touch_index(rt: Runtime, id: i64): i64? {
+    for i, t in rt.touch.touches {
+        if t.id == id {
+            return i
+        }
+    }
+    return None
+}
+
+/// Keeps the samples of the last moments, and at least two.
+fn add_sample(mut samples: List<(f64, f64, f64)>, at: f64, x: f64, y: f64) {
+    samples.push((at, x, y))
+    while samples.len > 2 && at - samples[0].0 > VELOCITY_MS {
+        samples.remove(0)
+    }
+}
+
+/// The speed over the samples, in pixels a second; none if they span no time.
+fn velocity(samples: [(f64, f64, f64)]): (f64, f64) {
+    if samples.len < 2 {
+        return (0.0, 0.0)
+    }
+    const a = samples[0]
+    const b = samples[samples.len - 1]
+    const dt = b.0 - a.0
+    if dt <= 0 {
+        return (0.0, 0.0)
+    }
+    return ((b.1 - a.1) * 1000 / dt, (b.2 - a.2) * 1000 / dt)
+}
+
+/// How far apart two points are, `dx` and `dy` apart.
+fn distance(dx: f64, dy: f64): f64 {
+    return math.sqrt(dx * dx + dy * dy)
+}

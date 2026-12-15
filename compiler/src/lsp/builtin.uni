@@ -626,6 +626,15 @@ module os {
     fn exit(code: i64): never
     /// The current directory.
     fn cwd(): Result<String>
+    /// The user's home folder: `HOME`. In an iOS app, the app's own container.
+    fn home(): Result<String>
+    /// The folder for files the program can make again, which the system may clear:
+    /// `Library/Caches` in the home folder on macOS and iOS, `XDG_CACHE_HOME` or `~/.cache`
+    /// elsewhere.
+    fn caches(): Result<String>
+    /// The folder for the user's documents: `Documents` in the home folder (on iOS, the one
+    /// the Files app shows when the app shares it), or `XDG_DOCUMENTS_DIR` on Linux.
+    fn documents(): Result<String>
     /// The most memory the program has held at once, in bytes.
     fn peak_memory(): i64
 }

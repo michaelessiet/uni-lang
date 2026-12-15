@@ -1,0 +1,7 @@
+first: Page 1, Badge 2, Always 1
+tick: Page 2, Badge 2, Always 2
+count: Page 3, Badge 3, Always 3, shown true
+tap b: Page 4, Badge 4, Always 4, true, true
+tap b again: true
+ok      a component with the same props keeps its view
+1 passed, 0 failed

@@ -7,6 +7,9 @@ layout(location = 1) flat in vec4 v_radii;
 layout(location = 2) flat in vec4 v_color;
 layout(location = 3) flat in float v_sigma;
 layout(location = 4) flat in int v_clip;
+layout(location = 5) flat in int v_inset;
+layout(location = 6) flat in vec4 v_box;
+layout(location = 7) flat in vec4 v_box_radii;
 
 layout(location = 0) out vec4 out_color;
 
@@ -51,6 +54,10 @@ void main() {
     for (int i = 0; i < 4; i++) {
         alpha += blur_along_x(point.x, point.y - y, v_sigma, corner, half_size) * gaussian(y, v_sigma) * step_y;
         y += step_y;
+    }
+    if (v_inset == 1) {
+        // Inside the box, everywhere the hole does not reach.
+        alpha = (1.0 - clamp(alpha, 0.0, 1.0)) * coverage(sd_rounded(p, v_box, v_box_radii));
     }
     out_color = v_color * alpha * clip_coverage(v_clip, p);
 }

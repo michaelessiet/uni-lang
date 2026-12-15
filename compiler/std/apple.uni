@@ -88,6 +88,49 @@ pub extern objc class NSMutableArray: NSArray {
     fn addObject(self, object: NSObject)
 }
 
+/// Bytes, as Foundation keeps them.
+@framework("Foundation")
+pub extern objc class NSData: NSObject {
+    fn dataWithBytes_length(bytes: *u8, length: u64): NSData
+    fn data(): NSData
+    fn bytes(self): *u8
+    fn length(self): u64
+}
+
+@framework("Foundation")
+pub extern objc class NSDictionary: NSObject {
+    fn dictionary(): NSDictionary
+    fn dictionaryWithObject_forKey(object: NSObject, key: NSObject): NSDictionary
+}
+
+/// Foundation's copy of `bytes`.
+pub fn data_of(bytes: [u8]): NSData {
+    unsafe {
+        if bytes.len == 0 {
+            return NSData.data()
+        }
+        return NSData.dataWithBytes_length(&bytes[0], bytes.len as u64)
+    }
+}
+
+/// The bytes Foundation keeps in `d`.
+pub fn bytes_of(d: NSData): List<u8> {
+    unsafe {
+        const n = d.length() as i64
+        var out = List<u8>.with_capacity(n)
+        const p = d.bytes()
+        if p == null {
+            return out
+        }
+        var i = 0
+        while i < n {
+            out.push(p[i])
+            i += 1
+        }
+        return out
+    }
+}
+
 @framework("Foundation")
 pub extern objc class NSURL: NSObject {
     fn fileURLWithPath(path: NSString): NSURL
@@ -95,6 +138,18 @@ pub extern objc class NSURL: NSObject {
     fn isFileURL(self): bool
     fn path(self): NSString?
     fn absoluteString(self): NSString?
+    fn URLByDeletingLastPathComponent(self): NSURL?
+}
+
+@framework("Foundation")
+pub extern objc class NSURLRequest: NSObject {
+    fn requestWithURL(url: NSURL): NSURLRequest
+}
+
+@framework("Foundation")
+pub extern objc class NSNotification: NSObject {
+    fn name(self): NSString
+    fn object(self): NSObject?
 }
 
 @framework("Foundation")
@@ -118,11 +173,6 @@ pub extern objc class NSUserDefaults: NSObject {
     fn stringForKey(self, key: NSString): NSString?
     /// Values for keys that neither the user nor the command line set.
     fn registerDefaults(self, values: NSDictionary)
-}
-
-@framework("Foundation")
-pub extern objc class NSDictionary: NSObject {
-    fn dictionaryWithObject_forKey(object: NSObject, key: NSObject): NSDictionary
 }
 
 /// The program's bundle: an application's `.app`, or the folder of a program run on its own,
@@ -487,6 +537,8 @@ pub extern objc class NSWindow: NSResponder {
     fn isZoomable(self): bool
     fn occlusionState(self): u64
     fn attachedSheet(self): NSWindow?
+    fn setFrameUsingName(self, name: NSString): bool
+    fn setFrameAutosaveName(self, name: NSString): bool
 }
 
 @framework("AppKit")
@@ -507,6 +559,9 @@ pub extern objc class NSView: NSResponder {
     fn addSubview(self, view: NSView)
     fn addSubview_positioned_relativeTo(self, view: NSView, place: i64, other: NSView?)
     fn superview(self): NSView?
+    fn removeFromSuperview(self)
+    /// Whether what is inside it is cut off at its bounds (macOS 14 and later; before, it is).
+    fn setClipsToBounds(self, flag: bool)
     fn setFrame(self, frame: CGRect)
     fn setFrameOrigin(self, origin: CGPoint)
     fn setAutoresizingMask(self, mask: u64)
@@ -514,6 +569,9 @@ pub extern objc class NSView: NSResponder {
     fn updateTrackingAreas(self)
     fn layoutSubtreeIfNeeded(self)
     fn registerForDraggedTypes(self, types: NSArray)
+    /// Starts dragging `items` (`NSDraggingItem`s) from the view, as the mouse event `event`
+    /// began; `source` is told how it may end and how it ended (`NSDraggingSource`).
+    fn beginDraggingSessionWithItems_event_source(self, items: NSArray, event: NSEvent, source: NSObject): NSDraggingSession
     /// A display link that follows the screen the view is on (macOS 14 and later).
     fn displayLinkWithTarget_selector(self, target: NSObject, selector: *void): CADisplayLink
 }
@@ -564,6 +622,8 @@ pub extern objc class NSWorkspace: NSObject {
     fn accessibilityDisplayShouldReduceTransparency(self): bool
     fn accessibilityDisplayShouldIncreaseContrast(self): bool
     fn iconForFile(self, path: NSString): NSImage
+    /// The icon of files of a type: an extension or a uniform type identifier.
+    fn iconForFileType(self, kind: NSString): NSImage
 }
 
 /// A program running in the user's session, as the Dock and the application switcher know it.
@@ -589,6 +649,8 @@ pub extern objc class NSImage: NSObject {
     /// A template image is drawn by its alpha alone, in the colour of what is around it, as
     /// the menu bar's icons are.
     fn setTemplate(self, flag: bool)
+    fn initWithData(own self, data: NSData): NSImage?
+    fn TIFFRepresentation(self): NSData?
     fn size(self): CGSize
     @selector("drawInRect:fromRect:operation:fraction:")
     fn draw_in(self, rect: CGRect, from: CGRect, operation: u64, fraction: f64)
@@ -603,7 +665,14 @@ pub extern objc class NSBitmapImageRep: NSObject {
     fn bytesPerRow(self): i64
     /// The size it is drawn at, in points.
     fn setSize(self, size: CGSize)
+    fn imageRepWithData(data: NSData): NSBitmapImageRep?
+    fn representationUsingType_properties(self, kind: u64, properties: NSDictionary): NSData?
 }
+
+/// `NSBitmapImageFileTypePNG` and `NSBitmapImageFileTypeTIFF`: what
+/// `representationUsingType:properties:` writes.
+pub const NS_BITMAP_PNG: u64 = 4
+pub const NS_BITMAP_TIFF: u64 = 0
 
 @framework("AppKit")
 pub extern objc class NSGraphicsContext: NSObject {
@@ -736,10 +805,21 @@ pub extern objc class NSEvent: NSObject {
     fn scrollingDeltaX(self): f64
     fn scrollingDeltaY(self): f64
     fn hasPreciseScrollingDeltas(self): bool
+    /// A trackpad's pinch: how much larger (0.1 is a tenth), since the event before.
+    fn magnification(self): f64
+    /// A trackpad's rotation: degrees counterclockwise, since the event before. A `float`.
+    fn rotation(self): f32
+    /// Where a gesture is: `NS_EVENT_PHASE_BEGAN` and the others.
+    fn phase(self): u64
     fn isARepeat(self): bool
     fn timestamp(self): f64
     fn otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(kind: u64, location: CGPoint, flags: u64, time: f64, window: i64, context: NSObject?, subtype: i16, data1: i64, data2: i64): NSEvent
 }
+
+pub const NS_EVENT_PHASE_BEGAN: u64 = 1
+pub const NS_EVENT_PHASE_CHANGED: u64 = 4
+pub const NS_EVENT_PHASE_ENDED: u64 = 8
+pub const NS_EVENT_PHASE_CANCELLED: u64 = 16
 
 @framework("AppKit")
 pub extern objc class NSTextInputContext: NSObject {
@@ -747,6 +827,15 @@ pub extern objc class NSTextInputContext: NSObject {
     fn discardMarkedText(self)
     fn invalidateCharacterCoordinates(self)
 }
+
+/// How the system shows scroll bars: overlaid while scrolling (`NSScrollerStyleOverlay`), as
+/// with a trackpad, or always (`NSScrollerStyleLegacy`), as with a mouse.
+@framework("AppKit")
+pub extern objc class NSScroller: NSObject {
+    fn preferredScrollerStyle(): i64
+}
+
+pub const NS_SCROLLER_STYLE_OVERLAY: i64 = 1
 
 @framework("AppKit")
 pub extern objc class NSPasteboard: NSObject {
@@ -758,6 +847,10 @@ pub extern objc class NSPasteboard: NSObject {
     fn readObjectsForClasses_options(self, classes: NSArray, options: NSObject?): NSArray?
     fn writeObjects(self, objects: NSArray): bool
     fn releaseGlobally(self)
+    fn dataForType(self, kind: NSString): NSData?
+    fn setData_forType(self, data: NSData, kind: NSString): bool
+    fn changeCount(self): i64
+    fn types(self): NSArray?
 }
 
 /// What a view that something is dragged over is told of it: where it is, and what it holds.
@@ -767,11 +860,46 @@ pub extern objc class NSDraggingInfo: NSObject {
     fn draggingPasteboard(self): NSPasteboard
 }
 
+/// What one thing dragged puts on the dragging pasteboard, in its forms.
+@framework("AppKit")
+pub extern objc class NSPasteboardItem: NSObject {
+    fn new(): NSPasteboardItem
+    fn setString_forType(self, text: NSString, kind: NSString): bool
+    fn setData_forType(self, data: NSData, kind: NSString): bool
+}
+
+/// One thing dragged: what it writes on the pasteboard (an `NSPasteboardItem`, an `NSURL`), and
+/// the image that shows it under the pointer, at a frame in the dragging view.
+@framework("AppKit")
+pub extern objc class NSDraggingItem: NSObject {
+    fn alloc(): NSDraggingItem
+    fn initWithPasteboardWriter(own self, writer: NSObject): NSDraggingItem
+    fn setDraggingFrame_contents(self, frame: CGRect, contents: NSObject?)
+}
+
+/// A drag that a view started (`beginDraggingSessionWithItems_event_source`).
+@framework("AppKit")
+pub extern objc class NSDraggingSession: NSObject {
+    fn setAnimatesToStartingPositionsOnCancelOrFail(self, flag: bool)
+}
+
+/// A uniform type (macOS 11 and later): what kind of file or data something is, by its
+/// identifier (`public.png`), which conforms to more general ones (`public.image`).
+@framework("UniformTypeIdentifiers")
+pub extern objc class UTType: NSObject {
+    fn typeWithIdentifier(identifier: NSString): UTType?
+    fn typeWithFilenameExtension(ext: NSString): UTType?
+    fn identifier(self): NSString
+}
+
 /// The dialog that asks where to save a file, shown as a sheet on a window.
 @framework("AppKit")
 pub extern objc class NSSavePanel: NSWindow {
     fn savePanel(): NSSavePanel
     fn setAllowedFileTypes(self, types: NSArray?)
+    /// The uniform types (`UTType`s) of the files it allows (macOS 11 and later).
+    fn setAllowedContentTypes(self, types: NSArray)
+    fn allowedContentTypes(self): NSArray
     fn setDirectoryURL(self, url: NSURL?)
     fn setMessage(self, message: NSString?)
     fn setPrompt(self, prompt: NSString?)
@@ -823,6 +951,12 @@ pub extern objc class NSMenuItem: NSObject {
 
 /// The pasteboard's type of plain text (`NSPasteboardTypeString`).
 pub const NS_PASTEBOARD_TYPE_STRING = "public.utf8-plain-text"
+/// The pasteboard's types of HTML, of a link, of a PNG picture and of a TIFF one, which macOS
+/// programs copy pictures as (`NSPasteboardTypeHTML`, `URL`, `PNG`, `TIFF`).
+pub const NS_PASTEBOARD_TYPE_HTML = "public.html"
+pub const NS_PASTEBOARD_TYPE_URL = "public.url"
+pub const NS_PASTEBOARD_TYPE_PNG = "public.png"
+pub const NS_PASTEBOARD_TYPE_TIFF = "public.tiff"
 /// The run loop's mode outside menus and resizing (`NSDefaultRunLoopMode`).
 pub const NS_DEFAULT_RUN_LOOP_MODE = "kCFRunLoopDefaultMode"
 pub const NS_EVENT_TRACKING_RUN_LOOP_MODE = "NSEventTrackingRunLoopMode"
@@ -861,11 +995,15 @@ pub const NS_MODAL_RESPONSE_OK: i64 = 1
 /// `NSDragOperationNone` and `NSDragOperationCopy`.
 pub const NS_DRAG_OPERATION_NONE: u64 = 0
 pub const NS_DRAG_OPERATION_COPY: u64 = 1
-/// `NSWindowBelow`, where `addSubview_positioned_relativeTo` puts a view.
+/// `NSWindowBelow` and `NSWindowAbove`, where `addSubview_positioned_relativeTo` puts a view.
 pub const NS_WINDOW_BELOW: i64 = -1
+pub const NS_WINDOW_ABOVE: i64 = 1
 /// `NSAutoresizingMaskOptions`: a view that follows its superview's width and height.
 pub const NS_VIEW_WIDTH_SIZABLE: u64 = 2
 pub const NS_VIEW_HEIGHT_SIZABLE: u64 = 16
+/// `NSViewMinYMargin`: a view that keeps its distance from the top of its superview, which is
+/// not flipped.
+pub const NS_VIEW_MIN_Y_MARGIN: u64 = 8
 /// `NSVisualEffectMaterialUnderWindowBackground`, `NSVisualEffectBlendingModeBehindWindow`
 /// and `NSVisualEffectStateActive`.
 pub const NS_MATERIAL_UNDER_WINDOW_BACKGROUND: i64 = 21
@@ -996,6 +1134,60 @@ pub extern objc class CAMetalDrawable: NSObject {
     fn texture(self): MTLTexture
     fn present(self)
 }
+
+// ---- WebKit and AVFoundation: loaded when a program first shows a web page or a video
+// (`load_framework`), not linked, so their classes are declared without `@framework`, and are
+// found when they are first used.
+
+/// A web page's view.
+pub extern objc class WKWebView: NSView {
+    fn alloc(): WKWebView
+    fn initWithFrame(own self, frame: CGRect): WKWebView
+    /// Goes to a page; gives the navigation, or `None`.
+    fn loadRequest(self, request: NSURLRequest): NSObject?
+    /// Opens a file, letting the page read what is under `read` too.
+    fn loadFileURL_allowingReadAccessToURL(self, url: NSURL, read: NSURL): NSObject?
+    fn URL(self): NSURL?
+    fn title(self): NSString?
+    /// Its `WKNavigationDelegate`, which it does not keep.
+    fn setNavigationDelegate(self, delegate: NSObject?)
+    fn stopLoading(self)
+}
+
+/// A time of AVFoundation's: `value` / `timescale` seconds, with `flags` 1 when it is valid.
+pub extern struct CMTime {
+    pub value: i64
+    pub timescale: i32
+    pub flags: u32
+    pub epoch: i64
+}
+
+pub extern objc class AVPlayerItem: NSObject {
+    fn playerItemWithURL(url: NSURL): AVPlayerItem
+}
+
+pub extern objc class AVPlayer: NSObject {
+    fn playerWithURL(url: NSURL): AVPlayer
+    fn play(self)
+    fn pause(self)
+    fn setMuted(self, flag: bool)
+    fn currentItem(self): AVPlayerItem?
+    fn replaceCurrentItemWithPlayerItem(self, item: AVPlayerItem?)
+    fn seekToTime(self, time: CMTime)
+    /// What it does when its item ends: `AV_PLAYER_ACTION_AT_ITEM_END_*`.
+    fn setActionAtItemEnd(self, action: i64)
+}
+
+pub extern objc class AVPlayerLayer: CALayer {
+    fn playerLayerWithPlayer(player: AVPlayer?): AVPlayerLayer
+    fn setPlayer(self, player: AVPlayer?)
+}
+
+/// `AVPlayerActionAtItemEndPause` and `AVPlayerActionAtItemEndNone`.
+pub const AV_PLAYER_ACTION_AT_ITEM_END_PAUSE: i64 = 1
+pub const AV_PLAYER_ACTION_AT_ITEM_END_NONE: i64 = 2
+/// The notification of an `AVPlayerItem` that played to its end.
+pub const AV_PLAYER_ITEM_DID_PLAY_TO_END = "AVPlayerItemDidPlayToEndTimeNotification"
 
 // ---- Metal. Its objects but the descriptors are protocols' (see the module's comment).
 

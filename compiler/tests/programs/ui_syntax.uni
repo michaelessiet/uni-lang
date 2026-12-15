@@ -1,0 +1,84 @@
+// uni: test
+// Syntax highlighting (docs/std/ui.md, "Editors"): Uni and JSON read into pieces by
+// `ui.highlight`, a multi-line string carried from line to line, and an `Editor` with
+// `language:` drawing its text in the theme's code colours, light and dark, and plain when
+// disabled.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.testing
+
+fn source(): String {
+    return "@state count: i64 = 0x1F // the count\nfn main() \{\n    const s = \"n = \{count + 1\}\\n\"\n    print(MAX, Some('a'), parse<i64>(s), 2.5e3, true)\n    const t = \"\"\"\n    text \{s\}\n    \"\"\"\n\}"
+}
+
+fn name(t: ui.Token): str {
+    return match t {
+        Plain => "plain"
+        Keyword => "keyword"
+        Type => "type"
+        Function => "function"
+        String => "string"
+        Escape => "escape"
+        Number => "number"
+        Comment => "comment"
+        Constant => "constant"
+        Attribute => "attribute"
+        Operator => "operator"
+        Punctuation => "punct"
+    }
+}
+
+fn show(code: str, language: ui.Language) {
+    var line: List<String> = []
+    for p in ui.highlight(language, code) {
+        if p.token == ui.Token.Punctuation || p.token == ui.Token.Operator || p.token == ui.Token.Plain {
+            continue
+        }
+        line.push("{name(p.token)} {code[p.start..p.end].replace("\n", "⏎")}")
+    }
+    print(line.join(" | "))
+}
+
+struct Code implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("fn f() \{\n    return \"\"\"\n    fn not code\n    \"\"\"\n\}")
+    @state disabled: bool = false
+
+    fn view(self): ui.View<Code> {
+        return Window("Code", width: 400, height: 200) {
+            Column(grow: 1) {
+                Editor(self.buf, label: "code", language: Uni, disabled: self.disabled, height: 120)
+                Button("Lock", on_click: (mut me) => me.disabled = true)
+            }
+        }
+    }
+}
+
+fn glyphs(scene: str): String {
+    var out: List<String> = []
+    for l in scene.split("\n") {
+        if l.starts_with("text") && !l.contains("\"Lock\"") && !l.contains("size=14 \"1\"") && !l.contains("\"2\"") && !l.contains("\"3\"") && !l.contains("\"4\"") && !l.contains("\"5\"") {
+            const halves = l.split(" size=14 ").to_list()
+            const parts = halves[0].split(" ").to_list()
+            out.push("{parts[5]} {halves[1]}")
+        }
+    }
+    return out.join("\n")
+}
+
+test "Uni and JSON in pieces" {
+    show(source(), Uni)
+    show("\{\"name\": \"uni\", \"n\": -1.5, \"ok\": true, \"none\": null\}", Json)
+    print("plain: {ui.highlight(Plain, source()).len} pieces")
+}
+
+test "an editor highlights its lines" {
+    var app = ui.testing.start(Code {})
+    print(glyphs(app.scene()))
+    app.set_theme(ui.dark())
+    print("dark:")
+    print(glyphs(app.scene()))
+    app.set_theme(ui.light())
+    app.click(text: "Lock")
+    print("disabled:")
+    print(glyphs(app.scene()))
+}

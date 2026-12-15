@@ -1,0 +1,308 @@
+// ---- Native views (docs/std/ui.md, "Native views"): a platform's own view placed in the
+// window, a web page, a video, or a view of the program's own. The runtime keeps a record of
+// each such element, by its identity (its path, which holds its key): made when it appears,
+// given what changed when it is built again, removed when it leaves. After each layout each
+// record has the element's frame, the part of it that its scroll views, lists and layer let
+// show, and whether a layer over it hides it; the platform's host places its views by them.
+
+/// What a native view is: a web page (`WebView`), a video (`VideoView`), or a view of the
+/// program's own (`NativeView`).
+pub enum NativeKind { Web, Video, Custom }
+
+/// A view of the platform's, as a `NativeView`'s `make` makes it: an `NSView` on macOS.
+@target(macos)
+pub type PlatformView = apple.NSView
+
+/// A view of the platform's, as a `NativeView`'s `make` makes it: on systems with no host for
+/// native views, an empty value, which a program's `make` for them gives (`ui.PlatformView
+/// {}`). It is never called there.
+@target(else)
+pub struct PlatformView {}
+
+/// What makes a `NativeView`'s view.
+type MakeView = fn(): PlatformView
+
+/// What a native element was given to show, and its handlers: those of a web view's, as slots
+/// of the component that owns it, and the frame in which it was built.
+struct NativeSpec {
+    kind: NativeKind = Custom
+    url: String = ""
+    playing: bool = true
+    muted: bool = false
+    looping: bool = false
+    make: shared MakeView? = None
+    update: shared fn(PlatformView)? = None
+    load: i64 = -1
+    navigate: i64 = -1
+    built: i64 = 0
+}
+
+/// A native view as the host places it, after a layout (`Tester.native_views`).
+pub struct NativePlacement {
+    /// The element's identity, its path in the view: the same for as long as it stays.
+    pub id: String
+    pub kind: NativeKind
+    pub label: String = ""
+    /// The page or the video it shows: the URL it was given, or the page a web view went to
+    /// since by itself. Empty for a `NativeView`.
+    pub url: String = ""
+    /// A video's: whether it plays, without sound, and from its start again when it ends.
+    pub playing: bool = false
+    pub muted: bool = false
+    pub looping: bool = false
+    /// Where it is laid out in the window, moved with the scroll views it is in.
+    pub frame: Rect = Rect {}
+    /// The part of `frame` that shows: inside the scroll views and lists it is in, the layer
+    /// it is in, and the window. Empty, 0 wide and high at `frame`'s corner, when none does.
+    pub clip: Rect = Rect {}
+    /// Whether a layer is open over it: a dialog, or a popover, menu or tooltip over part of
+    /// what shows. The platform's view would cover the layer, which the window draws below it,
+    /// so it is hidden while the layer is open.
+    pub hidden: bool = false
+    /// How many times it was given what changed since it was made: a new URL, playing or
+    /// muted; a `NativeView`'s each time it was built again.
+    pub version: i64 = 0
+}
+
+/// The runtime's record of a native view: where it is and what it shows, the component whose
+/// handlers it has, what the element said last, and the URL it was last given.
+struct NativeEntry {
+    shown: NativePlacement
+    owner: String
+    spec: NativeSpec
+    given: String = ""
+}
+
+/// A native element found in the tree after a layout: the layer it is in (0 for the window,
+/// `i + 1` for `rt.layers[i]`).
+struct NativeFound {
+    path: String
+    owner: String
+    label: String
+    spec: NativeSpec
+    frame: Rect
+    clip: Rect
+    layer: i64
+}
+
+/// A native element's spec as its node keeps it: its handlers become slots of the component
+/// that owns it, and it notes the frame it was built in.
+fn lower_native<S>(own spec: NativeSpec, own loaded: fn(mut S, own String)?, own navigated: fn(mut S, own String)?, cx: Lower<S>, mut rt: Runtime): NativeSpec {
+    var s = spec
+    if loaded != None {
+        cx.table.edits.push(take(mut loaded)!)
+        s.load = cx.table.edits.len - 1
+    }
+    if navigated != None {
+        cx.table.edits.push(take(mut navigated)!)
+        s.navigate = cx.table.edits.len - 1
+    }
+    s.built = rt.frames
+    rt.had_natives = true
+    return s
+}
+
+fn native_kind_name(k: NativeKind): str {
+    return match k {
+        Web => "web"
+        Video => "video"
+        Custom => "custom"
+    }
+}
+
+/// A rectangle with no area, at the corner of `r`.
+fn empty_at(r: Rect): Rect {
+    return Rect { x: r.x, y: r.y, width: 0, height: 0 }
+}
+
+/// The native elements under `n`, in the order they are drawn, each with the part of it that
+/// shows inside `clip` and the scroll views and lists around it. Layers under `n` are left to
+/// be found on their own.
+fn collect_natives(n: Node, clip: Rect, layer: i64, mut out: List<NativeFound>) {
+    if const spec = n.native {
+        out.push(NativeFound { path: n.path.copy(), owner: n.owner.copy(), label: n.label.copy(), spec: spec.copy(), frame: n.frame, clip: clip_rect(n.frame, clip) ?? empty_at(n.frame), layer: layer })
+        return
+    }
+    var inner = clip
+    if n.kind == Scroll || n.kind == List {
+        inner = clip_rect(clip, n.frame) ?? empty_at(n.frame)
+    }
+    for c in n.children {
+        if !is_layer(c.kind) {
+            collect_natives(c, inner, layer, mut out)
+        }
+    }
+}
+
+/// After a layout: the native views in the window found again, each with its frame, the part
+/// of it that shows, and whether a layer hides it; those that appeared made, those whose
+/// element changed what it shows updated, and those whose element left removed.
+fn sync_natives(mut rt: Runtime) {
+    if !rt.had_natives {
+        return
+    }
+    const window = Rect { x: 0, y: 0, width: rt.width, height: rt.height }
+    var found: List<NativeFound> = []
+    collect_natives(rt.tree, window, 0, mut found)
+    // Each layer's, inside it; and what each layer covers.
+    var covers: List<(bool, Rect)> = []
+    for i, p in rt.layers {
+        if const layer = find(rt.tree, p) {
+            collect_natives(layer, clip_rect(layer.frame, window) ?? empty_at(layer.frame), i + 1, mut found)
+            covers.push((layer.kind == Dialog, layer.frame))
+        } else {
+            covers.push((false, empty_at(window)))
+        }
+    }
+    for e in rt.extra {
+        covers.push((false, e.frame))
+    }
+    var next: List<NativeEntry> = []
+    var lines: List<String> = []
+    for f in found {
+        var placed = NativePlacement { id: f.path.copy(), kind: f.spec.kind, label: f.label.copy(), url: f.spec.url.copy(), playing: f.spec.playing, muted: f.spec.muted, looping: f.spec.looping, frame: f.frame, clip: f.clip }
+        if f.spec.kind != Video {
+            placed.playing = false
+        }
+        // Under a layer opened after the one it is in: under any dialog, and under any other
+        // layer over what of it shows.
+        var j = f.layer
+        while j < covers.len {
+            const (dialog, r) = covers[j]
+            if dialog || (f.clip.width > 0 && f.clip.height > 0 && clip_rect(r, f.clip) != None) {
+                placed.hidden = true
+            }
+            j += 1
+        }
+        const at = native_at(rt, f.path, f.spec.kind)
+        if at < 0 {
+            lines.push("made {native_kind_name(f.spec.kind)} {native_name(placed)}{native_detail(placed)}")
+        } else {
+            const old = rt.natives[at].shown.copy()
+            var changes: List<String> = []
+            if f.spec.kind == Custom {
+                if f.spec.built != rt.natives[at].spec.built {
+                    changes.push("built again")
+                }
+            } else {
+                // The URL it was given before, or the page it went to itself, is no change.
+                if f.spec.url == rt.natives[at].given || f.spec.url == old.url {
+                    placed.url = old.url.copy()
+                } else {
+                    changes.push(f.spec.url.copy())
+                }
+                if f.spec.kind == Video {
+                    if placed.playing != old.playing {
+                        changes.push(if placed.playing { "playing" } else { "paused" })
+                    }
+                    if placed.muted != old.muted {
+                        changes.push(if placed.muted { "muted" } else { "not muted" })
+                    }
+                    if placed.looping != old.looping {
+                        changes.push(if placed.looping { "looping" } else { "not looping" })
+                    }
+                }
+            }
+            placed.version = old.version
+            if changes.len > 0 {
+                placed.version += 1
+                lines.push("updated {native_kind_name(f.spec.kind)} {native_name(placed)} {changes.join(", ")}")
+            }
+        }
+        next.push(NativeEntry { shown: placed, owner: f.owner.copy(), spec: f.spec.copy(), given: f.spec.url.copy() })
+    }
+    // Those that left go first, as the host takes them down before it makes others.
+    for e in rt.natives {
+        if !next.iter().any((x) => x.shown.id == e.shown.id && x.shown.kind == e.shown.kind) {
+            rt.native_log.push("removed {native_kind_name(e.shown.kind)} {native_name(e.shown)}")
+        }
+    }
+    for line in lines {
+        rt.native_log.push(line.copy())
+    }
+    rt.natives = next
+}
+
+/// The place in `rt.natives` of the native view `id` of kind `kind`, or -1.
+fn native_at(rt: Runtime, id: str, kind: NativeKind): i64 {
+    for i, e in rt.natives {
+        if e.shown.id == id && e.shown.kind == kind {
+            return i
+        }
+    }
+    return -1
+}
+
+/// A native view as `native_changes` names it: its label, or its path.
+fn native_name(p: NativePlacement): String {
+    return if p.label.len > 0 { "\"{p.label}\"" } else { p.id.copy() }
+}
+
+/// What a native view shows, as `native_changes` says it when it is made.
+fn native_detail(p: NativePlacement): String {
+    var out: String = ""
+    if p.url.len > 0 {
+        out = " {p.url}"
+    }
+    if p.kind == Video {
+        out = "{out}{if p.playing { ", playing" } else { ", paused" }}"
+        if p.muted {
+            out = "{out}, muted"
+        }
+        if p.looping {
+            out = "{out}, looping"
+        }
+    }
+    return out
+}
+
+/// The web view `id` went to `url` by itself (a link followed, a redirect, the page's script):
+/// it shows that page now, and its `on_navigate` is given it. Its own page again is nothing.
+/// Whether a handler ran.
+fn web_navigated(mut rt: Runtime, id: str, url: str): bool {
+    const at = native_at(rt, id, Web)
+    if at < 0 || rt.natives[at].shown.url == url {
+        return false
+    }
+    rt.natives[at].shown.url = url.copy()
+    const slot = rt.natives[at].spec.navigate
+    if slot < 0 {
+        return false
+    }
+    const owner = rt.natives[at].owner.copy()
+    rt.run_edit(owner, slot, url.copy())
+    return true
+}
+
+/// The page of the web view `id` finished loading, with `title`: its `on_load` is given it.
+/// Whether a handler ran.
+fn web_loaded(mut rt: Runtime, id: str, title: str): bool {
+    const at = native_at(rt, id, Web)
+    if at < 0 || rt.natives[at].spec.load < 0 {
+        return false
+    }
+    const slot = rt.natives[at].spec.load
+    const owner = rt.natives[at].owner.copy()
+    rt.run_edit(owner, slot, title.copy())
+    return true
+}
+
+/// A native view as a screen reader is told of it: its role and label, and what it shows, the
+/// page a web view is at; a video says whether it is paused or muted.
+fn native_access(rt: Runtime, n: Node, mut a: AccessNode) {
+    const spec = n.native ?? return
+    a.value = spec.url.copy()
+    for e in rt.natives {
+        if e.shown.id == n.path {
+            a.value = e.shown.url.copy()
+        }
+    }
+    if spec.kind == Video {
+        if !spec.playing {
+            a.states.push("paused")
+        }
+        if spec.muted {
+            a.states.push("muted")
+        }
+    }
+}

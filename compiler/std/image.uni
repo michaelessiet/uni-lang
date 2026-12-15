@@ -1,11 +1,13 @@
-//! Images as RGBA pixels, and the PNG format: decoding every kind of PNG into an `Image`, and
-//! encoding an `Image` as PNG. The format is written in Uni; only the compression is zlib's,
-//! through `compress`.
+//! Images as RGBA pixels, and the PNG and JPEG formats: decoding every kind of PNG into an
+//! `Image` and encoding an `Image` as PNG, and decoding the JPEG files cameras and editors write.
+//! The formats are written in Uni; only PNG's compression is zlib's, through `compress`.
 //!
 //! An `Image` holds 8-bit red, green, blue and alpha for each pixel, not premultiplied, rows
 //! from the top. Decoding gives every PNG in that form: grayscale, truecolour, palettes,
 //! transparency (`tRNS`), bit depths from 1 to 16 (16-bit samples keep their high byte) and
-//! Adam7 interlacing. Gamma and colour-space chunks are read past, not applied.
+//! Adam7 interlacing. Gamma and colour-space chunks are read past, not applied. A JPEG decodes
+//! to the pixels libjpeg gives, turned upright as its EXIF orientation says; `decode` takes
+//! either format, told apart by its first bytes.
 //!
 //! `compare` and `diff` tell two images apart with a tolerance, and `check_golden` compares an
 //! image with a PNG file kept as the expected result of a test, as pixel tests do.
@@ -23,8 +25,10 @@ import fs
 import hash
 import os
 
-/// The most pixels `decode_png` takes unless told otherwise: 16 Mi, as 4096 by 4096, which is
-/// 64 MiB of RGBA, the most memory decoding such a file then takes beside the file itself.
+/// The most pixels `decode_png`, `decode_jpeg` and `decode` take unless told otherwise: 16 Mi,
+/// as 4096 by 4096, which is 64 MiB of RGBA. That is the most memory decoding a PNG then takes
+/// beside the file itself; a JPEG takes 1.5 to 3 bytes a pixel more for its samples, and a
+/// progressive one 3 to 6 more for its coefficients.
 pub const MAX_PIXELS: i64 = 16777216
 
 /// A colour of 8-bit red, green, blue and alpha, not premultiplied.
@@ -367,6 +371,19 @@ pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
         return error(sink.bad)
     }
     return sink.img
+}
+
+/// The image in a PNG or a JPEG file, told apart by their first bytes: `decode_png`, or
+/// `decode_jpeg` with the EXIF orientation applied. It fails as they do, and for data that is
+/// neither.
+pub fn decode(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
+    if data.len >= 8 && data[0..8] == PNG_SIGNATURE[0..8] {
+        return decode_png(data, max_pixels: max_pixels)
+    }
+    if data.len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+        return decode_jpeg(data, max_pixels: max_pixels)
+    }
+    return error("invalid image: it is neither a PNG nor a JPEG file")
 }
 
 fn inflate_error(own e: Error): Error {

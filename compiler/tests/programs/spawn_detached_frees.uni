@@ -12,14 +12,23 @@ struct Payload {
     }
 }
 
+fn touch(p: Payload) {
+    if p.id < 0 {
+        print("never")
+    }
+}
+
 fn main() {
     const done = Atomic.new(0)
     const dropped = Atomic.new(0)
     for i in 0..2000 {
         const p = Payload { id: i, dropped: dropped }
         const d = done
+        // `touch(p)` captures the whole payload, not its `id` alone, so it is freed with the
+        // closure, after the job counts itself.
         spawn(() => {
-            if p.id >= 0 { d.fetch_add(1) }
+            d.fetch_add(1)
+            touch(p)
         }).detach()
     }
     // Keeps a handle until the job ends: its closure is freed then, and its result with the handle.

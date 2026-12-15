@@ -2562,6 +2562,9 @@ GPUI build.
 Targets, the Xcode toolchain, UIKit platform (scenes, touch and gestures, UITextInput, safe areas and
 the keyboard, lifecycle), WKWebView, `.app` and `.ipa` signing. *Demo*: the gallery and to-do list on
 the simulator and a device. *Tests*: the U3 suite on the simulator.
+*Built in part* ([docs/guide/building.md](../guide/building.md), "iOS"): the targets of section 5.9
+and Xcode's clang for them, iOS 16 and later; zlib and SQLite linked from the SDK, `process` and TLS
+an error, and `ui.run` saying the iOS host is not built yet (`host.ios.uni`).
 
 **U11: toward stable.** API review against what Vitre needed, documentation, `uni doc` pages, the
 section 22 text for SPEC.md, a decision record, and removing `@experimental` from what has settled.
@@ -2669,7 +2672,9 @@ its own if the next one is late.
 - Windows and desktop Linux as shipping targets: the platform interface allows them, and the
   headless backend is most of desktop Linux already. Not planned.
 - Multiple windows from one `view` (a `Group() { Window(...) Window(...) }` root, as SwiftUI's
-  scenes), and how a window's identity follows the state.
+  scenes), and how a window's identity follows the state. Answered: an `App` root, or a `Window`
+  inside another's view, each window known by its `key` ([docs/std/ui.md](../std/ui.md),
+  "Several windows").
 - How much of gpui-component's widget behaviour Vitre's 1:1 parity requires to be reproduced
   exactly (focus restoration rules, scroll physics), and how much may follow the platform.
 

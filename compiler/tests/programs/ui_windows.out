@@ -1,0 +1,79 @@
+windows ["main"], in front main
+windows ["main", "inspector"], in front inspector
+log ["main active false"]
+Inspector 0,0 300x200
+  Window "Inspector" 0,0 300x200
+    Column 0,0 300x164
+      Text "Count is 0" 12,12 276x20
+      TextField "" (Note) 12,40 276x32
+      Button "Add 5" 12,80 276x32
+      Button "Ask" 12,120 276x32
+
+window "Inspector"
+  text "Count is 0"
+  text field "Note" focusable [focus]
+  button "Add 5" focusable [focus, press]
+  button "Ask" focusable [focus, press]
+
+count 5, inspector shows it: true
+in front main, main shows it: true, inspector's button here: false
+log ["main active false", "main active true"]
+windows ["main"], in front main
+ok      a window opens while it is in the view, in front, and closes when it leaves
+main's focus went to the button clicked; the inspector's: ""
+dialog here: true, focus in it: Yes
+main's focus: Inspector, dialog here: false
+main's focus: Title
+title Draf
+dialog still there: true, focus in it: Yes
+dialog after escape: false, focus back on Ask
+quad 0 0 300 200 fill=#ffffffff
+text 12 12 65 20 #1d1d1fff size=14 "Count is 0"
+quad 12 40 276 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
+text 20 46 12 20 #1d1d1fff size=14 "hi"
+quad 12 80 276 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 131 86 38 20 #1d1d1fff size=14 "Add 5"
+quad 12 120 276 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+quad 12 120 276 32 fill=#0000000d radius=6
+text 138 126 23 20 #1d1d1fff size=14 "Ask"
+
+ok      each window has its own focus and layers
+in front palette
+effects waiting ["total"]
+count 2, total 20
+main shows: true
+log ["main active false", "main active true", "palette active false"]
+ok      state and effects are the program's
+palette at Rect { x: 0.0, y: 0.0, width: 200.0, height: 160.0 }
+windows ["main", "palette"], in front main
+in front palette
+windows ["main"]
+palette again at Rect { x: 300.0, y: 120.0, width: 260.0, height: 180.0 }
+ok      a window keeps its identity, and its frame, by its key
+windows ["main"], inspector false, ended false
+windows ["main"], palette true
+windows ["main"]
+windows ["main", "palette"]
+ended true, log ["main active false", "main active true", "main active false", "main active true", "main active false", "main closed"]
+ok      the person closes a window
+windows ["a.txt", "b.txt"], in front a.txt, ended false
+menus File
+  New Window  cmd-n
+
+Docs 0,0 320x240
+  Window "a.txt" 0,0 320x240
+    Column 0,0 320x36
+      Text "Editing a.txt" 8,8 304x20
+
+windows ["b.txt"], open ["b.txt"], ended false
+chose: true
+windows ["b.txt", "new 1.txt"], in front new 1.txt
+windows [], ended true
+ok      an app ends with its last window
+windows [], ended false, menus File
+  New Window  cmd-n
+
+chose: true
+windows ["new 1.txt"], in front new 1.txt, ended false
+ok      an app that stays open with no window
+7 passed, 0 failed
