@@ -1,0 +1,14 @@
+empty: nothing
+on the clipboard: [text, html] text "Hello" html "<b>Hello</b>"
+as text: "Hello"
+pasted: [text, html] text "Hello" html "<b>Hello</b>"
+pasted: [url] url "https://example.com/"
+field: "https://example.com/"
+pasted: [png, files] png 2x3 files ["/tmp/a.png"]
+ok      copy and paste in forms
+pasted: [text, html] text "plain" html "<i>plain</i>"
+pasted: [text] text "just text"
+ok      another program's copy
+b pasted: [text, html] text "Hello" html "<b>Hello</b>"
+ok      windows share a memory clipboard
+3 passed, 0 failed

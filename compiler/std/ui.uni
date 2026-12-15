@@ -556,6 +556,52 @@ fn dialog_slot<S>(own d: FileDialog, own then: fn(mut S, own List<String>)): Eff
     }
 }
 
+/// The effect of a `CopyToClipboard`: the window writes its content as it appears, and
+/// there is no result to give.
+fn copy_slot<S>(own content: ClipContent): EffectSlot<S> {
+    const shown = shared content
+    return EffectSlot<S> {
+        accept: (p) => {
+            _ = p
+        },
+        apply: (mut s) => {
+            _ = s
+        },
+        deliver: (mut s, p) => {
+            _ = s
+            _ = p
+        },
+        start: () => ask_copy(shown),
+        size: 0,
+    }
+}
+
+/// The effect of a `PasteFromClipboard`: its result, what the clipboard holds, comes from the
+/// window as it appears.
+fn paste_slot<S>(own then: fn(mut S, own ClipContent)): EffectSlot<S> {
+    const cell = shared mut Pending<ClipContent> {}
+    const into = cell
+    const t = shared then
+    return EffectSlot<S> {
+        accept: (p) => {
+            unsafe {
+                into.value = take(mut (p as *Maybe<ClipContent>).*)
+            }
+        },
+        apply: (mut s) => {
+            if cell.value != None {
+                t(mut s, take(mut cell.value)!)
+            }
+        },
+        deliver: (mut s, p) => {
+            _ = s
+            _ = p
+        },
+        start: () => ask_paste(),
+        size: size_of<ClipContent>(),
+    }
+}
+
 /// What gives a list's row its identity, from the component and the row's index.
 type RowKey<S> = fn(S, i64): i64
 
@@ -1240,6 +1286,32 @@ pub struct View<S> {
                 var p = paths
                 t(mut s, if p.len > 0 { Some(p.remove(0)) } else { None })
             }),
+        }
+    }
+
+    // ---- The clipboard, which a program reaches as it reaches a file dialog: through elements
+    // that do their work as they appear.
+
+    /// Puts `content` on the window's clipboard, in all its forms, when it first appears with
+    /// this `key`, as Copy does; another key puts it there again. `ui.ClipContent { text: "..." }`
+    /// copies text; with `html:` as well, rich text.
+    pub fn CopyToClipboard<K: Hash>(key: K, own content: ClipContent): View<S> {
+        return View<S> {
+            kind: Effect,
+            text: "{key}",
+            effect: copy_slot<S>(content),
+        }
+    }
+
+    /// Reads the window's clipboard when it first appears with this `key`, and gives `then` what
+    /// it holds, in all the forms it is in (`is_empty()` when it holds nothing), as an effect
+    /// gives its result. Another key reads it again.
+    pub fn PasteFromClipboard<K: Hash>(key: K, own then: fn(mut S, own ClipContent)): View<S> {
+        const t = shared then
+        return View<S> {
+            kind: Effect,
+            text: "{key}",
+            effect: paste_slot<S>((mut s, c) => t(mut s, c)),
         }
     }
 
@@ -3106,6 +3178,14 @@ struct Runtime {
             var r = self.instances[e.owner].start_effect(e.slot)
             r.path = e.path.copy()
             r.key = e.key.copy()
+            if const ask = r.clip {
+                if const w = ask.write {
+                    self.clipboard.write(w)
+                }
+                if const f = ask.read {
+                    f(self.clipboard.read())
+                }
+            }
             self.running.push(r)
         }
         self.effects_seen = seen
@@ -5909,6 +5989,16 @@ pub struct Tester<C> {
     }
 
     /// Gives the window another clipboard, such as one shared with another window.
+    /// Everything on the window's clipboard, in the forms it is in.
+    pub fn clipboard_content(self): ClipContent {
+        return self.rt.clipboard.read()
+    }
+
+    /// Puts `content` on the window's clipboard, as another program's copy would.
+    pub fn set_clipboard_content(mut self, content: ClipContent) {
+        self.rt.clipboard.write(content)
+    }
+
     pub fn use_clipboard(mut self, own clipboard: Box<any Clipboard>) {
         self.rt.clipboard = clipboard
     }

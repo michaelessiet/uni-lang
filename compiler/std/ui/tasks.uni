@@ -17,6 +17,43 @@ struct Running {
     stream: bool = false
     /// A file dialog's: what it asks. It has no task; it waits for an answer.
     dialog: FileDialog? = None
+    /// A `CopyToClipboard`'s or a `PasteFromClipboard`'s: what it asks of the window's
+    /// clipboard, which the window does as the element appears. It has no task.
+    clip: ClipAsk? = None
+}
+
+/// What an element asks of the window's clipboard: to `write` content to it, or to `read` it,
+/// giving what it holds to the function.
+struct ClipAsk {
+    write: ClipContent? = None
+    read: TakeClip? = None
+}
+
+type TakeClip = fn(own ClipContent)
+
+/// A `CopyToClipboard`'s work, done as it starts (`start_effects`): it has no result to wait for.
+fn ask_copy(content: ClipContent): Running {
+    return Running { at: () => null, ready: () => true, clip: ClipAsk { write: content.copy() } }
+}
+
+/// A `PasteFromClipboard`'s work: the window reads its clipboard as it starts, and leaves what
+/// it holds where `at` points.
+fn ask_paste(): Running {
+    const cell = shared mut Pending<ClipContent> {}
+    const a = cell
+    const b = cell
+    const c = cell
+    return Running {
+        at: () => {
+            unsafe {
+                return &a.value as *void
+            }
+        },
+        ready: () => b.value != None,
+        clip: ClipAsk { read: (own got: ClipContent) => {
+            c.value = got
+        } },
+    }
 }
 
 /// Waits for `task` and leaves its result in `cell`.

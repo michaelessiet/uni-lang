@@ -400,8 +400,10 @@ same length (to capitals, say) keeps the selection, and other text puts the care
   likewise; a paste, a cut or a composition is a step of its own. A field keeps 200 steps,
   with its selection at each, by identity.
 - **The clipboard** is an interface, `ui.Clipboard`, with `read_text()` and
-  `write_text(text)`; the headless platform's (`ui.memory_clipboard()`) holds text in memory,
-  and a test may give the window its own (`Tester.use_clipboard`), as a platform will.
+  `write_text(text)`, and `read()` and `write(content)` for all its forms
+  ([below](#the-clipboard)); the headless platform's (`ui.memory_clipboard()`) holds what it
+  is given in memory, and a test may give the window its own (`Tester.use_clipboard`), as a
+  platform will. A field pastes the clipboard's text, or else its link.
 - **Painting.** The selection behind the text, the caret (a one-pixel line in the accent
   colour) while the field has the focus, the composition underlined, and text wider than the
   field scrolled to keep the caret in view and clipped to the field. Right-to-left text starts
@@ -898,6 +900,48 @@ window ([above](#how-it-runs)), a file dialog is cancelled. A test answers the d
 (`file_dialog()`, `choose_files(paths)`, `cancel_file_dialog()`, or `finish_effect(key,
 paths)`) and drags over and drops on elements (`drag_over(...)`, `drop_on(dropped, ...)`).
 
+## The clipboard
+
+A program reaches the clipboard as it reaches a file dialog, through elements that do their
+work when they first appear with their `key`; another key does it again. What the clipboard
+holds is a `ui.ClipContent`, in up to five forms, which a copy usually gives several of (HTML
+and the text it shows):
+
+| Field | What it is |
+|---|---|
+| `text: String?` | Plain text |
+| `html: String?` | Rich text, as an HTML fragment |
+| `url: String?` | A link |
+| `png: List<u8>?` | A picture, as the bytes of a PNG file (`ui.picture_png`, `image.decode_png`, `image.encode_png`) |
+| `paths: List<String>` | Files |
+
+```uni
+if self.copied > 0 {
+    CopyToClipboard(key: "copy {self.copied}", content: ui.ClipContent {
+        text: self.note.text, html: self.note.html(),
+    })
+}
+if self.pasting > 0 {
+    PasteFromClipboard(key: "paste {self.pasting}", then: (mut me, own c: ui.ClipContent) => {
+        me.insert(c)
+    })
+}
+```
+
+- **`CopyToClipboard(key:, content:)`** puts `content` on the window's clipboard in all its
+  forms, in place of what it held.
+- **`PasteFromClipboard(key:, then:)`** gives `then` what the clipboard holds, as an effect
+  gives its result; `is_empty()` when it holds nothing, and `forms()` names the forms it is in.
+- An effect is known by its place among its siblings and its key, so two clipboard elements
+  that come and go after the same `if` take keys of their own (`"copy 1"`, `"paste 1"`).
+
+On macOS the clipboard is `NSPasteboard`'s general pasteboard: text is
+`public.utf8-plain-text`, HTML `public.html`, a link `public.url`, a picture `public.png`
+(and is read from `public.tiff`, which most macOS programs copy, as PNG), and files are file
+URLs. A test reads and sets the clipboard's forms (`clipboard_content()`,
+`set_clipboard_content(content)`), and runs the effects (`run_effects()`) to give a paste its
+result.
+
 ## Themes
 
 A theme is the colours and radii a window paints with: `ui.light()` and `ui.dark()`, or
@@ -973,6 +1017,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `selected_text()` | What is selected in a selectable text, or `""` |
 | `triple_click(...)`, `right_click(...)`, `right_click_at(x, y)`, `drag_to(..., to_x:, to_y:)` | More of the pointer: a triple click, the secondary button, a drag from an element's middle |
 | `clipboard()`, `set_clipboard(text)`, `use_clipboard(clipboard)` | The window's clipboard, and another to use in its place |
+| `clipboard_content()`, `set_clipboard_content(content)` | The clipboard in all its forms ([above](#the-clipboard)) |
 | `compose(text, selected:)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret with the clause it converts, then typed or dropped |
 | `scroll(dy, role:, label:, text:, key:)`, `scroll_at(x, y, dy)`, `fling(velocity, ...)` | The wheel over an element or a point; a fling, which the clock carries on |
 | `tap(...)`, `tap_at(x, y)`, `long_press(...)`, `swipe(from_x, from_y, to_x, to_y, ms:)` | A finger: a tap, one held until it presses long, one moved over `ms` and lifted |
@@ -1285,7 +1330,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 ## Not yet
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), a window on iOS that gives `ui` its touches (they are tested headless), a scroll view that bounces at its ends, `Memo`, messages with `ui.send` (F8), and
-text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
+text inheritance from containers. Input methods are a stand-in but on macOS, and a field copies and pastes text
 alone; selectable text is selected in one element at a time; the icons of `Icon` are Lucide's alone (a program draws
 one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
 JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
