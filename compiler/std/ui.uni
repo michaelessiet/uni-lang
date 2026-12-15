@@ -23,7 +23,7 @@
 @experimental import ui.gpu
 @experimental import ui.editor
 @experimental import ui.term
-@experimental @target(macos) import apple
+@experimental @target(macos, ios) import apple
 import fs
 import hash
 import json
