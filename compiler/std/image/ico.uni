@@ -1,0 +1,282 @@
+// ---- ICO and BMP
+//
+// Icons (`.ico`, and cursors, `.cur`), as favicons are: a directory of images of several sizes,
+// each a PNG or a device-independent bitmap with its mask of transparent pixels. And BMP files,
+// which hold one such bitmap: 1, 4, 8, 24 and 32 bits a pixel, uncompressed, or with bit fields
+// of 16 or 32 bits.
+
+/// One image an icon holds: its size as its directory says, its bits a pixel, and whether it
+/// is a PNG.
+pub struct IconEntry {
+    pub width: i64
+    pub height: i64
+    pub bits: i64
+    pub png: bool
+    at: i64
+    size: i64
+}
+
+fn ico_invalid(at: i64, what: str): Error {
+    return error("invalid ICO at byte {at}: {what}")
+}
+
+fn bmp_invalid(at: i64, what: str): Error {
+    return error("invalid BMP at byte {at}: {what}")
+}
+
+/// Whether `data` starts as an icon's or a cursor's directory does.
+fn is_ico(data: [u8]): bool {
+    return data.len >= 6 && data[0] == 0 && data[1] == 0 && (data[2] == 1 || data[2] == 2) && data[3] == 0 && (data[4] > 0 || data[5] > 0)
+}
+
+/// The images an icon holds, as its directory lists them.
+pub fn ico_entries(data: [u8]): Result<List<IconEntry>> {
+    if !is_ico(data) {
+        return ico_invalid(0, "it does not start as an icon's directory does")
+    }
+    const count = le16(data, 4)
+    if data.len < 6 + count * 16 {
+        return ico_invalid(6, "the directory of {count} images is cut short")
+    }
+    var out: List<IconEntry> = []
+    for i in 0..count {
+        const e = 6 + i * 16
+        const size = le32(data, e + 8)
+        const at = le32(data, e + 12)
+        if at < 0 || size <= 0 || at >= data.len || size > data.len - at {
+            return ico_invalid(e, "image {i} is outside the file")
+        }
+        const png = size >= 8 && data[at..at + 8] == PNG_SIGNATURE[0..8]
+        var bits = le16(data, e + 6)
+        if bits == 0 && !png && size >= 16 {
+            bits = le16(data, at + 14)
+        }
+        out.push(IconEntry { width: if data[e] == 0 { 256 } else { data[e] as i64 }, height: if data[e + 1] == 0 { 256 } else { data[e + 1] as i64 }, bits: bits, png: png, at: at, size: size })
+    }
+    return out
+}
+
+/// One image of an icon: the smallest at least `size` pixels wide, or the largest when none is
+/// (with `size` 0, the largest), the one with the most bits a pixel among those as large. It
+/// fails for data that is not a valid icon, and for an image of more than `max_pixels` pixels.
+pub fn decode_ico(data: [u8], size: i64 = 0, max_pixels: i64 = MAX_PIXELS): Result<Image> {
+    const entries = ico_entries(data)?
+    if entries.len == 0 {
+        return ico_invalid(4, "it holds no image")
+    }
+    var pick = 0
+    for i, e in entries {
+        const p = entries[pick]
+        const better = if size <= 0 {
+            e.width > p.width || (e.width == p.width && e.bits > p.bits)
+        } else if p.width < size {
+            e.width > p.width || (e.width == p.width && e.bits > p.bits)
+        } else {
+            (e.width >= size && e.width < p.width) || (e.width == p.width && e.bits > p.bits)
+        }
+        if better {
+            pick = i
+        }
+    }
+    const e = entries[pick]
+    const body = data[e.at..e.at + e.size]
+    if e.png {
+        return decode_png(body, max_pixels: max_pixels)
+    }
+    return read_dib(body, 0, true, max_pixels)
+}
+
+/// Whether `data` starts as a BMP file does.
+fn is_bmp(data: [u8]): bool {
+    return data.len >= 26 && data[0] == 'B' && data[1] == 'M'
+}
+
+/// The image in a BMP file. It fails for data that is not a valid BMP of a kind this reads
+/// (run-length coded ones are not), and for an image of more than `max_pixels` pixels.
+pub fn decode_bmp(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
+    if !is_bmp(data) {
+        return bmp_invalid(0, "it does not start with BM")
+    }
+    const pixels_at = le32(data, 10)
+    return read_dib(data[14..data.len], pixels_at - 14, false, max_pixels)
+}
+
+/// A device-independent bitmap: its header at the start of `d`, its pixels at `pixels_at`
+/// (0 for just after the header and its colour table, as in an icon). An icon's is twice as
+/// high as its image, the second half a mask of one bit a pixel, 1 where it is transparent.
+fn read_dib(d: [u8], pixels_at: i64, icon: bool, max_pixels: i64): Result<Image> {
+    if d.len < 16 {
+        return bmp_invalid(14, "the bitmap's header is cut short")
+    }
+    const header = le32(d, 0)
+    var width = 0
+    var height = 0
+    var bits = 0
+    var compression = 0
+    var used = 0
+    if header == 12 {
+        width = le16(d, 4)
+        height = le16(d, 6)
+        bits = le16(d, 10)
+    } else {
+        if header < 40 {
+            return bmp_invalid(14, "the bitmap's header is {header} bytes")
+        }
+        if d.len < 40 {
+            return bmp_invalid(14, "the bitmap's header is cut short")
+        }
+        width = signed32(le32(d, 4))
+        height = signed32(le32(d, 8))
+        bits = le16(d, 14)
+        compression = le32(d, 16)
+        used = le32(d, 32)
+    }
+    // Rows go up from the bottom, unless the height is negative.
+    const top_down = height < 0
+    if top_down {
+        height = -height
+    }
+    if icon {
+        height = height / 2
+    }
+    if width <= 0 || height <= 0 {
+        return bmp_invalid(18, "the image is {width} by {height} pixels")
+    }
+    if max_pixels > 0 && width * height > max_pixels {
+        return bmp_invalid(18, "the image is {width} by {height} pixels, more than the limit of {max_pixels}")
+    }
+    // The masks of bit fields: in the header from its version 2, or just after a 40-byte one.
+    var masks: List<i64> = [0, 0, 0, 0]
+    if compression == 3 || compression == 6 {
+        const at = if header >= 52 { 40 } else { header }
+        if d.len < at + 12 {
+            return bmp_invalid(14 + at, "the bit fields are cut short")
+        }
+        masks = [le32(d, at), le32(d, at + 4), le32(d, at + 8), if header >= 56 || d.len >= at + 16 && header > 40 { le32(d, at + 12) } else { 0 }]
+    } else if compression != 0 {
+        return bmp_invalid(30, "compression {compression} is not read")
+    } else if bits == 16 {
+        masks = [0x7C00, 0x03E0, 0x001F, 0]
+    }
+    if bits != 1 && bits != 4 && bits != 8 && bits != 16 && bits != 24 && bits != 32 {
+        return bmp_invalid(28, "{bits} bits a pixel are not read")
+    }
+    // The colour table: after the header (and a 40-byte header's bit fields).
+    var table: List<u8> = []
+    var table_at = header
+    if header == 40 && (compression == 3 || compression == 6) {
+        table_at += 12
+    }
+    const entry = if header == 12 { 3 } else { 4 }
+    var colours = 0
+    if bits <= 8 {
+        colours = if used > 0 && used <= (1 << bits) { used } else { 1 << bits }
+        if d.len < table_at + colours * entry {
+            return bmp_invalid(14 + table_at, "the colour table is cut short")
+        }
+        for c in 0..colours {
+            const at = table_at + c * entry
+            table.push(d[at + 2])
+            table.push(d[at + 1])
+            table.push(d[at])
+        }
+    }
+    const start = if pixels_at > 0 { pixels_at } else { table_at + colours * entry }
+    const stride = ((width * bits + 31) / 32) * 4
+    if start < 0 || d.len < start + stride * height {
+        return bmp_invalid(14 + start, "the pixels are cut short")
+    }
+    var img = new(width, height)
+    var any_alpha = false
+    for row in 0..height {
+        const y = if top_down { row } else { height - 1 - row }
+        const line = start + row * stride
+        for x in 0..width {
+            var r: u8 = 0
+            var g: u8 = 0
+            var b: u8 = 0
+            var a: u8 = 255
+            if bits <= 8 {
+                const bit = x * bits
+                const byte = d[line + bit / 8] as i64
+                const index = (byte >> (8 - bits - bit % 8)) & ((1 << bits) - 1)
+                if index < colours {
+                    r = table[index * 3]
+                    g = table[index * 3 + 1]
+                    b = table[index * 3 + 2]
+                }
+            } else if bits == 24 {
+                const at = line + x * 3
+                b = d[at]
+                g = d[at + 1]
+                r = d[at + 2]
+            } else {
+                const at = line + x * bits / 8
+                const v = if bits == 16 { le16(d, at) } else { le32(d, at) }
+                if masks[0] == 0 && masks[1] == 0 && masks[2] == 0 {
+                    // 32 bits without fields: blue, green, red and alpha.
+                    b = d[at]
+                    g = d[at + 1]
+                    r = d[at + 2]
+                    a = d[at + 3]
+                    any_alpha = any_alpha || a != 0
+                } else {
+                    r = field(v, masks[0])
+                    g = field(v, masks[1])
+                    b = field(v, masks[2])
+                    if masks[3] != 0 {
+                        a = field(v, masks[3])
+                        any_alpha = any_alpha || a != 0
+                    }
+                }
+            }
+            const o = (y * width + x) * 4
+            img.pixels[o] = r
+            img.pixels[o + 1] = g
+            img.pixels[o + 2] = b
+            img.pixels[o + 3] = a
+        }
+    }
+    // 32 bits whose alpha is 0 everywhere has none: opaque, as programs show it.
+    if bits == 32 && !any_alpha && masks[3] == 0 {
+        for p in 0..width * height {
+            img.pixels[p * 4 + 3] = 255
+        }
+    }
+    // An icon's mask, when its pixels have no alpha of their own.
+    if icon && !(bits == 32 && any_alpha) {
+        const mask_at = start + stride * height
+        const mask_stride = ((width + 31) / 32) * 4
+        if d.len >= mask_at + mask_stride * height {
+            for row in 0..height {
+                const y = if top_down { row } else { height - 1 - row }
+                for x in 0..width {
+                    if ((d[mask_at + row * mask_stride + x / 8] as i64 >> (7 - x % 8)) & 1) == 1 {
+                        img.pixels[(y * width + x) * 4 + 3] = 0
+                    }
+                }
+            }
+        }
+    }
+    return img
+}
+
+fn signed32(v: i64): i64 {
+    return if v >= 0x80000000 { v - 0x100000000 } else { v }
+}
+
+/// The value of a bit field, scaled to 8 bits.
+fn field(v: i64, mask: i64): u8 {
+    if mask == 0 {
+        return 0
+    }
+    var shift = 0
+    var m = mask
+    while (m & 1) == 0 {
+        m = m >> 1
+        shift += 1
+    }
+    const most = m
+    const x = (v >> shift) & m
+    return ((x * 255 + most / 2) / most) as u8
+}

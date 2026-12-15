@@ -1,0 +1,724 @@
+// ---- GIF
+//
+// A decoder for GIF87a and GIF89a: global and local colour tables, transparency, interlaced
+// images, and the frames of an animation drawn over each other as their disposal methods say,
+// with their delays and the number of times the animation plays (NETSCAPE2.0). An encoder that
+// writes frames as an animation, each with a palette of its own of at most 256 colours, chosen
+// by median cut when it has more.
+
+/// One picture of an animation: the whole of it as it shows then, and how long it shows, in
+/// milliseconds.
+pub struct Frame {
+    pub image: Image
+    pub delay_ms: i64 = 0
+}
+
+/// The frames of an animation, in order, and how many times it plays: 0 for again and again
+/// without end, 1 for once.
+pub struct Animation {
+    pub width: i64
+    pub height: i64
+    pub frames: List<Frame> = []
+    pub loops: i64 = 1
+}
+
+/// The most frames `decode_gif_frames` takes unless told otherwise.
+pub const MAX_FRAMES: i64 = 1000
+
+fn gif_invalid(at: i64, what: str): Error {
+    return error("invalid GIF at byte {at}: {what}")
+}
+
+fn le16(d: [u8], i: i64): i64 {
+    return d[i] as i64 | (d[i + 1] as i64 << 8)
+}
+
+fn le32(d: [u8], i: i64): i64 {
+    return d[i] as i64 | (d[i + 1] as i64 << 8) | (d[i + 2] as i64 << 16) | (d[i + 3] as i64 << 24)
+}
+
+/// Whether `data` starts as a GIF does.
+fn is_gif(data: [u8]): bool {
+    return data.len >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' && (data[4] == '7' || data[4] == '9') && data[5] == 'a'
+}
+
+/// The first picture in a GIF: its first frame, on a canvas of the size the file says,
+/// transparent where the frame does not cover it. It fails for data that is not a valid GIF,
+/// with the byte where it goes wrong, and for a canvas of more than `max_pixels` pixels
+/// (`MAX_PIXELS` unless said otherwise; 0 for no limit).
+pub fn decode_gif(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
+    var a = read_gif(data, max_pixels, 1)?
+    if a.frames.len == 0 {
+        return gif_invalid(data.len, "it has no image")
+    }
+    return a.frames.remove(0).image.copy()
+}
+
+/// Every frame of a GIF, each the whole canvas as it shows then: the frames before it drawn
+/// and disposed of as each one says (left, cleared to transparent, or put back as it was), and
+/// its own pixels drawn over them where they are not transparent. A delay of 0 is kept as 0,
+/// which browsers show for 100 ms. It fails as `decode_gif` does, and for more than
+/// `max_frames` frames (0 for no limit); each frame takes the canvas's 4 bytes a pixel.
+pub fn decode_gif_frames(data: [u8], max_pixels: i64 = MAX_PIXELS, max_frames: i64 = MAX_FRAMES): Result<Animation> {
+    const a = read_gif(data, max_pixels, -1)?
+    if max_frames > 0 && a.frames.len > max_frames {
+        return gif_invalid(0, "it has more than {max_frames} frames")
+    }
+    return a
+}
+
+/// What a Graphic Control Extension says of the image after it.
+struct GifControl {
+    disposal: i64 = 0
+    delay: i64 = 0
+    transparent: i64 = -1
+}
+
+/// Reads the frames of a GIF; only the first `want` of them when `want` is not -1.
+fn read_gif(data: [u8], max_pixels: i64, want: i64): Result<Animation> {
+    if !is_gif(data) {
+        return gif_invalid(0, "it does not start with GIF87a or GIF89a")
+    }
+    if data.len < 13 {
+        return gif_invalid(6, "the screen descriptor is cut short")
+    }
+    const width = le16(data, 6)
+    const height = le16(data, 8)
+    if width == 0 || height == 0 {
+        return gif_invalid(6, "the image is {width} by {height} pixels")
+    }
+    if max_pixels > 0 && width * height > max_pixels {
+        return gif_invalid(6, "the image is {width} by {height} pixels, more than the limit of {max_pixels}")
+    }
+    const packed = data[10] as i64
+    var at = 13
+    var global: List<u8> = []
+    if (packed & 0x80) != 0 {
+        const size = 3 * (1 << ((packed & 7) + 1))
+        if data.len - at < size {
+            return gif_invalid(at, "the global colour table is cut short")
+        }
+        global.extend(data[at..at + size])
+        at += size
+    }
+    var anim = Animation { width: width, height: height }
+    var canvas = new(width, height)
+    var control = GifControl {}
+    while true {
+        if at >= data.len {
+            // No trailer: the frames read so far, as browsers show them.
+            if anim.frames.len > 0 {
+                break
+            }
+            return gif_invalid(at, "it ends before its first image")
+        }
+        const block = data[at]
+        if block == 0x3B {
+            break
+        }
+        if block == 0x21 {
+            if data.len - at < 2 {
+                return gif_invalid(at, "an extension is cut short")
+            }
+            const label = data[at + 1]
+            at += 2
+            if label == 0xF9 && at < data.len && data[at] >= 4 && data.len - at >= 6 {
+                const flags = data[at + 1] as i64
+                control = GifControl { disposal: (flags >> 2) & 7, delay: le16(data, at + 2), transparent: if (flags & 1) != 0 { data[at + 4] as i64 } else { -1 } }
+            } else if label == 0xFF && at < data.len && data[at] == 11 && data.len - at >= 12 && String.from_utf8_lossy(data[at + 1..at + 12]) == "NETSCAPE2.0" {
+                const sub = at + 12
+                if sub + 4 <= data.len && data[sub] >= 3 && data[sub + 1] == 1 {
+                    const count = le16(data, sub + 2)
+                    // A loop count of n plays it n times more after the first; 0 without end.
+                    anim.loops = if count == 0 { 0 } else { count + 1 }
+                }
+            }
+            at = skip_blocks(data, at)?
+            continue
+        }
+        if block != 0x2C {
+            return gif_invalid(at, "a block starts with {block}, neither an image, an extension nor the trailer")
+        }
+        if data.len - at < 10 {
+            return gif_invalid(at, "an image descriptor is cut short")
+        }
+        const left = le16(data, at + 1)
+        const top = le16(data, at + 3)
+        const w = le16(data, at + 5)
+        const h = le16(data, at + 7)
+        const flags = data[at + 9] as i64
+        at += 10
+        var local: List<u8> = []
+        if (flags & 0x80) != 0 {
+            const size = 3 * (1 << ((flags & 7) + 1))
+            if data.len - at < size {
+                return gif_invalid(at, "a local colour table is cut short")
+            }
+            local.extend(data[at..at + size])
+            at += size
+        }
+        const table = if local.len > 0 { local.copy() } else { global.copy() }
+        if at >= data.len {
+            return gif_invalid(at, "an image's data is cut short")
+        }
+        const min = data[at] as i64
+        if min < 2 || min > 11 {
+            return gif_invalid(at, "an image's LZW code size is {min}")
+        }
+        at += 1
+        // The image's data, its sub-blocks put together.
+        var packed_data: List<u8> = []
+        while true {
+            if at >= data.len {
+                break
+            }
+            const n = data[at] as i64
+            at += 1
+            if n == 0 {
+                break
+            }
+            const end = if at + n > data.len { data.len } else { at + n }
+            packed_data.extend(data[at..end])
+            at = end
+        }
+        const indices = lzw_decode(packed_data, min, w * h)
+        const saved = if control.disposal == 3 { Some(canvas.copy()) } else { None }
+        draw_gif_image(mut canvas, indices, table, left, top, w, h, (flags & 0x40) != 0, control.transparent)
+        anim.frames.push(Frame { image: canvas.copy(), delay_ms: control.delay * 10 })
+        if want > 0 && anim.frames.len >= want {
+            break
+        }
+        if control.disposal == 2 {
+            clear_rect(mut canvas, left, top, w, h)
+        } else if control.disposal == 3 {
+            if const s = saved {
+                canvas = s.copy()
+            }
+        }
+        control = GifControl {}
+    }
+    return anim
+}
+
+/// The place after the sub-blocks that start at `at`.
+fn skip_blocks(data: [u8], at: i64): Result<i64> {
+    var i = at
+    while i < data.len {
+        const n = data[i] as i64
+        i += 1 + n
+        if n == 0 {
+            return i
+        }
+    }
+    return gif_invalid(at, "an extension's data is cut short")
+}
+
+/// The colour indices LZW-coded in `data` with codes `min` bits wide at first: at most `count`,
+/// and as many as the data gives when it ends early (the rest drawn as nothing).
+fn lzw_decode(data: [u8], min: i64, count: i64): List<u8> {
+    var out: List<u8> = []
+    const clear = 1 << min
+    const end = clear + 1
+    // Each code's last byte, the code before it, and its length.
+    var suffix = List<u8>.filled(0, 4096)
+    var prefix = List<i64>.filled(-1, 4096)
+    var length = List<i64>.filled(0, 4096)
+    for i in 0..clear {
+        suffix[i] = i as u8
+        length[i] = 1
+    }
+    var size = min + 1
+    var next = clear + 2
+    var old = -1
+    var bits: i64 = 0
+    var held = 0
+    var pos = 0
+    var stack = List<u8>.filled(0, 4096)
+    while out.len < count {
+        while held < size && pos < data.len {
+            bits = bits | (data[pos] as i64 << held)
+            held += 8
+            pos += 1
+        }
+        if held < size {
+            break
+        }
+        const code = bits & ((1 << size) - 1)
+        bits = bits >> size
+        held -= size
+        if code == clear {
+            size = min + 1
+            next = clear + 2
+            old = -1
+            continue
+        }
+        if code == end {
+            break
+        }
+        if old < 0 {
+            if code >= clear {
+                break
+            }
+            out.push(suffix[code])
+            old = code
+            continue
+        }
+        var c = code
+        var first: u8 = 0
+        if code < next {
+            // Its bytes, last first.
+            var n = 0
+            while c >= 0 && n < 4096 {
+                stack[n] = suffix[c]
+                n += 1
+                c = prefix[c]
+            }
+            first = stack[n - 1]
+            var k = n - 1
+            while k >= 0 {
+                out.push(stack[k])
+                k -= 1
+            }
+        } else if code == next {
+            // The code being made: the last string and its own first byte.
+            var n = 0
+            c = old
+            while c >= 0 && n < 4096 {
+                stack[n] = suffix[c]
+                n += 1
+                c = prefix[c]
+            }
+            first = stack[n - 1]
+            var k = n - 1
+            while k >= 0 {
+                out.push(stack[k])
+                k -= 1
+            }
+            out.push(first)
+        } else {
+            break
+        }
+        if next < 4096 {
+            prefix[next] = old
+            suffix[next] = first
+            length[next] = length[old] + 1
+            next += 1
+            if next == (1 << size) && size < 12 {
+                size += 1
+            }
+        }
+        old = code
+    }
+    _ = length
+    while out.len > count {
+        _ = out.pop()
+    }
+    return out
+}
+
+/// Draws an image's colour indices onto the canvas at `left`, `top`: rows in the order an
+/// interlaced image gives them, the transparent index and pixels outside the canvas left.
+fn draw_gif_image(mut canvas: Image, indices: [u8], table: [u8], left: i64, top: i64, w: i64, h: i64, interlaced: bool, transparent: i64) {
+    var rows: List<i64> = []
+    if interlaced {
+        for (start, step) in [(0, 8), (4, 8), (2, 4), (1, 2)] {
+            var y = start
+            while y < h {
+                rows.push(y)
+                y += step
+            }
+        }
+    } else {
+        for y in 0..h {
+            rows.push(y)
+        }
+    }
+    const colours = table.len / 3
+    for r, y in rows {
+        const cy = top + y
+        if cy >= canvas.height {
+            continue
+        }
+        for x in 0..w {
+            const i = r * w + x
+            if i >= indices.len {
+                return
+            }
+            const index = indices[i] as i64
+            const cx = left + x
+            if index == transparent || cx >= canvas.width || index >= colours {
+                continue
+            }
+            const at = (cy * canvas.width + cx) * 4
+            canvas.pixels[at] = table[index * 3]
+            canvas.pixels[at + 1] = table[index * 3 + 1]
+            canvas.pixels[at + 2] = table[index * 3 + 2]
+            canvas.pixels[at + 3] = 255
+        }
+    }
+}
+
+/// Clears a rectangle of the canvas to transparent, as disposal method 2 does.
+fn clear_rect(mut canvas: Image, left: i64, top: i64, w: i64, h: i64) {
+    for y in top..top + h {
+        if y >= canvas.height {
+            return
+        }
+        for x in left..left + w {
+            if x < canvas.width {
+                const at = (y * canvas.width + x) * 4
+                canvas.pixels[at] = 0
+                canvas.pixels[at + 1] = 0
+                canvas.pixels[at + 2] = 0
+                canvas.pixels[at + 3] = 0
+            }
+        }
+    }
+}
+
+// ---- Writing GIFs
+
+/// The frames as a GIF that plays `loops` times (0 for again and again without end), each
+/// showing for its delay, rounded to hundredths of a second. Every frame must be as large as
+/// the first. Each has a colour table of its own: its colours, when it has 255 or fewer, or
+/// 255 chosen by median cut, every pixel drawn in the nearest; a pixel less than half opaque is
+/// transparent, and others are drawn opaque.
+pub fn encode_gif(frames: [Frame], loops: i64 = 0): List<u8> {
+    if frames.len == 0 {
+        panic("encode_gif: there are no frames")
+    }
+    const width = frames[0].image.width
+    const height = frames[0].image.height
+    if width > 65535 || height > 65535 || width == 0 || height == 0 {
+        panic("encode_gif: a GIF cannot be {width} by {height}")
+    }
+    var out: List<u8> = []
+    out.extend("GIF89a".bytes().to_list())
+    push_le16(mut out, width)
+    push_le16(mut out, height)
+    // No global colour table.
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    if loops != 1 {
+        out.extend([0x21 as u8, 0xFF, 11])
+        out.extend("NETSCAPE2.0".bytes().to_list())
+        out.extend([3 as u8, 1])
+        push_le16(mut out, if loops == 0 { 0 } else { loops - 1 })
+        out.push(0)
+    }
+    for f in frames {
+        if f.image.width != width || f.image.height != height {
+            panic("encode_gif: a frame is {f.image.width} by {f.image.height}, not {width} by {height} as the first")
+        }
+        const (palette, indices, transparent) = quantize(f.image)
+        // Graphic control: disposal 1 (left in place), its delay, and its transparent index.
+        out.extend([0x21 as u8, 0xF9, 4])
+        out.push(if transparent >= 0 { 4 | 1 } else { 4 })
+        push_le16(mut out, (f.delay_ms + 5) / 10)
+        out.push(if transparent >= 0 { transparent as u8 } else { 0 })
+        out.push(0)
+        // The image, over the whole canvas, with a local colour table.
+        var bits = 1
+        while (1 << bits) < palette.len / 3 {
+            bits += 1
+        }
+        out.push(0x2C)
+        push_le16(mut out, 0)
+        push_le16(mut out, 0)
+        push_le16(mut out, width)
+        push_le16(mut out, height)
+        out.push((0x80 | (bits - 1)) as u8)
+        out.extend(palette)
+        for _ in palette.len / 3..(1 << bits) {
+            out.extend([0 as u8, 0, 0])
+        }
+        const min = if bits < 2 { 2 } else { bits }
+        out.push(min as u8)
+        const coded = lzw_encode(indices, min)
+        var i = 0
+        while i < coded.len {
+            const n = if coded.len - i > 255 { 255 } else { coded.len - i }
+            out.push(n as u8)
+            out.extend(coded[i..i + n])
+            i += n
+        }
+        out.push(0)
+    }
+    out.push(0x3B)
+    return out
+}
+
+fn push_le16(mut out: List<u8>, v: i64) {
+    out.push((v & 255) as u8)
+    out.push(((v >> 8) & 255) as u8)
+}
+
+/// An image's colours as a GIF's: its palette (3 bytes a colour), each pixel's index in it,
+/// and the transparent index, -1 when no pixel is transparent.
+fn quantize(img: Image): (List<u8>, List<u8>, i64) {
+    const n = img.width * img.height
+    // The colours used, and how often.
+    var counts: Map<i64, i64> = Map<i64, i64>.new()
+    var clear = false
+    for p in 0..n {
+        const at = p * 4
+        if img.pixels[at + 3] < 128 {
+            clear = true
+            continue
+        }
+        const key = (img.pixels[at] as i64 << 16) | (img.pixels[at + 1] as i64 << 8) | img.pixels[at + 2] as i64
+        counts[key] = (counts.get(key) ?? 0) + 1
+    }
+    var palette: List<i64> = []
+    if counts.len <= 255 {
+        for k in counts.keys() {
+            palette.push(k)
+        }
+        palette.sort()
+    } else {
+        palette = median_cut(counts, 255)
+    }
+    var bytes: List<u8> = []
+    for c in palette {
+        bytes.push(((c >> 16) & 255) as u8)
+        bytes.push(((c >> 8) & 255) as u8)
+        bytes.push((c & 255) as u8)
+    }
+    const transparent = if clear { palette.len } else { -1 }
+    if clear {
+        bytes.extend([0 as u8, 0, 0])
+    }
+    if bytes.len == 0 {
+        bytes.extend([0 as u8, 0, 0])
+    }
+    // Each colour's nearest in the palette, found once.
+    var nearest: Map<i64, i64> = Map<i64, i64>.new()
+    var indices = List<u8>.filled(0, n)
+    for p in 0..n {
+        const at = p * 4
+        if img.pixels[at + 3] < 128 {
+            indices[p] = transparent as u8
+            continue
+        }
+        const key = (img.pixels[at] as i64 << 16) | (img.pixels[at + 1] as i64 << 8) | img.pixels[at + 2] as i64
+        if const i = nearest.get(key) {
+            indices[p] = i as u8
+            continue
+        }
+        const i = nearest_colour(palette, key)
+        nearest[key] = i
+        indices[p] = i as u8
+    }
+    return (bytes, indices, transparent)
+}
+
+/// The place in `palette` of the colour nearest `key`, by squared distance.
+fn nearest_colour(palette: [i64], key: i64): i64 {
+    const r = (key >> 16) & 255
+    const g = (key >> 8) & 255
+    const b = key & 255
+    var best = 0
+    var best_d = -1
+    for i, c in palette {
+        const dr = ((c >> 16) & 255) - r
+        const dg = ((c >> 8) & 255) - g
+        const db = (c & 255) - b
+        const d = dr * dr * 2 + dg * dg * 4 + db * db * 3
+        if best_d < 0 || d < best_d {
+            best = i
+            best_d = d
+            if d == 0 {
+                break
+            }
+        }
+    }
+    return best
+}
+
+/// A box of colours for median cut: the colours in it, with how often each is used.
+struct ColourBox {
+    colours: List<(i64, i64)>
+}
+
+/// At most `most` colours standing for `counts`: the box whose pixels times the spread of its
+/// widest channel is greatest split at the median of that channel, until there are `most` boxes,
+/// and each box's colour the mean of its pixels.
+fn median_cut(counts: Map<i64, i64>, most: i64): List<i64> {
+    var first: List<(i64, i64)> = []
+    for k in counts.keys() {
+        first.push((k, counts[k]))
+    }
+    var boxes: List<ColourBox> = [ColourBox { colours: first }]
+    while boxes.len < most {
+        // The box with the most pixels that can be split.
+        var pick = -1
+        var pick_n = 0
+        var pick_score = 0
+        for i, b in boxes {
+            if b.colours.len < 2 {
+                continue
+            }
+            var total = 0
+            for (_, c) in b.colours {
+                total += c
+            }
+            // The most pixels times the widest spread of a channel.
+            const score = total * channel_range(b.colours, widest_channel(b.colours))
+            if score > pick_score {
+                pick = i
+                pick_score = score
+                pick_n = total
+            }
+        }
+        if pick < 0 {
+            break
+        }
+        var b = boxes.remove(pick)
+        const shift = widest_channel(b.colours)
+        b.colours.sort_by((x, y) => ((x.0 >> shift) & 255) < ((y.0 >> shift) & 255))
+        var half = 0
+        var split = 1
+        for i, (_, c) in b.colours {
+            half += c
+            if half * 2 >= pick_n {
+                split = if i + 1 >= b.colours.len { b.colours.len - 1 } else { i + 1 }
+                break
+            }
+        }
+        if split < 1 {
+            split = 1
+        }
+        var low: List<(i64, i64)> = []
+        var high: List<(i64, i64)> = []
+        for i, entry in b.colours {
+            if i < split {
+                low.push(entry)
+            } else {
+                high.push(entry)
+            }
+        }
+        boxes.push(ColourBox { colours: low })
+        boxes.push(ColourBox { colours: high })
+    }
+    var out: List<i64> = []
+    for b in boxes {
+        var r = 0
+        var g = 0
+        var bl = 0
+        var total = 0
+        for (k, c) in b.colours {
+            r += ((k >> 16) & 255) * c
+            g += ((k >> 8) & 255) * c
+            bl += (k & 255) * c
+            total += c
+        }
+        if total > 0 {
+            out.push(((r / total) << 16) | ((g / total) << 8) | (bl / total))
+        }
+    }
+    return out
+}
+
+/// How far the values of the channel at `shift` spread in `colours`.
+fn channel_range(colours: [(i64, i64)], shift: i64): i64 {
+    var lo = 255
+    var hi = 0
+    for (k, _) in colours {
+        const v = (k >> shift) & 255
+        if v < lo {
+            lo = v
+        }
+        if v > hi {
+            hi = v
+        }
+    }
+    return hi - lo
+}
+
+/// The shift of the channel (16 red, 8 green, 0 blue) whose values in `colours` spread widest.
+fn widest_channel(colours: [(i64, i64)]): i64 {
+    var best = 16
+    var best_range = -1
+    for shift in [16, 8, 0] {
+        var lo = 255
+        var hi = 0
+        for (k, _) in colours {
+            const v = (k >> shift) & 255
+            if v < lo {
+                lo = v
+            }
+            if v > hi {
+                hi = v
+            }
+        }
+        if hi - lo > best_range {
+            best = shift
+            best_range = hi - lo
+        }
+    }
+    return best
+}
+
+/// Writes `code`, `width` bits wide, after the `held` bits not yet written, low bits first.
+fn put_code(code: i64, width: i64, mut bits: i64, mut held: i64, mut out: List<u8>) {
+    bits = bits | (code << held)
+    held += width
+    while held >= 8 {
+        out.push((bits & 255) as u8)
+        bits = bits >> 8
+        held -= 8
+    }
+}
+
+/// `indices` LZW-coded as a GIF codes them, starting with codes `min` + 1 bits wide: a clear
+/// code first, and again whenever the table of 4096 codes is full.
+fn lzw_encode(indices: [u8], min: i64): List<u8> {
+    var out: List<u8> = []
+    const clear = 1 << min
+    const end = clear + 1
+    var table: Map<i64, i64> = Map<i64, i64>.new()
+    var size = min + 1
+    var next = clear + 2
+    var bits: i64 = 0
+    var held = 0
+    put_code(clear, size, mut bits, mut held, mut out)
+    if indices.len == 0 {
+        put_code(end, size, mut bits, mut held, mut out)
+        if held > 0 {
+            out.push((bits & 255) as u8)
+        }
+        return out
+    }
+    var current = indices[0] as i64
+    var i = 1
+    while i < indices.len {
+        const k = indices[i] as i64
+        const key = (current << 8) | k
+        if const found = table.get(key) {
+            current = found
+        } else {
+            put_code(current, size, mut bits, mut held, mut out)
+            if next < 4096 {
+                table[key] = next
+                next += 1
+                if next > (1 << size) && size < 12 {
+                    size += 1
+                }
+            } else {
+                put_code(clear, size, mut bits, mut held, mut out)
+                table = Map<i64, i64>.new()
+                size = min + 1
+                next = clear + 2
+            }
+            current = k
+        }
+        i += 1
+    }
+    put_code(current, size, mut bits, mut held, mut out)
+    put_code(end, size, mut bits, mut held, mut out)
+    if held > 0 {
+        out.push((bits & 255) as u8)
+    }
+    return out
+}
