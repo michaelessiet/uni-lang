@@ -425,6 +425,8 @@ pub extern objc class NSWindow: NSResponder {
     fn isZoomable(self): bool
     fn occlusionState(self): u64
     fn attachedSheet(self): NSWindow?
+    fn setFrameUsingName(self, name: NSString): bool
+    fn setFrameAutosaveName(self, name: NSString): bool
 }
 
 @framework("AppKit")

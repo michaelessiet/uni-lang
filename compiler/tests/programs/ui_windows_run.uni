@@ -1,0 +1,28 @@
+// env: UNI_UI_HEADLESS=1 UNI_UI_DUMP=layout
+// ui: `ui.run` with no screen, for a program of several windows: each window's layout, in the
+// order they opened, under its name (docs/std/ui.md, "Several windows").
+@experimental import ui
+
+struct Studio implements ui.Component {
+    @state tools: bool = true
+
+    fn view(self): ui.View<Studio> {
+        return Window("Studio", width: 400, height: 300) {
+            Column(padding: 12) {
+                Text("Canvas")
+            }
+            if self.tools {
+                Window("Tools", width: 160, height: 240, key: "tools", on_close: (mut me) => me.tools = false) {
+                    Column(padding: 8, gap: 4) {
+                        Button("Pen", on_click: (mut me) => me.tools = true)
+                        Button("Eraser", on_click: (mut me) => me.tools = true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    ui.run(Studio {})
+}

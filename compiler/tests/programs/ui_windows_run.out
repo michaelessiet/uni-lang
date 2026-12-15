@@ -1,0 +1,13 @@
+-- window "Studio"
+Studio 0,0 400x300
+  Window "Studio" 0,0 400x300
+    Column 0,0 400x44
+      Text "Canvas" 12,12 376x20
+
+-- window "tools"
+Studio 0,0 160x240
+  Window "Tools" 0,0 160x240
+    Column 0,0 160x84
+      Button "Pen" 8,8 144x32
+      Button "Eraser" 8,44 144x32
+

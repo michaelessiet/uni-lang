@@ -1,0 +1,228 @@
+// uni: test
+// ui: several windows (docs/std/ui.md, "Several windows"). A `Window` inside the view is
+// another window, open while it is there: one written in the view, and a component whose view
+// is one, given props and sending events. Each has its own tree, focus and layers; the
+// components and their state, and the effects, are the program's. A window keeps its identity
+// by its key, and its frame when it opens again; the person closes it with `on_close` told;
+// closing the view's own window ends the program, and an `App` ends with its last window
+// unless it stays open.
+@experimental import ui
+@experimental import ui.testing
+
+async fn fetch_total(n: i64): i64 {
+    return n * 10
+}
+
+// A window of its own, as a component: given the count, and telling the editor to add.
+struct Inspector implements ui.Component {
+    count: i64
+    on_add: ui.Event<i64>
+    on_close: ui.Event<void>
+    @state note: String = ""
+    @state asking: bool = false
+
+    fn view(self): ui.View<Inspector> {
+        return Window("Inspector", width: 300, height: 200, key: "inspector", on_close: (me) => me.on_close()) {
+            Column(padding: 12, gap: 8) {
+                Text("Count is {self.count}")
+                TextField(self.note, on_change: (mut me, s) => me.note = s, label: "Note")
+                Button("Add 5", on_click: (me) => me.on_add(5))
+                Button("Ask", on_click: (mut me) => me.asking = true)
+                if self.asking {
+                    Dialog("Sure?", on_dismiss: (mut me) => me.asking = false) {
+                        Button("Yes", on_click: (mut me) => me.asking = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Editor implements ui.Component {
+    @state count: i64 = 0
+    @state title: String = ""
+    @state inspector: bool = false
+    @state palette: bool = false
+    @state palette_front: bool = false
+    @state total: i64 = 0
+    @state fetching: bool = false
+    log: shared mut List<String> = shared mut []
+
+    fn view(self): ui.View<Editor> {
+        return Window("Editor", width: 500, height: 400, key: "main", on_close: (me) => me.log.push("main closed"), on_active: (me, on) => me.log.push("main active {on}")) {
+            Column(padding: 16, gap: 8) {
+                TextField(self.title, on_change: (mut me, s) => me.title = s, label: "Title")
+                Text("Count {self.count}, total {self.total}")
+                Button("Inspector", on_click: (mut me) => me.inspector = true)
+                Button("Palette", on_click: (mut me) => me.palette = true)
+                if self.inspector {
+                    Inspector(count: self.count, on_add: (mut me, n) => me.count += n, on_close: (mut me) => me.inspector = false)
+                }
+                if self.palette {
+                    // Written in this view: its handlers are the editor's own.
+                    Window("Palette", width: 200, height: 160, key: "palette", focused: self.palette_front, on_active: (me, on) => me.log.push("palette active {on}")) {
+                        Column(padding: 8, gap: 4) {
+                            Button("Count up", on_click: (mut me) => me.count += 1)
+                            Button("Fetch", on_click: (mut me) => me.fetching = true)
+                            Button("Done", on_click: (mut me) => me.palette = false)
+                            if self.fetching {
+                                Effect(key: "total", run: () => fetch_total(self.count), then: (mut me, t: i64) => {
+                                    me.total = t
+                                    me.fetching = false
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a window opens while it is in the view, in front, and closes when it leaves" {
+    var app = ui.testing.start(Editor {})
+    print("windows {app.windows()}, in front {app.window()}")
+    app.click(role: Button, label: "Inspector")
+    print("windows {app.windows()}, in front {app.window()}")
+    print("log {app.root.log}")
+    print(app.layout())
+    print(app.accessibility())
+    // The inspector's events change the editor, whose window shows it.
+    app.click(role: Button, label: "Add 5")
+    print("count {app.root.count}, inspector shows it: {app.exists(text: "Count is 5")}")
+    app.use_window("main")
+    print("in front {app.window()}, main shows it: {app.exists(text: "Count 5, total 0")}, inspector's button here: {app.exists(label: "Add 5")}")
+    print("log {app.root.log}")
+    // The program closes it: it leaves the view.
+    app.root.inspector = false
+    app.refresh()
+    print("windows {app.windows()}, in front {app.window()}")
+}
+
+test "each window has its own focus and layers" {
+    var app = ui.testing.start(Editor {})
+    app.type_text(label: "Title", text: "Draft")
+    app.click(role: Button, label: "Inspector")
+    print("main's focus went to the button clicked; the inspector's: \"{app.focused()}\"")
+    app.type_text(label: "Note", text: "hi")
+    app.click(role: Button, label: "Ask")
+    print("dialog here: {app.exists(role: Dialog)}, focus in it: {app.focused_label()}")
+    app.use_window("main")
+    print("main's focus: {app.focused_label()}, dialog here: {app.exists(role: Dialog)}")
+    // Keys go to the window in front.
+    app.press("shift-tab")
+    print("main's focus: {app.focused_label()}")
+    app.press("backspace")
+    print("title {app.root.title}")
+    app.use_window("inspector")
+    print("dialog still there: {app.exists(role: Dialog)}, focus in it: {app.focused_label()}")
+    app.press("escape")
+    print("dialog after escape: {app.exists(role: Dialog)}, focus back on {app.focused_label()}")
+    print(app.scene())
+}
+
+test "state and effects are the program's" {
+    var app = ui.testing.start(Editor {})
+    app.click(role: Button, label: "Palette")
+    print("in front {app.window()}")
+    app.click(role: Button, label: "Count up")
+    app.click(role: Button, label: "Count up")
+    app.click(role: Button, label: "Fetch")
+    print("effects waiting {app.effects()}")
+    app.run_effects()
+    print("count {app.root.count}, total {app.root.total}")
+    app.use_window("main")
+    print("main shows: {app.exists(text: "Count 2, total 20")}")
+    print("log {app.root.log}")
+}
+
+test "a window keeps its identity, and its frame, by its key" {
+    var app = ui.testing.start(Editor {})
+    app.click(role: Button, label: "Palette")
+    print("palette at {app.window_frame()}")
+    app.move_window(300, 120)
+    app.resize(260, 180)
+    // Asked to open again while open: it is the same window.
+    app.use_window("main")
+    app.click(role: Button, label: "Palette")
+    print("windows {app.windows()}, in front {app.window()}")
+    // `focused` becoming true brings it to the front.
+    app.root.palette_front = true
+    app.refresh()
+    print("in front {app.window()}")
+    app.click(role: Button, label: "Done")
+    print("windows {app.windows()}")
+    app.click(role: Button, label: "Palette")
+    print("palette again at {app.window_frame()}")
+}
+
+test "the person closes a window" {
+    var app = ui.testing.start(Editor {})
+    app.click(role: Button, label: "Inspector")
+    app.close_window()
+    print("windows {app.windows()}, inspector {app.root.inspector}, ended {app.has_ended()}")
+    // One with no `on_close` stays closed while the program keeps it in the view.
+    app.click(role: Button, label: "Palette")
+    app.close_window("palette")
+    print("windows {app.windows()}, palette {app.root.palette}")
+    app.click(role: Button, label: "Palette")
+    print("windows {app.windows()}")
+    app.root.palette = false
+    app.refresh()
+    app.click(role: Button, label: "Palette")
+    print("windows {app.windows()}")
+    // Closing the view's own window ends the program.
+    app.close_window("main")
+    print("ended {app.has_ended()}, log {app.root.log}")
+}
+
+// An `App`: windows that come and go, and none at the top of the view.
+struct Docs implements ui.Component {
+    @state open: List<String> = ["a.txt", "b.txt"]
+    @state made: i64 = 0
+    stay: bool = false
+
+    fn view(self): ui.View<Docs> {
+        return App(stays_open: self.stay, menus: [
+            MenuItem("File") {
+                MenuItem("New Window", on_click: (mut me) => {
+                    me.made += 1
+                    me.open.push("new {me.made}.txt")
+                }, shortcut: "cmd-n")
+            },
+        ]) {
+            for name in self.open {
+                const own_name = name.copy()
+                Window(name, width: 320, height: 240, key: name, on_close: (mut me) => me.open.retain((o) => o != own_name)) {
+                    Column(padding: 8) {
+                        Text("Editing {name}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "an app ends with its last window" {
+    var app = ui.testing.start(Docs {})
+    print("windows {app.windows()}, in front {app.window()}, ended {app.has_ended()}")
+    print("menus {app.menu_bar()}")
+    print(app.layout())
+    app.close_window()
+    print("windows {app.windows()}, open {app.root.open}, ended {app.has_ended()}")
+    // A window that opens comes to the front.
+    print("chose: {app.choose_menu("File > New Window")}")
+    print("windows {app.windows()}, in front {app.window()}")
+    app.close_window("new 1.txt")
+    app.close_window("b.txt")
+    print("windows {app.windows()}, ended {app.has_ended()}")
+}
+
+test "an app that stays open with no window" {
+    var app = ui.testing.start(Docs { stay: true })
+    app.close_window("a.txt")
+    app.close_window("b.txt")
+    print("windows {app.windows()}, ended {app.has_ended()}, menus {app.menu_bar()}")
+    print("chose: {app.choose_menu("File > New Window")}")
+    print("windows {app.windows()}, in front {app.window()}, ended {app.has_ended()}")
+}

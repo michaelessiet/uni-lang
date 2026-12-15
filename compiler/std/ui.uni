@@ -353,6 +353,7 @@ enum Kind {
     Slot
     Component
     Effect
+    App
 }
 
 fn kind_name(k: Kind): str {
@@ -394,6 +395,7 @@ fn kind_name(k: Kind): str {
         Slot => "Slot"
         Component => "Component"
         Effect => "Effect"
+        App => "App"
     }
 }
 
@@ -638,8 +640,11 @@ pub struct View<S> {
     /// A slider's handler, given the new value; a select's, given the option chosen.
     value_change: fn(mut S, own f64)? = None
     pick: fn(mut S, own i64)? = None
-    /// A window's `on_active`.
+    /// A window's `on_active`, and its `on_close`.
     active: fn(mut S, own bool)? = None
+    close: fn(mut S)? = None
+    /// A window's key, which names it among the program's windows.
+    window_key: String = ""
     options: List<String> = []
     /// The items of `.context_menu`.
     menu: List<View<S>> = []
@@ -681,12 +686,25 @@ pub struct View<S> {
     /// window stops being the one in front, the one the keys go to, or can no longer be seen,
     /// and true when it is both again: a program stops what moves only for show (a spinner,
     /// an animated mark) while it is not.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height }
+    ///
+    /// A `Window` anywhere in the view but at its top is another window of the program's, open
+    /// while it is in the view (docs/std/ui.md, "Several windows"). `key` names it: a window
+    /// keeps its identity, and its frame when it is opened again, by its key. `on_close` runs
+    /// when the person closes it; a window they closed stays closed until it leaves the view.
+    /// A window comes to the front when it opens, and when `focused` becomes true.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, focus_when: focused }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy() }
+    }
+
+    /// A program of several windows: its children are its `Window`s, each open while it is in
+    /// the view. `ui.run` returns when none is open, unless `stays_open`, as a Mac application
+    /// stays open with no window. `menus` are the menu bar's while no window gives its own.
+    pub fn App(stays_open: bool = false, own menus: List<View<S>> = [], own children: List<View<S>> = []): View<S> {
+        return View<S> { kind: App, style: Style { checked: stays_open }, children: children, bar: menus }
     }
 
     /// Children top to bottom, `gap` apart.
@@ -1651,8 +1669,15 @@ struct Node {
     value_slot: i64 = -1
     options: List<String> = []
     option_slot: i64 = -1
-    /// A window's `on_active`: the handler given false, and the one given true after it.
+    /// A window's `on_active`: the handler given false, and the one given true after it; and
+    /// its `on_close`.
     active_slot: i64 = -1
+    close_slot: i64 = -1
+    /// A window's key, and, on a window that is not the one at the top of the view, the
+    /// program's window it is (`Win.id`): -2 for one closed or shown already, which takes no
+    /// place.
+    window_key: String = ""
+    window: i64 = -1
     /// Whether it has a context menu.
     has_menu: bool = false
     /// An editor's buffer, and its handler for edits.
@@ -1683,24 +1708,56 @@ struct Lower<S> {
 }
 
 fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
-    var n = Node { kind: v.kind, path: path.copy(), text: v.text, label: v.label, style: v.style, key: v.key, owner: cx.owner.copy(), detail: v.detail, tooltip: v.tooltip, context: v.context }
+    // A window inside the view is lowered as the program's window it is, its own state in
+    // place while it is.
+    if v.kind == Window && rt.nested_window(path) {
+        const at = rt.enter_window(v.window_key, path)
+        if at < 0 {
+            return Node { kind: Window, path: path.copy(), window: -2 }
+        }
+        const back = rt.current
+        rt.use_window(at)
+        var w = lower(v, cx, mut rt, path)
+        w.window = rt.wins[at].id
+        rt.use_window(back)
+        return w
+    }
+    var n = Node { kind: v.kind, path: path.copy(), text: v.text, label: v.label, style: v.style, key: v.key, owner: cx.owner.copy(), detail: v.detail, tooltip: v.tooltip, context: v.context, window_key: v.window_key }
     if v.value_change != None {
         cx.table.values.push(take(mut v.value_change)!)
         n.value_slot = cx.table.values.len - 1
     }
     if v.kind == Window {
+        // A window built again from its own view is still in it.
+        if rt.wins.len > 0 {
+            rt.windows_seen.insert(rt.wins[rt.current].id)
+        }
         rt.keymap = take(mut v.keymap)
         rt.window_theme = take(mut v.theme)
         rt.window_dark_theme = take(mut v.dark_theme)
         rt.title_bar = v.title_bar
         rt.glass = v.glass
-        rt.menu_bar = lower_bar(v.bar, cx, "{path}/bar")
+        rt.menu_bar = lower_bar(swap_out(mut v.bar, []), cx, "{path}/bar")
+        // A window that gives no menus has the program's.
+        if rt.menu_bar.len == 0 && rt.app_menus.len > 0 {
+            rt.menu_bar = rt.app_menus.copy()
+        }
         if v.active != None {
             const h = shared take(mut v.active)!
             n.active_slot = cx.table.actions.len
             cx.table.actions.push((mut s) => h(mut s, false))
             cx.table.actions.push((mut s) => h(mut s, true))
         }
+        if v.close != None {
+            cx.table.actions.push(take(mut v.close)!)
+            n.close_slot = cx.table.actions.len - 1
+        }
+    }
+    if v.kind == App {
+        rt.is_app = true
+        rt.stays_open = v.style.checked
+        rt.app_menus = lower_bar(swap_out(mut v.bar, []), cx, "{path}/bar")
+        rt.menu_bar = rt.app_menus.copy()
     }
     lower_actions(v.actions, cx, mut n)
     if v.menu.len > 0 {
@@ -1801,7 +1858,15 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         }
         _ => {}
     }
+    // A `Window` inside a window's view, or an `App`'s, is another window.
+    const framing = n.kind == Window || n.kind == App
+    if framing {
+        rt.window_depth += 1
+    }
     var kids = lower_children(v.children, cx, mut rt, path)
+    if framing {
+        rt.window_depth -= 1
+    }
     // A context menu stays after the children.
     if n.children.len > 0 {
         kids.push(n.children.pop()!)
@@ -1851,18 +1916,104 @@ fn lower_children<S>(own views: List<View<S>>, cx: Lower<S>, mut rt: Runtime, pa
             }
             continue
         }
-        const seg = if const k = v.key { "#{k}" } else { "{i}" }
+        // A window is named by its key, which keeps its identity as others come and go.
+        const seg = if v.kind == Window && v.window_key.len > 0 { "w:{v.window_key.replace("%", "%25").replace("/", "%2F")}" } else if const k = v.key { "#{k}" } else { "{i}" }
         i += 1
         var p = "{path}/{seg}"
         while out.iter().any((o) => o.path == p) {
             p = "{p}~"
         }
         const n = lower(v, cx, mut rt, p)
-        if n.kind != Effect {
+        // Another window, or a component that shows one, goes to that window, taking no place
+        // in this one.
+        const w = window_of(n)
+        if w >= 0 {
+            rt.window_trees.push(n)
+        } else if n.kind != Effect && w != -2 {
             out.push(n)
         }
     }
     return out
+}
+
+/// The program's window a node lowered is the top of: a window inside the view, or a component
+/// whose view is one. -1 for none, -2 for one closed or shown already.
+fn window_of(n: Node): i64 {
+    if n.window != -1 {
+        return n.window
+    }
+    if n.kind == Component && n.children.len > 0 {
+        return window_of(n.children[0])
+    }
+    return -1
+}
+
+/// Whether a window (or an `App`) is above the element at `path` in `tree`.
+fn window_above(tree: Node, path: str): bool {
+    var trail: List<i64> = []
+    if !find_path(tree, path, mut trail) {
+        return false
+    }
+    var n = tree.copy()
+    for i in trail {
+        if n.kind == Window || n.kind == App {
+            return true
+        }
+        n = n.children[i].copy()
+    }
+    return false
+}
+
+/// Exchanges two values in place.
+fn exchange<T>(mut a: T, mut b: T) {
+    unsafe {
+        const pa = &a
+        const pb = &b
+        const t = read_out(pa)
+        pa.* = read_out(pb)
+        pb.* = t
+    }
+}
+
+/// Hands the program's fields of `from` (the window's state in place) to `to` (the window's
+/// state coming), and the stale ones `to` held back.
+fn hand_over(mut from: Runtime, mut to: Runtime) {
+    exchange(mut from.instances, mut to.instances)
+    exchange(mut from.built, mut to.built)
+    exchange(mut from.seen, mut to.seen)
+    exchange(mut from.builds, mut to.builds)
+    exchange(mut from.asset_pictures, mut to.asset_pictures)
+    exchange(mut from.dirty, mut to.dirty)
+    exchange(mut from.effects_seen, mut to.effects_seen)
+    exchange(mut from.finished, mut to.finished)
+    exchange(mut from.running, mut to.running)
+    exchange(mut from.results_given, mut to.results_given)
+    exchange(mut from.log, mut to.log)
+    exchange(mut from.clipboard, mut to.clipboard)
+    exchange(mut from.now, mut to.now)
+    exchange(mut from.reduce_motion, mut to.reduce_motion)
+    exchange(mut from.dark, mut to.dark)
+    exchange(mut from.accent, mut to.accent)
+    exchange(mut from.reduce_transparency, mut to.reduce_transparency)
+    exchange(mut from.increase_contrast, mut to.increase_contrast)
+    exchange(mut from.wins, mut to.wins)
+    exchange(mut from.current, mut to.current)
+    exchange(mut from.next_window, mut to.next_window)
+    exchange(mut from.order, mut to.order)
+    exchange(mut from.order_changed, mut to.order_changed)
+    exchange(mut from.opened, mut to.opened)
+    exchange(mut from.window_depth, mut to.window_depth)
+    exchange(mut from.window_trees, mut to.window_trees)
+    exchange(mut from.windows_seen, mut to.windows_seen)
+    exchange(mut from.built_from, mut to.built_from)
+    exchange(mut from.closed, mut to.closed)
+    exchange(mut from.closed_seen, mut to.closed_seen)
+    exchange(mut from.window_frames, mut to.window_frames)
+    exchange(mut from.is_app, mut to.is_app)
+    exchange(mut from.stays_open, mut to.stays_open)
+    exchange(mut from.app_menus, mut to.app_menus)
+    exchange(mut from.ended, mut to.ended)
+    exchange(mut from.shown, mut to.shown)
 }
 
 struct EffectRef {
@@ -2588,6 +2739,16 @@ struct Renderer {
 // ---- The runtime: the components it keeps, the tree, the element state that belongs to the
 // screen (hover, press, focus, scroll offsets), input, and frames.
 
+/// One of the program's windows, while another's state is in the runtime's fields.
+struct Win {
+    id: i64
+    /// Its `key`, or its path where it has none.
+    name: String
+    /// The path of its `Window`.
+    path: String
+    state: Runtime? = None
+}
+
 /// One window of a program, run without a screen.
 struct Runtime {
     width: f64 = 800
@@ -2711,6 +2872,49 @@ struct Runtime {
     extra: List<Node> = []
     /// The menus' items highlighted, found while painting.
     lit: List<String> = []
+    /// Where the window is on the screen, as the platform last placed it.
+    x: f64 = 0
+    y: f64 = 0
+    /// Whether its `Window`'s `focused` was true at the last build.
+    front_asked: bool = false
+
+    // ---- The program's, not the window's: `use_window` hands them from window to window.
+
+    /// The program's windows (section "Several windows" of docs/std/ui.md), once its view has
+    /// more than one: the first is the one at the top of the view (or the `App`), and each
+    /// keeps its state while another's is in these fields (`current`). Empty while the program
+    /// has the one window.
+    wins: List<Win> = []
+    current: i64 = 0
+    next_window: i64 = 1
+    /// The windows by id, the one in front first; whether that changed since the windows were
+    /// last told which is active; the windows the build in progress opened.
+    order: List<i64> = []
+    order_changed: bool = false
+    opened: List<i64> = []
+    /// How many windows (or an `App`) are around the element being lowered: a `Window` inside
+    /// one is another window.
+    window_depth: i64 = 0
+    /// What the build in progress lowered for windows: their trees, and the windows it lowered;
+    /// the paths it built from, `""` for the whole view.
+    window_trees: List<Node> = []
+    windows_seen: Set<i64> = Set<i64> {}
+    built_from: List<String> = []
+    /// The windows the person closed that are still in the view, by key (or path), with their
+    /// paths; and those the build in progress found.
+    closed: List<(String, String)> = []
+    closed_seen: Set<String> = Set<String> {}
+    /// The frames of the windows closed, by key, given back when one opens again.
+    window_frames: Map<String, Rect> = Map<String, Rect>.new()
+    /// Whether the view is an `App`, and its `stays_open` and `menus`.
+    is_app: bool = false
+    stays_open: bool = false
+    app_menus: List<Node> = []
+    /// The window at the top of the view was closed: `ui.run` returns.
+    ended: bool = false
+    /// The window a platform that shows one alone shows, by id, which is in place after each
+    /// frame; -1 where the one in front is.
+    shown: i64 = -1
 
     /// Places a component at `path`: the one kept there, given the new value's props, or the
     /// new one when there was none of its type. Then builds its view.
@@ -2729,22 +2933,322 @@ struct Runtime {
         return inst.render(mut self, path)
     }
 
+    // ---- Several windows (docs/std/ui.md, "Several windows"): each has its own tree,
+    // layers, focus, pointer and the rest of these fields; the components, effects, clock and
+    // clipboard are the program's, handed to whichever window's state is in place.
+
+    /// Whether a `Window` at `path` is another of the program's windows: inside a window's
+    /// view (or an `App`'s), and not the window whose state is in place.
+    fn nested_window(self, path: str): bool {
+        return self.window_depth > 0 && !(self.wins.len > 0 && self.wins[self.current].path == path)
+    }
+
+    /// The program's window that a `Window` inside the view, with `key`, at `path`, is: the
+    /// one of that key (or at that path, without one), or a new one, in front. -1 where it is
+    /// none: the person closed it and it has not left the view since, or another element of
+    /// this build showed it.
+    fn enter_window(mut self, key: str, path: str): i64 {
+        const name = if key.len > 0 { key.copy() } else { path.copy() }
+        if self.closed.iter().any((c) => c.0 == name) {
+            self.closed_seen.insert(name)
+            return -1
+        }
+        if self.wins.len == 0 {
+            // The view's own window, or its `App`, becomes the first of the program's.
+            self.wins.push(Win { id: 0, name: "", path: "" })
+            self.current = 0
+            self.order = [0]
+        }
+        var at = -1
+        for i, w in self.wins {
+            if i > 0 && w.name == name {
+                at = i
+            }
+        }
+        if at > 0 {
+            if self.windows_seen.contains(self.wins[at].id) {
+                return -1
+            }
+            self.windows_seen.insert(self.wins[at].id)
+            self.wins[at].path = path.copy()
+            return at
+        }
+        const id = self.next_window
+        self.next_window += 1
+        var st = self.new_window_state()
+        // A window opened again by its key comes back where it was.
+        if const f = self.window_frames.get(name) {
+            st.x = f.x
+            st.y = f.y
+            st.width = f.width
+            st.height = f.height
+            st.sized = true
+        }
+        self.wins.push(Win { id: id, name: name, path: path.copy(), state: st })
+        self.windows_seen.insert(id)
+        self.opened.push(id)
+        return self.wins.len - 1
+    }
+
+    /// A window's state when it opens: set in the same fonts as this one's.
+    fn new_window_state(self): Runtime {
+        var setter = text.Typesetter { fonts: self.texts.setter.fonts.copy() }
+        // The system's fonts are found as text needs them, as in the first window.
+        if self.texts.setter.find != None {
+            if const system = system_typesetter() {
+                setter = system
+                setter.fonts = self.texts.setter.fonts.copy()
+            }
+        }
+        return Runtime { texts: TextSystem { setter: setter, scale: self.texts.scale } }
+    }
+
+    /// Puts the state of the program's window `i` in place, keeping the one in place until
+    /// now in its own window's place, and handing the program's fields over.
+    fn use_window(mut self, i: i64) {
+        if i == self.current || i < 0 || i >= self.wins.len {
+            return
+        }
+        const was = self.current
+        var next = take(mut self.wins[i].state)!
+        hand_over(mut self, mut next)
+        const old = swap_out(mut self, next)
+        self.wins[was].state = old
+        self.current = i
+    }
+
+    /// The place in `wins` of the window `id`; -1 when it is not open.
+    fn window_index(self, id: i64): i64 {
+        for i, w in self.wins {
+            if w.id == id {
+                return i
+            }
+        }
+        return -1
+    }
+
+    /// The window that shows the element at `path`, as its place in `wins`; -1 for none.
+    fn window_holding(mut self, path: str): i64 {
+        for i in 0..self.wins.len {
+            self.use_window(i)
+            var trail: List<i64> = []
+            if find_path(self.tree, path, mut trail) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    /// Puts in place the window the platform shows (`shown`), or else the one in front.
+    fn use_shown(mut self) {
+        const shown = self.window_index(self.shown)
+        self.use_window(if self.shown >= 0 && shown >= 0 { shown } else { self.window_index(self.front()) })
+    }
+
+    /// The window in front, by id: 0, the view's own, when no other is open.
+    fn front(self): i64 {
+        if self.order.len > 0 {
+            return self.order[0]
+        }
+        return 0
+    }
+
+    /// Whether the build in progress built the element at `path`: it is under one of the
+    /// paths it built from.
+    fn built_over(self, path: str): bool {
+        return self.built_from.iter().any((b) => b.len == 0 || under(path, b))
+    }
+
+    /// After a build: the trees lowered for windows go to them, the windows that left the
+    /// view close, those that opened (or whose `focused` became true) come to the front, and
+    /// each window is told whether it is the active one.
+    fn place_windows(mut self) {
+        var trees = swap_out(mut self.window_trees, [])
+        trees.reverse()
+        while trees.len > 0 {
+            const t = trees.pop()!
+            const i = self.window_index(window_of(t))
+            if i < 0 {
+                continue
+            }
+            self.use_window(i)
+            if t.kind == Window {
+                // A window written in another's view, under a node of its own as a
+                // component's is.
+                const owner = t.owner.copy()
+                const name = if self.instances.contains(owner) { self.instances[owner].kind_name() } else { "" }
+                self.tree = Node { kind: Component, path: "{t.path}!", owner: owner, text: name.copy(), label: name, children: [t] }
+            } else {
+                self.tree = t
+            }
+            self.forget_elements("")
+        }
+        var i = self.wins.len - 1
+        while i >= 1 {
+            if !self.windows_seen.contains(self.wins[i].id) && self.built_over(self.wins[i].path) {
+                self.close_at(i)
+            }
+            i -= 1
+        }
+        // A window the person closed may open again once it has left the view.
+        var kept: List<(String, String)> = []
+        for c in self.closed {
+            if self.closed_seen.contains(c.0) || !self.built_over(c.1) {
+                kept.push(c.copy())
+            }
+        }
+        self.closed = kept
+        // The view's own window is one of them, unless it is an `App`.
+        self.use_window(0)
+        const own_window = self.tree.children.len > 0 && self.tree.children[0].kind == Window
+        if !own_window && self.order.contains(0) {
+            self.order.retain((id) => id != 0)
+            self.order_changed = true
+        }
+        const opened = swap_out(mut self.opened, [])
+        if opened.len > 0 {
+            var order = opened.copy()
+            for id in self.order {
+                if !opened.contains(id) {
+                    order.push(id)
+                }
+            }
+            self.order = order
+            self.order_changed = true
+        }
+        for j in 0..self.wins.len {
+            self.use_window(j)
+            if self.tree.children.len > 0 && self.tree.children[0].kind == Window {
+                const asks = self.tree.children[0].style.focus_when
+                if asks && !self.front_asked {
+                    const id = self.wins[j].id
+                    self.order.retain((o) => o != id)
+                    self.order.insert(0, id)
+                    self.order_changed = true
+                }
+                self.front_asked = asks
+            }
+        }
+        if self.order_changed {
+            self.order_changed = false
+            const front = self.front()
+            for j in 0..self.wins.len {
+                if self.order.contains(self.wins[j].id) {
+                    self.use_window(j)
+                    self.set_active(self.wins[j].id == front)
+                }
+            }
+        }
+    }
+
+    /// Closes the program's window `i`, keeping its frame for when its key opens it again.
+    fn close_at(mut self, i: i64) {
+        if self.current == i {
+            self.use_window(0)
+        }
+        const st = take(mut self.wins[i].state)!
+        const w = self.wins.remove(i)
+        self.window_frames[w.name.copy()] = Rect { x: st.x, y: st.y, width: st.width, height: st.height }
+        self.order.retain((id) => id != w.id)
+        self.order_changed = true
+        if self.current > i {
+            self.current -= 1
+        }
+    }
+
+    /// The person closed the program's window `i` (the one in place when there is only the
+    /// one): its `on_close` handler runs, and it closes, to stay closed while it is in the
+    /// view. Closing the view's own window ends the program.
+    fn close_window(mut self, i: i64) {
+        self.use_window(i)
+        if self.tree.children.len > 0 && self.tree.children[0].kind == Window {
+            const owner = self.tree.children[0].owner.copy()
+            const slot = self.tree.children[0].close_slot
+            self.run_action(owner, slot)
+        }
+        if self.wins.len == 0 || i == 0 {
+            self.ended = true
+            return
+        }
+        self.closed.push((self.wins[i].name.copy(), self.wins[i].path.copy()))
+        self.close_at(i)
+        self.use_shown()
+    }
+
+    /// Brings the program's window `i` to the front, as a click on it does, and makes it the
+    /// one in place.
+    fn raise_window(mut self, i: i64) {
+        if i < 0 || i >= self.wins.len {
+            return
+        }
+        const id = self.wins[i].id
+        if self.front() != id {
+            self.order.retain((o) => o != id)
+            self.order.insert(0, id)
+            self.order_changed = true
+        }
+        self.use_window(i)
+    }
+
+    /// How many windows are open: the view's own and the others.
+    fn windows_open(mut self): i64 {
+        if self.wins.len == 0 {
+            return if self.is_app { 0 } else { 1 }
+        }
+        return self.order.len
+    }
+
+    /// Whether `ui.run` would return now: the view's own window was closed, or no window of an
+    /// `App` is open and it does not stay open.
+    fn has_ended(mut self): bool {
+        return self.ended || (self.is_app && !self.stays_open && self.windows_open() == 0)
+    }
+
+    /// The window `i` as a test names it: by its key, or else its title.
+    fn window_name(mut self, i: i64): String {
+        self.use_window(i)
+        if self.tree.children.len > 0 && self.tree.children[0].kind == Window {
+            const w = self.tree.children[0]
+            return if w.window_key.len > 0 { w.window_key.copy() } else { w.text.copy() }
+        }
+        return ""
+    }
+
     /// Builds what changed: every view from the root's, or only the views of the components
     /// whose handlers ran, and the components inside them. Then starts the effects that
     /// appeared, moves the focus, and lays out. A list that found it needs other rows after
     /// measuring its own asks for its component to be built again, at most a few times.
     fn rebuild(mut self) {
         // Where the focus was before this frame, which a layer that opens gives back.
-        self.settled_focus = self.focus.copy()
+        if self.wins.len == 0 {
+            self.settled_focus = self.focus.copy()
+        } else {
+            for i in 0..self.wins.len {
+                self.use_window(i)
+                self.settled_focus = self.focus.copy()
+            }
+        }
         var rounds = 0
         while true {
             self.build_dirty()
             self.dirty.clear()
             self.forget_effects()
             self.start_effects()
-            self.autofocus()
-            self.layout()
-            track_layers(mut self)
+            if self.wins.len == 0 {
+                self.autofocus()
+                self.layout()
+                track_layers(mut self)
+            } else {
+                // Each window lays out its own tree; the one in front is in place after.
+                self.place_windows()
+                for i in 0..self.wins.len {
+                    self.use_window(i)
+                    self.autofocus()
+                    self.layout()
+                    track_layers(mut self)
+                }
+                self.use_shown()
+            }
             rounds += 1
             if self.dirty.len == 0 || rounds >= 4 {
                 break
@@ -2753,6 +3257,9 @@ struct Runtime {
     }
 
     fn build_dirty(mut self) {
+        self.windows_seen.clear()
+        self.closed_seen.clear()
+        self.built_from.clear()
         if !self.built || self.dirty.contains("root") {
             self.full_build()
             return
@@ -2794,6 +3301,9 @@ struct Runtime {
     }
 
     fn full_build(mut self) {
+        self.use_window(0)
+        self.built_from.push("")
+        self.window_depth = 0
         self.seen.clear()
         self.effects_seen.clear()
         const root = self.instances["root"].copy()
@@ -2806,6 +3316,12 @@ struct Runtime {
     }
 
     fn build_at(mut self, path: str) {
+        // In the window that shows it, and inside a window's view when one is above it.
+        if self.wins.len > 0 {
+            self.use_window(self.window_holding(path))
+        }
+        self.window_depth = if window_above(self.tree, path) { 1 } else { 0 }
+        self.built_from.push(path.copy())
         self.seen.clear()
         self.effects_seen.retain((e) => !under(e.path, path))
         const inst = self.instances[path].copy()
@@ -2831,6 +3347,12 @@ struct Runtime {
             self.instances.remove(p)
             self.builds.remove(p)
         }
+        self.forget_elements(path)
+    }
+
+    /// Forgets what the window keeps for the elements under `path` (every element, when it is
+    /// empty) that are no longer in its tree.
+    fn forget_elements(mut self, path: str) {
         // What the framework keeps for elements goes with them too, or a program that shows
         // documents one after another would keep each one's text field undo steps, editor and
         // terminal state and scroll offsets for good. One that comes back starts afresh.
@@ -4036,12 +4558,26 @@ struct Runtime {
             const dt = math.min(left, FRAME_MS)
             self.now += dt
             left -= dt
-            tick_scrolls(mut self, dt)
-            tick_anims(mut self, dt)
-            tick_tooltip(mut self)
-            tick_sequence(mut self)
+            if self.wins.len == 0 {
+                self.tick(dt)
+            } else {
+                // Each window's animations move, and the one in front is in place after.
+                for i in 0..self.wins.len {
+                    self.use_window(i)
+                    self.tick(dt)
+                }
+                self.use_shown()
+            }
             self.rebuild()
         }
+    }
+
+    /// What moves in the window as the clock moves `dt` on.
+    fn tick(mut self, dt: f64) {
+        tick_scrolls(mut self, dt)
+        tick_anims(mut self, dt)
+        tick_tooltip(mut self)
+        tick_sequence(mut self)
     }
 
     /// The scene of the window as it is now.
@@ -5287,18 +5823,34 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     rt.instances["root"] = m.inst
     rt.rebuild()
     if windowed {
+        if rt.has_ended() {
+            return
+        }
         if const e = run_window(rt).err() {
             eprint("ui: {e.message}")
         }
         return
     }
     settle_headless(mut rt)
-    if dump_what == "layout" {
-        var out: String = ""
-        layout_text(rt.tree, 0, mut out)
-        print(out)
-    } else if dump_what == "scene" {
-        print(dump(rt.paint()))
+    if rt.wins.len == 0 {
+        print_frame(mut rt, dump_what)
+    } else {
+        // Each window open, in the order they opened, under its name when there are several.
+        const front = rt.window_index(rt.front())
+        var open: List<i64> = []
+        for i in 0..rt.wins.len {
+            if rt.order.contains(rt.wins[i].id) {
+                open.push(i)
+            }
+        }
+        for i in open {
+            if open.len > 1 && dump_what.len > 0 {
+                print("-- window \"{rt.window_name(i)}\"")
+            }
+            rt.use_window(i)
+            print_frame(mut rt, dump_what)
+        }
+        rt.use_window(front)
     }
     if const out = os.env("UNI_UI_RENDER") {
         match rt.render() {
@@ -5309,6 +5861,17 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
             }
             Err(e) => eprint("UNI_UI_RENDER: {e.message}")
         }
+    }
+}
+
+/// Prints the window's layout or scene, as `UNI_UI_DUMP` asks.
+fn print_frame(mut rt: Runtime, what: str) {
+    if what == "layout" {
+        var out: String = ""
+        layout_text(rt.tree, 0, mut out)
+        print(out)
+    } else if what == "scene" {
+        print(dump(rt.paint()))
     }
 }
 
@@ -5757,6 +6320,94 @@ pub struct Tester<C> {
         const handled = dispatch_action(mut self.rt, scopes, name)
         self.frame()
         return handled
+    }
+
+    // ---- Windows (docs/std/ui.md, "Several windows"). What a test does, it does in the window
+    // in front: the one a window that opens becomes, and the one `use_window` brings there.
+
+    /// The program's windows that are open, in the order they opened, each named by its key,
+    /// or else its title.
+    pub fn windows(mut self): List<String> {
+        var out: List<String> = []
+        if self.rt.wins.len == 0 {
+            if self.rt.windows_open() > 0 {
+                out.push(self.rt.window_name(0))
+            }
+            return out
+        }
+        const back = self.rt.current
+        for i in 0..self.rt.wins.len {
+            if self.rt.order.contains(self.rt.wins[i].id) {
+                out.push(self.rt.window_name(i))
+            }
+        }
+        self.rt.use_window(back)
+        return out
+    }
+
+    /// The window in front, which a test's input goes to, by its key or else its title.
+    pub fn window(mut self): String {
+        return self.rt.window_name(self.rt.current)
+    }
+
+    /// Brings the window named `name` (by its key, or else its title) to the front, as a
+    /// click on it does, and runs a frame: what the test does next, it does there.
+    pub fn use_window(mut self, name: str) {
+        const i = self.window_at(name, "use_window")
+        self.rt.raise_window(i)
+        self.frame()
+    }
+
+    /// Closes a window as the person does with its close button, the one in front unless
+    /// `name` is given: its `on_close` runs, and a frame.
+    pub fn close_window(mut self, name: str = "") {
+        const i = if name.len == 0 { self.rt.current } else { self.window_at(name, "close_window") }
+        self.rt.close_window(i)
+        self.frame()
+    }
+
+    /// Whether `ui.run` would have returned: the view's own window was closed, or an `App`
+    /// that does not stay open has no window open.
+    pub fn has_ended(mut self): bool {
+        return self.rt.has_ended()
+    }
+
+    /// Moves the window in front to `x`, `y` on the screen, as the person does by its title
+    /// bar.
+    pub fn move_window(mut self, x: f64, y: f64) {
+        self.rt.x = x
+        self.rt.y = y
+    }
+
+    /// Where the window in front is on the screen, and its size.
+    pub fn window_frame(self): Rect {
+        return Rect { x: self.rt.x, y: self.rt.y, width: self.rt.width, height: self.rt.height }
+    }
+
+    fn window_at(mut self, name: str, what: str): i64 {
+        const back = self.rt.current
+        var at = -1
+        var names: List<String> = []
+        for i in 0..self.rt.wins.len {
+            if self.rt.order.contains(self.rt.wins[i].id) {
+                const n = self.rt.window_name(i)
+                if n == name && at < 0 {
+                    at = i
+                }
+                names.push(n)
+            }
+        }
+        self.rt.use_window(back)
+        if self.rt.wins.len == 0 && self.rt.windows_open() > 0 {
+            names.push(self.rt.window_name(0))
+            if names[0] == name {
+                return 0
+            }
+        }
+        if at < 0 {
+            panic("`{what}`: no window \"{name}\" is open; those open are {names}")
+        }
+        return at
     }
 
     // ---- Effects and streams.
