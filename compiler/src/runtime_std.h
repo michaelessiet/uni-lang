@@ -2092,12 +2092,19 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
             sigprocmask(SIG_SETMASK, &none, NULL);
             int failed[2] = {0, 0};
             /* Both are async-signal-safe. The parent sets the group too, so that it is in place
-             * whichever of the two runs first. When the parent's call is under way, macOS can
-             * refuse the child's with EPERM though the group is in place: only a group the
-             * child does not lead is a failure. */
-            if (group == 1 && setpgid(0, 0) != 0 && getpgrp() != getpid()) {
-                failed[0] = 4;
-                failed[1] = errno;
+             * whichever of the two runs first. While the parent's call is under way, macOS can
+             * refuse the child's with EPERM, before the group is in place as well as after:
+             * the child tries again until it leads its group, and only another error, or a
+             * group it still does not lead after many tries, is a failure. */
+            if (group == 1) {
+                int tries = 0;
+                while (setpgid(0, 0) != 0 && getpgrp() != getpid()) {
+                    if (errno != EPERM || ++tries >= 100000) {
+                        failed[0] = 4;
+                        failed[1] = errno;
+                        break;
+                    }
+                }
             } else if (group == 2 && setsid() < 0) {
                 failed[0] = 4;
                 failed[1] = errno;
