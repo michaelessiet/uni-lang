@@ -81,9 +81,12 @@ async fn main(): Result<void> {
     print("-- time limits")
     // A server that accepts but never answers: the read time limit fires.
     print(await once(http.Client { timeout_ms: 200 }, List<u8>.new(), 0)?)
-    // One that answers a byte every 30 ms: each read is quick, but the whole takes too long.
+    // One that answers a byte every 30 ms: each read is quick, but the whole takes too long. The
+    // limit can end it between two reads or during one, whose message differs: only that it
+    // timed out is printed.
     const t0 = time.now_ms()
-    print(await once(http.Client { total_timeout_ms: 300 }, bytes("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{"z".repeat(50)}"), 30)?)
+    const dripped = await once(http.Client { total_timeout_ms: 300 }, bytes("HTTP/1.1 200 OK\r\ncontent-length: 50\r\n\r\n{"z".repeat(50)}"), 30)?
+    print("dripped: {dripped.starts_with("error: ") && dripped.ends_with(": timed out")}")
     print("stopped in time: {time.now_ms() - t0 < 2000}")
 
     print("-- sizes")
