@@ -21,6 +21,9 @@
 //! document_types = [                  # CFBundleDocumentTypes: files the app opens
 //!     { name = "Markdown", extensions = ["md"], role = "Editor" },
 //! ]
+//!
+//! [app.ios]
+//! team = "AB12CD34EF"                 # the Apple team that signs it for a phone (`provision.rs`)
 //! ```
 //!
 //! The bundle holds `Contents/Info.plist`, `Contents/PkgInfo`, the executable in
@@ -40,19 +43,30 @@ use std::process::Command;
 /// The identity `codesign` takes for an ad-hoc signature, which needs no certificate.
 pub const AD_HOC: &str = "-";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct App {
     pub name: String,
     pub id: String,
+    /// Whether `[app] id` gave the id, rather than its default from the name.
+    pub id_given: bool,
     pub version: String,
     pub icon: Option<PathBuf>,
     pub args: Vec<String>,
     pub mac: Mac,
     pub android: Android,
+    pub ios: Ios,
+}
+
+/// The `[app.ios]` table.
+#[derive(Debug, Clone, Default)]
+pub struct Ios {
+    /// The Apple team whose certificate signs the app for a phone, as `AB12CD34EF`; by default
+    /// the one team with a development certificate in the keychain (`provision.rs`).
+    pub team: Option<String>,
 }
 
 /// The `[app.android]` table (`src/apk.rs`).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Android {
     /// Permissions the app asks for, as `android.permission.INTERNET`.
     pub permissions: Vec<String>,
@@ -68,7 +82,7 @@ pub struct Android {
 }
 
 /// The `[app.macos]` table.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Mac {
     pub sign: Option<String>,
     pub entitlements: Option<PathBuf>,
@@ -125,8 +139,8 @@ const PLIST_KEYS: &[&str] = &[
     "NSPrincipalClass",
 ];
 
-/// The platforms whose `[app.NAME]` tables are known. macOS's and Android's are read, each when
-/// building for it; the others are accepted, so that a project can describe them now
+/// The platforms whose `[app.NAME]` tables are known. macOS's, iOS's and Android's are read,
+/// each when building for it; the others are accepted, so that a project can describe them now
 /// (docs/proposals/platforms.md).
 const PLATFORMS: &[&str] = &["macos", "ios", "android", "windows", "linux"];
 
@@ -163,6 +177,7 @@ pub fn read(root: &Path, stem: &str, platform: &str) -> Result<App, String> {
     }
     // What Apple's bundle identifiers and Android's application IDs both accept (Apple refuses
     // `_`, Android `-`), so that one id serves every platform (docs/proposals/platforms.md).
+    let id_given = text("id")?.is_some();
     let id = match text("id")? {
         Some(id) => id,
         None => {
@@ -199,7 +214,8 @@ pub fn read(root: &Path, stem: &str, platform: &str) -> Result<App, String> {
     let table_of = |name: &str| doc.as_ref().and_then(|d| d.table(&format!("app.{}", name))).filter(|_| platform == name);
     let mac = read_mac(root, &path, table_of("macos"))?;
     let android = read_android(root, &path, table_of("android"))?;
-    Ok(App { name, id, version, icon, args, mac, android })
+    let ios = read_ios(&path, table_of("ios"))?;
+    Ok(App { name, id, id_given, version, icon, args, mac, android, ios })
 }
 
 fn read_mac(root: &Path, path: &Path, table: Option<&std::collections::BTreeMap<String, Value>>) -> Result<Mac, String> {
@@ -365,6 +381,21 @@ fn read_android(root: &Path, path: &Path, table: Option<&std::collections::BTree
         return Err(at("`key_alias` names a key in `keystore`, which is not given".into()));
     }
     Ok(android)
+}
+
+fn read_ios(path: &Path, table: Option<&std::collections::BTreeMap<String, Value>>) -> Result<Ios, String> {
+    let mut ios = Ios::default();
+    let Some(table) = table else { return Ok(ios) };
+    let at = |e: String| format!("{}: [app.ios]: {}", path.display(), e);
+    for (key, v) in table {
+        match (key.as_str(), v) {
+            // Apple's team ids are ten letters and digits.
+            ("team", Value::Str(s)) if s.len() == 10 && s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) => ios.team = Some(s.clone()),
+            ("team", _) => return Err(at("`team` is an Apple team id, ten capital letters and digits, as in \"AB12CD34EF\" (Xcode's Settings, Accounts, shows yours)".into())),
+            _ => return Err(at(format!("unknown setting `{}`; it takes team", key))),
+        }
+    }
+    Ok(ios)
 }
 
 /// A TOML value as a property list value.
@@ -803,7 +834,7 @@ mod tests {
     use super::*;
 
     fn app() -> App {
-        App { name: "Activity & Co".into(), id: "dev.example.activity".into(), version: "1.2.0".into(), icon: None, args: vec![], mac: Mac::default(), android: Android::default() }
+        App { name: "Activity & Co".into(), id: "dev.example.activity".into(), version: "1.2.0".into(), id_given: true, icon: None, args: vec![], mac: Mac::default(), android: Android::default(), ios: Ios::default() }
     }
 
     #[test]

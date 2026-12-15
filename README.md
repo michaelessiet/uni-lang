@@ -38,7 +38,7 @@ runtime has no Windows code. On Windows, use WSL.
 | Guide and standard library reference | [docs/guide/](docs/guide/getting-started.md), [docs/std/](docs/std/README.md) |
 | Example programs with expected output | [examples/](examples/README.md) |
 | Compiler error examples with expected text and JSON | [examples/errors/](examples/errors); all pass |
-| Compiler (Rust) | [compiler/](compiler/README.md): `run`, `build`, `check`, `test`, `fmt`, `fix`, `explain`, `lsp`, `dev` and the package manager; every example passes |
+| Compiler (Rust) | [compiler/](compiler/README.md): `run`, `build`, `check`, `test`, `fmt`, `fix`, `explain`, `lsp`, `dev`, `run:ios`, `run:android` and `devices` ([on phones](docs/guide/building.md#phones-simulators-and-emulators)) and the package manager; every example passes |
 | Editors and highlighters | [editors/](editors/README.md) |
 | Benchmarks and the C-parity gate | [bench/](bench/README.md); Uni is measured against C on every kernel |
 | CSV benchmark | [bench/csv/](bench/csv/README.md): a 50 MB file made, parsed, sorted and summed in Uni, C, Rust, Go and Python |
