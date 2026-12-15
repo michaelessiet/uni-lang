@@ -19,10 +19,11 @@ layout(location = 4) flat out int v_clip;
 void main() {
     int clip = int(a_params.y);
     float sigma = max(a_params.x, 0.01);
-    gl_Position = quad_vertex(grow(a_bounds, 3.0 * sigma + 1.0), clip);
+    vec4 drawn = grow(a_bounds, 3.0 * sigma + 1.0);
+    gl_Position = quad_vertex(drawn, clip);
     v_bounds = a_bounds;
     v_radii = a_radii;
     v_color = a_color;
     v_sigma = sigma;
-    v_clip = clip;
+    v_clip = clip_for(drawn, clip);
 }

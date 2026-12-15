@@ -56,12 +56,18 @@ float rect_coverage(vec2 p, vec4 r) {
     return m.x * m.y;
 }
 
-// How much of the pixel at `p` the clip lets through.
+// How much of the pixel at `p` the clip lets through: all of it with no clip (-1, which the
+// vertex stages give a primitive the clip cannot cut, see `clip_for`).
 float clip_coverage(int clip, vec2 p) {
-    Clip c = clips[clip];
-    float cov = rect_coverage(p, c.rect);
-    if (c.round_rect.z > 0.0) {
-        cov *= coverage(sd_rounded(p, c.round_rect, c.radii));
+    float cov = 1.0;
+    // Reading the clip is most of what this costs a software rasterizer (lavapipe), which
+    // reads it for no pixel when it is -1 for the whole primitive.
+    if (clip >= 0) {
+        Clip c = clips[clip];
+        cov = rect_coverage(p, c.rect);
+        if (c.round_rect.z > 0.0) {
+            cov *= coverage(sd_rounded(p, c.round_rect, c.radii));
+        }
     }
     return cov;
 }

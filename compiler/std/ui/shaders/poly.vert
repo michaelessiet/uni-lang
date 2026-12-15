@@ -16,9 +16,10 @@ layout(location = 2) flat out vec4 v_radii;
 layout(location = 3) flat out vec4 v_params;
 
 void main() {
-    gl_Position = quad_vertex(a_dest, int(a_params.z));
+    int clip = int(a_params.z);
+    gl_Position = quad_vertex(a_dest, clip);
     v_dest = a_dest;
     v_tile = a_tile;
     v_radii = a_radii;
-    v_params = a_params;
+    v_params = vec4(a_params.xy, float(clip_for(a_dest, clip)), a_params.w);
 }
