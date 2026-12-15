@@ -130,6 +130,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
+| `.selectable()` | A `Text` or `RichText` whose text can be selected and copied ([below](#selectable-text)) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
 | `.gradient(ui.linear_gradient([...], angle:, stops:))`, `.gradient(ui.radial_gradient([...], x:, y:, stops:))` | Fills the view with a gradient of up to eight colours in place of its background, inside its corners: linear at an angle in degrees clockwise from upwards (180, the default, top to bottom), or radial from a point (in fractions of the box) to its farthest corner, as CSS's are |
@@ -290,6 +291,19 @@ fonts, so their output is the same everywhere.
   sprites from one paint to the next until its text, its width or the atlases change. Text
   that does not change is laid out, shaped and rendered once: a frame that builds every view
   again lays out and shapes nothing (`Tester.text_stats()` counts).
+
+### Selectable text
+
+`.selectable()` lets a `Text` or `RichText` be selected, as a label in AppKit or a paragraph in
+a browser can. A drag selects from where it was pressed to the pointer, a double click a word
+and a triple click the paragraph, and a click with Shift moves the selection's end. The
+selection is drawn behind the glyphs in the theme's `selection` colour; the system's Copy
+(Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, Select All (Cmd-A, or Ctrl-A)
+widens it to the whole text, and Escape or a click elsewhere lets it go. One text holds a
+selection at a time, and a selection does not reach from one text into the next. A focused
+field takes its own keys first, so its Copy copies from the field. The pointer is an I-beam
+over a selectable text (over a link in it, a pointing hand). Tests read it with
+`Tester.selected_text()`.
 
 Colours are theme tokens, resolved when the window paints: `Foreground`, `Muted`, `Accent`,
 `Primary`, `Danger`, `Success`, `Warning`, `Border`, `Subtle`, `Surface`, `Elevated`, `Popover`,
@@ -649,7 +663,7 @@ Window("Chat", on_active: (mut me, on) => me.in_front = on) {
 ### The pointer
 
 The pointer takes the shape of what is under it: an I-beam over a text field, text area,
-editor or terminal that is not disabled, a pointing hand over a link in rich text or Markdown,
+editor or terminal that is not disabled and over selectable text, a pointing hand over a link in rich text or Markdown,
 and an arrow elsewhere and behind a dialog. `.cursor(shape)` gives a view and what is inside it
 one of the `Cursor` shapes (`Arrow`, `IBeam`, `PointingHand`, `Crosshair`, `OpenHand`,
 `ClosedHand`, `ResizeLeftRight`, `ResizeUpDown`, `NotAllowed`); a view inside with a shape of
@@ -956,6 +970,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `enter_text(text)` | Types into the focused field |
 | `press(chord)` | `"enter"`, `"tab"`, `"shift-tab"`, `"backspace"`, `"up"`, `"cmd-k"`, `"shift-alt-left"` |
 | `selection()`, `caret()` | The focused field's selection, in bytes of its text, and where its caret is drawn |
+| `selected_text()` | What is selected in a selectable text, or `""` |
 | `triple_click(...)`, `right_click(...)`, `right_click_at(x, y)`, `drag_to(..., to_x:, to_y:)` | More of the pointer: a triple click, the secondary button, a drag from an element's middle |
 | `clipboard()`, `set_clipboard(text)`, `use_clipboard(clipboard)` | The window's clipboard, and another to use in its place |
 | `compose(text, selected:)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret with the clause it converts, then typed or dropped |
@@ -1271,7 +1286,7 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), a window on iOS that gives `ui` its touches (they are tested headless), a scroll view that bounces at its ends, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
-alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
+alone; selectable text is selected in one element at a time; the icons of `Icon` are Lucide's alone (a program draws
 one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
 JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
 by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
