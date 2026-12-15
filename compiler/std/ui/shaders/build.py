@@ -38,6 +38,7 @@ STAGES = [
     "mono.vert", "mono.frag",
     "poly.vert", "poly.frag",
     "path.vert", "path.frag",
+    "gradient.vert", "gradient.frag",
     "rect.vert",
     "copy.frag", "blur.frag", "layer.frag", "backdrop.frag",
 ]

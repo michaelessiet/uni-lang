@@ -132,6 +132,8 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
+| `.gradient(ui.linear_gradient([...], angle:, stops:))`, `.gradient(ui.radial_gradient([...], x:, y:, stops:))` | Fills the view with a gradient of up to eight colours in place of its background, inside its corners: linear at an angle in degrees clockwise from upwards (180, the default, top to bottom), or radial from a point (in fractions of the box) to its farthest corner, as CSS's are |
+| `.shadow(blur:, x:, y:, spread:, color:, inset:)` | A shadow under the view, as CSS's `box-shadow`: blurred, moved, grown, in the theme's shadow colour unless given; or `inset`, inside it over its background. Several are drawn in the order given |
 | `.on_drop(handler)` | Takes files or text dragged onto the view from another program ([below](#file-dialogs-and-dropping)) |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
@@ -1024,6 +1026,8 @@ fn main(): Result<void> {
 | `gpu.Frame.new(width, height, clear:)` | What to draw, in device pixels from the top left, in order |
 | `frame.quad(rect, fill, border:, widths:, radii:)` | A rectangle: a fill, a border of four widths laid over it inside the edge, and four corner radii, antialiased |
 | `frame.shadow(rect, radii, blur, color)` | A rounded rectangle's shadow, as CSS's `box-shadow` blurs (the Gaussian's deviation is half of `blur`), computed in closed form with no blur pass |
+| `frame.inset_shadow(rect, radii, blur, color, dx:, dy:, spread:)` | A shadow inside a rounded rectangle, as CSS's `box-shadow: inset`: where a hole of its shape, moved and shrunk, does not reach |
+| `frame.gradient(rect, colors, stops:, radial:, from_x:, from_y:, to_x:, to_y:, radius_x:, radius_y:, radii:)` | A rounded rectangle filled with up to eight colours (`gpu.MAX_STOPS`), mixed as premultiplied colours, dithered against banding: linear from one point to another, or radial around a point to an ellipse |
 | `frame.underline(rect, color, wavy:, thickness:)` | A line under or through text, or a wave |
 | `frame.sprite(dest, tile, color)` | A monochrome sprite: a tile of the coverage atlas in a colour, such as a glyph |
 | `frame.color_sprite(dest, tile, opacity:, grayscale:, radii:)` | A polychrome sprite: a tile of the colour atlas (premultiplied BGRA), such as a colour emoji |
@@ -1146,7 +1150,8 @@ lay a layer), which C records into one command buffer, submits and waits for.
 The shaders are GLSL (Vulkan's dialect), written once in
 [`compiler/std/ui/shaders`](../../compiler/std/ui/shaders): `common.glsl` (push constants,
 clips, the rounded rectangle's signed distance) and a vertex and fragment shader for each
-pipeline: quads, shadows, underlines, monochrome and polychrome sprites, paths, and a vertex
+pipeline: quads, shadows (under a rectangle or inside it), underlines, monochrome and polychrome
+sprites, paths, gradients, and a vertex
 shader with fragment shaders for the passes that read another surface (copying and halving,
 the Gaussian, layers, backdrops). [`build.py`](../../compiler/std/ui/shaders/build.py)
 compiles them with glslang to SPIR-V, which it writes as C arrays into
@@ -1273,7 +1278,7 @@ by one it names; scroll views inside layers are not measured, so a popover's `Sc
 scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
 dragged; tooltips are text. An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
-as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
+as a function giving an optional. The renderer has no surfaces (video, a simulator's mirror)
 or images other than tiles of the colour atlas, and paths come only as triangles. The editor does not
 fold or highlight syntax. The terminal cannot select or copy its text, does not report the
 mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
