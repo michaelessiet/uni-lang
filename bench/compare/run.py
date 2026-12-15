@@ -273,68 +273,103 @@ def version_of(entry, cwd):
     return "?"
 
 
-def run_entry(name, entry, runs, env, shots=True):
-    cwd = os.path.join(HERE, entry.get("dir", "."))
-    env = {**env, **entry.get("env", {})}
-    cmd = list(entry["cmd"])
-    if cmd and not os.path.isabs(cmd[0]) and os.path.exists(os.path.join(cwd, cmd[0])):
-        cmd[0] = os.path.join(cwd, cmd[0])
-    mode = entry.get("mode", "window")
-    print(f"== {name}: {' '.join(entry['cmd'])} ({mode})", flush=True)
+class Entry:
+    """One framework: how to launch it, and what its launches measured."""
 
-    def once(i, shot=None, libs=None):
-        if mode == "exit":
-            return launch_exit(cmd, cwd, env)
-        return launch_window(cmd, cwd, env, shot, libs)
+    def __init__(self, name, entry, env):
+        self.name, self.entry = name, entry
+        self.cwd = os.path.join(HERE, entry.get("dir", "."))
+        self.env = {**env, **entry.get("env", {})}
+        self.cmd = list(entry["cmd"])
+        if self.cmd and not os.path.isabs(self.cmd[0]) and os.path.exists(os.path.join(self.cwd, self.cmd[0])):
+            self.cmd[0] = os.path.join(self.cwd, self.cmd[0])
+        self.mode = entry.get("mode", "window")
+        self.times, self.rss, self.pss, self.visible, self.nprocs = [], [], [], [], 0
+        self.libs = set()
+        self.error = None
 
-    once(-1)  # warm-up
-    times, rss, pss, nprocs = [], [], [], 0
-    libs = set()
-    for i in range(runs):
-        shot = os.path.join(OUT, f"{name}.png") if shots and i == 0 and mode == "window" else None
-        ms, r, p, n = once(i, shot, libs if i == 0 else None)
-        times.append(round(ms, 1))
-        rss.append(r)
+    def launch(self, shot=None, libs=None):
+        if self.mode == "exit":
+            return launch_exit(self.cmd, self.cwd, self.env)
+        return launch_window(self.cmd, self.cwd, self.env, shot, libs)
+
+    def measure(self, first, shots):
+        shot = os.path.join(OUT, f"{self.name}.png") if shots and first and self.mode == "window" else None
+        ms, r, p, n = self.launch(shot, self.libs if first else None)
+        self.times.append(round(ms, 1))
+        self.rss.append(r)
         if p is not None:
-            pss.append(p)
-        nprocs = max(nprocs, n)
-        print(f"   run {i + 1:2}: {ms:8.1f} ms  {r:7.1f} MB" + (f"  (PSS {p:.1f} MB, {n} procs)" if p else ""), flush=True)
-        time.sleep(0.5)
+            self.pss.append(p)
+        self.nprocs = max(self.nprocs, n)
+        print(f"   {self.name:10} {ms:8.1f} ms  {r:7.1f} MB" + (f"  (PSS {p:.1f} MB, {n} procs)" if p else ""), flush=True)
 
-    # A second pass, with the screen watched: when is the content really on screen?
-    visible = []
-    if mode == "window" and os.path.exists(PIXELWAIT):
+    def watch(self):
+        """A launch with the screen watched: when is the content really on screen?"""
+        if self.mode != "window":
+            return
+        v = launch_window(self.cmd, self.cwd, self.env, watch=True)
+        if v is not None:
+            self.visible.append(round(v, 1))
+        print(f"   {self.name:10} on screen after {v:.1f} ms" if v is not None else f"   {self.name:10} never seen", flush=True)
+
+    def result(self):
+        entry, visible = self.entry, self.visible
+        ship = [os.path.join(self.cwd, p) for p in entry.get("ship", [])]
+        shipped = [os.path.realpath(p) for p in ship]
+        sys_libs = {l for l in self.libs
+                    if not any(l == s or l.startswith(s.rstrip("/") + "/") for s in shipped)
+                    and not BASE_LIB.match(os.path.basename(l)) and os.path.exists(l)}
+        by_size = sorted(sys_libs, key=os.path.getsize, reverse=True)
+        return {
+            "name": self.name,
+            "version": version_of(entry, self.cwd),
+            "mode": self.mode,
+            "launch_ms": self.times,
+            "launch_median_ms": round(statistics.median(self.times), 1),
+            "visible_ms": visible or None,
+            "visible_median_ms": round(statistics.median(visible), 1) if visible else None,
+            "rss_mb": round(statistics.median(self.rss), 1),
+            "pss_mb": round(statistics.median(self.pss), 1) if self.pss else None,
+            "processes": self.nprocs,
+            "size_mb": round(disk_bytes(ship) / 1e6, 3) if ship else None,
+            "system_libs_mb": round(sum(map(os.path.getsize, sys_libs)) / 1e6, 1) if sys_libs else None,
+            "system_libs_count": len(sys_libs) or None,
+            "system_libs_largest": [f"{os.path.basename(l)} {os.path.getsize(l) / 1e6:.1f} MB"
+                                    for l in by_size[:6]] or None,
+            "notes": entry.get("notes", ""),
+        }
+
+
+def run_all(entries, runs, shots):
+    """Warm each entry up once, then take the runs round-robin (run 1 of every entry, then
+    run 2, ...), so that a slow patch of the machine lands on all of them alike."""
+    live = []
+    for e in entries:
+        print(f"== {e.name}: {' '.join(e.entry['cmd'])} ({e.mode}); warm-up", flush=True)
+        try:
+            e.launch()
+            live.append(e)
+        except Exception as err:  # keep going with the other frameworks
+            e.error = str(err)
+            print(f"   {e.name} failed: {err}", flush=True)
+
+    def each(step, label):
         for i in range(runs):
-            v = launch_window(cmd, cwd, env, watch=True)
-            if v is not None:
-                visible.append(round(v, 1))
-            time.sleep(0.5)
-        print(f"   on screen: {', '.join(f'{v:.0f}' for v in visible)} ms", flush=True)
+            print(f"== {label} {i + 1}/{runs}", flush=True)
+            for e in live:
+                if e.error:
+                    continue
+                try:
+                    step(e, i)
+                except Exception as err:
+                    e.error = str(err)
+                    print(f"   {e.name} failed: {err}", flush=True)
+                time.sleep(0.5)
 
-    ship = [os.path.join(cwd, p) for p in entry.get("ship", [])]
-    shipped = [os.path.realpath(p) for p in ship]
-    sys_libs = {l for l in libs
-                if not any(l == s or l.startswith(s.rstrip("/") + "/") for s in shipped)
-                and not BASE_LIB.match(os.path.basename(l)) and os.path.exists(l)}
-    by_size = sorted(sys_libs, key=os.path.getsize, reverse=True)
-    res = {
-        "name": name,
-        "version": version_of(entry, cwd),
-        "mode": mode,
-        "launch_ms": times,
-        "launch_median_ms": round(statistics.median(times), 1),
-        "visible_ms": visible or None,
-        "visible_median_ms": round(statistics.median(visible), 1) if visible else None,
-        "rss_mb": round(statistics.median(rss), 1),
-        "pss_mb": round(statistics.median(pss), 1) if pss else None,
-        "processes": nprocs,
-        "size_mb": round(disk_bytes(ship) / 1e6, 3) if ship else None,
-        "system_libs_mb": round(sum(map(os.path.getsize, sys_libs)) / 1e6, 1) if sys_libs else None,
-        "system_libs_count": len(sys_libs) or None,
-        "system_libs_largest": [f"{os.path.basename(l)} {os.path.getsize(l) / 1e6:.1f} MB" for l in by_size[:6]] or None,
-        "notes": entry.get("notes", ""),
-    }
-    return res
+    each(lambda e, i: e.measure(i == 0, shots), "run")
+    if os.path.exists(PIXELWAIT):
+        each(lambda e, i: e.watch(), "watched run")
+    return [e.result() for e in live if not e.error]
 
 
 def table(results):
@@ -389,11 +424,9 @@ def main():
     try:
         mach = machine()
         env = base_env()
-        for n in names:
-            try:
-                results.append(run_entry(n, entries[n], args.runs, env, not args.no_screenshots))
-            except Exception as e:  # keep going with the other frameworks
-                print(f"   {n} failed: {e}", flush=True)
+        load = os.getloadavg()
+        results = run_all([Entry(n, entries[n], env) for n in names], args.runs, not args.no_screenshots)
+        mach["loadavg_before_after"] = [round(load[0], 2), round(os.getloadavg()[0], 2)]
     finally:
         xvfb.terminate()
         xvfb.wait()
