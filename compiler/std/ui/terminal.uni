@@ -12,11 +12,40 @@
 const TERMINAL_SIZE: f64 = 13
 
 /// What each terminal element keeps besides its terminal: how many lines it is scrolled back,
-/// what the wheel turned short of a line, and what an input method is composing in it.
+/// what the wheel turned short of a line, what an input method is composing in it, what is
+/// selected, and the button the program was told is held.
 struct TerminalState {
     back: i64 = 0
     wheel: f64 = 0
     composing: String = ""
+    /// The selection, from `start` to `end`, when `selecting`; `anchor` and `anchor_end` are
+    /// what it was started on (a place between cells, a word or a line, as `by` says: 1, 2 or
+    /// 3), which a drag or a Shift-click extends from.
+    selecting: bool = false
+    start: TermPos = TermPos {}
+    end: TermPos = TermPos {}
+    anchor: TermPos = TermPos {}
+    anchor_end: TermPos = TermPos {}
+    by: i64 = 1
+    /// The text selected, when it was: output that changes it ends the selection.
+    selected: String = ""
+    /// The button the program was told was pressed (-1 for none), whether Option was held
+    /// with it, and the cell it was last told of.
+    button: i64 = -1
+    button_alt: bool = false
+    mouse_line: i64 = -1
+    mouse_col: i64 = -1
+}
+
+/// A place in a terminal: a line of its scrollback and screen together, as
+/// `term.Terminal.line` counts them, and a column (a cell, or the edge before it).
+struct TermPos {
+    line: i64 = 0
+    col: i64 = 0
+}
+
+fn pos_before(a: TermPos, b: TermPos): bool {
+    return a.line < b.line || (a.line == b.line && a.col < b.col)
 }
 
 /// Where a terminal's cells are: its box inside its padding, a cell's width and height, where
@@ -62,16 +91,31 @@ fn terminal_geometry(mut texts: TextSystem, n: Node): TerminalGeometry {
     return TerminalGeometry { inner: inner, cell_width: cw, line_height: lh, baseline: baseline, size: size, rows: rows, cols: cols }
 }
 
-/// Each terminal in a tree sized to its box, after layout.
-fn fit_terminals(mut texts: TextSystem, n: Node) {
+/// A terminal whose size changed when it was fitted to its box: its `on_resize`, by owner and
+/// slot, and its rows and columns.
+struct TerminalResized {
+    owner: String
+    slot: i64
+    rows: i64
+    cols: i64
+}
+
+/// Each terminal in a tree sized to its box, after layout; those whose size changed and that
+/// have an `on_resize` are added to `resized`.
+fn fit_terminals(mut texts: TextSystem, n: Node, mut resized: List<TerminalResized>) {
     if n.kind == Terminal {
         if const tm = n.terminal {
             const g = terminal_geometry(mut texts, n)
-            tm.resize(g.rows, g.cols)
+            if tm.rows != g.rows || tm.cols != g.cols {
+                tm.resize(g.rows, g.cols)
+                if n.resized >= 0 {
+                    resized.push(TerminalResized { owner: n.owner.copy(), slot: n.resized, rows: tm.rows, cols: tm.cols })
+                }
+            }
         }
     }
     for c in n.children {
-        fit_terminals(mut texts, c)
+        fit_terminals(mut texts, c, mut resized)
     }
 }
 
@@ -90,6 +134,7 @@ fn terminal_send(mut rt: Runtime, n: Node, own s: String) {
     }
     var st = terminal_state(rt, n)
     st.back = 0
+    st.selecting = false
     rt.terminals[n.path.copy()] = st
     rt.run_edit(n.owner, n.change, s)
 }
@@ -104,6 +149,15 @@ fn terminal_key(mut rt: Runtime, n: Node, chord: str): bool {
         const page = math.max(1.0, (g.rows - 1) as f64) as i64
         terminal_scroll(mut rt, n, tm, if chord == "shift-pageup" { page } else { -page })
         return true
+    }
+    if chord == "cmd-c" || chord == "ctrl-shift-c" {
+        // Copies what is selected; Ctrl-Shift-C is not the program's either way.
+        const s = terminal_selection(mut rt, n, tm)
+        if s.len > 0 {
+            rt.clipboard.write_text(s)
+            return true
+        }
+        return chord == "ctrl-shift-c"
     }
     if n.change < 0 || n.style.disabled {
         return false
@@ -149,6 +203,23 @@ fn terminal_wheel(mut rt: Runtime, x: f64, y: f64, dy: f64): bool {
     const tm = n.terminal ?? return false
     const g = terminal_geometry(mut rt.texts, n)
     var st = terminal_state(rt, n)
+    if terminal_reports(n, tm, st) {
+        // The program's: a report for each line's worth, up (button 64) or down (65).
+        st.wheel -= dy
+        const lines = (st.wheel / g.line_height) as i64
+        st.wheel -= lines as f64 * g.line_height
+        rt.terminals[n.path.copy()] = st
+        const p = terminal_point(mut rt, n, tm, x, y, false)
+        const count = if lines < 0 { -lines } else { lines }
+        var sent: String = ""
+        for _ in 0..count {
+            if const s = tm.encode_mouse(if lines > 0 { 0 } else { 1 }, p.col, p.line - tm.history_len(), Wheel) {
+                sent.push(s)
+            }
+        }
+        terminal_send(mut rt, n, sent)
+        return true
+    }
     // Up is negative, and goes back.
     if (dy < 0 && st.back >= tm.history_len()) || (dy > 0 && st.back == 0) {
         st.wheel = 0
@@ -165,13 +236,328 @@ fn terminal_wheel(mut rt: Runtime, x: f64, y: f64, dy: f64): bool {
     return true
 }
 
-/// Where a terminal's cursor is drawn, in the window.
+/// Where a terminal's cursor is drawn, in the window: after what an input method is
+/// composing, while it composes.
 fn terminal_caret(mut rt: Runtime, n: Node): Rect {
     const tm = n.terminal ?? return Rect {}
     const g = terminal_geometry(mut rt.texts, n)
     const st = terminal_state(rt, n)
     const row = tm.cursor.row + st.back
-    return Rect { x: snap(g.inner.x + tm.cursor.col as f64 * g.cell_width), y: g.inner.y + row as f64 * g.line_height, width: 1, height: g.line_height }
+    const col = tm.cursor.col + columns_of(st.composing)
+    return Rect { x: snap(g.inner.x + col as f64 * g.cell_width), y: g.inner.y + row as f64 * g.line_height, width: 1, height: g.line_height }
+}
+
+/// How many columns text takes in a terminal.
+fn columns_of(s: str): i64 {
+    var n = 0
+    for c in s.chars() {
+        n += term.char_width(c)
+    }
+    return n
+}
+
+// ---- The pointer: reported to the program when it asks for that, else selecting.
+
+/// Whether the pointer over a terminal goes to the program: it asked for mouse reports, it is
+/// listening, and the view is at the screen.
+fn terminal_reports(n: Node, tm: shared mut term.Terminal, st: TerminalState): bool {
+    return tm.modes.mouse != 0 && n.change >= 0 && !n.style.disabled && st.back == 0
+}
+
+/// The place under a point of a terminal: the cell it is in, or with `edge` the edge between
+/// cells nearest it, kept within the lines shown.
+fn terminal_point(mut rt: Runtime, n: Node, tm: shared mut term.Terminal, x: f64, y: f64, edge: bool): TermPos {
+    const g = terminal_geometry(mut rt.texts, n)
+    const st = terminal_state(rt, n)
+    const rows = if g.rows < tm.rows { g.rows } else { tm.rows }
+    var row = math.floor((y - g.inner.y) / g.line_height) as i64
+    row = if row < 0 { 0 } else if row >= rows { rows - 1 } else { row }
+    const at = (x - g.inner.x) / g.cell_width
+    var col = if edge { math.round(at) as i64 } else { math.floor(at) as i64 }
+    const most = if edge { tm.cols } else { tm.cols - 1 }
+    col = if col < 0 { 0 } else if col > most { most } else { col }
+    const line = tm.history_len() - st.back + row
+    // Not inside a wide character.
+    if col > 0 && col < tm.cols && tm.line(line).cells[col].width == 0 {
+        col -= 1
+    }
+    return TermPos { line: line, col: col }
+}
+
+/// The pointer pressed on a terminal: told to the program when it asks for that and Shift is
+/// not held, else a click places an empty selection, a double click selects a word, a triple
+/// click a line, and Shift-click extends the selection.
+fn terminal_press(mut rt: Runtime, n: Node, x: f64, y: f64, shift: bool, count: i64, secondary: bool, alt: bool) {
+    const tm = n.terminal ?? return
+    var st = terminal_state(rt, n)
+    if terminal_reports(n, tm, st) && !shift {
+        const p = terminal_point(mut rt, n, tm, x, y, false)
+        const button = if secondary { 2 } else { 0 }
+        if const s = tm.encode_mouse(button, p.col, p.line - tm.history_len(), Press, alt: alt) {
+            terminal_send(mut rt, n, s)
+        }
+        st = terminal_state(rt, n)
+        st.button = button
+        st.button_alt = alt
+        st.mouse_line = p.line
+        st.mouse_col = p.col
+        rt.terminals[n.path.copy()] = st
+        rt.dragging = n.path.copy()
+        return
+    }
+    if secondary {
+        return
+    }
+    if shift && st.selecting {
+        terminal_extend(mut rt, n, tm, mut st, x, y)
+    } else {
+        const cell = terminal_point(mut rt, n, tm, x, y, false)
+        if count >= 3 {
+            const (a, b) = line_around(tm, cell)
+            st.anchor = a
+            st.anchor_end = b
+            st.by = 3
+        } else if count == 2 {
+            const (a, b) = word_around(tm, cell)
+            st.anchor = a
+            st.anchor_end = b
+            st.by = 2
+        } else {
+            const p = terminal_point(mut rt, n, tm, x, y, true)
+            st.anchor = p
+            st.anchor_end = p
+            st.by = 1
+        }
+        st.start = st.anchor
+        st.end = st.anchor_end
+        st.selecting = true
+        st.selected = terminal_selected_text(tm, st.start, st.end)
+    }
+    rt.terminals[n.path.copy()] = st
+    rt.dragging = n.path.copy()
+}
+
+/// The selection extended from where it was started to a point, by what it was started by.
+fn terminal_extend(mut rt: Runtime, n: Node, tm: shared mut term.Terminal, mut st: TerminalState, x: f64, y: f64) {
+    var a = terminal_point(mut rt, n, tm, x, y, true)
+    var b = a
+    if st.by == 2 || st.by == 3 {
+        const cell = terminal_point(mut rt, n, tm, x, y, false)
+        const unit = if st.by == 2 { word_around(tm, cell) } else { line_around(tm, cell) }
+        a = unit.0
+        b = unit.1
+    }
+    if pos_before(a, st.anchor) {
+        st.start = a
+        st.end = st.anchor_end
+    } else {
+        st.start = st.anchor
+        st.end = if pos_before(b, st.anchor_end) { st.anchor_end } else { b }
+    }
+    st.selecting = true
+    st.selected = terminal_selected_text(tm, st.start, st.end)
+}
+
+/// The pointer moved while pressed on a terminal: a drag told to the program, or the selection
+/// extended.
+fn terminal_drag(mut rt: Runtime, n: Node, x: f64, y: f64) {
+    const tm = n.terminal ?? return
+    var st = terminal_state(rt, n)
+    if st.button >= 0 {
+        const p = terminal_point(mut rt, n, tm, x, y, false)
+        if p.line == st.mouse_line && p.col == st.mouse_col {
+            return
+        }
+        st.mouse_line = p.line
+        st.mouse_col = p.col
+        rt.terminals[n.path.copy()] = st.copy()
+        if st.back == 0 {
+            if const s = tm.encode_mouse(st.button, p.col, p.line - tm.history_len(), Drag, alt: st.button_alt) {
+                terminal_send(mut rt, n, s)
+            }
+        }
+        return
+    }
+    if !st.selecting {
+        return
+    }
+    terminal_extend(mut rt, n, tm, mut st, x, y)
+    rt.terminals[n.path.copy()] = st
+}
+
+/// The pointer moved over a terminal with no button held: told to the program when it asked
+/// for every move (mode 1003), once a cell.
+fn terminal_hover(mut rt: Runtime, n: Node, x: f64, y: f64) {
+    const tm = n.terminal ?? return
+    var st = terminal_state(rt, n)
+    if tm.modes.mouse != 1003 || !terminal_reports(n, tm, st) {
+        return
+    }
+    const p = terminal_point(mut rt, n, tm, x, y, false)
+    if p.line == st.mouse_line && p.col == st.mouse_col {
+        return
+    }
+    st.mouse_line = p.line
+    st.mouse_col = p.col
+    rt.terminals[n.path.copy()] = st
+    if const s = tm.encode_mouse(0, p.col, p.line - tm.history_len(), Move) {
+        terminal_send(mut rt, n, s)
+    }
+}
+
+/// The pointer released after it was pressed on a terminal: told to the program, if it was
+/// told of the press.
+fn terminal_release(mut rt: Runtime, n: Node, x: f64, y: f64) {
+    const tm = n.terminal ?? return
+    var st = terminal_state(rt, n)
+    if st.button < 0 {
+        return
+    }
+    const button = st.button
+    st.button = -1
+    rt.terminals[n.path.copy()] = st.copy()
+    const p = terminal_point(mut rt, n, tm, x, y, false)
+    if st.back == 0 {
+        if const s = tm.encode_mouse(button, p.col, p.line - tm.history_len(), Release, alt: st.button_alt) {
+            terminal_send(mut rt, n, s)
+        }
+    }
+}
+
+// ---- Selections.
+
+/// The cell after `p` in reading order, on the next line when the line went on at the edge.
+fn next_cell(tm: shared mut term.Terminal, p: TermPos): TermPos? {
+    if p.col + 1 < tm.cols {
+        return TermPos { line: p.line, col: p.col + 1 }
+    }
+    if p.line + 1 < tm.history_len() + tm.rows && tm.line(p.line).wrapped {
+        return TermPos { line: p.line + 1, col: 0 }
+    }
+    return None
+}
+
+fn previous_cell(tm: shared mut term.Terminal, p: TermPos): TermPos? {
+    if p.col > 0 {
+        return TermPos { line: p.line, col: p.col - 1 }
+    }
+    if p.line > 0 && tm.line(p.line - 1).wrapped {
+        return TermPos { line: p.line - 1, col: tm.cols - 1 }
+    }
+    return None
+}
+
+/// What kind of character a cell holds, for a double click: 1 a word's, 0 a space, 2 another.
+fn cell_class(tm: shared mut term.Terminal, p: TermPos): i64 {
+    const cells = tm.line(p.line).cells.copy()
+    if p.col >= cells.len {
+        return 0
+    }
+    var c = cells[p.col]
+    if c.width == 0 && p.col > 0 {
+        c = cells[p.col - 1]
+    }
+    const ch = c.ch
+    const v = ch as u32
+    if (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v >= 128 || "_-./~:@+%#?=&".contains_char(ch) {
+        return if v >= 128 && (ch == '\u{a0}' || ch == '\u{3000}') { 0 } else { 1 }
+    }
+    return if ch == ' ' || ch == '\t' { 0 } else { 2 }
+}
+
+/// The word, or run of spaces, around a cell, as a double click selects it: from the edge
+/// before it to the edge after it, across lines that went on at the edge.
+fn word_around(tm: shared mut term.Terminal, p: TermPos): (TermPos, TermPos) {
+    const kind = cell_class(tm, p)
+    var a = p
+    var b = p
+    if kind != 2 {
+        while const q = previous_cell(tm, a) {
+            if cell_class(tm, q) != kind {
+                break
+            }
+            a = q
+        }
+        while const q = next_cell(tm, b) {
+            if cell_class(tm, q) != kind {
+                break
+            }
+            b = q
+        }
+    }
+    if tm.line(b.line).cells[b.col].width == 2 {
+        b.col += 1
+    }
+    return (a, TermPos { line: b.line, col: b.col + 1 })
+}
+
+/// The line around a cell, as a triple click selects it: with the lines it went on to at the
+/// edge, and those that went on to it.
+fn line_around(tm: shared mut term.Terminal, p: TermPos): (TermPos, TermPos) {
+    var first = p.line
+    while first > 0 && tm.line(first - 1).wrapped {
+        first -= 1
+    }
+    var last = p.line
+    while last + 1 < tm.history_len() + tm.rows && tm.line(last).wrapped {
+        last += 1
+    }
+    return (TermPos { line: first, col: 0 }, TermPos { line: last, col: tm.cols })
+}
+
+/// The text from `a` to `b`: lines that went on at the edge joined, the others a line each
+/// without the spaces at their ends.
+fn terminal_selected_text(tm: shared mut term.Terminal, a: TermPos, b: TermPos): String {
+    var out: String = ""
+    const total = tm.history_len() + tm.rows
+    var k = a.line
+    while k <= b.line && k < total {
+        const line = tm.line(k).copy()
+        const c0 = if k == a.line { a.col } else { 0 }
+        var c1 = if k == b.line { b.col } else { line.cells.len }
+        if c1 > line.cells.len {
+            c1 = line.cells.len
+        }
+        var piece: String = ""
+        var keep = 0
+        for c in c0..c1 {
+            const cell = line.cells[c]
+            if cell.width == 0 {
+                continue
+            }
+            piece.push_char(cell.ch)
+            if cell.ch != ' ' {
+                keep = piece.len
+            }
+        }
+        const joined = line.wrapped && k < b.line
+        if joined {
+            out.push(piece)
+        } else {
+            out.push(piece[0..keep])
+            if k < b.line {
+                out.push("\n")
+            }
+        }
+        k += 1
+    }
+    return out
+}
+
+/// What is selected in a terminal, empty when nothing is; a selection whose text output
+/// changed is ended.
+fn terminal_selection(mut rt: Runtime, n: Node, tm: shared mut term.Terminal): String {
+    var st = terminal_state(rt, n)
+    if !st.selecting {
+        return ""
+    }
+    const now = terminal_selected_text(tm, st.start, st.end)
+    if now != st.selected {
+        st.selecting = false
+        rt.terminals[n.path.copy()] = st
+        return ""
+    }
+    return now
 }
 
 fn term_rgba(value: i64): Rgba {
@@ -218,17 +604,53 @@ fn paint_terminal(mut rt: Runtime, n: Node, focused: bool, background: Rgba, mut
         st.back = tm.history_len()
     }
     rt.terminals[n.path.copy()] = st.copy()
+    // Output that changed what is selected ends the selection.
+    if st.selecting && terminal_selection(mut rt, n, tm).len == 0 {
+        st.selecting = false
+    }
     const fg = if n.style.disabled { t.muted } else { t.foreground }
     const first = tm.history_len() - st.back
     for r in 0..g.rows {
         const y = g.inner.y + r as f64 * g.line_height
-        const line = tm.line(first + r).copy()
-        paint_terminal_row(mut rt, g, line, y, fg, background, mut scene)
+        const k = first + r
+        const line = tm.line(k).copy()
+        // The columns selected on this line.
+        var sel = (0, 0)
+        if st.selecting && k >= st.start.line && k <= st.end.line {
+            sel = (if k == st.start.line { st.start.col } else { 0 }, if k == st.end.line { st.end.col } else { g.cols })
+        }
+        paint_terminal_row(mut rt, g, line, y, fg, background, sel, t.selection, mut scene)
     }
-    if st.back > 0 || !tm.modes.cursor_visible || n.style.disabled {
+    if st.back > 0 || n.style.disabled {
         return
     }
     const cur = tm.cursor
+    if st.composing.len > 0 && focused {
+        // What an input method is composing, over the cells from the cursor on, underlined,
+        // with a bar after it.
+        var shown = term.Line { cells: List<term.Cell>.filled(term.Cell {}, cur.col) }
+        for c in st.composing.chars() {
+            const w = term.char_width(c)
+            if w == 0 {
+                continue
+            }
+            shown.cells.push(term.Cell { ch: c, width: w })
+            if w == 2 {
+                shown.cells.push(term.Cell { ch: ' ', width: 0 })
+            }
+        }
+        const y = g.inner.y + cur.row as f64 * g.line_height
+        const x0 = snap(g.inner.x + cur.col as f64 * g.cell_width)
+        const x1 = snap(g.inner.x + shown.cells.len as f64 * g.cell_width)
+        scene.commands.push(Quad(Rect { x: x0, y: y, width: x1 - x0, height: g.line_height }, background, None, 0, 0))
+        terminal_glyphs(mut rt, g, shown, cur.col, shown.cells.len, y, fg, 0, mut scene)
+        scene.commands.push(Underline(Rect { x: x0, y: snap(y + g.baseline + 2), width: x1 - x0, height: 1 }, fg))
+        scene.commands.push(Quad(Rect { x: x1, y: y, width: 2, height: g.line_height }, fg, None, 0, 0))
+        return
+    }
+    if !tm.modes.cursor_visible {
+        return
+    }
     const cell = tm.screen[cur.row].cells[cur.col]
     const wide = if cell.width == 2 { 2.0 } else { 1.0 }
     const at = Rect { x: snap(g.inner.x + cur.col as f64 * g.cell_width), y: g.inner.y + cur.row as f64 * g.line_height, width: g.cell_width * wide, height: g.line_height }
@@ -251,7 +673,9 @@ fn paint_terminal(mut rt: Runtime, n: Node, focused: bool, background: Rgba, mut
     }
 }
 
-fn paint_terminal_row(mut rt: Runtime, g: TerminalGeometry, line: term.Line, y: f64, fg: Rgba, bg: Rgba, mut scene: Scene) {
+/// A row of a terminal: its backgrounds, the selection over columns `sel.0` to `sel.1` in
+/// `selection`, then its text.
+fn paint_terminal_row(mut rt: Runtime, g: TerminalGeometry, line: term.Line, y: f64, fg: Rgba, bg: Rgba, sel: (i64, i64), selection: Rgba, mut scene: Scene) {
     const cols = math.min(g.cols as f64, line.cells.len as f64) as i64
     // Backgrounds, a rectangle for each run of one colour.
     var c = 0
@@ -276,6 +700,11 @@ fn paint_terminal_row(mut rt: Runtime, g: TerminalGeometry, line: term.Line, y: 
             scene.commands.push(Quad(Rect { x: x0, y: y, width: x1 - x0, height: g.line_height }, fill, None, 0, 0))
         }
         c = e
+    }
+    if sel.1 > sel.0 {
+        const x0 = snap(g.inner.x + sel.0 as f64 * g.cell_width)
+        const x1 = snap(g.inner.x + math.min(sel.1 as f64, g.cols as f64) * g.cell_width)
+        scene.commands.push(Quad(Rect { x: x0, y: y, width: x1 - x0, height: g.line_height }, selection, None, 0, 0))
     }
     // Text, in runs of one colour and attributes.
     c = 0

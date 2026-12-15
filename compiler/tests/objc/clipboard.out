@@ -1,0 +1,8 @@
+public.utf8-plain-text: true
+public.html: true
+public.url: true
+public.png: true
+html: <b>Hello</b>
+pasted: [text, html, url, png] text "Hello" html "<b>Hello</b>" url "https://example.com/" png 3x2
+pasted: [png, files] png 4x5 files ["/tmp/a.txt", "/tmp/b.txt"]
+closed

@@ -798,6 +798,9 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("os", "env") => (F::OsEnv, vec![Ty::Str], Ty::Option(Box::new(Ty::String)), false),
         ("os", "exit") => (F::OsExit, vec![I64], Ty::Never, false),
         ("os", "cwd") => (F::OsCwd, vec![], res(Ty::String), false),
+        ("os", "home") => (F::OsHome, vec![], res(Ty::String), false),
+        ("os", "caches") => (F::OsCaches, vec![], res(Ty::String), false),
+        ("os", "documents") => (F::OsDocuments, vec![], res(Ty::String), false),
         ("os", "peak_memory") => (F::OsPeakMemory, vec![], I64, false),
         // Internal to the standard library's Uni modules.
         ("sys", "process_run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
@@ -857,6 +860,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
         ("sys", "idle") => (F::SysIdle, vec![I64], Ty::Bool, false),
+        ("sys", "tls_fd") => (F::SysTlsFd, vec![I64, I64], I64, false),
         ("sys", "shutdown") => (F::SysShutdown, vec![I64, I64], Ty::Void, false),
         ("sys", "stop_listening") => (F::SysStopListening, vec![I64], Ty::Void, false),
         ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
@@ -932,7 +936,7 @@ fn std_names(m: &str) -> &'static str {
     match m {
         "io" => "`read_line`, `read_all`, `write`, `ewrite` and `flush`",
         "fs" => "`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`",
-        "os" => "`args`, `env`, `exit`, `cwd`, `peak_memory` and `TARGET`",
+        "os" => "`args`, `env`, `exit`, `cwd`, `home`, `caches`, `documents`, `peak_memory` and `TARGET`",
         _ => "",
     }
 }
@@ -7498,6 +7502,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a value of `t` holds no `shared` handle, for `__same_props`.
+    fn free_of_shared(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Shared(..) => false,
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.free_of_shared(e),
+            Ty::Result(a, b) => self.free_of_shared(a) && self.free_of_shared(b),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.free_of_shared(t)),
+            Ty::Struct(id) => self.guarded((4, *id), || self.structs[*id].fields.iter().all(|f| self.free_of_shared(&f.ty))),
+            Ty::Enum(id) => self.guarded((5, *id), || self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.free_of_shared(&f.ty)))),
+            _ => true,
+        }
+    }
+
     fn comparable(&self, t: &Ty) -> bool {
         match t {
             Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) | Ty::Map(..) | Ty::Set(_) | Ty::CNamed(_) => false,
@@ -9088,6 +9105,27 @@ impl<'a> Checker<'a> {
                     self.index_builtin(n.name.clone(), n.span);
                 }
                 match n.name.as_str() {
+                    // `__same_props(a, b)`, which the methods written for a component use
+                    // (components.rs): `a == b` where `==` tells whether a prop changed, and
+                    // `false` where it cannot: a type without `==`, or one that holds a
+                    // `shared` handle, whose object can change while the handle stays.
+                    "__same_props" if !self.globals.contains_key(&n.name) => {
+                        if args.len() != 2 {
+                            self.arity_error("`__same_props`", 2, args.len(), span);
+                            return ir::Expr::poison(span);
+                        }
+                        self.no_named(&args[0]);
+                        self.no_named(&args[1]);
+                        let a = self.expr(&args[0].value, None);
+                        let b = self.expr_as(&args[1].value, &a.ty);
+                        if a.ty.is_poison() || b.ty.is_poison() {
+                            return ir::Expr::poison(span);
+                        }
+                        if self.comparable(&a.ty) && self.free_of_shared(&a.ty) {
+                            return self.mk(K::Binary(BinOp::Eq, Box::new(a), Box::new(b)), Ty::Bool, span);
+                        }
+                        return self.mk(K::Bool(false), Ty::Bool, span);
+                    }
                     "spawn" => return self.spawn(args, span),
                     "print" | "eprint" => {
                         let b = if n.name == "print" { Builtin::Print } else { Builtin::Eprint };
@@ -13628,7 +13666,7 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
         "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "atan2", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
         "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
         "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
-        "os" => &["args", "env", "exit", "cwd", "peak_memory", "TARGET"],
+        "os" => &["args", "env", "exit", "cwd", "home", "caches", "documents", "peak_memory", "TARGET"],
         "time" => &["now_ms", "sleep", "sleep_blocking"],
         "dev" => &["keep", "checkpoint"],
         "bench" => &["keep"],

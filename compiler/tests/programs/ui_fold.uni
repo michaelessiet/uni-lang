@@ -1,0 +1,110 @@
+// uni: test
+// Folding in an editor (docs/std/ui.md, "Editors"): with `folding:`, markers in the gutter
+// fold a range of indented lines under the line before them and open it again, Cmd-Alt-[ and
+// Cmd-Alt-] fold and open at the caret (with Shift, all of them), carets move past what a
+// fold hides, a click on the mark after a folded line opens it, and lines that wrap fold too.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.testing
+
+struct Code implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("fn a() \{\n    one\n    two\n\}\nfn b() \{\n    three\n\}\nend")
+    @state wrap: bool = false
+
+    fn view(self): ui.View<Code> {
+        return Window("Code", width: 400, height: 220) {
+            Column(grow: 1) {
+                Editor(self.buf, label: "code", wrap: self.wrap, folding: true, height: 170)
+                Button("Wrap", on_click: (mut me) => me.wrap = true)
+            }
+        }
+    }
+}
+
+/// The lines drawn, and how many markers and dots beside them.
+fn drawn(scene: str): String {
+    var out: List<String> = []
+    var marks = 0
+    var dots = 0
+    for l in scene.split("\n") {
+        if l.starts_with("text") && l.contains("clip=") && !l.contains("\"Wrap\"") {
+            const halves = l.split(" size=14 ").to_list()
+            const text = halves[1].split(" clip=").to_list()[0]
+            if text.len > 0 && text[1] >= 48 && text[1] <= 57 {
+                continue
+            }
+            out.push(text.copy())
+        } else if l.starts_with("path") {
+            marks += 1
+        } else if l.starts_with("quad") && l.contains(" 2 2 fill") {
+            dots += 1
+        }
+    }
+    return "{out.join(" ")} ({marks} markers, {dots / 3} folded)"
+}
+
+/// The first line of a text command's rect in a scene showing `s`: its x and width.
+fn span_of(scene: str, s: str): (f64, f64) {
+    for l in scene.split("\n") {
+        if l.starts_with("text") && l.contains("\"{s}\"") {
+            const parts = l.split(" ").to_list()
+            return (f64.parse(parts[1]) ?? 0.0, f64.parse(parts[3]) ?? 0.0)
+        }
+    }
+    return (0, 0)
+}
+
+fn line_of_caret(app: ui.Tester<Code>): i64 {
+    return app.root.buf.text.line_of(app.root.buf.selections[0].head)
+}
+
+test "folding by markers, keys and the mark after a folded line" {
+    var app = ui.testing.start(Code {})
+    print("shown: {drawn(app.scene())}")
+    app.click(role: TextArea, label: "code")
+    app.press("cmd-up")
+    const c = app.caret()
+    print("hovered: {drawn(app.scene())}")
+    // The marker beside the first line.
+    app.click_at(c.x - 8, c.y + c.height / 2)
+    print("folded: {drawn(app.scene())} {app.root.buf.folds()}")
+    app.press("down")
+    print("down to line {line_of_caret(app)}")
+    app.press("up")
+    print("up to line {line_of_caret(app)}")
+    app.press("down")
+    app.press("down")
+    app.press("cmd-alt-[")
+    print("cmd-alt-[ on line {line_of_caret(app)}: {app.root.buf.folds()}")
+    // The mark after the first line opens it.
+    const (x, w) = span_of(app.scene(), "fn a() \{")
+    app.click_at(x + w + 17, c.y + c.height / 2)
+    print("opened: {drawn(app.scene())} {app.root.buf.folds()}")
+    app.press("cmd-alt-shift-[")
+    print("all folded: {app.root.buf.folds()}")
+    app.press("cmd-alt-shift-]")
+    print("all open: {app.root.buf.folds()}")
+    // A caret moved into what a fold hides opens it.
+    app.press("cmd-alt-shift-[")
+    app.press("cmd-down")
+    app.press("up")
+    print("up from the end: line {line_of_caret(app)}, {app.root.buf.folds()}")
+    app.press("cmd-up")
+    app.press("right")
+    app.press("cmd-right")
+    app.press("right")
+    print("right past a fold: line {line_of_caret(app)}, {app.root.buf.folds()}")
+}
+
+test "lines that wrap fold too" {
+    var app = ui.testing.start(Code {})
+    app.root.buf.reset("intro\n    a line long enough that it wraps at the width of this editor, more than once over\nend")
+    app.click(text: "Wrap")
+    print("wrapped: {drawn(app.scene())}")
+    app.root.buf.toggle_fold(0)
+    app.click(role: TextArea, label: "code")
+    print("folded: {drawn(app.scene())}")
+    app.press("cmd-up")
+    app.press("down")
+    print("down to line {line_of_caret(app)}, {app.root.buf.folds()}")
+}

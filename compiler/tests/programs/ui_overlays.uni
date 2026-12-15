@@ -2,7 +2,7 @@
 // ui: layers. A popover below the button that opened it; a menu button's menu with a submenu,
 // moved through by the pointer and by the keys; a context menu; a modal dialog that traps the
 // focus and gives it back when it closes; and tooltips that wait out their delay, on the test's
-// clock.
+// clock, one of them showing a view of its own.
 @experimental import ui
 @experimental import ui.testing
 
@@ -169,4 +169,34 @@ test "tooltips wait out their delay" {
     app.advance(1000)
     app.hover(role: IconButton, label: "Settings")
     print("later, waits again: {app.exists(role: Tooltip)}")
+}
+
+struct Toolbar implements ui.Component {
+    fn view(self): ui.View<Toolbar> {
+        return Window("Toolbar", width: 400, height: 200) {
+            Row(gap: 8, padding: 8) {
+                Button("Search", on_click: (mut me) => {})
+                    .tooltip("Search, Command K", content: Row(gap: 12) {
+                        Text("Search")
+                        Text("⌘K", color: Muted)
+                    })
+                Button("Plain", on_click: (mut me) => {}).tooltip("Just text")
+            }
+        }
+    }
+}
+
+test "a tooltip with content" {
+    var app = ui.testing.start(Toolbar {})
+    app.hover(text: "Search")
+    app.advance(600)
+    print("shown: {app.exists(role: Tooltip, label: "Search, Command K")}, its shortcut: {app.exists(text: "⌘K")}")
+    const b = app.frame_of(role: Button, label: "Search")
+    const k = app.frame_of(text: "⌘K")
+    print("below the button: {k.y > b.y + b.height}")
+    print(app.scene())
+    app.move_pointer(390, 190)
+    print("shown after the pointer left: {app.exists(text: "⌘K")}")
+    app.hover(text: "Plain")
+    print("the next at once, as text: {app.exists(role: Tooltip, label: "Just text")}")
 }

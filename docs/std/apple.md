@@ -35,8 +35,8 @@ On other systems the module compiles, and using a class traps; `apple.available(
 ## What is in it
 
 - **Foundation.** `NSObject`, `NSString`, `NSAttributedString`, `NSDate`, `NSError`, `NSArray`,
-  `NSURL` and `NSProcessInfo`, with the methods `ui` uses. `ns_string(s)` makes a string and
-  `text(s)` reads one back; `selector(name)` is a selector for a method that takes one
+  `NSURL`, `NSURLRequest`, `NSNotification` and `NSProcessInfo`, with the methods `ui` uses.
+  `ns_string(s)` makes a string and `text(s)` reads one back; `selector(name)` is a selector for a method that takes one
   (`setAction:`); `rect` makes a `CGRect`. `push_pool()` and `pop_pool(pool)` push and pop an
   autorelease pool, which a loop that sends messages wants each turn.
 - **AppKit.** `NSApplication`, `NSScreen`, `NSWindow`, `NSView`, `NSResponder`, `NSEvent`,
@@ -57,6 +57,10 @@ On other systems the module compiles, and using a class traps; `apple.available(
   an `image.Image` that [`ui.picture`](ui.md#images-canvases-and-charts) shows. AppKit draws
   them, so they are made on the main thread.
 - **QuartzCore.** `CALayer` and `CAMetalLayer`, and the `CAMetalDrawable` it gives.
+- **WebKit and AVFoundation.** `WKWebView`, and `AVPlayer`, `AVPlayerItem` and
+  `AVPlayerLayer` with `CMTime`, for `ui`'s native views. They are not linked:
+  `load_framework(name)` loads a system framework (`"WebKit"`) when it is first needed, and its
+  classes are found then.
 - **Metal.** `system_default_device()`, and the device, library, function, command queue and
   buffer, render and blit encoders, pipeline and sampler states, buffers, textures, and their
   descriptors, with `region` and the pixel formats and other numbers the `ui.gpu` backend
@@ -90,4 +94,4 @@ them, each second on a worker thread.
 
 Classes are written by hand, with what `ui` needs: there is no generator from Apple's headers
 (`uni objc-bindgen`). Blocks, protocols with optional methods and weak references are not
-declared yet, nor UIKit, WebKit or CoreText.
+declared yet, nor UIKit or CoreText.

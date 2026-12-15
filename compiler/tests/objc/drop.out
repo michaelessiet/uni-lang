@@ -1,9 +1,13 @@
 over the top: 0
 over the drop: 1
 dropped on the top: false
-dropped: files ["/tmp/a.txt", "/tmp/b.txt"], text ""
+dropped: files ["/tmp/a.txt", "/tmp/b.txt"], text "", url None, picture none
 dropped on the drop: true
 text over the drop: 1
-dropped: files [], text "hello"
+dropped: files [], text "hello", url None, picture none
 text dropped: true
+dropped: files [], text "", url Some("https://example.com/uni"), picture none
+link dropped: true
+dropped: files [], text "", url None, picture 3x2
+picture dropped: true
 closed
