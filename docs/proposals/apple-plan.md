@@ -110,6 +110,48 @@ placed by the element it names (`anchor:`); tooltips that hold elements, not onl
   those become a Network.framework connection whose callbacks run on a dispatch queue and
   wake the event loop, the way the FSEvents watcher does. Recorded as a decision when it lands.
 
+#### M9's TLS: how Network.framework fits the runtime (open question)
+
+Looking at the code for this slice turned up a constraint the decision above did not weigh.
+The runtime's TLS is layered on a socket it already holds: `net.connect_tls` connects TCP
+and then calls `tls_connect(fd, host)`, and `net.start_tls` starts TLS on a connection that
+has already carried plaintext: an HTTP proxy's `CONNECT`, Postgres's `SSLRequest` and
+MySQL's capability exchange all do this. Network.framework has no public way to run TLS over
+a socket it did not open itself (`nw_connection` always makes its own TCP connection). A
+server's TLS (`net.listen_tls(cert, key)`) also needs a `sec_identity_t`, and turning PEM
+files into a `SecIdentity` without a keychain needs SPI or a PKCS #12 file.
+
+A design that keeps Network.framework as the only TLS on Apple's systems for clients:
+
+- **A plaintext socketpair per TLS connection.** On Apple's systems the `tls` handle of a
+  `Socket` holds a `nw_connection_t` and one end of a `socketpair`. The runtime's reads and
+  writes with a `tls` handle go to that end as plain I/O, so the event loop, timeouts and
+  cancellation stay as they are. A pump on a serial dispatch queue copies bytes both ways:
+  `nw_connection_receive` → `write` to the other end, and a `dispatch_source` on that end
+  → `nw_connection_send`. Close and half-close map to `nw_connection_send` with
+  `is_complete` and `nw_connection_cancel`.
+- **`connect_tls`:** `nw_connection` to `host:port` with TLS options (`sec_protocol_options`
+  with the server name, TLS 1.2 at least). The TCP connection `net` opened first is closed
+  (or `connect_tls` skips it on Apple). Certificates are checked against the system's trust
+  store and settings.
+- **`start_tls` on an existing socket:** a loopback relay. A listener on `127.0.0.1:0`
+  accepts one connection from an `nw_connection` made to it with TLS, with
+  `sec_protocol_options_set_tls_server_name(host)` so SNI and the certificate check use the
+  real host; the pump copies between that accepted socket and the existing socket. The
+  plaintext side is the socketpair, as above. `verify: false`, `any_host` and `ca_file` map
+  to `sec_protocol_options_set_verify_block`, where the block runs `SecTrustEvaluateWithError`
+  with the anchors from `ca_file` (`SecCertificateCreateWithData` per PEM block) or skips
+  the check.
+- **Servers:** stay on OpenSSL where it is found (development Macs). A signed app that
+  serves TLS is rare; with no OpenSSL, `listen_tls` fails with an error that says so. Later,
+  `listen_tls` could take a PKCS #12 file on Apple's systems (`SecPKCS12Import`).
+
+The cost is one extra copy per byte for every TLS connection, and two for `start_tls`'s;
+small next to the TLS work itself. The alternative that needs no relay, Secure Transport
+(`SSLSetIOFuncs` over any socket, client and server), has been deprecated since macOS 10.15
+and has no TLS 1.3, so it is not proposed. Building this needs a Mac to test; macOS CI runs
+`net`'s TLS tests against a local server with a test certificate, which `ca_file` covers.
+
 ### M10. The U7 demo, and the benchmarks
 
 The gallery and the Vitre workbench as a signed, notarized app, driven with VoiceOver and
