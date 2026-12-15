@@ -1,0 +1,102 @@
+// uni: test
+// Protocol Buffers' wire format, as the Android emulator's gRPC messages use it: the encodings
+// the protobuf documentation gives, every scalar type written and read back, Vitre's touch and
+// screenshot-format requests built by hand, and messages that end too soon.
+// §13/protobuf
+@experimental import protobuf
+import encoding
+
+fn hex(w: protobuf.Writer): String {
+    return encoding.hex(w.data)
+}
+
+test "known encodings" {
+    var w = protobuf.Writer {}
+    w.uint(1, 150)
+    assert hex(w) == "089601"
+    w = protobuf.Writer {}
+    w.int(1, -1)
+    assert hex(w) == "08ffffffffffffffffff01"
+    w = protobuf.Writer {}
+    w.sint(1, -1)
+    w.sint(1, 1)
+    w.sint(1, -64)
+    assert hex(w) == "08010802087f"
+    w = protobuf.Writer {}
+    w.text(2, "testing")
+    assert hex(w) == "120774657374696e67"
+    w = protobuf.Writer {}
+    w.float32(1, 1.5)
+    w.float64(1, 1.5)
+    assert hex(w) == "0d0000c03f09000000000000f83f"
+    w = protobuf.Writer {}
+    w.packed(4, [3, 270, 86942])
+    assert hex(w) == "2206038e029ea705"
+    w = protobuf.Writer {}
+    w.fixed32(1, -2)
+    w.fixed64(1, -2)
+    assert hex(w) == "0dfeffffff09feffffffffffffff"
+}
+
+test "fields read back" {
+    var inner = protobuf.Writer {}
+    inner.int(1, 90)
+    var w = protobuf.Writer {}
+    w.int(1, -5)
+    w.uint(2, 4294967295)
+    w.sint(3, -123456789)
+    w.boolean(4, true)
+    w.fixed32(5, -7)
+    w.fixed64(6, -9)
+    w.float32(7, 0.25)
+    w.float64(8, -2.5)
+    w.text(9, "héllo")
+    w.message(10, inner.data)
+    w.packed(11, [1, -1, 300])
+    w.packed_sint(12, [-1, 2, -3])
+    w.uint(13, -1)
+    const fs = protobuf.fields(w.data)?
+    assert fs.len == 13
+    assert fs[0].int32() == -5 && fs[0].int64() == -5
+    assert fs[1].uint32() == 4294967295 && fs[1].int32() == -1
+    assert fs[2].sint() == -123456789
+    assert fs[3].boolean()
+    assert fs[4].int32() == -7 && fs[4].uint32() == 4294967289 && fs[4].wire == protobuf.Wire.Fixed32
+    assert fs[5].int64() == -9
+    assert fs[6].float32() == 0.25
+    assert fs[7].float64() == -2.5
+    assert fs[8].text()? == "héllo"
+    assert protobuf.fields(fs[9].data)?[0].int32() == 90
+    assert fs[10].packed()? == [1, -1, 300]
+    assert fs[11].packed_sint()? == [-1, 2, -3]
+    assert fs[12].uint64() == -1
+}
+
+test "bad messages" {
+    assert protobuf.fields([8]).is_error()
+    assert protobuf.fields([10, 5, 1]).is_error()
+    assert protobuf.fields([0, 1]).is_error()
+    assert protobuf.fields([11]).is_error()
+}
+
+test "the emulator's messages" {
+    // ImageFormat { format: RGBA8888 (1), width: 1280, height: 1280 }
+    var format = protobuf.Writer {}
+    format.int(1, 1)
+    format.uint(3, 1280)
+    format.uint(4, 1280)
+    print(hex(format))
+    // TouchEvent { touches: [Touch { x: 10, y: 20, identifier: 0, pressure: 1 }] }
+    var touch = protobuf.Writer {}
+    touch.int(1, 10)
+    touch.int(2, 20)
+    touch.int(4, 1)
+    var event = protobuf.Writer {}
+    event.message(1, touch.data)
+    print(hex(event))
+    for f in protobuf.fields(event.data)? {
+        for t in protobuf.fields(f.data)? {
+            print("{f.number}.{t.number} {t.wire} {t.int32()}")
+        }
+    }
+}
