@@ -462,6 +462,40 @@ static bool uni_os_cwd(uni_String *out, uni_String *err) {
     return true;
 }
 
+/* `os.home` (0), `os.caches` (1) and `os.documents` (2): from `HOME`, which in an iOS app is
+ * its container, and on Linux the XDG variables first. The folders are named, not made. */
+static bool uni_os_folder(int64_t which, uni_String *out, uni_String *err) {
+    static const char *what[] = {"the home folder", "the caches folder", "the documents folder"};
+#if !defined(__APPLE__)
+    const char *xdg = which == 1 ? getenv("XDG_CACHE_HOME") : which == 2 ? getenv("XDG_DOCUMENTS_DIR") : NULL;
+    /* An XDG variable must be an absolute path to count. */
+    if (xdg && xdg[0] == '/') {
+        *out = uni_text_of(xdg, (int64_t)strlen(xdg));
+        return true;
+    }
+#endif
+    const char *home = getenv("HOME");
+    if (!home || home[0] != '/') {
+        *err = (uni_String){0};
+        const char *m1 = "cannot find ";
+        uni_string_push(err, (uni_str){(const uint8_t *)m1, (int64_t)strlen(m1)});
+        uni_string_push(err, (uni_str){(const uint8_t *)what[which], (int64_t)strlen(what[which])});
+        const char *m2 = ": HOME is not set";
+        uni_string_push(err, (uni_str){(const uint8_t *)m2, (int64_t)strlen(m2)});
+        return false;
+    }
+#if defined(__APPLE__)
+    static const char *under[] = {"", "/Library/Caches", "/Documents"};
+#else
+    static const char *under[] = {"", "/.cache", "/Documents"};
+#endif
+    size_t n = strlen(home);
+    while (n > 1 && home[n - 1] == '/') n--;
+    *out = uni_text_of(home, (int64_t)n);
+    uni_string_push(out, (uni_str){(const uint8_t *)under[which], (int64_t)strlen(under[which])});
+    return true;
+}
+
 /* The most memory the program has held at once, in bytes. */
 static int64_t uni_os_peak_memory(void) {
     struct rusage u;

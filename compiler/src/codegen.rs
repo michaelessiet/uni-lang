@@ -2444,6 +2444,9 @@ impl<'a> Gen<'a> {
             F::FsRename => result(None, false, format!("uni_fs_rename({}, {}, {})", a[0], a[1], er)),
             F::OsPeakMemory => "uni_os_peak_memory()".into(),
             F::OsCwd => result(Some("uni_String"), false, format!("uni_os_cwd({}, {})", vr, er)),
+            F::OsHome => result(Some("uni_String"), false, format!("uni_os_folder(0, {}, {})", vr, er)),
+            F::OsCaches => result(Some("uni_String"), false, format!("uni_os_folder(1, {}, {})", vr, er)),
+            F::OsDocuments => result(Some("uni_String"), false, format!("uni_os_folder(2, {}, {})", vr, er)),
             F::ProcessRun => result(Some("int64_t"), false, format!("uni_process_run({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::ProcessOutput => result(Some("uni_String"), false, format!("uni_process_output({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::IoReadLine | F::OsEnv => {
