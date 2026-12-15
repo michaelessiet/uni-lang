@@ -7498,6 +7498,19 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Whether a value of `t` holds no `shared` handle, for `__same_props`.
+    fn free_of_shared(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Shared(..) => false,
+            Ty::Slice(e) | Ty::Array(e, _) | Ty::List(e) | Ty::Boxed(e) | Ty::Option(e) => self.free_of_shared(e),
+            Ty::Result(a, b) => self.free_of_shared(a) && self.free_of_shared(b),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.free_of_shared(t)),
+            Ty::Struct(id) => self.guarded((4, *id), || self.structs[*id].fields.iter().all(|f| self.free_of_shared(&f.ty))),
+            Ty::Enum(id) => self.guarded((5, *id), || self.enums[*id].variants.iter().all(|v| v.fields.iter().all(|f| self.free_of_shared(&f.ty)))),
+            _ => true,
+        }
+    }
+
     fn comparable(&self, t: &Ty) -> bool {
         match t {
             Ty::Void | Ty::Never | Ty::Range(_) | Ty::Any(_) | Ty::Fn(..) | Ty::Iter(_) | Ty::Weak(..) | Ty::Task(_) | Ty::Mutex(_) | Ty::Channel(_) | Ty::RwLock(_) | Ty::Atomic(_) | Ty::Map(..) | Ty::Set(_) | Ty::CNamed(_) => false,
@@ -9088,6 +9101,27 @@ impl<'a> Checker<'a> {
                     self.index_builtin(n.name.clone(), n.span);
                 }
                 match n.name.as_str() {
+                    // `__same_props(a, b)`, which the methods written for a component use
+                    // (components.rs): `a == b` where `==` tells whether a prop changed, and
+                    // `false` where it cannot: a type without `==`, or one that holds a
+                    // `shared` handle, whose object can change while the handle stays.
+                    "__same_props" if !self.globals.contains_key(&n.name) => {
+                        if args.len() != 2 {
+                            self.arity_error("`__same_props`", 2, args.len(), span);
+                            return ir::Expr::poison(span);
+                        }
+                        self.no_named(&args[0]);
+                        self.no_named(&args[1]);
+                        let a = self.expr(&args[0].value, None);
+                        let b = self.expr_as(&args[1].value, &a.ty);
+                        if a.ty.is_poison() || b.ty.is_poison() {
+                            return ir::Expr::poison(span);
+                        }
+                        if self.comparable(&a.ty) && self.free_of_shared(&a.ty) {
+                            return self.mk(K::Binary(BinOp::Eq, Box::new(a), Box::new(b)), Ty::Bool, span);
+                        }
+                        return self.mk(K::Bool(false), Ty::Bool, span);
+                    }
                     "spawn" => return self.spawn(args, span),
                     "print" | "eprint" => {
                         let b = if n.name == "print" { Builtin::Print } else { Builtin::Eprint };
