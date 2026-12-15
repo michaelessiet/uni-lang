@@ -72,6 +72,15 @@ decision [0017](../decisions/0017-component-types.md) the reasons. In short:
 Every component call also takes `key:`. A component's own event given where one of its handlers
 is expected forwards it: `Checkbox(self.done, label: self.title, on_toggle: self.on_toggle)`.
 
+A component keeps the view it built when its parent is built again with the same props and no
+handler ran in it: its `view` is not called, so a list of a thousand rows built as components
+builds only the ones whose props changed. Props are compared with `==`; events do not count,
+and the kept component is given the parent's newest ones. A prop that cannot be compared (a
+function), that holds a `shared` handle (whose object may have changed while the handle stayed
+the same) or `children` makes it build every time, as does `@memo(false)` before the struct,
+for a view that reads something other than its props and state. `ui.testing`'s
+`builds(name)` counts the builds.
+
 ## Elements
 
 The constructors of `ui.View<S>`, written without `ui.` where a view is expected. Every element
@@ -157,8 +166,11 @@ writes from a pinned Lucide commit: adding one is a line in its list and a run o
 
 A `ui.Picture` is an image to show: its pixels, kept once and shared by every element that shows
 it (copying one copies a handle), and a key made from them. `ui.picture(img)` makes one from an
-[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` from a PNG file's
-bytes and `ui.load_picture(path)` from a PNG file. `ui.asset(path)` is a PNG of the project's
+[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` and
+`ui.picture_jpeg(bytes)` from a PNG or a JPEG file's bytes, `ui.decode_picture(bytes)` from
+either, told apart by their first bytes, and `ui.load_picture(path)` from a PNG or JPEG file. A
+JPEG is turned upright as its EXIF orientation says, as a photo taken with the phone turned
+should be. `ui.asset(path)` is a PNG or JPEG of the project's
 `assets` folder ([`assets`](assets.md)): `Image(ui.asset("logo.png"), "Logo")`. Its path is
 checked when compiling and completed by editors, it is read the first time it is shown, and it
 is inside the program once built, so it works wherever the program is opened from. On a Mac, `apple.file_icon(path)` is the icon
@@ -1276,16 +1288,14 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), a window on iOS that gives `ui` its touches (they are tested headless), a scroll view that bounces at its ends, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
-one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,
-and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
+one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
+JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
 by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
 scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
 dragged; tooltips are text. An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
 as a function giving an optional. The renderer has no gradients, inset shadows, surfaces (video, a simulator's mirror)
-or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
-is built again whenever it ran a handler or its parent was built, even when its props did not
-change. The editor does not
+or images other than tiles of the colour atlas, and paths come only as triangles. The editor does not
 fold or highlight syntax. The terminal cannot select or copy its text, does not report the
 mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
 show an input method's composition; its replies (`take_reply`) are the owner's to send, and

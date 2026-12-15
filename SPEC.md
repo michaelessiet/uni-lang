@@ -1455,6 +1455,13 @@ SearchBox(placeholder: "Find a book", on_search: Library.show_results)
 - `@state` before a field makes it the component's own state; its other
   fields are its **props**. `@state` on a field of a struct that is not a
   component type is E0006. <!--§11.1/state-->
+- When its parent's view is built again and gives a component props equal to
+  the ones it has (each compared with `==`, events left out), and no handler
+  of the component or of one inside it ran, the component keeps the view it
+  built last: its `view` is not called. A prop that cannot be compared, or
+  that holds a `shared` handle or children, is never equal. `@memo(false)`
+  before a component type makes it build whenever its parent does; `@memo`
+  takes only `false` (E0006). <!--§11.1/memo-->
 - Where a `ui.View<P>` is expected, a component type may be called like a
   function, which places the component in the view. The call is to a
   constructor derived from the struct's fields: one parameter for each, of the
@@ -1838,8 +1845,8 @@ Image(ui.asset("logo.png"), "Logo")                  // a picture, in a view
   last says which file is nearest the name, when one is, with a fix that
   writes it. `read_named` is not checked. <!--§12.3/assets-errors-->
 - `ui.asset(path)` is a `Picture` of an image in the folder, for `Image` and
-  everywhere else a picture goes. Its path must name a PNG file (E0510
-  otherwise). The picture is read the first time it is shown and kept; given
+  everywhere else a picture goes. Its path must name a PNG or JPEG file
+  (`.png`, `.jpg` or `.jpeg`; E0510 otherwise). The picture is read the first time it is shown and kept; given
   only a width or only a height, an `Image` of it keeps its proportions. A
   file that cannot be read shows nothing, and the program says why once, on
   standard error. <!--§12.3/ui-asset-->
@@ -2496,7 +2503,12 @@ fn open_db(path: str): Result<*c.sqlite3> {
   prints as a Uni struct does, `CGPoint { x: 1.0, y: 2.0 }`, and has no `==`
   (E0104). A struct the headers only declare (`typedef struct sqlite3
   sqlite3;`) has no known fields or size and is used behind a pointer
-  (`*c.sqlite3`; E0606 by value). <!--§14/c-struct-value-->
+  (`*c.sqlite3`; E0606 by value); a typedef of a pointer to one
+  (`typedef struct _XGC *GC;`) is that pointer, `*c._XGC`. A header's
+  object-like macros do not change the names of a program's own: an enum's
+  variant may be named as a macro the headers define (X11's `Bool`, `None`),
+  unless the program also reads that macro through `c.`.
+  <!--§14/c-struct-value-->
 - `c.CGRect { origin: o, size: s }` makes one. A field left out is zero, as in
   C, so `c.CGRect {}` is all zeros. A struct or union with no typedef goes by its
   tag, whatever its case: `c.timeval { tv_sec: 1 }` is a `struct timeval`. The values are worked out in the order they
@@ -2719,6 +2731,7 @@ objc class Clicker: NSView {
 | `@experimental` | On the same: the item is not covered by the stability guarantee (docs/stability.md), and each use in another file warns (W0003) unless accepted |
 | `@experimental` before `import` | This file accepts the experimental items of that module |
 | `@state` | On a field of a component type: the component's own state, kept between builds (section 11.1) |
+| `@memo(false)` | On a component type: its view is built whenever its parent's is, even with the same props (section 11.1) |
 
 A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
 other attribute, or one with the wrong arguments, is E0006. Arguments are
