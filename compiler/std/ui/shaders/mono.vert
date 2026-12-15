@@ -21,5 +21,5 @@ void main() {
     v_dest = a_dest;
     v_tile = a_tile;
     v_color = a_color;
-    v_clip = clip;
+    v_clip = clip_for(a_dest, clip);
 }

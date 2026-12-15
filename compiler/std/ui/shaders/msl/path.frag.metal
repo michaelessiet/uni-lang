@@ -100,32 +100,36 @@ float coverage(thread const float& d)
 }
 
 static inline __attribute__((always_inline))
-float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_163)
+float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_169)
 {
-    Clip c;
-    c.rect = v_163.clips[clip].rect;
-    c.round_rect = v_163.clips[clip].round_rect;
-    c.radii = v_163.clips[clip].radii;
-    float2 param = p;
-    float4 param_1 = c.rect;
-    float cov = rect_coverage(param, param_1);
-    if (c.round_rect.z > 0.0)
+    float cov = 1.0;
+    if (clip >= 0)
     {
-        float2 param_2 = p;
-        float4 param_3 = c.round_rect;
-        float4 param_4 = c.radii;
-        float param_5 = sd_rounded(param_2, param_3, param_4);
-        cov *= coverage(param_5);
+        Clip c;
+        c.rect = v_169.clips[clip].rect;
+        c.round_rect = v_169.clips[clip].round_rect;
+        c.radii = v_169.clips[clip].radii;
+        float2 param = p;
+        float4 param_1 = c.rect;
+        cov = rect_coverage(param, param_1);
+        if (c.round_rect.z > 0.0)
+        {
+            float2 param_2 = p;
+            float4 param_3 = c.round_rect;
+            float4 param_4 = c.radii;
+            float param_5 = sd_rounded(param_2, param_3, param_4);
+            cov *= coverage(param_5);
+        }
     }
     return cov;
 }
 
-fragment path_frag_out path_frag(path_frag_in in [[stage_in]], const device Clips& v_163 [[buffer(0)]], float4 gl_FragCoord [[position]])
+fragment path_frag_out path_frag(path_frag_in in [[stage_in]], const device Clips& v_169 [[buffer(0)]], float4 gl_FragCoord [[position]])
 {
     path_frag_out out = {};
     int param = in.v_clip;
     float2 param_1 = gl_FragCoord.xy;
-    out.out_color = in.v_color * clip_coverage(param, param_1, v_163);
+    out.out_color = in.v_color * clip_coverage(param, param_1, v_169);
     return out;
 }
 

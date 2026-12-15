@@ -23,11 +23,12 @@ layout(location = 5) flat out int v_clip;
 
 void main() {
     int clip = int(a_params.x);
-    gl_Position = quad_vertex(grow(a_bounds, 1.0), clip);
+    vec4 drawn = grow(a_bounds, 1.0);
+    gl_Position = quad_vertex(drawn, clip);
     v_bounds = a_bounds;
     v_fill = a_fill;
     v_border = a_border;
     v_widths = a_widths;
     v_radii = a_radii;
-    v_clip = clip;
+    v_clip = clip_for(drawn, clip);
 }

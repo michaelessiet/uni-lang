@@ -14,8 +14,10 @@ layout(location = 1) flat out vec4 v_color;
 layout(location = 2) flat out vec4 v_params;
 
 void main() {
-    gl_Position = quad_vertex(grow(a_bounds, 1.0), int(a_params.z));
+    vec4 drawn = grow(a_bounds, 1.0);
+    int clip = int(a_params.z);
+    gl_Position = quad_vertex(drawn, clip);
     v_bounds = a_bounds;
     v_color = a_color;
-    v_params = a_params;
+    v_params = vec4(a_params.xy, float(clip_for(drawn, clip)), a_params.w);
 }

@@ -102,27 +102,31 @@ float coverage(thread const float& d)
 }
 
 static inline __attribute__((always_inline))
-float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_163)
+float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_169)
 {
-    Clip c;
-    c.rect = v_163.clips[clip].rect;
-    c.round_rect = v_163.clips[clip].round_rect;
-    c.radii = v_163.clips[clip].radii;
-    float2 param = p;
-    float4 param_1 = c.rect;
-    float cov = rect_coverage(param, param_1);
-    if (c.round_rect.z > 0.0)
+    float cov = 1.0;
+    if (clip >= 0)
     {
-        float2 param_2 = p;
-        float4 param_3 = c.round_rect;
-        float4 param_4 = c.radii;
-        float param_5 = sd_rounded(param_2, param_3, param_4);
-        cov *= coverage(param_5);
+        Clip c;
+        c.rect = v_169.clips[clip].rect;
+        c.round_rect = v_169.clips[clip].round_rect;
+        c.radii = v_169.clips[clip].radii;
+        float2 param = p;
+        float4 param_1 = c.rect;
+        cov = rect_coverage(param, param_1);
+        if (c.round_rect.z > 0.0)
+        {
+            float2 param_2 = p;
+            float4 param_3 = c.round_rect;
+            float4 param_4 = c.radii;
+            float param_5 = sd_rounded(param_2, param_3, param_4);
+            cov *= coverage(param_5);
+        }
     }
     return cov;
 }
 
-fragment mono_frag_out mono_frag(mono_frag_in in [[stage_in]], const device Clips& v_163 [[buffer(0)]], texture2d<float> alpha_atlas [[texture(0)]], sampler alpha_atlasSmplr [[sampler(0)]], float4 gl_FragCoord [[position]])
+fragment mono_frag_out mono_frag(mono_frag_in in [[stage_in]], const device Clips& v_169 [[buffer(0)]], texture2d<float> alpha_atlas [[texture(0)]], sampler alpha_atlasSmplr [[sampler(0)]], float4 gl_FragCoord [[position]])
 {
     mono_frag_out out = {};
     float2 p = gl_FragCoord.xy;
@@ -130,7 +134,7 @@ fragment mono_frag_out mono_frag(mono_frag_in in [[stage_in]], const device Clip
     float a = alpha_atlas.sample(alpha_atlasSmplr, (texel / float2(int2(alpha_atlas.get_width(), alpha_atlas.get_height())))).x;
     int param = in.v_clip;
     float2 param_1 = p;
-    out.out_color = (in.v_color * a) * clip_coverage(param, param_1, v_163);
+    out.out_color = (in.v_color * a) * clip_coverage(param, param_1, v_169);
     return out;
 }
 
