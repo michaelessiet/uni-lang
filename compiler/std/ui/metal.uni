@@ -161,7 +161,7 @@ struct Metal {
         }
         if tex == None {
             const format = if which == 0 { apple.MTL_PIXEL_R8_UNORM } else { apple.MTL_PIXEL_BGRA8_UNORM }
-            tex = self.texture(format, width, height, apple.MTL_STORAGE_MANAGED, false).ok()
+            tex = self.texture(format, width, height, cpu_storage(), false).ok()
             self.atlases[which] = tex.copy()
             whole = true
         }
@@ -186,6 +186,13 @@ struct Metal {
             }
         }
     }
+}
+
+/// How a texture the CPU writes or reads is kept: managed on macOS, where the GPU can have
+/// memory of its own and a blit synchronizes the two, and shared on iOS, which has no managed
+/// storage.
+fn cpu_storage(): u64 {
+    return if os.TARGET == "ios" { apple.MTL_STORAGE_SHARED } else { apple.MTL_STORAGE_MANAGED }
 }
 
 fn ns_error(err: *void): String {
@@ -352,7 +359,7 @@ fn open_metal(): Result<Device> {
             functions.push(None)
         }
         const desc = apple.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped(apple.MTL_PIXEL_RGBA8_UNORM, 1, 1, false)
-        desc.setStorageMode(apple.MTL_STORAGE_MANAGED)
+        desc.setStorageMode(cpu_storage())
         const dummy = device.newTextureWithDescriptor(desc) ?? return error("cannot make a Metal texture")
         var clear: [u8; 4] = [0, 0, 0, 0]
         dummy.replaceRegion_mipmapLevel_withBytes_bytesPerRow(apple.region(0, 0, 1, 1), 0, &clear[0] as *void, 4)

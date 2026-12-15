@@ -1,6 +1,6 @@
 //! Which C compiler builds a program when the usual one will not do: with sanitizers
 //! (`--sanitize`), as a static executable (`--static`), or for another machine (`--target`),
-//! Android among them, with the Android NDK's clang.
+//! Android among them, with the Android NDK's clang, and iOS, with Xcode's.
 //!
 //! Each choice is tried once with a small C program before the real build, so a missing
 //! library or cross compiler is reported by name rather than as a failed C compile. A choice
@@ -23,7 +23,7 @@ pub struct Cc {
     /// Arguments that come before every other: `cc -target aarch64-linux-gnu` for zig,
     /// `--target=... --sysroot=...` for clang.
     pub args: Vec<String>,
-    /// The operating system the executable runs on: `linux`, `macos` or `android`.
+    /// The operating system the executable runs on: `linux`, `macos`, `ios` or `android`.
     pub os: &'static str,
     /// The target triple, when the executable is for another machine.
     pub target: Option<String>,
@@ -88,7 +88,8 @@ pub struct Target {
     /// `x86_64`, `aarch64` or `riscv64`.
     pub arch: String,
     pub os: &'static str,
-    /// `gnu` or `musl` on Linux; empty on macOS and Android.
+    /// `gnu` or `musl` on Linux; `sim` for iOS's simulator; empty on macOS, iOS devices and
+    /// Android.
     pub abi: String,
     /// For Android, the oldest version the program runs on, as an API level.
     pub api: u32,
@@ -99,11 +100,15 @@ pub struct Target {
 /// `ui` renderer draws with (docs/proposals/platforms.md, section 2).
 pub const ANDROID_API: u32 = 29;
 
+/// The oldest iOS a program runs on: iOS 16, as the table of minimums in
+/// docs/proposals/platforms.md says (section 2, under decision 0023).
+pub const IOS_VERSION: &str = "16.0";
+
 impl Target {
     /// Whether this is the machine `uni` runs on, so the usual C compiler builds for it.
     fn is_host(&self) -> bool {
         let host_abi = if cfg!(target_os = "linux") { if cfg!(target_env = "musl") { "musl" } else { "gnu" } } else { "" };
-        self.os != "android" && self.arch == std::env::consts::ARCH && self.os == host_os() && self.abi == host_abi
+        !matches!(self.os, "android" | "ios") && self.arch == std::env::consts::ARCH && self.os == host_os() && self.abi == host_abi
     }
 
     /// The triple as zig names it: `aarch64-linux-gnu`, `x86_64-macos`.
@@ -111,13 +116,15 @@ impl Target {
         match self.os {
             "android" => format!("{}-linux-android", self.arch),
             "macos" => format!("{}-macos", self.arch),
+            "ios" if self.abi == "sim" => format!("{}-ios-simulator", self.arch),
+            "ios" => format!("{}-ios", self.arch),
             _ => format!("{}-linux-{}", self.arch, self.abi),
         }
     }
 }
 
-/// Short names for targets: `android` is a phone's or tablet's processor, `aarch64`.
-const SHORT_NAMES: &[(&str, &str)] = &[("android", "aarch64-linux-android")];
+/// Short names for targets: `android` and `ios` are a phone's or tablet's processor, `aarch64`.
+const SHORT_NAMES: &[(&str, &str)] = &[("android", "aarch64-linux-android"), ("ios", "aarch64-apple-ios")];
 
 pub fn parse_target(triple: &str) -> Result<Target, String> {
     let lower = triple.to_ascii_lowercase();
@@ -159,19 +166,104 @@ pub fn parse_target(triple: &str) -> Result<Target, String> {
     } else if has("linux") {
         let abi = parts.last().copied().filter(|a| a.starts_with("musl") || a.starts_with("gnu")).map(|a| if a.starts_with("musl") { "musl" } else { "gnu" }).unwrap_or("gnu");
         ("linux", abi)
+    } else if has("tvos") || has("watchos") || has("visionos") || has("xros") {
+        return Err(format!("Uni cannot build for `{}`: of Apple's systems it builds for macOS and iOS (aarch64-apple-darwin, aarch64-apple-ios), not tvOS, watchOS or visionOS", triple));
+    } else if has("ios") {
+        ("ios", ios_abi(triple, &parts, arch)?)
     } else if has("darwin") || has("macos") || has("apple") {
-        if has("ios") || has("tvos") || has("watchos") || has("visionos") {
-            return Err(format!("Uni cannot build for `{}`: of Apple's systems it builds only for macOS", triple));
-        }
         if arch == "riscv64" {
             return Err(format!("`{}` is not a macOS machine; macOS runs on x86_64 and aarch64 (arm64)", triple));
         }
         ("macos", "")
     } else {
-        return Err(format!("Uni does not build for `{}`: its runtime supports Linux, macOS and Android, so the triple must name one (as in aarch64-linux-gnu, aarch64-apple-darwin or aarch64-linux-android)", triple));
+        return Err(format!("Uni does not build for `{}`: its runtime supports Linux, macOS, iOS and Android, so the triple must name one (as in aarch64-linux-gnu, aarch64-apple-darwin, aarch64-apple-ios or aarch64-linux-android)", triple));
     };
-    let triple = if os == "android" { format!("{}-linux-android{}", arch, api) } else { triple.to_string() };
+    let triple = match os {
+        "android" => format!("{}-linux-android{}", arch, api),
+        "ios" => format!("{}-apple-ios{}", arch, if abi == "sim" { "-sim" } else { "" }),
+        _ => triple.to_string(),
+    };
     Ok(Target { triple, arch: arch.into(), os, abi: abi.into(), api })
+}
+
+/// Whether an iOS triple is for the simulator (`sim`) or a device (empty): `aarch64-apple-ios`
+/// for iPhones and iPads, `aarch64-apple-ios-sim` for the simulator on an Apple silicon Mac and
+/// `x86_64-apple-ios-sim` for it on an Intel one, as Rust names them; `arm64` and `-simulator`
+/// are taken too.
+fn ios_abi(triple: &str, parts: &[&str], arch: &str) -> Result<&'static str, String> {
+    let names = "aarch64-apple-ios, aarch64-apple-ios-sim or x86_64-apple-ios-sim";
+    let at = parts.iter().position(|p| p.starts_with("ios")).unwrap_or(0);
+    if parts[at] != "ios" {
+        return Err(format!("`{}` names a version of iOS; Uni builds for iOS {} and later, and its triples name none: {}", triple, IOS_VERSION.trim_end_matches(".0"), names));
+    }
+    let rest = &parts[at + 1..];
+    if rest.first().is_some_and(|p| p.starts_with("macabi")) {
+        return Err(format!("Uni does not build for `{}`: Mac Catalyst apps are not supported; build for macOS (aarch64-apple-darwin)", triple));
+    }
+    let sim = match rest {
+        [] => false,
+        ["sim"] | ["simulator"] => true,
+        _ => return Err(format!("`{}` is not a target triple; one for iOS is {}", triple, names)),
+    };
+    match (arch, sim) {
+        ("aarch64", _) | ("x86_64", true) => Ok(if sim { "sim" } else { "" }),
+        ("x86_64", false) => Err(format!(
+            "`{}` would be an iPhone with an Intel processor, and there is none: iPhones and iPads are aarch64-apple-ios, and x86_64 is the simulator on an Intel Mac, x86_64-apple-ios-sim",
+            triple
+        )),
+        _ => Err(format!("`{}` is not an iOS machine; iOS runs on aarch64 (arm64), and its simulator on aarch64 and x86_64", triple)),
+    }
+}
+
+/// The SDK an iOS target is built with, as `xcrun --sdk` names it.
+pub fn ios_sdk(t: &Target) -> &'static str {
+    if t.abi == "sim" {
+        "iphonesimulator"
+    } else {
+        "iphoneos"
+    }
+}
+
+/// The triple clang builds an iOS target with, which names the oldest iOS the program runs on
+/// too: `arm64-apple-ios16.0`, `arm64-apple-ios16.0-simulator`.
+pub fn ios_clang_target(t: &Target) -> String {
+    let arch = if t.arch == "aarch64" { "arm64" } else { t.arch.as_str() };
+    format!("{}-apple-ios{}{}", arch, IOS_VERSION, if t.abi == "sim" { "-simulator" } else { "" })
+}
+
+/// The C compiler for an iOS target: Xcode's clang (`xcrun --sdk SDK --find clang`) with the
+/// target and the SDK's folder (`xcrun --sdk SDK --show-sdk-path`).
+pub fn ios_cc(t: &Target, clang: &str, sdk_path: &str) -> Cc {
+    let args = vec!["-target".into(), ios_clang_target(t), "-isysroot".into(), sdk_path.into()];
+    Cc { program: clang.into(), args, os: "ios", target: Some(t.triple.clone()) }
+}
+
+/// What the linker is given for every program of a system, after its own files: on iOS, which
+/// lets a program load no library by name, the SDK's zlib and SQLite, which the runtime then
+/// finds among the program's own (runtime_std.h, `UNI_IOS`).
+pub fn system_libraries(os: &str) -> &'static [&'static str] {
+    if os == "ios" {
+        &["-lz", "-lsqlite3"]
+    } else {
+        &[]
+    }
+}
+
+/// Asks Xcode's `xcrun` for a path of an iOS SDK: `xcrun --sdk SDK ASK...`.
+fn xcrun(sdk: &str, ask: &[&str]) -> Result<String, String> {
+    let out = Command::new("xcrun").args(["--sdk", sdk]).args(ask).output();
+    let out = out.map_err(|_| {
+        "building for iOS needs Xcode, and `xcrun` was not found: iOS programs are built on a Mac with Xcode installed (from the App Store), chosen with `sudo xcode-select -s /Applications/Xcode.app`".to_string()
+    })?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || text.is_empty() {
+        let why = String::from_utf8_lossy(&out.stderr).lines().map(|l| l.trim()).find(|l| !l.is_empty()).unwrap_or("it failed").to_string();
+        return Err(format!(
+            "building for iOS needs Xcode's {} SDK, which `xcrun` did not find ({}): install Xcode (the Command Line Tools alone have no iOS SDK) and choose it with `sudo xcode-select -s /Applications/Xcode.app`",
+            sdk, why
+        ));
+    }
+    Ok(text)
 }
 
 /// The Android version of an API level, for messages.
@@ -260,8 +352,9 @@ pub fn resolve(opts: &mut BuildOptions) -> Result<(), String> {
         opts.static_link = true;
     }
     let os = target.as_ref().map(|t| t.os).unwrap_or_else(host_os);
-    if opts.static_link && os == "macos" {
-        return Err("macOS has no fully static executables: Apple supports only programs linked against its system library. Build without `--static`".into());
+    if opts.static_link && matches!(os, "macos" | "ios") {
+        let name = if os == "ios" { "iOS" } else { "macOS" };
+        return Err(format!("{} has no fully static executables: Apple supports only programs linked against its system library. Build without `--static`", name));
     }
     if !opts.sanitize.is_empty() {
         opts.cc = Some(sanitizer_cc(&opts.sanitize)?);
@@ -368,6 +461,11 @@ fn cross_cc(t: &Target) -> Result<Cc, String> {
         let ndk = android_ndk(|v| std::env::var(v).ok(), std::env::var_os("HOME").map(std::path::PathBuf::from))?;
         let clang = ndk_clang(&ndk)?;
         return Ok(make(&clang.to_string_lossy(), vec![format!("--target={}", t.triple)]));
+    }
+    // iOS's headers and libraries come with Xcode's SDK for it, a device's or the simulator's.
+    if t.os == "ios" {
+        let sdk = ios_sdk(t);
+        return Ok(ios_cc(t, &xcrun(sdk, &["--find", "clang"])?, &xcrun(sdk, &["--show-sdk-path"])?));
     }
     if cache::find_in_path("zig").is_some() {
         return Ok(make("zig", vec!["cc".into(), "-target".into(), t.zig()]));
@@ -520,6 +618,54 @@ mod tests {
         assert!(parse_target("riscv64-linux-android").unwrap_err().contains("Android runs on aarch64 and x86_64"));
         assert!(parse_target("aarch64-linux-androidx").unwrap_err().contains("ends in `android` and an API level"));
         assert!(!parse_target("x86_64-linux-android").unwrap().is_host());
+    }
+
+    #[test]
+    fn ios_targets() {
+        let t = parse_target("aarch64-apple-ios").unwrap();
+        assert_eq!((t.triple.as_str(), t.arch.as_str(), t.os, t.abi.as_str()), ("aarch64-apple-ios", "aarch64", "ios", ""));
+        assert_eq!(parse_target("arm64-apple-ios").unwrap().triple, "aarch64-apple-ios");
+        assert_eq!(parse_target("ios").unwrap().triple, "aarch64-apple-ios");
+        let sim = parse_target("aarch64-apple-ios-sim").unwrap();
+        assert_eq!((sim.triple.as_str(), sim.os, sim.abi.as_str()), ("aarch64-apple-ios-sim", "ios", "sim"));
+        assert_eq!(parse_target("arm64-apple-ios-simulator").unwrap().triple, "aarch64-apple-ios-sim");
+        assert_eq!(parse_target("x86_64-apple-ios-sim").unwrap().triple, "x86_64-apple-ios-sim");
+        assert!(!t.is_host() && !sim.is_host());
+        assert_eq!(parse_target("arm64-apple-darwin").unwrap().os, "macos");
+        let refused = |triple: &str, want: &str| {
+            let e = parse_target(triple).unwrap_err();
+            assert!(e.contains(want), "{}: {}", triple, e);
+        };
+        refused("x86_64-apple-ios", "an iPhone with an Intel processor");
+        refused("riscv64-apple-ios", "iOS runs on aarch64 (arm64)");
+        refused("aarch64-apple-ios16.0", "names a version of iOS; Uni builds for iOS 16 and later");
+        refused("arm64-apple-ios17.0-simulator", "names a version of iOS");
+        refused("aarch64-apple-ios-macabi", "Mac Catalyst apps are not supported");
+        refused("aarch64-apple-ios-sim-x", "one for iOS is aarch64-apple-ios, aarch64-apple-ios-sim or x86_64-apple-ios-sim");
+        for other in ["aarch64-apple-tvos", "aarch64-apple-watchos", "arm64-apple-visionos", "aarch64-apple-xros-sim"] {
+            refused(other, "builds for macOS and iOS (aarch64-apple-darwin, aarch64-apple-ios), not tvOS, watchOS or visionOS");
+        }
+    }
+
+    #[test]
+    fn ios_compilers() {
+        let device = parse_target("aarch64-apple-ios").unwrap();
+        assert_eq!(ios_sdk(&device), "iphoneos");
+        let cc = ios_cc(&device, "/Xcode/usr/bin/clang", "/Xcode/SDKs/iPhoneOS.sdk");
+        assert_eq!(cc.shown(), "/Xcode/usr/bin/clang -target arm64-apple-ios16.0 -isysroot /Xcode/SDKs/iPhoneOS.sdk");
+        assert_eq!((cc.os, cc.target.as_deref()), ("ios", Some("aarch64-apple-ios")));
+        let sim = parse_target("aarch64-apple-ios-sim").unwrap();
+        assert_eq!(ios_sdk(&sim), "iphonesimulator");
+        assert_eq!(ios_cc(&sim, "clang", "/sim.sdk").shown(), "clang -target arm64-apple-ios16.0-simulator -isysroot /sim.sdk");
+        let intel = parse_target("x86_64-apple-ios-sim").unwrap();
+        assert_eq!((ios_sdk(&intel), ios_clang_target(&intel).as_str()), ("iphonesimulator", "x86_64-apple-ios16.0-simulator"));
+        assert_eq!(system_libraries("ios"), ["-lz", "-lsqlite3"]);
+        assert!(system_libraries("macos").is_empty() && system_libraries("linux").is_empty());
+        // Without Xcode the build says it needs it.
+        if cache::find_in_path("xcrun").is_none() && std::env::var_os("UNI_CC").is_none() {
+            let e = cross_cc(&sim).unwrap_err();
+            assert!(e.contains("building for iOS needs Xcode, and `xcrun` was not found"), "{}", e);
+        }
     }
 
     #[test]

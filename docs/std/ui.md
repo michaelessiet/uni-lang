@@ -72,6 +72,15 @@ decision [0017](../decisions/0017-component-types.md) the reasons. In short:
 Every component call also takes `key:`. A component's own event given where one of its handlers
 is expected forwards it: `Checkbox(self.done, label: self.title, on_toggle: self.on_toggle)`.
 
+A component keeps the view it built when its parent is built again with the same props and no
+handler ran in it: its `view` is not called, so a list of a thousand rows built as components
+builds only the ones whose props changed. Props are compared with `==`; events do not count,
+and the kept component is given the parent's newest ones. A prop that cannot be compared (a
+function), that holds a `shared` handle (whose object may have changed while the handle stayed
+the same) or `children` makes it build every time, as does `@memo(false)` before the struct,
+for a view that reads something other than its props and state. `ui.testing`'s
+`builds(name)` counts the builds.
+
 ## Elements
 
 The constructors of `ui.View<S>`, written without `ui.` where a view is expected. Every element
@@ -159,8 +168,11 @@ writes from a pinned Lucide commit: adding one is a line in its list and a run o
 
 A `ui.Picture` is an image to show: its pixels, kept once and shared by every element that shows
 it (copying one copies a handle), and a key made from them. `ui.picture(img)` makes one from an
-[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` from a PNG file's
-bytes and `ui.load_picture(path)` from a PNG file. `ui.asset(path)` is a PNG of the project's
+[`image.Image`](image.md) (RGBA, not premultiplied), `ui.picture_png(bytes)` and
+`ui.picture_jpeg(bytes)` from a PNG or a JPEG file's bytes, `ui.decode_picture(bytes)` from
+either, told apart by their first bytes, and `ui.load_picture(path)` from a PNG or JPEG file. A
+JPEG is turned upright as its EXIF orientation says, as a photo taken with the phone turned
+should be. `ui.asset(path)` is a PNG or JPEG of the project's
 `assets` folder ([`assets`](assets.md)): `Image(ui.asset("logo.png"), "Logo")`. Its path is
 checked when compiling and completed by editors, it is read the first time it is shown, and it
 is inside the program once built, so it works wherever the program is opened from. On a Mac, `apple.file_icon(path)` is the icon
@@ -759,6 +771,50 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   there, following new rows, and leaves it where it is once scrolled up.
 - `scroll_to: row` keeps a row in view, as the palette's selection is.
 
+## Touch and gestures
+
+Fingers on a screen work as the pointer does, and more. A **tap** is a click, so every control
+that clicks works by touch, and two quick taps in the same place are a double click (in a
+text field, a word). A finger shows what it presses while it is down, and leaves nothing
+hovered when it is lifted; no tooltips show for one.
+
+A finger that moves more than a little (10 pixels) stops being a tap. It **scrolls** the
+scroll view, list, editor or terminal under where it went down, following the finger, and
+lifted while still moving the view carries on as a fling does. A finger put down on a view
+that is still moving stops it, and taps nothing. A finger that goes down on a slider moves
+its thumb as the pointer does.
+
+A finger **held still** for half a second presses long: the innermost view under it with
+`.on_long_press(handler)` runs its handler; or else the context menu of the view there opens
+(as a right click opens it); or else in text it selects the word. After a long press, the
+finger taps nothing when lifted; a long press on a view with none of these still taps.
+
+Gestures are handlers on any view:
+
+- **`.on_pan((mut s, p) => ...)`** is given a `ui.Pan` as a finger, or the pointer pressed,
+  moves over the view: `phase` (`Began` once it has moved a little, then `Changed`, `Ended`,
+  or `Cancelled` when the system took the touch away), `x` and `y` in the window, `dx` and
+  `dy` since it was pressed, and `vx` and `vy`, its speed in pixels a second over the last
+  tenth of a second. A pan does not click what it started on. The innermost of the pannable
+  view and the scroll view under the finger takes it: a card that can be dragged inside a
+  list pans, a list inside a pannable sheet scrolls.
+- **`.on_pinch((mut s, p) => ...)`** is given a `ui.Pinch` as two fingers pinch or turn over
+  the view, or a trackpad does on macOS: `phase`, `x` and `y` between the fingers, `scale`
+  (2 is twice as far apart as they began) and `rotation` in radians, clockwise. A second
+  finger over a view with `.on_pinch` stops what the first was doing: a pan is cancelled.
+- **`.on_long_press(handler)`**, above.
+
+### The safe area and the keyboard
+
+Where the system covers a window's edges (a notch or the Dynamic Island, the home indicator,
+the on-screen keyboard), the window's safe area (`ui.Insets`: `top`, `left`, `bottom`,
+`right`) says how far. A `Window` keeps its children inside it: its padding grows by the
+insets, so a column that fills the window stops above the home indicator, and above the
+keyboard while it shows, and the focused field is scrolled into what is left. With
+`Window(safe_area: false)` the children reach the window's edges (a photo, a map), and a view
+inside pads itself by the insets with `.safe_area_padding()`. On a Mac the safe area is
+empty.
+
 ## Motion
 
 `.animated(curve: Spring)` makes changes to a view's frame, opacity and background move from
@@ -904,6 +960,10 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `clipboard()`, `set_clipboard(text)`, `use_clipboard(clipboard)` | The window's clipboard, and another to use in its place |
 | `compose(text, selected:)`, `commit()`, `cancel_composition()` | An input method's composition, shown at the caret with the clause it converts, then typed or dropped |
 | `scroll(dy, role:, label:, text:, key:)`, `scroll_at(x, y, dy)`, `fling(velocity, ...)` | The wheel over an element or a point; a fling, which the clock carries on |
+| `tap(...)`, `tap_at(x, y)`, `long_press(...)`, `swipe(from_x, from_y, to_x, to_y, ms:)` | A finger: a tap, one held until it presses long, one moved over `ms` and lifted |
+| `touch_down(x, y, finger:)`, `touch_move(...)`, `touch_up(...)`, `touch_cancel()` | Fingers one event at a time, `finger` telling them apart; the system taking them away |
+| `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
+| `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
@@ -1209,19 +1269,17 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 
 ## Not yet
 
-Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), touch, `Memo`, messages with `ui.send` (F8), and
+Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), a window on iOS that gives `ui` its touches (they are tested headless), a scroll view that bounces at its ends, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and the clipboard holds text
 alone; text elements cannot be selected; the icons of `Icon` are Lucide's alone (a program draws
-one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG alone,
-and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
+one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
+JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
 by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
 scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
 dragged; tooltips are text. An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
 as a function giving an optional. The renderer has no surfaces (video, a simulator's mirror)
-or images other than tiles of the colour atlas, and paths come only as triangles. A component's view
-is built again whenever it ran a handler or its parent was built, even when its props did not
-change. The editor does not
+or images other than tiles of the colour atlas, and paths come only as triangles. The editor does not
 fold or highlight syntax. The terminal cannot select or copy its text, does not report the
 mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
 show an input method's composition; its replies (`take_reply`) are the owner's to send, and
