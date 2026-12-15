@@ -183,7 +183,11 @@ relative to `dir`, itself relative to `bench/compare`. The app must take `BENCH_
   it is presented. `BENCH_PRESENT=xshm`, or a driver without a swapchain, takes the old path:
   the frame read back from the GPU into the window's MIT-SHM image as BGRX
   (`App.render_into`), then `XShmPutImage`, `XSync` ([uni/xshim.h](uni/xshim.h));
-  `BENCH_PRESENT=mailbox` asks for mailbox mode. The bench's own X11 loop keeps a 60 Hz cadence at most, renders only when something changed
+  `BENCH_PRESENT=mailbox` asks for mailbox mode. On lavapipe with 4 shared cores the two paths
+  measure about the same (list and chat at 60 fps, balls within the noise): the read-back
+  goes, but the swapchain adds a blit to BGRA on lavapipe and Mesa's own copy to the window,
+  about 10-20% more CPU a frame, and the CPU work it overlaps (painting and batching) is a few
+  milliseconds of a 16,000-ball frame's 35. The bench's own X11 loop keeps a 60 Hz cadence at most, renders only when something changed
   (wheel, key, animation), and shows each wheel click's 60 px over about 100 ms, eased out
   (`BENCH_WHEEL=jump` moves them at once).
 - **The ball test under software rendering** mostly measures how fast each drawing
