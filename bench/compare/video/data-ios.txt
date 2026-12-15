@@ -1,0 +1,12 @@
+platform|iOS
+Uni|Uni 82cb798|607|20.5|3.66|../out/ios-uni.png
+SwiftUI|SwiftUI|702|25.0|0.12|../out/ios-swiftui.png
+UIKit|UIKit|657|20.0|0.10|../out/ios-uikit.png
+React Native|React Native 0.89.0|659|54.0|18.43|../out/ios-rn.png
+launch|Launch to first frame|median of 10 warm launches, to the app's own first-frame report · lower is better
+memory|Memory|physical footprint of all its processes, 1 s after the first frame · lower is better
+size|What you ship|the .app on disk; the system's frameworks are not counted · lower is better
+note|The same 10,000-row list in each, on the iOS Simulator (iPhone 17 Pro, iOS 26.5) on Apple M5 Max
+note|A simulator is not a phone: times and memory on a device differ
+note|Launch: from `simctl launch` to the app's own report of its first frame with the list
+note|Memory: physical footprint of the app's process; size: the simulator build's .app

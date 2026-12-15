@@ -25,3 +25,6 @@ flutter/macos/Flutter/ephemeral/
 flutter/ios/Flutter/ephemeral/
 flutter/ios/Pods/
 flutter/macos/Pods/
+# The reel's frames and videos: rendered from video/data*.txt (README, "Into the video").
+video/frames-*/
+video/*.mp4

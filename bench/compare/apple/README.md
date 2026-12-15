@@ -5,8 +5,41 @@ The same app as [../README.md](../README.md) (a header "10,000 rows" over a lazy
 400x700 window titled "List"), built with Apple's own toolkits and the cross-platform ones,
 launched over and over on one Mac and on the iOS Simulator, measured the same way.
 
-**Not yet run.** Everything here was written without a Mac; the commands below are what to run,
-and the first run will find what needs fixing ([What is least certain](#what-is-least-certain)).
+**First run** (2026-12-15, Apple M5 Max, macOS 27.2, Xcode 27.2), 10 warm launches each,
+medians; [out/apple-results.json](../out/apple-results.json):
+
+| macOS | launch ms | footprint MB | .app MB |
+|---|---|---|---|
+| Uni | 84 | 209.0 | 3.89 |
+| AppKit | 102 | 16.0 | 0.08 |
+| SwiftUI | 131 | 24.0 | 0.09 |
+| Flutter | 141 | 57.5 | 38.94 |
+| Electron | 211 | 100.0 (4 processes) | 263.54 |
+
+| iOS Simulator (iPhone 17 Pro, iOS 26.5) | launch ms | footprint MB | .app MB |
+|---|---|---|---|
+| Uni | 607 | 20.5 | 3.66 |
+| UIKit | 657 | 20.0 | 0.10 |
+| React Native | 659 | 54.0 | 18.43 |
+| SwiftUI | 702 | 25.0 | 0.12 |
+
+How this run differs from the method below, and why:
+
+- **Every launch is timed by the app's own `FIRST_FRAME`** (method `log`), on macOS too: the
+  terminal it ran in had no Screen Recording permission, so pixelwatch could not watch windows,
+  and `run_apple.py` now falls back to the log (or takes `--log`). Uni's hosts print the line
+  when `UNI_UI_FIRST_FRAME=1`, which every launch is given; it comes once the first frame is
+  presented. For the screen-watched numbers, allow Screen Recording and run again.
+- **The Mac's screen was locked** during the macOS runs (an unattended overnight run). Windows
+  then draw but are not shown, which can change both time and memory: take the macOS numbers as
+  provisional, Uni's 209 MB footprint above all (on iOS, Uni's is 20.5 MB), until a run with the
+  screen unlocked. **Tauri is missing for the same reason:** WebKit holds back
+  `requestAnimationFrame` for a page no one can see, and its `FIRST_FRAME` waits for two.
+- **No macOS screenshots** (they need the same permission); the iOS ones are in
+  [out/](../out/). Screen recordings of each iOS app's launch, from `simctl io recordVideo`, are in
+  [out/recordings/](../out/recordings/); the Mac's screen could not be recorded.
+- Flutter on iOS is left out, as below (debug only on the simulator); there is no iPhone 16 on
+  this Mac, so the iPhone 17 Pro stands in.
 
 | Entry | macOS | iOS | Sources | List |
 |---|---|---|---|---|

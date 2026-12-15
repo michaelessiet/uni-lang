@@ -1,0 +1,14 @@
+platform|macOS
+Uni|Uni 82cb798|84|209.0|3.89|
+SwiftUI|SwiftUI|131|24.0|0.09|
+AppKit|AppKit|102|16.0|0.08|
+Electron|Electron 45.7.0|211|100.0|263.54|
+Flutter|Flutter 3.50.3|141|57.5|38.94|
+launch|Launch to first frame|median of 10 warm launches, to the app's own first-frame report · lower is better
+memory|Memory|physical footprint of all its processes, 1 s after the first frame · lower is better
+size|What you ship|the .app on disk; the system's frameworks are not counted · lower is better
+note|The same 10,000-row list in each, a 400×700 window, on macOS 27.2.1 (Apple M5 Max)
+note|Launch: from exec to the list's rows in the window's pixels, read from the window server
+note|Memory: physical footprint, as Activity Monitor shows it; Tauri's includes its WebKit processes
+note|Size: the .app bundle; AppKit, SwiftUI, WebKit and Metal come with macOS
+note|Uni's window is AppKit's, drawn by Uni's own renderer with Metal
