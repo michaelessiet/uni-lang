@@ -41,6 +41,36 @@ const PREP_FAILED = 2
 const PREP_GIVEN_UP = 3
 const PREP_TAKEN = 4
 
+// Frames in flight: the CPU writes one slot's buffers while the GPU reads the others', and a
+// fourth frame waits for the first (`Metal.frame_slot`).
+const FRAME_SLOTS = 3
+// The least a frame's buffer of instances or clips is made with, and a staging buffer, in bytes;
+// a staging buffer larger than the most kept is let go once its frame is sent.
+const FRAME_BUFFER_MIN = 65536
+const STAGING_MIN = 262144
+const STAGING_KEEP = 1048576
+
+/// One frame's buffers, used by every third frame: the instances and the clips (`buffers`, 0
+/// and 1), and the atlas tiles copied for the GPU to blit (`staging`), with the frame that last
+/// used them.
+struct FrameSlot {
+    cmd: apple.MTLCommandBuffer? = None
+    buffers: List<apple.MTLBuffer?> = [None, None]
+    staging: apple.MTLBuffer? = None
+}
+
+/// An atlas tile staged for the next frame's command buffer to copy into the atlas.
+struct AtlasBlit {
+    buffer: apple.MTLBuffer
+    offset: i64
+    row_bytes: i64
+    texture: apple.MTLTexture
+    x: i64
+    y: i64
+    width: i64
+    height: i64
+}
+
 /// The pipelines of one format, made on a worker thread while the program starts: Metal's
 /// objects cannot cross threads as Uni values, so each state is its address, holding a reference
 /// the main thread takes (`from_owned`).
@@ -60,10 +90,18 @@ struct Metal {
     library: apple.MTLLibrary? = None
     pipelines: List<MetalPipelines> = []
     sampler: apple.MTLSamplerState
+    /// The coverage and colour atlases, in the GPU's own memory: what is uploaded is copied
+    /// into them by the frames' command buffers (`blits`).
     atlases: List<apple.MTLTexture?> = [None, None]
     dummy: apple.MTLTexture
-    /// The last frame sent to a window, which atlases wait for before they change.
-    last: apple.MTLCommandBuffer? = None
+    /// The frames' buffers, the slot the next frame uses, and whether the frame that used it
+    /// before is known to be done.
+    ring: List<FrameSlot> = [FrameSlot {}, FrameSlot {}, FrameSlot {}]
+    slot: i64 = 0
+    slot_ready: bool = false
+    /// The atlas tiles staged for the next frame, and the bytes of its slot's staging used.
+    blits: List<AtlasBlit> = []
+    staged: i64 = 0
     error: String = ""
     /// `UNI_UI_TRACE=1`: opening and each frame are timed (`trace_step`).
     trace: bool = (os.env("UNI_UI_TRACE") ?? "") == "1"
@@ -152,13 +190,12 @@ struct Metal {
         }
     }
 
-    fn atlas(mut self, which: i64, width: i64, height: i64, pixels: *u8, tiles: [i32]) {
-        if const last = self.last {
-            unsafe {
-                last.waitUntilCompleted()
-            }
-            self.last = None
-        }
+    /// Brings atlas `which` up to date from `pixels`, `width` by `height`: whole when `tiles`
+    /// is empty or its size changed, else the tiles, each four numbers (x, y, width, height).
+    /// The pixels are copied into the frame's staging buffer at once, and into the atlas by the
+    /// next frame's command buffer, in order after the frames before it: nothing waits for the
+    /// GPU.
+    fn atlas(mut self, which: i64, width: i64, height: i64, pixels: *u8, tiles: [i32]): Result<void> {
         const bpp = if which == 0 { 1 } else { 4 }
         var tex = self.atlases[which].copy()
         var whole = tiles.len == 0
@@ -171,30 +208,141 @@ struct Metal {
         }
         if tex == None {
             const format = if which == 0 { apple.MTL_PIXEL_R8_UNORM } else { apple.MTL_PIXEL_BGRA8_UNORM }
-            tex = self.texture(format, width, height, cpu_storage(), false).ok()
+            tex = self.texture(format, width, height, apple.MTL_STORAGE_PRIVATE, false)?
             self.atlases[which] = tex.copy()
             whole = true
         }
         const t = tex ?? return
-        unsafe {
-            if whole {
-                t.replaceRegion_mipmapLevel_withBytes_bytesPerRow(apple.region(0, 0, width, height), 0, pixels as *void, (width * bpp) as u64)
-                return
+        if whole {
+            return self.stage_tile(t, pixels, width, bpp, 0, 0, width, height)
+        }
+        var i = 0
+        while i + 3 < tiles.len {
+            const x = tiles[i] as i64
+            const y = tiles[i + 1] as i64
+            const w = tiles[i + 2] as i64
+            const h = tiles[i + 3] as i64
+            i += 4
+            if w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > width || y + h > height {
+                continue
             }
-            var i = 0
-            while i + 3 < tiles.len {
-                const x = tiles[i] as i64
-                const y = tiles[i + 1] as i64
-                const w = tiles[i + 2] as i64
-                const h = tiles[i + 3] as i64
-                i += 4
-                if w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > width || y + h > height {
-                    continue
-                }
-                const at = &pixels[(y * width + x) * bpp]
-                t.replaceRegion_mipmapLevel_withBytes_bytesPerRow(apple.region(x, y, w, h), 0, at as *void, (width * bpp) as u64)
+            self.stage_tile(t, pixels, width, bpp, x, y, w, h)?
+        }
+        return
+    }
+
+    /// Copies the tile at (x, y) of `pixels`, whose rows are `width` pixels long, into the
+    /// staging buffer, for the next frame to copy into `texture`.
+    fn stage_tile(mut self, texture: apple.MTLTexture, pixels: *u8, width: i64, bpp: i64, x: i64, y: i64, w: i64, h: i64): Result<void> {
+        const row_bytes = w * bpp
+        const k = self.frame_slot()
+        // Each tile 16 bytes aligned, as a copy from a buffer wants on macOS.
+        var at = (self.staged + 15) / 16 * 16
+        var room: i64 = 0
+        if const b = self.ring[k].staging {
+            unsafe {
+                room = b.length() as i64
             }
         }
+        if at + row_bytes * h > room {
+            var size = if room * 2 > STAGING_MIN { room * 2 } else { STAGING_MIN }
+            while size < row_bytes * h {
+                size *= 2
+            }
+            unsafe {
+                self.ring[k].staging = self.device.newBufferWithLength_options(size as u64, apple.MTL_STORAGE_SHARED) ?? return error("cannot make a Metal staging buffer of {size} bytes")
+            }
+            at = 0
+        }
+        const buffer = self.ring[k].staging ?? return error("no staging buffer")
+        unsafe {
+            const dst = buffer.contents() as *u8
+            uni_gpu_copy_rows(&dst[at] as *void, &pixels[(y * width + x) * bpp] as *void, width * bpp, row_bytes, h)
+        }
+        self.staged = at + row_bytes * h
+        self.blits.push(AtlasBlit { buffer: buffer.copy(), offset: at, row_bytes: row_bytes, texture: texture.copy(), x: x, y: y, width: w, height: h })
+        return
+    }
+
+    /// Copies the staged tiles into the atlases, first in `cmd`.
+    fn encode_blits(self, cmd: apple.MTLCommandBuffer) {
+        if self.blits.len == 0 {
+            return
+        }
+        unsafe {
+            const blit = cmd.blitCommandEncoder()
+            for b in self.blits {
+                blit.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(b.buffer, b.offset as u64, b.row_bytes as u64, (b.row_bytes * b.height) as u64, apple.MTLSize { width: b.width as u64, height: b.height as u64, depth: 1 }, b.texture, 0, 0, apple.MTLOrigin { x: b.x as u64, y: b.y as u64, z: 0 })
+            }
+            blit.endEncoding()
+        }
+    }
+
+    /// The ring's slot the next frame writes, once the GPU is done with the frame that used it
+    /// three frames before: up to three frames are in flight, and a fourth waits here.
+    fn frame_slot(mut self): i64 {
+        if self.slot_ready {
+            return self.slot
+        }
+        if const cmd = self.ring[self.slot].cmd {
+            unsafe {
+                if cmd.status() < apple.MTL_COMMAND_BUFFER_COMPLETED {
+                    const since = if self.trace { trace_clock() } else { 0 }
+                    cmd.waitUntilCompleted()
+                    _ = trace_step(self.trace, "ring_wait", since, " slot={self.slot}")
+                }
+            }
+        }
+        self.ring[self.slot].cmd = None
+        self.slot_ready = true
+        return self.slot
+    }
+
+    /// `floats` in the slot's buffer `which` (0 the instances, 1 the clips), made larger when
+    /// they do not fit.
+    fn frame_buffer(mut self, which: i64, floats: [f32]): Result<apple.MTLBuffer> {
+        const k = self.frame_slot()
+        const bytes = if floats.len > 4 { floats.len * 4 } else { 16 }
+        var have: i64 = 0
+        if const b = self.ring[k].buffers[which] {
+            unsafe {
+                have = b.length() as i64
+            }
+        }
+        if have < bytes {
+            var size = FRAME_BUFFER_MIN
+            while size < bytes {
+                size *= 2
+            }
+            unsafe {
+                self.ring[k].buffers[which] = self.device.newBufferWithLength_options(size as u64, apple.MTL_STORAGE_SHARED) ?? return error("cannot make a Metal buffer of {size} bytes")
+            }
+        }
+        const b = self.ring[k].buffers[which] ?? return error("no frame buffer")
+        if floats.len > 0 {
+            unsafe {
+                uni_gpu_copy_rows(b.contents(), &floats[0] as *void, floats.len * 4, floats.len * 4, 1)
+            }
+        }
+        return b.copy()
+    }
+
+    /// The frame encoded into `cmd` was committed: its staged tiles are on their way, and the
+    /// next frame takes the next slot.
+    fn committed(mut self, cmd: apple.MTLCommandBuffer) {
+        const k = self.frame_slot()
+        self.ring[k].cmd = cmd.copy()
+        if const b = self.ring[k].staging {
+            unsafe {
+                if b.length() as i64 > STAGING_KEEP {
+                    self.ring[k].staging = None
+                }
+            }
+        }
+        self.blits.clear()
+        self.staged = 0
+        self.slot = (k + 1) % FRAME_SLOTS
+        self.slot_ready = false
     }
 }
 
@@ -551,13 +699,17 @@ fn metal_library(device: apple.MTLDevice): apple.MTLLibrary? {
 /// Metal objects: gpu.c's `uni_gpu_render`.
 fn metal_encode(metal: shared mut Metal, t: shared mut MetalTarget, color: apple.MTLTexture, frame: Frame): Result<apple.MTLCommandBuffer> {
     const pipes = metal.pipelines_for(t.format)?
+    // The frame's instances and clips go into buffers of the ring, made once.
+    var data: apple.MTLBuffer? = None
+    if frame.data.len > 0 {
+        data = metal.frame_buffer(0, frame.data)?
+    }
+    const clips = metal.frame_buffer(1, frame.clips)?
     unsafe {
         const cmd = metal.queue.commandBuffer()
-        var data: apple.MTLBuffer? = None
-        if frame.data.len > 0 {
-            data = metal.device.newBufferWithBytes_length_options(&frame.data[0] as *void, (frame.data.len * 4) as u64, apple.MTL_STORAGE_SHARED)
-        }
-        const clips = metal.device.newBufferWithBytes_length_options(&frame.clips[0] as *void, (frame.clips.len * 4) as u64, apple.MTL_STORAGE_SHARED) ?? return error("cannot make a Metal buffer for the clips")
+        // The atlases' new tiles first, which the GPU copies after the frames before have read
+        // the atlases.
+        metal.encode_blits(cmd)
         var run = MetalRun { pipes: pipes, cmd: cmd.copy(), data: data, clips: clips }
         const ops = frame.ops
         const params = frame.params

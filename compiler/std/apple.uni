@@ -922,6 +922,9 @@ pub extern objc class MTLRenderCommandEncoder: NSObject {
 
 pub extern objc class MTLBlitCommandEncoder: NSObject {
     fn synchronizeResource(self, resource: NSObject)
+    /// Copies `size` pixels from a buffer, whose rows are `row_bytes` apart from `offset`, into
+    /// a texture at `origin`.
+    fn copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(self, buffer: MTLBuffer, offset: u64, row_bytes: u64, image_bytes: u64, size: MTLSize, texture: MTLTexture, slice: u64, level: u64, origin: MTLOrigin)
     fn endEncoding(self)
 }
 
@@ -1109,6 +1112,8 @@ pub const MTL_STORAGE_PRIVATE: u64 = 2
 /// `MTLSamplerMinMagFilterLinear` and `MTLSamplerAddressModeClampToEdge`.
 pub const MTL_FILTER_LINEAR: u64 = 1
 pub const MTL_ADDRESS_CLAMP_TO_EDGE: u64 = 0
+/// `MTLCommandBufferStatusCompleted`: the GPU is done with it.
+pub const MTL_COMMAND_BUFFER_COMPLETED: u64 = 4
 /// `MTLCommandBufferStatusError`.
 pub const MTL_COMMAND_BUFFER_ERROR: u64 = 5
 

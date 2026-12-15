@@ -1168,7 +1168,12 @@ lay a layer), which C records into one command buffer, submits and waits for.
   hosts make a window's pipelines on a worker thread as soon as the device is open
   (`device.prepare_window()`), while the program builds and lays out its first frame, which
   waits only for what is not ready. A window's surface is a `CAMetalLayer`, whose drawable is
-  the target of a frame.
+  the target of a frame. Up to three frames are in flight: each writes its instances and clips
+  into buffers of its own, made once and used again every third frame, and the fourth waits for
+  the first (`ring_wait` in the trace). The atlases are in the GPU's own memory: an upload copies
+  the new tiles into the frame's staging buffer, and the frame's command buffer copies them into
+  the atlas before it draws, so neither the CPU nor the GPU waits for the other when new glyphs
+  appear.
 
 ### Shaders
 

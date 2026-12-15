@@ -1186,3 +1186,16 @@ int64_t uni_gpu_clock_us(void) {
     if (timespec_get(&ts, TIME_UTC) != TIME_UTC) return 0;
     return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
+
+/* Copies `rows` rows of `row_bytes` bytes from `src`, whose rows are `src_stride` bytes apart,
+ * to `dst`, packed: the Metal backend's atlas tiles and frame buffers, written into its staging
+ * and per-frame buffers (compiler/std/ui/metal.uni). */
+void uni_gpu_copy_rows(void *dst, const void *src, int64_t src_stride, int64_t row_bytes, int64_t rows) {
+    if (row_bytes <= 0 || rows <= 0) return;
+    if (src_stride == row_bytes) {
+        memcpy(dst, src, (size_t)(row_bytes * rows));
+        return;
+    }
+    for (int64_t r = 0; r < rows; r++)
+        memcpy((char *)dst + r * row_bytes, (const char *)src + r * src_stride, (size_t)row_bytes);
+}
