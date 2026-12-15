@@ -1,6 +1,6 @@
 -- time limits
 error: cannot read from the connection: timed out
-error: cannot read from the connection: timed out
+dripped: true
 stopped in time: true
 -- sizes
 error: the server's response headers are larger than 100 bytes
