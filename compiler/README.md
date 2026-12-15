@@ -24,6 +24,9 @@ python3 bench/run.py           # finds compiler/target/release/uni and applies t
 | Command | Does |
 |---|---|
 | `uni run FILE.uni [ARGS...]` | Build in debug mode and run; exits with the program's status |
+| `uni run:ios [DIR] [--device NAME]`, `uni run:android` | Build the project as an app, install it on a phone, simulator or emulator found or started for you, open it and show its output; iPhones are signed with a profile found or made through Xcode (`devices.rs`, `provision.rs`, [guide](../docs/guide/building.md#phones-simulators-and-emulators)) |
+| `uni dev:ios`, `uni dev:android` | The same, built, installed and opened again whenever a file changes |
+| `uni devices [--ios\|--android]` | List the phones, simulators and emulators, and which are running |
 | `uni build FILE.uni [--release] [--cpu native] [-o PATH]` | Build an executable (`-o` makes its folder if needed) |
 | `uni build FILE.uni --emit-c [-o PATH]` | Write the generated C instead (`-o -` for standard output) |
 | `uni build DIR --app [-o NAME.app]` | A macOS application bundle, from the `[app]` table of `uni.toml` ([guide](../docs/guide/building.md#macos-apps)) |

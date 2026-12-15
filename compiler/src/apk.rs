@@ -494,7 +494,7 @@ mod tests {
     use crate::app::{Android, Mac};
 
     fn app() -> App {
-        App { name: "Notes & Co's \"best\"".into(), id: "dev.example.notes".into(), version: "1.2.3".into(), icon: None, args: vec![], mac: Mac::default(), android: Android::default() }
+        App { name: "Notes & Co's \"best\"".into(), id: "dev.example.notes".into(), id_given: true, version: "1.2.3".into(), icon: None, args: vec![], mac: Mac::default(), android: Android::default(), ios: Default::default() }
     }
 
     #[test]

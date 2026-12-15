@@ -2,8 +2,9 @@
 
 `uni build` turns a program into one executable. This page covers the options for the
 builds you test with and the builds you ship: sanitizers, profiling, static executables,
-other machines, stripped and reproducible builds, the `[build]` table of `uni.toml`, and macOS
-and Android apps.
+other machines, stripped and reproducible builds, the `[build]` table of `uni.toml`, macOS
+and Android apps, and running a program on a phone, a simulator or an emulator
+([`uni run:ios`, `uni run:android`](#phones-simulators-and-emulators)).
 
 | Option | Does | Commands |
 |---|---|---|
@@ -218,8 +219,9 @@ xcrun simctl install booted List.app
 xcrun simctl launch booted <bundle id>
 ```
 
-An app for a device also needs a provisioning profile and a signing identity, which `--app` does
-not handle yet: it refuses a device target.
+`uni run:ios` does all of that for you, and for an iPhone or iPad too: it finds the device,
+builds the app, signs it, installs it and opens it ([below](#phones-simulators-and-emulators)).
+`uni build --app` refuses a device target, since an app for a phone is signed for that phone.
 
 **What is supported.** The runtime is written for POSIX systems and has code for Linux,
 macOS, iOS and Android, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`),
@@ -422,6 +424,9 @@ $ adb shell am start -n dev.example.notes/android.app.NativeActivity
 $ adb logcat -s Notes
 ```
 
+`uni run:android` does those steps for you, on a phone or an emulator it finds or starts
+([below](#phones-simulators-and-emulators)).
+
 `--target android` is for phones and tablets (aarch64); `--target x86_64-linux-android` is
 for the emulator on an x86_64 machine, and an API level after `android` raises the oldest
 Android the app installs on, as `--target aarch64-linux-android31` for Android 12.
@@ -479,6 +484,97 @@ verify`, `zipalign -c`), and install and open them on an emulator of Android 10:
 the program printed from the log, touching the app, pressing Back, and having a program panic.
 With a device or emulator attached, `UNI_ANDROID_DEVICE=1 cargo test --release --test build
 on_a_device -- --test-threads 1` does the same there.
+
+## Phones, simulators and emulators
+
+`uni run:ios` and `uni run:android` run a project as an app on a phone, a simulator or an
+emulator, finding it for you, as Expo's `run:ios` does; `uni dev:ios` and `uni dev:android` build
+and open it again each time a file changes:
+
+```
+$ uni dev:ios
+Which device?
+  1) Ana's iPhone (iOS 27.2.1)
+  2) iPhone 17 Pro (iOS 26.5 simulator)
+1-2 [1]: 2
+✓ Built Hello.app in 315ms (debug, aarch64-apple-ios-sim, 11.0 MB)
+✓ Installed on iPhone 17 Pro (iOS 26.5 simulator) in 208ms
+✓ Opened Hello on iPhone 17 Pro (iOS 26.5 simulator)
+… watching for changes; ^C to stop
+hello from uni on ios
+↻ main.uni changed; building again
+✓ Built Hello.app in 305ms (debug, aarch64-apple-ios-sim, 11.0 MB)
+...
+```
+
+| Command | Does |
+|---|---|
+| `uni run:ios [FILE] [ARGS...]` | Builds, installs and opens the app on an iPhone, iPad or iOS simulator, and shows what it prints until it ends or ^C |
+| `uni run:android [FILE]` | The same on an Android phone, tablet or emulator |
+| `uni dev:ios`, `uni dev:android` | The same, and again whenever a file of the program, `uni.toml` or an asset changes |
+| `uni devices` | Lists the phones, simulators and emulators there are, and which are running (`--ios`, `--android`) |
+
+`uni run --ios`, `uni run --android` and `uni run --watch --ios` are the same commands. FILE is
+by default the project in this folder; ARGS go to an iOS app as its arguments (an Android app
+takes those of `args` under `[app]`). `--device NAME` (or `-d`) picks a device by its name, a
+part of it, or its id as `uni devices` shows it, and `--release` builds as `uni build --release`
+does. The app is described by `uni.toml`'s `[app]` table, as for `uni build --app`, and is built
+in Uni's cache (`~/.uni/cache/run`), so the project folder is left as it was.
+
+**Which device.** A device that is running (a connected phone, a booted simulator, a started
+emulator) is used when it is the only one. When several are, `uni` asks which, or, through a
+pipe, takes the first, a phone before a simulator. When none is, it starts one: the newest iPhone
+simulator, or the first Android emulator (an AVD of Android Studio's Device Manager), and waits
+until it has booted. A simulator's window is brought forward, and an emulator is left running
+after `uni` ends, for the next run.
+
+The devices come from the platforms' own tools: `xcrun simctl` for simulators, `xcrun devicectl`
+for iPhones and iPads (Xcode 15 or later), and `adb` and `emulator` from the Android SDK, found
+through `ANDROID_HOME`, `ANDROID_SDK_ROOT` or Android Studio's folder. A phone that cannot run
+apps yet is listed with the reason: an iPhone without Developer Mode (Settings, Privacy &
+Security), or not paired with this Mac, or an Android phone that has not allowed USB debugging
+from this computer.
+
+**What is printed.** On iOS the app's standard output and error come through `simctl launch
+--console-pty` or `devicectl device process launch --console`, a line at a time; ^C ends the app
+with `uni`. On Android they come from the device's log, where the app writes them under its name
+([Android apps](#android-apps)), until its process ends; ^C ends `uni`, and the app goes on
+running.
+
+### Signing for an iPhone
+
+A phone runs an app only when it is signed with a development certificate and a provisioning
+profile that names the app's id and the phone. `uni run:ios` does what Xcode's automatic signing
+does, so that signing in to Xcode once (Settings, Accounts) is all the setup there is:
+
+1. It finds the Apple Development certificates in the keychain, and the team of each.
+2. It looks for a profile Xcode has already downloaded that fits: the app's id (exactly, or by a
+   wildcard such as `TEAM.dev.example.*`), the phone, a certificate in the keychain, not expired.
+3. When there is none, it has Xcode make one. A project of one empty app with the id and the team
+   is built with `xcodebuild -allowProvisioningUpdates -allowProvisioningDeviceRegistration`,
+   which registers the id and the phone with the team and downloads the profile, as Xcode's
+   "Fix" button does. This takes about ten seconds, once; the project is kept in
+   `~/.uni/cache/ios-signing`, and later runs find its profile in step 2.
+4. It puts the profile in the app and signs it with `codesign`, the profile's certificate and
+   its entitlements.
+
+With certificates of several teams in the keychain, it asks which team signs the app; `team`
+under `[app.ios]`, or `UNI_IOS_TEAM`, names it instead:
+
+```toml
+[app]
+id = "dev.example.notes"
+
+[app.ios]
+team = "AB12CD34EF"     # Xcode's Settings, Accounts, shows your teams' ids
+```
+
+Apple lets one team at a time register an app id, so the default id, `dev.uni.NAME`, which every
+Uni project of that name has, is made the team's own for a phone: `dev.uni.NAME.ab12cd34ef`, with
+a note saying so. Give the app an `id` of your own to use it everywhere. A free (personal) team
+may register 10 app ids in 7 days, and its profiles last 7 days; `uni` makes a new one when one
+has expired. When Xcode cannot make a profile, the error gives Xcode's own words and what to do:
+sign in to the team's account, choose another id, or turn on Developer Mode.
 
 ## Metal shaders
 

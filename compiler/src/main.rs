@@ -12,6 +12,7 @@ mod cimport;
 mod components;
 mod codegen;
 mod dev;
+mod devices;
 mod diag;
 mod edition;
 mod doc;
@@ -33,6 +34,7 @@ mod moves;
 mod parser;
 mod pkg;
 mod png;
+mod provision;
 mod sha256;
 mod targets;
 mod source;
@@ -93,6 +95,18 @@ fn main() {
     }
     let code = match cmd.as_str() {
         "run" => cmd_run(rest),
+        // As Expo's `run:ios`: `uni run:ios` is `uni run --ios`, and `uni dev:ios` the same,
+        // built and opened again whenever a file changes.
+        "run:ios" | "run:android" | "dev:ios" | "dev:android" => {
+            let (how, platform) = cmd.split_once(':').unwrap();
+            let mut args = vec![format!("--{}", platform)];
+            if how == "dev" {
+                args.push("--watch".into());
+            }
+            args.extend(rest.iter().cloned());
+            cmd_run(&args)
+        }
+        "devices" => devices::cmd_devices(rest),
         "build" => cmd_build(rest),
         "check" => cmd_check(rest),
         "test" => testrun::cmd_test(rest),
@@ -128,6 +142,7 @@ fn main() {
         "lsp" => lsp::run(rest),
         "dev" => match rest.first() {
             Some(file) if !file.starts_with('-') => dev::run_dev(file, &rest[1..]),
+            Some(flag) if flag == "--ios" || flag == "--android" => cmd_run(&[&["--watch".to_string()], rest].concat()),
             _ => {
                 ui::error("`uni dev` needs a file or folder: uni dev FILE [ARGS...]");
                 2
@@ -1202,15 +1217,30 @@ fn cmd_run(args: &[String]) -> i32 {
     let mut opts = BuildOptions::default();
     let mut at = 0;
     let mut watch = false;
+    let mut platform = None;
+    let mut device: Option<String> = None;
     while let Some(a) = args.get(at).filter(|a| a.starts_with('-')) {
         match a.as_str() {
             "--release" => opts.release = true,
             "--checked" => opts.checked = true,
             "--watch" => watch = true,
+            "--ios" => platform = Some(devices::Platform::Ios),
+            "--android" => platform = Some(devices::Platform::Android),
+            "--device" | "-d" => {
+                at += 1;
+                match args.get(at) {
+                    Some(d) if !d.is_empty() => device = Some(d.clone()),
+                    _ => {
+                        ui::error("`--device` names a device: a name, in part, or an id, as `uni devices` lists them");
+                        return 2;
+                    }
+                }
+            }
+            d if d.starts_with("--device=") => device = Some(d["--device=".len()..].to_string()),
             other => match opts.read_flag(args, &mut at, "run") {
                 Ok(true) => {}
                 Ok(false) => {
-                    ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release`, `--checked`, `--watch`, `--sanitize=LIST` and `--profile` before the file", other));
+                    ui::error(&format!("unknown option `{}` for `uni run`; it takes `--release`, `--checked`, `--watch`, `--ios`, `--android`, `--device NAME`, `--sanitize=LIST` and `--profile` before the file", other));
                     return 2;
                 }
                 Err(e) => {
@@ -1220,6 +1250,13 @@ fn cmd_run(args: &[String]) -> i32 {
             },
         }
         at += 1;
+    }
+    if platform.is_some() || device.is_some() {
+        // On a device the program is an app of the project in this folder, unless a file or
+        // folder is named.
+        let file = args.get(at).cloned().unwrap_or_else(|| ".".into());
+        let rest = if at < args.len() { &args[at + 1..] } else { &[] };
+        return run_on_device(&file, rest, platform, device.as_deref(), watch, opts);
     }
     if let Err(e) = opts.resolve() {
         ui::error(&e);
@@ -1238,6 +1275,67 @@ fn cmd_run(args: &[String]) -> i32 {
         Some(a) => run_binary(&a.exe, &args[at + 1..]),
         None => 1,
     }
+}
+
+/// `uni run --ios`, `--android` or `--device NAME`: the program as an app on a phone, simulator
+/// or emulator (`devices.rs`).
+fn run_on_device(file: &str, args: &[String], platform: Option<devices::Platform>, device: Option<&str>, watch: bool, opts: BuildOptions) -> i32 {
+    if !opts.sanitize.is_empty() || opts.profile {
+        ui::error("`--sanitize` and `--profile` are for programs run on this machine, not on a device");
+        return 2;
+    }
+    if !Path::new(&entry_path(file)).is_file() {
+        ui::error(&format!("there is no {} to run: give a file or a project folder, as in `uni run --ios app.uni`", entry_path(file)));
+        return 2;
+    }
+    // The app carries its assets, as `uni build --app` makes it.
+    assets::set_embed(true);
+    let make = |d: &devices::Device, l: &Loaded, opts: &mut BuildOptions| -> Option<devices::Built> {
+        let project = modules::project_root(Path::new(&entry_path(file)), None);
+        let stem = stem_of(file);
+        let dir = devices::build_dir(file, d);
+        let _ = std::fs::create_dir_all(&dir);
+        match d.platform {
+            devices::Platform::Ios => {
+                let phone = if d.kind == devices::Kind::Simulator { None } else { Some(d.id.as_str()) };
+                let (path, app, id) = make_ios_app(l, &project, &stem, None, Some(&dir), opts, phone).ok()?;
+                Some(devices::Built { path, id, name: app.name })
+            }
+            devices::Platform::Android => {
+                let (path, app) = make_apk(l, &project, &stem, None, Some(&dir), &Ship::default(), opts).ok()?;
+                Some(devices::Built { path, id: app.id.clone(), name: app.name })
+            }
+        }
+    };
+    // The program is loaded once the target is chosen, since `@target` declarations and
+    // `*.ios.uni` files depend on it.
+    let build = |d: &devices::Device| -> (Option<devices::Built>, devices::Sources) {
+        let mut opts = opts.clone();
+        let target = match d.platform {
+            devices::Platform::Ios => {
+                let arch = if d.kind == devices::Kind::Simulator && cfg!(target_arch = "x86_64") { "x86_64" } else { "aarch64" };
+                format!("{}-apple-ios{}", arch, if d.kind == devices::Kind::Simulator { "-sim" } else { "" })
+            }
+            // An emulator on an Intel Mac, or a Chromebook, has an x86_64 processor.
+            devices::Platform::Android if d.abi == "x86_64" => "x86_64-linux-android".into(),
+            devices::Platform::Android => "android".into(),
+        };
+        opts.target = Some(target);
+        if let Err(e) = opts.resolve() {
+            ui::error(&e);
+            return (None, vec![]);
+        }
+        let l = Freed::new(load(file));
+        let files = dev::sources(&l, file);
+        (make(d, &l, &mut opts), files)
+    };
+    devices::run(devices::Request { platform, device, args, watch }, &build)
+}
+
+/// The name of what is built from `file`: its folder's name for a folder, else the file's.
+fn stem_of(file: &str) -> String {
+    let stem = Path::new(&entry_path(file)).parent().filter(|_| Path::new(file).is_dir()).and_then(|d| d.canonicalize().ok()).and_then(|d| d.file_name().map(|n| n.to_os_string())).map(|n| n.to_string_lossy().to_string()).or_else(|| Path::new(file).file_stem().map(|s| s.to_string_lossy().to_string()));
+    stem.unwrap_or_else(|| "a.out".into())
 }
 
 /// Chooses the C compiler that the build options of `uni test` and `uni bench` need
@@ -1357,8 +1455,7 @@ fn cmd_build(args: &[String]) -> i32 {
     }
     let (release, debug_info, checked) = (opts.release, opts.debug_info, opts.checked);
     let src = Freed::new(load(&file));
-    let stem = Path::new(&entry_path(&file)).parent().filter(|_| Path::new(&file).is_dir()).and_then(|d| d.canonicalize().ok()).and_then(|d| d.file_name().map(|n| n.to_os_string())).map(|n| n.to_string_lossy().to_string()).or_else(|| Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()));
-    let stem = stem.unwrap_or_else(|| "a.out".into());
+    let stem = stem_of(&file);
     if emit_c {
         let Some(program) = front_end(&src, opts.test, false) else { return 1 };
         let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: opts.test, lines: debug_info, dev: false, android_app: false }));
@@ -1530,68 +1627,143 @@ fn build_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
 /// `uni build --app --target aarch64-apple-ios-sim`: the program in an app for iOS's simulator
 /// at `out` (by default `NAME.app`), a flat bundle of the executable and its `Info.plist`
 /// (`app::ios_info_plist`), from `uni.toml`'s `[app]`, signed ad hoc on a Mac, for `xcrun simctl
-/// install`. A device's app also needs a provisioning profile and a signing identity, which this
-/// does not make yet.
+/// install`. An app for a phone needs the phone, which its signing names: `uni run --ios` makes
+/// that one.
 fn build_ios_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship: &Ship, opts: &mut BuildOptions) -> i32 {
     let simulator = opts.cc.as_ref().and_then(|c| c.target.as_deref()).and_then(|t| toolchain::parse_target(t).ok()).is_some_and(|t| t.abi == "sim");
     if !simulator {
-        ui::error("`--app` packages for iOS's simulator so far: an app for a device also needs a provisioning profile and signing; build with `--target aarch64-apple-ios-sim` (or `x86_64-apple-ios-sim` on an Intel Mac)");
+        ui::error("`uni build --app` packages for iOS's simulator: an app for a phone is signed for that phone, so `uni run --ios` builds it, signs it, installs it and opens it there; build with `--target aarch64-apple-ios-sim` (or `x86_64-apple-ios-sim` on an Intel Mac)");
         return 2;
     }
     if ship.sign.is_some() || ship.dmg || ship.notarize {
         ui::error("`--sign`, `--dmg` and `--notarize` are for macOS apps; an app for iOS's simulator is signed ad hoc");
         return 2;
     }
-    let app = match app::read(project, stem, "ios") {
-        Ok(app) => app,
-        Err(e) => {
-            ui::error(&e);
-            return 2;
-        }
+    match make_ios_app(src, project, stem, out, None, opts, None) {
+        Ok(_) => 0,
+        Err(code) => code,
+    }
+}
+
+/// An iOS app bundle at `out`, or in `dir` under the app's name: for the simulator, signed ad
+/// hoc, or for the phone `phone` (a UDID), with a provisioning profile and its team's
+/// certificate (`provision.rs`). Its path, the app, and the id it was signed with; the status
+/// to exit with when it failed, which has been said.
+fn make_ios_app(src: &Loaded, project: &Path, stem: &str, out: Option<String>, dir: Option<&Path>, opts: &mut BuildOptions, phone: Option<&str>) -> Result<(PathBuf, app::App, String), i32> {
+    let app = app::read(project, stem, "ios").map_err(|e| {
+        ui::error(&e);
+        2
+    })?;
+    let out = match (out, dir) {
+        (Some(o), _) => PathBuf::from(o),
+        (None, Some(d)) => d.join(format!("{}.app", app.name)),
+        (None, None) => PathBuf::from(format!("{}.app", app.name)),
     };
-    let out = PathBuf::from(out.unwrap_or_else(|| format!("{}.app", app.name)));
     if out.extension().is_none_or(|e| e != "app") {
         ui::error(&format!("an app bundle's name ends in `.app`: `-o {}.app`", out.display()));
-        return 2;
+        return Err(2);
     }
-    if out.exists() && !out.join("Info.plist").is_file() {
+    // In `dir`, Uni's own cache, what is there is an earlier build's, even one that failed.
+    if dir.is_none() && out.exists() && !out.join("Info.plist").is_file() {
         ui::error(&format!("{} is there and is not an iOS app bundle; it is left as it is", out.display()));
-        return 2;
+        return Err(2);
     }
     opts.app_args = app.args.clone();
     let exe = out.join(&app.name);
     if let Err(e) = std::fs::create_dir_all(&out) {
         ui::error(&format!("cannot write {}: {}", out.display(), e));
-        return 2;
+        return Err(2);
     }
-    if !build_shown(src, &exe, &out, opts) {
-        return 1;
+    // An app in Uni's cache is named without the cache's folder.
+    let shown = if dir.is_some() { PathBuf::from(out.file_name().unwrap_or_default()) } else { out.clone() };
+    if !build_shown(src, &exe, &shown, opts) {
+        return Err(1);
     }
     let plist = out.join("Info.plist");
-    if let Err(e) = std::fs::write(&plist, app::ios_info_plist(&app, true)) {
-        ui::error(&format!("cannot write {}: {}", plist.display(), e));
-        return 1;
+    let write_plist = |id: &str| -> Result<(), String> {
+        let mut with_id = app.clone();
+        with_id.id = id.to_string();
+        std::fs::write(&plist, app::ios_info_plist(&with_id, phone.is_none())).map_err(|e| format!("cannot write {}: {}", plist.display(), e))
+    };
+    if let Err(e) = write_plist(&app.id) {
+        ui::error(&e);
+        return Err(1);
     }
     if !cfg!(target_os = "macos") {
         ui::warning(&format!("{} is not signed: codesign runs only on macOS, and the simulator wants a signature, even an ad-hoc one", out.display()));
-        return 0;
+        return Ok((out, app.clone(), app.id.clone()));
+    }
+    if let Some(udid) = phone {
+        // A profile left by an earlier build would be signed over; it is chosen afresh.
+        let _ = std::fs::remove_file(out.join("embedded.mobileprovision"));
+        let signed = provision::sign_for_device(&app, &out, udid, |teams| ask_team(teams), write_plist).map_err(|e| {
+            ui::error(&e);
+            1
+        })?;
+        if signed.made {
+            ui::done(&format!("Made the provisioning profile {} with Xcode", signed.profile));
+        }
+        if !app.id_given && signed.made {
+            ui::warned(&format!("{} is signed as {}, an id of team {}; give it one with `id` under [app] in uni.toml", app.name, signed.id, signed.team));
+        }
+        shipped(&format!("Signed {} for the phone as {}", shown.display(), signed.identity));
+        return Ok((out, app, signed.id));
     }
     let signing = app::Signing { identity: app::AD_HOC.to_string(), hardened: false, entitlements: None };
     if let Err(e) = app::sign(&signing, &out) {
         ui::error(&e);
-        return 1;
+        return Err(1);
     }
-    shipped(&format!("Signed {} (ad-hoc) for iOS's simulator: xcrun simctl install booted {}", out.display(), out.display()));
-    0
+    if dir.is_none() {
+        shipped(&format!("Signed {} (ad-hoc) for iOS's simulator: xcrun simctl install booted {}", out.display(), out.display()));
+    }
+    let id = app.id.clone();
+    Ok((out, app, id))
+}
+
+/// A person's choice of the team to sign with, asked on the terminal.
+fn ask_team(teams: &[(String, String)]) -> Option<String> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return None;
+    }
+    let p = ui::Paint::of(ui::Stream::Err);
+    eprintln!("{}", p.bold("Which Apple team signs the app?"));
+    for (i, (id, name)) in teams.iter().enumerate() {
+        eprintln!("  {} {}{}", p.bold_cyan(&format!("{})", i + 1)), id, if name.is_empty() { String::new() } else { format!(" {}", p.dim(name)) });
+    }
+    loop {
+        eprint!("{} ", p.dim(&format!("1-{}:", teams.len())));
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        if let Ok(n) = line.trim().parse::<usize>() {
+            if (1..=teams.len()).contains(&n) {
+                let team = teams[n - 1].0.clone();
+                eprintln!("{}", p.dim(&format!("To skip this question, put `team = \"{}\"` under [app.ios] in uni.toml.", team)));
+                return Some(team);
+            }
+        }
+    }
 }
 
 /// `uni build --app --target android`: the program, built as a library for Android's
 /// NativeActivity, in an APK at `out` (by default `NAME.apk`) that `apk::package` makes with
 /// the Android SDK's tools, from the `[app]` and `[app.android]` tables of `uni.toml`.
 fn build_apk(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship: &Ship, opts: &mut BuildOptions) -> i32 {
+    match make_apk(src, project, stem, out, None, ship, opts) {
+        Ok(_) => 0,
+        Err(code) => code,
+    }
+}
+
+/// An APK at `out`, or in `dir` under the app's name; its path and the app, or the status to
+/// exit with when it failed, which has been said.
+fn make_apk(src: &Loaded, project: &Path, stem: &str, out: Option<String>, dir: Option<&Path>, ship: &Ship, opts: &mut BuildOptions) -> Result<(PathBuf, app::App), i32> {
     let refuse = |e: &str| {
         ui::error(e);
-        2
+        Err(2)
     };
     let app = match app::read(project, stem, "android") {
         Ok(app) => app,
@@ -1604,7 +1776,11 @@ fn build_apk(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
     if opts.static_link {
         return refuse("an Android app's program is a library that Android loads, so `--app` does not go with `--static`");
     }
-    let out = PathBuf::from(out.unwrap_or_else(|| format!("{}.apk", app.name)));
+    let out = match (out, dir) {
+        (Some(o), _) => PathBuf::from(o),
+        (None, Some(d)) => d.join(format!("{}.apk", app.name)),
+        (None, None) => PathBuf::from(format!("{}.apk", app.name)),
+    };
     if out.extension().is_none_or(|e| e != "apk") {
         return refuse(&format!("an Android app's name ends in `.apk`: `-o {}.apk`", out.display()));
     }
@@ -1648,7 +1824,8 @@ fn build_apk(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
     assets::set_in_apk(true);
     let work = scratch_dir();
     let library = work.join("libmain.so");
-    let result = if build_shown(src, &library, &out, opts) {
+    let shown = if dir.is_some() { PathBuf::from(out.file_name().unwrap_or_default()) } else { out.clone() };
+    let result = if build_shown(src, &library, &shown, opts) {
         let parts = apk::Parts { app: &app, sdk: &sdk, java: &java, signing: &signing, library: &library, abi, api: target.api, root: project, work: &work.join("apk") };
         apk::package(&parts, &out).map(Some)
     } else {
@@ -1658,13 +1835,13 @@ fn build_apk(src: &Loaded, project: &Path, stem: &str, out: Option<String>, ship
     match result {
         Ok(Some(())) => {
             let size = std::fs::metadata(&out).map(|m| ui::size(m.len())).unwrap_or_default();
-            shipped(&format!("Made {} for Android {} and later on {}, signed {} ({})", out.display(), toolchain::android_version(target.api), abi, signing.describe(), size));
-            0
+            shipped(&format!("Made {} for Android {} and later on {}, signed {} ({})", shown.display(), toolchain::android_version(target.api), abi, signing.describe(), size));
+            Ok((out, app))
         }
-        Ok(None) => 1,
+        Ok(None) => Err(1),
         Err(e) => {
             ui::error(&e);
-            1
+            Err(1)
         }
     }
 }
