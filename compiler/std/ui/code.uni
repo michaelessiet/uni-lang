@@ -2,7 +2,8 @@
 // text, the selections and the history. The element keeps only how far it is scrolled and what
 // an input method is composing; it lays out and draws only the lines in view. Scrolling is by
 // rows: a line is one row, or, when lines wrap, as many as it takes, counted for the whole
-// buffer in `Buffer.wrapped` and counted again only for lines that changed.
+// buffer in `Buffer.wrapped` and counted again only for lines that changed. A line a fold
+// hides takes no rows.
 
 /// The size of an editor's text.
 const EDITOR_SIZE: f64 = 14
@@ -17,7 +18,9 @@ struct EditorState {
 
 /// Where an editor's parts are in the window: its box inside its padding, the gutter's width
 /// at its left, where its text starts before it is scrolled, and how tall a row is; whether
-/// its lines wrap, at what width, and how many rows they take.
+/// its lines wrap, at what width, and how many rows they take; whether rows are counted in
+/// `Buffer.wrapped` (when lines wrap or folds hide some) rather than one a line; whether it
+/// shows markers to fold lines with.
 struct EditorGeometry {
     inner: Rect
     gutter: f64
@@ -27,7 +30,12 @@ struct EditorGeometry {
     wraps: bool
     wrap_width: f64
     rows: i64
+    mapped: bool = false
+    folding: bool = false
 }
+
+/// How wide the column of fold markers at the right of the gutter is.
+const FOLD_MARKS: f64 = 16
 
 fn editor_geometry(mut rt: Runtime, n: Node, b: shared mut editor.Buffer): EditorGeometry {
     const s = n.style
@@ -43,30 +51,49 @@ fn editor_geometry(mut rt: Runtime, n: Node, b: shared mut editor.Buffer): Edito
         }
         gutter = rt.texts.line(digits, EDITOR_SIZE, 400).width + 16
     }
+    if s.folding {
+        gutter += if s.gutter { FOLD_MARKS - 4 } else { FOLD_MARKS + 2 }
+    }
     const lh = rt.texts.line("Ag", EDITOR_SIZE, 400).height
-    var g = EditorGeometry { inner: inner, gutter: gutter, text_x: inner.x + gutter, line_height: lh, lines: lines, wraps: s.wrap, wrap_width: 0, rows: lines }
+    var g = EditorGeometry { inner: inner, gutter: gutter, text_x: inner.x + gutter, line_height: lh, lines: lines, wraps: s.wrap, wrap_width: 0, rows: lines, folding: s.folding }
     if s.wrap {
         // Room for a caret at the end of the widest row.
         g.wrap_width = math.max(1.0, inner.width - gutter - 2)
-        count_rows(mut rt, b, g.wrap_width)
+    }
+    if s.wrap || b.has_folds() {
+        count_rows(mut rt, b, s.wrap, g.wrap_width)
+        g.mapped = true
         g.rows = b.wrapped.first[lines]
     }
     return g
 }
 
-/// Counts the rows of each line of `b` wrapped at `width`, unless they are counted for its
-/// text as it is; lines whose text was counted before are not laid out again.
-fn count_rows(mut rt: Runtime, b: shared mut editor.Buffer, width: f64) {
+/// Counts the rows of each line of `b`, wrapped at `width` when `wraps` and none for a line a
+/// fold hides, unless they are counted for its text and folds as they are; lines whose text
+/// was counted before are not laid out again.
+fn count_rows(mut rt: Runtime, b: shared mut editor.Buffer, wraps: bool, width: f64) {
     const lines = b.text.line_count()
     const same = b.wrapped.width == width && b.wrapped.scale == rt.texts.scale
-    if same && b.wrapped.version == b.version && b.wrapped.first.len == lines + 1 {
+    if same && b.wrapped.version == b.version && b.wrapped.folds == b.fold_version && b.wrapped.first.len == lines + 1 {
         return
     }
+    const hidden = b.hidden()
+    var h = 0
     var first: List<i64> = []
     var known = Map<String, i64>.new()
     var row = 0
     for i in 0..lines {
         first.push(row)
+        while h < hidden.len && hidden[h].1 < i {
+            h += 1
+        }
+        if h < hidden.len && hidden[h].0 <= i {
+            continue
+        }
+        if !wraps {
+            row += 1
+            continue
+        }
         const line = b.text.slice(b.text.line_start(i), b.text.line_end(i))
         var count = 0
         if same {
@@ -82,13 +109,36 @@ fn count_rows(mut rt: Runtime, b: shared mut editor.Buffer, width: f64) {
         row += count
     }
     first.push(row)
-    b.wrapped = editor.Wrapped { width: width, scale: rt.texts.scale, version: b.version, first: first, known: known }
+    b.wrapped = editor.Wrapped { width: width, scale: rt.texts.scale, version: b.version, folds: b.fold_version, first: first, known: known }
+}
+
+/// The last line of the range that folds from each line of `b`, or -1, worked out again only
+/// when its text changed.
+fn fold_ends(b: shared mut editor.Buffer): List<i64> {
+    if b.foldable.version != b.version {
+        var ends: List<i64> = []
+        for i in 0..b.text.line_count() {
+            ends.push(-1)
+        }
+        for (head, last) in b.fold_ranges() {
+            ends[head] = last
+        }
+        b.foldable = editor.Foldable { version: b.version, ends: ends }
+    }
+    return b.foldable.ends.copy()
+}
+
+/// Where the mark that stands for what a fold hides is drawn, after the text of the line it
+/// starts at, laid out in `l` at `x`, `y`.
+fn fold_pill(g: EditorGeometry, l: text.Layout, shown: str, x: f64, y: f64): Rect {
+    const c = l.caret(shown.len, false)
+    return Rect { x: snap(x + c.x + 6), y: y + c.y + 2, width: 22, height: g.line_height - 4 }
 }
 
 /// The first row of line `line`; `line` may be the number of lines, for the rows of all of
 /// them.
 fn row_of(g: EditorGeometry, b: editor.Buffer, line: i64): i64 {
-    if !g.wraps {
+    if !g.mapped {
         return line
     }
     return b.wrapped.first[line]
@@ -96,7 +146,7 @@ fn row_of(g: EditorGeometry, b: editor.Buffer, line: i64): i64 {
 
 /// The line that row `row` is a row of.
 fn line_at_row(g: EditorGeometry, b: editor.Buffer, row: i64): i64 {
-    if !g.wraps {
+    if !g.mapped {
         return row
     }
     var low = 0
@@ -285,7 +335,7 @@ fn editor_key(mut rt: Runtime, n: Node, chord: str): bool {
         if editable {
             b.move_lines(k.key == "up")
         }
-    } else if (k.key == "up" || k.key == "down") && !k.cmd && g.wraps {
+    } else if (k.key == "up" || k.key == "down") && !k.cmd && g.mapped {
         editor_move_rows(mut rt, b, g, if k.key == "up" { -1 } else { 1 }, k.shift)
     } else if k.key == "up" {
         b.move_carets(if k.cmd { Start } else { Up }, k.shift)
@@ -298,7 +348,7 @@ fn editor_key(mut rt: Runtime, n: Node, chord: str): bool {
     } else if k.key == "end" {
         b.move_carets(if command { End } else { LineEnd }, k.shift)
     } else if k.key == "pageup" || k.key == "pagedown" {
-        if g.wraps {
+        if g.mapped {
             editor_move_rows(mut rt, b, g, if k.key == "pageup" { -page } else { page }, k.shift)
         } else {
             b.move_carets(if k.key == "pageup" { Up } else { Down }, k.shift, lines: page)
@@ -337,6 +387,29 @@ fn editor_key(mut rt: Runtime, n: Node, chord: str): bool {
     } else if command && k.key == "/" {
         if editable {
             b.toggle_comment()
+        }
+    } else if command && k.alt && (k.key == "[" || k.key == "]") {
+        if !g.folding {
+            return false
+        }
+        // Cmd-Alt-[ folds the innermost range at each caret, Cmd-Alt-] opens the fold there;
+        // with Shift, all of them.
+        if k.shift && k.key == "[" {
+            b.fold_all()
+        } else if k.shift {
+            b.unfold_all()
+        } else {
+            var lines: List<i64> = []
+            for s in b.selections {
+                lines.push(b.text.line_of(s.head))
+            }
+            for line in lines {
+                if k.key == "[" {
+                    _ = b.fold(line)
+                } else {
+                    _ = b.unfold(line)
+                }
+            }
         }
     } else if command && k.key == "]" {
         if editable {
@@ -463,6 +536,9 @@ fn editor_press(mut rt: Runtime, n: Node, x: f64, y: f64, shift: bool, alt: bool
     var es = editor_state(rt, n)
     es.composing = ""
     rt.editors[n.path.copy()] = es
+    if editor_fold_press(mut rt, n, b, x, y) {
+        return
+    }
     const at = editor_hit(mut rt, n, b, x, y)
     if count >= 3 {
         const line = b.text.line_of(at)
@@ -480,6 +556,40 @@ fn editor_press(mut rt: Runtime, n: Node, x: f64, y: f64, shift: bool, alt: bool
     if count == 1 && !alt {
         rt.dragging = n.path.copy()
     }
+}
+
+/// A press on a fold marker in the gutter folds or opens the range there; one on the mark
+/// after a folded line opens it. Whether it was on one.
+fn editor_fold_press(mut rt: Runtime, n: Node, b: shared mut editor.Buffer, x: f64, y: f64): bool {
+    const g = editor_geometry(mut rt, n, b)
+    if !g.folding {
+        return false
+    }
+    const st = editor_state(rt, n)
+    const row = math.floor((y - g.inner.y + st.scroll_y) / g.line_height) as i64
+    if row < 0 || row >= g.rows {
+        return false
+    }
+    const line = line_at_row(g, b, row)
+    if x >= g.text_x - FOLD_MARKS && x < g.text_x {
+        if fold_ends(b)[line] < 0 {
+            return false
+        }
+        b.toggle_fold(line)
+        return true
+    }
+    if !b.is_folded(line) {
+        return false
+    }
+    const shown = b.text.line(line)
+    const l = editor_line(mut rt, g, shown)
+    const top = g.inner.y + row_of(g, b, line) as f64 * g.line_height - st.scroll_y
+    const pill = fold_pill(g, l, shown, g.text_x - st.scroll_x, top)
+    if x >= pill.x && x < pill.x + pill.width && y >= pill.y && y < pill.y + pill.height {
+        _ = b.unfold(line)
+        return true
+    }
+    return false
 }
 
 fn editor_drag(mut rt: Runtime, n: Node, x: f64, y: f64) {
@@ -575,10 +685,18 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
     // Highlighted, the state each line starts in.
     const language = if n.style.disabled { Language.Plain } else { n.style.language }
     const states = if language == Language.Plain { List<i64>.new() } else { line_states(mut rt, n.path, language, b) }
+    const ends = if g.folding { fold_ends(b) } else { List<i64>.new() }
+    // The markers of ranges that are open show while the pointer is over the editor.
+    const marks = g.folding && rt.hover == n.path
     var i = line_at_row(g, b, first_row)
     while i < g.lines && row_of(g, b, i) < last_row {
         const y = g.inner.y + row_of(g, b, i) as f64 * lh - st.scroll_y
         const rows = row_of(g, b, i + 1) - row_of(g, b, i)
+        // A line a fold hides.
+        if rows == 0 {
+            i += 1
+            continue
+        }
         const start = b.text.line_start(i)
         const end = b.text.line_end(i)
         var shown = b.text.slice(start, end)
@@ -637,9 +755,28 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
         if g.gutter > 0 {
             const number = rt.texts.line("{i + 1}", EDITOR_SIZE, 400)
             const color = if lit && focused { t.foreground } else { t.muted }
-            paint_text(mut rt, plain, number, snap(g.text_x - 12 - number.width), snap(y), Some(g.inner), color, mut scene)
+            const right = if g.folding { g.text_x - FOLD_MARKS - 6 } else { g.text_x - 12 }
+            paint_text(mut rt, plain, number, snap(right - number.width), snap(y), Some(g.inner), color, mut scene)
+        }
+        const folded = g.folding && b.is_folded(i)
+        if g.folding && i < ends.len && ends[i] >= 0 && (folded || marks) {
+            const mark = Rect { x: g.text_x - FOLD_MARKS + 1, y: snap(y + (lh - 12) / 2), width: 12, height: 12 }
+            paint_icon(mut rt, if folded { ChevronRight } else { ChevronDown }, mark, t.muted, 2, mut scene)
         }
         paint_text(mut rt, colored, l, snap(x), snap(y), Some(area), if n.style.disabled { t.muted } else { t.foreground }, mut scene)
+        if folded {
+            // What the fold hides, as a mark after the line.
+            const pill = fold_pill(g, l, shown, x, y)
+            if const c = clip_rect(pill, area) {
+                scene.commands.push(Quad(c, t.hover, t.border, 1, 4))
+            }
+            for k in 0..3 {
+                const dot = Rect { x: pill.x + 5 + k as f64 * 5, y: pill.y + pill.height / 2 - 1, width: 2, height: 2 }
+                if const c = clip_rect(dot, area) {
+                    scene.commands.push(Quad(c, t.muted, None, 0, 1))
+                }
+            }
+        }
         if composed_at >= 0 {
             for sr in l.selection_rects(composed_at, composed_at + st.composing.len) {
                 const row = l.lines[l.line_at(sr.y + sr.height / 2)]
