@@ -190,8 +190,10 @@ and start no other process, so on iOS:
   `os.documents()` are `Library/Caches` and `Documents` in it;
 - `watch` uses FSEvents, which the simulator has (it runs on the Mac's kernel) and a device
   does not: there `watch.open` returns an `Err`;
-- `ui.run` says that the iOS window host is not built yet; with `UNI_UI_HEADLESS`,
-  `UNI_UI_DUMP` or `UNI_UI_RENDER` it paints its first frame headless, as on Linux.
+- `ui.run` runs UIKit's loop and does not return, as an iOS app's end is the system's: the
+  window is the scene's, drawn with Metal as on macOS, and takes touches, the keyboard's text
+  (not yet an input method's composition), the safe area and dark mode (`host.ios.uni`). It needs
+  an app bundle, which `uni build --app` does not make for iOS yet (below).
 
 A simulator build runs on a booted simulator with `simctl` (`xcrun simctl list devices` names
 the ones installed):
@@ -202,8 +204,12 @@ xcrun simctl boot "iPhone 16"
 xcrun simctl spawn booted ./app
 ```
 
-`uni build --app` does not package for iOS yet: an app for a device needs a bundle, a
-provisioning profile and signing, which come with the iOS window host.
+A program that calls `ui.run` runs as an app, not under `simctl spawn`. `uni build --app` does
+not package for iOS yet (a device's app also needs a provisioning profile and signing); until it
+does, a bundle made by hand runs on the simulator: the binary, and an `Info.plist` with
+`CFBundleExecutable`, `CFBundleIdentifier`, `UILaunchScreen` and a scene configuration, signed
+ad hoc (`bench/compare/apple/uni/make_ios_app.sh` makes one), then `xcrun simctl install booted
+List.app` and `xcrun simctl launch booted <bundle id>`.
 
 **What is supported.** The runtime is written for POSIX systems and has code for Linux,
 macOS, iOS and Android, on 64-bit processors. Windows (`x86_64-windows-gnu`, `-msvc`),

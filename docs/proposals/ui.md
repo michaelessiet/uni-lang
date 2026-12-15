@@ -2564,7 +2564,9 @@ the keyboard, lifecycle), WKWebView, `.app` and `.ipa` signing. *Demo*: the gall
 the simulator and a device. *Tests*: the U3 suite on the simulator.
 *Built in part* ([docs/guide/building.md](../guide/building.md), "iOS"): the targets of section 5.9
 and Xcode's clang for them, iOS 16 and later; zlib and SQLite linked from the SDK, `process` and TLS
-an error, and `ui.run` saying the iOS host is not built yet (`host.ios.uni`).
+an error; TLS clients through Network.framework; and the UIKit host (`host.ios.uni`: the scene's
+window drawn with Metal, touches, the keyboard's text, the safe area, dark mode, the pasteboard).
+Not yet: UITextInput's composition, accessibility, packaging (I5).
 
 **U11: toward stable.** API review against what Vitre needed, documentation, `uni doc` pages, the
 section 22 text for SPEC.md, a decision record, and removing `@experimental` from what has settled.
