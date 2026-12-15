@@ -27,12 +27,13 @@ void main() {
     int clip = int(a_params.y);
     float sigma = max(a_params.x, 0.01);
     bool inset = a_params.z > 0.5;
-    gl_Position = quad_vertex(inset ? grow(a_box, 1.0) : grow(a_bounds, 3.0 * sigma + 1.0), clip);
+    vec4 drawn = inset ? grow(a_box, 1.0) : grow(a_bounds, 3.0 * sigma + 1.0);
+    gl_Position = quad_vertex(drawn, clip);
     v_bounds = a_bounds;
     v_radii = a_radii;
     v_color = a_color;
     v_sigma = sigma;
-    v_clip = clip;
+    v_clip = clip_for(drawn, clip);
     v_inset = inset ? 1 : 0;
     v_box = a_box;
     v_box_radii = a_box_radii;

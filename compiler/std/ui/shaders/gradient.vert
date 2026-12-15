@@ -42,11 +42,12 @@ layout(location = 13) flat out vec4 v_color7;
 
 void main() {
     int clip = int(a_params.x);
-    gl_Position = quad_vertex(grow(a_bounds, 1.0), clip);
+    vec4 drawn = grow(a_bounds, 1.0);
+    gl_Position = quad_vertex(drawn, clip);
     v_bounds = a_bounds;
     v_radii = a_radii;
     v_geometry = a_geometry;
-    v_params = ivec4(clip, int(a_params.y), int(a_params.z), 0);
+    v_params = ivec4(clip_for(drawn, clip), int(a_params.y), int(a_params.z), 0);
     v_stops0 = a_stops0;
     v_stops1 = a_stops1;
     v_color0 = a_color0;

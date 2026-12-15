@@ -28,6 +28,13 @@ struct Clips
     Clip clips[1];
 };
 
+struct Clip_1
+{
+    float4 rect;
+    float4 round_rect;
+    float4 radii;
+};
+
 struct gradient_vert_out
 {
     float4 v_bounds [[user(locn0)]];
@@ -72,9 +79,9 @@ float4 grow(thread const float4& r, thread const float& by)
 }
 
 static inline __attribute__((always_inline))
-float4 clipped(thread const float4& r, thread const int& clip, const device Clips& v_91)
+float4 clipped(thread const float4& r, thread const int& clip, const device Clips& v_96)
 {
-    float4 param = v_91.clips[clip].rect;
+    float4 param = v_96.clips[clip].rect;
     float param_1 = 1.0;
     float4 c = grow(param, param_1);
     float2 lo = fast::max(r.xy, c.xy);
@@ -95,28 +102,53 @@ float4 to_ndc(thread const float2& p, constant Push& pc)
 }
 
 static inline __attribute__((always_inline))
-float4 quad_vertex(thread const float4& r, thread const int& clip, constant Push& pc, thread uint& gl_VertexIndex, const device Clips& v_91)
+float4 quad_vertex(thread const float4& r, thread const int& clip, constant Push& pc, thread uint& gl_VertexIndex, const device Clips& v_96)
 {
     float4 param = r;
     int param_1 = clip;
-    float4 c = clipped(param, param_1, v_91);
+    float4 c = clipped(param, param_1, v_96);
     float2 param_2 = c.xy + (unit_corner(gl_VertexIndex) * c.zw);
     return to_ndc(param_2, pc);
 }
 
-vertex gradient_vert_out gradient_vert(gradient_vert_in in [[stage_in]], constant Push& pc [[buffer(0)]], const device Clips& v_91 [[buffer(1)]], uint gl_VertexIndex [[vertex_id]])
+static inline __attribute__((always_inline))
+int clip_for(thread const float4& r, thread const int& clip, const device Clips& v_96)
+{
+    Clip_1 c;
+    c.rect = v_96.clips[clip].rect;
+    c.round_rect = v_96.clips[clip].round_rect;
+    c.radii = v_96.clips[clip].radii;
+    float2 lo = r.xy - c.rect.xy;
+    float2 hi = (c.rect.xy + c.rect.zw) - (r.xy + r.zw);
+    bool _175 = c.round_rect.z <= 0.0;
+    bool _192;
+    if (_175)
+    {
+        _192 = fast::min(fast::min(lo.x, lo.y), fast::min(hi.x, hi.y)) >= 2.0;
+    }
+    else
+    {
+        _192 = _175;
+    }
+    return _192 ? (-1) : clip;
+}
+
+vertex gradient_vert_out gradient_vert(gradient_vert_in in [[stage_in]], constant Push& pc [[buffer(0)]], const device Clips& v_96 [[buffer(1)]], uint gl_VertexIndex [[vertex_id]])
 {
     gradient_vert_out out = {};
     int clip = int(in.a_params.x);
     float4 param = in.a_bounds;
     float param_1 = 1.0;
-    float4 param_2 = grow(param, param_1);
+    float4 drawn = grow(param, param_1);
+    float4 param_2 = drawn;
     int param_3 = clip;
-    out.gl_Position = quad_vertex(param_2, param_3, pc, gl_VertexIndex, v_91);
+    out.gl_Position = quad_vertex(param_2, param_3, pc, gl_VertexIndex, v_96);
     out.v_bounds = in.a_bounds;
     out.v_radii = in.a_radii;
     out.v_geometry = in.a_geometry;
-    out.v_params = int4(clip, int(in.a_params.y), int(in.a_params.z), 0);
+    float4 param_4 = drawn;
+    int param_5 = clip;
+    out.v_params = int4(clip_for(param_4, param_5, v_96), int(in.a_params.y), int(in.a_params.z), 0);
     out.v_stops0 = in.a_stops0;
     out.v_stops1 = in.a_stops1;
     out.v_color0 = in.a_color0;

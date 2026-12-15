@@ -132,60 +132,64 @@ float rect_coverage(thread const float2& p, thread const float4& r)
 }
 
 static inline __attribute__((always_inline))
-float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_180)
+float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_186)
 {
-    Clip c;
-    c.rect = v_180.clips[clip].rect;
-    c.round_rect = v_180.clips[clip].round_rect;
-    c.radii = v_180.clips[clip].radii;
-    float2 param = p;
-    float4 param_1 = c.rect;
-    float cov = rect_coverage(param, param_1);
-    if (c.round_rect.z > 0.0)
+    float cov = 1.0;
+    if (clip >= 0)
     {
-        float2 param_2 = p;
-        float4 param_3 = c.round_rect;
-        float4 param_4 = c.radii;
-        float param_5 = sd_rounded(param_2, param_3, param_4);
-        cov *= coverage(param_5);
+        Clip c;
+        c.rect = v_186.clips[clip].rect;
+        c.round_rect = v_186.clips[clip].round_rect;
+        c.radii = v_186.clips[clip].radii;
+        float2 param = p;
+        float4 param_1 = c.rect;
+        cov = rect_coverage(param, param_1);
+        if (c.round_rect.z > 0.0)
+        {
+            float2 param_2 = p;
+            float4 param_3 = c.round_rect;
+            float4 param_4 = c.radii;
+            float param_5 = sd_rounded(param_2, param_3, param_4);
+            cov *= coverage(param_5);
+        }
     }
     return cov;
 }
 
-fragment shadow_frag_out shadow_frag(shadow_frag_in in [[stage_in]], const device Clips& v_180 [[buffer(0)]], float4 gl_FragCoord [[position]])
+fragment shadow_frag_out shadow_frag(shadow_frag_in in [[stage_in]], const device Clips& v_186 [[buffer(0)]], float4 gl_FragCoord [[position]])
 {
     shadow_frag_out out = {};
     float2 p = gl_FragCoord.xy;
     float2 half_size = in.v_bounds.zw * 0.5;
     float2 point = p - (in.v_bounds.xy + half_size);
-    float _344;
+    float _348;
     if (point.x > 0.0)
     {
-        float _350;
+        float _354;
         if (point.y > 0.0)
         {
-            _350 = in.v_radii.z;
+            _354 = in.v_radii.z;
         }
         else
         {
-            _350 = in.v_radii.y;
+            _354 = in.v_radii.y;
         }
-        _344 = _350;
+        _348 = _354;
     }
     else
     {
-        float _365;
+        float _369;
         if (point.y > 0.0)
         {
-            _365 = in.v_radii.w;
+            _369 = in.v_radii.w;
         }
         else
         {
-            _365 = in.v_radii.x;
+            _369 = in.v_radii.x;
         }
-        _344 = _365;
+        _348 = _369;
     }
-    float corner = _344;
+    float corner = _348;
     corner = fast::min(corner, fast::min(half_size.x, half_size.y));
     float low = point.y - half_size.y;
     float high = point.y + half_size.y;
@@ -216,7 +220,7 @@ fragment shadow_frag_out shadow_frag(shadow_frag_in in [[stage_in]], const devic
     }
     int param_11 = in.v_clip;
     float2 param_12 = p;
-    out.out_color = (in.v_color * alpha) * clip_coverage(param_11, param_12, v_180);
+    out.out_color = (in.v_color * alpha) * clip_coverage(param_11, param_12, v_186);
     return out;
 }
 

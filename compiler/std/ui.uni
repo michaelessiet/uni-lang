@@ -5487,6 +5487,29 @@ struct Runtime {
     /// The window as it is now, drawn with the GPU: its scene drawn into a target of its size
     /// in device pixels, with the glyphs its atlases gained sent first.
     fn render(mut self): Result<gpu.Image> {
+        self.draw_frame()?
+        if const r = self.renderer {
+            const since = if self.trace { clock_us() } else { 0 }
+            const image = r.device.read(r.target)?
+            if self.trace {
+                _ = trace_step("gpu_read", since, " bytes={image.width * image.height * 4}")
+            }
+            return image
+        }
+        return error("the window has no GPU to draw with")
+    }
+
+    /// `render`, the pixels written into memory the caller has (`gpu.Device.read_into`).
+    unsafe fn render_into(mut self, pixels: *u8, row_bytes: i64, bgra: bool): Result<void> {
+        self.draw_frame()?
+        if const r = self.renderer {
+            return r.device.read_into(r.target, pixels, row_bytes, bgra: bgra)
+        }
+        return error("the window has no GPU to draw with")
+    }
+
+    /// Draws the window as it is now into the renderer's target.
+    fn draw_frame(mut self): Result<void> {
         var since = if self.trace { clock_us() } else { 0 }
         const opening = self.renderer == None
         self.open_renderer()?
@@ -5521,14 +5544,10 @@ struct Runtime {
         self.rendered = r.device.render(mut frame, r.target)?
         if self.trace {
             const st = self.rendered
-            since = trace_step("gpu_render", since, " draws={st.draws} primitives={st.primitives} culled={st.culled} passes={st.passes}")
-        }
-        const image = r.device.read(r.target)?
-        if self.trace {
-            _ = trace_step("gpu_read", since, " bytes={w * h * 4}")
+            _ = trace_step("gpu_render", since, " draws={st.draws} primitives={st.primitives} culled={st.culled} passes={st.passes}")
         }
         self.renderer = r
-        return image
+        return
     }
 }
 
@@ -7903,6 +7922,15 @@ pub struct Tester<C> {
     /// where there is no Vulkan.
     pub fn render(mut self): Result<gpu.Image> {
         return self.rt.render()
+    }
+
+    /// The window drawn as `render` draws it, its pixels written into memory the caller has:
+    /// rows `row_bytes` apart, blue, green, red and alpha when `bgra` (as an X11 or Windows image
+    /// of 32 bits a pixel), red first otherwise. A program that shows the frames in a window
+    /// of its own copies each one once this way, into the image it shows. `pixels` must hold
+    /// `row_bytes` times the window's height in device pixels.
+    pub unsafe fn render_into(mut self, pixels: *u8, row_bytes: i64, bgra: bool = false): Result<void> {
+        return self.rt.render_into(pixels, row_bytes, bgra)
     }
 
     /// What the last `render` (or `expect_png`) drew: draw calls, primitives, passes, blurs

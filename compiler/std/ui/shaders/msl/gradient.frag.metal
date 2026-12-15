@@ -151,27 +151,31 @@ float rect_coverage(thread const float2& p, thread const float4& r)
 }
 
 static inline __attribute__((always_inline))
-float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_163)
+float clip_coverage(thread const int& clip, thread const float2& p, const device Clips& v_169)
 {
-    Clip c;
-    c.rect = v_163.clips[clip].rect;
-    c.round_rect = v_163.clips[clip].round_rect;
-    c.radii = v_163.clips[clip].radii;
-    float2 param = p;
-    float4 param_1 = c.rect;
-    float cov = rect_coverage(param, param_1);
-    if (c.round_rect.z > 0.0)
+    float cov = 1.0;
+    if (clip >= 0)
     {
-        float2 param_2 = p;
-        float4 param_3 = c.round_rect;
-        float4 param_4 = c.radii;
-        float param_5 = sd_rounded(param_2, param_3, param_4);
-        cov *= coverage(param_5);
+        Clip c;
+        c.rect = v_169.clips[clip].rect;
+        c.round_rect = v_169.clips[clip].round_rect;
+        c.radii = v_169.clips[clip].radii;
+        float2 param = p;
+        float4 param_1 = c.rect;
+        cov = rect_coverage(param, param_1);
+        if (c.round_rect.z > 0.0)
+        {
+            float2 param_2 = p;
+            float4 param_3 = c.round_rect;
+            float4 param_4 = c.radii;
+            float param_5 = sd_rounded(param_2, param_3, param_4);
+            cov *= coverage(param_5);
+        }
     }
     return cov;
 }
 
-fragment gradient_frag_out gradient_frag(gradient_frag_in in [[stage_in]], const device Clips& v_163 [[buffer(0)]], float4 gl_FragCoord [[position]])
+fragment gradient_frag_out gradient_frag(gradient_frag_in in [[stage_in]], const device Clips& v_169 [[buffer(0)]], float4 gl_FragCoord [[position]])
 {
     gradient_frag_out out = {};
     float2 p = gl_FragCoord.xy;
@@ -181,7 +185,7 @@ fragment gradient_frag_out gradient_frag(gradient_frag_in in [[stage_in]], const
     float param_3 = sd_rounded(param, param_1, param_2);
     int param_4 = in.v_params.x;
     float2 param_5 = p;
-    float shape = coverage(param_3) * clip_coverage(param_4, param_5, v_163);
+    float shape = coverage(param_3) * clip_coverage(param_4, param_5, v_169);
     float t;
     if (in.v_params.y == 0)
     {
@@ -193,14 +197,14 @@ fragment gradient_frag_out gradient_frag(gradient_frag_in in [[stage_in]], const
         t = length((p - in.v_geometry.xy) / fast::max(in.v_geometry.zw, float2(9.9999999747524270787835121154785e-07)));
     }
     t = fast::clamp(t, 0.0, 1.0);
-    spvUnsafeArray<float, 8> _294 = spvUnsafeArray<float, 8>({ in.v_stops0.x, in.v_stops0.y, in.v_stops0.z, in.v_stops0.w, in.v_stops1.x, in.v_stops1.y, in.v_stops1.z, in.v_stops1.w });
+    spvUnsafeArray<float, 8> _298 = spvUnsafeArray<float, 8>({ in.v_stops0.x, in.v_stops0.y, in.v_stops0.z, in.v_stops0.w, in.v_stops1.x, in.v_stops1.y, in.v_stops1.z, in.v_stops1.w });
     spvUnsafeArray<float, 8> stops;
-    stops = _294;
-    spvUnsafeArray<float4, 8> _314 = spvUnsafeArray<float4, 8>({ in.v_color0, in.v_color1, in.v_color2, in.v_color3, in.v_color4, in.v_color5, in.v_color6, in.v_color7 });
+    stops = _298;
+    spvUnsafeArray<float4, 8> _318 = spvUnsafeArray<float4, 8>({ in.v_color0, in.v_color1, in.v_color2, in.v_color3, in.v_color4, in.v_color5, in.v_color6, in.v_color7 });
     spvUnsafeArray<float4, 8> colors;
-    colors = _314;
+    colors = _318;
     float4 color = colors[0];
-    float4 _351;
+    float4 _355;
     for (int i = 1; i < 8; i++)
     {
         if (i >= in.v_params.z)
@@ -213,13 +217,13 @@ fragment gradient_frag_out gradient_frag(gradient_frag_in in [[stage_in]], const
         {
             if (b > a)
             {
-                _351 = mix(colors[i - 1], colors[i], float4(fast::clamp((t - a) / (b - a), 0.0, 1.0)));
+                _355 = mix(colors[i - 1], colors[i], float4(fast::clamp((t - a) / (b - a), 0.0, 1.0)));
             }
             else
             {
-                _351 = colors[i];
+                _355 = colors[i];
             }
-            color = _351;
+            color = _355;
         }
     }
     float _noise = fract(52.98291778564453125 * fract(dot(p, float2(0.067110560834407806396484375, 0.005837149918079376220703125)))) - 0.5;
