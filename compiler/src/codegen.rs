@@ -7158,8 +7158,11 @@ impl<'a> Gen<'a> {
                 } else {
                     let va = self.expr(a);
                     let (has, val) = self.opt_parts(&a.ty, &c);
+                    // The error is ours to drop only when `a` made the result: a result read
+                    // from a place (`r ?? 0`, with `r` a binding) is still its owner's, which
+                    // drops it, error and all.
                     let drop_err = match &a.ty {
-                        Ty::Result(_, err) => self.drop_stmt(&err.clone(), &format!("&{}.err", c)),
+                        Ty::Result(_, err) if self.fresh(a) => self.drop_stmt(&err.clone(), &format!("&{}.err", c)),
                         _ => String::new(),
                     };
                     let vb = self.expr(b);
