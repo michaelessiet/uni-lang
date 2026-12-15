@@ -1999,6 +1999,7 @@ closed pipe is an error that the write returns. <!--§13/os-io-->
 | `os.args(): [str]` | Command-line arguments |
 | `os.env(name): String?` | An environment variable |
 | `os.cwd(): Result<String>` | The current directory |
+| `os.home()`, `os.caches()`, `os.documents()` | `Result<String>`: the home folder (`HOME`; an iOS app's container), the caches folder (`Library/Caches` on macOS and iOS, `XDG_CACHE_HOME` or `~/.cache` elsewhere) and the documents folder (`Documents`, or `XDG_DOCUMENTS_DIR`) |
 | `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
 | `os.TARGET: str` | The system the program is built for, as `@target` names it: `windows`, `linux`, `macos`, `ios` or `android` (section 12.2) |
 | `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |

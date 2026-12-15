@@ -370,6 +370,32 @@ fn ios_programs() {
             assert_eq!(text(&ran.stdout), *want, "{} on the simulator: {}", name, text(&ran.stderr));
         }
     }
+    // A TLS client on the simulator, against a server on this Mac (which has OpenSSL for it).
+    if let Some(device) = &device {
+        std::fs::write(dir.join("tls_client.uni"), IOS_TLS_CLIENT).unwrap();
+        std::fs::write(dir.join("tls_server.uni"), TLS_SERVER).unwrap();
+        for f in ["cert.pem", "key.pem"] {
+            std::fs::copy(root().join("compiler/tests/tls").join(f), dir.join(f)).unwrap();
+        }
+        let out = uni_in(&dir, &["build", "--target", triple, "tls_client.uni", "-o", "tls_client"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let out = uni_in(&dir, &["build", "tls_server.uni", "-o", "tls_server"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let mut server = Command::new(dir.join("tls_server")).current_dir(&dir).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        // Its port, on standard error, which is not held back as a pipe for standard output is.
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(server.stderr.as_mut().unwrap()), &mut line).unwrap();
+        let ran = Command::new("xcrun")
+            .args(["simctl", "spawn", device])
+            .arg(dir.join("tls_client"))
+            .env("SIMCTL_CHILD_PORT", line.trim())
+            .env("SIMCTL_CHILD_CA", dir.join("cert.pem"))
+            .output()
+            .unwrap();
+        let _ = server.kill();
+        let _ = server.wait();
+        assert_eq!(text(&ran.stdout), "hello over TLS\ncannot start TLS with elsewhere.test: hostname mismatch\n", "the TLS client on the simulator: {}", text(&ran.stderr));
+    }
     // A device's build: for iOS itself, from the same SDK's clang.
     let out = uni_in(&dir, &["build", "--target", "aarch64-apple-ios", "fib.uni", "-o", "fib-device"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -405,7 +431,43 @@ const IOS_LIMITS_OUT: &str = "ios
 Err(Error { message: \"cannot run \\\"sh\\\": iOS does not let programs start processes\" })
 squeezed
 3
-TLS is not available on iOS yet: Uni's TLS uses OpenSSL, which iOS does not have and does not let a program load
+a TLS server is not available on iOS yet: it needs OpenSSL, which iOS does not have and does not let a program load (TLS clients use Network.framework)
+";
+
+/// A TLS client on iOS, through Network.framework: it connects to a server on this Mac (the
+/// simulator shares its network) and checks the server's certificate against the file of
+/// trusted certificates it is given, and refuses one for another name.
+const IOS_TLS_CLIENT: &str = "import net
+import os
+
+async fn main(): Result<void> {
+    const port = i64.parse(os.env(\"PORT\") ?? \"0\")?
+    const ca = os.env(\"CA\") ?? \"\"
+    const plain = (await net.connect(\"127.0.0.1\", port, 5000)?).with_timeout(5000)
+    const conn = await net.start_tls(plain, \"localhost\", true, false, ca)?
+    print(await conn.read_text()?)
+    const other = (await net.connect(\"127.0.0.1\", port, 5000)?).with_timeout(5000)
+    match await net.start_tls(other, \"elsewhere.test\", true, false, ca) {
+        Ok(_) => print(\"elsewhere.test: accepted\"),
+        Err(e) => print(e.message),
+    }
+}
+";
+
+/// The server the simulator's client reaches: twice, it shakes hands, says hello and closes.
+const TLS_SERVER: &str = "import net
+
+@blocking
+fn main(): Result<void> {
+    const l = net.listen_tls(\"127.0.0.1\", 0, \"cert.pem\", \"key.pem\")?
+    eprint(l.port)
+    for _ in 0..2 {
+        if const c = l.accept_blocking(20000).ok() {
+            _ = c.write_blocking(\"hello over TLS\")
+            c.close()
+        }
+    }
+}
 ";
 
 /// `import c` in a build for another machine reads that machine's headers, with the build's

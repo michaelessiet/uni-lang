@@ -183,9 +183,13 @@ and start no other process, so on iOS:
 - zlib (`compress`, `http`'s gzip) and SQLite (`sqlite`) are the SDK's, linked into every
   program (`-lz -lsqlite3`) rather than loaded when first used, and work as on macOS;
 - `process` returns an `Err`: `cannot run "sh": iOS does not let programs start processes`;
-- TLS (`net`'s TLS, `http` over https) returns an `Err` too, for now: `TLS is not available
-  on iOS yet`, since it uses OpenSSL, which iOS does not have. Whether iOS gets a bundled
-  OpenSSL or Apple's own TLS (Network.framework) is still to be decided;
+- a TLS client (`net`'s TLS, `http` over https, the database clients) uses Network.framework,
+  as on macOS ([net](../std/net.md#tls)); a TLS server (`net.listen_tls`) returns an `Err`, since
+  it needs OpenSSL, which iOS does not have;
+- the program's files are in its container: `os.home()` is it, and `os.caches()` and
+  `os.documents()` are `Library/Caches` and `Documents` in it;
+- `watch` uses FSEvents, which the simulator has (it runs on the Mac's kernel) and a device
+  does not: there `watch.open` returns an `Err`;
 - `ui.run` says that the iOS window host is not built yet; with `UNI_UI_HEADLESS`,
   `UNI_UI_DUMP` or `UNI_UI_RENDER` it paints its first frame headless, as on Linux.
 
