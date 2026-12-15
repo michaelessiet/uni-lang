@@ -1,0 +1,57 @@
+badge: ""
+New Message
+Sync (checked)
+---
+Mailboxes
+  Inbox
+  Archive (disabled)
+
+chose New Message: true
+chose a disabled one: false
+chose in a submenu: true
+chose what is not there: false
+badge: "1"
+New Message
+Sync
+---
+Mailboxes
+  Inbox
+  Archive (disabled)
+
+ok      the Dock's badge and menu
+"2 new", icon message-square
+  Mark All Read
+  ---
+  Pause Syncing
+icon refresh-cw, label "Sync now"
+
+chose Mark All Read: true, unread 0
+clicked by its label: true, clicks 1
+clicked one with a menu: false
+chose a disabled item: false
+chose in one that is not there: false
+"0 new", icon message-square
+  Mark All Read (disabled)
+  ---
+  Pause Syncing (checked)
+icon refresh-cw, label "Sync now"
+
+ok      status items, their menus and their clicks
+before: []
+"build-1": title "Build finished", subtitle "build-1", body "10 tests passed"
+"build-2": title "Build finished", subtitle "build-2", body "11 tests passed"
+after a build: 2
+"build-1": title "Build finished", body "10 tests passed", silent
+effects waiting: []
+ok      notifications are posted once, as they appear
+clicked: true
+clicked one never posted: false
+plain posted: ["\"1\": title \"Hello\""]
+clicked without a handler: false
+plain has no badge: "", no Dock menu: "", no status items: ""
+ok      clicking a notification
+opened: true
+the program has: ["/Users/me/Notes.md", "mail://message/42"]
+opened without a handler: false
+ok      files and URLs the system opens
+5 passed, 0 failed
