@@ -5,6 +5,8 @@
 
 /// Whether `ui.run` opens a window on this system.
 const HAS_WINDOW = false
+/// Whether the window builds the first frame itself, rather than `ui.run` before it opens.
+const WINDOW_BUILDS_FIRST = false
 
 /// Runs a window until it is closed; here there is none to run.
 fn run_window(own rt: Runtime): Result<void> {

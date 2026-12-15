@@ -5,6 +5,9 @@
 
 /// Whether `ui.run` opens a window on this system.
 const HAS_WINDOW = true
+/// Whether the window builds the first frame itself; on macOS `ui.run` builds it before the
+/// window opens, which takes its size from the `Window` (`Runtime.layout`).
+const WINDOW_BUILDS_FIRST = false
 
 /// What the window's view and delegate share with the loop: the runtime, the device that
 /// draws it, and the text an input method is composing.

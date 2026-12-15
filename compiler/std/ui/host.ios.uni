@@ -15,6 +15,10 @@
 
 /// Whether `ui.run` opens a window on this system.
 const HAS_WINDOW = true
+/// Whether the window builds the first frame itself, once it knows its size, safe area and
+/// traits, rather than `ui.run` before it opens: UIKit makes the window when it connects the
+/// scene, as big as the screen.
+const WINDOW_BUILDS_FIRST = true
 
 struct Host {
     rt: Runtime
@@ -38,6 +42,9 @@ struct Host {
     drawn: i64 = 0
     /// The keyboard is up for a text field.
     typing: bool = false
+    /// The window is open and its first frame built: until then what the view reports is
+    /// only read, not built.
+    opened: bool = false
 }
 
 /// Now, in milliseconds of `apple.media_time`, the display link's clock.
@@ -71,8 +78,12 @@ fn run_link(h: shared mut Host, on: bool) {
     }
 }
 
-/// Builds what changed and lays it out again, and asks for a frame.
+/// Builds what changed and lays it out again, and asks for a frame; nothing before the window
+/// is open, which builds its first frame once (`open_window`).
 fn rebuild(h: shared mut Host) {
+    if !h.opened {
+        return
+    }
     h.rt.rebuild()
     want_frame(h)
 }
@@ -283,6 +294,7 @@ fn open_window(h: shared mut Host, scene: *void) {
         } else {
             eprint("ui: cannot draw with Metal in the window")
         }
+        // What the first frame is built for, read before it is built.
         _ = read_system(h)
         sync_size(h)
         sync_safe_area(h)
@@ -296,8 +308,13 @@ fn open_window(h: shared mut Host, scene: *void) {
             link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_RUN_LOOP_COMMON_MODES))
             h.link = link
         }
+        // The first frame: built once and presented at once, the only frame drawn outside the
+        // display link, so that the app's first sight of it is its content.
         h.rt.sized = true
-        rebuild(h)
+        h.opened = true
+        h.rt.rebuild()
+        h.clock = media_ms()
+        draw_window(h)
         turn(h, media_ms(), false)
     }
 }
@@ -348,13 +365,20 @@ fn sync_size(h: shared mut Host) {
     rebuild(h)
 }
 
-/// The safe area (the notch or Dynamic Island, the home indicator) as the layout's input.
+/// The safe area (the notch or Dynamic Island, the home indicator) as the layout's input, when
+/// it changed.
 fn sync_safe_area(h: shared mut Host) {
     const v = h.view ?? return
+    var insets = h.rt.safe_area
     unsafe {
         const s = v.safeAreaInsets()
-        set_safe_area(mut h.rt, Insets { top: s.top, left: s.left, bottom: s.bottom, right: s.right })
+        insets = Insets { top: s.top, left: s.left, bottom: s.bottom, right: s.right }
     }
+    const was = h.rt.safe_area
+    if insets.top == was.top && insets.left == was.left && insets.bottom == was.bottom && insets.right == was.right {
+        return
+    }
+    set_safe_area(mut h.rt, insets)
     rebuild(h)
 }
 
@@ -413,14 +437,22 @@ fn draw_window(h: shared mut Host) {
     }
     const scene = h.rt.paint()
     const device = h.device
+    var since = if h.rt.trace { clock_us() } else { 0 }
     if const e = device.upload(mut h.rt.glyphs.alpha).err() {
         eprint("ui: {e.message}")
     }
     if const e = device.upload(mut h.rt.glyphs.color).err() {
         eprint("ui: {e.message}")
     }
+    if h.rt.trace {
+        since = trace_step("upload", since)
+    }
     var frame = gpu.Frame.new(w, ht)
     draw(scene, mut frame, scale: scale)
+    if h.rt.trace {
+        frame.finish()
+        _ = trace_step("draw", since, " size={w}x{ht}")
+    }
     if const s = h.surface {
         match device.present(mut frame, s) {
             Ok(stats) => h.rt.rendered = stats,
@@ -432,6 +464,9 @@ fn draw_window(h: shared mut Host) {
     if h.drawn == 1 && (os.env("UNI_UI_FIRST_FRAME") ?? "") == "1" {
         print("FIRST_FRAME")
         io.flush()
+    }
+    if h.rt.trace && h.drawn == 1 {
+        _ = trace_step("first_frame", clock_us())
     }
 }
 

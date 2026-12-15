@@ -557,7 +557,9 @@ new traits build what changed at once, so that the next touch meets it, and ask 
 which the display link draws, moved on to the time the frame will be shown
 (`targetTimestamp`). The link asks for 80 to 120 frames a second, 120 preferred, which a
 ProMotion screen gives (an iPhone's only with `CADisableMinimumFrameDurationOnPhone` in the
-app's `Info.plist`, which `uni build --app` sets), and is paused at rest. Closing the window
+app's `Info.plist`, which `uni build --app` sets), and is paused at rest. The first frame is
+the exception: when UIKit connects the scene, the window reads its size, scale, safe area and
+traits, then builds the app once and presents it at once (`ui.run` builds nothing before). Closing the window
 ends `ui.run`, and so does quitting the application (Cmd-Q, Quit in the Dock's menu, logging
 out), which AppKit would otherwise do by ending the process: `ui.run` returns, and what the
 program does after it (saving, closing a database, its `defer`s) runs. When the system asked

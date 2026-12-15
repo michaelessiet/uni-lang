@@ -5513,7 +5513,10 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     }
     const m = app.ui_instance()
     rt.instances["root"] = m.inst
-    rt.rebuild()
+    // On iOS the window builds the first frame once it knows its size, safe area and traits.
+    if !(windowed && WINDOW_BUILDS_FIRST) {
+        rt.rebuild()
+    }
     if windowed {
         if const e = run_window(rt).err() {
             eprint("ui: {e.message}")
