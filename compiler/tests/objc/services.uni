@@ -1,0 +1,158 @@
+// The system's services on macOS (docs/std/ui.md, "The system's services"): the badge on the
+// Dock's icon, the program's items in its Dock menu, status items in the menu bar with their
+// menus and clicks, files and URLs the system opens with the program, and a notification
+// posted by a program that is not an application, which says why it is not shown and goes on.
+// The program sends the application's delegate what the Dock and the system send it, and
+// clicks the status items' buttons.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Services implements ui.Component {
+    unread: i64 = 3
+    clicks: i64 = 0
+    opened: List<String> = []
+    step: i64 = 0
+
+    fn view(self): ui.View<Services> {
+        const badge = if self.unread > 0 { "{self.unread}" } else { "" }
+        return Window("Services", width: 320, height: 200, dock_badge: badge, dock_menu: [
+            MenuItem("New Message", on_click: (mut me) => me.unread += 1),
+        ], status_items: [
+            StatusItem("{self.unread} new", icon: MessageSquare) {
+                MenuItem("Mark All Read", on_click: (mut me) => me.unread = 0)
+            },
+            StatusItem(icon: RefreshCw, label: "Sync now", on_click: (mut me) => me.clicks += 1),
+        ], on_open_urls: (mut me, urls: List<String>) => {
+            for u in urls {
+                me.opened.push(u.copy())
+            }
+        }) {
+            Column(padding: 16) {
+                Text("Unread: {self.unread}")
+                if self.step >= 5 {
+                    Notification(key: "hello", title: "Hello")
+                }
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, _: bool) => me.next())
+            }
+        }
+    }
+
+    fn next(mut self) {
+        match self.step {
+            0 => print("badge: {badge()}; status items: {status_titles()}"),
+            1 => print("from the Dock's menu: unread {self.unread}, badge {badge()}"),
+            2 => print("clicked: {self.clicks}"),
+            3 => print("from the status item's menu: unread {self.unread}, badge {badge()}; status items: {status_titles()}"),
+            4 => print("opened: {self.opened}"),
+            5 => print("posted, and went on"),
+            _ => {},
+        }
+        self.step += 1
+    }
+}
+
+/// The program's window, found by its title: the status items have windows of their own.
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = apple.NSArray.from_raw(__objc<*void>(c"send:windows", app.raw()))
+        var i: u64 = 0
+        while i < ws.count() {
+            const w = ws.objectAtIndex(i)
+            if apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", w.raw()))) == "Services" {
+                return w.raw()
+            }
+            i += 1
+        }
+        panic("no window")
+    }
+}
+
+fn badge(): String {
+    unsafe {
+        const tile = __objc<*void>(c"send:dockTile", apple.NSApplication.sharedApplication().raw())
+        const label = __objc<*void>(c"send:badgeLabel", tile)
+        if label == null {
+            return "none"
+        }
+        return apple.text(apple.NSString.from_raw(label))
+    }
+}
+
+fn status_items(): apple.NSArray {
+    unsafe {
+        return apple.NSArray.from_raw(__objc<*void>(c"send:_uniStatusItems", __objc<*void>(c"send:delegate", window())))
+    }
+}
+
+/// Each status item's title, and the titles of its menu's items.
+fn status_titles(): String {
+    unsafe {
+        const items = status_items()
+        var out: List<String> = []
+        var i: u64 = 0
+        while i < items.count() {
+            const item = items.objectAtIndex(i).raw()
+            const button = __objc<*void>(c"send:button", item)
+            var line = "\"{apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", button)))}\""
+            if __objc<*void>(c"send:image", button) != null {
+                line = "{line} with an image"
+            }
+            const menu = __objc<*void>(c"send:menu", item)
+            if menu != null {
+                const n = __objc<i64>(c"send:numberOfItems", menu)
+                for k in 0..n {
+                    const it = __objc<*void>(c"send:itemAtIndex:", menu, k)
+                    line = "{line}, item \"{apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", it)))}\""
+                }
+            }
+            out.push(line)
+            i += 1
+        }
+        return out.join("; ")
+    }
+}
+
+async fn drive(step: i64): bool {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const delegate = __objc<*void>(c"send:delegate", app.raw())
+        match step {
+            0 => {},
+            // What the Dock asks for its menu, and an item chosen there.
+            1 => {
+                const menu = __objc<*void>(c"send:applicationDockMenu:", delegate, app.raw())
+                __objc<void>(c"send:performActionForItemAtIndex:", menu, 0 as i64)
+            },
+            // A status item without a menu runs its `on_click`.
+            2 => {
+                const button = __objc<*void>(c"send:button", status_items().objectAtIndex(1).raw())
+                __objc<void>(c"send:performClick:", button, null)
+            },
+            3 => {
+                const menu = __objc<*void>(c"send:menu", status_items().objectAtIndex(0).raw())
+                __objc<void>(c"send:performActionForItemAtIndex:", menu, 0 as i64)
+            },
+            // A file opened in the Finder, and a link of the program's URL scheme.
+            4 => {
+                const urls = apple.NSMutableArray.arrayWithCapacity(2)
+                urls.addObject(apple.NSURL.fileURLWithPath(apple.ns_string("/tmp/a note.md")).as_NSObject())
+                urls.addObject((apple.NSURL.URLWithString(apple.ns_string("uni-services://open/42")) ?? panic("no URL")).as_NSObject())
+                __objc<void>(c"send:application:openURLs:", delegate, app.raw(), urls.raw())
+            },
+            5 => {},
+            _ => {
+                __objc<void>(c"send:performClose:", window(), null)
+                return true
+            },
+        }
+    }
+    await time.sleep(400)
+    return true
+}
+
+fn main() {
+    ui.run(Services {})
+    print("closed")
+}

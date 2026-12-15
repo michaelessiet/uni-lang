@@ -79,6 +79,27 @@ struct Host {
     sheet_key: String = ""
     sheet_closing: bool = false
     answer: *SheetBlock = null
+    /// The system's services (services.uni): the Dock's badge as AppKit was last told it; what
+    /// the items of the Dock's menu and of the status items run, by their tags, and the targets
+    /// they send to; the status items shown, and their text as `describe_status` gave it.
+    badge_shown: String = ""
+    dock_actions: List<String> = []
+    dock_target: apple.NSObject? = None
+    status_bar: List<apple.NSStatusItem> = []
+    status_shown: String = ""
+    status_actions: List<String> = []
+    status_target: apple.NSObject? = None
+    /// Notifications: the notification centre and its delegate, once opened; whether the user
+    /// lets the program post them (`NOTICES_*`), and the block told the answer; how many of the
+    /// runtime's were handed on; the keys of those the user clicked, which the loop gives the
+    /// window; whether the program was told why its notifications are not shown.
+    notice_center: apple.UNUserNotificationCenter? = None
+    notice_delegate: apple.NSObject? = None
+    notices_allowed: i64 = NOTICES_UNASKED
+    notice_answer: *AnswerBlock = null
+    notices_sent: i64 = 0
+    notices_clicked: List<String> = []
+    notices_warned: bool = false
     /// The platform's views of the native elements, by their ids (`place_natives`), and
     /// whether WebKit and AVFoundation were loaded, which they are when first needed.
     natives: Map<String, HostNative> = Map<String, HostNative>.new()
@@ -555,6 +576,323 @@ fn file_panel(d: FileDialog): apple.NSSavePanel {
             panel.setNameFieldStringValue(apple.ns_string(d.name))
         }
         return panel
+    }
+}
+
+// ---- The system's services (services.uni): the Dock's badge and menu, status items in the
+// menu bar, notifications, and what the system opens with the program.
+
+/// Which items a `UniMenuTarget` runs: the menu bar's, the Dock menu's, the status items'.
+const MENUS_BAR = 0
+const MENUS_DOCK = 1
+const MENUS_STATUS = 2
+
+/// The item of the menus `menus` names at `path`, enabled.
+fn menu_item_at(rt: Runtime, menus: i64, path: str): Node? {
+    if menus == MENUS_DOCK {
+        return bar_item_at(rt.dock_menu, path)
+    }
+    if menus == MENUS_STATUS {
+        return bar_item_at(rt.status_items, path)
+    }
+    return bar_item_at(rt.menu_bar, path)
+}
+
+/// The badge on the program's icon in the Dock, set when the view changed it.
+fn sync_badge(h: shared mut Host) {
+    if h.rt.dock_badge == h.badge_shown {
+        return
+    }
+    h.badge_shown = h.rt.dock_badge.copy()
+    unsafe {
+        const tile = apple.NSApplication.sharedApplication().dockTile()
+        if h.badge_shown.len == 0 {
+            tile.setBadgeLabel(None)
+        } else {
+            tile.setBadgeLabel(apple.ns_string(h.badge_shown))
+        }
+    }
+}
+
+/// The program's items of its menu in the Dock, under the system's, made each time the Dock
+/// asks for them (`applicationDockMenu:`); none when the view gives none.
+fn dock_menu(h: shared mut Host): apple.NSMenu? {
+    if h.rt.dock_menu.len == 0 {
+        return None
+    }
+    const target = h.dock_target ?? return None
+    unsafe {
+        const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
+        var actions: List<String> = []
+        add_program_items(menu, h.rt.dock_menu, target, mut actions)
+        h.dock_actions = actions
+        return menu
+    }
+}
+
+/// The status items at the right of the menu bar, as the view gives them: one of AppKit's for
+/// each, kept while there are as many so that they stay where they are, their titles, icons
+/// and menus set again when any of them changed. Not while AppKit tracks a menu, which may be
+/// one of theirs: when it is done.
+fn sync_status_items(h: shared mut Host) {
+    var text: String = ""
+    describe_status(h.rt.status_items, mut text)
+    if text == h.status_shown && h.status_bar.len == h.rt.status_items.len {
+        return
+    }
+    if apple.current_mode() == apple.NS_EVENT_TRACKING_RUN_LOOP_MODE {
+        return
+    }
+    const target = h.status_target ?? return
+    h.status_shown = text
+    unsafe {
+        const bar = apple.NSStatusBar.systemStatusBar()
+        while h.status_bar.len > h.rt.status_items.len {
+            bar.removeStatusItem(h.status_bar.pop()!)
+        }
+        while h.status_bar.len < h.rt.status_items.len {
+            h.status_bar.push(bar.statusItemWithLength(apple.NS_VARIABLE_STATUS_ITEM_LENGTH))
+        }
+        var actions: List<String> = []
+        for i, n in h.rt.status_items {
+            const item = h.status_bar[i].copy()
+            if const button = item.button() {
+                button.setTitle(apple.ns_string(n.text))
+                var picture: apple.NSImage? = None
+                if const symbol = n.style.symbol {
+                    // Drawn at twice the menu bar's 18 points, for Retina screens.
+                    picture = apple.image_of(symbol_pixels(symbol, 36), 18, 18)
+                    if const p = picture {
+                        p.setTemplate(true)
+                    }
+                }
+                button.setImage(picture)
+                button.setImagePosition(if n.text.len == 0 { apple.NS_IMAGE_ONLY } else { apple.NS_IMAGE_LEADING })
+                const name = if n.label.len > 0 { n.label.copy() } else { n.text.copy() }
+                button.setAccessibilityLabel(apple.ns_string(name))
+                // With a menu, a click opens it; without, it runs the item's `on_click`.
+                if n.has_menu {
+                    button.setTarget(None)
+                    button.setAction(null)
+                } else {
+                    button.setTarget(target.copy())
+                    button.setAction(apple.selector("chooseItem:"))
+                    button.setTag(actions.len)
+                    actions.push(n.path.copy())
+                }
+            }
+            if n.has_menu {
+                const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
+                add_program_items(menu, n.children, target, mut actions)
+                item.setMenu(menu)
+            } else {
+                item.setMenu(None)
+            }
+        }
+        h.status_actions = actions
+    }
+}
+
+/// Takes the status items out of the menu bar, and the badge off the Dock's icon.
+fn remove_services(h: shared mut Host) {
+    unsafe {
+        const bar = apple.NSStatusBar.systemStatusBar()
+        while h.status_bar.len > 0 {
+            bar.removeStatusItem(h.status_bar.pop()!)
+        }
+        h.status_shown = ""
+        if h.badge_shown.len > 0 {
+            apple.NSApplication.sharedApplication().dockTile().setBadgeLabel(None)
+            h.badge_shown = ""
+        }
+    }
+}
+
+/// Whether the program may post notifications: not asked yet; being asked; yes; no, or it
+/// cannot, not being an application with an identifier.
+const NOTICES_UNASKED = 0
+const NOTICES_ASKING = 1
+const NOTICES_ALLOWED = 2
+const NOTICES_REFUSED = 3
+
+/// The block told whether the user lets the program post notifications
+/// (`void (^)(BOOL granted, NSError *error)`), laid out as `SheetBlock` is. The framework calls
+/// it on a queue of its own: `invoke` only leaves the answer in it, and the loop, which looks
+/// again soon while it waits (`step_once`), reads it.
+extern struct AnswerBlock {
+    isa: *void
+    flags: i32
+    reserved: i32
+    invoke: extern fn(*void, bool, *void)
+    descriptor: *BlockDescriptor
+    answered: bool
+    granted: bool
+}
+
+fn answer_block(): *AnswerBlock {
+    unsafe {
+        const descriptor = alloc<BlockDescriptor>(1)
+        descriptor.* = BlockDescriptor { reserved: 0, size: size_of<AnswerBlock>() as u64, signature: c"v20@?0B8@12" }
+        const isa = __objc<*void>(c"rt:dlsym", (-2 as i64) as *void, c"_NSConcreteGlobalBlock")
+        const b = alloc<AnswerBlock>(1)
+        b.* = AnswerBlock { isa: isa, flags: BLOCK_FLAGS, reserved: 0, invoke: notices_answered, descriptor: descriptor, answered: false, granted: false }
+        return b
+    }
+}
+
+/// The user answered, or had: called on the framework's queue, not the main thread.
+fn notices_answered(block: *void, granted: bool, error: *void) {
+    unsafe {
+        const b = block as *AnswerBlock
+        b.granted = granted
+        b.answered = true
+    }
+}
+
+/// The start of a block the framework gives a delegate to call when it is done: its
+/// `invoke`, which takes the block, and for `willPresentNotification`, the options.
+extern struct DoneBlock {
+    isa: *void
+    flags: i32
+    reserved: i32
+    invoke: extern fn(*void)
+}
+
+extern struct PresentBlock {
+    isa: *void
+    flags: i32
+    reserved: i32
+    invoke: extern fn(*void, u64)
+}
+
+/// The notification centre, opened the first time it is needed: UserNotifications loaded,
+/// and a delegate of the host's told of clicks. None where the program cannot post
+/// notifications: it is not an application with an identifier (`uni build --app`), for which
+/// the framework would raise an exception.
+fn open_notices(h: shared mut Host): apple.UNUserNotificationCenter? {
+    if const center = h.notice_center {
+        return Some(center.copy())
+    }
+    if h.notices_allowed == NOTICES_REFUSED {
+        return None
+    }
+    unsafe {
+        const bundle = apple.NSBundle.mainBundle()
+        const bundled = bundle.bundleIdentifier() != None && apple.text(bundle.bundlePath()).ends_with(".app")
+        if !bundled || !apple.load_framework("UserNotifications") {
+            h.notices_allowed = NOTICES_REFUSED
+            return None
+        }
+        const center = apple.UNUserNotificationCenter.currentNotificationCenter()
+        // The centre does not keep its delegate: the host does.
+        const delegate = UniNoticeDelegate.new(host: h).as_NSObject()
+        center.setDelegate(delegate.copy())
+        h.notice_delegate = delegate
+        h.notice_center = center.copy()
+        return center
+    }
+}
+
+/// Gives the window the clicks on notifications, and hands the notifications the view posted
+/// to the notification centre: the first time, once the user answered whether the program may
+/// post them. Those it may not are dropped, and the program says why once. Whether the view
+/// was built again.
+fn sync_notices(h: shared mut Host): bool {
+    var built = false
+    if h.notices_clicked.len > 0 {
+        const clicked = swap_out(mut h.notices_clicked, [])
+        for id in clicked {
+            built = click_notice(mut h.rt, id) || built
+        }
+        if built {
+            rebuild(h, WHY_INPUT)
+        }
+    }
+    if h.notices_sent >= h.rt.notices.len {
+        return built
+    }
+    if h.notices_allowed == NOTICES_UNASKED {
+        const center = open_notices(h) ?? return drop_notices(h, built, "notifications are posted by an application: build the program with `uni build --app`")
+        h.notice_answer = answer_block()
+        h.notices_allowed = NOTICES_ASKING
+        unsafe {
+            center.requestAuthorizationWithOptions_completionHandler(apple.UN_AUTHORIZATION_ALERT | apple.UN_AUTHORIZATION_SOUND | apple.UN_AUTHORIZATION_BADGE, h.notice_answer as *void)
+        }
+    }
+    if h.notices_allowed == NOTICES_ASKING {
+        unsafe {
+            if !h.notice_answer.answered {
+                return built
+            }
+            h.notices_allowed = if h.notice_answer.granted { NOTICES_ALLOWED } else { NOTICES_REFUSED }
+        }
+    }
+    if h.notices_allowed != NOTICES_ALLOWED {
+        return drop_notices(h, built, "the user has not let this application post notifications (System Settings, Notifications)")
+    }
+    const center = h.notice_center ?? return built
+    unsafe {
+        while h.notices_sent < h.rt.notices.len {
+            const n = h.rt.notices[h.notices_sent].copy()
+            h.notices_sent += 1
+            const content = apple.UNMutableNotificationContent.new()
+            content.setTitle(apple.ns_string(n.title))
+            if n.subtitle.len > 0 {
+                content.setSubtitle(apple.ns_string(n.subtitle))
+            }
+            if n.body.len > 0 {
+                content.setBody(apple.ns_string(n.body))
+            }
+            if n.sound {
+                content.setSound(apple.UNNotificationSound.defaultSound())
+            }
+            const request = apple.UNNotificationRequest.requestWithIdentifier_content_trigger(apple.ns_string(n.id), content, None)
+            center.addNotificationRequest_withCompletionHandler(request, null)
+        }
+    }
+    return built
+}
+
+/// Drops the notifications waiting to be posted, saying `why` the first time.
+fn drop_notices(h: shared mut Host, built: bool, why: str): bool {
+    h.notices_sent = h.rt.notices.len
+    if !h.notices_warned {
+        h.notices_warned = true
+        eprint("ui: {why}; its notifications are not shown")
+    }
+    return built
+}
+
+/// The notification centre's delegate: a notification shows while the program is in front,
+/// as it does when it is not, and a click on one is given to the window by the loop. The
+/// framework may call it on a queue of its own: it does not touch the host there, but sends
+/// the click to the main thread (`clicked`).
+objc class UniNoticeDelegate: apple.NSObject, UNUserNotificationCenterDelegate {
+    host: shared mut Host
+
+    fn userNotificationCenter_willPresentNotification_withCompletionHandler(self, center: apple.NSObject, notification: apple.NSObject, handler: *void) {
+        unsafe {
+            const b = handler as *PresentBlock
+            (b.invoke)(handler, apple.UN_PRESENT_BANNER | apple.UN_PRESENT_LIST | apple.UN_PRESENT_SOUND)
+        }
+    }
+
+    fn userNotificationCenter_didReceiveNotificationResponse_withCompletionHandler(self, center: apple.NSObject, response: apple.UNNotificationResponse, handler: *void) {
+        unsafe {
+            if apple.text(response.actionIdentifier()) == apple.UN_DEFAULT_ACTION_IDENTIFIER {
+                const id = response.notification().request().identifier()
+                self.object().as_NSObject().performSelectorOnMainThread_withObject_waitUntilDone(apple.selector("uniNoticeClicked:"), id.as_NSObject(), false)
+            }
+            const b = handler as *DoneBlock
+            (b.invoke)(handler)
+        }
+    }
+
+    /// A click on the notification posted with the key `id`, on the main thread.
+    @selector("uniNoticeClicked:")
+    fn clicked(self, id: apple.NSString) {
+        self.host.notices_clicked.push(apple.text(id))
+        wake_window(null, 0, null)
     }
 }
 
@@ -1473,6 +1811,18 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     fn frames_drawn(self): i64 {
         return self.host.drawn
     }
+
+    /// The status items shown (`Window(status_items:)`), for tests in a window to ask.
+    @selector("_uniStatusItems")
+    fn status_items_shown(self): apple.NSArray {
+        unsafe {
+            const out = apple.NSMutableArray.arrayWithCapacity(self.host.status_bar.len as u64)
+            for item in self.host.status_bar {
+                out.addObject(item.as_NSObject())
+            }
+            return out.as_NSArray()
+        }
+    }
 }
 
 /// What `applicationShouldTerminate:` answers to keep the application running
@@ -1496,6 +1846,36 @@ objc class UniAppDelegate: apple.NSObject, NSApplicationDelegate {
         hold_quit_event()
         wake_window(null, 0, null)
         return TERMINATE_CANCEL
+    }
+
+    /// The program's items of its menu in the Dock (`Window(dock_menu:)`).
+    fn applicationDockMenu(self, sender: apple.NSObject): apple.NSMenu? {
+        return dock_menu(self.host)
+    }
+
+    /// Files and URLs the system asks the program to open (`Window(on_open_urls:)`): files
+    /// opened with it in the Finder or dropped on its icon in the Dock, and links of its URL
+    /// schemes (`[app.macos] url_schemes`), those it was started to open too. Files are given
+    /// as their paths.
+    fn application_openURLs(self, app: apple.NSObject, urls: apple.NSArray) {
+        var given: List<String> = []
+        unsafe {
+            var i: u64 = 0
+            while i < urls.count() {
+                const url = apple.NSURL.from_raw(urls.objectAtIndex(i).raw())
+                if url.isFileURL() {
+                    if const p = url.path() {
+                        given.push(apple.text(p))
+                    }
+                } else if const s = url.absoluteString() {
+                    given.push(apple.text(s))
+                }
+                i += 1
+            }
+        }
+        if open_urls_in(mut self.host.rt, given) {
+            changed(self.host)
+        }
     }
 
     /// While AppKit tracks a menu or a live resize, the window's loop turns here now and then
@@ -1616,18 +1996,23 @@ fn turn_while_tracking(h: shared mut Host) {
 /// Runs the menu bar's items when they are chosen there or by their key equivalents.
 objc class UniMenuTarget: apple.NSObject {
     host: shared mut Host
+    /// The items it runs (`MENUS_*`): the menu bar's, the Dock menu's or the status items'.
+    menus: i64
 
+    /// An item chosen, or a status item clicked: the sender's tag is the item's place in the
+    /// actions of its menus.
     @selector("chooseItem:")
     fn choose_item(self, sender: apple.NSObject) {
         unsafe {
             const tag = apple.NSMenuItem.from_raw(sender.raw()).tag()
-            if tag < 0 || tag >= self.host.menu_actions.len {
+            const actions = if self.menus == MENUS_DOCK { self.host.dock_actions.copy() } else if self.menus == MENUS_STATUS { self.host.status_actions.copy() } else { self.host.menu_actions.copy() }
+            if tag < 0 || tag >= actions.len {
                 return
             }
-            const action = self.host.menu_actions[tag].copy()
+            const action = actions[tag].copy()
             if action.starts_with("key:") {
                 self.host.rt.key(action[4..action.len])
-            } else if const n = bar_item_at(self.host.rt.menu_bar, action) {
+            } else if const n = menu_item_at(self.host.rt, self.menus, action) {
                 _ = choose_bar_item(mut self.host.rt, n)
             }
         }
@@ -2301,6 +2686,8 @@ fn draw_window(h: shared mut Host) {
         h.title = title
     }
     sync_menu_bar(h)
+    sync_badge(h)
+    sync_status_items(h)
     // Hidden, the window is drawn when it can be seen again.
     if !h.visible {
         return
@@ -2617,6 +3004,9 @@ fn step_once(h: shared mut Host): f64 {
     if sync_dialog(h) {
         built = true
     }
+    if sync_notices(h) {
+        built = true
+    }
     // The clock is the machine's: animations move by the time that passed.
     const now = time.now_ms()
     const dt = (now - h.clock) as f64
@@ -2659,6 +3049,10 @@ fn step_once(h: shared mut Host): f64 {
     if h.rt.pending_keys.len > 0 {
         wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
     }
+    // The user's answer comes on another thread, which does not wake the loop.
+    if h.notices_allowed == NOTICES_ASKING {
+        wait = soonest(wait, NOTICE_ANSWER_MS)
+    }
     if const w = touch_wait(h.rt) {
         wait = soonest(wait, w)
     }
@@ -2668,6 +3062,10 @@ fn step_once(h: shared mut Host): f64 {
     }
     return wait
 }
+
+/// How often the loop looks for the user's answer while it is asked whether the program may
+/// post notifications.
+const NOTICE_ANSWER_MS: f64 = 100
 
 /// Runs a window until it is closed: the runtime given its first build, shown at the size
 /// its `Window` asks for. What AppKit autoreleased while the window was made and taken down
@@ -2711,8 +3109,19 @@ fn show_window(own rt: Runtime): Result<void> {
         answer_quit_event()
         const app_delegate = UniAppDelegate.new(host: h).as_NSObject()
         app.setDelegate(app_delegate.copy())
-        h.menu_target = UniMenuTarget.new(host: h).as_NSObject()
+        h.menu_target = UniMenuTarget.new(host: h, menus: MENUS_BAR).as_NSObject()
+        h.dock_target = UniMenuTarget.new(host: h, menus: MENUS_DOCK).as_NSObject()
+        h.status_target = UniMenuTarget.new(host: h, menus: MENUS_STATUS).as_NSObject()
         sync_menu_bar(h)
+        // The arguments the program was started with are its own, in `os.args()`: AppKit is
+        // not to open them as files, which would give them to `on_open_urls` too.
+        const no = apple.NSDictionary.dictionaryWithObject_forKey(apple.ns_string("NO").as_NSObject(), apple.ns_string("NSTreatUnknownArgumentsAsOpen").as_NSObject())
+        apple.NSUserDefaults.standardUserDefaults().registerDefaults(no)
+        // A click on a notification that started the program comes as it starts: the
+        // notification centre's delegate is set before.
+        if h.rt.notice_slot >= 0 {
+            _ = open_notices(h)
+        }
         app.finishLaunching()
 
         _ = read_system(h)
@@ -2848,6 +3257,21 @@ fn show_window(own rt: Runtime): Result<void> {
         apple.NSObject.cancelPreviousPerformRequestsWithTarget(app_delegate)
         app.setDelegate(None)
         h.menu_target = None
+        h.dock_target = None
+        h.status_target = None
+        remove_services(h)
+        // The centre's delegate holds the host.
+        if const center = h.notice_center {
+            center.setDelegate(None)
+        }
+        h.notice_center = None
+        h.notice_delegate = None
+        // The block the user's answer goes to, unless the framework may still call it.
+        if h.notice_answer != null && h.notice_answer.answered {
+            free(h.notice_answer.descriptor)
+            free(h.notice_answer)
+            h.notice_answer = null
+        }
         // The elements hold the host: let them go with the window, and the native views'
         // delegates too.
         h.access_elements.clear()

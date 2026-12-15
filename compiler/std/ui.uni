@@ -362,6 +362,7 @@ enum Kind {
     Slot
     Component
     Effect
+    StatusItem
     App
 }
 
@@ -407,6 +408,7 @@ fn kind_name(k: Kind): str {
         Slot => "Slot"
         Component => "Component"
         Effect => "Effect"
+        StatusItem => "StatusItem"
         App => "App"
     }
 }
@@ -823,6 +825,13 @@ pub struct View<S> {
     canvas: fn(mut Painter)? = None
     /// The handler of `.on_drop`.
     drop: fn(mut S, own Dropped)? = None
+    /// A window's Dock badge and Dock menu, its status items, and its handlers for a click on a
+    /// notification and for what the system opens with the program.
+    badge: String = ""
+    dock: List<View<S>> = []
+    status: List<View<S>> = []
+    notice_click: fn(mut S, own String)? = None
+    open_urls: fn(mut S, own List<String>)? = None
     /// A native view's: what it shows, and a web view's handlers.
     native: NativeSpec? = None
     loaded: fn(mut S, own String)? = None
@@ -859,12 +868,18 @@ pub struct View<S> {
     /// keeps its identity, and its frame when it is opened again, by its key. `on_close` runs
     /// when the person closes it; a window they closed stays closed until it leaves the view.
     /// A window comes to the front when it opens, and when `focused` becomes true.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, own children: List<View<S>> = []): View<S> {
+    ///
+    /// The system's services (docs/std/ui.md, "The system's services"): `dock_badge` is the
+    /// text on the program's icon in the Dock, none when empty; `dock_menu` the items added
+    /// to its menu there; `status_items` the `StatusItem`s it shows at the right of the menu
+    /// bar. `on_notification_click` is given the key of a `Notification` the user clicked, and
+    /// `on_open_urls` the files (as paths) and URLs the system asks the program to open.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own children: List<View<S>> = []): View<S> {
         var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy() }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls }
     }
 
     /// A program of several windows: its children are its `Window`s, each open while it is in
@@ -1139,6 +1154,16 @@ pub struct View<S> {
         return View<S> { kind: MenuItem, text: label.copy(), label: label.copy(), detail: shortcut.copy(), style: st, key: key, click: on_click, children: children }
     }
 
+    /// An item at the right of the menu bar, given to `Window(status_items:)`: its `title`,
+    /// its `icon` before it, or both. With children, which are `MenuItem`s and `Divider`s, a
+    /// click opens them as its menu; without, it runs `on_click`. `label` names it for a
+    /// screen reader, and for `Tester.choose_status_item` where it has no title.
+    pub fn StatusItem(title: str = "", icon: Symbol? = None, label: str = "", own on_click: fn(mut S)? = None, key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = Style {}
+        st.symbol = icon
+        return View<S> { kind: StatusItem, text: title.copy(), label: label.copy(), style: st, key: key, click: on_click, children: children }
+    }
+
     /// Any content that can be clicked and shown selected, laid out top to bottom.
     pub fn Pressable(own on_click: fn(mut S), selected: bool = false, gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
@@ -1386,6 +1411,20 @@ pub struct View<S> {
                 t(mut s, if p.len > 0 { Some(p.remove(0)) } else { None })
             }),
         }
+    }
+
+    // ---- Notifications: posted to the system's notification centre once, as an effect
+    // starts once, when they appear.
+
+    /// Posts a notification when it first appears with this `key`: `title` in bold, then
+    /// `subtitle` and `body`, with the system's sound unless `sound` is false. The key is its
+    /// identity: the one `Window(on_notification_click:)` is given when the user clicks it,
+    /// and posting another with the same key replaces it in the notification centre. It stays
+    /// there when the element leaves the view; appearing again, the element posts it again.
+    /// The first asks the user whether the program may post them.
+    pub fn Notification<K: Hash>(key: K, title: str, body: str = "", subtitle: str = "", sound: bool = true): View<S> {
+        const n = Notice { title: title.copy(), subtitle: subtitle.copy(), body: body.copy(), sound: sound }
+        return View<S> { kind: Effect, text: "{key}", effect: notice_slot<S>(n) }
     }
 
     // ---- Native views: a platform's own view, placed over the window where the element is
@@ -2128,6 +2167,7 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         if rt.menu_bar.len == 0 && rt.app_menus.len > 0 {
             rt.menu_bar = rt.app_menus.copy()
         }
+        lower_services(v.badge, v.dock, v.status, take(mut v.notice_click), take(mut v.open_urls), cx, mut rt, path)
         if v.active != None {
             const h = shared take(mut v.active)!
             n.active_slot = cx.table.actions.len
@@ -2412,6 +2452,7 @@ fn hand_over(mut from: Runtime, mut to: Runtime) {
     exchange(mut from.results_given, mut to.results_given)
     exchange(mut from.log, mut to.log)
     exchange(mut from.clipboard, mut to.clipboard)
+    exchange(mut from.notices, mut to.notices)
     exchange(mut from.now, mut to.now)
     exchange(mut from.reduce_motion, mut to.reduce_motion)
     exchange(mut from.dark, mut to.dark)
@@ -3327,6 +3368,18 @@ struct Runtime {
     /// The window's menus in the menu bar (`Window(menus:)`), built whole: the system shows
     /// them, and their shortcuts work while they are closed.
     menu_bar: List<Node> = []
+    /// The window's Dock badge, Dock menu and status items, built whole as the menu bar is.
+    dock_badge: String = ""
+    dock_menu: List<Node> = []
+    status_items: List<Node> = []
+    /// The window's `on_notification_click` and `on_open_urls`: the component whose handlers
+    /// they are, and their slots, -1 when it has none.
+    notice_owner: String = ""
+    notice_slot: i64 = -1
+    open_owner: String = ""
+    open_slot: i64 = -1
+    /// The notifications posted, in order; the platform posts them from its own count on.
+    notices: List<Notice> = []
     /// The layers that trap the focus, open at the last frame, and where the focus was before
     /// each opened.
     modal_layers: List<String> = []
@@ -3927,6 +3980,12 @@ struct Runtime {
                 continue
             }
             var r = self.instances[e.owner].start_effect(e.slot)
+            // A notification is posted, and done with until it leaves.
+            if const n = r.notice {
+                post_notice(mut self, n, e.key)
+                self.finished.push((e.path.copy(), e.key.copy()))
+                continue
+            }
             r.path = e.path.copy()
             r.key = e.key.copy()
             if const ask = r.clip {
@@ -6911,11 +6970,7 @@ pub struct Tester<C> {
     /// own, `"File > Export > PDF"`, as a person does in the system's menu bar. Whether there
     /// is one there to choose, enabled.
     pub fn choose_menu(mut self, titles: str): bool {
-        var names: List<String> = []
-        for t in titles.split(">") {
-            names.push(t.trim().copy())
-        }
-        const n = bar_item_titled(self.rt.menu_bar, names, 0) ?? return false
+        const n = bar_item_titled(self.rt.menu_bar, menu_titles(titles), 0) ?? return false
         const chosen = choose_bar_item(mut self.rt, n)
         self.frame()
         return chosen
@@ -6927,6 +6982,85 @@ pub struct Tester<C> {
         var out: String = ""
         describe_bar(self.rt.menu_bar, 0, mut out)
         return out
+    }
+
+    // ---- The system's services: the Dock, status items, notifications and opening.
+
+    /// The text on the program's icon in the Dock (`Window(dock_badge:)`), empty when it has
+    /// none.
+    pub fn dock_badge(self): String {
+        return self.rt.dock_badge.copy()
+    }
+
+    /// The items of the program's menu in the Dock (`Window(dock_menu:)`), as `menu_bar`
+    /// gives the menu bar's.
+    pub fn dock_menu(self): String {
+        var out: String = ""
+        describe_bar(self.rt.dock_menu, 0, mut out)
+        return out
+    }
+
+    /// Chooses an item of the Dock's menu by its title, and its submenus' (`"Recent >
+    /// Notes.md"`), as `choose_menu` does the menu bar's. Whether there was one enabled.
+    pub fn choose_dock_menu(mut self, titles: str): bool {
+        const n = bar_item_titled(self.rt.dock_menu, menu_titles(titles), 0) ?? return false
+        const chosen = choose_bar_item(mut self.rt, n)
+        self.frame()
+        return chosen
+    }
+
+    /// The status items in the menu bar (`Window(status_items:)`), a line for each with its
+    /// title, or its label, and its icon, and its menu's items under it as `menu_bar` gives
+    /// them.
+    pub fn status_items(self): String {
+        var out: String = ""
+        describe_status(self.rt.status_items, mut out)
+        return out
+    }
+
+    /// Clicks a status item, named by its title (or label where it has none), running its
+    /// `on_click`; or chooses an item of its menu, `"Sync > Pause"`. Whether there was one
+    /// enabled to click or choose.
+    pub fn choose_status_item(mut self, titles: str): bool {
+        const chosen = choose_status(mut self.rt, menu_titles(titles))
+        self.frame()
+        return chosen
+    }
+
+    /// The notifications the view posted (`Notification`), in order, each as its key and what
+    /// it says: `"build-3": title "Build finished", body "12 tests passed"`.
+    pub fn notifications(self): List<String> {
+        var out: List<String> = []
+        for n in self.rt.notices {
+            out.push(describe_notice(n))
+        }
+        return out
+    }
+
+    /// Clicks the notification posted with the key `id`, as the user does in the notification
+    /// centre: the window's `on_notification_click` is given `id`, and a frame runs. Whether
+    /// one was posted with that key, to a window with the handler.
+    pub fn click_notification(mut self, id: str): bool {
+        if !self.rt.notices.iter().any((n) => n.id == id) {
+            return false
+        }
+        const clicked = click_notice(mut self.rt, id)
+        self.frame()
+        return clicked
+    }
+
+    /// Asks the program to open `urls`, as the system does when files are opened with it (in
+    /// the Finder, dropped on its icon in the Dock) or a link of its URL scheme is followed:
+    /// the window's `on_open_urls` is given them, and a frame runs. Files are given as their
+    /// paths. Whether the window has the handler.
+    pub fn open_urls(mut self, urls: [String]): bool {
+        var given: List<String> = []
+        for u in urls {
+            given.push(u.copy())
+        }
+        const opened = open_urls_in(mut self.rt, given)
+        self.frame()
+        return opened
     }
 
     /// Text an input method is composing, shown in the focused field at the caret: the

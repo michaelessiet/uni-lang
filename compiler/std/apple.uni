@@ -42,6 +42,9 @@ pub extern objc class NSObject {
     fn performSelector_withObject_afterDelay_inModes(self, selector: *void, object: NSObject?, delay: f64, modes: NSArray)
     /// Forgets what `performSelector_withObject_afterDelay_inModes` was to send to `target`.
     fn cancelPreviousPerformRequestsWithTarget(target: NSObject)
+    /// Sends `selector` to the object on the main thread, when its run loop next runs, from
+    /// any thread; with `wait`, waits for it to be done.
+    fn performSelectorOnMainThread_withObject_waitUntilDone(self, selector: *void, object: NSObject?, wait: bool)
 }
 
 @framework("Foundation")
@@ -97,6 +100,7 @@ pub extern objc class NSData: NSObject {
 @framework("Foundation")
 pub extern objc class NSDictionary: NSObject {
     fn dictionary(): NSDictionary
+    fn dictionaryWithObject_forKey(object: NSObject, key: NSObject): NSDictionary
 }
 
 /// Foundation's copy of `bytes`.
@@ -167,6 +171,17 @@ pub extern objc class NSNotificationCenter: NSObject {
 pub extern objc class NSUserDefaults: NSObject {
     fn standardUserDefaults(): NSUserDefaults
     fn stringForKey(self, key: NSString): NSString?
+    /// Values for keys that neither the user nor the command line set.
+    fn registerDefaults(self, values: NSDictionary)
+}
+
+/// The program's bundle: an application's `.app`, or the folder of a program run on its own,
+/// which has no identifier.
+@framework("Foundation")
+pub extern objc class NSBundle: NSObject {
+    fn mainBundle(): NSBundle
+    fn bundleIdentifier(self): NSString?
+    fn bundlePath(self): NSString
 }
 
 @framework("Foundation")
@@ -433,7 +448,49 @@ pub extern objc class NSApplication: NSResponder {
     fn delegate(self): NSObject?
     fn effectiveAppearance(self): NSAppearance
     fn setAppearance(self, appearance: NSAppearance?)
+    fn dockTile(self): NSDockTile
 }
+
+/// The application's icon in the Dock.
+@framework("AppKit")
+pub extern objc class NSDockTile: NSObject {
+    /// The text on the icon's badge; none hides it.
+    fn setBadgeLabel(self, label: NSString?)
+}
+
+/// The items at the right of the menu bar.
+@framework("AppKit")
+pub extern objc class NSStatusBar: NSObject {
+    fn systemStatusBar(): NSStatusBar
+    fn statusItemWithLength(self, length: f64): NSStatusItem
+    fn removeStatusItem(self, item: NSStatusItem)
+}
+
+/// An item of the status bar: its button, and the menu a click opens instead of the button's
+/// action, if it has one.
+@framework("AppKit")
+pub extern objc class NSStatusItem: NSObject {
+    fn button(self): NSButton?
+    fn setMenu(self, menu: NSMenu?)
+}
+
+@framework("AppKit")
+pub extern objc class NSButton: NSView {
+    fn setTitle(self, title: NSString)
+    fn setImage(self, image: NSImage?)
+    fn setImagePosition(self, position: u64)
+    fn setTarget(self, target: NSObject?)
+    fn setAction(self, action: *void)
+    fn setTag(self, tag: i64)
+    fn setToolTip(self, tip: NSString?)
+    fn setAccessibilityLabel(self, label: NSString?)
+}
+
+/// `NSVariableStatusItemLength`: a status item as wide as what it shows.
+pub const NS_VARIABLE_STATUS_ITEM_LENGTH: f64 = -1
+/// `NSImageLeading`: a button's image before its title; `NSImageOnly`.
+pub const NS_IMAGE_LEADING: u64 = 7
+pub const NS_IMAGE_ONLY: u64 = 1
 
 @framework("AppKit")
 pub extern objc class NSScreen: NSObject {
@@ -587,6 +644,11 @@ pub extern objc class NSRunningApplication: NSObject {
 @framework("AppKit")
 pub extern objc class NSImage: NSObject {
     fn alloc(): NSImage
+    fn initWithSize(own self, size: CGSize): NSImage
+    fn addRepresentation(self, rep: NSBitmapImageRep)
+    /// A template image is drawn by its alpha alone, in the colour of what is around it, as
+    /// the menu bar's icons are.
+    fn setTemplate(self, flag: bool)
     fn initWithData(own self, data: NSData): NSImage?
     fn TIFFRepresentation(self): NSData?
     fn size(self): CGSize
@@ -601,6 +663,8 @@ pub extern objc class NSBitmapImageRep: NSObject {
     fn init_planes(own self, planes: *void, width: i64, height: i64, bits_per_sample: i64, samples_per_pixel: i64, alpha: bool, planar: bool, space: NSString, bytes_per_row: i64, bits_per_pixel: i64): NSBitmapImageRep?
     fn bitmapData(self): *u8
     fn bytesPerRow(self): i64
+    /// The size it is drawn at, in points.
+    fn setSize(self, size: CGSize)
     fn imageRepWithData(data: NSData): NSBitmapImageRep?
     fn representationUsingType_properties(self, kind: u64, properties: NSDictionary): NSData?
 }
@@ -666,6 +730,42 @@ pub fn pixels_of(img: NSImage, width: i64, height: i64): image.Image {
         }
     }
     return out
+}
+
+/// An image of AppKit's with `pixels`, shown `width` by `height` points: a 36-pixel image shown
+/// at 18 points is sharp on a Retina screen.
+pub fn image_of(pixels: image.Image, width: f64, height: f64): NSImage? {
+    unsafe {
+        const w = pixels.width
+        const h = pixels.height
+        const space = ns_string("NSDeviceRGBColorSpace")
+        const rep = NSBitmapImageRep.alloc().init_planes(null, w, h, 8, 4, true, false, space, w * 4, 32) ?? return None
+        const data = rep.bitmapData()
+        if data == null {
+            return None
+        }
+        // The rows top first; AppKit's colours are premultiplied by alpha.
+        const stride = rep.bytesPerRow()
+        for y in 0..h {
+            for x in 0..w {
+                const o = (y * w + x) * 4
+                const a = pixels.pixels[o + 3]
+                const at = y * stride + x * 4
+                data[at] = premultiply(pixels.pixels[o], a)
+                data[at + 1] = premultiply(pixels.pixels[o + 1], a)
+                data[at + 2] = premultiply(pixels.pixels[o + 2], a)
+                data[at + 3] = a
+            }
+        }
+        rep.setSize(CGSize { width: width, height: height })
+        const img = NSImage.alloc().initWithSize(CGSize { width: width, height: height })
+        img.addRepresentation(rep)
+        return img
+    }
+}
+
+fn premultiply(c: u8, a: u8): u8 {
+    return ((c as i64 * a as i64 + 127) / 255) as u8
 }
 
 fn unpremultiply(c: u8, a: u8): u8 {
@@ -927,6 +1027,77 @@ pub const NS_FLAG_CONTROL: u64 = 262144
 pub const NS_FLAG_OPTION: u64 = 524288
 pub const NS_FLAG_COMMAND: u64 = 1048576
 
+// ---- UserNotifications. Not linked: a program loads it with `load_framework` before using
+// these classes, which are not there until then. Its notification centre is only for a
+// program in an application bundle with an identifier (`NSBundle.bundleIdentifier`): asking
+// for it otherwise raises an Objective-C exception, which ends the program.
+
+/// The notification centre of the application: what it posts, whether the user lets it, and
+/// its delegate, which is told of clicks.
+pub extern objc class UNUserNotificationCenter: NSObject {
+    fn currentNotificationCenter(): UNUserNotificationCenter
+    fn setDelegate(self, delegate: NSObject?)
+    /// Asks the user, the first time, whether the application may post notifications with
+    /// `options` (`UN_AUTHORIZATION_*`); the block (`void (^)(BOOL granted, NSError *)`) is
+    /// called with the answer, on a queue of the framework's.
+    fn requestAuthorizationWithOptions_completionHandler(self, options: u64, handler: *void)
+    /// Posts a request; the block (`void (^)(NSError *)`), which may be null, is called once
+    /// it is, on a queue of the framework's.
+    fn addNotificationRequest_withCompletionHandler(self, request: UNNotificationRequest, handler: *void)
+}
+
+pub extern objc class UNMutableNotificationContent: NSObject {
+    fn new(): UNMutableNotificationContent
+    fn setTitle(self, title: NSString)
+    fn setSubtitle(self, subtitle: NSString)
+    fn setBody(self, body: NSString)
+    fn setSound(self, sound: UNNotificationSound?)
+}
+
+pub extern objc class UNNotificationSound: NSObject {
+    fn defaultSound(): UNNotificationSound
+}
+
+/// A notification to post, known by its identifier: posting another with the same one
+/// replaces it. With no trigger it is posted at once.
+pub extern objc class UNNotificationRequest: NSObject {
+    fn requestWithIdentifier_content_trigger(id: NSString, content: UNMutableNotificationContent, trigger: NSObject?): UNNotificationRequest
+    fn identifier(self): NSString
+}
+
+pub extern objc class UNNotification: NSObject {
+    fn request(self): UNNotificationRequest
+}
+
+/// What the user did with a notification: `actionIdentifier` is
+/// `UN_DEFAULT_ACTION_IDENTIFIER` for a click on it.
+pub extern objc class UNNotificationResponse: NSObject {
+    fn notification(self): UNNotification
+    fn actionIdentifier(self): NSString
+}
+
+/// `UNAuthorizationOptionBadge`, `Sound` and `Alert`.
+pub const UN_AUTHORIZATION_BADGE: u64 = 1
+pub const UN_AUTHORIZATION_SOUND: u64 = 2
+pub const UN_AUTHORIZATION_ALERT: u64 = 4
+/// `UNNotificationPresentationOptionSound`, `List` and `Banner` (macOS 11 and later): how a
+/// notification shows while the application is in front.
+pub const UN_PRESENT_SOUND: u64 = 2
+pub const UN_PRESENT_LIST: u64 = 8
+pub const UN_PRESENT_BANNER: u64 = 16
+/// The action of a click on the notification itself (`UNNotificationDefaultActionIdentifier`).
+pub const UN_DEFAULT_ACTION_IDENTIFIER = "com.apple.UNNotificationDefaultActionIdentifier"
+
+/// Loads one of the system's frameworks, `/System/Library/Frameworks/NAME.framework`, which the
+/// program was not linked with, so that its classes are there. Whether it could be.
+pub fn load_framework(name: str): bool {
+    unsafe {
+        const path = "/System/Library/Frameworks/{name}.framework/{name}".to_c()
+        // RTLD_LAZY | RTLD_GLOBAL, as macOS numbers them.
+        return __objc<*void>(c"rt:dlopen", path.ptr, 9 as i32) != null
+    }
+}
+
 // ---- QuartzCore.
 
 @framework("QuartzCore")
@@ -967,15 +1138,6 @@ pub extern objc class CAMetalDrawable: NSObject {
 // ---- WebKit and AVFoundation: loaded when a program first shows a web page or a video
 // (`load_framework`), not linked, so their classes are declared without `@framework`, and are
 // found when they are first used.
-
-/// Loads the system framework `name` (`"WebKit"`), unless it is loaded. Whether it is.
-pub fn load_framework(name: str): bool {
-    unsafe {
-        const path = "/System/Library/Frameworks/{name}.framework/{name}".to_c()
-        // RTLD_LAZY | RTLD_GLOBAL.
-        return __objc<*void>(c"rt:dlopen", path.ptr, 9 as i32) != null
-    }
-}
 
 /// A web page's view.
 pub extern objc class WKWebView: NSView {
