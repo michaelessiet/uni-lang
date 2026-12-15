@@ -592,11 +592,45 @@ pub struct Wrapped {
     pub width: f64 = -1
     pub scale: f64 = 0
     pub version: i64 = -1
+    /// The buffer's `fold_version` they were counted for.
+    pub folds: i64 = -1
     /// The first row of each line, then the number of rows of all of them.
     pub first: List<i64> = []
     /// The rows of each line's text at this width, so that a line that did not change is not
     /// laid out again.
     pub known: Map<String, i64> = Map<String, i64>.new()
+}
+
+/// Lines folded away under the line before them: anchors at the start of that line and at
+/// the end of the last line hidden, so that a fold keeps to the text around it across edits.
+struct Fold {
+    head: i64
+    last: i64
+}
+
+/// Which lines start a range that folds, as an `Editor` that folds last worked them out, for
+/// the buffer's text at `version`: a line's entry is the last line of its range, or -1.
+pub struct Foldable {
+    pub version: i64 = -1
+    pub ends: List<i64> = []
+}
+
+/// How far the line `s` is indented, in columns, with a tab to the next multiple of 4; -1
+/// when it is blank.
+fn columns_of(s: str): i64 {
+    var n = 0
+    for i in 0..s.len {
+        if s[i] == 32 {
+            n += 1
+        } else if s[i] == 9 {
+            n = (n / 4 + 1) * 4
+        } else if s[i] == 13 {
+            continue
+        } else {
+            return n
+        }
+    }
+    return -1
 }
 
 /// Text being edited: a rope, the selections, which are in order and never overlap (there is
@@ -615,6 +649,11 @@ pub struct Buffer {
     pub now: f64 = 0
     /// Kept by an `Editor` that wraps lines.
     pub wrapped: Wrapped = Wrapped {}
+    /// Kept by an `Editor` that folds lines.
+    pub foldable: Foldable = Foldable {}
+    /// Goes up by one with each fold made or opened.
+    pub fold_version: i64 = 0
+    folds: List<Fold> = []
     anchors: List<Anchor> = []
     next_anchor: i64 = 0
     undo_steps: List<Step> = []
@@ -638,6 +677,7 @@ pub struct Buffer {
         self.undo_steps.clear()
         self.redo_steps.clear()
         self.group = None
+        self.unfold_all()
         for i in 0..self.anchors.len {
             self.anchors[i].offset = lo(self.anchors[i].offset, self.text.len())
         }
@@ -687,10 +727,10 @@ pub struct Buffer {
                 }
             }
         }
-        self.normalize()
         for i in 0..self.anchors.len {
             self.anchors[i].offset = map_offset(self.anchors[i].offset, cs, self.anchors[i].bias)
         }
+        self.normalize()
         self.version += 1
     }
 
@@ -748,6 +788,7 @@ pub struct Buffer {
         for i in 0..self.anchors.len {
             self.anchors[i].offset = lo(self.anchors[i].offset, self.text.len())
         }
+        self.reveal()
         self.version += 1
     }
 
@@ -777,6 +818,7 @@ pub struct Buffer {
             out.push(Selection {})
         }
         self.selections = out
+        self.reveal()
     }
 
     // ---- Positions.
@@ -966,13 +1008,13 @@ pub struct Buffer {
             var goal = -1
             var head = s.head
             match m {
-                Left => head = if !extend && !s.is_empty() { s.start() } else { self.prev_char(s.head) }
-                Right => head = if !extend && !s.is_empty() { s.end() } else { self.next_char(s.head) }
-                WordLeft => head = self.word_left(s.head)
-                WordRight => head = self.word_right(s.head)
+                Left => head = self.past_folds(if !extend && !s.is_empty() { s.start() } else { self.prev_char(s.head) }, false)
+                Right => head = self.past_folds(if !extend && !s.is_empty() { s.end() } else { self.next_char(s.head) }, true)
+                WordLeft => head = self.past_folds(self.word_left(s.head), false)
+                WordRight => head = self.past_folds(self.word_right(s.head), true)
                 Up | Down => {
                     goal = if s.goal >= 0 { s.goal } else { self.column(s.head) }
-                    const line = self.text.line_of(s.head) + (if m == Up { -lines } else { lines })
+                    const line = self.line_by(self.text.line_of(s.head), if m == Up { -lines } else { lines })
                     head = if line < 0 { 0 } else if line >= self.text.line_count() { self.text.len() } else { self.at_column(line, goal) }
                 }
                 LineStart => {
@@ -1376,6 +1418,268 @@ pub struct Buffer {
         self.apply(cs, Other)
     }
 
+    // ---- Folding.
+
+    /// The ranges of lines that fold, as (first, last) pairs in order of their first line: a
+    /// line that is not blank and the lines after it indented further, up to the last of them
+    /// that is not blank. A line indented as far as the first, such as a closing brace, ends
+    /// the range and stays in view.
+    pub fn fold_ranges(self): List<(i64, i64)> {
+        var out: List<(i64, i64)> = []
+        var open: List<(i64, i64)> = []
+        var prev = -1
+        for i in 0..self.text.line_count() {
+            const d = columns_of(self.text.line(i))
+            if d < 0 {
+                continue
+            }
+            while open.len > 0 && open[open.len - 1].1 >= d {
+                const head = open[open.len - 1].0
+                _ = open.pop()
+                if prev > head {
+                    out.push((head, prev))
+                }
+            }
+            open.push((i, d))
+            prev = i
+        }
+        while open.len > 0 {
+            const head = open[open.len - 1].0
+            _ = open.pop()
+            if prev > head {
+                out.push((head, prev))
+            }
+        }
+        out.sort_by((a, b) => a.0 < b.0)
+        return out
+    }
+
+    /// The folds, as (first, last) pairs in order: the first line stays in view, and the lines
+    /// after it up to the last are hidden.
+    pub fn folds(self): List<(i64, i64)> {
+        var out: List<(i64, i64)> = []
+        for f in self.folds {
+            const (head, last) = self.fold_lines(f)
+            if last > head {
+                out.push((head, last))
+            }
+        }
+        out.sort_by((a, b) => a.0 < b.0)
+        return out
+    }
+
+    pub fn has_folds(self): bool {
+        return self.folds.len > 0
+    }
+
+    /// The lines folds hide, as (first, last) pairs in order, joined where they overlap or
+    /// touch.
+    pub fn hidden(self): List<(i64, i64)> {
+        var out: List<(i64, i64)> = []
+        for (head, last) in self.folds() {
+            if out.len > 0 && head + 1 <= out[out.len - 1].1 + 1 {
+                const before = out[out.len - 1]
+                out[out.len - 1] = (before.0, hi(before.1, last))
+            } else {
+                out.push((head + 1, last))
+            }
+        }
+        return out
+    }
+
+    /// Whether a fold hides line `line`.
+    pub fn is_hidden(self, line: i64): bool {
+        for (head, last) in self.folds() {
+            if line > head && line <= last {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Whether a fold starts at line `line`.
+    pub fn is_folded(self, line: i64): bool {
+        for (head, _) in self.folds() {
+            if head == line {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Folds the innermost range that holds line `line` and is not folded already; carets in
+    /// the lines it hides go to the end of its first line. Whether there was one.
+    pub fn fold(mut self, line: i64): bool {
+        var best: (i64, i64)? = None
+        for r in self.fold_ranges() {
+            if r.0 > line {
+                break
+            }
+            if r.1 >= line && !self.is_folded(r.0) {
+                best = Some(r)
+            }
+        }
+        const r = best ?? return false
+        self.add_fold(r.0, r.1)
+        return true
+    }
+
+    /// Opens the fold that starts at line `line`, or else the innermost that holds it. Whether
+    /// there was one.
+    pub fn unfold(mut self, line: i64): bool {
+        var at = -1
+        var inner = -1
+        for i in 0..self.folds.len {
+            const (head, last) = self.fold_lines(self.folds[i])
+            if head == line {
+                at = i
+            } else if line > head && line <= last {
+                if inner < 0 || head > self.fold_lines(self.folds[inner]).0 {
+                    inner = i
+                }
+            }
+        }
+        const i = if at >= 0 { at } else { inner }
+        if i < 0 {
+            return false
+        }
+        self.drop_fold(i)
+        return true
+    }
+
+    /// Opens the fold that starts at line `line`, or folds the range that starts there; what
+    /// a click on the marker beside a line does.
+    pub fn toggle_fold(mut self, line: i64) {
+        if self.is_folded(line) {
+            _ = self.unfold(line)
+            return
+        }
+        for r in self.fold_ranges() {
+            if r.0 == line {
+                self.add_fold(r.0, r.1)
+                return
+            }
+        }
+    }
+
+    /// Folds every range that folds, those inside others among them.
+    pub fn fold_all(mut self) {
+        for r in self.fold_ranges() {
+            if !self.is_folded(r.0) {
+                self.add_fold(r.0, r.1)
+            }
+        }
+    }
+
+    pub fn unfold_all(mut self) {
+        while self.folds.len > 0 {
+            self.drop_fold(self.folds.len - 1)
+        }
+    }
+
+    fn fold_lines(self, f: Fold): (i64, i64) {
+        const head = self.anchor_offset(f.head) ?? 0
+        const last = self.anchor_offset(f.last) ?? 0
+        return (self.text.line_of(head), self.text.line_of(last))
+    }
+
+    fn add_fold(mut self, head: i64, last: i64) {
+        const a = self.anchor(self.text.line_start(head))
+        const b = self.anchor(self.text.line_end(last))
+        self.folds.push(Fold { head: a, last: b })
+        self.fold_version += 1
+        // What the fold hides goes to the end of the line that stays.
+        const to = self.text.line_end(head)
+        const from = self.text.line_start(head + 1)
+        const until = self.text.line_end(last)
+        for i in 0..self.selections.len {
+            const s = self.selections[i]
+            if s.anchor >= from && s.anchor <= until {
+                self.selections[i].anchor = to
+            }
+            if s.head >= from && s.head <= until {
+                self.selections[i].head = to
+                self.selections[i].goal = -1
+            }
+        }
+        self.normalize()
+    }
+
+    fn drop_fold(mut self, i: i64) {
+        const f = self.folds.remove(i)
+        self.remove_anchor(f.head)
+        self.remove_anchor(f.last)
+        self.fold_version += 1
+    }
+
+    /// `offset`, or, where a fold hides it, the end of the line the fold starts at (going
+    /// back) or the start of the line after what it hides (going `forward`, if there is one).
+    fn past_folds(self, offset: i64, forward: bool): i64 {
+        if self.folds.len == 0 {
+            return offset
+        }
+        const line = self.text.line_of(offset)
+        for (first, last) in self.hidden() {
+            if line >= first && line <= last {
+                if forward && last + 1 < self.text.line_count() {
+                    return self.text.line_start(last + 1)
+                }
+                return self.text.line_end(first - 1)
+            }
+        }
+        return offset
+    }
+
+    /// The line `by` lines in view after `line` (before it, below 0), past those folds hide;
+    /// below 0 or past the last line when there are not as many.
+    fn line_by(self, line: i64, by: i64): i64 {
+        if self.folds.len == 0 {
+            return line + by
+        }
+        const hidden = self.hidden()
+        var at = line
+        var left = if by < 0 { -by } else { by }
+        while left > 0 {
+            at += if by < 0 { -1 } else { 1 }
+            if at < 0 || at >= self.text.line_count() {
+                return at
+            }
+            for (first, last) in hidden {
+                if at >= first && at <= last {
+                    at = if by < 0 { first - 1 } else { last + 1 }
+                }
+            }
+            if at >= self.text.line_count() {
+                return at
+            }
+            left -= 1
+        }
+        return at
+    }
+
+    /// Opens the folds that hide a caret, and lets go of those an edit left nothing to hide.
+    fn reveal(mut self) {
+        if self.folds.len == 0 {
+            return
+        }
+        var i = 0
+        while i < self.folds.len {
+            const (head, last) = self.fold_lines(self.folds[i])
+            var open = last <= head
+            for s in self.selections {
+                const line = self.text.line_of(s.head)
+                if line > head && line <= last {
+                    open = true
+                }
+            }
+            if open {
+                self.drop_fold(i)
+            } else {
+                i += 1
+            }
+        }
+    }
+
     // ---- Anchors.
 
     /// An anchor at `offset`, which moves with the text around it; its id.
@@ -1668,6 +1972,46 @@ test "selecting the next match, and carets added above and below" {
     c.add_caret_vertically(false)
     c.insert("!")
     assert c.to_string() == "ab!c\nab!c\nab!c"
+}
+
+test "ranges fold by indentation, and folds keep to the text and open for a caret" {
+    var b = buffer("fn a() \{\n    one\n\n    two\n\}\n\nfn b() \{\n    if x \{\n        three\n    \}\n\}")
+    assert b.fold_ranges() == [(0, 3), (6, 9), (7, 8)]
+    // A caret inside: the innermost range, and the caret to the end of its first line.
+    b.set_caret(b.text.line_start(8) + 4)
+    assert b.fold(8)
+    assert b.folds() == [(7, 8)] && b.selections[0].head == b.text.line_end(7)
+    assert b.fold(7)
+    assert b.folds() == [(6, 9), (7, 8)] && b.hidden() == [(7, 9)]
+    assert b.is_hidden(8) && !b.is_hidden(10) && b.is_folded(6)
+    // Carets move past what folds hide.
+    b.move_carets(Right, false)
+    assert b.selections[0].head == b.text.line_start(10) && b.folds().len == 2
+    b.move_carets(Left, false)
+    assert b.selections[0].head == b.text.line_end(6) && b.folds().len == 2
+    b.move_carets(Down, false)
+    assert b.text.line_of(b.selections[0].head) == 10
+    b.move_carets(Up, false)
+    assert b.text.line_of(b.selections[0].head) == 6 && b.folds().len == 2
+    // An edit above moves them along.
+    b.set_caret(0)
+    b.insert("// top\n")
+    assert b.folds() == [(7, 10), (8, 9)]
+    // Opening the outer one leaves the inner folded; a caret moved into it opens it.
+    assert b.unfold(7)
+    assert b.folds() == [(8, 9)]
+    b.set_caret(b.text.line_start(9))
+    assert !b.has_folds()
+    b.fold_all()
+    assert b.folds() == [(1, 4), (7, 10), (8, 9)] && b.selections[0].head == b.text.line_end(7)
+    b.toggle_fold(1)
+    assert b.folds() == [(7, 10), (8, 9)]
+    // Deleting what a fold hides lets go of it.
+    b.set_caret(0)
+    b.apply([Change { start: b.text.line_end(8), end: b.text.line_end(9), text: "" }], Other)
+    assert b.folds() == [(7, 9)]
+    b.unfold_all()
+    assert !b.has_folds()
 }
 
 test "anchors move with the text around them" {

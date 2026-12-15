@@ -35,6 +35,9 @@ struct shadow_vert_out
     float4 v_color [[user(locn2)]];
     float v_sigma [[user(locn3)]];
     int v_clip [[user(locn4)]];
+    int v_inset [[user(locn5)]];
+    float4 v_box [[user(locn6)]];
+    float4 v_box_radii [[user(locn7)]];
     float4 gl_Position [[position]];
 };
 
@@ -44,6 +47,8 @@ struct shadow_vert_in
     float4 a_radii [[attribute(1)]];
     float4 a_color [[attribute(2)]];
     float4 a_params [[attribute(3)]];
+    float4 a_box [[attribute(4)]];
+    float4 a_box_radii [[attribute(5)]];
 };
 
 static inline __attribute__((always_inline))
@@ -90,16 +95,31 @@ vertex shadow_vert_out shadow_vert(shadow_vert_in in [[stage_in]], constant Push
     shadow_vert_out out = {};
     int clip = int(in.a_params.y);
     float sigma = fast::max(in.a_params.x, 0.00999999977648258209228515625);
-    float4 param = in.a_bounds;
-    float param_1 = (3.0 * sigma) + 1.0;
-    float4 param_2 = grow(param, param_1);
-    int param_3 = clip;
-    out.gl_Position = quad_vertex(param_2, param_3, pc, gl_VertexIndex, v_91);
+    bool inset = in.a_params.z > 0.5;
+    float4 _175;
+    if (inset)
+    {
+        float4 param = in.a_box;
+        float param_1 = 1.0;
+        _175 = grow(param, param_1);
+    }
+    else
+    {
+        float4 param_2 = in.a_bounds;
+        float param_3 = (3.0 * sigma) + 1.0;
+        _175 = grow(param_2, param_3);
+    }
+    float4 param_4 = _175;
+    int param_5 = clip;
+    out.gl_Position = quad_vertex(param_4, param_5, pc, gl_VertexIndex, v_91);
     out.v_bounds = in.a_bounds;
     out.v_radii = in.a_radii;
     out.v_color = in.a_color;
     out.v_sigma = sigma;
     out.v_clip = clip;
+    out.v_inset = int(inset);
+    out.v_box = in.a_box;
+    out.v_box_radii = in.a_box_radii;
     out.gl_Position.y = -out.gl_Position.y;
     return out;
 }

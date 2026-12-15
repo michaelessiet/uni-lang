@@ -197,13 +197,15 @@ fn file_panel(d: FileDialog): apple.NSSavePanel {
             panel = open.as_NSSavePanel()
         }
         if d.types.len > 0 {
-            // `allowedContentTypes` would take uniform types, which only a newer system makes
-            // from extensions; these are extensions.
             const types = apple.NSMutableArray.arrayWithCapacity(d.types.len as u64)
             for t in d.types {
-                types.addObject(apple.ns_string(t).as_NSObject())
+                if const u = content_type(t) {
+                    types.addObject(u.as_NSObject())
+                }
             }
-            panel.setAllowedFileTypes(types.as_NSArray())
+            if types.count() > 0 {
+                panel.setAllowedContentTypes(types.as_NSArray())
+            }
         }
         if d.folder.len > 0 {
             panel.setDirectoryURL(apple.NSURL.fileURLWithPath(apple.ns_string(d.folder)))
@@ -218,6 +220,20 @@ fn file_panel(d: FileDialog): apple.NSSavePanel {
             panel.setNameFieldStringValue(apple.ns_string(d.name))
         }
         return panel
+    }
+}
+
+/// The uniform type a file dialog's type stands for: the system's type of its identifier
+/// (`ui.uniform_type`), or else, for an extension, the system's type of files with it.
+fn content_type(t: str): apple.UTType? {
+    unsafe {
+        if const id = uniform_type(t) {
+            if const u = apple.UTType.typeWithIdentifier(apple.ns_string(id)) {
+                return u
+            }
+        }
+        const ext = type_extension(t) ?? return None
+        return apple.UTType.typeWithFilenameExtension(apple.ns_string(ext))
     }
 }
 
@@ -237,7 +253,9 @@ fn dragging_at(h: shared mut Host, view: apple.NSView, info: apple.NSDraggingInf
     }
 }
 
-/// What a dragging pasteboard holds: the paths of its files, or else its text.
+/// What a dragging pasteboard holds: the paths of its files, or else its text; the first link
+/// that is not a file's; and a picture, as PNG, or as TIFF, which most macOS programs drag,
+/// made PNG.
 fn dropped_from(pb: apple.NSPasteboard): Dropped {
     unsafe {
         var d = Dropped {}
@@ -251,8 +269,21 @@ fn dropped_from(pb: apple.NSPasteboard): Dropped {
                     if const p = url.path() {
                         d.paths.push(apple.text(p))
                     }
+                } else if d.url == None {
+                    if const s = url.absoluteString() {
+                        d.url = apple.text(s)
+                    }
                 }
                 i += 1
+            }
+        }
+        // A link written as a string of its type, not as a URL object.
+        if d.url == None {
+            if const u = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL)) {
+                const link = apple.text(u)
+                if !link.starts_with("file:") {
+                    d.url = link
+                }
             }
         }
         if d.paths.len == 0 {
@@ -260,7 +291,99 @@ fn dropped_from(pb: apple.NSPasteboard): Dropped {
                 d.text = apple.text(s)
             }
         }
+        if const png = pb.dataForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG)) {
+            d.png = apple.bytes_of(png)
+        } else if const tiff = pb.dataForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF)) {
+            if const rep = apple.NSBitmapImageRep.imageRepWithData(tiff) {
+                if const png = rep.representationUsingType_properties(apple.NS_BITMAP_PNG, apple.NSDictionary.dictionary()) {
+                    d.png = apple.bytes_of(png)
+                }
+            }
+        }
         return d
+    }
+}
+
+// ---- Dragging out: an element with `.drag_source`, in an `NSDraggingSession`.
+
+/// The side of the square a file's icon is dragged as, and the longest side of a picture
+/// dragged, in points.
+const DRAG_ICON = 32.0
+const DRAG_PICTURE = 128.0
+
+/// A drag out of an element started (the runtime's `drag_out`, not yet the system's): AppKit's
+/// dragging session takes it from the mouse event that moved far enough. Each file is a
+/// dragging item of its own, shown as its icon; the text, the link and the picture are one
+/// item, in those forms (the picture as PNG and as TIFF, which most macOS programs read),
+/// shown as the picture or as the icon of its kind. AppKit then follows the pointer itself,
+/// and the view gets no more of the mouse until the drag ends (`draggingSession_ended...`).
+fn begin_drag(h: shared mut Host, view: apple.NSView, event: apple.NSEvent, source: apple.NSObject) {
+    const d = h.rt.drag_out ?? return
+    if d.session {
+        return
+    }
+    unsafe {
+        const items = apple.NSMutableArray.arrayWithCapacity(d.offer.paths.len as u64 + 1)
+        var at = 0.0
+        for p in d.offer.paths {
+            const writer = apple.NSURL.fileURLWithPath(apple.ns_string(p))
+            const item = apple.NSDraggingItem.alloc().initWithPasteboardWriter(writer.as_NSObject())
+            const icon = apple.NSWorkspace.sharedWorkspace().iconForFile(apple.ns_string(p))
+            const frame = apple.rect(d.x - DRAG_ICON / 2 + at, d.y - DRAG_ICON / 2 + at, DRAG_ICON, DRAG_ICON)
+            item.setDraggingFrame_contents(frame, icon.as_NSObject())
+            items.addObject(item.as_NSObject())
+            at += 4
+        }
+        if d.offer.text.len > 0 || d.offer.url.len > 0 || d.offer.picture != None {
+            const board = apple.NSPasteboardItem.new()
+            const string_type = apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING)
+            if d.offer.text.len > 0 {
+                _ = board.setString_forType(apple.ns_string(d.offer.text), string_type.copy())
+            }
+            if d.offer.url.len > 0 {
+                _ = board.setString_forType(apple.ns_string(d.offer.url), apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL))
+                // A link is text, too, to a program that takes only text.
+                if d.offer.text.len == 0 {
+                    _ = board.setString_forType(apple.ns_string(d.offer.url), string_type.copy())
+                }
+            }
+            var shown: apple.NSImage? = None
+            var size = apple.CGSize { width: DRAG_ICON, height: DRAG_ICON }
+            if const p = d.offer.picture {
+                if const pixels = p.pixels {
+                    const data = apple.data_of(image.encode_png(pixels))
+                    _ = board.setData_forType(data.copy(), apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG))
+                    if const img = apple.NSImage.alloc().initWithData(data) {
+                        if const tiff = img.TIFFRepresentation() {
+                            _ = board.setData_forType(tiff, apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF))
+                        }
+                        const most = math.max(p.width as f64, p.height as f64)
+                        const scale = if most > DRAG_PICTURE { DRAG_PICTURE / most } else { 1.0 }
+                        size = apple.CGSize { width: math.max(1.0, p.width as f64 * scale), height: math.max(1.0, p.height as f64 * scale) }
+                        shown = img
+                    }
+                }
+            }
+            if shown == None {
+                const kind = if d.offer.text.len == 0 && d.offer.url.len > 0 { "public.url" } else { "public.plain-text" }
+                shown = apple.NSWorkspace.sharedWorkspace().iconForFileType(apple.ns_string(kind))
+            }
+            const item = apple.NSDraggingItem.alloc().initWithPasteboardWriter(board.as_NSObject())
+            const frame = apple.rect(d.x - size.width / 2 + at, d.y - size.height / 2 + at, size.width, size.height)
+            item.setDraggingFrame_contents(frame, shown?.as_NSObject())
+            items.addObject(item.as_NSObject())
+        }
+        if items.count() == 0 {
+            h.rt.end_drag(false)
+            return
+        }
+        const session = view.beginDraggingSessionWithItems_event_source(items.as_NSArray(), event, source)
+        session.setAnimatesToStartingPositionsOnCancelOrFail(true)
+    }
+    if const out = h.rt.drag_out {
+        var started = out.copy()
+        started.session = true
+        h.rt.drag_out = started
     }
 }
 
@@ -532,9 +655,9 @@ objc class UniContent: apple.NSView {
     }
 }
 
-/// The view the window shows: it is flipped, so that y grows downward as in the runtime, and
-/// takes the text of input methods.
-objc class UniView: apple.NSView, NSTextInputClient {
+/// The view the window shows: it is flipped, so that y grows downward as in the runtime, takes
+/// the text of input methods, and is where drags out of elements start.
+objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     host: shared mut Host
 
     fn isFlipped(self): bool {
@@ -763,6 +886,19 @@ objc class UniView: apple.NSView, NSTextInputClient {
         }
     }
 
+    // ---- NSDraggingSource: a drag out of an element with `.drag_source` (`begin_drag`).
+
+    /// What a drag out of the window may do, in it or in another program: copy.
+    fn draggingSession_sourceOperationMaskForDraggingContext(self, session: apple.NSObject, context: i64): u64 {
+        return apple.NS_DRAG_OPERATION_COPY
+    }
+
+    /// The drag ended, where something took it (a copy) or not.
+    fn draggingSession_endedAtPoint_operation(self, session: apple.NSObject, point: apple.CGPoint, operation: u64) {
+        self.host.rt.end_drag(operation != apple.NS_DRAG_OPERATION_NONE)
+        changed(self.host)
+    }
+
     // ---- NSTextInputClient: the input method's side of typing. Its document is the focused
     // text field's text with the composition in it, or a code editor's buffer with it at the
     // first caret, of which it is given the caret's line, counted in UTF-16 units; a terminal
@@ -920,8 +1056,13 @@ objc class UniView: apple.NSView, NSTextInputClient {
     fn moved(self, event: apple.NSEvent) {
         var shows = false
         unsafe {
-            const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
+            const view = self.object().as_NSView()
+            const p = view.convertPoint_fromView(event.locationInWindow(), None)
             shows = self.host.rt.pointer_moved(p.x, p.y)
+            // Far enough from a press on an element with `.drag_source`: AppKit drags it.
+            if self.host.rt.drag_out != None {
+                begin_drag(self.host, view, event, self.object().as_NSObject())
+            }
         }
         if shows {
             changed(self.host)
@@ -1291,21 +1432,92 @@ fn sync_background(h: shared mut Host) {
     }
 }
 
-/// The system's clipboard.
+/// The system's clipboard: `NSPasteboard`'s general pasteboard, in the forms `ClipContent`
+/// has. A picture is read as PNG, or as TIFF, which most macOS programs copy, made PNG; files
+/// are file URLs.
 struct Pasteboard implements Clipboard {
     pub fn read_text(self): String? {
         unsafe {
             const pb = apple.NSPasteboard.generalPasteboard()
-            const s = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING)) ?? return None
-            return apple.text(s)
+            if const s = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING)) {
+                return apple.text(s)
+            }
+            const u = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL)) ?? return None
+            return apple.text(u)
         }
     }
 
     pub fn write_text(self, text: str) {
+        self.write(ClipContent { text: text.copy() })
+    }
+
+    pub fn read(self): ClipContent {
+        var c = ClipContent {}
+        unsafe {
+            const pb = apple.NSPasteboard.generalPasteboard()
+            if const s = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING)) {
+                c.text = apple.text(s)
+            }
+            if const h = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_HTML)) {
+                c.html = apple.text(h)
+            }
+            if const d = pb.dataForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG)) {
+                c.png = apple.bytes_of(d)
+            } else if const t = pb.dataForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF)) {
+                if const rep = apple.NSBitmapImageRep.imageRepWithData(t) {
+                    if const png = rep.representationUsingType_properties(apple.NS_BITMAP_PNG, apple.NSDictionary.dictionary()) {
+                        c.png = apple.bytes_of(png)
+                    }
+                }
+            }
+            const classes = apple.NSMutableArray.arrayWithCapacity(1)
+            classes.addObject(apple.NSObject.from_raw(apple.NSURL.objc_class()))
+            if const urls = pb.readObjectsForClasses_options(classes.as_NSArray(), None) {
+                var i: u64 = 0
+                while i < urls.count() {
+                    const url = apple.NSURL.from_raw(urls.objectAtIndex(i).raw())
+                    if url.isFileURL() {
+                        if const p = url.path() {
+                            c.paths.push(apple.text(p))
+                        }
+                    }
+                    i += 1
+                }
+            }
+            // A link, unless it is the first file's.
+            if const u = pb.stringForType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL)) {
+                const link = apple.text(u)
+                if !link.starts_with("file:") {
+                    c.url = link
+                }
+            }
+        }
+        return c
+    }
+
+    pub fn write(self, content: ClipContent) {
         unsafe {
             const pb = apple.NSPasteboard.generalPasteboard()
             _ = pb.clearContents()
-            _ = pb.setString_forType(apple.ns_string(text), apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING))
+            if const t = content.text {
+                _ = pb.setString_forType(apple.ns_string(t), apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING))
+            }
+            if const h = content.html {
+                _ = pb.setString_forType(apple.ns_string(h), apple.ns_string(apple.NS_PASTEBOARD_TYPE_HTML))
+            }
+            if const u = content.url {
+                _ = pb.setString_forType(apple.ns_string(u), apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL))
+            }
+            if const p = content.png {
+                _ = pb.setData_forType(apple.data_of(p), apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG))
+            }
+            if content.paths.len > 0 {
+                const urls = apple.NSMutableArray.arrayWithCapacity(content.paths.len as u64)
+                for p in content.paths {
+                    urls.addObject(apple.NSURL.fileURLWithPath(apple.ns_string(p)).as_NSObject())
+                }
+                _ = pb.writeObjects(urls.as_NSArray())
+            }
         }
     }
 }
@@ -2125,6 +2337,10 @@ fn run_window(own rt: Runtime): Result<void> {
 fn show_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
     rt.clipboard = Box.new(Pasteboard {})
+    // Overlay scroll bars, as the system shows them with a trackpad, or ones always shown.
+    unsafe {
+        rt.scroll_bars = if apple.NSScroller.preferredScrollerStyle() == apple.NS_SCROLLER_STYLE_OVERLAY { WhenScrolling } else { Always }
+    }
     const h = shared mut Host { rt: rt, device: shared device }
     if (os.env("UNI_UI_STATS") ?? "") == "1" {
         h.stats = FrameStats { on: true, since: apple.media_time() }
@@ -2175,10 +2391,13 @@ fn show_window(own rt: Runtime): Result<void> {
         view.as_NSView().setFrame(bounds)
         view.as_NSView().setAutoresizingMask(sizable)
         content.addSubview(view.as_NSView())
-        // Files and text dragged from other programs, for `.on_drop`.
-        const dragged = apple.NSMutableArray.arrayWithCapacity(2)
+        // Files, text, links and pictures dragged from other programs, for `.on_drop`.
+        const dragged = apple.NSMutableArray.arrayWithCapacity(5)
         dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_FILE_URL).as_NSObject())
         dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING).as_NSObject())
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL).as_NSObject())
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG).as_NSObject())
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF).as_NSObject())
         view.as_NSView().registerForDraggedTypes(dragged.as_NSArray())
         window.setContentView(content)
         h.glass = glass.as_NSView()

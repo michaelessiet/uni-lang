@@ -99,32 +99,90 @@ fn paragraph_selection(s: str, offset: i64): text.Selection {
     return text.Selection { anchor: start, focus: end, upstream: true }
 }
 
+/// What a clipboard holds, in the forms programs read: text, HTML, a link, a picture as PNG,
+/// and files. A copy usually gives more than one form of the same thing (HTML and the text it
+/// shows); a program pasting takes the form it can use best.
+pub struct ClipContent {
+    pub text: String? = None
+    /// Rich text, as an HTML fragment.
+    pub html: String? = None
+    /// A link.
+    pub url: String? = None
+    /// A picture, as the bytes of a PNG file (`ui.picture_png`, `image.decode_png`).
+    pub png: List<u8>? = None
+    /// Files, by their paths.
+    pub paths: List<String> = []
+
+    /// Whether it holds nothing.
+    pub fn is_empty(self): bool {
+        return self.text == None && self.html == None && self.url == None && self.png == None && self.paths.len == 0
+    }
+
+    /// The forms it holds, for a test to print: `text, html`.
+    pub fn forms(self): String {
+        var out: List<String> = []
+        if self.text != None {
+            out.push("text")
+        }
+        if self.html != None {
+            out.push("html")
+        }
+        if self.url != None {
+            out.push("url")
+        }
+        if self.png != None {
+            out.push("png")
+        }
+        if self.paths.len > 0 {
+            out.push("files")
+        }
+        return out.join(", ")
+    }
+}
+
 /// A platform's clipboard, which cut and copy write and paste reads. The headless platform's
-/// holds its text in memory; a test may give a window another (`Tester.use_clipboard`).
+/// holds what it is given in memory; a test may give a window another (`Tester.use_clipboard`).
 pub interface Clipboard {
     /// The text on the clipboard, if it holds text.
     fn read_text(self): String?
     /// Puts `text` on the clipboard, in place of what it held.
     fn write_text(self, text: str)
+    /// Everything on the clipboard, in the forms it is in.
+    fn read(self): ClipContent
+    /// Puts `content` on the clipboard, in all its forms, in place of what it held.
+    fn write(self, content: ClipContent)
 }
 
-struct Clip {
-    text: String? = None
-}
-
-/// A clipboard in memory. Its copies hold the same text, so windows given copies share it.
+/// A clipboard in memory. Its copies hold the same content, so windows given copies share it.
 pub struct MemoryClipboard implements Clipboard {
-    held: shared mut Clip = shared mut Clip {}
+    held: shared mut ClipContent = shared mut ClipContent {}
 
+    /// The text it holds, or else its link.
     pub fn read_text(self): String? {
         if const t = self.held.text {
             return t.copy()
+        }
+        if const u = self.held.url {
+            return u.copy()
         }
         return None
     }
 
     pub fn write_text(self, text: str) {
-        self.held.text = text.copy()
+        self.write(ClipContent { text: text.copy() })
+    }
+
+    pub fn read(self): ClipContent {
+        const h = self.held
+        return ClipContent { text: h.text.copy(), html: h.html.copy(), url: h.url.copy(), png: h.png.copy(), paths: h.paths.copy() }
+    }
+
+    pub fn write(self, content: ClipContent) {
+        self.held.text = content.text.copy()
+        self.held.html = content.html.copy()
+        self.held.url = content.url.copy()
+        self.held.png = content.png.copy()
+        self.held.paths = content.paths.copy()
     }
 }
 

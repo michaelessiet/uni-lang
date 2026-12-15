@@ -1,0 +1,191 @@
+// uni: test
+// ui: a terminal's pointer, size and input method. Presses, drags, moves and the wheel reported
+// to the program in the mode it asked for, selecting and copying when it did not (or with
+// Shift), lines wrapped again and the owner told when the terminal is resized, and an input
+// method's composition shown at the cursor.
+@experimental import ui
+@experimental import ui.term
+@experimental import ui.testing
+
+struct Shell implements ui.Component {
+    @state tm: shared mut term.Terminal = shared mut term.terminal()
+    @state sent: String = ""
+    @state sizes: List<String> = []
+
+    fn view(self): ui.View<Shell> {
+        return Window("Shell", width: 400, height: 200) {
+            Terminal(self.tm, on_input: (mut me, bytes) => me.sent.push(bytes), on_resize: (mut me, rows, cols) => me.sizes.push("{rows}x{cols}"), label: "shell", rows: 4, cols: 20, grow: 1)
+        }
+    }
+}
+
+/// The bytes sent, with Escape shown.
+fn shown(s: str): String {
+    return s.replace("\u{1b}", "⎋")
+}
+
+/// Where the middle of cell `col` of row `row` is, and where the edge before it is: from the
+/// cursor drawn at the top left and one row and column in.
+struct Cells {
+    x: f64
+    y: f64
+    width: f64
+    height: f64
+
+    fn mid(self, col: i64, row: i64): (f64, f64) {
+        return (self.x + (col as f64 + 0.5) * self.width, self.y + (row as f64 + 0.5) * self.height)
+    }
+
+    fn edge(self, col: i64, row: i64): (f64, f64) {
+        return (self.x + col as f64 * self.width + 1, self.y + (row as f64 + 0.5) * self.height)
+    }
+}
+
+fn cells(mut t: ui.Tester<Shell>): Cells {
+    t.root.tm.feed_str("\u{1b}[H")
+    t.refresh()
+    const a = t.caret()
+    t.root.tm.feed_str("\u{1b}[2;2H")
+    t.refresh()
+    const b = t.caret()
+    t.root.tm.feed_str("\u{1b}[H")
+    t.refresh()
+    return Cells { x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y }
+}
+
+test "the pointer is reported to a program that asks for it" {
+    var t = ui.testing.start(Shell {})
+    t.click(role: TextArea, label: "shell")
+    const c = cells(mut t)
+    // Not asked for: a click selects nothing and sends nothing.
+    var p = c.mid(4, 2)
+    t.click_at(p.0, p.1)
+    print("not asked: \"{shown(t.root.sent)}\"")
+    t.root.tm.feed_str("\u{1b}[?1000h")
+    t.click_at(p.0, p.1)
+    print("normal: {shown(t.root.sent)}")
+    t.root.tm.feed_str("\u{1b}[?1006h")
+    t.root.sent = ""
+    t.click_at(p.0, p.1)
+    print("sgr: {shown(t.root.sent)}")
+    // Clicks alone in mode 1000; drags too in 1002.
+    const from = c.mid(1, 1)
+    const to = c.mid(3, 1)
+    t.root.sent = ""
+    t.drag(from.0, from.1, to.0, to.1)
+    print("1000 drag: {shown(t.root.sent)}")
+    t.root.tm.feed_str("\u{1b}[?1002h")
+    t.root.sent = ""
+    t.drag(from.0, from.1, to.0, to.1)
+    print("1002 drag: {shown(t.root.sent)}")
+    t.root.sent = ""
+    t.right_click_at(p.0, p.1)
+    print("secondary: {shown(t.root.sent)}")
+    t.root.sent = ""
+    t.scroll_at(p.0, p.1, -2 * c.height)
+    t.scroll_at(p.0, p.1, c.height)
+    print("wheel: {shown(t.root.sent)}")
+    // Every move in 1003, once a cell.
+    t.root.tm.feed_str("\u{1b}[?1003h")
+    t.root.sent = ""
+    p = c.mid(6, 0)
+    t.move_pointer(p.0, p.1)
+    t.move_pointer(p.0 + 1, p.1)
+    print("1003 move: {shown(t.root.sent)}")
+    // Shift selects instead.
+    t.root.sent = ""
+    t.root.tm.feed_str("\u{1b}[?1003l\u{1b}[?1002h\u{1b}[Hhello")
+    t.refresh()
+    const a = c.edge(0, 0)
+    const b = c.edge(5, 0)
+    t.drag(a.0, a.1, b.0, b.1, shift: true)
+    t.press("cmd-c")
+    print("shift: \"{shown(t.root.sent)}\", copied \"{t.clipboard()}\"")
+}
+
+test "dragging selects, and Cmd-C copies" {
+    var t = ui.testing.start(Shell {})
+    t.click(role: TextArea, label: "shell")
+    const c = cells(mut t)
+    t.root.tm.feed_str("hello world foo   \r\nsecond line")
+    t.refresh()
+    var a = c.edge(0, 0)
+    var b = c.edge(5, 0)
+    t.drag(a.0, a.1, b.0, b.1)
+    t.press("cmd-c")
+    print("drag: \"{t.clipboard()}\"")
+    const before = t.scene().split("\n").filter((l) => l.contains("#366ffb40")).count()
+    print("painted: {before}")
+    var p = c.mid(7, 0)
+    t.click_at(p.0, p.1)
+    t.click_at(p.0, p.1, count: 2)
+    t.press("ctrl-shift-c")
+    print("word: \"{t.clipboard()}\"")
+    p = c.mid(2, 1)
+    t.click_at(p.0, p.1)
+    t.click_at(p.0, p.1, count: 2)
+    t.click_at(p.0, p.1, count: 3)
+    t.press("cmd-c")
+    print("line: \"{t.clipboard()}\"")
+    // Shift-click extends; the spaces at the end of a line are left out.
+    a = c.edge(6, 0)
+    t.click_at(a.0, a.1)
+    b = c.edge(6, 1)
+    t.click_at(b.0, b.1, shift: true)
+    t.press("cmd-c")
+    print("extended: \"{t.clipboard().replace("\n", "⏎")}\"")
+    // A line that went on at the edge is copied as one.
+    const cols = t.root.tm.cols
+    t.root.tm.feed_str("\r\n{"x".repeat(cols)}yz\r\n")
+    t.refresh()
+    p = c.mid(0, 2)
+    t.click_at(p.0, p.1)
+    t.click_at(p.0, p.1, count: 2)
+    t.click_at(p.0, p.1, count: 3)
+    t.press("cmd-c")
+    const got = t.clipboard()
+    print("wrapped: {got.len == cols + 2 && got.ends_with("xyz")}")
+    // Output that changes what is selected ends the selection, and so does typing.
+    a = c.edge(0, 0)
+    b = c.edge(5, 0)
+    t.drag(a.0, a.1, b.0, b.1)
+    t.root.tm.feed_str("\u{1b}[1;1HHELLO")
+    t.refresh()
+    t.set_clipboard("before")
+    t.press("cmd-c")
+    print("changed: \"{t.clipboard()}\"")
+    t.drag(a.0, a.1, b.0, b.1)
+    t.enter_text("x")
+    t.press("cmd-c")
+    print("typed: \"{t.clipboard()}\", sent \"{t.root.sent}\"")
+}
+
+test "a resized terminal wraps its lines again and tells its owner" {
+    var t = ui.testing.start(Shell {})
+    print("first: {t.root.sizes.len == 1 && t.root.sizes[0] == "{t.root.tm.rows}x{t.root.tm.cols}"}")
+    const cols = t.root.tm.cols
+    t.root.tm.feed_str("{"a".repeat(cols)}{"b".repeat(10)}\r\n$ ")
+    t.refresh()
+    t.resize(300, 200)
+    const now = t.root.tm.cols
+    print("narrower: {t.root.sizes.len == 2 && t.root.sizes[1] == "{t.root.tm.rows}x{now}"}, {now < cols}")
+    t.resize(600, 200)
+    print("wider: {t.root.tm.text().split("\n").to_list()[0] == "{"a".repeat(cols)}{"b".repeat(10)}"}, cursor {t.root.tm.cursor.row},{t.root.tm.cursor.col}")
+    t.resize(600, 200)
+    print("unchanged: {t.root.sizes.len == 3}")
+}
+
+test "an input method's composition is shown at the cursor" {
+    var t = ui.testing.start(Shell {})
+    t.click(role: TextArea, label: "shell")
+    t.root.tm.feed_str("$ ")
+    t.refresh()
+    const at = t.caret()
+    print("before: underlined {t.scene().contains("underline")}")
+    t.compose("にほん")
+    const c = t.caret()
+    const scene = t.scene()
+    print("composing: shown {scene.contains("\"にほん\"")}, underlined {scene.contains("underline")}, caret after it {c.x > at.x}, sent \"{t.root.sent}\"")
+    t.commit()
+    print("committed: \"{t.root.sent}\", {t.caret().x == at.x}")
+}
