@@ -305,7 +305,32 @@ hardened_runtime = true               # by default on when there is an identity
 notary_profile = "uni-notary"         # notarytool's credentials, for --notarize
 minimum = "14.0"                      # the oldest macOS it opens on: LSMinimumSystemVersion
 info = { NSMicrophoneUsageDescription = "To take voice notes" }   # more Info.plist keys
+url_schemes = ["activity"]            # links the app opens: activity://…
+document_types = [                    # files the app opens
+    { name = "Markdown", extensions = ["md", "markdown"], role = "Editor" },
+    { name = "Activity Log", types = ["dev.example.activity.log"], role = "Viewer", rank = "Owner" },
+]
 ```
+
+`url_schemes` and `document_types` say what the system opens with the app, which a `ui`
+program is given in `Window(on_open_urls:)` ([The system's
+services](../std/ui.md#the-systems-services)):
+
+- `url_schemes` are the schemes of the links it opens, `activity` for `activity://open/42`,
+  as `CFBundleURLTypes` (named by the app's `id`). A scheme is a letter, then letters, digits,
+  `+`, `-` and `.`, and is written in lower case.
+- `document_types` are the kinds of file it opens, as `CFBundleDocumentTypes`: the Finder
+  offers the app in Open With for them, and opens them with it when it is their default.
+  Each has a `name`, the kind the Finder shows, and says which files with `extensions`
+  (without the dot) or with `types`, their uniform type identifiers
+  (`net.daringfireball.markdown`), which macOS goes by instead of the extensions when there
+  are any. `role` is what the app does with them, `Editor` (the default), `Viewer`, `Shell`
+  or `None`, and `rank` how it ranks among the apps that open them: `Owner` (the app made
+  them), `Default`, `Alternate` or `None`.
+
+`info` cannot also set `CFBundleURLTypes` or `CFBundleDocumentTypes` when these give them.
+macOS learns them when it registers the app, which it does when the Finder first sees it in
+a folder or it is first opened.
 
 With an identity the bundle gets the hardened runtime and a secure timestamp, which notarizing
 requires. Under the hardened runtime macOS loads only libraries signed by Apple or by the app's
