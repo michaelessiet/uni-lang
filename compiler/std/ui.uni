@@ -475,6 +475,8 @@ struct Style {
     /// How an image fills its box, and whether it is shown in grays.
     fit: Fit = Contain
     grayscale: bool = false
+    /// A popover's: the key of the element it is placed by, in place of the one it is in.
+    anchored_to: i64? = None
 }
 
 /// The size of the icon before a text field's text.
@@ -1056,11 +1058,13 @@ pub struct View<S> {
     // ---- Layers.
 
     /// A layer over the window on a blurred, shadowed surface: `top` from the window's top and
-    /// centred (`placement: Top`), or below, above or beside the element it is written in. A
-    /// click outside it, or Escape, calls `on_dismiss`. While it is open, Tab keeps the focus
-    /// inside it, and when it closes the focus goes back to where it was.
-    pub fn Popover(own on_dismiss: fn(mut S), width: f64? = None, top: f64? = None, placement: Placement = Top, blur: f64 = 0, gap: f64 = 0, padding: f64 = 8, key_context: str = "", own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
-        var st = Style { width: width, top: top, blur: blur, gap: gap, radius: -2, background: Popover, placement: placement }
+    /// centred (`placement: Top`), or below, above or beside the element it is written in, or
+    /// the element of the same component whose `key` is `anchor`. A click outside it, or
+    /// Escape, calls `on_dismiss`. While it is open, Tab keeps the focus inside it, and when it
+    /// closes the focus goes back to where it was. It is no taller than the window: a scroll
+    /// view inside it scrolls what does not fit.
+    pub fn Popover(own on_dismiss: fn(mut S), width: f64? = None, top: f64? = None, placement: Placement = Top, anchor: i64? = None, blur: f64 = 0, gap: f64 = 0, padding: f64 = 8, key_context: str = "", own on_key: List<KeyBinding<S>> = [], key: i64? = None, own children: List<View<S>> = []): View<S> {
+        var st = Style { width: width, top: top, blur: blur, gap: gap, radius: -2, background: Popover, placement: placement, anchored_to: anchor }
         st.padding_top = padding
         st.padding_bottom = padding
         st.padding_left = padding
@@ -2124,10 +2128,14 @@ fn box_style(n: Node, stack: Align?): layout.Style {
         List => l.overflow = Scroll
         _ => {}
     }
-    // A scroll view or list that grows takes its share of the space, not its content's height.
+    // A scroll view or list that grows takes its share of the space, not its content's height;
+    // one that does not is as tall as its content, and shrinks where there is not room for it.
     if (n.kind == Scroll || n.kind == List) && s.grow > 0 {
         l.basis = Points(0)
         l.min_height = Points(0)
+    } else if (n.kind == Scroll || n.kind == List) && s.min_height == None {
+        l.min_height = Points(0)
+        l.shrink = 1
     }
     if const a = stack {
         l.position = Absolute
@@ -2700,6 +2708,12 @@ struct Runtime {
     scroll_max: Map<String, f64> = Map<String, f64>.new()
     velocity: Map<String, f64> = Map<String, f64>.new()
     scroll_target: String = ""
+    /// How scroll bars show, when each view last scrolled, and the thumb held, if one is.
+    scroll_bars: ScrollBars = Always
+    scrolled_at: Map<String, f64> = Map<String, f64>.new()
+    thumb: ThumbDrag = ThumbDrag {}
+    /// The scroll view whose bar the pointer is over.
+    bar_hover: String = ""
     /// Animations by element, views leaving under a transition, and last frame's elements that
     /// have one.
     anims: Map<String, Anim> = Map<String, Anim>.new()
@@ -3181,7 +3195,7 @@ struct Runtime {
             if const layer = find(self.tree, p) {
                 var nested: List<String> = []
                 const id = self.boxes.sync(layer, None, mut nested, mut self.texts)
-                size_layer(mut self.boxes, id, layer, self.width)
+                size_layer(mut self.boxes, id, layer, self.width, self.height)
                 roots.push((p.copy(), id))
                 for q in nested {
                     layers.push(q.copy())
@@ -3226,6 +3240,8 @@ struct Runtime {
             }
             self.boxes.tree.compute_with(r.1, mut self.texts, width: if auto_width { None } else { Some(self.width) })
             const f = self.boxes.tree.frame(r.1)
+            // How far the scroll views inside can scroll, as in the window.
+            measure_scrolls(mut self, layer.copy())
             const at = place_layer(self, layer, trail, f.width, f.height)
             place_at(self.boxes, mut self.tree, trail, 0, at.0, at.1, self.scroll)
         }
@@ -3523,14 +3539,20 @@ struct Runtime {
         const shown = self.tip.shown
         const menus = menu_marks(self)
         const dirty = self.dirty.len
+        const bar = self.bar_hover.copy()
         self.pointer_move(x, y)
-        return self.dragging.len > 0 || self.sliding.len > 0 || self.hover != hover || self.tip.path != tip || self.tip.shown != shown || menu_marks(self) != menus || self.dirty.len != dirty
+        return self.bar_hover != bar || self.dragging.len > 0 || self.sliding.len > 0 || self.thumb.path.len > 0 || self.hover != hover || self.tip.path != tip || self.tip.shown != shown || menu_marks(self) != menus || self.dirty.len != dirty
     }
 
     fn pointer_move(mut self, x: f64, y: f64) {
         self.pointer_x = x
         self.pointer_y = y
         self.hover = self.hit(x, y)
+        self.bar_hover = bar_under(self, x, y)
+        if self.thumb.path.len > 0 {
+            bar_drag(mut self, y)
+            return
+        }
         // Dragging in a text field selects; dragging a slider's thumb sets its value.
         if self.dragging.len > 0 {
             if const f = find(self.tree, self.dragging) {
@@ -3579,6 +3601,10 @@ struct Runtime {
         }
         if secondary {
             open_context_menu(mut self, x, y)
+            self.pressed = ""
+            return
+        }
+        if bar_down(mut self, x, y) {
             self.pressed = ""
             return
         }
@@ -3633,6 +3659,10 @@ struct Runtime {
         self.pointer_move(x, y)
         self.dragging = ""
         self.sliding = ""
+        if self.thumb.path.len > 0 {
+            self.thumb = ThumbDrag {}
+            return
+        }
         const pressed = swap_out(mut self.pressed, "")
         if pressed.len == 0 || pressed != self.hover {
             return
@@ -4037,6 +4067,7 @@ struct Runtime {
             self.now += dt
             left -= dt
             tick_scrolls(mut self, dt)
+            tick_bars(mut self)
             tick_anims(mut self, dt)
             tick_tooltip(mut self)
             tick_sequence(mut self)
@@ -4930,7 +4961,17 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     if clips {
         scene.commands.push(EndLayer)
         if const thumb = scroll_thumb(rt, n) {
-            scene.commands.push(Quad(thumb, mix(t.muted, 0.5), None, 0, 2))
+            const shown = bar_opacity(rt, n)
+            if shown > 0 {
+                // Held, the thumb is darker, and in a `WhenScrolling` bar, wider.
+                const held = rt.thumb.path == n.path
+                var bar = thumb
+                if held && rt.scroll_bars == WhenScrolling {
+                    bar.x -= 2
+                    bar.width += 2
+                }
+                scene.commands.push(Quad(bar, mix(t.muted, (if held { 0.8 } else { 0.5 }) * shown), None, 0, bar.width / 2))
+            }
         }
     }
     // Where something dragged would be dropped, over what is inside.
@@ -5678,6 +5719,13 @@ pub struct Tester<C> {
     /// The test's clock, in milliseconds since the window started.
     pub fn now(self): f64 {
         return self.rt.now
+    }
+
+    /// Shows scroll bars as a platform does (`Always`, or `WhenScrolling` as macOS with a
+    /// trackpad and iOS), in place of `Always`.
+    pub fn set_scroll_bars(mut self, bars: ScrollBars) {
+        self.rt.scroll_bars = bars
+        self.frame()
     }
 
     /// Whether anything is moving: an animation, a transition or a fling.

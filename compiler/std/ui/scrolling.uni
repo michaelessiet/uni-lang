@@ -262,6 +262,7 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
         return false
     }
     rt.scroll[path.copy()] = to
+    rt.scrolled_at[path.copy()] = rt.now
     if const n = find(rt.tree, path) {
         if n.kind == List {
             // The list is built again from the new offset, its anchor the row now at its top.
@@ -421,6 +422,25 @@ fn reveal_focus(mut rt: Runtime): bool {
     return moved
 }
 
+/// How scroll bars show: `Always` while a view can scroll, as macOS shows them with a mouse,
+/// or `WhenScrolling`, overlaid while it scrolls and fading after, as macOS shows them with a
+/// trackpad and iOS always does. A window on macOS follows the system's setting.
+pub enum ScrollBars { Always, WhenScrolling }
+
+/// How long a `WhenScrolling` bar stays after its view stops, and how long it takes to fade.
+const BAR_SHOW_MS: f64 = 800
+const BAR_FADE_MS: f64 = 300
+
+/// How far in from a scroll view's right edge a press takes its scroll bar.
+const BAR_HIT: f64 = 12
+
+/// A scroll bar's thumb being dragged: its scroll view, and how far below the thumb's top it
+/// was taken.
+struct ThumbDrag {
+    path: String = ""
+    grab: f64 = 0
+}
+
 /// The scroll bar of a scroll view or list that can scroll: a thin thumb at its right edge,
 /// as long as the part shown is of the whole.
 fn scroll_thumb(rt: Runtime, n: Node): Rect? {
@@ -433,4 +453,110 @@ fn scroll_thumb(rt: Runtime, n: Node): Rect? {
     const h = math.max(24.0, r.height * r.height / (r.height + most))
     const y = r.y + (r.height - h) * (at / most)
     return Rect { x: r.x + r.width - 6, y: y + 2, width: 4, height: math.max(0.0, h - 4) }
+}
+
+/// How much of a scroll view's bar shows, from 0 to 1: all of it `Always`; while it scrolls,
+/// its bar is held or the pointer is over it, `WhenScrolling`, then fading.
+fn bar_opacity(rt: Runtime, n: Node): f64 {
+    if rt.scroll_bars == Always || rt.thumb.path == n.path {
+        return 1
+    }
+    if rt.bar_hover == n.path {
+        return 1
+    }
+    const at = rt.scrolled_at.get(n.path) ?? return 0
+    const since = rt.now - at
+    if since <= BAR_SHOW_MS {
+        return 1
+    }
+    return math.max(0.0, 1 - (since - BAR_SHOW_MS) / BAR_FADE_MS)
+}
+
+/// Whether a `WhenScrolling` bar is still showing or fading, which keeps frames coming.
+fn bars_fading(rt: Runtime): bool {
+    if rt.scroll_bars == Always {
+        return false
+    }
+    for _, at in rt.scrolled_at {
+        if rt.now - at < BAR_SHOW_MS + BAR_FADE_MS {
+            return true
+        }
+    }
+    return false
+}
+
+/// A frame of the clock: bars that have faded are forgotten.
+fn tick_bars(mut rt: Runtime) {
+    if rt.scrolled_at.len == 0 {
+        return
+    }
+    var gone: List<String> = []
+    for p, at in rt.scrolled_at {
+        if rt.now - at >= BAR_SHOW_MS + BAR_FADE_MS {
+            gone.push(p.copy())
+        }
+    }
+    for p in gone {
+        rt.scrolled_at.remove(p)
+    }
+}
+
+/// The scroll view whose bar is under a point: of the innermost there that can scroll, or of
+/// one around it. `""` if none is.
+fn bar_under(rt: Runtime, x: f64, y: f64): String {
+    var at = scroll_at_layers(rt, x, y) ?? return ""
+    while true {
+        const n = find(rt.tree, at) ?? return ""
+        const r = n.frame
+        if scroll_thumb(rt, n) != None && x >= r.x + r.width - BAR_HIT && x < r.x + r.width {
+            return at
+        }
+        const parent = last_slash(at) ?? return ""
+        at = scroll_around(rt.tree, at[0..parent]) ?? return ""
+    }
+    return ""
+}
+
+/// The pointer pressed at a scroll bar, of the innermost scroll view there that can scroll or
+/// of one around it: on the thumb, it is held, and moves with the pointer; elsewhere on the
+/// bar, the view scrolls a page toward the press. Whether a bar took the press.
+fn bar_down(mut rt: Runtime, x: f64, y: f64): bool {
+    const at = bar_under(rt, x, y)
+    if at.len == 0 {
+        return false
+    }
+    const n = find(rt.tree, at) ?? return false
+    if bar_opacity(rt, n) <= 0 {
+        return false
+    }
+    const thumb = scroll_thumb(rt, n) ?? return false
+    if y >= thumb.y - 2 && y < thumb.y + thumb.height + 2 {
+        rt.thumb = ThumbDrag { path: at.copy(), grab: y - thumb.y }
+    } else {
+        const page = math.max(40.0, n.frame.height - 40)
+        _ = scroll_by(mut rt, at, if y < thumb.y { -page } else { page })
+    }
+    rt.velocity.remove(at)
+    rt.scrolled_at[at.copy()] = rt.now
+    return true
+}
+
+/// The pointer moved while a thumb is held: the view scrolls so that the thumb stays where it
+/// was taken.
+fn bar_drag(mut rt: Runtime, y: f64) {
+    const path = rt.thumb.path.copy()
+    const n = find(rt.tree, path) ?? return
+    const thumb = scroll_thumb(rt, n) ?? return
+    const most = rt.scroll_max.get(path) ?? 0.0
+    const r = n.frame
+    // The thumb's whole length, which `scroll_thumb` draws 4 shorter.
+    const h = thumb.height + 4
+    const travel = r.height - h
+    if travel <= 0 {
+        return
+    }
+    const top = y - rt.thumb.grab - 2
+    const to = math.max(0.0, math.min(1.0, (top - r.y) / travel)) * most
+    _ = scroll_by(mut rt, path, to - (rt.scroll.get(path) ?? 0.0))
+    rt.scrolled_at[path.copy()] = rt.now
 }
