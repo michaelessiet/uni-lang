@@ -569,6 +569,22 @@ frame's scene commands and GPU passes. A second with nothing drawn or built writ
 so a window at rest is silent. It goes through [`std apple`](apple.md), which declares the
 Objective-C classes it needs ([decision 0022](../decisions/0022-objective-c-classes.md)).
 
+With `UNI_UI_TRACE=1`, on every system and headless too, each step of starting and of each
+frame writes a line on standard error with the microseconds it took and, after `at=`, when it
+ended, in microseconds since 1970, which a harness compares with when it started the program:
+
+```
+ui-trace layout 470us at=1765790000123456 layouts=50 layouts_cached=0 shaped=25
+```
+
+The steps: `run` (entering `ui.run`), `runtime`, `fonts`, then for each round of each frame
+`build`, `effects` and `layout`, then `paint`, `upload` (the atlases) and `draw` (the scene
+batched for the GPU); `gpu_open` (with Vulkan's `vk_instance`, `vk_device` and
+`vk_pipelines`), `gpu_render` and `gpu_read` when a frame is drawn offscreen
+(`UNI_UI_RENDER`, `render`); and with Metal `metal_device`, `metal_library` (whether the
+shaders `uni build` compiled were loaded), `metal_functions` and `metal_pipeline` for each
+pipeline the first time, `next_drawable`, `encode`, `commit` and `first_frame`.
+
 ## Windows
 
 A window follows the system's appearance: with no `theme`, it paints with `ui.light()` or

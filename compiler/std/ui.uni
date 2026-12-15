@@ -1888,6 +1888,39 @@ fn font_size(n: Node): f64 {
 // for the layout engine.
 
 extern fn stdui_default_font(face: i64, len: *i64): *u8
+extern fn uni_gpu_clock_us(): i64
+
+/// With the environment variable `UNI_UI_TRACE=1`, a line on standard error for each step of
+/// starting and of each frame, with the microseconds it took (`ui-trace build 1234us ...`), and
+/// with `at=` the time it ended, in microseconds since 1970, which a harness compares with the
+/// time it started the program: where the time to the first frame and each frame's go.
+fn tracing(): bool {
+    return (os.env("UNI_UI_TRACE") ?? "") == "1"
+}
+
+/// The elements of a tree, for `UNI_UI_TRACE`.
+fn count_nodes(n: Node): i64 {
+    var total = 1
+    for c in n.children {
+        total += count_nodes(c)
+    }
+    return total
+}
+
+/// Microseconds since 1970, for `UNI_UI_TRACE`.
+fn clock_us(): i64 {
+    unsafe {
+        return uni_gpu_clock_us()
+    }
+}
+
+/// Writes a `UNI_UI_TRACE` line for a step that began at `since` (`clock_us`), and gives the
+/// time it ended.
+fn trace_step(what: str, since: i64, detail: str = ""): i64 {
+    const now = clock_us()
+    eprint("ui-trace {what} {now - since}us at={now}{detail}")
+    return now
+}
 
 /// The fonts a window sets text in before those a program adds: Noto Sans Regular and Bold,
 /// cut down to the Latin alphabets (Basic Latin, Latin-1, Latin Extended-A), common
@@ -2590,6 +2623,8 @@ struct Renderer {
 
 /// One window of a program, run without a screen.
 struct Runtime {
+    /// `UNI_UI_TRACE=1`: each step of each frame is timed (`trace_step`).
+    trace: bool = tracing()
     width: f64 = 800
     height: f64 = 600
     sized: bool = false
@@ -2738,13 +2773,24 @@ struct Runtime {
         self.settled_focus = self.focus.copy()
         var rounds = 0
         while true {
+            var since = if self.trace { clock_us() } else { 0 }
             self.build_dirty()
             self.dirty.clear()
+            if self.trace {
+                since = trace_step("build", since, " nodes={count_nodes(self.tree)}")
+            }
             self.forget_effects()
             self.start_effects()
             self.autofocus()
+            if self.trace {
+                since = trace_step("effects", since)
+            }
             self.layout()
             track_layers(mut self)
+            if self.trace {
+                const t = self.texts.setter
+                _ = trace_step("layout", since, " layouts={t.misses} layouts_cached={t.hits} shaped={t.shapes.misses}")
+            }
             rounds += 1
             if self.dirty.len == 0 || rounds >= 4 {
                 break
@@ -4050,9 +4096,16 @@ struct Runtime {
         // that commands painted before point at: painted again, they point where they are now.
         const alpha = self.glyphs.alpha.generation
         const color = self.glyphs.color.generation
-        const scene = self.paint_once()
+        const since = if self.trace { clock_us() } else { 0 }
+        const rendered = self.glyphs.rendered
+        var scene = self.paint_once()
+        var again = false
         if self.glyphs.alpha.generation != alpha || self.glyphs.color.generation != color {
-            return self.paint_once()
+            scene = self.paint_once()
+            again = true
+        }
+        if self.trace {
+            _ = trace_step("paint", since, " commands={scene.commands.len} glyphs_rendered={self.glyphs.rendered - rendered} glyphs_cached={self.glyphs.hits} atlas={self.glyphs.alpha.width}x{self.glyphs.alpha.height}+{self.glyphs.color.width}x{self.glyphs.color.height} again={again}")
         }
         return scene
     }
@@ -4096,21 +4149,46 @@ struct Runtime {
     /// The window as it is now, drawn with the GPU: its scene drawn into a target of its size
     /// in device pixels, with the glyphs its atlases gained sent first.
     fn render(mut self): Result<gpu.Image> {
+        var since = if self.trace { clock_us() } else { 0 }
+        const opening = self.renderer == None
         self.open_renderer()?
+        if self.trace && opening {
+            since = trace_step("gpu_open", since)
+        }
         const scene = self.paint()
+        if self.trace {
+            since = clock_us()
+        }
         const scale = self.texts.scale
         const w = math.ceil(self.width * scale) as i64
         const h = math.ceil(self.height * scale) as i64
         var r = take(mut self.renderer)!
         if r.target.width != w || r.target.height != h {
             r.target = r.device.target(w, h)?
+            if self.trace {
+                since = trace_step("gpu_target", since, " size={w}x{h}")
+            }
         }
         r.device.upload(mut self.glyphs.alpha)?
         r.device.upload(mut self.glyphs.color)?
+        if self.trace {
+            since = trace_step("upload", since)
+        }
         var frame = gpu.Frame.new(w, h)
         draw(scene, mut frame, scale: scale)
+        if self.trace {
+            frame.finish()
+            since = trace_step("draw", since)
+        }
         self.rendered = r.device.render(mut frame, r.target)?
+        if self.trace {
+            const st = self.rendered
+            since = trace_step("gpu_render", since, " draws={st.draws} primitives={st.primitives} culled={st.culled} passes={st.passes}")
+        }
         const image = r.device.read(r.target)?
+        if self.trace {
+            _ = trace_step("gpu_read", since, " bytes={w * h * 4}")
+        }
         self.renderer = r
         return image
     }
@@ -5264,7 +5342,11 @@ pub struct TextStats {
 /// `UNI_UI_WAIT_MS` milliseconds went by (`settle_headless`).
 @blocking
 pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
+    var since = if tracing() { trace_step("run", clock_us()) } else { 0 }
     var rt = Runtime {}
+    if rt.trace {
+        since = trace_step("runtime", since)
+    }
     // A window where this system has a host (host.macos.uni), unless the program is asked for
     // its layout, scene or first frame.
     const dump_what = os.env("UNI_UI_DUMP") ?? ""
@@ -5282,6 +5364,9 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
     }
     if fonts.len > 0 {
         rt.texts.setter = text.Typesetter { fonts: font_set(fonts) }
+    }
+    if rt.trace {
+        since = trace_step("fonts", since)
     }
     const m = app.ui_instance()
     rt.instances["root"] = m.inst

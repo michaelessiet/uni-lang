@@ -1722,14 +1722,22 @@ fn draw_window(h: shared mut Host) {
     const scene = h.rt.paint()
     const painted = stats_clock(h)
     const device = h.device
+    var since = if h.rt.trace { clock_us() } else { 0 }
     if const e = device.upload(mut h.rt.glyphs.alpha).err() {
         eprint("ui: {e.message}")
     }
     if const e = device.upload(mut h.rt.glyphs.color).err() {
         eprint("ui: {e.message}")
     }
+    if h.rt.trace {
+        since = trace_step("upload", since)
+    }
     var frame = gpu.Frame.new(w, ht)
     draw(scene, mut frame, scale: scale)
+    if h.rt.trace {
+        frame.finish()
+        _ = trace_step("draw", since, " size={w}x{ht}")
+    }
     if const s = h.surface {
         match device.present(mut frame, s) {
             Ok(stats) => h.rt.rendered = stats,
@@ -1738,6 +1746,9 @@ fn draw_window(h: shared mut Host) {
     }
     counted(h, painted - start, stats_clock(h) - painted, scene.commands.len)
     h.drawn += 1
+    if h.rt.trace && h.drawn == 1 {
+        _ = trace_step("first_frame", clock_us())
+    }
     announce_access(h)
 }
 

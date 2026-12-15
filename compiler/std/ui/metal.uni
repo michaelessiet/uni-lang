@@ -46,6 +46,8 @@ struct Metal {
     /// The last frame sent to a window, which atlases wait for before they change.
     last: apple.MTLCommandBuffer? = None
     error: String = ""
+    /// `UNI_UI_TRACE=1`: opening and each frame are timed (`trace_step`).
+    trace: bool = (os.env("UNI_UI_TRACE") ?? "") == "1"
 
     fn function(mut self, stage: i64): Result<apple.MTLFunction> {
         if const f = self.functions[stage] {
@@ -92,9 +94,13 @@ struct Metal {
             }
         }
         var states: List<apple.MTLRenderPipelineState> = []
+        var since = if self.trace { trace_clock() } else { 0 }
         for i in 0..PIPELINES {
             const vert = self.function(PIPE_VERT[i])?
             const frag = self.function(PIPE_FRAG[i])?
+            if self.trace {
+                since = trace_step(true, "metal_functions", since, " pipeline={i} from_library={self.library != None}")
+            }
             unsafe {
                 const desc = apple.MTLRenderPipelineDescriptor.new()
                 desc.setVertexFunction(vert)
@@ -127,6 +133,9 @@ struct Metal {
                 var err: *void = null
                 const state = self.device.newRenderPipelineStateWithDescriptor_error(desc, &err) ?? return error("cannot make the Metal pipeline of {STAGE_NAMES[PIPE_FRAG[i]]}: {ns_error(err)}")
                 states.push(state)
+            }
+            if self.trace {
+                since = trace_step(true, "metal_pipeline", since, " pipeline={i}")
             }
         }
         self.pipelines.push(MetalPipelines { format: format, states: states.copy() })
@@ -338,7 +347,10 @@ struct MetalRun {
 }
 
 fn open_metal(): Result<Device> {
+    const trace = (os.env("UNI_UI_TRACE") ?? "") == "1"
+    var since = if trace { trace_clock() } else { 0 }
     const device = apple.system_default_device() ?? return error("there is no Metal device")
+    since = trace_step(trace, "metal_device", since)
     unsafe {
         const queue = device.newCommandQueue() ?? return error("cannot make a Metal command queue")
         const sd = apple.MTLSamplerDescriptor.new()
@@ -357,7 +369,9 @@ fn open_metal(): Result<Device> {
         var clear: [u8; 4] = [0, 0, 0, 0]
         dummy.replaceRegion_mipmapLevel_withBytes_bytesPerRow(apple.region(0, 0, 1, 1), 0, &clear[0] as *void, 4)
         const name = apple.text(device.name())
+        since = trace_step(trace, "metal_objects", since)
         const library = metal_library(device)
+        _ = trace_step(trace, "metal_library", since, " loaded={library != None}")
         const m = shared mut Metal { device: device, queue: queue, functions: functions, sampler: sampler, dummy: dummy, library: library }
         return Device { name: name, software: false, handle: shared Handle { ptr: null }, sent: shared mut [Sent {}, Sent {}], metal: m }
     }
