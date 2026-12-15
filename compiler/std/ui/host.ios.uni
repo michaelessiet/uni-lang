@@ -1,0 +1,12 @@
+// ---- The host on iOS, which is not built yet (docs/proposals/ui.md, U10): `ui.run` says so
+// rather than painting a frame no one sees. With `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or
+// `UNI_UI_RENDER` it paints its first frame headless, as on systems without windows
+// (host.uni). The UIKit host will stand here, sharing the Metal renderer with macOS.
+
+/// Whether `ui.run` opens a window on this system: on iOS it would, so it says why it cannot.
+const HAS_WINDOW = true
+
+/// Runs a window until it is closed: on iOS, an error until the UIKit host is built.
+fn run_window(own rt: Runtime): Result<void> {
+    return error("the iOS window host is not built yet: a program built for iOS draws its first frame only headless, with UNI_UI_HEADLESS, UNI_UI_DUMP or UNI_UI_RENDER")
+}

@@ -34,6 +34,13 @@
 #include <locale.h>
 #if defined(__APPLE__)
 #include <xlocale.h>
+/* `UNI_IOS`: built for iOS, on a device or the simulator (`uni build --target
+ * aarch64-apple-ios`, toolchain.rs), where a program may start no other process and load no
+ * library by name: what differs from macOS is under it. */
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#define UNI_IOS 1
+#endif
 #endif
 #if defined(__linux__)
 #include <sys/syscall.h>
