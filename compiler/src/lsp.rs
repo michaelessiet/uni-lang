@@ -381,7 +381,8 @@ const STD_MODULES: &[&str] = &["math", "io", "fs", "os", "process", "time", "ran
 
 const TOKEN_TYPES: &[&str] = &["variable", "parameter", "function", "method", "struct", "enum", "enumMember", "property", "interface", "typeParameter", "namespace"];
 
-/// What an asset is, for completion and hover: `PNG image, 64 × 32 pixels, 2.1 KB`.
+/// What an asset is, for completion and hover: `PNG image, 64 × 32 pixels, 2.1 KB`, or
+/// `JPEG image, ...`.
 fn asset_detail(root: &Path, name: &str) -> String {
     let file = crate::assets::folder(root).join(name);
     let size = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
@@ -391,6 +392,14 @@ fn asset_detail(root: &Path, name: &str) -> String {
         let read = std::fs::File::open(&file).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head));
         if let (Ok(()), Some((w, h))) = (read, crate::assets::png_size(&head)) {
             return format!("PNG image, {} × {} pixels, {}", w, h, crate::assets::size_text(size));
+        }
+    }
+    if ext == "JPG" || ext == "JPEG" {
+        // The frame header comes after the EXIF data, which may take 64 KB.
+        let mut head = Vec::new();
+        let read = std::fs::File::open(&file).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, 128 * 1024), &mut head));
+        if let (Ok(_), Some((w, h))) = (read, crate::assets::jpeg_size(&head)) {
+            return format!("JPEG image, {} × {} pixels, {}", w, h, crate::assets::size_text(size));
         }
     }
     if ext.is_empty() {

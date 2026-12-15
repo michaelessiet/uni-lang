@@ -196,7 +196,8 @@ async fn main(): Result<void> {
     c.close()
     c2.close()
     // On a kept connection that is open, a POST goes at once: the check that the server has
-    // not closed it does not wait.
+    // not closed it does not wait. A check that waited 1 ms, as it once did, would make the 400
+    // take at least 400 ms; without it they take about 100 on a slow machine.
     const posts3 = Mutex.new(0)
     const steady = net.listen("127.0.0.1", 0)?
     const steady_server = keep_alive_server(steady, false, false, "POST", posts3, closes)
@@ -204,14 +205,14 @@ async fn main(): Result<void> {
     const steady_url = "http://127.0.0.1:{steady.port}/charge"
     const warm3 = await c3.post(steady_url, "\{\}")?
     const t0 = time.now_ms()
-    for i in 0..200 {
+    for i in 0..400 {
         const res = await c3.post("{steady_url}?n={i}", "\{\}")?
     }
     const took = time.now_ms() - t0
-    if took >= 100 {
-        eprint("200 POSTs took {took} ms")
+    if took >= 300 {
+        eprint("400 POSTs took {took} ms")
     }
-    print("201 POSTs on one kept connection: {posts3.lock()} received, the last 200 in under 100 ms: {took < 100}")
+    print("401 POSTs on one kept connection: {posts3.lock()} received, the last 400 in under 300 ms: {took < 300}")
     c3.close()
 
     print("-- the pool")

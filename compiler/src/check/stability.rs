@@ -152,8 +152,15 @@ impl<'a> Checker<'a> {
                 if what == "field" && a.name == "state" {
                     continue;
                 }
+                // `@memo(false)` on a component: its view is built whenever its parent's is.
+                if what == "struct" && a.name == "memo" {
+                    if a.arg.as_deref().map(str::trim) != Some("false") {
+                        self.err(Diagnostic::new("E0006", "`@memo` takes `false`, as in `@memo(false)`", a.span, "a component keeps its view when its props did not change, unless it is `@memo(false)`"));
+                    }
+                    continue;
+                }
                 if only.is_some() {
-                    self.err(Diagnostic::new("E0006", format!("unknown attribute `@{}` on a {}", a.name, what), a.span, if what == "field" { "a field may be `@deprecated(\"...\")`, `@experimental`, and `@state` in a component".to_string() } else { format!("a {} may be `@deprecated(\"...\")` and `@experimental`", what) }));
+                    self.err(Diagnostic::new("E0006", format!("unknown attribute `@{}` on a {}", a.name, what), a.span, if what == "field" { "a field may be `@deprecated(\"...\")`, `@experimental`, and `@state` in a component".to_string() } else { if what == "struct" { "a struct may be `@deprecated(\"...\")`, `@experimental`, and `@memo(false)` if it is a component".to_string() } else { format!("a {} may be `@deprecated(\"...\")` and `@experimental`", what) } }));
                 }
                 continue;
             }

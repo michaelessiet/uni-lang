@@ -33,7 +33,7 @@ pub enum Wants {
 const FUNCTIONS: &[(&str, &str, Wants)] = &[("assets", "read", Wants::File), ("assets", "text", Wants::File), ("ui", "asset", Wants::Picture)];
 
 /// The extensions of the images `ui.asset` shows.
-pub const PICTURES: &[&str] = &["png"];
+pub const PICTURES: &[&str] = &["png", "jpg", "jpeg"];
 
 /// Whether the function `module.name` takes an asset's path, and which files.
 pub fn wants(module: &str, name: &str) -> Option<Wants> {
@@ -126,7 +126,7 @@ pub fn check(root: &Path, name: &str, wants: Wants) -> Result<(), Problem> {
         return Err(Problem { message: format!("no asset `{}`", shown), label, meant });
     }
     if wants == Wants::Picture && !is_picture(name) {
-        return problem(format!("`{}` is not an image `ui` can show", shown), format!("`ui.asset` takes {} images; `assets.read` gives any file's bytes", PICTURES.join(", ").to_uppercase()));
+        return problem(format!("`{}` is not an image `ui` can show", shown), "`ui.asset` takes PNG and JPEG images; `assets.read` gives any file's bytes".to_string());
     }
     Ok(())
 }
@@ -160,6 +160,39 @@ pub fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     }
     let be = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
     Some((be(&bytes[16..20]), be(&bytes[20..24])))
+}
+
+/// The width and height of a JPEG file, from its frame header: the segments before it are
+/// read past, so `bytes` should hold the file's start up to there (EXIF data may take 64 KB).
+/// The size is as stored, before any EXIF orientation turns it.
+pub fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    loop {
+        while *bytes.get(i)? != 0xFF {
+            i += 1;
+        }
+        while *bytes.get(i)? == 0xFF {
+            i += 1;
+        }
+        let m = bytes[i];
+        i += 1;
+        if m == 0xD8 || m == 0xD9 || m == 0xDA {
+            return None;
+        }
+        if m == 0x01 || (0xD0..=0xD7).contains(&m) {
+            continue;
+        }
+        let len = u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]) as usize;
+        if (0xC0..=0xCF).contains(&m) && m != 0xC4 && m != 0xC8 && m != 0xCC {
+            let h = u16::from_be_bytes([*bytes.get(i + 3)?, *bytes.get(i + 4)?]);
+            let w = u16::from_be_bytes([*bytes.get(i + 5)?, *bytes.get(i + 6)?]);
+            return Some((w as u32, h as u32));
+        }
+        i += len.max(2);
+    }
 }
 
 /// A size in bytes, as people read it.
@@ -449,6 +482,9 @@ mod tests {
         literal(b"a\"\\?\x00\x7f9", &mut c);
         assert_eq!(c, "    \"a\\\"\\\\\\?\\000\\1779\"");
         assert_eq!(png_size(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x40\0\0\0\x20"), Some((64, 32)));
+        // A JFIF segment, then a frame of 37 rows of 45.
+        assert_eq!(jpeg_size(b"\xff\xd8\xff\xe0\0\x04ab\xff\xc0\0\x11\x08\0\x25\0\x2d\x03"), Some((45, 37)));
+        assert_eq!(jpeg_size(b"\xff\xd8\xff\xe0\0\x10ab"), None);
         assert_eq!(size_text(2048), "2.0 KB");
     }
 }
