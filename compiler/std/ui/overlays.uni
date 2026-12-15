@@ -512,7 +512,7 @@ fn tooltip_at(n: Node, x: f64, y: f64): Node? {
         }
         i -= 1
     }
-    if n.tooltip.len > 0 && n.frame.contains(x, y) {
+    if (n.tooltip.len > 0 || n.tip.len > 0) && n.frame.contains(x, y) {
         return n.copy()
     }
     return None
@@ -560,15 +560,25 @@ fn tick_tooltip(mut rt: Runtime) {
 
 /// The tooltip showing, as a layer of its own.
 fn tooltip_layers(rt: Runtime): List<Node> {
-    if !rt.tip.shown || !has_node(rt.tree, rt.tip.path) {
+    if !rt.tip.shown {
         return []
     }
-    var st = Style { radius: -1, background: Popover }
+    const owner = find(rt.tree, rt.tip.path) ?? return []
+    const path = "{rt.tip.path}/tooltip"
+    if owner.tip.len > 0 {
+        // Its content, on a popover's surface.
+        var rich = Style { radius: -2, background: Popover }
+        rich.padding_top = 8
+        rich.padding_bottom = 8
+        rich.padding_left = 8
+        rich.padding_right = 8
+        return [Node { kind: Tooltip, path: path, text: owner.tooltip.copy(), label: owner.tooltip.copy(), style: rich, children: owner.tip.copy() }]
+    }
+    var st = Style { radius: -1 }
     st.padding_top = 4
     st.padding_bottom = 4
     st.padding_left = 8
     st.padding_right = 8
-    const path = "{rt.tip.path}/tooltip"
     const label = Node { kind: Text, path: "{path}/0", text: rt.tip.text.copy(), style: Style { text_style: Caption, color: rgb_of(rt.theme.on_tooltip) } }
     return [Node { kind: Tooltip, path: path, text: rt.tip.text.copy(), label: rt.tip.text.copy(), style: st, children: [label] }]
 }

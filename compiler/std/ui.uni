@@ -741,6 +741,8 @@ pub struct View<S> {
     /// A window's menus in the menu bar.
     bar: List<View<S>> = []
     tooltip: String = ""
+    /// What `.tooltip(content:)` shows, in place of its text.
+    tip: List<View<S>> = []
     actions: List<ActionBinding<S>> = []
     context: String = ""
     keymap: Keymap? = None
@@ -1353,10 +1355,15 @@ pub struct View<S> {
         return v
     }
 
-    /// Shows `text` in a tooltip after the pointer has rested on this view for a moment.
-    pub fn tooltip(own self, text: str): View<S> {
+    /// Shows `text` in a tooltip after the pointer has rested on this view for a moment, or
+    /// `content`, any view, on a popover's surface: a preview, a shortcut beside its name. The
+    /// text is still what assistive technology reads.
+    pub fn tooltip(own self, text: str = "", own content: View<S>? = None): View<S> {
         var v = self
         v.tooltip = text.copy()
+        if content != None {
+            v.tip = [take(mut content)!]
+        }
         return v
     }
 
@@ -1862,6 +1869,8 @@ struct Node {
     /// A menu item's shortcut; a text field's placeholder.
     detail: String = ""
     tooltip: String = ""
+    /// What `.tooltip(content:)` shows, laid out and painted only while the tooltip shows.
+    tip: List<Node> = []
     /// The key context it names, and the actions it handles (`chord` is the action's name).
     context: String = ""
     actions: List<KeySlot> = []
@@ -1926,6 +1935,14 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         }
     }
     lower_actions(v.actions, cx, mut n)
+    if v.tip.len > 0 {
+        var i = 0
+        v.tip.reverse()
+        while v.tip.len > 0 {
+            n.tip.push(lower(v.tip.pop()!, cx, mut rt, "{path}/tooltip/{i}"))
+            i += 1
+        }
+    }
     if v.menu.len > 0 {
         n.has_menu = true
         if menu_open(rt, path) {
@@ -5339,7 +5356,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 }
             }
         }
-        Tooltip => scene.commands.push(Quad(r, t.tooltip, t.border, 1, radius))
+        Tooltip => scene.commands.push(Quad(r, fill ?? t.tooltip, t.border, 1, radius))
         _ => {
             if fill != None || border != None {
                 scene.commands.push(Quad(r, fill, border, 1, radius))
