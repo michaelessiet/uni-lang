@@ -65,6 +65,8 @@ Decisions made, and where the build differs from the plan below:
   writes is waited out until the file is closed and 1 ms passes with no event (3 ms with
   kqueue, which does not say when a file is closed; 15 ms when polling), and a save that did
   not change a file's text does nothing.
+- **A restart from nothing builds only the new host**: a program that does not hand its
+  state over is not compiled as a library of the whole program first.
 - **A whole check reads only the changed files again**: the standard library's parsed files
   are handed to the next load (`modules::REUSE`, as the language server does), and the room
   after each of the program's files stays the same while it fits, so the files after it
@@ -105,6 +107,39 @@ Decisions made, and where the build differs from the plan below:
 - **Safe points**: an idle event loop, `time.sleep_blocking`, and `dev.checkpoint()`. A
   synchronous program that never reaches one is restarted after three seconds, with that
   as the reason.
+
+## Measuring a reload
+
+`UNI_DEV_TIMINGS=1 uni dev app.uni` prints, after each change it takes, where the time went:
+
+```
+uni: phases: watch 4.5 ms, settle 0.3 ms, load 2.4 ms, check 1.2 ms, codegen 2.0 ms, compile 26.5 ms, swap 0.3 ms
+uni: reloaded main.uni in 33ms (state kept)
+```
+
+`watch` is from the file's modification time to the change being seen (file times are only
+as fine as the kernel's clock tick, a few milliseconds), `settle` the wait for the writes to
+end, `load` reading and parsing, `check`, `codegen`, `compile`, and `swap` from the library
+being ready to the program having loaded it (or having started again). The same go to
+standard error as `BENCH dev_<phase>_ms=` lines, with `BENCH dev_seen_ns=` and
+`BENCH dev_loaded_ns=` as wall-clock times, for `bench/compare`. When a change is not checked
+alone it also says why, as in `checking the whole program: a declaration changed`.
+
+Measured with `bench/compare` (`run.py --only uni --phases hot --hot-edits 20`) on its list
+app (`uni dev` of a 530-line `ui` program, Linux, 4 cores, clang 18): from the edited file
+being written to the app's first frame with the change, 20 edits each after two to warm up.
+
+| Edit | Before: median, p95 | After: median, p95 | Path |
+| --- | --- | --- | --- |
+| a label's text in a view function | 931 ms, 1010 ms | 41 ms, 46 ms | body alone |
+| a label's colour | 904 ms, 930 ms | 39 ms, 43 ms | body alone |
+| a new method, called from a view function | 3876 ms, 4182 ms (restarted) | 416 ms, 466 ms (state kept) | whole check |
+| a field added to the state struct | 3906 ms, 4037 ms | 2087 ms, 2308 ms | restart |
+
+For the label edit about 26 ms is clang compiling the one function (its start is not on the
+path), about 6 ms is the app drawing the frame, and parsing, checking and generating take
+about 6 ms together. A new declaration is checked and generated whole (about 240 ms and
+110 ms); a restart is mostly the C compiler building the whole program again (about 1.7 s).
 
 ## What makes this tractable in Uni
 
