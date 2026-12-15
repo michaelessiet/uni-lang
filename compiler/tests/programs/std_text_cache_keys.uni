@@ -1,0 +1,88 @@
+// std font and text: the caches' keys, which are numbers and hashes rather than text. A
+// glyph is found again at the same font, glyph, size, subpixel step and slant, and not at
+// another; sizes closer than a 4096th of a pixel are one size. Shaped runs and layouts are
+// found by a hash of what they were made from, and told from others that hash alike by
+// comparing that: runs or paragraphs that differ only where the hash does not look (a run's
+// script, language or features; a paragraph's alignment, ellipsis, colour of a later span),
+// or in sizes the hash rounds together, are made each on their own. An atlas packed again
+// keeps both the images it holds by name and the glyphs it holds by key.
+@experimental import font
+@experimental import text
+
+const DIR = "compiler/tests/fonts"
+
+fn image(w: i64, h: i64, value: u8): List<u8> {
+    return List<u8>.filled(value, w * h)
+}
+
+@blocking
+fn main(): Result<void> {
+    const latin = font.load("{DIR}/NotoSans-Subset.ttf")?
+    const a = latin.glyph_for('e')!
+    const b = latin.glyph_for('o')!
+
+    // Glyphs: what makes one glyph another.
+    var glyphs = font.GlyphCache {}
+    _ = glyphs.sprite(latin, a, 16, 2, 0)
+    _ = glyphs.sprite(latin, a, 16, 2, 0)
+    _ = glyphs.sprite(latin, a, 8, 4, 0)
+    _ = glyphs.sprite(latin, a, 16.00000001, 2, 0)
+    print("same size: rendered {glyphs.rendered}, hits {glyphs.hits}")
+    _ = glyphs.sprite(latin, a, 16.5, 2, 0)
+    _ = glyphs.sprite(latin, a, 16, 2, 0.5)
+    _ = glyphs.sprite(latin, a, 16, 2, 0, oblique: true)
+    _ = glyphs.sprite(latin, b, 16, 2, 0)
+    print("other size, step, slant, glyph: rendered {glyphs.rendered}, hits {glyphs.hits}, {glyphs.alpha.len()} in the atlas")
+
+    // An atlas full at its largest packs again: names and glyphs used in the last two frames
+    // are kept, with their pixels.
+    var cache = font.GlyphCache { alpha: font.Atlas.new(48, 48, max_size: 48) }
+    _ = cache.alpha.insert("picture", 20, 20, image(20, 20, 7))
+    const kept = cache.sprite(latin, a, 16, 1, 0)!
+    _ = cache.sprite(latin, b, 16, 1, 0)
+    cache.end_frame()
+    cache.end_frame()
+    _ = cache.sprite(latin, a, 16, 1, 0)
+    _ = cache.alpha.get("picture")
+    const before = cache.alpha.generation
+    _ = cache.alpha.insert("big", 46, 22, image(46, 22, 9))
+    const again = cache.sprite(latin, a, 16, 1, 0)!
+    const picture = cache.alpha.get("picture")!
+    print("packed again: {cache.alpha.generation > before}, {cache.alpha.len()} held, picture pixel {cache.alpha.pixels[picture.y * cache.alpha.width + picture.x]}, glyph found again {cache.rendered == 2}, same size {again.tile.width == kept.tile.width && again.tile.height == kept.tile.height}")
+
+    // Shaped runs.
+    var shapes = font.ShapeCache {}
+    _ = shapes.shape(latin, "office", 16)
+    _ = shapes.shape(latin, "office", 16)
+    print("same run: hits {shapes.hits}, misses {shapes.misses}")
+    _ = shapes.shape(latin, "office", 16.00000001)
+    _ = shapes.shape(latin, "office", 16, run: font.Run { features: [font.Feature { tag: "liga", value: 0 }] })
+    _ = shapes.shape(latin, "office", 16, run: font.Run { language: "tr" })
+    _ = shapes.shape(latin, "office", 16, run: font.Run { script: "Latn" })
+    _ = shapes.shape(latin, "offices", 16)
+    print("five others: hits {shapes.hits}, misses {shapes.misses}, {shapes.len()} runs")
+    shapes.end_frame()
+    _ = shapes.shape(latin, "office", 16, run: font.Run { language: "tr" })
+    print("next frame: hits {shapes.hits}, misses {shapes.misses}")
+
+    // Layouts.
+    var setter = text.Typesetter {}
+    _ = setter.fonts.add(latin.copy())
+    _ = setter.layout("Hello there", text.Style { size: 16 }, text.Options { width: 100 })
+    _ = setter.layout("Hello there", text.Style { size: 16 }, text.Options { width: 100 })
+    print("same paragraph: hits {setter.hits}, misses {setter.misses}")
+    _ = setter.layout("Hello there", text.Style { size: 16 }, text.Options { width: 100, align: End })
+    _ = setter.layout("Hello there", text.Style { size: 16 }, text.Options { width: 100, ellipsis: "..." })
+    _ = setter.layout("Hello there", text.Style { size: 16, language: "en" }, text.Options { width: 100 })
+    _ = setter.layout("Hello there", text.Style { size: 16.00000001 }, text.Options { width: 100 })
+    _ = setter.layout("Hello there", text.Style { size: 16 }, text.Options { width: 100.00000001 })
+    _ = setter.layout("Hello there", text.Style { size: 16 })
+    const two = [text.Span { start: 0, end: 5, style: text.Style { size: 16 } }, text.Span { start: 5, end: 11, style: text.Style { size: 16, underline: true } }]
+    _ = setter.layout_rich("Hello there", two, text.Options { width: 100 })
+    print("seven others: hits {setter.hits}, misses {setter.misses}, {setter.len()} layouts")
+    setter.end_frame()
+    _ = setter.layout("Hello there", text.Style { size: 16 }, text.Options { width: 100, align: End })
+    _ = setter.layout_rich("Hello there", two, text.Options { width: 100 })
+    print("next frame: hits {setter.hits}, misses {setter.misses}")
+    return
+}

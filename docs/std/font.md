@@ -107,7 +107,8 @@ passes runs that do not split them.
 gives a `shared Shaped`, shaped now or found; `cache.end_frame()` keeps what the frame did not
 use one frame more and then forgets it, as GPUI's text system does, so steady frames shape
 nothing and the cache holds only what is on screen. `hits`, `misses` and `len()` say how it
-does.
+does. A run is looked up by a hash of its font, size, numbers and text, made without making
+any text, and told from another that hashes alike by comparing what each was shaped from.
 
 ### With `unicode`
 
@@ -157,12 +158,14 @@ did not use is taken out and the rest packed again, tallest first.
 oblique: false)` renders a glyph once for each font, device size, subpixel step and slant, packs it into the coverage
 atlas `alpha` (512 by 512 to start) or, in colour, the atlas `color`, and gives a `Sprite`: its
 `tile`, and `left` and `top` from the whole pixel of the pen. A space has an empty tile. A glyph
-an atlas dropped is rendered again when it is next asked for.
+an atlas dropped is rendered again when it is next asked for. A glyph's key is numbers alone
+(font, glyph, device size in 4096ths of a pixel, subpixel step, slant), so a frame's lookups
+make no text; sizes nearer than a 4096th of a pixel are drawn by the same rendering.
 
 ## Tests
 
-The programs `compiler/tests/programs/std_font_shape.uni`, `std_font_render.uni` and
-`std_font_atlas.uni` hold snapshots, with subsets of Noto fonts made by
+The programs `compiler/tests/programs/std_font_shape.uni`, `std_font_render.uni`,
+`std_font_atlas.uni` and `std_text_cache_keys.uni` (the caches' keys) hold snapshots, with subsets of Noto fonts made by
 `compiler/tests/fonts/make_fonts.py` (SIL Open Font License) and a colour font it draws:
 
 - shaping: glyph ids, clusters, advances, offsets and unsafe-to-break flags for Latin
