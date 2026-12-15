@@ -2719,6 +2719,11 @@ fn draw_window(h: shared mut Host) {
     }
     counted(h, painted - start, stats_clock(h) - painted, scene.commands.len)
     h.drawn += 1
+    // `UNI_UI_FIRST_FRAME=1`: the line benchmarks wait for, once the first frame is presented.
+    if h.drawn == 1 && (os.env("UNI_UI_FIRST_FRAME") ?? "") == "1" {
+        print("FIRST_FRAME")
+        io.flush()
+    }
     announce_access(h)
 }
 

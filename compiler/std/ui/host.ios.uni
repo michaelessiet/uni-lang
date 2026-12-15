@@ -1,12 +1,609 @@
-// ---- The host on iOS, which is not built yet (docs/proposals/ui.md, U10): `ui.run` says so
-// rather than painting a frame no one sees. With `UNI_UI_HEADLESS`, `UNI_UI_DUMP` or
-// `UNI_UI_RENDER` it paints its first frame headless, as on systems without windows
-// (host.uni). The UIKit host will stand here, sharing the Metal renderer with macOS.
+// ---- The iOS platform: `ui.run` in a window of UIKit's, drawn with Metal as on macOS
+// (metal.uni), with the system's fonts through CoreText as there (system_fonts.apple.uni).
+//
+// UIKit runs the main thread's loop (`UIApplicationMain`, which does not return: an iOS app
+// ends when the system ends it, so `ui.run` does not return either). The window's loop turns
+// when UIKit gives the view a touch or a key, when the async loop has something for it (its
+// wake descriptor, watched on the run loop), at the screen's refresh while something moves
+// (`CADisplayLink`), and when a timer it asked for is due. UIKit makes the application and its
+// scene itself, by name, so they cannot be handed the host: no delegate is given, and the host
+// hears of the scene, of the app going into the background and back, and of the keyboard
+// through notifications, to an observer of its own that holds it (`UniIOSObserver`).
 
-/// Whether `ui.run` opens a window on this system: on iOS it would, so it says why it cannot.
+/// Whether `ui.run` opens a window on this system.
 const HAS_WINDOW = true
 
-/// Runs a window until it is closed: on iOS, an error until the UIKit host is built.
+struct Host {
+    rt: Runtime
+    device: shared gpu.Device
+    surface: gpu.Surface? = None
+    view: apple.UIView? = None
+    layer: apple.CAMetalLayer? = None
+    /// The window, made for the scene UIKit connects; held for the app's life.
+    window: *void = null
+    link: apple.CADisplayLink? = None
+    observer: apple.NSObject? = None
+    /// When the loop last turned, for the time animations move by, and whether it is turning.
+    clock: i64 = 0
+    stepping: bool = false
+    frame_due: bool = true
+    /// In the foreground, where it can be seen; in the background nothing is drawn or ticks.
+    visible: bool = true
+    /// The frames presented, for tests to ask.
+    drawn: i64 = 0
+    /// The keyboard is up for a text field.
+    typing: bool = false
+}
+
+/// Asks for a frame.
+fn want_frame(h: shared mut Host) {
+    h.frame_due = true
+}
+
+/// Builds what changed and lays it out again, and asks for a frame.
+fn rebuild(h: shared mut Host) {
+    h.rt.rebuild()
+    want_frame(h)
+}
+
+/// Input changed the runtime: what it shows is built again, and the loop turns now.
+fn changed(h: shared mut Host) {
+    rebuild(h)
+    turn(h)
+}
+
+// ---- The view: touches, its size and safe area, and the keyboard's text (`UIKeyInput`).
+
+objc class UniTouchView: apple.UIView, UIKeyInput {
+    host: shared mut Host
+
+    /// Each touch by the object UIKit keeps for it while the finger is down, as its id.
+    fn touchesBegan_withEvent(self, touches: apple.NSObject, event: *void) {
+        self.each(touches, 0)
+    }
+
+    fn touchesMoved_withEvent(self, touches: apple.NSObject, event: *void) {
+        self.each(touches, 1)
+    }
+
+    fn touchesEnded_withEvent(self, touches: apple.NSObject, event: *void) {
+        self.each(touches, 2)
+    }
+
+    fn touchesCancelled_withEvent(self, touches: apple.NSObject, event: *void) {
+        touch_cancel(mut self.host.rt)
+        changed(self.host)
+    }
+
+    /// Feeds the touches of a set to the runtime: 0 down, 1 moved, 2 up.
+    @selector("uniTouches:phase:")
+    fn each(self, touches: apple.NSObject, phase: i64) {
+        unsafe {
+            const all = apple.NSArray.from_raw(__objc<*void>(c"send:allObjects", touches.raw()))
+            for i in 0..all.count() {
+                const t = all.objectAtIndex(i)
+                const p = __objc<apple.CGPoint>(c"send:locationInView:", t.raw(), self.object().raw())
+                const id = t.raw() as i64
+                match phase {
+                    0 => touch_down(mut self.host.rt, id, p.x, p.y),
+                    1 => touch_move(mut self.host.rt, id, p.x, p.y),
+                    _ => touch_up(mut self.host.rt, id, p.x, p.y),
+                }
+            }
+        }
+        changed(self.host)
+    }
+
+    /// The view was laid out: its size, its scale and the layer's drawable follow.
+    fn layoutSubviews(self) {
+        sync_size(self.host)
+        draw_window(self.host)
+    }
+
+    /// The safe area changed (rotation, the status bar, the home indicator).
+    fn safeAreaInsetsDidChange(self) {
+        sync_safe_area(self.host)
+    }
+
+    /// Dark mode or contrast changed.
+    fn traitCollectionDidChange(self, previous: *void) {
+        if read_system(self.host) {
+            turn(self.host)
+        }
+    }
+
+    fn canBecomeFirstResponder(self): bool {
+        return true
+    }
+
+    // ---- UIKeyInput: the software keyboard's text, and a hardware keyboard's.
+
+    fn hasText(self): bool {
+        return true
+    }
+
+    fn insertText(self, text: apple.NSString) {
+        const s = apple.text(text)
+        if s == "\n" {
+            self.host.rt.key("enter")
+        } else if s == "\t" {
+            self.host.rt.key("tab")
+        } else {
+            self.host.rt.type_text(s)
+        }
+        changed(self.host)
+    }
+
+    fn deleteBackward(self) {
+        self.host.rt.key("backspace")
+        changed(self.host)
+    }
+}
+
+/// The notifications the host takes, its timer and the display link's tick, and the async
+/// loop's wakes: what UIKit makes itself reaches the host through this.
+objc class UniIOSObserver: apple.NSObject {
+    host: shared mut Host
+
+    /// UIKit connected the app's scene: its window is made, with the view in it.
+    @selector("sceneWillConnect:")
+    fn scene_will_connect(self, note: apple.NSObject) {
+        unsafe {
+            const scene = __objc<*void>(c"send:object", note.raw())
+            if scene == null || self.host.window != null {
+                return
+            }
+            open_window(self.host, scene)
+        }
+    }
+
+    @selector("sceneDidEnterBackground:")
+    fn background(self, note: apple.NSObject) {
+        set_visible(self.host, false)
+    }
+
+    @selector("sceneWillEnterForeground:")
+    fn foreground(self, note: apple.NSObject) {
+        set_visible(self.host, true)
+    }
+
+    /// The keyboard moved: how much of the view it covers goes into the layout.
+    @selector("keyboardWillChange:")
+    fn keyboard(self, note: apple.NSObject) {
+        unsafe {
+            const view = self.host.view ?? return
+            const info = __objc<*void>(c"send:userInfo", note.raw())
+            const key = apple.uikit_string(c"UIKeyboardFrameEndUserInfoKey") ?? return
+            const value = __objc<*void>(c"send:objectForKey:", info, key.raw())
+            if value == null {
+                return
+            }
+            const screen_rect = __objc<apple.CGRect>(c"send:CGRectValue", value)
+            const r = view.convertRect_toView(screen_rect, None)
+            const local = __objc<apple.CGRect>(c"send:convertRect:fromView:", view.raw(), r, null)
+            const b = view.bounds()
+            const covered = math.max(0.0, b.size.height - local.origin.y)
+            set_keyboard(mut self.host.rt, covered)
+        }
+        changed(self.host)
+    }
+
+    /// The screen is about to refresh, or a timer the loop asked for is due, or the async
+    /// loop woke: the window's loop turns.
+    @selector("uniTurn:")
+    fn tick(self, sender: *void) {
+        turn(self.host)
+    }
+}
+
+/// The key the observer is held under, on the application's class object: what the run loop
+/// calls (`wake`) finds the host through it.
+fn observer_key(): *void {
+    return apple.selector("uniIOSObserver")
+}
+
+/// The async loop has something for the window's loop: it turns.
+fn wake(watch: *void, flags: u64, info: *void) {
+    unsafe {
+        const cls = __objc<*void>(c"class:UIApplication@UIKit")
+        const o = __objc<*void>(c"rt:objc_getAssociatedObject", cls, observer_key())
+        if o != null {
+            __objc<void>(c"send:uniTurn:", o, null)
+        }
+        if watch != null {
+            apple.enable_fd_callbacks(watch)
+        }
+    }
+}
+
+/// Makes the scene's window: a view drawn with Metal, as big as the screen, which takes the
+/// touches and the keyboard.
+fn open_window(h: shared mut Host, scene: *void) {
+    unsafe {
+        const window = __objc<*void>(c"send:initWithWindowScene:", __objc<*void>(c"send:alloc", __objc<*void>(c"class:UIWindow@UIKit")), scene)
+        const bounds = __objc<apple.CGRect>(c"send:bounds", window)
+        const controller = __objc<*void>(c"send:init", __objc<*void>(c"send:alloc", __objc<*void>(c"class:UIViewController@UIKit")))
+        const view = UniTouchView.new(host: h)
+        const v = view.as_UIView()
+        v.setFrame(bounds)
+        v.setAutoresizingMask(apple.UI_VIEW_SIZABLE)
+        v.setMultipleTouchEnabled(true)
+        v.setOpaque(true)
+        const layer = apple.CAMetalLayer.layer()
+        layer.as_CALayer().setFrame(bounds)
+        v.layer().addSublayer(layer.as_CALayer())
+        __objc<void>(c"send:setView:", controller, v.raw())
+        __objc<void>(c"send:setRootViewController:", window, controller)
+        h.view = v.copy()
+        h.layer = layer.copy()
+        h.window = window
+        if const s = h.device.surface(layer).ok() {
+            h.surface = s
+        } else {
+            eprint("ui: cannot draw with Metal in the window")
+        }
+        _ = read_system(h)
+        sync_size(h)
+        sync_safe_area(h)
+        __objc<void>(c"send:makeKeyAndVisible", window)
+        // Frames while something moves come at the screen's refresh.
+        if const o = h.observer {
+            const link = apple.CADisplayLink.displayLinkWithTarget_selector(o.copy(), apple.selector("uniTurn:"))
+            link.setPaused(true)
+            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE))
+            h.link = link
+        }
+        h.rt.sized = true
+        rebuild(h)
+        turn(h)
+    }
+}
+
+/// The app went into the background, or came back: nothing is drawn or ticks while it is away,
+/// and `Window(on_active:)` hears of it.
+fn set_visible(h: shared mut Host, on: bool) {
+    h.visible = on
+    if on != h.rt.active {
+        h.rt.set_active(on)
+        rebuild(h)
+    }
+    if on {
+        h.clock = time.now_ms()
+    }
+    turn(h)
+}
+
+/// The view's size and scale, given to the runtime when they changed, and the layer's.
+fn sync_size(h: shared mut Host) {
+    const v = h.view ?? return
+    var width = h.rt.width
+    var height = h.rt.height
+    var scale = h.rt.texts.scale
+    unsafe {
+        const b = v.bounds()
+        width = b.size.width
+        height = b.size.height
+        // The screen's: a view that draws nothing of its own says 1 (`contentScaleFactor`).
+        scale = v.traitCollection().displayScale()
+        if scale <= 0 {
+            scale = 1
+        }
+        if const layer = h.layer {
+            layer.as_CALayer().setFrame(b)
+            layer.as_CALayer().setContentsScale(scale)
+        }
+    }
+    if width == h.rt.width && height == h.rt.height && scale == h.rt.texts.scale {
+        return
+    }
+    h.rt.width = width
+    h.rt.height = height
+    h.rt.texts.scale = scale
+    rebuild(h)
+}
+
+/// The safe area (the notch or Dynamic Island, the home indicator) as the layout's input.
+fn sync_safe_area(h: shared mut Host) {
+    const v = h.view ?? return
+    unsafe {
+        const s = v.safeAreaInsets()
+        set_safe_area(mut h.rt, Insets { top: s.top, left: s.left, bottom: s.bottom, right: s.right })
+    }
+    rebuild(h)
+    turn(h)
+}
+
+/// Dark mode, contrast and the accent colour, from the view's traits; whether they changed.
+fn read_system(h: shared mut Host): bool {
+    const v = h.view ?? return false
+    unsafe {
+        const traits = v.traitCollection()
+        const dark = traits.userInterfaceStyle() == apple.UI_USER_INTERFACE_STYLE_DARK
+        const contrast = traits.accessibilityContrast() == apple.UI_ACCESSIBILITY_CONTRAST_HIGH
+        const motion = __objc<bool>(c"rt:UIAccessibilityIsReduceMotionEnabled@UIKit")
+        const transparency = __objc<bool>(c"rt:UIAccessibilityIsReduceTransparencyEnabled@UIKit")
+        var r = 0.0
+        var g = 0.0
+        var b = 0.0
+        var a = 0.0
+        var accent: Rgba? = None
+        if apple.UIColor.tintColor().getRed_green_blue_alpha(&r, &g, &b, &a) {
+            accent = Rgba { r: r, g: g, b: b, a: 1 }
+        }
+        const rt = h.rt
+        if dark == rt.dark && motion == rt.reduce_motion && transparency == rt.reduce_transparency && contrast == rt.increase_contrast && same_color(accent, rt.accent) {
+            return false
+        }
+        h.rt.dark = dark
+        h.rt.reduce_motion = motion
+        h.rt.reduce_transparency = transparency
+        h.rt.increase_contrast = contrast
+        h.rt.accent = accent
+    }
+    rebuild(h)
+    return true
+}
+
+fn same_color(a: Rgba?, b: Rgba?): bool {
+    if const x = a {
+        if const y = b {
+            return x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a
+        }
+        return false
+    }
+    return b == None
+}
+
+/// The window as it is now, in the layer's next drawable.
+fn draw_window(h: shared mut Host) {
+    if !h.visible {
+        return
+    }
+    h.frame_due = false
+    const scale = h.rt.texts.scale
+    const w = math.ceil(h.rt.width * scale) as i64
+    const ht = math.ceil(h.rt.height * scale) as i64
+    if w < 1 || ht < 1 {
+        return
+    }
+    const scene = h.rt.paint()
+    const device = h.device
+    if const e = device.upload(mut h.rt.glyphs.alpha).err() {
+        eprint("ui: {e.message}")
+    }
+    if const e = device.upload(mut h.rt.glyphs.color).err() {
+        eprint("ui: {e.message}")
+    }
+    var frame = gpu.Frame.new(w, ht)
+    draw(scene, mut frame, scale: scale)
+    if const s = h.surface {
+        match device.present(mut frame, s) {
+            Ok(stats) => h.rt.rendered = stats,
+            Err(e) => eprint("ui: {e.message}"),
+        }
+    }
+    h.drawn += 1
+    // `UNI_UI_FIRST_FRAME=1`: the line benchmarks wait for, once the first frame is presented.
+    if h.drawn == 1 && (os.env("UNI_UI_FIRST_FRAME") ?? "") == "1" {
+        print("FIRST_FRAME")
+        io.flush()
+    }
+}
+
+/// The keyboard comes up while a text field has the focus, and goes when none has.
+fn sync_keyboard(h: shared mut Host) {
+    const want = editing(h.rt)
+    if want == h.typing {
+        return
+    }
+    h.typing = want
+    const v = h.view ?? return
+    unsafe {
+        if want {
+            _ = v.as_UIResponder().becomeFirstResponder()
+        } else {
+            _ = v.as_UIResponder().resignFirstResponder()
+        }
+    }
+}
+
+/// Whether the focus is in something that takes text, as on macOS.
+fn editing(rt: Runtime): bool {
+    const f = find(rt.tree, rt.focus) ?? return false
+    if f.kind == Editor {
+        return !f.style.disabled
+    }
+    if f.kind == Terminal {
+        return f.change >= 0 && !f.style.disabled
+    }
+    return (f.kind == TextField || f.kind == TextArea) && f.change >= 0 && !f.style.disabled
+}
+
+/// One turn of the window's loop: the async loop's, the runtime's time, and a frame if one is
+/// due; then the display link runs while something moves, and a timer is set for the next
+/// thing due.
+fn turn(h: shared mut Host) {
+    if h.stepping {
+        return
+    }
+    h.stepping = true
+    var next: i64 = 0
+    unsafe {
+        next = __objc<i64>(c"loop:turn")
+    }
+    var built = false
+    if h.rt.deliver_finished() {
+        rebuild(h)
+        built = true
+    }
+    const now = time.now_ms()
+    const dt = (now - h.clock) as f64
+    h.clock = now
+    if animating(h.rt) && h.visible {
+        h.rt.advance(math.min(dt, 100.0))
+        want_frame(h)
+    } else {
+        h.rt.now += dt
+        const shown = h.rt.tip.shown
+        const keys = h.rt.pending_keys.len
+        tick_tooltip(mut h.rt)
+        tick_touch(mut h.rt)
+        tick_sequence(mut h.rt)
+        if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
+            rebuild(h)
+            built = true
+        }
+    }
+    if h.frame_due {
+        draw_window(h)
+    }
+    sync_keyboard(h)
+    const moving = animating(h.rt) && h.visible
+    if const link = h.link {
+        unsafe {
+            if link.isPaused() == moving {
+                link.setPaused(!moving)
+            }
+        }
+    }
+    var wait = next as f64
+    if built {
+        wait = 0
+    }
+    if h.rt.pending_keys.len > 0 {
+        wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
+    }
+    if const w = touch_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
+    h.stepping = false
+    // A timer for what is due next, replacing the one asked for before.
+    if const o = h.observer {
+        unsafe {
+            apple.NSObject.cancelPreviousPerformRequestsWithTarget(o.copy())
+            if wait >= 0 && !moving {
+                const modes = apple.NSMutableArray.arrayWithCapacity(1)
+                modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
+                o.performSelector_withObject_afterDelay_inModes(apple.selector("uniTurn:"), None, math.max(wait, 1.0) / 1000, modes.as_NSArray())
+            }
+        }
+    }
+}
+
+/// The sooner of two waits, where a negative one is no wait at all.
+fn soonest(a: f64, b: f64): f64 {
+    if a < 0 {
+        return math.max(b, 0.0)
+    }
+    return math.max(math.min(a, b), 0.0)
+}
+
+/// UIKit's general pasteboard, as the runtime's clipboard: text, HTML, a link, a PNG picture and
+/// files, as one item in all the forms it is in.
+struct Pasteboard implements Clipboard {
+    pub fn read_text(self): String? {
+        unsafe {
+            if const s = apple.UIPasteboard.generalPasteboard().string() {
+                return apple.text(s)
+            }
+        }
+        return self.read().url.copy()
+    }
+
+    pub fn write_text(self, text: str) {
+        self.write(ClipContent { text: text.copy() })
+    }
+
+    pub fn read(self): ClipContent {
+        var c = ClipContent {}
+        unsafe {
+            const pb = apple.UIPasteboard.generalPasteboard()
+            if const s = pb.string() {
+                c.text = apple.text(s)
+            }
+            if const h = pb.dataForPasteboardType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_HTML)) {
+                c.html = String.from_utf8_lossy(apple.bytes_of(h))
+            }
+            if const d = pb.dataForPasteboardType(apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG)) {
+                c.png = apple.bytes_of(d)
+            }
+            if const urls = pb.URLs() {
+                var i: u64 = 0
+                while i < urls.count() {
+                    const url = apple.NSURL.from_raw(urls.objectAtIndex(i).raw())
+                    if url.isFileURL() {
+                        if const p = url.path() {
+                            c.paths.push(apple.text(p))
+                        }
+                    } else if c.url == None {
+                        if const u = url.absoluteString() {
+                            c.url = apple.text(u)
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+        return c
+    }
+
+    pub fn write(self, content: ClipContent) {
+        unsafe {
+            const item = apple.NSMutableDictionary.dictionaryWithCapacity(5)
+            if const t = content.text {
+                put_form(item, apple.ns_string(t).as_NSObject(), apple.NS_PASTEBOARD_TYPE_STRING)
+            }
+            if const h = content.html {
+                put_form(item, apple.ns_string(h).as_NSObject(), apple.NS_PASTEBOARD_TYPE_HTML)
+            }
+            if const u = content.url {
+                if const url = apple.NSURL.URLWithString(apple.ns_string(u)) {
+                    put_form(item, url.as_NSObject(), apple.NS_PASTEBOARD_TYPE_URL)
+                }
+            }
+            if const p = content.png {
+                put_form(item, apple.data_of(p).as_NSObject(), apple.NS_PASTEBOARD_TYPE_PNG)
+            }
+            // The first file, as UIKit's pasteboard holds one value of each type in an item.
+            if content.paths.len > 0 {
+                put_form(item, apple.NSURL.fileURLWithPath(apple.ns_string(content.paths[0])).as_NSObject(), apple.NS_PASTEBOARD_TYPE_FILE_URL)
+            }
+            const items = apple.NSMutableArray.arrayWithCapacity(1)
+            items.addObject(item.as_NSObject())
+            apple.UIPasteboard.generalPasteboard().setItems(items.as_NSArray())
+        }
+    }
+}
+
+/// Puts `value` in a pasteboard item as its form named `kind`.
+fn put_form(item: apple.NSMutableDictionary, value: apple.NSObject, kind: str) {
+    unsafe {
+        item.setObject_forKey(value, apple.ns_string(kind).as_NSObject())
+    }
+}
+
+/// Runs the app: UIKit's loop, which does not return. The window is made when UIKit connects
+/// the scene (`UniIOSObserver.scene_will_connect`).
+@blocking
 fn run_window(own rt: Runtime): Result<void> {
-    return error("the iOS window host is not built yet: a program built for iOS draws its first frame only headless, with UNI_UI_HEADLESS, UNI_UI_DUMP or UNI_UI_RENDER")
+    const device = gpu.open()?
+    rt.clipboard = Box.new(Pasteboard {})
+    const h = shared mut Host { rt: rt, device: shared device }
+    unsafe {
+        const observer = UniIOSObserver.new(host: h).as_NSObject()
+        h.observer = observer.copy()
+        const cls = __objc<*void>(c"class:UIApplication@UIKit")
+        __objc<void>(c"rt:objc_setAssociatedObject", cls, observer_key(), observer.raw(), 1 as u64)
+        const center = apple.NSNotificationCenter.defaultCenter()
+        for (name, sel) in [("UISceneWillConnectNotification", "sceneWillConnect:"), ("UISceneDidEnterBackgroundNotification", "sceneDidEnterBackground:"), ("UISceneWillEnterForegroundNotification", "sceneWillEnterForeground:"), ("UIKeyboardWillChangeFrameNotification", "keyboardWillChange:")] {
+            const n = name.to_c()
+            if const ns = apple.uikit_string(n.ptr) {
+                center.addObserver_selector_name_object(observer.copy(), apple.selector(sel), ns, None)
+            }
+        }
+        _ = apple.watch_fd(__objc<i64>(c"loop:fd"), wake)
+        h.clock = time.now_ms()
+        _ = __objc<i32>(c"rt:UIApplicationMain@UIKit", 0 as i32, null, null, null)
+    }
+    return
 }

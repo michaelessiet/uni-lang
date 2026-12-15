@@ -103,6 +103,12 @@ pub extern objc class NSDictionary: NSObject {
     fn dictionaryWithObject_forKey(object: NSObject, key: NSObject): NSDictionary
 }
 
+@framework("Foundation")
+pub extern objc class NSMutableDictionary: NSDictionary {
+    fn dictionaryWithCapacity(n: u64): NSMutableDictionary
+    fn setObject_forKey(self, object: NSObject, key: NSObject)
+}
+
 /// Foundation's copy of `bytes`.
 pub fn data_of(bytes: [u8]): NSData {
     unsafe {
@@ -1102,6 +1108,9 @@ pub fn load_framework(name: str): bool {
 
 @framework("QuartzCore")
 pub extern objc class CADisplayLink: NSObject {
+    /// iOS's: a link that sends `selector` to `target` at each refresh of the screen (on macOS
+    /// a view makes one, `NSView.displayLinkWithTarget_selector`).
+    fn displayLinkWithTarget_selector(target: NSObject, selector: *void): CADisplayLink
     fn addToRunLoop_forMode(self, run_loop: NSRunLoop, mode: NSString)
     fn setPaused(self, flag: bool)
     fn isPaused(self): bool
@@ -1110,6 +1119,7 @@ pub extern objc class CADisplayLink: NSObject {
 
 @framework("QuartzCore")
 pub extern objc class CALayer: NSObject {
+    fn addSublayer(self, layer: CALayer)
     fn setContentsScale(self, scale: f64)
     fn setOpaque(self, flag: bool)
     fn setFrame(self, frame: CGRect)
@@ -1723,5 +1733,83 @@ pub fn signal_process(pid: i32, force: bool = false): bool {
 pub fn user_id(): u32 {
     unsafe {
         return __objc<u32>(c"rt:getuid")
+    }
+}
+
+// ---- UIKit (iOS).
+
+/// How far in from each edge: a view's safe area, the keyboard's cover.
+pub extern struct UIEdgeInsets {
+    pub top: f64
+    pub left: f64
+    pub bottom: f64
+    pub right: f64
+}
+
+@framework("UIKit")
+pub extern objc class UIResponder: NSObject {
+    fn becomeFirstResponder(self): bool
+    fn resignFirstResponder(self): bool
+    fn isFirstResponder(self): bool
+}
+
+@framework("UIKit")
+pub extern objc class UIView: UIResponder {
+    fn alloc(): UIView
+    fn initWithFrame(own self, frame: CGRect): UIView
+    fn bounds(self): CGRect
+    fn setFrame(self, frame: CGRect)
+    fn layer(self): CALayer
+    fn setMultipleTouchEnabled(self, flag: bool)
+    fn safeAreaInsets(self): UIEdgeInsets
+    fn contentScaleFactor(self): f64
+    fn traitCollection(self): UITraitCollection
+    fn setOpaque(self, flag: bool)
+    fn setAutoresizingMask(self, mask: u64)
+    fn convertRect_toView(self, rect: CGRect, view: UIView?): CGRect
+}
+
+@framework("UIKit")
+pub extern objc class UITraitCollection: NSObject {
+    fn userInterfaceStyle(self): i64
+    fn accessibilityContrast(self): i64
+    /// The screen's pixels per point.
+    fn displayScale(self): f64
+}
+
+@framework("UIKit")
+pub extern objc class UIPasteboard: NSObject {
+    fn generalPasteboard(): UIPasteboard
+    fn string(self): NSString?
+    fn setString(self, text: NSString?)
+    fn URLs(self): NSArray?
+    fn dataForPasteboardType(self, kind: NSString): NSData?
+    /// Puts these items on the pasteboard, in place of what it held: each a dictionary of the
+    /// item's forms, from a type's name to its value.
+    fn setItems(self, items: NSArray)
+}
+
+@framework("UIKit")
+pub extern objc class UIColor: NSObject {
+    fn tintColor(): UIColor
+    fn getRed_green_blue_alpha(self, r: *f64, g: *f64, b: *f64, a: *f64): bool
+}
+
+/// `UIUserInterfaceStyleDark`: a trait collection in dark mode.
+pub const UI_USER_INTERFACE_STYLE_DARK: i64 = 2
+/// `UIAccessibilityContrastHigh`.
+pub const UI_ACCESSIBILITY_CONTRAST_HIGH: i64 = 1
+/// `UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight`.
+pub const UI_VIEW_SIZABLE: u64 = 18
+
+/// The value of one of UIKit's string constants (a notification's name, a key of its
+/// `userInfo`), found by its symbol: what it holds is not always its own name.
+pub fn uikit_string(name: *u8): NSString? {
+    unsafe {
+        const at = __objc<**void>(c"rt:dlsym", (-2 as i64) as *void, name)
+        if at == null || at[0] == null {
+            return None
+        }
+        return NSString.from_raw(at[0])
     }
 }
