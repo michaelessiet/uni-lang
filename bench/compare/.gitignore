@@ -1,0 +1,12 @@
+# SDKs, packages and build outputs: rebuilt by setup.sh and each entry's build command.
+.sdk/
+node_modules/
+electron/out/
+tauri/src-tauri/target/
+tauri/src-tauri/gen/
+flutter/build/
+flutter/.dart_tool/
+flutter/linux/flutter/ephemeral/
+flutter/.flutter-plugins-dependencies
+gtk/list
+pixelwait

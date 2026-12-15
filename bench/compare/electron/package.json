@@ -1,0 +1,11 @@
+{
+  "name": "bench-compare-electron",
+  "private": true,
+  "scripts": {
+    "build": "electron-packager app List --platform=linux --arch=x64 --out=out --overwrite --asar --prune"
+  },
+  "devDependencies": {
+    "@electron/packager": "20.3.1",
+    "electron": "45.7.0"
+  }
+}
