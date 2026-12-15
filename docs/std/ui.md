@@ -537,9 +537,18 @@ line-drawing characters, insert and origin modes, autowrap, the title (OSC 0 and
 cursor's shape (DECSCUSR), OSC 52's clipboard, and the `Modes` a program sets for keys, pastes
 and the mouse. What runs the program sends it `encode_key(chord)` for a key in those modes (the
 arrows as `ESC O` in application cursor mode), `paste(text)` for a paste (between bracketed
-paste marks when it asked for them), and `take_reply()`, the answers to DSR and DA.
+paste marks when it asked for them), `encode_mouse(button, col, row, action, shift:, alt:,
+ctrl:)` for the pointer, and `take_reply()`, the answers to DSR and DA. `encode_mouse` gives what
+a `Press`, `Release`, `Drag` (a button held), `Move` (none held) or `Wheel` turn (button 0 up, 1
+down, sent as 64 and 65) over cell `col` of row `row` sends in the mouse mode the program asked
+for: nothing without one, drags only in 1002 and 1003, moves only in 1003; `ESC [ < b ; x ; y M`
+(`m` for a release) in SGR mode (1006), else `ESC [ M` and three characters, each 32 more than
+the button and the position (at most 223). `resize(rows, cols)` wraps again the lines of the
+main screen and the scrollback that went on at the edge (`Line.wrapped`, as against a line
+break), at the new width, with the cursor on the same character; the alternate screen's lines
+are cut or filled at their ends, as other terminals do.
 
-`Terminal(terminal, on_input:)` is the element that shows one:
+`Terminal(terminal, on_input:, on_resize:)` is the element that shows one:
 
 ```uni
 struct Shell implements ui.Component {
@@ -547,24 +556,40 @@ struct Shell implements ui.Component {
 
     fn view(self): ui.View<Shell> {
         return Window("Shell") {
-            Terminal(self.tm, on_input: (mut me, bytes) => me.send(bytes), grow: 1)
+            Terminal(self.tm, on_input: (mut me, bytes) => me.send(bytes), on_resize: (mut me, rows, cols) => me.pty_size(rows, cols), grow: 1)
         }
     }
 }
 ```
 
 - **Its size.** It asks for `rows` and `cols` (24 by 80) of text of `size` (13), and after each
-  layout resizes the terminal to as many as fit its box.
+  layout resizes the terminal to as many as fit its box, its lines wrapped again at the new
+  width. When that changed the terminal's size, `on_resize` is given the rows and columns, for
+  the program's PTY (`TIOCSWINSZ`), after the layout.
 - **Painting.** Each cell's background, then its text in Noto Sans Mono, bundled with `ui`
   (bold in its bold face, italic as an oblique, dim at a lower alpha, inverse swapped, hidden
   not drawn), underlines and strikes. Box drawing (U+2500 to U+257F, light, heavy and double,
   with their joins) and block elements (U+2580 to U+259F) are drawn as rectangles, so that they
   meet across cells; other characters come from the fallback fonts. The cursor is drawn in the
   shape the program asked for (block, underline or bar), hollow while the terminal is not
-  focused, and not at all when the program hid it or the view is scrolled back.
+  focused, and not at all when the program hid it or the view is scrolled back. While an input
+  method composes, what it composes is drawn over the cells from the cursor on, underlined,
+  with a bar after it, where the input method's candidates are shown too.
 - **Input.** What is typed, pasted (Cmd-V, Ctrl-Shift-V) and pressed is given to `on_input` as
   the bytes the program reads, and an input method's text is sent when it is committed. Without
   `on_input`, or `disabled`, it shows output alone (a log) and Tab moves on past it.
+- **The mouse.** When the program asked for mouse reports (modes 1000, 1002 or 1003, in SGR
+  form with 1006) and Shift is not held, presses and releases of the primary and secondary
+  buttons over the terminal, drags (in 1002 and 1003), moves with no button held (in 1003, once
+  a cell) and the wheel are given to `on_input` as `encode_mouse` writes them, with Option as
+  the meta modifier, and not handled by the element.
+- **Selection.** Otherwise, or with Shift held, dragging selects cells, by character, across
+  lines and the scrollback; a double click selects a word (letters, digits and `_-./~:@+%#?=&`)
+  and a triple click a line, with the lines it went on to at the edge; Shift-click extends the
+  selection. It is drawn behind the text in the theme's `selection` colour. Cmd-C (and
+  Ctrl-Shift-C) copies it to the window's clipboard: lines that went on at the edge joined,
+  others ended by a line break, without the spaces at their ends. Output that changes the text
+  selected, and anything sent to the program (typing), end it.
 - **Scrollback.** The wheel, and Shift with Page Up and Page Down, scroll back through the
   scrollback; input scrolls to the bottom again.
 
@@ -1047,7 +1072,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `events` | What a component started alone sent to the parent it does not have: `["on_search(\"rope\")"]` |
 | `click(role:, label:, text:, key:)` | Finds an element and clicks its middle; elements are found by role and label, by the text they show, or by key |
 | `click_at(x, y)`, `move_pointer(x, y)`, `hover(...)` | The pointer |
-| `click_at(x, y, shift:, count:)`, `double_click(...)`, `drag(from_x, from_y, to_x, to_y)` | The pointer, with Shift and as the `count`th click of a series |
+| `click_at(x, y, shift:, count:)`, `double_click(...)`, `drag(from_x, from_y, to_x, to_y, shift:)` | The pointer, with Shift and as the `count`th click of a series |
 | `type_text(role:, label:, key:, text:)` | Clicks a field unless it has the focus, then types at its caret; `\n` presses Enter |
 | `enter_text(text)` | Types into the focused field |
 | `press(chord)` | `"enter"`, `"tab"`, `"shift-tab"`, `"backspace"`, `"up"`, `"cmd-k"`, `"shift-alt-left"` |
@@ -1374,11 +1399,13 @@ one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read fr
 JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
 as a function giving an optional. The renderer has no surfaces (video, a simulator's mirror)
-or images other than tiles of the colour atlas, and paths come only as triangles. The terminal cannot select or copy its text, does not report the
-mouse, does not reflow its lines when it is resized nor tell the owner it was, and does not
-show an input method's composition; its replies (`take_reply`) are the owner's to send, and
-elsewhere than in a window on macOS characters the bundled fonts lack (CJK, most symbols) are
-drawn as boxes. Rounded box corners
+or images other than tiles of the colour atlas, and paths come only as triangles. The terminal
+reports neither the middle button nor Ctrl
+with the pointer (on macOS a Control-click is the secondary button), does not scroll while a
+selection is dragged past its edge, and its mouse reports' normal form (without mode 1006)
+sends a position past column or row 95 as two bytes of UTF-8, since `on_input` takes text;
+its replies (`take_reply`) are the owner's to send, and elsewhere than in a window on macOS
+characters the bundled fonts lack (CJK, most symbols) are drawn as boxes. Rounded box corners
 are drawn square.
 
 Nothing can be dragged out of a window to another program, and a drop is files or plain text
