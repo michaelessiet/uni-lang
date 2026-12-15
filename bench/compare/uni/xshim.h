@@ -19,6 +19,9 @@
 static inline int uni_put_image(Display *d, Window w, XImage *image, unsigned width, unsigned height);
 static inline XImage *bench_shm_image(Display *d, unsigned width, unsigned height);
 static inline int bench_present(Display *d, Window w, XImage *image, const uint8_t *rgba, unsigned width, unsigned height);
+static inline uint8_t *bench_image_data(XImage *image);
+static inline long bench_image_row_bytes(XImage *image);
+static inline int bench_put(Display *d, Window w, XImage *image, unsigned width, unsigned height);
 static inline int bench_wait(Display *d, int timeout_ms);
 static inline int bench_event_type(XEvent *e);
 static inline int bench_event_button(XEvent *e);
@@ -64,6 +67,18 @@ static inline int bench_present(Display *d, Window w, XImage *image, const uint8
         const uint8_t *p = rgba + i * 4;
         dst[i] = (uint32_t)p[2] | (uint32_t)p[1] << 8 | (uint32_t)p[0] << 16 | 0xff000000u;
     }
+    GC gc = DefaultGC(d, DefaultScreen(d));
+    if (bench_shm_used) XShmPutImage(d, w, gc, image, 0, 0, 0, 0, width, height, False);
+    else XPutImage(d, w, gc, image, 0, 0, 0, 0, width, height);
+    return XSync(d, False);
+}
+
+/* The image's pixels, which the renderer writes in the server's order (BGRX) itself. */
+static inline uint8_t *bench_image_data(XImage *image) { return (uint8_t *)image->data; }
+static inline long bench_image_row_bytes(XImage *image) { return (long)image->bytes_per_line; }
+
+/* Puts the image on the window and waits until the server has it. */
+static inline int bench_put(Display *d, Window w, XImage *image, unsigned width, unsigned height) {
     GC gc = DefaultGC(d, DefaultScreen(d));
     if (bench_shm_used) XShmPutImage(d, w, gc, image, 0, 0, 0, 0, width, height, False);
     else XPutImage(d, w, gc, image, 0, 0, 0, 0, width, height);

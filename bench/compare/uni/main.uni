@@ -36,6 +36,10 @@ const H: i64 = 700
 const FRAME_MS: f64 = 16.666666666666668
 /// What a click of the wheel scrolls, in pixels.
 const WHEEL_STEP: f64 = 60
+/// How fast a click's scroll is shown: each frame takes the share of what is left that this
+/// time constant gives (in seconds), so a click scrolls its 60 px over about 100 ms, eased out,
+/// as Chromium and GTK animate the wheel. `BENCH_WHEEL=jump` scrolls each click at once.
+const WHEEL_EASE_S: f64 = 0.033
 
 const WORDS: [str; 46] = ["lorem", "ipsum", "dolor", "sit", "amet", "consectetur", "adipiscing", "elit", "sed", "do", "eiusmod", "tempor", "incididunt", "ut", "labore", "et", "dolore", "magna", "aliqua", "enim", "ad", "minim", "veniam", "quis", "nostrud", "exercitation", "ullamco", "laboris", "nisi", "aliquip", "ex", "ea", "commodo", "consequat", "duis", "aute", "irure", "in", "reprehenderit", "voluptate", "velit", "esse", "cillum", "fugiat", "nulla", "pariatur"]
 
@@ -340,6 +344,7 @@ fn main() {
         var replayed = 0
         var last_tick = c.bench_now_ms()
         const profile = (os.env("BENCH_PROFILE") ?? "".copy()) == "1"
+        const jump = (os.env("BENCH_WHEEL") ?? "".copy()) == "jump"
         // Under `uni dev` (BENCH_DEV=1): a safe point for new code every frame, and the view
         // built again to see whether the new code shows something else. A host built into `ui`
         // would know that code was swapped; this one compares the scenes.
@@ -349,7 +354,7 @@ fn main() {
         var hot_t = 0.0
         while true {
             // Wait for input, or for the next frame when something moves.
-            const moving = scrolling || replay_until > 0 || app.root.balls.x.len > 0 || app.is_animating()
+            const moving = scrolling || replay_until > 0 || app.root.balls.x.len > 0 || app.is_animating() || wheel != 0
             var timeout = -1
             if live {
                 timeout = 16
@@ -457,8 +462,15 @@ fn main() {
             last_tick = now
             const t_step = c.bench_now_ms()
             if wheel != 0 {
-                app.scroll_at(W as f64 / 2, H as f64 / 2, wheel)
-                wheel = 0
+                var step = wheel
+                if !jump {
+                    step = wheel * (1 - math.exp(-dt / WHEEL_EASE_S))
+                    if math.abs(wheel - step) < 0.5 {
+                        step = wheel
+                    }
+                }
+                app.scroll_at(W as f64 / 2, H as f64 / 2, step)
+                wheel -= step
                 dirty = true
             }
             if scrolling {
@@ -502,17 +514,21 @@ fn main() {
                 t_batch = c.bench_now_ms() - t - t_paint
             }
             const t_render = c.bench_now_ms()
-            const frame = app.render().ok() ?? panic("ui: no GPU to draw with")
+            // The frame is written into the image shown, in the server's order (BGRX).
+            if app.render_into(c.bench_image_data(ximage), c.bench_image_row_bytes(ximage), bgra: true).err() != None {
+                panic("ui: no GPU to draw with")
+            }
             const t_present = c.bench_now_ms()
-            _ = c.bench_present(d, win, ximage, &frame.pixels[0], W as u32, H as u32)
+            _ = c.bench_put(d, win, ximage, W as u32, H as u32)
             if profile {
                 // Where a frame's time goes: input, motion and building (handlers, the view
                 // built again, layout); render (paint the scene, batch, draw on the GPU, read
-                // back); present (to BGRX, MIT-SHM put, wait for the server).
+                // back into the image, as BGRX); present (MIT-SHM put, wait for the server).
                 const s = app.render_stats()
                 say("PROFILE at={t_step:.2} build_ms={t_render - t_step - t_paint - t_batch:.2} render_ms={t_present - t_render:.2} (paint {t_paint:.2}, batch {t_batch:.2}, GPU and read-back {t_present - t_render - t_paint - t_batch:.2}) present_ms={c.bench_now_ms() - t_present:.2} draws={s.draws} primitives={s.primitives}")
             }
-            last_frame = now
+            // Frames keep to a 60 Hz cadence, as a display's would, unless one fell behind.
+            last_frame = if now - last_frame < 1.5 * FRAME_MS { last_frame + FRAME_MS } else { now }
             dirty = false
             if !shown {
                 shown = true

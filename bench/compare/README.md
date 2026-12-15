@@ -116,10 +116,12 @@ core), from `/proc/<pid>/stat`; the X server's own share is given apart (`xserve
   cache only. If the cache cannot be dropped, cold is not measured (never relabelled warm).
 - **scroll**: the list, scrolled by the wheel from outside: framewatch sends 120 wheel clicks a
   second for 5 s (XTest button 5), and counts presented frames. Each toolkit scrolls its own
-  distance per click (Uni 60 px), and some animate each click (GTK, Chromium) while others jump
-  (Uni): that is each toolkit's normal wheel behaviour, so the speed in px/s is not identical.
-  A toolkit that jumps presents a frame only when a click arrives, so its count is bounded by
-  the clicks' timing (120 a second, more than 60, so each 60 Hz frame has one or two).
+  distance per click (Uni 60 px), and each animates each click (GTK, Chromium, and Uni's
+  host loop over about 100 ms, eased out): that is each toolkit's normal wheel behaviour, so
+  the speed in px/s is not identical. A toolkit that jumps (Uni with `BENCH_WHEEL=jump`)
+  presents a frame only when a click arrives, so its count is bounded by the clicks' timing:
+  framewatch sends them between its screen grabs, and a frame period with none is a frame
+  missed.
 - **chat (a) scroll**: `s`, then the app scrolls itself from the bottom to the top of the
   10,000 messages at 24,000 px/s (each toolkit's own frame clock or ticker sets the offset);
   frames are counted until they stop for 1.5 s (the top), 90 s at most. **(b) replay**: `c`,
@@ -173,12 +175,14 @@ relative to `dir`, itself relative to `bench/compare`. The app must take `BENCH_
 ## Caveats
 
 - **Uni has no Linux window host yet.** Its `ui` lays out and renders on Vulkan (lavapipe
-  here), then reads the frame back from the GPU and copies it to the window itself: RGBA to
-  BGRX, `XShmPutImage`, `XSync` ([uni/xshim.h](uni/xshim.h)). That read-back and copy is in
-  every Uni number and would not be there with a real swapchain (`BENCH_PROFILE=1`: the copy
-  to the window is about 0.6 ms a frame at 400x700; the read-back waits for the GPU and is
-  counted with it). The bench's own X11 loop paces Uni to 60 Hz at most, renders only when something
-  changed (wheel, key, animation), and moves 60 px per wheel click without animating it.
+  here), then reads the frame back from the GPU into the window's MIT-SHM image, as BGRX
+  (`App.render_into`), and puts it on the window: `XShmPutImage`, `XSync`
+  ([uni/xshim.h](uni/xshim.h)). That read-back and copy is in every Uni number and would not
+  be there with a real swapchain (`BENCH_PROFILE=1`: the put is about 0.3 ms a frame at
+  400x700; the read-back is in the frame's own submission and counted with the GPU). The
+  bench's own X11 loop keeps a 60 Hz cadence at most, renders only when something changed
+  (wheel, key, animation), and shows each wheel click's 60 px over about 100 ms, eased out
+  (`BENCH_WHEEL=jump` moves them at once).
 - **The ball test under software rendering** mostly measures how fast each drawing
   path fills pixels on the CPU (lavapipe/llvmpipe for Uni, Flutter and GTK's GL renderer,
   Skia's CPU raster for Chromium, cairo for GTK's drawing area). With a GPU the order could change.
