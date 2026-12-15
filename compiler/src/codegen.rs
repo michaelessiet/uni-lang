@@ -2328,6 +2328,7 @@ impl<'a> Gen<'a> {
             F::SysClose => format!("uni_sys_close({}, {})", a[0], a[1]),
             F::SysShutdownWrite => format!("uni_sys_shutdown_write({}, {})", a[0], a[1]),
             F::SysIdle => format!("uni_sys_idle({})", a[0]),
+            F::SysTlsFd => format!("uni_sys_tls_fd({}, {})", a[0], a[1]),
             F::SysShutdown => format!("uni_sys_shutdown({}, {})", a[0], a[1]),
             F::SysStopListening => format!("uni_sys_stop_listening({})", a[0]),
             F::SysTlsConnect => result(Some("int64_t"), false, format!("uni_sys_tls_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
@@ -2444,6 +2445,9 @@ impl<'a> Gen<'a> {
             F::FsRename => result(None, false, format!("uni_fs_rename({}, {}, {})", a[0], a[1], er)),
             F::OsPeakMemory => "uni_os_peak_memory()".into(),
             F::OsCwd => result(Some("uni_String"), false, format!("uni_os_cwd({}, {})", vr, er)),
+            F::OsHome => result(Some("uni_String"), false, format!("uni_os_folder(0, {}, {})", vr, er)),
+            F::OsCaches => result(Some("uni_String"), false, format!("uni_os_folder(1, {}, {})", vr, er)),
+            F::OsDocuments => result(Some("uni_String"), false, format!("uni_os_folder(2, {}, {})", vr, er)),
             F::ProcessRun => result(Some("int64_t"), false, format!("uni_process_run({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::ProcessOutput => result(Some("uni_String"), false, format!("uni_process_output({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::IoReadLine | F::OsEnv => {

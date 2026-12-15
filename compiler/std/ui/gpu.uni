@@ -690,7 +690,7 @@ pub struct Device {
             return error("cannot make a target of {width} by {height} pixels")
         }
         if const m = self.metal {
-            const color = m.texture(apple.MTL_PIXEL_RGBA8_UNORM, width, height, apple.MTL_STORAGE_MANAGED, true)?
+            const color = m.texture(apple.MTL_PIXEL_RGBA8_UNORM, width, height, cpu_storage(), true)?
             const t = shared mut MetalTarget { format: apple.MTL_PIXEL_RGBA8_UNORM, width: width, height: height, color: color }
             return Target { width: width, height: height, handle: shared TargetHandle { device: self.handle, ptr: null }, metal: t }
         }
@@ -796,7 +796,10 @@ pub struct Device {
             unsafe {
                 const cmd = m.queue.commandBuffer()
                 const blit = cmd.blitCommandEncoder()
-                blit.synchronizeResource(color.as_NSObject())
+                // A shared texture, on iOS, has nothing to synchronize.
+                if cpu_storage() == apple.MTL_STORAGE_MANAGED {
+                    blit.synchronizeResource(color.as_NSObject())
+                }
                 blit.endEncoding()
                 cmd.commit()
                 cmd.waitUntilCompleted()

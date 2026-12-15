@@ -27,6 +27,8 @@
 
 #include "gpu_shaders.h"
 #if defined(__APPLE__)
+#include <TargetConditionals.h>
+
 #include "gpu_msl.h"
 #endif
 
@@ -322,7 +324,10 @@ static int submit(G *g) {
 static void *load_library(void) {
     const char *forced = getenv("UNI_VULKAN_LIBRARY");
     if (forced && *forced) return dlopen(forced, RTLD_NOW | RTLD_LOCAL);
-#if defined(__APPLE__)
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    /* iOS loads no library by name: it draws with Metal (compiler/std/ui/metal.uni). */
+    static const char *names[] = {NULL};
+#elif defined(__APPLE__)
     static const char *names[] = {"libvulkan.1.dylib", "libvulkan.dylib", "libMoltenVK.dylib", NULL};
 #elif defined(__ANDROID__)
     static const char *names[] = {"libvulkan.so", NULL};

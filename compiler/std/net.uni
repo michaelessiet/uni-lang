@@ -218,9 +218,10 @@ pub struct Listener {
     }
 }
 
-/// The connection `c` with TLS session `tls` on top of it.
+/// The connection `c` with TLS session `tls` on top of it, read and written through the
+/// session's own socket where it has one (Network.framework's, on Apple's systems).
 fn tls_on(own c: Conn, tls: i64): Conn {
-    const fd = c.sock.fd
+    const fd = sys.tls_fd(c.sock.fd, tls)
     const ms = c.timeout_ms
     return Conn { sock: shared Socket { fd: fd, tls: tls, under: Some(c.sock) }, timeout_ms: ms }
 }

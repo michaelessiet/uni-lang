@@ -1992,6 +1992,7 @@ closed pipe is an error that the write returns. <!--§13/os-io-->
 | `os.args(): [str]` | Command-line arguments |
 | `os.env(name): String?` | An environment variable |
 | `os.cwd(): Result<String>` | The current directory |
+| `os.home()`, `os.caches()`, `os.documents()` | `Result<String>`: the home folder (`HOME`; an iOS app's container), the caches folder (`Library/Caches` on macOS and iOS, `XDG_CACHE_HOME` or `~/.cache` elsewhere) and the documents folder (`Documents`, or `XDG_DOCUMENTS_DIR`) |
 | `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
 | `os.TARGET: str` | The system the program is built for, as `@target` names it: `windows`, `linux`, `macos`, `ios` or `android` (section 12.2) |
 | `os.exit(code)` | Ends the program at once with `code` (0 to 255), after writing out buffered output. Values are not dropped and `defer` does not run |
@@ -3163,13 +3164,19 @@ and [docs/guide/profiling.md](docs/guide/profiling.md) give the details. <!--§1
 - `--target TRIPLE` builds for another machine with `UNI_CC`, `zig cc`,
   clang with `UNI_SYSROOT`, `musl-gcc` or a gcc named after the triple. The
   runtime supports Linux and macOS on x86_64, aarch64 and riscv64 (Linux),
-  and Android; other targets, Windows among them, are refused before any C
+  Android and iOS; other targets, Windows among them, are refused before any C
   is compiled. A musl target is static. <!--§19/target-->
 - `--target aarch64-linux-android` (or `android`) and `x86_64-linux-android`
   build for Android 10 (API level 29) and later, or the API level written
   after `android`, with the clang of the Android NDK found through
   `ANDROID_NDK_HOME`, `ANDROID_NDK_ROOT`, `ANDROID_NDK` or the Android SDK.
   The program is built for the system `android` (section 12.2). <!--§19/target-android-->
+- `--target aarch64-apple-ios` (or `ios`) builds for iPhones and iPads, and
+  `aarch64-apple-ios-sim` and `x86_64-apple-ios-sim` for the simulator, for
+  iOS 16 and later, with Xcode's clang and iOS SDK (found with `xcrun`). The
+  program is built for the system `ios` (section 12.2). iOS lets it start no
+  other process, so `process` returns an error, and TLS returns one too, for
+  now. <!--§19/target-ios-->
 - `--strip` leaves out the symbols. <!--§19/strip-->
 - A release build holds no path of the machine that built it and no time:
   the same source and C compiler give the same bytes from any folder. <!--§19/reproducible-->

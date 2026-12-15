@@ -798,6 +798,9 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("os", "env") => (F::OsEnv, vec![Ty::Str], Ty::Option(Box::new(Ty::String)), false),
         ("os", "exit") => (F::OsExit, vec![I64], Ty::Never, false),
         ("os", "cwd") => (F::OsCwd, vec![], res(Ty::String), false),
+        ("os", "home") => (F::OsHome, vec![], res(Ty::String), false),
+        ("os", "caches") => (F::OsCaches, vec![], res(Ty::String), false),
+        ("os", "documents") => (F::OsDocuments, vec![], res(Ty::String), false),
         ("os", "peak_memory") => (F::OsPeakMemory, vec![], I64, false),
         // Internal to the standard library's Uni modules.
         ("sys", "process_run") => (F::ProcessRun, vec![Ty::Str, strs.clone()], res(I64), true),
@@ -857,6 +860,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "close") => (F::SysClose, vec![I64, I64], Ty::Void, false),
         ("sys", "shutdown_write") => (F::SysShutdownWrite, vec![I64, I64], Ty::Void, false),
         ("sys", "idle") => (F::SysIdle, vec![I64], Ty::Bool, false),
+        ("sys", "tls_fd") => (F::SysTlsFd, vec![I64, I64], I64, false),
         ("sys", "shutdown") => (F::SysShutdown, vec![I64, I64], Ty::Void, false),
         ("sys", "stop_listening") => (F::SysStopListening, vec![I64], Ty::Void, false),
         ("sys", "tls_connect") => (F::SysTlsConnect, vec![I64, Ty::Str, I64], res(I64), true),
@@ -932,7 +936,7 @@ fn std_names(m: &str) -> &'static str {
     match m {
         "io" => "`read_line`, `read_all`, `write`, `ewrite` and `flush`",
         "fs" => "`read_text`, `read_bytes`, `write_text`, `write_bytes`, `append_text`, `exists`, `is_dir`, `list_dir`, `create_dir`, `remove` and `rename`",
-        "os" => "`args`, `env`, `exit`, `cwd`, `peak_memory` and `TARGET`",
+        "os" => "`args`, `env`, `exit`, `cwd`, `home`, `caches`, `documents`, `peak_memory` and `TARGET`",
         _ => "",
     }
 }
@@ -13628,7 +13632,7 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
         "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "atan2", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
         "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
         "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
-        "os" => &["args", "env", "exit", "cwd", "peak_memory", "TARGET"],
+        "os" => &["args", "env", "exit", "cwd", "home", "caches", "documents", "peak_memory", "TARGET"],
         "time" => &["now_ms", "sleep", "sleep_blocking"],
         "dev" => &["keep", "checkpoint"],
         "bench" => &["keep"],
