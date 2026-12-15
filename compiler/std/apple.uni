@@ -702,6 +702,15 @@ pub extern objc class NSTextInputContext: NSObject {
     fn invalidateCharacterCoordinates(self)
 }
 
+/// How the system shows scroll bars: overlaid while scrolling (`NSScrollerStyleOverlay`), as
+/// with a trackpad, or always (`NSScrollerStyleLegacy`), as with a mouse.
+@framework("AppKit")
+pub extern objc class NSScroller: NSObject {
+    fn preferredScrollerStyle(): i64
+}
+
+pub const NS_SCROLLER_STYLE_OVERLAY: i64 = 1
+
 @framework("AppKit")
 pub extern objc class NSPasteboard: NSObject {
     fn generalPasteboard(): NSPasteboard

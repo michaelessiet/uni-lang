@@ -752,8 +752,9 @@ platforms.
 
 - **`Popover`** is placed `top` from the window's top and centred (`placement: Top`), in the
   middle (`Center`), or below, above or beside the element it is written in (`Below`, `Above`,
-  `End`), kept inside the window. A click outside it, or Escape, calls `on_dismiss`; the click
-  goes no further.
+  `End`), or the element of the same component whose `key` it names with `anchor:`, kept
+  inside the window and no taller than it: a scroll view inside scrolls what does not fit. A
+  click outside it, or Escape, calls `on_dismiss`; the click goes no further.
 - **Menus** open below their `MenuButton` or `Select`, beside the item of a submenu, and at the
   pointer for a `.context_menu`. The pointer highlights an item and opens its submenu; Up and
   Down move the highlight, going round and skipping disabled items, Right opens a submenu and
@@ -772,7 +773,9 @@ platforms.
 ## Scrolling and lists
 
 A `Scroll`, and a `ListView`, scroll when their content is taller than their box, with a thin
-thumb at the right while they do. The wheel scrolls the view under the pointer, stopping at
+thumb at the right while they do. One without a `height` or `grow` is as tall as its content,
+and shrinks where there is not room for it (in a popover or dialog no taller than the
+window, too). The wheel scrolls the view under the pointer, stopping at
 the ends; a fling (`Tester.fling(velocity)`) keeps moving as the clock advances, slowing as
 iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the arrows scroll
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
@@ -786,6 +789,13 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   that loads older messages must. `anchor: Bottom` keeps the list at its end while it is
   there, following new rows, and leaves it where it is once scrolled up.
 - `scroll_to: row` keeps a row in view, as the palette's selection is.
+- **Scroll bars.** The thumb can be dragged, and a press on the bar above or below it scrolls a
+  page. Bars show as a platform's do (`ui.ScrollBars`): `Always` while a view can scroll, as
+  macOS shows them with a mouse, or `WhenScrolling`, shown while the view scrolls, while the
+  pointer is over the bar or the thumb is held, and fading 800 ms after it stops, as macOS
+  shows them with a trackpad and iOS always does. A window on macOS follows the system's
+  setting (`NSScroller.preferredScrollerStyle`); tests choose with
+  `Tester.set_scroll_bars(bars)`, `Always` otherwise.
 
 ## Touch and gestures
 
@@ -1333,10 +1343,7 @@ Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere 
 text inheritance from containers. Input methods are a stand-in but on macOS, and a field copies and pastes text
 alone; selectable text is selected in one element at a time; the icons of `Icon` are Lucide's alone (a program draws
 one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
-JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). A popover is placed by the element it is written in, not
-by one it names; scroll views inside layers are not measured, so a popover's `Scroll` does not
-scroll (its `ListView` does); scroll thumbs show whenever a view can scroll, and cannot be
-dragged; tooltips are text. An optional function with a result is written through a type
+JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). Tooltips are text. An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
 as a function giving an optional. The renderer has no surfaces (video, a simulator's mirror)
 or images other than tiles of the colour atlas, and paths come only as triangles. The editor does not
