@@ -90,7 +90,8 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
@@ -368,7 +369,8 @@ or `Rgb(r, g, b, a)` and `Hex("#366ffb")`. `ui.light()` and `ui.dark()` are the 
   builds, lays out and paints the first frame, then returns, as the headless platform has no
   input of its own. With `UNI_UI_DUMP=layout` or `scene` it prints that frame;
   with `UNI_UI_RENDER=out.png` it draws the frame with the GPU and writes it as a PNG file (or
-  says on standard error why it could not). Before the frame, its effects and streams run and
+  says on standard error why it could not); a program of [several windows](#several-windows)
+  prints each. Before the frame, its effects and streams run and
   their results are given as they come, until none is running, at most 100 results. A program
   whose effects never end (a sampler that starts again after each sample, a stream that stays
   open) sets `UNI_UI_RESULTS=N`, to draw after N results (an effect's result, or the values a
@@ -764,6 +766,141 @@ Select All, which press their keys in the view); a menu of the program's titled 
 Tests choose an item by its menus' titles with `Tester.choose_menu("File > Export > PDF")`,
 which says whether there was one enabled to choose, and read the menus as text with
 `Tester.menu_bar()`.
+
+### Several windows
+
+A `Window` anywhere in the view but at its top is another window of the program's, open while
+it is in the view, as a dialog is shown while it is: a handler opens one by changing the state
+that puts it there, and closes it by taking it out. Its handlers are those of the component
+whose view it is written in, so the windows show and change the same state; a component whose
+view is a `Window` is one too, given props and sending events like any other. The components,
+their `@state`, the effects and streams (and their tasks), the clock and the clipboard are the
+program's; each window has its own tree, layout, layers, focus, pointer, scroll offsets,
+accessibility tree, keymap, menus and theme. A program of windows that come and go, none at
+the top, gives an `App`, whose children are its windows:
+
+```uni
+struct Docs implements ui.Component {
+    @state open: List<String> = ["notes.txt"]
+    @state inspector: bool = false
+
+    fn view(self): ui.View<Docs> {
+        return App(menus: [
+            MenuItem("File") {
+                MenuItem("New", on_click: (mut me) => me.open.push("untitled"), shortcut: "cmd-n")
+            },
+        ]) {
+            for name in self.open {
+                const closing = name.copy()
+                Window(name, key: name, on_close: (mut me) => me.open.retain((o) => o != closing)) {
+                    Button("Inspector", on_click: (mut me) => me.inspector = true)
+                }
+            }
+            if self.inspector {
+                Inspector(on_close: (mut me) => me.inspector = false)
+            }
+        }
+    }
+}
+```
+
+- **Keys.** `Window(key:)` names a window among the program's. It keeps its identity by its
+  key as the windows around it come and go (its elements are named after it,
+  `root/v/w:notes.txt/...`), and when a window opens again with a key one had, it opens where
+  that one was, at its size. Two windows in the view with the same key are one: the first.
+  A window without a key is known by its place in the view.
+- **The front.** A window comes to the front when it opens, and when its `focused` becomes
+  true; a window that is in the view already does not open again, so a program that asks for
+  one that is open (a Preferences item chosen twice) brings it forward with `focused`. The
+  window in front is the active one ([`on_active`](#windows)), the one keys and menus go to;
+  the others are told they are not.
+- **Closing.** The person closes a window with its close button (or Cmd-W): its `on_close`
+  handler runs, and it closes. It stays closed while it is still in the view, and opens again
+  once it has left it and come back, so a program that gives no `on_close` can still open it
+  again. Closing the window at the top of the view ends `ui.run`, whatever other windows are
+  open, as closing the one window always has. An `App` ends when no window is open, unless
+  `App(stays_open: true)`, as a Mac application stays open with its menu bar: `App(menus:)`
+  are the menus of the menu bar while no window gives its own, and of a window that gives
+  none.
+- **Headless.** `ui.run` with `UNI_UI_DUMP` prints each window's layout or scene, in the
+  order they opened, under a line naming it (`-- window "tools"`) when there are several;
+  `UNI_UI_RENDER` draws the window in front.
+- **Tests.** What a test does, it does in the window in front. `Tester.windows()` names the
+  windows open, in the order they opened, by key or else title; `window()` is the one in
+  front; `use_window(name)` brings one to the front, as a click on it would;
+  `close_window(name)` closes one (the one in front, without a name) as the person does;
+  `has_ended()` is whether `ui.run` would have returned. `move_window(x, y)` and `window_frame()`
+  place the window in front on the screen and read where it is.
+
+On macOS `ui.run` shows one window so far: the one at the top of the view, or an `App`'s first.
+The program's other windows open, run and are tested headless, but are not shown, and
+`ui.run` returns when the window shown closes. A window with a key is kept where it was put
+across runs (`NSWindow`'s frame autosave).
+
+## The system's services
+
+A window also says what the program shows of itself outside it: the badge on its icon in the
+Dock and its items in the Dock's menu, items of its own at the right of the menu bar, and the
+notifications it posts. It is told what the user clicks there, and what the system asks it to
+open. Like the menu bar, these are what the view gives, built again with it.
+
+```uni
+Window("Mail", dock_badge: if self.unread > 0 { "{self.unread}" } else { "" }, dock_menu: [
+    MenuItem("New Message", on_click: (mut me) => me.compose()),
+], status_items: [
+    StatusItem("{self.unread}", icon: MessageSquare) {
+        MenuItem("Mark All Read", on_click: (mut me) => me.unread = 0)
+        Divider()
+        MenuItem("Pause Syncing", on_click: (mut me) => me.syncing = false, checked: !self.syncing)
+    },
+], on_notification_click: (mut me, id: String) => me.show(id), on_open_urls: (mut me, urls: List<String>) => me.open(urls)) {
+    for m in self.arrived {
+        Notification(key: m.id, title: m.from, body: m.subject)
+    }
+    // ...
+}
+```
+
+- **`dock_badge`** is the text on the program's icon in the Dock, a count or a word; none
+  when it is empty.
+- **`dock_menu`** is the program's items in the menu the Dock shows for it, above the
+  system's own (Options, Show All Windows, Hide, Quit): `MenuItem`s, `Divider()`s and
+  submenus, as in the menu bar.
+- **`status_items`** are `StatusItem`s at the right of the menu bar, each with a `title`, an
+  `icon` (drawn in the menu bar's colour, light or dark) or both, and a `label` for a screen
+  reader. With children it opens them as its menu when clicked; without, a click runs its
+  `on_click`. They stay where they are while the view changes them.
+- **`Notification(key:, title:, body:, subtitle:, sound:)`** posts a notification when it first
+  appears with its key, as an effect starts its task: staying in the view does nothing more,
+  and leaving it does not take the notification back. The key is its identity: posting
+  another with the same key replaces it in the notification centre, and a click on it gives
+  `on_notification_click` the key, as a `String`. The first one asks the user whether the
+  program may post them; until they answer, those posted wait, and if they say no, they are
+  dropped.
+- **`on_open_urls`** is given what the system asks the program to open: files opened with it
+  in the Finder or dropped on its icon in the Dock, as their paths, and links of the URL
+  schemes it registers, as written (`notes://open/42`), also when they are what started it.
+  The arguments it was started with from a terminal are its own, in `os.args()`, and do not
+  come here. What files and links reach a program is said by its bundle's `Info.plist`:
+  `[app.macos] url_schemes` and `document_types` in `uni.toml` ([Building and
+  shipping](../guide/building.md#macos-apps)).
+
+On macOS the badge is the Dock tile's `badgeLabel`, the Dock's items come from the
+application delegate's `applicationDockMenu:`, a status item is an `NSStatusItem` (its icon a
+template image drawn from the Lucide icon), the files and links come to
+`application:openURLs:`, and notifications go through `UNUserNotificationCenter`, whose
+framework is loaded when the first is posted. Only an application, built with `uni build
+--app` and signed, can post notifications: a program run on its own (`uni run`) says so on
+standard error the first time, and goes on without them. While the program is in front its
+notifications show as they do when it is not, as banners. All of it goes when `ui.run`
+returns. Where `ui.run` has no window, none of it is shown.
+
+Tests read and use them as the system would show them: `Tester.dock_badge()`,
+`dock_menu()` and `choose_dock_menu("New Message")`; `status_items()`, as text with each
+item's title, icon and label and its menu under it, and `choose_status_item("3 > Mark All
+Read")`, which clicks one named by its title (or label) or chooses in its menu; the
+notifications posted, `notifications()`, as `"m-12": title "Ada", body "Lunch?"`, and
+`click_notification("m-12")`; and `open_urls(urls)`.
 
 ## Controls
 
@@ -1211,6 +1348,9 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
+| `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |
+| `status_items()`, `choose_status_item(titles)` | The status items as text; one clicked, or an item of its menu chosen, `"Sync > Pause"` |
+| `notifications()`, `click_notification(id)`, `open_urls(urls)` | The notifications posted, and a click on one; files and URLs the system opens with the program |
 | `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
 | `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |
 | `value_of(...)`, `is_checked(...)`, `focused_label()`, `path_of(...)` | A slider's value, whether a control is checked, the focused element's label, an element's identity |
@@ -1224,6 +1364,8 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `drag_out(..., taken: true)`, `drag_offer()`, `press_at(x, y)`, `release_at(x, y)` | A drag out of an element with `.drag_source` to another program that takes it or not, giving what it carried; what a drag in progress offers (`files "/a.txt", text "hi"`); the pointer pressed and released |
 | `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page or loading one ([above](#native-views)) |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
+| `windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
+| `move_window(x, y)`, `window_frame()` | Where the window in front is on the screen, and its size |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
 | `render()` | The window drawn with the GPU, as a `gpu.Image`; an error where there is no Vulkan. Neither it nor `Image.png()` blocks, so a tour in a function that is not `@blocking` keeps `t.render()?.png()?` and `main` writes the files (`fs.write_bytes`) |
@@ -1530,11 +1672,26 @@ its replies (`take_reply`) are the owner's to send, and elsewhere than in a wind
 characters the bundled fonts lack (CJK, most symbols) are drawn as boxes. Rounded box corners
 are drawn square.
 
+On macOS a program of several windows shows only the first (the view's own, or an `App`'s
+first): the others run, and are tested, headless, the Window menu lists the one, and `ui.run`
+returns when it closes, so `App(stays_open:)` does not keep it running there yet. A program
+cannot place its windows on the screen itself.
+
 A drag out of a window is shown on macOS as the files' icons, the picture or a generic icon,
 not as the element dragged, and it may only copy, not move. File dialogs show only on macOS.
 An element whose key stays the same but
 whose place in its parent changes (an `if` before it starting to show something) is a new
 element, so an effect or a file dialog there starts again.
+
+Notifications are text, with the system's sound or none: they have no actions, replies,
+pictures or schedule, cannot be taken back, and the program is not told whether the user lets
+it post them. A status item shows a title and an icon and opens a menu, not a view of its
+own (a popover); its icons are Lucide's. Files and links that reach the program while no
+window is running (`ui.run` has not started, or has returned) are not kept for it. Only
+macOS has a Dock, status items, notifications and opening so far. In a program of [several
+windows](#several-windows), the Dock's badge and menu, the status items and the handlers of
+clicks and opening are those of one window, the window in front (on macOS, the one shown),
+not gathered from all of them; the notifications posted are the program's.
 
 Native views ([above](#native-views)) have a host on macOS alone, which has not yet been run on
 a Mac; elsewhere, and on iOS, they are empty boxes. There, a screen reader is told of a native
