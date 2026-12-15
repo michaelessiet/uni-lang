@@ -1729,7 +1729,9 @@ fn sync_size(h: shared mut Host) {
     h.rt.texts.scale = scale
     unsafe {
         if const s = h.surface {
-            s.layer.setContentsScale(scale)
+            if const layer = s.layer {
+                layer.setContentsScale(scale)
+            }
         }
     }
     rebuild(h, WHY_RESIZE)

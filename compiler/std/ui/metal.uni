@@ -599,10 +599,3 @@ fn command_error(cmd: apple.MTLCommandBuffer): String? {
         return "the GPU could not run the frame"
     }
 }
-
-/// A window's layer, which a device presents frames in (`Device.present`): Core Animation's
-/// `CAMetalLayer`, with the textures the frames' layers and blurs draw in.
-pub struct Surface {
-    pub layer: apple.CAMetalLayer
-    target: shared mut MetalTarget
-}

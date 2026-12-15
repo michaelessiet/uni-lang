@@ -4254,22 +4254,35 @@ struct Runtime {
         return error("the window has no GPU to draw with")
     }
 
-    /// Draws the window as it is now into the renderer's target.
-    fn draw_frame(mut self): Result<void> {
+    /// A window of the system's that the renderer presents frames in (`present`).
+    unsafe fn window_surface(mut self, window: gpu.NativeWindow, mailbox: bool): Result<gpu.Surface> {
+        self.open_renderer()?
+        if const r = self.renderer {
+            return r.device.window_surface(window, mailbox: mailbox)
+        }
+        return error("the window has no GPU to draw with")
+    }
+
+    /// Draws the window as it is now into the renderer's target, or presents it in `surface`.
+    fn draw_frame(mut self, surface: gpu.Surface? = None, wait: bool = false): Result<void> {
         self.open_renderer()?
         const scene = self.paint()
         const scale = self.texts.scale
         const w = math.ceil(self.width * scale) as i64
         const h = math.ceil(self.height * scale) as i64
         var r = take(mut self.renderer)!
-        if r.target.width != w || r.target.height != h {
+        if surface == None && (r.target.width != w || r.target.height != h) {
             r.target = r.device.target(w, h)?
         }
         r.device.upload(mut self.glyphs.alpha)?
         r.device.upload(mut self.glyphs.color)?
         var frame = gpu.Frame.new(w, h)
         draw(scene, mut frame, scale: scale)
-        self.rendered = r.device.render(mut frame, r.target)?
+        if const s = surface {
+            self.rendered = r.device.present(mut frame, s, wait: wait)?
+        } else {
+            self.rendered = r.device.render(mut frame, r.target)?
+        }
         self.renderer = r
         return
     }
@@ -6254,6 +6267,22 @@ pub struct Tester<C> {
     /// `row_bytes` times the window's height in device pixels.
     pub unsafe fn render_into(mut self, pixels: *u8, row_bytes: i64, bgra: bool = false): Result<void> {
         return self.rt.render_into(pixels, row_bytes, bgra)
+    }
+
+    /// A window of the system's that `present` shows the window in, drawn on the GPU that
+    /// `render` draws with (`gpu.Device.window_surface`): an X11 or Wayland window, on Linux and
+    /// the BSDs, which a program that hosts the window itself has made. An error where the GPU
+    /// cannot present in it; `render_into` is then the way.
+    pub unsafe fn window_surface(mut self, window: gpu.NativeWindow, mailbox: bool = false): Result<gpu.Surface> {
+        return self.rt.window_surface(window, mailbox)
+    }
+
+    /// The window drawn as `render` draws it, presented in `surface` at the window's size in
+    /// device pixels, with nothing read back: it does not wait for the GPU to draw it, only
+    /// for the frame before it, so the next frame is built while this one is drawn. With
+    /// `wait` it returns once the frame is on screen.
+    pub fn present(mut self, surface: gpu.Surface, wait: bool = false): Result<void> {
+        return self.rt.draw_frame(surface: surface.copy(), wait: wait)
     }
 
     /// What the last `render` (or `expect_png`) drew: draw calls, primitives, passes, blurs

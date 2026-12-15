@@ -23,8 +23,10 @@
 //! and a device can also present frames in a window's layer (`Device.surface` and
 //! `Device.present`). Elsewhere, and with `software` (or `UNI_GPU_BACKEND=vulkan`), it is
 //! Vulkan 1.0, loaded when a device is opened, so programs build everywhere and `open` fails
-//! where there is no Vulkan; the C side is compiler/std/native/gpu.c. The shaders are GLSL in
-//! compiler/std/ui/shaders, compiled to SPIR-V and translated to Metal by its build.py.
+//! where there is no Vulkan; the C side is compiler/std/native/gpu.c. On Linux and the BSDs a
+//! Vulkan device presents in X11 and Wayland windows (`Device.window_surface`), where the
+//! driver can. The shaders are GLSL in compiler/std/ui/shaders, compiled to SPIR-V and
+//! translated to Metal by its build.py.
 
 @experimental import apple
 @experimental import font
@@ -46,6 +48,11 @@ extern fn uni_gpu_target_free(g: *void, t: *void)
 extern fn uni_gpu_render(g: *void, t: *void, data: *f32, data_len: i64, clips: *f32, clip_count: i64, params: *f32, params_len: i64, ops: *i32, ops_len: i64): i32
 extern fn uni_gpu_read(g: *void, t: *void, out: *u8): i32
 extern fn uni_gpu_read_into(g: *void, t: *void, out: *u8, stride: i64, bgra: i32): i32
+extern fn uni_gpu_surface(g: *void, system: i32, display: *void, window: u64, mailbox: i32): *void
+extern fn uni_gpu_surface_free(g: *void, s: *void)
+extern fn uni_gpu_surface_mailbox(g: *void, s: *void): i32
+extern fn uni_gpu_finish(g: *void)
+extern fn uni_gpu_present(g: *void, s: *void, width: i32, height: i32, data: *f32, data_len: i64, clips: *f32, clip_count: i64, params: *f32, params_len: i64, ops: *i32, ops_len: i64): i32
 extern fn uni_gpu_msl(which: i32): *u8
 extern fn uni_gpu_metallib(): *void
 extern fn uni_gpu_metallib_free(data: *void)
@@ -712,6 +719,18 @@ struct Handle {
     }
 }
 
+/// A window surface's C handle, which keeps its device open.
+struct SurfaceHandle {
+    device: shared Handle
+    ptr: *void
+
+    fn drop(mut self) {
+        unsafe {
+            uni_gpu_surface_free(self.device.ptr, self.ptr)
+        }
+    }
+}
+
 /// A target's C handle, which keeps its device open.
 struct TargetHandle {
     device: shared Handle
@@ -912,6 +931,28 @@ pub struct Device {
         return text_of(self.handle.ptr, 1)
     }
 
+    /// Makes a window of X11 or Wayland one this Vulkan device presents frames in, through a
+    /// swapchain, on Linux and the BSDs: an error where the driver cannot (it needs
+    /// `VK_KHR_xlib_surface`, `VK_KHR_xcb_surface` or `VK_KHR_wayland_surface`, and
+    /// `VK_KHR_swapchain`). Frames wait for the display's refresh, or with `mailbox` (where the
+    /// window system has it) replace one not shown yet. The window must outlive the surface.
+    pub unsafe fn window_surface(self, window: NativeWindow, mailbox: bool = false): Result<Surface> {
+        if self.metal != None {
+            return error("a Metal device presents frames in a layer (`Device.surface`)")
+        }
+        const (system, display, id) = match window {
+            Xlib(d, w) => (0, d, w),
+            Xcb(c, w) => (1, c, w as u64),
+            Wayland(d, s) => (2, d, s as u64),
+        }
+        const ptr = uni_gpu_surface(self.handle.ptr, system as i32, display, id, if mailbox { 1 } else { 0 })
+        if ptr == null {
+            return error("cannot present in the window: {self.last_error()}")
+        }
+        const handle = shared SurfaceHandle { device: self.handle, ptr: ptr }
+        return Surface { mailbox: uni_gpu_surface_mailbox(self.handle.ptr, ptr) != 0, window: handle }
+    }
+
     /// Makes a window's Core Animation layer one this device presents frames in: Metal's
     /// layer, which only a Metal device has.
     pub fn surface(self, layer: apple.CAMetalLayer): Result<Surface> {
@@ -926,23 +967,50 @@ pub struct Device {
         return Surface { layer: layer.copy(), target: shared mut MetalTarget { format: apple.MTL_PIXEL_BGRA8_UNORM, width: 0, height: 0, color: None } }
     }
 
-    /// Draws a frame in a surface's next drawable, at the frame's size, and presents it. It
-    /// does not wait for the GPU.
-    pub fn present(self, mut frame: Frame, surface: Surface): Result<Stats> {
-        const m = self.metal ?? return error("only a Metal device presents frames in a window")
+    /// Draws a frame in a surface's next image (a layer's drawable), at the frame's size, and
+    /// presents it. It does not wait for the GPU: on Vulkan it waits for the frame before the
+    /// last one presented, so the next frame is built while this one is drawn. With `wait` it
+    /// returns once the frame is drawn and presented, as a measure of when it is on screen
+    /// wants. A window with no image to show it (minimized) shows nothing.
+    pub fn present(self, mut frame: Frame, surface: Surface, wait: bool = false): Result<Stats> {
         frame.finish()
-        const t = surface.target
+        if const w = surface.window {
+            if w.device.ptr != self.handle.ptr {
+                return error("the surface is another device's")
+            }
+            var status: i32 = 0
+            unsafe {
+                const data: *f32 = if frame.data.len > 0 { &frame.data[0] } else { null }
+                const params: *f32 = if frame.params.len > 0 { &frame.params[0] } else { null }
+                status = uni_gpu_present(self.handle.ptr, w.ptr, frame.width as i32, frame.height as i32, data, frame.data.len, &frame.clips[0], frame.clips.len / 12, params, frame.params.len, &frame.ops[0], frame.ops.len)
+            }
+            if status < 0 {
+                return error("cannot present the frame: {self.last_error()}")
+            }
+            if wait {
+                unsafe {
+                    uni_gpu_finish(self.handle.ptr)
+                }
+            }
+            return frame.stats
+        }
+        const m = self.metal ?? return error("only a Metal device presents frames in a layer")
+        const layer = surface.layer ?? return error("the surface has no layer")
+        const t = surface.target ?? return error("the surface has no layer")
         t.resize(frame.width, frame.height)
         unsafe {
-            const size = surface.layer.drawableSize()
+            const size = layer.drawableSize()
             if size.width as i64 != frame.width || size.height as i64 != frame.height {
-                surface.layer.setDrawableSize(apple.CGSize { width: frame.width as f64, height: frame.height as f64 })
+                layer.setDrawableSize(apple.CGSize { width: frame.width as f64, height: frame.height as f64 })
             }
-            const drawable = surface.layer.nextDrawable() ?? return error("the window has no drawable to draw in")
+            const drawable = layer.nextDrawable() ?? return error("the window has no drawable to draw in")
             const color = drawable.texture()
             const cmd = metal_encode(m, t, color, frame)?
             cmd.presentDrawable(drawable)
             cmd.commit()
+            if wait {
+                cmd.waitUntilCompleted()
+            }
             m.last = cmd
         }
         return frame.stats
@@ -956,6 +1024,27 @@ fn text_of(ptr: *void, which: i32): String {
         n = uni_gpu_text(ptr, which, &buf[0], buf.len)
     }
     return String.from_utf8_lossy(buf[0..least(n, buf.len)])
+}
+
+/// A window of the system's, for `Device.window_surface`: an X11 window, by Xlib's connection
+/// to the display (`Display *`) or XCB's (`xcb_connection_t *`) and the window's id, or a
+/// Wayland surface, by the display (`struct wl_display *`) and the `struct wl_surface *`.
+pub enum NativeWindow {
+    Xlib(display: *void, window: u64)
+    Xcb(connection: *void, window: u32)
+    Wayland(display: *void, surface: *void)
+}
+
+/// A window a device presents frames in (`Device.present`): on Apple's systems Core
+/// Animation's `CAMetalLayer` (`Device.surface`), with the textures the frames' layers and
+/// blurs draw in; elsewhere a window of X11 or Wayland with Vulkan's swapchain
+/// (`Device.window_surface`), which `mailbox` says replaces frames not yet shown rather than
+/// waiting for the display's refresh.
+pub struct Surface {
+    pub layer: apple.CAMetalLayer? = None
+    pub mailbox: bool = false
+    target: shared mut MetalTarget? = None
+    window: shared SurfaceHandle? = None
 }
 
 /// A surface a device draws frames into, `width` by `height` device pixels.

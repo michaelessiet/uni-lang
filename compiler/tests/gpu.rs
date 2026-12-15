@@ -125,6 +125,55 @@ fn main() {
     }
 }
 
+// On Linux a device presents frames in an X11 window through Vulkan's swapchain, with frames
+// in flight, the same pixels as drawn offscreen, before and after the window is resized; in
+// a display of its own from Xvfb, where Xvfb and Xlib's headers are installed. Under the
+// sanitizers too, where a C compiler can build with them.
+#[test]
+fn presents_in_an_x11_window() {
+    if !cfg!(target_os = "linux") || !on_path("Xvfb") || !Path::new("/usr/include/X11/Xlib.h").exists() {
+        eprintln!("skipped: no Xvfb, or no Xlib headers (apt install xvfb libx11-dev)");
+        return;
+    }
+    let mut n = 100 + std::process::id() % 800;
+    while Path::new(&format!("/tmp/.X11-unix/X{}", n)).exists() {
+        n += 1;
+    }
+    let display = format!(":{}", n);
+    let mut xvfb = Command::new("Xvfb").args([display.as_str(), "-screen", "0", "320x240x24", "-nolisten", "tcp"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().expect("start Xvfb");
+    let socket = format!("/tmp/.X11-unix/X{}", n);
+    for _ in 0..100 {
+        if Path::new(&socket).exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let want = "64x48: the window shows the frame\n80x40: the window shows the frame\nmailbox asked: the window shows the frame\n";
+    let plain = uni(&["run", "compiler/tests/gpu/present.uni"], &[("DISPLAY", &display)]);
+    let mut sanitized = vec![];
+    for cc in ["clang", "gcc"] {
+        let out = uni(&["run", "--sanitize=address,undefined", "compiler/tests/gpu/present.uni"], &[("DISPLAY", &display), ("UNI_CC", cc)]);
+        if !text(&out.stderr).contains("cannot build with `--sanitize") {
+            sanitized.push((cc, out));
+        }
+    }
+    let _ = xvfb.kill();
+    let _ = xvfb.wait();
+    let err = text(&plain.stderr);
+    if err.contains("cannot open a GPU") || err.contains("does not present") {
+        assert!(!gpu_required(), "UNI_REQUIRE_GPU=1, and: {}", err);
+        eprintln!("skipped: {}", err.trim());
+        return;
+    }
+    assert!(plain.status.success(), "{}{}", text(&plain.stdout), err);
+    assert_eq!(text(&plain.stdout), want, "{}", err);
+    for (cc, out) in sanitized {
+        let err = text(&out.stderr);
+        assert!(out.status.success() && !err.contains("Sanitizer") && !err.contains("runtime error"), "{}: {}{}", cc, text(&out.stdout), err);
+        assert_eq!(text(&out.stdout), want, "{}: {}", cc, err);
+    }
+}
+
 // `ui.run` with UNI_UI_RENDER draws the first frame and writes it as a PNG file.
 #[test]
 fn ui_run_renders_a_png() {

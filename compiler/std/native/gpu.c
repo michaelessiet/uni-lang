@@ -7,12 +7,13 @@
  * driver), and only `gpu.open()` fails there. The headers are the Khronos ones vendored in
  * compiler/third_party/vulkan, so nothing needs to be installed to build either.
  *
- * Everything is Vulkan 1.0 with no extension, so lavapipe (Mesa's software Vulkan, which the
- * tests use), desktop drivers, Android and MoltenVK all run it. One device, one queue, one
- * command buffer: a frame is recorded, submitted and waited for, as a headless renderer and
- * its tests want; the process keeps one instance once it has one. A swapchain target (U6, U7)
- * would borrow its images from the surface and
- * add the acquire and present semaphores; the operations below do not change. */
+ * Drawing is Vulkan 1.0 with no extension, so lavapipe (Mesa's software Vulkan, which the
+ * tests use), desktop drivers, Android and MoltenVK all run it. One device, one queue: a frame
+ * drawn offscreen is recorded, submitted and waited for, as a headless renderer and its tests
+ * want; the process keeps one instance once it has one. On Linux and the BSDs a device also
+ * presents in windows of X11 and Wayland, through the extensions of a surface and a swapchain
+ * where the loader and driver have them ("Presenting in a window", below): there two frames
+ * are in flight, each with a command buffer of its own. */
 
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
@@ -29,6 +30,13 @@
 #include <string.h>
 
 #include "gpu_shaders.h"
+
+/* Whether a device presents in windows here: X11's and Wayland's, on Linux and the BSDs. */
+#if !defined(__APPLE__) && !defined(__ANDROID__)
+#define UNI_GPU_WINDOWS 1
+#else
+#define UNI_GPU_WINDOWS 0
+#endif
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 
@@ -101,7 +109,24 @@
     X(vkCmdSetViewport)                                                                            \
     X(vkCmdSetScissor)                                                                             \
     X(vkCmdCopyBufferToImage)                                                                      \
-    X(vkCmdCopyImageToBuffer)
+    X(vkCmdCopyImageToBuffer)                                                                      \
+    X(vkCmdBlitImage)                                                                              \
+    X(vkCmdClearColorImage)                                                                        \
+    X(vkCreateSemaphore)                                                                           \
+    X(vkDestroySemaphore)
+
+/* Presenting in a window: functions of extensions, which the loader may not have. */
+#define WSI_FUNCTIONS(X)                                                                           \
+    X(vkDestroySurfaceKHR)                                                                         \
+    X(vkGetPhysicalDeviceSurfaceSupportKHR)                                                        \
+    X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)                                                   \
+    X(vkGetPhysicalDeviceSurfaceFormatsKHR)                                                        \
+    X(vkGetPhysicalDeviceSurfacePresentModesKHR)                                                   \
+    X(vkCreateSwapchainKHR)                                                                        \
+    X(vkDestroySwapchainKHR)                                                                       \
+    X(vkGetSwapchainImagesKHR)                                                                     \
+    X(vkAcquireNextImageKHR)                                                                       \
+    X(vkQueuePresentKHR)
 
 /* The pipelines, in the order of the Uni side's numbers. */
 enum { P_QUAD, P_SHADOW, P_UNDERLINE, P_MONO, P_POLY, P_PATH, P_COPY, P_BLUR, P_LAYER, P_BACKDROP, P_COUNT };
@@ -135,10 +160,27 @@ typedef struct {
     VkDeviceSize size;
 } Buf;
 
+/* What a frame being recorded, or in flight, uses alone: its command buffer and the fence
+ * that says it is done, its descriptor sets, the buffers its instances and clips are copied
+ * into, and the semaphore that says the image it presents in is free. */
+typedef struct {
+    VkCommandBuffer cmd;
+    VkFence fence;
+    int busy; /* submitted, and its fence not waited for since */
+    VkDescriptorPool descriptors;
+    Buf instances, clips;
+    VkSemaphore acquired;
+} Slot;
+
+/* Frames presented in a window that may be in flight at once: the next one is batched and
+ * recorded while the last one is drawn. */
+#define FRAMES 2
+
 typedef struct uni_gpu {
     PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr;
 #define DECLARE(name) PFN_##name name;
     FUNCTIONS(DECLARE)
+    WSI_FUNCTIONS(DECLARE)
 #undef DECLARE
     VkInstance instance;
     VkPhysicalDevice physical;
@@ -149,17 +191,33 @@ typedef struct uni_gpu {
     char name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     int32_t software;
     VkCommandPool pool;
-    VkCommandBuffer cmd;
-    VkFence fence;
+    /* The slots of the frames, and the one being recorded: the first for everything that
+     * waits for its work (uploads, offscreen frames, read-backs), each in turn for frames
+     * presented in a window. */
+    Slot slots[FRAMES];
+    Slot *cur;
+    int32_t next_slot;
+    /* Whether the device presents in windows (VK_KHR_swapchain). */
+    int32_t swapchain;
+    /* The queue is used by one thread at a time: this one, and the thread that presents
+     * frames in windows, which may wait there until a frame is drawn (Mesa's software
+     * presenting does: it copies the frame out). It presents the surface given, then clears
+     * it; `present_lock` guards these. */
+    pthread_mutex_t queue_lock;
+    pthread_mutex_t present_lock;
+    pthread_cond_t present_cond;
+    pthread_t present_thread;
+    int32_t present_started, present_quit;
+    struct uni_gpu_surface *present_surface;
+    uint32_t present_image;
     VkRenderPass pass_clear, pass_load;
     VkDescriptorSetLayout set_layout;
     VkPipelineLayout layout;
     VkPipeline pipelines[P_COUNT];
-    VkDescriptorPool descriptors;
     VkSampler sampler;
     Tex atlas[2];
     Tex dummy;
-    Buf instances, clips, staging, readback;
+    Buf staging, readback;
     /* The target whose pixels `readback` holds, as its last frame left them, or null. */
     struct uni_gpu_target *read_target;
     char error[512];
@@ -309,19 +367,74 @@ static void transition(G *g, VkCommandBuffer cmd, Tex *t, VkImageLayout to) {
 /* ---- Command buffers */
 
 static int begin(G *g) {
-    CHECK(g->vkResetCommandBuffer(g->cmd, 0), "vkResetCommandBuffer");
+    CHECK(g->vkResetCommandBuffer(g->cur->cmd, 0), "vkResetCommandBuffer");
     VkCommandBufferBeginInfo info = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
-    CHECK(g->vkBeginCommandBuffer(g->cmd, &info), "vkBeginCommandBuffer");
+    CHECK(g->vkBeginCommandBuffer(g->cur->cmd, &info), "vkBeginCommandBuffer");
     return 0;
 }
 
-static int submit(G *g) {
-    CHECK(g->vkEndCommandBuffer(g->cmd), "vkEndCommandBuffer");
-    CHECK(g->vkResetFences(g->device, 1, &g->fence), "vkResetFences");
-    VkSubmitInfo info = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &g->cmd};
-    CHECK(g->vkQueueSubmit(g->queue, 1, &info, g->fence), "vkQueueSubmit");
-    CHECK(g->vkWaitForFences(g->device, 1, &g->fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+/* Waits until slot `i`'s last frame is done. */
+static int wait_slot(G *g, int i) {
+    Slot *s = &g->slots[i];
+    if (!s->busy) return 0;
+    s->busy = 0;
+    CHECK(g->vkWaitForFences(g->device, 1, &s->fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
     return 0;
+}
+
+/* Waits for the frames in flight, and makes the first slot the one recorded: for the work that
+ * waits for itself, which may change what they read. */
+static int settle(G *g) {
+    for (int i = 0; i < FRAMES; i++) {
+        if (wait_slot(g, i)) return -1;
+    }
+    g->cur = &g->slots[0];
+    return 0;
+}
+
+/* Waits until the frame given to the thread that presents is presented. */
+static void present_drain(G *g) {
+    pthread_mutex_lock(&g->present_lock);
+    while (g->present_surface) pthread_cond_wait(&g->present_cond, &g->present_lock);
+    pthread_mutex_unlock(&g->present_lock);
+}
+
+/* Waits until the device has done everything it was given, presenting included. */
+static void idle(G *g) {
+    present_drain(g);
+    pthread_mutex_lock(&g->queue_lock);
+    g->vkDeviceWaitIdle(g->device);
+    pthread_mutex_unlock(&g->queue_lock);
+    for (int i = 0; i < FRAMES; i++) g->slots[i].busy = 0;
+}
+
+/* Submits the slot's commands, waiting for `wait` (at the transfers) and signalling `signal`
+ * when they are given; `async` leaves the frame in flight, and the others wait for it. */
+static int submit_with(G *g, VkSemaphore wait, VkSemaphore signal, int async) {
+    CHECK(g->vkEndCommandBuffer(g->cur->cmd), "vkEndCommandBuffer");
+    CHECK(g->vkResetFences(g->device, 1, &g->cur->fence), "vkResetFences");
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo info = {
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .waitSemaphoreCount = wait ? 1 : 0,
+        .pWaitSemaphores = &wait,
+        .pWaitDstStageMask = &stage,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &g->cur->cmd,
+        .signalSemaphoreCount = signal ? 1 : 0,
+        .pSignalSemaphores = &signal,
+    };
+    pthread_mutex_lock(&g->queue_lock);
+    VkResult r = g->vkQueueSubmit(g->queue, 1, &info, g->cur->fence);
+    pthread_mutex_unlock(&g->queue_lock);
+    if (r != VK_SUCCESS) return fail(g, "vkQueueSubmit", r);
+    g->cur->busy = 1;
+    if (async) return 0;
+    return wait_slot(g, (int)(g->cur - g->slots));
+}
+
+static int submit(G *g) {
+    return submit_with(g, VK_NULL_HANDLE, VK_NULL_HANDLE, 0);
 }
 
 /* ---- Opening a device */
@@ -353,6 +466,16 @@ static int has_extension(const VkExtensionProperties *list, uint32_t n, const ch
     return 0;
 }
 
+/* The window systems a device can present in, as `uni_gpu_surface` numbers them, and the
+ * instance extension of each. */
+enum { WS_XLIB, WS_XCB, WS_WAYLAND, WS_COUNT };
+#if UNI_GPU_WINDOWS
+static const char *const WS_EXTENSIONS[WS_COUNT] = {"VK_KHR_xlib_surface", "VK_KHR_xcb_surface", "VK_KHR_wayland_surface"};
+#endif
+
+/* Which of them the instance has, a bit for each, when it has VK_KHR_surface. */
+static int32_t instance_systems;
+
 /* Makes the instance, into `out`. */
 static int create_instance(G *g, VkInstance *out) {
     PFN_vkCreateInstance create = (PFN_vkCreateInstance)g->vkGetInstanceProcAddr(NULL, "vkCreateInstance");
@@ -366,7 +489,7 @@ static int create_instance(G *g, VkInstance *out) {
     enumerate(NULL, &n, NULL);
     VkExtensionProperties *exts = calloc(n ? n : 1, sizeof *exts);
     enumerate(NULL, &n, exts);
-    const char *enabled[2];
+    const char *enabled[2 + WS_COUNT];
     uint32_t count = 0;
     VkInstanceCreateFlags flags = 0;
     /* MoltenVK and other drivers that are not quite conformant are listed only on request. */
@@ -374,6 +497,19 @@ static int create_instance(G *g, VkInstance *out) {
         enabled[count++] = "VK_KHR_portability_enumeration";
         flags |= 0x00000001; /* VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR */
     }
+#if UNI_GPU_WINDOWS
+    /* The window systems of Linux and the BSDs, those the loader has: a device presents in
+     * their windows (`uni_gpu_surface`). */
+    if (has_extension(exts, n, "VK_KHR_surface")) {
+        enabled[count++] = "VK_KHR_surface";
+        for (int i = 0; i < WS_COUNT; i++) {
+            if (has_extension(exts, n, WS_EXTENSIONS[i])) {
+                enabled[count++] = WS_EXTENSIONS[i];
+                instance_systems |= 1 << i;
+            }
+        }
+    }
+#endif
     free(exts);
     /* UNI_GPU_VALIDATE=1 turns on Khronos's validation layer where it is installed. */
     const char *layer = "VK_LAYER_KHRONOS_validation";
@@ -444,6 +580,9 @@ static int make_instance(G *g) {
     }
     FUNCTIONS(LOAD)
 #undef LOAD
+#define LOAD_OPTIONAL(name) g->name = (PFN_##name)g->vkGetInstanceProcAddr(g->instance, #name);
+    WSI_FUNCTIONS(LOAD_OPTIONAL)
+#undef LOAD_OPTIONAL
     return 0;
 }
 
@@ -512,10 +651,14 @@ static int make_device(G *g) {
     g->vkEnumerateDeviceExtensionProperties(g->physical, NULL, &n, NULL);
     VkExtensionProperties *exts = calloc(n ? n : 1, sizeof *exts);
     g->vkEnumerateDeviceExtensionProperties(g->physical, NULL, &n, exts);
-    const char *enabled[1];
+    const char *enabled[2];
     uint32_t count = 0;
     /* A driver that is not quite conformant asks for this to be turned on. */
     if (has_extension(exts, n, "VK_KHR_portability_subset")) enabled[count++] = "VK_KHR_portability_subset";
+    if (instance_systems && g->vkCreateSwapchainKHR && has_extension(exts, n, "VK_KHR_swapchain")) {
+        enabled[count++] = "VK_KHR_swapchain";
+        g->swapchain = 1;
+    }
     free(exts);
     VkDeviceCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -528,10 +671,14 @@ static int make_device(G *g) {
     g->vkGetDeviceQueue(g->device, g->family, 0, &g->queue);
     VkCommandPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = g->family};
     CHECK(g->vkCreateCommandPool(g->device, &pool, NULL, &g->pool), "vkCreateCommandPool");
-    VkCommandBufferAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
-    CHECK(g->vkAllocateCommandBuffers(g->device, &alloc, &g->cmd), "vkAllocateCommandBuffers");
-    VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    CHECK(g->vkCreateFence(g->device, &fence, NULL, &g->fence), "vkCreateFence");
+    for (int i = 0; i < FRAMES; i++) {
+        Slot *s = &g->slots[i];
+        VkCommandBufferAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = g->pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        CHECK(g->vkAllocateCommandBuffers(g->device, &alloc, &s->cmd), "vkAllocateCommandBuffers");
+        VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        CHECK(g->vkCreateFence(g->device, &fence, NULL, &s->fence), "vkCreateFence");
+    }
+    g->cur = &g->slots[0];
     return 0;
 }
 
@@ -668,6 +815,14 @@ static int make_pipeline(G *g, const Spec *s, VkPipeline *out) {
     return 0;
 }
 
+/* The descriptor sets of a frame, made again each frame. */
+static int make_descriptors(G *g, VkDescriptorPool *out) {
+    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 768}};
+    VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 256, .poolSizeCount = 2, .pPoolSizes = sizes};
+    CHECK(g->vkCreateDescriptorPool(g->device, &pool, NULL, out), "vkCreateDescriptorPool");
+    return 0;
+}
+
 static int make_pipelines(G *g) {
     VkDescriptorSetLayoutBinding bindings[4] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
@@ -683,9 +838,7 @@ static int make_pipelines(G *g) {
     for (int i = 0; i < P_COUNT; i++) {
         if (make_pipeline(g, &SPECS[i], &g->pipelines[i])) return -1;
     }
-    VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 768}};
-    VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 256, .poolSizeCount = 2, .pPoolSizes = sizes};
-    CHECK(g->vkCreateDescriptorPool(g->device, &pool, NULL, &g->descriptors), "vkCreateDescriptorPool");
+    if (make_descriptors(g, &g->slots[0].descriptors)) return -1;
     VkSamplerCreateInfo sampler = {
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .magFilter = VK_FILTER_LINEAR,
@@ -703,6 +856,8 @@ static int make_pipelines(G *g) {
 /* Copies rows of pixels into a texture through the staging buffer: `tiles` are x, y, width,
  * height in the image of `width` pixels of `bpp` bytes, or the whole of it when null. */
 static int upload(G *g, Tex *t, int32_t width, int32_t bpp, const uint8_t *pixels, const int32_t *tiles, int32_t n) {
+    /* The frames in flight may read the texture, and the staging buffer is the first slot's. */
+    if (settle(g)) return -1;
     int32_t whole[4] = {0, 0, t->w, t->h};
     if (!tiles) {
         tiles = whole;
@@ -730,9 +885,9 @@ static int upload(G *g, Tex *t, int32_t width, int32_t bpp, const uint8_t *pixel
     }
     int result = 0;
     if (used > 0 && begin(g) == 0) {
-        transition(g, g->cmd, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        g->vkCmdCopyBufferToImage(g->cmd, g->staging.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, used, regions);
-        transition(g, g->cmd, t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transition(g, g->cur->cmd, t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        g->vkCmdCopyBufferToImage(g->cur->cmd, g->staging.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, used, regions);
+        transition(g, g->cur->cmd, t, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         result = submit(g);
     } else if (used > 0) {
         result = -1;
@@ -747,6 +902,9 @@ void uni_gpu_close(G *g);
  * for the same pixels everywhere). Returns null with the reason in `error`. */
 G *uni_gpu_open(int32_t software, char *error, int64_t error_len) {
     G *g = calloc(1, sizeof *g);
+    pthread_mutex_init(&g->queue_lock, NULL);
+    pthread_mutex_init(&g->present_lock, NULL);
+    pthread_cond_init(&g->present_cond, NULL);
     if (make_instance(g) || pick_device(g, software) || make_device(g) || make_pass(g, VK_ATTACHMENT_LOAD_OP_CLEAR, &g->pass_clear) || make_pass(g, VK_ATTACHMENT_LOAD_OP_LOAD, &g->pass_load) || make_pipelines(g) ||
         tex_make(g, &g->dummy, 1, 1, COLOR, 0)) {
         snprintf(error, (size_t)error_len, "%s", g->error);
@@ -774,16 +932,29 @@ G *uni_gpu_open(int32_t software, char *error, int64_t error_len) {
 
 void uni_gpu_close(G *g) {
     if (!g) return;
+    if (g->present_started) {
+        present_drain(g);
+        pthread_mutex_lock(&g->present_lock);
+        g->present_quit = 1;
+        pthread_cond_broadcast(&g->present_cond);
+        pthread_mutex_unlock(&g->present_lock);
+        pthread_join(g->present_thread, NULL);
+    }
     if (g->device) {
-        g->vkDeviceWaitIdle(g->device);
+        idle(g);
         for (int i = 0; i < 2; i++) tex_free(g, &g->atlas[i]);
         tex_free(g, &g->dummy);
-        buf_free(g, &g->instances);
-        buf_free(g, &g->clips);
+        for (int i = 0; i < FRAMES; i++) {
+            Slot *s = &g->slots[i];
+            buf_free(g, &s->instances);
+            buf_free(g, &s->clips);
+            if (s->descriptors) g->vkDestroyDescriptorPool(g->device, s->descriptors, NULL);
+            if (s->fence) g->vkDestroyFence(g->device, s->fence, NULL);
+            if (s->acquired) g->vkDestroySemaphore(g->device, s->acquired, NULL);
+        }
         buf_free(g, &g->staging);
         buf_free(g, &g->readback);
         if (g->sampler) g->vkDestroySampler(g->device, g->sampler, NULL);
-        if (g->descriptors) g->vkDestroyDescriptorPool(g->device, g->descriptors, NULL);
         for (int i = 0; i < P_COUNT; i++) {
             if (g->pipelines[i]) g->vkDestroyPipeline(g->device, g->pipelines[i], NULL);
         }
@@ -791,11 +962,13 @@ void uni_gpu_close(G *g) {
         if (g->set_layout) g->vkDestroyDescriptorSetLayout(g->device, g->set_layout, NULL);
         if (g->pass_clear) g->vkDestroyRenderPass(g->device, g->pass_clear, NULL);
         if (g->pass_load) g->vkDestroyRenderPass(g->device, g->pass_load, NULL);
-        if (g->fence) g->vkDestroyFence(g->device, g->fence, NULL);
         if (g->pool) g->vkDestroyCommandPool(g->device, g->pool, NULL);
         g->vkDestroyDevice(g->device, NULL);
     }
     /* The instance stays for the next device (make_instance). */
+    pthread_cond_destroy(&g->present_cond);
+    pthread_mutex_destroy(&g->present_lock);
+    pthread_mutex_destroy(&g->queue_lock);
     free(g);
 }
 
@@ -821,7 +994,7 @@ int32_t uni_gpu_atlas(G *g, int32_t which, int32_t width, int32_t height, const 
     Tex *t = &g->atlas[which];
     int32_t bpp = which == 0 ? 1 : 4;
     if (t->w != width || t->h != height) {
-        if (tex_make(g, t, width, height, which == 0 ? VK_FORMAT_R8_UNORM : VK_FORMAT_B8G8R8A8_UNORM, 0)) return -1;
+        if (settle(g) || tex_make(g, t, width, height, which == 0 ? VK_FORMAT_R8_UNORM : VK_FORMAT_B8G8R8A8_UNORM, 0)) return -1;
         n = -1;
     }
     if (n == 0) return 0;
@@ -832,7 +1005,7 @@ int32_t uni_gpu_atlas(G *g, int32_t which, int32_t width, int32_t height, const 
 
 void uni_gpu_target_free(G *g, T *t) {
     if (!t) return;
-    g->vkDeviceWaitIdle(g->device);
+    idle(g);
     if (g->read_target == t) g->read_target = NULL;
     tex_free(g, &t->color);
     for (int i = 0; i < MAX_LAYERS; i++) tex_free(g, &t->layers[i]);
@@ -889,9 +1062,9 @@ static VkDescriptorSet set_for(Frame *f, Tex *source) {
     }
     if (f->set_count == 16) return VK_NULL_HANDLE;
     VkDescriptorSet set;
-    VkDescriptorSetAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = g->descriptors, .descriptorSetCount = 1, .pSetLayouts = &g->set_layout};
+    VkDescriptorSetAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = g->cur->descriptors, .descriptorSetCount = 1, .pSetLayouts = &g->set_layout};
     if (g->vkAllocateDescriptorSets(g->device, &alloc, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
-    VkDescriptorBufferInfo clips = {g->clips.buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo clips = {g->cur->clips.buffer, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo images[3];
     Tex *textures[3] = {g->atlas[0].image ? &g->atlas[0] : &g->dummy, g->atlas[1].image ? &g->atlas[1] : &g->dummy, source};
     for (int i = 0; i < 3; i++) images[i] = (VkDescriptorImageInfo){g->sampler, textures[i]->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -910,14 +1083,14 @@ static VkDescriptorSet set_for(Frame *f, Tex *source) {
 
 static void set_area(Frame *f, int32_t x, int32_t y, int32_t w, int32_t h) {
     VkViewport vp = {0, 0, (float)f->current->w, (float)f->current->h, 0, 1};
-    f->g->vkCmdSetViewport(f->g->cmd, 0, 1, &vp);
+    f->g->vkCmdSetViewport(f->g->cur->cmd, 0, 1, &vp);
     VkRect2D scissor = {{x, y}, {(uint32_t)w, (uint32_t)h}};
-    f->g->vkCmdSetScissor(f->g->cmd, 0, 1, &scissor);
+    f->g->vkCmdSetScissor(f->g->cur->cmd, 0, 1, &scissor);
 }
 
 static int begin_pass(Frame *f, Tex *s, int clear, const float *color) {
     G *g = f->g;
-    transition(g, g->cmd, s, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    transition(g, g->cur->cmd, s, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     VkClearValue value = {{{0, 0, 0, 0}}};
     if (clear && color) memcpy(value.color.float32, color, 16);
     VkRenderPassBeginInfo info = {
@@ -928,7 +1101,7 @@ static int begin_pass(Frame *f, Tex *s, int clear, const float *color) {
         .clearValueCount = clear ? 1 : 0,
         .pClearValues = &value,
     };
-    g->vkCmdBeginRenderPass(g->cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
+    g->vkCmdBeginRenderPass(g->cur->cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
     f->current = s;
     f->pipeline = -1;
     set_area(f, 0, 0, s->w, s->h);
@@ -937,14 +1110,14 @@ static int begin_pass(Frame *f, Tex *s, int clear, const float *color) {
 
 static void end_pass(Frame *f) {
     if (!f->current) return;
-    f->g->vkCmdEndRenderPass(f->g->cmd);
+    f->g->vkCmdEndRenderPass(f->g->cur->cmd);
     f->current = NULL;
 }
 
 static void push(Frame *f, float *pc) {
     pc[0] = (float)f->current->w;
     pc[1] = (float)f->current->h;
-    f->g->vkCmdPushConstants(f->g->cmd, f->g->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, PUSH_FLOATS * 4, pc);
+    f->g->vkCmdPushConstants(f->g->cur->cmd, f->g->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, PUSH_FLOATS * 4, pc);
 }
 
 static int use(Frame *f, int pipeline, Tex *source) {
@@ -955,10 +1128,10 @@ static int use(Frame *f, int pipeline, Tex *source) {
         return -1;
     }
     if (f->pipeline != pipeline) {
-        g->vkCmdBindPipeline(g->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->pipelines[pipeline]);
+        g->vkCmdBindPipeline(g->cur->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->pipelines[pipeline]);
         f->pipeline = pipeline;
     }
-    g->vkCmdBindDescriptorSets(g->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->layout, 0, 1, &set, 0, NULL);
+    g->vkCmdBindDescriptorSets(g->cur->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->layout, 0, 1, &set, 0, NULL);
     return 0;
 }
 
@@ -966,7 +1139,7 @@ static int use(Frame *f, int pipeline, Tex *source) {
  * of `to`, with the parameters p1 to p3. */
 static int blur_pass(Frame *f, int pipeline, Tex *from, Tex *to, int32_t w, int32_t h, const float *p1, const float *p2, const float *p3) {
     G *g = f->g;
-    transition(g, g->cmd, from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    transition(g, g->cur->cmd, from, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     begin_pass(f, to, 0, NULL);
     set_area(f, 0, 0, w, h);
     if (use(f, pipeline, from)) return -1;
@@ -979,7 +1152,7 @@ static int blur_pass(Frame *f, int pipeline, Tex *from, Tex *to, int32_t w, int3
     memcpy(pc + 12, p2, 16);
     memcpy(pc + 16, p3, 16);
     push(f, pc);
-    g->vkCmdDraw(g->cmd, 4, 1, 0, 0);
+    g->vkCmdDraw(g->cur->cmd, 4, 1, 0, 0);
     end_pass(f);
     return 0;
 }
@@ -1027,7 +1200,7 @@ static int blur(Frame *f, Tex *s, const float *r, float sigma) {
         if (blur_pass(f, P_BLUR, b[k], b[1 - k], cw, ch, across, valid, zero)) return -1;
         if (blur_pass(f, P_BLUR, b[1 - k], b[k], cw, ch, down, valid, zero)) return -1;
     }
-    transition(g, g->cmd, b[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    transition(g, g->cur->cmd, b[k], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     t->blur_result = k;
     t->blur_x = (float)x0;
     t->blur_y = (float)y0;
@@ -1039,27 +1212,28 @@ static int blur(Frame *f, Tex *s, const float *r, float sigma) {
 
 /* Records the copy of the target's pixels into the read-back buffer. */
 static void copy_out(G *g, T *t) {
-    transition(g, g->cmd, &t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    transition(g, g->cur->cmd, &t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy region = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {(uint32_t)t->w, (uint32_t)t->h, 1}};
-    g->vkCmdCopyImageToBuffer(g->cmd, t->color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g->readback.buffer, 1, &region);
+    g->vkCmdCopyImageToBuffer(g->cur->cmd, t->color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g->readback.buffer, 1, &region);
 }
 
-/* Runs a frame on target `t`: `data` holds the instances and vertices the draws read (floats),
- * `clips` the clips (twelve floats each), `params` the other operations' numbers, and `ops`
- * the operations, in words. The frame ends with its pixels copied into the read-back buffer,
- * in the same submission, so that reading them needs no other trip to the device. */
-int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const float *clips, int64_t clip_count, const float *params, int64_t params_len, const int32_t *ops, int64_t ops_len) {
-    g->read_target = NULL;
-    if (buf_reserve(g, &g->readback, (VkDeviceSize)t->w * t->h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return -1;
-    if (buf_reserve(g, &g->instances, (VkDeviceSize)data_len * 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) return -1;
-    if (data_len > 0) memcpy(g->instances.map, data, (size_t)data_len * 4);
-    if (buf_reserve(g, &g->clips, (VkDeviceSize)(clip_count > 0 ? clip_count : 1) * 48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) return -1;
-    if (clip_count > 0) memcpy(g->clips.map, clips, (size_t)clip_count * 48);
-    CHECK(g->vkResetDescriptorPool(g->device, g->descriptors, 0), "vkResetDescriptorPool");
-    if (begin(g)) return -1;
+/* Records a frame on target `t` in the current slot's command buffer, which it begins, and
+ * ends its last pass: 0, or -1 when an operation failed (and the commands are still to be
+ * submitted), or 1 when nothing was begun. */
+static int record(G *g, T *t, const float *data, int64_t data_len, const float *clips, int64_t clip_count, const float *params, int64_t params_len, const int32_t *ops, int64_t ops_len) {
+    if (buf_reserve(g, &g->cur->instances, (VkDeviceSize)data_len * 4, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) return 1;
+    if (data_len > 0) memcpy(g->cur->instances.map, data, (size_t)data_len * 4);
+    if (buf_reserve(g, &g->cur->clips, (VkDeviceSize)(clip_count > 0 ? clip_count : 1) * 48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) return 1;
+    if (clip_count > 0) memcpy(g->cur->clips.map, clips, (size_t)clip_count * 48);
+    VkResult reset = g->vkResetDescriptorPool(g->device, g->cur->descriptors, 0);
+    if (reset != VK_SUCCESS) {
+        fail(g, "vkResetDescriptorPool", reset);
+        return 1;
+    }
+    if (begin(g)) return 1;
     Frame f = {.g = g, .t = t, .pipeline = -1};
     for (int i = 0; i < 2; i++) {
-        if (g->atlas[i].image && g->atlas[i].layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) transition(g, g->cmd, &g->atlas[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (g->atlas[i].image && g->atlas[i].layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) transition(g, g->cur->cmd, &g->atlas[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 #define PARAM(k) ((k) >= 0 && (k) < params_len ? params + (k) : NULL)
     int64_t i = 0;
@@ -1089,9 +1263,9 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
             float pc[PUSH_FLOATS] = {0};
             push(&f, pc);
             VkDeviceSize offset = (VkDeviceSize)first * 4;
-            g->vkCmdBindVertexBuffers(g->cmd, 0, 1, &g->instances.buffer, &offset);
-            if (SPECS[pipeline].per_vertex) g->vkCmdDraw(g->cmd, (uint32_t)count, 1, 0, 0);
-            else g->vkCmdDraw(g->cmd, 4, (uint32_t)count, 0, 0);
+            g->vkCmdBindVertexBuffers(g->cur->cmd, 0, 1, &g->cur->instances.buffer, &offset);
+            if (SPECS[pipeline].per_vertex) g->vkCmdDraw(g->cur->cmd, (uint32_t)count, 1, 0, 0);
+            else g->vkCmdDraw(g->cur->cmd, 4, (uint32_t)count, 0, 0);
         } else if (op == OP_BLUR && i + 2 < ops_len) {
             end_pass(&f);
             Tex *s = surface(g, t, ops[i + 1]);
@@ -1116,7 +1290,7 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
             pc[21] = t->blur_h;
             pc[22] = p[13]; /* clip */
             push(&f, pc);
-            g->vkCmdDraw(g->cmd, 4, 1, 0, 0);
+            g->vkCmdDraw(g->cur->cmd, 4, 1, 0, 0);
         } else if (op == OP_LAYER && i + 2 < ops_len) {
             Tex *s = surface(g, t, ops[i + 1]);
             const float *p = PARAM(ops[i + 2]);
@@ -1125,7 +1299,7 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
             /* The layer is read while its parent's pass goes on: move it out of the pass. */
             Tex *parent = f.current;
             end_pass(&f);
-            transition(g, g->cmd, s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            transition(g, g->cur->cmd, s, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             begin_pass(&f, parent, 0, NULL);
             if (use(&f, P_LAYER, s)) {
                 result = -1;
@@ -1136,7 +1310,7 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
             pc[8] = p[4];
             pc[9] = p[5];
             push(&f, pc);
-            g->vkCmdDraw(g->cmd, 4, 1, 0, 0);
+            g->vkCmdDraw(g->cur->cmd, 4, 1, 0, 0);
         } else {
             snprintf(g->error, sizeof g->error, "operation %d at word %lld is not one the renderer knows", (int)op, (long long)i);
             result = -1;
@@ -1144,15 +1318,30 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
     }
 #undef PARAM
     end_pass(&f);
+    return result;
+}
+
+/* Runs a frame on target `t`: `data` holds the instances and vertices the draws read (floats),
+ * `clips` the clips (twelve floats each), `params` the other operations' numbers, and `ops`
+ * the operations, in words. The frame ends with its pixels copied into the read-back buffer,
+ * in the same submission, so that reading them needs no other trip to the device. */
+int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const float *clips, int64_t clip_count, const float *params, int64_t params_len, const int32_t *ops, int64_t ops_len) {
+    if (settle(g)) return -1;
+    g->read_target = NULL;
+    if (buf_reserve(g, &g->readback, (VkDeviceSize)t->w * t->h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return -1;
+    int result = record(g, t, data, data_len, clips, clip_count, params, params_len, ops, ops_len);
+    if (result > 0) return -1;
     if (result == 0) copy_out(g, t);
     int done = submit(g);
     if (result == 0 && done == 0) g->read_target = t;
     return result ? result : done;
 }
 
+
 /* Brings the target's pixels into the read-back buffer, unless its last frame put them there. */
 static int read_back(G *g, T *t) {
     if (g->read_target == t) return 0;
+    if (settle(g)) return -1;
     if (buf_reserve(g, &g->readback, (VkDeviceSize)t->w * t->h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return -1;
     if (begin(g)) return -1;
     copy_out(g, t);
@@ -1191,6 +1380,427 @@ int32_t uni_gpu_read_into(G *g, T *t, uint8_t *out, int64_t stride, int32_t bgra
     }
     return 0;
 }
+
+/* Waits until the device has drawn, and presented, every frame given to it. */
+void uni_gpu_finish(G *g) {
+    idle(g);
+}
+
+/* ---- Presenting in a window
+ *
+ * A surface is a window of X11 (by Xlib or XCB) or Wayland that the device presents frames in
+ * through a swapchain (VK_KHR_surface, VK_KHR_swapchain), each optional: the instance has the
+ * extensions the loader has. A frame is drawn into the surface's own target, as offscreen,
+ * then blitted into the swapchain's image, which turns RGBA into the window's order, and
+ * presented. Nothing waits for it: the next frame is batched and recorded while it is drawn,
+ * in the other slot, and waits only for the frame before it (two in flight). */
+
+#if UNI_GPU_WINDOWS
+
+#define MAX_IMAGES 8
+
+typedef struct {
+    VkStructureType sType;
+    const void *pNext;
+    VkFlags flags;
+    void *display;
+    unsigned long window;
+} XlibSurfaceInfo;
+
+typedef struct {
+    VkStructureType sType;
+    const void *pNext;
+    VkFlags flags;
+    void *connection;
+    uint32_t window;
+} XcbSurfaceInfo;
+
+typedef struct {
+    VkStructureType sType;
+    const void *pNext;
+    VkFlags flags;
+    void *display;
+    void *surface;
+} WaylandSurfaceInfo;
+
+typedef VkResult(VKAPI_PTR *PFN_CreateSurface)(VkInstance, const void *, const VkAllocationCallbacks *, VkSurfaceKHR *);
+
+typedef struct uni_gpu_surface {
+    VkSurfaceKHR surface;
+    VkSwapchainKHR swapchain;
+    VkFormat format;
+    VkExtent2D extent;
+    VkPresentModeKHR mode;
+    /* The frame size the swapchain was made for, and whether it must be made again. */
+    int32_t asked_w, asked_h;
+    int32_t stale;
+    uint32_t image_count;
+    VkImage images[MAX_IMAGES];
+    /* Signalled when a frame drawn in each image may be presented. */
+    VkSemaphore rendered[MAX_IMAGES];
+    /* What frames are drawn in before they are blitted, made at the frame's size. */
+    T *target;
+    /* How the last present failed, when it did, other than for the window's size. */
+    VkResult failed;
+} S;
+
+static void swapchain_free(G *g, S *s, int keep_swapchain) {
+    for (uint32_t i = 0; i < s->image_count; i++) {
+        if (s->rendered[i]) g->vkDestroySemaphore(g->device, s->rendered[i], NULL);
+        s->rendered[i] = VK_NULL_HANDLE;
+    }
+    s->image_count = 0;
+    if (!keep_swapchain && s->swapchain) {
+        g->vkDestroySwapchainKHR(g->device, s->swapchain, NULL);
+        s->swapchain = VK_NULL_HANDLE;
+    }
+}
+
+/* Makes the swapchain, again, for frames of `w` by `h` pixels: of the window's size where the
+ * window system says it (X11), else the frame's (Wayland). */
+static int swapchain_make(G *g, S *s, int32_t w, int32_t h) {
+    idle(g);
+    VkSurfaceCapabilitiesKHR caps;
+    CHECK(g->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g->physical, s->surface, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+        snprintf(g->error, sizeof g->error, "the window's images cannot be copied into");
+        return -1;
+    }
+    VkExtent2D extent = caps.currentExtent;
+    if (extent.width == UINT32_MAX) {
+        extent.width = (uint32_t)w;
+        extent.height = (uint32_t)h;
+        if (extent.width < caps.minImageExtent.width) extent.width = caps.minImageExtent.width;
+        if (extent.height < caps.minImageExtent.height) extent.height = caps.minImageExtent.height;
+        if (extent.width > caps.maxImageExtent.width) extent.width = caps.maxImageExtent.width;
+        if (extent.height > caps.maxImageExtent.height) extent.height = caps.maxImageExtent.height;
+    }
+    s->asked_w = w;
+    s->asked_h = h;
+    s->stale = 0;
+    if (extent.width == 0 || extent.height == 0) {
+        /* Minimized: nothing is presented until the window has a size again. */
+        swapchain_free(g, s, 0);
+        s->extent = extent;
+        return 0;
+    }
+    uint32_t count = caps.minImageCount + 1;
+    if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
+    if (count > MAX_IMAGES) count = MAX_IMAGES;
+    VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if (!(caps.supportedCompositeAlpha & alpha)) {
+        alpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+        if (!(caps.supportedCompositeAlpha & alpha)) alpha = (VkCompositeAlphaFlagBitsKHR)(caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha);
+    }
+    VkSwapchainKHR old = s->swapchain;
+    VkSwapchainCreateInfoKHR info = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .surface = s->surface,
+        .minImageCount = count,
+        .imageFormat = s->format,
+        .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+        .imageExtent = extent,
+        .imageArrayLayers = 1,
+        .imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .preTransform = caps.currentTransform,
+        .compositeAlpha = alpha,
+        .presentMode = s->mode,
+        .clipped = VK_TRUE,
+        .oldSwapchain = old,
+    };
+    swapchain_free(g, s, 1);
+    s->swapchain = VK_NULL_HANDLE;
+    VkResult r = g->vkCreateSwapchainKHR(g->device, &info, NULL, &s->swapchain);
+    if (old) g->vkDestroySwapchainKHR(g->device, old, NULL);
+    if (r != VK_SUCCESS) {
+        s->swapchain = VK_NULL_HANDLE;
+        return fail(g, "vkCreateSwapchainKHR", r);
+    }
+    s->extent = extent;
+    uint32_t n = 0;
+    CHECK(g->vkGetSwapchainImagesKHR(g->device, s->swapchain, &n, NULL), "vkGetSwapchainImagesKHR");
+    if (n > MAX_IMAGES) n = MAX_IMAGES;
+    VkResult got = g->vkGetSwapchainImagesKHR(g->device, s->swapchain, &n, s->images);
+    if (got != VK_SUCCESS && got != VK_INCOMPLETE) return fail(g, "vkGetSwapchainImagesKHR", got);
+    VkSemaphoreCreateInfo sem = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (uint32_t i = 0; i < n; i++) {
+        CHECK(g->vkCreateSemaphore(g->device, &sem, NULL, &s->rendered[i]), "vkCreateSemaphore");
+        s->image_count = i + 1;
+    }
+    return 0;
+}
+
+void uni_gpu_surface_free(G *g, S *s) {
+    if (!s) return;
+    idle(g);
+    swapchain_free(g, s, 0);
+    if (s->surface) g->vkDestroySurfaceKHR(g->instance, s->surface, NULL);
+    if (s->target) uni_gpu_target_free(g, s->target);
+    free(s);
+}
+
+/* A window that the device presents frames in: of window system `system` (0 Xlib, 1 XCB, 2
+ * Wayland), its connection to the display (Xlib's `Display *`, XCB's `xcb_connection_t *`,
+ * `struct wl_display *`) and the window (an X11 window's id, or a `struct wl_surface *`).
+ * Frames wait for the display's refresh (FIFO), or with `mailbox` replace a frame not yet
+ * shown where the window system can. Null with the reason in the device's error. */
+S *uni_gpu_surface(G *g, int32_t system, void *display, uint64_t window, int32_t mailbox) {
+    static const char *const names[WS_COUNT] = {"vkCreateXlibSurfaceKHR", "vkCreateXcbSurfaceKHR", "vkCreateWaylandSurfaceKHR"};
+    if (system < 0 || system >= WS_COUNT) {
+        snprintf(g->error, sizeof g->error, "no window system %d", (int)system);
+        return NULL;
+    }
+    PFN_CreateSurface create = (instance_systems & (1 << system)) ? (PFN_CreateSurface)g->vkGetInstanceProcAddr(g->instance, names[system]) : NULL;
+    if (!create || !g->swapchain) {
+        snprintf(g->error, sizeof g->error, "the Vulkan driver does not present in %s windows (%s, VK_KHR_swapchain)", system == WS_WAYLAND ? "Wayland" : "X11", WS_EXTENSIONS[system]);
+        return NULL;
+    }
+    S *s = calloc(1, sizeof *s);
+    VkResult r;
+    if (system == WS_XLIB) {
+        XlibSurfaceInfo info = {VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR, NULL, 0, display, (unsigned long)window};
+        r = create(g->instance, &info, NULL, &s->surface);
+    } else if (system == WS_XCB) {
+        XcbSurfaceInfo info = {VK_STRUCTURE_TYPE_XCB_SURFACE_CREATE_INFO_KHR, NULL, 0, display, (uint32_t)window};
+        r = create(g->instance, &info, NULL, &s->surface);
+    } else {
+        WaylandSurfaceInfo info = {VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, NULL, 0, display, (void *)(uintptr_t)window};
+        r = create(g->instance, &info, NULL, &s->surface);
+    }
+    if (r != VK_SUCCESS) {
+        fail(g, "creating the window's surface", r);
+        free(s);
+        return NULL;
+    }
+    VkBool32 supported = VK_FALSE;
+    g->vkGetPhysicalDeviceSurfaceSupportKHR(g->physical, g->family, s->surface, &supported);
+    uint32_t n = 0;
+    g->vkGetPhysicalDeviceSurfaceFormatsKHR(g->physical, s->surface, &n, NULL);
+    if (!supported || n == 0) {
+        snprintf(g->error, sizeof g->error, "%s cannot present in this window", g->name);
+        uni_gpu_surface_free(g, s);
+        return NULL;
+    }
+    /* The window's order of 8-bit channels, not sRGB-encoding (the frame's colours are already
+     * as the screen shows them), else its first format. */
+    VkSurfaceFormatKHR *formats = calloc(n, sizeof *formats);
+    g->vkGetPhysicalDeviceSurfaceFormatsKHR(g->physical, s->surface, &n, formats);
+    s->format = formats[0].format == VK_FORMAT_UNDEFINED ? VK_FORMAT_B8G8R8A8_UNORM : formats[0].format;
+    for (uint32_t i = 0; i < n; i++) {
+        if (formats[i].format == VK_FORMAT_B8G8R8A8_UNORM || formats[i].format == VK_FORMAT_R8G8B8A8_UNORM) {
+            s->format = formats[i].format;
+            break;
+        }
+    }
+    free(formats);
+    s->mode = VK_PRESENT_MODE_FIFO_KHR;
+    if (mailbox) {
+        uint32_t m = 0;
+        g->vkGetPhysicalDeviceSurfacePresentModesKHR(g->physical, s->surface, &m, NULL);
+        VkPresentModeKHR modes[16];
+        if (m > 16) m = 16;
+        g->vkGetPhysicalDeviceSurfacePresentModesKHR(g->physical, s->surface, &m, modes);
+        for (uint32_t i = 0; i < m; i++) {
+            if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) s->mode = VK_PRESENT_MODE_MAILBOX_KHR;
+        }
+    }
+    s->stale = 1;
+    return s;
+}
+
+/* Whether a surface presents in mailbox mode (1) or waits for each refresh (0). */
+int32_t uni_gpu_surface_mailbox(G *g, S *s) {
+    (void)g;
+    return s->mode == VK_PRESENT_MODE_MAILBOX_KHR;
+}
+
+static void image_barrier(G *g, VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst, VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage) {
+    VkImageMemoryBarrier b = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = src,
+        .dstAccessMask = dst,
+        .oldLayout = from,
+        .newLayout = to,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = image,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    };
+    g->vkCmdPipelineBarrier(g->cur->cmd, src_stage, dst_stage, 0, 0, NULL, 0, NULL, 1, &b);
+}
+
+/* The thread that presents: each frame given, as soon as it is given. */
+static void *present_main(void *arg) {
+    G *g = arg;
+    pthread_mutex_lock(&g->present_lock);
+    for (;;) {
+        while (!g->present_surface && !g->present_quit) pthread_cond_wait(&g->present_cond, &g->present_lock);
+        S *s = g->present_surface;
+        if (!s) break;
+        uint32_t image = g->present_image;
+        pthread_mutex_unlock(&g->present_lock);
+        VkPresentInfoKHR info = {
+            .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+            .waitSemaphoreCount = 1,
+            .pWaitSemaphores = &s->rendered[image],
+            .swapchainCount = 1,
+            .pSwapchains = &s->swapchain,
+            .pImageIndices = &image,
+        };
+        pthread_mutex_lock(&g->queue_lock);
+        VkResult r = g->vkQueuePresentKHR(g->queue, &info);
+        pthread_mutex_unlock(&g->queue_lock);
+        pthread_mutex_lock(&g->present_lock);
+        if (r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) s->stale = 1;
+        else if (r != VK_SUCCESS) s->failed = r;
+        g->present_surface = NULL;
+        pthread_cond_broadcast(&g->present_cond);
+    }
+    pthread_mutex_unlock(&g->present_lock);
+    return NULL;
+}
+
+/* Gives the thread that presents image `image` of the surface, starting it the first time. */
+static int present_async(G *g, S *s, uint32_t image) {
+    pthread_mutex_lock(&g->present_lock);
+    if (!g->present_started) {
+        if (pthread_create(&g->present_thread, NULL, present_main, g) != 0) {
+            pthread_mutex_unlock(&g->present_lock);
+            snprintf(g->error, sizeof g->error, "cannot start the thread that presents frames");
+            return -1;
+        }
+        g->present_started = 1;
+    }
+    g->present_surface = s;
+    g->present_image = image;
+    pthread_cond_broadcast(&g->present_cond);
+    pthread_mutex_unlock(&g->present_lock);
+    return 0;
+}
+
+/* The window's next image, into `image`: 0, or 1 when it has none to give (minimized, or
+ * changed size and asked for no frame of the new one yet), or -1. The frame before has been
+ * presented (the swapchain is used by one thread at a time). */
+static int acquire(G *g, S *s, int32_t width, int32_t height, uint32_t *image) {
+    present_drain(g);
+    if (s->failed) {
+        VkResult failed = s->failed;
+        s->failed = VK_SUCCESS;
+        return fail(g, "vkQueuePresentKHR", failed);
+    }
+    for (int attempt = 0; attempt < 2; attempt++) {
+        /* Without a swapchain the window was minimized: is it still? */
+        if ((s->stale || !s->swapchain) && swapchain_make(g, s, width, height)) return -1;
+        if (!s->swapchain) return 1;
+        pthread_mutex_lock(&g->queue_lock);
+        VkResult r = g->vkAcquireNextImageKHR(g->device, s->swapchain, UINT64_MAX, g->cur->acquired, VK_NULL_HANDLE, image);
+        pthread_mutex_unlock(&g->queue_lock);
+        if (r == VK_SUBOPTIMAL_KHR) s->stale = 1;
+        else if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+            s->stale = 1;
+            continue;
+        } else if (r != VK_SUCCESS) return fail(g, "vkAcquireNextImageKHR", r);
+        if (*image >= s->image_count) {
+            snprintf(g->error, sizeof g->error, "the window gave image %u of %u", *image, s->image_count);
+            return -1;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+/* Draws a frame of `width` by `height` pixels (the operations as `uni_gpu_render` takes them)
+ * in the window's next image and presents it, without waiting for it to be drawn: the frame
+ * is recorded while the one before is drawn, waits for it to be presented, and is given to
+ * the thread that presents. 0 when given, 1 when the window had no image to show it in
+ * (minimized, or resized and its next frame will be), -1 on an error. */
+int32_t uni_gpu_present(G *g, S *s, int32_t width, int32_t height, const float *data, int64_t data_len, const float *clips, int64_t clip_count, const float *params, int64_t params_len, const int32_t *ops, int64_t ops_len) {
+    if (width <= 0 || height <= 0) return 1;
+    if (!s->target || s->target->w != width || s->target->h != height) {
+        T *old = s->target;
+        s->target = NULL;
+        if (old) uni_gpu_target_free(g, old);
+        s->target = uni_gpu_target(g, width, height);
+        if (!s->target) return -1;
+    }
+    if (s->asked_w != width || s->asked_h != height) s->stale = 1;
+    /* The slot after the last one presented: its frame, the one before the last, is waited for. */
+    int index = g->next_slot;
+    if (wait_slot(g, index)) return -1;
+    g->cur = &g->slots[index];
+    Slot *slot = g->cur;
+    if (!slot->descriptors && make_descriptors(g, &slot->descriptors)) return -1;
+    if (!slot->acquired) {
+        VkSemaphoreCreateInfo sem = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        CHECK(g->vkCreateSemaphore(g->device, &sem, NULL, &slot->acquired), "vkCreateSemaphore");
+    }
+    T *t = s->target;
+    int result = record(g, t, data, data_len, clips, clip_count, params, params_len, ops, ops_len);
+    if (result > 0 && begin(g)) return -1;
+    uint32_t image = 0;
+    int got = acquire(g, s, width, height, &image);
+    if (got != 0) {
+        /* Nothing to show it in: the frame is drawn all the same, as the layouts of its
+         * textures were followed as it was recorded. */
+        if (submit_with(g, VK_NULL_HANDLE, VK_NULL_HANDLE, 1)) return -1;
+        g->next_slot = (index + 1) % FRAMES;
+        return got < 0 ? -1 : 1;
+    }
+    /* The frame into the window's image: what it does not cover (a frame of another size than
+     * the window's, while it is resized) is black. */
+    VkImage dst = s->images[image];
+    transition(g, g->cur->cmd, &t->color, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    image_barrier(g, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    int32_t w = t->w < (int32_t)s->extent.width ? t->w : (int32_t)s->extent.width;
+    int32_t h = t->h < (int32_t)s->extent.height ? t->h : (int32_t)s->extent.height;
+    if (w != (int32_t)s->extent.width || h != (int32_t)s->extent.height) {
+        VkClearColorValue black = {{0, 0, 0, 1}};
+        VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        g->vkCmdClearColorImage(g->cur->cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        image_barrier(g, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    }
+    VkImageBlit blit = {
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .srcOffsets = {{0, 0, 0}, {w, h, 1}},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstOffsets = {{0, 0, 0}, {w, h, 1}},
+    };
+    g->vkCmdBlitImage(g->cur->cmd, t->color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
+    image_barrier(g, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    if (submit_with(g, slot->acquired, s->rendered[image], 1)) return -1;
+    g->next_slot = (index + 1) % FRAMES;
+    if (g->read_target == t) g->read_target = NULL;
+    if (present_async(g, s, image)) return -1;
+    return result < 0 ? -1 : 0;
+}
+
+#else
+
+/* Apple's systems present with Metal (compiler/std/ui/metal.uni), and Android has no surface
+ * here yet. */
+typedef struct uni_gpu_surface S;
+
+S *uni_gpu_surface(G *g, int32_t system, void *display, uint64_t window, int32_t mailbox) {
+    (void)system, (void)display, (void)window, (void)mailbox;
+    snprintf(g->error, sizeof g->error, "Vulkan presents in windows only on Linux and the BSDs");
+    return NULL;
+}
+
+void uni_gpu_surface_free(G *g, S *s) { (void)g, (void)s; }
+
+int32_t uni_gpu_surface_mailbox(G *g, S *s) {
+    (void)g, (void)s;
+    return 0;
+}
+
+int32_t uni_gpu_present(G *g, S *s, int32_t width, int32_t height, const float *data, int64_t data_len, const float *clips, int64_t clip_count, const float *params, int64_t params_len, const int32_t *ops, int64_t ops_len) {
+    (void)s, (void)width, (void)height, (void)data, (void)data_len, (void)clips, (void)clip_count, (void)params, (void)params_len, (void)ops, (void)ops_len;
+    snprintf(g->error, sizeof g->error, "Vulkan presents in windows only on Linux and the BSDs");
+    return -1;
+}
+
+#endif
 
 /* The Metal Shading Language of stage `which`, in build.py's order, for the Metal backend
  * (compiler/std/ui/metal.uni), which compiles it; null elsewhere than on Apple's systems. */
