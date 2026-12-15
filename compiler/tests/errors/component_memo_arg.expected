@@ -1,0 +1,5 @@
+error[E0006]: `@memo` takes `false`, as in `@memo(false)`
+  --> compiler/tests/errors/component_memo_arg.uni:4:1
+   |
+ 4 | @memo(true)
+   | ^^^^^^^^^^^ a component keeps its view when its props did not change, unless it is `@memo(false)`

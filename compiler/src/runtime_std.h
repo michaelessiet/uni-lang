@@ -462,6 +462,40 @@ static bool uni_os_cwd(uni_String *out, uni_String *err) {
     return true;
 }
 
+/* `os.home` (0), `os.caches` (1) and `os.documents` (2): from `HOME`, which in an iOS app is
+ * its container, and on Linux the XDG variables first. The folders are named, not made. */
+static bool uni_os_folder(int64_t which, uni_String *out, uni_String *err) {
+    static const char *what[] = {"the home folder", "the caches folder", "the documents folder"};
+#if !defined(__APPLE__)
+    const char *xdg = which == 1 ? getenv("XDG_CACHE_HOME") : which == 2 ? getenv("XDG_DOCUMENTS_DIR") : NULL;
+    /* An XDG variable must be an absolute path to count. */
+    if (xdg && xdg[0] == '/') {
+        *out = uni_text_of(xdg, (int64_t)strlen(xdg));
+        return true;
+    }
+#endif
+    const char *home = getenv("HOME");
+    if (!home || home[0] != '/') {
+        *err = (uni_String){0};
+        const char *m1 = "cannot find ";
+        uni_string_push(err, (uni_str){(const uint8_t *)m1, (int64_t)strlen(m1)});
+        uni_string_push(err, (uni_str){(const uint8_t *)what[which], (int64_t)strlen(what[which])});
+        const char *m2 = ": HOME is not set";
+        uni_string_push(err, (uni_str){(const uint8_t *)m2, (int64_t)strlen(m2)});
+        return false;
+    }
+#if defined(__APPLE__)
+    static const char *under[] = {"", "/Library/Caches", "/Documents"};
+#else
+    static const char *under[] = {"", "/.cache", "/Documents"};
+#endif
+    size_t n = strlen(home);
+    while (n > 1 && home[n - 1] == '/') n--;
+    *out = uni_text_of(home, (int64_t)n);
+    uni_string_push(out, (uni_str){(const uint8_t *)under[which], (int64_t)strlen(under[which])});
+    return true;
+}
+
 /* The most memory the program has held at once, in bytes. */
 static int64_t uni_os_peak_memory(void) {
     struct rusage u;
@@ -732,6 +766,11 @@ static void uni_ssl_load_once(void) {
     uni_ssl.problem = "TLS needs OpenSSL, which a static executable cannot load; build the program without --static to use TLS";
     return;
 #endif
+#ifdef UNI_IOS
+    /* iOS lets a program load no library of its own, and has no OpenSSL. */
+    uni_ssl.problem = "a TLS server is not available on iOS yet: it needs OpenSSL, which iOS does not have and does not let a program load (TLS clients use Network.framework)";
+    return;
+#endif
     /* Linux sonames, then macOS: Homebrew (Apple silicon and Intel), MacPorts, and 1.1. The
      * system's own /usr/lib/libssl.dylib is left out: macOS stops programs that load it. */
     const char *names[] = {uni_lib_env("UNI_LIBSSL"), "libssl.so.3", "libssl.so.1.1", "libssl.so", "libssl.3.dylib",
@@ -885,6 +924,652 @@ static void uni_sigpipe_release(uni_sigpipe_guard *g) {
 
 #define UNI_SSL_GUARDED(call) ({ uni_sigpipe_guard _g; uni_sigpipe_hold(&_g); __auto_type _r = (call); uni_sigpipe_release(&_g); _r; })
 
+/* ---------- TLS clients through Network.framework (`UNI_APPLE_TLS`: macOS and iOS) ----------
+ * iOS has no OpenSSL and lets a program load none, and macOS ships none a program may use, so a
+ * TLS client on Apple's systems is Apple's: an `nw_connection`
+ * does the handshake, checks the certificate with `SecTrust` and keeps the session. It reaches
+ * the server through the socket the program already has, so `start_tls` works as it does with
+ * OpenSSL, after a plain exchange as databases make one, or through a proxy: the connection is
+ * made to a listening socket of this process's own (a Unix socket in a private folder), and what
+ * arrives there is relayed to the program's socket and back. The program reads and writes the
+ * plain text through one end of a socket pair (`app`), as it would any socket, and the other end
+ * is relayed to and from the connection. All of it runs on the session's dispatch queue. */
+#ifdef UNI_APPLE_TLS
+#include <dispatch/dispatch.h>
+#include <stdatomic.h>
+#include <sys/un.h>
+
+/* Network.framework, Security and CoreFoundation, loaded when the first session starts: a program
+ * that makes no TLS connection does not pay for loading them as it starts. Their headers are not
+ * included: the runtime shares a C file with the program's own code, whose names (a `Point`, a
+ * `check`) those headers would take. Their objects are pointers here, and their functions are
+ * declared as the SDK declares them. */
+typedef void *uni_nw_obj;              /* nw_connection_t, nw_parameters_t, sec_trust_t, ... */
+typedef const void *uni_cf;            /* CFStringRef, CFArrayRef, SecTrustRef, ... */
+typedef void (^uni_nw_configure)(uni_nw_obj options);
+typedef void (^uni_nw_state_handler)(int state, uni_nw_obj error);
+typedef void (^uni_nw_send_done)(uni_nw_obj error);
+typedef void (^uni_nw_received)(dispatch_data_t content, uni_nw_obj context, bool complete, uni_nw_obj error);
+typedef void (^uni_sec_verify_done)(bool trusted);
+typedef void (^uni_sec_verify)(uni_nw_obj metadata, uni_nw_obj trust, uni_sec_verify_done complete);
+enum { UNI_NW_WAITING = 1, UNI_NW_READY = 3, UNI_NW_FAILED = 4, UNI_NW_CANCELLED = 5 };
+#define UNI_CF_UTF8 0x08000100u        /* kCFStringEncodingUTF8 */
+#define UNI_TLS_1_2 0x0303             /* tls_protocol_version_TLSv12 */
+
+UNI_GLOBAL struct uni_nw_api {
+    bool loaded;
+    uni_nw_obj (*nw_parameters_create_secure_tcp)(uni_nw_configure tls, uni_nw_configure tcp);
+    uni_nw_obj (*nw_tls_copy_sec_protocol_options)(uni_nw_obj options);
+    uni_nw_obj (*nw_endpoint_create_address)(const struct sockaddr *address);
+    uni_nw_obj (*nw_connection_create)(uni_nw_obj endpoint, uni_nw_obj parameters);
+    void (*nw_connection_set_queue)(uni_nw_obj connection, dispatch_queue_t queue);
+    void (*nw_connection_set_state_changed_handler)(uni_nw_obj connection, uni_nw_state_handler handler);
+    void (*nw_connection_start)(uni_nw_obj connection);
+    void (*nw_connection_cancel)(uni_nw_obj connection);
+    void (*nw_connection_send)(uni_nw_obj connection, dispatch_data_t content, uni_nw_obj context, bool complete, uni_nw_send_done done);
+    void (*nw_connection_receive)(uni_nw_obj connection, uint32_t min, uint32_t max, uni_nw_received done);
+    uni_cf (*nw_error_copy_cf_error)(uni_nw_obj error);
+    void (*nw_release)(uni_nw_obj object);
+    void (*sec_protocol_options_set_min_tls_protocol_version)(uni_nw_obj options, int version);
+    void (*sec_protocol_options_set_tls_server_name)(uni_nw_obj options, const char *name);
+    void (*sec_protocol_options_set_verify_block)(uni_nw_obj options, uni_sec_verify verify, dispatch_queue_t queue);
+    uni_cf (*sec_trust_copy_ref)(uni_nw_obj trust);
+    int32_t (*SecTrustSetPolicies)(uni_cf trust, uni_cf policies);
+    int32_t (*SecTrustSetAnchorCertificates)(uni_cf trust, uni_cf anchors);
+    int32_t (*SecTrustSetAnchorCertificatesOnly)(uni_cf trust, bool only);
+    bool (*SecTrustEvaluateWithError)(uni_cf trust, uni_cf *error);
+    uni_cf (*SecTrustCopyCertificateChain)(uni_cf trust);
+    uni_cf (*SecPolicyCreateSSL)(bool server, uni_cf hostname);
+    uni_cf (*SecPolicyCreateBasicX509)(void);
+    uni_cf (*SecCertificateCreateWithData)(uni_cf allocator, uni_cf data);
+    uni_cf (*SecCertificateCopyData)(uni_cf certificate);
+    uni_cf (*CFStringCreateWithCString)(uni_cf allocator, const char *text, uint32_t encoding);
+    bool (*CFStringGetCString)(uni_cf string, char *buffer, long size, uint32_t encoding);
+    uni_cf (*CFErrorCopyDescription)(uni_cf error);
+    long (*CFErrorGetCode)(uni_cf error);
+    void (*CFRelease)(uni_cf object);
+    uni_cf (*CFDataCreateMutable)(uni_cf allocator, long capacity);
+    void (*CFDataAppendBytes)(uni_cf data, const uint8_t *bytes, long length);
+    const uint8_t *(*CFDataGetBytePtr)(uni_cf data);
+    long (*CFDataGetLength)(uni_cf data);
+    uni_cf (*CFArrayCreateMutable)(uni_cf allocator, long capacity, const void *callbacks);
+    void (*CFArrayAppendValue)(uni_cf array, const void *value);
+    long (*CFArrayGetCount)(uni_cf array);
+    const void *(*CFArrayGetValueAtIndex)(uni_cf array, long at);
+    uni_nw_obj message_default, message_final;
+    uni_nw_configure configure_default;
+    const void *array_callbacks;
+} uni_nw;
+UNI_GLOBAL pthread_once_t uni_nw_once UNI_INIT(PTHREAD_ONCE_INIT);
+
+static void uni_nw_load_once(void) {
+    void *Network = dlopen("/System/Library/Frameworks/Network.framework/Network", RTLD_NOW | RTLD_LOCAL);
+    void *Security = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_NOW | RTLD_LOCAL);
+    void *CoreFoundation = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW | RTLD_LOCAL);
+    if (!Network || !Security || !CoreFoundation) return;
+    bool ok = true;
+#define UNI_NW_SYM(lib, name) ok = ((*(void **)&uni_nw.name = dlsym(lib, #name)) != NULL) && ok
+    UNI_NW_SYM(Network, nw_parameters_create_secure_tcp);
+    UNI_NW_SYM(Network, nw_tls_copy_sec_protocol_options);
+    UNI_NW_SYM(Network, nw_endpoint_create_address);
+    UNI_NW_SYM(Network, nw_connection_create);
+    UNI_NW_SYM(Network, nw_connection_set_queue);
+    UNI_NW_SYM(Network, nw_connection_set_state_changed_handler);
+    UNI_NW_SYM(Network, nw_connection_start);
+    UNI_NW_SYM(Network, nw_connection_cancel);
+    UNI_NW_SYM(Network, nw_connection_send);
+    UNI_NW_SYM(Network, nw_connection_receive);
+    UNI_NW_SYM(Network, nw_error_copy_cf_error);
+    UNI_NW_SYM(Network, nw_release);
+    UNI_NW_SYM(Security, sec_protocol_options_set_min_tls_protocol_version);
+    UNI_NW_SYM(Security, sec_protocol_options_set_tls_server_name);
+    UNI_NW_SYM(Security, sec_protocol_options_set_verify_block);
+    UNI_NW_SYM(Security, sec_trust_copy_ref);
+    UNI_NW_SYM(Security, SecTrustSetPolicies);
+    UNI_NW_SYM(Security, SecTrustSetAnchorCertificates);
+    UNI_NW_SYM(Security, SecTrustSetAnchorCertificatesOnly);
+    UNI_NW_SYM(Security, SecTrustEvaluateWithError);
+    UNI_NW_SYM(Security, SecTrustCopyCertificateChain);
+    UNI_NW_SYM(Security, SecPolicyCreateSSL);
+    UNI_NW_SYM(Security, SecPolicyCreateBasicX509);
+    UNI_NW_SYM(Security, SecCertificateCreateWithData);
+    UNI_NW_SYM(Security, SecCertificateCopyData);
+    UNI_NW_SYM(CoreFoundation, CFStringCreateWithCString);
+    UNI_NW_SYM(CoreFoundation, CFStringGetCString);
+    UNI_NW_SYM(CoreFoundation, CFErrorCopyDescription);
+    UNI_NW_SYM(CoreFoundation, CFErrorGetCode);
+    UNI_NW_SYM(CoreFoundation, CFRelease);
+    UNI_NW_SYM(CoreFoundation, CFDataCreateMutable);
+    UNI_NW_SYM(CoreFoundation, CFDataAppendBytes);
+    UNI_NW_SYM(CoreFoundation, CFDataGetBytePtr);
+    UNI_NW_SYM(CoreFoundation, CFDataGetLength);
+    UNI_NW_SYM(CoreFoundation, CFArrayCreateMutable);
+    UNI_NW_SYM(CoreFoundation, CFArrayAppendValue);
+    UNI_NW_SYM(CoreFoundation, CFArrayGetCount);
+    UNI_NW_SYM(CoreFoundation, CFArrayGetValueAtIndex);
+#undef UNI_NW_SYM
+    uni_nw_obj *d = (uni_nw_obj *)dlsym(Network, "_nw_content_context_default_message");
+    uni_nw_obj *f = (uni_nw_obj *)dlsym(Network, "_nw_content_context_final_send");
+    uni_nw_configure *c = (uni_nw_configure *)dlsym(Network, "_nw_parameters_configure_protocol_default_configuration");
+    uni_nw.array_callbacks = dlsym(CoreFoundation, "kCFTypeArrayCallBacks");
+    if (!ok || !d || !f || !c || !uni_nw.array_callbacks) return;
+    uni_nw.message_default = *d;
+    uni_nw.message_final = *f;
+    uni_nw.configure_default = *c;
+    uni_nw.loaded = true;
+}
+
+/* Writes to one socket of a session: how many have not finished, and whether what feeds it has
+ * ended, after which the socket is shut for writing once they have. On the session's queue. */
+typedef struct {
+    int pending;
+    bool ended;
+} uni_atls_out;
+
+typedef struct uni_atls {
+    atomic_int refs;      /* the program's handle, the connection, and each relay channel */
+    atomic_int state;     /* 0 shaking hands, 1 ready, 2 failed */
+    int app, net;         /* the pair: the program's end, and the end relayed to the connection */
+    int raw;              /* the program's socket to the server (a copy of the descriptor) */
+    int listener;         /* where the connection arrives, until it has */
+    int notify[2];        /* a byte when the handshake has ended, either way */
+    char path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    char dir[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    char reason[512];
+    uni_atls_out to_net, to_relay, to_raw;
+    int check;            /* 0 any certificate, 1 one from a trusted issuer, 2 also for `host` */
+    char *host;
+    uni_cf anchors;   /* the trusted certificates given, or NULL for the system's */
+    bool only_anchors;    /* the given ones alone (`ca_file`), or beside the system's (`SSL_CERT_FILE`) */
+    dispatch_queue_t q;
+    uni_nw_obj conn;
+    dispatch_source_t accepting;
+    dispatch_io_t io_net, io_relay, io_raw;
+    bool closed;
+} uni_atls;
+
+
+/* A session as a `tls` handle: its address with the lowest bit set, which an OpenSSL session's
+ * (a server's, on macOS) never has. */
+#define UNI_ATLS_HANDLE(s) ((int64_t)(intptr_t)(s) | 1)
+#define UNI_ATLS_OF(tls) (((tls) & 1) ? (uni_atls *)(intptr_t)((tls) & ~(int64_t)1) : NULL)
+
+static void uni_atls_unref(uni_atls *s) {
+    if (atomic_fetch_sub(&s->refs, 1) != 1) return;
+    close(s->notify[0]);
+    close(s->notify[1]);
+    if (s->anchors) uni_nw.CFRelease(s->anchors);
+    if (s->conn) uni_nw.nw_release(s->conn);
+    dispatch_release(s->q);
+    free(s->host);
+    free(s);
+}
+
+/* The listening socket's file and folder go as soon as the connection has come, or failed to. */
+static void uni_atls_stop_listening(uni_atls *s) {
+    if (s->accepting) {
+        dispatch_source_cancel(s->accepting);
+        dispatch_release(s->accepting);
+        s->accepting = NULL;
+    } else if (s->listener >= 0) {
+        close(s->listener);
+    }
+    s->listener = -1;
+    if (s->path[0]) unlink(s->path);
+    if (s->dir[0]) rmdir(s->dir);
+    s->path[0] = s->dir[0] = 0;
+}
+
+/* The handshake ended: the operation waiting on `notify` wakes up. */
+static void uni_atls_settle(uni_atls *s, int state, const char *why) {
+    int was = 0;
+    if (!atomic_compare_exchange_strong(&s->state, &was, state)) return;
+    if (why && !s->reason[0]) snprintf(s->reason, sizeof s->reason, "%s", why);
+    char b = 1;
+    (void)!write(s->notify[1], &b, 1);
+}
+
+static void uni_atls_cf_text(uni_cf t, char *out, size_t n) {
+    out[0] = 0;
+    if (t) uni_nw.CFStringGetCString(t, out, (long)n, UNI_CF_UTF8);
+}
+
+/* A channel over `fd` that owns it and holds a reference to the session until it closes. */
+static dispatch_io_t uni_atls_channel(uni_atls *s, int fd) {
+    atomic_fetch_add(&s->refs, 1);
+    dispatch_io_t io = dispatch_io_create(DISPATCH_IO_STREAM, fd, s->q, ^(int e) {
+        (void)e;
+        close(fd);
+        uni_atls_unref(s);
+    });
+    /* Each piece as it comes: by default a read may wait to gather more, and a TLS record is
+     * often a few bytes. */
+    dispatch_io_set_low_water(io, 1);
+    return io;
+}
+
+/* `data` written to `fd` through `io`; the end of the stream to `fd` once every write has gone. */
+static void uni_atls_write(uni_atls *s, dispatch_io_t io, int fd, uni_atls_out *out, dispatch_data_t data, void (^then)(bool failed)) {
+    out->pending++;
+    dispatch_io_write(io, 0, data, s->q, ^(bool done, dispatch_data_t rest, int e) {
+        (void)rest;
+        if (!done) return;
+        out->pending--;
+        if (out->ended && out->pending == 0 && !s->closed) shutdown(fd, SHUT_WR);
+        if (then) then(e != 0);
+    });
+}
+
+static void uni_atls_end(uni_atls *s, int fd, uni_atls_out *out) {
+    if (out->ended) return;
+    out->ended = true;
+    if (out->pending == 0 && !s->closed) shutdown(fd, SHUT_WR);
+}
+
+/* Everything read from `from`, written to `to_fd`; at the end, `to_fd` is shut for writing once
+ * what was written has gone. */
+static void uni_atls_pump(uni_atls *s, dispatch_io_t from, dispatch_io_t to, int to_fd, uni_atls_out *out) {
+    dispatch_io_read(from, 0, SIZE_MAX, s->q, ^(bool done, dispatch_data_t data, int e) {
+        (void)e;
+        if (s->closed) return;
+        if (data && dispatch_data_get_size(data) > 0) uni_atls_write(s, to, to_fd, out, data, NULL);
+        if (done) uni_atls_end(s, to_fd, out);
+    });
+}
+
+/* What the connection received, written to the pair for the program, one piece at a time. */
+static void uni_atls_receive(uni_atls *s) {
+    uni_nw.nw_connection_receive(s->conn, 1, 65536, ^(dispatch_data_t content, uni_nw_obj ctx, bool complete, uni_nw_obj e) {
+        (void)ctx;
+        if (s->closed) return;
+        bool end = complete || e != NULL;
+        if (content && dispatch_data_get_size(content) > 0) {
+            uni_atls_write(s, s->io_net, s->net, &s->to_net, content, ^(bool failed) {
+                if (s->closed) return;
+                if (failed || end) uni_atls_end(s, s->net, &s->to_net);
+                else uni_atls_receive(s);
+            });
+        } else if (end) {
+            uni_atls_end(s, s->net, &s->to_net);
+        } else {
+            uni_atls_receive(s);
+        }
+    });
+}
+
+/* The handshake is done: the program's writes go to the connection, and what it receives to
+ * the program. The end of the program's writing is TLS's `close_notify`. */
+static void uni_atls_relay_plain(uni_atls *s) {
+    s->io_net = uni_atls_channel(s, s->net);
+    dispatch_io_read(s->io_net, 0, SIZE_MAX, s->q, ^(bool done, dispatch_data_t data, int e) {
+        (void)e;
+        if (s->closed) return;
+        if (data && dispatch_data_get_size(data) > 0) uni_nw.nw_connection_send(s->conn, data, uni_nw.message_default, false, ^(uni_nw_obj se) { (void)se; });
+        if (done) uni_nw.nw_connection_send(s->conn, NULL, uni_nw.message_final, true, ^(uni_nw_obj se) { (void)se; });
+    });
+    uni_atls_receive(s);
+}
+
+/* The connection arrived at the listening socket: it is relayed to the program's socket. Only a
+ * connection from this process counts. */
+static void uni_atls_accept(uni_atls *s) {
+    int c = accept(s->listener, NULL, NULL);
+    if (c < 0) return;
+    pid_t pid = 0;
+    socklen_t n = sizeof pid;
+    if (getsockopt(c, SOL_LOCAL, LOCAL_PEERPID, &pid, &n) != 0 || pid != getpid()) {
+        close(c);
+        return;
+    }
+    uni_atls_stop_listening(s);
+    s->io_relay = uni_atls_channel(s, c);
+    s->io_raw = uni_atls_channel(s, s->raw);
+    uni_atls_pump(s, s->io_relay, s->io_raw, s->raw, &s->to_raw);
+    uni_atls_pump(s, s->io_raw, s->io_relay, c, &s->to_relay);
+}
+
+/* The length of the DER element at `p` (its tag before it), and where its contents start; -1 if
+ * it runs past `end`. */
+static int64_t uni_der_len(const uint8_t **p, const uint8_t *end) {
+    if (*p >= end) return -1;
+    size_t n = *(*p)++;
+    if (n & 0x80) {
+        int bytes = (int)(n & 0x7f);
+        if (bytes == 0 || bytes > 4 || end - *p < bytes) return -1;
+        n = 0;
+        while (bytes--) n = (n << 8) | *(*p)++;
+    }
+    return (size_t)(end - *p) < n ? -1 : (int64_t)n;
+}
+
+/* Whether a certificate (DER) names `host` in its subject alternative names, as OpenSSL's
+ * `X509_check_host` and `X509_check_ip_asc` decide: an address equal to one of its addresses, or
+ * a name equal to one of its names, ignoring case, where `*.` at the start of one stands for a
+ * single label. */
+static bool uni_atls_names_host(uni_cf der, const char *host) {
+    const uint8_t *d = uni_nw.CFDataGetBytePtr(der), *end = d + uni_nw.CFDataGetLength(der);
+    static const uint8_t san[] = {0x06, 0x03, 0x55, 0x1d, 0x11};
+    const uint8_t *at = memmem(d, (size_t)(end - d), san, sizeof san);
+    if (!at) return false;
+    const uint8_t *p = at + sizeof san;
+    if (p + 3 <= end && p[0] == 0x01 && p[1] == 0x01) p += 3; /* critical */
+    if (p >= end || *p++ != 0x04) return false;
+    int64_t n = uni_der_len(&p, end);
+    if (n < 0 || p >= end || *p++ != 0x30) return false;
+    n = uni_der_len(&p, end);
+    if (n < 0) return false;
+    const uint8_t *names_end = p + n;
+    unsigned char ip[16];
+    int iplen = inet_pton(AF_INET, host, ip) == 1 ? 4 : inet_pton(AF_INET6, host, ip) == 1 ? 16 : 0;
+    size_t hl = strlen(host);
+    while (p < names_end) {
+        uint8_t tag = *p++;
+        int64_t len = uni_der_len(&p, names_end);
+        if (len < 0) return false;
+        if (iplen && tag == 0x87 && len == iplen && memcmp(p, ip, (size_t)iplen) == 0) return true;
+        if (!iplen && tag == 0x82) {
+            const char *name = (const char *)p;
+            if ((size_t)len == hl && strncasecmp(name, host, hl) == 0) return true;
+            if (len > 2 && name[0] == '*' && name[1] == '.') {
+                const char *dot = strchr(host, '.');
+                if (dot && dot != host && (size_t)(len - 1) == strlen(dot) && strncasecmp(name + 1, dot, (size_t)(len - 1)) == 0) return true;
+            }
+        }
+        p += len;
+    }
+    return false;
+}
+
+/* Why a certificate is not trusted: OpenSSL's words where Security's error is one OpenSSL
+ * also reports, so a program reads the same on every system, else Security's own. */
+static void uni_atls_untrusted(uni_atls *s, uni_cf err) {
+    long code = err ? (long)uni_nw.CFErrorGetCode(err) : 0;
+    const char *same = code == -67602 ? "hostname mismatch" /* errSecHostNameMismatch */
+                       : code == -67818 ? "certificate has expired" /* errSecCertificateExpired */
+                       : code == -67819 ? "certificate is not yet valid" /* errSecCertificateNotValidYet */
+                                         : NULL;
+    if (same) {
+        snprintf(s->reason, sizeof s->reason, "%s", same);
+        return;
+    }
+    uni_cf d = err ? uni_nw.CFErrorCopyDescription(err) : NULL;
+    char text[400];
+    uni_atls_cf_text(d, text, sizeof text);
+    snprintf(s->reason, sizeof s->reason, "the certificate is not trusted: %s", text[0] ? text : "no reason given");
+    if (d) uni_nw.CFRelease(d);
+}
+
+/* The certificate, checked as asked; why it is not trusted goes into `reason`. Apple's policy
+ * for TLS also needs a server's certificate to meet its rules for public ones (at most 825 days,
+ * for one): one signed by certificates the program gave (`ca_file`, `SSL_CERT_FILE`), as a
+ * private authority's or a self-signed one usually is not, is held to what OpenSSL checks
+ * instead: signed by one of them, in its dates, and for `host`. */
+static bool uni_atls_trust(uni_atls *s, uni_nw_obj trust) {
+    if (s->check == 0) return true;
+    uni_cf t = uni_nw.sec_trust_copy_ref(trust);
+    uni_cf name = s->check >= 2 ? uni_nw.CFStringCreateWithCString(NULL, s->host, UNI_CF_UTF8) : NULL;
+    uni_cf policy = uni_nw.SecPolicyCreateSSL(true, name);
+    uni_nw.SecTrustSetPolicies(t, policy);
+    if (s->anchors) {
+        uni_nw.SecTrustSetAnchorCertificates(t, s->anchors);
+        uni_nw.SecTrustSetAnchorCertificatesOnly(t, s->only_anchors);
+    }
+    uni_cf err = NULL;
+    bool ok = uni_nw.SecTrustEvaluateWithError(t, &err);
+    if (!ok && s->anchors && err && uni_nw.CFErrorGetCode(err) == -67901 /* not standards compliant */) {
+        uni_cf basic = uni_nw.SecPolicyCreateBasicX509();
+        uni_nw.SecTrustSetPolicies(t, basic);
+        uni_nw.SecTrustSetAnchorCertificatesOnly(t, true);
+        uni_nw.CFRelease(err);
+        err = NULL;
+        ok = uni_nw.SecTrustEvaluateWithError(t, &err);
+        uni_nw.CFRelease(basic);
+        if (ok && s->check >= 2) {
+            uni_cf chain = uni_nw.SecTrustCopyCertificateChain(t);
+            uni_cf der = chain && uni_nw.CFArrayGetCount(chain) > 0 ? uni_nw.SecCertificateCopyData(uni_nw.CFArrayGetValueAtIndex(chain, 0)) : NULL;
+            ok = der && uni_atls_names_host(der, s->host);
+            if (der) uni_nw.CFRelease(der);
+            if (chain) uni_nw.CFRelease(chain);
+            if (!ok) snprintf(s->reason, sizeof s->reason, "hostname mismatch");
+        }
+    }
+    if (!ok && !s->reason[0]) uni_atls_untrusted(s, err);
+    if (err) uni_nw.CFRelease(err);
+    uni_nw.CFRelease(policy);
+    if (name) uni_nw.CFRelease(name);
+    uni_nw.CFRelease(t);
+    return ok;
+}
+
+/* The certificates in a PEM file, for `anchors`; NULL with `why` set if there are none. */
+static uni_cf uni_atls_load_anchors(const char *path, const char **why) {
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        *why = strerror(errno);
+        return NULL;
+    }
+    uni_cf pem = uni_nw.CFDataCreateMutable(NULL, 0);
+    uint8_t buf[8192];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof buf, f)) > 0) uni_nw.CFDataAppendBytes(pem, buf, (long)got);
+    fclose(f);
+    uni_cf certs = uni_nw.CFArrayCreateMutable(NULL, 0, uni_nw.array_callbacks);
+    const char *text = (const char *)uni_nw.CFDataGetBytePtr(pem);
+    size_t len = (size_t)uni_nw.CFDataGetLength(pem);
+    const char *begin = "-----BEGIN CERTIFICATE-----", *end = "-----END CERTIFICATE-----";
+    size_t at = 0;
+    while (at < len) {
+        const char *b = memmem(text + at, len - at, begin, strlen(begin));
+        if (!b) break;
+        b += strlen(begin);
+        const char *e = memmem(b, len - (size_t)(b - text), end, strlen(end));
+        if (!e) break;
+        /* Base64 by hand: the PEM body, with its line breaks skipped. */
+        uni_cf der = uni_nw.CFDataCreateMutable(NULL, 0);
+        uint32_t acc = 0;
+        int bits = 0;
+        for (const char *p = b; p < e; p++) {
+            int v;
+            char ch = *p;
+            if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
+            else if (ch >= 'a' && ch <= 'z') v = ch - 'a' + 26;
+            else if (ch >= '0' && ch <= '9') v = ch - '0' + 52;
+            else if (ch == '+') v = 62;
+            else if (ch == '/') v = 63;
+            else continue;
+            acc = (acc << 6) | (uint32_t)v;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                uint8_t byte = (uint8_t)(acc >> bits);
+                uni_nw.CFDataAppendBytes(der, &byte, 1);
+            }
+        }
+        uni_cf cert = uni_nw.SecCertificateCreateWithData(NULL, der);
+        uni_nw.CFRelease(der);
+        if (cert) {
+            uni_nw.CFArrayAppendValue(certs, cert);
+            uni_nw.CFRelease(cert);
+        }
+        at = (size_t)(e - text) + strlen(end);
+    }
+    uni_nw.CFRelease(pem);
+    if (uni_nw.CFArrayGetCount(certs) == 0) {
+        uni_nw.CFRelease(certs);
+        *why = "it holds no PEM certificate";
+        return NULL;
+    }
+    return certs;
+}
+
+/* Starts TLS over the connected socket `fd` to `host`; the session, or NULL with `err` set. */
+static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str ca, uni_String *err) {
+    pthread_once(&uni_nw_once, uni_nw_load_once);
+    if (!uni_nw.loaded) {
+        *err = uni_net_error("start TLS with", host, -1, "Network.framework could not be loaded");
+        return NULL;
+    }
+    uni_atls *s = (uni_atls *)calloc(1, sizeof *s);
+    atomic_init(&s->refs, 1);
+    atomic_init(&s->state, 0);
+    s->app = s->net = s->raw = s->listener = -1;
+    s->check = (int)check;
+    s->host = uni_cpath(host);
+    if (pipe(s->notify) != 0) {
+        *err = uni_net_error("start TLS with", host, -1, strerror(errno));
+        free(s->host);
+        free(s);
+        return NULL;
+    }
+    uni_sock_setup(s->notify[0]);
+    fcntl(s->notify[0], F_SETFD, FD_CLOEXEC);
+    fcntl(s->notify[1], F_SETFD, FD_CLOEXEC);
+    s->q = dispatch_queue_create("uni.tls", NULL);
+    const char *why = NULL;
+    if (ca.len) {
+        char *path = uni_cpath(ca);
+        s->anchors = uni_atls_load_anchors(path, &why);
+        free(path);
+        if (!s->anchors) {
+            *err = uni_net_error("load the trusted certificates in", ca, -1, why);
+            uni_atls_unref(s);
+            return NULL;
+        }
+        s->only_anchors = true;
+    } else if (check > 0 && getenv("SSL_CERT_FILE") && getenv("SSL_CERT_FILE")[0]) {
+        /* OpenSSL's variable, as the documentation of `net` promises: its certificates are
+         * trusted beside the system's. A file that cannot be read adds none. */
+        s->anchors = uni_atls_load_anchors(getenv("SSL_CERT_FILE"), &why);
+    }
+    /* The pair, and where the connection will arrive: a private folder, in TMPDIR if its name is
+     * short enough for a socket's, else in /tmp. */
+    int pair[2];
+    const char *tmp = getenv("TMPDIR");
+    char tmpl[sizeof s->dir];
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    bool made = false;
+    for (int i = 0; i < 2 && !made; i++) {
+        const char *base = i == 0 && tmp && tmp[0] ? tmp : "/tmp";
+        size_t bl = strlen(base);
+        while (bl > 1 && base[bl - 1] == '/') bl--;
+        if (bl + strlen("/uni-tls-XXXXXX/s") + 1 > sizeof addr.sun_path) continue;
+        snprintf(tmpl, sizeof tmpl, "%.*s/uni-tls-XXXXXX", (int)bl, base);
+        if (mkdtemp(tmpl)) made = true;
+    }
+    if (!made || socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+        *err = uni_net_error("start TLS with", host, -1, made ? strerror(errno) : "no folder for the TLS relay's socket");
+        if (made) rmdir(tmpl);
+        uni_atls_unref(s);
+        return NULL;
+    }
+    snprintf(s->dir, sizeof s->dir, "%s", tmpl);
+    snprintf(s->path, sizeof s->path, "%s/s", tmpl);
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", s->path);
+    addr.sun_len = (unsigned char)SUN_LEN(&addr);
+    s->app = pair[0];
+    s->net = pair[1];
+    uni_sock_setup(s->app);
+    fcntl(s->net, F_SETFD, FD_CLOEXEC);
+    s->raw = dup((int)fd);
+    s->listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s->raw < 0 || s->listener < 0 || bind(s->listener, (struct sockaddr *)&addr, (socklen_t)SUN_LEN(&addr)) != 0 || listen(s->listener, 4) != 0) {
+        *err = uni_net_error("start TLS with", host, -1, strerror(errno));
+        if (s->raw >= 0) close(s->raw);
+        close(s->app);
+        close(s->net);
+        uni_atls_stop_listening(s);
+        uni_atls_unref(s);
+        return NULL;
+    }
+    fcntl(s->raw, F_SETFD, FD_CLOEXEC);
+    uni_sock_setup(s->listener);
+    s->accepting = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)s->listener, 0, s->q);
+    int listener = s->listener;
+    dispatch_source_set_event_handler(s->accepting, ^{ uni_atls_accept(s); });
+    dispatch_source_set_cancel_handler(s->accepting, ^{ close(listener); });
+    dispatch_resume(s->accepting);
+    /* The connection: TLS 1.2 or newer, the name sent unless it is an address, and the
+     * certificate checked here. */
+    unsigned char ip[16];
+    bool is_ip = inet_pton(AF_INET, s->host, ip) == 1 || inet_pton(AF_INET6, s->host, ip) == 1;
+    uni_nw_obj params = uni_nw.nw_parameters_create_secure_tcp(^(uni_nw_obj tls) {
+        uni_nw_obj sec = uni_nw.nw_tls_copy_sec_protocol_options(tls);
+        uni_nw.sec_protocol_options_set_min_tls_protocol_version(sec, UNI_TLS_1_2);
+        if (!is_ip) uni_nw.sec_protocol_options_set_tls_server_name(sec, s->host);
+        uni_nw.sec_protocol_options_set_verify_block(sec, ^(uni_nw_obj md, uni_nw_obj trust, uni_sec_verify_done complete) {
+            (void)md;
+            complete(uni_atls_trust(s, trust));
+        }, s->q);
+        uni_nw.nw_release(sec);
+    }, uni_nw.configure_default);
+    uni_nw_obj ep = uni_nw.nw_endpoint_create_address((struct sockaddr *)&addr);
+    s->conn = uni_nw.nw_connection_create(ep, params);
+    uni_nw.nw_release(ep);
+    uni_nw.nw_release(params);
+    if (!s->conn) {
+        *err = uni_net_error("start TLS with", host, -1, "Network.framework could not make a connection");
+        close(s->raw);
+        close(s->app);
+        close(s->net);
+        uni_atls_stop_listening(s);
+        uni_atls_unref(s);
+        return NULL;
+    }
+    atomic_fetch_add(&s->refs, 1);
+    uni_nw.nw_connection_set_queue(s->conn, s->q);
+    uni_nw.nw_connection_set_state_changed_handler(s->conn, ^(int st, uni_nw_obj e) {
+        if (st == UNI_NW_READY) {
+            if (atomic_load(&s->state) == 0 && !s->closed) {
+                uni_atls_relay_plain(s);
+                uni_atls_settle(s, 1, NULL);
+            }
+        } else if (st == UNI_NW_WAITING || st == UNI_NW_FAILED) {
+            char text[400] = "the handshake failed";
+            if (e) {
+                uni_cf ce = uni_nw.nw_error_copy_cf_error(e);
+                if (ce) {
+                    uni_cf d = uni_nw.CFErrorCopyDescription(ce);
+                    uni_atls_cf_text(d, text, sizeof text);
+                    if (d) uni_nw.CFRelease(d);
+                    uni_nw.CFRelease(ce);
+                }
+            }
+            uni_atls_settle(s, 2, text);
+            if (st == UNI_NW_WAITING) uni_nw.nw_connection_cancel(s->conn);
+        } else if (st == UNI_NW_CANCELLED) {
+            uni_atls_unref(s);
+        }
+    });
+    uni_nw.nw_connection_start(s->conn);
+    return s;
+}
+
+/* The program is done with the session: its end of the pair closes, the connection is
+ * cancelled, and the relay stops. The program's socket itself is its own to close. */
+static void uni_atls_release(uni_atls *s) {
+    if (!s) return;
+    int app = s->app;
+    s->app = -1;
+    if (app >= 0) uni_close(app);
+    dispatch_async(s->q, ^{
+        s->closed = true;
+        uni_atls_stop_listening(s);
+        if (s->io_net) dispatch_io_close(s->io_net, DISPATCH_IO_STOP);
+        else if (s->net >= 0) close(s->net);
+        if (s->io_relay) dispatch_io_close(s->io_relay, DISPATCH_IO_STOP);
+        if (s->io_raw) dispatch_io_close(s->io_raw, DISPATCH_IO_STOP);
+        else if (s->raw >= 0) close(s->raw);
+        if (s->io_net) dispatch_release(s->io_net);
+        if (s->io_relay) dispatch_release(s->io_relay);
+        if (s->io_raw) dispatch_release(s->io_raw);
+        s->io_net = s->io_relay = s->io_raw = NULL;
+        if (s->conn) uni_nw.nw_connection_cancel(s->conn);
+        uni_atls_unref(s);
+    });
+}
+#endif
+
 /* ---------- operations on sockets ---------- */
 
 /* `write` to a pipe whose reader may have gone: an error instead of `SIGPIPE`. macOS marks the
@@ -912,6 +1597,13 @@ static ssize_t uni_pipe_write(int fd, const void *p, size_t n) {
 }
 
 enum { UNI_OP_READ, UNI_OP_WRITE, UNI_OP_ACCEPT, UNI_OP_TLS_CONNECT, UNI_OP_TLS_ACCEPT, UNI_OP_CONNECT };
+
+/* A TLS session whose handshake did not finish. */
+#ifdef UNI_APPLE_TLS
+#define uni_tls_pending_free(op) ((op)->kind == UNI_OP_TLS_CONNECT ? uni_atls_release((uni_atls *)(op)->ssl) : uni_ssl.SSL_free((op)->ssl))
+#else
+#define uni_tls_pending_free(op) uni_ssl.SSL_free((op)->ssl)
+#endif
 
 typedef struct uni_netop uni_netop;
 struct uni_netop {
@@ -1069,6 +1761,29 @@ static int uni_netop_attempt(uni_io *io) {
     }
     case UNI_OP_TLS_CONNECT:
     case UNI_OP_TLS_ACCEPT: {
+#ifdef UNI_APPLE_TLS
+        if (op->kind == UNI_OP_TLS_CONNECT) {
+        /* Network.framework shakes hands on its own queue, and writes to `notify` when done. */
+        uni_atls *s = (uni_atls *)op->ssl;
+        int state = atomic_load(&s->state);
+        if (state == 0) {
+            op->io.events = POLLIN;
+            return 0;
+        }
+        if (state == 1) {
+            op->ival = UNI_ATLS_HANDLE(s);
+            op->ssl = NULL;
+            return uni_netop_done(op, true);
+        }
+        uni_String host = {0};
+        if (op->host) uni_string_push(&host, (uni_str){(const uint8_t *)op->host, (int64_t)strlen(op->host)});
+        op->err = uni_net_error("start TLS with", op->host ? uni_as_str(host) : (uni_str){0}, -1, s->reason);
+        uni_string_drop(&host);
+        uni_atls_release(s);
+        op->ssl = NULL;
+        return uni_netop_done(op, false);
+        }
+#endif
         uni_ssl.ERR_clear_error();
         int r = UNI_SSL_GUARDED(op->kind == UNI_OP_TLS_CONNECT ? uni_ssl.SSL_connect(op->ssl) : uni_ssl.SSL_accept(op->ssl));
         if (r == 1) {
@@ -1098,7 +1813,7 @@ static void uni_netop_cleanup(uni_io *io) {
     free(op->host);
     op->data = op->val = (uni_String){0};
     op->host = NULL;
-    if (op->ssl && (op->kind == UNI_OP_TLS_CONNECT || op->kind == UNI_OP_TLS_ACCEPT)) uni_ssl.SSL_free(op->ssl);
+    if (op->ssl && (op->kind == UNI_OP_TLS_CONNECT || op->kind == UNI_OP_TLS_ACCEPT)) uni_tls_pending_free(op);
     op->ssl = NULL;
 }
 
@@ -1115,7 +1830,7 @@ static const char *uni_netop_what(int kind) {
 static void uni_netop_expire(uni_io *io) {
     uni_netop *op = (uni_netop *)io;
     if (op->ssl && (op->kind == UNI_OP_TLS_CONNECT || op->kind == UNI_OP_TLS_ACCEPT)) {
-        uni_ssl.SSL_free(op->ssl);
+        uni_tls_pending_free(op);
         op->ssl = NULL;
     }
     uni_netop_fail(op, op->pipe ? (op->kind == UNI_OP_READ ? "read from the process" : "write to the process") : uni_netop_what(op->kind), "timed out");
@@ -1125,7 +1840,7 @@ static void uni_netop_expire(uni_io *io) {
 static void uni_netop_closed(uni_io *io, const char *why) {
     uni_netop *op = (uni_netop *)io;
     if (op->ssl && (op->kind == UNI_OP_TLS_CONNECT || op->kind == UNI_OP_TLS_ACCEPT)) {
-        uni_ssl.SSL_free(op->ssl);
+        uni_tls_pending_free(op);
         op->ssl = NULL;
     }
     uni_netop_fail(op, op->pipe ? (op->kind == UNI_OP_READ ? "read from the process" : "write to the process") : uni_netop_what(op->kind), why);
@@ -1140,6 +1855,11 @@ static void uni_netop_init(uni_netop *op, int kind, int64_t fd, int64_t tls, int
     op->io.expire = uni_netop_expire;
     op->io.fail = uni_netop_closed;
     op->io.deadline = timeout_ms > 0 ? uni_deadline_after(uni_now_ms(), timeout_ms) : 0;
+#ifdef UNI_APPLE_TLS
+    /* A Network.framework session's plain text is a socket of its own, which `fd` already is
+     * (`uni_sys_tls_fd`). */
+    if (UNI_ATLS_OF(tls)) tls = 0;
+#endif
     op->ssl = (void *)(intptr_t)tls;
 }
 
@@ -1162,6 +1882,32 @@ static void uni_netop_accept(uni_netop *op, int64_t fd, int64_t timeout_ms) {
     uni_netop_init(op, UNI_OP_ACCEPT, fd, 0, timeout_ms);
 }
 
+#ifdef UNI_APPLE_TLS
+/* A handshake through Network.framework (`uni_atls_start`), waited for on its `notify` pipe. */
+static bool uni_netop_tls_start(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca) {
+    uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0, timeout_ms);
+    op->host = uni_cpath(host);
+    uni_atls *s = uni_atls_start(fd, host, check, ca, &op->err);
+    if (!s) return false;
+    op->ssl = s;
+    op->io.fd = s->notify[0];
+    op->io.events = POLLIN;
+    op->unchecked = check == 0;
+    return true;
+}
+
+static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms) {
+    return uni_netop_tls_start(op, fd, host, timeout_ms, 2, (uni_str){0});
+}
+
+static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca) {
+    return uni_netop_tls_start(op, fd, host, timeout_ms, check, ca);
+}
+
+static bool uni_netop_tls_connect_unverified(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms) {
+    return uni_netop_tls_start(op, fd, host, timeout_ms, 0, (uni_str){0});
+}
+#else
 /* The TLS client side of a connection, checking the certificate is for `host`. */
 static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms) {
     uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0, timeout_ms);
@@ -1234,6 +1980,8 @@ static bool uni_netop_tls_connect_unverified(uni_netop *op, int64_t fd, uni_str 
     uni_ssl.SSL_set_verify(op->ssl, 0 /* SSL_VERIFY_NONE */, NULL);
     return true;
 }
+
+#endif
 
 static bool uni_netop_tls_accept(uni_netop *op, int64_t ctx, int64_t fd, int64_t timeout_ms) {
     uni_netop_init(op, UNI_OP_TLS_ACCEPT, fd, 0, timeout_ms);
@@ -1680,6 +2428,15 @@ static int64_t uni_sys_local_port(int64_t fd) {
  * dropped finishes with an error instead of waiting for ever, or on another socket given the
  * same number. */
 static void uni_sys_close(int64_t fd, int64_t tls) {
+#ifdef UNI_APPLE_TLS
+    if (UNI_ATLS_OF(tls)) {
+        uni_atls *s = UNI_ATLS_OF(tls);
+        uni_io_fail_fd(fd >= 0 ? (int)fd : s->app, "the connection was closed");
+        uni_atls_release(s);
+        if (fd >= 0) uni_close((int)fd);
+        return;
+    }
+#endif
     int on = fd >= 0 ? (int)fd : tls && uni_ssl.SSL_get_fd ? uni_ssl.SSL_get_fd((void *)(intptr_t)tls) : -1;
     uni_io_fail_fd(on, "the connection was closed");
     if (tls) {
@@ -1693,6 +2450,10 @@ static void uni_sys_close(int64_t fd, int64_t tls) {
  * the end. The descriptor stays open, so it cannot be reused while something still holds it;
  * `uni_sys_close` frees it. */
 static void uni_sys_shutdown(int64_t fd, int64_t tls) {
+#ifdef UNI_APPLE_TLS
+    /* The end of the session's own socket ends the connection too (`uni_atls_relay_plain`). */
+    if (UNI_ATLS_OF(tls)) tls = 0;
+#endif
     if (tls) UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
     if (fd >= 0) shutdown((int)fd, SHUT_RDWR);
 }
@@ -1721,8 +2482,21 @@ static void uni_sys_stop_listening(int64_t fd) {
 }
 
 static void uni_sys_shutdown_write(int64_t fd, int64_t tls) {
+#ifdef UNI_APPLE_TLS
+    if (UNI_ATLS_OF(tls)) tls = 0;
+#endif
     if (tls) UNI_SSL_GUARDED(uni_ssl.SSL_shutdown((void *)(intptr_t)tls));
     else shutdown((int)fd, SHUT_WR);
+}
+
+/* The descriptor a TLS connection is read and written through: the socket itself, or with
+ * Network.framework the session's own (`uni_atls`). */
+static int64_t uni_sys_tls_fd(int64_t fd, int64_t tls) {
+#ifdef UNI_APPLE_TLS
+    if (UNI_ATLS_OF(tls)) return UNI_ATLS_OF(tls)->app;
+#endif
+    (void)tls;
+    return fd;
 }
 
 /* Whether a socket is open with nothing come in that has not been read, found without
@@ -1970,6 +2744,21 @@ static char *uni_proc_find(const char *program, const char *path, int *code) {
  * the child. `group` is 0 to stay in our process group, 1 for a new process group led by the
  * child (setpgid), 2 for a new session (setsid), which also leaves our controlling terminal.
  * Gives the child's number and our ends of its pipes, -1 where there is none. */
+#ifdef UNI_IOS
+/* iOS lets an app start no other process: every child is an error, and a descriptor given for
+ * one is closed, as it would have moved to the child. */
+static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
+                               int64_t err_mode, int64_t group, uni_I64s *out, uni_String *err) {
+    (void)args, (void)dir, (void)env, (void)clear_env, (void)group, (void)out;
+    int64_t given[3] = {in_mode, out_mode, err_mode};
+    for (int i = 0; i < 3; i++)
+        if (given[i] >= 0) uni_close((int)given[i]);
+    *err = uni_io_error("run", program, 0);
+    const char *why = ": iOS does not let programs start processes";
+    uni_string_push(err, (uni_str){(const uint8_t *)why, (int64_t)strlen(why)});
+    return false;
+}
+#else
 static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
                                int64_t err_mode, int64_t group, uni_I64s *out, uni_String *err) {
     /* A zero byte would cut a name, an argument or a variable short. */
@@ -2092,12 +2881,19 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
             sigprocmask(SIG_SETMASK, &none, NULL);
             int failed[2] = {0, 0};
             /* Both are async-signal-safe. The parent sets the group too, so that it is in place
-             * whichever of the two runs first. When the parent's call is under way, macOS can
-             * refuse the child's with EPERM though the group is in place: only a group the
-             * child does not lead is a failure. */
-            if (group == 1 && setpgid(0, 0) != 0 && getpgrp() != getpid()) {
-                failed[0] = 4;
-                failed[1] = errno;
+             * whichever of the two runs first. While the parent's call is under way, macOS can
+             * refuse the child's with EPERM, before the group is in place as well as after:
+             * the child tries again until it leads its group, and only another error, or a
+             * group it still does not lead after many tries, is a failure. */
+            if (group == 1) {
+                int tries = 0;
+                while (setpgid(0, 0) != 0 && getpgrp() != getpid()) {
+                    if (errno != EPERM || ++tries >= 100000) {
+                        failed[0] = 4;
+                        failed[1] = errno;
+                        break;
+                    }
+                }
             } else if (group == 2 && setsid() < 0) {
                 failed[0] = 4;
                 failed[1] = errno;
@@ -2190,6 +2986,7 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
     free(cdir);
     return ok;
 }
+#endif
 
 static bool uni_sys_proc_wait(int64_t pid, int64_t *out, uni_String *err) {
     int code = 0;
@@ -3510,7 +4307,11 @@ static void uni_fse_load_once(void) {
     void *cs = dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW | RTLD_LOCAL);
     void *cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW | RTLD_LOCAL);
     if (!cs || !cf) {
+#ifdef UNI_IOS
+        uni_fse.problem = "watching files is not available on an iOS device yet: it has no FSEvents";
+#else
         uni_fse.problem = "the CoreServices framework could not be loaded";
+#endif
         return;
     }
     bool ok = true;
@@ -3532,7 +4333,11 @@ static void uni_fse_load_once(void) {
 #undef UNI_FSE_SYM
     uni_fse.kCFTypeArrayCallBacks = dlsym(cf, "kCFTypeArrayCallBacks");
     if (!ok || !uni_fse.kCFTypeArrayCallBacks) {
+#ifdef UNI_IOS
+        uni_fse.problem = "watching files is not available on an iOS device yet: it has no FSEvents";
+#else
         uni_fse.problem = "the CoreServices framework has no FSEvents";
+#endif
         return;
     }
     /* kFSEventStreamEventExtendedDataPathKey and kFSEventStreamEventExtendedFileIDKey, which
@@ -4268,6 +5073,11 @@ static void uni_z_load_once(void) {
     uni_z.problem = "compression needs zlib, which a static executable cannot load; build the program without --static to use it";
     return;
 #endif
+#ifdef UNI_IOS
+    /* iOS loads no library by name: the SDK's zlib is linked into every program built for it
+     * (`-lz`, toolchain.rs), and its functions are found among the program's own. */
+    void *h = RTLD_DEFAULT;
+#else
     /* Linux, then macOS, whose own zlib may be loaded. */
     const char *names[] = {uni_lib_env("UNI_LIBZ"), "libz.so.1", "libz.so", "/usr/lib/libz.1.dylib", "libz.1.dylib"};
     void *h = NULL;
@@ -4277,6 +5087,7 @@ static void uni_z_load_once(void) {
         uni_z.problem = "compression needs zlib (libz.so.1), which was not found; set UNI_LIBZ to its file";
         return;
     }
+#endif
     bool ok = true;
 #define UNI_Z_SYM(name) ok = ((*(void **)&uni_z.name = dlsym(h, #name)) != NULL) && ok
     UNI_Z_SYM(zlibVersion);
@@ -4500,6 +5311,11 @@ static void uni_sqlite_load_once(void) {
     uni_sqlite.problem = "SQLite needs libsqlite3, which a static executable cannot load; build the program without --static to use it";
     return;
 #endif
+#ifdef UNI_IOS
+    /* iOS loads no library by name: the SDK's SQLite is linked into every program built for it
+     * (`-lsqlite3`, toolchain.rs), and its functions are found among the program's own. */
+    void *h = RTLD_DEFAULT;
+#else
     /* Linux sonames, then macOS: the system's own library, Homebrew (Apple silicon and Intel)
      * and MacPorts. */
     const char *names[] = {uni_lib_env("UNI_LIBSQLITE3"), "libsqlite3.so.0", "libsqlite3.so", "/usr/lib/libsqlite3.dylib",
@@ -4512,6 +5328,7 @@ static void uni_sqlite_load_once(void) {
         uni_sqlite.problem = "SQLite needs libsqlite3, which was not found; install it (the libsqlite3-0 package on Debian and Ubuntu) or set UNI_LIBSQLITE3 to its file";
         return;
     }
+#endif
     bool ok = true;
 #define UNI_SQLITE_SYM(name) ok = ((*(void **)&uni_sqlite.name = dlsym(h, "sqlite3_" #name)) != NULL) && ok
     UNI_SQLITE_SYM(open_v2);

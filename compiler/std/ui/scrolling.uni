@@ -44,6 +44,10 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
         viewport = h
     } else if n.style.grow > 0 && ls.viewport > 0 {
         viewport = ls.viewport
+    } else if n.style.grow > 0 {
+        // Before its first layout a list that grows is no taller than the window: it builds
+        // the rows that could show, not all of them, and is built again once it is measured.
+        viewport = math.min(total, rt.height)
     }
     if const m = n.style.max_height {
         viewport = math.min(viewport, m)

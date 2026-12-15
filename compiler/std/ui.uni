@@ -477,6 +477,14 @@ struct Style {
     grayscale: bool = false
     /// A popover's: the key of the element it is placed by, in place of the one it is in.
     anchored_to: i64? = None
+    /// Whether its text can be selected and copied.
+    selectable: bool = false
+    /// A gradient that fills it in place of its background, and its shadows.
+    gradient: Gradient? = None
+    shadows: List<BoxShadow> = []
+    /// Whether it is padded by the window's safe area: a window's content, unless it says not,
+    /// and a view with `.safe_area_padding()`.
+    safe_area: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -550,6 +558,52 @@ fn dialog_slot<S>(own d: FileDialog, own then: fn(mut S, own List<String>)): Eff
     }
 }
 
+/// The effect of a `CopyToClipboard`: the window writes its content as it appears, and
+/// there is no result to give.
+fn copy_slot<S>(own content: ClipContent): EffectSlot<S> {
+    const shown = shared content
+    return EffectSlot<S> {
+        accept: (p) => {
+            _ = p
+        },
+        apply: (mut s) => {
+            _ = s
+        },
+        deliver: (mut s, p) => {
+            _ = s
+            _ = p
+        },
+        start: () => ask_copy(shown),
+        size: 0,
+    }
+}
+
+/// The effect of a `PasteFromClipboard`: its result, what the clipboard holds, comes from the
+/// window as it appears.
+fn paste_slot<S>(own then: fn(mut S, own ClipContent)): EffectSlot<S> {
+    const cell = shared mut Pending<ClipContent> {}
+    const into = cell
+    const t = shared then
+    return EffectSlot<S> {
+        accept: (p) => {
+            unsafe {
+                into.value = take(mut (p as *Maybe<ClipContent>).*)
+            }
+        },
+        apply: (mut s) => {
+            if cell.value != None {
+                t(mut s, take(mut cell.value)!)
+            }
+        },
+        deliver: (mut s, p) => {
+            _ = s
+            _ = p
+        },
+        start: () => ask_paste(),
+        size: size_of<ClipContent>(),
+    }
+}
+
 /// What gives a list's row its identity, from the component and the row's index.
 type RowKey<S> = fn(S, i64): i64
 
@@ -615,6 +669,45 @@ pub struct Dropped {
     pub text: String = ""
 }
 
+/// A fill that changes colour across a box (`.gradient`), made by `linear_gradient` and
+/// `radial_gradient`.
+pub struct Gradient {
+    /// The colours, at most eight, from the start to the end.
+    pub colors: List<Color> = []
+    /// Where each colour is, from 0 to 1; spread evenly when empty.
+    pub stops: List<f64> = []
+    /// Radial: from a centre out. Linear: across the box.
+    pub radial: bool = false
+    /// A linear gradient's direction, in degrees clockwise from upwards, as CSS's: 180 runs
+    /// top to bottom, 90 left to right.
+    pub angle: f64 = 180
+    /// A radial gradient's centre, in fractions of the box: 0.5 and 0.5 is its middle.
+    pub x: f64 = 0.5
+    pub y: f64 = 0.5
+}
+
+/// A gradient across a box at `angle` degrees (180, top to bottom, unless given; 90, left to
+/// right), its `colors` at `stops` (from 0 to 1, evenly spread unless given).
+pub fn linear_gradient(own colors: List<Color>, angle: f64 = 180, own stops: List<f64> = []): Gradient {
+    return Gradient { colors: colors, stops: stops, angle: angle }
+}
+
+/// A gradient out from a point of a box (its middle unless given, in fractions of the box), in
+/// an ellipse of the box's shape that reaches its farthest corner, as CSS's `radial-gradient`.
+pub fn radial_gradient(own colors: List<Color>, x: f64 = 0.5, y: f64 = 0.5, own stops: List<f64> = []): Gradient {
+    return Gradient { colors: colors, stops: stops, radial: true, x: x, y: y }
+}
+
+/// A shadow of a box (`.shadow`): under it, or inside it when `inset`.
+struct BoxShadow {
+    blur: f64
+    x: f64
+    y: f64
+    spread: f64
+    color: Color?
+    inset: bool
+}
+
 /// What a component shows: a tree of elements whose handlers change an `S`. Made by the
 /// element constructors below, which a view names without `ui.` (`Text("Hi")`), and by
 /// component calls.
@@ -666,6 +759,10 @@ pub struct View<S> {
     canvas: fn(mut Painter)? = None
     /// The handler of `.on_drop`.
     drop: fn(mut S, own Dropped)? = None
+    /// The handlers of `.on_pan`, `.on_pinch` and `.on_long_press`.
+    pan: fn(mut S, own Pan)? = None
+    pinch: fn(mut S, own Pinch)? = None
+    long_press: fn(mut S)? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
@@ -682,9 +779,11 @@ pub struct View<S> {
     /// whose shortcuts run them wherever the focus is. `on_active` is given false when the
     /// window stops being the one in front, the one the keys go to, or can no longer be seen,
     /// and true when it is both again: a program stops what moves only for show (a spinner,
-    /// an animated mark) while it is not.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height }
+    /// an animated mark) while it is not. Its children are kept inside its safe area, clear of
+    /// a notch, the home indicator and the on-screen keyboard; with `safe_area: false` they
+    /// reach its edges, and a view inside pads itself with `.safe_area_padding()`.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, safe_area: safe_area }
         if const t = theme {
             style.selected = t.dark
         }
@@ -1194,6 +1293,32 @@ pub struct View<S> {
         }
     }
 
+    // ---- The clipboard, which a program reaches as it reaches a file dialog: through elements
+    // that do their work as they appear.
+
+    /// Puts `content` on the window's clipboard, in all its forms, when it first appears with
+    /// this `key`, as Copy does; another key puts it there again. `ui.ClipContent { text: "..." }`
+    /// copies text; with `html:` as well, rich text.
+    pub fn CopyToClipboard<K: Hash>(key: K, own content: ClipContent): View<S> {
+        return View<S> {
+            kind: Effect,
+            text: "{key}",
+            effect: copy_slot<S>(content),
+        }
+    }
+
+    /// Reads the window's clipboard when it first appears with this `key`, and gives `then` what
+    /// it holds, in all the forms it is in (`is_empty()` when it holds nothing), as an effect
+    /// gives its result. Another key reads it again.
+    pub fn PasteFromClipboard<K: Hash>(key: K, own then: fn(mut S, own ClipContent)): View<S> {
+        const t = shared then
+        return View<S> {
+            kind: Effect,
+            text: "{key}",
+            effect: paste_slot<S>((mut s, c) => t(mut s, c)),
+        }
+    }
+
     // ---- Modifiers: behaviour wrapped around any view, including one a function returned.
 
     /// Runs `handler` when `chord` is pressed while focus is inside this view: `"up"`,
@@ -1217,6 +1342,14 @@ pub struct View<S> {
     pub fn key_context(own self, name: str): View<S> {
         var v = self
         v.context = name.copy()
+        return v
+    }
+
+    /// Lets the text of this view (a `Text` or a `RichText`) be selected with the pointer, as
+    /// a document's is, and copied with the system's Copy.
+    pub fn selectable(own self): View<S> {
+        var v = self
+        v.style.selectable = true
         return v
     }
 
@@ -1252,6 +1385,23 @@ pub struct View<S> {
         return v
     }
 
+    /// Fills this view with a gradient (`linear_gradient`, `radial_gradient`) in place of its
+    /// background, inside its corners.
+    pub fn gradient(own self, own g: Gradient): View<S> {
+        var v = self
+        v.style.gradient = g
+        return v
+    }
+
+    /// Casts a shadow under this view, as CSS's `box-shadow` does: `blur` wide, moved by `x`
+    /// and `y`, grown by `spread`, in `color` (the theme's shadow unless given); or, `inset`,
+    /// inside it, over its background. A view takes several, drawn in the order given.
+    pub fn shadow(own self, blur: f64 = 12, x: f64 = 0, y: f64 = 4, spread: f64 = 0, color: Color? = None, inset: bool = false): View<S> {
+        var v = self
+        v.style.shadows.push(BoxShadow { blur: blur, x: x, y: y, spread: spread, color: color, inset: inset })
+        return v
+    }
+
     /// Makes changes to this view's position, size, opacity and background move on `curve`
     /// instead of jumping, from what they were to what the new view says. Under Reduce Motion
     /// they arrive at once.
@@ -1278,6 +1428,40 @@ pub struct View<S> {
         return v
     }
 
+    /// Runs `handler` as a finger, or the pointer pressed, moves over this view: `Began` once
+    /// it has moved a little (and no longer taps or clicks), `Changed` as it moves, then `Ended`,
+    /// or `Cancelled` if the system took the touch away. The innermost view with `.on_pan`, or
+    /// scroll view, under where it was pressed takes it.
+    pub fn on_pan(own self, own handler: fn(mut S, own Pan)): View<S> {
+        var v = self
+        v.pan = handler
+        return v
+    }
+
+    /// Runs `handler` as two fingers pinch or turn over this view, or as a trackpad does.
+    pub fn on_pinch(own self, own handler: fn(mut S, own Pinch)): View<S> {
+        var v = self
+        v.pinch = handler
+        return v
+    }
+
+    /// Runs `handler` when a finger is held still on this view for half a second. The finger
+    /// then taps nothing when it is lifted.
+    pub fn on_long_press(own self, own handler: fn(mut S)): View<S> {
+        var v = self
+        v.long_press = handler
+        return v
+    }
+
+    /// Pads this view by the window's safe area (`Insets`): how far the system covers each of
+    /// the window's edges, with a notch, the home indicator or the on-screen keyboard. For the
+    /// content of a `Window(safe_area: false)`, whose background reaches the edges.
+    pub fn safe_area_padding(own self): View<S> {
+        var v = self
+        v.style.safe_area = true
+        return v
+    }
+
     // ---- Used by component calls (F5): `SearchBox(...)` where a `View<S>` is expected.
 
     /// The node of a component, made by the compiler from a component call.
@@ -1288,7 +1472,7 @@ pub struct View<S> {
 
 // ---- Components (section 2.4). The compiler knows this interface, as it knows `Display`: a
 // type that implements it must have `fn view(self): View<C>` with `C` itself, may be called
-// like an element where a `View<P>` is expected, and has its three `ui_` methods written for
+// like an element where a `View<P>` is expected, and has its four `ui_` methods written for
 // it (F5).
 
 pub interface Component {
@@ -1388,7 +1572,7 @@ pub fn ui_log_void(log: shared mut EventLog, name: str): fn() {
 }
 
 /// Hands a component to the framework (`ui_instance`, written by the compiler).
-pub fn ui_mount<C>(own value: C, kind: str, own build: fn(C): View<C>, own props: fn(mut C, own C), own listen: fn(mut C, shared mut EventLog)): Mounted {
+pub fn ui_mount<C>(own value: C, kind: str, own build: fn(C): View<C>, own props: fn(mut C, own C), own listen: fn(mut C, shared mut EventLog), own same: fn(C, C): bool): Mounted {
     var b = Box.new(value)
     var at: *C = null
     unsafe {
@@ -1401,6 +1585,7 @@ pub fn ui_mount<C>(own value: C, kind: str, own build: fn(C): View<C>, own props
         build: shared build,
         props: shared props,
         listen_fn: shared listen,
+        same_fn: shared same,
         table: shared mut Table<C> {},
     }
     return Mounted { inst: Box.new(inst) }
@@ -1412,11 +1597,14 @@ interface Instance {
     fn kind_name(self): String
     fn target(self): *void
     fn give_props(self, into: Box<any Instance>)
+    fn same_props(self, kept: Box<any Instance>): bool
     fn release(self): *void
     fn render(self, mut rt: Runtime, path: str): Node
     fn act(self, slot: i64)
     fn edit(self, slot: i64, own text: String)
     fn drop_in(self, slot: i64, own d: Dropped)
+    fn pan_in(self, slot: i64, own p: Pan)
+    fn pinch_in(self, slot: i64, own p: Pinch)
     fn drain(self): bool
     fn listen(self, log: shared mut EventLog)
     fn effect_size(self, slot: i64): i64
@@ -1438,6 +1626,8 @@ struct Table<C> {
     effects: List<EffectSlot<C>> = []
     values: List<fn(mut C, own f64)> = []
     drops: List<fn(mut C, own Dropped)> = []
+    pans: List<fn(mut C, own Pan)> = []
+    pinches: List<fn(mut C, own Pinch)> = []
 }
 
 /// The type-hidden handle of a component: `at` is where the component is, in the box the
@@ -1449,6 +1639,7 @@ struct Inst<C> implements Instance {
     build: shared fn(C): View<C>
     props: shared fn(mut C, own C)
     listen_fn: shared fn(mut C, shared mut EventLog)
+    same_fn: shared fn(C, C): bool
     table: shared mut Table<C>
 
     fn same_kind(self, other: Box<any Instance>): bool {
@@ -1467,6 +1658,15 @@ struct Inst<C> implements Instance {
 
     /// Moves this new value's props into `into`, a kept component of the same type, whose
     /// `@state` stays.
+    /// Whether the new value this holds has the props of the component kept in `kept`.
+    fn same_props(self, kept: Box<any Instance>): bool {
+        const fresh = self.holder.boxed ?? return false
+        unsafe {
+            const to = kept.target() as *C
+            return (self.same_fn)(to.*, fresh.*)
+        }
+    }
+
     fn give_props(self, into: Box<any Instance>) {
         unsafe {
             const to = into.target() as *C
@@ -1489,6 +1689,9 @@ struct Inst<C> implements Instance {
         self.table.links.clear()
         self.table.effects.clear()
         self.table.values.clear()
+        self.table.drops.clear()
+        self.table.pans.clear()
+        self.table.pinches.clear()
         var inner = Node {}
         unsafe {
             const view = (self.build)(self.at.*)
@@ -1516,6 +1719,18 @@ struct Inst<C> implements Instance {
     fn drop_in(self, slot: i64, own d: Dropped) {
         unsafe {
             self.table.drops[slot](mut self.at.*, d)
+        }
+    }
+
+    fn pan_in(self, slot: i64, own p: Pan) {
+        unsafe {
+            self.table.pans[slot](mut self.at.*, p)
+        }
+    }
+
+    fn pinch_in(self, slot: i64, own p: Pinch) {
+        unsafe {
+            self.table.pinches[slot](mut self.at.*, p)
         }
     }
 
@@ -1669,6 +1884,10 @@ struct Node {
     paint: shared fn(mut Painter)? = None
     /// Its `.on_drop` handler.
     drop: i64 = -1
+    /// Its `.on_pan`, `.on_pinch` and `.on_long_press` handlers.
+    pan: i64 = -1
+    pinch: i64 = -1
+    long_press: i64 = -1
 }
 
 /// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
@@ -1743,6 +1962,18 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     if v.drop != None {
         cx.table.drops.push(take(mut v.drop)!)
         n.drop = cx.table.drops.len - 1
+    }
+    if v.pan != None {
+        cx.table.pans.push(take(mut v.pan)!)
+        n.pan = cx.table.pans.len - 1
+    }
+    if v.pinch != None {
+        cx.table.pinches.push(take(mut v.pinch)!)
+        n.pinch = cx.table.pinches.len - 1
+    }
+    if v.long_press != None {
+        cx.table.actions.push(take(mut v.long_press)!)
+        n.long_press = cx.table.actions.len - 1
     }
     lower_keys(v.keys, cx, mut n)
     match n.kind {
@@ -2242,6 +2473,8 @@ struct Boxes {
     ids: Map<String, i64> = Map<String, i64> {}
     /// The elements laid out by the frame in progress.
     live: Set<String> = Set<String> {}
+    /// The window's safe area, which pads the elements that keep inside it.
+    insets: Insets = Insets {}
 
     fn id(mut self, path: str): i64 {
         if const id = self.ids.get(path) {
@@ -2257,7 +2490,13 @@ struct Boxes {
     fn sync(mut self, n: Node, stack: Align?, mut layers: List<String>, mut texts: TextSystem): i64 {
         const id = self.id(n.path)
         self.live.insert(n.path.copy())
-        self.tree.set_style(id, box_style(n, stack))
+        var bs = box_style(n, stack)
+        if n.style.safe_area {
+            const s = n.style
+            const e = self.insets
+            bs.padding = layout.Edges { left: Points(s.padding_left + e.left), top: Points(s.padding_top + e.top), right: Points(s.padding_right + e.right), bottom: Points(s.padding_bottom + e.bottom) }
+        }
+        self.tree.set_style(id, bs)
         if n.kind == Text || n.kind == RichText {
             // A measured leaf, laid out again when what it shows changes.
             const spec = text_spec(n, texts.scale)
@@ -2381,6 +2620,12 @@ pub enum Command {
     Quad(rect: Rect, fill: Rgba?, border: Rgba?, border_width: f64, radius: f64)
     /// A blurred shadow under a rectangle.
     Shadow(rect: Rect, radius: f64, blur: f64, color: Rgba)
+    /// A shadow inside a rectangle, of a hole of its shape moved by `dx` and `dy` and shrunk by
+    /// `spread`.
+    InsetShadow(rect: Rect, radius: f64, blur: f64, dx: f64, dy: f64, spread: f64, color: Rgba)
+    /// A rectangle filled with a gradient: its colours at their stops, from `x0`, `y0` to `x1`,
+    /// `y1` (linear), or around `x0`, `y0` reaching `x1` across and `y1` down (radial).
+    Gradient(rect: Rect, radius: f64, colors: List<Rgba>, stops: List<f64>, radial: bool, x0: f64, y0: f64, x1: f64, y1: f64)
     /// Blurs what is drawn behind a rectangle.
     Backdrop(rect: Rect, radius: f64, blur: f64)
     /// Glyphs of one line of text in one colour: `rect` is the part of the line box they
@@ -2464,6 +2709,16 @@ pub fn dump(scene: Scene, glyphs: bool = false): String {
             }
             Shadow(r, radius, blur, color) => out.push("shadow {rect_text(r)} radius={px(radius)} blur={px(blur)} color={hex_color(color)}")
             Backdrop(r, radius, blur) => out.push("backdrop {rect_text(r)} radius={px(radius)} blur={px(blur)}")
+            InsetShadow(r, radius, blur, dx, dy, spread, color) => out.push("inset-shadow {rect_text(r)} radius={px(radius)} blur={px(blur)} offset={px(dx)},{px(dy)} spread={px(spread)} color={hex_color(color)}")
+            Gradient(r, radius, colors, stops, radial, x0, y0, x1, y1) => {
+                out.push("{if radial { "radial" } else { "linear" }} {rect_text(r)} {px(x0)},{px(y0)} {px(x1)},{px(y1)}")
+                for i, ink in colors {
+                    out.push(" {hex_color(ink)}@{math.round(stops[i] * 100) / 100}")
+                }
+                if radius > 0 {
+                    out.push(" radius={px(radius)}")
+                }
+            }
             Glyphs(r, baseline, color, size, shown, sprites, clip) => {
                 out.push("text {rect_text(r)} {hex_color(color)} size={px(size)} \"{shown}\"")
                 if const box = clip {
@@ -2546,6 +2801,20 @@ pub fn draw(scene: Scene, mut frame: gpu.Frame, scale: f64 = 1) {
             }
             Shadow(r, radius, blur, color) => frame.shadow(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale, gpu_color(color))
             Backdrop(r, radius, blur) => frame.backdrop(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale)
+            InsetShadow(r, radius, blur, dx, dy, spread, color) => frame.inset_shadow(gpu_rect(r, scale), gpu.Corners.all(radius * scale), blur * scale, gpu_color(color), dx: dx * scale, dy: dy * scale, spread: spread * scale)
+            Gradient(r, radius, colors, stops, radial, x0, y0, x1, y1) => {
+                var cs: List<gpu.Color> = []
+                for ink in colors {
+                    cs.push(gpu_color(ink))
+                }
+                const box = gpu_rect(r, scale)
+                const corners = gpu.Corners.all(radius * scale)
+                if radial {
+                    frame.gradient(box, cs, stops: stops, radial: true, from_x: x0 * scale, from_y: y0 * scale, radius_x: x1 * scale, radius_y: y1 * scale, radii: corners)
+                } else {
+                    frame.gradient(box, cs, stops: stops, from_x: x0 * scale, from_y: y0 * scale, to_x: x1 * scale, to_y: y1 * scale, radii: corners)
+                }
+            }
             Glyphs(_, _, color, _, _, sprites, clip) => {
                 if const box = clip {
                     frame.push_layer(clip: gpu_rect(box, scale))
@@ -2633,6 +2902,10 @@ struct Runtime {
     scroll: Map<String, f64> = Map<String, f64> {}
     /// The effects in the view, and those whose results were given: (path, key).
     effects_seen: List<EffectRef> = []
+    /// The effects of the last build, for the views of components kept as they were, and the
+    /// components being built because they changed.
+    effects_before: List<EffectRef> = []
+    building: List<String> = []
     finished: List<(String, String)> = []
     /// The tasks the effects and streams in the view started, and the file dialogs waiting for
     /// an answer.
@@ -2714,6 +2987,14 @@ struct Runtime {
     thumb: ThumbDrag = ThumbDrag {}
     /// The scroll view whose bar the pointer is over.
     bar_hover: String = ""
+    /// What is selected in a selectable text.
+    text_selection: TextSelection = TextSelection {}
+    /// The fingers on the screen and the gestures in progress.
+    touch: TouchState = TouchState {}
+    /// How far the system covers each edge of the window (a notch, the home indicator), and
+    /// how tall the on-screen keyboard over its bottom is.
+    safe_area: Insets = Insets {}
+    keyboard: f64 = 0
     /// Animations by element, views leaving under a transition, and last frame's elements that
     /// have one.
     anims: Map<String, Anim> = Map<String, Anim>.new()
@@ -2733,7 +3014,16 @@ struct Runtime {
         if self.instances.contains(path) {
             const old = self.instances[path].copy()
             if old.same_kind(inst) {
+                // Props as they were, and nothing inside changed: its view is kept as it was
+                // built, its events taken from the new value.
+                const same = !self.building.iter().any((d) => under(d, path)) && inst.same_props(old)
                 inst.give_props(old)
+                if same {
+                    if const kept = find(self.tree, path) {
+                        self.keep_under(path)
+                        return kept
+                    }
+                }
                 inst = old
             }
         }
@@ -2741,6 +3031,21 @@ struct Runtime {
         self.seen.insert(path.copy())
         self.builds[path.copy()] = (self.builds.get(path) ?? 0) + 1
         return inst.render(mut self, path)
+    }
+
+    /// The components and effects under `path`, whose view is kept from the last build, as
+    /// placed again.
+    fn keep_under(mut self, path: str) {
+        for p in self.instances.keys() {
+            if under(p, path) {
+                self.seen.insert(p.copy())
+            }
+        }
+        for e in self.effects_before {
+            if under(e.path, path) {
+                self.effects_seen.push(e.copy())
+            }
+        }
     }
 
     /// Builds what changed: every view from the root's, or only the views of the components
@@ -2754,6 +3059,7 @@ struct Runtime {
         while true {
             self.build_dirty()
             self.dirty.clear()
+            self.building.clear()
             self.forget_effects()
             self.start_effects()
             self.autofocus()
@@ -2767,6 +3073,7 @@ struct Runtime {
     }
 
     fn build_dirty(mut self) {
+        self.building = self.dirty.copy()
         if !self.built || self.dirty.contains("root") {
             self.full_build()
             return
@@ -2809,7 +3116,7 @@ struct Runtime {
 
     fn full_build(mut self) {
         self.seen.clear()
-        self.effects_seen.clear()
+        self.effects_before = swap_out(mut self.effects_seen, [])
         const root = self.instances["root"].copy()
         self.seen.insert("root")
         self.builds["root"] = (self.builds.get("root") ?? 0) + 1
@@ -2821,6 +3128,7 @@ struct Runtime {
 
     fn build_at(mut self, path: str) {
         self.seen.clear()
+        self.effects_before = self.effects_seen.copy()
         self.effects_seen.retain((e) => !under(e.path, path))
         const inst = self.instances[path].copy()
         self.builds[path.copy()] = (self.builds.get(path) ?? 0) + 1
@@ -2884,6 +3192,14 @@ struct Runtime {
             var r = self.instances[e.owner].start_effect(e.slot)
             r.path = e.path.copy()
             r.key = e.key.copy()
+            if const ask = r.clip {
+                if const w = ask.write {
+                    self.clipboard.write(w)
+                }
+                if const f = ask.read {
+                    f(self.clipboard.read())
+                }
+            }
             self.running.push(r)
         }
         self.effects_seen = seen
@@ -3177,6 +3493,9 @@ struct Runtime {
             self.height = w.height ?? self.height
         }
         var layers: List<String> = []
+        // The keyboard covers the bottom of the window, above the home indicator.
+        const safe = self.safe_area
+        self.boxes.insets = Insets { top: safe.top, left: safe.left, right: safe.right, bottom: math.max(safe.bottom, self.keyboard) }
         const root = self.boxes.sync(self.tree, None, mut layers, mut self.texts)
         // A window the platform sized fills it, whatever size its `Window` asked for.
         if self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
@@ -3553,6 +3872,8 @@ struct Runtime {
             bar_drag(mut self, y)
             return
         }
+        select_move(mut self, x, y)
+        pointer_pan_move(mut self, x, y)
         // Dragging in a text field selects; dragging a slider's thumb sets its value.
         if self.dragging.len > 0 {
             if const f = find(self.tree, self.dragging) {
@@ -3609,6 +3930,10 @@ struct Runtime {
             return
         }
         self.pressed = self.hover.copy()
+        // In a selectable text the pointer selects; elsewhere it may begin a pan.
+        if !select_down(mut self, x, y, shift, count) {
+            pointer_pan_down(mut self, x, y)
+        }
         const target = self.hover.copy()
         if target.len == 0 || !in_menus(self, target) {
             self.set_focus(focusable_at(self.tree, target))
@@ -3657,6 +3982,8 @@ struct Runtime {
 
     fn pointer_up(mut self, x: f64, y: f64) {
         self.pointer_move(x, y)
+        select_up(mut self)
+        pointer_pan_up(mut self, x, y)
         self.dragging = ""
         self.sliding = ""
         if self.thumb.path.len > 0 {
@@ -4069,6 +4396,7 @@ struct Runtime {
             tick_scrolls(mut self, dt)
             tick_bars(mut self)
             tick_anims(mut self, dt)
+            tick_touch(mut self)
             tick_tooltip(mut self)
             tick_sequence(mut self)
             self.rebuild()
@@ -4357,7 +4685,8 @@ fn cursor_in(mut texts: TextSystem, n: Node, x: f64, y: f64): Cursor? {
     }
     return match n.kind {
         TextField | TextArea | Editor | Terminal => if n.style.disabled { None } else { IBeam }
-        RichText => if span_click_at(mut texts, n, x, y) >= 0 { PointingHand } else { None }
+        RichText => if span_click_at(mut texts, n, x, y) >= 0 { PointingHand } else if n.style.selectable { IBeam } else { None }
+        Text => if n.style.selectable { IBeam } else { None }
         _ => None
     }
 }
@@ -4703,6 +5032,70 @@ fn paint_button_content(mut rt: Runtime, n: Node, color: Rgba, chevron: bool, mu
     }
 }
 
+/// A view's shadows under it, then its background (its gradient, or its colour), then its
+/// inset shadows. Whether it painted the background: it does when it has a gradient or an
+/// inset shadow, which go over the background and under the rest.
+fn paint_decorations(n: Node, r: Rect, radius: f64, t: Theme, fill: Rgba?, mut scene: Scene): bool {
+    if n.style.shadows.len == 0 && n.style.gradient == None {
+        return false
+    }
+    var inset = false
+    for sh in n.style.shadows {
+        if sh.inset {
+            inset = true
+            continue
+        }
+        const color = if const c = sh.color { resolve(t, c) } else { t.shadow }
+        const s = sh.spread
+        const box = Rect { x: r.x + sh.x - s, y: r.y + sh.y - s, width: math.max(0.0, r.width + 2 * s), height: math.max(0.0, r.height + 2 * s) }
+        scene.commands.push(Shadow(box, math.max(0.0, radius + s), sh.blur, color))
+    }
+    if n.style.gradient == None && !inset {
+        return false
+    }
+    if const g = n.style.gradient {
+        scene.commands.push(gradient_command(g, r, radius, t))
+    } else if fill != None || n.kind == Window {
+        scene.commands.push(Quad(r, fill ?? t.background, None, 0, radius))
+    }
+    for sh in n.style.shadows {
+        if sh.inset {
+            const color = if const c = sh.color { resolve(t, c) } else { t.shadow }
+            scene.commands.push(InsetShadow(r, radius, sh.blur, sh.x, sh.y, sh.spread, color))
+        }
+    }
+    return true
+}
+
+/// A gradient over a box, its colours from the theme and its line or ellipse in the window's
+/// pixels, as CSS places them: a linear one's line runs through the middle at its angle, as long
+/// as the box's corners need; a radial one reaches the farthest corner.
+fn gradient_command(g: Gradient, r: Rect, radius: f64, t: Theme): Command {
+    var colors: List<Rgba> = []
+    for c in g.colors {
+        colors.push(resolve(t, c))
+    }
+    const n = colors.len
+    var stops: List<f64> = []
+    for i in 0..n {
+        stops.push(if g.stops.len == n { g.stops[i] } else if n <= 1 { 0.0 } else { i as f64 / (n - 1) as f64 })
+    }
+    if g.radial {
+        const cx = r.x + r.width * g.x
+        const cy = r.y + r.height * g.y
+        const fx = math.max(cx - r.x, r.x + r.width - cx)
+        const fy = math.max(cy - r.y, r.y + r.height - cy)
+        return Gradient(r, radius, colors, stops, true, cx, cy, fx * math.sqrt(2.0), fy * math.sqrt(2.0))
+    }
+    const a = g.angle * math.PI / 180
+    const dx = math.sin(a)
+    const dy = -math.cos(a)
+    const half = (math.abs(r.width * dx) + math.abs(r.height * dy)) / 2
+    const cx = r.x + r.width / 2
+    const cy = r.y + r.height / 2
+    return Gradient(r, radius, colors, stops, false, cx - dx * half, cy - dy * half, cx + dx * half, cy + dy * half)
+}
+
 /// An element as it is laid out: its own look, then its children; layers are drawn after.
 fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     // An element with an opacity is drawn as one image, laid on what is below.
@@ -4717,12 +5110,17 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     const pressed = rt.pressed == n.path && hovered
     const focused = rt.focus == n.path
     const ring = focused && rt.focus_visible
-    const fill = if const b = n.style.background { Some(resolve(t, b)) } else { None }
     const border = if const b = n.style.border { Some(resolve(t, b)) } else { None }
+    // Its shadows, gradient and inset shadows, which paint its background when it has them.
+    const own_fill = if const b = n.style.background { Some(resolve(t, b)) } else { None }
+    const decorated = paint_decorations(n, r, radius, t, own_fill, mut scene)
+    const fill: Rgba? = if decorated { None } else { own_fill }
     match n.kind {
         Window => {
-            const bg = if const b = n.style.background { resolve(t, b) } else { t.background }
-            scene.commands.push(Quad(r, bg, None, 0, 0))
+            if !decorated {
+                const bg = if const b = n.style.background { resolve(t, b) } else { t.background }
+                scene.commands.push(Quad(r, bg, None, 0, 0))
+            }
         }
         Text | RichText => {
             if fill != None || border != None {
@@ -4747,6 +5145,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                     p.width = inner
                     rt.texts.painted[id] = p
                 }
+                paint_text_selection(mut rt, n, t, mut scene)
                 emit_text(t, n, rt.texts.painted[id], x, y, None, t.foreground, mut scene)
             } else {
                 // A text no longer laid out, as a view leaving under a transition is: set
@@ -5625,7 +6024,22 @@ pub struct Tester<C> {
         self.rt.clipboard.write_text(text)
     }
 
+    /// What is selected in a selectable text (`.selectable()`); empty when nothing is.
+    pub fn selected_text(self): String {
+        return selected_text(self.rt) ?? ""
+    }
+
     /// Gives the window another clipboard, such as one shared with another window.
+    /// Everything on the window's clipboard, in the forms it is in.
+    pub fn clipboard_content(self): ClipContent {
+        return self.rt.clipboard.read()
+    }
+
+    /// Puts `content` on the window's clipboard, as another program's copy would.
+    pub fn set_clipboard_content(mut self, content: ClipContent) {
+        self.rt.clipboard.write(content)
+    }
+
     pub fn use_clipboard(mut self, own clipboard: Box<any Clipboard>) {
         self.rt.clipboard = clipboard
     }
@@ -5693,6 +6107,109 @@ pub struct Tester<C> {
     pub fn fling(mut self, velocity: f64, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
         const f = self.find_one(role, label, text, key, "fling").frame
         fling(mut self.rt, f.x + f.width / 2, f.y + f.height / 2, velocity)
+        self.frame()
+    }
+
+    // ---- Touch.
+
+    /// A finger goes down at a point of the window; `finger` tells several apart.
+    pub fn touch_down(mut self, x: f64, y: f64, finger: i64 = 0) {
+        touch_down(mut self.rt, finger, x, y)
+        self.frame()
+    }
+
+    /// A finger that is down moves to a point.
+    pub fn touch_move(mut self, x: f64, y: f64, finger: i64 = 0) {
+        touch_move(mut self.rt, finger, x, y)
+        self.frame()
+    }
+
+    /// A finger is lifted at a point.
+    pub fn touch_up(mut self, x: f64, y: f64, finger: i64 = 0) {
+        touch_up(mut self.rt, finger, x, y)
+        self.frame()
+    }
+
+    /// The system takes the fingers away, as when a call comes in.
+    pub fn touch_cancel(mut self) {
+        touch_cancel(mut self.rt)
+        self.frame()
+    }
+
+    /// Taps the middle of an element with a finger.
+    pub fn tap(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "tap").frame
+        self.tap_at(f.x + f.width / 2, f.y + f.height / 2)
+    }
+
+    pub fn tap_at(mut self, x: f64, y: f64) {
+        self.touch_down(x, y)
+        self.touch_up(x, y)
+    }
+
+    /// Holds a finger still on the middle of an element until it presses long, then lifts it.
+    pub fn long_press(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "long_press").frame
+        const x = f.x + f.width / 2
+        const y = f.y + f.height / 2
+        self.touch_down(x, y)
+        self.advance(LONG_PRESS_MS as i64 + 20)
+        self.touch_up(x, y)
+    }
+
+    /// Moves a finger from one point to another over `ms` milliseconds, a frame at a time, and
+    /// lifts it there: on a scroll view, it scrolls, and carries on at the speed it ended at.
+    pub fn swipe(mut self, from_x: f64, from_y: f64, to_x: f64, to_y: f64, ms: i64 = 100) {
+        self.touch_down(from_x, from_y)
+        const steps = math.max(1.0, math.ceil(ms as f64 / FRAME_MS)) as i64
+        for i in 1..steps + 1 {
+            const t = i as f64 / steps as f64
+            self.rt.advance(FRAME_MS)
+            self.touch_move(from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t)
+        }
+        self.touch_up(to_x, to_y)
+    }
+
+    /// Two fingers on either side of a point, `from` pixels apart, move until they are `to`
+    /// apart and turned by `turn` radians clockwise, in a few frames, and are lifted.
+    pub fn pinch(mut self, x: f64, y: f64, from: f64, to: f64, turn: f64 = 0) {
+        self.touch_down(x - from / 2, y, finger: 0)
+        self.touch_down(x + from / 2, y, finger: 1)
+        const steps = 4
+        var last = (0.0, 0.0, 0.0, 0.0)
+        for i in 1..steps + 1 {
+            const t = i as f64 / steps as f64
+            const d = from + (to - from) * t
+            const a = turn * t
+            const dx = math.cos(a) * d / 2
+            const dy = math.sin(a) * d / 2
+            self.rt.advance(FRAME_MS)
+            self.touch_move(x - dx, y - dy, finger: 0)
+            self.touch_move(x + dx, y + dy, finger: 1)
+            last = (x - dx, y - dy, x + dx, y + dy)
+        }
+        self.touch_up(last.2, last.3, finger: 1)
+        self.touch_up(last.0, last.1, finger: 0)
+    }
+
+    /// A trackpad pinches over a point, by `scale` (2 doubles) and `rotation` radians.
+    pub fn trackpad_pinch(mut self, x: f64, y: f64, scale: f64, rotation: f64 = 0) {
+        pad_pinch(mut self.rt, x, y, 0, 0, Began)
+        pad_pinch(mut self.rt, x, y, scale - 1, rotation, Changed)
+        pad_pinch(mut self.rt, x, y, 0, 0, Ended)
+        self.frame()
+    }
+
+    /// How far the system covers each edge of the window: a notch, the home indicator.
+    pub fn set_safe_area(mut self, insets: Insets) {
+        set_safe_area(mut self.rt, insets)
+        self.frame()
+    }
+
+    /// Shows the on-screen keyboard, `height` pixels tall over the bottom of the window, or
+    /// hides it with 0.
+    pub fn set_keyboard(mut self, height: f64) {
+        set_keyboard(mut self.rt, height)
         self.frame()
     }
 

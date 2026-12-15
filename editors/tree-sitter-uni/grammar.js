@@ -228,12 +228,12 @@ export default grammar({
     // `@timeout(5)`, `@deprecated("use `area`", replace: "area")`
     attribute_arguments: $ => seq(token.immediate('('), commaSep($.attribute_argument), ')'),
 
-    // `@target(macos, ios)` and `@target(else)` take bare words.
+    // `@target(macos, ios)` and `@target(else)` take bare words; `@memo(false)` a boolean.
     attribute_argument: $ =>
       choice(
         seq(
           optional(seq(field('name', $.identifier), ':')),
-          field('value', choice($.integer_literal, $.float_literal, $.string_literal)),
+          field('value', choice($.integer_literal, $.float_literal, $.string_literal, $.boolean_literal)),
         ),
         field('value', choice($.identifier, alias('else', $.identifier))),
       ),

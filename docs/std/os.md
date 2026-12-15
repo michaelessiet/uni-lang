@@ -35,6 +35,9 @@ held memory: true
 | `os.args(): [str]` | The command-line arguments; the first is the program's name |
 | `os.env(name: str): String?` | An environment variable, or `None` when it is not set |
 | `os.cwd(): Result<String>` | The current directory |
+| `os.home(): Result<String>` | The user's home folder, `HOME`; in an iOS app, the app's own container |
+| `os.caches(): Result<String>` | The folder for files the program can make again, which the system may clear: `Library/Caches` in the home folder on macOS and iOS, `XDG_CACHE_HOME` or `~/.cache` elsewhere |
+| `os.documents(): Result<String>` | The folder for the user's documents: `Documents` in the home folder (on iOS, what the Files app shows when the app shares it), or `XDG_DOCUMENTS_DIR` on Linux |
 | `os.peak_memory(): i64` | The most memory the program has held at once, in bytes |
 | `os.TARGET: str` | The system the program is built for: `windows`, `linux`, `macos`, `ios` or `android` ([`@target`](../../SPEC.md#122-code-for-some-systems)) |
 | `os.exit(code: i64)` | Ends the program at once with `code` (0 to 255), after writing out buffered output |
@@ -52,5 +55,7 @@ For parsing options such as `--verbose` or `-o FILE`, see [`args`](args.md) **(n
 
 ## Errors
 
-Only `os.cwd` can fail: `cannot read the current directory: <reason>`, as when the
-directory was removed. None of these functions block.
+`os.cwd` fails as `cannot read the current directory: <reason>`, as when the directory was
+removed, and `os.home`, `os.caches` and `os.documents` as `cannot find the home folder: HOME is
+not set` (or the caches or documents folder). Those three name a folder and do not make it: on
+macOS and iOS it is always there, and elsewhere `fs.create_dir` makes it. None of these functions block.
