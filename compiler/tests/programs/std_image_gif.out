@@ -1,0 +1,37 @@
+still.gif: 23x17, same as Pillow
+interlaced.gif: 23x17, same as Pillow
+transparent.gif: 23x17, same as Pillow
+decode: 23x17
+ok      GIF files decode to the pixels Pillow gives
+23x17, 3 frames, loops 0
+frame 0 (100 ms): 23x17, same as Pillow
+frame 1 (250 ms): 23x17, same as Pillow
+frame 2 (70 ms): 23x17, same as Pillow
+first frame alone: 0 pixels differ
+ok      an animation's frames are drawn and disposed of as each says
+png.ico: 16x16 32 bits png, 32x32 32 bits png
+png.ico: 32x32, same as Pillow
+  at least 16 wide: 16x16
+bitmap.ico: 16x16 32 bits, 32x32 32 bits
+bitmap.ico: 32x32, same as Pillow
+  at least 16 wide: 16x16
+rgb24.bmp: 23x17, same as Pillow
+palette8.bmp: 23x17, same as Pillow
+mono1.bmp: 23x17, same as Pillow
+ok      icons and BMP files decode to the pixels Pillow gives
+2 frames, loops 0, delays 120 and 40
+frame 0 exact: true
+frame 1 exact: true
+loops 1
+many colours: mean difference 9, largest 42
+large: 300x200
+ok      frames written as a GIF decode to what was written
+cut short: 7 refused, none stopped the program
+3245 files with a byte changed read without stopping
+invalid GIF at byte 6: the image is 23 by 17 pixels, more than the limit of 100
+invalid BMP at byte 14: the bitmap's header is cut short
+icons with a byte changed read without stopping
+WebP images are not yet decoded
+invalid image: it is not a PNG, JPEG, GIF, ICO or BMP file
+ok      what the decoders refuse gives an error
+5 passed, 0 failed

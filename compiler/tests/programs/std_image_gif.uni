@@ -1,0 +1,167 @@
+// uni: test
+// std image: GIF, ICO and BMP. Each file of compiler/tests/gif (made by make.py with Pillow: a
+// still GIF and the same interlaced, one with a transparent colour, an animation of three
+// frames with each disposal method, icons of PNG images and of bitmaps, and BMP files of 24, 8
+// and 1 bits) decodes to the pixels Pillow gives, kept beside it as a PNG. Frames written with
+// `encode_gif` decode to what was written, within what a palette of 255 colours keeps, and
+// what the decoders refuse gives an error, never a stop.
+@experimental import image
+import fs
+
+const DIR = "compiler/tests/gif"
+
+@blocking
+fn load(name: str): List<u8> {
+    return fs.read_bytes("{DIR}/{name}") ?? panic("cannot read {name}")
+}
+
+/// What Pillow gives, transparent pixels as black: Pillow keeps the colour a transparent
+/// index stands for, where nothing of it shows.
+@blocking
+fn expected(name: str): image.Image {
+    return clear_hidden(image.decode_png(load(name)) ?? panic("cannot decode {name}"))
+}
+
+/// `img` with black under its fully transparent pixels, whose colour no one sees.
+fn clear_hidden(given: image.Image): image.Image {
+    var img = given.copy()
+    for p in 0..img.width * img.height {
+        if img.pixels[p * 4 + 3] == 0 {
+            img.pixels[p * 4] = 0
+            img.pixels[p * 4 + 1] = 0
+            img.pixels[p * 4 + 2] = 0
+        }
+    }
+    return img
+}
+
+fn report(name: str, got: image.Image, want: image.Image) {
+    const c = image.compare(clear_hidden(got), want)
+    print("{name}: {got.width}x{got.height}, {if c.differing == 0 { "same as Pillow" } else { "{c.differing} pixels differ, by up to {c.largest}" }}")
+}
+
+test "GIF files decode to the pixels Pillow gives" {
+    for name in ["still", "interlaced", "transparent"] {
+        const got = image.decode_gif(load("{name}.gif")) ?? panic("{name}.gif did not decode")
+        report("{name}.gif", got, expected("{name}.png"))
+    }
+    // decode tells a GIF by its first bytes.
+    const found = image.decode(load("still.gif")) ?? panic("decode refused a GIF")
+    print("decode: {found.width}x{found.height}")
+}
+
+test "an animation's frames are drawn and disposed of as each says" {
+    const a = image.decode_gif_frames(load("animated.gif")) ?? panic("animated.gif did not decode")
+    print("{a.width}x{a.height}, {a.frames.len} frames, loops {a.loops}")
+    for i, f in a.frames {
+        report("frame {i} ({f.delay_ms} ms)", f.image, expected("animated.{i}.png"))
+    }
+    // The first frame alone.
+    const first = image.decode_gif(load("animated.gif")) ?? panic("no first frame")
+    print("first frame alone: {image.compare(first, a.frames[0].image).differing} pixels differ")
+}
+
+test "icons and BMP files decode to the pixels Pillow gives" {
+    for name in ["png.ico", "bitmap.ico"] {
+        const data = load(name)
+        var sizes: List<String> = []
+        for e in image.ico_entries(data) ?? panic("{name} has no directory") {
+            sizes.push("{e.width}x{e.height} {e.bits} bits{if e.png { " png" } else { "" }}")
+        }
+        print("{name}: {sizes.join(", ")}")
+        report(name, image.decode(data) ?? panic("{name} did not decode"), expected("{name}.png"))
+        const small = image.decode_ico(data, size: 16) ?? panic("no 16")
+        print("  at least 16 wide: {small.width}x{small.height}")
+    }
+    for name in ["rgb24", "palette8", "mono1"] {
+        report("{name}.bmp", image.decode(load("{name}.bmp")) ?? panic("{name}.bmp did not decode"), expected("{name}.bmp.png"))
+    }
+}
+
+/// A picture of `colours` colours or more, with a transparent corner.
+fn picture(w: i64, h: i64, seed: i64): image.Image {
+    var img = image.new(w, h)
+    for y in 0..h {
+        for x in 0..w {
+            img.set_pixel(x, y, image.Color { r: ((x * 9 + seed * 30) % 256) as u8, g: ((y * 13 + seed) % 256) as u8, b: ((x * y + seed * 7) % 256) as u8 })
+        }
+    }
+    img.set_pixel(0, 0, image.Color { a: 0 })
+    img.set_pixel(1, 0, image.Color { r: 255, a: 60 })
+    return img
+}
+
+test "frames written as a GIF decode to what was written" {
+    // Few colours: kept exactly. A transparent pixel stays transparent; one less than half
+    // opaque becomes transparent.
+    var few = image.new(6, 4, image.Color { b: 200 })
+    few.set_pixel(2, 1, image.Color { r: 250, g: 10 })
+    few.set_pixel(5, 3, image.Color { a: 0 })
+    var other = few.copy()
+    other.set_pixel(0, 0, image.Color { g: 255 })
+    const gif = image.encode_gif([image.Frame { image: few.copy(), delay_ms: 120 }, image.Frame { image: other.copy(), delay_ms: 40 }])
+    const back = image.decode_gif_frames(gif) ?? panic("the GIF written did not decode")
+    print("{back.frames.len} frames, loops {back.loops}, delays {back.frames[0].delay_ms} and {back.frames[1].delay_ms}")
+    print("frame 0 exact: {image.compare(back.frames[0].image, few).differing == 0}")
+    print("frame 1 exact: {image.compare(back.frames[1].image, other).differing == 0}")
+    // Many colours, over 255: close, and the transparent pixels kept.
+    const many = picture(64, 48, 3)
+    const once = image.encode_gif([image.Frame { image: many.copy(), delay_ms: 250 }], loops: 1)
+    const got = image.decode_gif_frames(once) ?? panic("the GIF of many colours did not decode")
+    print("loops {got.loops}")
+    var worst = 0
+    var total = 0
+    for p in 0..64 * 48 {
+        if many.pixels[p * 4 + 3] < 128 {
+            if got.frames[0].image.pixels[p * 4 + 3] != 0 {
+                print("pixel {p} should be transparent")
+            }
+            continue
+        }
+        for c in 0..3 {
+            const a = many.pixels[p * 4 + c] as i64
+            const b = got.frames[0].image.pixels[p * 4 + c] as i64
+            const d = if a > b { a - b } else { b - a }
+            total += d
+            if d > worst {
+                worst = d
+            }
+        }
+    }
+    print("many colours: mean difference {total / (64 * 48 * 3)}, largest {worst}")
+    // Large enough to fill the LZW table more than once.
+    const big = picture(300, 200, 9)
+    const big_back = image.decode_gif(image.encode_gif([image.Frame { image: big.copy() }])) ?? panic("the large GIF did not decode")
+    print("large: {big_back.width}x{big_back.height}")
+}
+
+test "what the decoders refuse gives an error" {
+    const data = load("animated.gif")
+    var refused = 0
+    for n in [0, 5, 12, 13, 40, 200, 800, data.len - 1] {
+        const cut = data[0..n]
+        if image.decode_gif_frames(cut).is_error() {
+            refused += 1
+        }
+    }
+    print("cut short: {refused} refused, none stopped the program")
+    var flipped = 0
+    for i in 0..data.len {
+        var bad = data.copy()
+        bad[i] = bad[i] ^ 0x5A
+        _ = image.decode_gif_frames(bad)
+        flipped += 1
+    }
+    print("{flipped} files with a byte changed read without stopping")
+    print(image.decode_gif(load("still.gif"), max_pixels: 100).err()?.message ?? "")
+    print(image.decode(load("mono1.bmp")[0..30]).err()?.message ?? "")
+    const icon = load("bitmap.ico")
+    for i in 0..icon.len {
+        var bad = icon.copy()
+        bad[i] = bad[i] ^ 0xA5
+        _ = image.decode_ico(bad)
+    }
+    print("icons with a byte changed read without stopping")
+    print(image.decode([0x52 as u8, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]).err()?.message ?? "")
+    print(image.decode([1 as u8, 2, 3]).err()?.message ?? "")
+}

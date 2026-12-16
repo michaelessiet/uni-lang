@@ -22,6 +22,14 @@ struct Running {
     /// A `CopyToClipboard`'s or a `PasteFromClipboard`'s: what it asks of the window's
     /// clipboard, which the window does as the element appears. It has no task.
     clip: ClipAsk? = None
+    /// A `RunScript`'s, a `WebGo`'s or a `WebSnapshot`'s: what it asks of a web view, which
+    /// the platform does and answers (`finish_web`). It has no task.
+    web: WebAsk? = None
+
+    /// Whether the platform, not a task, gives its result: a file dialog's, or a web view's.
+    fn waits_on_platform(self): bool {
+        return self.dialog != None || self.web != None
+    }
 }
 
 /// What an element asks of the window's clipboard: to `write` content to it, or to `read` it,

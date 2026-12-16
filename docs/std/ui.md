@@ -122,7 +122,8 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Slot(children)` | Where a component places the children its parent gave it |
 | `Effect(key:, run:, then:)`, `Stream(key:, run:, each:)` | Async work; see [below](#effects-and-streams) |
 | `OpenFileDialog(key:, then:, types:, multiple:, folders:, folder:, message:, button:)`, `SaveFileDialog(key:, then:, name:, types:, folder:, message:, button:)` | The platform's dialog asking for files to open, or where to save one; `types` are uniform types or extensions; see [below](#file-dialogs-and-dragging) |
-| `WebView(url, label:, on_load:, on_navigate:, size)` | A web page, in the platform's own web view over the window; see [below](#native-views) |
+| `WebView(url, label:, on_load:, on_navigate:, scripts:, on_message:, on_history:, size)` | A web page, in the platform's own web view over the window; see [below](#native-views) |
+| `RunScript(key, script, web:, then:)`, `WebGo(key, to:, web:)`, `WebSnapshot(key, then:, web:)` | Ask a web view to run a script, go back or forward, reload or stop, or for a picture of its page, as they appear; see [below](#web-views-commands) |
 | `VideoView(url, label:, playing: true, muted:, looping:, size)` | A video, played by the platform over the window |
 | `NativeView(make:, update:, label:, size)` | A view of the program's own (an `NSView` on macOS), placed over the window |
 
@@ -1280,7 +1281,12 @@ Column(gap: 8) {
   each page it goes to by itself (a link followed, a redirect, the page's script), and
   `on_load` the title of a page that finished loading. A program that keeps the URL it is
   given in its state (as above) follows it without sending it back to where it was; one that
-  does not keeps giving the same URL, which is no change either.
+  does not keeps giving the same URL, which is no change either. `scripts` run in each page it
+  loads, before the page's own; a page sends the program a message with `uni.post(value)`, a
+  string or anything `JSON.stringify` writes, and `on_message` is given its text.
+  `on_history` is given a `ui.WebHistory` (`can_go_back`, `can_go_forward`) each time where it
+  stands in its history changes. A new list of `scripts` is an update, and pages loaded from
+  then on run it.
 - **`VideoView(url, ...)`** plays a video (a file's URL, or a stream's) scaled to fit its box,
   while `playing`, without sound while `muted`, and from its start again when it ends while
   `looping`. Another `url` starts that video.
@@ -1325,17 +1331,60 @@ In the accessibility tree a web view is a `WebArea` (`web area "Help" = "https:/
 page it is at), a video a `Video` (`paused`, `muted`), and a `NativeView` a `Group` with its
 label. Headless, and in tests, a native view is an empty box of its size (its `background`, if
 it has one) and nothing is made: a test reads the records with `native_views()`, the host's
-work since it last asked with `native_changes()` (`made web "Help" https://...`, `updated video
-"Intro" paused`, `removed custom "Map"`), and plays the web view's part with
-`navigate_web(url, label:, key:)` and `finish_web_load(title, label:, key:)`.
+work since it last asked with `native_changes()` (`made web "Help" https://..., 1 script`,
+`updated video "Intro" paused`, `removed custom "Map"`), and plays the web view's part with
+`navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)`,
+`post_web_message(text, label:, key:)` and `set_web_history(back, forward, label:, key:)`.
+
+### Web views' commands
+
+A program asks a web view to do something as it copies to the clipboard: with an element that
+does it as it appears with a key, and again with another key. `web` is the label of the
+`WebView` asked, or the first web view when it is empty.
+
+```uni
+Button("Back", disabled: !self.can_go_back, on_click: (mut me) => me.back += 1)
+if self.back > 0 {
+    WebGo(self.back, to: Back, web: "Preview")
+}
+if self.runs > 0 {
+    RunScript(self.runs, "document.title", web: "Preview", then: (mut me, r) => {
+        me.title = r.ok() ?? "null".copy()
+    })
+}
+```
+
+- **`RunScript(key, script, web:, then:)`** runs `script` in the page, in its global scope,
+  and gives `then` a `Result<String>`: the value of its last expression as JSON text (`"null"`
+  when it has none, or one JSON cannot write), or the exception it threw, as an error whose
+  message is the page's. A script that returns a promise gives the promise, not what it
+  resolves to; a page that answers later does so with `uni.post`.
+- **`WebGo(key, to:, web:)`** goes `Back` or `Forward` through the web view's history,
+  `Reload`s its page, or `Stop`s its loading.
+- **`WebSnapshot(key, then:, web:)`** gives `then` a picture of what the page shows, as a PNG's
+  bytes at the screen's scale, or what went wrong.
+
+The runtime keeps each ask with the effects running until the platform's host does it and
+answers; an ask whose element leaves first is dropped, and one for a web view that is not in
+the window is answered with an error. Headless, where nothing can do them, each is answered
+with an error. A test sees the asks waiting with `web_asks()` (`"3": script on "Preview":
+document.title`, `"1": back on "Preview"`, `"2": snapshot of "Preview"`), takes the next as the
+host would with `take_web_ask()`, and answers the first, or the one with `key`, with
+`answer_web(ui.WebAnswer { value:, png:, error: }, key:)`.
 
 On macOS the host keeps, in the window's content view and above the view drawn with Metal, a
 flipped container view for each record, whose frame is the record's `clip`, with the
 platform's view inside it at the whole `frame`, so that it scrolls with its scroll view and is
 cut off with it; it is hidden while `hidden` or when nothing of it shows. A new one goes just
 above the one before it in the runtime's order. They are placed before each frame is drawn,
-from the records the last layout left. A `WebView` is a `WKWebView` whose navigation delegate
-tells the runtime of the pages it goes to and loads, and a `VideoView` a view hosting an
+from the records the last layout left. A `WebView` is a `WKWebView` made with a configuration
+whose content controller holds its scripts, after a bridge script that defines `uni.post`,
+and a script message handler named `uni`; its navigation delegate tells the runtime of the
+pages it goes to and loads, and where it stands in its history after each. A script is run
+with `evaluateJavaScript:completionHandler:`, wrapped so that its value, or what it threw,
+comes back as JSON, and a snapshot taken with `takeSnapshotWithConfiguration:completionHandler:`
+and written as a PNG; each completion block is laid out by hand, as a file dialog's is. A
+`VideoView` a view hosting an
 `AVPlayerLayer` with an `AVPlayer`; WebKit and AVFoundation are loaded when the first of each
 appears (`apple.load_framework`), so a program that shows neither does not load them. This
 host has been type-checked (`uni check --target macos`) but not yet run on a Mac.
@@ -1440,7 +1489,8 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `file_dialog()`, `file_dialog_types()`, `choose_files(paths)`, `cancel_file_dialog()` | The file dialog showing, as its key and what it asks (`"export": save, types txt, name "notes.txt"`), the uniform types it allows (`["public.plain-text"]`), and its answer |
 | `drag_over(...)`, `drag_leave()`, `drop_target()`, `drop_on(dropped, ...)`, `drop_at(x, y, dropped)` | Something dragged from another program: over an element, away, the element that would take it, and dropped |
 | `drag_out(..., taken: true)`, `drag_offer()`, `press_at(x, y)`, `release_at(x, y)` | A drag out of an element with `.drag_source` to another program that takes it or not, giving what it carried; what a drag in progress offers (`files "/a.txt", text "hi"`); the pointer pressed and released |
-| `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page or loading one ([above](#native-views)) |
+| `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)`, `post_web_message(text, label:, key:)`, `set_web_history(back, forward, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page, loading one, sending a message or moving through its history ([above](#native-views)) |
+| `web_asks()`, `take_web_ask()`, `answer_web(answer, key:)` | The web views' asks waiting, the next as the host takes it, and an answer to one ([above](#web-views-commands)) |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
 | `windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
 | `move_window(x, y)`, `window_frame()` | Where the window in front is on the screen, and its size |
@@ -1795,5 +1845,6 @@ elements (a web page's links and text), which AppKit finds beside it; the keys g
 view once it is clicked, until the window's view is clicked again. A native view is not
 animated (`.animated`, `.transition`) nor faded with an opacity, its corners are square, and
 it is hidden whole under a layer over part of it, where it could be cut around the layer. A
-`WebView` cannot run a page's script, nor go back and forward; a `VideoView` shows no
+`WebView` cannot yet refuse a navigation (a delegate's decision), set its user agent or website
+data store, wait for a script's promise, nor be given keys the program sends it; a `VideoView` shows no
 controls and does not tell where it is in the video.
