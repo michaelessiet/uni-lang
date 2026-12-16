@@ -1,0 +1,14 @@
+input: 300 touches, x adding up to 44850
+echo: eno
+echo: owt
+echo: eerht
+echo ends: true, status Some("0")
+both ways: 96 messages, 6291456 bytes back
+early: INVALID_ARGUMENT: one is enough
+watched: 1 back
+watched: the server saw CANCELLED: the client cancelled the call
+after cancel: CANCELLED: the call was cancelled
+stuck: DEADLINE_EXCEEDED: the call ran past its time limit, with the server's window full: true
+still open: true
+other name: UNAVAILABLE
+in the clear: UNAVAILABLE

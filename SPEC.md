@@ -2181,9 +2181,9 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 
 | `grpc` | <!--§13/grpc--> |
 |---|---|
-| `grpc.connect(host, port, Options): Result<Client, Status>` | One HTTP/2 connection without TLS, shared by every call; `Options { metadata, window, connection_window, max_frame, max_message, connect_timeout_ms, authority }` |
-| `c.unary(method, request, metadata, timeout_ms)`, `c.server_stream(...): Result<Call, Status>`, `call.next(): Result<List<u8>?, Status>`, `call.cancel()`, `call.headers()`, `call.trailers()`, `c.close()` | Messages are bytes; every failure is a `Status { code, message }`, codes `grpc.OK` to `grpc.UNAUTHENTICATED` |
-| `grpc.listen(host, port): Result<Server>`, `server.serve(Routes)`, `server.stop()`, `Routes.unary(method, handler)`, `Routes.server_stream(method, handler)`, `Sender.send(message)` | Handlers return a task; a method with no route answers `UNIMPLEMENTED` |
+| `grpc.connect(host, port, Options): Result<Client, Status>` | One HTTP/2 connection, shared by every call: in the clear, or with `tls` over TLS offering `h2` by ALPN; `Options { metadata, window, connection_window, max_frame, max_message, connect_timeout_ms, authority, tls, verify, ca_file, server_name }` |
+| `c.unary(method, request, metadata, timeout_ms)`, `c.server_stream(...)`, `c.client_stream(method, metadata, timeout_ms)`, `c.bidi_stream(...): Result<Call, Status>`, `call.next(): Result<List<u8>?, Status>`, `call.send(message)`, `call.close_send()`, `call.close_and_receive()`, `call.cancel()`, `call.headers()`, `call.trailers()`, `c.close()` | Messages are bytes; every failure is a `Status { code, message }`, codes `grpc.OK` to `grpc.UNAUTHENTICATED` |
+| `grpc.listen(host, port)`, `grpc.listen_tls(host, port, cert_file, key_file): Result<Server>`, `server.serve(Routes)`, `server.stop()`, `Routes.unary`, `Routes.server_stream`, `Routes.client_stream`, `Routes.bidi_stream(method, handler)`, `Sender.send(message)`, `Receiver.next()` | Handlers return a task; a method with no route answers `UNIMPLEMENTED` |
 
 | `csv`, `toml`, `uuid`, `hash`, `sync` | <!--§13/csv-toml-uuid-hash-sync--> |
 |---|---|
@@ -2201,13 +2201,14 @@ out of time fails with an error that `net.is_timeout(e)` recognizes. <!--§13/ne
 | `net` (TCP and TLS) | <!--§13/net--> |
 |---|---|
 | `net.connect(host, port, timeout_ms)`, `net.connect_tls(host, port, timeout_ms)` | `Task<Result<Conn>>`; TLS checks the server's certificate against the system's trusted ones (or `SSL_CERT_FILE`) and the host name |
-| `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files |
+| `net.listen(host, port)`, `net.listen_tls(host, port, cert_file, key_file, alpn)` | `Result<Listener>`; `host` `""` listens on every address; port 0 picks a free one, kept in `l.port`; the TLS version takes PEM files, and `alpn` the protocols it chooses from |
 | `l.accept(timeout_ms, handshake_timeout_ms)`, `l.close()` | `Task<Result<Conn>>`; `close` takes `l` and stops listening for every copy |
 | `c.read(max)`, `c.read_all()`, `c.read_text()` | Tasks; `read` gives an empty list at the end of the stream |
 | `c.write(text)`, `c.write_bytes(bytes)`, `c.finish_writing()`, `c.close()` | `close` takes `c` and ends the connection for every copy. Copies of a `Conn` or `Listener` share the socket, which is freed with the last one |
 | `c.timeout_ms`, `c.with_timeout(ms)` | How long each read or write of this connection may wait |
 | `c.is_idle()` | Whether the connection is open with nothing unread on it, found without waiting |
-| `net.start_tls(conn, host, verify, any_host, ca_file)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's |
+| `c.alpn()` | The protocol the TLS session agreed on with ALPN, or `""` |
+| `net.start_tls(conn, host, verify, any_host, ca_file, alpn)` | TLS on a connection that is already open, which it takes; `verify` false skips the certificate check (encrypted, but the server is not proved to be `host`); `any_host` checks the certificate but not its host name; `ca_file` is a PEM file to trust instead of the system's; `alpn` names the protocols to offer, separated by commas |
 | `net.connect_blocking`, `connect_tls_blocking`, `start_tls_blocking`, `l.accept_blocking`, `l.accept_plain_blocking`, `l.handshake_blocking`, `c.read_blocking`, `read_all_blocking`, `read_text_blocking`, `write_blocking`, `write_bytes_blocking` | The same, waiting on this thread |
 
 TLS uses the system's OpenSSL (1.1 or 3), loaded when it is first needed, so

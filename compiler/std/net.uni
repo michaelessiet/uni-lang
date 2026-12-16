@@ -31,6 +31,12 @@ pub struct Conn {
         return Conn { sock: self.sock, timeout_ms: ms }
     }
 
+    /// The protocol this connection's TLS session agreed on with ALPN, as `"h2"`; empty without
+    /// TLS, when none was offered, or when the other side chose none.
+    pub fn alpn(self): String {
+        return sys.tls_alpn(self.sock.tls)
+    }
+
     /// Up to `max` bytes as they arrive; an empty list once the other side has finished.
     pub fn read(self, max: i64 = 65536): Task<Result<List<u8>>> {
         return sys.read_async(self.sock.fd, self.sock.tls, max, self.timeout_ms)
@@ -247,13 +253,18 @@ pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 30000): Result<
 /// TLS fails. With `verify` false the server's certificate is not checked: the connection is
 /// encrypted, but the server is not proved to be `host`. With `any_host` the certificate must be
 /// signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the
-/// certificates to trust instead of the system's.
-pub async fn start_tls(own conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+/// certificates to trust instead of the system's. `alpn` names the protocols to offer the
+/// server, separated by commas and the one preferred first, as `"h2"` for HTTP/2 (ALPN); the
+/// server's choice is then `Conn.alpn`.
+pub async fn start_tls(own conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = "", alpn: str = ""): Result<Conn> {
     const fd = conn.sock.fd
-    const s = if !verify {
+    const check = if !verify { 0 } else if any_host { 1 } else { 2 }
+    const s = if alpn.len > 0 {
+        await sys.tls_connect_checked_async(fd, host, conn.timeout_ms, check, ca_file, alpn)
+    } else if !verify {
         await sys.tls_connect_unverified_async(fd, host, conn.timeout_ms)
     } else if any_host || ca_file.len > 0 {
-        await sys.tls_connect_checked_async(fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
+        await sys.tls_connect_checked_async(fd, host, conn.timeout_ms, check, ca_file, "")
     } else {
         await sys.tls_connect_async(fd, host, conn.timeout_ms)
     }
@@ -264,12 +275,15 @@ pub async fn start_tls(own conn: Conn, host: str, verify: bool = true, any_host:
 
 /// `start_tls` for code that is not async.
 @blocking
-pub fn start_tls_blocking(own conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = ""): Result<Conn> {
+pub fn start_tls_blocking(own conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = "", alpn: str = ""): Result<Conn> {
     const fd = conn.sock.fd
-    const s = if !verify {
+    const check = if !verify { 0 } else if any_host { 1 } else { 2 }
+    const s = if alpn.len > 0 {
+        sys.tls_connect_checked(fd, host, conn.timeout_ms, check, ca_file, alpn)
+    } else if !verify {
         sys.tls_connect_unverified(fd, host, conn.timeout_ms)
     } else if any_host || ca_file.len > 0 {
-        sys.tls_connect_checked(fd, host, conn.timeout_ms, if any_host { 1 } else { 2 }, ca_file)
+        sys.tls_connect_checked(fd, host, conn.timeout_ms, check, ca_file, "")
     } else {
         sys.tls_connect(fd, host, conn.timeout_ms)
     }
@@ -307,9 +321,14 @@ pub fn listen(host: str, port: i64): Result<Listener> {
 }
 
 /// Like `listen`, with connections that use TLS, given a certificate chain and its private key
-/// as PEM files.
-pub fn listen_tls(host: str, port: i64, cert_file: str, key_file: str): Result<Listener> {
+/// as PEM files. `alpn` names the protocols the server speaks, separated by commas and the one
+/// preferred first: each connection takes the first of them that its client offers (ALPN), which
+/// `Conn.alpn` then gives, or none if the client offers none of them.
+pub fn listen_tls(host: str, port: i64, cert_file: str, key_file: str, alpn: str = ""): Result<Listener> {
     var b = Bound { fd: -1, tls: sys.tls_server(cert_file, key_file)? }
+    if alpn.len > 0 {
+        sys.tls_server_alpn(b.tls, alpn)?
+    }
     b.fd = sys.tcp_listen(host, port)?
     const port_used = sys.local_port(b.fd)
     return Listener { sock: shared b, port: port_used }
