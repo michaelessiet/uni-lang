@@ -36,7 +36,7 @@ python3 bench/run.py           # finds compiler/target/release/uni and applies t
 | `uni check [PATHS] --target SYSTEM`, `--all-targets` | Check for another system, or for all five, with their `@target` declarations and files named for them, as `notify.macos.uni` (SPEC.md section 12.2) |
 | `uni test [PATHS] [--filter TEXT] [--jobs N] [--timeout SECS] [--format json\|junit] [--list] [--fail-fast] [--coverage]` | Build the `test` blocks and doc tests in debug mode and run each test in a process of its own, several at a time (`testrun.rs`, SPEC.md section 20) |
 | `uni bench [PATHS]` | Build the `@bench` functions in release mode and time them (`testrun.rs`) |
-| `uni doc [PATH] [-o DIR] [--std]` | Write HTML documentation from `///` and `//!` comments (`doc.rs`) |
+| `uni doc [PATH] [-o DIR] [--std] [--format html\|json]` | Write documentation from `///` and `//!` comments, as HTML or as one JSON file (`doc.rs`) |
 | `uni fmt [PATHS] [--check]` | Rewrite files in the canonical format (`fmt.rs`) |
 | `uni fix [PATHS]` | Apply every safe fix, in every file it touches, until none is left |
 | `uni explain [CODE]` | Describe an error code (`explain.rs`), or list every code |

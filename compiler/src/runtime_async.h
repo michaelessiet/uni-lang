@@ -538,6 +538,27 @@ static void uni_worker_wait_end(void) {
  * The pool runs only what `spawn` gives it: name lookups and waits for child processes, which
  * may block for long, have threads of their own (`runtime_std.h`), so they never hold up a
  * spawned closure, nor it them. */
+#ifdef __wasi__
+/* WASI has no threads, so the job runs at once on this thread, and is then handed over as a
+ * worker hands over a job it finished. The results are the same; only nothing runs at once. */
+static void uni_job_submit(uni_task *j) {
+    j->on_release = uni_job_on_release;
+    __atomic_add_fetch(&uni_jobs_pending, 1, __ATOMIC_ACQ_REL);
+    j->run_job(j);
+    if (j->drop_job) j->drop_job(j);
+    pthread_mutex_lock(&uni_mu);
+    j->job_done = true;
+    bool orphan = __atomic_load_n(&j->refs, __ATOMIC_ACQUIRE) == 1;
+    if (!orphan) {
+        j->next = uni_done_head;
+        __atomic_store_n(&uni_done_head, j, __ATOMIC_RELEASE);
+        j->in_done = true;
+    }
+    pthread_mutex_unlock(&uni_mu);
+    if (orphan) uni_job_free(j);
+    else uni_wake_loop();
+}
+#else
 static void uni_job_submit(uni_task *j) {
     j->on_release = uni_job_on_release;
     pthread_mutex_lock(&uni_mu);
@@ -560,6 +581,7 @@ static void uni_job_submit(uni_task *j) {
     pthread_cond_signal(&uni_work_cv);
     pthread_mutex_unlock(&uni_mu);
 }
+#endif
 
 /* A worker job's handle goes, on any thread: detached, dropped, or given up after `wait()`. A
  * job that has finished and waits in the done list is then taken out and freed here, since

@@ -1,0 +1,16 @@
+# Build output.
+dist/
+.astro/
+node_modules/
+
+# Generated from the repository by `npm run sync`; edit the sources instead (see README.md).
+src/content/docs/guides/
+src/content/docs/reference/
+src/content/docs/std/
+src/content/docs/examples/
+src/content/docs/tools/
+src/content/docs/project/
+src/generated/
+
+# The in-browser toolchain, from `npm run playground`.
+public/playground/
