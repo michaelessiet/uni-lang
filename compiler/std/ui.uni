@@ -494,6 +494,8 @@ struct Style {
     /// How an image fills its box, and whether it is shown in grays.
     fit: Fit = Contain
     grayscale: bool = false
+    /// A `FrameView`'s: its picture changes from frame to frame, so it keeps one atlas tile.
+    live: bool = false
     /// An editor's: the language its text is highlighted as, and whether it shows markers to
     /// fold lines with.
     language: Language = Plain
@@ -1034,6 +1036,18 @@ pub struct View<S> {
         st.fit = fit
         st.grayscale = grayscale
         return View<S> { kind: Image, label: label.copy(), style: st, key: key, picture: picture.copy() }
+    }
+
+    /// A box that shows frames as they come, such as a phone's or an emulator's screen mirrored
+    /// frame by frame, or video the program decodes: give it the latest frame's picture each
+    /// time the view is built (`ui.picture` of the RGBA pixels). It is drawn as `Image` is,
+    /// but holds one place in the window's colour atlas, which each new frame is written over
+    /// and sent to the GPU again, where `Image` would keep every frame it was given.
+    /// `width` and `height` are its size, or the frame's shape gives the one not given.
+    pub fn FrameView(frame: Picture, label: str, fit: Fit = Contain, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+        var v = View<S>.Image(frame, label, fit: fit, width: width, height: height, min_width: min_width, min_height: min_height, max_width: max_width, max_height: max_height, grow: grow, background: background, border: border, radius: radius, opacity: opacity, key: key)
+        v.style.live = true
+        return v
     }
 
     /// A box that `paint` draws in, with a `Painter` the size of the box: shapes, lines and
@@ -2552,6 +2566,7 @@ fn hand_over(mut from: Runtime, mut to: Runtime) {
     exchange(mut from.seen, mut to.seen)
     exchange(mut from.builds, mut to.builds)
     exchange(mut from.asset_pictures, mut to.asset_pictures)
+    exchange(mut from.live_frames, mut to.live_frames)
     exchange(mut from.dirty, mut to.dirty)
     exchange(mut from.effects_seen, mut to.effects_seen)
     exchange(mut from.effects_before, mut to.effects_before)
@@ -3417,6 +3432,8 @@ struct Runtime {
     builds: Map<String, i64> = Map<String, i64> {}
     /// The pictures of the assets shown (`ui.asset`), by their paths, read once.
     asset_pictures: Map<String, Picture> = Map<String, Picture> {}
+    /// The picture each `FrameView` last wrote to its atlas tile, by the element's path.
+    live_frames: Map<String, u64> = Map<String, u64> {}
     /// Components whose handlers ran since the last build.
     dirty: List<String> = []
     layers: List<String> = []

@@ -76,6 +76,8 @@ extern struct CBitmap {
     pixels: *u8 = null
 }
 
+extern fn memcpy(dst: *u8, src: *u8, n: u64): *u8
+
 extern fn stdfont_face_count(data: *u8, len: i64): i64
 extern fn stdfont_open(data: *u8, len: i64, index: i64, error: *i32): *void
 extern fn stdfont_map(path: *u8, index: i64, name: *u8, name_len: i64, tags: *u32, values: *f64, n: i64, index_out: *i64, error: *i32): *void
@@ -1019,6 +1021,27 @@ pub struct Atlas {
         return tile
     }
 
+    /// Puts in an image under `key` as `insert` does, but when `key` is in already at the same
+    /// size, writes the new pixels over its tile, which is uploaded again (it is `dirty`): for
+    /// an image that changes every frame, such as video, which then keeps one tile. At another
+    /// size it takes a new tile, and the old one is left to be packed away.
+    pub fn replace(mut self, key: str, width: i64, height: i64, pixels: [u8]): Tile? {
+        if self.entries.contains(key) {
+            const t = self.entries[key].tile
+            if t.width == width && t.height == height {
+                const frame = self.frame
+                self.entries[key].used = frame
+                self.write(t, pixels)
+                self.dirty.push(t)
+                return t
+            }
+            _ = self.entries.remove(key)
+        }
+        const tile = self.place(width, height, pixels)?
+        self.entries[key.copy()] = Entry { tile: tile, used: self.frame }
+        return tile
+    }
+
     /// The tile of a glyph put in under `key`, marked as used in this frame.
     fn get_glyph(mut self, key: GlyphKey): Tile? {
         if self.glyphs.contains(key) {
@@ -1114,11 +1137,17 @@ pub struct Atlas {
         if pixels.len < row * tile.height {
             return
         }
+        if row <= 0 {
+            return
+        }
         for y in 0..tile.height {
             const to = ((tile.y + y) * self.width + tile.x) * bpp
             const from = y * row
-            for i in 0..row {
-                self.pixels[to + i] = pixels[from + i]
+            // Checked by the indexing: both rows are there.
+            _ = self.pixels[to + row - 1]
+            _ = pixels[from + row - 1]
+            unsafe {
+                _ = memcpy(&self.pixels[to], &pixels[from], row as u64)
             }
         }
     }
