@@ -28,6 +28,10 @@ npm run build                               # static site in dist/
 
 Generated folders are git-ignored. To change a generated page, change its source.
 
+Astro caches rendered pages, and the cache does not notice new recorded outputs, so
+`npm run build` passes `--force`. After `npm run outputs`, start the dev server with
+`npx astro dev --force` to see them.
+
 ## How the Run button works
 
 Everything runs in the reader's browser, in a Web Worker:

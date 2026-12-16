@@ -11,7 +11,7 @@
     "playground": "node scripts/build-playground.mjs",
     "prepare-site": "npm run sync && npm run outputs && npm run playground",
     "dev": "astro dev",
-    "build": "astro build",
+    "build": "astro build --force",
     "preview": "astro preview",
     "check": "astro check"
   },
