@@ -1286,8 +1286,22 @@ fn run_benches(o: &Options) -> i32 {
                 }
             }
         }
-        if !status.map(|s| s.success()).unwrap_or(false) {
-            broken += 1;
+        match status {
+            Ok(s) if s.success() => {}
+            Ok(s) => {
+                // Said, so that a program that dies is not just counted.
+                let how = match (s.code(), signal_of(&s)) {
+                    (Some(c), _) => format!("stopped with status {}", c),
+                    (None, Some(n)) => format!("was killed by {}", signal_text(n)),
+                    _ => "stopped".to_string(),
+                };
+                ui::error(&format!("the benchmarks of {} {}", file, how));
+                broken += 1;
+            }
+            Err(e) => {
+                ui::error(&format!("the benchmarks of {}: {}", file, e));
+                broken += 1;
+            }
         }
     }
     match o.format {

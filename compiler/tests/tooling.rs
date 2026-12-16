@@ -622,7 +622,7 @@ test "sums" {
     assert_eq!(lines[3], "2 benchmarks in 1 file");
     let out = s.uni(&["bench", "sums.uni", "--format", "json", "--filter", "fill"], &[("UNI_BENCH_MS", "100")]);
     let rows: Vec<Json> = text(&out.stdout).lines().map(|l| json::parse(l).unwrap()).collect();
-    assert_eq!(rows.len(), 2, "{}", text(&out.stdout));
+    assert_eq!(rows.len(), 2, "{}{}", text(&out.stdout), text(&out.stderr));
     assert_eq!(rows[0].get("name").str(), Some("fill_large"));
     let num = |k: &str| match rows[0].get(k) {
         Json::Num(n) => *n,
