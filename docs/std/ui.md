@@ -115,7 +115,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
-| `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, language:, highlighter:, marks:, gutter_marks:, on_gutter_click:, on_hover:, block_caret:, folding:, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
+| `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, language:, highlighter:, marks:, gutter_marks:, on_gutter_click:, on_hover:, block_line:, block:, center_line:, block_caret:, folding:, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
 | `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
 | `Popover(on_dismiss:, width:, top:, placement:, anchor:, at_caret:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
@@ -508,6 +508,20 @@ struct Code implements ui.Component {
   text under the pointer each time it moves over another, and -1 when it leaves the text or
   the editor, which is where a program shows a diagnostic's message or asks a language
   server for its hover.
+- **Blocks under a line.** `block:` is a view shown under line `block_line:` (from 0), as
+  a card across the text, as an IDE shows a diff's change under its last line with the
+  text it replaced: 12 points in from each side of the text and at most 720 wide, laid out
+  in that width, and as tall as it is. It floats over the lines below it rather than
+  pushing them down (as Vitre's hunk peek does), and is cut to the editor. It scrolls with
+  its line, and goes while that line is out of view or folded away, when nothing finds it
+  and Tab skips it. It takes the pointer's presses before the text does, so a press on it
+  leaves the carets where they are, and the wheel over it scrolls the editor. When
+  `center_line:` changes, the editor scrolls to show that line in the middle of its view,
+  leaving the carets where they are, as moving from one change to the next does; the same
+  line again does nothing until it was set to another line or `None` in between, so the
+  reader scrolls freely meanwhile. `compiler/tests/programs/ui_editor_peek.uni` is the
+  whole hunk peek: gutter marks, a click there to open the card, `Hunk 1 of 3`, the
+  previous and next changes, Revert and Close.
 - **Modes.** `block_caret: true` draws each caret as a block on the character after it
   (half the line's height wide at a line's end), as Vim's Normal mode does. A character
   typed into an editor (or a text field or area) that a key context around it binds in the
