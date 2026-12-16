@@ -2475,8 +2475,11 @@ toggling, indent and outdent, duplicate, move and delete lines, select next); th
 element (`compiler/std/ui/code.uni`), which shows a buffer with a gutter, lays out and draws only
 the lines in view, wraps long lines as an option (moving by rows), and takes the keys, the pointer (double and triple clicks, Option-click for
 another caret), the clipboard and an input method; and `ui.markdown`, a CommonMark-like parser of
-its own (not md4c) and a `Markdown` component whose task boxes report where they are in the
-source and whose links report where they go (through `Span(on_click:)`); and `ui.term`
+its own (not md4c), which reads GitHub's tables, and a `Markdown` component whose task boxes
+report where they are in the source, whose links report where they go (through
+`Span(on_click:)`), whose tables are grids with copy buttons, and whose code blocks are in the
+colours of their language through a highlighter the program gives (`Span(code:)`; tested in
+`compiler/tests/programs/ui_markdown_chat.uni`); and `ui.term`
 (`compiler/std/ui/term.uni`), a VT500 parser and a grid with scrollback, the alternate screen
 and the key and paste encodings of a program's modes, with the `Terminal` element
 (`compiler/std/ui/terminal.uni`), which sizes it to fit, draws its cells in Noto Sans Mono

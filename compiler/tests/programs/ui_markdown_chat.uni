@@ -1,0 +1,73 @@
+// uni: test
+// A chat message shown as Vitre shows an assistant's reply: a GitHub table, laid out as a
+// grid whose columns line up from row to row, with buttons that copy it as Markdown and as
+// CSV; and fenced code in the colours of its language, JSON by the tree-sitter grammar uni
+// builds in and Uni by its own highlighter, with its language named over it and a Copy button.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.markdown
+@experimental import ui.testing
+@experimental import treesitter
+
+const REPLY: str = "Here is what changed:\n\n| File | Lines | Status |\n|:-----|------:|:------:|\n| `src/main.uni` | 42 | **edited** |\n| `README.md` | 7 | new |\n\n```json\n\{\"name\": \"vitre\", \"port\": 8080, \"debug\": true\}\n```\n\n```uni\nconst port = 8080 // the default\n```\n"
+
+/// Code highlighted as Vitre highlights it: by a tree-sitter grammar where it has one, and
+/// else by what uni knows.
+fn highlight(language: str, code: str): List<editor.Highlight> {
+    if language != "json" {
+        return markdown.known_highlights(language, code)
+    }
+    const h = treesitter.highlighter(treesitter.json(), treesitter.JSON_HIGHLIGHTS).ok() ?? return []
+    return h.highlights(editor.buffer(code), 0, code.len)
+}
+
+struct Chat implements ui.Component {
+    fn view(self): ui.View<Chat> {
+        return Window("Chat", width: 520, height: 520) {
+            Column(padding: 12) {
+                markdown.Markdown(REPLY.copy(), highlight: highlight, actions: true)
+            }
+        }
+    }
+}
+
+/// The colour and text of each run of glyphs drawn in `size`.
+fn glyphs(scene: str, size: str): List<String> {
+    var out: List<String> = []
+    for l in scene.split("\n") {
+        if l.starts_with("text") && l.contains(" size={size} ") {
+            const halves = l.split(" size={size} ").to_list()
+            const parts = halves[0].split(" ").to_list()
+            out.push("{parts[parts.len - 1]} {halves[1].split(" clip=").to_list()[0]}")
+        }
+    }
+    return out
+}
+
+test "a table as a grid, copied as Markdown and as CSV" {
+    var app = ui.start_test(Chat {})
+    // The cells of a column start where the column does, row after row, and the column of
+    // short numbers is narrower than the one of paths.
+    for column in [["File", "src/main.uni", "README.md"], ["Lines", "42", "7"], ["Status", "edited", "new"]] {
+        var xs: List<f64> = []
+        for cell in column {
+            xs.push(app.frame_of(text: cell).x)
+        }
+        print("{column[0]}: {xs}")
+    }
+    assert app.frame_of(text: "Lines").width < app.frame_of(text: "File").width
+    app.click(label: "Copy Markdown")
+    print(app.clipboard())
+    app.click(label: "Copy CSV")
+    print(app.clipboard())
+}
+
+test "code in the colours of its language, and copied" {
+    var app = ui.start_test(Chat {})
+    for g in glyphs(app.scene(), "13") {
+        print(g)
+    }
+    assert app.exists(text: "json") && app.exists(text: "uni")
+    app.click(label: "Copy")
+    print(app.clipboard())
+}
