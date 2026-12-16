@@ -1,0 +1,14 @@
+// Cloudflare hosting for the docs site: a Worker that serves dist/ as static assets, with no code
+// of its own. Deploy with `npx wrangler deploy` after `npm run build`, or let
+// .github/workflows/docs.yml do it on every push to main. See README.md, "Host it on Cloudflare".
+{
+	"$schema": "https://unpkg.com/wrangler/config-schema.json",
+	"name": "uni-docs",
+	"compatibility_date": "2026-12-01",
+	"assets": {
+		"directory": "./dist",
+		// /learn/variables serves dist/learn/variables/index.html; unknown paths get dist/404.html.
+		"html_handling": "auto-trailing-slash",
+		"not_found_handling": "404-page"
+	}
+}

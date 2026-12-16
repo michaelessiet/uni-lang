@@ -32,6 +32,30 @@ Astro caches rendered pages, and the cache does not notice new recorded outputs,
 `npm run build` passes `--force`. After `npm run outputs`, start the dev server with
 `npx astro dev --force` to see them.
 
+## Host it on Cloudflare
+
+The site is a Cloudflare Worker that serves `dist/` as static files, with no code of its own
+(`wrangler.jsonc`). `public/_headers` sets how long browsers cache files.
+
+`.github/workflows/docs.yml` builds the site on every push to `main` and deploys it, once the
+repository has these settings (Settings > Secrets and variables > Actions):
+
+| Name | Kind | What it is |
+| --- | --- | --- |
+| `CLOUDFLARE_API_TOKEN` | secret | A Cloudflare API token made from the "Edit Cloudflare Workers" template. |
+| `CLOUDFLARE_ACCOUNT_ID` | secret | The account ID shown on the Cloudflare dashboard's Workers & Pages page. |
+| `DOCS_URL` | variable | The site's address, such as `https://uni-docs.example.workers.dev`. Optional: links in `llms.txt` and the sitemap use it. |
+
+Without the two secrets the workflow still builds and checks the site, and skips the deploy.
+It also builds, without deploying, pull requests that change `website/`. To deploy by hand
+instead, run `npx wrangler login` once, then `npm run build` and `npx wrangler deploy`.
+A custom domain is added on the Worker's page in the dashboard, under Settings > Domains & Routes.
+
+Cloudflare serves no file over 25 MiB, and Clang's `llvm.core.wasm` is about 74 MB. So
+`npm run playground` gzips every toolchain file over 8 MiB and cuts it into parts of at most
+20 MiB (`clang/llvm.core.wasm.gz.0`, `.gz.1`), listed in `clang/packed.json`, and the worker
+joins and unzips them in the browser. It stops with an error if any file is still too big.
+
 ## How the Run button works
 
 Everything runs in the reader's browser, in a Web Worker:
@@ -43,7 +67,7 @@ Everything runs in the reader's browser, in a Web Worker:
 3. The program runs under [`@bjorn3/browser_wasi_shim`](https://github.com/bjorn3/browser_wasi_shim),
    with standard input from the page, an in-memory `/tmp` and a 15 second limit.
 
-The first run downloads about 30 MB (compressed), which the browser then caches. WebAssembly has
+The first run downloads about 30 MB, which the browser then caches. WebAssembly has
 no threads, network or child processes here, so `spawn` work runs one task at a time, and
 programs that open sockets, start processes or need native libraries (GPU, fonts, images) show
 their recorded output with a note instead of a Run button.
