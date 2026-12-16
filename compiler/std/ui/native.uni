@@ -34,6 +34,11 @@ struct NativeSpec {
     update: shared fn(PlatformView)? = None
     load: i64 = -1
     navigate: i64 = -1
+    /// A web view's: the slots of its `on_message` and `on_history`.
+    message: i64 = -1
+    history: i64 = -1
+    /// A web view's: the scripts each page it loads runs first.
+    scripts: List<String> = []
     built: i64 = 0
 }
 
@@ -50,6 +55,12 @@ pub struct NativePlacement {
     pub playing: bool = false
     pub muted: bool = false
     pub looping: bool = false
+    /// A web view's: the scripts each page it loads runs before its own, as it was given them.
+    pub scripts: List<String> = []
+    /// A web view's: whether it has a page to go back to, and one to go forward to, as the
+    /// platform said last (`on_history`).
+    pub can_go_back: bool = false
+    pub can_go_forward: bool = false
     /// Where it is laid out in the window, moved with the scroll views it is in.
     pub frame: Rect = Rect {}
     /// The part of `frame` that shows: inside the scroll views and lists it is in, the layer
@@ -87,7 +98,7 @@ struct NativeFound {
 
 /// A native element's spec as its node keeps it: its handlers become slots of the component
 /// that owns it, and it notes the frame it was built in.
-fn lower_native<S>(own spec: NativeSpec, own loaded: fn(mut S, own String)?, own navigated: fn(mut S, own String)?, cx: Lower<S>, mut rt: Runtime): NativeSpec {
+fn lower_native<S>(own spec: NativeSpec, own loaded: fn(mut S, own String)?, own navigated: fn(mut S, own String)?, own messaged: fn(mut S, own String)?, own histories: fn(mut S, own String)?, cx: Lower<S>, mut rt: Runtime): NativeSpec {
     var s = spec
     if loaded != None {
         cx.table.edits.push(take(mut loaded)!)
@@ -96,6 +107,14 @@ fn lower_native<S>(own spec: NativeSpec, own loaded: fn(mut S, own String)?, own
     if navigated != None {
         cx.table.edits.push(take(mut navigated)!)
         s.navigate = cx.table.edits.len - 1
+    }
+    if messaged != None {
+        cx.table.edits.push(take(mut messaged)!)
+        s.message = cx.table.edits.len - 1
+    }
+    if histories != None {
+        cx.table.edits.push(take(mut histories)!)
+        s.history = cx.table.edits.len - 1
     }
     s.built = rt.frames
     rt.had_natives = true
@@ -160,7 +179,7 @@ fn sync_natives(mut rt: Runtime) {
     var next: List<NativeEntry> = []
     var lines: List<String> = []
     for f in found {
-        var placed = NativePlacement { id: f.path.copy(), kind: f.spec.kind, label: f.label.copy(), url: f.spec.url.copy(), playing: f.spec.playing, muted: f.spec.muted, looping: f.spec.looping, frame: f.frame, clip: f.clip }
+        var placed = NativePlacement { id: f.path.copy(), kind: f.spec.kind, label: f.label.copy(), url: f.spec.url.copy(), playing: f.spec.playing, muted: f.spec.muted, looping: f.spec.looping, scripts: f.spec.scripts.copy(), frame: f.frame, clip: f.clip }
         if f.spec.kind != Video {
             placed.playing = false
         }
@@ -190,6 +209,13 @@ fn sync_natives(mut rt: Runtime) {
                     placed.url = old.url.copy()
                 } else {
                     changes.push(f.spec.url.copy())
+                }
+                if f.spec.kind == Web {
+                    placed.can_go_back = old.can_go_back
+                    placed.can_go_forward = old.can_go_forward
+                    if placed.scripts != old.scripts {
+                        changes.push("scripts")
+                    }
                 }
                 if f.spec.kind == Video {
                     if placed.playing != old.playing {
@@ -244,6 +270,9 @@ fn native_detail(p: NativePlacement): String {
     if p.url.len > 0 {
         out = " {p.url}"
     }
+    if p.scripts.len > 0 {
+        out = "{out}, {p.scripts.len} script{if p.scripts.len == 1 { "" } else { "s" }}"
+    }
     if p.kind == Video {
         out = "{out}{if p.playing { ", playing" } else { ", paused" }}"
         if p.muted {
@@ -287,6 +316,52 @@ fn web_loaded(mut rt: Runtime, id: str, title: str): bool {
     return true
 }
 
+/// The page in the web view `id` sent `text` to the program (`uni.post(...)` in the page's
+/// script): its `on_message` is given it. Whether a handler ran.
+fn web_message(mut rt: Runtime, id: str, text: str): bool {
+    const at = native_at(rt, id, Web)
+    if at < 0 || rt.natives[at].spec.message < 0 {
+        return false
+    }
+    const slot = rt.natives[at].spec.message
+    const owner = rt.natives[at].owner.copy()
+    rt.run_edit(owner, slot, text.copy())
+    return true
+}
+
+/// The web view `id` can go back, or forward, through its history now, or no longer can: its
+/// `on_history` is given where it stands. The same as before is nothing. Whether a handler ran.
+fn web_history(mut rt: Runtime, id: str, back: bool, forward: bool): bool {
+    const at = native_at(rt, id, Web)
+    if at < 0 {
+        return false
+    }
+    if rt.natives[at].shown.can_go_back == back && rt.natives[at].shown.can_go_forward == forward {
+        return false
+    }
+    rt.natives[at].shown.can_go_back = back
+    rt.natives[at].shown.can_go_forward = forward
+    const slot = rt.natives[at].spec.history
+    if slot < 0 {
+        return false
+    }
+    const owner = rt.natives[at].owner.copy()
+    rt.run_edit(owner, slot, history_text(back, forward))
+    return true
+}
+
+/// Where a web view stands in its history, as a slot is given it.
+fn history_text(back: bool, forward: bool): String {
+    var parts: List<String> = []
+    if back {
+        parts.push("back")
+    }
+    if forward {
+        parts.push("forward")
+    }
+    return parts.join(" ")
+}
+
 /// A native view as a screen reader is told of it: its role and label, and what it shows, the
 /// page a web view is at; a video says whether it is paused or muted.
 fn native_access(rt: Runtime, n: Node, mut a: AccessNode) {
@@ -305,4 +380,218 @@ fn native_access(rt: Runtime, n: Node, mut a: AccessNode) {
             a.states.push("muted")
         }
     }
+}
+
+// ---- Web views' commands: elements that ask a web view to run a script, to go through its
+// history, or for a picture of its page, as they appear (`RunScript`, `WebGo`, `WebSnapshot`).
+// The runtime keeps each ask with the effects running until the platform's host does it and
+// answers (`finish_web`); headless, where no host is, each is answered with an error.
+
+/// A step a web view takes: back or forward through its history, its page loaded again, or
+/// its loading stopped.
+pub enum WebStep { Back, Forward, Reload, Stop }
+
+/// Where a web view stands in its history, as `on_history` is given it.
+pub struct WebHistory {
+    pub can_go_back: bool = false
+    pub can_go_forward: bool = false
+}
+
+/// What an element asks of a web view: the one labelled `web`, or the first when `web` is
+/// empty. One of a script to run, a step, or a picture of its page.
+struct WebAsk {
+    web: String = ""
+    script: String? = None
+    step: WebStep? = None
+    snapshot: bool = false
+    /// Whether the host took it, and is doing it.
+    taken: bool = false
+}
+
+/// A web view's ask, as the platform's host takes it to do: the element's path and key, which
+/// answer it, and the native view it is for.
+struct WebWork {
+    path: String
+    key: String
+    target: String
+    ask: WebAsk
+}
+
+/// What the platform answers a web view's ask with: a script's value as JSON text, a picture
+/// as a PNG's bytes, or what went wrong.
+pub struct WebAnswer {
+    pub value: String = ""
+    pub png: List<u8> = []
+    pub error: String = ""
+}
+
+/// The effect of a web view's ask, whose result, of type `T`, the platform gives.
+fn web_slot<S, T>(own ask: WebAsk, own then: fn(mut S, own T)): EffectSlot<S> {
+    const cell = shared mut Pending<T> {}
+    const into = cell
+    const t = shared then
+    const shown = shared ask
+    return EffectSlot<S> {
+        accept: (p) => {
+            unsafe {
+                into.value = take(mut (p as *Maybe<T>).*)
+            }
+        },
+        apply: (mut s) => {
+            if cell.value != None {
+                t(mut s, take(mut cell.value)!)
+            }
+        },
+        deliver: (mut s, p) => {
+            _ = s
+            _ = p
+        },
+        start: () => ask_web(shown),
+        size: size_of<T>(),
+    }
+}
+
+/// A web view's ask, waiting for the platform to do it.
+fn ask_web(a: WebAsk): Running {
+    return Running { at: () => null, ready: () => false, web: a.copy() }
+}
+
+/// A web view's history as `on_history` is given it, from what its slot was given.
+fn history_of(text: str): WebHistory {
+    var h = WebHistory {}
+    for part in text.split(" ") {
+        if part == "back" {
+            h.can_go_back = true
+        } else if part == "forward" {
+            h.can_go_forward = true
+        }
+    }
+    return h
+}
+
+/// The web view an ask is for: the one labelled `web`, or the first; "" when there is none.
+fn web_target(rt: Runtime, web: str): String {
+    for e in rt.natives {
+        if e.shown.kind == Web && (web.len == 0 || e.shown.label == web) {
+            return e.shown.id.copy()
+        }
+    }
+    return ""
+}
+
+/// The next web view's ask the host has not taken, marked taken, with the web view it is for.
+/// An ask for a web view that is not there is answered with an error first.
+fn next_web_ask(mut rt: Runtime): WebWork? {
+    var i = 0
+    while i < rt.running.len {
+        if const a = rt.running[i].web {
+            if !a.taken {
+                const path = rt.running[i].path.copy()
+                const key = rt.running[i].key.copy()
+                const target = web_target(rt, a.web)
+                if target.len == 0 {
+                    const name = if a.web.len > 0 { "\"{a.web}\"" } else { "web view" }
+                    _ = finish_web(mut rt, path, key, WebAnswer { error: "no {name} to ask" })
+                    continue
+                }
+                var taken = a.copy()
+                taken.taken = true
+                rt.running[i].web = taken.copy()
+                return WebWork { path: path, key: key, target: target, ask: taken }
+            }
+        }
+        i += 1
+    }
+    return None
+}
+
+/// Answers the web view's ask of the element at `path` with `key`: a script's `then` is given
+/// its value or its error, a snapshot's the picture or its error; a step has nothing to give.
+/// Whether it was still waiting.
+fn finish_web(mut rt: Runtime, path: str, key: str, own answer: WebAnswer): bool {
+    var at = -1
+    for i, r in rt.running {
+        if at < 0 && r.web != None && r.path == path && r.key == key {
+            at = i
+        }
+    }
+    if at < 0 {
+        return false
+    }
+    const r = rt.running.remove(at)
+    const ask = r.web ?? return false
+    const e = rt.effect_ref(path, key) ?? return false
+    if !rt.instances.contains(e.owner) {
+        return false
+    }
+    const inst = rt.instances[e.owner].copy()
+    unsafe {
+        if ask.script != None {
+            var holder = Pending<Result<String>> { value: script_result(answer) }
+            inst.accept_effect(e.slot, &holder.value as *void)
+        } else if ask.snapshot {
+            var holder = Pending<Result<List<u8>>> { value: snapshot_result(answer) }
+            inst.accept_effect(e.slot, &holder.value as *void)
+        } else {
+            var holder = Pending<bool> { value: answer.error.len == 0 }
+            inst.accept_effect(e.slot, &holder.value as *void)
+        }
+    }
+    rt.finished.push((path.copy(), key.copy()))
+    inst.apply_effect(e.slot)
+    rt.settle(e.owner)
+    rt.results_given += 1
+    return true
+}
+
+fn script_result(own a: WebAnswer): Result<String> {
+    if a.error.len > 0 {
+        return error("{a.error}")
+    }
+    return a.value
+}
+
+fn snapshot_result(own a: WebAnswer): Result<List<u8>> {
+    if a.error.len > 0 {
+        return error("{a.error}")
+    }
+    return a.png
+}
+
+/// Answers the web views' asks waiting, where no one is there to do them, with an error.
+/// Whether there were any.
+fn cancel_web_asks(mut rt: Runtime): bool {
+    var cancelled = false
+    var i = 0
+    while i < rt.running.len {
+        if rt.running[i].web != None {
+            const path = rt.running[i].path.copy()
+            const key = rt.running[i].key.copy()
+            _ = finish_web(mut rt, path, key, WebAnswer { error: "no web view can be asked here" })
+            cancelled = true
+            i = 0
+            continue
+        }
+        i += 1
+    }
+    return cancelled
+}
+
+/// A web view's ask as a test sees it: `"title": script on "Preview": document.title`,
+/// `"back": back on web view`, `"shot": snapshot of "Preview"`.
+fn describe_web_ask(key: str, a: WebAsk): String {
+    const name = if a.web.len > 0 { "\"{a.web}\"" } else { "web view" }
+    if const s = a.script {
+        return "\"{key}\": script on {name}: {s}"
+    }
+    if const step = a.step {
+        const what = match step {
+            Back => "back"
+            Forward => "forward"
+            Reload => "reload"
+            Stop => "stop"
+        }
+        return "\"{key}\": {what} on {name}"
+    }
+    return "\"{key}\": snapshot of {name}"
 }

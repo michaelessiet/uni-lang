@@ -106,6 +106,8 @@ struct Host {
     /// The platform's views of the native elements, by their ids (`place_natives`), and
     /// whether WebKit and AVFoundation were loaded, which they are when first needed.
     natives: Map<String, HostNative> = Map<String, HostNative>.new()
+    /// The web views' asks being done (`sync_web`), each waiting for WebKit to call its block.
+    web_calls: List<WebCall> = []
     webkit: bool = false
     avfoundation: bool = false
 }
@@ -128,6 +130,9 @@ struct HostNative {
     view: apple.NSView
     web: apple.WKWebView? = None
     web_delegate: apple.NSObject? = None
+    /// A web view's: the handler of its pages' `uni.post`, and the scripts it was last given.
+    web_messages: apple.NSObject? = None
+    scripts: List<String> = []
     player: apple.AVPlayer? = None
     looper: apple.NSObject? = None
     looping: bool = false
@@ -157,7 +162,8 @@ objc class UniWebDelegate: apple.NSObject, WKNavigationDelegate {
             const url = web.URL() ?? return
             const text = url.absoluteString() ?? return
             const id = self.id.copy()
-            if web_navigated(mut self.host.rt, id, apple.text(text)) {
+            const went = web_navigated(mut self.host.rt, id, apple.text(text))
+            if web_history(mut self.host.rt, self.id.copy(), web.canGoBack(), web.canGoForward()) || went {
                 changed(self.host)
             }
         }
@@ -167,9 +173,44 @@ objc class UniWebDelegate: apple.NSObject, WKNavigationDelegate {
         unsafe {
             const title = if const t = web.title() { apple.text(t) } else { "".copy() }
             const id = self.id.copy()
-            if web_loaded(mut self.host.rt, id, title) {
+            const loaded = web_loaded(mut self.host.rt, id, title)
+            if web_history(mut self.host.rt, self.id.copy(), web.canGoBack(), web.canGoForward()) || loaded {
                 changed(self.host)
             }
+        }
+    }
+}
+
+/// A web view's handler of the messages its pages send with `uni.post`, for the element's
+/// `on_message`. The bridge script (`WEB_BRIDGE`) makes each one a string.
+objc class UniWebMessages: apple.NSObject, WKScriptMessageHandler {
+    host: shared mut Host
+    id: String
+
+    fn userContentController_didReceiveScriptMessage(self, controller: apple.WKUserContentController, message: apple.WKScriptMessage) {
+        unsafe {
+            const body = message.body()
+            const text = if body.isKindOfClass(apple.NSString.objc_class()) { apple.text(apple.NSString.from_raw(body.raw())) } else { apple.text(body.description()) }
+            const id = self.id.copy()
+            if web_message(mut self.host.rt, id, text) {
+                changed(self.host)
+            }
+        }
+    }
+}
+
+/// What each page of a web view runs first: `uni.post(value)`, which sends the program a
+/// string, or what `JSON.stringify` writes of anything else.
+const WEB_BRIDGE = "window.uni = window.uni || \{\}; window.uni.post = function (m) \{ window.webkit.messageHandlers.uni.postMessage(typeof m === 'string' ? m : JSON.stringify(m)) \};"
+
+/// Gives a web view's pages the bridge and `scripts`, in place of what they ran before: pages
+/// it loads from now on run them, at the start of the document, in the main frame.
+fn set_page_scripts(content: apple.WKUserContentController, scripts: List<String>) {
+    unsafe {
+        content.removeAllUserScripts()
+        content.addUserScript(apple.WKUserScript.alloc().initWithSource_injectionTime_forMainFrameOnly(apple.ns_string(WEB_BRIDGE), apple.WK_SCRIPT_AT_START, true))
+        for script in scripts {
+            content.addUserScript(apple.WKUserScript.alloc().initWithSource_injectionTime_forMainFrameOnly(apple.ns_string(script), apple.WK_SCRIPT_AT_START, true))
         }
     }
 }
@@ -271,12 +312,18 @@ fn make_native(h: shared mut Host, p: NativePlacement): HostNative? {
                 if !h.webkit {
                     return None
                 }
-                const web = apple.WKWebView.alloc().initWithFrame(zero)
+                const config = apple.WKWebViewConfiguration.alloc().init()
+                const content = config.userContentController()
+                set_page_scripts(content, p.scripts)
+                // The controller keeps its handler; `remove_native` takes it away again.
+                const messages = UniWebMessages.new(host: h, id: p.id.copy()).as_NSObject()
+                content.addScriptMessageHandler_name(messages.copy(), apple.ns_string("uni"))
+                const web = apple.WKWebView.alloc().initWithFrame_configuration(zero, config)
                 const delegate = UniWebDelegate.new(host: h, id: p.id.copy()).as_NSObject()
                 web.setNavigationDelegate(delegate.copy())
                 load_page(web, p.url)
                 box.addSubview(web.as_NSView())
-                return HostNative { kind: Web, version: p.version, url: p.url.copy(), container: box, view: web.as_NSView(), web: web, web_delegate: delegate }
+                return HostNative { kind: Web, version: p.version, url: p.url.copy(), container: box, view: web.as_NSView(), web: web, web_delegate: delegate, web_messages: messages, scripts: p.scripts.copy() }
             }
             Video => {
                 if !h.avfoundation {
@@ -315,8 +362,14 @@ fn make_native(h: shared mut Host, p: NativePlacement): HostNative? {
 fn update_native(h: shared mut Host, mut v: HostNative, p: NativePlacement, url_changed: bool) {
     match p.kind {
         Web => {
-            if url_changed {
-                if const web = v.web {
+            if const web = v.web {
+                if p.scripts != v.scripts {
+                    unsafe {
+                        set_page_scripts(web.configuration().userContentController(), p.scripts)
+                    }
+                    v.scripts = p.scripts.copy()
+                }
+                if url_changed {
                     load_page(web, p.url)
                 }
             }
@@ -341,6 +394,9 @@ fn remove_native(own v: HostNative) {
         if const web = v.web {
             web.stopLoading()
             web.setNavigationDelegate(None)
+            if v.web_messages != None {
+                web.configuration().userContentController().removeScriptMessageHandlerForName(apple.ns_string("uni"))
+            }
         }
         if const player = v.player {
             player.pause()
@@ -435,6 +491,186 @@ fn remove_natives(h: shared mut Host) {
             remove_native(v)
         }
     }
+}
+
+// ---- Web views' asks (`RunScript`, `WebGo`, `WebSnapshot`): each done as it is taken from
+// the runtime; a script's and a snapshot's answered when WebKit calls its block.
+
+/// The completion handler of a script (`void (^)(id result, NSError *error)`) or a snapshot
+/// (`void (^)(NSImage *, NSError *)`), laid out as `SheetBlock` is. WebKit calls it once, on
+/// the main thread: `invoke` keeps what it was given, retained, and the loop reads it
+/// (`sync_web`), and frees it then.
+extern struct WebBlock {
+    isa: *void
+    flags: i32
+    reserved: i32
+    invoke: extern fn(*void, *void, *void)
+    descriptor: *BlockDescriptor
+    done: bool
+    result: *void
+    error: *void
+}
+
+/// A web view's ask being done: the element that answers it, and its block.
+struct WebCall {
+    path: String
+    key: String
+    snapshot: bool
+    block: *WebBlock
+}
+
+fn web_block(): *WebBlock {
+    unsafe {
+        const descriptor = alloc<BlockDescriptor>(1)
+        descriptor.* = BlockDescriptor { reserved: 0, size: size_of<WebBlock>() as u64, signature: c"v24@?0@8@16" }
+        const isa = __objc<*void>(c"rt:dlsym", (-2 as i64) as *void, c"_NSConcreteGlobalBlock")
+        const b = alloc<WebBlock>(1)
+        b.* = WebBlock { isa: isa, flags: BLOCK_FLAGS, reserved: 0, invoke: web_answered, descriptor: descriptor, done: false, result: null, error: null }
+        return b
+    }
+}
+
+/// WebKit's answer to a script or a snapshot: called as the block's `invoke`.
+fn web_answered(block: *void, result: *void, error: *void) {
+    unsafe {
+        const b = block as *WebBlock
+        if !b.done {
+            if result != null {
+                b.result = __objc<*void>(c"rt:objc_retain", result)
+            }
+            if error != null {
+                b.error = __objc<*void>(c"rt:objc_retain", error)
+            }
+            b.done = true
+        }
+    }
+    wake_window(null, 0, null)
+}
+
+/// A script as the web view is asked to run it: evaluated in the page's global scope, and
+/// its value written as JSON in an object, `\{"v": ...\}`, or what it threw, `\{"e": "..."\}`,
+/// so that every answer is a string, and an exception's message is the page's own.
+fn wrapped_script(script: str): String {
+    const source = json.text(script).to_json()
+    return "(() => \{ try \{ const v = (0, eval)({source}); return JSON.stringify(\{ v: v === undefined ? null : v \}) ?? '\{\"v\":null\}' \} catch (e) \{ return JSON.stringify(\{ e: String(e) \}) \} \})()"
+}
+
+/// What WebKit's block was given, as the runtime is answered with it.
+fn web_answer(call: WebCall): WebAnswer {
+    unsafe {
+        const b = call.block
+        var answer = WebAnswer {}
+        if b.error != null {
+            const e = apple.NSError.from_raw(b.error)
+            answer.error = apple.text(e.localizedDescription())
+        } else if b.result == null {
+            answer.error = if call.snapshot { "the web view gave no picture" } else { "the web view gave no value" }
+        } else if call.snapshot {
+            const img = apple.NSImage.from_raw(b.result)
+            answer.error = "the web view's picture could not be written as a PNG"
+            if const tiff = img.TIFFRepresentation() {
+                if const rep = apple.NSBitmapImageRep.imageRepWithData(tiff) {
+                    if const png = rep.representationUsingType_properties(apple.NS_BITMAP_PNG, apple.NSDictionary.dictionary()) {
+                        answer.png = apple.bytes_of(png)
+                        answer.error = ""
+                    }
+                }
+            }
+        } else {
+            const o = apple.NSObject.from_raw(b.result)
+            const text = if o.isKindOfClass(apple.NSString.objc_class()) { apple.text(apple.NSString.from_raw(b.result)) } else { apple.text(o.description()) }
+            match json.parse(text) {
+                Ok(v) => {
+                    if v.has("e") {
+                        answer.error = v.get("e").as_text() ?? "the script failed".copy()
+                    } else {
+                        answer.value = v.get("v").to_json()
+                    }
+                }
+                Err(_) => answer.value = text.copy(),
+            }
+        }
+        // `from_raw` took references of its own: the block's are given back.
+        if b.result != null {
+            __objc<void>(c"rt:objc_release", b.result)
+        }
+        if b.error != null {
+            __objc<void>(c"rt:objc_release", b.error)
+        }
+        return answer
+    }
+}
+
+/// Gives the runtime the answers WebKit gave, and does the web views' asks that came: a step
+/// at once, a script or a snapshot with a block WebKit calls when it is done. Whether the view
+/// was built again.
+fn sync_web(h: shared mut Host): bool {
+    var built = false
+    var i = 0
+    while i < h.web_calls.len {
+        unsafe {
+            if !h.web_calls[i].block.done {
+                i += 1
+                continue
+            }
+        }
+        const call = h.web_calls.remove(i)
+        const answer = web_answer(call)
+        unsafe {
+            free(call.block.descriptor)
+            free(call.block)
+        }
+        if finish_web(mut h.rt, call.path, call.key, answer) {
+            built = true
+        }
+    }
+    while true {
+        const before = h.rt.results_given
+        const work = next_web_ask(mut h.rt)
+        if h.rt.results_given != before {
+            built = true
+        }
+        const w = work ?? break
+        var found: apple.WKWebView? = None
+        if h.natives.contains(w.target) {
+            if const made = h.natives[w.target].web {
+                found = Some(made.copy())
+            }
+        }
+        if found == None {
+            // Not made yet, or WebKit could not be loaded.
+            if finish_web(mut h.rt, w.path, w.key, WebAnswer { error: "the web view is not shown" }) {
+                built = true
+            }
+            continue
+        }
+        const web = found!
+        unsafe {
+            if const step = w.ask.step {
+                match step {
+                    Back => _ = web.goBack()
+                    Forward => _ = web.goForward()
+                    Reload => _ = web.reload()
+                    Stop => web.stopLoading()
+                }
+                if finish_web(mut h.rt, w.path, w.key, WebAnswer {}) {
+                    built = true
+                }
+            } else {
+                const block = web_block()
+                h.web_calls.push(WebCall { path: w.path.copy(), key: w.key.copy(), snapshot: w.ask.snapshot, block: block })
+                if const script = w.ask.script {
+                    web.evaluateJavaScript_completionHandler(apple.ns_string(wrapped_script(script)), block as *void)
+                } else {
+                    web.takeSnapshotWithConfiguration_completionHandler(None, block as *void)
+                }
+            }
+        }
+    }
+    if built {
+        rebuild(h, WHY_EFFECT)
+    }
+    return built
 }
 
 // ---- File dialogs: a sheet on the window, the first of the runtime's dialogs waiting.
@@ -3021,6 +3257,9 @@ fn step_once(h: shared mut Host): f64 {
         built = true
     }
     if sync_dialog(h) {
+        built = true
+    }
+    if sync_web(h) {
         built = true
     }
     if sync_notices(h) {

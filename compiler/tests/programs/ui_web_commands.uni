@@ -1,0 +1,174 @@
+// uni: test
+// ui: a web view driven by the program, as an IDE's preview pane drives one. Its scripts run in
+// each page first and send messages back with `uni.post`; `on_history` says whether it can go
+// back or forward; `WebGo`, `RunScript` and `WebSnapshot` ask it to move through its history,
+// run a script and give a picture of its page. Headless, a test answers for the platform.
+@experimental import ui
+@experimental import ui.testing
+
+/// What the preview's pages run first: the console's lines sent to the program.
+const CONSOLE = "for (const level of ['log', 'warn', 'error']) \{ const f = console[level]; console[level] = (...a) => \{ uni.post(\{ level, text: a.join(' ') \}); f(...a) \} \}"
+
+struct Preview implements ui.Component {
+    @state url: String = "http://localhost:5173/"
+    @state console: List<String> = []
+    @state back: bool = false
+    @state forward: bool = false
+    @state steps: i64 = 0
+    @state step: ui.WebStep = Reload
+    @state runs: i64 = 0
+    @state script: String = ""
+    @state value: String = ""
+    @state shots: i64 = 0
+    @state picture: String = ""
+
+    fn view(self): ui.View<Preview> {
+        return Window("Preview", width: 480, height: 320) {
+            Column(padding: 8, gap: 8) {
+                Row(gap: 6) {
+                    Button("Back", disabled: !self.back, on_click: (mut me) => me.go(Back))
+                    Button("Forward", disabled: !self.forward, on_click: (mut me) => me.go(Forward))
+                    Button("Reload", on_click: (mut me) => me.go(Reload))
+                    Button("Title", on_click: (mut me) => me.run("document.title"))
+                    Button("Snapshot", on_click: (mut me) => me.shots += 1)
+                }
+                WebView(self.url, label: "Preview", grow: 1, scripts: [CONSOLE.copy()], on_message: (mut me, text) => me.console.push(text), on_history: (mut me, h) => {
+                    me.back = h.can_go_back
+                    me.forward = h.can_go_forward
+                })
+                if self.steps > 0 {
+                    WebGo(self.steps, to: self.step, web: "Preview")
+                }
+                if self.runs > 0 {
+                    RunScript(self.runs, self.script, web: "Preview", then: (mut me, r) => {
+                        me.value = match r {
+                            Ok(v) => v.copy()
+                            Err(e) => "error: {e.message}"
+                        }
+                    })
+                }
+                if self.shots > 0 {
+                    WebSnapshot(self.shots, web: "Preview", then: (mut me, r) => {
+                        me.picture = match r {
+                            Ok(png) => "{png.len} bytes"
+                            Err(e) => "error: {e.message}"
+                        }
+                    })
+                }
+                Text(self.value)
+                Text(self.picture)
+            }
+        }
+    }
+
+    fn go(mut self, to: ui.WebStep) {
+        self.step = to
+        self.steps += 1
+    }
+
+    fn run(mut self, script: str) {
+        self.script = script.copy()
+        self.runs += 1
+    }
+}
+
+test "scripts run in each page, and its messages reach the program" {
+    var app = ui.testing.start(Preview {})
+    for c in app.native_changes() {
+        print(c)
+    }
+    print("scripts: {app.native_views()[0].scripts.len}")
+    app.post_web_message("\{\"level\":\"log\",\"text\":\"ready\"\}", label: "Preview")
+    app.post_web_message("\{\"level\":\"error\",\"text\":\"boom\"\}")
+    print(app.root.console)
+}
+
+test "the history the platform reports enables Back and Forward" {
+    var app = ui.testing.start(Preview {})
+    print("back {app.root.back}, forward {app.root.forward}")
+    app.navigate_web("http://localhost:5173/about")
+    app.set_web_history(true, false)
+    print("back {app.root.back}, forward {app.root.forward}")
+    print(app.native_views()[0].can_go_back)
+    app.click(label: "Back")
+    print(app.web_asks())
+    app.answer_web()
+    print(app.web_asks())
+    app.set_web_history(false, true)
+    print("back {app.root.back}, forward {app.root.forward}")
+    // The same again is no change.
+    app.root.forward = false
+    app.set_web_history(false, true)
+    print("forward {app.root.forward}")
+}
+
+test "a script's value comes back as JSON, or its error" {
+    var app = ui.testing.start(Preview {})
+    app.click(label: "Title")
+    print(app.web_asks())
+    app.answer_web(ui.WebAnswer { value: "\"Vite App\"" })
+    print(app.root.value)
+    app.click(label: "Title")
+    app.answer_web(ui.WebAnswer { error: "ReferenceError: document is not defined" })
+    print(app.root.value)
+    print(app.web_asks())
+}
+
+test "a snapshot gives the page as a PNG" {
+    var app = ui.testing.start(Preview {})
+    app.click(label: "Snapshot")
+    print(app.web_asks())
+    app.answer_web(ui.WebAnswer { png: [137 as u8, 80, 78, 71, 13, 10, 26, 10] }, key: "1")
+    print(app.root.picture)
+}
+
+test "the host takes each ask once, and answers it when done" {
+    var app = ui.testing.start(Preview {})
+    app.click(label: "Reload")
+    app.click(label: "Title")
+    print(app.take_web_ask())
+    print(app.take_web_ask())
+    print(app.take_web_ask())
+    // Taken is not answered: both still wait.
+    print(app.web_asks())
+    app.answer_web(key: "1")
+    app.answer_web(ui.WebAnswer { value: "\"Home\"" })
+    print(app.root.value)
+    print(app.web_asks())
+}
+
+/// A script asked of a web view that is not in the window.
+struct Elsewhere implements ui.Component {
+    @state value: String = ""
+
+    fn view(self): ui.View<Elsewhere> {
+        return Window("Elsewhere", width: 200, height: 100) {
+            Column() {
+                WebView("about:blank", label: "Docs", height: 40)
+                RunScript("ask", "1 + 1", web: "Preview", then: (mut me, r) => {
+                    me.value = match r {
+                        Ok(v) => v.copy()
+                        Err(e) => "error: {e.message}"
+                    }
+                })
+                Text(self.value)
+            }
+        }
+    }
+}
+
+test "an ask for a web view that is not there is answered with an error" {
+    var app = ui.testing.start(Elsewhere {})
+    print(app.web_asks())
+    print(app.take_web_ask())
+    print(app.root.value)
+    print(app.web_asks())
+}
+
+test "an ask whose element leaves before it is answered is dropped" {
+    var app = ui.testing.start(Preview {})
+    app.click(label: "Snapshot")
+    app.root.shots = 0
+    app.refresh()
+    print(app.web_asks())
+}

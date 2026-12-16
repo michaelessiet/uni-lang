@@ -2294,6 +2294,15 @@ in Vitre code. The view is positioned at its element's rectangle each frame, hid
 covers it or the budget of four live guests is exceeded, and gives up keyboard focus when the
 composer or a picker takes it.
 
+*Built in part* ([docs/std/ui.md](../std/ui.md), "Native views" and "Web views' commands"): a
+`WebView` in `ui` itself, with user scripts, a script message handler (`uni.post`, given to
+`on_message`), back and forward state (`on_history`), and `RunScript`, `WebGo` and
+`WebSnapshot` elements for evaluating JavaScript, moving through the history, reloading,
+stopping and taking a PNG snapshot. The runtime's side is tested headless; the macOS host's is
+type-checked and has not yet run on a Mac. Not yet: a navigation policy, the website data
+store, the user agent, the appearance, progress and process termination, promises, keys sent
+into the page, and the four-guest budget.
+
 ### 6.4 Glass and blur
 
 - **Behind the window**: NSVisualEffectView (or NSGlassEffectView where available) below the
