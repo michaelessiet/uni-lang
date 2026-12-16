@@ -8,7 +8,7 @@ early: INVALID_ARGUMENT: one is enough
 watched: 1 back
 watched: the server saw CANCELLED: the client cancelled the call
 after cancel: CANCELLED: the call was cancelled
-stuck: DEADLINE_EXCEEDED: the call ran past its time limit, with the server's window full: true
+stuck: DEADLINE_EXCEEDED: the call ran past its time limit, within the server's window: true
 still open: true
 other name: UNAVAILABLE
 in the clear: UNAVAILABLE
