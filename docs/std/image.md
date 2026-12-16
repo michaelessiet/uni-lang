@@ -5,15 +5,16 @@
 > `@experimental import image` or the package sets `experimental = true` under `[features]`
 > ([docs/stability.md](../stability.md)).
 
-Images as RGBA pixels, the PNG and GIF formats and decoders of JPEG, ICO and BMP files, written
-in Uni ([`compiler/std/image.uni`](../../compiler/std/image.uni),
-[`jpeg.uni`](../../compiler/std/image/jpeg.uni), [`gif.uni`](../../compiler/std/image/gif.uni)
-and [`ico.uni`](../../compiler/std/image/ico.uni) beside it) with zlib, through
+Images as RGBA pixels, the PNG and GIF formats and decoders of JPEG, WebP, ICO and BMP files,
+written in Uni ([`compiler/std/image.uni`](../../compiler/std/image.uni),
+[`jpeg.uni`](../../compiler/std/image/jpeg.uni), [`gif.uni`](../../compiler/std/image/gif.uni),
+[`webp.uni`](../../compiler/std/image/webp.uni) and [`ico.uni`](../../compiler/std/image/ico.uni)
+beside it) with zlib, through
 [`compress`](compress.md), for PNG's compression. It is what the `ui` module's pixel tests read
 and write ([the proposal](../proposals/ui.md), sections 3.9 and 7.1, milestone U2): a renderer
 reads its frame back into an `Image`, `encode_png` writes it, and `check_golden` compares it
 with the expected image kept beside the test; and it is how [`ui`](ui.md) reads the pictures it
-shows, PNG, JPEG, GIF, ICO or BMP. The [`vector`](vector.md) module rasterises paths into images.
+shows, PNG, JPEG, GIF, WebP, ICO or BMP. The [`vector`](vector.md) module rasterises paths into images.
 
 ```uni
 @experimental import image
@@ -116,7 +117,7 @@ invalid PNG: row 0 has filter type 5, which does not exist
 |---|---|
 | `image.decode_jpeg(data, max_pixels:, upright:): Result<Image>` | The image in a JPEG, opaque RGBA, turned upright as its EXIF orientation says unless `upright: false` |
 | `image.jpeg_info(data): Result<JpegInfo>` | What its header says: `width` and `height` as stored, `components` (1 grayscale, 3 colour, 4 CMYK), `progressive`, and the EXIF `orientation`, 1 to 8 (1 when there is none) |
-| `image.decode(data, max_pixels:): Result<Image>` | The image in a PNG, JPEG, GIF, ICO or BMP file, told apart by their first bytes; a JPEG is turned upright, a GIF gives its first frame and an icon its largest image. A WebP file is refused (`WebP images are not yet decoded`) |
+| `image.decode(data, max_pixels:): Result<Image>` | The image in a PNG, JPEG, GIF, WebP, ICO or BMP file, told apart by their first bytes; a JPEG is turned upright, a GIF or an animated WebP gives its first frame and an icon its largest image |
 
 ```uni
 @experimental import image
@@ -238,7 +239,42 @@ invalid GIF at byte 6: the image is 23 by 17 pixels, more than the limit of 100
 invalid BMP at byte 14: the bitmap's header is cut short
 ```
 
-**WebP** is not yet decoded.
+## WebP
+
+| Function | |
+|---|---|
+| `image.webp_info(data): Result<WebpInfo>` | What the header says, without decoding: `width`, `height`, `has_alpha`, `lossless`, `animated`, `frames` and `loops` |
+| `image.decode_webp(data, max_pixels:): Result<Image>` | The image, or the first frame of an animation as it shows |
+| `image.decode_webp_frames(data, max_pixels:, max_frames:): Result<Animation>` | Every frame, each the whole canvas as it shows then, with its duration as `delay_ms`, and `loops`. At most `max_frames`, 1000 unless given (0 for no limit) |
+
+```uni
+@experimental import image
+import fs
+
+fn main(): Result<void> {
+    const data = fs.read_bytes("sticker.webp")?
+    const info = image.webp_info(data)?
+    print("{info.width}x{info.height}, {info.frames} frames")
+    const sticker = image.decode_webp_frames(data)?
+    fs.write_bytes("first.png", image.encode_png(sticker.frames[0].image))?
+}
+```
+
+The decoder reads lossy images (VP8 key frames, with any number of partitions, segments and
+both loop filters), with or without an alpha channel, raw or compressed and with each of its
+filters; lossless images (VP8L) with every transform, the colour cache and Huffman groups; and
+animations, each frame drawn as libwebp's animation decoder draws it: on a canvas that starts
+transparent, a frame that blends drawn over what is there, and one that says so cleared to
+transparent before the next. The arithmetic is libwebp's own, its loop filters, its "fancy"
+upsampling of the chroma and its conversion to RGB, so a file decodes to exactly the pixels
+libwebp gives, and the browsers and image programs built on it. Pixels are not premultiplied.
+The ICC profile, EXIF and XMP chunks are read past, not applied. Like the others it fails, never
+stops the program, for data that is not valid, and says where:
+
+```text
+invalid WebP at byte 0: the image is 200 by 150 pixels, more than the limit of 1000
+invalid WebP at byte 814: a lossy image's last partition is empty
+```
 
 ## Comparing images
 
@@ -298,13 +334,29 @@ test "the chart draws as before" {
   bitmaps, and BMP files of 24, 8 and 1 bits), and each gives exactly the pixels Pillow gives.
   GIFs it writes decode back to the same frames, exactly with few colours; and every
   truncation and every byte changed in a file gives an image or an error, never a stop.
+- **WebP against libwebp.** [`std_image_webp.uni`](../../compiler/tests/programs/std_image_webp.uni)
+  decodes the files of [`compiler/tests/webp`](../../compiler/tests/webp), which
+  [`make.py`](../../compiler/tests/webp/make.py) writes with Pillow and ImageMagick, both on
+  libwebp (lossy images at low and high quality, from 1 by 1 to 200 by 150, with the simple, the
+  normal and no loop filter; lossy with alpha, raw and with each alpha filter; lossless with
+  and without a palette, at the lowest and highest effort; and animations of lossy, lossless and
+  mixed frames, one put together by hand with frames that clear their place and blend over a
+  cleared one, which neither encoder writes), and each gives exactly the pixels Pillow gives on
+  libwebp 1.6. Every truncation tried and every byte changed in the headers, and one in seven
+  past them, gives an image or an error, never a stop. While it was written the decoder also
+  matched libwebp exactly on the 12-megapixel files of the benchmark. No encoder at hand writes
+  a lossy image of more than one partition, so those are read as the format says but not tested
+  against a file.
 - **Fuzzing.** `image` is a target of `uni-fuzz parsers`
   ([`compiler/fuzz/targets/image.uni`](../../compiler/fuzz/targets/image.uni)), seeded with
   PngSuite images: it decodes any bytes, with CRCs fixed up or not and with small pixel limits,
   and checks that what decodes encodes back to itself. JPEG is the target
   [`jpeg.uni`](../../compiler/fuzz/targets/jpeg.uni), seeded with the files of the tests: it
   decodes any bytes, upright or not, with small pixel limits, and checks that what decodes
-  agrees with `jpeg_info` and `image.decode`.
+  agrees with `jpeg_info` and `image.decode`. WebP is the target [`webp.uni`](../../compiler/fuzz/targets/webp.uni),
+  seeded the same way: it decodes any bytes, the first frame or every frame, with small pixel
+  limits, and checks that what decodes agrees with `webp_info`, `decode_webp` and
+  `image.decode`. Run for five minutes while it was written, 105,000 inputs, it found nothing.
 
 ## Performance
 
@@ -338,8 +390,16 @@ common short AC values, the value with it; then the inverse DCT and the colour c
 progressive file keeps every coefficient until its last scan and goes over the blocks once a
 scan, which doubles the time.
 
+[`bench/image/webp.uni`](../../bench/image/webp.uni) decodes the same picture saved as WebP by
+`make_photos.py`, measured the same way; Pillow on libwebp 1.6, for comparison:
+
+| | Decode | Pillow |
+|---|---|---|
+| Lossy, quality 85: 1.7 MB | 543 to 577 ms (21 to 22 MP/s) | 281 ms |
+| Lossless: 21.6 MB | 620 to 630 ms (19 to 20 MP/s) | 395 ms |
+
 ## Not yet
 
 Writing other bit depths, palettes or interlaced files; applying gamma and colour profiles;
-APNG; encoding JPEG, and decoding CMYK, arithmetic-coded and 12-bit JPEG; other formats (WebP,
-GIF, HEIC).
+APNG; encoding JPEG and WebP, and decoding CMYK, arithmetic-coded and 12-bit JPEG; other
+formats (HEIC, AVIF).

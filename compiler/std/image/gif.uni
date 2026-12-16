@@ -22,7 +22,7 @@ pub struct Animation {
     pub loops: i64 = 1
 }
 
-/// The most frames `decode_gif_frames` takes unless told otherwise.
+/// The most frames `decode_gif_frames` and `decode_webp_frames` take unless told otherwise.
 pub const MAX_FRAMES: i64 = 1000
 
 fn gif_invalid(at: i64, what: str): Error {
