@@ -28,7 +28,7 @@ short EXIF: orientation 1
 -- image.decode
 PNG: Color { r: 9, g: 0, b: 0, a: 255 }
 JPEG: 45
-text: invalid image: it is not a PNG, JPEG, GIF, ICO or BMP file
+text: invalid image: it is not a PNG, JPEG, GIF, WebP, ICO or BMP file
 -- cut short
 baseline_420: of 1460 truncations, those that decode are short by [2, 1]
 baseline_420 at 0: invalid JPEG at byte 0: it does not start with a JPEG's SOI marker

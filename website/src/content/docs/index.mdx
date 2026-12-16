@@ -1,0 +1,70 @@
+---
+title: Uni
+description: Uni is a programming language that compiles to C. Easy to read and write, for people and AI models, and as fast as hand-written C.
+template: splash
+hero:
+  tagline: A programming language that compiles to C. As easy to read and write as TypeScript or Python, for people and for AI models, and as fast as hand-written C.
+  actions:
+    - text: Learn Uni
+      link: /learn/
+      icon: right-arrow
+    - text: Open the playground
+      link: /playground/
+      variant: minimal
+    - text: Install
+      link: /start/install/
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+## Try it here
+
+Press **Run**. It compiles to C and runs in your browser, with nothing to install.
+
+```uni
+import math
+
+struct Point {
+    x: f64
+    y: f64
+
+    fn length(self): f64 {
+        return math.sqrt(self.x * self.x + self.y * self.y)
+    }
+}
+
+fn main() {
+    const points = [Point { x: 3.0, y: 4.0 }, Point { x: 1.0, y: 1.0 }]
+    for p in points {
+        print("({p.x}, {p.y}) is {p.length():.3} from the origin")
+    }
+}
+```
+
+<CardGrid>
+	<Card title="Familiar" icon="pencil">
+		`const`, `var`, `fn`, string interpolation, no semicolons. If you can read TypeScript or
+		Python, you can read Uni.
+	</Card>
+	<Card title="As fast as C" icon="rocket">
+		Compiles to readable C, with no garbage collector. Measured against C on every
+		benchmark kernel.
+	</Card>
+	<Card title="Safe by default" icon="approve-check">
+		One owner per value, checked by the compiler. Errors are values, and there is no null.
+	</Card>
+	<Card title="Made for agents" icon="puzzle">
+		Coded errors with JSON and fixes, `llms.txt`, Markdown for every page, a skill and an
+		MCP server.
+	</Card>
+</CardGrid>
+
+## Where to start
+
+<CardGrid>
+	<LinkCard title="Learn Uni" description="21 short lessons, each with examples you can run and change." href="/learn/" />
+	<LinkCard title="Language reference" description="The full specification, section by section." href="/reference/language/" />
+	<LinkCard title="Standard library" description="Every module, with its functions and types." href="/std/" />
+	<LinkCard title="For AI agents" description="llms.txt, Markdown pages, the Uni skill and the MCP server." href="/agents/" />
+</CardGrid>

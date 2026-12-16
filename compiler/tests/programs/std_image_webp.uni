@@ -1,0 +1,152 @@
+// uni: test
+// std image: WebP. Each file of compiler/tests/webp (made by make.py with Pillow and
+// ImageMagick, both on libwebp: lossy images with each loop filter and alpha filter, lossless
+// ones with each transform, and animations, one of them put together by hand for what the
+// encoders never write) decodes to the very pixels libwebp gives, kept beside it as a PNG, the
+// frames of an animation one under another. What the decoder refuses gives an error, never a
+// stop.
+@experimental import image
+import file
+import fs
+
+const DIR = "compiler/tests/webp"
+
+@blocking
+fn load(name: str): List<u8> {
+    return fs.read_bytes("{DIR}/{name}") ?? panic("cannot read {name}")
+}
+
+/// What libwebp gives for NAME.webp: every frame, one under another.
+@blocking
+fn expected(name: str): image.Image {
+    return image.decode_png(load("{name}.png")) ?? panic("cannot decode {name}.png")
+}
+
+/// How many bytes of the frames differ from those libwebp gives.
+fn differing(a: image.Animation, want: image.Image): i64 {
+    var count = 0
+    for k, f in a.frames {
+        const px = f.image.pixels
+        for i in 0..px.len {
+            if px[i] != want.pixels[k * px.len + i] {
+                count += 1
+            }
+        }
+    }
+    return count
+}
+
+fn verdict(count: i64): String {
+    return if count == 0 { "same as libwebp" } else { "{count} bytes differ" }
+}
+
+fn describe(info: image.WebpInfo): String {
+    const kind = if info.lossless { "lossless" } else { "lossy" }
+    const alpha = if info.has_alpha { " with alpha" } else { "" }
+    return "{info.width}x{info.height} {kind}{alpha}"
+}
+
+test "lossy and lossless images decode to the pixels libwebp gives" {
+    const stills = [
+        "lossy", "lossy_q5", "lossy_large", "lossy_1x1", "lossy_17x2", "lossy_simple", "lossy_sharp", "lossy_nofilter",
+        "alpha_unfiltered", "alpha_horizontal", "alpha_vertical", "alpha_gradient", "alpha_raw", "alpha_pillow",
+        "lossless", "lossless_q0", "lossless_palette", "lossless_palette30", "lossless_exact", "lossless_wide",
+    ]
+    for name in stills {
+        const data = load("{name}.webp")
+        const info = image.webp_info(data) ?? panic("{name}.webp has no header")
+        const got = image.decode_webp_frames(data) ?? panic("{name}.webp did not decode")
+        print("{name}: {describe(info)}, {verdict(differing(got, expected(name)))}")
+    }
+}
+
+test "an animation's frames are drawn, blended and cleared as libwebp draws them" {
+    for name in ["anim_lossy", "anim_lossless", "anim_mixed", "anim_built"] {
+        const data = load("{name}.webp")
+        const info = image.webp_info(data) ?? panic("{name}.webp has no header")
+        const a = image.decode_webp_frames(data) ?? panic("{name}.webp did not decode")
+        var delays: List<String> = []
+        for f in a.frames {
+            delays.push("{f.delay_ms}")
+        }
+        print("{name}: {describe(info)}, {info.frames} frames, loops {a.loops}, delays {delays.join(" ")} ms")
+        print("  {verdict(differing(a, expected(name)))}")
+    }
+}
+
+test "decode tells a WebP file by its first bytes" {
+    const still = image.decode(load("lossy.webp")) ?? panic("decode refused a WebP file")
+    const alone = image.decode_webp(load("lossy.webp")) ?? panic("no image")
+    print("still: {still.width}x{still.height}, {image.compare(still, alone).differing} pixels differ from decode_webp")
+    const anim = load("anim_built.webp")
+    const first = image.decode(anim) ?? panic("decode refused an animation")
+    const frames = image.decode_webp_frames(anim) ?? panic("no frames")
+    print("animation: the first frame, {image.compare(first, frames.frames[0].image).differing} pixels differ")
+}
+
+test "what the decoder refuses gives an error" {
+    for name in ["lossy", "alpha_gradient", "lossless_palette", "anim_built"] {
+        const data = load("{name}.webp")
+        var refused = 0
+        var cuts = 0
+        for n in [0, 4, 11, 12, 20, 30, 40, data.len / 3, data.len / 2, data.len - 9, data.len - 1] {
+            cuts += 1
+            if image.decode_webp_frames(data[0..n]).is_error() {
+                refused += 1
+            }
+        }
+        print("{name}: {refused} of {cuts} cut short refused")
+        // Every byte of the headers, then every seventh, each changed two ways.
+        var changed = 0
+        var i = 0
+        while i < data.len {
+            for flip in [0x5A as u8, 0x01] {
+                var bad = data.copy()
+                bad[i] = bad[i] ^ flip
+                _ = image.decode_webp_frames(bad)
+                changed += 1
+            }
+            i += if i < 64 { 1 } else { 7 }
+        }
+        print("  {changed} files with a byte changed read without stopping")
+    }
+    print(image.decode_webp(load("lossy_large.webp"), max_pixels: 1000).err()?.message ?? "")
+    print(image.decode_webp(load("lossless_wide.webp"), max_pixels: 1000).err()?.message ?? "")
+    print(image.decode_webp_frames(load("anim_built.webp"), max_frames: 3).err()?.message ?? "")
+    print("no limit: {(image.decode_webp_frames(load("anim_built.webp"), max_frames: 0) ?? panic("refused")).frames.len} frames")
+    print(image.decode_webp(load("lossy.png")).err()?.message ?? "")
+    print(image.webp_info([0x52 as u8, 0x49, 0x46, 0x46, 4, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]).err()?.message ?? "")
+}
+
+/// What a file viewer shows for an image, as Vitre's does: the picture, and under it its size
+/// and how many kilobytes the file has. A file of more than 32 MB, or of more pixels than fit
+/// in 128 MB, is refused with a line saying why.
+@blocking
+fn preview(path: str): String {
+    const bytes = match fs.read_bytes(path) {
+        Ok(b) => b
+        Err(err) => return "cannot read {path}: {err.message}"
+    }
+    if bytes.len > 32 * 1024 * 1024 {
+        return "Image exceeds 32 MB"
+    }
+    return match image.decode(bytes, max_pixels: 128 * 1024 * 1024 / 4) {
+        Ok(img) => "{img.width} × {img.height} · {(bytes.len + 1023) / 1024} KB"
+        Err(err) => err.message
+    }
+}
+
+test "a file viewer shows WebP files as it shows the others" {
+    for name in ["lossy_large.webp", "alpha_gradient.webp", "lossless_wide.webp", "anim_built.webp", "lossy.png"] {
+        print("{name}: {preview("{DIR}/{name}")}")
+    }
+    // A file that says it is WebP but is not.
+    const dir = file.temp_dir("std-image-webp-") ?? panic("no temporary directory")
+    const path = "{dir}/broken.webp"
+    var broken = load("lossy.webp")
+    broken[30] = 0
+    fs.write_bytes(path, broken) ?? panic("cannot write")
+    print("broken: {preview(path)}")
+    _ = fs.remove(path)
+    _ = fs.remove(dir)
+}

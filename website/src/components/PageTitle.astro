@@ -1,0 +1,49 @@
+---
+// The page title, with a way to get the page as Markdown: for pasting into a chat, or for agents.
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+
+const id = Astro.locals.starlightRoute.id;
+const mdHref = id ? `/${id.replace(/\/$/, '')}.md` : '/index.md';
+const isSplash = Astro.locals.starlightRoute.entry.data.template === 'splash';
+// The playground is not in the docs collection, so it has no Markdown version.
+const hasMarkdown = !Astro.url.pathname.startsWith('/playground');
+---
+
+<Default />
+{
+	!isSplash && hasMarkdown && (
+		<div class="page-actions">
+			<button type="button" class="page-action" data-copy-md={mdHref}>
+				Copy page as Markdown
+			</button>
+			<a class="page-action" href={mdHref}>
+				View as Markdown
+			</a>
+			<a class="page-action" href="/agents/">
+				Using an AI agent?
+			</a>
+		</div>
+	)
+}
+
+<script>
+	function bind() {
+		document.querySelectorAll<HTMLButtonElement>('[data-copy-md]').forEach((btn) => {
+			if (btn.dataset.bound) return;
+			btn.dataset.bound = '1';
+			btn.addEventListener('click', async () => {
+				const label = btn.textContent;
+				try {
+					const res = await fetch(btn.dataset.copyMd!);
+					await navigator.clipboard.writeText(await res.text());
+					btn.textContent = 'Copied';
+				} catch {
+					btn.textContent = 'Could not copy';
+				}
+				setTimeout(() => (btn.textContent = label), 1500);
+			});
+		});
+	}
+	bind();
+	document.addEventListener('astro:page-load', bind);
+</script>

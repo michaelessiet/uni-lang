@@ -1,0 +1,56 @@
+lossy: 45x37 lossy, same as libwebp
+lossy_q5: 45x37 lossy, same as libwebp
+lossy_large: 200x150 lossy, same as libwebp
+lossy_1x1: 1x1 lossy, same as libwebp
+lossy_17x2: 17x2 lossy, same as libwebp
+lossy_simple: 45x37 lossy, same as libwebp
+lossy_sharp: 45x37 lossy, same as libwebp
+lossy_nofilter: 45x37 lossy, same as libwebp
+alpha_unfiltered: 45x37 lossy with alpha, same as libwebp
+alpha_horizontal: 45x37 lossy with alpha, same as libwebp
+alpha_vertical: 45x37 lossy with alpha, same as libwebp
+alpha_gradient: 45x37 lossy with alpha, same as libwebp
+alpha_raw: 45x37 lossy with alpha, same as libwebp
+alpha_pillow: 45x37 lossy with alpha, same as libwebp
+lossless: 45x37 lossless with alpha, same as libwebp
+lossless_q0: 45x37 lossless, same as libwebp
+lossless_palette: 45x37 lossless, same as libwebp
+lossless_palette30: 45x37 lossless, same as libwebp
+lossless_exact: 45x37 lossless with alpha, same as libwebp
+lossless_wide: 300x40 lossless, same as libwebp
+ok      lossy and lossless images decode to the pixels libwebp gives
+anim_lossy: 45x37 lossy with alpha, 5 frames, loops 0, delays 100 50 80 120 30 ms
+  same as libwebp
+anim_lossless: 45x37 lossless with alpha, 5 frames, loops 3, delays 70 70 70 70 70 ms
+  same as libwebp
+anim_mixed: 45x37 lossy with alpha, 5 frames, loops 1, delays 60 60 60 60 60 ms
+  same as libwebp
+anim_built: 45x37 lossy with alpha, 7 frames, loops 2, delays 40 50 60 70 80 90 100 ms
+  same as libwebp
+ok      an animation's frames are drawn, blended and cleared as libwebp draws them
+still: 45x37, 0 pixels differ from decode_webp
+animation: the first frame, 0 pixels differ
+ok      decode tells a WebP file by its first bytes
+lossy: 11 of 11 cut short refused
+  344 files with a byte changed read without stopping
+alpha_gradient: 11 of 11 cut short refused
+  332 files with a byte changed read without stopping
+lossless_palette: 11 of 11 cut short refused
+  172 files with a byte changed read without stopping
+anim_built: 11 of 11 cut short refused
+  1384 files with a byte changed read without stopping
+invalid WebP at byte 0: the image is 200 by 150 pixels, more than the limit of 1000
+invalid WebP at byte 0: the image is 300 by 40 pixels, more than the limit of 1000
+invalid WebP at byte 0: it has 7 frames, more than the limit of 3
+no limit: 7 frames
+invalid WebP at byte 0: it does not start with RIFF and WEBP
+invalid WebP at byte 4: the RIFF size 4 is too small
+ok      what the decoder refuses gives an error
+lossy_large.webp: 200 × 150 · 8 KB
+alpha_gradient.webp: 45 × 37 · 1 KB
+lossless_wide.webp: 300 × 40 · 13 KB
+anim_built.webp: 45 × 37 · 5 KB
+lossy.png: 45 × 37 · 5 KB
+broken: invalid WebP at byte 814: a lossy image's last partition is empty
+ok      a file viewer shows WebP files as it shows the others
+5 passed, 0 failed

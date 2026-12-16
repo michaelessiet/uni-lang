@@ -1,0 +1,17 @@
+{
+  "name": "uni",
+  "version": "0.1.0",
+  "description": "Write, run and fix Uni code: the Uni skill, and an MCP server with the Uni docs, standard library API and compiler (check, run, test, format).",
+  "author": { "name": "The Uni authors" },
+  "homepage": "https://github.com/michaelessiet/uni-lang",
+  "repository": "https://github.com/michaelessiet/uni-lang",
+  "license": "MIT",
+  "keywords": ["uni", "programming-language", "compiler", "docs", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": {
+    "uni-docs": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/mcp/server.mjs"]
+    }
+  }
+}

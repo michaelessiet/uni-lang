@@ -173,11 +173,27 @@ fn paint_picture(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
         dw = most(1, (dw as f64 * k) as i64)
         dh = most(1, (dh as f64 * k) as i64)
     }
-    const key = "picture/{p.key:x}/{dw}x{dh}/{px(sx)},{px(sy)},{px(sw)},{px(sh)}"
-    var tile = rt.glyphs.color.get(key)
-    if tile == None {
-        const bgra = resample(pixels, sx, sy, sw, sh, dw, dh)
-        tile = rt.glyphs.color.insert(key, dw, dh, bgra)
+    var tile: font.Tile? = None
+    if n.style.live {
+        // One tile for the element, written over when its frame changes.
+        const key = "frame/{n.path}"
+        const crop = "{p.key:x}/{px(sx)},{px(sy)},{px(sw)},{px(sh)}"
+        const mark = hash.xxh64(crop.bytes().to_list(), seed: 0)
+        const seen = rt.live_frames.get(key) == Some(mark)
+        tile = rt.glyphs.color.get(key)
+        const same_size = if const t = tile { t.width == dw && t.height == dh } else { false }
+        if !seen || !same_size {
+            const bgra = resample(pixels, sx, sy, sw, sh, dw, dh)
+            tile = rt.glyphs.color.replace(key, dw, dh, bgra)
+            rt.live_frames[key.copy()] = mark
+        }
+    } else {
+        const key = "picture/{p.key:x}/{dw}x{dh}/{px(sx)},{px(sy)},{px(sw)},{px(sh)}"
+        tile = rt.glyphs.color.get(key)
+        if tile == None {
+            const bgra = resample(pixels, sx, sy, sw, sh, dw, dh)
+            tile = rt.glyphs.color.insert(key, dw, dh, bgra)
+        }
     }
     if const t = tile {
         scene.commands.push(Bitmap(box, t, 1, radius, n.style.grayscale))

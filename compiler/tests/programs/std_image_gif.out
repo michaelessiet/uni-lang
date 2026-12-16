@@ -31,7 +31,7 @@ cut short: 7 refused, none stopped the program
 invalid GIF at byte 6: the image is 23 by 17 pixels, more than the limit of 100
 invalid BMP at byte 14: the bitmap's header is cut short
 icons with a byte changed read without stopping
-WebP images are not yet decoded
-invalid image: it is not a PNG, JPEG, GIF, ICO or BMP file
+invalid WebP at byte 4: the RIFF size 0 is too small
+invalid image: it is not a PNG, JPEG, GIF, WebP, ICO or BMP file
 ok      what the decoders refuse gives an error
 5 passed, 0 failed

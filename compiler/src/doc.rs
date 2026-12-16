@@ -16,6 +16,7 @@ use crate::ui;
 pub fn cmd_doc(args: &[String]) -> i32 {
     let mut out = PathBuf::from("doc");
     let mut std_lib = false;
+    let mut json = false;
     let mut paths = vec![];
     let mut i = 0;
     while i < args.len() {
@@ -31,8 +32,19 @@ pub fn cmd_doc(args: &[String]) -> i32 {
                 }
             }
             "--std" => std_lib = true,
+            "--format" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()) {
+                    Some("html") => json = false,
+                    Some("json") => json = true,
+                    _ => {
+                        ui::error("`--format` takes `html` or `json`: uni doc [PATH] --format json");
+                        return 2;
+                    }
+                }
+            }
             a if a.starts_with('-') => {
-                ui::error(&format!("unknown option `{}` for `uni doc`; it takes `-o DIR` and `--std`", a));
+                ui::error(&format!("unknown option `{}` for `uni doc`; it takes `-o DIR`, `--std` and `--format html|json`", a));
                 return 2;
             }
             a => paths.push(a.to_string()),
@@ -66,6 +78,19 @@ pub fn cmd_doc(args: &[String]) -> i32 {
         (title, mods)
     };
     let modules: Vec<Module> = modules.into_iter().filter(|m| m.ast.doc.is_some() || m.items().next().is_some()).collect();
+    if json {
+        return match write_json(&title, &modules, &out) {
+            Ok(n) => {
+                ui::done(&format!("Documented {} in {}", ui::plural(modules.len(), "module"), out.join("docs.json").display()));
+                let _ = n;
+                0
+            }
+            Err(e) => {
+                ui::error(&format!("cannot write {}: {}", out.display(), e));
+                2
+            }
+        };
+    }
     match write_docs(&title, &modules, &out) {
         Ok(n) => {
             ui::done(&format!("Documented {} in {} ({})", ui::plural(modules.len(), "module"), out.display(), ui::plural(n, "page")));
@@ -694,6 +719,108 @@ fn page(title: &str, site: &str, nav: &str, body: &str) -> String {
     )
 }
 
+
+/// A member of a documented item: its name, signature, comment, kind and attributes.
+type Member<'a> = (String, String, Option<&'a ast::Doc>, &'static str, &'a [ast::Attr]);
+
+/// What `uni doc` shows of a public item: its kind, its signature and its members.
+fn describe<'a>(m: &Module, item: &'a Item) -> Option<(&'static str, String, Vec<Member<'a>>)> {
+    let (kind, sig) = match item {
+        Item::Fn(f) => ("function", m.fn_sig(f, true)),
+        Item::Struct(s) => ("struct", format!("pub {}struct {}{}{}", if s.is_extern { "extern " } else { "" }, s.name.name, m.generics(&s.generics), m.implements(&s.implements))),
+        Item::Enum(e) => ("enum", format!("pub enum {}{}{}", e.name.name, m.generics(&e.generics), m.implements(&e.implements))),
+        Item::Interface(i) => ("interface", format!("pub interface {}{}", i.name.name, m.generics(&i.generics))),
+        Item::Alias(a) => ("type", format!("pub type {}{} = {}", a.name.name, m.generics(&a.generics), m.ty(&a.ty))),
+        Item::Const(c) => {
+            let value = m.slice(c.value.span);
+            let value = if value.len() <= 60 && !value.contains('\n') { format!(" = {}", value) } else { String::new() };
+            ("constant", format!("pub const {}{}{}", c.name.name, c.ty.as_ref().map(|t| format!(": {}", m.ty(t))).unwrap_or_default(), value))
+        }
+        Item::Test(_) | Item::Import(_) => return None,
+    };
+    // Members: fields, variants and methods.
+    let mut members: Vec<Member> = vec![];
+    match item {
+        Item::Struct(s) => {
+            for f in s.fields.iter().filter(|f| f.public) {
+                members.push((f.name.name.clone(), m.field_sig(f, true), f.doc.as_ref(), "field", &f.attrs));
+            }
+            for f in s.methods.iter().filter(|f| f.public) {
+                members.push((f.name.name.clone(), m.fn_sig(f, true), f.doc.as_ref(), "method", &f.attrs));
+            }
+        }
+        Item::Enum(e) => {
+            for v in &e.variants {
+                let sig = if v.fields.is_empty() { v.name.name.clone() } else { format!("{}({})", v.name.name, v.fields.iter().map(|f| m.field_sig(f, false)).collect::<Vec<_>>().join(", ")) };
+                members.push((v.name.name.clone(), sig, v.doc.as_ref(), "variant", &v.attrs));
+            }
+            for f in e.methods.iter().filter(|f| f.public) {
+                members.push((f.name.name.clone(), m.fn_sig(f, true), f.doc.as_ref(), "method", &f.attrs));
+            }
+        }
+        Item::Interface(i) => {
+            for f in &i.methods {
+                members.push((f.name.name.clone(), m.fn_sig(f, false), f.doc.as_ref(), "method", &f.attrs));
+            }
+        }
+        _ => {}
+    }
+    Some((kind, sig, members))
+}
+
+/// The comment and markings of one item or member, as JSON fields: `doc` is the comment's
+/// Markdown as written, `deprecated` the reason given, `experimental` whether it is marked.
+fn json_notes(doc: Option<&ast::Doc>, attrs: &[ast::Attr]) -> Vec<(&'static str, Json)> {
+    let mut fields: Vec<(&'static str, Json)> = vec![("doc", doc.map(|d| d.text.as_str()).unwrap_or("").into())];
+    for a in attrs {
+        match a.name.as_str() {
+            "deprecated" => fields.push(("deprecated", a.str_arg(0).unwrap_or("").into())),
+            "experimental" => fields.push(("experimental", true.into())),
+            _ => {}
+        }
+    }
+    fields
+}
+
+/// `uni doc --format json`: the same items as the HTML pages, as one `docs.json`, for other
+/// documentation tools (the website's reference pages are made from it) and for agents.
+fn write_json(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize> {
+    std::fs::create_dir_all(out)?;
+    let mut modules = vec![];
+    for m in mods {
+        let mut items = vec![];
+        for item in m.items() {
+            let Some((kind, sig, members)) = describe(m, item) else { continue };
+            let (name, anchor) = item_anchor(item);
+            let mut fields: Vec<(&str, Json)> = vec![("kind", kind.into()), ("name", name.as_str().into()), ("anchor", anchor.as_str().into()), ("signature", sig.as_str().into())];
+            fields.extend(json_notes(item.doc(), item.attrs()));
+            let members: Vec<Json> = members
+                .into_iter()
+                .map(|(mname, msig, doc, mkind, attrs)| {
+                    let mut f: Vec<(&str, Json)> = vec![("kind", mkind.into()), ("name", mname.as_str().into()), ("signature", msig.as_str().into())];
+                    f.extend(json_notes(doc, attrs));
+                    Json::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+                })
+                .collect();
+            fields.push(("members", Json::Arr(members)));
+            items.push(Json::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
+        }
+        let experimental = crate::modules::EXPERIMENTAL_MODULES.contains(&m.name.as_str()) && m.path.starts_with("<std>");
+        modules.push(obj([
+            ("name", m.name.as_str().into()),
+            ("path", m.path.as_str().into()),
+            ("summary", summary(m.ast.doc.as_ref()).into()),
+            ("doc", m.ast.doc.as_ref().map(|d| d.text.as_str()).unwrap_or("").into()),
+            ("experimental", experimental.into()),
+            ("items", Json::Arr(items)),
+        ]));
+    }
+    let n = modules.len();
+    let data = obj([("title", title.into()), ("version", env!("CARGO_PKG_VERSION").into()), ("modules", Json::Arr(modules))]).text();
+    std::fs::write(out.join("docs.json"), data)?;
+    Ok(n)
+}
+
 /// Writes the pages; returns how many.
 fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize> {
     std::fs::create_dir_all(out)?;
@@ -736,52 +863,13 @@ fn write_docs(title: &str, mods: &[Module], out: &Path) -> std::io::Result<usize
             for item in items {
                 let (name, anchor) = item_anchor(item);
                 nav.push_str(&format!("<li><a href=\"#{}\">{}</a></li>\n", escape(&anchor), escape(&name)));
-                let (kind, sig) = match item {
-                    Item::Fn(f) => ("function", m.fn_sig(f, true)),
-                    Item::Struct(s) => ("struct", format!("pub {}struct {}{}{}", if s.is_extern { "extern " } else { "" }, s.name.name, m.generics(&s.generics), m.implements(&s.implements))),
-                    Item::Enum(e) => ("enum", format!("pub enum {}{}{}", e.name.name, m.generics(&e.generics), m.implements(&e.implements))),
-                    Item::Interface(i) => ("interface", format!("pub interface {}{}", i.name.name, m.generics(&i.generics))),
-                    Item::Alias(a) => ("type", format!("pub type {}{} = {}", a.name.name, m.generics(&a.generics), m.ty(&a.ty))),
-                    Item::Const(c) => {
-                        let value = m.slice(c.value.span);
-                        let value = if value.len() <= 60 && !value.contains('\n') { format!(" = {}", value) } else { String::new() };
-                        ("constant", format!("pub const {}{}{}", c.name.name, c.ty.as_ref().map(|t| format!(": {}", m.ty(t))).unwrap_or_default(), value))
-                    }
-                    Item::Test(_) | Item::Import(_) => continue,
-                };
+                let Some((kind, sig, members)) = describe(m, item) else { continue };
                 let path = format!("{}.{}", m.name, name);
                 index.push(obj([("n", path.as_str().into()), ("k", kind.into()), ("u", format!("{}#{}", m.page(), anchor).into()), ("d", summary(item.doc()).into()), ("s", sig.as_str().into())]));
                 body.push_str(&format!("<section class=\"item\" id=\"{}\">\n<pre class=\"sig\"><code>{}</code></pre>\n", escape(&anchor), links.signature(&sig, &here, &name)));
                 body.push_str(&notice(item.attrs(), &link));
                 if let Some(d) = item.doc() {
                     body.push_str(&format!("<div class=\"doc\">\n{}</div>\n", markdown(&d.text, 2, &link)));
-                }
-                // Members: fields, variants and methods.
-                let mut members: Vec<(String, String, Option<&ast::Doc>, &str, &[ast::Attr])> = vec![];
-                match item {
-                    Item::Struct(s) => {
-                        for f in s.fields.iter().filter(|f| f.public) {
-                            members.push((f.name.name.clone(), m.field_sig(f, true), f.doc.as_ref(), "field", &f.attrs));
-                        }
-                        for f in s.methods.iter().filter(|f| f.public) {
-                            members.push((f.name.name.clone(), m.fn_sig(f, true), f.doc.as_ref(), "method", &f.attrs));
-                        }
-                    }
-                    Item::Enum(e) => {
-                        for v in &e.variants {
-                            let sig = if v.fields.is_empty() { v.name.name.clone() } else { format!("{}({})", v.name.name, v.fields.iter().map(|f| m.field_sig(f, false)).collect::<Vec<_>>().join(", ")) };
-                            members.push((v.name.name.clone(), sig, v.doc.as_ref(), "variant", &v.attrs));
-                        }
-                        for f in e.methods.iter().filter(|f| f.public) {
-                            members.push((f.name.name.clone(), m.fn_sig(f, true), f.doc.as_ref(), "method", &f.attrs));
-                        }
-                    }
-                    Item::Interface(i) => {
-                        for f in &i.methods {
-                            members.push((f.name.name.clone(), m.fn_sig(f, false), f.doc.as_ref(), "method", &f.attrs));
-                        }
-                    }
-                    _ => {}
                 }
                 if !members.is_empty() {
                     body.push_str("<div class=\"members\">\n");

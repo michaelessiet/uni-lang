@@ -1,0 +1,2536 @@
+// ---- WebP
+//
+// A decoder for WebP: lossy images (VP8 key frames) with or without an alpha channel (`ALPH`,
+// raw or compressed and filtered), lossless images (VP8L, with all its transforms, colour
+// cache and Huffman groups), and animations, each frame drawn on the canvas as libwebp's
+// animation decoder draws it (`anim_decode.c`), disposed of and blended alike. The arithmetic
+// is libwebp's: its bool decoder, inverse transforms, intra predictions and loop filters
+// (`dsp/dec.c`), its "fancy" upsampling of chroma and YUV to RGB conversion (`dsp/yuv.h`), so a
+// file decodes to the pixels libwebp, and the browsers and programs built on it, give. ICC
+// profiles, EXIF and XMP are read past, not applied.
+
+/// What a WebP file's header says: the size of its canvas, whether it has an alpha channel,
+/// whether its (first) image is lossless, whether it is an animation, how many frames it has
+/// (1 for a still image) and how many times an animation plays (0 for again and again without
+/// end, 1 for once and for a still image).
+pub struct WebpInfo {
+    pub width: i64
+    pub height: i64
+    pub has_alpha: bool
+    pub lossless: bool
+    pub animated: bool
+    pub frames: i64
+    pub loops: i64
+}
+
+// The chunks of the RIFF container, their four letters read as a big-endian number.
+const WEBP_VP8: i64 = 0x56503820
+const WEBP_VP8L: i64 = 0x5650384C
+const WEBP_VP8X: i64 = 0x56503858
+const WEBP_ALPH: i64 = 0x414C5048
+const WEBP_ANIM: i64 = 0x414E494D
+const WEBP_ANMF: i64 = 0x414E4D46
+
+/// One image of a file as it is stored: where its bitstream is (and its alpha, for a lossy
+/// one), its size as the bitstream says, where it goes on the canvas, and how it is drawn.
+struct WebpFrame {
+    x: i64 = 0
+    y: i64 = 0
+    width: i64 = 0
+    height: i64 = 0
+    duration: i64 = 0
+    blend: bool = false
+    dispose: bool = false
+    lossless: bool = false
+    has_alpha: bool = false
+    at: i64 = 0
+    size: i64 = 0
+    alpha_at: i64 = -1
+    alpha_size: i64 = 0
+}
+
+/// A file's layout: its canvas, the frames, and the loop count of an animation.
+struct WebpFile {
+    width: i64
+    height: i64
+    has_alpha: bool = false
+    animated: bool = false
+    loops: i64 = 1
+    frames: List<WebpFrame> = []
+}
+
+fn webp_invalid(at: i64, what: str): Error {
+    return error("invalid WebP at byte {at}: {what}")
+}
+
+fn webp_le24(d: [u8], i: i64): i64 {
+    return d[i] as i64 | (d[i + 1] as i64 << 8) | (d[i + 2] as i64 << 16)
+}
+
+fn webp_le32(d: [u8], i: i64): i64 {
+    return webp_le24(d, i) | (d[i + 3] as i64 << 24)
+}
+
+fn webp_tag(d: [u8], i: i64): i64 {
+    return (d[i] as i64 << 24) | (d[i + 1] as i64 << 16) | (d[i + 2] as i64 << 8) | d[i + 3] as i64
+}
+
+/// Whether `data` starts as a WebP file does: `RIFF`, a size, then `WEBP`.
+fn is_webp(data: [u8]): bool {
+    return data.len >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P'
+}
+
+/// What a WebP file's header says, read from its chunks and the headers of its bitstreams
+/// without decoding them. It fails as `decode_webp` does for data that is not a WebP file or
+/// whose chunks are cut short or out of place.
+pub fn webp_info(data: [u8]): Result<WebpInfo> {
+    const f = webp_layout(data)?
+    return WebpInfo {
+        width: f.width
+        height: f.height
+        has_alpha: f.has_alpha
+        lossless: f.frames[0].lossless
+        animated: f.animated
+        frames: f.frames.len
+        loops: if f.animated { f.loops } else { 1 }
+    }
+}
+
+/// The image in a WebP file: a still image as it is, the first frame of an animation as it
+/// shows on the canvas. Its pixels are those libwebp gives, not premultiplied. It fails for data
+/// that is not a valid WebP file, with the byte where it goes wrong, and for a canvas of more
+/// than `max_pixels` pixels (`MAX_PIXELS` unless said otherwise; 0 for no limit).
+pub fn decode_webp(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
+    var a = webp_compose(data, max_pixels, 1)?
+    return a.frames.remove(0).image.copy()
+}
+
+/// Every frame of a WebP file, each the whole canvas as it shows then, as libwebp's animation
+/// decoder draws them: the canvas starts transparent, a frame that says so clears its place
+/// before the next is drawn, and a frame that blends is drawn over what is there where it is not
+/// opaque. Each frame's delay is its duration in the file. A still image is one frame with no
+/// delay, played once. It fails as `decode_webp` does, and for more than `max_frames` frames
+/// (`MAX_FRAMES` unless said otherwise; 0 for no limit).
+pub fn decode_webp_frames(data: [u8], max_pixels: i64 = MAX_PIXELS, max_frames: i64 = MAX_FRAMES): Result<Animation> {
+    const f = webp_layout(data)?
+    if max_frames > 0 && f.frames.len > max_frames {
+        return webp_invalid(0, "it has {f.frames.len} frames, more than the limit of {max_frames}")
+    }
+    return webp_compose(data, max_pixels, -1)
+}
+
+/// Reads the chunks of a file: the canvas, the frames and where their bitstreams are.
+fn webp_layout(data: [u8]): Result<WebpFile> {
+    if !is_webp(data) {
+        return webp_invalid(0, "it does not start with RIFF and WEBP")
+    }
+    const riff = webp_le32(data, 4)
+    if riff < 12 {
+        return webp_invalid(4, "the RIFF size {riff} is too small")
+    }
+    const end = riff + 8
+    if end > data.len {
+        return webp_invalid(data.len, "it is cut short: the RIFF header says {end} bytes")
+    }
+    if 20 > end {
+        return webp_invalid(12, "it has no chunks")
+    }
+    const tag = webp_tag(data, 12)
+    const size = webp_le32(data, 16)
+    if 20 + size > end {
+        return webp_invalid(16, "the first chunk is cut short")
+    }
+    if tag == WEBP_VP8 || tag == WEBP_VP8L {
+        var fr = WebpFrame { at: 20, size: size, lossless: tag == WEBP_VP8L }
+        webp_bitstream_size(data, mut fr)?
+        var f = WebpFile { width: fr.width, height: fr.height, has_alpha: fr.has_alpha }
+        f.frames.push(fr)
+        return f
+    }
+    if tag != WEBP_VP8X {
+        return webp_invalid(12, "it starts with a chunk that is not VP8, VP8L or VP8X")
+    }
+    if size < 10 {
+        return webp_invalid(16, "the VP8X chunk is too short")
+    }
+    const flags = data[20] as i64
+    var f = WebpFile {
+        width: 1 + webp_le24(data, 24)
+        height: 1 + webp_le24(data, 27)
+        has_alpha: flags & 0x10 != 0
+        animated: flags & 0x02 != 0
+    }
+    var at = 20 + size + (size & 1)
+    var still = WebpFrame {}
+    var anim = false
+    while at + 8 <= end {
+        const t = webp_tag(data, at)
+        const n = webp_le32(data, at + 4)
+        const p = at + 8
+        if p + n > end {
+            return webp_invalid(at + 4, "a chunk is cut short")
+        }
+        if t == WEBP_ANIM {
+            if n < 6 {
+                return webp_invalid(at + 4, "the ANIM chunk is too short")
+            }
+            f.loops = data[p + 4] as i64 | (data[p + 5] as i64 << 8)
+            anim = true
+        } else if t == WEBP_ANMF {
+            if f.animated {
+                if n < 16 {
+                    return webp_invalid(at + 4, "an ANMF chunk is too short")
+                }
+                var fr = WebpFrame {
+                    x: 2 * webp_le24(data, p)
+                    y: 2 * webp_le24(data, p + 3)
+                    duration: webp_le24(data, p + 12)
+                    dispose: data[p + 15] & 1 != 0
+                    blend: data[p + 15] & 2 == 0
+                }
+                webp_frame_chunks(data, p + 16, p + n, mut fr)?
+                if fr.x + fr.width > f.width || fr.y + fr.height > f.height {
+                    return webp_invalid(at, "a frame of {fr.width} by {fr.height} at {fr.x}, {fr.y} does not fit on the canvas of {f.width} by {f.height}")
+                }
+                f.frames.push(fr)
+            }
+        } else if (t == WEBP_ALPH || t == WEBP_VP8 || t == WEBP_VP8L) && !f.animated && f.frames.len == 0 {
+            if t == WEBP_ALPH {
+                if still.alpha_at < 0 {
+                    still.alpha_at = p
+                    still.alpha_size = n
+                }
+            } else {
+                if t == WEBP_VP8L && still.alpha_at >= 0 {
+                    return webp_invalid(at, "a lossless image has an ALPH chunk")
+                }
+                still.at = p
+                still.size = n
+                still.lossless = t == WEBP_VP8L
+                if !f.has_alpha {
+                    still.alpha_at = -1
+                }
+                still.has_alpha = still.alpha_at >= 0
+                webp_bitstream_size(data, mut still)?
+                if still.width != f.width || still.height != f.height {
+                    return webp_invalid(at, "the image is {still.width} by {still.height}, not the canvas size {f.width} by {f.height}")
+                }
+                f.frames.push(still)
+            }
+        }
+        at = p + n + (n & 1)
+    }
+    if f.animated && !anim && f.frames.len > 0 {
+        return webp_invalid(20, "an animation has no ANIM chunk")
+    }
+    if f.frames.len == 0 {
+        return webp_invalid(end, "it has no image")
+    }
+    return f
+}
+
+/// Finds a frame's ALPH and image chunks among the chunks between `at` and `end`.
+fn webp_frame_chunks(data: [u8], from: i64, end: i64, mut fr: WebpFrame): Result<void> {
+    var at = from
+    while at + 8 <= end {
+        const t = webp_tag(data, at)
+        const n = webp_le32(data, at + 4)
+        const p = at + 8
+        if p + n > end {
+            return webp_invalid(at + 4, "a chunk of a frame is cut short")
+        }
+        if t == WEBP_ALPH {
+            if fr.alpha_at >= 0 {
+                break
+            }
+            fr.alpha_at = p
+            fr.alpha_size = n
+            fr.has_alpha = true
+        } else if t == WEBP_VP8 || t == WEBP_VP8L {
+            if t == WEBP_VP8L && fr.alpha_at >= 0 {
+                return webp_invalid(at, "a lossless frame has an ALPH chunk")
+            }
+            fr.at = p
+            fr.size = n
+            fr.lossless = t == WEBP_VP8L
+            webp_bitstream_size(data, mut fr)?
+            return
+        } else {
+            break
+        }
+        at = p + n + (n & 1)
+    }
+    return webp_invalid(from, "a frame has no image")
+}
+
+/// Reads the size of a frame's image (and, for a lossless one, whether it has alpha) from the
+/// header of its bitstream.
+fn webp_bitstream_size(data: [u8], mut fr: WebpFrame): Result<void> {
+    const p = fr.at
+    if fr.lossless {
+        if fr.size < 5 || data[p] != 0x2F {
+            return webp_invalid(p, "a lossless image does not start with its signature")
+        }
+        const v = webp_le32(data, p + 1)
+        if v >> 29 != 0 {
+            return webp_invalid(p + 4, "a lossless image has version {v >> 29}, not 0")
+        }
+        fr.width = (v & 0x3FFF) + 1
+        fr.height = ((v >> 14) & 0x3FFF) + 1
+        fr.has_alpha = fr.has_alpha || (v >> 28) & 1 != 0
+        return
+    }
+    if fr.size < 10 {
+        return webp_invalid(p, "a lossy image is cut short")
+    }
+    if data[p] & 1 != 0 {
+        return webp_invalid(p, "a lossy image is not a key frame")
+    }
+    if data[p + 3] != 0x9D || data[p + 4] != 0x01 || data[p + 5] != 0x2A {
+        return webp_invalid(p + 3, "a lossy image does not have its start code")
+    }
+    fr.width = (data[p + 6] as i64 | (data[p + 7] as i64 << 8)) & 0x3FFF
+    fr.height = (data[p + 8] as i64 | (data[p + 9] as i64 << 8)) & 0x3FFF
+    if fr.width == 0 || fr.height == 0 {
+        return webp_invalid(p + 6, "a lossy image has no pixels")
+    }
+}
+
+/// Decodes one frame's bitstream into an image of its own size.
+fn webp_frame_image(data: [u8], fr: WebpFrame): Result<Image> {
+    if fr.lossless {
+        return vp8l_decode(data, fr.at, fr.size)
+    }
+    var alpha: List<u8> = []
+    if fr.alpha_at >= 0 {
+        alpha = webp_alpha(data, fr.alpha_at, fr.alpha_size, fr.width, fr.height)?
+    }
+    return vp8_decode(data, fr.at, fr.size, alpha)
+}
+
+/// Draws the frames of a file on its canvas as libwebp's `WebPAnimDecoderGetNext` does, the
+/// first `want` of them (or all, for -1).
+fn webp_compose(data: [u8], max_pixels: i64, want: i64): Result<Animation> {
+    const f = webp_layout(data)?
+    const w = f.width
+    const h = f.height
+    if max_pixels > 0 && w * h > max_pixels {
+        return webp_invalid(0, "the image is {w} by {h} pixels, more than the limit of {max_pixels}")
+    }
+    var out = Animation { width: w, height: h, loops: if f.animated { f.loops } else { 1 } }
+    var canvas = List<u8>.filled(0, w * h * 4)
+    var prev = WebpFrame {}
+    var prev_key = false
+    var under: List<u8> = []
+    for k in 0..f.frames.len {
+        if want >= 0 && k >= want {
+            break
+        }
+        const fr = f.frames[k]
+        const img = webp_frame_image(data, fr)?
+        const full = fr.width == w && fr.height == h
+        const prev_full = prev.width == w && prev.height == h
+        const key = k == 0 || ((!fr.has_alpha || !fr.blend) && full) || (prev.dispose && (prev_full || prev_key))
+        if key {
+            for i in 0..canvas.len {
+                canvas[i] = 0
+            }
+        } else {
+            if prev.dispose {
+                webp_clear(mut canvas, w, prev)
+            }
+            if fr.blend {
+                under = List<u8>.filled(0, fr.width * fr.height * 4)
+                for y in 0..fr.height {
+                    const from = ((fr.y + y) * w + fr.x) * 4
+                    for i in 0..fr.width * 4 {
+                        under[y * fr.width * 4 + i] = canvas[from + i]
+                    }
+                }
+            }
+        }
+        for y in 0..fr.height {
+            const to = ((fr.y + y) * w + fr.x) * 4
+            for i in 0..fr.width * 4 {
+                canvas[to + i] = img.pixels[y * fr.width * 4 + i]
+            }
+        }
+        if k > 0 && fr.blend && !key {
+            for y in 0..fr.height {
+                const cy = fr.y + y
+                for x in 0..fr.width {
+                    const cx = fr.x + x
+                    // Where the frame before was cleared, the frame is kept as it is.
+                    if prev.dispose && cy >= prev.y && cy < prev.y + prev.height && cx >= prev.x && cx < prev.x + prev.width {
+                        continue
+                    }
+                    webp_blend(mut canvas, (cy * w + cx) * 4, under, (y * fr.width + x) * 4)
+                }
+            }
+        }
+        out.frames.push(Frame { image: Image { width: w, height: h, pixels: canvas.copy() }, delay_ms: if f.animated { fr.duration } else { 0 } })
+        prev = fr
+        prev_key = key
+    }
+    return out
+}
+
+/// Makes a frame's place on the canvas transparent.
+fn webp_clear(mut canvas: List<u8>, w: i64, fr: WebpFrame) {
+    for y in fr.y..fr.y + fr.height {
+        for i in (y * w + fr.x) * 4..(y * w + fr.x + fr.width) * 4 {
+            canvas[i] = 0
+        }
+    }
+}
+
+/// Blends the pixel of a frame at `at` in `canvas` over the one at `from` in `under`, as
+/// libwebp's `BlendPixelNonPremult` does, where the frame's is not opaque.
+fn webp_blend(mut canvas: List<u8>, at: i64, under: [u8], from: i64) {
+    const sa = canvas[at + 3] as i64
+    if sa == 255 {
+        return
+    }
+    if sa == 0 {
+        for c in 0..4 {
+            canvas[at + c] = under[from + c]
+        }
+        return
+    }
+    const da = under[from + 3] as i64
+    const dfa = (da * (256 - sa)) >> 8
+    const ba = sa + dfa
+    const scale = (1 << 24) / ba
+    for c in 0..3 {
+        const v = canvas[at + c] as i64 * sa + under[from + c] as i64 * dfa
+        canvas[at + c] = ((v * scale) >> 24) as u8
+    }
+    canvas[at + 3] = ba as u8
+}
+
+/// The alpha of a lossy image from its ALPH chunk: raw or compressed as a lossless image's
+/// green, then unfiltered row by row.
+fn webp_alpha(data: [u8], at: i64, size: i64, w: i64, h: i64): Result<List<u8>> {
+    if size <= 1 {
+        return webp_invalid(at, "the ALPH chunk is empty")
+    }
+    const hd = data[at] as i64
+    const method = hd & 3
+    const filter = (hd >> 2) & 3
+    const pre = (hd >> 4) & 3
+    if method > 1 || pre > 1 || hd >> 6 != 0 {
+        return webp_invalid(at, "the ALPH chunk has a header this decoder does not know")
+    }
+    var a = List<u8>.filled(0, w * h)
+    if method == 0 {
+        if size - 1 < w * h {
+            return webp_invalid(at, "the ALPH chunk is cut short")
+        }
+        for i in 0..w * h {
+            a[i] = data[at + 1 + i]
+        }
+    } else {
+        var b = Vp8lBits { pos: at + 1, end: at + size }
+        const argb = vp8l_stream(mut b, data, w, h)?
+        for i in 0..w * h {
+            a[i] = ((argb[i] as i64 >> 8) & 255) as u8
+        }
+    }
+    if filter == 0 {
+        return a
+    }
+    for y in 0..h {
+        const row = y * w
+        if y == 0 || filter == 1 {
+            var pred = if y == 0 { 0 } else { a[row - w] as i64 }
+            for x in 0..w {
+                pred = (pred + a[row + x] as i64) & 255
+                a[row + x] = pred as u8
+            }
+        } else if filter == 2 {
+            for x in 0..w {
+                a[row + x] = ((a[row - w + x] as i64 + a[row + x] as i64) & 255) as u8
+            }
+        } else {
+            var left = a[row - w] as i64
+            var top_left = left
+            for x in 0..w {
+                const top = a[row - w + x] as i64
+                var g = left + top - top_left
+                g = if g < 0 { 0 } else if g > 255 { 255 } else { g }
+                left = (a[row + x] as i64 + g) & 255
+                top_left = top
+                a[row + x] = left as u8
+            }
+        }
+    }
+    return a
+}
+
+/// The coefficients' default probabilities, by type, band, context and token (RFC 6386 13.5).
+const VP8_COEFF_PROBS: [i64; 1056] = [
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 253, 136, 254, 255, 228, 219, 128, 128, 128, 128, 128, 189, 129, 242, 255,
+    227, 213, 255, 219, 128, 128, 128, 106, 126, 227, 252, 214, 209, 255, 255, 128, 128, 128, 1, 98, 248, 255, 236, 226,
+    255, 255, 128, 128, 128, 181, 133, 238, 254, 221, 234, 255, 154, 128, 128, 128, 78, 134, 202, 247, 198, 180, 255, 219,
+    128, 128, 128, 1, 185, 249, 255, 243, 255, 128, 128, 128, 128, 128, 184, 150, 247, 255, 236, 224, 128, 128, 128, 128,
+    128, 77, 110, 216, 255, 236, 230, 128, 128, 128, 128, 128, 1, 101, 251, 255, 241, 255, 128, 128, 128, 128, 128, 170,
+    139, 241, 252, 236, 209, 255, 255, 128, 128, 128, 37, 116, 196, 243, 228, 255, 255, 255, 128, 128, 128, 1, 204, 254,
+    255, 245, 255, 128, 128, 128, 128, 128, 207, 160, 250, 255, 238, 128, 128, 128, 128, 128, 128, 102, 103, 231, 255, 211,
+    171, 128, 128, 128, 128, 128, 1, 152, 252, 255, 240, 255, 128, 128, 128, 128, 128, 177, 135, 243, 255, 234, 225, 128,
+    128, 128, 128, 128, 80, 129, 211, 255, 194, 224, 128, 128, 128, 128, 128, 1, 1, 255, 128, 128, 128, 128, 128, 128,
+    128, 128, 246, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 255, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    198, 35, 237, 223, 193, 187, 162, 160, 145, 155, 62, 131, 45, 198, 221, 172, 176, 220, 157, 252, 221, 1, 68, 47,
+    146, 208, 149, 167, 221, 162, 255, 223, 128, 1, 149, 241, 255, 221, 224, 255, 255, 128, 128, 128, 184, 141, 234, 253,
+    222, 220, 255, 199, 128, 128, 128, 81, 99, 181, 242, 176, 190, 249, 202, 255, 255, 128, 1, 129, 232, 253, 214, 197,
+    242, 196, 255, 255, 128, 99, 121, 210, 250, 201, 198, 255, 202, 128, 128, 128, 23, 91, 163, 242, 170, 187, 247, 210,
+    255, 255, 128, 1, 200, 246, 255, 234, 255, 128, 128, 128, 128, 128, 109, 178, 241, 255, 231, 245, 255, 255, 128, 128,
+    128, 44, 130, 201, 253, 205, 192, 255, 255, 128, 128, 128, 1, 132, 239, 251, 219, 209, 255, 165, 128, 128, 128, 94,
+    136, 225, 251, 218, 190, 255, 255, 128, 128, 128, 22, 100, 174, 245, 186, 161, 255, 199, 128, 128, 128, 1, 182, 249,
+    255, 232, 235, 128, 128, 128, 128, 128, 124, 143, 241, 255, 227, 234, 128, 128, 128, 128, 128, 35, 77, 181, 251, 193,
+    211, 255, 205, 128, 128, 128, 1, 157, 247, 255, 236, 231, 255, 255, 128, 128, 128, 121, 141, 235, 255, 225, 227, 255,
+    255, 128, 128, 128, 45, 99, 188, 251, 195, 217, 255, 224, 128, 128, 128, 1, 1, 251, 255, 213, 255, 128, 128, 128,
+    128, 128, 203, 1, 248, 255, 255, 128, 128, 128, 128, 128, 128, 137, 1, 177, 255, 224, 255, 128, 128, 128, 128, 128,
+    253, 9, 248, 251, 207, 208, 255, 192, 128, 128, 128, 175, 13, 224, 243, 193, 185, 249, 198, 255, 255, 128, 73, 17,
+    171, 221, 161, 179, 236, 167, 255, 234, 128, 1, 95, 247, 253, 212, 183, 255, 255, 128, 128, 128, 239, 90, 244, 250,
+    211, 209, 255, 255, 128, 128, 128, 155, 77, 195, 248, 188, 195, 255, 255, 128, 128, 128, 1, 24, 239, 251, 218, 219,
+    255, 205, 128, 128, 128, 201, 51, 219, 255, 196, 186, 128, 128, 128, 128, 128, 69, 46, 190, 239, 201, 218, 255, 228,
+    128, 128, 128, 1, 191, 251, 255, 255, 128, 128, 128, 128, 128, 128, 223, 165, 249, 255, 213, 255, 128, 128, 128, 128,
+    128, 141, 124, 248, 255, 255, 128, 128, 128, 128, 128, 128, 1, 16, 248, 255, 255, 128, 128, 128, 128, 128, 128, 190,
+    36, 230, 255, 236, 255, 128, 128, 128, 128, 128, 149, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 1, 226, 255,
+    128, 128, 128, 128, 128, 128, 128, 128, 247, 192, 255, 128, 128, 128, 128, 128, 128, 128, 128, 240, 128, 255, 128, 128,
+    128, 128, 128, 128, 128, 128, 1, 134, 252, 255, 255, 128, 128, 128, 128, 128, 128, 213, 62, 250, 255, 255, 128, 128,
+    128, 128, 128, 128, 55, 93, 255, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    202, 24, 213, 235, 186, 191, 220, 160, 240, 175, 255, 126, 38, 182, 232, 169, 184, 228, 174, 255, 187, 128, 61, 46,
+    138, 219, 151, 178, 240, 170, 255, 216, 128, 1, 112, 230, 250, 199, 191, 247, 159, 255, 255, 128, 166, 109, 228, 252,
+    211, 215, 255, 174, 128, 128, 128, 39, 77, 162, 232, 172, 180, 245, 178, 255, 255, 128, 1, 52, 220, 246, 198, 199,
+    249, 220, 255, 255, 128, 124, 74, 191, 243, 183, 193, 250, 221, 255, 255, 128, 24, 71, 130, 219, 154, 170, 243, 182,
+    255, 255, 128, 1, 182, 225, 249, 219, 240, 255, 224, 128, 128, 128, 149, 150, 226, 252, 216, 205, 255, 171, 128, 128,
+    128, 28, 108, 170, 242, 183, 194, 254, 223, 255, 255, 128, 1, 81, 230, 252, 204, 203, 255, 192, 128, 128, 128, 123,
+    102, 209, 247, 188, 196, 255, 233, 128, 128, 128, 20, 95, 153, 243, 164, 173, 255, 203, 128, 128, 128, 1, 222, 248,
+    255, 216, 213, 128, 128, 128, 128, 128, 168, 175, 246, 252, 235, 205, 255, 255, 128, 128, 128, 47, 116, 215, 255, 211,
+    212, 255, 255, 128, 128, 128, 1, 121, 236, 253, 212, 214, 255, 255, 128, 128, 128, 141, 84, 213, 252, 201, 202, 255,
+    219, 128, 128, 128, 42, 80, 160, 240, 162, 185, 255, 205, 128, 128, 128, 1, 1, 255, 128, 128, 128, 128, 128, 128,
+    128, 128, 244, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128, 238, 1, 255, 128, 128, 128, 128, 128, 128, 128, 128,
+]
+
+/// The probabilities that the frame header replaces each of them (RFC 6386 13.4).
+const VP8_COEFF_UPDATE_PROBS: [i64; 1056] = [
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 176, 246, 255, 255, 255, 255, 255, 255, 255, 255, 255, 223, 241, 252, 255,
+    255, 255, 255, 255, 255, 255, 255, 249, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 244, 252, 255, 255, 255,
+    255, 255, 255, 255, 255, 234, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 246, 254, 255, 255, 255, 255, 255, 255, 255, 255, 239, 253, 254, 255, 255, 255, 255, 255, 255, 255,
+    255, 254, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 248, 254, 255, 255, 255, 255, 255, 255, 255, 255, 251,
+    255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 253, 254,
+    255, 255, 255, 255, 255, 255, 255, 255, 251, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 254, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 254, 253, 255, 254, 255, 255, 255, 255, 255, 255, 250, 255, 254, 255, 254, 255, 255,
+    255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    217, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 225, 252, 241, 253, 255, 255, 254, 255, 255, 255, 255, 234, 250,
+    241, 250, 253, 255, 253, 254, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 223, 254, 254, 255,
+    255, 255, 255, 255, 255, 255, 255, 238, 253, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 248, 254, 255, 255, 255,
+    255, 255, 255, 255, 255, 249, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 247, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 252,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254,
+    255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255, 250, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    186, 251, 250, 255, 255, 255, 255, 255, 255, 255, 255, 234, 251, 244, 254, 255, 255, 255, 255, 255, 255, 255, 251, 251,
+    243, 253, 254, 255, 254, 255, 255, 255, 255, 255, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 236, 253, 254, 255,
+    255, 255, 255, 255, 255, 255, 255, 251, 253, 253, 254, 254, 255, 255, 255, 255, 255, 255, 255, 254, 254, 255, 255, 255,
+    255, 255, 255, 255, 255, 254, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 254, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    248, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 250, 254, 252, 254, 255, 255, 255, 255, 255, 255, 255, 248, 254,
+    249, 253, 255, 255, 255, 255, 255, 255, 255, 255, 253, 253, 255, 255, 255, 255, 255, 255, 255, 255, 246, 253, 253, 255,
+    255, 255, 255, 255, 255, 255, 255, 252, 254, 251, 254, 254, 255, 255, 255, 255, 255, 255, 255, 254, 252, 255, 255, 255,
+    255, 255, 255, 255, 255, 248, 254, 253, 255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 254, 254, 255, 255, 255, 255,
+    255, 255, 255, 255, 251, 254, 255, 255, 255, 255, 255, 255, 255, 255, 245, 251, 254, 255, 255, 255, 255, 255, 255, 255,
+    255, 253, 253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 251, 253, 255, 255, 255, 255, 255, 255, 255, 255, 252,
+    253, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 252, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 249, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 254, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 253, 255, 255, 255, 255, 255, 255, 255, 255, 250, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 254, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+]
+
+/// The probabilities of a 4x4 block's prediction mode, by the modes above and to the left (RFC 6386 11.5).
+const VP8_BMODE_PROBS: [i64; 900] = [
+    231, 120, 48, 89, 115, 113, 120, 152, 112, 152, 179, 64, 126, 170, 118, 46, 70, 95, 175, 69, 143, 80, 85, 82,
+    72, 155, 103, 56, 58, 10, 171, 218, 189, 17, 13, 152, 114, 26, 17, 163, 44, 195, 21, 10, 173, 121, 24, 80,
+    195, 26, 62, 44, 64, 85, 144, 71, 10, 38, 171, 213, 144, 34, 26, 170, 46, 55, 19, 136, 160, 33, 206, 71,
+    63, 20, 8, 114, 114, 208, 12, 9, 226, 81, 40, 11, 96, 182, 84, 29, 16, 36, 134, 183, 89, 137, 98, 101,
+    106, 165, 148, 72, 187, 100, 130, 157, 111, 32, 75, 80, 66, 102, 167, 99, 74, 62, 40, 234, 128, 41, 53, 9,
+    178, 241, 141, 26, 8, 107, 74, 43, 26, 146, 73, 166, 49, 23, 157, 65, 38, 105, 160, 51, 52, 31, 115, 128,
+    104, 79, 12, 27, 217, 255, 87, 17, 7, 87, 68, 71, 44, 114, 51, 15, 186, 23, 47, 41, 14, 110, 182, 183,
+    21, 17, 194, 66, 45, 25, 102, 197, 189, 23, 18, 22, 88, 88, 147, 150, 42, 46, 45, 196, 205, 43, 97, 183,
+    117, 85, 38, 35, 179, 61, 39, 53, 200, 87, 26, 21, 43, 232, 171, 56, 34, 51, 104, 114, 102, 29, 93, 77,
+    39, 28, 85, 171, 58, 165, 90, 98, 64, 34, 22, 116, 206, 23, 34, 43, 166, 73, 107, 54, 32, 26, 51, 1,
+    81, 43, 31, 68, 25, 106, 22, 64, 171, 36, 225, 114, 34, 19, 21, 102, 132, 188, 16, 76, 124, 62, 18, 78,
+    95, 85, 57, 50, 48, 51, 193, 101, 35, 159, 215, 111, 89, 46, 111, 60, 148, 31, 172, 219, 228, 21, 18, 111,
+    112, 113, 77, 85, 179, 255, 38, 120, 114, 40, 42, 1, 196, 245, 209, 10, 25, 109, 88, 43, 29, 140, 166, 213,
+    37, 43, 154, 61, 63, 30, 155, 67, 45, 68, 1, 209, 100, 80, 8, 43, 154, 1, 51, 26, 71, 142, 78, 78,
+    16, 255, 128, 34, 197, 171, 41, 40, 5, 102, 211, 183, 4, 1, 221, 51, 50, 17, 168, 209, 192, 23, 25, 82,
+    138, 31, 36, 171, 27, 166, 38, 44, 229, 67, 87, 58, 169, 82, 115, 26, 59, 179, 63, 59, 90, 180, 59, 166,
+    93, 73, 154, 40, 40, 21, 116, 143, 209, 34, 39, 175, 47, 15, 16, 183, 34, 223, 49, 45, 183, 46, 17, 33,
+    183, 6, 98, 15, 32, 183, 57, 46, 22, 24, 128, 1, 54, 17, 37, 65, 32, 73, 115, 28, 128, 23, 128, 205,
+    40, 3, 9, 115, 51, 192, 18, 6, 223, 87, 37, 9, 115, 59, 77, 64, 21, 47, 104, 55, 44, 218, 9, 54,
+    53, 130, 226, 64, 90, 70, 205, 40, 41, 23, 26, 57, 54, 57, 112, 184, 5, 41, 38, 166, 213, 30, 34, 26,
+    133, 152, 116, 10, 32, 134, 39, 19, 53, 221, 26, 114, 32, 73, 255, 31, 9, 65, 234, 2, 15, 1, 118, 73,
+    75, 32, 12, 51, 192, 255, 160, 43, 51, 88, 31, 35, 67, 102, 85, 55, 186, 85, 56, 21, 23, 111, 59, 205,
+    45, 37, 192, 55, 38, 70, 124, 73, 102, 1, 34, 98, 125, 98, 42, 88, 104, 85, 117, 175, 82, 95, 84, 53,
+    89, 128, 100, 113, 101, 45, 75, 79, 123, 47, 51, 128, 81, 171, 1, 57, 17, 5, 71, 102, 57, 53, 41, 49,
+    38, 33, 13, 121, 57, 73, 26, 1, 85, 41, 10, 67, 138, 77, 110, 90, 47, 114, 115, 21, 2, 10, 102, 255,
+    166, 23, 6, 101, 29, 16, 10, 85, 128, 101, 196, 26, 57, 18, 10, 102, 102, 213, 34, 20, 43, 117, 20, 15,
+    36, 163, 128, 68, 1, 26, 102, 61, 71, 37, 34, 53, 31, 243, 192, 69, 60, 71, 38, 73, 119, 28, 222, 37,
+    68, 45, 128, 34, 1, 47, 11, 245, 171, 62, 17, 19, 70, 146, 85, 55, 62, 70, 37, 43, 37, 154, 100, 163,
+    85, 160, 1, 63, 9, 92, 136, 28, 64, 32, 201, 85, 75, 15, 9, 9, 64, 255, 184, 119, 16, 86, 6, 28,
+    5, 64, 255, 25, 248, 1, 56, 8, 17, 132, 137, 255, 55, 116, 128, 58, 15, 20, 82, 135, 57, 26, 121, 40,
+    164, 50, 31, 137, 154, 133, 25, 35, 218, 51, 103, 44, 131, 131, 123, 31, 6, 158, 86, 40, 64, 135, 148, 224,
+    45, 183, 128, 22, 26, 17, 131, 240, 154, 14, 1, 209, 45, 16, 21, 91, 64, 222, 7, 1, 197, 56, 21, 39,
+    155, 60, 138, 23, 102, 213, 83, 12, 13, 54, 192, 255, 68, 47, 28, 85, 26, 85, 85, 128, 128, 32, 146, 171,
+    18, 11, 7, 63, 144, 171, 4, 4, 246, 35, 27, 10, 146, 174, 171, 12, 26, 128, 190, 80, 35, 99, 180, 80,
+    126, 54, 45, 85, 126, 47, 87, 176, 51, 41, 20, 32, 101, 75, 128, 139, 118, 146, 116, 128, 85, 56, 41, 15,
+    176, 236, 85, 37, 9, 62, 71, 30, 17, 119, 118, 255, 17, 18, 138, 101, 38, 60, 138, 55, 70, 43, 26, 142,
+    146, 36, 19, 30, 171, 255, 97, 27, 20, 138, 45, 61, 62, 219, 1, 81, 188, 64, 32, 41, 20, 117, 151, 142,
+    20, 21, 163, 112, 19, 12, 61, 195, 128, 48, 4, 24,
+]
+
+/// The DC quantizer step for each index (RFC 6386 14.1).
+const VP8_DC_QUANT: [i64; 128] = [
+    4, 5, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17, 17, 18, 19, 20, 20, 21, 21, 22, 22,
+    23, 23, 24, 25, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 37, 38, 39, 40, 41, 42, 43,
+    44, 45, 46, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66,
+    67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89,
+    91, 93, 95, 96, 98, 100, 101, 102, 104, 106, 108, 110, 112, 114, 116, 118, 122, 124, 126, 128, 130, 132, 134, 136,
+    138, 140, 143, 145, 148, 151, 154, 157,
+]
+
+/// The AC quantizer step for each index.
+const VP8_AC_QUANT: [i64; 128] = [
+    4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+    52, 53, 54, 55, 56, 57, 58, 60, 62, 64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92,
+    94, 96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 119, 122, 125, 128, 131, 134, 137, 140, 143, 146, 149, 152,
+    155, 158, 161, 164, 167, 170, 173, 177, 181, 185, 189, 193, 197, 201, 205, 209, 213, 217, 221, 225, 229, 234, 239, 245,
+    249, 254, 259, 264, 269, 274, 279, 284,
+]
+
+/// The offsets, as `y << 4 | (8 - x)`, of the 120 short distance codes of a lossless image.
+const VP8L_CODE_TO_PLANE: [i64; 120] = [
+    24, 7, 23, 25, 40, 6, 39, 41, 22, 26, 38, 42,
+    56, 5, 55, 57, 21, 27, 54, 58, 37, 43, 72, 4,
+    71, 73, 20, 28, 53, 59, 70, 74, 36, 44, 88, 69,
+    75, 52, 60, 3, 87, 89, 19, 29, 86, 90, 35, 45,
+    68, 76, 85, 91, 51, 61, 104, 2, 103, 105, 18, 30,
+    102, 106, 34, 46, 84, 92, 67, 77, 101, 107, 50, 62,
+    120, 1, 119, 121, 83, 93, 17, 31, 100, 108, 66, 78,
+    118, 122, 33, 47, 117, 123, 49, 63, 99, 109, 82, 94,
+    0, 116, 124, 65, 79, 16, 32, 98, 110, 48, 115, 125,
+    81, 95, 64, 114, 126, 97, 111, 80, 113, 127, 96, 112,
+]
+
+// ---- WebP lossless (VP8L)
+
+/// The order the lengths of the code length code are stored in.
+const VP8L_CODE_LENGTH_ORDER: [i64; 19] = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+/// The bits of a lossless bitstream, read from the bottom of `acc`, which holds `n` of them.
+/// Past `end` it reads zeros, and `eos` tells that it has.
+struct Vp8lBits {
+    acc: u64 = 0
+    n: i64 = 0
+    pos: i64
+    end: i64
+    eos: bool = false
+
+    fn fill(mut self, data: [u8]) {
+        while self.n <= 56 && self.pos < self.end {
+            self.acc = self.acc | (data[self.pos] as u64 << self.n)
+            self.n += 8
+            self.pos += 1
+        }
+    }
+
+    fn skip(mut self, k: i64) {
+        if k > self.n {
+            self.eos = true
+            self.acc = 0
+            self.n = 0
+            return
+        }
+        self.acc = self.acc >> k
+        self.n -= k
+    }
+
+    fn read(mut self, data: [u8], k: i64): i64 {
+        if self.n < k {
+            self.fill(data)
+        }
+        const v = (self.acc & ((1 << k) - 1) as u64) as i64
+        self.skip(k)
+        return v
+    }
+}
+
+/// Huffman codes, kept together: for code `c`, `fast[c * 256 + i]` gives, for the next 8 bits
+/// `i`, the length and symbol of the code they start (`length << 16 | symbol`), or -1 for a
+/// longer code, which `counts` (16 a code, by length) and `sorted` (from `start[c]`) find a bit
+/// at a time.
+struct Vp8lCodes {
+    fast: List<i32> = []
+    counts: List<i32> = []
+    sorted: List<i32> = []
+    start: List<i64> = []
+}
+
+fn vp8l_reverse(code: i64, len: i64): i64 {
+    var r = 0
+    for i in 0..len {
+        r = (r << 1) | ((code >> i) & 1)
+    }
+    return r
+}
+
+/// Checks the code lengths of a code as libwebp's `BuildHuffmanTable` does (no length over 15,
+/// not all zero, and either one symbol, which takes no bits, or a complete code) and, when
+/// `keep`, adds the code to `codes`.
+fn vp8l_add_code(mut codes: Vp8lCodes, lengths: [i64], n: i64, keep: bool): bool {
+    var count = List<i64>.filled(0, 16)
+    for s in 0..n {
+        const l = lengths[s]
+        if l > 15 {
+            return false
+        }
+        count[l] += 1
+    }
+    if count[0] == n {
+        return false
+    }
+    const total = n - count[0]
+    if total > 1 {
+        var open = 1
+        for len in 1..16 {
+            open = (open << 1) - count[len]
+            if open < 0 {
+                return false
+            }
+        }
+        if open != 0 {
+            return false
+        }
+    }
+    if !keep {
+        return true
+    }
+    const base = codes.fast.len
+    codes.fast.extend(List<i32>.filled(-1, 256))
+    codes.start.push(codes.sorted.len)
+    if total == 1 {
+        for s in 0..n {
+            if lengths[s] != 0 {
+                for i in 0..256 {
+                    codes.fast[base + i] = s as i32
+                }
+            }
+        }
+        codes.counts.extend(List<i32>.filled(0, 16))
+        return true
+    }
+    for len in 0..16 {
+        codes.counts.push(if len == 0 { 0 } else { count[len] as i32 })
+    }
+    var next = List<i64>.filled(0, 16)
+    var code = 0
+    for len in 1..16 {
+        code = (code + if len == 1 { 0 } else { count[len - 1] }) << 1
+        next[len] = code
+    }
+    for len in 1..16 {
+        for s in 0..n {
+            if lengths[s] == len {
+                codes.sorted.push(s as i32)
+            }
+        }
+    }
+    for s in 0..n {
+        const len = lengths[s]
+        if len == 0 {
+            continue
+        }
+        const c = next[len]
+        next[len] += 1
+        if len <= 8 {
+            const r = vp8l_reverse(c, len)
+            for k in 0..1 << (8 - len) {
+                codes.fast[base + r + (k << len)] = ((len << 16) | s) as i32
+            }
+        }
+    }
+    return true
+}
+
+/// The next symbol of code `c`.
+fn vp8l_symbol(mut b: Vp8lBits, data: [u8], codes: Vp8lCodes, c: i64): i64 {
+    if b.n < 15 {
+        b.fill(data)
+    }
+    var f = 0
+    unsafe {
+        f = codes.fast.get_unchecked(c * 256 + (b.acc & 255) as i64) as i64
+    }
+    if f >= 0 {
+        b.skip(f >> 16)
+        return f & 0xFFFF
+    }
+    var code = 0
+    var first = 0
+    var index = codes.start[c]
+    for len in 1..16 {
+        code |= ((b.acc >> (len - 1)) & 1) as i64
+        const count = codes.counts[c * 16 + len] as i64
+        if code - first < count {
+            b.skip(len)
+            return codes.sorted[index + code - first] as i64
+        }
+        index += count
+        first = (first + count) << 1
+        code = code << 1
+    }
+    b.eos = true
+    return 0
+}
+
+/// Reads the code lengths of one Huffman code of `alphabet` symbols into `lengths`.
+fn vp8l_read_lengths(mut b: Vp8lBits, data: [u8], alphabet: i64, mut lengths: List<i64>): Result<void> {
+    for i in 0..alphabet {
+        lengths[i] = 0
+    }
+    if b.read(data, 1) == 1 {
+        const two = b.read(data, 1) == 1
+        const s = b.read(data, if b.read(data, 1) == 0 { 1 } else { 8 })
+        if s < alphabet {
+            lengths[s] = 1
+        }
+        if two {
+            const t = b.read(data, 8)
+            if t < alphabet {
+                lengths[t] = 1
+            }
+        }
+    } else {
+        var cl = List<i64>.filled(0, 19)
+        const num = b.read(data, 4) + 4
+        for i in 0..num {
+            cl[VP8L_CODE_LENGTH_ORDER[i]] = b.read(data, 3)
+        }
+        var lc = Vp8lCodes {}
+        if !vp8l_add_code(mut lc, cl, 19, true) {
+            return webp_invalid(b.pos, "the code length code of a lossless image is not valid")
+        }
+        var max = alphabet
+        if b.read(data, 1) == 1 {
+            const nbits = 2 + 2 * b.read(data, 3)
+            max = 2 + b.read(data, nbits)
+            if max > alphabet {
+                return webp_invalid(b.pos, "a Huffman code of a lossless image has more code lengths than symbols")
+            }
+        }
+        var s = 0
+        var prev = 8
+        while !b.eos && s < alphabet {
+            if max == 0 {
+                break
+            }
+            max -= 1
+            const c = vp8l_symbol(mut b, data, lc, 0)
+            if c < 16 {
+                lengths[s] = c
+                s += 1
+                if c != 0 {
+                    prev = c
+                }
+            } else {
+                const extra = if c == 16 { 2 } else if c == 17 { 3 } else { 7 }
+                const repeat = b.read(data, extra) + if c == 18 { 11 } else { 3 }
+                if s + repeat > alphabet {
+                    return webp_invalid(b.pos, "a Huffman code of a lossless image repeats past its last symbol")
+                }
+                const v = if c == 16 { prev } else { 0 }
+                for _ in 0..repeat {
+                    lengths[s] = v
+                    s += 1
+                }
+            }
+        }
+    }
+    if b.eos {
+        return webp_invalid(b.pos, "a lossless image is cut short")
+    }
+}
+
+/// The Huffman codes of an image: five a group, and the group of each tile of `bits` (the meta
+/// image, or none when there is one group).
+struct Vp8lGroups {
+    codes: Vp8lCodes = Vp8lCodes {}
+    meta: List<i64> = []
+    bits: i64 = 0
+    width: i64 = 0
+}
+
+fn vp8l_subsample(size: i64, bits: i64): i64 {
+    return (size + (1 << bits) - 1) >> bits
+}
+
+/// Reads the Huffman codes of an image (and its meta image, at the top level).
+fn vp8l_read_groups(mut b: Vp8lBits, data: [u8], xsize: i64, ysize: i64, cache_bits: i64, top: bool): Result<Vp8lGroups> {
+    var g = Vp8lGroups {}
+    var groups = 1
+    var mapping: List<i64> = []
+    if top && b.read(data, 1) == 1 {
+        const bits = 2 + b.read(data, 3)
+        const mw = vp8l_subsample(xsize, bits)
+        const mh = vp8l_subsample(ysize, bits)
+        const img = vp8l_image(mut b, data, mw, mh, 0)?
+        var most = 1
+        g.meta = List<i64>.filled(0, mw * mh)
+        for i in 0..mw * mh {
+            const v = (img[i] as i64 >> 8) & 0xFFFF
+            g.meta[i] = v
+            if v >= most {
+                most = v + 1
+            }
+        }
+        groups = most
+        if most > 200 || most > mw * mh {
+            // Only the groups some tile uses are kept, numbered in order.
+            mapping = List<i64>.filled(-1, most)
+            for i in 0..mw * mh {
+                mapping[g.meta[i]] = 0
+            }
+            var used = 0
+            for i in 0..most {
+                if mapping[i] >= 0 {
+                    mapping[i] = used
+                    used += 1
+                }
+            }
+            for i in 0..mw * mh {
+                g.meta[i] = mapping[g.meta[i]]
+            }
+        }
+        g.bits = bits
+        g.width = mw
+    }
+    if b.eos {
+        return webp_invalid(b.pos, "a lossless image is cut short")
+    }
+    if (b.end - b.pos) * 8 + 64 < groups * 20 {
+        return webp_invalid(b.pos, "a lossless image has more Huffman groups than it has data for")
+    }
+    const green = 280 + if cache_bits > 0 { 1 << cache_bits } else { 0 }
+    var lengths = List<i64>.filled(0, green)
+    for i in 0..groups {
+        const keep = mapping.len == 0 || mapping[i] >= 0
+        for j in 0..5 {
+            const alphabet = if j == 0 { green } else if j == 4 { 40 } else { 256 }
+            vp8l_read_lengths(mut b, data, alphabet, mut lengths)?
+            if !vp8l_add_code(mut g.codes, lengths, alphabet, keep) {
+                return webp_invalid(b.pos, "a Huffman code of a lossless image is not valid")
+            }
+        }
+    }
+    return g
+}
+
+/// A transform of a lossless image, kept to be undone once its pixels are decoded.
+struct Vp8lTransform {
+    kind: i64
+    bits: i64 = 0
+    xsize: i64
+    data: List<u32> = []
+}
+
+/// A lossless image's bitstream after its header: the image itself with its transforms
+/// undone, `xsize` by `ysize` ARGB pixels.
+fn vp8l_stream(mut b: Vp8lBits, data: [u8], xsize: i64, ysize: i64): Result<List<u32>> {
+    var transforms: List<Vp8lTransform> = []
+    var w = xsize
+    var seen = 0
+    while b.read(data, 1) == 1 {
+        const kind = b.read(data, 2)
+        if seen & (1 << kind) != 0 {
+            return webp_invalid(b.pos, "a lossless image has the same transform twice")
+        }
+        seen |= 1 << kind
+        var t = Vp8lTransform { kind: kind, xsize: w }
+        if kind == 0 || kind == 1 {
+            t.bits = 2 + b.read(data, 3)
+            t.data = vp8l_image(mut b, data, vp8l_subsample(w, t.bits), vp8l_subsample(ysize, t.bits), 0)?
+        } else if kind == 3 {
+            const colours = b.read(data, 8) + 1
+            t.bits = if colours > 16 { 0 } else if colours > 4 { 1 } else if colours > 2 { 2 } else { 3 }
+            w = vp8l_subsample(w, t.bits)
+            const pal = vp8l_image(mut b, data, colours, 1, 0)?
+            // The palette is stored as differences, and padded with transparent black.
+            t.data = List<u32>.filled(0, 1 << (8 >> t.bits))
+            var last = 0
+            for i in 0..colours {
+                const p = pal[i] as i64
+                var c = 0
+                for k in 0..4 {
+                    const sh = k * 8
+                    c |= ((((p >> sh) & 255) + ((last >> sh) & 255)) & 255) << sh
+                }
+                t.data[i] = c as u32
+                last = c
+            }
+        }
+        transforms.push(t)
+    }
+    var px = vp8l_image(mut b, data, w, ysize, 1)?
+    var i = transforms.len - 1
+    while i >= 0 {
+        vp8l_undo(transforms[i], mut px, ysize)
+        i -= 1
+    }
+    return px
+}
+
+/// An image coded with entropy codes: a sub-image (`level` 0) or the image itself (1), whose
+/// codes may change from tile to tile.
+fn vp8l_image(mut b: Vp8lBits, data: [u8], xsize: i64, ysize: i64, level: i64): Result<List<u32>> {
+    var cache_bits = 0
+    if b.read(data, 1) == 1 {
+        cache_bits = b.read(data, 4)
+        if cache_bits < 1 || cache_bits > 11 {
+            return webp_invalid(b.pos, "a lossless image has a colour cache of {cache_bits} bits")
+        }
+    }
+    const g = vp8l_read_groups(mut b, data, xsize, ysize, cache_bits, level == 1)?
+    const total = xsize * ysize
+    var out = List<u32>.filled(0, total)
+    var cache = List<u32>.filled(0, if cache_bits > 0 { 1 << cache_bits } else { 0 })
+    const shift = 32 - cache_bits
+    var cached = 0
+    const mask = if g.bits == 0 { -1 } else { (1 << g.bits) - 1 }
+    var i = 0
+    var x = 0
+    var y = 0
+    var c = 0
+    var moved = true
+    while i < total {
+        if g.bits > 0 && ((x & mask) == 0 || moved) {
+            c = g.meta[(y >> g.bits) * g.width + (x >> g.bits)] * 5
+        }
+        moved = false
+        const code = vp8l_symbol(mut b, data, g.codes, c)
+        if code < 256 {
+            const r = vp8l_symbol(mut b, data, g.codes, c + 1)
+            const bl = vp8l_symbol(mut b, data, g.codes, c + 2)
+            const a = vp8l_symbol(mut b, data, g.codes, c + 3)
+            out[i] = ((a << 24) | (r << 16) | (code << 8) | bl) as u32
+            i += 1
+            x += 1
+            if x == xsize {
+                x = 0
+                y += 1
+            }
+        } else if code < 280 {
+            const len = vp8l_prefix(mut b, data, code - 256)
+            const ds = vp8l_symbol(mut b, data, g.codes, c + 4)
+            const dist = vp8l_distance(xsize, vp8l_prefix(mut b, data, ds))
+            if b.eos {
+                break
+            }
+            if i < dist || total - i < len {
+                return webp_invalid(b.pos, "a lossless image copies pixels from outside it")
+            }
+            for k in 0..len {
+                out[i + k] = out[i + k - dist]
+            }
+            i += len
+            x += len
+            while x >= xsize {
+                x -= xsize
+                y += 1
+            }
+            moved = true
+        } else {
+            if code - 280 >= cache.len {
+                return webp_invalid(b.pos, "a lossless image uses a colour cache it does not have")
+            }
+            while cached < i {
+                const p = out[cached] as i64
+                cache[((p * 0x1E35A7BD) & 0xFFFFFFFF) >> shift] = out[cached]
+                cached += 1
+            }
+            out[i] = cache[code - 280]
+            i += 1
+            x += 1
+            if x == xsize {
+                x = 0
+                y += 1
+            }
+        }
+        if b.eos {
+            break
+        }
+        if cache_bits > 0 {
+            while cached < i {
+                const p = out[cached] as i64
+                cache[((p * 0x1E35A7BD) & 0xFFFFFFFF) >> shift] = out[cached]
+                cached += 1
+            }
+        }
+    }
+    if b.eos {
+        return webp_invalid(b.pos, "a lossless image is cut short")
+    }
+    return out
+}
+
+/// The length or distance a prefix symbol and its extra bits give.
+fn vp8l_prefix(mut b: Vp8lBits, data: [u8], sym: i64): i64 {
+    if sym < 4 {
+        return sym + 1
+    }
+    const extra = (sym - 2) >> 1
+    return ((2 + (sym & 1)) << extra) + b.read(data, extra) + 1
+}
+
+/// The distance a distance code gives: the first 120 are near neighbours.
+fn vp8l_distance(xsize: i64, code: i64): i64 {
+    if code > 120 {
+        return code - 120
+    }
+    const dc = VP8L_CODE_TO_PLANE[code - 1]
+    const d = (dc >> 4) * xsize + 8 - (dc & 15)
+    return if d >= 1 { d } else { 1 }
+}
+
+fn vp8l_add(a: i64, b: i64): i64 {
+    return (((a & 0xFF00FF00) + (b & 0xFF00FF00)) & 0xFF00FF00) | (((a & 0x00FF00FF) + (b & 0x00FF00FF)) & 0x00FF00FF)
+}
+
+fn vp8l_avg(a: i64, b: i64): i64 {
+    return (((a ^ b) & 0xFEFEFEFE) >> 1) + (a & b)
+}
+
+fn vp8l_select(t: i64, l: i64, tl: i64): i64 {
+    var s = 0
+    for k in 0..4 {
+        const sh = k * 8
+        const a = (t >> sh) & 255
+        const b = (l >> sh) & 255
+        const c = (tl >> sh) & 255
+        s += vp8_abs(b - c) - vp8_abs(a - c)
+    }
+    return if s <= 0 { t } else { l }
+}
+
+fn vp8l_clamp(v: i64): i64 {
+    return if v < 0 { 0 } else if v > 255 { 255 } else { v }
+}
+
+fn vp8l_add_sub_full(l: i64, t: i64, tl: i64): i64 {
+    var r = 0
+    for k in 0..4 {
+        const sh = k * 8
+        r |= vp8l_clamp(((l >> sh) & 255) + ((t >> sh) & 255) - ((tl >> sh) & 255)) << sh
+    }
+    return r
+}
+
+fn vp8l_add_sub_half(l: i64, t: i64, tl: i64): i64 {
+    const avg = vp8l_avg(l, t)
+    var r = 0
+    for k in 0..4 {
+        const sh = k * 8
+        const a = (avg >> sh) & 255
+        const b = (tl >> sh) & 255
+        r |= vp8l_clamp(a + (a - b) / 2) << sh
+    }
+    return r
+}
+
+/// The prediction of a pixel from its neighbours, by mode.
+fn vp8l_predict(mode: i64, l: i64, t: i64, tr: i64, tl: i64): i64 {
+    return match mode {
+        1 => l
+        2 => t
+        3 => tr
+        4 => tl
+        5 => vp8l_avg(vp8l_avg(l, tr), t)
+        6 => vp8l_avg(l, tl)
+        7 => vp8l_avg(l, t)
+        8 => vp8l_avg(tl, t)
+        9 => vp8l_avg(t, tr)
+        10 => vp8l_avg(vp8l_avg(l, tl), vp8l_avg(t, tr))
+        11 => vp8l_select(t, l, tl)
+        12 => vp8l_add_sub_full(l, t, tl)
+        13 => vp8l_add_sub_half(l, t, tl)
+        _ => 0xFF000000
+    }
+}
+
+fn vp8l_int8(v: i64): i64 {
+    return if v >= 128 { v - 256 } else { v }
+}
+
+/// Undoes one transform of the pixels of an image `ysize` rows high, as libwebp's
+/// `VP8LInverseTransform` does.
+fn vp8l_undo(t: Vp8lTransform, mut px: List<u32>, ysize: i64) {
+    const w = t.xsize
+    if t.kind == 0 {
+        const tw = vp8l_subsample(w, t.bits)
+        for y in 0..ysize {
+            for x in 0..w {
+                const i = y * w + x
+                var pred = 0
+                if y == 0 {
+                    pred = if x == 0 { 0xFF000000 } else { px[i - 1] as i64 }
+                } else if x == 0 {
+                    pred = px[i - w] as i64
+                } else {
+                    const mode = (t.data[(y >> t.bits) * tw + (x >> t.bits)] as i64 >> 8) & 15
+                    pred = vp8l_predict(mode, px[i - 1] as i64, px[i - w] as i64, px[i - w + 1] as i64, px[i - w - 1] as i64)
+                }
+                px[i] = vp8l_add(px[i] as i64, pred) as u32
+            }
+        }
+    } else if t.kind == 1 {
+        const tw = vp8l_subsample(w, t.bits)
+        for y in 0..ysize {
+            for x in 0..w {
+                const i = y * w + x
+                const m = t.data[(y >> t.bits) * tw + (x >> t.bits)] as i64
+                const argb = px[i] as i64
+                const green = vp8l_int8((argb >> 8) & 255)
+                var red = (argb >> 16) & 255
+                var blue = argb & 255
+                red = (red + ((vp8l_int8(m & 255) * green) >> 5)) & 255
+                blue += (vp8l_int8((m >> 8) & 255) * green) >> 5
+                blue = (blue + ((vp8l_int8((m >> 16) & 255) * vp8l_int8(red)) >> 5)) & 255
+                px[i] = ((argb & 0xFF00FF00) | (red << 16) | blue) as u32
+            }
+        }
+    } else if t.kind == 2 {
+        for i in 0..px.len {
+            const argb = px[i] as i64
+            const g = (argb >> 8) & 255
+            const rb = ((argb & 0x00FF00FF) + ((g << 16) | g)) & 0x00FF00FF
+            px[i] = ((argb & 0xFF00FF00) | rb) as u32
+        }
+    } else {
+        const sw = vp8l_subsample(w, t.bits)
+        var out = List<u32>.filled(0, w * ysize)
+        if t.bits == 0 {
+            for i in 0..w * ysize {
+                out[i] = t.data[(px[i] as i64 >> 8) & 255]
+            }
+        } else {
+            const per = 1 << t.bits
+            const width = 8 >> t.bits
+            const mask = (1 << width) - 1
+            for y in 0..ysize {
+                var packed = 0
+                for x in 0..w {
+                    if x & (per - 1) == 0 {
+                        packed = (px[y * sw + (x >> t.bits)] as i64 >> 8) & 255
+                    }
+                    out[y * w + x] = t.data[packed & mask]
+                    packed = packed >> width
+                }
+            }
+        }
+        px = out
+    }
+}
+
+/// A lossless image from its VP8L chunk.
+fn vp8l_decode(data: [u8], at: i64, size: i64): Result<Image> {
+    var b = Vp8lBits { pos: at, end: at + size }
+    if b.read(data, 8) != 0x2F {
+        return webp_invalid(at, "a lossless image does not start with its signature")
+    }
+    const w = b.read(data, 14) + 1
+    const h = b.read(data, 14) + 1
+    const _ = b.read(data, 1)
+    if b.read(data, 3) != 0 {
+        return webp_invalid(at + 4, "a lossless image has a version other than 0")
+    }
+    const argb = vp8l_stream(mut b, data, w, h)?
+    var img = Image { width: w, height: h, pixels: List<u8>.filled(0, w * h * 4) }
+    for i in 0..w * h {
+        const p = argb[i] as i64
+        img.pixels[i * 4] = ((p >> 16) & 255) as u8
+        img.pixels[i * 4 + 1] = ((p >> 8) & 255) as u8
+        img.pixels[i * 4 + 2] = (p & 255) as u8
+        img.pixels[i * 4 + 3] = ((p >> 24) & 255) as u8
+    }
+    return img
+}
+
+// ---- WebP lossy (VP8)
+
+/// The band of each coefficient position, for its probabilities (and a 17th for the one after
+/// the last).
+const VP8_BANDS: [i64; 17] = [0, 1, 2, 3, 6, 4, 5, 6, 6, 6, 6, 6, 6, 6, 6, 7, 0]
+
+/// Where each coefficient, in the order they are stored, goes in its 4x4 block.
+const VP8_ZIGZAG: [i64; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15]
+
+/// The probabilities of the extra bits of the four largest token categories, one after the
+/// other, from `VP8_CAT_START`.
+const VP8_CAT: [i64; 23] = [173, 148, 140, 176, 155, 140, 135, 180, 157, 141, 134, 130, 254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129]
+const VP8_CAT_START: [i64; 5] = [0, 3, 7, 12, 23]
+
+// libwebp's work area for one macroblock: rows of 32 samples, with the samples above and to
+// the left of each plane kept beside it.
+const VP8_BPS: i64 = 32
+const VP8_Y: i64 = 40
+const VP8_U: i64 = 584
+const VP8_V: i64 = 600
+
+/// The arithmetic decoder of a lossy bitstream, as libwebp's `VP8BitReader` reads it, a byte at
+/// a time: `range` is one less than the range, and `bits` how many bits of `value` lie below the
+/// one being decoded. Past `end` it reads one byte of zeros and sets `eof`.
+struct Vp8Bits {
+    value: i64 = 0
+    range: i64 = 254
+    bits: i64 = -8
+    pos: i64
+    end: i64
+    eof: bool = false
+
+    fn load(mut self, data: [u8]) {
+        if self.pos < self.end {
+            self.bits += 8
+            self.value = data[self.pos] as i64 | (self.value << 8)
+            self.pos += 1
+        } else if !self.eof {
+            self.value = self.value << 8
+            self.bits += 8
+            self.eof = true
+        } else {
+            self.bits = 0
+        }
+    }
+
+    /// Loads the first byte, and says whether it is a byte the encoder can write.
+    fn start(mut self, data: [u8]): bool {
+        self.load(data)
+        return self.value >> self.bits <= self.range
+    }
+
+    fn bit(mut self, data: [u8], prob: i64): i64 {
+        var range = self.range
+        if self.bits < 0 {
+            self.load(data)
+        }
+        const pos = self.bits
+        const split = (range * prob) >> 8
+        var bit = 0
+        if self.value >> pos > split {
+            range -= split
+            self.value -= (split + 1) << pos
+            bit = 1
+        } else {
+            range = split + 1
+        }
+        var shift = 7
+        var r = range
+        while r > 1 {
+            r = r >> 1
+            shift -= 1
+        }
+        self.bits -= shift
+        self.range = (range << shift) - 1
+        return bit
+    }
+
+    /// `v` or `-v`, as the next bit, of even odds, says, as libwebp's `VP8GetSigned` reads it.
+    fn signed(mut self, data: [u8], v: i64): i64 {
+        if self.bits < 0 {
+            self.load(data)
+        }
+        const pos = self.bits
+        const split = self.range >> 1
+        const mask = if self.value >> pos > split { -1 } else { 0 }
+        self.bits -= 1
+        self.range = (self.range + mask) | 1
+        self.value -= ((split + 1) & mask) << pos
+        return (v ^ mask) - mask
+    }
+
+    fn flag(mut self, data: [u8]): bool {
+        return self.bit(data, 128) == 1
+    }
+
+    fn get(mut self, data: [u8], n: i64): i64 {
+        var v = 0
+        for i in 0..n {
+            v = v | (self.bit(data, 128) << (n - 1 - i))
+        }
+        return v
+    }
+
+    fn get_signed(mut self, data: [u8], n: i64): i64 {
+        const v = self.get(data, n)
+        return if self.flag(data) { -v } else { v }
+    }
+}
+
+fn vp8_clip(v: i64, hi: i64): i64 {
+    return if v < 0 { 0 } else if v > hi { hi } else { v }
+}
+
+fn vp8_int16(v: i64): i64 {
+    return ((v + 32768) & 65535) - 32768
+}
+
+/// Decodes a lossy image (a VP8 key frame) as libwebp does: its header, the prediction modes
+/// and coefficients of each macroblock, the reconstruction and loop filtering of each row, and
+/// the conversion to RGBA with its chroma upsampled. `alpha` is the image's alpha plane, or
+/// empty for an opaque image.
+fn vp8_decode(data: [u8], at: i64, size: i64, alpha: [u8]): Result<Image> {
+    const end = at + size
+    const tag = webp_le24(data, at)
+    if (tag >> 1) & 7 > 3 {
+        return webp_invalid(at, "a lossy image has an unknown profile")
+    }
+    if (tag >> 4) & 1 == 0 {
+        return webp_invalid(at, "a lossy image is not shown")
+    }
+    const part0 = tag >> 5
+    if part0 >= size || part0 > size - 10 {
+        return webp_invalid(at, "a lossy image's first partition is longer than the image")
+    }
+    const w = (data[at + 6] as i64 | (data[at + 7] as i64 << 8)) & 0x3FFF
+    const h = (data[at + 8] as i64 | (data[at + 9] as i64 << 8)) & 0x3FFF
+    const mb_w = (w + 15) >> 4
+    const mb_h = (h + 15) >> 4
+    var br = Vp8Bits { pos: at + 10, end: at + 10 + part0 }
+    if !br.start(data) {
+        return webp_invalid(at + 10, "a lossy image's first partition does not start as it can")
+    }
+    const _ = br.flag(data)
+    const _ = br.flag(data)
+
+    // The segments.
+    const use_segment = br.flag(data)
+    var update_map = false
+    var absolute = true
+    var seg_q = List<i64>.filled(0, 4)
+    var seg_f = List<i64>.filled(0, 4)
+    var seg_p = List<i64>.filled(255, 3)
+    if use_segment {
+        update_map = br.flag(data)
+        if br.flag(data) {
+            absolute = br.flag(data)
+            for s in 0..4 {
+                seg_q[s] = if br.flag(data) { br.get_signed(data, 7) } else { 0 }
+            }
+            for s in 0..4 {
+                seg_f[s] = if br.flag(data) { br.get_signed(data, 6) } else { 0 }
+            }
+        }
+        if update_map {
+            for s in 0..3 {
+                seg_p[s] = if br.flag(data) { br.get(data, 8) } else { 255 }
+            }
+        }
+    }
+    if br.eof {
+        return webp_invalid(at + 10, "a lossy image's segment header is cut short")
+    }
+
+    // The loop filter.
+    const simple = br.flag(data)
+    const level = br.get(data, 6)
+    const sharpness = br.get(data, 3)
+    var ref_delta = 0
+    var mode_delta = 0
+    const use_delta = br.flag(data)
+    if use_delta && br.flag(data) {
+        for i in 0..4 {
+            if br.flag(data) {
+                const d = br.get_signed(data, 6)
+                if i == 0 {
+                    ref_delta = d
+                }
+            }
+        }
+        for i in 0..4 {
+            if br.flag(data) {
+                const d = br.get_signed(data, 6)
+                if i == 0 {
+                    mode_delta = d
+                }
+            }
+        }
+    }
+    const filter = if level == 0 { 0 } else if simple { 1 } else { 2 }
+    if br.eof {
+        return webp_invalid(at + 10, "a lossy image's filter header is cut short")
+    }
+
+    // The partitions of the coefficients, a row of macroblocks to each in turn.
+    const rest = at + 10 + part0
+    const last = (1 << br.get(data, 2)) - 1
+    if end - rest < 3 * last {
+        return webp_invalid(rest, "a lossy image's partition sizes are cut short")
+    }
+    var parts: List<Vp8Bits> = []
+    var from = rest + 3 * last
+    var last_from = from
+    for i in 0..last + 1 {
+        last_from = from
+        var n = end - from
+        if i < last {
+            const s = webp_le24(data, rest + 3 * i)
+            if s < n {
+                n = s
+            }
+        }
+        var pb = Vp8Bits { pos: from, end: from + n }
+        if !pb.start(data) {
+            return webp_invalid(from, "a lossy image's partition does not start as it can")
+        }
+        parts.push(pb)
+        from += n
+    }
+    if last_from >= end {
+        return webp_invalid(end, "a lossy image's last partition is empty")
+    }
+
+    // The quantizers of each segment: Y DC and AC, Y2 DC and AC, UV DC and AC.
+    const base_q = br.get(data, 7)
+    const dy1_dc = if br.flag(data) { br.get_signed(data, 4) } else { 0 }
+    const dy2_dc = if br.flag(data) { br.get_signed(data, 4) } else { 0 }
+    const dy2_ac = if br.flag(data) { br.get_signed(data, 4) } else { 0 }
+    const duv_dc = if br.flag(data) { br.get_signed(data, 4) } else { 0 }
+    const duv_ac = if br.flag(data) { br.get_signed(data, 4) } else { 0 }
+    var dq = List<i64>.filled(0, 24)
+    for s in 0..4 {
+        var q = base_q
+        if use_segment {
+            q = seg_q[s]
+            if !absolute {
+                q += base_q
+            }
+        }
+        dq[s * 6] = VP8_DC_QUANT[vp8_clip(q + dy1_dc, 127)]
+        dq[s * 6 + 1] = VP8_AC_QUANT[vp8_clip(q, 127)]
+        dq[s * 6 + 2] = VP8_DC_QUANT[vp8_clip(q + dy2_dc, 127)] * 2
+        var y2ac = (VP8_AC_QUANT[vp8_clip(q + dy2_ac, 127)] * 101581) >> 16
+        if y2ac < 8 {
+            y2ac = 8
+        }
+        dq[s * 6 + 3] = y2ac
+        dq[s * 6 + 4] = VP8_DC_QUANT[vp8_clip(q + duv_dc, 117)]
+        dq[s * 6 + 5] = VP8_AC_QUANT[vp8_clip(q + duv_ac, 127)]
+    }
+    const _ = br.flag(data)
+    var probs = List<i64>.filled(0, 1056)
+    for i in 0..1056 {
+        probs[i] = if br.bit(data, VP8_COEFF_UPDATE_PROBS[i]) == 1 { br.get(data, 8) } else { VP8_COEFF_PROBS[i] }
+    }
+    const use_skip = br.flag(data)
+    const skip_p = if use_skip { br.get(data, 8) } else { 0 }
+
+    // The loop filter's strength for each segment, and for whole and 4x4 predictions.
+    var f_limit = List<i64>.filled(0, 8)
+    var f_ilevel = List<i64>.filled(0, 8)
+    var f_hev = List<i64>.filled(0, 8)
+    for s in 0..4 {
+        var base = level
+        if use_segment {
+            base = seg_f[s]
+            if !absolute {
+                base += level
+            }
+        }
+        for i4 in 0..2 {
+            var lv = base
+            if use_delta {
+                lv += ref_delta
+                if i4 == 1 {
+                    lv += mode_delta
+                }
+            }
+            lv = vp8_clip(lv, 63)
+            if lv > 0 {
+                var il = lv
+                if sharpness > 0 {
+                    il = if sharpness > 4 { il >> 2 } else { il >> 1 }
+                    if il > 9 - sharpness {
+                        il = 9 - sharpness
+                    }
+                }
+                if il < 1 {
+                    il = 1
+                }
+                f_ilevel[s * 2 + i4] = il
+                f_limit[s * 2 + i4] = 2 * lv + il
+                f_hev[s * 2 + i4] = if lv >= 40 { 2 } else if lv >= 15 { 1 } else { 0 }
+            }
+        }
+    }
+
+    // The planes, a whole number of macroblocks in size.
+    const ys = mb_w * 16
+    const uvs = mb_w * 8
+    var yp = List<u8>.filled(0, ys * mb_h * 16)
+    var up = List<u8>.filled(0, uvs * mb_h * 8)
+    var vp = List<u8>.filled(0, uvs * mb_h * 8)
+    var top_y = List<i64>.filled(0, ys)
+    var top_u = List<i64>.filled(0, uvs)
+    var top_v = List<i64>.filled(0, uvs)
+    var ws = List<i64>.filled(0, 832)
+    var intra_t = List<i64>.filled(0, 4 * mb_w)
+    var intra_l = List<i64>.filled(0, 4)
+    var nz_t = List<i64>.filled(0, mb_w)
+    var nz_dc_t = List<i64>.filled(0, mb_w)
+    var seg = List<i64>.filled(0, mb_w)
+    var skips = List<bool>.filled(false, mb_w)
+    var is_i4 = List<bool>.filled(false, mb_w)
+    var uv_mode = List<i64>.filled(0, mb_w)
+    var modes = List<i64>.filled(0, 16 * mb_w)
+    var coeffs = List<i64>.filled(0, 384)
+    var codes = List<i64>.filled(0, 24)
+    var inner = List<bool>.filled(false, mb_w)
+
+    for mb_y in 0..mb_h {
+        // The prediction modes of the row, from the first partition.
+        for i in 0..4 {
+            intra_l[i] = 0
+        }
+        for mb_x in 0..mb_w {
+            const t = 4 * mb_x
+            seg[mb_x] = 0
+            if update_map {
+                seg[mb_x] = if br.bit(data, seg_p[0]) == 0 { br.bit(data, seg_p[1]) } else { br.bit(data, seg_p[2]) + 2 }
+            }
+            skips[mb_x] = use_skip && br.bit(data, skip_p) == 1
+            is_i4[mb_x] = br.bit(data, 145) == 0
+            if !is_i4[mb_x] {
+                var m = 0
+                if br.bit(data, 156) == 1 {
+                    m = if br.bit(data, 128) == 1 { 1 } else { 3 }
+                } else {
+                    m = if br.bit(data, 163) == 1 { 2 } else { 0 }
+                }
+                modes[16 * mb_x] = m
+                for i in 0..4 {
+                    intra_t[t + i] = m
+                    intra_l[i] = m
+                }
+            } else {
+                for y in 0..4 {
+                    var m = intra_l[y]
+                    for x in 0..4 {
+                        const p = (intra_t[t + x] * 10 + m) * 9
+                        m = vp8_bmode(mut br, data, p)
+                        intra_t[t + x] = m
+                    }
+                    for x in 0..4 {
+                        modes[16 * mb_x + 4 * y + x] = intra_t[t + x]
+                    }
+                    intra_l[y] = m
+                }
+            }
+            uv_mode[mb_x] = if br.bit(data, 142) == 0 { 0 } else if br.bit(data, 114) == 0 { 2 } else if br.bit(data, 183) == 1 { 1 } else { 3 }
+        }
+        if br.eof {
+            return webp_invalid(at + 10, "a lossy image's first partition ends before its last macroblock")
+        }
+
+        // The coefficients of each macroblock, then its reconstruction.
+        var tb = parts[mb_y & last]
+        var nz_l = 0
+        var nz_dc_l = 0
+        vp8_row_start(mut ws, mb_y)
+        for mb_x in 0..mb_w {
+            const s = seg[mb_x]
+            var skip = skips[mb_x]
+            if !skip {
+                for i in 0..384 {
+                    coeffs[i] = 0
+                }
+                var first = 0
+                var ac_t = 3
+                if !is_i4[mb_x] {
+                    var dc = List<i64>.filled(0, 16)
+                    const ctx = nz_dc_t[mb_x] + nz_dc_l
+                    const nz = vp8_coeffs(mut tb, data, probs, 1, ctx, dq[s * 6 + 2], dq[s * 6 + 3], 0, mut dc, 0)
+                    nz_dc_t[mb_x] = if nz > 0 { 1 } else { 0 }
+                    nz_dc_l = nz_dc_t[mb_x]
+                    if nz > 1 {
+                        vp8_wht(dc, mut coeffs)
+                    } else {
+                        const dc0 = (dc[0] + 3) >> 3
+                        for i in 0..16 {
+                            coeffs[16 * i] = dc0
+                        }
+                    }
+                    first = 1
+                    ac_t = 0
+                }
+                var tnz = nz_t[mb_x] & 0x0F
+                var lnz = nz_l & 0x0F
+                var nonzero = false
+                for y in 0..4 {
+                    var l = lnz & 1
+                    for x in 0..4 {
+                        const n = 4 * y + x
+                        const nz = vp8_coeffs(mut tb, data, probs, ac_t, l + (tnz & 1), dq[s * 6], dq[s * 6 + 1], first, mut coeffs, 16 * n)
+                        l = if nz > first { 1 } else { 0 }
+                        tnz = (tnz >> 1) | (l << 7)
+                        codes[n] = if nz > 3 { 3 } else if nz > 1 { 2 } else if coeffs[16 * n] != 0 { 1 } else { 0 }
+                        nonzero = nonzero || codes[n] != 0
+                    }
+                    tnz = tnz >> 4
+                    lnz = (lnz >> 1) | (l << 7)
+                }
+                var out_t = tnz
+                var out_l = lnz >> 4
+                for c in 0..2 {
+                    const ch = 2 * c
+                    tnz = (nz_t[mb_x] >> (4 + ch)) & 0xFF
+                    lnz = (nz_l >> (4 + ch)) & 0xFF
+                    for y in 0..2 {
+                        var l = lnz & 1
+                        for x in 0..2 {
+                            const n = 16 + 2 * ch + 2 * y + x
+                            const nz = vp8_coeffs(mut tb, data, probs, 2, l + (tnz & 1), dq[s * 6 + 4], dq[s * 6 + 5], 0, mut coeffs, 16 * n)
+                            l = if nz > 0 { 1 } else { 0 }
+                            tnz = ((tnz >> 1) | (l << 3)) & 0xFF
+                            codes[n] = if nz > 3 { 3 } else if nz > 1 { 2 } else if coeffs[16 * n] != 0 { 1 } else { 0 }
+                            nonzero = nonzero || codes[n] != 0
+                        }
+                        tnz = tnz >> 2
+                        lnz = ((lnz >> 1) | (l << 5)) & 0xFF
+                    }
+                    out_t = out_t | ((tnz << 4) << ch)
+                    out_l = out_l | ((lnz & 0xF0) << ch)
+                }
+                nz_t[mb_x] = out_t & 0xFF
+                nz_l = out_l & 0xFF
+                skip = !nonzero
+            } else {
+                nz_t[mb_x] = 0
+                nz_l = 0
+                if !is_i4[mb_x] {
+                    nz_dc_t[mb_x] = 0
+                    nz_dc_l = 0
+                }
+                for i in 0..24 {
+                    codes[i] = 0
+                }
+            }
+            inner[mb_x] = is_i4[mb_x] || !skip
+            vp8_reconstruct(mut ws, coeffs, codes, modes, mb_x, mb_y, mb_w, mb_h, is_i4[mb_x], uv_mode[mb_x], mut top_y, mut top_u, mut top_v)
+            for j in 0..16 {
+                const o = (mb_y * 16 + j) * ys + mb_x * 16
+                for i in 0..16 {
+                    yp[o + i] = ws[VP8_Y + j * VP8_BPS + i] as u8
+                }
+            }
+            for j in 0..8 {
+                const o = (mb_y * 8 + j) * uvs + mb_x * 8
+                for i in 0..8 {
+                    up[o + i] = ws[VP8_U + j * VP8_BPS + i] as u8
+                    vp[o + i] = ws[VP8_V + j * VP8_BPS + i] as u8
+                }
+            }
+        }
+        if tb.eof {
+            return webp_invalid(tb.pos, "a lossy image's coefficients end before its last macroblock")
+        }
+        parts[mb_y & last] = tb
+
+        // The loop filter, over the row just made.
+        if filter > 0 {
+            for mb_x in 0..mb_w {
+                const k = seg[mb_x] * 2 + if is_i4[mb_x] { 1 } else { 0 }
+                if f_limit[k] == 0 {
+                    continue
+                }
+                const fi = inner[mb_x]
+                const yat = mb_y * 16 * ys + mb_x * 16
+                const lim = f_limit[k]
+                if filter == 1 {
+                    vp8_simple_mb(mut yp, yat, ys, mb_x, mb_y, lim, fi)
+                } else {
+                    const uvat = mb_y * 8 * uvs + mb_x * 8
+                    vp8_complex_mb(mut yp, yat, ys, 16, mb_x, mb_y, lim, f_ilevel[k], f_hev[k], fi)
+                    vp8_complex_mb(mut up, uvat, uvs, 8, mb_x, mb_y, lim, f_ilevel[k], f_hev[k], fi)
+                    vp8_complex_mb(mut vp, uvat, uvs, 8, mb_x, mb_y, lim, f_ilevel[k], f_hev[k], fi)
+                }
+            }
+        }
+    }
+    return vp8_rgba(yp, up, vp, ys, uvs, w, h, alpha)
+}
+
+/// The mode of a 4x4 block, read with the probabilities at `p` (RFC 6386 11.2).
+fn vp8_bmode(mut br: Vp8Bits, data: [u8], p: i64): i64 {
+    if br.bit(data, VP8_BMODE_PROBS[p]) == 0 {
+        return 0
+    }
+    if br.bit(data, VP8_BMODE_PROBS[p + 1]) == 0 {
+        return 1
+    }
+    if br.bit(data, VP8_BMODE_PROBS[p + 2]) == 0 {
+        return 2
+    }
+    if br.bit(data, VP8_BMODE_PROBS[p + 3]) == 0 {
+        if br.bit(data, VP8_BMODE_PROBS[p + 4]) == 0 {
+            return 3
+        }
+        return if br.bit(data, VP8_BMODE_PROBS[p + 5]) == 0 { 4 } else { 5 }
+    }
+    if br.bit(data, VP8_BMODE_PROBS[p + 6]) == 0 {
+        return 6
+    }
+    if br.bit(data, VP8_BMODE_PROBS[p + 7]) == 0 {
+        return 7
+    }
+    return if br.bit(data, VP8_BMODE_PROBS[p + 8]) == 0 { 8 } else { 9 }
+}
+
+/// Reads the coefficients of one 4x4 block of type `t` from position `first`, dequantized, into
+/// `out` at `off`, as libwebp's `GetCoeffs` does. It gives the position after the last one read.
+fn vp8_coeffs(mut b: Vp8Bits, data: [u8], probs: [i64], t: i64, ctx: i64, dc_q: i64, ac_q: i64, first: i64, mut out: List<i64>, off: i64): i64 {
+    var n = first
+    var p = ((t * 8 + VP8_BANDS[n]) * 3 + ctx) * 11
+    while n < 16 {
+        if b.bit(data, probs[p]) == 0 {
+            return n
+        }
+        while b.bit(data, probs[p + 1]) == 0 {
+            n += 1
+            if n == 16 {
+                return 16
+            }
+            p = (t * 8 + VP8_BANDS[n]) * 33
+        }
+        const next = (t * 8 + VP8_BANDS[n + 1]) * 33
+        var v = 1
+        if b.bit(data, probs[p + 2]) == 0 {
+            p = next + 11
+        } else {
+            v = vp8_large(mut b, data, probs, p)
+            p = next + 22
+        }
+        const q = if n > 0 { ac_q } else { dc_q }
+        out[off + VP8_ZIGZAG[n]] = vp8_int16(b.signed(data, v) * q)
+        n += 1
+    }
+    return 16
+}
+
+/// A coefficient of 2 or more (RFC 6386 13.2).
+fn vp8_large(mut b: Vp8Bits, data: [u8], probs: [i64], p: i64): i64 {
+    if b.bit(data, probs[p + 3]) == 0 {
+        if b.bit(data, probs[p + 4]) == 0 {
+            return 2
+        }
+        return 3 + b.bit(data, probs[p + 5])
+    }
+    if b.bit(data, probs[p + 6]) == 0 {
+        if b.bit(data, probs[p + 7]) == 0 {
+            return 5 + b.bit(data, 159)
+        }
+        const v = 7 + 2 * b.bit(data, 165)
+        return v + b.bit(data, 145)
+    }
+    const bit1 = b.bit(data, probs[p + 8])
+    const bit0 = b.bit(data, probs[p + 9 + bit1])
+    const cat = 2 * bit1 + bit0
+    var v = 0
+    for i in VP8_CAT_START[cat]..VP8_CAT_START[cat + 1] {
+        v = v + v + b.bit(data, VP8_CAT[i])
+    }
+    return v + 3 + (8 << cat)
+}
+
+/// The inverse Walsh-Hadamard transform of the DC coefficients of a whole-macroblock
+/// prediction, into the first coefficient of each of its 16 blocks.
+fn vp8_wht(dc: [i64], mut out: List<i64>) {
+    var tmp = List<i64>.filled(0, 16)
+    for i in 0..4 {
+        const a0 = dc[i] + dc[12 + i]
+        const a1 = dc[4 + i] + dc[8 + i]
+        const a2 = dc[4 + i] - dc[8 + i]
+        const a3 = dc[i] - dc[12 + i]
+        tmp[i] = a0 + a1
+        tmp[8 + i] = a0 - a1
+        tmp[4 + i] = a3 + a2
+        tmp[12 + i] = a3 - a2
+    }
+    for i in 0..4 {
+        const d = tmp[4 * i] + 3
+        const a0 = d + tmp[4 * i + 3]
+        const a1 = tmp[4 * i + 1] + tmp[4 * i + 2]
+        const a2 = tmp[4 * i + 1] - tmp[4 * i + 2]
+        const a3 = d - tmp[4 * i + 3]
+        out[64 * i] = vp8_int16((a0 + a1) >> 3)
+        out[64 * i + 16] = vp8_int16((a3 + a2) >> 3)
+        out[64 * i + 32] = vp8_int16((a0 - a1) >> 3)
+        out[64 * i + 48] = vp8_int16((a3 - a2) >> 3)
+    }
+}
+
+fn vp8_mul1(a: i64): i64 {
+    return ((a * 20091) >> 16) + a
+}
+
+fn vp8_mul2(a: i64): i64 {
+    return (a * 35468) >> 16
+}
+
+/// Adds the inverse transform of a block's coefficients at `off` to the samples at `d`, as
+/// libwebp's `TransformOne` does.
+fn vp8_transform(c: [i64], off: i64, mut ws: List<i64>, d: i64) {
+    var tmp = List<i64>.filled(0, 16)
+    for i in 0..4 {
+        const a = c[off + i] + c[off + 8 + i]
+        const b = c[off + i] - c[off + 8 + i]
+        const cc = vp8_mul2(c[off + 4 + i]) - vp8_mul1(c[off + 12 + i])
+        const dd = vp8_mul1(c[off + 4 + i]) + vp8_mul2(c[off + 12 + i])
+        tmp[4 * i] = a + dd
+        tmp[4 * i + 1] = b + cc
+        tmp[4 * i + 2] = b - cc
+        tmp[4 * i + 3] = a - dd
+    }
+    for i in 0..4 {
+        const dc = tmp[i] + 4
+        const a = dc + tmp[8 + i]
+        const b = dc - tmp[8 + i]
+        const cc = vp8_mul2(tmp[4 + i]) - vp8_mul1(tmp[12 + i])
+        const dd = vp8_mul1(tmp[4 + i]) + vp8_mul2(tmp[12 + i])
+        const r = d + i * VP8_BPS
+        ws[r] = vp8_clip(ws[r] + ((a + dd) >> 3), 255)
+        ws[r + 1] = vp8_clip(ws[r + 1] + ((b + cc) >> 3), 255)
+        ws[r + 2] = vp8_clip(ws[r + 2] + ((b - cc) >> 3), 255)
+        ws[r + 3] = vp8_clip(ws[r + 3] + ((a - dd) >> 3), 255)
+    }
+}
+
+/// Sets up the work area at the start of a row of macroblocks: the samples to the left of the
+/// first, and those above it on the first row.
+fn vp8_row_start(mut ws: List<i64>, mb_y: i64) {
+    for j in 0..16 {
+        ws[VP8_Y + j * VP8_BPS - 1] = 129
+    }
+    for j in 0..8 {
+        ws[VP8_U + j * VP8_BPS - 1] = 129
+        ws[VP8_V + j * VP8_BPS - 1] = 129
+    }
+    if mb_y > 0 {
+        ws[VP8_Y - 1 - VP8_BPS] = 129
+        ws[VP8_U - 1 - VP8_BPS] = 129
+        ws[VP8_V - 1 - VP8_BPS] = 129
+    } else {
+        for i in 0..21 {
+            ws[VP8_Y - VP8_BPS - 1 + i] = 127
+        }
+        for i in 0..9 {
+            ws[VP8_U - VP8_BPS - 1 + i] = 127
+            ws[VP8_V - VP8_BPS - 1 + i] = 127
+        }
+    }
+}
+
+/// Predicts a macroblock in the work area and adds its residue, as libwebp's `ReconstructRow`
+/// does, keeping its bottom samples for the row below.
+fn vp8_reconstruct(mut ws: List<i64>, coeffs: [i64], codes: [i64], modes: [i64], mb_x: i64, mb_y: i64, mb_w: i64, mb_h: i64, i4: bool, uv_mode: i64, mut top_y: List<i64>, mut top_u: List<i64>, mut top_v: List<i64>) {
+    if mb_x > 0 {
+        for j in -1..16 {
+            for k in 0..4 {
+                ws[VP8_Y + j * VP8_BPS - 4 + k] = ws[VP8_Y + j * VP8_BPS + 12 + k]
+            }
+        }
+        for j in -1..8 {
+            for k in 0..4 {
+                ws[VP8_U + j * VP8_BPS - 4 + k] = ws[VP8_U + j * VP8_BPS + 4 + k]
+                ws[VP8_V + j * VP8_BPS - 4 + k] = ws[VP8_V + j * VP8_BPS + 4 + k]
+            }
+        }
+    }
+    if mb_y > 0 {
+        for i in 0..16 {
+            ws[VP8_Y - VP8_BPS + i] = top_y[mb_x * 16 + i]
+        }
+        for i in 0..8 {
+            ws[VP8_U - VP8_BPS + i] = top_u[mb_x * 8 + i]
+            ws[VP8_V - VP8_BPS + i] = top_v[mb_x * 8 + i]
+        }
+    }
+    if i4 {
+        const tr = VP8_Y - VP8_BPS + 16
+        if mb_y > 0 {
+            for k in 0..4 {
+                ws[tr + k] = if mb_x >= mb_w - 1 { top_y[mb_x * 16 + 15] } else { top_y[(mb_x + 1) * 16 + k] }
+            }
+        }
+        for k in 0..4 {
+            ws[tr + 4 * VP8_BPS + k] = ws[tr + k]
+            ws[tr + 8 * VP8_BPS + k] = ws[tr + k]
+            ws[tr + 12 * VP8_BPS + k] = ws[tr + k]
+        }
+        for n in 0..16 {
+            const d = VP8_Y + (n % 4) * 4 + (n / 4) * 4 * VP8_BPS
+            vp8_predict4(mut ws, d, modes[mb_x * 16 + n])
+            if codes[n] != 0 {
+                vp8_transform(coeffs, 16 * n, mut ws, d)
+            }
+        }
+    } else {
+        vp8_predict(mut ws, VP8_Y, 16, vp8_check_mode(mb_x, mb_y, modes[mb_x * 16]))
+        for n in 0..16 {
+            if codes[n] != 0 {
+                vp8_transform(coeffs, 16 * n, mut ws, VP8_Y + (n % 4) * 4 + (n / 4) * 4 * VP8_BPS)
+            }
+        }
+    }
+    const m = vp8_check_mode(mb_x, mb_y, uv_mode)
+    vp8_predict(mut ws, VP8_U, 8, m)
+    vp8_predict(mut ws, VP8_V, 8, m)
+    for n in 0..4 {
+        const d = (n % 2) * 4 + (n / 2) * 4 * VP8_BPS
+        if codes[16 + n] != 0 {
+            vp8_transform(coeffs, 16 * (16 + n), mut ws, VP8_U + d)
+        }
+        if codes[20 + n] != 0 {
+            vp8_transform(coeffs, 16 * (20 + n), mut ws, VP8_V + d)
+        }
+    }
+    if mb_y < mb_h - 1 {
+        for i in 0..16 {
+            top_y[mb_x * 16 + i] = ws[VP8_Y + 15 * VP8_BPS + i]
+        }
+        for i in 0..8 {
+            top_u[mb_x * 8 + i] = ws[VP8_U + 7 * VP8_BPS + i]
+            top_v[mb_x * 8 + i] = ws[VP8_V + 7 * VP8_BPS + i]
+        }
+    }
+}
+
+/// A whole-block DC prediction where there are no samples above or to the left becomes one
+/// that does without them.
+fn vp8_check_mode(mb_x: i64, mb_y: i64, mode: i64): i64 {
+    if mode != 0 {
+        return mode
+    }
+    if mb_x == 0 {
+        return if mb_y == 0 { 6 } else { 5 }
+    }
+    return if mb_y == 0 { 4 } else { 0 }
+}
+
+fn vp8_fill(mut ws: List<i64>, d: i64, size: i64, v: i64) {
+    for j in 0..size {
+        for i in 0..size {
+            ws[d + j * VP8_BPS + i] = v
+        }
+    }
+}
+
+/// Predicts a 16x16 luma or 8x8 chroma block at `d`: DC, true motion, vertical, horizontal, and
+/// DC without the samples above, to the left, or either.
+fn vp8_predict(mut ws: List<i64>, d: i64, size: i64, mode: i64) {
+    const shift = if size == 16 { 4 } else { 3 }
+    if mode == 0 {
+        var dc = size
+        for j in 0..size {
+            dc += ws[d - 1 + j * VP8_BPS] + ws[d + j - VP8_BPS]
+        }
+        vp8_fill(mut ws, d, size, dc >> (shift + 1))
+    } else if mode == 1 {
+        const tl = ws[d - 1 - VP8_BPS]
+        for j in 0..size {
+            const l = ws[d - 1 + j * VP8_BPS]
+            for i in 0..size {
+                ws[d + j * VP8_BPS + i] = vp8_clip(ws[d - VP8_BPS + i] + l - tl, 255)
+            }
+        }
+    } else if mode == 2 {
+        for j in 0..size {
+            for i in 0..size {
+                ws[d + j * VP8_BPS + i] = ws[d - VP8_BPS + i]
+            }
+        }
+    } else if mode == 3 {
+        for j in 0..size {
+            const l = ws[d - 1 + j * VP8_BPS]
+            for i in 0..size {
+                ws[d + j * VP8_BPS + i] = l
+            }
+        }
+    } else if mode == 4 {
+        var dc = size / 2
+        for j in 0..size {
+            dc += ws[d - 1 + j * VP8_BPS]
+        }
+        vp8_fill(mut ws, d, size, dc >> shift)
+    } else if mode == 5 {
+        var dc = size / 2
+        for i in 0..size {
+            dc += ws[d + i - VP8_BPS]
+        }
+        vp8_fill(mut ws, d, size, dc >> shift)
+    } else {
+        vp8_fill(mut ws, d, size, 128)
+    }
+}
+
+fn vp8_avg3(a: i64, b: i64, c: i64): i64 {
+    return (a + 2 * b + c + 2) >> 2
+}
+
+fn vp8_avg2(a: i64, b: i64): i64 {
+    return (a + b + 1) >> 1
+}
+
+fn vp8_put(mut ws: List<i64>, d: i64, x: i64, y: i64, v: i64) {
+    ws[d + x + y * VP8_BPS] = v
+}
+
+/// Predicts a 4x4 block at `d` in one of the ten ways of RFC 6386 12.3, as libwebp does.
+fn vp8_predict4(mut ws: List<i64>, d: i64, mode: i64) {
+    const top = d - VP8_BPS
+    const x0 = ws[top - 1]
+    const a = ws[top]
+    const b = ws[top + 1]
+    const c = ws[top + 2]
+    const dd = ws[top + 3]
+    const e = ws[top + 4]
+    const f = ws[top + 5]
+    const g = ws[top + 6]
+    const hh = ws[top + 7]
+    const i = ws[d - 1]
+    const j = ws[d - 1 + VP8_BPS]
+    const k = ws[d - 1 + 2 * VP8_BPS]
+    const l = ws[d - 1 + 3 * VP8_BPS]
+    if mode == 0 {
+        var dc = 4
+        for n in 0..4 {
+            dc += ws[top + n] + ws[d - 1 + n * VP8_BPS]
+        }
+        vp8_fill(mut ws, d, 4, dc >> 3)
+    } else if mode == 1 {
+        for y in 0..4 {
+            const left = ws[d - 1 + y * VP8_BPS]
+            for x in 0..4 {
+                vp8_put(mut ws, d, x, y, vp8_clip(ws[top + x] + left - x0, 255))
+            }
+        }
+    } else if mode == 2 {
+        const v0 = vp8_avg3(x0, a, b)
+        const v1 = vp8_avg3(a, b, c)
+        const v2 = vp8_avg3(b, c, dd)
+        const v3 = vp8_avg3(c, dd, e)
+        for y in 0..4 {
+            vp8_put(mut ws, d, 0, y, v0)
+            vp8_put(mut ws, d, 1, y, v1)
+            vp8_put(mut ws, d, 2, y, v2)
+            vp8_put(mut ws, d, 3, y, v3)
+        }
+    } else if mode == 3 {
+        const r0 = vp8_avg3(x0, i, j)
+        const r1 = vp8_avg3(i, j, k)
+        const r2 = vp8_avg3(j, k, l)
+        const r3 = vp8_avg3(k, l, l)
+        for x in 0..4 {
+            vp8_put(mut ws, d, x, 0, r0)
+            vp8_put(mut ws, d, x, 1, r1)
+            vp8_put(mut ws, d, x, 2, r2)
+            vp8_put(mut ws, d, x, 3, r3)
+        }
+    } else if mode == 4 {
+        // Down and to the right.
+        vp8_put(mut ws, d, 0, 3, vp8_avg3(j, k, l))
+        const p1 = vp8_avg3(i, j, k)
+        vp8_put(mut ws, d, 1, 3, p1)
+        vp8_put(mut ws, d, 0, 2, p1)
+        const p2 = vp8_avg3(x0, i, j)
+        vp8_put(mut ws, d, 2, 3, p2)
+        vp8_put(mut ws, d, 1, 2, p2)
+        vp8_put(mut ws, d, 0, 1, p2)
+        const p3 = vp8_avg3(a, x0, i)
+        vp8_put(mut ws, d, 3, 3, p3)
+        vp8_put(mut ws, d, 2, 2, p3)
+        vp8_put(mut ws, d, 1, 1, p3)
+        vp8_put(mut ws, d, 0, 0, p3)
+        const p4 = vp8_avg3(b, a, x0)
+        vp8_put(mut ws, d, 3, 2, p4)
+        vp8_put(mut ws, d, 2, 1, p4)
+        vp8_put(mut ws, d, 1, 0, p4)
+        const p5 = vp8_avg3(c, b, a)
+        vp8_put(mut ws, d, 3, 1, p5)
+        vp8_put(mut ws, d, 2, 0, p5)
+        vp8_put(mut ws, d, 3, 0, vp8_avg3(dd, c, b))
+    } else if mode == 5 {
+        // Vertical, leaning right.
+        const p0 = vp8_avg2(x0, a)
+        vp8_put(mut ws, d, 0, 0, p0)
+        vp8_put(mut ws, d, 1, 2, p0)
+        const p1 = vp8_avg2(a, b)
+        vp8_put(mut ws, d, 1, 0, p1)
+        vp8_put(mut ws, d, 2, 2, p1)
+        const p2 = vp8_avg2(b, c)
+        vp8_put(mut ws, d, 2, 0, p2)
+        vp8_put(mut ws, d, 3, 2, p2)
+        vp8_put(mut ws, d, 3, 0, vp8_avg2(c, dd))
+        vp8_put(mut ws, d, 0, 3, vp8_avg3(k, j, i))
+        vp8_put(mut ws, d, 0, 2, vp8_avg3(j, i, x0))
+        const q0 = vp8_avg3(i, x0, a)
+        vp8_put(mut ws, d, 0, 1, q0)
+        vp8_put(mut ws, d, 1, 3, q0)
+        const q1 = vp8_avg3(x0, a, b)
+        vp8_put(mut ws, d, 1, 1, q1)
+        vp8_put(mut ws, d, 2, 3, q1)
+        const q2 = vp8_avg3(a, b, c)
+        vp8_put(mut ws, d, 2, 1, q2)
+        vp8_put(mut ws, d, 3, 3, q2)
+        vp8_put(mut ws, d, 3, 1, vp8_avg3(b, c, dd))
+    } else if mode == 6 {
+        // Down and to the left.
+        vp8_put(mut ws, d, 0, 0, vp8_avg3(a, b, c))
+        const p1 = vp8_avg3(b, c, dd)
+        vp8_put(mut ws, d, 1, 0, p1)
+        vp8_put(mut ws, d, 0, 1, p1)
+        const p2 = vp8_avg3(c, dd, e)
+        vp8_put(mut ws, d, 2, 0, p2)
+        vp8_put(mut ws, d, 1, 1, p2)
+        vp8_put(mut ws, d, 0, 2, p2)
+        const p3 = vp8_avg3(dd, e, f)
+        vp8_put(mut ws, d, 3, 0, p3)
+        vp8_put(mut ws, d, 2, 1, p3)
+        vp8_put(mut ws, d, 1, 2, p3)
+        vp8_put(mut ws, d, 0, 3, p3)
+        const p4 = vp8_avg3(e, f, g)
+        vp8_put(mut ws, d, 3, 1, p4)
+        vp8_put(mut ws, d, 2, 2, p4)
+        vp8_put(mut ws, d, 1, 3, p4)
+        const p5 = vp8_avg3(f, g, hh)
+        vp8_put(mut ws, d, 3, 2, p5)
+        vp8_put(mut ws, d, 2, 3, p5)
+        vp8_put(mut ws, d, 3, 3, vp8_avg3(g, hh, hh))
+    } else if mode == 7 {
+        // Vertical, leaning left.
+        vp8_put(mut ws, d, 0, 0, vp8_avg2(a, b))
+        const p1 = vp8_avg2(b, c)
+        vp8_put(mut ws, d, 1, 0, p1)
+        vp8_put(mut ws, d, 0, 2, p1)
+        const p2 = vp8_avg2(c, dd)
+        vp8_put(mut ws, d, 2, 0, p2)
+        vp8_put(mut ws, d, 1, 2, p2)
+        const p3 = vp8_avg2(dd, e)
+        vp8_put(mut ws, d, 3, 0, p3)
+        vp8_put(mut ws, d, 2, 2, p3)
+        vp8_put(mut ws, d, 0, 1, vp8_avg3(a, b, c))
+        const q1 = vp8_avg3(b, c, dd)
+        vp8_put(mut ws, d, 1, 1, q1)
+        vp8_put(mut ws, d, 0, 3, q1)
+        const q2 = vp8_avg3(c, dd, e)
+        vp8_put(mut ws, d, 2, 1, q2)
+        vp8_put(mut ws, d, 1, 3, q2)
+        const q3 = vp8_avg3(dd, e, f)
+        vp8_put(mut ws, d, 3, 1, q3)
+        vp8_put(mut ws, d, 2, 3, q3)
+        vp8_put(mut ws, d, 3, 2, vp8_avg3(e, f, g))
+        vp8_put(mut ws, d, 3, 3, vp8_avg3(f, g, hh))
+    } else if mode == 8 {
+        // Horizontal, leaning down.
+        const p0 = vp8_avg2(i, x0)
+        vp8_put(mut ws, d, 0, 0, p0)
+        vp8_put(mut ws, d, 2, 1, p0)
+        const p1 = vp8_avg2(j, i)
+        vp8_put(mut ws, d, 0, 1, p1)
+        vp8_put(mut ws, d, 2, 2, p1)
+        const p2 = vp8_avg2(k, j)
+        vp8_put(mut ws, d, 0, 2, p2)
+        vp8_put(mut ws, d, 2, 3, p2)
+        vp8_put(mut ws, d, 0, 3, vp8_avg2(l, k))
+        vp8_put(mut ws, d, 3, 0, vp8_avg3(a, b, c))
+        vp8_put(mut ws, d, 2, 0, vp8_avg3(x0, a, b))
+        const q1 = vp8_avg3(i, x0, a)
+        vp8_put(mut ws, d, 1, 0, q1)
+        vp8_put(mut ws, d, 3, 1, q1)
+        const q2 = vp8_avg3(j, i, x0)
+        vp8_put(mut ws, d, 1, 1, q2)
+        vp8_put(mut ws, d, 3, 2, q2)
+        const q3 = vp8_avg3(k, j, i)
+        vp8_put(mut ws, d, 1, 2, q3)
+        vp8_put(mut ws, d, 3, 3, q3)
+        vp8_put(mut ws, d, 1, 3, vp8_avg3(l, k, j))
+    } else {
+        // Horizontal, leaning up.
+        vp8_put(mut ws, d, 0, 0, vp8_avg2(i, j))
+        const p1 = vp8_avg2(j, k)
+        vp8_put(mut ws, d, 2, 0, p1)
+        vp8_put(mut ws, d, 0, 1, p1)
+        const p2 = vp8_avg2(k, l)
+        vp8_put(mut ws, d, 2, 1, p2)
+        vp8_put(mut ws, d, 0, 2, p2)
+        vp8_put(mut ws, d, 1, 0, vp8_avg3(i, j, k))
+        const q1 = vp8_avg3(j, k, l)
+        vp8_put(mut ws, d, 3, 0, q1)
+        vp8_put(mut ws, d, 1, 1, q1)
+        const q2 = vp8_avg3(k, l, l)
+        vp8_put(mut ws, d, 3, 1, q2)
+        vp8_put(mut ws, d, 1, 2, q2)
+        vp8_put(mut ws, d, 3, 2, l)
+        vp8_put(mut ws, d, 2, 2, l)
+        vp8_put(mut ws, d, 0, 3, l)
+        vp8_put(mut ws, d, 1, 3, l)
+        vp8_put(mut ws, d, 2, 3, l)
+        vp8_put(mut ws, d, 3, 3, l)
+    }
+}
+
+fn vp8_sclip(v: i64, lo: i64, hi: i64): i64 {
+    return if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn vp8_abs(v: i64): i64 {
+    return if v < 0 { -v } else { v }
+}
+
+fn vp8_px(p: [u8], at: i64): i64 {
+    return p[at] as i64
+}
+
+/// Filters the two samples on each side of an edge (libwebp's `DoFilter2`).
+fn vp8_filter2(mut p: List<u8>, at: i64, s: i64) {
+    const p1 = vp8_px(p, at - 2 * s)
+    const p0 = vp8_px(p, at - s)
+    const q0 = vp8_px(p, at)
+    const q1 = vp8_px(p, at + s)
+    const a = 3 * (q0 - p0) + vp8_sclip(p1 - q1, -128, 127)
+    const a1 = vp8_sclip((a + 4) >> 3, -16, 15)
+    const a2 = vp8_sclip((a + 3) >> 3, -16, 15)
+    p[at - s] = vp8_clip(p0 + a2, 255) as u8
+    p[at] = vp8_clip(q0 - a1, 255) as u8
+}
+
+/// The filter of an edge inside a macroblock (libwebp's `DoFilter4`).
+fn vp8_filter4(mut p: List<u8>, at: i64, s: i64) {
+    const p1 = vp8_px(p, at - 2 * s)
+    const p0 = vp8_px(p, at - s)
+    const q0 = vp8_px(p, at)
+    const q1 = vp8_px(p, at + s)
+    const a = 3 * (q0 - p0)
+    const a1 = vp8_sclip((a + 4) >> 3, -16, 15)
+    const a2 = vp8_sclip((a + 3) >> 3, -16, 15)
+    const a3 = (a1 + 1) >> 1
+    p[at - 2 * s] = vp8_clip(p1 + a3, 255) as u8
+    p[at - s] = vp8_clip(p0 + a2, 255) as u8
+    p[at] = vp8_clip(q0 - a1, 255) as u8
+    p[at + s] = vp8_clip(q1 - a3, 255) as u8
+}
+
+/// The filter of an edge between macroblocks (libwebp's `DoFilter6`).
+fn vp8_filter6(mut p: List<u8>, at: i64, s: i64) {
+    const p2 = vp8_px(p, at - 3 * s)
+    const p1 = vp8_px(p, at - 2 * s)
+    const p0 = vp8_px(p, at - s)
+    const q0 = vp8_px(p, at)
+    const q1 = vp8_px(p, at + s)
+    const q2 = vp8_px(p, at + 2 * s)
+    const a = vp8_sclip(3 * (q0 - p0) + vp8_sclip(p1 - q1, -128, 127), -128, 127)
+    const a1 = (27 * a + 63) >> 7
+    const a2 = (18 * a + 63) >> 7
+    const a3 = (9 * a + 63) >> 7
+    p[at - 3 * s] = vp8_clip(p2 + a3, 255) as u8
+    p[at - 2 * s] = vp8_clip(p1 + a2, 255) as u8
+    p[at - s] = vp8_clip(p0 + a1, 255) as u8
+    p[at] = vp8_clip(q0 - a1, 255) as u8
+    p[at + s] = vp8_clip(q1 - a2, 255) as u8
+    p[at + 2 * s] = vp8_clip(q2 - a3, 255) as u8
+}
+
+/// Whether the samples across an edge differ little enough to be smoothed.
+fn vp8_needs(p: [u8], at: i64, s: i64, t: i64): bool {
+    return 4 * vp8_abs(vp8_px(p, at - s) - vp8_px(p, at)) + vp8_abs(vp8_px(p, at - 2 * s) - vp8_px(p, at + s)) <= t
+}
+
+fn vp8_needs2(p: [u8], at: i64, s: i64, t: i64, it: i64): bool {
+    if !vp8_needs(p, at, s, t) {
+        return false
+    }
+    const p3 = vp8_px(p, at - 4 * s)
+    const p2 = vp8_px(p, at - 3 * s)
+    const p1 = vp8_px(p, at - 2 * s)
+    const p0 = vp8_px(p, at - s)
+    const q0 = vp8_px(p, at)
+    const q1 = vp8_px(p, at + s)
+    const q2 = vp8_px(p, at + 2 * s)
+    const q3 = vp8_px(p, at + 3 * s)
+    return vp8_abs(p3 - p2) <= it && vp8_abs(p2 - p1) <= it && vp8_abs(p1 - p0) <= it && vp8_abs(q3 - q2) <= it && vp8_abs(q2 - q1) <= it && vp8_abs(q1 - q0) <= it
+}
+
+fn vp8_hev(p: [u8], at: i64, s: i64, t: i64): bool {
+    return vp8_abs(vp8_px(p, at - 2 * s) - vp8_px(p, at - s)) > t || vp8_abs(vp8_px(p, at + s) - vp8_px(p, at)) > t
+}
+
+/// Filters `size` samples along an edge at `at`, across it by `hs` and along it by `vs`, as
+/// libwebp's `FilterLoop26` (between macroblocks) and `FilterLoop24` (inside one) do.
+fn vp8_loop(mut p: List<u8>, at: i64, hs: i64, vs: i64, size: i64, thresh: i64, it: i64, hev: i64, outer: bool) {
+    const t2 = 2 * thresh + 1
+    for n in 0..size {
+        const q = at + n * vs
+        if vp8_needs2(p, q, hs, t2, it) {
+            if vp8_hev(p, q, hs, hev) {
+                vp8_filter2(mut p, q, hs)
+            } else if outer {
+                vp8_filter6(mut p, q, hs)
+            } else {
+                vp8_filter4(mut p, q, hs)
+            }
+        }
+    }
+}
+
+/// The complex loop filter of one macroblock of a plane (16 samples a side for luma, 8 for
+/// chroma): its left edge, the edges inside it across, its top edge, and those inside it down.
+fn vp8_complex_mb(mut p: List<u8>, at: i64, stride: i64, size: i64, mb_x: i64, mb_y: i64, limit: i64, il: i64, hev: i64, inner: bool) {
+    if mb_x > 0 {
+        vp8_loop(mut p, at, 1, stride, size, limit + 4, il, hev, true)
+    }
+    if inner {
+        var k = 4
+        while k < size {
+            vp8_loop(mut p, at + k, 1, stride, size, limit, il, hev, false)
+            k += 4
+        }
+    }
+    if mb_y > 0 {
+        vp8_loop(mut p, at, stride, 1, size, limit + 4, il, hev, true)
+    }
+    if inner {
+        var k = 4
+        while k < size {
+            vp8_loop(mut p, at + k * stride, stride, 1, size, limit, il, hev, false)
+            k += 4
+        }
+    }
+}
+
+/// The simple loop filter of one macroblock, on luma only.
+fn vp8_simple_mb(mut p: List<u8>, at: i64, stride: i64, mb_x: i64, mb_y: i64, limit: i64, inner: bool) {
+    const outer = 2 * (limit + 4) + 1
+    const t = 2 * limit + 1
+    if mb_x > 0 {
+        for i in 0..16 {
+            if vp8_needs(p, at + i * stride, 1, outer) {
+                vp8_filter2(mut p, at + i * stride, 1)
+            }
+        }
+    }
+    if inner {
+        for k in 1..4 {
+            for i in 0..16 {
+                const q = at + 4 * k + i * stride
+                if vp8_needs(p, q, 1, t) {
+                    vp8_filter2(mut p, q, 1)
+                }
+            }
+        }
+    }
+    if mb_y > 0 {
+        for i in 0..16 {
+            if vp8_needs(p, at + i, stride, outer) {
+                vp8_filter2(mut p, at + i, stride)
+            }
+        }
+    }
+    if inner {
+        for k in 1..4 {
+            for i in 0..16 {
+                const q = at + 4 * k * stride + i
+                if vp8_needs(p, q, stride, t) {
+                    vp8_filter2(mut p, q, stride)
+                }
+            }
+        }
+    }
+}
+
+/// libwebp's fixed-point colour conversion: the top 16 bits of a product, then 6 bits of
+/// fraction rounded away.
+fn vp8_hi(v: i64, c: i64): i64 {
+    return (v * c) >> 8
+}
+
+fn vp8_clip8(v: i64): i64 {
+    return if v & ~16383 == 0 { v >> 6 } else if v < 0 { 0 } else { 255 }
+}
+
+/// One row of a chroma plane upsampled to `w` samples, from the chroma row nearer to it (`n`)
+/// and the one farther (`f`), as libwebp's "fancy" upsampler does.
+fn vp8_upsample(c: [u8], n: i64, f: i64, w: i64, mut out: List<i64>) {
+    out[0] = (3 * vp8_px(c, n) + vp8_px(c, f) + 2) >> 2
+    for x in 1..((w - 1) >> 1) + 1 {
+        const n0 = vp8_px(c, n + x - 1)
+        const n1 = vp8_px(c, n + x)
+        const f0 = vp8_px(c, f + x - 1)
+        const f1 = vp8_px(c, f + x)
+        const avg = n0 + n1 + f0 + f1 + 8
+        out[2 * x - 1] = (((avg + 2 * (n1 + f0)) >> 3) + n0) >> 1
+        out[2 * x] = (((avg + 2 * (n0 + f1)) >> 3) + n1) >> 1
+    }
+    if w & 1 == 0 {
+        const x = w / 2 - 1
+        out[w - 1] = (3 * vp8_px(c, n + x) + vp8_px(c, f + x) + 2) >> 2
+    }
+}
+
+/// The planes converted to RGBA, the chroma upsampled, with the alpha plane or opaque.
+fn vp8_rgba(yp: [u8], up: [u8], vp: [u8], ys: i64, uvs: i64, w: i64, h: i64, alpha: [u8]): Image {
+    var px = List<u8>.filled(0, w * h * 4)
+    var u = List<i64>.filled(0, w)
+    var v = List<i64>.filled(0, w)
+    const uv_h = (h + 1) / 2
+    for r in 0..h {
+        var n = 0
+        var f = 0
+        if r > 0 {
+            if r & 1 == 1 {
+                n = (r - 1) / 2
+                f = (r + 1) / 2
+                if f >= uv_h {
+                    f = n
+                }
+            } else {
+                n = r / 2
+                f = r / 2 - 1
+            }
+        }
+        vp8_upsample(up, n * uvs, f * uvs, w, mut u)
+        vp8_upsample(vp, n * uvs, f * uvs, w, mut v)
+        for x in 0..w {
+            const y = vp8_px(yp, r * ys + x)
+            const o = (r * w + x) * 4
+            px[o] = vp8_clip8(vp8_hi(y, 19077) + vp8_hi(v[x], 26149) - 14234) as u8
+            px[o + 1] = vp8_clip8(vp8_hi(y, 19077) - vp8_hi(u[x], 6419) - vp8_hi(v[x], 13320) + 8708) as u8
+            px[o + 2] = vp8_clip8(vp8_hi(y, 19077) + vp8_hi(u[x], 33050) - 17685) as u8
+            px[o + 3] = if alpha.len > 0 { alpha[r * w + x] } else { 255 as u8 }
+        }
+    }
+    return Image { width: w, height: h, pixels: px }
+}

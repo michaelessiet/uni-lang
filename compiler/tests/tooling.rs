@@ -249,6 +249,28 @@ fn doc_pages_for_the_standard_library() {
     links_resolve(&s.path("std"));
 }
 
+/// `uni doc --format json` writes the same items as one `docs.json`, for tools such as the
+/// documentation site: each module with its items, signatures, comments and members.
+#[test]
+fn doc_json() {
+    let s = Scratch::new("docjson", &[("shapes.uni", SHAPES), ("main.uni", MAIN)]);
+    let out = s.uni(&["doc", ".", "-o", "site", "--format", "json"], &[]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let docs = json::parse(&s.read("site/docs.json")).expect("docs.json is JSON");
+    let modules = docs.get("modules").items();
+    let shapes = modules.iter().find(|m| m.get("name").str() == Some("shapes")).expect("a shapes module");
+    assert_eq!(shapes.get("summary").str(), Some("Shapes on a plane."));
+    let items = shapes.get("items").items();
+    let point = items.iter().find(|i| i.get("name").str() == Some("Point")).expect("Point");
+    assert_eq!(point.get("kind").str(), Some("struct"));
+    assert_eq!(point.get("anchor").str(), Some("struct.Point"));
+    let members: Vec<&str> = point.get("members").items().iter().filter_map(|m| m.get("name").str()).collect();
+    assert!(members.contains(&"x") && members.contains(&"norm"), "{:?}", members);
+    assert!(!items.iter().any(|i| i.get("name").str() == Some("private_helper")), "private items are left out");
+    let out = s.uni(&["doc", ".", "--format", "yaml"], &[]);
+    assert!(!out.status.success(), "an unknown format is an error");
+}
+
 /// The language server shows a declaration's `///` comment in hover and in completion.
 #[test]
 fn doc_comments_in_the_language_server() {

@@ -1,0 +1,10 @@
+---
+// Page content, plus the script that makes runnable Uni code blocks live.
+import Default from '@astrojs/starlight/components/MarkdownContent.astro';
+---
+
+<Default><slot /></Default>
+
+<script>
+	import '../scripts/runnable.js';
+</script>

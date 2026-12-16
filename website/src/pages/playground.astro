@@ -1,0 +1,59 @@
+---
+// The playground: write Uni, run it, see the output, the compiler's problems and the generated C.
+// Everything runs in the browser (see src/scripts/uni-worker.js).
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'Playground',
+		description: 'Write and run Uni in your browser: see the output, the compiler problems and the C it generates.',
+		tableOfContents: false,
+		pagefind: false,
+	}}
+>
+	<p>
+		Write Uni and press <strong>Run</strong> (or <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>Enter</kbd>). The compiler and a C
+		compiler run in your browser, so nothing is sent anywhere. The first run downloads the C compiler, about 30 MB,
+		and your browser keeps it.
+	</p>
+	<div class="uni-run-bar playground-bar">
+		<button class="uni-run-btn uni-run-primary" type="button" id="pg-run">Run</button>
+		<button class="uni-run-btn" type="button" id="pg-check">Check</button>
+		<button class="uni-run-btn" type="button" id="pg-format">Format</button>
+		<button class="uni-run-btn" type="button" id="pg-share">Copy link</button>
+		<label>
+			<span class="sr-only">Example</span>
+			<select id="pg-example" class="uni-run-btn">
+				<option value="">Examples…</option>
+			</select>
+		</label>
+		<span class="uni-run-status" id="pg-status" role="status" aria-live="polite"></span>
+	</div>
+	<div class="playground">
+		<div class="playground-pane" id="pg-editor"></div>
+		<div class="playground-pane">
+			<div class="playground-tabs" role="tablist">
+				<button class="playground-tab" role="tab" aria-selected="true" data-view="out">Output</button>
+				<button class="playground-tab" role="tab" aria-selected="false" data-view="problems">Problems</button>
+				<button class="playground-tab" role="tab" aria-selected="false" data-view="c">Generated C</button>
+				<button class="playground-tab" role="tab" aria-selected="false" data-view="stdin">Input</button>
+			</div>
+			<pre class="playground-view uni-run-out" data-view="out" tabindex="0"></pre>
+			<div class="playground-view" data-view="problems" hidden></div>
+			<pre class="playground-view uni-run-out" data-view="c" hidden tabindex="0"></pre>
+			<div class="playground-view" data-view="stdin" hidden>
+				<p>Text the program reads from standard input:</p>
+				<textarea class="playground-stdin" id="pg-stdin" spellcheck="false"></textarea>
+			</div>
+		</div>
+	</div>
+	<p>
+		Programs run with a 15 second limit, one thread and no network, processes or real files. Everything else in the
+		language and most of the standard library works. <a href="/agents/">AI agents</a> can run code the same way with
+		the <code>uni</code> command.
+	</p>
+	<script>
+		import '../scripts/playground.js';
+	</script>
+</StarlightPage>

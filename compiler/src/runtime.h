@@ -340,7 +340,10 @@ static UNI_NORETURN void uni_oom(void) {
  * overflow: it ends the program by its signal, or goes to a handler installed before `uni_init`,
  * as it would without this one. Sanitizers report overflows themselves, so their builds keep
  * their own handlers. */
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#if defined(__wasi__)
+/* WebAssembly has no signals: an overflow traps, and the host reports it. */
+#define UNI_NO_STACK_HANDLER 1
+#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define UNI_NO_STACK_HANDLER 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
@@ -348,6 +351,7 @@ static UNI_NORETURN void uni_oom(void) {
 #endif
 #endif
 
+#ifndef __wasi__
 UNI_GLOBAL struct sigaction uni_segv_old;
 UNI_GLOBAL struct sigaction uni_bus_old;
 /* The handler's stack on this thread, kept where leak checkers see it. */
@@ -447,6 +451,8 @@ static void uni_fault_old(struct sigaction *old) {
 }
 
 /* A stack for the handler on this thread; the first call also installs the handler. */
+#endif
+
 static void uni_stack_guard(void) {
 #ifndef UNI_NO_STACK_HANDLER
     stack_t ss;
@@ -947,6 +953,7 @@ UNI_GLOBAL int uni_stdout_error;
  * reported once, when the program ends, which then ends with status 1 (`uni_check_stdout`). */
 static UNI_COLD void uni_out_failed(FILE *f) {
     int code = errno;
+#ifndef __wasi__
     if (code == EPIPE) {
         signal(SIGPIPE, SIG_DFL);
         sigset_t set;
@@ -956,6 +963,7 @@ static UNI_COLD void uni_out_failed(FILE *f) {
         raise(SIGPIPE);
         _exit(128 + SIGPIPE);
     }
+#endif
     int none = 0;
     if (f == stdout) __atomic_compare_exchange_n(&uni_stdout_error, &none, code ? code : EIO, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
 }
@@ -1009,11 +1017,19 @@ static inline void uni_write_byte(uni_out *o, uint8_t c) {
 /* Around one `print`, so that its line is not mixed with another thread's, and around any
  * other write to a stream. */
 static inline void uni_out_lock(uni_out *o) {
+#ifndef __wasi__
     if (o->file) flockfile(o->file);
+#else
+    (void)o;
+#endif
 }
 
 static inline void uni_out_unlock(uni_out *o) {
+#ifndef __wasi__
     if (o->file) funlockfile(o->file);
+#else
+    (void)o;
+#endif
 }
 
 /* `io.write`, `io.ewrite` and the error a `main` returns: text written as it is, under the lock. */
@@ -1412,11 +1428,17 @@ static void uni_hash_seed(void) {
     ok = true;
 #elif defined(__linux__) && defined(SYS_getrandom)
     ok = syscall(SYS_getrandom, k, sizeof k, 1 /* GRND_NONBLOCK */) == (long)sizeof k;
+#elif defined(__wasi__)
+    ok = getentropy(k, sizeof k) == 0;
 #endif
     if (!ok) {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
-        k[0] = (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ULL ^ (uint64_t)ts.tv_sec ^ ((uint64_t)getpid() << 32);
+        k[0] = (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ULL ^ (uint64_t)ts.tv_sec 
+#ifndef __wasi__
+            ^ ((uint64_t)getpid() << 32)
+#endif
+            ;
         k[1] = (uint64_t)(uintptr_t)&ts * 0xD1B54A32D192ED03ULL ^ (uint64_t)(uintptr_t)&uni_hash_seed ^ (uint64_t)uni_clock_ns();
         k[2] = (k[0] ^ (uint64_t)(uintptr_t)&k) * 0xBF58476D1CE4E5B9ULL ^ (uint64_t)uni_clock_ns();
         k[3] = (k[1] ^ (uint64_t)clock()) * 0x94D049BB133111EBULL ^ (k[0] >> 29);
@@ -1469,6 +1491,7 @@ static void uni_init(int argc, char **argv, const char *path) {
     uni_hash_seed();
     uni_stack_guard();
     uni_source_path = path;
+#ifndef __wasi__
     struct sigaction sa;
     if (sigaction(SIGPIPE, NULL, &sa) == 0 && sa.sa_handler == SIG_DFL) {
         memset(&sa, 0, sizeof sa);
@@ -1477,6 +1500,7 @@ static void uni_init(int argc, char **argv, const char *path) {
         sa.sa_flags = SA_RESTART;
         sigaction(SIGPIPE, &sa, NULL);
     }
+#endif
     atexit(uni_check_stdout);
     /* Under `uni dev` and `uni run --watch` each line is shown as it is printed. */
     if (getenv("UNI_LINE_OUTPUT")) setvbuf(stdout, NULL, _IOLBF, 0);
