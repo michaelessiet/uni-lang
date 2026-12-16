@@ -498,12 +498,16 @@ static bool uni_os_folder(int64_t which, uni_String *out, uni_String *err) {
 
 /* The most memory the program has held at once, in bytes. */
 static int64_t uni_os_peak_memory(void) {
+#if defined(__wasi__)
+    return 0; /* WASI does not report it. */
+#else
     struct rusage u;
     if (getrusage(RUSAGE_SELF, &u) != 0) return 0;
 #if defined(__APPLE__)
     return (int64_t)u.ru_maxrss;
 #else
     return (int64_t)u.ru_maxrss * 1024;
+#endif
 #endif
 }
 
@@ -566,7 +570,7 @@ UNI_GLOBAL int uni_urandom_fd UNI_INIT(-1);
 #endif
 
 static bool uni_os_random(void *buf, size_t n) {
-#if defined(__APPLE__) || defined(__ANDROID__)
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(__wasi__)
     arc4random_buf(buf, n);
     return true;
 #else

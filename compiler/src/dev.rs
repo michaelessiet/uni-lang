@@ -181,6 +181,7 @@ pub fn run_watch(file: &str, args: &[String], opts: &BuildOptions) -> i32 {
 use crate::codegen::{self, DevInfo};
 use crate::reload::{Fast, Front};
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 
 fn dev_options() -> codegen::Options {
@@ -504,12 +505,14 @@ fn layout_change(old: &DevInfo, new: &DevInfo) -> Option<String> {
 }
 
 /// The running program, and the connection it reports on.
+#[cfg(unix)]
 struct Running {
     child: Child,
     lines: std::sync::mpsc::Receiver<String>,
     stream: UnixStream,
 }
 
+#[cfg(unix)]
 fn start(exe: &Path, args: &[String], listener: &UnixListener, sock: &Path) -> Option<Running> {
     let child = match Command::new(exe).args(args).env("UNI_DEV_SOCK", sock).env("UNI_LINE_OUTPUT", "1").spawn() {
         Ok(c) => c,
@@ -543,6 +546,7 @@ fn start(exe: &Path, args: &[String], listener: &UnixListener, sock: &Path) -> O
     Some(Running { child, lines: rx, stream })
 }
 
+#[cfg(unix)]
 impl Running {
     /// Waits for a line from the program that starts with one of `wanted`.
     fn expect(&mut self, wanted: &[&str], limit: Duration) -> Option<String> {
@@ -644,6 +648,14 @@ fn fast_patch(front: &Front, ids: &[crate::ir::FnId], loaded: &LoadedFns, lines:
 /// `uni dev FILE [ARGS]`: runs a program and, when its files change, puts the new code into
 /// it while it runs. Its state is kept where the change allows; otherwise the program is
 /// started again, and the reason is given.
+/// `uni dev` needs Unix sockets to talk to the running program, so it is not on WASI.
+#[cfg(not(unix))]
+pub fn run_dev(_file: &str, _args: &[String]) -> i32 {
+    ui::error("`uni dev` is not available on this system");
+    2
+}
+
+#[cfg(unix)]
 pub fn run_dev(file: &str, args: &[String]) -> i32 {
     // The program's C headers are read once while it is written, not at every change.
     crate::cimport::remember_probes();
