@@ -825,6 +825,8 @@ pub struct View<S> {
     buffer: shared mut editor.Buffer? = None
     edited: fn(mut S)? = None
     highlighter: Box<any editor.Highlighter>? = None
+    /// What gives an editor the ranges that fold.
+    folds: Box<any editor.FoldSource>? = None
     /// An editor's marks on its text and in its gutter, and its handler for a click there.
     marks: List<TextMark> = []
     gutter_marks: List<GutterMark> = []
@@ -1236,7 +1238,9 @@ pub struct View<S> {
     /// (`CodeColors.named`, from a theme file's `highlight.syntax`). With `folding`, a range of
     /// lines indented under one folds away under it: by the marker beside that line in the
     /// gutter, or Cmd-Alt-[ at a caret (Cmd-Alt-] opens it; with Shift, all of them); a caret
-    /// moved into what a fold hides opens it. `marks` mark ranges of the text: underlined,
+    /// moved into what a fold hides opens it. `folds` gives the ranges that fold in place of
+    /// those by indentation, asked again when the text changes: a `treesitter.Highlighter`
+    /// folds by the syntax tree, each node of three lines or more. `marks` mark ranges of the text: underlined,
     /// wavy as a diagnostic is, or behind a colour, or the whole lines they touch lit, as a
     /// debugger's line is; `gutter_marks` mark lines in the gutter, as a diff's added, changed
     /// and deleted lines are, and `on_gutter_click` is given the line clicked there.
@@ -1247,7 +1251,7 @@ pub struct View<S> {
     /// mode does. A character typed in it that a key context around it binds (`key_context`
     /// and the window's keymap) runs that binding rather than being typed, so a mode like
     /// Vim's Normal mode is a key context.
-    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, own highlighter: Box<any editor.Highlighter>? = None, marks: List<TextMark> = [], gutter_marks: List<GutterMark> = [], own on_gutter_click: fn(mut S, own i64)? = None, own on_hover: fn(mut S, own i64)? = None, block_caret: bool = false, folding: bool = false, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, own highlighter: Box<any editor.Highlighter>? = None, marks: List<TextMark> = [], gutter_marks: List<GutterMark> = [], own on_gutter_click: fn(mut S, own i64)? = None, own on_hover: fn(mut S, own i64)? = None, block_caret: bool = false, folding: bool = false, own folds: Box<any editor.FoldSource>? = None, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
@@ -1268,7 +1272,7 @@ pub struct View<S> {
             const over = shared take(mut on_hover)!
             hovered = Some((mut s, at) => over(mut s, at as i64))
         }
-        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change, highlighter: highlighter, marks: marks.copy(), gutter_marks: gutter_marks.copy(), gutter_clicked: clicked, hovered: hovered }
+        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change, highlighter: highlighter, folds: folds, marks: marks.copy(), gutter_marks: gutter_marks.copy(), gutter_clicked: clicked, hovered: hovered }
     }
 
     /// A terminal over a terminal of `ui.term`, which keeps the screen: the owner makes the
@@ -2190,6 +2194,8 @@ struct Node {
     buffer: shared mut editor.Buffer? = None
     edited: i64 = -1
     highlighter: Box<any editor.Highlighter>? = None
+    /// What gives an editor the ranges that fold.
+    folds: Box<any editor.FoldSource>? = None
     /// An editor's marks on its text and in its gutter, and its `on_gutter_click`.
     marks: List<TextMark> = []
     gutter_marks: List<GutterMark> = []
@@ -2320,6 +2326,7 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     }
     n.buffer = take(mut v.buffer)
     n.highlighter = take(mut v.highlighter)
+    n.folds = take(mut v.folds)
     n.marks = swap_out(mut v.marks, [])
     n.gutter_marks = swap_out(mut v.gutter_marks, [])
     if v.gutter_clicked != None {

@@ -106,6 +106,49 @@ int64_t *stdts_changed_ranges(void *old, void *now, int64_t *count) {
     return out;
 }
 
+/* The rows that the named nodes below the root span, where they span `min_rows` rows or more
+   past their first: three numbers for each, its first row, its last row and the column where
+   it ends on that row, in the order a walk of the tree meets them. A node spanning fewer rows
+   holds no node spanning more, so the walk does not go into it. `count` is how many nodes. */
+int64_t *stdts_fold_rows(void *t, int64_t min_rows, int64_t *count) {
+    int64_t cap = 64, k = 0;
+    int64_t *out = malloc(sizeof(int64_t) * 3 * cap);
+    TSTreeCursor c = ts_tree_cursor_new(ts_tree_root_node((TSTree *)t));
+    if (ts_tree_cursor_goto_first_child(&c)) {
+        for (;;) {
+            TSNode n = ts_tree_cursor_current_node(&c);
+            TSPoint a = ts_node_start_point(n), b = ts_node_end_point(n);
+            int deeper = (int64_t)b.row - (int64_t)a.row >= min_rows;
+            if (deeper && ts_node_is_named(n)) {
+                if (k == cap) {
+                    cap *= 2;
+                    out = realloc(out, sizeof(int64_t) * 3 * cap);
+                }
+                out[3 * k] = a.row;
+                out[3 * k + 1] = b.row;
+                out[3 * k + 2] = b.column;
+                k++;
+            }
+            if (deeper && ts_tree_cursor_goto_first_child(&c)) {
+                continue;
+            }
+            int done = 0;
+            while (!ts_tree_cursor_goto_next_sibling(&c)) {
+                if (!ts_tree_cursor_goto_parent(&c) || ts_tree_cursor_current_depth(&c) == 0) {
+                    done = 1;
+                    break;
+                }
+            }
+            if (done) {
+                break;
+            }
+        }
+    }
+    ts_tree_cursor_delete(&c);
+    *count = k;
+    return out;
+}
+
 /* The nodes that hold bytes `start` to `end`, from the smallest out to the root, at most
    `cap` of them, in `out`. How many there were. */
 int64_t stdts_nodes_around(void *t, int64_t start, int64_t end, int32_t named_only, stdts_node *out, int64_t cap) {

@@ -74,6 +74,7 @@ extern fn stdts_tree_edit(t: *void, start: i64, old_end: i64, new_end: i64, star
 extern fn stdts_tree_sexp(t: *void, len: *i64): *u8
 extern fn stdts_tree_has_error(t: *void): i32
 extern fn stdts_changed_ranges(old: *void, now: *void, count: *i64): *i64
+extern fn stdts_fold_rows(t: *void, min_rows: i64, count: *i64): *i64
 extern fn stdts_nodes_around(t: *void, start: i64, end: i64, named_only: i32, out: *CNode, cap: i64): i64
 extern fn stdts_query_new(lang: *void, source: *u8, len: i64, error_offset: *i64, error_kind: *i32): *void
 extern fn stdts_query_free(q: *void)
@@ -284,6 +285,56 @@ pub struct Tree {
         return out
     }
 
+    /// The ranges of lines that fold in `text`, the text the tree was parsed from, as (first,
+    /// last) pairs in order of their first line, as `editor.Buffer.fold_ranges` gives them: a
+    /// named node that spans three lines or more folds away under its first line. Its last line
+    /// stays in view when what the node has on it is only closing punctuation (`}`, `)]`, `-->`)
+    /// or `end`, as a block's closing brace is; otherwise it folds too (a node that ends with
+    /// its line break ends on the line before). Of nodes that start on
+    /// one line, the one that reaches furthest folds.
+    pub fn fold_ranges(self, text: str): List<(i64, i64)> {
+        var n: i64 = 0
+        var rows: List<i64> = []
+        unsafe {
+            const r = stdts_fold_rows(self.handle.ptr, 2, &n)
+            for i in 0..n * 3 {
+                rows.push(r[i])
+            }
+            stdts_free(r as *void)
+        }
+        // Where each line starts, for the text of a node's last line.
+        var starts: List<i64> = [0]
+        for i in 0..text.len {
+            if text[i] == '\n' {
+                starts.push(i + 1)
+            }
+        }
+        var lasts = List<i64>.filled(-1, starts.len)
+        for k in 0..n {
+            const first = rows[3 * k]
+            const end_row = rows[3 * k + 1]
+            const column = rows[3 * k + 2]
+            if end_row >= starts.len {
+                continue
+            }
+            const from = starts[end_row]
+            const to = if from + column < text.len { from + column } else { text.len }
+            // A node that ends at the start of a line (one that takes its line break) ends on
+            // the line before.
+            const last = if column == 0 || closes_only(text, from, to) { end_row - 1 } else { end_row }
+            if first >= 0 && last > first && last > lasts[first] {
+                lasts[first] = last
+            }
+        }
+        var out: List<(i64, i64)> = []
+        for first, last in lasts {
+            if last >= 0 {
+                out.push((first, last))
+            }
+        }
+        return out
+    }
+
     /// The nodes that hold bytes `start` to `end`, from the smallest out to the whole text:
     /// what growing a selection by syntax steps through. With `named`, only the nodes the
     /// grammar names.
@@ -300,6 +351,30 @@ pub struct Tree {
         }
         return out
     }
+}
+
+/// Whether bytes `start` to `end` of `text` hold nothing but spaces and closing punctuation, or
+/// the word `end`, after at least one of them: the line a block closes on.
+fn closes_only(text: str, start: i64, end: i64): bool {
+    var i = start
+    while i < end && (text[i] == ' ' || text[i] == '\t') {
+        i += 1
+    }
+    if i >= end {
+        return false
+    }
+    if end - i == 3 && text[i] == 'e' && text[i + 1] == 'n' && text[i + 2] == 'd' {
+        return true
+    }
+    while i < end {
+        const c = text[i]
+        if c == ')' || c == ']' || c == '}' || c == '>' || c == '-' || c == '/' || c == ';' || c == ',' || c == '"' || c == '\'' || c == '`' || c == '*' || c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    return true
 }
 
 /// The C parser, deleted with the last `Parser` that holds it.
@@ -754,7 +829,7 @@ struct Parsed {
 /// It parses the buffer's text when it first meets it, and after an edit parses it again from
 /// its last tree, told of each change the buffer recorded since (`editor.Buffer.edits`); after
 /// an undo, a redo or a `reset`, which record none, it parses it whole. Copies share the tree.
-pub struct Highlighter implements editor.Highlighter {
+pub struct Highlighter implements editor.Highlighter, editor.FoldSource {
     pub grammar: Grammar
     pub query: Query
     parsed: shared mut Parsed = shared mut Parsed {}
@@ -804,6 +879,13 @@ pub struct Highlighter implements editor.Highlighter {
         self.parsed.version = buffer.version
         self.parsed.tree = Some(parsed.copy())
         return parsed
+    }
+
+    /// The ranges of lines that fold in the buffer's text, by its syntax (`Tree.fold_ranges`),
+    /// for an editor that folds (`ui.Editor(folds:)`); none when the grammar cannot be loaded.
+    pub fn fold_ranges(self, buffer: editor.Buffer): List<(i64, i64)> {
+        const tree = self.tree_of(buffer) ?? return []
+        return tree.fold_ranges(self.parsed.text)
     }
 
     /// How many times it parsed the text whole, and again from its last tree.

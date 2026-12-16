@@ -20,4 +20,12 @@ binary_expression return_statement block function_declaration source_file
 #9b2393ff "fn" #326d74ff "twice" #0b4f79ff "i64" #0b4f79ff "i64" #5d6c79ff "// doubled" #9b2393ff "return" #3c3c43ff "*" #1c00cfff "2" #9b2393ff "fn" #326d74ff "half" #0b4f79ff "i64" #0b4f79ff "i64" #9b2393ff "return" #3c3c43ff "/" #1c00cfff "2"
 (2, 1)
 ok      edits are parsed again from the last tree
-3 passed, 0 failed (in 1 file)
+[(0, 2)]
+[(0, 2), (4, 6)]
+[(4, 6)]
+[(0, 2), (4, 6)]
+[]
+[(0, 3), (5, 7)]
+(1, 1)
+ok      an editor folds by the syntax tree
+4 passed, 0 failed (in 1 file)

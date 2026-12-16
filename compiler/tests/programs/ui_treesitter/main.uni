@@ -4,6 +4,7 @@
 // editors/tree-sitter-uni with its highlights query, its capture names coloured by a theme
 // file's `highlight.syntax` (the longest dotted prefix it names), and the buffer's edits
 // followed by parsing again from the last tree; an undo, which records no edits, parses whole.
+// The same highlighter gives the editor the ranges that fold, by the syntax tree.
 @experimental import ui
 @experimental import ui.editor
 @experimental import ui.testing
@@ -89,5 +90,48 @@ test "edits are parsed again from the last tree" {
     // An undo puts the text back whole, with no changes to follow: parsed whole.
     app.press("cmd-z")
     app.scene()
+    print(app.root.highlighter.parses())
+}
+
+struct Folding implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer("fn twice(n: i64): i64 \{\n    // doubled\n    return n * 2\n\}\nconst xs = [\n1,\n2]\nfn three() \{ return 3 \}")
+    highlighter: treesitter.Highlighter
+    by_syntax: bool = true
+
+    fn view(self): ui.View<Folding> {
+        return Window("Code", width: 400, height: 240) {
+            Editor(self.buf, label: "code", highlighter: Some(Box.new(self.highlighter.copy())), folding: true, folds: if self.by_syntax { Some(Box.new(self.highlighter.copy())) } else { None }, height: 200)
+        }
+    }
+}
+
+test "an editor folds by the syntax tree" {
+    // By indentation only the function's body folds; by syntax the list, whose lines are not
+    // indented, folds too, and the one-line function does not.
+    var by_indent = ui.testing.start(Folding { highlighter: uni(), by_syntax: false })
+    by_indent.scene()
+    print(by_indent.root.buf.fold_ranges())
+    var app = ui.testing.start(Folding { highlighter: uni() })
+    app.scene()
+    print(app.root.buf.fold_ranges())
+    // Cmd-Alt-[ at a caret in the list folds it under its first line, and its
+    // closing line with it, since that holds an element as well as the bracket.
+    app.click(label: "code")
+    app.press("cmd-down")
+    app.press("up")
+    app.press("up")
+    app.press("cmd-alt-[")
+    print(app.root.buf.folds())
+    // All of them, then none.
+    app.press("cmd-alt-shift-[")
+    print(app.root.buf.folds())
+    app.press("cmd-alt-shift-]")
+    print(app.root.buf.folds())
+    // An edit is parsed again, and the ranges follow it: a line put in the function's body.
+    app.press("cmd-up")
+    app.press("end")
+    app.enter_text("\n    const m = n")
+    app.scene()
+    print(app.root.buf.fold_ranges())
     print(app.root.highlighter.parses())
 }

@@ -554,6 +554,16 @@ pub interface Highlighter {
     fn highlights(self, buffer: Buffer, start: i64, end: i64): List<Highlight>
 }
 
+/// What gives the ranges of lines that fold in a buffer's text for an `Editor(folds:)`, in
+/// place of the buffer's own ranges by indentation: a `treesitter.Highlighter`, by the syntax
+/// tree, or a program's own (a language server's folding ranges). Like a highlighter, it is
+/// asked again when the text changes, and keeps what it worked out for the next time.
+pub interface FoldSource {
+    /// The ranges of lines that fold, as (first, last) pairs of lines counted from 0, the
+    /// first line staying in view, in order of their first line.
+    fn fold_ranges(self, buffer: Buffer): List<(i64, i64)>
+}
+
 /// How many changes a buffer remembers in `edits`.
 const EDIT_LOG: i64 = 256
 
@@ -694,6 +704,10 @@ pub struct Buffer {
     pub foldable: Foldable = Foldable {}
     /// Goes up by one with each fold made or opened.
     pub fold_version: i64 = 0
+    /// The ranges that fold, when they were given (`set_fold_ranges`) in place of those by
+    /// indentation, and the version of the text they were given for (-1 when none were).
+    given_folds: List<(i64, i64)> = []
+    given_version: i64 = -1
     /// The latest changes made by edits, oldest first, as many as `EDIT_LOG`: what a parser
     /// reuses its last tree with. Undo, redo and `reset` put a new text in place and empty it,
     /// so a reader that finds no change for a version it missed reads the whole text again.
@@ -1478,11 +1492,67 @@ pub struct Buffer {
 
     // ---- Folding.
 
-    /// The ranges of lines that fold, as (first, last) pairs in order of their first line: a
-    /// line that is not blank and the lines after it indented further, up to the last of them
-    /// that is not blank. A line indented as far as the first, such as a closing brace, ends
-    /// the range and stays in view.
+    /// The ranges of lines that fold, as (first, last) pairs in order of their first line: those
+    /// given with `set_fold_ranges`, when they were, and otherwise a line that is not blank and
+    /// the lines after it indented further, up to the last of them that is not blank (a line
+    /// indented as far as the first, such as a closing brace, ends the range and stays in
+    /// view).
     pub fn fold_ranges(self): List<(i64, i64)> {
+        if self.given_version >= 0 {
+            // Given for an older text, they are kept to its lines until they are given again.
+            const lines = self.text.line_count()
+            var kept: List<(i64, i64)> = []
+            for (first, last) in self.given_folds {
+                if first >= 0 && first < last && last < lines {
+                    kept.push((first, last))
+                }
+            }
+            return kept
+        }
+        return self.indent_ranges()
+    }
+
+    /// Gives the ranges of lines that fold, in place of those by indentation, for the text as
+    /// it is now: as (first, last) pairs, in any order, the first line staying in view. Of
+    /// ranges that start on one line, the one that reaches furthest is kept.
+    pub fn set_fold_ranges(mut self, ranges: [(i64, i64)]) {
+        var lasts = List<i64>.filled(-1, self.text.line_count())
+        for (first, last) in ranges {
+            if first >= 0 && first < last && first < lasts.len && last > lasts[first] {
+                lasts[first] = last
+            }
+        }
+        var out: List<(i64, i64)> = []
+        for first, last in lasts {
+            if last >= 0 {
+                out.push((first, last))
+            }
+        }
+        if self.given_version < 0 || out != self.given_folds {
+            // The editor works out which lines start a range again.
+            self.foldable = Foldable {}
+        }
+        self.given_folds = out
+        self.given_version = self.version
+    }
+
+    /// Goes back to the ranges by indentation.
+    pub fn clear_fold_ranges(mut self) {
+        if self.given_version >= 0 {
+            self.foldable = Foldable {}
+        }
+        self.given_folds = []
+        self.given_version = -1
+    }
+
+    /// The version of the text the ranges given with `set_fold_ranges` were given for; -1 when
+    /// none were.
+    pub fn fold_ranges_version(self): i64 {
+        return self.given_version
+    }
+
+    /// The ranges by indentation.
+    fn indent_ranges(self): List<(i64, i64)> {
         var out: List<(i64, i64)> = []
         var open: List<(i64, i64)> = []
         var prev = -1
@@ -2070,6 +2140,21 @@ test "ranges fold by indentation, and folds keep to the text and open for a care
     assert b.folds() == [(7, 9)]
     b.unfold_all()
     assert !b.has_folds()
+}
+
+test "ranges given in place of those by indentation" {
+    var b = buffer("xs = [\n1,\n2]\nfn f() \{\n    one\n\}")
+    assert b.fold_ranges() == [(3, 4)]
+    // Given in any order; of two on one line the longer is kept, and one past the text is not.
+    b.set_fold_ranges([(3, 4), (0, 2), (0, 1), (4, 9)])
+    assert b.fold_ranges() == [(0, 2), (3, 4)] && b.fold_ranges_version() == b.version
+    assert b.fold(1) && b.folds() == [(0, 2)]
+    // An edit leaves them as they were, kept to the text's lines, until they are given again.
+    b.set_caret(b.text.len())
+    b.insert("\n")
+    assert b.fold_ranges() == [(0, 2), (3, 4)] && b.fold_ranges_version() < b.version
+    b.clear_fold_ranges()
+    assert b.fold_ranges() == [(3, 4)] && b.fold_ranges_version() == -1
 }
 
 test "anchors move with the text around them" {
