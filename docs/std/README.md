@@ -43,12 +43,14 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`ignore`](ignore.md) | `.gitignore` rules, and walking a tree without what they leave out (experimental) |
 | [`diff`](diff.md) | Unified diffs as git writes them: files, hunks and lines, read and written back; texts compared by lines, words or characters (experimental) |
 | [`fuzzy`](fuzzy.md) | Fuzzy matching of what is typed against names and paths, as file finders rank them (experimental) |
+| [`protobuf`](protobuf.md) | Protocol Buffers' wire format: messages written and read field by field (experimental) |
+| [`grpc`](grpc.md) | gRPC over HTTP/2 without TLS: unary and server-streaming calls, and a server that answers them (experimental) |
 | [`treesitter`](treesitter.md) | tree-sitter: parsing code with grammars, reparsing after edits, and queries such as highlights (experimental) |
 | [`layout`](layout.md) | Flexbox layout of a tree of boxes, as CSS and Yoga lay them out, for user interfaces (experimental) |
 | [`font`](font.md) | Fonts from files and memory, text shaping with HarfBuzz, glyphs rendered with FreeType and packed into atlases, for user interfaces (experimental) |
 | [`unicode`](unicode.md) | Grapheme clusters, words, sentences and line breaks; the bidirectional algorithm; script runs; character properties (experimental) |
 | [`text`](text.md) | Paragraphs of rich text laid out in lines with fonts, bidirectional order and wrapping; hit-testing, carets and selections (experimental) |
-| [`image`](image.md) | Images as RGBA pixels; PNG encoding and decoding in Uni; comparing images for pixel tests (experimental) |
+| [`image`](image.md) | Images as RGBA pixels; PNG and GIF encoding, and PNG, JPEG, GIF, ICO and BMP decoding, in Uni; comparing images for pixel tests (experimental) |
 | [`assets`](assets.md) | The files of the project's `assets` folder, by their path: checked when compiling, read from the folder by `uni run`, put into the program by `uni build` (experimental) |
 | [`vector`](vector.md) | Paths, transforms and SVG path data, tessellated into antialiased triangles for the GPU or drawn into images (experimental) |
 | [`ui`](ui.md), `ui.testing`, `ui.gpu`, `ui.editor`, `ui.markdown`, `ui.term` | User interfaces as components, with real text, drawn with the GPU, headless or in a window on macOS, and their tests; a code editor over a rope, Markdown, and a terminal (experimental) |

@@ -1,0 +1,35 @@
+made web "Preview" http://localhost:5173/, 1 script
+scripts: 1
+["{\"level\":\"log\",\"text\":\"ready\"}", "{\"level\":\"error\",\"text\":\"boom\"}"]
+ok      scripts run in each page, and its messages reach the program
+back false, forward false
+back true, forward false
+true
+["\"1\": back on \"Preview\""]
+[]
+back false, forward true
+forward false
+ok      the history the platform reports enables Back and Forward
+["\"1\": script on \"Preview\": document.title"]
+"Vite App"
+error: ReferenceError: document is not defined
+[]
+ok      a script's value comes back as JSON, or its error
+["\"1\": snapshot of \"Preview\""]
+8 bytes
+ok      a snapshot gives the page as a PNG
+Some("\"1\": reload on \"Preview\" at root/v/0/1")
+Some("\"1\": script on \"Preview\": document.title at root/v/0/1")
+None
+["\"1\": reload on \"Preview\"", "\"1\": script on \"Preview\": document.title"]
+"Home"
+[]
+ok      the host takes each ask once, and answers it when done
+["\"ask\": script on \"Preview\": 1 + 1"]
+None
+error: no "Preview" to ask
+[]
+ok      an ask for a web view that is not there is answered with an error
+[]
+ok      an ask whose element leaves before it is answered is dropped
+7 passed, 0 failed

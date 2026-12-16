@@ -1,0 +1,10 @@
+ok      known encodings
+ok      fields read back
+ok      bad messages
+080118800a20800a
+0a06080a10142001
+1.1 varint 10
+1.2 varint 20
+1.4 varint 1
+ok      the emulator's messages
+4 passed, 0 failed

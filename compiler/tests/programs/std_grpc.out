@@ -1,0 +1,10 @@
+booted: true
+no token: UNAUTHENTICATED: Invalid token (code 16)
+missing: UNIMPLEMENTED: no method /t/Missing
+slow: DEADLINE_EXCEEDED: the call ran past its time limit
+frames: 5, 9800000 bytes, trailers Some("0")
+at once: 50 of 50
+after cancel: CANCELLED: the call was cancelled
+still open: true, then true
+closed: UNAVAILABLE
+stopped: UNAVAILABLE

@@ -1,5 +1,6 @@
-//! Images as RGBA pixels, and the PNG and JPEG formats: decoding every kind of PNG into an
-//! `Image` and encoding an `Image` as PNG, and decoding the JPEG files cameras and editors write.
+//! Images as RGBA pixels, and the PNG, JPEG, GIF, ICO and BMP formats: decoding every kind of
+//! PNG into an `Image` and encoding an `Image` as PNG, decoding the JPEG files cameras and
+//! editors write, GIF animations frame by frame and as a GIF again, Windows icons and bitmaps.
 //! The formats are written in Uni; only PNG's compression is zlib's, through `compress`.
 //!
 //! An `Image` holds 8-bit red, green, blue and alpha for each pixel, not premultiplied, rows
@@ -7,7 +8,7 @@
 //! transparency (`tRNS`), bit depths from 1 to 16 (16-bit samples keep their high byte) and
 //! Adam7 interlacing. Gamma and colour-space chunks are read past, not applied. A JPEG decodes
 //! to the pixels libjpeg gives, turned upright as its EXIF orientation says; `decode` takes
-//! either format, told apart by its first bytes.
+//! any of the formats, told apart by its first bytes. WebP is not yet decoded.
 //!
 //! `compare` and `diff` tell two images apart with a tolerance, and `check_golden` compares an
 //! image with a PNG file kept as the expected result of a test, as pixel tests do.
@@ -373,9 +374,10 @@ pub fn decode_png(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
     return sink.img
 }
 
-/// The image in a PNG or a JPEG file, told apart by their first bytes: `decode_png`, or
-/// `decode_jpeg` with the EXIF orientation applied. It fails as they do, and for data that is
-/// neither.
+/// The image in a PNG, JPEG, GIF, ICO or BMP file, told apart by their first bytes:
+/// `decode_png`, `decode_jpeg` with the EXIF orientation applied, the first frame of a GIF
+/// (`decode_gif`), the largest image of an icon (`decode_ico`), or `decode_bmp`. It fails as
+/// they do, and for data that is none of them, a WebP file among it.
 pub fn decode(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
     if data.len >= 8 && data[0..8] == PNG_SIGNATURE[0..8] {
         return decode_png(data, max_pixels: max_pixels)
@@ -383,7 +385,19 @@ pub fn decode(data: [u8], max_pixels: i64 = MAX_PIXELS): Result<Image> {
     if data.len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
         return decode_jpeg(data, max_pixels: max_pixels)
     }
-    return error("invalid image: it is neither a PNG nor a JPEG file")
+    if is_gif(data) {
+        return decode_gif(data, max_pixels: max_pixels)
+    }
+    if is_ico(data) {
+        return decode_ico(data, max_pixels: max_pixels)
+    }
+    if is_bmp(data) {
+        return decode_bmp(data, max_pixels: max_pixels)
+    }
+    if data.len >= 12 && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P' {
+        return error("WebP images are not yet decoded")
+    }
+    return error("invalid image: it is not a PNG, JPEG, GIF, ICO or BMP file")
 }
 
 fn inflate_error(own e: Error): Error {

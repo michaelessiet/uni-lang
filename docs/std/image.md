@@ -5,14 +5,15 @@
 > `@experimental import image` or the package sets `experimental = true` under `[features]`
 > ([docs/stability.md](../stability.md)).
 
-Images as RGBA pixels, the PNG format and a JPEG decoder, written in Uni
-([`compiler/std/image.uni`](../../compiler/std/image.uni) and
-[`compiler/std/image/jpeg.uni`](../../compiler/std/image/jpeg.uni)) with zlib, through
+Images as RGBA pixels, the PNG and GIF formats and decoders of JPEG, ICO and BMP files, written
+in Uni ([`compiler/std/image.uni`](../../compiler/std/image.uni),
+[`jpeg.uni`](../../compiler/std/image/jpeg.uni), [`gif.uni`](../../compiler/std/image/gif.uni)
+and [`ico.uni`](../../compiler/std/image/ico.uni) beside it) with zlib, through
 [`compress`](compress.md), for PNG's compression. It is what the `ui` module's pixel tests read
 and write ([the proposal](../proposals/ui.md), sections 3.9 and 7.1, milestone U2): a renderer
 reads its frame back into an `Image`, `encode_png` writes it, and `check_golden` compares it
 with the expected image kept beside the test; and it is how [`ui`](ui.md) reads the pictures it
-shows, PNG or JPEG. The [`vector`](vector.md) module rasterises paths into images.
+shows, PNG, JPEG, GIF, ICO or BMP. The [`vector`](vector.md) module rasterises paths into images.
 
 ```uni
 @experimental import image
@@ -115,7 +116,7 @@ invalid PNG: row 0 has filter type 5, which does not exist
 |---|---|
 | `image.decode_jpeg(data, max_pixels:, upright:): Result<Image>` | The image in a JPEG, opaque RGBA, turned upright as its EXIF orientation says unless `upright: false` |
 | `image.jpeg_info(data): Result<JpegInfo>` | What its header says: `width` and `height` as stored, `components` (1 grayscale, 3 colour, 4 CMYK), `progressive`, and the EXIF `orientation`, 1 to 8 (1 when there is none) |
-| `image.decode(data, max_pixels:): Result<Image>` | The image in a PNG or a JPEG, told apart by their first bytes; a JPEG is turned upright |
+| `image.decode(data, max_pixels:): Result<Image>` | The image in a PNG, JPEG, GIF, ICO or BMP file, told apart by their first bytes; a JPEG is turned upright, a GIF gives its first frame and an icon its largest image. A WebP file is refused (`WebP images are not yet decoded`) |
 
 ```uni
 @experimental import image
@@ -192,6 +193,53 @@ invalid JPEG at byte 163: the image is 45 by 37 pixels, more than the limit of 1
 cannot decode the JPEG: CMYK and other images of 4 components are not supported
 ```
 
+## GIF, ICO and BMP
+
+| Function | |
+|---|---|
+| `image.decode_gif(data, max_pixels:): Result<Image>` | The first frame of a GIF |
+| `image.decode_gif_frames(data, max_pixels:, max_frames:): Result<Animation>` | Every frame, each drawn over the frames before it as the file says: `width`, `height`, `frames` (each a `Frame` of `image`, the whole canvas, and `delay_ms`) and `loops` (0 forever, 1 once). At most `max_frames`, 1000 unless given |
+| `image.encode_gif(frames, loops:): List<u8>` | A GIF of `frames`, all one size, looping forever unless `loops:` says |
+| `image.ico_entries(data): Result<List<IconEntry>>` | The images of a Windows icon: `width`, `height`, `bits` and whether it is a `png` |
+| `image.decode_ico(data, size:, max_pixels:): Result<Image>` | The smallest image of an icon at least `size` wide, or the largest when none is (the largest unless `size:` is given) |
+| `image.decode_bmp(data, max_pixels:): Result<Image>` | The image in a BMP file |
+
+```uni
+@experimental import image
+import fs
+
+fn main(): Result<void> {
+    const spinner = image.decode_gif_frames(fs.read_bytes("spinner.gif")?)?
+    for f in spinner.frames {
+        print("{f.image.width}x{f.image.height} for {f.delay_ms} ms")
+    }
+    const favicon = image.decode_ico(fs.read_bytes("favicon.ico")?, size: 32)?
+    print("{favicon.width}x{favicon.height}")    // 32x32, or the largest if none is that wide
+    fs.write_bytes("again.gif", image.encode_gif(spinner.frames))?
+}
+```
+
+**GIF** decoding reads GIF87a and GIF89a: global and local palettes, transparency, interlacing,
+each disposal method (leave, clear to the background, restore the frame before) and the
+NETSCAPE loop count. A frame's delay is kept as the file gives it, in milliseconds. Encoding
+writes each frame whole with its own palette: an image of at most 255 colours keeps them
+exactly, and one of more is reduced to 255 by median cut and the nearest colour, without
+dithering; alpha below 128 is transparent.
+
+**ICO** reads the icon's directory and decodes the image chosen, PNG or bitmap; **BMP** reads
+bitmaps of 1, 4, 8, 16, 24 and 32 bits, with bit fields, from the bottom up or the top down,
+and an icon's mask. A 32-bit bitmap whose alpha is all 0 is opaque, as Windows draws it. Not
+decoded, with an error that says so: run-length (RLE) and embedded JPEG or PNG bitmaps.
+
+All three fail, never stop the program, for data that is not valid, and say where:
+
+```text
+invalid GIF at byte 6: the image is 23 by 17 pixels, more than the limit of 100
+invalid BMP at byte 14: the bitmap's header is cut short
+```
+
+**WebP** is not yet decoded.
+
 ## Comparing images
 
 | Function | |
@@ -243,6 +291,13 @@ test "the chart draws as before" {
   flipped in a file gives an image or an error, never a stop. While it was written the decoder
   also matched Pillow exactly on 132 more files: sizes from 1 by 1 to 100 by 3, each sampling,
   baseline and progressive.
+- **GIF, ICO and BMP against Pillow.** [`std_image_gif.uni`](../../compiler/tests/programs/std_image_gif.uni)
+  decodes the files of [`compiler/tests/gif`](../../compiler/tests/gif), which
+  [`make.py`](../../compiler/tests/gif/make.py) writes with Pillow (a still, an interlaced and a
+  transparent GIF, an animation with each disposal method, icons of PNG images and of 32-bit
+  bitmaps, and BMP files of 24, 8 and 1 bits), and each gives exactly the pixels Pillow gives.
+  GIFs it writes decode back to the same frames, exactly with few colours; and every
+  truncation and every byte changed in a file gives an image or an error, never a stop.
 - **Fuzzing.** `image` is a target of `uni-fuzz parsers`
   ([`compiler/fuzz/targets/image.uni`](../../compiler/fuzz/targets/image.uni)), seeded with
   PngSuite images: it decodes any bytes, with CRCs fixed up or not and with small pixel limits,

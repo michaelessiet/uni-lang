@@ -849,6 +849,8 @@ pub struct View<S> {
     native: NativeSpec? = None
     loaded: fn(mut S, own String)? = None
     navigated: fn(mut S, own String)? = None
+    messaged: fn(mut S, own String)? = None
+    histories: fn(mut S, own String)? = None
     /// What `.drag_source` offers, and the handler of `.on_drag_end`.
     drag: DragOffer? = None
     drag_end: fn(mut S, own bool)? = None
@@ -1490,9 +1492,22 @@ pub struct View<S> {
     /// is not the page it shows. `on_navigate` is given the URL of each page it goes to by
     /// itself (a link followed, a redirect, the page's script), and `on_load` the title of a
     /// page that finished loading. `label` is what a screen reader says of it.
-    pub fn WebView(url: str, label: str = "", own on_load: fn(mut S, own String)? = None, own on_navigate: fn(mut S, own String)? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, key: i64? = None): View<S> {
+    ///
+    /// `scripts` run in each page it loads, before the page's own, in the order given; a page
+    /// sends the program a message with `uni.post(value)`, a string or anything
+    /// `JSON.stringify` writes, and `on_message` is given its text. `on_history` is given where
+    /// it stands in its history each time that changes: whether it can go back, and forward
+    /// (`WebGo`). `RunScript` and `WebSnapshot` ask it to run a script and for a picture of its
+    /// page.
+    pub fn WebView(url: str, label: str = "", own on_load: fn(mut S, own String)? = None, own on_navigate: fn(mut S, own String)? = None, own scripts: List<String> = [], own on_message: fn(mut S, own String)? = None, own on_history: fn(mut S, own WebHistory)? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, key: i64? = None): View<S> {
         const st = boxed(0, None, None, width, height, min_width, min_height, max_width, max_height, grow, background, None, 0, 1)
-        return View<S> { kind: WebView, label: label.copy(), style: st, key: key, native: NativeSpec { kind: NativeKind.Web, url: url.copy() }, loaded: on_load, navigated: on_navigate }
+        var histories: fn(mut S, own String)? = None
+        if on_history != None {
+            const h = shared take(mut on_history)!
+            const told: fn(mut S, own String) = (mut s, t) => h(mut s, history_of(t))
+            histories = Some(told)
+        }
+        return View<S> { kind: WebView, label: label.copy(), style: st, key: key, native: NativeSpec { kind: NativeKind.Web, url: url.copy(), scripts: scripts }, loaded: on_load, navigated: on_navigate, messaged: on_message, histories: histories }
     }
 
     /// A video: `url` (a file's, or a stream's), played by the platform (an `AVPlayerLayer` on
@@ -1541,6 +1556,41 @@ pub struct View<S> {
             text: "{key}",
             effect: paste_slot<S>((mut s, c) => t(mut s, c)),
         }
+    }
+
+    // ---- Web views' commands, which a program gives as it copies to the clipboard: elements
+    // that do their work as they appear, each time with another key. `web` is the label of the
+    // `WebView` asked; empty, the first web view.
+
+    /// Runs `script` in the page of a web view when it first appears with this `key`, and gives
+    /// `then` the value of its last expression as JSON text (`"null"` when it has none, or one
+    /// JSON cannot write), or the error it threw, as an effect gives its result. Another key
+    /// runs it again.
+    pub fn RunScript<K: Hash>(key: K, script: str, web: str = "", own then: fn(mut S, own Result<String>)? = None): View<S> {
+        var f: fn(mut S, own Result<String>) = (mut s, r) => {
+            _ = s
+            _ = r
+        }
+        if then != None {
+            f = take(mut then)!
+        }
+        return View<S> { kind: Effect, text: "{key}", effect: web_slot<S, Result<String>>(WebAsk { web: web.copy(), script: script.copy() }, f) }
+    }
+
+    /// Has a web view go back or forward through its history, load its page again, or stop
+    /// loading, when it first appears with this `key`. Another key does it again.
+    pub fn WebGo<K: Hash>(key: K, to: WebStep, web: str = ""): View<S> {
+        const f: fn(mut S, own bool) = (mut s, done) => {
+            _ = s
+            _ = done
+        }
+        return View<S> { kind: Effect, text: "{key}", effect: web_slot<S, bool>(WebAsk { web: web.copy(), step: to }, f) }
+    }
+
+    /// Asks a web view for a picture of what its page shows when it first appears with this
+    /// `key`, and gives `then` it as a PNG's bytes, at the screen's scale, or what went wrong.
+    pub fn WebSnapshot<K: Hash>(key: K, own then: fn(mut S, own Result<List<u8>>), web: str = ""): View<S> {
+        return View<S> { kind: Effect, text: "{key}", effect: web_slot<S, Result<List<u8>>>(WebAsk { web: web.copy(), snapshot: true }, then) }
     }
 
     // ---- Modifiers: behaviour wrapped around any view, including one a function returned.
@@ -2305,7 +2355,7 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         n.drop = cx.table.drops.len - 1
     }
     if v.native != None {
-        n.native = Some(lower_native(take(mut v.native)!, take(mut v.loaded), take(mut v.navigated), cx, mut rt))
+        n.native = Some(lower_native(take(mut v.native)!, take(mut v.loaded), take(mut v.navigated), take(mut v.messaged), take(mut v.histories), cx, mut rt))
     }
     n.drag = take(mut v.drag)
     if v.drag_end != None {
@@ -4166,7 +4216,7 @@ struct Runtime {
     /// Whether the task at `i` is one `deliver` waits for: its effect is on screen, and it is
     /// not a file dialog's (`give`).
     fn waits_for(self, i: i64): bool {
-        return self.running[i].dialog == None && self.effect_ref(self.running[i].path, self.running[i].key) != None
+        return !self.running[i].waits_on_platform() && self.effect_ref(self.running[i].path, self.running[i].key) != None
     }
 
     /// Gives the task at `i` its effect's result, or its stream's values, if it has finished or
@@ -4176,8 +4226,9 @@ struct Runtime {
         const key = self.running[i].key.copy()
         const stream = self.running[i].stream
         const found = self.effect_ref(path, key)
-        // A file dialog is given its result when it is answered (`finish_dialog`).
-        if found == None || self.running[i].dialog != None {
+        // A file dialog is given its result when it is answered (`finish_dialog`), and a web
+        // view's ask when the platform answers it (`finish_web`).
+        if found == None || self.running[i].waits_on_platform() {
             return (i + 1, false)
         }
         const e = found!
@@ -4211,11 +4262,12 @@ struct Runtime {
         return (next, true)
     }
 
-    /// How many effects and streams have tasks running; a file dialog has none.
+    /// How many effects and streams have tasks running; a file dialog and a web view's ask have
+    /// none.
     fn tasks_running(self): i64 {
         var n = 0
         for r in self.running {
-            if r.dialog == None {
+            if !r.waits_on_platform() {
                 n += 1
             }
         }
@@ -6966,8 +7018,8 @@ fn settle_headless(mut rt: Runtime) {
                 break
             }
         }
-        // No one is there to answer a file dialog.
-        if rt.cancel_dialogs() {
+        // No one is there to answer a file dialog, or a web view's ask.
+        if rt.cancel_dialogs() || cancel_web_asks(mut rt) {
             rt.rebuild()
             continue
         }
@@ -7923,6 +7975,65 @@ pub struct Tester<C> {
     pub fn finish_web_load(mut self, title: str, label: str = "", key: i64? = None) {
         const n = self.find_one(Some(Role.WebArea), label, "", key, "finish_web_load")
         _ = web_loaded(mut self.rt, n.path, title)
+        self.frame()
+    }
+
+    /// The page in the web view sent `text` with `uni.post`: its `on_message` is given it, and
+    /// a frame runs. Without `label` or `key`, the first web view.
+    pub fn post_web_message(mut self, text: str, label: str = "", key: i64? = None) {
+        const n = self.find_one(Some(Role.WebArea), label, "", key, "post_web_message")
+        _ = web_message(mut self.rt, n.path, text)
+        self.frame()
+    }
+
+    /// The web view can go back, or forward, through its history now, as the platform would
+    /// say: its `on_history` is given it if that changed, and a frame runs.
+    pub fn set_web_history(mut self, back: bool, forward: bool, label: str = "", key: i64? = None) {
+        const n = self.find_one(Some(Role.WebArea), label, "", key, "set_web_history")
+        _ = web_history(mut self.rt, n.path, back, forward)
+        self.frame()
+    }
+
+    /// What the web views were asked to do and have not answered (`RunScript`, `WebGo`,
+    /// `WebSnapshot`), in the order asked: `"title": script on "Preview": document.title`,
+    /// `"back": back on web view`, `"shot": snapshot of "Preview"`.
+    pub fn web_asks(self): List<String> {
+        var out: List<String> = []
+        for r in self.rt.running {
+            if const a = r.web {
+                out.push(describe_web_ask(r.key, a))
+            }
+        }
+        return out
+    }
+
+    /// Takes the next web view's ask as the platform's host would, to do it: its description
+    /// and the path of the web view it is for. One for a web view that is not there is answered
+    /// with an error first, and a frame runs. `None` when none is waiting to be taken.
+    pub fn take_web_ask(mut self): String? {
+        const before = self.rt.results_given
+        const work = next_web_ask(mut self.rt)
+        if self.rt.results_given != before {
+            self.frame()
+        }
+        const w = work ?? return None
+        return "{describe_web_ask(w.key, w.ask)} at {w.target}"
+    }
+
+    /// Answers the first web view's ask waiting, or the one with `key`, as the platform would:
+    /// a script's `then` is given `answer.value`, a snapshot's `answer.png`, or either
+    /// `answer.error` when it is set; a step needs nothing. A frame runs.
+    pub fn answer_web(mut self, own answer: WebAnswer = WebAnswer {}, key: str = "") {
+        var path: String = ""
+        var found: String? = None
+        for r in self.rt.running {
+            if found == None && r.web != None && (key.len == 0 || r.key == key) {
+                path = r.path.copy()
+                found = r.key.copy()
+            }
+        }
+        const k = found ?? panic("answer_web: no web view's ask is waiting{if key.len > 0 { " with key \"{key}\"" } else { "" }}")
+        _ = finish_web(mut self.rt, path, k, answer)
         self.frame()
     }
 
