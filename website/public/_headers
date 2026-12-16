@@ -1,0 +1,9 @@
+# Response headers for Cloudflare (see wrangler.jsonc).
+
+# Astro puts a content hash in every file name here, so a file never changes.
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Clang for the Run button, about 22 MB: kept for a day before the browser checks for a new one.
+/playground/clang/*
+  Cache-Control: public, max-age=86400

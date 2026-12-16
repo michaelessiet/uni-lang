@@ -56,9 +56,52 @@ async function loadUni() {
 	return uniModule;
 }
 
+// Clang's biggest files are stored gzipped and cut into parts, because Cloudflare serves no file
+// over 25 MiB (see scripts/build-playground.mjs). clang/packed.json lists them. This makes `fetch`
+// of such a file download its parts at once, join them and unzip them, so @yowasp/clang sees the
+// whole file. It must run before bundle.js loads, because the bundle keeps the `fetch` it finds.
+async function unpackClangFiles() {
+	const realFetch = self.fetch.bind(self);
+	const res = await realFetch(new URL('clang/packed.json', BASE));
+	if (!res.ok) return;
+	const packed = await res.json();
+	const clangDir = new URL('clang/', BASE).href;
+	self.fetch = (input, init) => {
+		const url = new URL(input instanceof Request ? input.url : input, self.location.href).href;
+		const name = url.startsWith(clangDir) ? url.slice(clangDir.length) : null;
+		const info = name && Object.hasOwn(packed, name) ? packed[name] : null;
+		if (!info) return realFetch(input, init);
+		const parts = Array.from({ length: info.parts }, (_, i) => realFetch(new URL(`${name}.gz.${i}`, clangDir), init));
+		let i = 0;
+		let reader = null;
+		const joined = new ReadableStream({
+			async pull(controller) {
+				try {
+					while (i < parts.length) {
+						if (!reader) {
+							const part = await parts[i];
+							if (!part.ok) throw new Error(`could not load ${name} part ${i} (${part.status})`);
+							reader = part.body.getReader();
+						}
+						const { done, value } = await reader.read();
+						if (!done) { controller.enqueue(value); return; }
+						reader = null;
+						i++;
+					}
+					controller.close();
+				} catch (e) {
+					controller.error(e);
+				}
+			},
+		});
+		return Promise.resolve(new Response(joined.pipeThrough(new DecompressionStream('gzip')), { headers: { 'content-type': info.type } }));
+	};
+}
+
 async function loadClang() {
 	if (!clang) {
 		post({ type: 'status', text: 'Loading the C compiler' });
+		await unpackClangFiles();
 		const mod = await import(/* @vite-ignore */ new URL('clang/bundle.js', BASE).href);
 		clang = mod.commands.clang;
 	}

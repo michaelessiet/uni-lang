@@ -4,7 +4,7 @@ import starlight from '@astrojs/starlight';
 import starlightLlmsTxt from 'starlight-llms-txt';
 
 // Where the site will live once it is deployed. Links in llms.txt and the sitemap use it.
-const site = process.env.SITE_URL ?? 'http://localhost:4321';
+const site = process.env.SITE_URL || 'http://localhost:4321';
 
 export default defineConfig({
 	site,
