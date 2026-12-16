@@ -9084,6 +9084,15 @@ impl<'a> Gen<'a> {
                 let c = self.copy_expr(&e, "_o.ptr[_i]");
                 let l = arg(self, 0);
                 let o = arg(self, 1);
+                if c == "_o.ptr[_i]" {
+                    // Elements copied bit for bit: room is made once and they go across in one
+                    // `memcpy`, many times faster than a push each for bytes. A slice of the list
+                    // itself is found again after the list moves.
+                    return format!(
+                        "({{ __typeof__({}) _lp = {}; __typeof__({}) _o = {}; if (_o.len > 0) {{ if (_lp->cap - _lp->len < _o.len) {{ bool _in = _lp->ptr && _o.ptr >= _lp->ptr && _o.ptr < _lp->ptr + _lp->len; ptrdiff_t _at = _in ? _o.ptr - _lp->ptr : 0; uni_grow((void **)&_lp->ptr, &_lp->cap, _lp->len + _o.len, sizeof *_lp->ptr); if (_in) _o.ptr = _lp->ptr + _at; }} memmove(_lp->ptr + _lp->len, _o.ptr, sizeof *_lp->ptr * (size_t)_o.len); _lp->len += _o.len; }} }})",
+                        l, l, o, o
+                    );
+                }
                 // The list is found once, then each element is pushed.
                 format!("({{ __typeof__({}) _lp = {}; __typeof__({}) _o = {}; for (int64_t _i = 0; _i < _o.len; _i++) {}(_lp, {}); }})", l, l, o, o, push, c)
             }
