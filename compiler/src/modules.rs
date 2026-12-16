@@ -58,6 +58,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("protobuf", include_str!("../std/protobuf.uni")),
     ("grpc", include_str!("../std/grpc.uni")),
     ("fuzzy", include_str!("../std/fuzzy.uni")),
+    ("jsonschema", include_str!("../std/jsonschema.uni")),
     ("assets", include_str!("../std/assets.uni")),
     // The module's parts, each in a file of its own; the icons are made by
     // third_party/lucide/make_icons.py.
@@ -105,7 +106,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
 /// Modules of the standard library whose whole API is experimental (docs/stability.md):
 /// importing one warns (W0003) unless the package turns on `[features] experimental` or the
 /// import is written `@experimental import NAME`.
-pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "diff", "protobuf", "grpc", "fuzzy", "assets", "ui", "ui.testing", "ui.gpu", "ui.editor", "ui.markdown", "ui.term", "layout", "unicode", "font", "text", "image", "vector", "apple", "treesitter"];
+pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "diff", "protobuf", "grpc", "fuzzy", "jsonschema", "assets", "ui", "ui.testing", "ui.gpu", "ui.editor", "ui.markdown", "ui.term", "layout", "unicode", "font", "text", "image", "vector", "apple", "treesitter"];
 
 /// Parts of standard library modules for some systems, named for them as a program's files are
 /// (SPEC.md section 12.2): of `host.macos.uni` and `host.uni`, a module built for macOS takes

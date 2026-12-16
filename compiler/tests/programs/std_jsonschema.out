@@ -1,0 +1,21 @@
+// Generated from a JSON Schema by `jsonschema.generate`. Do not edit.
+// From a test.
+//
+// Second paragraph.
+pub type AB = bool
+pub type FieldX = String
+pub type ABX = i64
+pub struct Node {
+pub next: Box<Node>? = None
+pub kids: List<Node>? = None
+pub fn decode_ab(v: json.Value, at: str = "$"): Result<AB> {
+pub fn decode_field_x(v: json.Value, at: str = "$"): Result<FieldX> {
+pub fn decode_abx(v: json.Value, at: str = "$"): Result<ABX> {
+pub fn decode_node(v: json.Value, at: str = "$"): Result<Node> {
+ok      definitions are named, and one that holds itself holds a box
+the schema has no $defs or definitions object
+the schema has no $defs or definitions object
+unsupported $ref "other.json#/B": it is not to one of the schema's own definitions
+unsupported $ref "#/$defs/B": it is not to one of the schema's own definitions
+ok      what it refuses
+2 passed, 0 failed

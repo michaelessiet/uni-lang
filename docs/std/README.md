@@ -64,6 +64,7 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`crypto`](crypto.md) | SHA-256, SHA-1, HMAC-SHA256, secure random bytes, constant-time comparison |
 | [`hash`](hash.md) | Fast hashes that are not for security: FNV-1a, xxHash64, CRC-32, CRC-32C, consistent hashing |
 | [`json`](json.md) | Reading and writing JSON |
+| [`jsonschema`](jsonschema.md) | Uni types made from a JSON Schema, with their JSON decoders and encoders, written out ahead of time (experimental) |
 | [`toml`](toml.md) | Reading and writing TOML configuration |
 | [`csv`](csv.md) | Reading and writing CSV, from text, files or pieces as they arrive |
 | [`url`](url.md) | Parsing, building and resolving URLs; query strings; percent-encoding |

@@ -1,0 +1,1092 @@
+//! Uni types made from a JSON Schema, with a function that decodes each from JSON and one that
+//! encodes it back: what a protocol's client needs, written out as Uni source once, ahead of
+//! time, instead of derived as the program is compiled.
+//!
+//! `generate` reads the schemas under `$defs` (or `definitions`) and gives a whole Uni file.
+//! Each definition becomes a type, and with it `decode_NAME(v, at)` and `encode_NAME(x)`:
+//!
+//! - an object with `properties` is a struct, its fields in snake case: a required field is
+//!   `T`, one that may be null `T?`, one that may be left out `T? = None`, and one that may be
+//!   left out or be null `Field<T> = Field.Absent`;
+//! - strings of an `enum` are an enum, with `Unknown(value: String)` for a string this build
+//!   does not know (an enum of one string is strict, and a field of it has it as its default);
+//! - `anyOf` objects that each have a property of one string value are a tagged enum, each
+//!   variant holding a struct of the other fields; any other `anyOf` is tried member by member;
+//!   both have `Unknown(value: json.Value)` for what matches none;
+//! - `string`, `integer`, `number` and `boolean` are `String`, `i64`, `f64` and `bool`; arrays
+//!   are lists; objects with `additionalProperties` are maps; anything else is a `json.Value`.
+//!
+//! A definition that holds itself, directly or through others, does so through a `Box`. Objects
+//! are encoded with their properties in the schema's order. The generated file imports only
+//! `json`. Decoding fails, never stops the program, and says where: `$.items[2].kind: expected
+//! a string, found a number`.
+//!
+//! ```uni
+//! import json
+//! import jsonschema
+//!
+//! const point = "\{\"type\": \"object\", \"properties\": \{\"x\": \{\"type\": \"number\"\}\}\}"
+//! const schema = json.parse("\{\"$defs\": \{\"Point\": {point}\}\}")?
+//! const source = jsonschema.generate(schema)?
+//! assert source.contains("pub struct Point \{")
+//! assert source.contains("pub fn decode_point(v: json.Value, at: str = \"$\"): Result<Point> \{")
+//! ```
+import json
+
+/// How `generate` writes its file.
+pub struct Options {
+    /// Lines written at the top of the file as comments, after the line saying it was generated;
+    /// as where the schema came from and how to make the file again.
+    pub header: String = ""
+}
+
+/// A Uni file of the types of `schema`'s definitions, their decoders and their encoders. It
+/// fails for a schema with no `$defs` or `definitions` object, and for a `$ref` that is not to
+/// one of them.
+pub fn generate(schema: json.Value, options: Options = Options {}): Result<String> {
+    var defs = Map<String, json.Value>.new()
+    var prefix: String = "#/$defs/"
+    var found = false
+    for key in ["$defs", "definitions"] {
+        match schema.get(key) {
+            Object(fields) => {
+                for name, def in fields {
+                    defs[name] = def.copy()
+                }
+                if key == "definitions" {
+                    prefix = "#/definitions/"
+                }
+                found = true
+            }
+            _ => {}
+        }
+        if found {
+            break
+        }
+    }
+    if !found {
+        return error("the schema has no $defs or definitions object")
+    }
+    var gen = Gen.new(defs, prefix)
+    gen.check_refs(schema)?
+    var names = gen.defs.keys().to_list()
+    names.sort()
+    for name in names {
+        gen.emit_def(name)
+    }
+    var out: String = "// Generated from a JSON Schema by `jsonschema.generate`. Do not edit.\n"
+    for line in options.header.lines() {
+        out.push(if line.len == 0 { "//\n" } else { "// {line}\n" })
+    }
+    out.push("\nimport json\n\n")
+    out.push(gen.types)
+    out.push(HELPERS)
+    out.push("\n\n")
+    out.push(gen.helpers)
+    while out.ends_with("\n\n") {
+        out = out[0..out.len - 1].copy()
+    }
+    return out
+}
+
+/// A type the generated file uses: as written, and the names of the functions that read it
+/// from JSON, `(v: json.Value, at: str): Result<T>`, and write it, `(x: T): json.Value`.
+struct Ty {
+    uni: String
+    read: String
+    write: String
+    /// What a field of it starts as, if it has one: the one value of an enum of one string.
+    default: String = ""
+}
+
+struct Gen {
+    defs: Map<String, json.Value>
+    prefix: String
+    /// Each definition's type name.
+    idents: Map<String, String>
+    /// The definitions each one holds directly, not through a list or a map.
+    reach: Map<String, Set<String>>
+    /// Type names taken, by definitions and the types made for their parts.
+    taken: Set<String>
+    /// Function names taken.
+    fns: Set<String>
+    /// The readers and writers of lists, maps, optionals and boxes, by the type they read.
+    made: Map<String, Ty>
+    types: String = ""
+    helpers: String = ""
+    /// Types made for the parts of the definition being written, written after it.
+    hoisted: String = ""
+    /// The definition being written.
+    owner: String = ""
+    /// Each definition's decode and encode functions.
+    def_read: Map<String, String> = Map<String, String>.new()
+    def_write: Map<String, String> = Map<String, String>.new()
+
+    fn new(own defs: Map<String, json.Value>, prefix: str): Gen {
+        var names = defs.keys().to_list()
+        names.sort()
+        var taken = Set<String>.new()
+        taken.insert("Field")
+        var idents = Map<String, String>.new()
+        for name in names {
+            var ident = pascal(name)
+            while taken.contains(ident) {
+                ident.push("X")
+            }
+            taken.insert(ident.copy())
+            idents[name] = ident
+        }
+        var fns = Set<String>.new()
+        for f in HELPER_FNS {
+            fns.insert(f.copy())
+        }
+        var gen = Gen {
+            defs: defs,
+            prefix: prefix.copy(),
+            idents: idents,
+            reach: Map<String, Set<String>>.new(),
+            taken: taken,
+            fns: fns,
+            made: Map<String, Ty>.new(),
+        }
+        for name in names {
+            const base = snake(gen.idents[name])
+            const read = gen.fn_name("decode_{base}")
+            const write = gen.fn_name("encode_{base}")
+            gen.def_read[name] = read
+            gen.def_write[name] = write
+        }
+        gen.find_reach()
+        return gen
+    }
+
+    /// Fails for a `$ref` anywhere in `schema` that is not to one of the definitions.
+    fn check_refs(self, schema: json.Value): Result<void> {
+        match schema {
+            Object(fields) => {
+                for key, value in fields {
+                    if key == "$ref" {
+                        const r = value.as_text() ?? ""
+                        if self.ref_name(r) == None {
+                            return error("unsupported $ref \"{r}\": it is not to one of the schema's own definitions")
+                        }
+                    } else {
+                        self.check_refs(value)?
+                    }
+                }
+            }
+            Array(items) => {
+                for item in items {
+                    self.check_refs(item)?
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn ref_name(self, r: str): String? {
+        if r.starts_with(self.prefix) && self.defs.contains(r[self.prefix.len..r.len]) {
+            return r[self.prefix.len..r.len].copy()
+        }
+        return None
+    }
+
+    /// The definitions each one reaches through fields and union members, so that one that
+    /// reaches itself holds itself through a box.
+    fn find_reach(mut self) {
+        var direct = Map<String, Set<String>>.new()
+        for name, def in self.defs {
+            var out = Set<String>.new()
+            self.direct_refs(def, mut out)
+            direct[name] = out
+        }
+        const names = self.defs.keys().to_list()
+        for name in names {
+            var seen = Set<String>.new()
+            var todo = List<String>.new()
+            for r in direct[name].iter() {
+                todo.push(r.copy())
+            }
+            while const next = todo.pop() {
+                if seen.insert(next.copy()) {
+                    for r in direct[next].iter() {
+                        todo.push(r.copy())
+                    }
+                }
+            }
+            self.reach[name] = seen
+        }
+    }
+
+    fn direct_refs(self, schema: json.Value, mut out: Set<String>) {
+        match schema {
+            Object(fields) => {
+                for key, value in fields {
+                    if key == "$ref" {
+                        if const name = self.ref_name(value.as_text() ?? "") {
+                            out.insert(name)
+                        }
+                    } else if key != "items" && key != "additionalProperties" && key != "patternProperties" && key != "enum" && key != "not" {
+                        self.direct_refs(value, mut out)
+                    }
+                }
+            }
+            Array(items) => {
+                for item in items {
+                    self.direct_refs(item, mut out)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn needs_box(self, target: str): bool {
+        if const r = self.reach.get(target) {
+            return r.contains(self.owner)
+        }
+        return false
+    }
+
+    /// A type name from `hint` not yet taken.
+    fn type_name(mut self, hint: str): String {
+        var name = pascal(hint)
+        while self.taken.contains(name) {
+            name.push("X")
+        }
+        self.taken.insert(name.copy())
+        return name
+    }
+
+    /// A function name from `base` not yet taken.
+    fn fn_name(mut self, base: str): String {
+        var name = base.copy()
+        var n = 2
+        while self.fns.contains(name) {
+            name = "{base}_{n}"
+            n += 1
+        }
+        self.fns.insert(name.copy())
+        return name
+    }
+
+    /// The decode and encode functions of the type `ident`.
+    fn named(mut self, ident: str): Ty {
+        const base = snake(ident)
+        return Ty { uni: ident.copy(), read: self.fn_name("decode_{base}"), write: self.fn_name("encode_{base}") }
+    }
+
+    fn def_ty(self, name: str): Ty {
+        return Ty { uni: self.idents[name].copy(), read: self.def_read[name].copy(), write: self.def_write[name].copy() }
+    }
+
+    // ---- definitions ----
+
+    fn emit_def(mut self, name: str) {
+        const schema = self.defs[name].copy()
+        const ident = self.idents[name].copy()
+        self.owner = name.copy()
+        self.hoisted = ""
+        var out = doc_comment(schema, "")
+        const ty = self.def_ty(name)
+        if is_object_schema(schema) && schema.has("properties") && !schema.has("anyOf") {
+            out.push(self.emit_struct(ty, schema, ""))
+        } else if schema.has("$ref") {
+            out.push(self.emit_alias(ty, schema))
+        } else if const values = self.string_enum(schema) {
+            out.push(self.emit_string_enum(ty, values))
+        } else if schema.has("anyOf") && nullable_inner(schema.get("anyOf")) == None {
+            out.push(self.emit_union(ty, schema.get("anyOf")))
+        } else {
+            out.push(self.emit_alias(ty, schema))
+        }
+        self.types.push(out)
+        self.types.push(self.hoisted)
+        self.hoisted = ""
+    }
+
+    /// Another type by a name: a list, a map, an optional, a number or another definition.
+    fn emit_alias(mut self, ty: Ty, schema: json.Value): String {
+        const name = ty.uni
+        const inner = self.type_of(schema, true, name)
+        var out: String = "pub type {name} = {inner.uni}\n\n"
+        out.push("pub fn {ty.read}(v: json.Value, at: str = \"$\"): Result<{name}> \{\n")
+        out.push("    return {inner.read}(v, at)\n\}\n\n")
+        out.push("pub fn {ty.write}(x: {name}): json.Value \{\n    return {inner.write}(x)\n\}\n\n")
+        return out
+    }
+
+    /// The strings of an `enum` of strings, or of an `anyOf` whose members are all strings of
+    /// such enums or definitions of them; `None` when it is not one.
+    fn string_enum(self, schema: json.Value): List<String>? {
+        const resolved = self.resolve(schema)
+        if resolved.has("enum") {
+            var values = List<String>.new()
+            for v in resolved.items_of("enum") {
+                values.push(v.as_text()?)
+            }
+            return values
+        }
+        if !resolved.has("anyOf") {
+            return None
+        }
+        return self.string_members(resolved.items_of("anyOf"))
+    }
+
+    /// The strings of union members that are each an `enum` of strings or a string, or a
+    /// definition of one; `None` when one is something else or none is an `enum`.
+    fn string_members(self, members: [json.Value]): List<String>? {
+        var values = List<String>.new()
+        var any_literal = false
+        for member in members {
+            const m = self.resolve(member)
+            if m.has("enum") {
+                for v in m.items_of("enum") {
+                    values.push(v.as_text()?)
+                }
+                any_literal = true
+            } else if !is_text(m.get("type"), "string") || m.has("anyOf") {
+                return None
+            }
+        }
+        if !any_literal {
+            return None
+        }
+        return values
+    }
+
+    /// `schema`, or the definition it refers to.
+    fn resolve(self, schema: json.Value): json.Value {
+        if const r = schema.get("$ref").as_text() {
+            if const name = self.ref_name(r) {
+                return self.resolve(self.defs[name])
+            }
+        }
+        return schema.copy()
+    }
+
+    /// The discriminant of a tagged union: a property every member, an inline object, requires
+    /// with a different single string value.
+    fn tag_of(self, members: [json.Value]): (String, List<String>)? {
+        if members.len == 0 {
+            return None
+        }
+        for m in members {
+            if !is_object_schema(m) || !m.has("properties") {
+                return None
+            }
+        }
+        match members[0].get("properties") {
+            Object(first) => {
+                for key, _ in first {
+                    var literals = List<String>.new()
+                    var seen = Set<String>.new()
+                    var ok = true
+                    for m in members {
+                        const lit = single_literal(m.get("properties").get(key))
+                        if lit == None || !is_required(m, key) || !seen.insert(lit!.copy()) {
+                            ok = false
+                            break
+                        }
+                        literals.push(lit!)
+                    }
+                    if ok {
+                        return (key.copy(), literals)
+                    }
+                }
+            }
+            _ => {}
+        }
+        return None
+    }
+
+    fn emit_union(mut self, ty: Ty, members_value: json.Value): String {
+        const members = members_value.items()
+        if const values = self.string_members(members) {
+            return self.emit_string_enum(ty, values)
+        }
+        if const tagged = self.tag_of(members) {
+            return self.emit_tagged(ty, tagged.0, tagged.1, members)
+        }
+        return self.emit_untagged(ty, members)
+    }
+
+    fn emit_string_enum(mut self, ty: Ty, values: [String]): String {
+        var variants = List<String>.new()
+        var used = Set<String> { "Unknown" }
+        for v in values {
+            var variant = pascal(v)
+            while !used.insert(variant.copy()) {
+                variant.push("X")
+            }
+            variants.push(variant)
+        }
+        const name = ty.uni
+        var out: String = "pub enum {name} \{\n"
+        for i in 0..values.len {
+            out.push("    /// `\"{doc_text(values[i])}\"`\n    {variants[i]}\n")
+        }
+        if values.len > 1 {
+            out.push("    /// A string this build does not know.\n    Unknown(value: String)\n")
+        }
+        out.push("\}\n\n")
+        out.push("pub fn {ty.read}(v: json.Value, at: str = \"$\"): Result<{name}> \{\n")
+        out.push("    const s = read_text(v, at)?\n")
+        for i in 0..values.len {
+            out.push("    if s == \"{uni_text(values[i])}\" \{\n        return {name}.{variants[i]}\n    \}\n")
+        }
+        if values.len > 1 {
+            out.push("    return {name}.Unknown(s)\n")
+        } else {
+            out.push("    return error(\"\{at\}: expected \\\"{uni_text(values[0])}\\\", found \\\"\{s\}\\\"\")\n")
+        }
+        out.push("\}\n\n")
+        out.push("pub fn {ty.write}(x: {name}): json.Value \{\n    return match x \{\n")
+        for i in 0..values.len {
+            out.push("        {variants[i]} => json.text(\"{uni_text(values[i])}\")\n")
+        }
+        if values.len > 1 {
+            out.push("        Unknown(s) => json.text(s)\n")
+        }
+        out.push("    \}\n\}\n\n")
+        return out
+    }
+
+    fn emit_struct(mut self, ty: Ty, schema: json.Value, skip: str): String {
+        const name = ty.uni
+        var decl: String = "pub struct {name} \{\n"
+        var read: String = "pub fn {ty.read}(v: json.Value, at: str = \"$\"): Result<{name}> \{\n    check_object(v, at)?\n    return {name} \{\n"
+        var write: String = "pub fn {ty.write}(x: {name}): json.Value \{\n    var o = json.object()\n"
+        var used = Set<String>.new()
+        match schema.get("properties") {
+            Object(props) => {
+                for key, prop in props {
+                    if key == skip {
+                        continue
+                    }
+                    var field = snake(key)
+                    while !used.insert(field.copy()) {
+                        field.push("_")
+                    }
+                    const k = uni_text(key)
+                    const required = is_required(schema, key)
+                    const inner = nullable_inner(prop.get("anyOf"))
+                    const nullable = inner != None
+                    const base = self.type_of(inner ?? prop.copy(), true, "{name} {pascal(key)}")
+                    decl.push(doc_comment(prop, "    "))
+                    if required && !nullable {
+                        const default = if base.default.len > 0 { " = {base.default}" } else { "" }
+                        decl.push("    pub {field}: {base.uni}{default}\n")
+                        read.push("        {field}: {base.read}(need(v, \"{k}\", at)?, \"\{at\}.{k}\")?,\n")
+                        write.push("    o.set(\"{k}\", {base.write}(x.{field}))\n")
+                    } else if required || !nullable {
+                        const opt = self.optional(base)
+                        decl.push("    pub {field}: {opt.uni} = None\n")
+                        read.push("        {field}: {opt.read}(v.get(\"{k}\"), \"\{at\}.{k}\")?,\n")
+                        if required {
+                            write.push("    o.set(\"{k}\", {opt.write}(x.{field}))\n")
+                        } else {
+                            write.push("    if const item = x.{field} \{\n        o.set(\"{k}\", {base.write}(item))\n    \}\n")
+                        }
+                    } else {
+                        const f = self.field(base)
+                        decl.push("    pub {field}: {f.uni} = Field.Absent\n")
+                        read.push("        {field}: {f.read}(v, \"{k}\", at)?,\n")
+                        write.push("    match x.{field} \{\n        Set(item) => o.set(\"{k}\", {base.write}(item))\n")
+                        write.push("        Null => o.set(\"{k}\", json.Value.Null)\n        Absent => \{\}\n    \}\n")
+                    }
+                }
+            }
+            _ => {}
+        }
+        decl.push("\}\n\n")
+        read.push("    \}\n\}\n\n")
+        write.push("    return o\n\}\n\n")
+        return "{decl}{read}{write}"
+    }
+
+    fn emit_tagged(mut self, ty: Ty, key: str, literals: [String], members: [json.Value]): String {
+        const name = ty.uni
+        var used = Set<String> { "Unknown" }
+        var decl: String = "pub enum {name} \{\n"
+        var read: String = "pub fn {ty.read}(v: json.Value, at: str = \"$\"): Result<{name}> \{\n    const tag = v.get(\"{uni_text(key)}\").as_text() ?? \"\"\n"
+        var write: String = "pub fn {ty.write}(x: {name}): json.Value \{\n    return match x \{\n"
+        for i in 0..members.len {
+            const lit = uni_text(literals[i])
+            var variant = pascal(literals[i])
+            while !used.insert(variant.copy()) {
+                variant.push("X")
+            }
+            decl.push(doc_comment(members[i], "    "))
+            if has_fields_besides(members[i], key) {
+                const part = self.hoist_struct(members[i], "{name} {variant}", key)
+                decl.push("    {variant}(value: {part.uni})\n")
+                read.push("    if tag == \"{lit}\" \{\n        return {name}.{variant}({part.read}(v, at)?)\n    \}\n")
+                write.push("        {variant}(value) => tagged(\"{uni_text(key)}\", \"{lit}\", {part.write}(value))\n")
+            } else {
+                decl.push("    {variant}\n")
+                read.push("    if tag == \"{lit}\" \{\n        return {name}.{variant}\n    \}\n")
+                write.push("        {variant} => tagged(\"{uni_text(key)}\", \"{lit}\", json.object())\n")
+            }
+        }
+        decl.push("    /// A kind this build does not know.\n    Unknown(value: json.Value)\n\}\n\n")
+        read.push("    return {name}.Unknown(v.copy())\n\}\n\n")
+        write.push("        Unknown(value) => value.copy()\n    \}\n\}\n\n")
+        return "{decl}{read}{write}"
+    }
+
+    fn emit_untagged(mut self, ty: Ty, members: [json.Value]): String {
+        const name = ty.uni
+        var used = Set<String> { "Unknown" }
+        var decl: String = "pub enum {name} \{\n"
+        var read: String = "pub fn {ty.read}(v: json.Value, at: str = \"$\"): Result<{name}> \{\n"
+        var write: String = "pub fn {ty.write}(x: {name}): json.Value \{\n    return match x \{\n"
+        for i in 0..members.len {
+            const m = members[i]
+            decl.push(doc_comment(m, "    "))
+            if const r = m.get("$ref").as_text() {
+                const target = self.ref_name(r)!
+                var variant = self.idents[target].copy()
+                while !used.insert(variant.copy()) {
+                    variant.push("X")
+                }
+                const t = self.type_of(m, true, variant)
+                decl.push("    {variant}(value: {t.uni})\n")
+                read.push("    if const found = {t.read}(v, at).ok() \{\n        return {name}.{variant}(found)\n    \}\n")
+                write.push("        {variant}(value) => {t.write}(value)\n")
+                continue
+            }
+            if const lit = single_literal(m) {
+                var variant = pascal(lit)
+                while !used.insert(variant.copy()) {
+                    variant.push("X")
+                }
+                decl.push("    {variant}\n")
+                read.push("    if is_text(v, \"{uni_text(lit)}\") \{\n        return {name}.{variant}\n    \}\n")
+                write.push("        {variant} => json.text(\"{uni_text(lit)}\")\n")
+                continue
+            }
+            var variant: String = "V{i}"
+            if is_object_schema(m) {
+                match m.get("properties") {
+                    Object(props) => {
+                        for key, p in props {
+                            if key == "kind" || key == "type" || key == "_tag" || key == "status" {
+                                if const lit = single_literal(p) {
+                                    variant = pascal(lit)
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            while !used.insert(variant.copy()) {
+                variant.push("X")
+            }
+            const t = if is_object_schema(m) && m.has("properties") {
+                self.hoist_struct(m, "{name} {variant}", "")
+            } else {
+                self.type_of(m, true, "{name} {variant}")
+            }
+            decl.push("    {variant}(value: {t.uni})\n")
+            read.push("    if const found = {t.read}(v, at).ok() \{\n        return {name}.{variant}(found)\n    \}\n")
+            write.push("        {variant}(value) => {t.write}(value)\n")
+        }
+        decl.push("    /// A value this build does not know.\n    Unknown(value: json.Value)\n\}\n\n")
+        read.push("    return {name}.Unknown(v.copy())\n\}\n\n")
+        write.push("        Unknown(value) => value.copy()\n    \}\n\}\n\n")
+        return "{decl}{read}{write}"
+    }
+
+    /// A struct named from `hint` for an object schema inside a definition, its property `skip`
+    /// left out.
+    fn hoist_struct(mut self, schema: json.Value, hint: str, skip: str): Ty {
+        const type_name = self.type_name(hint)
+        const ty = self.named(type_name)
+        const code = self.emit_struct(ty, schema, skip)
+        self.hoisted.push(doc_comment(schema, ""))
+        self.hoisted.push(code)
+        return ty
+    }
+
+    // ---- types ----
+
+    /// The type of a property or member's `schema`; `direct` when it is held in place, not in a
+    /// list or a map, so that a definition holding itself is boxed. Types it needs, such as a
+    /// struct for an object, are named from `hint`.
+    fn type_of(mut self, schema: json.Value, direct: bool, hint: str): Ty {
+        if !is_object_schema_like(schema) {
+            return prim("any")
+        }
+        if const r = schema.get("$ref").as_text() {
+            const target = self.ref_name(r)!
+            const t = self.def_ty(target)
+            if direct && self.needs_box(target) {
+                return self.boxed(t)
+            }
+            return t
+        }
+        if schema.has("not") {
+            return prim("any")
+        }
+        if schema.has("anyOf") {
+            const members = schema.get("anyOf")
+            if const inner = nullable_inner(members) {
+                const item = self.type_of(inner, direct, hint)
+                return self.optional(item)
+            }
+            const type_name = self.type_name(hint)
+            const ty = self.named(type_name)
+            const code = self.emit_union(ty, members)
+            self.hoisted.push(code)
+            return ty
+        }
+        if schema.has("enum") {
+            var all_text = true
+            var all_int = true
+            for v in schema.items_of("enum") {
+                if v.as_text() == None {
+                    all_text = false
+                }
+                match v {
+                    Int(_) => {}
+                    _ => all_int = false
+                }
+            }
+            if all_text {
+                const type_name = self.type_name(hint)
+                const ty = self.named(type_name)
+                var values = List<String>.new()
+                for v in schema.items_of("enum") {
+                    values.push(v.as_text()!)
+                }
+                const code = self.emit_string_enum(ty, values)
+                self.hoisted.push(code)
+                if values.len == 1 {
+                    return Ty { uni: ty.uni.copy(), read: ty.read.copy(), write: ty.write.copy(), default: "{ty.uni}.{pascal(values[0])}" }
+                }
+                return ty
+            }
+            return prim(if all_int { "int" } else { "number" })
+        }
+        const kind = schema.get("type").as_text() ?? ""
+        if kind == "string" {
+            return prim("text")
+        }
+        if kind == "integer" {
+            return prim("int")
+        }
+        if kind == "number" {
+            return prim("number")
+        }
+        if kind == "boolean" {
+            return prim("bool")
+        }
+        if kind == "array" {
+            const item = self.type_of(schema.get("items"), false, hint)
+            return self.list_of(item)
+        }
+        if kind == "object" {
+            if schema.has("properties") {
+                return self.hoist_struct(schema, hint, "")
+            }
+            if is_object_schema_like(schema.get("additionalProperties")) {
+                const item = self.type_of(schema.get("additionalProperties"), false, hint)
+                return self.map_of(item)
+            }
+            return prim("object")
+        }
+        return prim("any")
+    }
+
+    /// The reader and writer of a list, a map, an optional, a box or a field made of `t`,
+    /// written once for each such type.
+    fn composite(mut self, kind: str, t: Ty): Ty {
+        const uni = if kind == "list" {
+            "List<{t.uni}>"
+        } else if kind == "map" {
+            "Map<String, {t.uni}>"
+        } else if kind == "optional" {
+            "{t.uni}?"
+        } else if kind == "box" {
+            "Box<{t.uni}>"
+        } else {
+            "Field<{t.uni}>"
+        }
+        const key = "{kind} {uni}"
+        if const found = self.made.get(key) {
+            return found.copy()
+        }
+        const base = snake("{kind} {slug(t.uni)}")
+        const read = self.fn_name("read_{base}")
+        const write: String = if kind == "field" { "".copy() } else { self.fn_name("write_{base}") }
+        var out: String = ""
+        if kind == "list" {
+            out.push("fn {read}(v: json.Value, at: str): Result<{uni}> \{\n    check_array(v, at)?\n")
+            out.push("    var out = {uni}.with_capacity(v.len())\n    var i = 0\n    for item in v.items() \{\n")
+            out.push("        out.push({t.read}(item, \"\{at\}[\{i\}]\")?)\n        i += 1\n    \}\n    return out\n\}\n\n")
+            out.push("fn {write}(x: {uni}): json.Value \{\n    var out = json.array()\n    for item in x \{\n")
+            out.push("        out.push({t.write}(item))\n    \}\n    return out\n\}\n\n")
+        } else if kind == "map" {
+            out.push("fn {read}(v: json.Value, at: str): Result<{uni}> \{\n    var out = {uni}.new()\n    match v \{\n")
+            out.push("        Object(fields) => \{\n            for k, item in fields \{\n")
+            out.push("                out[k] = {t.read}(item, \"\{at\}.\{k\}\")?\n            \}\n        \}\n")
+            out.push("        _ => return error(mismatch(at, \"an object\", v))\n    \}\n    return out\n\}\n\n")
+            out.push("fn {write}(x: {uni}): json.Value \{\n    var out = json.object()\n    for k, item in x \{\n")
+            out.push("        out.set(k, {t.write}(item))\n    \}\n    return out\n\}\n\n")
+        } else if kind == "optional" {
+            out.push("fn {read}(v: json.Value, at: str): Result<{uni}> \{\n    if v.is_null() \{\n")
+            out.push("        const none: {uni} = None\n        return none\n    \}\n")
+            out.push("    const found: {uni} = {t.read}(v, at)?\n    return found\n\}\n\n")
+            out.push("fn {write}(x: {uni}): json.Value \{\n    if const item = x \{\n        return {t.write}(item)\n    \}\n")
+            out.push("    return json.Value.Null\n\}\n\n")
+        } else if kind == "box" {
+            out.push("fn {read}(v: json.Value, at: str): Result<{uni}> \{\n    return Box.new({t.read}(v, at)?)\n\}\n\n")
+            out.push("fn {write}(x: {uni}): json.Value \{\n    return {t.write}(x)\n\}\n\n")
+        } else {
+            out.push("fn {read}(v: json.Value, key: str, at: str): Result<{uni}> \{\n    if !v.has(key) \{\n")
+            out.push("        return Field.Absent\n    \}\n    const f = v.get(key)\n    if f.is_null() \{\n")
+            out.push("        return Field.Null\n    \}\n    return Field.Set({t.read}(f, \"\{at\}.\{key\}\")?)\n\}\n\n")
+        }
+        self.helpers.push(out)
+        const ty = Ty { uni: uni, read: read, write: write }
+        self.made[key] = ty.copy()
+        return ty
+    }
+
+    fn list_of(mut self, t: Ty): Ty {
+        return self.composite("list", t)
+    }
+
+    fn map_of(mut self, t: Ty): Ty {
+        return self.composite("map", t)
+    }
+
+    fn optional(mut self, t: Ty): Ty {
+        if t.uni.ends_with("?") {
+            return t.copy()
+        }
+        return self.composite("optional", t)
+    }
+
+    fn boxed(mut self, t: Ty): Ty {
+        return self.composite("box", t)
+    }
+
+    fn field(mut self, t: Ty): Ty {
+        return self.composite("field", t)
+    }
+}
+
+/// The names of the functions of `HELPERS`, which the generated functions do not take.
+const HELPER_FNS = ["mismatch", "kind_of", "need", "check_object", "check_array", "is_text", "tagged", "read_text", "read_int", "read_number", "read_bool", "read_any", "read_object", "write_text", "write_int", "write_number", "write_bool", "write_any", "write_object"]
+
+/// The types and functions every generated file has.
+const HELPERS = """
+/// A field that may be left out, be null, or hold a value.
+pub enum Field<T> \{
+    Absent
+    Null
+    Set(value: T)
+\}
+
+fn mismatch(at: str, want: str, v: json.Value): String \{
+    return "\{at\}: expected \{want\}, found \{kind_of(v)\}"
+\}
+
+fn kind_of(v: json.Value): str \{
+    return match v \{
+        Null => "null"
+        Bool(_) => "a boolean"
+        Int(_) => "a number"
+        Number(_) => "a number"
+        Text(_) => "a string"
+        Array(_) => "an array"
+        Object(_) => "an object"
+    \}
+\}
+
+fn need(v: json.Value, key: str, at: str): Result<json.Value> \{
+    if !v.has(key) \{
+        return error("\{at\}: the field \\"\{key\}\\" is missing")
+    \}
+    return v.get(key)
+\}
+
+fn check_object(v: json.Value, at: str): Result<void> \{
+    match v \{
+        Object(_) => return
+        _ => return error(mismatch(at, "an object", v))
+    \}
+\}
+
+fn check_array(v: json.Value, at: str): Result<void> \{
+    match v \{
+        Array(_) => return
+        _ => return error(mismatch(at, "an array", v))
+    \}
+\}
+
+fn is_text(v: json.Value, s: str): bool \{
+    if const t = v.as_text() \{
+        return t == s
+    \}
+    return false
+\}
+
+fn tagged(key: str, tag: str, fields: json.Value): json.Value \{
+    var o = json.object()
+    o.set(key, json.text(tag))
+    match fields \{
+        Object(f) => \{
+            for k, item in f \{
+                o.set(k, item.copy())
+            \}
+        \}
+        _ => \{\}
+    \}
+    return o
+\}
+
+fn read_text(v: json.Value, at: str): Result<String> \{
+    if const s = v.as_text() \{
+        return s
+    \}
+    return error(mismatch(at, "a string", v))
+\}
+
+fn read_int(v: json.Value, at: str): Result<i64> \{
+    if const n = v.as_int() \{
+        return n
+    \}
+    return error(mismatch(at, "a whole number", v))
+\}
+
+fn read_number(v: json.Value, at: str): Result<f64> \{
+    if const n = v.as_number() \{
+        return n
+    \}
+    return error(mismatch(at, "a number", v))
+\}
+
+fn read_bool(v: json.Value, at: str): Result<bool> \{
+    if const b = v.as_bool() \{
+        return b
+    \}
+    return error(mismatch(at, "a boolean", v))
+\}
+
+fn read_any(v: json.Value, at: str): Result<json.Value> \{
+    return v.copy()
+\}
+
+fn read_object(v: json.Value, at: str): Result<Map<String, json.Value>> \{
+    return match v \{
+        Object(fields) => fields.copy()
+        _ => error(mismatch(at, "an object", v))
+    \}
+\}
+
+fn write_text(x: str): json.Value \{
+    return json.text(x)
+\}
+
+fn write_int(x: i64): json.Value \{
+    return json.int(x)
+\}
+
+fn write_number(x: f64): json.Value \{
+    return json.number(x)
+\}
+
+fn write_bool(x: bool): json.Value \{
+    return json.boolean(x)
+\}
+
+fn write_any(x: json.Value): json.Value \{
+    return x.copy()
+\}
+
+fn write_object(x: Map<String, json.Value>): json.Value \{
+    return json.Value.Object(x.copy())
+\}
+"""
+
+fn prim(kind: str): Ty {
+    if kind == "text" {
+        return Ty { uni: "String", read: "read_text", write: "write_text" }
+    }
+    if kind == "int" {
+        return Ty { uni: "i64", read: "read_int", write: "write_int" }
+    }
+    if kind == "number" {
+        return Ty { uni: "f64", read: "read_number", write: "write_number" }
+    }
+    if kind == "bool" {
+        return Ty { uni: "bool", read: "read_bool", write: "write_bool" }
+    }
+    if kind == "object" {
+        return Ty { uni: "Map<String, json.Value>", read: "read_object", write: "write_object" }
+    }
+    return Ty { uni: "json.Value", read: "read_any", write: "write_any" }
+}
+
+// ---- schema shapes ----
+
+fn is_object_schema_like(schema: json.Value): bool {
+    return match schema {
+        Object(_) => true
+        _ => false
+    }
+}
+
+fn is_object_schema(schema: json.Value): bool {
+    return (schema.get("type").as_text() ?? "") == "object"
+}
+
+fn is_required(schema: json.Value, key: str): bool {
+    for r in schema.items_of("required") {
+        if is_text(r, key) {
+            return true
+        }
+    }
+    return false
+}
+
+fn is_text(v: json.Value, s: str): bool {
+    if const t = v.as_text() {
+        return t == s
+    }
+    return false
+}
+
+/// The one string of an `enum` of one string.
+fn single_literal(schema: json.Value): String? {
+    if schema.get("enum").len() != 1 {
+        return None
+    }
+    return schema.get("enum").at(0).as_text()
+}
+
+/// The member of a two-member `anyOf` that is not `{"type": "null"}`.
+fn nullable_inner(members: json.Value): json.Value? {
+    if members.len() != 2 {
+        return None
+    }
+    for i in 0..2 {
+        if is_text(members.at(i).get("type"), "null") {
+            return members.at(1 - i)
+        }
+    }
+    return None
+}
+
+/// Whether an object schema has a property other than `key`.
+fn has_fields_besides(schema: json.Value, key: str): bool {
+    match schema.get("properties") {
+        Object(props) => {
+            for k, _ in props {
+                if k != key {
+                    return true
+                }
+            }
+        }
+        _ => {}
+    }
+    return false
+}
+
+// ---- names and text ----
+
+fn doc_comment(schema: json.Value, indent: str): String {
+    var out: String = ""
+    if const text = schema.get("description").as_text() {
+        for line in text.lines() {
+            out.push(if line.trim().len == 0 { "{indent}///\n" } else { "{indent}/// {line.trim()}\n" })
+        }
+    }
+    return out
+}
+
+fn is_lower(b: u8): bool {
+    return b >= 97 && b <= 122
+}
+
+fn is_upper(b: u8): bool {
+    return b >= 65 && b <= 90
+}
+
+fn is_digit(b: u8): bool {
+    return b >= 48 && b <= 57
+}
+
+/// `s` as a type or variant name: `thread.turn-start` is `ThreadTurnStart`, and `-Infinity`
+/// is `MinusInfinity`.
+fn pascal(s: str): String {
+    var out: String = if s.starts_with("-") { "Minus" } else { "" }
+    var upper_next = true
+    for i in 0..s.len {
+        const b = s[i]
+        if is_lower(b) || is_upper(b) || is_digit(b) {
+            out.push(if upper_next { s[i..i + 1].to_upper() } else { s[i..i + 1].copy() })
+            upper_next = false
+        } else {
+            upper_next = true
+        }
+    }
+    if out.len == 0 {
+        return "Unnamed"
+    }
+    if is_digit(out[0]) {
+        return "N{out}"
+    }
+    return out
+}
+
+/// `s` as a field or function name: `threadId` is `thread_id`.
+fn snake(s: str): String {
+    var out: String = ""
+    var prev_lower = false
+    for i in 0..s.len {
+        const b = s[i]
+        if is_upper(b) {
+            if prev_lower {
+                out.push("_")
+            }
+            out.push(s[i..i + 1].to_lower())
+            prev_lower = false
+        } else if is_lower(b) || is_digit(b) {
+            out.push(s[i..i + 1])
+            prev_lower = true
+        } else if out.len > 0 && !out.ends_with("_") {
+            out.push("_")
+            prev_lower = false
+        }
+    }
+    while out.ends_with("_") {
+        out = out[0..out.len - 1].copy()
+    }
+    if out.len == 0 {
+        return "field"
+    }
+    if is_digit(out[0]) {
+        return "n{out}"
+    }
+    return out
+}
+
+/// A type as part of a function name: `Map<String, ThreadId>` is `map string thread id`.
+fn slug(uni: str): String {
+    return snake(uni.replace(".", " ").replace("?", " optional"))
+}
+
+/// `s` inside a Uni string literal.
+fn uni_text(s: str): String {
+    return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\{", "\\\{").replace("\}", "\\\}")
+}
+
+/// `s` inside a doc comment's code span.
+fn doc_text(s: str): String {
+    return s.replace("`", "'").replace("\n", " ")
+}

@@ -1,0 +1,1130 @@
+// Generated from a JSON Schema by `jsonschema.generate`. Do not edit.
+// Made from compiler/tests/jsonschema/shapes.json by generate.uni.
+
+import json
+
+pub type Alias = Thread
+
+pub fn decode_alias(v: json.Value, at: str = "$"): Result<Alias> {
+    return decode_thread(v, at)
+}
+
+pub fn encode_alias(x: Alias): json.Value {
+    return encode_thread(x)
+}
+
+pub type Anything = json.Value
+
+pub fn decode_anything(v: json.Value, at: str = "$"): Result<Anything> {
+    return read_any(v, at)
+}
+
+pub fn encode_anything(x: Anything): json.Value {
+    return write_any(x)
+}
+
+pub type Count = i64
+
+pub fn decode_count(v: json.Value, at: str = "$"): Result<Count> {
+    return read_int(v, at)
+}
+
+pub fn encode_count(x: Count): json.Value {
+    return write_int(x)
+}
+
+pub enum Duration {
+    V0(value: f64)
+    NaN
+    Infinity
+    MinusInfinity
+    /// A value this build does not know.
+    Unknown(value: json.Value)
+}
+
+pub fn decode_duration(v: json.Value, at: str = "$"): Result<Duration> {
+    if const found = read_number(v, at).ok() {
+        return Duration.V0(found)
+    }
+    if is_text(v, "NaN") {
+        return Duration.NaN
+    }
+    if is_text(v, "Infinity") {
+        return Duration.Infinity
+    }
+    if is_text(v, "-Infinity") {
+        return Duration.MinusInfinity
+    }
+    return Duration.Unknown(v.copy())
+}
+
+pub fn encode_duration(x: Duration): json.Value {
+    return match x {
+        V0(value) => write_number(value)
+        NaN => json.text("NaN")
+        Infinity => json.text("Infinity")
+        MinusInfinity => json.text("-Infinity")
+        Unknown(value) => value.copy()
+    }
+}
+
+pub enum Event {
+    Message(value: EventMessage)
+    Started
+    Spawned(value: EventSpawned)
+    Level(value: EventLevel)
+    /// A kind this build does not know.
+    Unknown(value: json.Value)
+}
+
+pub fn decode_event(v: json.Value, at: str = "$"): Result<Event> {
+    const tag = v.get("type").as_text() ?? ""
+    if tag == "message" {
+        return Event.Message(decode_event_message(v, at)?)
+    }
+    if tag == "started" {
+        return Event.Started
+    }
+    if tag == "spawned" {
+        return Event.Spawned(decode_event_spawned(v, at)?)
+    }
+    if tag == "level" {
+        return Event.Level(decode_event_level(v, at)?)
+    }
+    return Event.Unknown(v.copy())
+}
+
+pub fn encode_event(x: Event): json.Value {
+    return match x {
+        Message(value) => tagged("type", "message", encode_event_message(value))
+        Started => tagged("type", "started", json.object())
+        Spawned(value) => tagged("type", "spawned", encode_event_spawned(value))
+        Level(value) => tagged("type", "level", encode_event_level(value))
+        Unknown(value) => value.copy()
+    }
+}
+
+pub struct EventMessage {
+    pub text: String
+    pub final: bool? = None
+}
+
+pub fn decode_event_message(v: json.Value, at: str = "$"): Result<EventMessage> {
+    check_object(v, at)?
+    return EventMessage {
+        text: read_text(need(v, "text", at)?, "{at}.text")?,
+        final: read_optional_bool(v.get("final"), "{at}.final")?,
+    }
+}
+
+pub fn encode_event_message(x: EventMessage): json.Value {
+    var o = json.object()
+    o.set("text", write_text(x.text))
+    if const item = x.final {
+        o.set("final", write_bool(item))
+    }
+    return o
+}
+
+pub struct EventSpawned {
+    pub child: Thread
+}
+
+pub fn decode_event_spawned(v: json.Value, at: str = "$"): Result<EventSpawned> {
+    check_object(v, at)?
+    return EventSpawned {
+        child: decode_thread(need(v, "child", at)?, "{at}.child")?,
+    }
+}
+
+pub fn encode_event_spawned(x: EventSpawned): json.Value {
+    var o = json.object()
+    o.set("child", encode_thread(x.child))
+    return o
+}
+
+pub struct EventLevel {
+    pub level: Level
+}
+
+pub fn decode_event_level(v: json.Value, at: str = "$"): Result<EventLevel> {
+    check_object(v, at)?
+    return EventLevel {
+        level: decode_level(need(v, "level", at)?, "{at}.level")?,
+    }
+}
+
+pub fn encode_event_level(x: EventLevel): json.Value {
+    var o = json.object()
+    o.set("level", encode_level(x.level))
+    return o
+}
+
+pub type Extra = Map<String, json.Value>
+
+pub fn decode_extra(v: json.Value, at: str = "$"): Result<Extra> {
+    return read_object(v, at)
+}
+
+pub fn encode_extra(x: Extra): json.Value {
+    return write_object(x)
+}
+
+pub struct Failure {
+    pub tag: FailureTag = FailureTag.Failure
+    pub message: String
+    pub cause: Box<Failure>? = None
+}
+
+pub fn decode_failure(v: json.Value, at: str = "$"): Result<Failure> {
+    check_object(v, at)?
+    return Failure {
+        tag: decode_failure_tag(need(v, "_tag", at)?, "{at}._tag")?,
+        message: read_text(need(v, "message", at)?, "{at}.message")?,
+        cause: read_optional_box_failure(v.get("cause"), "{at}.cause")?,
+    }
+}
+
+pub fn encode_failure(x: Failure): json.Value {
+    var o = json.object()
+    o.set("_tag", encode_failure_tag(x.tag))
+    o.set("message", write_text(x.message))
+    if const item = x.cause {
+        o.set("cause", write_box_failure(item))
+    }
+    return o
+}
+
+pub enum FailureTag {
+    /// `"Failure"`
+    Failure
+}
+
+pub fn decode_failure_tag(v: json.Value, at: str = "$"): Result<FailureTag> {
+    const s = read_text(v, at)?
+    if s == "Failure" {
+        return FailureTag.Failure
+    }
+    return error("{at}: expected \"Failure\", found \"{s}\"")
+}
+
+pub fn encode_failure_tag(x: FailureTag): json.Value {
+    return match x {
+        Failure => json.text("Failure")
+    }
+}
+
+pub type Labels = Map<String, Status>
+
+pub fn decode_labels(v: json.Value, at: str = "$"): Result<Labels> {
+    return read_map_status(v, at)
+}
+
+pub fn encode_labels(x: Labels): json.Value {
+    return write_map_status(x)
+}
+
+pub type Level = i64
+
+pub fn decode_level(v: json.Value, at: str = "$"): Result<Level> {
+    return read_int(v, at)
+}
+
+pub fn encode_level(x: Level): json.Value {
+    return write_int(x)
+}
+
+pub type MaybeName = String?
+
+pub fn decode_maybe_name(v: json.Value, at: str = "$"): Result<MaybeName> {
+    return read_optional_string(v, at)
+}
+
+pub fn encode_maybe_name(x: MaybeName): json.Value {
+    return write_optional_string(x)
+}
+
+pub enum Mode {
+    /// `"idle"`
+    Idle
+    /// `"running"`
+    Running
+    /// `"needs-input"`
+    NeedsInput
+    /// `"paused"`
+    Paused
+    /// A string this build does not know.
+    Unknown(value: String)
+}
+
+pub fn decode_mode(v: json.Value, at: str = "$"): Result<Mode> {
+    const s = read_text(v, at)?
+    if s == "idle" {
+        return Mode.Idle
+    }
+    if s == "running" {
+        return Mode.Running
+    }
+    if s == "needs-input" {
+        return Mode.NeedsInput
+    }
+    if s == "paused" {
+        return Mode.Paused
+    }
+    return Mode.Unknown(s)
+}
+
+pub fn encode_mode(x: Mode): json.Value {
+    return match x {
+        Idle => json.text("idle")
+        Running => json.text("running")
+        NeedsInput => json.text("needs-input")
+        Paused => json.text("paused")
+        Unknown(s) => json.text(s)
+    }
+}
+
+pub enum Outcome {
+    Failure(value: Failure)
+    Done(value: OutcomeDone)
+    V2(value: String)
+    V3(value: List<Tree>)
+    /// A value this build does not know.
+    Unknown(value: json.Value)
+}
+
+pub fn decode_outcome(v: json.Value, at: str = "$"): Result<Outcome> {
+    if const found = decode_failure(v, at).ok() {
+        return Outcome.Failure(found)
+    }
+    if const found = decode_outcome_done(v, at).ok() {
+        return Outcome.Done(found)
+    }
+    if const found = read_text(v, at).ok() {
+        return Outcome.V2(found)
+    }
+    if const found = read_list_tree(v, at).ok() {
+        return Outcome.V3(found)
+    }
+    return Outcome.Unknown(v.copy())
+}
+
+pub fn encode_outcome(x: Outcome): json.Value {
+    return match x {
+        Failure(value) => encode_failure(value)
+        Done(value) => encode_outcome_done(value)
+        V2(value) => write_text(value)
+        V3(value) => write_list_tree(value)
+        Unknown(value) => value.copy()
+    }
+}
+
+pub enum OutcomeDoneKind {
+    /// `"done"`
+    Done
+}
+
+pub fn decode_outcome_done_kind(v: json.Value, at: str = "$"): Result<OutcomeDoneKind> {
+    const s = read_text(v, at)?
+    if s == "done" {
+        return OutcomeDoneKind.Done
+    }
+    return error("{at}: expected \"done\", found \"{s}\"")
+}
+
+pub fn encode_outcome_done_kind(x: OutcomeDoneKind): json.Value {
+    return match x {
+        Done => json.text("done")
+    }
+}
+
+pub struct OutcomeDone {
+    pub kind: OutcomeDoneKind = OutcomeDoneKind.Done
+    pub summary: String
+}
+
+pub fn decode_outcome_done(v: json.Value, at: str = "$"): Result<OutcomeDone> {
+    check_object(v, at)?
+    return OutcomeDone {
+        kind: decode_outcome_done_kind(need(v, "kind", at)?, "{at}.kind")?,
+        summary: read_text(need(v, "summary", at)?, "{at}.summary")?,
+    }
+}
+
+pub fn encode_outcome_done(x: OutcomeDone): json.Value {
+    var o = json.object()
+    o.set("kind", encode_outcome_done_kind(x.kind))
+    o.set("summary", write_text(x.summary))
+    return o
+}
+
+pub type Ratio = f64
+
+pub fn decode_ratio(v: json.Value, at: str = "$"): Result<Ratio> {
+    return read_number(v, at)
+}
+
+pub fn encode_ratio(x: Ratio): json.Value {
+    return write_number(x)
+}
+
+pub enum Status {
+    /// `"idle"`
+    Idle
+    /// `"running"`
+    Running
+    /// `"needs-input"`
+    NeedsInput
+    /// A string this build does not know.
+    Unknown(value: String)
+}
+
+pub fn decode_status(v: json.Value, at: str = "$"): Result<Status> {
+    const s = read_text(v, at)?
+    if s == "idle" {
+        return Status.Idle
+    }
+    if s == "running" {
+        return Status.Running
+    }
+    if s == "needs-input" {
+        return Status.NeedsInput
+    }
+    return Status.Unknown(s)
+}
+
+pub fn encode_status(x: Status): json.Value {
+    return match x {
+        Idle => json.text("idle")
+        Running => json.text("running")
+        NeedsInput => json.text("needs-input")
+        Unknown(s) => json.text(s)
+    }
+}
+
+pub type Tags = List<String>
+
+pub fn decode_tags(v: json.Value, at: str = "$"): Result<Tags> {
+    return read_list_string(v, at)
+}
+
+pub fn encode_tags(x: Tags): json.Value {
+    return write_list_string(x)
+}
+
+/// A conversation.
+/// It has turns.
+pub struct Thread {
+    pub tag: ThreadTag = ThreadTag.Thread
+    pub id: ThreadId
+    pub status: Status
+    /// What it is about.
+    pub title: String
+    pub parent: ThreadId? = None
+    pub model: String? = None
+    pub archived_at: Field<String> = Field.Absent
+    pub turns: List<Turn>
+    pub type: String? = None
+    pub mode: ThreadMode? = None
+    pub limits: ThreadLimits? = None
+    pub counts: Map<String, i64>? = None
+    pub weird_key_x: bool? = None
+}
+
+pub fn decode_thread(v: json.Value, at: str = "$"): Result<Thread> {
+    check_object(v, at)?
+    return Thread {
+        tag: decode_thread_tag(need(v, "_tag", at)?, "{at}._tag")?,
+        id: decode_thread_id(need(v, "id", at)?, "{at}.id")?,
+        status: decode_status(need(v, "status", at)?, "{at}.status")?,
+        title: read_text(need(v, "title", at)?, "{at}.title")?,
+        parent: read_optional_thread_id(v.get("parent"), "{at}.parent")?,
+        model: read_optional_string(v.get("model"), "{at}.model")?,
+        archived_at: read_field_string(v, "archivedAt", at)?,
+        turns: read_list_turn(need(v, "turns", at)?, "{at}.turns")?,
+        type: read_optional_string(v.get("type"), "{at}.type")?,
+        mode: read_optional_thread_mode(v.get("mode"), "{at}.mode")?,
+        limits: read_optional_thread_limits(v.get("limits"), "{at}.limits")?,
+        counts: read_optional_map_string_i64(v.get("counts"), "{at}.counts")?,
+        weird_key_x: read_optional_bool(v.get("weird key\{x\}\""), "{at}.weird key\{x\}\"")?,
+    }
+}
+
+pub fn encode_thread(x: Thread): json.Value {
+    var o = json.object()
+    o.set("_tag", encode_thread_tag(x.tag))
+    o.set("id", encode_thread_id(x.id))
+    o.set("status", encode_status(x.status))
+    o.set("title", write_text(x.title))
+    o.set("parent", write_optional_thread_id(x.parent))
+    if const item = x.model {
+        o.set("model", write_text(item))
+    }
+    match x.archived_at {
+        Set(item) => o.set("archivedAt", write_text(item))
+        Null => o.set("archivedAt", json.Value.Null)
+        Absent => {}
+    }
+    o.set("turns", write_list_turn(x.turns))
+    if const item = x.type {
+        o.set("type", write_text(item))
+    }
+    if const item = x.mode {
+        o.set("mode", encode_thread_mode(item))
+    }
+    if const item = x.limits {
+        o.set("limits", encode_thread_limits(item))
+    }
+    if const item = x.counts {
+        o.set("counts", write_map_i64(item))
+    }
+    if const item = x.weird_key_x {
+        o.set("weird key\{x\}\"", write_bool(item))
+    }
+    return o
+}
+
+pub enum ThreadTag {
+    /// `"Thread"`
+    Thread
+}
+
+pub fn decode_thread_tag(v: json.Value, at: str = "$"): Result<ThreadTag> {
+    const s = read_text(v, at)?
+    if s == "Thread" {
+        return ThreadTag.Thread
+    }
+    return error("{at}: expected \"Thread\", found \"{s}\"")
+}
+
+pub fn encode_thread_tag(x: ThreadTag): json.Value {
+    return match x {
+        Thread => json.text("Thread")
+    }
+}
+
+pub enum ThreadMode {
+    /// `"fast"`
+    Fast
+    /// `"slow"`
+    Slow
+    /// A string this build does not know.
+    Unknown(value: String)
+}
+
+pub fn decode_thread_mode(v: json.Value, at: str = "$"): Result<ThreadMode> {
+    const s = read_text(v, at)?
+    if s == "fast" {
+        return ThreadMode.Fast
+    }
+    if s == "slow" {
+        return ThreadMode.Slow
+    }
+    return ThreadMode.Unknown(s)
+}
+
+pub fn encode_thread_mode(x: ThreadMode): json.Value {
+    return match x {
+        Fast => json.text("fast")
+        Slow => json.text("slow")
+        Unknown(s) => json.text(s)
+    }
+}
+
+pub struct ThreadLimits {
+    pub tokens: i64
+    pub cost: f64? = None
+}
+
+pub fn decode_thread_limits(v: json.Value, at: str = "$"): Result<ThreadLimits> {
+    check_object(v, at)?
+    return ThreadLimits {
+        tokens: read_int(need(v, "tokens", at)?, "{at}.tokens")?,
+        cost: read_optional_f64(v.get("cost"), "{at}.cost")?,
+    }
+}
+
+pub fn encode_thread_limits(x: ThreadLimits): json.Value {
+    var o = json.object()
+    o.set("tokens", write_int(x.tokens))
+    if const item = x.cost {
+        o.set("cost", write_number(item))
+    }
+    return o
+}
+
+/// A thread's id.
+pub type ThreadId = String
+
+pub fn decode_thread_id(v: json.Value, at: str = "$"): Result<ThreadId> {
+    return read_text(v, at)
+}
+
+pub fn encode_thread_id(x: ThreadId): json.Value {
+    return write_text(x)
+}
+
+pub struct Tree {
+    pub name: String
+    pub children: List<Tree>? = None
+    pub next: Box<Tree>? = None
+}
+
+pub fn decode_tree(v: json.Value, at: str = "$"): Result<Tree> {
+    check_object(v, at)?
+    return Tree {
+        name: read_text(need(v, "name", at)?, "{at}.name")?,
+        children: read_optional_list_tree(v.get("children"), "{at}.children")?,
+        next: read_optional_box_tree(v.get("next"), "{at}.next")?,
+    }
+}
+
+pub fn encode_tree(x: Tree): json.Value {
+    var o = json.object()
+    o.set("name", write_text(x.name))
+    if const item = x.children {
+        o.set("children", write_list_tree(item))
+    }
+    if const item = x.next {
+        o.set("next", write_box_tree(item))
+    }
+    return o
+}
+
+pub struct Turn {
+    pub index: Count
+    pub events: List<Event>
+    pub elapsed: Duration? = None
+    pub result: TurnResult? = None
+}
+
+pub fn decode_turn(v: json.Value, at: str = "$"): Result<Turn> {
+    check_object(v, at)?
+    return Turn {
+        index: decode_count(need(v, "index", at)?, "{at}.index")?,
+        events: read_list_event(need(v, "events", at)?, "{at}.events")?,
+        elapsed: read_optional_duration(v.get("elapsed"), "{at}.elapsed")?,
+        result: read_optional_turn_result(v.get("result"), "{at}.result")?,
+    }
+}
+
+pub fn encode_turn(x: Turn): json.Value {
+    var o = json.object()
+    o.set("index", encode_count(x.index))
+    o.set("events", write_list_event(x.events))
+    if const item = x.elapsed {
+        o.set("elapsed", encode_duration(item))
+    }
+    if const item = x.result {
+        o.set("result", encode_turn_result(item))
+    }
+    return o
+}
+
+pub enum TurnResult {
+    Some(value: TurnResultSome)
+    None
+    /// A kind this build does not know.
+    Unknown(value: json.Value)
+}
+
+pub fn decode_turn_result(v: json.Value, at: str = "$"): Result<TurnResult> {
+    const tag = v.get("_tag").as_text() ?? ""
+    if tag == "Some" {
+        return TurnResult.Some(decode_turn_result_some(v, at)?)
+    }
+    if tag == "None" {
+        return TurnResult.None
+    }
+    return TurnResult.Unknown(v.copy())
+}
+
+pub fn encode_turn_result(x: TurnResult): json.Value {
+    return match x {
+        Some(value) => tagged("_tag", "Some", encode_turn_result_some(value))
+        None => tagged("_tag", "None", json.object())
+        Unknown(value) => value.copy()
+    }
+}
+
+pub struct TurnResultSome {
+    pub value: Outcome
+}
+
+pub fn decode_turn_result_some(v: json.Value, at: str = "$"): Result<TurnResultSome> {
+    check_object(v, at)?
+    return TurnResultSome {
+        value: decode_outcome(need(v, "value", at)?, "{at}.value")?,
+    }
+}
+
+pub fn encode_turn_result_some(x: TurnResultSome): json.Value {
+    var o = json.object()
+    o.set("value", encode_outcome(x.value))
+    return o
+}
+
+/// A field that may be left out, be null, or hold a value.
+pub enum Field<T> {
+    Absent
+    Null
+    Set(value: T)
+}
+
+fn mismatch(at: str, want: str, v: json.Value): String {
+    return "{at}: expected {want}, found {kind_of(v)}"
+}
+
+fn kind_of(v: json.Value): str {
+    return match v {
+        Null => "null"
+        Bool(_) => "a boolean"
+        Int(_) => "a number"
+        Number(_) => "a number"
+        Text(_) => "a string"
+        Array(_) => "an array"
+        Object(_) => "an object"
+    }
+}
+
+fn need(v: json.Value, key: str, at: str): Result<json.Value> {
+    if !v.has(key) {
+        return error("{at}: the field \"{key}\" is missing")
+    }
+    return v.get(key)
+}
+
+fn check_object(v: json.Value, at: str): Result<void> {
+    match v {
+        Object(_) => return
+        _ => return error(mismatch(at, "an object", v))
+    }
+}
+
+fn check_array(v: json.Value, at: str): Result<void> {
+    match v {
+        Array(_) => return
+        _ => return error(mismatch(at, "an array", v))
+    }
+}
+
+fn is_text(v: json.Value, s: str): bool {
+    if const t = v.as_text() {
+        return t == s
+    }
+    return false
+}
+
+fn tagged(key: str, tag: str, fields: json.Value): json.Value {
+    var o = json.object()
+    o.set(key, json.text(tag))
+    match fields {
+        Object(f) => {
+            for k, item in f {
+                o.set(k, item.copy())
+            }
+        }
+        _ => {}
+    }
+    return o
+}
+
+fn read_text(v: json.Value, at: str): Result<String> {
+    if const s = v.as_text() {
+        return s
+    }
+    return error(mismatch(at, "a string", v))
+}
+
+fn read_int(v: json.Value, at: str): Result<i64> {
+    if const n = v.as_int() {
+        return n
+    }
+    return error(mismatch(at, "a whole number", v))
+}
+
+fn read_number(v: json.Value, at: str): Result<f64> {
+    if const n = v.as_number() {
+        return n
+    }
+    return error(mismatch(at, "a number", v))
+}
+
+fn read_bool(v: json.Value, at: str): Result<bool> {
+    if const b = v.as_bool() {
+        return b
+    }
+    return error(mismatch(at, "a boolean", v))
+}
+
+fn read_any(v: json.Value, at: str): Result<json.Value> {
+    return v.copy()
+}
+
+fn read_object(v: json.Value, at: str): Result<Map<String, json.Value>> {
+    return match v {
+        Object(fields) => fields.copy()
+        _ => error(mismatch(at, "an object", v))
+    }
+}
+
+fn write_text(x: str): json.Value {
+    return json.text(x)
+}
+
+fn write_int(x: i64): json.Value {
+    return json.int(x)
+}
+
+fn write_number(x: f64): json.Value {
+    return json.number(x)
+}
+
+fn write_bool(x: bool): json.Value {
+    return json.boolean(x)
+}
+
+fn write_any(x: json.Value): json.Value {
+    return x.copy()
+}
+
+fn write_object(x: Map<String, json.Value>): json.Value {
+    return json.Value.Object(x.copy())
+}
+
+fn read_optional_bool(v: json.Value, at: str): Result<bool?> {
+    if v.is_null() {
+        const none: bool? = None
+        return none
+    }
+    const found: bool? = read_bool(v, at)?
+    return found
+}
+
+fn write_optional_bool(x: bool?): json.Value {
+    if const item = x {
+        return write_bool(item)
+    }
+    return json.Value.Null
+}
+
+fn read_box_failure(v: json.Value, at: str): Result<Box<Failure>> {
+    return Box.new(decode_failure(v, at)?)
+}
+
+fn write_box_failure(x: Box<Failure>): json.Value {
+    return encode_failure(x)
+}
+
+fn read_optional_box_failure(v: json.Value, at: str): Result<Box<Failure>?> {
+    if v.is_null() {
+        const none: Box<Failure>? = None
+        return none
+    }
+    const found: Box<Failure>? = read_box_failure(v, at)?
+    return found
+}
+
+fn write_optional_box_failure(x: Box<Failure>?): json.Value {
+    if const item = x {
+        return write_box_failure(item)
+    }
+    return json.Value.Null
+}
+
+fn read_map_status(v: json.Value, at: str): Result<Map<String, Status>> {
+    var out = Map<String, Status>.new()
+    match v {
+        Object(fields) => {
+            for k, item in fields {
+                out[k] = decode_status(item, "{at}.{k}")?
+            }
+        }
+        _ => return error(mismatch(at, "an object", v))
+    }
+    return out
+}
+
+fn write_map_status(x: Map<String, Status>): json.Value {
+    var out = json.object()
+    for k, item in x {
+        out.set(k, encode_status(item))
+    }
+    return out
+}
+
+fn read_optional_string(v: json.Value, at: str): Result<String?> {
+    if v.is_null() {
+        const none: String? = None
+        return none
+    }
+    const found: String? = read_text(v, at)?
+    return found
+}
+
+fn write_optional_string(x: String?): json.Value {
+    if const item = x {
+        return write_text(item)
+    }
+    return json.Value.Null
+}
+
+fn read_list_tree(v: json.Value, at: str): Result<List<Tree>> {
+    check_array(v, at)?
+    var out = List<Tree>.with_capacity(v.len())
+    var i = 0
+    for item in v.items() {
+        out.push(decode_tree(item, "{at}[{i}]")?)
+        i += 1
+    }
+    return out
+}
+
+fn write_list_tree(x: List<Tree>): json.Value {
+    var out = json.array()
+    for item in x {
+        out.push(encode_tree(item))
+    }
+    return out
+}
+
+fn read_list_string(v: json.Value, at: str): Result<List<String>> {
+    check_array(v, at)?
+    var out = List<String>.with_capacity(v.len())
+    var i = 0
+    for item in v.items() {
+        out.push(read_text(item, "{at}[{i}]")?)
+        i += 1
+    }
+    return out
+}
+
+fn write_list_string(x: List<String>): json.Value {
+    var out = json.array()
+    for item in x {
+        out.push(write_text(item))
+    }
+    return out
+}
+
+fn read_optional_thread_id(v: json.Value, at: str): Result<ThreadId?> {
+    if v.is_null() {
+        const none: ThreadId? = None
+        return none
+    }
+    const found: ThreadId? = decode_thread_id(v, at)?
+    return found
+}
+
+fn write_optional_thread_id(x: ThreadId?): json.Value {
+    if const item = x {
+        return encode_thread_id(item)
+    }
+    return json.Value.Null
+}
+
+fn read_field_string(v: json.Value, key: str, at: str): Result<Field<String>> {
+    if !v.has(key) {
+        return Field.Absent
+    }
+    const f = v.get(key)
+    if f.is_null() {
+        return Field.Null
+    }
+    return Field.Set(read_text(f, "{at}.{key}")?)
+}
+
+fn read_list_turn(v: json.Value, at: str): Result<List<Turn>> {
+    check_array(v, at)?
+    var out = List<Turn>.with_capacity(v.len())
+    var i = 0
+    for item in v.items() {
+        out.push(decode_turn(item, "{at}[{i}]")?)
+        i += 1
+    }
+    return out
+}
+
+fn write_list_turn(x: List<Turn>): json.Value {
+    var out = json.array()
+    for item in x {
+        out.push(encode_turn(item))
+    }
+    return out
+}
+
+fn read_optional_thread_mode(v: json.Value, at: str): Result<ThreadMode?> {
+    if v.is_null() {
+        const none: ThreadMode? = None
+        return none
+    }
+    const found: ThreadMode? = decode_thread_mode(v, at)?
+    return found
+}
+
+fn write_optional_thread_mode(x: ThreadMode?): json.Value {
+    if const item = x {
+        return encode_thread_mode(item)
+    }
+    return json.Value.Null
+}
+
+fn read_optional_f64(v: json.Value, at: str): Result<f64?> {
+    if v.is_null() {
+        const none: f64? = None
+        return none
+    }
+    const found: f64? = read_number(v, at)?
+    return found
+}
+
+fn write_optional_f64(x: f64?): json.Value {
+    if const item = x {
+        return write_number(item)
+    }
+    return json.Value.Null
+}
+
+fn read_optional_thread_limits(v: json.Value, at: str): Result<ThreadLimits?> {
+    if v.is_null() {
+        const none: ThreadLimits? = None
+        return none
+    }
+    const found: ThreadLimits? = decode_thread_limits(v, at)?
+    return found
+}
+
+fn write_optional_thread_limits(x: ThreadLimits?): json.Value {
+    if const item = x {
+        return encode_thread_limits(item)
+    }
+    return json.Value.Null
+}
+
+fn read_map_i64(v: json.Value, at: str): Result<Map<String, i64>> {
+    var out = Map<String, i64>.new()
+    match v {
+        Object(fields) => {
+            for k, item in fields {
+                out[k] = read_int(item, "{at}.{k}")?
+            }
+        }
+        _ => return error(mismatch(at, "an object", v))
+    }
+    return out
+}
+
+fn write_map_i64(x: Map<String, i64>): json.Value {
+    var out = json.object()
+    for k, item in x {
+        out.set(k, write_int(item))
+    }
+    return out
+}
+
+fn read_optional_map_string_i64(v: json.Value, at: str): Result<Map<String, i64>?> {
+    if v.is_null() {
+        const none: Map<String, i64>? = None
+        return none
+    }
+    const found: Map<String, i64>? = read_map_i64(v, at)?
+    return found
+}
+
+fn write_optional_map_string_i64(x: Map<String, i64>?): json.Value {
+    if const item = x {
+        return write_map_i64(item)
+    }
+    return json.Value.Null
+}
+
+fn read_optional_list_tree(v: json.Value, at: str): Result<List<Tree>?> {
+    if v.is_null() {
+        const none: List<Tree>? = None
+        return none
+    }
+    const found: List<Tree>? = read_list_tree(v, at)?
+    return found
+}
+
+fn write_optional_list_tree(x: List<Tree>?): json.Value {
+    if const item = x {
+        return write_list_tree(item)
+    }
+    return json.Value.Null
+}
+
+fn read_box_tree(v: json.Value, at: str): Result<Box<Tree>> {
+    return Box.new(decode_tree(v, at)?)
+}
+
+fn write_box_tree(x: Box<Tree>): json.Value {
+    return encode_tree(x)
+}
+
+fn read_optional_box_tree(v: json.Value, at: str): Result<Box<Tree>?> {
+    if v.is_null() {
+        const none: Box<Tree>? = None
+        return none
+    }
+    const found: Box<Tree>? = read_box_tree(v, at)?
+    return found
+}
+
+fn write_optional_box_tree(x: Box<Tree>?): json.Value {
+    if const item = x {
+        return write_box_tree(item)
+    }
+    return json.Value.Null
+}
+
+fn read_list_event(v: json.Value, at: str): Result<List<Event>> {
+    check_array(v, at)?
+    var out = List<Event>.with_capacity(v.len())
+    var i = 0
+    for item in v.items() {
+        out.push(decode_event(item, "{at}[{i}]")?)
+        i += 1
+    }
+    return out
+}
+
+fn write_list_event(x: List<Event>): json.Value {
+    var out = json.array()
+    for item in x {
+        out.push(encode_event(item))
+    }
+    return out
+}
+
+fn read_optional_duration(v: json.Value, at: str): Result<Duration?> {
+    if v.is_null() {
+        const none: Duration? = None
+        return none
+    }
+    const found: Duration? = decode_duration(v, at)?
+    return found
+}
+
+fn write_optional_duration(x: Duration?): json.Value {
+    if const item = x {
+        return encode_duration(item)
+    }
+    return json.Value.Null
+}
+
+fn read_optional_turn_result(v: json.Value, at: str): Result<TurnResult?> {
+    if v.is_null() {
+        const none: TurnResult? = None
+        return none
+    }
+    const found: TurnResult? = decode_turn_result(v, at)?
+    return found
+}
+
+fn write_optional_turn_result(x: TurnResult?): json.Value {
+    if const item = x {
+        return encode_turn_result(item)
+    }
+    return json.Value.Null
+}
