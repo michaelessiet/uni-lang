@@ -59,7 +59,7 @@ async fn picky(req: grpc.Request, inbox: grpc.Receiver): Result<List<u8>, grpc.S
 
 /// Takes nothing for a second.
 async fn idle(req: grpc.Request, inbox: grpc.Receiver): Result<List<u8>, grpc.Status> {
-    await time.sleep(5000)
+    await time.sleep(1000)
     return []
 }
 
@@ -171,9 +171,8 @@ async fn main(): Result<void> {
         Err(s) => print("after cancel: {s}"),
     }
 
-    // A time limit passes while the client waits for room the server never gives. It is long
-    // enough for a slow machine to fill the window first.
-    const stuck = await client.client_stream("/t/Idle", timeout_ms: 2000)?
+    // A time limit passes while the client waits for room the server never gives.
+    const stuck = await client.client_stream("/t/Idle", timeout_ms: 300)?
     var sent = 0
     var why = grpc.Status { code: grpc.OK }
     while sent < 1000 {
@@ -189,6 +188,10 @@ async fn main(): Result<void> {
     // is the most that can go; how many go before the time is up depends on the system's
     // socket buffers, which are larger on macOS than on Linux.
     print("stuck: {why}, with the server's window full: {sent > 8 && sent <= 256}")
+    if sent <= 8 || sent > 256 {
+        // How far it got, for when this fails.
+        eprint("stuck: {sent} messages of 64 KiB sent before the time limit")
+    }
     print("still open: {client.is_open()}")
 
     // A certificate for another name.
