@@ -59,7 +59,7 @@ async fn picky(req: grpc.Request, inbox: grpc.Receiver): Result<List<u8>, grpc.S
 
 /// Takes nothing for a second.
 async fn idle(req: grpc.Request, inbox: grpc.Receiver): Result<List<u8>, grpc.Status> {
-    await time.sleep(1000)
+    await time.sleep(5000)
     return []
 }
 
@@ -171,8 +171,9 @@ async fn main(): Result<void> {
         Err(s) => print("after cancel: {s}"),
     }
 
-    // A time limit passes while the client waits for room the server never gives.
-    const stuck = await client.client_stream("/t/Idle", timeout_ms: 300)?
+    // A time limit passes while the client waits for room the server never gives. It is long
+    // enough for a slow machine to fill the window first.
+    const stuck = await client.client_stream("/t/Idle", timeout_ms: 2000)?
     var sent = 0
     var why = grpc.Status { code: grpc.OK }
     while sent < 1000 {
