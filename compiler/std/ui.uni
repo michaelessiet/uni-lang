@@ -502,6 +502,10 @@ struct Style {
     folding: bool = false
     /// An editor's caret is a block over the character after it, as in Vim's Normal mode.
     block_caret: bool = false
+    /// An editor's: the line its child is shown under (-1 for none), and the line it keeps in
+    /// the middle of its view when that changes (-1 for none).
+    block_line: i64 = -1
+    center_line: i64 = -1
     /// A popover's: the key of the element it is placed by, in place of the one it is in, and
     /// whether it goes by that editor's caret rather than the whole element.
     anchored_to: i64? = None
@@ -1261,11 +1265,18 @@ pub struct View<S> {
     /// `on_hover` is given the offset of the text under the pointer as it moves over a new
     /// one, and -1 when it leaves the text, for a diagnostic's message or a language server's
     /// hover.
+    /// `block` is shown under line `block_line` (from 0), as a card across the text, over the
+    /// lines that follow rather than pushing them down, as a diff's change is shown under its
+    /// last line with the text it replaced: it scrolls with the line, goes with it when the
+    /// line scrolls out of view or folds away, and takes the pointer's presses before the text
+    /// does, so a press on it leaves the carets where they are. When `center_line` changes, the
+    /// editor scrolls to show that line in the middle of its view, leaving the carets where
+    /// they are, as moving between changes does.
     /// `block_caret` draws the caret as a block on the character after it, as Vim's Normal
     /// mode does. A character typed in it that a key context around it binds (`key_context`
     /// and the window's keymap) runs that binding rather than being typed, so a mode like
     /// Vim's Normal mode is a key context.
-    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, own highlighter: Box<any editor.Highlighter>? = None, marks: List<TextMark> = [], gutter_marks: List<GutterMark> = [], own on_gutter_click: fn(mut S, own i64)? = None, own on_hover: fn(mut S, own i64)? = None, block_caret: bool = false, folding: bool = false, own folds: Box<any editor.FoldSource>? = None, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    pub fn Editor(buffer: shared mut editor.Buffer, own on_change: fn(mut S)? = None, label: str = "", line_numbers: bool = true, wrap: bool = false, language: Language = Plain, own highlighter: Box<any editor.Highlighter>? = None, marks: List<TextMark> = [], gutter_marks: List<GutterMark> = [], own on_gutter_click: fn(mut S, own i64)? = None, own on_hover: fn(mut S, own i64)? = None, block_line: i64? = None, own block: View<S>? = None, center_line: i64? = None, block_caret: bool = false, folding: bool = false, own folds: Box<any editor.FoldSource>? = None, rows: i64 = 10, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
@@ -1286,7 +1297,13 @@ pub struct View<S> {
             const over = shared take(mut on_hover)!
             hovered = Some((mut s, at) => over(mut s, at as i64))
         }
-        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change, highlighter: highlighter, folds: folds, marks: marks.copy(), gutter_marks: gutter_marks.copy(), gutter_clicked: clicked, hovered: hovered }
+        st.center_line = center_line ?? -1
+        var kids: List<View<S>> = []
+        if block_line != None && block != None {
+            st.block_line = block_line!
+            kids.push(take(mut block)!)
+        }
+        return View<S> { kind: Editor, label: label.copy(), style: st, key: key, buffer: Some(buffer), edited: on_change, highlighter: highlighter, folds: folds, marks: marks.copy(), gutter_marks: gutter_marks.copy(), gutter_clicked: clicked, hovered: hovered, children: kids }
     }
 
     /// A terminal over a terminal of `ui.term`, which keeps the screen: the owner makes the
@@ -3022,6 +3039,9 @@ struct Boxes {
     live: Set<String> = Set<String> {}
     /// The window's safe area, which pads the elements that keep inside it.
     insets: Insets = Insets {}
+    /// The editors that show a block under a line, or keep a line in the middle, laid out in
+    /// the frame in progress.
+    editors: List<String> = []
 
     fn id(mut self, path: str): i64 {
         if const id = self.ids.get(path) {
@@ -3076,8 +3096,14 @@ struct Boxes {
             self.tree.set_baseline(id, None)
         }
         self.tree.set_measured(id, false)
-        // A leaf, or an element whose only children are layers (a menu button's menu).
-        const leaf = n.children.iter().all((c) => is_layer(c.kind))
+        // A leaf, or an element whose only children are layers (a menu button's menu). An
+        // editor's child, its block, is laid out on its own, as a layer is, and placed by
+        // its line.
+        const editor = n.kind == Editor
+        if editor && (n.children.len > 0 || n.style.center_line >= 0) {
+            self.editors.push(n.path.copy())
+        }
+        const leaf = editor || n.children.iter().all((c) => is_layer(c.kind))
         if leaf {
             self.tree.set_children(id, [])
             self.tree.set_content(id, content_size(n, mut texts))
@@ -3089,6 +3115,10 @@ struct Boxes {
         for i, c in n.children {
             if is_layer(c.kind) {
                 layers.push(c.path.copy())
+                continue
+            }
+            if editor {
+                _ = self.sync(c, None, mut layers, mut texts)
                 continue
             }
             if n.kind == Menu && c.kind == Divider {
@@ -3148,6 +3178,10 @@ struct Boxes {
         if const id = self.ids.get(n.path) {
             const f = self.tree.absolute_frame(id)
             n.frame = Rect { x: x + f.x, y: y + f.y, width: f.width, height: f.height }
+        }
+        if n.kind == Editor {
+            // Its block goes by its line, once the editor is in place (`place_blocks`).
+            return
         }
         const dy = if n.kind == Scroll { scroll.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
@@ -3497,6 +3531,9 @@ struct Runtime {
     /// What each editor keeps besides its buffer: how far it is scrolled, and what an input
     /// method is composing in it.
     editors: Map<String, EditorState> = Map<String, EditorState>.new()
+    /// The blocks of editors whose lines are out of view, set aside until they are in view
+    /// again, by the editor's path.
+    hidden_blocks: Map<String, Node> = Map<String, Node>.new()
     /// The highlighting of each editor's buffer, line by line.
     highlights: Map<String, Highlights> = Map<String, Highlights>.new()
     /// What each terminal keeps besides its terminal.
@@ -4554,6 +4591,8 @@ struct Runtime {
         // The keyboard covers the bottom of the window, above the home indicator.
         const safe = self.safe_area
         self.boxes.insets = Insets { top: safe.top, left: safe.left, right: safe.right, bottom: math.max(safe.bottom, self.keyboard) }
+        self.boxes.editors.clear()
+        restore_blocks(mut self)
         const root = self.boxes.sync(self.tree, None, mut layers, mut self.texts)
         // A window the platform sized fills it, whatever size its `Window` asked for.
         if self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
@@ -4648,6 +4687,7 @@ struct Runtime {
         sync_natives(mut self)
         self.frames += 1
         self.reveal_caret()
+        place_blocks(mut self)
         self.texts.setter.end_frame()
         self.glyphs.end_frame()
         // Terminals told their new size, which builds their owners again.
@@ -5951,6 +5991,14 @@ fn hit_in(n: Node, x: f64, y: f64): String? {
         }
         i -= 1
     }
+    // An editor's block takes the presses on it, so that they leave the text alone.
+    if n.kind == Editor {
+        for c in n.children {
+            if c.frame.contains(x, y) {
+                return c.path.copy()
+            }
+        }
+    }
     if takes_input(n) && n.frame.contains(x, y) {
         return n.path.copy()
     }
@@ -6573,7 +6621,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     }
     // A list and a scroll view show their content inside their box, and a thin scroll bar while
     // there is more than they show.
-    const clips = n.kind == List || n.kind == Scroll
+    const clips = n.kind == List || n.kind == Scroll || (n.kind == Editor && n.children.len > 0)
     if clips {
         scene.commands.push(Layer(Some(r), radius, 1))
     }
