@@ -68,9 +68,9 @@ fn fetch(port: i64): Result<String> {
 |---|---|---|
 | `net.connect(host, port, timeout_ms = 30000): Task<Result<Conn>>` | `net.connect_blocking` | Connects to `host` (a name or an address). The name is looked up on a thread of its own, and the connection waits in the event loop. `timeout_ms` limits the whole of it: the lookup, and every address the name gives, together. It is 30 seconds unless given; 0 means no limit |
 | `net.connect_tls(host, port, timeout_ms = 30000): Task<Result<Conn>>` | `net.connect_tls_blocking` | Connects and starts TLS, checking the server's certificate and that it is valid for `host`, and sending `host` in the handshake (SNI). Connecting and the handshake may each take `timeout_ms` |
-| `net.start_tls(conn, host, verify = true, any_host = false, ca_file = ""): Task<Result<Conn>>` | `net.start_tls_blocking` | TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's request for TLS. With `verify` false the certificate is not checked: the connection is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the certificates to trust instead of the system's |
+| `net.start_tls(conn, host, verify = true, any_host = false, ca_file = "", alpn = ""): Task<Result<Conn>>` | `net.start_tls_blocking` | TLS on a connection that is already open, as after a proxy's `CONNECT` or a database's request for TLS. With `verify` false the certificate is not checked: the connection is encrypted, but the server is not proved to be `host`. With `any_host` the certificate must be signed by a trusted one but may be for any host name. `ca_file` names a PEM file of the certificates to trust instead of the system's. `alpn` names the protocols to offer the server (ALPN), separated by commas and the one preferred first, as `"h2"` for HTTP/2; `c.alpn()` then gives the server's choice |
 | `net.listen(host, port): Result<Listener>` | | Listens on `port` of `host`: `""` for every address, `"127.0.0.1"` for this computer only. Port 0 picks a free one |
-| `net.listen_tls(host, port, cert_file, key_file): Result<Listener>` | | The same, with TLS, given a certificate chain and its key as PEM files |
+| `net.listen_tls(host, port, cert_file, key_file, alpn = ""): Result<Listener>` | | The same, with TLS, given a certificate chain and its key as PEM files. `alpn` names the protocols the server speaks, separated by commas and the one preferred first: each connection takes the first of them its client offers, or none if the client offers none of them |
 | `net.is_timeout(e: Error): bool` | | Whether an error is an operation that ran out of time |
 
 ## `TlsMode`
@@ -103,6 +103,7 @@ One end of a connection. Copies refer to the same connection.
 | `c.is_idle(): bool` | | Whether the connection is open with nothing come on it that has not been read, found at once without waiting: what a connection kept between requests should be before another is sent on it. The other side having closed it, any bytes it sent (a TLS `close_notify` included) and errors make it `false` |
 | `c.close()` | | Ends the connection now, for every copy: the other side sees the end and waiting reads finish. It takes `c` |
 | `c.with_timeout(ms): Conn` | | The same connection, with a limit on each read and write |
+| `c.alpn(): String` | | The protocol the TLS session agreed on with ALPN, as `"h2"`; empty without TLS, when none was offered, or when the other side chose none |
 | `c.timeout_ms` | | The current limit, a field; 0 for none |
 
 ## Closing
@@ -139,6 +140,11 @@ certificate reads as it does with OpenSSL where the reason is one both give (`ho
 mismatch`, `certificate has expired`). A TLS server (`listen_tls`) still uses OpenSSL, found on
 macOS where Homebrew or MacPorts install it (`UNI_LIBSSL` and `UNI_LIBCRYPTO` name the library
 files otherwise); iOS has none, so there `listen_tls` returns an `Err`.
+
+ALPN works with both: OpenSSL offers and chooses the protocols itself, and Network.framework
+offers them (`sec_protocol_options_add_tls_application_protocol`) and reports the server's
+choice as it checks the certificate. The Network.framework side has been built but not yet run
+on a Mac or an iPhone.
 
 ## Errors
 

@@ -1,0 +1,5 @@
+offered 'h2': client got 'h2', server chose 'h2'
+offered 'http/1.1,h2': client got 'h2', server chose 'h2'
+offered 'spdy/3': client got '', server chose ''
+offered '': client got '', server chose ''
+cannot use the protocols h2,,x: each name must have 1 to 255 bytes, and all of them together fewer than 256
