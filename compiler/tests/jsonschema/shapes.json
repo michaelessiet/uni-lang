@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "ThreadId": { "type": "string", "minLength": 1, "description": "A thread's id." },
+    "Count": { "type": "integer", "allOf": [{ "minimum": 0 }] },
+    "Ratio": { "type": "number" },
+    "Status": { "type": "string", "enum": ["idle", "running", "needs-input"] },
+    "Level": { "enum": [1, 2, 3] },
+    "Tags": { "type": "array", "items": { "type": "string" } },
+    "Labels": { "type": "object", "additionalProperties": { "$ref": "#/$defs/Status" } },
+    "Extra": { "type": "object" },
+    "Anything": {},
+    "MaybeName": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+    "Thread": {
+      "type": "object",
+      "description": "A conversation.\nIt has turns.",
+      "required": ["_tag", "id", "status", "title", "turns", "parent"],
+      "properties": {
+        "_tag": { "enum": ["Thread"] },
+        "id": { "$ref": "#/$defs/ThreadId" },
+        "status": { "$ref": "#/$defs/Status" },
+        "title": { "type": "string", "description": "What it is about." },
+        "parent": { "anyOf": [{ "$ref": "#/$defs/ThreadId" }, { "type": "null" }] },
+        "model": { "type": "string" },
+        "archivedAt": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+        "turns": { "type": "array", "items": { "$ref": "#/$defs/Turn" } },
+        "type": { "type": "string" },
+        "mode": { "type": "string", "enum": ["fast", "slow"] },
+        "limits": { "type": "object", "properties": { "tokens": { "type": "integer" }, "cost": { "type": "number" } }, "required": ["tokens"] },
+        "counts": { "type": "object", "additionalProperties": { "type": "integer" } },
+        "weird key{x}\"": { "type": "boolean" }
+      }
+    },
+    "Turn": {
+      "type": "object",
+      "required": ["index", "events"],
+      "properties": {
+        "index": { "$ref": "#/$defs/Count" },
+        "events": { "type": "array", "items": { "$ref": "#/$defs/Event" } },
+        "elapsed": { "$ref": "#/$defs/Duration" },
+        "result": { "$ref": "#/$defs/TurnResult" }
+      }
+    },
+    "Event": {
+      "anyOf": [
+        { "type": "object", "required": ["type", "text"], "properties": { "type": { "enum": ["message"] }, "text": { "type": "string" }, "final": { "type": "boolean" } } },
+        { "type": "object", "required": ["type"], "properties": { "type": { "enum": ["started"] } } },
+        { "type": "object", "required": ["type", "child"], "properties": { "type": { "enum": ["spawned"] }, "child": { "$ref": "#/$defs/Thread" } } },
+        { "type": "object", "required": ["type", "level"], "properties": { "type": { "enum": ["level"] }, "level": { "$ref": "#/$defs/Level" } } }
+      ]
+    },
+    "Duration": {
+      "anyOf": [{ "type": "number" }, { "enum": ["NaN"] }, { "enum": ["Infinity"] }, { "enum": ["-Infinity"] }]
+    },
+    "TurnResult": {
+      "anyOf": [
+        { "type": "object", "required": ["_tag", "value"], "properties": { "_tag": { "enum": ["Some"] }, "value": { "$ref": "#/$defs/Outcome" } } },
+        { "type": "object", "required": ["_tag"], "properties": { "_tag": { "enum": ["None"] } } }
+      ]
+    },
+    "Outcome": {
+      "anyOf": [
+        { "$ref": "#/$defs/Failure" },
+        { "type": "object", "required": ["kind", "summary"], "properties": { "kind": { "enum": ["done"] }, "summary": { "type": "string" } } },
+        { "type": "string" },
+        { "type": "array", "items": { "$ref": "#/$defs/Tree" } }
+      ]
+    },
+    "Failure": {
+      "type": "object",
+      "required": ["_tag", "message"],
+      "properties": { "_tag": { "enum": ["Failure"] }, "message": { "type": "string" }, "cause": { "$ref": "#/$defs/Failure" } }
+    },
+    "Tree": {
+      "type": "object",
+      "required": ["name"],
+      "properties": { "name": { "type": "string" }, "children": { "type": "array", "items": { "$ref": "#/$defs/Tree" } }, "next": { "$ref": "#/$defs/Tree" } }
+    },
+    "Mode": { "anyOf": [{ "$ref": "#/$defs/Status" }, { "enum": ["paused"] }, { "type": "string" }] },
+    "Alias": { "$ref": "#/$defs/Thread" }
+  }
+}

@@ -4,11 +4,20 @@
 import time
 
 // Logs when its timer was due. Tasks start at slightly different times, so this is the deadline
-// and not `ms`; the task reads the clock just before its timer does, so one may be due 1 ms later.
-async fn ordered(ms: i64, log: Mutex<List<i64>>) {
-    const due = time.now_ms() + ms
-    await time.sleep(ms)
-    log.lock().push(due)
+// and not `ms`. The timer reads the clock when it is made, so its deadline lies between the
+// times read just before and just after: however long the machine stops the program between
+// them, a timer that woke after another was not due before the other.
+async fn ordered(ms: i64, log: Mutex<List<Due>>) {
+    const before = time.now_ms()
+    const timer = time.sleep(ms)
+    const after = time.now_ms()
+    await timer
+    log.lock().push(Due { earliest: before + ms, latest: after + ms })
+}
+
+struct Due {
+    earliest: i64
+    latest: i64
 }
 
 // Keeps the loop busy until every timer is due, so that they all fire in one turn.
@@ -18,7 +27,7 @@ async fn busy(ms: i64) {
 }
 
 async fn main() {
-    const log = Mutex.new(List<i64>.new())
+    const log = Mutex.new(List<Due>.new())
     var tasks: List<Task<void>> = []
     for i in 0..1000 {
         // Deadlines from 50 to 99 ms, out of the order the tasks start in.
@@ -32,7 +41,7 @@ async fn main() {
     const fired = log.lock().copy()
     var in_order = true
     for i in 1..fired.len {
-        if fired[i] < fired[i - 1] - 1 {
+        if fired[i].latest < fired[i - 1].earliest {
             in_order = false
         }
     }

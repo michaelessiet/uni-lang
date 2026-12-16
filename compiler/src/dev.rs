@@ -86,10 +86,14 @@ fn ended(status: std::process::ExitStatus) -> String {
 }
 
 /// Waits until a file changes for real (`really_changed`), calling `check` now and then to
-/// look at the program. Each change is waited on until its burst of events is over.
-fn wait_for_change(w: &mut crate::watch::Watcher, src: &crate::source::Source, check: &mut dyn FnMut(), phases: &mut Phases) -> Vec<PathBuf> {
+/// look at the program. Each change is waited on until its burst of events is over. A file
+/// written since `since`, when this round began reading the files, counts too: the program
+/// runs before the files are watched again, and a change made in between is told of by no
+/// event.
+fn wait_for_change(w: &mut crate::watch::Watcher, src: &crate::source::Source, check: &mut dyn FnMut(), phases: &mut Phases, since: SystemTime) -> Vec<PathBuf> {
+    let mut early = w.changed_since(since);
     loop {
-        let seen = w.wait(Duration::from_millis(100));
+        let seen = if early.is_empty() { w.wait(Duration::from_millis(100)) } else { std::mem::take(&mut early) };
         check();
         if seen.is_empty() {
             continue;
@@ -140,6 +144,7 @@ pub fn run_watch(file: &str, args: &[String], opts: &BuildOptions) -> i32 {
     let mut watcher = crate::watch::Watcher::new();
     loop {
         let started = Instant::now();
+        let since = SystemTime::now();
         let l = crate::load(file);
         watcher.watch(&sources(&l, file));
         match crate::build(&l, opts) {
@@ -172,7 +177,7 @@ pub fn run_watch(file: &str, args: &[String], opts: &BuildOptions) -> i32 {
                 }
             }
         };
-        why = wait_for_change(&mut watcher, &l.src, &mut check, &mut Phases::default());
+        why = wait_for_change(&mut watcher, &l.src, &mut check, &mut Phases::default(), since);
     }
 }
 
@@ -678,6 +683,7 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
     let mut first = true;
     loop {
         let started = Instant::now();
+        let since = SystemTime::now();
         let names: Vec<String> = pending_why.iter().map(|p| short(p)).collect();
         let changed_text = if names.is_empty() { "a change".to_string() } else { names.join(", ") };
         let alive = running.as_mut().map(|r| matches!(r.child.try_wait(), Ok(None))).unwrap_or(false);
@@ -932,6 +938,6 @@ pub fn run_dev(file: &str, args: &[String]) -> i32 {
                 }
             }
         };
-        pending_why = wait_for_change(&mut watcher, front.src(), &mut check, &mut phases);
+        pending_why = wait_for_change(&mut watcher, front.src(), &mut check, &mut phases, since);
     }
 }

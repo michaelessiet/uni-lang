@@ -739,13 +739,13 @@ pub fn make_dmg(app: &App, out: &Path) -> Result<PathBuf, String> {
         #[cfg(unix)]
         std::os::unix::fs::symlink("/Applications", staging.join("Applications")).map_err(|e| format!("cannot write {}: {}", staging.display(), e))?;
         let dmg = dmg_path(out);
-        // `hdiutil create` fails now and then with "Resource busy" while the system indexes the
-        // new volume; a second try works.
+        // `hdiutil create` fails now and then with "Resource busy" or "Resource temporarily
+        // unavailable" while the system indexes the new volume; a later try works.
         let mut tries = 0;
         loop {
             match run("hdiutil", &hdiutil_args(app, &staging, &dmg)) {
                 Ok(_) => return Ok(dmg),
-                Err(e) if tries < 2 && e.contains("busy") => {
+                Err(e) if tries < 2 && (e.contains("busy") || e.contains("temporarily unavailable")) => {
                     tries += 1;
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }

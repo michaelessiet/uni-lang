@@ -1,0 +1,71 @@
+{
+  "_tag": "Thread",
+  "id": "t1",
+  "status": "running",
+  "title": "Port the editor",
+  "parent": null,
+  "model": "large",
+  "archivedAt": null,
+  "type": "chat",
+  "mode": "fast",
+  "limits": {
+    "tokens": 4000,
+    "cost": 1.5
+  },
+  "counts": {
+    "a": 1,
+    "b": 2
+  },
+  "weird key{x}\"": true,
+  "turns": [
+    {
+      "index": 0,
+      "elapsed": 1250,
+      "result": {
+        "_tag": "None"
+      },
+      "events": [
+        {
+          "type": "started"
+        },
+        {
+          "type": "message",
+          "text": "hello",
+          "final": false
+        },
+        {
+          "type": "level",
+          "level": 2
+        },
+        {
+          "type": "spawned",
+          "child": {
+            "_tag": "Thread",
+            "id": "t2",
+            "status": "idle",
+            "title": "child",
+            "parent": "t1",
+            "turns": []
+          }
+        }
+      ]
+    },
+    {
+      "index": 1,
+      "elapsed": "Infinity",
+      "result": {
+        "_tag": "Some",
+        "value": {
+          "kind": "done",
+          "summary": "ok"
+        }
+      },
+      "events": [
+        {
+          "type": "message",
+          "text": "bye"
+        }
+      ]
+    }
+  ]
+}

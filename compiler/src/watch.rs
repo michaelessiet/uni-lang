@@ -65,6 +65,12 @@ impl Watcher {
         }
     }
 
+    /// The watched files and folders whose time is after `since`: those written before they
+    /// were watched, which the kernel does not tell of (kqueue, and the times `watch` took).
+    pub fn changed_since(&self, since: SystemTime) -> Vec<PathBuf> {
+        self.files.iter().filter(|f| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t > since)).cloned().collect()
+    }
+
     /// Whether the kernel tells of changes, rather than the files being looked at in turn.
     pub fn evented(&self) -> bool {
         !matches!(self.imp, Imp::Poll)

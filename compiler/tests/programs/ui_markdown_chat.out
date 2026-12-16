@@ -1,0 +1,34 @@
+File: [12.0, 12.0, 12.0]
+Lines: [259.0, 259.0, 259.0]
+Status: [374.0, 374.0, 374.0]
+| File | Lines | Status |
+| :--- | ---: | :---: |
+| `src/main.uni` | 42 | **edited** |
+| `README.md` | 7 | new |
+File,Lines,Status
+src/main.uni,42,edited
+README.md,7,new
+ok      a table as a grid, copied as Markdown and as CSV
+#1d1d1fff "{"
+#a7520aff ""name""
+#1d1d1fff ": "
+#c41a16ff ""vitre""
+#1d1d1fff ", "
+#a7520aff ""port""
+#1d1d1fff ": "
+#1c00cfff "8080"
+#1d1d1fff ", "
+#a7520aff ""debug""
+#1d1d1fff ": "
+#6c36a9ff "true"
+#1d1d1fff "}"
+#9b2393ff "const"
+#1d1d1fff " port "
+#3c3c43ff "="
+#1d1d1fff " "
+#1c00cfff "8080"
+#1d1d1fff " "
+#5d6c79ff "// the default"
+{"name": "vitre", "port": 8080, "debug": true}
+ok      code in the colours of its language, and copied
+2 passed, 0 failed

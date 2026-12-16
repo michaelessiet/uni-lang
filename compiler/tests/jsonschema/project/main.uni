@@ -1,0 +1,168 @@
+// The types `jsonschema.generate` made from ../shapes.json (shapes.uni), used as a protocol's
+// client uses them: messages decode into them and encode back to the same JSON, a field left
+// out stays left out, what this build does not know is kept whole, and what is wrong fails
+// with where it is.
+import fs
+import json
+import shapes.{Thread, Event, Status, Outcome, TurnResult, Duration, Tree, Field, Mode}
+import shapes
+
+/// Whether two JSON values are the same, keys in any order and whole numbers either way.
+fn alike(a: json.Value, b: json.Value): bool {
+    match a {
+        Object(fa) => {
+            match b {
+                Object(fb) => {
+                    if fa.len != fb.len {
+                        return false
+                    }
+                    for k, x in fa {
+                        if !fb.contains(k) || !alike(x, b.get(k)) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                _ => return false
+            }
+        }
+        Array(xs) => {
+            if b.len() != xs.len {
+                return false
+            }
+            for i in 0..xs.len {
+                if !alike(xs[i], b.at(i)) {
+                    return false
+                }
+            }
+            return true
+        }
+        Int(_) => return a.as_number() == b.as_number()
+        Number(_) => return a.as_number() == b.as_number()
+        _ => return a.to_json() == b.to_json()
+    }
+}
+
+/// A thread with each kind of event in it, as a server sends one.
+@blocking
+fn thread_json(): Result<json.Value> {
+    return json.parse(fs.read_text("compiler/tests/jsonschema/thread.json")?)
+}
+
+test "a message decodes into the types and encodes back to the same JSON" {
+    const v = thread_json()?
+    const t = shapes.decode_thread(v)?
+    assert t.title == "Port the editor"
+    assert t.status == Status.Running
+    assert t.parent == None
+    assert t.turns.len == 2
+    assert t.turns[0].events.len == 4
+    match t.turns[0].events[3] {
+        Spawned(s) => {
+            assert s.child.parent! == "t1"
+        }
+        _ => {
+            assert false
+        }
+    }
+    assert t.limits!.tokens == 4000
+    assert t.counts! ["b"] == 2
+    print("thread: {t.turns.len} turns, {t.turns[0].events.len} events in the first")
+    print("same JSON again: {alike(shapes.encode_thread(t), v)}")
+}
+
+test "a field that may be left out or be null keeps which it was" {
+    const v = thread_json()?
+    for state in ["absent", "null", "set"] {
+        var copy = json.object()
+        match v {
+            Object(fields) => {
+                for k, f in fields {
+                    if k != "archivedAt" {
+                        copy.set(k, f.copy())
+                    }
+                }
+            }
+            _ => {}
+        }
+        if state == "null" {
+            copy.set("archivedAt", json.Value.Null)
+        } else if state == "set" {
+            copy.set("archivedAt", json.text("2026-12-15"))
+        }
+        const t = shapes.decode_thread(copy)?
+        const again = shapes.encode_thread(t)
+        print("{state}: {t.archived_at}, written back as {if again.has("archivedAt") { again.get("archivedAt").to_json() } else { "nothing" }}")
+    }
+}
+
+test "values are made in Uni and encoded" {
+    var t = Thread { id: "t9", status: Status.Idle, title: "new", turns: [] }
+    t.archived_at = Field.Set("2026-12-01")
+    print(shapes.encode_thread(t))
+    const e = Event.Message(shapes.EventMessage { text: "hi" })
+    print(shapes.encode_event(e))
+    print(shapes.encode_mode(Mode.Paused))
+}
+
+test "what this build does not know is kept whole" {
+    const status = shapes.decode_status(json.text("archived"))?
+    print("status: {status}, written back as {shapes.encode_status(status)}")
+    const event = shapes.decode_event(json.parse("\{\"type\": \"tool-call\", \"name\": \"grep\"\}")?)?
+    print("event: {event}, written back as {shapes.encode_event(event)}")
+    const outcome = shapes.decode_outcome(json.parse("\{\"progress\": 0.5\}")?)?
+    print("outcome: {outcome}")
+    print("mode: {shapes.decode_mode(json.text("running"))?}, {shapes.decode_mode(json.text("paused"))?}, {shapes.decode_mode(json.text("custom"))?}")
+}
+
+test "union members are tried in order" {
+    const inputs = [
+        "\{\"_tag\": \"Failure\", \"message\": \"boom\", \"cause\": \{\"_tag\": \"Failure\", \"message\": \"disk\"\}\}",
+        "\{\"kind\": \"done\", \"summary\": \"ok\"\}",
+        "\"plain text\"",
+        "[\{\"name\": \"a\", \"children\": [\{\"name\": \"b\"\}], \"next\": \{\"name\": \"c\"\}\}]",
+    ]
+    for text in inputs {
+        const v = json.parse(text)?
+        const o = shapes.decode_outcome(v)?
+        const kind = match o {
+            Failure(f) => "Failure, caused by {f.cause!.message}"
+            Done(d) => "Done: {d.summary}"
+            V2(s) => "text: {s}"
+            V3(trees) => "trees: {trees[0].name}, then {trees[0].next!.name}"
+            Unknown(_) => "unknown"
+        }
+        print("{kind}; same JSON again: {alike(shapes.encode_outcome(o), v)}")
+    }
+    for text in ["12.5", "\"NaN\"", "\"-Infinity\"", "true"] {
+        const d = shapes.decode_duration(json.parse(text)?)?
+        print("{text}: {d} -> {shapes.encode_duration(d)}")
+    }
+    const none = shapes.decode_turn_result(json.parse("\{\"_tag\": \"None\"\}")?)?
+    print("{none}")
+}
+
+test "what is wrong fails and says where" {
+    var t = thread_json()?
+    const cases = [
+        ("turns", "[\{\"index\": \"zero\", \"events\": []\}]"),
+        ("turns", "[\{\"events\": []\}]"),
+        ("_tag", "\"Thread2\""),
+        ("status", "5"),
+        ("counts", "\{\"a\": \"x\"\}"),
+        ("turns", "[\{\"index\": 0, \"events\": [\{\"type\": \"message\"\}]\}]"),
+        ("limits", "[]"),
+    ]
+    for c in cases {
+        var copy = t.copy()
+        copy.set(c.0, json.parse(c.1)?)
+        match shapes.decode_thread(copy) {
+            Ok(_) => print("{c.0}: decoded")
+            Err(e) => print(e.message)
+        }
+    }
+    match shapes.decode_tree(json.parse("\{\"name\": \"a\", \"next\": \{\"name\": 3\}\}")?) {
+        Ok(_) => print("decoded")
+        Err(e) => print(e.message)
+    }
+}

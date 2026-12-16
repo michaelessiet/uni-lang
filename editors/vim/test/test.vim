@@ -159,7 +159,14 @@ try
   for file in s:files
     execute 'silent edit ' . fnameescape(file)
     syntax sync fromstart
+    " A line inside a `"""` string is text, whatever word it starts with.
+    let multi = 0
     for lnum in range(1, line('$'))
+      let quotes = count(getline(lnum), '"""')
+      if multi && quotes == 0 && synIDattr(synID(lnum, indent(lnum) + 1, 1), 'name') ==# 'uniMultiString'
+        continue
+      endif
+      let multi = (multi + quotes) % 2
       if getline(lnum) =~# '^\s*\%(fn\|struct\|enum\|const\|var\|return\|import\|test\)\>' && synIDattr(synID(lnum, indent(lnum) + 1, 1), 'name') !~# '^uni\%(Keyword\|Structure\|Storage\|Statement\|Include\)$'
         let s:open += 1
         call s:Fail(file . ':' . lnum . ' starts with a keyword that is highlighted as ' . synIDattr(synID(lnum, indent(lnum) + 1, 1), 'name'))

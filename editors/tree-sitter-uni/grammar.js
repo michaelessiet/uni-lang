@@ -774,7 +774,7 @@ export default grammar({
         ),
       ),
 
-    string_content: _ => token.immediate(prec(1, /[^"\\{}\n]+/)),
+    string_content: _ => token.immediate(prec(2, /[^"\\{}\n]+/)),
 
     // Text up to a backslash, a brace or three quotes.
     _multiline_content: _ => token.immediate(prec(1, choice(/([^"\\{}]|"[^"\\{}]|""[^"\\{}])+/, /""?/))),

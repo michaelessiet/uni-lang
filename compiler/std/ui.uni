@@ -442,6 +442,8 @@ struct Style {
     italic: bool = false
     underline: bool = false
     strikethrough: bool = false
+    /// A span's code name (`Span(code:)`), whose colour the theme gives.
+    code: String = ""
     text_align: TextAlign = Start
     max_lines: i64 = 0
     wrap: bool = true
@@ -993,9 +995,11 @@ pub struct View<S> {
     }
 
     /// A piece of a `RichText` in its own style: what it leaves out is the text's. With
-    /// `on_click`, a click on its text runs it, as on a link.
-    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, own on_click: fn(mut S)? = None): View<S> {
-        const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough }
+    /// `on_click`, a click on its text runs it, as on a link. `code` names what the text is in
+    /// code, as a highlighter's capture name (`keyword`, `string.escape`): with no `color`, it
+    /// takes the colour the theme gives code of that name (`CodeColors`), as an editor does.
+    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, code: str = "", own on_click: fn(mut S)? = None): View<S> {
+        const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough, code: code.copy() }
         return View<S> { kind: Span, text: text.copy(), style: st, click: on_click }
     }
 
@@ -2767,6 +2771,9 @@ fn span_color(theme: Theme, n: Node, span: i64, otherwise: Rgba): Rgba {
     if n.kind == RichText && span < n.spans.len {
         if const c = n.spans[span].style.color {
             return resolve(theme, c)
+        }
+        if n.spans[span].style.code.len > 0 {
+            return code_style(theme, n.spans[span].style.code).0
         }
     }
     if const c = n.style.color {
