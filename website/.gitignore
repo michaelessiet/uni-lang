@@ -1,6 +1,7 @@
 # Build output.
 dist/
 .astro/
+.wrangler/
 node_modules/
 
 # Generated from the repository by `npm run sync`; edit the sources instead (see README.md).
