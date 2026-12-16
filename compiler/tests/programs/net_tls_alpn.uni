@@ -1,0 +1,38 @@
+// ALPN: a TLS server that speaks h2 and http/1.1, and clients that offer one, both, another or none;
+// then a list of protocols that is not valid. The tests trust compiler/tests/tls's certificate.
+import net
+
+@blocking
+fn serve(l: net.Listener, count: i64) {
+    for _ in 0..count {
+        match l.accept_blocking(10000) {
+            Ok(conn) => {
+                const w = conn.write_blocking("server chose '{conn.alpn()}'")
+                conn.close()
+            }
+            Err(e) => print("accept: {e.message}"),
+        }
+    }
+}
+
+async fn attempt(port: i64, alpn: str, verify: bool): Result<void> {
+    const plain = (await net.connect("127.0.0.1", port, 5000)?).with_timeout(5000)
+    const conn = await net.start_tls(plain, "localhost", verify: verify, alpn: alpn)?
+    const text = await conn.read_text()?
+    print("offered '{alpn}': client got '{conn.alpn()}', {text}")
+}
+
+async fn main(): Result<void> {
+    const l = net.listen_tls("127.0.0.1", 0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem", alpn: "h2,http/1.1")?
+    const port = l.port
+    const server = spawn(() => serve(l, 4))
+    await attempt(port, "h2", true)?
+    await attempt(port, "http/1.1,h2", false)?
+    await attempt(port, "spdy/3", true)?
+    await attempt(port, "", true)?
+    await server
+    match net.listen_tls("127.0.0.1", 0, "compiler/tests/tls/cert.pem", "compiler/tests/tls/key.pem", alpn: "h2,,x") {
+        Ok(_) => print("bad list taken"),
+        Err(e) => print(e.message),
+    }
+}

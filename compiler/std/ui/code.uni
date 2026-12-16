@@ -145,9 +145,20 @@ fn count_rows(mut rt: Runtime, b: shared mut editor.Buffer, wraps: bool, width: 
     b.wrapped = editor.Wrapped { width: width, scale: rt.texts.scale, version: b.version, folds: b.fold_version, first: first, known: known }
 }
 
+/// Asks the editor's fold source (`Editor(folds:)`), when it has one, for the ranges that fold
+/// in `b`'s text, when the text changed since it last did.
+fn ask_folds(n: Node, b: shared mut editor.Buffer) {
+    if const src = n.folds {
+        if b.fold_ranges_version() != b.version {
+            b.set_fold_ranges(src.fold_ranges(b))
+        }
+    }
+}
+
 /// The last line of the range that folds from each line of `b`, or -1, worked out again only
 /// when its text changed.
-fn fold_ends(b: shared mut editor.Buffer): List<i64> {
+fn fold_ends(n: Node, b: shared mut editor.Buffer): List<i64> {
+    ask_folds(n, b)
     if b.foldable.version != b.version {
         var ends: List<i64> = []
         for i in 0..b.text.line_count() {
@@ -427,6 +438,7 @@ fn editor_key(mut rt: Runtime, n: Node, chord: str): bool {
         }
         // Cmd-Alt-[ folds the innermost range at each caret, Cmd-Alt-] opens the fold there;
         // with Shift, all of them.
+        ask_folds(n, b)
         if k.shift && k.key == "[" {
             b.fold_all()
         } else if k.shift {
@@ -616,7 +628,7 @@ fn editor_fold_press(mut rt: Runtime, n: Node, b: shared mut editor.Buffer, x: f
     }
     const line = line_at_row(g, b, row)
     if x >= g.text_x - FOLD_MARKS && x < g.text_x {
-        if fold_ends(b)[line] < 0 {
+        if fold_ends(n, b)[line] < 0 {
             return false
         }
         b.toggle_fold(line)
@@ -916,7 +928,7 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
     }
     var next_highlight = 0
     const states = if language == Language.Plain || has_highlighter { List<i64>.new() } else { line_states(mut rt, n.path, language, b) }
-    const ends = if g.folding { fold_ends(b) } else { List<i64>.new() }
+    const ends = if g.folding { fold_ends(n, b) } else { List<i64>.new() }
     // The markers of ranges that are open show while the pointer is over the editor.
     const marks = g.folding && rt.hover == n.path
     // The marks, in the theme's colours.

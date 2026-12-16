@@ -1,5 +1,5 @@
-//! gRPC over HTTP/2 without TLS: a client that makes unary and server-streaming calls, and a
-//! server that answers them. This is how a program talks to a local gRPC endpoint, such as the
+//! gRPC over HTTP/2, in the clear or with TLS: a client that makes unary calls and calls that
+//! stream either way or both, and a server that answers them. This is how a program talks to a local gRPC endpoint, such as the
 //! Android emulator's controller, with messages written and read with `protobuf`.
 //!
 //! `connect` opens one HTTP/2 connection, and every call on the `Client` shares it. A call names
@@ -57,8 +57,15 @@
 //! }
 //! ```
 //!
-//! Not yet here: TLS, calls that stream from the client (client streaming and bidirectional),
-//! compressed messages, and server push.
+//! Calls stream from the client as well: `client_stream` sends many messages and takes one back,
+//! and `bidi_stream` sends and takes as it goes, `Call.send` beside `Call.next`. A server answers
+//! them with `Routes.client_stream` and `Routes.bidi_stream`, whose handlers take the client's
+//! messages from a `Receiver`.
+//!
+//! `Options.tls` connects with TLS, offering HTTP/2 by ALPN, as a server on the internet needs;
+//! `listen_tls` serves with it, from a certificate and its key.
+//!
+//! Not yet here: compressed messages, and server push.
 import net
 import time
 
@@ -163,6 +170,19 @@ pub struct Options {
     pub connect_timeout_ms: i64 = 30000
     /// The `:authority` of each call; `host:port` unless given.
     pub authority: String = ""
+    /// Whether to connect with TLS, offering HTTP/2 by ALPN (`h2`), as a server on the internet
+    /// needs; without it the connection is HTTP/2 in the clear (`h2c`).
+    pub tls: bool = false
+    /// With TLS, whether to check the server's certificate: it must be signed by a trusted
+    /// authority and be for the host (or `server_name`). Off, the connection is encrypted but the
+    /// server is not proved to be who it says; for a local test server only.
+    pub verify: bool = true
+    /// With TLS, a PEM file of the certificates to trust instead of the system's, as for a server
+    /// with a certificate of its own making.
+    pub ca_file: String = ""
+    /// With TLS, the name the server's certificate must be for, sent to it as well (SNI); the
+    /// host connected to unless given, as when connecting to an address.
+    pub server_name: String = ""
 }
 
 /// A connection to a gRPC server, shared by every call made on it. Copies refer to the same
@@ -171,27 +191,34 @@ pub struct Client {
     link: Link
     metadata: Map<String, String>
     authority: String
+    tls: bool
 
     /// Sends `request` to `method` (`/package.Service/Method`) and gives back the one message
     /// that answers it. `metadata` goes with this call after `Options.metadata`; `timeout_ms`
     /// limits the whole call (0 for no limit), and the server is told of it.
     pub async fn unary(self, method: str, request: [u8], metadata: Map<String, String> = Map<String, String>.new(), timeout_ms: i64 = 0): Result<List<u8>, Status> {
         const call = await self.start(method, request, metadata, timeout_ms)?
-        var first = await call.next()?
-        if first == None {
-            return Err(status(INTERNAL, "the server ended the call without a message"))
-        }
-        if await call.next()? != None {
-            await call.cancel()
-            return Err(status(INTERNAL, "the server sent more than one message to a unary call"))
-        }
-        return take_out(mut first)!
+        return await call.one_reply()
     }
 
     /// Sends `request` to `method` and gives the call, whose `next` gives each message the
     /// server sends. `timeout_ms` limits the whole call, as for `unary`.
     pub async fn server_stream(self, method: str, request: [u8], metadata: Map<String, String> = Map<String, String>.new(), timeout_ms: i64 = 0): Result<Call, Status> {
         return await self.start(method, request, metadata, timeout_ms)
+    }
+
+    /// Starts a call that streams from this side to `method`: `Call.send` sends each message,
+    /// and `Call.close_and_receive` ends the stream and gives the one message that answers it.
+    /// `timeout_ms` limits the whole call, as for `unary`.
+    pub async fn client_stream(self, method: str, metadata: Map<String, String> = Map<String, String>.new(), timeout_ms: i64 = 0): Result<Call, Status> {
+        return await self.open(method, metadata, timeout_ms)
+    }
+
+    /// Starts a call that streams both ways: `Call.send` sends messages while `Call.next`
+    /// gives the server's, in any order, from one task or two; `Call.close_send` says this side
+    /// has no more. `timeout_ms` limits the whole call, as for `unary`.
+    pub async fn bidi_stream(self, method: str, metadata: Map<String, String> = Map<String, String>.new(), timeout_ms: i64 = 0): Result<Call, Status> {
+        return await self.open(method, metadata, timeout_ms)
     }
 
     /// Whether the connection is still open for new calls.
@@ -205,11 +232,22 @@ pub struct Client {
         self.link.conn.copy().close()
     }
 
+    /// A call that sends `request` and ends this side of the stream.
     async fn start(self, method: str, request: List<u8>, metadata: Map<String, String>, timeout_ms: i64): Result<Call, Status> {
+        const call = await self.open(method, metadata, timeout_ms)?
+        if const e = (await call.send_message(request, true)).err() {
+            call.finish()
+            return Err(e)
+        }
+        return call
+    }
+
+    /// A call with its headers sent and its stream open for messages.
+    async fn open(self, method: str, metadata: Map<String, String>, timeout_ms: i64): Result<Call, Status> {
         const deadline = if timeout_ms > 0 { time.now_ms() + timeout_ms } else { 0 }
         var headers: List<Header> = [
             header(":method", "POST"),
-            header(":scheme", "http"),
+            header(":scheme", if self.tls { "https" } else { "http" }),
             header(":path", method),
             header(":authority", self.authority),
             header("content-type", "application/grpc"),
@@ -240,21 +278,34 @@ pub struct Client {
             call.finish()
             return Err(e)
         }
-        if const e = (await call.send_message(request)).err() {
-            call.finish()
-            return Err(e)
-        }
         return call
     }
 }
 
-/// Connects to a gRPC server on `host` and `port`, over HTTP/2 without TLS (`h2c`, which a
-/// local endpoint such as the Android emulator's speaks). It fails with `UNAVAILABLE` if the
-/// server cannot be reached.
+/// Connects to a gRPC server on `host` and `port`: over HTTP/2 without TLS (`h2c`, which a
+/// local endpoint such as the Android emulator's speaks), or with `Options.tls` over TLS, as
+/// gRPC servers on the internet need. It fails with `UNAVAILABLE` if the server cannot be
+/// reached, or its certificate is refused.
 pub async fn connect(host: str, port: i64, options: Options = Options {}): Result<Client, Status> {
-    const conn = match await net.connect(host, port, options.connect_timeout_ms) {
+    var conn = match await net.connect(host, port, options.connect_timeout_ms) {
         Ok(c) => c,
         Err(e) => return Err(unavailable(e)),
+    }
+    if options.tls {
+        const name = if options.server_name.len > 0 { options.server_name.copy() } else { host.copy() }
+        // The handshake has the time left of `connect_timeout_ms`, at most; the connection then
+        // waits as long as its calls do.
+        const shaking = conn.with_timeout(options.connect_timeout_ms)
+        conn = match await net.start_tls(shaking, name, verify: options.verify, ca_file: options.ca_file, alpn: "h2") {
+            Ok(c) => c.with_timeout(0),
+            Err(e) => return Err(unavailable(e)),
+        }
+        const chosen = conn.alpn()
+        // A server that chose no protocol may still speak HTTP/2; one that chose another does not.
+        if chosen.len > 0 && chosen != "h2" {
+            conn.copy().close()
+            return Err(status(UNAVAILABLE, "the server chose {chosen} over TLS, not HTTP/2 (h2)"))
+        }
     }
     const link = new_link(conn, false, options.window, options.connection_window, options.max_frame, options.max_message)
     var hello = List<u8>.new()
@@ -265,7 +316,7 @@ pub async fn connect(host: str, port: i64, options: Options = Options {}): Resul
     }
     read_frames(link, None).detach()
     const authority = if options.authority.len > 0 { options.authority.copy() } else { "{host}:{port}" }
-    return Client { link: link, metadata: options.metadata.copy(), authority: authority }
+    return Client { link: link, metadata: options.metadata.copy(), authority: authority, tls: options.tls }
 }
 
 /// Whether `e`, an error of `listen` or `Server.serve`, is a time limit that passed. A call's
@@ -300,11 +351,6 @@ pub struct Call {
                     return Err(s)
                 }
                 return Ok(None)
-            }
-            if self.state.lock().pending.len > 0 {
-                var e: Event? = Some(self.state.lock().pending.remove(0))
-                self.take(take_out(mut e)!)
-                continue
             }
             var event: Event? = None
             if self.deadline_ms > 0 {
@@ -361,12 +407,88 @@ pub struct Call {
         }
     }
 
-    async fn send_message(self, message: List<u8>): Result<void, Status> {
-        var body = List<u8>.new()
+    /// Sends one message on a call that streams from this side (`Client.client_stream` or
+    /// `Client.bidi_stream`), once the server has room for it. One task sends at a time. It
+    /// fails once the server has ended the call, whose status `next` then gives, and with
+    /// `DEADLINE_EXCEEDED`, cancelling the call, if its time limit passes while it waits for room.
+    pub async fn send(self, message: [u8]): Result<void, Status> {
+        return await self.send_message(message, false)
+    }
+
+    /// Tells the server this side has sent its last message; the server's messages still come
+    /// with `next`. Closing twice does nothing more.
+    pub async fn close_send(self): Result<void, Status> {
+        if self.state.lock().sent_end {
+            return
+        }
+        if const e = self.refused() {
+            return Err(e)
+        }
+        return await self.link.send_data(self.id, [], true, self.events, self.deadline_ms)
+    }
+
+    /// Ends this side of a client-streaming call with `close_send`, and gives the one message
+    /// the server answers with, as `Client.unary` does.
+    pub async fn close_and_receive(self): Result<List<u8>, Status> {
+        if const e = (await self.close_send()).err() {
+            // Otherwise the server has ended the call, or the connection has dropped: `next`
+            // gives the status that says which.
+            if e.code == DEADLINE_EXCEEDED {
+                return Err(e)
+            }
+        }
+        return await self.one_reply()
+    }
+
+    /// The one message of a call that should have one.
+    async fn one_reply(self): Result<List<u8>, Status> {
+        var first = await self.next()?
+        if first == None {
+            return Err(status(INTERNAL, "the server ended the call without a message"))
+        }
+        if await self.next()? != None {
+            await self.cancel()
+            return Err(status(INTERNAL, "the server sent more than one message to a call that takes one"))
+        }
+        return take_out(mut first)!
+    }
+
+    /// Why a message cannot be sent now, if it cannot.
+    fn refused(self): Status? {
+        if self.state.lock().sent_end {
+            return Some(status(FAILED_PRECONDITION, "this side has closed the call's stream"))
+        }
+        if self.state.lock().done {
+            if const s = self.state.lock().ended() {
+                return Some(s)
+            }
+            return Some(status(FAILED_PRECONDITION, "the server has ended the call"))
+        }
+        if self.deadline_ms > 0 && time.now_ms() >= self.deadline_ms {
+            return Some(status(DEADLINE_EXCEEDED, "the call ran past its time limit"))
+        }
+        return None
+    }
+
+    async fn send_message(self, message: [u8], end: bool): Result<void, Status> {
+        if const e = self.refused() {
+            if e.code == DEADLINE_EXCEEDED {
+                await self.cancel()
+            }
+            return Err(e)
+        }
+        var body = List<u8>.with_capacity(message.len + 5)
         body.push(0)
         body.extend(be32(message.len))
         body.extend(message)
-        return await self.link.send_data(self.id, body, true, self.events, self.state)
+        const sent = await self.link.send_data(self.id, body, end, self.events, self.deadline_ms)
+        if const e = sent.err() {
+            if e.code == DEADLINE_EXCEEDED {
+                await self.cancel()
+            }
+            return Err(e)
+        }
+        return
     }
 
     /// A whole message from what has arrived, if there is one, giving its room back to the
@@ -421,7 +543,6 @@ pub struct Call {
                     self.end_with(status(INTERNAL, "the server ended the call without a status"))
                 }
             }
-            Window => {}
             Reset(code) => self.end_with(reset_status(code)),
             Gone(why) => self.end_with(status(UNAVAILABLE, why)),
         }
@@ -467,8 +588,15 @@ struct CallState {
     status: Status = Status { code: OK }
     headers: Map<String, String> = Map<String, String>.new()
     trailers: Map<String, String> = Map<String, String>.new()
-    /// Events that came while a message was being sent, to take first.
-    pending: List<Event> = List<Event>.new()
+    /// The connection's reader has told the stream's sender of room (`Inbox.nudge`), and the
+    /// sender has not yet woken for it.
+    woken: bool = false
+    /// The HTTP/2 error code the other side reset the stream with; -1 until it does.
+    reset_code: i64 = -1
+    /// This side has ended its half of the stream.
+    sent_end: bool = false
+    /// The other side has ended its half: on a server, the client has sent its last message.
+    peer_ended: bool = false
 
     fn ended(self): Status? {
         if self.status.code == OK {
@@ -614,7 +742,8 @@ pub struct Request {
     /// The call's headers, names in lower case; values of a name sent twice are joined with
     /// `, `.
     pub metadata: Map<String, String> = Map<String, String>.new()
-    /// The request message, to read with `protobuf.fields`.
+    /// The request message, to read with `protobuf.fields`; empty for a call that streams from
+    /// the client, whose messages come from its `Receiver`.
     pub message: List<u8> = List<u8>.new()
 }
 
@@ -624,6 +753,25 @@ pub type Unary = fn(Request): Task<Result<List<u8>, Status>>
 /// A server-streaming method's handler: it sends messages with `Sender.send`, then returns `OK`
 /// or the status to end with.
 pub type Streaming = fn(Request, Sender): Task<Result<void, Status>>
+
+/// A client-streaming method's handler: it takes the client's messages with `Receiver.next`,
+/// and gives the one message to reply with, or the status to end with.
+pub type ClientStreaming = fn(Request, Receiver): Task<Result<List<u8>, Status>>
+
+/// A bidirectional method's handler: it takes the client's messages with `Receiver.next` and
+/// sends its own with `Sender.send`, in any order and from tasks of its own if it likes, then
+/// returns `OK` or the status to end with.
+pub type Bidi = fn(Request, Receiver, Sender): Task<Result<void, Status>>
+
+struct ClientStreamRoute {
+    method: String
+    handler: ClientStreaming
+}
+
+struct BidiRoute {
+    method: String
+    handler: Bidi
+}
 
 struct UnaryRoute {
     method: String
@@ -640,6 +788,8 @@ struct StreamRoute {
 pub struct Routes {
     unaries: List<UnaryRoute> = List<UnaryRoute>.new()
     streams: List<StreamRoute> = List<StreamRoute>.new()
+    client_streams: List<ClientStreamRoute> = List<ClientStreamRoute>.new()
+    bidis: List<BidiRoute> = List<BidiRoute>.new()
 
     /// Answers `method` (`/package.Service/Method`) with `handler`'s one message.
     pub fn unary(mut self, method: str, own handler: Unary) {
@@ -649,6 +799,84 @@ pub struct Routes {
     /// Answers `method` with the messages `handler` sends.
     pub fn server_stream(mut self, method: str, own handler: Streaming) {
         self.streams.push(StreamRoute { method: method.copy(), handler: handler })
+    }
+
+    /// Answers `method` with the one message `handler` gives once it has taken the client's.
+    pub fn client_stream(mut self, method: str, own handler: ClientStreaming) {
+        self.client_streams.push(ClientStreamRoute { method: method.copy(), handler: handler })
+    }
+
+    /// Answers `method` with `handler`, which takes the client's messages as they come and
+    /// sends its own.
+    pub fn bidi_stream(mut self, method: str, own handler: Bidi) {
+        self.bidis.push(BidiRoute { method: method.copy(), handler: handler })
+    }
+}
+
+/// Takes the messages of a call that streams from the client. Copies refer to the same call.
+pub struct Receiver {
+    link: Link
+    id: i64
+    events: Inbox
+    state: Mutex<CallState>
+
+    /// The client's next message, as soon as it has come, or `None` once the client has sent
+    /// its last. It fails with `CANCELLED` once the client has cancelled the call, `UNAVAILABLE`
+    /// once the connection has dropped, and `RESOURCE_EXHAUSTED` for a message larger than the
+    /// server takes; a handler that passes the status on with `?` ends the call with it.
+    pub async fn next(self): Result<List<u8>?, Status> {
+        while true {
+            if self.state.lock().problem != None {
+                var p = take_out(mut self.state.lock().problem)
+                const s = take_out(mut p)!
+                self.state.lock().problem = s.copy()
+                return Err(s)
+            }
+            if self.state.lock().ready.len > 0 {
+                const counted = self.state.lock().counted
+                self.state.lock().counted = 0
+                self.link.release(self.id, counted)
+                return Ok(Some(self.state.lock().ready.remove(0)))
+            }
+            if self.state.lock().done {
+                return Err(self.state.lock().status.copy())
+            }
+            if self.state.lock().peer_ended {
+                const waiting = self.state.lock().need
+                const head = self.state.lock().head.len
+                if waiting >= 0 || head > 0 {
+                    return Err(status(INTERNAL, "the client ended the call inside a message"))
+                }
+                return Ok(None)
+            }
+            match await self.events.receive() {
+                Some(e) => {
+                    match e {
+                        Headers(_, end) => {
+                            if end {
+                                self.state.lock().peer_ended = true
+                            }
+                        }
+                        Data(end, _) => {
+                            if end {
+                                self.state.lock().peer_ended = true
+                            }
+                        }
+                        Reset(_) => self.cancelled(status(CANCELLED, "the client cancelled the call")),
+                        Gone(why) => self.cancelled(status(UNAVAILABLE, why)),
+                    }
+                }
+                None => self.cancelled(status(UNAVAILABLE, self.link.why())),
+            }
+        }
+        return Ok(None)
+    }
+
+    fn cancelled(self, own s: Status) {
+        if !self.state.lock().done {
+            self.state.lock().done = true
+            self.state.lock().status = s
+        }
     }
 }
 
@@ -669,11 +897,11 @@ pub struct Sender {
             self.state.lock().headers_seen = true
             await self.link.send_headers(self.id, reply_headers(), false)?
         }
-        var body = List<u8>.new()
+        var body = List<u8>.with_capacity(message.len + 5)
         body.push(0)
         body.extend(be32(message.len))
         body.extend(message)
-        return await self.link.send_data(self.id, body, false, self.events, self.state)
+        return await self.link.send_data(self.id, body, false, self.events, 0)
     }
 }
 
@@ -694,7 +922,7 @@ pub struct Server {
                 open.retain((t) => !t.is_done())
             }
             match await self.listener.accept_plain(timeout_ms: 200) {
-                Ok(conn) => open.push(serve_connection(conn, r)),
+                Ok(conn) => open.push(serve_connection(self.listener.copy(), conn, r)),
                 Err(e) => {
                     if !net.is_timeout(e) && !self.stopping.lock() {
                         self.listener.copy().close()
@@ -721,12 +949,27 @@ pub fn listen(host: str, port: i64): Result<Server> {
     return Server { listener: l, stopping: Mutex.new(false), port: p }
 }
 
+/// A server listening on `host` and `port` with TLS, given its certificate chain and private key
+/// as PEM files; it offers HTTP/2 by ALPN (`h2`), as gRPC clients ask. Port 0 lets the system
+/// choose one, as for `listen`.
+pub fn listen_tls(host: str, port: i64, cert_file: str, key_file: str): Result<Server> {
+    const l = net.listen_tls(host, port, cert_file, key_file, alpn: "h2")?
+    const p = l.port
+    return Server { listener: l, stopping: Mutex.new(false), port: p }
+}
+
 struct Accepted {
     id: i64
     events: Inbox
 }
 
-async fn serve_connection(conn: net.Conn, r: shared Routes) {
+async fn serve_connection(listener: net.Listener, plain: net.Conn, r: shared Routes) {
+    // A TLS handshake here, in the connection's own task, so that a slow client holds up no
+    // other.
+    const conn = match await listener.handshake(plain, 10000) {
+        Ok(c) => c,
+        Err(_) => return,
+    }
     const link = new_link(conn, true, 1048576, 1048576, 1048576, 16777216)
     if (await conn.write_bytes(hello_frames(link))).is_error() {
         return
@@ -748,29 +991,22 @@ async fn serve_connection(conn: net.Conn, r: shared Routes) {
 async fn answer(link: Link, r: shared Routes, id: i64, events: Inbox) {
     const state = events.state
     var fields: List<Header> = []
-    var ended = false
-    while !ended {
+    // The headers first: a call that streams from the client starts then.
+    while fields.len == 0 {
         match await events.receive() {
             Some(e) => {
                 match e {
                     Headers(h, end) => {
-                        if fields.len == 0 {
-                            fields = h.copy()
+                        fields = h.copy()
+                        if end {
+                            state.lock().peer_ended = true
                         }
-                        ended = end
                     }
                     Data(end, _) => {
-                        const counted = state.lock().counted
-                        state.lock().counted = 0
-                        link.release(id, counted)
-                        if state.lock().skipping {
-                            _ = await link.conn.write_bytes(frame(RST_STREAM, 0, id, be32(11)))
-                            link.forget(id)
-                            return
+                        if end {
+                            state.lock().peer_ended = true
                         }
-                        ended = end
                     }
-                    Window => {}
                     Reset(_) => {
                         link.forget(id)
                         return
@@ -783,6 +1019,73 @@ async fn answer(link: Link, r: shared Routes, id: i64, events: Inbox) {
     }
     const method = value_of(fields, ":path") ?? "".copy()
     var req = Request { method: method.copy(), metadata: metadata_of(fields) }
+    for c in r.client_streams {
+        if c.method == method {
+            const receiver = Receiver { link: link.copy(), id: id, events: events.copy(), state: state }
+            const result = await c.handler(req, receiver)
+            if state.lock().done {
+                link.forget(id)
+                return
+            }
+            match result {
+                Ok(reply) => await reply_one(link, id, events, reply),
+                Err(s) => await end_call(link, id, false, s),
+            }
+            await stop_reading(link, id, state)
+            return
+        }
+    }
+    for b in r.bidis {
+        if b.method == method {
+            const receiver = Receiver { link: link.copy(), id: id, events: events.copy(), state: state }
+            const sender = Sender { link: link.copy(), id: id, events: events.copy(), state: state }
+            const result = await b.handler(req, receiver, sender)
+            const sent = state.lock().headers_seen
+            if state.lock().done {
+                link.forget(id)
+                return
+            }
+            match result {
+                Ok(_) => await end_call(link, id, sent, Status { code: OK }),
+                Err(st) => await end_call(link, id, sent, st),
+            }
+            await stop_reading(link, id, state)
+            return
+        }
+    }
+    // The rest take one request message: all of it, before the handler.
+    while !state.lock().peer_ended {
+        match await events.receive() {
+            Some(e) => {
+                match e {
+                    Headers(_, end) => {
+                        if end {
+                            state.lock().peer_ended = true
+                        }
+                    }
+                    Data(end, _) => {
+                        const counted = state.lock().counted
+                        state.lock().counted = 0
+                        link.release(id, counted)
+                        if state.lock().skipping {
+                            _ = await link.conn.write_bytes(frame(RST_STREAM, 0, id, be32(11)))
+                            link.forget(id)
+                            return
+                        }
+                        if end {
+                            state.lock().peer_ended = true
+                        }
+                    }
+                    Reset(_) => {
+                        link.forget(id)
+                        return
+                    }
+                    Gone(_) => return,
+                }
+            }
+            None => return,
+        }
+    }
     const between = state.lock().need < 0
     const whole = between && state.lock().head.len == 0
     if state.lock().ready.len != 1 || !whole {
@@ -794,19 +1097,7 @@ async fn answer(link: Link, r: shared Routes, id: i64, events: Inbox) {
         if u.method == method {
             const result = await u.handler(req)
             match result {
-                Ok(reply) => {
-                    var b = List<u8>.new()
-                    b.push(0)
-                    b.extend(be32(reply.len))
-                    b.extend(reply)
-                    if (await link.send_headers(id, reply_headers(), false)).is_ok() {
-                        if (await link.send_data(id, b, false, events, state)).is_ok() {
-                            await end_call(link, id, true, Status { code: OK })
-                            return
-                        }
-                    }
-                    link.forget(id)
-                }
+                Ok(reply) => await reply_one(link, id, events, reply),
                 Err(s) => await end_call(link, id, false, s),
             }
             return
@@ -829,6 +1120,29 @@ async fn answer(link: Link, r: shared Routes, id: i64, events: Inbox) {
         }
     }
     await end_call(link, id, false, status(UNIMPLEMENTED, "no method {method}"))
+}
+
+/// Answers a call with one message and `OK`.
+async fn reply_one(link: Link, id: i64, events: Inbox, reply: [u8]) {
+    var b = List<u8>.with_capacity(reply.len + 5)
+    b.push(0)
+    b.extend(be32(reply.len))
+    b.extend(reply)
+    if (await link.send_headers(id, reply_headers(), false)).is_ok() {
+        if (await link.send_data(id, b, false, events, 0)).is_ok() {
+            await end_call(link, id, true, Status { code: OK })
+            return
+        }
+    }
+    link.forget(id)
+}
+
+/// After a call's end, tells a client still sending that the server reads no more of it, as
+/// HTTP/2 asks (`RST_STREAM` with `NO_ERROR`, RFC 9113 section 8.1).
+async fn stop_reading(link: Link, id: i64, state: Mutex<CallState>) {
+    if !state.lock().peer_ended {
+        _ = await link.conn.write_bytes(frame(RST_STREAM, 0, id, be32(0)))
+    }
 }
 
 /// Sends a call's trailers, with its status; with no headers sent yet, they go in one block
@@ -865,9 +1179,21 @@ struct Inbox {
     ch: Channel<Event>
     /// What the reader has put together of the stream's messages.
     state: Mutex<CallState>
+    /// A token each time room to send may have opened, or the stream or connection ended, for
+    /// the stream's sender to look again; kept apart from `ch`, so that a task sending and one
+    /// taking messages at once (a bidirectional call) never take each other's.
+    room: Channel<bool>
 
     fn send(self, own e: Event) {
         self.ch.send(e)
+    }
+
+    /// Wakes the stream's sender, if one waits for room; one token at most waits.
+    fn nudge(self) {
+        if !self.state.lock().woken {
+            self.state.lock().woken = true
+            self.room.send(true)
+        }
     }
 
     async fn receive(self): Event? {
@@ -880,7 +1206,7 @@ struct Inbox {
 }
 
 fn new_inbox(): Inbox {
-    return Inbox { ch: Channel<Event>.new(), state: Mutex.new(CallState {}) }
+    return Inbox { ch: Channel<Event>.new(), state: Mutex.new(CallState {}), room: Channel<bool>.new() }
 }
 
 /// What happens on a stream, as the connection's reader hands it on.
@@ -889,8 +1215,6 @@ enum Event {
     /// Data has arrived, now in the stream's `CallState`, taking `counted` bytes of the
     /// flow-control window (its padding included).
     Data(end: bool, counted: i64)
-    /// Room to send opened.
-    Window
     Reset(code: i64)
     Gone(why: String)
 }
@@ -1016,14 +1340,25 @@ struct Link {
     }
 
     /// Sends `body` on a stream as the other side's windows allow, waiting for room on the
-    /// stream's own events; events other than room are kept for the call to take.
-    async fn send_data(self, id: i64, body: List<u8>, end: bool, events: Inbox, call: Mutex<CallState>): Result<void, Status> {
+    /// stream's `room` until `deadline_ms` (0 for no limit). With `end` it ends this side of the
+    /// stream.
+    async fn send_data(self, id: i64, body: List<u8>, end: bool, events: Inbox, deadline_ms: i64): Result<void, Status> {
         var at = 0
         while at < body.len || (at == 0 && body.len == 0) {
             if self.state.lock().failed.len > 0 {
                 return Err(status(UNAVAILABLE, self.why()))
             }
             if !self.state.lock().streams.contains(id) {
+                const code = events.state.lock().reset_code
+                if code == 8 {
+                    return Err(status(CANCELLED, "the other side cancelled the call"))
+                }
+                if code == 0 {
+                    return Err(status(CANCELLED, "the other side has ended the call and reads no more of it; a client's next gives the call's status"))
+                }
+                if code >= 0 {
+                    return Err(reset_status(code))
+                }
                 return Err(status(CANCELLED, "the call ended before its message was sent"))
             }
             const stream_room = self.state.lock().send_windows.get(id) ?? 0
@@ -1040,20 +1375,23 @@ struct Link {
                 n = most
             }
             if n <= 0 && body.len > 0 {
-                match await events.receive() {
-                    Some(e) => {
-                        match e {
-                            Window => {}
-                            Reset(code) => {
-                                call.lock().pending.push(Event.Reset(code))
-                                return Err(reset_status(code))
-                            }
-                            Gone(why) => return Err(status(UNAVAILABLE, why)),
-                            other => call.lock().pending.push(other.copy()),
-                        }
+                if deadline_ms > 0 {
+                    const left = deadline_ms - time.now_ms()
+                    if left <= 0 {
+                        return Err(status(DEADLINE_EXCEEDED, "the call ran past its time limit"))
                     }
-                    None => return Err(status(UNAVAILABLE, self.why())),
+                    match await events.room.receive_timeout(left) {
+                        Ok(token) => {
+                            if token == None {
+                                return Err(status(UNAVAILABLE, self.why()))
+                            }
+                        }
+                        Err(_) => return Err(status(DEADLINE_EXCEEDED, "the call ran past its time limit")),
+                    }
+                } else if await events.room.receive() == None {
+                    return Err(status(UNAVAILABLE, self.why()))
                 }
+                events.state.lock().woken = false
                 continue
             }
             self.state.lock().connection_send -= n
@@ -1069,6 +1407,9 @@ struct Link {
             if body.len == 0 {
                 break
             }
+        }
+        if end {
+            events.state.lock().sent_end = true
         }
         return
     }
@@ -1086,6 +1427,7 @@ struct Link {
         for id in ids {
             if const ch = self.inbox(id) {
                 ch.send(Event.Gone(why.copy()))
+                ch.nudge()
             }
         }
     }
@@ -1101,7 +1443,7 @@ struct Link {
         }
         for id in ids {
             if const ch = self.inbox(id) {
-                ch.send(Event.Window)
+                ch.nudge()
             }
         }
     }
@@ -1318,7 +1660,10 @@ async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
                     }
                 } else if kind == RST_STREAM {
                     if const ch = link.inbox(id) {
-                        ch.send(Event.Reset(if p.len >= 4 { get_be(p, 0, 4) } else { 0 }))
+                        const code = if p.len >= 4 { get_be(p, 0, 4) } else { 0 }
+                        ch.state.lock().reset_code = code
+                        ch.send(Event.Reset(code))
+                        ch.nudge()
                     }
                     link.forget(id)
                 } else if kind == SETTINGS {
@@ -1364,6 +1709,7 @@ async fn read_frames(link: Link, accepted: Channel<Accepted>?) {
                     for sid in ids {
                         if const ch = link.inbox(sid) {
                             ch.send(Event.Gone("the server closed the connection before starting the call"))
+                            ch.nudge()
                         }
                     }
                 } else if kind == WINDOW_UPDATE {

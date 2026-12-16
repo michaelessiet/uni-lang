@@ -279,6 +279,12 @@ const ASYNC_ONLY: &[(&str, &str)] = &[
     ("grpc.Call.cancel", "a connection's frames are read by a task of its own, so its calls live in async code"),
     ("grpc.Server.serve", "a route's handlers are async"),
     ("grpc.Sender.send", "a server-streaming handler is async"),
+    ("grpc.Client.client_stream", "a connection's frames are read by a task of its own, so its calls live in async code"),
+    ("grpc.Client.bidi_stream", "a connection's frames are read by a task of its own, so its calls live in async code"),
+    ("grpc.Call.send", "a connection's frames are read by a task of its own, so its calls live in async code"),
+    ("grpc.Call.close_send", "a connection's frames are read by a task of its own, so its calls live in async code"),
+    ("grpc.Call.close_and_receive", "a connection's frames are read by a task of its own, so its calls live in async code"),
+    ("grpc.Receiver.next", "a client-streaming or bidirectional handler is async"),
 ];
 
 #[test]

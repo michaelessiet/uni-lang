@@ -875,10 +875,15 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "tls_connect_unverified") => (F::SysTlsConnectUnverified, vec![I64, Ty::Str, I64], res(I64), true),
         ("sys", "tls_server") => (F::SysTlsServer, vec![Ty::Str, Ty::Str], res(I64), false),
         ("sys", "tls_server_free") => (F::SysTlsServerFree, vec![I64], Ty::Void, false),
+        // ALPN: a server context's protocols, as names separated by commas, and the one a
+        // session agreed on ("" for none).
+        ("sys", "tls_server_alpn") => (F::SysTlsServerAlpn, vec![I64, Ty::Str], res(Ty::Void), false),
+        ("sys", "tls_alpn") => (F::SysTlsAlpn, vec![I64], Ty::String, false),
         ("sys", "tls_accept") => (F::SysTlsAccept, vec![I64, I64, I64], res(I64), true),
         // TLS with a chosen check of the server: 0 none, 1 its certificate, 2 the certificate and
-        // the host name; the last `str` is a PEM file of trusted certificates, "" for the system's.
-        ("sys", "tls_connect_checked") => (F::SysTlsConnectChecked, vec![I64, Ty::Str, I64, I64, Ty::Str], res(I64), true),
+        // the host name; then a PEM file of trusted certificates, "" for the system's, and the protocols
+        // to offer with ALPN, separated by commas ("" for none).
+        ("sys", "tls_connect_checked") => (F::SysTlsConnectChecked, vec![I64, Ty::Str, I64, I64, Ty::Str, Ty::Str], res(I64), true),
         // Tasks for async code.
         ("sys", "connect_async") => (F::SysConnectAsync, vec![Ty::Str, I64, I64], task(res(I64)), false),
         ("sys", "accept_async") => (F::SysAcceptAsync, vec![I64, I64], task(res(I64)), false),
@@ -890,7 +895,7 @@ fn std_fn(m: &str, name: &str) -> Option<(ir::StdFn, Vec<Ty>, Ty, bool)> {
         ("sys", "tls_connect_async") => (F::SysTlsConnectAsync, vec![I64, Ty::Str, I64], task(res(I64)), false),
         ("sys", "tls_connect_unverified_async") => (F::SysTlsConnectUnverifiedAsync, vec![I64, Ty::Str, I64], task(res(I64)), false),
         ("sys", "tls_accept_async") => (F::SysTlsAcceptAsync, vec![I64, I64, I64], task(res(I64)), false),
-        ("sys", "tls_connect_checked_async") => (F::SysTlsConnectCheckedAsync, vec![I64, Ty::Str, I64, I64, Ty::Str], task(res(I64)), false),
+        ("sys", "tls_connect_checked_async") => (F::SysTlsConnectCheckedAsync, vec![I64, Ty::Str, I64, I64, Ty::Str, Ty::Str], task(res(I64)), false),
         // SQLite: a connection, and the statements prepared on it.
         ("sys", "sqlite_open") => (F::SysSqliteOpen, vec![Ty::Str], res(I64), true),
         ("sys", "sqlite_close") => (F::SysSqliteClose, vec![I64], Ty::Void, false),
