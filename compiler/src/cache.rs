@@ -128,9 +128,7 @@ pub fn lookup(key: &str) -> Option<PathBuf> {
     if !path.is_file() {
         return None;
     }
-    if let Ok(f) = std::fs::File::options().write(true).open(&path) {
-        let _ = f.set_modified(SystemTime::now());
-    }
+    mark_used(&path);
     Some(path)
 }
 
@@ -232,9 +230,7 @@ pub fn object(key: &str) -> Option<PathBuf> {
     if !path.is_file() {
         return None;
     }
-    if let Ok(f) = std::fs::File::options().write(true).open(&path) {
-        let _ = f.set_modified(SystemTime::now());
-    }
+    mark_used(&path);
     Some(path)
 }
 
@@ -260,7 +256,14 @@ pub fn prune_objects() {
 
 /// Marks a file of the cache as used now, so that it is among the last to be pruned.
 pub fn touch(path: &Path) {
-    if let Ok(f) = std::fs::File::options().write(true).open(path) {
+    mark_used(path);
+}
+
+/// Sets a cached file's time to now through a descriptor open for reading only: macOS takes an
+/// executable opened for writing as perhaps changed, and kills the next run of it (SIGKILL, its
+/// code signature no longer trusted), as `uni bench` saw on CI for a program found in the cache.
+fn mark_used(path: &Path) {
+    if let Ok(f) = std::fs::File::open(path) {
         let _ = f.set_modified(SystemTime::now());
     }
 }
