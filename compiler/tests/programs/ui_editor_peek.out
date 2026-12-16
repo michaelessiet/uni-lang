@@ -1,0 +1,34 @@
+Rect { x: 10.0, y: 10.0, width: 480.0, height: 200.0 }
+false
+0
+Hunk 1 of 3
+true
+98.0
+text 58 116 35 20 #1d1d1fff size=14 "line 5" clip=58 16 424 188
+layer clip=10 10 480 200 radius=6
+text 78 102 65 17 #6e6e73ff size=12 "Hunk 1 of 3"
+true
+-1
+none
+ok      a card under the change, over the lines below it
+Hunk 2 of 3
+true
+142.0
+Hunk 3 of 3
+122.0
+0
+2
+-1
+old thirty
+2
+false
+ok      moving between changes, and reverting one
+98.0
+64.0
+none
+64.0
+224.0
+none
+224.0
+ok      the card scrolls with its line
+3 passed, 0 failed

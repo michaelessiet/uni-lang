@@ -14,6 +14,8 @@ struct EditorState {
     composing: String = ""
     /// The clause the input method converts, or its caret, in bytes of `composing`.
     composing_sel: text.Selection = text.Selection {}
+    /// The line it last scrolled to the middle of its view for `center_line`, or -1.
+    centered: i64 = -1
 }
 
 /// Where an editor's parts are in the window: its box inside its padding, the gutter's width
@@ -656,9 +658,16 @@ fn editor_scroll_max(g: EditorGeometry): f64 {
     return math.max(0.0, g.rows as f64 * g.line_height - g.inner.height)
 }
 
-/// The wheel over an editor scrolls it, while it can move. Whether it did.
+/// The wheel over an editor, or over the block it shows, scrolls it, while it can move.
+/// Whether it did.
 fn editor_wheel(mut rt: Runtime, x: f64, y: f64, dy: f64): bool {
-    const n = find(rt.tree, rt.hit(x, y)) ?? return false
+    var at = rt.hit(x, y)
+    for e in rt.boxes.editors {
+        if under(at, e) {
+            at = e.copy()
+        }
+    }
+    const n = find(rt.tree, at) ?? return false
     if n.kind != Editor {
         return false
     }
@@ -672,6 +681,105 @@ fn editor_wheel(mut rt: Runtime, x: f64, y: f64, dy: f64): bool {
     st.scroll_y = to
     rt.editors[n.path.copy()] = st
     return true
+}
+
+/// How far a block is from the edges of the text it is shown over, and how wide it is at
+/// most.
+const BLOCK_INSET: f64 = 12
+const BLOCK_MAX_WIDTH: f64 = 720
+
+/// Takes the block out of the editor at `trail`.
+fn take_block(mut n: Node, trail: [i64], at: i64): Node {
+    if at >= trail.len {
+        return n.children.pop()!
+    }
+    return take_block(mut n.children[trail[at]], trail, at + 1)
+}
+
+/// Puts a block set aside back in its editor, before a layout, when the editor is the one it
+/// was taken from: built again, the editor has its own block, or none, and no line for one.
+fn restore_blocks(mut rt: Runtime) {
+    if rt.hidden_blocks.len == 0 {
+        return
+    }
+    const kept = swap_out(mut rt.hidden_blocks, Map<String, Node>.new())
+    for p in kept.keys() {
+        var trail: List<i64> = []
+        if !find_path(rt.tree, p, mut trail) {
+            continue
+        }
+        const n = node_at(rt.tree, trail, 0)
+        if n.kind != Editor || n.children.len > 0 || n.style.block_line < 0 {
+            continue
+        }
+        put_block(mut rt.tree, trail, 0, kept[p].copy())
+    }
+}
+
+fn put_block(mut n: Node, trail: [i64], at: i64, own block: Node) {
+    if at >= trail.len {
+        n.children.push(block)
+        return
+    }
+    put_block(mut n.children[trail[at]], trail, at + 1, block)
+}
+
+/// Lays out the block each editor shows under a line, as wide as its text less a little at
+/// each side, and places it under that line as the editor is scrolled now; one whose line is
+/// out of view, or folded away, is set aside until it is in view again. An
+/// editor whose `center_line` changed is scrolled first, to show that line in the middle.
+fn place_blocks(mut rt: Runtime) {
+    const paths = rt.boxes.editors.copy()
+    for p in paths {
+        var trail: List<i64> = []
+        if !find_path(rt.tree, p, mut trail) {
+            continue
+        }
+        const n = node_at(rt.tree, trail, 0)
+        const b = n.buffer ?? continue
+        const g = editor_geometry(mut rt, n, b)
+        var st = editor_state(rt, n)
+        const center = n.style.center_line
+        if center != st.centered {
+            st.centered = center
+            if center >= 0 && center < g.lines {
+                const middle = (row_of(g, b, center) as f64 + 0.5) * g.line_height
+                st.scroll_y = math.max(0.0, math.min(middle - g.inner.height / 2, editor_scroll_max(g)))
+            }
+            rt.editors[n.path.copy()] = st.copy()
+        }
+        if n.children.len == 0 {
+            continue
+        }
+        const id = rt.boxes.ids.get(n.children[0].path) ?? continue
+        const x = snap(g.text_x + BLOCK_INSET)
+        const w = math.min(g.inner.x + g.inner.width - BLOCK_INSET - x, BLOCK_MAX_WIDTH)
+        var y = -100000.0
+        const line = n.style.block_line
+        if w > 0 && line >= 0 && line < g.lines {
+            const first = row_of(g, b, line)
+            const after = row_of(g, b, line + 1)
+            const top = first as f64 * g.line_height - st.scroll_y
+            const bottom = after as f64 * g.line_height - st.scroll_y
+            if after > first && bottom > 0 && top < g.inner.height {
+                y = snap(g.inner.y + bottom)
+            }
+        }
+        if y < -1000 {
+            // Out of view: set aside, so that nothing finds it, until its line is in view.
+            const kept = take_block(mut rt.tree, trail, 0)
+            rt.hidden_blocks[p.copy()] = kept
+            continue
+        }
+        var bs = rt.boxes.tree.style(id)
+        bs.width = Points(math.max(0.0, w))
+        bs.position = Relative
+        bs.margin = layout.Edges {}
+        rt.boxes.tree.set_style(id, bs)
+        rt.boxes.tree.compute_with(id, mut rt.texts, width: Some(math.max(0.0, w)))
+        trail.push(0)
+        place_at(rt.boxes, mut rt.tree, trail, 0, x, y, rt.scroll)
+    }
 }
 
 /// The pointer moved: an editor with `on_hover` is given the offset of the text under it when

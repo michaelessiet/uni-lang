@@ -1,0 +1,211 @@
+// uni: test
+// A diff's change shown under its last line, as an IDE's file view peeks at a hunk: the gutter
+// marks each change, a click there opens a card under it (Hunk i of n, the previous and next
+// changes, Revert and Close) with the text the change replaced, and moving between changes
+// scrolls each to the middle of the view without moving the caret. The card floats over the
+// lines below it, scrolls with its line, and takes the presses on it.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.testing
+
+/// A change against the file's last commit: lines `first` to `last` of the buffer now, which
+/// replaced `original` (nothing, for lines added).
+struct Hunk {
+    first: i64
+    last: i64
+    original: String
+}
+
+fn numbered(): String {
+    var s: String = ""
+    for i in 0..40 {
+        // The added lines are indented under the one before them, which folds them away.
+        s.push(if i == 10 || i == 11 { "    line {i}\n" } else { "line {i}\n" })
+    }
+    return s
+}
+
+fn hunks(): List<Hunk> {
+    return [
+        Hunk { first: 2, last: 3, original: "old two\nold three\n" },
+        Hunk { first: 10, last: 11, original: "" },
+        Hunk { first: 30, last: 30, original: "old thirty\n" },
+    ]
+}
+
+struct Files implements ui.Component {
+    @state buf: shared mut editor.Buffer = shared mut editor.buffer(numbered())
+    @state hunks: List<Hunk> = hunks()
+    @state peek: i64 = -1
+    @state centered: i64? = None
+
+    /// A gutter click on a change opens its card, or closes it when it is the one open.
+    fn toggle(mut self, line: i64) {
+        for i, h in self.hunks {
+            if line >= h.first && line <= h.last {
+                self.peek = if self.peek == i { -1 } else { i }
+                self.centered = None
+                return
+            }
+        }
+    }
+
+    /// The previous or next change, round at the ends, scrolled to the middle of the view.
+    fn step(mut self, by: i64) {
+        const n = self.hunks.len
+        self.peek = (self.peek + by + n) % n
+        self.centered = Some(self.hunks[self.peek].first)
+    }
+
+    /// Puts the change back as it was in the last commit, and closes its card.
+    fn revert(mut self) {
+        const h = self.hunks[self.peek].copy()
+        const start = self.buf.text.line_start(h.first)
+        const end = self.buf.text.line_start(h.last + 1)
+        self.buf.apply([editor.Change { start: start, end: end, text: h.original.copy() }], Other)
+        const moved = h.original.split("\n").count() - 1 - (h.last - h.first + 1)
+        var rest: List<Hunk> = []
+        for i, o in self.hunks {
+            if i < self.peek {
+                rest.push(o.copy())
+            } else if i > self.peek {
+                rest.push(Hunk { first: o.first + moved, last: o.last + moved, original: o.original.copy() })
+            }
+        }
+        self.hunks = rest
+        self.peek = -1
+    }
+
+    fn card(self): ui.View<Files> {
+        const h = self.hunks[self.peek]
+        return Column(background: Popover, border: Border, radius: 6) {
+            Row(gap: 4, align: Center, padding_x: 8, padding_y: 2) {
+                Text("Hunk {self.peek + 1} of {self.hunks.len}", style: Caption, color: Muted, grow: 1)
+                Button("‹", on_click: (mut me) => me.step(-1), style: Outline, size: Small)
+                Button("›", on_click: (mut me) => me.step(1), style: Outline, size: Small)
+                Button("Revert", on_click: (mut me) => me.revert(), style: Outline, size: Small)
+                Button("✕", on_click: (mut me) => me.peek = -1, style: Outline, size: Small)
+            }
+            if h.original.len == 0 {
+                Text("Added lines, no previous content", style: Caption, color: Muted, padding_x: 12, padding_y: 6)
+            } else {
+                Text(h.original[0..h.original.len - 1], style: Code, color: Danger, background: ui.Color.Hex("#ff000014"), padding_x: 12, padding_y: 6)
+            }
+        }
+    }
+
+    fn view(self): ui.View<Files> {
+        var marks: List<ui.GutterMark> = []
+        for h in self.hunks {
+            const color = if h.original.len == 0 { ui.Color.Hex("#00aa00") } else { ui.Color.Hex("#aaaa00") }
+            marks.push(ui.GutterMark { line: h.first, lines: h.last - h.first + 1, color: color })
+        }
+        const open = self.peek >= 0
+        const anchor: i64? = if open { Some(self.hunks[self.peek].last) } else { None }
+        const card: ui.View<Files>? = if open { Some(self.card()) } else { None }
+        return Window("Files", width: 500, height: 260) {
+            Column(padding: 10) {
+                Editor(self.buf, label: "code", gutter_marks: marks,
+                    on_gutter_click: (mut me, line) => me.toggle(line),
+                    block_line: anchor, block: card, center_line: self.centered, height: 200)
+            }
+        }
+    }
+}
+
+/// The y of the top of the card, by its label, or "none" when it is not shown.
+fn card_top(app: ui.Tester<Files>): String {
+    if !app.exists(text: "Revert") {
+        return "none"
+    }
+    const f = app.frame_of(text: "Revert")
+    return "{f.y}"
+}
+
+test "a card under the change, over the lines below it" {
+    var app = ui.testing.start(Files {})
+    app.scene()
+    const code = app.frame_of(label: "code")
+    print(code)
+    print(app.exists(text: "Revert"))
+    // A click in the gutter on the first change opens its card, under its last line (3).
+    app.click(label: "code")
+    app.press("cmd-down")
+    app.press("cmd-up")
+    const caret = app.caret()
+    app.click_at(code.x + 10, code.y + 6 + 2.5 * 17)
+    print(app.root.peek)
+    print(app.text_of(text: "Hunk 1 of 3"))
+    print(app.exists(text: "old two\nold three"))
+    print(card_top(app))
+    // The lines below stay where they were: the card floats over them, drawn after them
+    // and cut to the editor.
+    const scene = app.scene()
+    for l in scene.split("\n") {
+        if l.starts_with("layer") || (l.starts_with("text") && (l.contains("\"line 5\"") || l.contains("\"Hunk 1 of 3\""))) {
+            print(l)
+        }
+    }
+    // A press on the card's text, over line 5, leaves the caret where it was.
+    const t = app.frame_of(text: "old two\nold three")
+    app.click_at(t.x + 4, t.y + 4)
+    print(app.caret() == caret)
+    // A second click on the change closes it.
+    app.click_at(code.x + 10, code.y + 6 + 2.5 * 17)
+    print(app.root.peek)
+    print(card_top(app))
+}
+
+test "moving between changes, and reverting one" {
+    var app = ui.testing.start(Files {})
+    app.scene()
+    const code = app.frame_of(label: "code")
+    app.click_at(code.x + 10, code.y + 6 + 2.5 * 17)
+    app.click(text: "›")
+    // The next change, added lines, scrolled to the middle of the view; its card under line 11.
+    print(app.text_of(text: "Hunk 2 of 3"))
+    print(app.exists(text: "Added lines, no previous content"))
+    print(card_top(app))
+    app.click(text: "›")
+    print(app.text_of(text: "Hunk 3 of 3"))
+    print(card_top(app))
+    // Round from the last to the first.
+    app.click(text: "›")
+    print(app.root.peek)
+    app.click(text: "‹")
+    print(app.root.peek)
+    // Revert puts back the text it replaced, and the changes after it move with the lines.
+    app.click(text: "Revert")
+    print(app.root.peek)
+    print(app.root.buf.text.line(30))
+    print(app.root.hunks.len)
+    print(app.exists(text: "Revert"))
+}
+
+test "the card scrolls with its line" {
+    var app = ui.testing.start(Files {})
+    app.scene()
+    const code = app.frame_of(label: "code")
+    app.click_at(code.x + 10, code.y + 6 + 2.5 * 17)
+    const before = card_top(app)
+    // The wheel over the card scrolls the editor under it, and the card with its line.
+    const t = app.frame_of(text: "old two\nold three")
+    app.scroll_at(t.x + 4, t.y + 4, 34)
+    print(before)
+    print(card_top(app))
+    // Its line out of view above, the card goes with it, and comes back with it.
+    app.scroll_at(code.x + 100, code.y + 100, 200)
+    print(card_top(app))
+    app.scroll_at(code.x + 100, code.y + 100, -200)
+    print(card_top(app))
+    // Folded away with its line, it goes too, and comes back when the fold opens.
+    app.root.peek = 1
+    app.refresh()
+    print(card_top(app))
+    _ = app.root.buf.fold(9)
+    app.refresh()
+    print(card_top(app))
+    _ = app.root.buf.unfold(9)
+    app.refresh()
+    print(card_top(app))
+}
