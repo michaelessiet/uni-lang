@@ -1,0 +1,58 @@
+// uni: test
+// Comparing two versions of a file as an editor's git gutter and diff view do: the lines of the
+// saved version against the buffer's, as added, changed and deleted runs for the gutter; the
+// words that changed inside a changed line, for its highlight; the patch `git diff` would
+// write; and a long file with a few edits, which is compared in a moment.
+@experimental import diff
+
+/// The gutter's marks for the buffer's lines, as Vitre's git gutter draws them.
+fn gutter(saved: str, buffer: str): List<String> {
+    var out: List<String> = []
+    for c in diff.line_changes(saved, buffer) {
+        if c.is_insertion() {
+            out.push("added {c.new_start + 1}-{c.new_end}")
+        } else if c.is_deletion() {
+            out.push("deleted above {c.new_start + 1}")
+        } else {
+            out.push("changed {c.new_start + 1}-{c.new_end}")
+        }
+    }
+    return out
+}
+
+const SAVED = "use std::fmt;\n\nfn total(prices: &[u32]) -> u32 \{\n    prices.iter().sum()\n\}\n\nfn main() \{\n    let t = total(&[1, 2]);\n    println!(\"\{t\}\");\n\}\n"
+
+const BUFFER = "use std::fmt;\n\nfn total(prices: &[u32], tax: u32) -> u32 \{\n    prices.iter().sum::<u32>() + tax\n\}\n\nfn main() \{\n    let t = total(&[1, 2], 3);\n    // the total, taxed\n    println!(\"\{t\}\");\n\}\n"
+
+test "a git gutter" {
+    print(gutter(SAVED, BUFFER))
+    print(gutter("a\nb\nc\n", "a\nc\n"))
+    print(gutter("a\nb\n", "a\nb\nc\nd\n"))
+}
+
+test "what changed inside a changed line" {
+    const old = "    let t = total(&[1, 2]);"
+    const new = "    let t = total(&[1, 2], 3);"
+    for c in diff.word_changes(old, new) {
+        print("\"{old[c.old_start..c.old_end]}\" became \"{new[c.new_start..c.new_end]}\"")
+    }
+}
+
+test "the patch" {
+    print(diff.compare(SAVED, BUFFER, "src/main.rs").to_text())
+}
+
+test "a long file" {
+    var saved = String.new()
+    var buffer = String.new()
+    for i in 0..20000 {
+        saved.push("    let value_{i} = compute({i});\n")
+        if i == 500 {
+            buffer.push("    // a note\n")
+        }
+        if i != 12000 {
+            buffer.push(if i == 19000 { "    let value_19000 = compute(0);\n" } else { "    let value_{i} = compute({i});\n" })
+        }
+    }
+    print(gutter(saved, buffer))
+}

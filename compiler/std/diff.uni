@@ -12,6 +12,11 @@
 //! Reading never fails: a line it does not understand is skipped, and a hunk cut short (say,
 //! by a size limit) keeps the lines it has and says so (`Hunk.is_complete`).
 //!
+//! `compare` goes the other way: it compares two texts and gives the file diff git would
+//! write for them. `line_changes`, `word_changes` and `char_changes` give the changes alone,
+//! for a diff gutter or for what changed inside a changed line, and `changes` compares any two
+//! sequences of numbers. They find the shortest edit, by Myers' algorithm.
+//!
 //! ```uni
 //! const text = "diff --git a/hello.txt b/hello.txt\nindex 3b18e51..a042389 100644\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,2 +1,2 @@\n hello\n-world\n+there\n"
 //! const p = diff.patch(text)
@@ -1041,4 +1046,566 @@ test "a name the diff --git line guessed wrong does not lose git's prefix" {
     const p = patch("diff --git a/x.txtimilarity index 100%\ncopy from x.txt\ncopy to b/y z.txt\nnew file mode 100644\n")
     assert p.files[0].new_prefix == "b/" && p.files[0].new_path == Some("b/y z.txt".copy())
     assert p.to_text() == patch(p.to_text()).to_text()
+}
+
+// ---- Comparing texts: the shortest edit between two sequences, as Myers finds it.
+
+/// A difference between two sequences: the items `old_start` to `old_end` of the old one were
+/// replaced by `new_start` to `new_end` of the new one, counted from 0. An insertion takes no
+/// items of the old one (`old_start == old_end`), a deletion none of the new one.
+pub struct Change {
+    pub old_start: i64
+    pub old_end: i64
+    pub new_start: i64
+    pub new_end: i64
+
+    /// Whether it only adds items.
+    pub fn is_insertion(self): bool {
+        return self.old_start == self.old_end
+    }
+
+    /// Whether it only takes items away.
+    pub fn is_deletion(self): bool {
+        return self.new_start == self.new_end
+    }
+}
+
+/// The changes that turn `old` into `new`, items being equal when their numbers are: the
+/// fewest items deleted and inserted, found by Myers' algorithm in linear space after the
+/// common start and end are set aside, in order, none touching the next.
+///
+/// ```uni
+/// const cs = diff.changes([1, 2, 3, 4], [1, 3, 4, 5])
+/// assert cs.len == 2
+/// assert cs[0].old_start == 1 && cs[0].old_end == 2 && cs[0].is_deletion()
+/// assert cs[1].new_start == 3 && cs[1].new_end == 4 && cs[1].is_insertion()
+/// ```
+pub fn changes(old: [i64], new: [i64]): List<Change> {
+    var raw: List<Change> = []
+    compare_ranges(old, 0, old.len, new, 0, new.len, mut raw)
+    return merged(raw)
+}
+
+/// The lines of two texts compared: which lines of `old` became which of `new`, counted from
+/// 0. A line is compared without its line end, so a CRLF text and an LF one compare alike,
+/// but a last line without a line feed differs from the same line with one, as diff and git
+/// count it. Where an inserted or deleted run of lines could go in more than one place, it is
+/// put as low as it goes, or where its last line is blank, as git puts it.
+///
+/// ```uni
+/// const cs = diff.line_changes("a\nb\nc\n", "a\nc\nd\n")
+/// assert cs.len == 2 && cs[0].is_deletion() && cs[0].old_start == 1
+/// assert cs[1].is_insertion() && cs[1].new_start == 2
+/// ```
+pub fn line_changes(old: str, new: str): List<Change> {
+    var ids = Map<String, i64>.new()
+    const a = line_ids(split_lines_kept(old), mut ids)
+    const b = line_ids(split_lines_kept(new), mut ids)
+    var blank: List<bool> = List<bool>.filled(false, ids.len)
+    for key, id in ids {
+        blank[id] = is_blank_line(key)
+    }
+    var cs = changes(a, b)
+    slide(mut cs, a, b, blank)
+    return cs
+}
+
+/// The words of two texts compared, as a diff view shows what changed inside a changed line:
+/// the changes are byte offsets of `old` and `new`. A word is a run of letters, digits and
+/// `_` (and any character past ASCII), a run of spaces, or one other character.
+///
+/// ```uni
+/// const cs = diff.word_changes("let x = 1", "let y = 1")
+/// assert cs.len == 1 && cs[0].old_start == 4 && cs[0].old_end == 5
+/// ```
+pub fn word_changes(old: str, new: str): List<Change> {
+    return token_changes(old, new, true)
+}
+
+/// The characters of two texts compared, as byte offsets of `old` and `new`.
+///
+/// ```uni
+/// const cs = diff.char_changes("colour", "color")
+/// assert cs.len == 1 && cs[0].old_start == 4 && cs[0].old_end == 5 && cs[0].is_deletion()
+/// ```
+pub fn char_changes(old: str, new: str): List<Change> {
+    return token_changes(old, new, false)
+}
+
+/// The hunks of a unified diff of two texts, each change with up to `context` lines around
+/// it, and changes closer than twice that in one hunk, as `diff -u` and git make them.
+///
+/// ```uni
+/// const hs = diff.hunks("a\nb\nc\nd\n", "a\nB\nc\nd\n", context: 1)
+/// assert hs.len == 1 && hs[0].old_start == 1 && hs[0].old_lines == 3
+/// assert hs[0].to_text() == "@@ -1,3 +1,3 @@\n a\n-b\n+B\n c\n"
+/// ```
+pub fn hunks(old: str, new: str, context: i64 = 3): List<Hunk> {
+    const a = split_lines_kept(old)
+    const b = split_lines_kept(new)
+    const cs = line_changes(old, new)
+    var out: List<Hunk> = []
+    var i = 0
+    const c = if context < 0 { 0 } else { context }
+    while i < cs.len {
+        // The changes that go in this hunk: those whose context would meet.
+        var j = i
+        while j + 1 < cs.len && cs[j + 1].old_start - cs[j].old_end <= 2 * c {
+            j += 1
+        }
+        const old_from = max_i(cs[i].old_start - c, 0)
+        const old_to = min_i(cs[j].old_end + c, a.len)
+        const new_from = cs[i].new_start - (cs[i].old_start - old_from)
+        const new_to = cs[j].new_end + (old_to - cs[j].old_end)
+        var h = Hunk { old_start: if old_to > old_from { old_from + 1 } else { old_from }, old_lines: old_to - old_from, new_start: if new_to > new_from { new_from + 1 } else { new_from }, new_lines: new_to - new_from }
+        var at = old_from
+        for k in i..j + 1 {
+            const ch = cs[k]
+            while at < ch.old_start {
+                h.lines.push(hunk_line(LineKind.Context, a[at]))
+                at += 1
+            }
+            for x in ch.old_start..ch.old_end {
+                h.lines.push(hunk_line(LineKind.Removed, a[x]))
+            }
+            for y in ch.new_start..ch.new_end {
+                h.lines.push(hunk_line(LineKind.Added, b[y]))
+            }
+            at = ch.old_end
+        }
+        while at < old_to {
+            h.lines.push(hunk_line(LineKind.Context, a[at]))
+            at += 1
+        }
+        out.push(h)
+        i = j + 1
+    }
+    return out
+}
+
+/// Two versions of a file compared, as a file of a patch: `to_text` writes it as `git diff`
+/// does. `path` is its path, and `old_path` its path before when it was renamed; an empty
+/// `old` with `added`, or an empty `new` with `deleted`, is a file added or deleted.
+///
+/// ```uni
+/// const f = diff.compare("hello\nworld\n", "hello\nthere\n", "hello.txt")
+/// assert f.additions() == 1 && f.deletions() == 1
+/// assert f.to_text() == "diff --git a/hello.txt b/hello.txt\n--- a/hello.txt\n+++ b/hello.txt\n@@ -1,2 +1,2 @@\n hello\n-world\n+there\n"
+/// ```
+pub fn compare(old: str, new: str, path: str, old_path: str? = None, context: i64 = 3, added: bool = false, deleted: bool = false): FileDiff {
+    const before = if const p = old_path { p.copy() } else { path.copy() }
+    var f = FileDiff { git: true, hunks: hunks(old, new, context) }
+    if added {
+        f.kind = Kind.Added
+        f.new_path = Some(path.copy())
+    } else if deleted {
+        f.kind = Kind.Deleted
+        f.old_path = Some(path.copy())
+    } else {
+        f.old_path = Some(before.copy())
+        f.new_path = Some(path.copy())
+        if before != path {
+            f.kind = Kind.Renamed
+        }
+    }
+    return f
+}
+
+/// A line of a hunk from a line of a text with its line end: the text without the line feed,
+/// and whether it had one.
+fn hunk_line(kind: LineKind, line: str): Line {
+    if line.len > 0 && line[line.len - 1] == 10 {
+        return Line { kind: kind, text: line[0..line.len - 1].copy() }
+    }
+    return Line { kind: kind, text: line.copy(), newline: false }
+}
+
+/// The lines of a text, each with its line feed if it has one; a last line feed ends the last
+/// line rather than starting an empty one.
+fn split_lines_kept(text: str): List<String> {
+    var out = List<String>.new()
+    var start = 0
+    for i in 0..text.len {
+        if text[i] == 10 {
+            out.push(text[start..i + 1].copy())
+            start = i + 1
+        }
+    }
+    if start < text.len {
+        out.push(text[start..text.len].copy())
+    }
+    return out
+}
+
+/// Each line as a number, the same for lines alike without their line ends (a carriage return
+/// before the line feed is left out; a line feed is kept, so a last line without one differs).
+fn line_ids(lines: [String], mut ids: Map<String, i64>): List<i64> {
+    var out: List<i64> = []
+    for l in lines {
+        var key = l.copy()
+        if key.len >= 2 && key[key.len - 1] == 10 && key[key.len - 2] == 13 {
+            key = "{key[0..key.len - 2]}\n"
+        }
+        out.push(id_of(mut ids, key))
+    }
+    return out
+}
+
+fn id_of(mut ids: Map<String, i64>, own key: String): i64 {
+    if const id = ids.get(key) {
+        return id
+    }
+    const id = ids.len
+    ids[key] = id
+    return id
+}
+
+/// Whether a line is only spaces, tabs and its line end.
+fn is_blank_line(line: str): bool {
+    for i in 0..line.len {
+        const c = line[i]
+        if c != 32 && c != 9 && c != 10 && c != 13 {
+            return false
+        }
+    }
+    return true
+}
+
+/// The changes between the words, or the characters, of two texts, as byte offsets.
+fn token_changes(old: str, new: str, words: bool): List<Change> {
+    var ids = Map<String, i64>.new()
+    const ta = token_starts(old, words)
+    const tb = token_starts(new, words)
+    var a: List<i64> = []
+    for k in 0..ta.len - 1 {
+        a.push(id_of(mut ids, old[ta[k]..ta[k + 1]].copy()))
+    }
+    var b: List<i64> = []
+    for k in 0..tb.len - 1 {
+        b.push(id_of(mut ids, new[tb[k]..tb[k + 1]].copy()))
+    }
+    var out: List<Change> = []
+    for c in changes(a, b) {
+        out.push(Change { old_start: ta[c.old_start], old_end: ta[c.old_end], new_start: tb[c.new_start], new_end: tb[c.new_end] })
+    }
+    return out
+}
+
+/// Where each token of `s` starts, and its end last: words, runs of spaces and other single
+/// characters when `words`, else characters.
+fn token_starts(s: str, words: bool): List<i64> {
+    var out: List<i64> = []
+    var i = 0
+    while i < s.len {
+        out.push(i)
+        const c = s[i]
+        if words && is_word_byte(c) {
+            while i < s.len && is_word_byte(s[i]) {
+                i += 1
+            }
+        } else if words && (c == 32 || c == 9) {
+            while i < s.len && (s[i] == 32 || s[i] == 9) {
+                i += 1
+            }
+        } else {
+            i += 1
+            while i < s.len && (s[i] & 192) == 128 {
+                i += 1
+            }
+        }
+    }
+    out.push(s.len)
+    return out
+}
+
+fn is_word_byte(c: u8): bool {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
+}
+
+fn max_i(a: i64, b: i64): i64 {
+    return if a > b { a } else { b }
+}
+
+fn min_i(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+/// The changes between `a[a0..a1]` and `b[b0..b1]`, in order, added to `out`: the common start
+/// and end set aside, then the middle snake of the shortest edit found and each side of it
+/// compared in turn.
+fn compare_ranges(a: [i64], a0: i64, a1: i64, b: [i64], b0: i64, b1: i64, mut out: List<Change>) {
+    var s0 = a0
+    var t0 = b0
+    var s1 = a1
+    var t1 = b1
+    while s0 < s1 && t0 < t1 && a[s0] == b[t0] {
+        s0 += 1
+        t0 += 1
+    }
+    while s0 < s1 && t0 < t1 && a[s1 - 1] == b[t1 - 1] {
+        s1 -= 1
+        t1 -= 1
+    }
+    if s0 == s1 && t0 == t1 {
+        return
+    }
+    if s0 == s1 || t0 == t1 {
+        out.push(Change { old_start: s0, old_end: s1, new_start: t0, new_end: t1 })
+        return
+    }
+    if const split = middle(a, s0, s1, b, t0, t1) {
+        const (x, y) = split
+        compare_ranges(a, s0, x, b, t0, y, mut out)
+        compare_ranges(a, x, s1, b, y, t1, mut out)
+        return
+    }
+    out.push(Change { old_start: s0, old_end: s1, new_start: t0, new_end: t1 })
+}
+
+/// Where the shortest edit between `a[a0..a1]` and `b[b0..b1]` can be split in two, from the
+/// paths searched from both ends at once until they meet (Myers' middle snake); `None` when
+/// the two have nothing in common.
+fn middle(a: [i64], a0: i64, a1: i64, b: [i64], b0: i64, b1: i64): (i64, i64)? {
+    const n = a1 - a0
+    const m = b1 - b0
+    const max_d = (n + m + 1) / 2
+    const offset = max_d
+    const size = 2 * max_d + 2
+    var forward = List<i64>.filled(-1, size)
+    var backward = List<i64>.filled(-1, size)
+    forward[offset + 1] = 0
+    backward[offset + 1] = 0
+    const delta = n - m
+    // Whether the forward paths meet the backward ones, which they do when delta is odd.
+    const front = delta % 2 != 0
+    var k1start = 0
+    var k1end = 0
+    var k2start = 0
+    var k2end = 0
+    for d in 0..max_d {
+        var k1 = -d + k1start
+        while k1 <= d - k1end {
+            const at1 = offset + k1
+            var x1 = 0
+            if k1 == -d || (k1 != d && forward[at1 - 1] < forward[at1 + 1]) {
+                x1 = forward[at1 + 1]
+            } else {
+                x1 = forward[at1 - 1] + 1
+            }
+            var y1 = x1 - k1
+            while x1 < n && y1 < m && a[a0 + x1] == b[b0 + y1] {
+                x1 += 1
+                y1 += 1
+            }
+            forward[at1] = x1
+            if x1 > n {
+                k1end += 2
+            } else if y1 > m {
+                k1start += 2
+            } else if front {
+                const at2 = offset + delta - k1
+                if at2 >= 0 && at2 < size && backward[at2] != -1 {
+                    if x1 >= n - backward[at2] {
+                        return (a0 + x1, b0 + y1)
+                    }
+                }
+            }
+            k1 += 2
+        }
+        var k2 = -d + k2start
+        while k2 <= d - k2end {
+            const at2 = offset + k2
+            var x2 = 0
+            if k2 == -d || (k2 != d && backward[at2 - 1] < backward[at2 + 1]) {
+                x2 = backward[at2 + 1]
+            } else {
+                x2 = backward[at2 - 1] + 1
+            }
+            var y2 = x2 - k2
+            while x2 < n && y2 < m && a[a1 - x2 - 1] == b[b1 - y2 - 1] {
+                x2 += 1
+                y2 += 1
+            }
+            backward[at2] = x2
+            if x2 > n {
+                k2end += 2
+            } else if y2 > m {
+                k2start += 2
+            } else if !front {
+                const at1 = offset + delta - k2
+                if at1 >= 0 && at1 < size && forward[at1] != -1 {
+                    const x1 = forward[at1]
+                    const y1 = offset + x1 - at1
+                    if x1 >= n - x2 {
+                        return (a0 + x1, b0 + y1)
+                    }
+                }
+            }
+            k2 += 2
+        }
+    }
+    return None
+}
+
+/// Changes next to each other made one.
+fn merged(raw: [Change]): List<Change> {
+    var out: List<Change> = []
+    for c in raw {
+        if out.len > 0 {
+            const last = out.len - 1
+            if out[last].old_end == c.old_start && out[last].new_end == c.new_start {
+                out[last].old_end = c.old_end
+                out[last].new_end = c.new_end
+                continue
+            }
+        }
+        out.push(c.copy())
+    }
+    return out
+}
+
+/// Each run of lines only inserted or only deleted moved to where it reads best, among the
+/// places it could go: as low as it goes, unless one of them ends it on a blank line, in
+/// which case the lowest of those.
+fn slide(mut cs: List<Change>, a: [i64], b: [i64], blank: [bool]) {
+    for i in 0..cs.len {
+        const c = cs[i].copy()
+        if !c.is_insertion() && !c.is_deletion() {
+            continue
+        }
+        // The equal lines on either side it may move through: up to the change before and
+        // the one after.
+        const low_old = if i > 0 { cs[i - 1].old_end } else { 0 }
+        const high_old = if i + 1 < cs.len { cs[i + 1].old_start } else { a.len }
+        const ins = c.is_insertion()
+        // The run, in its own sequence.
+        const seq = if ins { b } else { a }
+        var s = if ins { c.new_start } else { c.old_start }
+        var e = if ins { c.new_end } else { c.old_end }
+        var o = if ins { c.old_start } else { c.new_start }
+        const high_seq_e = if ins { e + (high_old - c.old_start) } else { high_old }
+        const low_seq_s = if ins { s - (c.old_start - low_old) } else { low_old }
+        // Down as far as it goes.
+        while e < high_seq_e && e < seq.len && seq[s] == seq[e] {
+            s += 1
+            e += 1
+            o += 1
+        }
+        // Then up, to the lowest place where it ends on a blank line, if there is one.
+        var best = 0
+        var found = blank[seq[e - 1]]
+        var up = 0
+        while !found && s - up > low_seq_s && seq[s - up - 1] == seq[e - up - 1] {
+            up += 1
+            if blank[seq[e - up - 1]] {
+                found = true
+                best = up
+            }
+        }
+        s -= best
+        e -= best
+        o -= best
+        if ins {
+            cs[i] = Change { old_start: o, old_end: o, new_start: s, new_end: e }
+        } else {
+            cs[i] = Change { old_start: s, old_end: e, new_start: o, new_end: o }
+        }
+    }
+}
+
+test "the shortest edit" {
+    const cs = changes([1, 2, 3, 4, 5], [1, 9, 3, 5, 6])
+    assert cs.len == 3
+    assert cs[0].old_start == 1 && cs[0].old_end == 2 && cs[0].new_start == 1 && cs[0].new_end == 2
+    assert cs[1].old_start == 3 && cs[1].old_end == 4 && cs[1].is_deletion()
+    assert cs[2].is_insertion() && cs[2].new_start == 4
+    assert changes([], []).len == 0
+    assert changes([1, 2], [1, 2]).len == 0
+    const all = changes([1, 2], [3, 4])
+    assert all.len == 1 && all[0].old_end == 2 && all[0].new_end == 2
+}
+
+test "Myers' example" {
+    // ABCABBA to CBABAC: five edits.
+    const cs = changes([1, 2, 3, 1, 2, 2, 1], [3, 2, 1, 2, 1, 3])
+    var edits = 0
+    for c in cs {
+        edits += c.old_end - c.old_start + c.new_end - c.new_start
+    }
+    assert edits == 5
+}
+
+test "the edit applied gives the new sequence" {
+    var seed = 7
+    for round in 0..200 {
+        var a: List<i64> = []
+        var b: List<i64> = []
+        for k in 0..(round % 23) {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            a.push(seed % 4)
+        }
+        for k in 0..(round % 19) {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            b.push(seed % 4)
+        }
+        const cs = changes(a, b)
+        var out: List<i64> = []
+        var at = 0
+        for c in cs {
+            assert c.old_start >= at
+            while at < c.old_start {
+                out.push(a[at])
+                at += 1
+            }
+            for y in c.new_start..c.new_end {
+                out.push(b[y])
+            }
+            at = c.old_end
+        }
+        while at < a.len {
+            out.push(a[at])
+            at += 1
+        }
+        assert out == b
+    }
+}
+
+test "lines slide to where git puts them" {
+    const old = "fn a() \{\n\}\n\nfn c() \{\n\}\n"
+    const new = "fn a() \{\n\}\n\nfn b() \{\n\}\n\nfn c() \{\n\}\n"
+    const cs = line_changes(old, new)
+    assert cs.len == 1 && cs[0].is_insertion()
+    // The blank line after `fn b`'s brace, not before `fn b`.
+    assert cs[0].new_start == 3 && cs[0].new_end == 6
+    const crlf = line_changes("a\r\nb\r\n", "a\nb\nc\n")
+    assert crlf.len == 1 && crlf[0].new_start == 2
+    const eof = line_changes("a\nb", "a\nb\n")
+    assert eof.len == 1 && eof[0].old_start == 1 && eof[0].old_end == 2
+}
+
+test "hunks and a file compared" {
+    var old = String.new()
+    var new = String.new()
+    for i in 0..20 {
+        old.push("line {i}\n")
+        new.push(if i == 3 { "LINE 3\n" } else if i == 15 { "" } else { "line {i}\n" })
+    }
+    new.push("the end")
+    // As `git diff` writes them: the deleted line and the line added at the end share a hunk.
+    const hs = hunks(old, new)
+    assert hs.len == 2
+    assert hs[0].to_text() == "@@ -1,7 +1,7 @@\n line 0\n line 1\n line 2\n-line 3\n+LINE 3\n line 4\n line 5\n line 6\n"
+    assert hs[1].to_text() == "@@ -13,8 +13,8 @@\n line 12\n line 13\n line 14\n-line 15\n line 16\n line 17\n line 18\n line 19\n+the end\n\\ No newline at end of file\n"
+    const f = compare(old, new, "n.txt")
+    const back = patch(f.to_text())
+    assert back.files.len == 1 && back.files[0].hunks.len == 2 && back.files[0].additions() == 2
+    const added = compare("", "x\n", "new.txt", added: true)
+    assert added.hunks[0].to_text() == "@@ -0,0 +1 @@\n+x\n"
+}
+
+test "words and characters" {
+    const ws = word_changes("const total = price * count", "const total = price * amount + tax")
+    assert ws.len == 1 && ws[0].old_start == 22 && ws[0].new_start == 22
+    const cs = char_changes("héllo", "hello")
+    assert cs.len == 1 && cs[0].old_start == 1 && cs[0].old_end == 3 && cs[0].new_end == 2
 }

@@ -6,7 +6,8 @@
 > ([docs/stability.md](../stability.md)).
 
 Unified diffs, as `git diff`, `git show`, `git format-patch` and `diff -u` write them: reading
-a patch into its files, hunks and lines, and writing it back. Written in Uni
+a patch into its files, hunks and lines, and writing it back; and comparing two texts, by
+lines, words or characters, into the changes and hunks git would find. Written in Uni
 ([`compiler/std/diff.uni`](../../compiler/std/diff.uni)).
 
 ```uni
@@ -86,11 +87,51 @@ patch that is not git's is written as `diff -u` writes it, without the times. Wh
 last file of a patch, such as the version `git format-patch` writes after `-- `, is not kept.
 A hunk cut short is written with the counts of the lines it has.
 
+## Comparing
+
+`diff.compare(old, new, path)` compares two texts and gives the `FileDiff` that `git diff`
+would write for them, so `to_text()` on it is git's patch. `diff.hunks(old, new)` gives the
+hunks alone. The changes are the shortest edit, found by Myers' algorithm in linear space after
+the start and end the texts share are set aside.
+
+```uni
+@experimental import diff
+
+fn main() {
+    const saved = "fn total(prices) \{\n    sum(prices)\n\}\n"
+    const buffer = "fn total(prices, tax) \{\n    sum(prices) + tax\n\}\n"
+    print(diff.compare(saved, buffer, "total.uni").to_text())
+    for c in diff.line_changes(saved, buffer) {
+        print("lines {c.old_start}..{c.old_end} became {c.new_start}..{c.new_end}")
+    }
+}
+```
+
+| Function | Gives |
+|---|---|
+| `compare(old, new, path, old_path: None, context: 3, added: false, deleted: false)` | A git `FileDiff`: `Modified`, or `Renamed` with `old_path`, `Added` or `Deleted` with `added` or `deleted` |
+| `hunks(old, new, context: 3)` | Hunks with up to `context` lines around each change; changes closer than twice that share a hunk, as `diff -u` and git make them |
+| `line_changes(old, new)` | The changed lines, for a diff gutter: each `Change` says which lines of `old` (`old_start` to `old_end`, counted from 0) became which of `new` |
+| `word_changes(old, new)`, `char_changes(old, new)` | What changed inside a line, as byte offsets: a word is a run of letters, digits and `_` (and any character past ASCII), a run of spaces, or one other character |
+| `changes(old, new)` | The changes between two lists of numbers, for anything else to compare |
+
+`Change { old_start, old_end, new_start, new_end }` is one replaced run; `is_insertion()` when
+it takes nothing of `old`, `is_deletion()` when it takes nothing of `new`. Changes come in
+order and never touch.
+
+Lines are compared without their line end, so a CRLF text and an LF one compare alike, but a
+last line without a line feed differs from the same line with one, and is written with
+`\ No newline at end of file`. Where an inserted or deleted run could go in more than one place
+(a run of `}` lines, say), it is put where git puts it: as low as it goes, or else where its
+last line is blank. On the texts in the tests, `compare` writes what `git diff --no-index` does.
+
 ## Not yet
 
 - Combined diffs (`diff --cc`, `diff --combined`, from merges) are read as text, not files.
-- Applying a patch, and computing a diff from two texts (Myers or patience), are not here yet;
-  `Patch`, `FileDiff` and `Hunk` are what such functions would give.
+- Applying a patch is not here yet.
+- Only Myers' diff, always the shortest edit: no patience or histogram diff, and no cut-off,
+  so two large texts with little in common take time that grows with their size times the
+  size of the edit.
 
 ## Testing
 
@@ -100,6 +141,11 @@ A hunk cut short is written with the counts of the lines it has.
   with and without `--binary`, quoted paths, mnemonic prefixes, `--no-index`, CRLF lines, a
   `git format-patch` series, `diff -u`, and patches cut short. Each git patch writes back to
   its text. It also runs under AddressSanitizer and UBSan.
+- [`compiler/tests/programs/std_diff_compare.uni`](../../compiler/tests/programs/std_diff_compare.uni)
+  compares texts the way an editor's git gutter does: added, deleted and changed lines against
+  the saved file, the words that changed inside a line, the patch, and a 20,000-line file. The
+  module's own tests check that each edit applied gives the new text (200 random pairs), that
+  the edit is the shortest, and that hunks and slid changes match `git diff`.
 - **Fuzzing.** `diff` is a target of `uni-fuzz parsers`
   ([`compiler/fuzz/targets/diff.uni`](../../compiler/fuzz/targets/diff.uni)), seeded with the
   same patches: it reads any text, checks that what it reads is UTF-8 and that no hunk holds

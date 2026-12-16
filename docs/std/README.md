@@ -41,8 +41,10 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`signal`](signal.md) | `SIGINT`, `SIGTERM` and other signals, for stopping cleanly (experimental) |
 | [`watch`](watch.md) | Watching files and folders for changes, with inotify and FSEvents (experimental) |
 | [`ignore`](ignore.md) | `.gitignore` rules, and walking a tree without what they leave out (experimental) |
-| [`diff`](diff.md) | Unified diffs as git writes them: files, hunks and lines, read and written back (experimental) |
+| [`diff`](diff.md) | Unified diffs as git writes them: files, hunks and lines, read and written back; texts compared by lines, words or characters (experimental) |
 | [`fuzzy`](fuzzy.md) | Fuzzy matching of what is typed against names and paths, as file finders rank them (experimental) |
+| [`protobuf`](protobuf.md) | Protocol Buffers' wire format: messages written and read field by field (experimental) |
+| [`grpc`](grpc.md) | gRPC over HTTP/2 without TLS: unary and server-streaming calls, and a server that answers them (experimental) |
 | [`treesitter`](treesitter.md) | tree-sitter: parsing code with grammars, reparsing after edits, and queries such as highlights (experimental) |
 | [`layout`](layout.md) | Flexbox layout of a tree of boxes, as CSS and Yoga lay them out, for user interfaces (experimental) |
 | [`font`](font.md) | Fonts from files and memory, text shaping with HarfBuzz, glyphs rendered with FreeType and packed into atlases, for user interfaces (experimental) |

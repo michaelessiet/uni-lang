@@ -2036,7 +2036,7 @@ error, which suits cleanup: `defer fs.remove(path) ?? print("not removed")`. <!-
 **Modules written in Uni.** `random`, `date`, `json`, `encoding`, `crypto`,
 `regex`, `args`, `log`, `template`, `compress`, `process`, `net`, `http`,
 `sqlite`, `sql`, `postgres`, `mysql`, `redis`, `bson`, `mongodb`, `file`, `path`,
-`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore`, `diff`, `fuzzy` and `jsonschema` are ordinary Uni source, built into the compiler and
+`url`, `signal`, `csv`, `toml`, `uuid`, `sync`, `hash`, `watch`, `ignore`, `diff`, `fuzzy`, `protobuf`, `grpc` and `jsonschema` are ordinary Uni source, built into the compiler and
 imported like the others. `docs/std/` describes each in full.
 The network, process and database functions are async, with `_blocking`
 versions for a `main` that is not async, tests and worker threads. <!--§13/uni-modules-->
@@ -2173,6 +2173,17 @@ they are not UTF-8; `text.bytes().to_list()` goes the other way. <!--§13/utf8-l
 | `jsonschema` | <!--§13/jsonschema--> |
 |---|---|
 | `jsonschema.generate(schema, Options): Result<String>` | A Uni file of the types of a JSON Schema's `$defs`, each with `decode_name(v, at)` and `encode_name(x)`: objects as structs, enums of strings and tagged or untagged `anyOf` as enums with an `Unknown` variant, `Field<T>` for a property that may be left out or be null; `Options { header }` |
+
+| `protobuf` | <!--§13/protobuf--> |
+|---|---|
+| `protobuf.Writer { data }`: `w.int`, `w.uint`, `w.sint`, `w.boolean`, `w.fixed32`, `w.fixed64`, `w.float32`, `w.float64`, `w.text`, `w.bytes`, `w.message`, `w.packed`, `w.packed_sint` | Each adds one field, `(field, value)`, in protobuf's wire format |
+| `protobuf.fields(message): Result<List<Field>>` | The fields in order; `Field { number, wire, bits, data }` reads as `int64`, `int32`, `uint64`, `uint32`, `sint`, `boolean`, `float32`, `float64`, `text`, `packed`, `packed_sint`; `enum Wire { Varint, Fixed64, Bytes, Fixed32 }` |
+
+| `grpc` | <!--§13/grpc--> |
+|---|---|
+| `grpc.connect(host, port, Options): Result<Client, Status>` | One HTTP/2 connection without TLS, shared by every call; `Options { metadata, window, connection_window, max_frame, max_message, connect_timeout_ms, authority }` |
+| `c.unary(method, request, metadata, timeout_ms)`, `c.server_stream(...): Result<Call, Status>`, `call.next(): Result<List<u8>?, Status>`, `call.cancel()`, `call.headers()`, `call.trailers()`, `c.close()` | Messages are bytes; every failure is a `Status { code, message }`, codes `grpc.OK` to `grpc.UNAUTHENTICATED` |
+| `grpc.listen(host, port): Result<Server>`, `server.serve(Routes)`, `server.stop()`, `Routes.unary(method, handler)`, `Routes.server_stream(method, handler)`, `Sender.send(message)` | Handlers return a task; a method with no route answers `UNIMPLEMENTED` |
 
 | `csv`, `toml`, `uuid`, `hash`, `sync` | <!--§13/csv-toml-uuid-hash-sync--> |
 |---|---|
@@ -2743,7 +2754,7 @@ numbers and fixed strings, a named one written `name: value` as in a call. <!--�
 
 **What may change.** An experimental part of the standard library warns
 where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
-`signal`, `sync`, `watch`, `ignore`, `diff`, `fuzzy`, `jsonschema`) at its import, an item marked
+`signal`, `sync`, `watch`, `ignore`, `diff`, `fuzzy`, `protobuf`, `grpc`, `jsonschema`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
 accepts one module's with `@experimental import name`. Uses in the file that

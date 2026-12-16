@@ -1,0 +1,128 @@
+// A gRPC server and client in one program, shaped like Vitre's Android emulator calls: unary
+// calls with a bearer token, one refused without it, a method that is not there, a deadline
+// that passes, a server stream of screen frames larger than the flow-control window, fifty
+// calls at once on one connection, a stream cancelled halfway, and a closed client and a
+// stopped server.
+// §13/grpc
+@experimental import grpc
+@experimental import protobuf
+import time
+
+const STATUS: str = "/android.emulation.control.EmulatorController/getStatus"
+const SCREEN: str = "/android.emulation.control.EmulatorController/streamScreenshot"
+
+async fn status(req: grpc.Request): Result<List<u8>, grpc.Status> {
+    if req.metadata.get("authorization") != Some("Bearer secret") {
+        return Err(grpc.status(grpc.UNAUTHENTICATED, "Invalid token"))
+    }
+    var w = protobuf.Writer {}
+    w.boolean(3, true)
+    return w.data.copy()
+}
+
+async fn screen(req: grpc.Request, out: grpc.Sender): Result<void, grpc.Status> {
+    var width = 0
+    for f in protobuf.fields(req.message)? {
+        if f.number == 3 {
+            width = f.uint32()
+        }
+    }
+    for seq in 0..5 {
+        var frame = protobuf.Writer {}
+        var format = protobuf.Writer {}
+        format.uint(3, width)
+        format.uint(4, width)
+        frame.message(1, format.data)
+        var image = List<u8>.new()
+        for i in 0..width * width * 4 {
+            image.push(((i + seq) & 255) as u8)
+        }
+        frame.bytes(4, image)
+        frame.uint(5, seq)
+        await out.send(frame.data)?
+    }
+    return
+}
+
+async fn slow(req: grpc.Request): Result<List<u8>, grpc.Status> {
+    await time.sleep(1000)
+    return []
+}
+
+async fn main(): Result<void> {
+    var routes = grpc.Routes {}
+    routes.unary(STATUS, (req) => status(req))
+    routes.unary("/t/Slow", (req) => slow(req))
+    routes.server_stream(SCREEN, (req, out) => screen(req, out))
+    const server = grpc.listen("127.0.0.1", 0)?
+    const serving = server.serve(routes)
+
+    var options = grpc.Options {}
+    options.metadata["authorization"] = "Bearer secret"
+    options.window = 1000000
+    const client = await grpc.connect("127.0.0.1", server.port, options)?
+    const reply = await client.unary(STATUS, [])?
+    print("booted: {protobuf.fields(reply)?[0].boolean()}")
+
+    const bare = await grpc.connect("127.0.0.1", server.port)?
+    match await bare.unary(STATUS, []) {
+        Ok(_) => print("no token: answered"),
+        Err(s) => print("no token: {s} (code {s.code})"),
+    }
+    match await client.unary("/t/Missing", []) {
+        Ok(_) => print("missing: answered"),
+        Err(s) => print("missing: {s}"),
+    }
+    match await client.unary("/t/Slow", [], timeout_ms: 100) {
+        Ok(_) => print("slow: answered"),
+        Err(s) => print("slow: {s}"),
+    }
+    var req = protobuf.Writer {}
+    req.int(1, 1)
+    req.uint(3, 700)
+    const call = await client.server_stream(SCREEN, req.data)?
+    var n = 0
+    var bytes = 0
+    while const m = await call.next()? {
+        for f in protobuf.fields(m)? {
+            if f.number == 4 {
+                bytes += f.data.len
+                assert f.data[10] as i64 == (10 + n) & 255
+            }
+        }
+        n += 1
+    }
+    print("frames: {n}, {bytes} bytes, trailers {call.trailers().get("grpc-status")}")
+    // Calls at once on one connection.
+    var tasks: List<Task<Result<List<u8>, grpc.Status>>> = []
+    for _ in 0..50 {
+        tasks.push(client.unary(STATUS, []))
+    }
+    var ok = 0
+    while const t = tasks.pop() {
+        if (await t).is_ok() {
+            ok += 1
+        }
+    }
+    print("at once: {ok} of 50")
+    // Stopping halfway.
+    const half = await client.server_stream(SCREEN, req.data)?
+    _ = await half.next()?
+    await half.cancel()
+    match await half.next() {
+        Ok(_) => print("after cancel: a message"),
+        Err(s) => print("after cancel: {s}"),
+    }
+    print("still open: {client.is_open()}, then {(await client.unary(STATUS, [])).is_ok()}")
+    client.copy().close()
+    match await client.unary(STATUS, []) {
+        Ok(_) => print("closed: answered"),
+        Err(s) => print("closed: {grpc.code_name(s.code)}"),
+    }
+    server.stop()
+    await serving?
+    match await grpc.connect("127.0.0.1", server.port) {
+        Ok(_) => print("stopped: connected"),
+        Err(s) => print("stopped: {grpc.code_name(s.code)}"),
+    }
+}

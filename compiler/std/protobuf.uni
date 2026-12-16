@@ -1,0 +1,418 @@
+//! Protocol Buffers' wire format, for writing and reading messages by hand: what a gRPC client
+//! sends and gets back, with no `.proto` compiler in between.
+//!
+//! A message is a list of numbered fields, each with a wire type. `Writer` adds fields one at a
+//! time; `fields` splits an encoded message back into them, and each `Field` reads its value as
+//! the type the `.proto` file gives it. Fields come back in the order they were written, a
+//! repeated field once for each value, and fields this program does not know are there too, to
+//! skip.
+//!
+//! ```uni
+//! import protobuf
+//!
+//! var w = protobuf.Writer {}
+//! w.uint(1, 1)
+//! w.uint(3, 1280)
+//! w.int(2, -1)
+//! w.text(5, "hello")
+//! const message = w.data.copy()
+//!
+//! var width = 0
+//! var name: String = ""
+//! for f in protobuf.fields(message)? {
+//!     match f.number {
+//!         3 => width = f.uint32(),
+//!         5 => name = f.text()?,
+//!         _ => {}
+//!     }
+//! }
+//! assert width == 1280 && name == "hello"
+//! ```
+//!
+//! The scalar types of `.proto` files, and how to write and read each:
+//!
+//! | `.proto` | Write | Read |
+//! |---|---|---|
+//! | `int32`, `int64`, `enum` | `int` | `int32`, `int64` |
+//! | `uint32`, `uint64` | `uint` | `uint32`, `uint64` |
+//! | `sint32`, `sint64` | `sint` | `sint` |
+//! | `bool` | `boolean` | `boolean` |
+//! | `fixed32`, `sfixed32` | `fixed32` | `uint32`, `int32` |
+//! | `fixed64`, `sfixed64` | `fixed64` | `uint64`, `int64` |
+//! | `float`, `double` | `float32`, `float64` | `float32`, `float64` |
+//! | `string`, `bytes` | `text`, `bytes` | `text`, `data` |
+//! | a message | `message` | `fields(f.data)` |
+//! | `repeated` numbers, packed | `packed`, `packed_sint` | `packed`, `packed_sint` |
+//!
+//! A `uint64` above `i64`'s largest is kept as the `i64` with the same bits. In proto3 a field
+//! that holds its type's default (zero, false, empty) is usually left out; `Writer` writes what
+//! it is given, so leave those out the same way.
+
+/// How a field's value is laid out.
+pub enum Wire implements Display {
+    /// A variable-length integer: the integer types, `bool` and `enum`.
+    Varint
+    /// Eight bytes, little-endian: `fixed64`, `sfixed64` and `double`.
+    Fixed64
+    /// A length and that many bytes: `string`, `bytes`, messages and packed lists.
+    Bytes
+    /// Four bytes, little-endian: `fixed32`, `sfixed32` and `float`.
+    Fixed32
+
+    /// The wire type's name.
+    pub fn display(self): String {
+        return match self {
+            Varint => "varint",
+            Fixed64 => "fixed64",
+            Bytes => "length-delimited",
+            Fixed32 => "fixed32",
+        }
+    }
+}
+
+/// An encoded message, written a field at a time. `data` is the message so far.
+pub struct Writer {
+    /// The encoded fields, in the order they were written.
+    pub data: List<u8> = List<u8>.new()
+
+    /// An `int32`, `int64` or `enum` field. A negative number takes ten bytes, as it does in
+    /// every other encoder.
+    pub fn int(mut self, field: i64, value: i64) {
+        self.key(field, 0)
+        put_varint(mut self.data, value)
+    }
+
+    /// A `uint32` or `uint64` field.
+    pub fn uint(mut self, field: i64, value: i64) {
+        self.key(field, 0)
+        put_varint(mut self.data, value)
+    }
+
+    /// A `sint32` or `sint64` field, zigzag-encoded so that small negative numbers stay small.
+    pub fn sint(mut self, field: i64, value: i64) {
+        self.key(field, 0)
+        put_varint(mut self.data, zigzag(value))
+    }
+
+    /// A `bool` field.
+    pub fn boolean(mut self, field: i64, value: bool) {
+        self.key(field, 0)
+        self.data.push(if value { 1 } else { 0 })
+    }
+
+    /// A `fixed32` or `sfixed32` field: the low 32 bits of `value`.
+    pub fn fixed32(mut self, field: i64, value: i64) {
+        self.key(field, 5)
+        put_le(mut self.data, value, 4)
+    }
+
+    /// A `fixed64` or `sfixed64` field.
+    pub fn fixed64(mut self, field: i64, value: i64) {
+        self.key(field, 1)
+        put_le(mut self.data, value, 8)
+    }
+
+    /// A `float` field: `value` rounded to 32 bits.
+    pub fn float32(mut self, field: i64, value: f64) {
+        self.key(field, 5)
+        put_le(mut self.data, f32_bits(value as f32), 4)
+    }
+
+    /// A `double` field.
+    pub fn float64(mut self, field: i64, value: f64) {
+        self.key(field, 1)
+        put_le(mut self.data, f64_bits(value), 8)
+    }
+
+    /// A `string` field.
+    pub fn text(mut self, field: i64, value: str) {
+        self.bytes(field, value.bytes().to_list())
+    }
+
+    /// A `bytes` field.
+    pub fn bytes(mut self, field: i64, value: [u8]) {
+        self.key(field, 2)
+        put_varint(mut self.data, value.len)
+        self.data.extend(value)
+    }
+
+    /// A field holding a message, given encoded: another writer's `data`.
+    pub fn message(mut self, field: i64, value: [u8]) {
+        self.bytes(field, value)
+    }
+
+    /// A packed `repeated` field of `int32`, `int64`, `uint32`, `uint64`, `bool` or `enum`.
+    /// An empty list writes nothing.
+    pub fn packed(mut self, field: i64, values: [i64]) {
+        if values.len == 0 {
+            return
+        }
+        var body = List<u8>.new()
+        for v in values {
+            put_varint(mut body, v)
+        }
+        self.bytes(field, body)
+    }
+
+    /// A packed `repeated` field of `sint32` or `sint64`.
+    pub fn packed_sint(mut self, field: i64, values: [i64]) {
+        if values.len == 0 {
+            return
+        }
+        var body = List<u8>.new()
+        for v in values {
+            put_varint(mut body, zigzag(v))
+        }
+        self.bytes(field, body)
+    }
+
+    fn key(mut self, field: i64, wire: i64) {
+        put_varint(mut self.data, field * 8 + wire)
+    }
+}
+
+/// A field of an encoded message: its number and wire type, and its value. A varint or fixed
+/// field's value is in `bits`, a length-delimited one's in `data`. Reading a field as a type of
+/// another wire type gives zero, false or an empty text.
+pub struct Field {
+    /// The field's number, from the `.proto` file.
+    pub number: i64
+    /// How the value was written.
+    pub wire: Wire
+    /// A varint's value, or a fixed field's bits.
+    pub bits: i64 = 0
+    /// A length-delimited field's bytes: a `string`, `bytes`, a message or a packed list.
+    pub data: List<u8> = List<u8>.new()
+
+    /// The value as an `int64` (or a `fixed64`'s bits, as an `sfixed64`).
+    pub fn int64(self): i64 {
+        return self.bits
+    }
+
+    /// The value as an `int32`, or an `sfixed32`.
+    pub fn int32(self): i64 {
+        const low = self.bits & 4294967295
+        return if low >= 2147483648 { low - 4294967296 } else { low }
+    }
+
+    /// The value as a `uint64`, or a `fixed64`. One above `i64`'s largest has the same bits.
+    pub fn uint64(self): i64 {
+        return self.bits
+    }
+
+    /// The value as a `uint32`, or a `fixed32`.
+    pub fn uint32(self): i64 {
+        return self.bits & 4294967295
+    }
+
+    /// The value as a `sint32` or `sint64`.
+    pub fn sint(self): i64 {
+        return unzigzag(self.bits)
+    }
+
+    /// The value as a `bool`: any number but zero is true.
+    pub fn boolean(self): bool {
+        return self.bits != 0
+    }
+
+    /// The value as a `float`.
+    pub fn float32(self): f64 {
+        return f32_from_bits(self.bits) as f64
+    }
+
+    /// The value as a `double`.
+    pub fn float64(self): f64 {
+        return f64_from_bits(self.bits)
+    }
+
+    /// The value as a `string`; an error if it is not UTF-8.
+    pub fn text(self): Result<String> {
+        return String.from_utf8(self.data)
+    }
+
+    /// A packed `repeated` field of the varint types; a single value written unpacked gives a
+    /// list of one, since a reader must take either.
+    pub fn packed(self): Result<List<i64>> {
+        if self.wire == Wire.Varint {
+            return [self.bits]
+        }
+        var out: List<i64> = []
+        var at = 0
+        while at < self.data.len {
+            const v = read_varint(self.data, at)?
+            out.push(v.value)
+            at = v.next
+        }
+        return out
+    }
+
+    /// A packed `repeated` field of `sint32` or `sint64`.
+    pub fn packed_sint(self): Result<List<i64>> {
+        var out = self.packed()?
+        for i in 0..out.len {
+            out[i] = unzigzag(out[i])
+        }
+        return out
+    }
+}
+
+/// The fields of an encoded message, in order. A message cut short, a field number of zero, or
+/// a group (a wire type proto3 has dropped) is an error.
+pub fn fields(message: [u8]): Result<List<Field>> {
+    var out: List<Field> = []
+    var at = 0
+    while at < message.len {
+        const key = read_varint(message, at)?
+        at = key.next
+        const number = (key.value >> 3) & 536870911
+        const wire = key.value & 7
+        if number == 0 {
+            return error("protobuf: a field has the number 0")
+        }
+        if wire == 0 {
+            const v = read_varint(message, at)?
+            out.push(Field { number: number, wire: Wire.Varint, bits: v.value })
+            at = v.next
+        } else if wire == 1 {
+            if at + 8 > message.len {
+                return error("protobuf: field {number} is cut short")
+            }
+            out.push(Field { number: number, wire: Wire.Fixed64, bits: get_le(message, at, 8) })
+            at += 8
+        } else if wire == 5 {
+            if at + 4 > message.len {
+                return error("protobuf: field {number} is cut short")
+            }
+            out.push(Field { number: number, wire: Wire.Fixed32, bits: get_le(message, at, 4) })
+            at += 4
+        } else if wire == 2 {
+            const n = read_varint(message, at)?
+            at = n.next
+            if n.value < 0 || n.value > message.len - at {
+                return error("protobuf: field {number} is cut short")
+            }
+            var data = List<u8>.new()
+            data.extend(message[at..at + n.value])
+            out.push(Field { number: number, wire: Wire.Bytes, data: data })
+            at += n.value
+        } else {
+            return error("protobuf: field {number} has wire type {wire}, which proto3 does not use")
+        }
+    }
+    return out
+}
+
+/// The varint encoding of `value` alone, as a length prefix is written.
+pub fn varint(value: i64): List<u8> {
+    var out = List<u8>.new()
+    put_varint(mut out, value)
+    return out
+}
+
+struct Varint {
+    value: i64
+    next: i64
+}
+
+fn read_varint(b: [u8], start: i64): Result<Varint> {
+    var value = 0
+    var shift = 0
+    var at = start
+    while true {
+        if at >= b.len {
+            return error("protobuf: a varint is cut short")
+        }
+        if shift > 63 {
+            return error("protobuf: a varint is longer than ten bytes")
+        }
+        const byte = b[at] as i64
+        at += 1
+        value = value | ((byte & 127) << shift)
+        if byte < 128 {
+            return Varint { value: value, next: at }
+        }
+        shift += 7
+    }
+    return error("unreachable")
+}
+
+fn put_varint(mut out: List<u8>, value: i64) {
+    // Shifts of a negative number keep its sign, so the top bits go in as bits.
+    var low = value & 9223372036854775807
+    var top = value < 0
+    var n = 0
+    while true {
+        n += 1
+        if n == 10 {
+            out.push(((low & 127) | if top { 1 } else { 0 }) as u8)
+            return
+        }
+        if low < 128 && !top {
+            out.push(low as u8)
+            return
+        }
+        out.push(((low & 127) | 128) as u8)
+        low = low >> 7
+        if n == 9 && top {
+            // The ninth group took bits 56 to 62; the tenth holds bit 63 alone.
+            low = 0
+        }
+    }
+}
+
+fn put_le(mut out: List<u8>, value: i64, n: i64) {
+    var v = value
+    for _ in 0..n {
+        out.push((v & 255) as u8)
+        v = v >> 8
+    }
+}
+
+fn get_le(b: [u8], at: i64, n: i64): i64 {
+    var v = 0
+    for i in 0..n {
+        v = v | ((b[at + i] as i64) << (8 * i))
+    }
+    return v
+}
+
+fn zigzag(v: i64): i64 {
+    return (v << 1) ^ (v >> 63)
+}
+
+fn unzigzag(v: i64): i64 {
+    const half = (v >> 1) & 9223372036854775807
+    return if v & 1 == 1 { -1 - half } else { half }
+}
+
+fn f64_bits(x: f64): i64 {
+    var v = x
+    unsafe {
+        const p = &v as *i64
+        return p.*
+    }
+}
+
+fn f64_from_bits(bits: i64): f64 {
+    var v = bits
+    unsafe {
+        const p = &v as *f64
+        return p.*
+    }
+}
+
+fn f32_bits(x: f32): i64 {
+    var v = x
+    unsafe {
+        const p = &v as *u32
+        return p.* as i64
+    }
+}
+
+fn f32_from_bits(bits: i64): f32 {
+    var v = (bits & 4294967295) as u32
+    unsafe {
+        const p = &v as *f32
+        return p.*
+    }
+}
