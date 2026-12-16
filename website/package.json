@@ -1,0 +1,33 @@
+{
+  "name": "uni-docs",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "The Uni documentation site, built with Astro Starlight",
+  "scripts": {
+    "sync": "node scripts/sync-content.mjs",
+    "outputs": "node scripts/record-outputs.mjs",
+    "outputs:check": "node scripts/record-outputs.mjs --check",
+    "playground": "node scripts/build-playground.mjs",
+    "prepare-site": "npm run sync && npm run outputs && npm run playground",
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "astro check"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.3",
+    "@bjorn3/browser_wasi_shim": "^0.4.2",
+    "@codemirror/commands": "^6.8.0",
+    "@codemirror/language": "^6.11.0",
+    "@codemirror/state": "^6.5.0",
+    "@codemirror/view": "^6.38.0",
+    "@yowasp/clang": "22.0.0-git20695-13",
+    "astro": "^7.5.2",
+    "codemirror": "^6.0.2",
+    "codemirror-lang-uni": "file:../editors/codemirror",
+    "github-slugger": "^2.0.0",
+    "sharp": "^0.34.0",
+    "starlight-llms-txt": "^0.12.0"
+  }
+}
