@@ -1,0 +1,73 @@
+// Decoding any bytes as WebP. The first byte says how: bits 0 to 6 are a limit of pixels, in
+// hundreds (`image.MAX_PIXELS` when 0), and bit 7 asks for every frame rather than the first.
+// What decodes must have four bytes a pixel, agree with `webp_info` on its size and its number
+// of frames, and its first frame must come out the same from `decode_webp` and `image.decode`.
+// dict: RIFF WEBP VP8\x20 VP8L VP8X ALPH ANIM ANMF ICCP EXIF \x9d\x01\x2a \x2f
+@experimental import image
+import fuzzlib
+
+fn check(img: image.Image, limit: i64) {
+    if img.pixels.len != img.width * img.height * 4 {
+        panic("FUZZ: {img.width}x{img.height} with {img.pixels.len} bytes of pixels")
+    }
+    if limit > 0 && img.width * img.height > limit {
+        panic("FUZZ: {img.width}x{img.height} decoded past the limit of {limit} pixels")
+    }
+}
+
+fn one(data: [u8]) {
+    if data.len == 0 {
+        return
+    }
+    const body = data[1..data.len]
+    const given = (data[0] & 127) as i64 * 100
+    const limit = if given > 0 { given } else { image.MAX_PIXELS }
+    if data[0] & 128 == 0 {
+        match image.decode_webp(body, max_pixels: limit) {
+            Ok(img) => {
+                check(img, limit)
+                match image.decode(body, max_pixels: limit) {
+                    Ok(again) => {
+                        if again != img {
+                            panic("FUZZ: image.decode gives other pixels than decode_webp")
+                        }
+                    }
+                    Err(e) => panic("FUZZ: decode_webp decodes, image.decode fails: {e.message}")
+                }
+            }
+            Err(e) => fuzzlib.check_text("decode_webp", e.message),
+        }
+        return
+    }
+    match image.decode_webp_frames(body, max_pixels: limit, max_frames: 20) {
+        Ok(a) => {
+            const info = image.webp_info(body) ?? panic("FUZZ: decoded, but webp_info fails")
+            if info.width != a.width || info.height != a.height || info.frames != a.frames.len {
+                panic("FUZZ: webp_info says {info.width}x{info.height} in {info.frames} frames, decoding {a.width}x{a.height} in {a.frames.len}")
+            }
+            for f in a.frames {
+                check(f.image, limit)
+                if f.image.width != a.width || f.image.height != a.height {
+                    panic("FUZZ: a frame of {f.image.width}x{f.image.height} on a canvas of {a.width}x{a.height}")
+                }
+            }
+            match image.decode_webp(body, max_pixels: limit) {
+                Ok(first) => {
+                    if first != a.frames[0].image {
+                        panic("FUZZ: decode_webp gives other pixels than the first frame")
+                    }
+                }
+                Err(e) => panic("FUZZ: the frames decode, decode_webp fails: {e.message}")
+            }
+        }
+        Err(e) => fuzzlib.check_text("decode_webp_frames", e.message),
+    }
+}
+
+@blocking
+fn main() {
+    while const d = fuzzlib.next() {
+        one(d)
+        fuzzlib.done()
+    }
+}

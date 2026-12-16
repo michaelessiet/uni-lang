@@ -1,7 +1,8 @@
-"""Writes the 12-megapixel JPEG files bench/image/jpeg.uni was measured on, into the folder
-given (default: the current one): a picture of 4032 by 3024 pixels, a phone camera's size, made
-of smooth shapes and fine noise, saved by Pillow at quality 90 with 4:2:0 chroma, baseline and
-progressive, and at quality 95 with 4:4:4 chroma. Needs Pillow and NumPy.
+"""Writes the 12-megapixel files bench/image/jpeg.uni and webp.uni were measured on, into the
+folder given (default: the current one): a picture of 4032 by 3024 pixels, a phone camera's
+size, made of smooth shapes and fine noise, saved by Pillow as JPEG at quality 90 with 4:2:0
+chroma, baseline and progressive, and at quality 95 with 4:4:4 chroma, and as WebP, lossy at
+quality 85 and lossless. Needs Pillow and NumPy.
 
     python3 -I bench/image/make_photos.py /tmp/photos
 """
@@ -27,6 +28,8 @@ def main():
     img.save(os.path.join(out, "photo_420.jpg"), quality=90, subsampling="4:2:0")
     img.save(os.path.join(out, "photo_420_progressive.jpg"), quality=90, subsampling="4:2:0", progressive=True)
     img.save(os.path.join(out, "photo_444.jpg"), quality=95, subsampling="4:4:4")
+    img.save(os.path.join(out, "photo_lossy.webp"), quality=85)
+    img.save(os.path.join(out, "photo_lossless.webp"), lossless=True)
 
 
 if __name__ == "__main__":

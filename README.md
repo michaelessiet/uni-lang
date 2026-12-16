@@ -95,6 +95,22 @@ uni run hello
 
 The [guide](docs/guide/getting-started.md) goes on from there.
 
+## For AI agents
+
+Uni is meant to be easy for AI models to write. This repository is also a Claude Code plugin
+with a [Uni skill](skills/uni/SKILL.md) and an [MCP server](mcp/README.md) that gives agents
+the docs, the standard library's API and the compiler:
+
+```
+/plugin marketplace add michaelessiet/uni-lang
+/plugin install uni@uni-lang
+```
+
+Other agents can use the skill folder and the MCP server directly (`node mcp/server.mjs`).
+`uni check --json` prints every error as JSON with machine-applicable fixes, and
+`uni explain CODE` explains any error code. The [docs site](website/README.md) serves
+`llms.txt`, `llms-full.txt` and every page as Markdown.
+
 ## Safety in release builds
 
 A debug build (`uni run`, `uni test`) checks bounds, overflow and `opt!`, and stops with a

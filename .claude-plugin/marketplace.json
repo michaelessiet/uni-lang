@@ -1,0 +1,16 @@
+{
+  "name": "uni-lang",
+  "owner": { "name": "The Uni authors" },
+  "metadata": {
+    "description": "Plugins for the Uni programming language."
+  },
+  "plugins": [
+    {
+      "name": "uni",
+      "source": "./",
+      "description": "The Uni skill, and an MCP server with the Uni docs and compiler.",
+      "version": "0.1.0",
+      "category": "development"
+    }
+  ]
+}
