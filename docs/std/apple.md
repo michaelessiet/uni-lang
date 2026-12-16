@@ -75,6 +75,11 @@ On other systems the module compiles, and using a class traps; `apple.available(
   descriptors, with `region` and the pixel formats and other numbers the `ui.gpu` backend
   uses. Metal's objects are known to Objective-C by protocols, not classes: they are declared
   as classes all the same, and have no class object (`objc_class()` traps).
+- **IOSurface.** `unsafe iosurface_size(surface)` and `iosurface_pixel_format(surface)` read
+  an `IOSurfaceRef` (`IOSURFACE_BGRA`, `IOSURFACE_RGBA`), and `cf_retain` and `cf_release`
+  keep and let go of it, as of any Core Foundation object; a Metal texture is made over its
+  memory with `newTextureWithDescriptor_iosurface_plane`, which is how a `ui.FrameView` draws a
+  simulator's display with nothing copied.
 
 A program declares what is not here with `extern objc class` of its own; a class declared in
 another module can be its superclass.

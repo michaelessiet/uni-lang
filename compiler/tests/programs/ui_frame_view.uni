@@ -1,10 +1,13 @@
 // ui: a `FrameView` mirroring a device's screen, as Vitre shows the Android emulator's frames:
-// each new frame is drawn into the one atlas tile the element holds, where `Image` would put
-// every frame in a tile of its own; a frame of another size, or a box of another size, takes a
-// new tile; and the shape of the frames sizes the box when only its width is given.
+// each frame goes to a texture the element holds on the GPU, at the frame's own size, and the
+// GPU scales it to the box, where `Image` resamples every picture into the colour atlas; the
+// part of the frame a `Cover` box shows is a part of the texture; a frame larger than 4096
+// pixels a side is made smaller first; and the shape of the frames sizes the box when only its
+// width is given. The pixels themselves are in ui_render.uni, drawn where there is a GPU.
 @experimental import font
 @experimental import image
 @experimental import ui
+@experimental import ui.gpu
 @experimental import ui.testing
 
 struct Mirror implements ui.Component {
@@ -17,6 +20,7 @@ struct Mirror implements ui.Component {
         return Window("Emulator", width: 240, height: 360) {
             Column(gap: 8, padding: 8) {
                 FrameView(self.frames[self.at], label: "Screen", width: w, radius: 4)
+                FrameView(self.frames[0], label: "Crop", fit: Cover, width: 60, height: 60)
                 Button("Next", on_click: (mut me) => me.at = (me.at + 1) % me.frames.len)
                 Button("Wider", on_click: (mut me) => me.wide = !me.wide)
             }
@@ -35,41 +39,47 @@ fn frame(w: i64, h: i64, shade: u8): ui.Picture {
     return ui.picture(img)
 }
 
-/// The `bitmap` line of the scene.
-fn bitmap(mut app: ui.Tester<Mirror>): String {
+/// The `frame` lines of the scene.
+fn frames(mut app: ui.Tester<Mirror>): String {
+    var out: List<String> = []
     for line in app.scene().split("\n") {
-        if line.trim().starts_with("bitmap") {
-            return line.trim().copy()
+        if line.trim().starts_with("frame") {
+            out.push(line.trim().copy())
         }
     }
-    return "none".copy()
+    return out.join(" | ")
 }
 
 fn main() {
-    var app = ui.testing.start(Mirror { frames: [frame(40, 80, 0), frame(40, 80, 200), frame(40, 80, 90), frame(60, 60, 30)] })
+    var app = ui.testing.start(Mirror { frames: [frame(40, 80, 0), frame(40, 80, 200), frame(60, 60, 30), frame(4400, 1100, 90)] })
     print(app.layout())
-    const first = bitmap(mut app)
-    print("first: {first}")
+    print("first: {frames(mut app)}")
     app.click(label: "Next")
-    const second = bitmap(mut app)
-    print("second: {second}")
-    print("same tile: {first == second}")
+    print("new pixels, same size: {frames(mut app)}")
     app.click(label: "Next")
-    print("third, same tile: {bitmap(mut app) == first}")
+    print("square frame: {frames(mut app)}")
     app.click(label: "Next")
-    print("square frame: {bitmap(mut app)}")
+    print("wide frame: {frames(mut app)}")
     app.click(label: "Next")
-    print("back to the first: {bitmap(mut app)}")
     app.click(label: "Wider")
-    print("wider: {bitmap(mut app)}")
+    print("wider box: {frames(mut app)}")
 
-    // What the window does with each frame, on the atlas itself: the frame's pixels are written
-    // over its tile, which is marked to be uploaded again.
+    // What a texture is given: blue, green, red and alpha, premultiplied.
+    var img = image.new(2, 1)
+    img.set_pixel(0, 0, image.Color { r: 200, g: 100, b: 50, a: 255 })
+    img.set_pixel(1, 0, image.Color { r: 200, g: 100, b: 50, a: 128 })
+    print("texture bytes: {gpu.bgra(img)}")
+
+    // A surface's picture is Apple's alone: elsewhere, and for no surface, it is empty.
+    unsafe {
+        const none = ui.surface_picture(null)
+        print("no surface: {none.width}x{none.height}")
+    }
+
+    // `font.Atlas.replace`, for a tile written over in place.
     var atlas = font.Atlas.new(64, 64, bytes_per_pixel: 4)
     const a = atlas.replace("frame", 2, 2, List<u8>.filled(1, 16)) ?? font.Tile {}
-    print("dirty after the first frame: {atlas.take_dirty().len}")
+    print("dirty after the first write: {atlas.take_dirty().len}")
     const b = atlas.replace("frame", 2, 2, List<u8>.filled(7, 16)) ?? font.Tile {}
     print("same tile: {a.x == b.x && a.y == b.y}, its first pixel now {atlas.pixels[(b.y * 64 + b.x) * 4]}, dirty again: {atlas.take_dirty().len}")
-    const c = atlas.replace("frame", 3, 2, List<u8>.filled(9, 24)) ?? font.Tile {}
-    print("another size, another tile: {c.x != a.x || c.y != a.y}, holding {atlas.len()}")
 }

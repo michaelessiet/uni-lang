@@ -6,6 +6,7 @@
 // Vulkan the pixel tests pass without looking, unless UNI_REQUIRE_GPU=1;
 // UNI_UPDATE_GOLDEN=1 writes the golden images.
 @experimental import font
+@experimental import image
 @experimental import ui
 @experimental import ui.gpu
 @experimental import ui.testing
@@ -166,6 +167,72 @@ struct Sink implements ui.Component {
                 }
             }
         }
+    }
+}
+
+// A screen's mirror, as Vitre shows a device's frames: four quadrants of 4 by 2 pixels, red,
+// green, blue and white, scaled ten times by the GPU, then cropped to the middle.
+struct Mirror implements ui.Component {
+    frames: List<ui.Picture>
+    @state at: i64 = 0
+
+    fn view(self): ui.View<Mirror> {
+        return Window("Mirror", width: 140, height: 120) {
+            Column(gap: 8, padding: 8) {
+                Row(gap: 8) {
+                    FrameView(self.frames[self.at], label: "Screen", width: 80)
+                    FrameView(self.frames[0], label: "Middle", fit: Cover, width: 40, height: 40)
+                }
+                Button("Next", on_click: (mut me) => me.at = 1)
+            }
+        }
+    }
+}
+
+fn quadrants(): ui.Picture {
+    var img = image.new(8, 4)
+    for y in 0..4 {
+        for x in 0..8 {
+            // Red at the top left, green at the top right, blue and white under them.
+            const top = y < 2
+            const left = x < 4
+            const r: u8 = if top == left { 255 } else { 0 }
+            const g: u8 = if left { 0 } else { 255 }
+            const b: u8 = if top { 0 } else { 255 }
+            img.set_pixel(x, y, image.Color { r: r, g: g, b: b, a: 255 })
+        }
+    }
+    return ui.picture(img)
+}
+
+fn solid(r: u8, g: u8, b: u8): ui.Picture {
+    var img = image.new(8, 4)
+    for y in 0..4 {
+        for x in 0..8 {
+            img.set_pixel(x, y, image.Color { r: r, g: g, b: b, a: 255 })
+        }
+    }
+    return ui.picture(img)
+}
+
+test "a frame view's frames, drawn from textures of their own" {
+    if const _ = gpu.test_device() {
+        var app = ui.testing.start(Mirror { frames: [quadrants(), solid(0, 0, 0)] })
+        var shot = app.render()?
+        // The screen at 8,8, 80 by 40: the middle of each quadrant.
+        assert shot.pixel(28, 18) == [255, 0, 0, 255]
+        assert shot.pixel(68, 18) == [0, 255, 0, 255]
+        assert shot.pixel(28, 38) == [0, 0, 255, 255]
+        assert shot.pixel(68, 38) == [255, 255, 255, 255]
+        // The middle 4 by 4 of the frame at 96,8, 40 by 40: red at its top left, white at its
+        // bottom right.
+        assert shot.pixel(101, 13) == [255, 0, 0, 255]
+        assert shot.pixel(131, 43) == [255, 255, 255, 255]
+        // The next frame is written over the same texture.
+        app.click(label: "Next")
+        shot = app.render()?
+        assert shot.pixel(28, 18) == [0, 0, 0, 255]
+        assert shot.pixel(68, 38) == [0, 0, 0, 255]
     }
 }
 

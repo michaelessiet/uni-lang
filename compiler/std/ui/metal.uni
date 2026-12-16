@@ -94,6 +94,8 @@ struct Metal {
     /// into them by the frames' command buffers (`blits`).
     atlases: List<apple.MTLTexture?> = [None, None]
     dummy: apple.MTLTexture
+    /// The textures of their own that frames draw from (`Device.texture`), by their slots.
+    textures: List<apple.MTLTexture?> = []
     /// The frames' buffers, the slot the next frame uses, and whether the frame that used it
     /// before is known to be done.
     ring: List<FrameSlot> = [FrameSlot {}, FrameSlot {}, FrameSlot {}]
@@ -229,6 +231,59 @@ struct Metal {
             self.stage_tile(t, pixels, width, bpp, x, y, w, h)?
         }
         return
+    }
+
+    /// Texture `slot` to `width` by `height` `pixels` (premultiplied blue, green, red and alpha):
+    /// made in the GPU's own memory, made again when its size changes, and written by the next
+    /// frame's command buffer, after the frames before have read it, as an atlas's tiles are.
+    fn write_texture(mut self, slot: i64, width: i64, height: i64, pixels: *u8): Result<void> {
+        while self.textures.len <= slot {
+            self.textures.push(None)
+        }
+        var tex = self.textures[slot].copy()
+        if const t = tex {
+            unsafe {
+                if t.width() as i64 != width || t.height() as i64 != height {
+                    tex = None
+                }
+            }
+        }
+        if tex == None {
+            tex = self.texture(apple.MTL_PIXEL_BGRA8_UNORM, width, height, apple.MTL_STORAGE_PRIVATE, false)?
+            self.textures[slot] = tex.copy()
+        }
+        const t = tex ?? return
+        return self.stage_tile(t, pixels, width, 4, 0, 0, width, height)
+    }
+
+    /// Texture `slot` over an `IOSurfaceRef`'s memory, with nothing copied: the GPU reads the
+    /// surface each time a frame draws it, as its owner (a simulator) last wrote it.
+    unsafe fn surface_texture(mut self, slot: i64, surface: *void): Result<void> {
+        const size = apple.iosurface_size(surface)
+        if size.0 <= 0 || size.1 <= 0 {
+            return error("the surface has no pixels")
+        }
+        const pf = apple.iosurface_pixel_format(surface)
+        if pf != apple.IOSURFACE_BGRA && pf != apple.IOSURFACE_RGBA {
+            return error("cannot draw a surface of pixel format {pf:x}: it must be 32BGRA or 32RGBA")
+        }
+        const format = if pf == apple.IOSURFACE_RGBA { apple.MTL_PIXEL_RGBA8_UNORM } else { apple.MTL_PIXEL_BGRA8_UNORM }
+        const desc = apple.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped(format, size.0 as u64, size.1 as u64, false)
+        desc.setUsage(apple.MTL_TEXTURE_SHADER_READ)
+        desc.setStorageMode(apple.MTL_STORAGE_SHARED)
+        const t = self.device.newTextureWithDescriptor_iosurface_plane(desc, surface, 0) ?? return error("cannot make a texture over a surface of {size.0} by {size.1} pixels")
+        while self.textures.len <= slot {
+            self.textures.push(None)
+        }
+        self.textures[slot] = t
+        return
+    }
+
+    /// Lets texture `slot` go.
+    fn drop_texture(mut self, slot: i64) {
+        if slot >= 0 && slot < self.textures.len {
+            self.textures[slot] = None
+        }
     }
 
     /// Copies the tile at (x, y) of `pixels`, whose rows are `width` pixels long, into the
@@ -605,7 +660,9 @@ struct MetalRun {
 
     /// Draws with `pipeline`: the numbers `numbers` (the first two made the surface's size),
     /// and the texture its fragment stage samples (an atlas for glyphs).
-    fn use(mut self, metal: shared mut Metal, pipeline: i64, numbers: [f32], source: apple.MTLTexture, scissor_w: i64 = -1, scissor_h: i64 = -1) {
+    /// `color`, given, is what a polychrome sprite samples in place of the colour atlas: a
+    /// texture of its own (`Frame.texture`).
+    fn use(mut self, metal: shared mut Metal, pipeline: i64, numbers: [f32], source: apple.MTLTexture, scissor_w: i64 = -1, scissor_h: i64 = -1, color: apple.MTLTexture? = None) {
         const enc = self.enc ?? return
         var pc = List<f32>.with_capacity(PUSH_FLOATS)
         pc.extend(numbers)
@@ -628,6 +685,8 @@ struct MetalRun {
             const atlas = if pipeline == MONO { 0 } else if pipeline == POLY { 1 } else { -1 }
             if atlas < 0 {
                 enc.setFragmentTexture_atIndex(source, 0)
+            } else if const given = color {
+                enc.setFragmentTexture_atIndex(given, 0)
             } else if const a = metal.atlases[atlas] {
                 enc.setFragmentTexture_atIndex(a, 0)
             } else {
@@ -742,6 +801,20 @@ fn metal_encode(metal: shared mut Metal, t: shared mut MetalTarget, color: apple
                 } else {
                     enc.drawPrimitives_vertexStart_vertexCount_instanceCount(apple.MTL_PRIMITIVE_TRIANGLE_STRIP, 0, 4, count as u64)
                 }
+            } else if op == OP_TEXTURE && i + 3 < ops.len {
+                const slot = ops[i + 1] as i64
+                const first = ops[i + 2] as i64
+                const count = ops[i + 3] as i64
+                i += 4
+                if run.enc == None || slot < 0 || slot >= metal.textures.len || count <= 0 {
+                    continue
+                }
+                const given = metal.textures[slot] ?? continue
+                const vertices = run.data ?? continue
+                run.use(metal, POLY, ZERO_PUSH, metal.dummy, color: given.copy())
+                const enc = run.enc ?? continue
+                enc.setVertexBuffer_offset_atIndex(vertices, (first * 4) as u64, VERTEX_DATA as u64)
+                enc.drawPrimitives_vertexStart_vertexCount_instanceCount(apple.MTL_PRIMITIVE_TRIANGLE_STRIP, 0, 4, count as u64)
             } else if op == OP_BLUR && i + 2 < ops.len {
                 run.end()
                 const s = metal_surface(metal, t, color, ops[i + 1] as i64)?

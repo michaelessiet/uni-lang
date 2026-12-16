@@ -14,6 +14,36 @@ pub struct Picture {
     key: u64 = 0
     pixels: shared image.Image? = None
     asset: String = ""
+    /// An `IOSurfaceRef`'s memory the picture shows, with no pixels of its own
+    /// (`surface_picture`).
+    surface: shared SurfaceRef? = None
+}
+
+/// A reference to an `IOSurfaceRef`, let go with the last picture that holds it.
+struct SurfaceRef {
+    ptr: *void
+
+    fn drop(mut self) {
+        unsafe {
+            apple.cf_release(self.ptr)
+        }
+    }
+}
+
+/// The picture of an `IOSurfaceRef`'s memory (32BGRA or 32RGBA), on Apple's systems: a
+/// simulator's display, or a `CVPixelBuffer`'s (`CVPixelBufferGetIOSurface`). A `FrameView`
+/// draws it with the GPU straight from that memory, with nothing copied, as what the surface's
+/// owner last wrote there; another view shows nothing of it. Give it a new `frame` (a count)
+/// each time the surface is written, so that the window is drawn again. The picture keeps a
+/// reference to the surface. Elsewhere, and for a null surface, it is an empty picture.
+pub unsafe fn surface_picture(surface: *void, frame: u64 = 0): Picture {
+    const size = apple.iosurface_size(surface)
+    if size.0 <= 0 || size.1 <= 0 {
+        return Picture {}
+    }
+    const address = surface as i64
+    const key = hash.xxh64("{address:x}/{frame}".bytes().to_list(), seed: 1)
+    return Picture { width: size.0, height: size.1, key: key, surface: shared SurfaceRef { ptr: apple.cf_retain(surface) } }
 }
 
 /// The picture of a PNG or JPEG image in the project's `assets` folder, by its path there:
@@ -104,7 +134,7 @@ pub fn decode_picture(data: [u8]): Result<Picture> {
     return picture(image.decode(data)?)
 }
 
-/// The picture of the PNG or JPEG file at `path`.
+/// The picture of the image file at `path`: PNG, JPEG, WebP, GIF, ICO or BMP (`image.decode`).
 @blocking
 pub fn load_picture(path: str): Result<Picture> {
     return decode_picture(fs.read_bytes(path)?)
@@ -126,10 +156,13 @@ fn picture_size(n: Node): layout.Size {
 const MOST_PIXELS: i64 = 2048
 
 /// The commands of an image element: its picture resampled to the device pixels it covers,
-/// put in the colour atlas (once for each size), and a `Bitmap` of that tile.
+/// put in the colour atlas (once for each size), and a `Bitmap` of that tile; a frame view's,
+/// its texture (`paint_frame`).
 fn paint_picture(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
     const p = n.picture ?? return
-    const pixels = p.pixels ?? return
+    if p.pixels == None && (p.surface == None || !n.style.live) {
+        return
+    }
     const r = n.frame
     if p.width <= 0 || p.height <= 0 || r.width <= 0 || r.height <= 0 {
         return
@@ -166,6 +199,11 @@ fn paint_picture(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
         return
     }
     const box = Rect { x: x0 / s, y: y0 / s, width: (x1 - x0) / s, height: (y1 - y0) / s }
+    if n.style.live {
+        paint_frame(mut rt, n, p, box, Rect { x: sx, y: sy, width: sw, height: sh }, radius, mut scene)
+        return
+    }
+    const pixels = p.pixels ?? return
     var dw = (x1 - x0) as i64
     var dh = (y1 - y0) as i64
     if dw > MOST_PIXELS || dh > MOST_PIXELS {
@@ -173,31 +211,125 @@ fn paint_picture(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
         dw = most(1, (dw as f64 * k) as i64)
         dh = most(1, (dh as f64 * k) as i64)
     }
-    var tile: font.Tile? = None
-    if n.style.live {
-        // One tile for the element, written over when its frame changes.
-        const key = "frame/{n.path}"
-        const crop = "{p.key:x}/{px(sx)},{px(sy)},{px(sw)},{px(sh)}"
-        const mark = hash.xxh64(crop.bytes().to_list(), seed: 0)
-        const seen = rt.live_frames.get(key) == Some(mark)
-        tile = rt.glyphs.color.get(key)
-        const same_size = if const t = tile { t.width == dw && t.height == dh } else { false }
-        if !seen || !same_size {
-            const bgra = resample(pixels, sx, sy, sw, sh, dw, dh)
-            tile = rt.glyphs.color.replace(key, dw, dh, bgra)
-            rt.live_frames[key.copy()] = mark
-        }
-    } else {
-        const key = "picture/{p.key:x}/{dw}x{dh}/{px(sx)},{px(sy)},{px(sw)},{px(sh)}"
-        tile = rt.glyphs.color.get(key)
-        if tile == None {
-            const bgra = resample(pixels, sx, sy, sw, sh, dw, dh)
-            tile = rt.glyphs.color.insert(key, dw, dh, bgra)
-        }
+    const key = "picture/{p.key:x}/{dw}x{dh}/{px(sx)},{px(sy)},{px(sw)},{px(sh)}"
+    var tile = rt.glyphs.color.get(key)
+    if tile == None {
+        const bgra = resample(pixels, sx, sy, sw, sh, dw, dh)
+        tile = rt.glyphs.color.insert(key, dw, dh, bgra)
     }
     if const t = tile {
         scene.commands.push(Bitmap(box, t, 1, radius, n.style.grayscale))
     }
+}
+
+/// The largest side of a frame view's texture, in pixels: a larger frame is resampled to fit,
+/// on the processor.
+const MOST_FRAME_PIXELS: i64 = 4096
+
+/// What a `FrameView` keeps between frames: its texture on the window's device, and what was
+/// last written to it.
+struct LiveFrame {
+    texture: gpu.Texture? = None
+    /// The picture the texture was last given (its key), and its size there.
+    mark: u64 = 0
+    width: i64 = 0
+    height: i64 = 0
+    /// The pixels to write over the texture before it is drawn next, when the picture changed.
+    pending: List<u8>? = None
+    /// The surface to draw from, for a surface's picture, and the one the texture is over.
+    surface: shared SurfaceRef? = None
+    sent_surface: i64 = 0
+    /// The window's paint that last showed it.
+    painted: i64 = 0
+}
+
+/// The command of a `FrameView`: its picture at its own size (or at most `MOST_FRAME_PIXELS`
+/// a side), to be written over the element's texture once (`send_frames`), and a
+/// `FrameTexture` drawing the part `crop` of it over `box`, scaled by the GPU.
+fn paint_frame(mut rt: Runtime, n: Node, p: Picture, box: Rect, crop: Rect, radius: f64, mut scene: Scene) {
+    var f = rt.frame_views.remove(n.path) ?? LiveFrame {}
+    f.painted = rt.paints
+    var tw = p.width
+    var th = p.height
+    if const surf = p.surface {
+        f.surface = surf
+        f.pending = None
+    } else if const pixels = p.pixels {
+        f.surface = None
+        if tw > MOST_FRAME_PIXELS || th > MOST_FRAME_PIXELS {
+            const k = MOST_FRAME_PIXELS as f64 / math.max(tw as f64, th as f64)
+            tw = most(1, (tw as f64 * k) as i64)
+            th = most(1, (th as f64 * k) as i64)
+        }
+        if f.mark != p.key || f.width != tw || f.height != th || (f.texture == None && f.pending == None) {
+            f.pending = if tw == p.width && th == p.height { gpu.bgra(pixels) } else { resample(pixels, 0, 0, p.width as f64, p.height as f64, tw, th) }
+        }
+    }
+    f.mark = p.key
+    f.width = tw
+    f.height = th
+    const kx = tw as f64 / p.width as f64
+    const ky = th as f64 / p.height as f64
+    const source = Rect { x: crop.x * kx, y: crop.y * ky, width: crop.width * kx, height: crop.height * ky }
+    scene.commands.push(FrameTexture(box, n.path.copy(), source, tw, th, radius, n.style.grayscale))
+    rt.frame_views[n.path.copy()] = f
+}
+
+/// Brings the frame views' textures on `device` up to date before a frame is drawn: their new
+/// pixels written, a surface's picture made a texture over its memory, and the textures of
+/// those the last paint left out let go. Gives `scene` the textures to draw.
+fn send_frames(mut rt: Runtime, device: gpu.Device, mut scene: Scene): Result<void> {
+    var keys: List<String> = []
+    for k in rt.frame_views.keys() {
+        keys.push(k.copy())
+    }
+    for k in keys {
+        var f = rt.frame_views.remove(k) ?? continue
+        if f.painted != rt.paints {
+            if const t = f.texture {
+                device.free(t)
+            }
+            continue
+        }
+        if const surf = f.surface {
+            var address: i64 = 0
+            unsafe {
+                address = surf.ptr as i64
+            }
+            if f.sent_surface != address || f.texture == None {
+                if const t = f.texture {
+                    device.free(t)
+                }
+                f.texture = None
+                f.sent_surface = 0
+                unsafe {
+                    f.texture = device.surface_texture(surf.ptr)?
+                }
+                f.sent_surface = address
+            }
+        } else if const pixels = f.pending {
+            var written = false
+            if const t = f.texture {
+                if f.sent_surface == 0 && t.width == f.width && t.height == f.height {
+                    device.write(t, pixels)?
+                    written = true
+                } else {
+                    device.free(t)
+                    f.texture = None
+                }
+            }
+            if !written {
+                f.texture = device.texture(f.width, f.height, pixels)?
+            }
+            f.sent_surface = 0
+            f.pending = None
+        }
+        if const t = f.texture {
+            scene.textures[k.copy()] = t
+        }
+        rt.frame_views[k.copy()] = f
+    }
+    return
 }
 
 /// The larger of two numbers.

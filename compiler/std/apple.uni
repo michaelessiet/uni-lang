@@ -1278,6 +1278,48 @@ pub const AV_PLAYER_ACTION_AT_ITEM_END_NONE: i64 = 2
 /// The notification of an `AVPlayerItem` that played to its end.
 pub const AV_PLAYER_ITEM_DID_PLAY_TO_END = "AVPlayerItemDidPlayToEndTimeNotification"
 
+// ---- IOSurface: memory for pixels that processes and the GPU share, such as a simulator's
+// display or a `CVPixelBuffer`'s (`CVPixelBufferGetIOSurface`).
+
+/// The width and height in pixels of an `IOSurfaceRef`, or (0, 0) where there is none.
+pub unsafe fn iosurface_size(surface: *void): (i64, i64) {
+    if !available() || surface == null {
+        return (0, 0)
+    }
+    const w = __objc<u64>(c"rt:IOSurfaceGetWidth@IOSurface", surface)
+    const h = __objc<u64>(c"rt:IOSurfaceGetHeight@IOSurface", surface)
+    return (w as i64, h as i64)
+}
+
+/// The pixel format of an `IOSurfaceRef`: a four-character code, such as `IOSURFACE_BGRA`.
+pub unsafe fn iosurface_pixel_format(surface: *void): u32 {
+    if !available() || surface == null {
+        return 0
+    }
+    return __objc<u32>(c"rt:IOSurfaceGetPixelFormat@IOSurface", surface)
+}
+
+/// Blue, green, red and alpha, a byte each: `kCVPixelFormatType_32BGRA`.
+pub const IOSURFACE_BGRA: u32 = 0x42475241
+/// Red, green, blue and alpha, a byte each: `kCVPixelFormatType_32RGBA`.
+pub const IOSURFACE_RGBA: u32 = 0x52474241
+
+/// Takes a reference to a Core Foundation object, such as an `IOSurfaceRef`, and gives it.
+pub unsafe fn cf_retain(object: *void): *void {
+    if !available() || object == null {
+        return object
+    }
+    return __objc<*void>(c"rt:CFRetain@CoreFoundation", object)
+}
+
+/// Lets go of a reference to a Core Foundation object that `cf_retain` took.
+pub unsafe fn cf_release(object: *void) {
+    if !available() || object == null {
+        return
+    }
+    __objc<void>(c"rt:CFRelease@CoreFoundation", object)
+}
+
 // ---- Metal. Its objects but the descriptors are protocols' (see the module's comment).
 
 /// The system's default GPU, or `None` where there is none (or no Metal).
@@ -1302,6 +1344,9 @@ pub extern objc class MTLDevice: NSObject {
     fn newLibraryWithData_error(self, data: *void, error: **void): MTLLibrary?
     fn newRenderPipelineStateWithDescriptor_error(self, desc: MTLRenderPipelineDescriptor, error: **void): MTLRenderPipelineState?
     fn newTextureWithDescriptor(self, desc: MTLTextureDescriptor): MTLTexture?
+    /// A texture over plane `plane` of an `IOSurfaceRef`'s memory, with no copy: what the
+    /// surface's owner writes there next is what the texture shows.
+    fn newTextureWithDescriptor_iosurface_plane(self, desc: MTLTextureDescriptor, iosurface: *void, plane: u64): MTLTexture?
     fn newBufferWithBytes_length_options(self, bytes: *void, length: u64, options: u64): MTLBuffer?
     fn newBufferWithLength_options(self, length: u64, options: u64): MTLBuffer?
     fn newSamplerStateWithDescriptor(self, desc: MTLSamplerDescriptor): MTLSamplerState?
