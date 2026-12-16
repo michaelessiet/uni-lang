@@ -115,7 +115,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
-| `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, language:, highlighter:, marks:, gutter_marks:, on_gutter_click:, on_hover:, block_caret:, folding:, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
+| `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, language:, highlighter:, marks:, gutter_marks:, on_gutter_click:, on_hover:, block_caret:, folding:, folds:, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
 | `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
 | `Popover(on_dismiss:, width:, top:, placement:, anchor:, at_caret:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
@@ -520,7 +520,13 @@ struct Code implements ui.Component {
   what a fold hides, by arrows, words and rows; one put there anyway (a search, a click on
   the mark, Cmd-End into a fold at the end) opens the folds around it. Folds are kept in the
   buffer, anchored to the text, so they move with edits around them, and one whose lines an
-  edit took away goes. A fold's lines take no rows, in an editor that wraps too.
+  edit took away goes. A fold's lines take no rows, in an editor that wraps too. `folds:`
+  gives the ranges in place of those by indentation: an `editor.FoldSource`, asked again when
+  the text changes. A `treesitter.Highlighter` is one, and folds by the syntax tree, as
+  tree-sitter editors do: each named node of three lines or more folds under its first line,
+  its last line left in view when it holds only the closing bracket (or `end`). A program
+  with its own ranges, such as a language server's, gives them with
+  `buffer.set_fold_ranges(ranges)`.
 - **Marks.** `marks:` marks ranges of the text, as an IDE marks diagnostics, matches and a
   debugger's line: `ui.TextMark { start, end }` in bytes, with an `underline` colour (wavy,
   as a diagnostic's, or `straight`), a `background` colour behind the range, or, with
@@ -577,7 +583,8 @@ struct Code implements ui.Component {
   follows the edits; `version` counts the changes, so a program can tell when to save, and
   `edits` holds the latest changes (`TextEdit`: the bytes, rows and columns before and after,
   as tree-sitter needs them), which undo, redo and `reset` empty.
-  `fold_ranges()` gives the ranges that fold, `fold(line)`, `unfold(line)`, `toggle_fold`,
+  `fold_ranges()` gives the ranges that fold (by indentation, or those given with
+  `set_fold_ranges(ranges)` until `clear_fold_ranges()`), `fold(line)`, `unfold(line)`, `toggle_fold`,
   `fold_all` and `unfold_all` make and open folds, and `folds()` and `hidden()` say what they
   hide.
 
