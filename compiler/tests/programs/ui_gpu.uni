@@ -263,3 +263,70 @@ test "a frame is drawn only into a target of its size" {
         assert device.target(0, 8).err()!.message == "cannot make a target of 0 by 8 pixels"
     }
 }
+
+// Four pixels, red, green, blue and white, as a texture takes them: blue, green, red, alpha.
+fn quadrants(): List<u8> {
+    return [0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255]
+}
+
+test "a texture of the device's own is drawn scaled, written over and cropped" {
+    if const device = gpu.test_device() {
+        const t = device.texture(2, 2, quadrants())?
+        const target = device.target(12, 6)?
+        var f = gpu.Frame.new(12, 6)
+        // Three times its size: the middle of each block of three falls on a pixel's centre.
+        f.texture(rect(0, 0, 6, 6), t)
+        // Its right column alone, as tall.
+        f.texture(rect(6, 0, 3, 6), t, source: rect(1, 0, 1, 2))
+        // At half opacity.
+        f.texture(rect(9, 0, 3, 3), t, source: rect(0, 0, 1, 1), opacity: 0.5)
+        _ = device.render(mut f, target)?
+        var image = device.read(target)?
+        assert image.pixel(1, 1) == [255, 0, 0, 255]
+        assert image.pixel(4, 1) == [0, 255, 0, 255]
+        assert image.pixel(1, 4) == [0, 0, 255, 255]
+        assert image.pixel(4, 4) == [255, 255, 255, 255]
+        assert image.pixel(7, 1) == [0, 255, 0, 255]
+        assert image.pixel(7, 4) == [255, 255, 255, 255]
+        const half = image.pixel(10, 1)
+        assert half[3] >= 127 && half[3] <= 128 && half[0] == half[3] && half[1] == 0
+        // Written over, the next frame shows the new pixels.
+        var black = List<u8>.filled(0, 16)
+        for i in 0..4 {
+            black[i * 4 + 3] = 255
+        }
+        device.write(t, black)?
+        var g = gpu.Frame.new(12, 6)
+        g.texture(rect(0, 0, 6, 6), t)
+        _ = device.render(mut g, target)?
+        image = device.read(target)?
+        assert image.pixel(1, 1) == [0, 0, 0, 255]
+        assert image.pixel(4, 4) == [0, 0, 0, 255]
+    }
+}
+
+test "textures are checked and their slots used again" {
+    if const device = gpu.test_device() {
+        assert device.texture(0, 2, []).err()!.message == "cannot make a texture of 0 by 2 pixels: each side must be 1 to 8192"
+        assert device.texture(2, 2, [1, 2, 3]).err()!.message == "a texture of 2 by 2 pixels takes 16 bytes, not 3"
+        const t = device.texture(2, 2, quadrants())?
+        device.free(t)
+        assert device.write(t, quadrants()).err()!.message == "the texture is not one this device holds"
+        // Every slot can be taken, and one more cannot until one is let go.
+        var held: List<gpu.Texture> = []
+        for _ in 0..gpu.MAX_TEXTURES {
+            held.push(device.texture(1, 1, [0, 0, 0, 255])?)
+        }
+        assert device.texture(1, 1, [0, 0, 0, 255]).err()!.message == "the device holds 64 textures already"
+        device.free(held[5])
+        const again = device.texture(1, 1, [0, 0, 255, 255])?
+        const target = device.target(2, 2)?
+        var f = gpu.Frame.new(2, 2)
+        f.texture(rect(0, 0, 2, 2), again)
+        _ = device.render(mut f, target)?
+        assert device.read(target)?.pixel(1, 1) == [255, 0, 0, 255]
+        for h in held {
+            device.free(h)
+        }
+    }
+}

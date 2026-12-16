@@ -212,13 +212,17 @@ struct Mirror implements ui.Component {
 }
 ```
 
-It is drawn as `Image` is, but holds one tile of the window's colour atlas, which each new frame
-is resampled into and sent to the GPU again; `Image` would keep a tile for every frame it was
-given. A frame of another shape, or a box of another size, takes a new tile. Each frame is
-resampled on the CPU (about 20 ms for a 1280 by 1280 frame shown at 800 pixels); the
-platform's own frame textures (an `IOSurface`, an `AHardwareBuffer`) drawn straight by the
-GPU, as Vitre's simulator mirror does, are still to come. Screen readers are told of it as an
-image.
+Each `FrameView` holds a texture of its own on the GPU, at the frame's own size, which each new
+frame is written over; the GPU scales it to the box, blending the four nearest pixels, so a frame
+is never resampled on the processor (`Image` resamples every picture into a tile of the colour
+atlas, and would keep a tile for every frame it was given). A `Cover` box draws the part of the
+texture it shows. A frame larger than 4096 pixels a side is made smaller first, and a box drawn
+at less than half a frame's size may alias, as there are no mipmaps. On macOS and iOS a frame
+can be the memory of an `IOSurface`, such as a simulator's display or a `CVPixelBuffer`'s:
+`unsafe ui.surface_picture(surface, frame:)` keeps the surface, and the GPU draws it with
+nothing copied, each frame showing what its owner last wrote (`frame` is a count the program
+raises when it is a new frame, so that the window is drawn again). Android's `AHardwareBuffer`
+is not drawn this way yet. Screen readers are told of it as an image.
 
 A `Canvas` is a box its `paint` closure draws in, called with a `Painter` the size of the box,
 in logical pixels from its top left:
@@ -1601,6 +1605,8 @@ fn main(): Result<void> {
 | `device.name`, `device.software` | The device as its driver names it; whether it draws with the processor |
 | `device.target(width, height)` | A `Target`: an offscreen surface, RGBA with 8 bits a channel, in device pixels |
 | `device.upload(mut atlas)` | Sends a `font.Atlas` to the device: only its tiles written since the last time (`take_dirty()`), or all of it when its size or `generation` changed. One byte a pixel is the coverage atlas, four the colour atlas |
+| `device.texture(width, height, pixels)`, `device.write(texture, pixels)`, `device.free(texture)` | A `Texture` of the device's own, such as a video's frame: each side 1 to 8192 pixels, at most `gpu.MAX_TEXTURES` (64) at once; `pixels` are premultiplied blue, green, red and alpha (`gpu.bgra(image)` gives them), written over it whole by `write`. `free` lets its slot go |
+| `unsafe device.surface_texture(surface)` | On Metal alone, a `Texture` over an `IOSurfaceRef`'s memory (32BGRA or 32RGBA), with nothing copied: each frame drawn shows what the surface holds then. The texture keeps the surface until `free` |
 | `device.render(mut frame, target)` | Draws a frame (finishing it) and gives its `Stats`: `draws`, `primitives`, `culled`, `passes`, `blurs`, `layers`, `clips` |
 | `device.read(target)` | The target's pixels as an `Image`: RGBA, rows from the top, alpha premultiplied. On Vulkan a frame ends with its pixels copied out in the same submission, so this waits for nothing more |
 | `unsafe device.read_into(target, pixels, row_bytes, bgra: false)` | The same pixels written into memory the caller has: rows `row_bytes` apart, blue, green, red, alpha when `bgra` (as an X11 or Windows image of 32 bits a pixel) |
@@ -1613,6 +1619,7 @@ fn main(): Result<void> {
 | `frame.underline(rect, color, wavy:, thickness:)` | A line under or through text, or a wave |
 | `frame.sprite(dest, tile, color)` | A monochrome sprite: a tile of the coverage atlas in a colour, such as a glyph |
 | `frame.color_sprite(dest, tile, opacity:, grayscale:, radii:)` | A polychrome sprite: a tile of the colour atlas (premultiplied BGRA), such as a colour emoji |
+| `frame.texture(dest, texture, source:, opacity:, grayscale:, radii:)` | A texture of the device's own, or the part `source` of it in its pixels, scaled to `dest` by the GPU (the four nearest pixels blended), in a draw of its own |
 | `frame.path(vertices, color)` | Triangles in one colour; see "Paths" |
 | `frame.push_layer(clip:, radii:, opacity:)`, `frame.pop_layer()` | A layer: a clip, rounded or not, and an opacity at which what it holds is laid down as one image |
 | `frame.backdrop(rect, radii, blur, tint:, saturation:)` | Glass: what was drawn behind the rounded rectangle, blurred (`blur` is the Gaussian's deviation, as CSS's `backdrop-filter: blur()`), saturated, tinted and laid back inside it |
@@ -1868,11 +1875,12 @@ runs. A frame is the handlers, building what changed, layout and painting the sc
 Windows on other systems than macOS (Vulkan swapchains), system fonts elsewhere than in a window on macOS (there the default font has no italic face, so italic is a slanted oblique of the upright), a window on iOS that gives `ui` its touches (they are tested headless), a scroll view that bounces at its ends, `Memo`, messages with `ui.send` (F8), and
 text inheritance from containers. Input methods are a stand-in but on macOS, and a field copies and pastes text
 alone; selectable text is selected in one element at a time; the icons of `Icon` are Lucide's alone (a program draws
-one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG and
-JPEG alone (not WebP, GIF, HEIC or SVG), and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). An optional function with a result is written through a type
+one of its own with a `Canvas`, or shows it as an `Image`). Pictures are read from PNG, JPEG,
+WebP, GIF (its first frame), ICO and BMP files, not HEIC or SVG, and a chart has no axes' labels, legend or pointer readout (a `Canvas` can draw them). An optional function with a result is written through a type
 alias (`type RowKey<S> = fn(S, i64): i64`, then `RowKey<S>?`), since `fn(S, i64): i64?` reads
-as a function giving an optional. The renderer has no surfaces (video, a simulator's mirror)
-or images other than tiles of the colour atlas, and paths come only as triangles. The terminal
+as a function giving an optional. The renderer draws images as tiles of the colour atlas
+or a device's own textures (a `FrameView`'s), has no mipmaps, does not draw Android's
+`AHardwareBuffer`, and paths come only as triangles. The terminal
 reports neither the middle button nor Ctrl
 with the pointer (on macOS a Control-click is the secondary button), does not scroll while a
 selection is dragged past its edge, and its mouse reports' normal form (without mode 1006)

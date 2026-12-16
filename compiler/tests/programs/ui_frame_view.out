@@ -1,17 +1,17 @@
 Mirror 0,0 240x360
   Window "Emulator" 0,0 240x360
-    Column 0,0 240x256
+    Column 0,0 240x324
       Image (Screen) 8,8 80x160
-      Button "Next" 8,176 224x32
-      Button "Wider" 8,216 224x32
+      Image (Crop) 8,176 60x60
+      Button "Next" 8,244 224x32
+      Button "Wider" 8,284 224x32
 
-first: bitmap 8 8 80 160 tile=0,0 80x160 radius=4
-second: bitmap 8 8 80 160 tile=0,0 80x160 radius=4
-same tile: true
-third, same tile: true
-square frame: bitmap 8 8 80 80 tile=0,161 80x80 radius=4
-back to the first: bitmap 8 8 80 160 tile=81,0 80x160 radius=4
-wider: bitmap 8 8 120 240 tile=0,242 120x240 radius=4
-dirty after the first frame: 1
+first: frame 8 8 80 160 texture=40x80 radius=4 | frame 8 176 60 60 texture=40x80 source=0 20 40 40
+new pixels, same size: frame 8 8 80 160 texture=40x80 radius=4 | frame 8 176 60 60 texture=40x80 source=0 20 40 40
+square frame: frame 8 8 80 80 texture=60x60 radius=4 | frame 8 96 60 60 texture=40x80 source=0 20 40 40
+wide frame: frame 8 8 80 20 texture=4096x1024 radius=4 | frame 8 36 60 60 texture=40x80 source=0 20 40 40
+wider box: frame 8 8 120 240 texture=40x80 radius=4 | frame 8 256 60 60 texture=40x80 source=0 20 40 40
+texture bytes: [50, 100, 200, 255, 25, 50, 100, 128]
+no surface: 0x0
+dirty after the first write: 1
 same tile: true, its first pixel now 7, dirty again: 1
-another size, another tile: true, holding 1

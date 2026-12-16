@@ -159,7 +159,7 @@ fn without_vulkan() {
     // Without UNI_REQUIRE_GPU, which CI sets for the other tests.
     let out = uni(&["test", "compiler/tests/programs/ui_gpu.uni"], &[none[0], none[1], ("UNI_REQUIRE_GPU", "0")]);
     assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
-    assert!(text(&out.stdout).contains("10 passed, 0 failed"), "{}", text(&out.stdout));
+    assert!(text(&out.stdout).contains("12 passed, 0 failed"), "{}", text(&out.stdout));
 
     let out = uni(&["test", "compiler/tests/programs/ui_render.uni"], &[none[0], none[1], ("UNI_REQUIRE_GPU", "1")]);
     let got = format!("{}{}", text(&out.stdout), text(&out.stderr));

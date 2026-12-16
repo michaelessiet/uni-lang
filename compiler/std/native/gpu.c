@@ -119,9 +119,13 @@ enum {
     OP_BLUR = 4,     /* surface, param: the rectangle x, y, width, height and the deviation */
     OP_BACKDROP = 5, /* param: rectangle, radii, tint, saturation, clip */
     OP_LAYER = 6,    /* surface, param: rectangle, opacity, clip */
+    OP_TEXTURE = 7,  /* texture, first float of the polychrome instances, count */
 };
 
 #define MAX_LAYERS 8
+/* Textures of their own a frame can draw from (`uni_gpu_texture`), such as a video's frames. */
+#define MAX_TEXTURES 64
+#define MAX_SETS 128 /* of the pool's 256: every texture, and the layers' and blurs' surfaces */
 #define PUSH_FLOATS 24
 
 typedef struct {
@@ -164,6 +168,7 @@ typedef struct uni_gpu {
     VkSampler sampler;
     Tex atlas[2];
     Tex dummy;
+    Tex textures[MAX_TEXTURES];
     Buf instances, clips, staging, readback;
     /* The target whose pixels `readback` holds, as its last frame left them, or null. */
     struct uni_gpu_target *read_target;
@@ -804,6 +809,7 @@ void uni_gpu_close(G *g) {
     if (g->device) {
         g->vkDeviceWaitIdle(g->device);
         for (int i = 0; i < 2; i++) tex_free(g, &g->atlas[i]);
+        for (int i = 0; i < MAX_TEXTURES; i++) tex_free(g, &g->textures[i]);
         tex_free(g, &g->dummy);
         buf_free(g, &g->instances);
         buf_free(g, &g->clips);
@@ -855,6 +861,30 @@ int32_t uni_gpu_atlas(G *g, int32_t which, int32_t width, int32_t height, const 
     return upload(g, t, width, bpp, pixels, n < 0 ? NULL : tiles, n);
 }
 
+/* Texture `slot`, of its own and not in an atlas, to `width` by `height` `pixels` (blue,
+ * green, red, alpha, premultiplied, rows of `width` pixels): what `OP_TEXTURE` draws, as
+ * `Frame.texture` asks, scaled by the GPU. Made again when its size changes. */
+int32_t uni_gpu_texture(G *g, int32_t slot, int32_t width, int32_t height, const uint8_t *pixels) {
+    if (slot < 0 || slot >= MAX_TEXTURES) {
+        snprintf(g->error, sizeof g->error, "there is no texture %d: a device has %d", (int)slot, MAX_TEXTURES);
+        return -1;
+    }
+    if (width <= 0 || height <= 0) return 0;
+    Tex *t = &g->textures[slot];
+    if (t->w != width || t->h != height || !t->image) {
+        if (t->image) g->vkDeviceWaitIdle(g->device);
+        if (tex_make(g, t, width, height, VK_FORMAT_B8G8R8A8_UNORM, 0)) return -1;
+    }
+    return upload(g, t, width, 4, pixels, NULL, 0);
+}
+
+/* Lets texture `slot` go. */
+void uni_gpu_texture_free(G *g, int32_t slot) {
+    if (slot < 0 || slot >= MAX_TEXTURES || !g->textures[slot].image) return;
+    g->vkDeviceWaitIdle(g->device);
+    tex_free(g, &g->textures[slot]);
+}
+
 /* ---- Targets */
 
 void uni_gpu_target_free(G *g, T *t) {
@@ -902,25 +932,27 @@ typedef struct {
     T *t;
     Tex *current; /* the surface of the pass in progress, or null between passes */
     int pipeline;
-    VkDescriptorSet sets[16];
-    Tex *set_sources[16];
+    VkDescriptorSet sets[MAX_SETS];
+    Tex *set_sources[MAX_SETS];
+    Tex *set_colors[MAX_SETS];
     int set_count;
 } Frame;
 
-/* The descriptor set that gives the shaders `source` (the dummy texture when null). */
-static VkDescriptorSet set_for(Frame *f, Tex *source) {
+/* The descriptor set that gives the shaders `source` (the dummy texture when null), and as
+ * the colour atlas `color` (the colour atlas itself when null). */
+static VkDescriptorSet set_for(Frame *f, Tex *source, Tex *color) {
     G *g = f->g;
     if (!source) source = &g->dummy;
     for (int i = 0; i < f->set_count; i++) {
-        if (f->set_sources[i] == source) return f->sets[i];
+        if (f->set_sources[i] == source && f->set_colors[i] == color) return f->sets[i];
     }
-    if (f->set_count == 16) return VK_NULL_HANDLE;
+    if (f->set_count == MAX_SETS) return VK_NULL_HANDLE;
     VkDescriptorSet set;
     VkDescriptorSetAllocateInfo alloc = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = g->descriptors, .descriptorSetCount = 1, .pSetLayouts = &g->set_layout};
     if (g->vkAllocateDescriptorSets(g->device, &alloc, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
     VkDescriptorBufferInfo clips = {g->clips.buffer, 0, VK_WHOLE_SIZE};
     VkDescriptorImageInfo images[3];
-    Tex *textures[3] = {g->atlas[0].image ? &g->atlas[0] : &g->dummy, g->atlas[1].image ? &g->atlas[1] : &g->dummy, source};
+    Tex *textures[3] = {g->atlas[0].image ? &g->atlas[0] : &g->dummy, color ? color : g->atlas[1].image ? &g->atlas[1] : &g->dummy, source};
     for (int i = 0; i < 3; i++) images[i] = (VkDescriptorImageInfo){g->sampler, textures[i]->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet writes[4] = {
         {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &clips},
@@ -931,6 +963,7 @@ static VkDescriptorSet set_for(Frame *f, Tex *source) {
     g->vkUpdateDescriptorSets(g->device, 4, writes, 0, NULL);
     f->sets[f->set_count] = set;
     f->set_sources[f->set_count] = source;
+    f->set_colors[f->set_count] = color;
     f->set_count++;
     return set;
 }
@@ -974,9 +1007,9 @@ static void push(Frame *f, float *pc) {
     f->g->vkCmdPushConstants(f->g->cmd, f->g->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, PUSH_FLOATS * 4, pc);
 }
 
-static int use(Frame *f, int pipeline, Tex *source) {
+static int use_with(Frame *f, int pipeline, Tex *source, Tex *color) {
     G *g = f->g;
-    VkDescriptorSet set = set_for(f, source);
+    VkDescriptorSet set = set_for(f, source, color);
     if (!set) {
         snprintf(g->error, sizeof g->error, "the frame needs more descriptor sets than the renderer keeps");
         return -1;
@@ -987,6 +1020,10 @@ static int use(Frame *f, int pipeline, Tex *source) {
     }
     g->vkCmdBindDescriptorSets(g->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g->layout, 0, 1, &set, 0, NULL);
     return 0;
+}
+
+static int use(Frame *f, int pipeline, Tex *source) {
+    return use_with(f, pipeline, source, NULL);
 }
 
 /* One pass of the blur's chain: `pipeline` reads `from` and writes the rectangle (0, 0, w, h)
@@ -1119,6 +1156,19 @@ int32_t uni_gpu_render(G *g, T *t, const float *data, int64_t data_len, const fl
             g->vkCmdBindVertexBuffers(g->cmd, 0, 1, &g->instances.buffer, &offset);
             if (SPECS[pipeline].per_vertex) g->vkCmdDraw(g->cmd, (uint32_t)count, 1, 0, 0);
             else g->vkCmdDraw(g->cmd, 4, (uint32_t)count, 0, 0);
+        } else if (op == OP_TEXTURE && i + 3 < ops_len) {
+            int32_t slot = ops[i + 1], first = ops[i + 2], count = ops[i + 3];
+            i += 4;
+            if (!f.current || slot < 0 || slot >= MAX_TEXTURES || !g->textures[slot].image || count <= 0) continue;
+            if (use_with(&f, P_POLY, NULL, &g->textures[slot])) {
+                result = -1;
+                break;
+            }
+            float pc[PUSH_FLOATS] = {0};
+            push(&f, pc);
+            VkDeviceSize offset = (VkDeviceSize)first * 4;
+            g->vkCmdBindVertexBuffers(g->cmd, 0, 1, &g->instances.buffer, &offset);
+            g->vkCmdDraw(g->cmd, 4, (uint32_t)count, 0, 0);
         } else if (op == OP_BLUR && i + 2 < ops_len) {
             end_pass(&f);
             Tex *s = surface(g, t, ops[i + 1]);

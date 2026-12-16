@@ -51,6 +51,8 @@ extern fn uni_gpu_metallib(): *void
 extern fn uni_gpu_metallib_free(data: *void)
 extern fn uni_gpu_clock_us(): i64
 extern fn uni_gpu_copy_rows(dst: *void, src: *void, src_stride: i64, row_bytes: i64, rows: i64)
+extern fn uni_gpu_texture(g: *void, slot: i32, width: i32, height: i32, pixels: *u8): i32
+extern fn uni_gpu_texture_free(g: *void, slot: i32)
 
 /// With `UNI_UI_TRACE=1`, as `ui` writes them: a line on standard error for a step of opening
 /// a Metal device or drawing a frame with it that began at `since` (`trace_clock`), with the
@@ -90,6 +92,10 @@ const OP_DRAW = 3
 const OP_BLUR = 4
 const OP_BACKDROP = 5
 const OP_LAYER = 6
+const OP_TEXTURE = 7
+
+/// How many textures of their own (`Device.texture`) a device holds at once.
+pub const MAX_TEXTURES = 64
 
 /// How many layers with an opacity may be inside one another.
 pub const MAX_LAYERS = 8
@@ -409,6 +415,32 @@ pub struct Frame {
         self.put_corners(POLY, radii)
         self.put4(POLY, opacity, if grayscale { 1.0 } else { 0.0 }, self.clip() as f64, 0)
         self.done(POLY)
+    }
+
+    /// A texture of the device's own (`Device.texture`), such as a video's frame, drawn at
+    /// `dest`: `source` is the part of it shown, in its pixels (all of it unless given), which
+    /// the GPU scales to `dest`, blending the four nearest pixels as the colour atlas's sprites
+    /// are. With an opacity, in grays, and with rounded corners. What was drawn before it is
+    /// drawn first, and it is a draw of its own.
+    pub fn texture(mut self, dest: Rect, texture: Texture, source: Rect? = None, opacity: f64 = 1, grayscale: bool = false, radii: Corners = Corners {}) {
+        if opacity <= 0 || texture.width <= 0 || texture.height <= 0 || dest.width <= 0 || dest.height <= 0 {
+            return
+        }
+        const c = self.clip_stack[self.clip_stack.len - 1].rect
+        if dest.x >= c.x + c.width || dest.y >= c.y + c.height || dest.x + dest.width <= c.x || dest.y + dest.height <= c.y {
+            self.stats.culled += 1
+            return
+        }
+        const src = source ?? Rect { width: texture.width as f64, height: texture.height as f64 }
+        // Everything gathered before it is drawn first, then it, in a draw of its own.
+        self.flush()
+        const first = self.data.len
+        for v in [dest.x, dest.y, dest.width, dest.height, src.x, src.y, src.width, src.height, radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left, opacity, if grayscale { 1.0 } else { 0.0 }, self.clip() as f64, 0.0] {
+            self.data.push(v as f32)
+        }
+        self.op4(OP_TEXTURE, texture.slot, first, 1)
+        self.stats.primitives += 1
+        self.stats.draws += 1
     }
 
     /// A path, as triangles in one colour: `vertices` holds three numbers a vertex (x, y and
@@ -832,6 +864,94 @@ pub struct Device {
     /// What it has of the coverage atlas and of the colour atlas, which copies share.
     sent: shared mut List<Sent>
     metal: shared mut Metal? = None
+    /// Which of its textures' slots are taken, which copies share.
+    slots: shared mut List<bool> = shared mut List<bool>.filled(false, MAX_TEXTURES)
+
+    /// A texture of the device's own, `width` by `height` pixels, written with `pixels`
+    /// (premultiplied blue, green, red and alpha, as `bgra` gives them from an image), for
+    /// `Frame.texture` to draw scaled by the GPU: a video's frames, written over it one by one
+    /// (`write`), where an image would be resampled on the processor into the colour atlas.
+    /// Each side is at most 8192 pixels, and a device holds `MAX_TEXTURES` at once.
+    pub fn texture(self, width: i64, height: i64, pixels: [u8]): Result<Texture> {
+        if width <= 0 || height <= 0 || width > 8192 || height > 8192 {
+            return error("cannot make a texture of {width} by {height} pixels: each side must be 1 to 8192")
+        }
+        const slot = self.take_slot()?
+        const t = Texture { width: width, height: height, slot: slot }
+        match self.write(t, pixels) {
+            Ok(_) => return t,
+            Err(e) => {
+                self.free(t)
+                return Err(e)
+            }
+        }
+    }
+
+    /// Writes a texture's pixels over it: as many as it has, premultiplied blue, green, red
+    /// and alpha. A frame rendered after draws them.
+    pub fn write(self, texture: Texture, pixels: [u8]): Result<void> {
+        if pixels.len != texture.width * texture.height * 4 {
+            return error("a texture of {texture.width} by {texture.height} pixels takes {texture.width * texture.height * 4} bytes, not {pixels.len}")
+        }
+        if texture.slot < 0 || texture.slot >= MAX_TEXTURES || !self.slots[texture.slot] {
+            return error("the texture is not one this device holds")
+        }
+        if const m = self.metal {
+            unsafe {
+                return m.write_texture(texture.slot, texture.width, texture.height, &pixels[0])
+            }
+        }
+        var status: i32 = 0
+        unsafe {
+            status = uni_gpu_texture(self.handle.ptr, texture.slot as i32, texture.width as i32, texture.height as i32, &pixels[0])
+        }
+        if status != 0 {
+            return error("cannot send a texture to the GPU: {self.last_error()}")
+        }
+        return
+    }
+
+    /// A texture over an `IOSurfaceRef`'s memory, such as a simulator's display or a
+    /// `CVPixelBuffer`'s: nothing is copied, and each frame that draws it shows what the
+    /// surface's owner last wrote there. Only a Metal device has them; the surface must be
+    /// 32BGRA or 32RGBA, and is kept by the texture until `free`.
+    pub unsafe fn surface_texture(self, surface: *void): Result<Texture> {
+        const m = self.metal ?? return error("only a Metal device draws a surface's memory")
+        const size = apple.iosurface_size(surface)
+        const slot = self.take_slot()?
+        match m.surface_texture(slot, surface) {
+            Ok(_) => return Texture { width: size.0, height: size.1, slot: slot },
+            Err(e) => {
+                self.slots[slot] = false
+                return Err(e)
+            }
+        }
+    }
+
+    /// Lets a texture go: its slot is free for another.
+    pub fn free(self, texture: Texture) {
+        if texture.slot < 0 || texture.slot >= MAX_TEXTURES || !self.slots[texture.slot] {
+            return
+        }
+        self.slots[texture.slot] = false
+        if const m = self.metal {
+            m.drop_texture(texture.slot)
+            return
+        }
+        unsafe {
+            uni_gpu_texture_free(self.handle.ptr, texture.slot as i32)
+        }
+    }
+
+    fn take_slot(self): Result<i64> {
+        for i in 0..MAX_TEXTURES {
+            if !self.slots[i] {
+                self.slots[i] = true
+                return i
+            }
+        }
+        return error("the device holds {MAX_TEXTURES} textures already")
+    }
 
     /// An offscreen surface of `width` by `height` device pixels to draw into, RGBA with 8
     /// bits a channel. A window's surface will give targets the same way, one for each frame.
@@ -1063,6 +1183,37 @@ fn text_of(ptr: *void, which: i32): String {
         n = uni_gpu_text(ptr, which, &buf[0], buf.len)
     }
     return String.from_utf8_lossy(buf[0..least(n, buf.len)])
+}
+
+/// A texture of a device's own (`Device.texture`), `width` by `height` pixels.
+pub struct Texture {
+    pub width: i64
+    pub height: i64
+    slot: i64 = -1
+}
+
+/// The pixels of an image (red, green, blue and alpha, not premultiplied, as `image` has them)
+/// as a texture takes them: blue, green, red and alpha, premultiplied.
+pub fn bgra(img: image.Image): List<u8> {
+    const n = img.width * img.height * 4
+    var out = List<u8>.filled(0, n)
+    const p = img.pixels
+    var i = 0
+    while i + 3 < n {
+        const a = p[i + 3] as i64
+        if a == 255 {
+            out[i] = p[i + 2]
+            out[i + 1] = p[i + 1]
+            out[i + 2] = p[i]
+        } else {
+            out[i] = ((p[i + 2] as i64 * a + 127) / 255) as u8
+            out[i + 1] = ((p[i + 1] as i64 * a + 127) / 255) as u8
+            out[i + 2] = ((p[i] as i64 * a + 127) / 255) as u8
+        }
+        out[i + 3] = a as u8
+        i += 4
+    }
+    return out
 }
 
 /// A surface a device draws frames into, `width` by `height` device pixels.

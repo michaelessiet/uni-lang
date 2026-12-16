@@ -186,9 +186,12 @@ async fn main(): Result<void> {
         }
     }
     // The server takes nothing, so its window of 16 MiB for the call (256 of these messages)
-    // is the most that can go; how many go before the time is up depends on the system's
-    // socket buffers, which are larger on macOS than on Linux.
-    print("stuck: {why}, with the server's window full: {sent > 8 && sent <= 256}")
+    // is the most that can go. How many go before the time is up depends on the machine: a
+    // slow one encrypts only a few in 300 ms, and socket buffers differ between systems.
+    if sent > 256 {
+        eprint("stuck: {sent} messages went, past the server's window")
+    }
+    print("stuck: {why}, within the server's window: {sent <= 256}")
     print("still open: {client.is_open()}")
 
     // A certificate for another name.

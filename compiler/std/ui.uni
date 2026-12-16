@@ -20,10 +20,10 @@
 @experimental import vector
 @experimental import image
 @experimental import assets
+@experimental import apple
 @experimental import ui.gpu
 @experimental import ui.editor
 @experimental import ui.term
-@experimental @target(macos, ios) import apple
 import fs
 import hash
 import json
@@ -494,7 +494,8 @@ struct Style {
     /// How an image fills its box, and whether it is shown in grays.
     fit: Fit = Contain
     grayscale: bool = false
-    /// A `FrameView`'s: its picture changes from frame to frame, so it keeps one atlas tile.
+    /// A `FrameView`'s: its picture changes from frame to frame, so it keeps a texture of its
+    /// own on the GPU.
     live: bool = false
     /// An editor's: the language its text is highlighted as, and whether it shows markers to
     /// fold lines with.
@@ -1046,9 +1047,11 @@ pub struct View<S> {
 
     /// A box that shows frames as they come, such as a phone's or an emulator's screen mirrored
     /// frame by frame, or video the program decodes: give it the latest frame's picture each
-    /// time the view is built (`ui.picture` of the RGBA pixels). It is drawn as `Image` is,
-    /// but holds one place in the window's colour atlas, which each new frame is written over
-    /// and sent to the GPU again, where `Image` would keep every frame it was given.
+    /// time the view is built (`ui.picture` of the RGBA pixels, or on Apple's systems
+    /// `ui.surface_picture` of an `IOSurfaceRef`). It is laid out as `Image` is, but holds a
+    /// texture of its own on the window's GPU, which each new frame is written over at its own
+    /// size and which the GPU scales to the box, where `Image` would resample every frame it
+    /// was given into the colour atlas; a surface's picture is drawn straight from its memory.
     /// `width` and `height` are its size, or the frame's shape gives the one not given.
     pub fn FrameView(frame: Picture, label: str, fit: Fit = Contain, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
         var v = View<S>.Image(frame, label, fit: fit, width: width, height: height, min_width: min_width, min_height: min_height, max_width: max_width, max_height: max_height, grow: grow, background: background, border: border, radius: radius, opacity: opacity, key: key)
@@ -2590,7 +2593,7 @@ fn hand_over(mut from: Runtime, mut to: Runtime) {
     exchange(mut from.seen, mut to.seen)
     exchange(mut from.builds, mut to.builds)
     exchange(mut from.asset_pictures, mut to.asset_pictures)
-    exchange(mut from.live_frames, mut to.live_frames)
+    exchange(mut from.frame_views, mut to.frame_views)
     exchange(mut from.dirty, mut to.dirty)
     exchange(mut from.effects_seen, mut to.effects_seen)
     exchange(mut from.effects_before, mut to.effects_before)
@@ -3228,6 +3231,10 @@ pub enum Command {
     /// An image: `tile`, in the window's colour atlas, drawn over `rect`, with corners of
     /// `radius`, `opacity`, and in grays when `grayscale`.
     Bitmap(rect: Rect, tile: font.Tile, opacity: f64, radius: f64, grayscale: bool)
+    /// A `FrameView`'s frame: the part `source` of its texture (`width` by `height` pixels,
+    /// the scene's `textures` by `key`), drawn over `rect` scaled by the GPU, with corners of
+    /// `radius`, and in grays when `grayscale`.
+    FrameTexture(rect: Rect, key: String, source: Rect, width: i64, height: i64, radius: f64, grayscale: bool)
     /// Starts a layer: what is drawn until its `EndLayer` is cut to `clip`, with corners of
     /// `radius`, and laid on what is below with `opacity`, as one image.
     Layer(clip: Rect?, radius: f64, opacity: f64)
@@ -3249,6 +3256,9 @@ pub struct GlyphSprite {
 
 pub struct Scene {
     pub commands: List<Command> = []
+    /// The textures of the frame views it shows, by their keys, as the window sent them to its
+    /// device: a scene drawn on another device (or with none sent) leaves its frames out.
+    pub textures: Map<String, gpu.Texture> = Map<String, gpu.Texture> {}
 }
 
 fn px(v: f64): i64 {
@@ -3316,6 +3326,18 @@ pub fn dump(scene: Scene, glyphs: bool = false): String {
             Underline(r, color) => out.push("underline {rect_text(r)} {hex_color(color)}")
             Path(r, color, vertices) => out.push("path {rect_text(r)} {hex_color(color)} triangles={vertices.len / 9}")
             Fill(r, color, vertices) => out.push("fill {rect_text(r)} {hex_color(color)} triangles={vertices.len / 9}")
+            FrameTexture(r, _, source, width, height, radius, grayscale) => {
+                out.push("frame {rect_text(r)} texture={width}x{height}")
+                if source.x != 0 || source.y != 0 || source.width != width as f64 || source.height != height as f64 {
+                    out.push(" source={rect_text(source)}")
+                }
+                if radius > 0 {
+                    out.push(" radius={px(radius)}")
+                }
+                if grayscale {
+                    out.push(" grayscale")
+                }
+            }
             Bitmap(r, tile, opacity, radius, grayscale) => {
                 out.push("bitmap {rect_text(r)} tile={tile.x},{tile.y} {tile.width}x{tile.height}")
                 if radius > 0 {
@@ -3427,6 +3449,11 @@ pub fn draw(scene: Scene, mut frame: gpu.Frame, scale: f64 = 1) {
             }
             Fill(_, color, vertices) => frame.path(vertices, gpu_color(color), scale: scale as f32)
             Bitmap(r, tile, opacity, radius, grayscale) => frame.color_sprite(gpu_rect(r, scale), tile, opacity: opacity, grayscale: grayscale, radii: gpu.Corners.all(radius * scale))
+            FrameTexture(r, key, source, _, _, radius, grayscale) => {
+                if const t = scene.textures.get(key) {
+                    frame.texture(gpu_rect(r, scale), t, source: gpu.Rect { x: source.x, y: source.y, width: source.width, height: source.height }, grayscale: grayscale, radii: gpu.Corners.all(radius * scale))
+                }
+            }
             Layer(clip, radius, opacity) => {
                 const box: gpu.Rect? = if const x = clip { Some(gpu_rect(x, scale)) } else { None }
                 frame.push_layer(clip: box, radii: gpu.Corners.all(radius * scale), opacity: opacity)
@@ -3473,8 +3500,11 @@ struct Runtime {
     builds: Map<String, i64> = Map<String, i64> {}
     /// The pictures of the assets shown (`ui.asset`), by their paths, read once.
     asset_pictures: Map<String, Picture> = Map<String, Picture> {}
-    /// The picture each `FrameView` last wrote to its atlas tile, by the element's path.
-    live_frames: Map<String, u64> = Map<String, u64> {}
+    /// Each `FrameView`'s texture, by the element's path (`send_frames`).
+    frame_views: Map<String, LiveFrame> = Map<String, LiveFrame> {}
+    /// How many times the window was painted: a frame view's texture is let go once a paint
+    /// leaves it out.
+    paints: i64 = 0
     /// Components whose handlers ran since the last build.
     dirty: List<String> = []
     layers: List<String> = []
@@ -5619,6 +5649,7 @@ struct Runtime {
 
     /// The scene of the window as it is now.
     fn paint(mut self): Scene {
+        self.paints += 1
         // A glyph or an image put in an atlas may make it pack its tiles again, moving those
         // that commands painted before point at: painted again, they point where they are now.
         const alpha = self.glyphs.alpha.generation
@@ -5705,7 +5736,7 @@ struct Runtime {
         if self.trace && opening {
             since = trace_step("gpu_open", since)
         }
-        const scene = self.paint()
+        var scene = self.paint()
         if self.trace {
             since = clock_us()
         }
@@ -5721,6 +5752,7 @@ struct Runtime {
         }
         r.device.upload(mut self.glyphs.alpha)?
         r.device.upload(mut self.glyphs.color)?
+        send_frames(mut self, r.device, mut scene)?
         if self.trace {
             since = trace_step("upload", since)
         }
