@@ -2911,6 +2911,16 @@ fn sync_size(h: shared mut Host) {
 }
 
 /// Draws the window as it is now in the layer's next drawable.
+/// Whether the window is on screen now: not put away (`orderOut:`).
+fn shown_now(h: shared mut Host): bool {
+    if const window = h.window {
+        unsafe {
+            return window.isVisible()
+        }
+    }
+    return true
+}
+
 fn draw_window(h: shared mut Host) {
     place_traffic_lights(h)
     place_natives(h)
@@ -2927,8 +2937,9 @@ fn draw_window(h: shared mut Host) {
     sync_menu_bar(h)
     sync_badge(h)
     sync_status_items(h)
-    // Hidden, the window is drawn when it can be seen again.
-    if !h.visible {
+    // Hidden, the window is drawn when it can be seen again. A window put away is not
+    // visible at once, before the system says it is covered (which can come late).
+    if !h.visible || !shown_now(h) {
         return
     }
     h.frame_due = false

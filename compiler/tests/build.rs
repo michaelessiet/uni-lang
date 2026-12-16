@@ -776,16 +776,17 @@ fn app_signing_and_disk_images() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert!(text(&out.stderr).contains("hello.dmg"), "{}", text(&out.stderr));
     // `hdiutil` says now and then that a new image is busy ("Resource busy", "Resource
-    // temporarily unavailable") while the system looks at it; a later try works.
+    // temporarily unavailable") while the system looks at it, for ten seconds and more on a
+    // busy machine; a later try works.
     let mut tries = 0;
     let verified = loop {
         let v = Command::new("hdiutil").args(["verify"]).arg(dir.join("hello.dmg")).output().unwrap();
         let said = text(&v.stderr);
-        if v.status.success() || tries == 4 || !(said.contains("busy") || said.contains("temporarily unavailable")) {
+        if v.status.success() || tries == 12 || !(said.contains("busy") || said.contains("temporarily unavailable")) {
             break v;
         }
         tries += 1;
-        std::thread::sleep(std::time::Duration::from_secs(2));
+        std::thread::sleep(std::time::Duration::from_secs(5));
     };
     assert!(verified.status.success(), "{}{}", text(&verified.stdout), text(&verified.stderr));
     let _ = std::fs::remove_dir_all(&dir);
