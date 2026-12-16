@@ -1185,6 +1185,9 @@ pub extern objc class CAMetalDrawable: NSObject {
 pub extern objc class WKWebView: NSView {
     fn alloc(): WKWebView
     fn initWithFrame(own self, frame: CGRect): WKWebView
+    /// Made with `configuration`'s scripts and message handlers, which it copies.
+    fn initWithFrame_configuration(own self, frame: CGRect, configuration: WKWebViewConfiguration): WKWebView
+    fn configuration(self): WKWebViewConfiguration
     /// Goes to a page; gives the navigation, or `None`.
     fn loadRequest(self, request: NSURLRequest): NSObject?
     /// Opens a file, letting the page read what is under `read` too.
@@ -1194,7 +1197,51 @@ pub extern objc class WKWebView: NSView {
     /// Its `WKNavigationDelegate`, which it does not keep.
     fn setNavigationDelegate(self, delegate: NSObject?)
     fn stopLoading(self)
+    fn goBack(self): NSObject?
+    fn goForward(self): NSObject?
+    fn reload(self): NSObject?
+    fn canGoBack(self): bool
+    fn canGoForward(self): bool
+    /// Runs a script in the page; `handler` is a block `void (^)(id result, NSError *error)`,
+    /// called on the main thread.
+    fn evaluateJavaScript_completionHandler(self, script: NSString, handler: *void)
+    /// A picture of what the page shows; `handler` is a block `void (^)(NSImage *, NSError *)`,
+    /// called on the main thread. `None` for the whole of its bounds.
+    fn takeSnapshotWithConfiguration_completionHandler(self, configuration: NSObject?, handler: *void)
 }
+
+/// What a web view is made with: its content controller, which holds the scripts its pages run
+/// and the handlers of the messages they send.
+pub extern objc class WKWebViewConfiguration: NSObject {
+    fn alloc(): WKWebViewConfiguration
+    fn init(own self): WKWebViewConfiguration
+    fn userContentController(self): WKUserContentController
+}
+
+pub extern objc class WKUserContentController: NSObject {
+    fn addUserScript(self, script: WKUserScript)
+    fn removeAllUserScripts(self)
+    /// Has pages' `window.webkit.messageHandlers.<name>.postMessage(...)` reach `handler`, a
+    /// `WKScriptMessageHandler`, which it keeps.
+    fn addScriptMessageHandler_name(self, handler: NSObject, name: NSString)
+    fn removeScriptMessageHandlerForName(self, name: NSString)
+}
+
+/// A script a web view's pages run as they load: at the start of the document (time 0) or its
+/// end (1), in the main frame alone or in every frame.
+pub extern objc class WKUserScript: NSObject {
+    fn alloc(): WKUserScript
+    fn initWithSource_injectionTime_forMainFrameOnly(own self, source: NSString, time: i64, main_frame_only: bool): WKUserScript
+}
+
+/// A message a page sent a script message handler: its body, a string, number, array or
+/// dictionary as the page's value was.
+pub extern objc class WKScriptMessage: NSObject {
+    fn body(self): NSObject
+}
+
+/// `WKUserScriptInjectionTimeAtDocumentStart`.
+pub const WK_SCRIPT_AT_START: i64 = 0
 
 /// A time of AVFoundation's: `value` / `timescale` seconds, with `flags` 1 when it is valid.
 pub extern struct CMTime {
