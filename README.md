@@ -102,7 +102,8 @@ with a [Uni skill](skills/uni/SKILL.md) and an [MCP server](mcp/README.md) that 
 the docs, the standard library's API and the compiler:
 
 ```
-/plugin install uni --marketplace michaelessiet/uni-lang
+/plugin marketplace add michaelessiet/uni-lang
+/plugin install uni@uni-lang
 ```
 
 Other agents can use the skill folder and the MCP server directly (`node mcp/server.mjs`).

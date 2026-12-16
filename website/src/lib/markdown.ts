@@ -5,7 +5,7 @@ import type { CollectionEntry } from 'astro:content';
 import { codeHash, isRunnable } from '../plugins/runnable.mjs';
 import outputsJson from '../generated/outputs.json';
 
-const outputs = outputsJson as Record<string, { stdout: string; stderr: string; exit: number }>;
+const outputs = outputsJson as Record<string, { stdout: string; stderr: string; exit: number; browser?: boolean }>;
 
 export function pageUrl(entry: CollectionEntry<'docs'>): string {
 	const id = entry.id === 'index' ? '' : entry.id;
@@ -22,7 +22,9 @@ function withOutputs(body: string): string {
 	return body.replace(FENCE, (block, indent, fence, lang, meta, code, offset, whole) => {
 		if (!isRunnable(lang, code, meta)) return block;
 		const rec = outputs[codeHash(code)];
-		if (!rec) return block;
+		// As on the HTML page: a program that failed at build time and cannot run in the browser
+		// needs something the build did not have (a server, a database, other files), so no output.
+		if (!rec || (rec.exit !== 0 && !rec.browser)) return block;
 		// Leave it alone when the page already shows the output right after the block.
 		const after = whole.slice(offset + block.length).replace(/^\s*\n/, '');
 		if (/^```(text|txt|console)?\s*\n/.test(after)) return block;
