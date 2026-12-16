@@ -456,6 +456,8 @@ pub enum StdFn {
     SysTlsConnectUnverified,
     SysTlsServer,
     SysTlsServerFree,
+    SysTlsServerAlpn,
+    SysTlsAlpn,
     SysTlsAccept,
     SysConnectAsync,
     SysAcceptAsync,

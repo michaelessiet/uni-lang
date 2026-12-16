@@ -52,3 +52,18 @@ test "a query with a mistake" {
     assert e.is_error()
     assert e.err()!.message.contains("line 2, column 9")
 }
+
+test "the ranges that fold by syntax" {
+    // An object over five lines and an array over three in it: each folds under its first
+    // line, its closing bracket left in view; the two-line object and the one-line array do
+    // not fold.
+    const text = "\{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": \{\"c\": 1,\n    \"d\": 2\},\n  \"e\": [3]\n\}"
+    const tree = treesitter.parse(treesitter.json(), text)?
+    print(tree.fold_ranges(text))
+    // A node whose last line holds more than its closing bracket folds that line too.
+    const tail = "[1,\n 2,\n 3] "
+    print(treesitter.parse(treesitter.json(), tail)?.fold_ranges(tail))
+    const open = "[1,\n 2,\n 3"
+    print(treesitter.parse(treesitter.json(), open)?.fold_ranges(open))
+    print(treesitter.parse(treesitter.json(), "[1, 2]")?.fold_ranges("[1, 2]"))
+}

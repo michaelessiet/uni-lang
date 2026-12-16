@@ -1,0 +1,209 @@
+// gRPC calls that stream from the client, and both ways, over TLS: the Android emulator's
+// streamInputEvent (touches sent as they happen, one reply at the end), a bidirectional echo
+// taken in turn and then from two tasks at once with more data than the flow-control windows
+// hold, a server that ends a call early, a client that cancels one, a time limit that passes
+// while the server takes nothing, and a certificate for another name refused. The server's
+// certificate is compiler/tests/tls's, for localhost and 127.0.0.1.
+// §13/grpc
+@experimental import grpc
+@experimental import protobuf
+import time
+
+const INPUT: str = "/android.emulation.control.EmulatorController/streamInputEvent"
+const ECHO: str = "/t/Echo"
+const CERT: str = "compiler/tests/tls/cert.pem"
+const KEY: str = "compiler/tests/tls/key.pem"
+
+/// streamInputEvent: counts the touches and where they went, and answers once the client has
+/// sent its last.
+async fn input(req: grpc.Request, events: grpc.Receiver): Result<List<u8>, grpc.Status> {
+    var touches = 0
+    var x_sum = 0
+    while const m = await events.next()? {
+        for f in protobuf.fields(m)? {
+            if f.number == 1 {
+                touches += 1
+                for t in protobuf.fields(f.data)? {
+                    if t.number == 1 {
+                        x_sum += t.int64()
+                    }
+                }
+            }
+        }
+    }
+    var w = protobuf.Writer {}
+    w.int(1, touches)
+    w.int(2, x_sum)
+    return w.data.copy()
+}
+
+/// Sends back each message as it comes, the bytes reversed.
+async fn echo(req: grpc.Request, inbox: grpc.Receiver, out: grpc.Sender): Result<void, grpc.Status> {
+    while const m = await inbox.next()? {
+        var back = List<u8>.with_capacity(m.len)
+        var i = m.len - 1
+        while i >= 0 {
+            back.push(m[i])
+            i -= 1
+        }
+        await out.send(back)?
+    }
+    return
+}
+
+/// Takes one message, then ends the call.
+async fn picky(req: grpc.Request, inbox: grpc.Receiver): Result<List<u8>, grpc.Status> {
+    _ = await inbox.next()?
+    return Err(grpc.status(grpc.INVALID_ARGUMENT, "one is enough"))
+}
+
+/// Takes nothing for a second.
+async fn idle(req: grpc.Request, inbox: grpc.Receiver): Result<List<u8>, grpc.Status> {
+    await time.sleep(1000)
+    return []
+}
+
+/// Waits for the client's next message, and tells `seen` how the call ended.
+async fn watched(req: grpc.Request, inbox: grpc.Receiver, out: grpc.Sender, seen: Channel<String>): Result<void, grpc.Status> {
+    while true {
+        match await inbox.next() {
+            Ok(Some(m)) => await out.send(m)?,
+            Ok(None) => {
+                seen.send("the client finished")
+                return
+            }
+            Err(s) => {
+                seen.send("the server saw {s}")
+                return Err(s)
+            }
+        }
+    }
+    return
+}
+
+fn touch(x: i64, y: i64): List<u8> {
+    var t = protobuf.Writer {}
+    t.int(1, x)
+    t.int(2, y)
+    var e = protobuf.Writer {}
+    e.message(1, t.data)
+    return e.data.copy()
+}
+
+fn pattern(n: i64, seed: i64): List<u8> {
+    var out = List<u8>.with_capacity(n)
+    for i in 0..n {
+        out.push(((i * 7 + seed) & 255) as u8)
+    }
+    return out
+}
+
+/// Sends `count` messages of `size` bytes and closes, from a task of its own.
+async fn pour(call: grpc.Call, count: i64, size: i64): Result<void, grpc.Status> {
+    for i in 0..count {
+        await call.send(pattern(size, i))?
+    }
+    return await call.close_send()
+}
+
+async fn main(): Result<void> {
+    var routes = grpc.Routes {}
+    routes.client_stream(INPUT, (req, rx) => input(req, rx))
+    routes.bidi_stream(ECHO, (req, rx, tx) => echo(req, rx, tx))
+    routes.client_stream("/t/Picky", (req, rx) => picky(req, rx))
+    routes.client_stream("/t/Idle", (req, rx) => idle(req, rx))
+    const seen = Channel<String>.new()
+    routes.bidi_stream("/t/Watched", (req, rx, tx) => watched(req, rx, tx, seen))
+    const server = grpc.listen_tls("127.0.0.1", 0, CERT, KEY)?
+    const serving = server.serve(routes)
+
+    var options = grpc.Options { tls: true, ca_file: CERT.copy(), server_name: "localhost" }
+    const client = await grpc.connect("127.0.0.1", server.port, options)?
+
+    // Touches as they happen, on one call.
+    const call = await client.client_stream(INPUT)?
+    for i in 0..300 {
+        await call.send(touch(i, 2 * i))?
+    }
+    const summary = protobuf.fields(await call.close_and_receive()?)?
+    print("input: {summary[0].int64()} touches, x adding up to {summary[1].int64()}")
+
+    // An echo, in turn.
+    const chat = await client.bidi_stream(ECHO)?
+    for word in ["one", "two", "three"] {
+        await chat.send(word.bytes().to_list())?
+        const back = (await chat.next()?)!
+        print("echo: {String.from_utf8(back)?}")
+    }
+    await chat.close_send()?
+    print("echo ends: {await chat.next()? == None}, status {chat.trailers().get("grpc-status")}")
+
+    // Both ways at once: 6 MB each way, more than the windows of 1 MB, from two tasks.
+    const big = await client.bidi_stream(ECHO)?
+    const sending = pour(big, 96, 65536)
+    var got = 0
+    var bytes = 0
+    while const m = await big.next()? {
+        assert m.len == 65536
+        assert m[m.len - 1] == pattern(1, got)[0]
+        got += 1
+        bytes += m.len
+    }
+    await sending?
+    print("both ways: {got} messages, {bytes} bytes back")
+
+    // The server ends a call before the client has finished sending.
+    const early = await client.client_stream("/t/Picky")?
+    await early.send([1, 2, 3])?
+    match await early.close_and_receive() {
+        Ok(_) => print("early: answered"),
+        Err(s) => print("early: {s}"),
+    }
+
+    // The client cancels; the server's handler hears of it.
+    const watch = await client.bidi_stream("/t/Watched")?
+    await watch.send([7])?
+    print("watched: {(await watch.next()?)!.len} back")
+    await watch.cancel()
+    print("watched: {(await seen.receive())!}")
+    match await watch.send([8]) {
+        Ok(_) => print("after cancel: sent"),
+        Err(s) => print("after cancel: {s}"),
+    }
+
+    // A time limit passes while the client waits for room the server never gives.
+    const stuck = await client.client_stream("/t/Idle", timeout_ms: 300)?
+    var sent = 0
+    var why = grpc.Status { code: grpc.OK }
+    while sent < 1000 {
+        match await stuck.send(pattern(65536, sent)) {
+            Ok(_) => sent += 1,
+            Err(s) => {
+                why = s
+                break
+            }
+        }
+    }
+    print("stuck: {why}, with the server's window full: {sent > 8 && sent < 40}")
+    print("still open: {client.is_open()}")
+
+    // A certificate for another name.
+    var other = grpc.Options { tls: true, ca_file: CERT.copy(), server_name: "example.com" }
+    match await grpc.connect("127.0.0.1", server.port, other) {
+        Ok(_) => print("other name: connected"),
+        Err(s) => print("other name: {grpc.code_name(s.code)}"),
+    }
+    // HTTP/2 in the clear does not reach a server that wants TLS.
+    match await grpc.connect("127.0.0.1", server.port) {
+        Ok(c) => {
+            match await c.unary(ECHO, [], timeout_ms: 2000) {
+                Ok(_) => print("in the clear: answered"),
+                Err(s) => print("in the clear: {grpc.code_name(s.code)}"),
+            }
+        }
+        Err(s) => print("in the clear: {grpc.code_name(s.code)}"),
+    }
+    client.copy().close()
+    server.stop()
+    await serving?
+}

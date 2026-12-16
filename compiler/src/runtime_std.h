@@ -753,6 +753,10 @@ UNI_GLOBAL struct uni_ssl_api {
     unsigned long (*ERR_get_error)(void);
     void (*ERR_error_string_n)(unsigned long, char *, size_t);
     void (*ERR_clear_error)(void);
+    /* ALPN, optional (OpenSSL 1.0.2 has it; every version loaded here does, but it is checked). */
+    int (*SSL_set_alpn_protos)(void *, const unsigned char *, unsigned int);
+    void (*SSL_get0_alpn_selected)(const void *, const unsigned char **, unsigned int *);
+    void (*SSL_CTX_set_alpn_select_cb)(void *, int (*)(void *, const unsigned char **, unsigned char *, const unsigned char *, unsigned int, void *), void *);
     void *client_ctx;
 } uni_ssl;
 
@@ -830,6 +834,10 @@ static void uni_ssl_load_once(void) {
     *(void **)&uni_ssl.SSL_CTX_set_options = dlsym(h, "SSL_CTX_set_options");
     /* Only for connections given their own trusted certificates. */
     *(void **)&uni_ssl.SSL_CTX_load_verify_locations = dlsym(h, "SSL_CTX_load_verify_locations");
+    /* Only for connections that name the protocols they speak, as gRPC's `h2`. */
+    *(void **)&uni_ssl.SSL_set_alpn_protos = dlsym(h, "SSL_set_alpn_protos");
+    *(void **)&uni_ssl.SSL_get0_alpn_selected = dlsym(h, "SSL_get0_alpn_selected");
+    *(void **)&uni_ssl.SSL_CTX_set_alpn_select_cb = dlsym(h, "SSL_CTX_set_alpn_select_cb");
 #undef UNI_SSL_SYM
     if (!ok) {
         uni_ssl.problem = "the OpenSSL library found lacks functions TLS needs (OpenSSL 1.1 or newer is required)";
@@ -885,8 +893,90 @@ static bool uni_sys_tls_server(uni_str cert, uni_str key, int64_t *out, uni_Stri
     return true;
 }
 
+/* ALPN (RFC 7301): the protocols a connection may speak, as a list of names separated by commas
+ * ("h2", "h2,http/1.1"), written the way TLS sends them: each name after its length. The length
+ * of what was written, or -1 if a name is empty or the list too long. */
+static int uni_alpn_wire(uni_str list, unsigned char *out, int cap) {
+    int n = 0;
+    int64_t start = 0;
+    for (int64_t i = 0; i <= list.len; i++) {
+        if (i < list.len && list.ptr[i] != ',') continue;
+        int64_t len = i - start;
+        if (len <= 0 || len > 255 || n + 1 + len > cap) return -1;
+        out[n++] = (unsigned char)len;
+        memcpy(out + n, list.ptr + start, (size_t)len);
+        n += (int)len;
+        start = i + 1;
+    }
+    return n;
+}
+
+/* A server's protocols, for the context that chooses among the client's with them; kept until
+ * the context is freed. */
+typedef struct uni_alpn_server {
+    void *ctx;
+    int len;
+    unsigned char wire[256];
+    struct uni_alpn_server *next;
+} uni_alpn_server;
+UNI_GLOBAL uni_alpn_server *uni_alpn_servers;
+UNI_GLOBAL pthread_mutex_t uni_alpn_lock UNI_INIT(PTHREAD_MUTEX_INITIALIZER);
+
+/* The first of the server's protocols that the client offers, in the server's order of
+ * preference; with none in common, no protocol is chosen and the handshake goes on, as for a
+ * client that offered none. */
+static int uni_alpn_select(void *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg) {
+    (void)ssl;
+    uni_alpn_server *a = (uni_alpn_server *)arg;
+    for (int i = 0; i < a->len; i += 1 + a->wire[i]) {
+        for (unsigned int j = 0; j < inlen; j += 1u + in[j]) {
+            if (j + 1u + in[j] > inlen) break;
+            if (in[j] == a->wire[i] && memcmp(in + j + 1, a->wire + i + 1, in[j]) == 0) {
+                *out = in + j + 1;
+                *outlen = in[j];
+                return 0; /* SSL_TLSEXT_ERR_OK */
+            }
+        }
+    }
+    return 3; /* SSL_TLSEXT_ERR_NOACK */
+}
+
+/* Has a server context choose its connections' protocol from `list` (`uni_alpn_wire`). */
+static bool uni_sys_tls_server_alpn(int64_t ctx, uni_str list, uni_String *err) {
+    uni_alpn_server *a = (uni_alpn_server *)calloc(1, sizeof *a);
+    a->len = uni_alpn_wire(list, a->wire, (int)sizeof a->wire);
+    if (a->len < 0) {
+        *err = uni_net_error("use the protocols", list, -1, "each name must have 1 to 255 bytes, and all of them together fewer than 256");
+        free(a);
+        return false;
+    }
+    if (!ctx || !uni_ssl.SSL_CTX_set_alpn_select_cb) {
+        *err = uni_net_error("use the protocols", list, -1, ctx ? "the OpenSSL found cannot choose a protocol (ALPN)" : "the listener has no TLS");
+        free(a);
+        return false;
+    }
+    a->ctx = (void *)(intptr_t)ctx;
+    pthread_mutex_lock(&uni_alpn_lock);
+    a->next = uni_alpn_servers;
+    uni_alpn_servers = a;
+    pthread_mutex_unlock(&uni_alpn_lock);
+    uni_ssl.SSL_CTX_set_alpn_select_cb(a->ctx, uni_alpn_select, a);
+    return true;
+}
+
 static void uni_sys_tls_server_free(int64_t ctx) {
-    if (ctx) uni_ssl.SSL_CTX_free((void *)(intptr_t)ctx);
+    if (!ctx) return;
+    uni_ssl.SSL_CTX_free((void *)(intptr_t)ctx);
+    pthread_mutex_lock(&uni_alpn_lock);
+    for (uni_alpn_server **at = &uni_alpn_servers; *at; at = &(*at)->next) {
+        if ((*at)->ctx == (void *)(intptr_t)ctx) {
+            uni_alpn_server *gone = *at;
+            *at = gone->next;
+            free(gone);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&uni_alpn_lock);
 }
 
 /* OpenSSL writes to the socket with `write`, which raises `SIGPIPE` when the other side has gone.
@@ -977,6 +1067,9 @@ UNI_GLOBAL struct uni_nw_api {
     void (*sec_protocol_options_set_min_tls_protocol_version)(uni_nw_obj options, int version);
     void (*sec_protocol_options_set_tls_server_name)(uni_nw_obj options, const char *name);
     void (*sec_protocol_options_set_verify_block)(uni_nw_obj options, uni_sec_verify verify, dispatch_queue_t queue);
+    /* Optional: ALPN, for a connection that names its protocols. */
+    void (*sec_protocol_options_add_tls_application_protocol)(uni_nw_obj options, const char *protocol);
+    const char *(*sec_protocol_metadata_get_negotiated_protocol)(uni_nw_obj metadata);
     uni_cf (*sec_trust_copy_ref)(uni_nw_obj trust);
     int32_t (*SecTrustSetPolicies)(uni_cf trust, uni_cf policies);
     int32_t (*SecTrustSetAnchorCertificates)(uni_cf trust, uni_cf anchors);
@@ -1052,6 +1145,8 @@ static void uni_nw_load_once(void) {
     UNI_NW_SYM(CoreFoundation, CFArrayGetCount);
     UNI_NW_SYM(CoreFoundation, CFArrayGetValueAtIndex);
 #undef UNI_NW_SYM
+    *(void **)&uni_nw.sec_protocol_options_add_tls_application_protocol = dlsym(Security, "sec_protocol_options_add_tls_application_protocol");
+    *(void **)&uni_nw.sec_protocol_metadata_get_negotiated_protocol = dlsym(Security, "sec_protocol_metadata_get_negotiated_protocol");
     uni_nw_obj *d = (uni_nw_obj *)dlsym(Network, "_nw_content_context_default_message");
     uni_nw_obj *f = (uni_nw_obj *)dlsym(Network, "_nw_content_context_final_send");
     uni_nw_configure *c = (uni_nw_configure *)dlsym(Network, "_nw_parameters_configure_protocol_default_configuration");
@@ -1083,6 +1178,8 @@ typedef struct uni_atls {
     uni_atls_out to_net, to_relay, to_raw;
     int check;            /* 0 any certificate, 1 one from a trusted issuer, 2 also for `host` */
     char *host;
+    char *alpn;           /* the protocols offered, separated by commas, or NULL */
+    char alpn_got[256];   /* the one the server chose, or empty */
     uni_cf anchors;   /* the trusted certificates given, or NULL for the system's */
     bool only_anchors;    /* the given ones alone (`ca_file`), or beside the system's (`SSL_CERT_FILE`) */
     dispatch_queue_t q;
@@ -1106,6 +1203,7 @@ static void uni_atls_unref(uni_atls *s) {
     if (s->conn) uni_nw.nw_release(s->conn);
     dispatch_release(s->q);
     free(s->host);
+    free(s->alpn);
     free(s);
 }
 
@@ -1407,7 +1505,7 @@ static uni_cf uni_atls_load_anchors(const char *path, const char **why) {
 }
 
 /* Starts TLS over the connected socket `fd` to `host`; the session, or NULL with `err` set. */
-static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str ca, uni_String *err) {
+static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str ca, uni_str alpn, uni_String *err) {
     pthread_once(&uni_nw_once, uni_nw_load_once);
     if (!uni_nw.loaded) {
         *err = uni_net_error("start TLS with", host, -1, "Network.framework could not be loaded");
@@ -1419,6 +1517,15 @@ static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str
     s->app = s->net = s->raw = s->listener = -1;
     s->check = (int)check;
     s->host = uni_cpath(host);
+    if (alpn.len) {
+        if (!uni_nw.sec_protocol_options_add_tls_application_protocol) {
+            *err = uni_net_error("start TLS with", host, -1, "this system's Network.framework cannot offer protocols (ALPN)");
+            free(s->host);
+            free(s);
+            return NULL;
+        }
+        s->alpn = uni_cpath(alpn);
+    }
     if (pipe(s->notify) != 0) {
         *err = uni_net_error("start TLS with", host, -1, strerror(errno));
         free(s->host);
@@ -1501,8 +1608,21 @@ static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str
         uni_nw_obj sec = uni_nw.nw_tls_copy_sec_protocol_options(tls);
         uni_nw.sec_protocol_options_set_min_tls_protocol_version(sec, UNI_TLS_1_2);
         if (!is_ip) uni_nw.sec_protocol_options_set_tls_server_name(sec, s->host);
+        if (s->alpn) {
+            /* Each name in turn, the commas made ends of strings in a copy. */
+            char *names = strdup(s->alpn);
+            for (char *at = names, *comma; at; at = comma) {
+                comma = strchr(at, ',');
+                if (comma) *comma++ = 0;
+                if (*at) uni_nw.sec_protocol_options_add_tls_application_protocol(sec, at);
+            }
+            free(names);
+        }
         uni_nw.sec_protocol_options_set_verify_block(sec, ^(uni_nw_obj md, uni_nw_obj trust, uni_sec_verify_done complete) {
-            (void)md;
+            /* The server has chosen its protocol by the time its certificate comes: in TLS 1.3
+             * it is in EncryptedExtensions, and in 1.2 in ServerHello, both before it. */
+            const char *got = s->alpn && uni_nw.sec_protocol_metadata_get_negotiated_protocol ? uni_nw.sec_protocol_metadata_get_negotiated_protocol(md) : NULL;
+            if (got) snprintf(s->alpn_got, sizeof s->alpn_got, "%s", got);
             complete(uni_atls_trust(s, trust));
         }, s->q);
         uni_nw.nw_release(sec);
@@ -1888,10 +2008,10 @@ static void uni_netop_accept(uni_netop *op, int64_t fd, int64_t timeout_ms) {
 
 #ifdef UNI_APPLE_TLS
 /* A handshake through Network.framework (`uni_atls_start`), waited for on its `notify` pipe. */
-static bool uni_netop_tls_start(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca) {
+static bool uni_netop_tls_start(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca, uni_str alpn) {
     uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0, timeout_ms);
     op->host = uni_cpath(host);
-    uni_atls *s = uni_atls_start(fd, host, check, ca, &op->err);
+    uni_atls *s = uni_atls_start(fd, host, check, ca, alpn, &op->err);
     if (!s) return false;
     op->ssl = s;
     op->io.fd = s->notify[0];
@@ -1901,15 +2021,15 @@ static bool uni_netop_tls_start(uni_netop *op, int64_t fd, uni_str host, int64_t
 }
 
 static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms) {
-    return uni_netop_tls_start(op, fd, host, timeout_ms, 2, (uni_str){0});
+    return uni_netop_tls_start(op, fd, host, timeout_ms, 2, (uni_str){0}, (uni_str){0});
 }
 
-static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca) {
-    return uni_netop_tls_start(op, fd, host, timeout_ms, check, ca);
+static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca, uni_str alpn) {
+    return uni_netop_tls_start(op, fd, host, timeout_ms, check, ca, alpn);
 }
 
 static bool uni_netop_tls_connect_unverified(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms) {
-    return uni_netop_tls_start(op, fd, host, timeout_ms, 0, (uni_str){0});
+    return uni_netop_tls_start(op, fd, host, timeout_ms, 0, (uni_str){0}, (uni_str){0});
 }
 #else
 /* The TLS client side of a connection, checking the certificate is for `host`. */
@@ -1932,7 +2052,7 @@ static bool uni_netop_tls_connect(uni_netop *op, int64_t fd, uni_str host, int64
 /* The TLS client side with a chosen check of the server, as databases offer: `check` 0 takes
  * any certificate, 1 needs one signed by a trusted certificate, 2 also needs it to be for
  * `host`. `ca` names a PEM file of trusted certificates; empty, the system's are used. */
-static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca) {
+static bool uni_netop_tls_connect_check(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca) {
     if (check >= 2 && ca.len == 0) return uni_netop_tls_connect(op, fd, host, timeout_ms);
     uni_netop_init(op, UNI_OP_TLS_CONNECT, fd, 0, timeout_ms);
     op->host = uni_cpath(host);
@@ -1975,6 +2095,22 @@ static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str hos
         else uni_ssl.SSL_set1_host(op->ssl, op->host);
     }
     return true;
+}
+
+/* `uni_netop_tls_connect_check`, offering the protocols `alpn` (`uni_alpn_wire`), if any. */
+static bool uni_netop_tls_connect_checked(uni_netop *op, int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca, uni_str alpn) {
+    if (!uni_netop_tls_connect_check(op, fd, host, timeout_ms, check, ca)) return false;
+    if (!alpn.len) return true;
+    unsigned char wire[256];
+    int n = uni_alpn_wire(alpn, wire, (int)sizeof wire);
+    const char *why = n < 0 ? "each name must have 1 to 255 bytes, and all of them together fewer than 256"
+                      : !uni_ssl.SSL_set_alpn_protos ? "the OpenSSL found cannot offer protocols (ALPN)"
+                      : uni_ssl.SSL_set_alpn_protos(op->ssl, wire, (unsigned)n) != 0 ? "OpenSSL could not offer them" : NULL;
+    if (!why) return true;
+    op->err = uni_net_error("offer the protocols", alpn, -1, why);
+    uni_ssl.SSL_free(op->ssl);
+    op->ssl = NULL;
+    return false;
 }
 
 /* The client side without checking the certificate: the connection is encrypted, but the server
@@ -2035,9 +2171,9 @@ static bool uni_sys_tls_connect(int64_t fd, uni_str host, int64_t timeout_ms, in
     return uni_netop_run(&op, out, NULL, err);
 }
 
-static bool uni_sys_tls_connect_checked(int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca, int64_t *out, uni_String *err) {
+static bool uni_sys_tls_connect_checked(int64_t fd, uni_str host, int64_t timeout_ms, int64_t check, uni_str ca, uni_str alpn, int64_t *out, uni_String *err) {
     uni_netop op = {0};
-    if (!uni_netop_tls_connect_checked(&op, fd, host, timeout_ms, check, ca)) {
+    if (!uni_netop_tls_connect_checked(&op, fd, host, timeout_ms, check, ca, alpn)) {
         free(op.host);
         *err = op.err;
         return false;
@@ -2501,6 +2637,25 @@ static int64_t uni_sys_tls_fd(int64_t fd, int64_t tls) {
 #endif
     (void)tls;
     return fd;
+}
+
+/* The protocol a TLS session agreed on with ALPN, or empty: none was offered, or the other side
+ * chose none. */
+static uni_String uni_sys_tls_alpn(int64_t tls) {
+    uni_String out = {0};
+    const unsigned char *p = NULL;
+    unsigned int n = 0;
+#ifdef UNI_APPLE_TLS
+    if (UNI_ATLS_OF(tls)) {
+        const char *got = UNI_ATLS_OF(tls)->alpn_got;
+        p = (const unsigned char *)got;
+        n = (unsigned)strlen(got);
+        tls = 0;
+    }
+#endif
+    if (tls && uni_ssl.SSL_get0_alpn_selected) uni_ssl.SSL_get0_alpn_selected((void *)(intptr_t)tls, &p, &n);
+    if (p && n) uni_string_push(&out, (uni_str){p, n});
+    return out;
 }
 
 /* Whether a socket is open with nothing come in that has not been read, found without

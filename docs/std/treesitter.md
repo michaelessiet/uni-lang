@@ -78,6 +78,7 @@ before. Copies of a `Tree` share it; `edit` makes the edited copy a tree of its 
 | `tree.has_error()` | Whether the text had mistakes the parser recovered from (`ERROR` or `MISSING` nodes) |
 | `tree.changed_since(old)` | The ranges whose syntax changed since `old`, the edited tree it was parsed from |
 | `tree.nodes_around(start, end, named)` | The nodes that hold bytes `start` to `end`, innermost first |
+| `tree.fold_ranges(text)` | The ranges of lines that fold in `text`, the text it was parsed from: (first, last) pairs, a named node of three lines or more folding under its first line, its last line kept in view when it holds only closing punctuation or `end` |
 
 Mistakes in the text give a tree with `ERROR` nodes, never an error: an editor highlights what
 it can of a half-typed line.
@@ -111,10 +112,14 @@ told of each change the buffer recorded (`editor.Buffer.edits`); after an undo, 
 `reset`, which record none, it parses the text whole. The editor asks it for the lines in view
 only, and colours each capture name with the theme's style for it. Copies of a highlighter
 share its tree, so a component may keep one in its state and give the editor a copy each time
-it builds its view.
+it builds its view. A highlighter is an `editor.FoldSource` too: given as an editor's `folds`
+(`Editor(buffer, folding: true, folds: Some(Box.new(h.copy())))`), the editor folds by the
+syntax tree, from the same parse, rather than by indentation, as code editors on tree-sitter
+do.
 
 | Method | What it gives |
 |---|---|
 | `h.highlights(buffer, start, end)` | The `editor.Highlight`s of bytes `start` to `end`, named by capture |
 | `h.tree_of(buffer)` | The tree of the buffer's text as it is, parsed again if it changed |
+| `h.fold_ranges(buffer)` | The ranges of lines that fold in the buffer's text (`tree.fold_ranges`) |
 | `h.parses()` | How many times it parsed the text whole, and again from its last tree |
