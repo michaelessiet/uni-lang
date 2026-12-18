@@ -28,8 +28,10 @@
 //   only where something changed: quick springs for what happens often.
 @experimental import ui
 @experimental import ui.testing
+import date
 import fs
 import json
+import math
 import os
 import process
 import pilot.apps
@@ -1262,6 +1264,10 @@ const SIDEBAR: f64 = 260
 const COLUMN: f64 = 720
 
 /// What an empty chat offers to start with.
+/// The heights of a heading and a chat in the list of chats, which the selection glides by.
+const GROUP_ROW: f64 = 30
+const CHAT_ROW: f64 = 34
+
 const SUGGESTIONS = ["What's on my screen?", "Open my latest download", "What do you remember about me?"]
 
 /// The window's size; it is a panel to glance at, not a place to work in.
@@ -1279,12 +1285,80 @@ const KINDS: [str; 4] = ["pilot", "lmstudio", "omlx", "splash"]
 
 /// Pilot's colours: warm near-black surfaces, quiet text, and one terracotta accent for the
 /// one thing to press. Always dark, so the window and the bar on the screen look alike.
-/// Your words in the chat: on the right, in a bubble, with their time under them.
+/// Your words in the chat: on the right, in Pilot's colour, with their time under them.
 fn said_bubble(text: str, time: str): ui.View<Pilot> {
     return Column(align: End, gap: 4) {
-        Text(text, padding_x: 14, padding_y: 9, radius: 18, background: Subtle, max_width: 520)
-        Text(time, style: Caption, color: Muted, padding_x: 6)
+        Text(text, color: Hex("#ffffff"), padding_x: 15, padding_y: 10, radius: 20, background: Accent, max_width: 520)
+            .gradient(ui.Gradient { colors: [Hex("#d77a52"), Hex("#bb5434")], angle: 160 })
+            .shadow(blur: 10, y: 3, color: Rgb(0.73, 0.33, 0.2, 0.22))
+        Text(time, style: Caption, color: Muted, padding_x: 8)
     }
+}
+
+/// The day over its first message, between two hairlines.
+fn day_line(label: str): ui.View<Pilot> {
+    return Row(gap: 12, align: Center, padding_y: 6) {
+        Row(height: 1, grow: 1, background: Border)
+        Text(label, style: Caption, weight: Medium, color: Muted)
+        Row(height: 1, grow: 1, background: Border)
+    }
+}
+
+/// Where Pilot's reply will be: three lines of skeleton, with a sheen sweeping across them
+/// while `moving` (skeleton handoff); the reply fades in in their place.
+fn skeleton(beat: i64, moving: bool): ui.View<Pilot> {
+    // Once every 1.2 s, as a fraction across.
+    const at = if moving { ((beat % 36) as f64) / 36.0 * 1.6 - 0.3 } else { -1.0 }
+    return Column(gap: 9, padding_y: 4, key: 6990) {
+        for k, w in [0.92, 0.78, 0.5] {
+            Row(height: 11, radius: 6, background: Subtle, max_width: 560.0 * w, key: k) {}
+                .gradient(ui.Gradient { colors: [Subtle, Elevated, Subtle], stops: [at - 0.25, at, at + 0.25], angle: 90 })
+        }
+    }
+}
+
+/// Pilot's orb, as the overlay draws it: terracotta, with a highlight that makes it a
+/// sphere; a halo that breathes while Pilot listens, an arc that turns round it while it
+/// thinks or works; amber when it needs you, green when done, red when it didn't work.
+fn orb(mut p: ui.Painter, phase: Phase, beat: i64, call: bool) {
+    const cx = p.width / 2
+    const cy = p.height / 2
+    const r = p.width / 2 - p.width * 0.18
+    const t = (beat as f64) * 0.033
+    const color: ui.Color = match phase {
+        Asking => ui.Color.Warning
+        Finished => if call { ui.Color.Accent } else { ui.Color.Success }
+        Failed => ui.Color.Danger
+        _ => ui.Color.Accent
+    }
+    const listening = phase == Listening || (call && phase != Thinking && phase != Working && phase != Asking)
+    if listening {
+        // Breathing, once every 1.4 s.
+        const k = 0.5 + 0.5 * math.sin(t * 2.0 * math.PI / 1.4)
+        p.circle(cx, cy, r + r * 0.12 + r * 0.22 * k, color, opacity: 0.16 + 0.16 * k)
+    }
+    p.circle(cx, cy, r, color, opacity: if phase == Ready && !call { 0.9 } else { 1 })
+    p.circle(cx - r * 0.18, cy - r * 0.32, r * 0.42, Hex("#ffffff"), opacity: 0.3)
+    if phase == Thinking || phase == Working {
+        // A third of a turn, round once a second.
+        const start = (t * 2.0 * math.PI) % (2.0 * math.PI)
+        var pts: List<f64> = []
+        for k in 0..13 {
+            const a = start + (k as f64) / 12.0 * (2.0 * math.PI / 3.0)
+            pts.push(cx + (r + r * 0.3) * math.cos(a))
+            pts.push(cy + (r + r * 0.3) * math.sin(a))
+        }
+        p.polyline(pts, color, width: math.max(1.5, r * 0.22))
+    }
+}
+
+/// Pilot's mark beside a reply: its orb, still, or red when the command didn't work.
+fn mark(mut p: ui.Painter, ok: bool) {
+    const cx = p.width / 2
+    const cy = p.height / 2
+    const r = p.width / 2 - 2
+    p.circle(cx, cy, r, if ok { Accent } else { Danger })
+    p.circle(cx - r * 0.18, cy - r * 0.32, r * 0.42, Hex("#ffffff"), opacity: 0.3)
 }
 
 /// The chat window's themes: the system's light and dark, with Pilot's colour.
@@ -1387,6 +1461,14 @@ pub struct Pilot implements ui.Component {
     @state pub open_steps: List<i64> = []
     /// Minutes east of UTC, for the times shown: the Mac's.
     @state pub offset_min: i64 = 0
+    /// Whether the chat window is the one in front, its clock for what moves (the orb, the
+    /// shimmer), and whether Reduce Motion is on, which stops them.
+    @state pub chat_active: bool = true
+    @state pub chat_beat: i64 = 0
+    @state pub calm: bool = false
+    /// Search in the list of chats: whether it is open, and what is typed.
+    @state pub searching: bool = false
+    @state pub search: String = ""
     /// Whether a call is on: Pilot keeps listening between commands.
     @state pub in_call: bool = false
     /// How quick the last spoken command was.
@@ -1911,6 +1993,7 @@ pub struct Pilot implements ui.Component {
     }
 
     fn chat_active(mut self, on: bool) {
+        self.chat_active = on
         if on {
             self.chat_raise = false
         }
@@ -1968,12 +2051,24 @@ pub struct Pilot implements ui.Component {
         self.jobs.send(Job { action: "forget_fact", value: fact.copy() })
     }
 
-    // ---- The chat window: conversations in a list at its side, like Claude Duet's channels,
-    // and the one in use as a chat, newest at the bottom, with a field to type in.
+    // ---- The chat window: chats in a list at its side, like Claude Duet's channels, and the
+    // one in use as a chat, newest at the bottom, with a field to type in.
+    //
+    // Its motion, from the two design videos (README, "How the chat window moves"): your
+    // message is in at once; Pilot's place in the reply is a shimmering skeleton until its
+    // words come (skeleton handoff); the send button turns into Pilot's orb, turning, while it
+    // works (button to progress), the two crossfading with a scale; the selection glides from
+    // chat to chat (pill glide); search grows out of its icon (search expand); when Pilot asks,
+    // the rest of the chat steps back (stage the focus); a step that worked shows a check. Most
+    // of it is a quick spring; what runs on a clock (the orb, the shimmer) runs only while
+    // Pilot works or listens with the window in front, and not at all under Reduce Motion.
 
     fn chat_window(self): ui.View<Pilot> {
-        return Window("Chat", key: "chat", width: CHAT_WIDTH, height: CHAT_HEIGHT, theme: chat_light(), dark_theme: chat_dark(), title_bar: Transparent, focused: self.chat_raise, on_active: (mut me, on) => me.chat_active(on), on_close: (mut me) => me.close_chat(), on_key: [Key("cmd-n", (mut me) => me.new_chat())]) {
-            Row(grow: 1) {
+        const animate = self.chat_active && !self.calm && (self.busy() || self.in_call)
+        return Window("Chat", key: "chat", width: CHAT_WIDTH, height: CHAT_HEIGHT, theme: chat_light(), dark_theme: chat_dark(), title_bar: Transparent, focused: self.chat_raise, on_active: (mut me, on) => me.chat_active(on), on_close: (mut me) => me.close_chat(), on_key: [Key("cmd-n", (mut me) => me.new_chat()), Key("cmd-f", (mut me) => me.searching = true)]) {
+            // The window's content keeps its place when the clock starts and stops, or all
+            // of it would fade out and in again.
+            Row(grow: 1, key: 58) {
                 if self.sidebar {
                     self.chat_sidebar()
                         .transition(SlideRight)
@@ -1981,15 +2076,50 @@ pub struct Pilot implements ui.Component {
                 }
                 self.chat_main()
             }
+            if animate {
+                Stream(key: "chat-beat", run: (out) => breathe(out), each: (mut me, n: i64) => me.chat_beat = n)
+            }
         }
     }
 
-    /// The conversations, the one used last first, under the day they were used; the memory
-    /// page at the foot.
+    /// The chats shown in the list: those whose name or last message has what is searched for.
+    fn shown_chats(self): List<history.Listed> {
+        const q = self.search.trim().to_lower()
+        var out: List<history.Listed> = []
+        for c in self.chats {
+            if q.len == 0 || c.name.to_lower().contains(q) || c.said.to_lower().contains(q) {
+                out.push(c.copy())
+            }
+        }
+        return out
+    }
+
+    /// The chats, the one used last first, under the day they were used; the memory page at
+    /// the foot. The selection is one pill under the rows, which glides to the chat chosen.
     fn chat_sidebar(self): ui.View<Pilot> {
         const now = history.now()
         const off = self.offset_min
-        return Column(width: SIDEBAR, padding_x: 10, padding_y: 8, gap: 2, background: Surface, key: 60) {
+        const chats = self.shown_chats()
+        // Where the pill goes: the rows and headings above the chat in use.
+        // The stack is sized by its first layer, so it is given the rows' height too.
+        var y = 0.0
+        var tall = 0.0
+        var found = false
+        for i, c in chats {
+            if i == 0 || history.age_group(chats[i - 1].last_ms, now, off) != history.age_group(c.last_ms, now, off) {
+                tall += GROUP_ROW
+            }
+            if c.name == self.conversation && !found {
+                found = true
+                y = tall
+            }
+            tall += CHAT_ROW
+        }
+        if chats.len == 0 {
+            tall = 48
+        }
+        const pill = found && !self.show_memory
+        return Column(width: SIDEBAR, padding_x: 10, padding_y: 8, gap: 4, background: Surface, key: 60) {
             Row(height: 36, align: Center, gap: 2) {
                 // Room for the window's buttons.
                 Row(width: 70) {}
@@ -1997,22 +2127,50 @@ pub struct Pilot implements ui.Component {
                 IconButton(PanelLeft, label: "Hide the list of chats", on_click: (mut me) => me.sidebar = false, size: 28)
                     .tooltip("Hide chats")
                 IconButton(SquarePen, label: "New chat", on_click: (mut me) => me.new_chat(), size: 28)
-                    .tooltip("New chat")
+                    .tooltip("New chat  ⌘N")
             }
                 .drags_window()
-            Scroll(grow: 1, gap: 1, padding_y: 6) {
-                for i, c in self.chats {
-                    const group = history.age_group(c.last_ms, now, off)
-                    if i == 0 || history.age_group(self.chats[i - 1].last_ms, now, off) != group {
-                        Text(group, style: Caption, weight: Medium, color: Muted, padding_x: 10, padding_y: 6, key: 3000 + i)
+            // Search grows out of its icon, and folds back when left empty.
+            if self.searching {
+                TextField(self.search, on_change: (mut me, q) => me.search = q, label: "Search chats", placeholder: "Search chats", icon: Search, autofocus: true, on_blur: (mut me) => me.fold_search(), radius: 10, key: 62)
+                    .transition(Scale)
+            } else {
+                Pressable(on_click: (mut me) => me.searching = true, padding_x: 10, radius: 10, key: 63) {
+                    Row(height: 30, gap: 8, align: Center) {
+                        Icon(Search, label: "", color: Muted, size: 14)
+                        Text("Search", color: Muted, grow: 1)
+                        Text("⌘F", style: Caption, color: Muted)
                     }
-                    self.chat_row(i, c)
+                }
+                    .transition(Fade)
+            }
+            Scroll(grow: 1, padding_y: 4, key: 64) {
+                Stack(min_height: tall, key: 65) {
+                    Column() {
+                        Row(height: y, key: 66).animated(curve: Snappy)
+                        Row(height: CHAT_ROW, radius: 9, background: Subtle, opacity: if pill { 1 } else { 0 }, key: 67)
+                            .animated(curve: Snappy)
+                    }
+                    Column() {
+                        for i, c in chats {
+                            const group = history.age_group(c.last_ms, now, off)
+                            if i == 0 || history.age_group(chats[i - 1].last_ms, now, off) != group {
+                                Row(height: GROUP_ROW, padding_x: 10, align: End, key: 3000 + i) {
+                                    Text(group, style: Caption, weight: Medium, color: Muted, padding_y: 4)
+                                }
+                            }
+                            self.chat_row(i, c)
+                        }
+                        if chats.len == 0 {
+                            Text("No chat has “{self.search.trim()}”.", style: Caption, color: Muted, padding_x: 10, padding_y: 12, key: 3999)
+                        }
+                    }
                 }
             }
             Divider()
-            Pressable(on_click: (mut me) => me.show_memory = true, selected: self.show_memory, padding_x: 10, radius: 8, key: 61) {
+            Pressable(on_click: (mut me) => me.show_memory = true, selected: self.show_memory, padding_x: 10, radius: 9, key: 61) {
                 Row(height: 36, gap: 8, align: Center) {
-                    Icon(Star, label: "", color: Muted, size: 14)
+                    Icon(Star, label: "", color: if self.show_memory { Accent } else { Muted }, size: 14)
                     Text("Memory", grow: 1)
                     if self.facts.len > 0 {
                         Text("{self.facts.len}", style: Caption, color: Muted)
@@ -2022,21 +2180,29 @@ pub struct Pilot implements ui.Component {
         }
     }
 
+    /// Search folds back into its icon when it is left with nothing typed.
+    fn fold_search(mut self) {
+        if self.search.trim().len == 0 {
+            self.searching = false
+            self.search = String.new()
+        }
+    }
+
     fn chat_row(self, i: i64, c: history.Listed): ui.View<Pilot> {
         const name = c.name.copy()
         const clear = c.name.copy()
         const gone = c.name.copy()
         const on = !self.show_memory && c.name == self.conversation
-        return Pressable(on_click: (mut me) => me.use_conversation(name), selected: on, padding_x: 10, radius: 8, key: 1000 + i) {
-            Row(height: 32, align: Center) {
-                Text(c.name.copy(), wrap: false, lines: 1, grow: 1, width: 0, weight: if on { Medium } else { Regular })
+        return Pressable(on_click: (mut me) => me.use_conversation(name), padding_x: 10, radius: 9, height: CHAT_ROW, key: 1000 + i) {
+            Row(height: CHAT_ROW, align: Center) {
+                Text(c.name.copy(), wrap: false, lines: 1, grow: 1, width: 0, weight: if on { Medium } else { Regular }, color: if on { Foreground } else { Foreground })
             }
         }
             .context_menu([MenuItem("Clear Chat", on_click: (mut me) => me.clear_conversation(clear)), MenuItem("Delete Chat", on_click: (mut me) => me.delete_conversation(gone))])
             .tooltip(if c.said.len > 0 { "Last: {c.said}" } else { "" })
     }
 
-    /// The conversation in use, or the memory page.
+    /// The chat in use, or the memory page.
     fn chat_main(self): ui.View<Pilot> {
         return Column(grow: 1, background: Elevated, key: 70) {
             self.chat_top()
@@ -2053,42 +2219,65 @@ pub struct Pilot implements ui.Component {
         }
     }
 
-    /// The chat's name, what Pilot is doing, and a call.
+    /// Pilot's orb, the chat's name and what Pilot is doing under it, and a call.
     fn chat_top(self): ui.View<Pilot> {
         const title = if self.show_memory { "Memory" } else { self.conversation.copy() }
-        const state = if self.in_call && self.phase == Listening { "On a call" } else if self.busy() { phase_label(self.phase) } else { "" }
-        return Row(height: 48, padding_x: 14, gap: 8, align: Center, key: 72) {
+        const state = self.chat_state()
+        const phase = self.phase
+        const beat = self.chat_beat
+        const call = self.in_call
+        return Row(height: 56, padding_x: 16, gap: 10, align: Center, key: 72) {
             if !self.sidebar {
                 Row(width: 70) {}
                 IconButton(PanelLeft, label: "Show the list of chats", on_click: (mut me) => me.sidebar = true, size: 28)
                 IconButton(SquarePen, label: "New chat", on_click: (mut me) => me.new_chat(), size: 28)
             }
-            Text(title, weight: Semibold, wrap: false, lines: 1, grow: 1, width: 0)
-            if state.len > 0 {
-                Row(gap: 6, align: Center, key: 73) {
-                    if self.phase != Asking {
-                        Spinner(size: 12)
-                    }
-                    Text(state, style: Caption, color: Muted)
-                }
+            Canvas("Pilot, {phase_label(phase)}", paint: (mut p) => orb(mut p, phase, beat, call), width: 26, height: 26, key: 76)
+            Column(grow: 1, width: 0, gap: 1) {
+                Text(title, weight: Semibold, wrap: false, lines: 1)
+                Text(state, style: Caption, color: if self.phase == Asking { Warning } else { Muted }, wrap: false, lines: 1, key: 77)
                     .transition(Fade)
             }
-            Button(if self.in_call { "End Call" } else { "Talk" }, on_click: (mut me) => me.talk(), style: if self.in_call { Danger } else { Ghost }, size: Small)
+            Button(if self.in_call { "End Call" } else { "Talk" }, on_click: (mut me) => me.talk(), style: if self.in_call { Danger } else { Outline }, size: Small, radius: 14)
                 .tooltip(if self.in_call { "Stop listening" } else { "Talk to Pilot: it listens until you say goodbye" })
+                .animated(curve: Snappy)
         }
             .drags_window()
     }
 
-    /// Before anything is said: what Pilot is, and a few things to start with.
+    /// The line under the chat's name: what Pilot is doing, or how long the chat is.
+    fn chat_state(self): String {
+        if self.show_memory {
+            return if self.facts.len == 1 { "1 thing, in every chat".copy() } else { "{self.facts.len} things, in every chat" }
+        }
+        if self.in_call && self.phase == Listening {
+            return if self.hearing { "Hearing you…".copy() } else { "On a call · listening".copy() }
+        }
+        if self.phase == Asking {
+            return "Needs your answer".copy()
+        }
+        if self.busy() {
+            const n = self.steps.len
+            return if n > 0 { "{phase_label(self.phase)} · step {n}" } else { "{phase_label(self.phase)}…" }
+        }
+        const n = self.messages.len
+        return if n == 0 { "New chat".copy() } else if n == 1 { "1 message".copy() } else { "{n} messages" }
+    }
+
+    /// Before anything is said: Pilot's orb, what it can do, and a few things to start with.
     fn chat_empty(self): ui.View<Pilot> {
-        return Column(grow: 1, align: Center, justify: Center, gap: 12, padding_x: 32, key: 74) {
-            Icon(Bot, label: "", color: Accent, size: 30)
+        const phase = self.phase
+        const beat = self.chat_beat
+        const call = self.in_call
+        return Column(grow: 1, align: Center, justify: Center, gap: 14, padding_x: 32, key: 74) {
+            Canvas("Pilot", paint: (mut p) => orb(mut p, phase, beat, call), width: 64, height: 64, key: 78)
             Text("What can I do for you?", style: Title, weight: Semibold, align: Center)
-            Text("Type here or talk. Pilot sees your screen, remembers this chat, and keeps what you ask it to remember in every chat.", color: Muted, align: Center, max_width: 440)
-            Row(gap: 8, padding_y: 8) {
+            Text("Type or talk. Pilot sees your screen, remembers this chat, and keeps what you ask it to remember in every chat.", color: Muted, align: Center, max_width: 440)
+            Row(gap: 8, padding_y: 10) {
                 for i, s in SUGGESTIONS {
                     const said = s.copy()
-                    Button(s, on_click: (mut me) => me.suggest(said), style: Outline, size: Small, key: 75 + i)
+                    Button(s, on_click: (mut me) => me.suggest(said), style: Outline, size: Small, radius: 16, key: 75 + i)
+                        .transition(Rise)
                 }
             }
         }
@@ -2112,98 +2301,128 @@ pub struct Pilot implements ui.Component {
     }
 
     /// One message and Pilot's reply: the day over the first of a day, your words on the
-    /// right, the steps Pilot took, folded, and its reply.
+    /// right, and on the left Pilot's mark, the steps it took, folded, and its reply. While
+    /// Pilot asks something, the messages before step back.
     fn turn_view(self, i: i64): ui.View<Pilot> {
         if i >= self.messages.len {
             return self.live_view(i)
         }
+        // Only the newest turn rises in: the others would fade as the list scrolls them away.
+        if i == self.messages.len - 1 {
+            return self.turn_row(i).transition(Rise)
+        }
+        return self.turn_row(i)
+    }
+
+    fn turn_row(self, i: i64): ui.View<Pilot> {
         const e = self.messages[i]
         const off = self.offset_min
         const day = history.day_of(e.at_ms, off)
         const first = i == 0 || history.day_of(self.messages[i - 1].at_ms, off) != day
-        return Row(justify: Center, padding_x: 28, key: 5000 + i) {
+        const back = self.asking.len > 0 && self.live_turn()
+        return Row(justify: Center, padding_x: 28, opacity: if back { 0.4 } else { 1 }, key: 5000 + i) {
             Column(max_width: COLUMN, width: 0, grow: 1, gap: 10, padding_y: 10) {
                 if first {
-                    Text(history.day_label(e.at_ms, history.now(), off), style: Caption, weight: Medium, color: Muted, align: Center, padding_y: 6)
+                    day_line(history.day_label(e.at_ms, history.now(), off))
                 }
                 said_bubble(e.said, history.clock(e.at_ms, off))
-                if e.did.len > 0 {
-                    self.steps_fold(i, e.did)
-                }
-                if !e.ok {
-                    Row(gap: 8, padding_x: 12, padding_y: 9, radius: 12, background: Subtle, align: Center) {
-                        Icon(CircleAlert, label: "Didn't work", color: Danger, size: 15)
-                        Text(e.answer.copy(), grow: 1, width: 0)
+                Row(gap: 12, align: Start) {
+                    Canvas("", paint: (mut p) => mark(mut p, e.ok), width: 22, height: 22)
+                    Column(grow: 1, width: 0, gap: 8) {
+                        if e.did.len > 0 {
+                            self.steps_fold(i, e.did, e.ok)
+                        }
+                        if !e.ok {
+                            Row(gap: 8, padding_x: 12, padding_y: 9, radius: 12, background: Subtle, align: Center) {
+                                Icon(CircleAlert, label: "Didn't work", color: Danger, size: 15)
+                                Text(e.answer.copy(), grow: 1, width: 0)
+                            }
+                        } else if e.answer.len > 0 {
+                            markdown.Markdown(e.answer.copy(), actions: true)
+                        } else if e.did.len == 0 {
+                            Text("Done.", color: Muted)
+                        }
                     }
-                } else if e.answer.len > 0 {
-                    markdown.Markdown(e.answer.copy(), actions: true)
-                } else if e.did.len == 0 {
-                    Text("Done.", color: Muted)
                 }
             }
         }
     }
 
-    /// The command Pilot is working on: your words, the steps so far, and the reply as it is
-    /// written, or what Pilot is doing until it is.
+    /// The command Pilot is working on: your words at once, then Pilot's orb turning, the steps
+    /// so far, and a shimmering skeleton where the reply will be until its words come.
     fn live_view(self, i: i64): ui.View<Pilot> {
+        const phase = self.phase
+        const beat = self.chat_beat
+        const call = self.in_call
         return Row(justify: Center, padding_x: 28, key: 5000 + i) {
             Column(max_width: COLUMN, width: 0, grow: 1, gap: 10, padding_y: 10) {
                 said_bubble(self.heard, "now")
-                if self.steps.len > 0 {
-                    Column(gap: 5, padding_x: 4) {
-                        for k, st in self.steps {
-                            Row(gap: 8, align: Center, key: 6000 + k) {
-                                if st.mark == Doing {
-                                    Spinner(size: 12)
-                                } else {
-                                    Icon(if st.mark == Did { Check } else { CircleX }, label: "", color: if st.mark == Did { Success } else { Danger }, size: 12)
+                Row(gap: 12, align: Start) {
+                    Canvas("Pilot, {phase_label(phase)}", paint: (mut p) => orb(mut p, phase, beat, call), width: 22, height: 22)
+                    Column(grow: 1, width: 0, gap: 10) {
+                        if self.steps.len > 0 {
+                            Column(gap: 6, padding_x: 2, key: 6900) {
+                                for k, st in self.steps {
+                                    Row(gap: 8, align: Center, key: 6000 + k) {
+                                        if st.mark == Doing {
+                                            Spinner(size: 12)
+                                        } else {
+                                            Icon(if st.mark == Did { CircleCheck } else { CircleX }, label: "", color: if st.mark == Did { Success } else { Danger }, size: 13)
+                                                .transition(Scale)
+                                        }
+                                        Text(st.text.copy(), style: Caption, color: if st.mark == Doing { Foreground } else { Muted })
+                                    }
+                                        .transition(Rise)
                                 }
-                                Text(st.text.copy(), style: Caption, color: Muted)
                             }
-                                .transition(Rise)
+                        }
+                        if self.asking.len > 0 {
+                            // Stage the focus: the question is the one thing lit.
+                            Column(gap: 12, padding: 16, radius: 16, background: Surface, border: Accent, key: 6950) {
+                                Text(self.asking.copy(), weight: Medium)
+                                Row(gap: 8) {
+                                    Button("Do it", on_click: (mut me) => me.answer(true), style: Primary, size: Small, radius: 14)
+                                    Button("Don't", on_click: (mut me) => me.answer(false), style: Outline, size: Small, radius: 14)
+                                }
+                            }
+                                .shadow(blur: 24, y: 8, color: Rgb(0.0, 0.0, 0.0, 0.12))
+                                .transition(Scale)
+                        } else if self.reply.len > 0 {
+                            Column(key: 6970) {
+                                markdown.Markdown(self.reply.copy())
+                            }
+                                .transition(Fade)
+                        } else {
+                            skeleton(self.chat_beat, !self.calm && self.chat_active)
+                                .transition(Fade)
                         }
                     }
-                }
-                if self.asking.len > 0 {
-                    Column(gap: 10, padding: 14, radius: 14, background: Surface, border: Border) {
-                        Text(self.asking.copy(), weight: Medium)
-                        Row(gap: 8) {
-                            Button("Do it", on_click: (mut me) => me.answer(true), style: Primary, size: Small)
-                            Button("Don't", on_click: (mut me) => me.answer(false), size: Small)
-                        }
-                    }
-                        .transition(Rise)
-                } else if self.reply.len > 0 {
-                    markdown.Markdown(self.reply.copy())
-                } else {
-                    Row(gap: 8, align: Center, key: 6999) {
-                        Spinner(size: 14)
-                        Text("{phase_label(self.phase)}…", color: Muted)
-                    }
-                        .transition(Fade)
                 }
             }
         }
+            .transition(Rise)
     }
 
     /// "Did 3 steps", which opens to the steps.
-    fn steps_fold(self, i: i64, did: [String]): ui.View<Pilot> {
+    fn steps_fold(self, i: i64, did: [String], ok: bool): ui.View<Pilot> {
         const open = self.open_steps.contains(i)
         return Column(gap: 6, align: Start) {
-            Pressable(on_click: (mut me) => me.toggle_steps(i), padding_x: 8, padding_y: 4, radius: 8) {
+            Pressable(on_click: (mut me) => me.toggle_steps(i), padding_x: 10, padding_y: 5, radius: 12, background: Subtle) {
                 Row(gap: 6, align: Center) {
-                    Icon(if open { ChevronDown } else { ChevronRight }, label: "", color: Muted, size: 12)
-                    Text(if did.len == 1 { "Did 1 step" } else { "Did {did.len} steps" }, style: Caption, color: Muted)
+                    Icon(if ok { CircleCheck } else { CircleAlert }, label: "", color: if ok { Success } else { Danger }, size: 12)
+                    Text(if did.len == 1 { "Did 1 step" } else { "Did {did.len} steps" }, style: Caption, weight: Medium, color: Muted)
+                    Icon(if open { ChevronUp } else { ChevronDown }, label: "", color: Muted, size: 11, key: if open { 1 } else { 2 })
+                        .transition(Scale)
                 }
             }
             if open {
-                Column(gap: 5, padding_x: 14) {
+                Column(gap: 6, padding_x: 12, padding_y: 2) {
                     for k, d in did {
                         Row(gap: 8, align: Center, key: k) {
-                            Icon(Check, label: "", color: Success, size: 12)
+                            Row(width: 6, height: 6, radius: 3, background: Accent)
                             Text(d.copy(), style: Caption, color: Muted)
                         }
+                            .transition(Rise)
                     }
                 }
                     .transition(Rise)
@@ -2211,16 +2430,30 @@ pub struct Pilot implements ui.Component {
         }
     }
 
-    /// Where you type: Return sends; the button beside it sends too.
+    /// Where you type, floating over the foot of the chat: Return sends. While Pilot works
+    /// the send button is Pilot's orb, turning (button to progress); the two crossfade.
     fn composer(self): ui.View<Pilot> {
-        const ready = self.draft.trim().len > 0 && (!self.busy() || self.in_call)
-        return Row(justify: Center, padding_x: 28, padding_y: 12, key: 80) {
-            Column(max_width: COLUMN, width: 0, grow: 1, gap: 6) {
-                Row(gap: 6, padding_x: 6, padding_y: 6, align: Center, radius: 22, background: Surface, border: Border) {
-                    TextField(self.draft, on_change: (mut me, t) => me.drafting(t), label: "Message Pilot", placeholder: if self.busy() && !self.in_call { "Pilot is working…" } else { "Message Pilot" }, bordered: false, on_submit: (mut me) => me.chat_send(), autofocus: true, grow: 1, key: 81)
-                    IconButton(ArrowUp, label: "Send", on_click: (mut me) => me.chat_send(), disabled: !ready, size: 30)
+        const working = self.busy() && !self.in_call
+        const ready = self.draft.trim().len > 0 && !working
+        const phase = self.phase
+        const beat = self.chat_beat
+        const call = self.in_call
+        return Row(justify: Center, padding_x: 28, padding_y: 14, key: 80) {
+            Column(max_width: COLUMN, width: 0, grow: 1, gap: 8) {
+                Row(gap: 6, padding_x: 8, padding_y: 7, align: Center, radius: 24, background: Surface, border: if self.draft.len > 0 { Accent } else { Border }) {
+                    TextField(self.draft, on_change: (mut me, t) => me.drafting(t), label: "Message Pilot", placeholder: if working { "Pilot is working…" } else { "Message Pilot" }, bordered: false, on_submit: (mut me) => me.chat_send(), autofocus: true, grow: 1, key: 81)
+                    if working {
+                        Canvas("Pilot is working", paint: (mut p) => orb(mut p, phase, beat, call), width: 32, height: 32, key: 82)
+                            .transition(Scale)
+                    } else {
+                        Button("", on_click: (mut me) => me.chat_send(), style: if ready { Primary } else { Secondary }, icon: ArrowUp, disabled: !ready, width: 32, height: 32, radius: 16, padding_x: 0, padding_y: 0, key: 83)
+                            .tooltip("Send  ↩")
+                            .transition(Scale)
+                            .animated(curve: Snappy)
+                    }
                 }
-                    .shadow(blur: 10, y: 2, color: Rgb(0, 0, 0, 0.06))
+                    .shadow(blur: 24, y: 8, color: Rgb(0.0, 0.0, 0.0, 0.08))
+                    .animated(curve: Snappy)
                 Text("Pilot acts on your Mac, and asks first before it sends, deletes or pays.", style: Caption, color: Muted, align: Center)
             }
         }
@@ -2794,10 +3027,18 @@ fn placeholder(width: f64, i: i64): ui.View<Pilot> {
         .transition(Fade)
 }
 
+/// Whether the Mac's Reduce Motion setting is on: then nothing in Pilot's windows moves on a
+/// clock (the orb, the shimmer), and the window's own animations arrive at once.
+@blocking
+fn reduce_motion(): bool {
+    const out = process.command("defaults", ["read", "com.apple.universalaccess", "reduceMotion"]).output_blocking() ?? return false
+    return out.text().trim() == "1"
+}
+
 /// Runs Pilot in the menu bar until it is quit.
 @blocking
 pub fn run(s: setup.Settings): Result<void> {
-    var p = Pilot { hotkey: s.hotkey.copy(), look: if s.look == "window" { "window" } else { "overlay" }, voice: s.kokoro_voice.copy() }
+    var p = Pilot { hotkey: s.hotkey.copy(), look: if s.look == "window" { "window" } else { "overlay" }, voice: s.kokoro_voice.copy(), offset_min: date.now_local().offset_min, calm: reduce_motion() }
     const jobs = p.jobs
     const model_jobs = p.model_jobs
     const events = p.events
@@ -3092,7 +3333,25 @@ test "what is typed in the chat window is sent to the chat in use" {
     t.expect_text("You have Safari open on")
 }
 
-test "the chat window's pictures, light and dark, when asked for" {
+/// The chat window drawn into `dir`/`name`.png, when there is a GPU to draw it with.
+@blocking
+fn shot(mut t: ui.Tester<Pilot>, dir: str, name: str) {
+    match t.render() {
+        Ok(img) => _ = img.save_png("{dir}/{name}.png")
+        Err(e) => print("no picture: {e.message}")
+    }
+}
+
+/// Frames of what moves after `act`: one every `every_ms`, `n` of them, named `name-00` on.
+@blocking
+fn frames(mut t: ui.Tester<Pilot>, dir: str, name: str, n: i64, every_ms: i64) {
+    for k in 0..n {
+        shot(mut t, dir, "{name}-{if k < 10 { "0" } else { "" }}{k}")
+        t.advance(every_ms)
+    }
+}
+
+test "the chat window's pictures and motion, light and dark, when asked for" {
     const dir = os.env("PILOT_SHOTS") ?? return
     var t = ui.testing.start(Pilot { offset_min: 60 }, width: WIDTH, height: HEIGHT)
     for n in sample_chat() {
@@ -3101,34 +3360,68 @@ test "the chat window's pictures, light and dark, when asked for" {
     t.root.open_chat()
     t.refresh()
     t.use_window("chat")
-    t.click(text: "Did 1 step")
     t.settle()
-    const shot = (mut t: ui.Tester<Pilot>, name: str) => {
-        match t.render() {
-            Ok(img) => _ = img.save_png("{dir}/{name}.png")
-            Err(e) => print("no picture: {e.message}")
-        }
-    }
-    shot(mut t, "chat-light")
+    shot(mut t, dir, "chat-light")
+    // The steps open under their chip.
+    t.click(text: "Did 1 step")
+    frames(mut t, dir, "motion-steps", 8, 33)
+    t.settle()
     t.set_appearance(true)
     t.settle()
-    shot(mut t, "chat-dark")
+    shot(mut t, dir, "chat-dark")
+    // The selection glides to another chat, and back.
+    t.click(text: "Trip to Lisbon")
+    frames(mut t, dir, "motion-pill", 10, 25)
+    t.root.got(Note { kind: "history", text: "Trip to Lisbon", items: [] })
+    t.refresh()
+    t.settle()
+    shot(mut t, dir, "empty-dark")
+    t.click(text: "Invoices for December")
+    for n in sample_chat() {
+        t.root.got(n.copy())
+    }
+    t.refresh()
+    t.settle()
+    // A command: your words at once, the orb turning, the skeleton's sheen, then the reply.
+    t.root.chat_active = true
     t.root.got(Note { kind: "heard", text: "Is the reminder ready to send?" })
     t.root.phase = Working
     t.root.got(Note { kind: "note", text: "step: Open Mail" })
-    t.root.got(Note { kind: "saying", text: "Yes, the draft to billing@northwind.studio is" })
+    t.refresh()
+    frames(mut t, dir, "motion-arrive", 8, 33)
+    t.settle()
+    for k in 0..12 {
+        t.root.chat_beat = k * 3
+        t.refresh()
+        shot(mut t, dir, "motion-working-{if k < 10 { "0" } else { "" }}{k}")
+    }
+    shot(mut t, dir, "chat-working-dark")
+    t.root.got(Note { kind: "saying", text: "Yes, the draft to billing@northwind.studio is ready in Mail." })
+    t.refresh()
+    frames(mut t, dir, "motion-reply", 8, 33)
+    // Pilot asks: the chat steps back, and the question is the one thing lit.
+    t.root.phase = Asking
+    t.root.got(Note { kind: "ask", text: "I'm about to press Send in Mail, to billing@northwind.studio. Should I?" })
     t.refresh()
     t.settle()
-    shot(mut t, "chat-working-dark")
-    t.set_appearance(false)
-    t.click(text: "Memory")
-    t.settle()
-    shot(mut t, "memory-light")
-    t.click(text: "Trip to Lisbon")
-    t.root.got(Note { kind: "history", text: "Trip to Lisbon", items: [] })
+    shot(mut t, dir, "chat-asking-dark")
+    // Light again: search grows out of its icon, and the memory page.
     t.root.phase = Ready
     t.root.heard = String.new()
+    t.root.asking = String.new()
+    t.set_appearance(false)
     t.refresh()
     t.settle()
-    shot(mut t, "new-light")
+    t.click(text: "Search")
+    t.root.search = "lis".copy()
+    t.refresh()
+    frames(mut t, dir, "motion-search", 8, 33)
+    t.settle()
+    shot(mut t, dir, "search-light")
+    t.root.searching = false
+    t.root.search = String.new()
+    t.refresh()
+    t.click(text: "Memory")
+    t.settle()
+    shot(mut t, dir, "memory-light")
 }

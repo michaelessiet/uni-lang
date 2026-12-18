@@ -93,6 +93,33 @@ same conversations.
 - Everything is kept in `~/.pilot/conversations` and `~/.pilot/memory.md`. `history = false`
   in `settings.toml` turns it all off.
 
+### How the chat window moves
+
+The look and motion borrow from two design videos ("10 high craft transitions" and "10
+design tips") and from Pilot's own orb. Pictures and short GIFs of each are made by
+`PILOT_SHOTS=dir uni test pilot/menubar.uni`.
+
+- **Pilot's orb is its face:** beside each reply, in the header and on the empty chat. It
+  breathes while listening on a call and turns while thinking or working, in the colour of
+  what Pilot is doing. Under the chat's name, a line says what it is doing ("Working · step
+  2", "On a call · listening", "Needs your answer").
+- **Your message is in at once** in a warm gradient bubble (the speed rule from the videos:
+  show it before the work is done).
+- **Skeleton, then words:** Pilot's place in the reply is three shimmering bars until its
+  words come, and they crossfade in.
+- **Button to progress:** the send arrow turns into the turning orb while Pilot works, the two
+  crossfading with a slight scale.
+- **Steps:** each step's spinner turns into a check or a cross with a small pop; "Did 3
+  steps" opens with a turning chevron.
+- **Pill glide:** the highlight under the chat in use glides to the one you pick.
+- **Search grows out of its icon** (⌘F) and folds back when you leave it empty.
+- **Stage the focus:** when Pilot asks before it acts, the rest of the chat steps back and
+  the question card stands out with an accent edge.
+- **Animate less the more it is used:** most moves are quick springs under 250 ms. Only the
+  orb and the shimmer run on a clock, and only while Pilot works or is on a call with the
+  window in front, so an idle window costs nothing. With Reduce Motion on (System Settings >
+  Accessibility > Display), they don't run at all.
+
 ## What changed after the test on your Mac (Dec 18, late night)
 
 Run on the Mac itself, with typed commands sent to the menu bar Pilot, these were wrong or slow,
