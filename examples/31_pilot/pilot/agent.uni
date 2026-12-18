@@ -63,6 +63,10 @@ pub interface Brain {
     /// sooner: sent while the user is still speaking.
     @blocking
     fn warm(mut self, messages: [Message])
+    /// Asks for the plan for `messages` now, in the background, while the user is still
+    /// speaking: a `start` with the same messages then gets it from there, as far as it has
+    /// come, rather than asking again.
+    fn prefetch(mut self, messages: [Message])
     /// What the server said of the last plan, for the timing line; `""` for nothing.
     fn stats(self): String
 }
@@ -281,6 +285,12 @@ pub struct Agent {
     cut_in: String = ""
     /// The command's first look is still to come: it reads the screen as it is (`settled`).
     first_look: bool = false
+    /// The start of a command already done while the user was still speaking (`act_early`),
+    /// in `bare` words, and when; the command it was the start of does only the rest.
+    early: String = ""
+    early_ms: i64 = 0
+    /// The command, as it was said, whose plan was asked for ahead (`speculate`).
+    pub speculated: String = ""
 
     /// The short names on the screen the model last saw, for the speech model to expect.
     pub fn screen_names(self): List<String> {
@@ -290,7 +300,7 @@ pub struct Agent {
     /// Does a command, said or typed.
     @blocking
     pub fn run(mut self, command: str): Outcome {
-        const heard = command.trim()
+        var heard = command.trim().copy()
         self.person.note("heard: {heard}")
         self.rounds = 0
         self.first_word_ms = 0
@@ -305,6 +315,17 @@ pub struct Agent {
         // What was said over the last command is this one, so it can't stop this one too.
         self.cut_in.clear()
         self.first_look = true
+        // Its start may be done already, while it was being said.
+        if const rest = self.after_early(heard) {
+            self.person.note("done while you spoke: {self.early}")
+            self.heard_note = join_notes(self.heard_note, self.early_note())
+            self.early.clear()
+            if rest.len == 0 {
+                return Finished("")
+            }
+            heard = rest
+        }
+        self.early.clear()
         if heard.len == 0 {
             return Failed("I didn't catch that.")
         }
@@ -382,20 +403,14 @@ pub struct Agent {
             self.fresh = false
             trim(mut self.history, 24)
         }
-        // The screen first and the command last: a warm-up sent while the user was still
-        // speaking (`warm`) leaves the screen read, so only the command is new to the model.
-        var extra = s.named_lines(command)
-        // What the Mac has besides this window, so that "open Brave", "my browser" and "that
-        // file" can be read as you mean them.
-        const about = self.desktop.about()
-        if about.len > 0 {
-            extra = "{about.trim()}\n{if extra.len > 0 { "\n" } else { "" }}{extra}"
-        }
-        if self.heard_note.len > 0 {
-            extra.push("{if extra.len > 0 { "\n" } else { "" }}({self.heard_note})\n")
-            self.heard_note.clear()
-        }
-        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), command, named: extra) })
+        // The words as they were when the plan was asked for ahead (`speculate`), when they are
+        // the same words: so that the request is the same, and the plan is there already.
+        const said = if self.speculated.len > 0 && bare(self.speculated) == bare(command) { self.speculated.copy() } else { command.copy() }
+        self.speculated.clear()
+        const note = self.heard_note.copy()
+        self.heard_note.clear()
+        const extra = self.extra_for(s, said, note)
+        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), said, named: extra) })
         self.planned = s.copy()
         while self.rounds < self.settings.max_rounds {
             const quick = self.rounds == 0 && self.settings.has_quick
@@ -505,22 +520,142 @@ pub struct Agent {
         return Failed("I couldn't finish that in {self.settings.max_rounds} tries.")
     }
 
+    /// What the model is told with the command besides the screen: the elements it names, what
+    /// the Mac has besides this window (so that "open Brave", "my browser" and "that file" can
+    /// be read as meant), and `note`, how it was heard.
+    @blocking
+    fn extra_for(mut self, s: Screen, command: str, note: str): String {
+        var extra = s.named_lines(command)
+        const about = self.desktop.about()
+        if about.len > 0 {
+            extra = "{about.trim()}\n{if extra.len > 0 { "\n" } else { "" }}{extra}"
+        }
+        if note.len > 0 {
+            extra.push("{if extra.len > 0 { "\n" } else { "" }}({note})\n")
+        }
+        return extra
+    }
+
+    /// While the user is still speaking, `partial` being their words so far: when they start
+    /// with opening an app or a folder and go on ("open Slack and..."), it is opened now,
+    /// before they finish. True when it was.
+    @blocking
+    pub fn act_early(mut self, partial: str): bool {
+        if self.early.len > 0 && time.now_ms() - self.early_ms < 20000 {
+            return false
+        }
+        const clause = first_clause(partial) ?? return false
+        const act = quick(clause) ?? return false
+        match act {
+            Open(_) => {}
+            _ => return false
+        }
+        self.person.note("while you speak: {plan.write(act)}")
+        match self.step(act) {
+            Went => {
+                self.early = clause
+                self.early_ms = time.now_ms()
+                // The screen has changed: what was read ahead is old.
+                self.stale = true
+                self.warmed_ms = 0
+                self.speculated.clear()
+                return true
+            }
+            _ => return false
+        }
+    }
+
+    /// The rest of `heard` after what `act_early` did, and what the model is told of it; `None`
+    /// when nothing was done early, or `heard` doesn't start with it.
+    fn after_early(self, heard: str): String? {
+        if self.early.len == 0 || time.now_ms() - self.early_ms > 20000 {
+            return None
+        }
+        return after_clause(heard, self.early)
+    }
+
+    fn early_note(self): String {
+        return "While the user was still speaking, you already did: {self.early}. Do the rest."
+    }
+
+    /// While the user is still speaking and `command` looks whole: asks for its plan now, with
+    /// the very request `run` will make, so that the plan is there, or under way, when they
+    /// stop. Nothing happens on the screen.
+    @blocking
+    pub fn speculate(mut self, command: str) {
+        var heard = command.trim().copy()
+        var note = self.heard_note.copy()
+        if const rest = self.after_early(heard) {
+            heard = rest
+            note = join_notes(note, self.early_note())
+        }
+        if heard.len == 0 || quick(heard) != None || bare(heard) == bare(self.speculated) {
+            return
+        }
+        if self.settings.use_macros && self.macros.get(heard) != None {
+            return
+        }
+        const now = time.now_ms()
+        // The screen the command will plan from: the one read for the warm-up, or read now.
+        if !(self.warmed_ms > 0 && now - self.warmed_ms < 6000) || self.stale {
+            self.seen = self.desktop.look() ?? return
+            self.stale = false
+            self.warmed_ms = now
+        }
+        const s = self.seen.copy()
+        var msgs: List<Message> = []
+        if self.history.len == 0 || now - self.last_ms > self.settings.follow_up_ms {
+            msgs.push(Message { role: "system", content: self.system() })
+        } else {
+            msgs = self.history.copy()
+            trim(mut msgs, 24)
+        }
+        const extra = self.extra_for(s, heard, note)
+        msgs.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), heard, named: extra) })
+        self.brain.prefetch(msgs)
+        self.speculated = heard
+    }
+
+    /// Reads the screen now, while the user is speaking, as the look the command will plan from
+    /// (if it comes within a few seconds): a live picture, rather than one read after they stop.
+    @blocking
+    pub fn refresh(mut self) {
+        self.seen = self.desktop.look() ?? return
+        self.stale = false
+        self.warmed_ms = time.now_ms()
+    }
+
+    /// When the screen was last read for the coming command (`refresh`, `warm`, `speculate`);
+    /// 0 for not since the last one.
+    pub fn looked_ms(self): i64 {
+        return self.warmed_ms
+    }
+
     /// While the user is still speaking: looks at the screen and has the model's server read
     /// the conversation up to the command, so that only the command is new when it comes.
     @blocking
     pub fn warm(mut self) {
         const now = time.now_ms()
-        if now - self.last_ms > self.settings.follow_up_ms {
-            // A command that will start a new conversation. The screen is read as it is, not
-            // waited on (`settled`): that wait checks for speech over Pilot, and the words
-            // still coming are the turn being heard, which would be taken from it. The
-            // command looks again anyway.
-            self.stale = true
-            const s = self.desktop.look() ?? return
-            var msgs = [Message { role: "system", content: self.system() }, Message { role: "user", content: "Screen:\n{s.outline(self.settings.max_elements)}" }]
-            self.brain.warm(msgs)
-            self.warmed_ms = time.now_ms()
+        // The screen is read as it is, not waited on (`settled`): that wait checks for speech
+        // over Pilot, and the words still coming are the turn being heard, which would be taken
+        // from it.
+        self.stale = true
+        const s = self.desktop.look() ?? return
+        // The look the command plans from, if it comes within a few seconds.
+        self.seen = s.copy()
+        self.stale = false
+        // What the command's request will start with: a new conversation's system message, or
+        // the conversation so far for a follow-up; then the screen.
+        var msgs: List<Message> = []
+        if self.history.len == 0 || now - self.last_ms > self.settings.follow_up_ms {
+            msgs.push(Message { role: "system", content: self.system() })
+        } else {
+            msgs = self.history.copy()
+            trim(mut msgs, 24)
         }
+        msgs.push(Message { role: "user", content: "Screen:\n{s.outline(self.settings.max_elements)}" })
+        self.brain.warm(msgs)
+        self.warmed_ms = time.now_ms()
     }
 
     /// The system message: `SYSTEM`, then the apps installed, made once, since a message that
@@ -949,6 +1084,49 @@ const SMALL_TALK = [
     ["who are you", "I'm Pilot. I run your Mac for you when you tell me what to do."],
     ["thats all", "Okay."],
 ]
+
+/// The first part of what was said, before an "and" or "then" that goes on to more: "open
+/// slack" of "Open Slack and go to my messages". `None` when there is no such part yet.
+pub fn first_clause(said: str): String? {
+    const words = bare(said).split(" ").to_list()
+    for k in 2..words.len {
+        if (words[k] == "and" || words[k] == "then") && k + 1 <= words.len {
+            var out = String.new()
+            for i in 0..k {
+                if i > 0 {
+                    out.push(" ")
+                }
+                out.push(words[i])
+            }
+            return out
+        }
+    }
+    return None
+}
+
+/// What `heard` says after `clause` (in `bare` words), without the "and" or "then" that joined
+/// them; `None` when it doesn't start with it.
+pub fn after_clause(heard: str, clause: str): String? {
+    const b = bare(heard)
+    if b != clause && !b.starts_with("{clause} ") {
+        return None
+    }
+    var rest = if b.len > clause.len { b[clause.len + 1..b.len].copy() } else { String.new() }
+    for lead in ["and then ", "and ", "then "] {
+        if rest.starts_with(lead) {
+            rest = rest[lead.len..rest.len].copy()
+            break
+        }
+    }
+    if rest == "and" || rest == "then" {
+        rest = String.new()
+    }
+    return rest
+}
+
+fn join_notes(a: str, b: str): String {
+    return if a.len == 0 { b.copy() } else if b.len == 0 { a.copy() } else { "{a} {b}" }
+}
 
 /// The command's words, lower case, without punctuation: "Hey, how are you?" is
 /// "hey how are you".
