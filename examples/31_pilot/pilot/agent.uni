@@ -49,6 +49,12 @@ pub interface Brain {
     /// Stops the plan being written, when the agent will not use the rest.
     @blocking
     fn stop(mut self)
+    /// Has the server read `messages` ahead, so that a request starting with them answers
+    /// sooner: sent while the user is still speaking.
+    @blocking
+    fn warm(mut self, messages: [Message])
+    /// What the server said of the last plan, for the timing line; `""` for nothing.
+    fn stats(self): String
 }
 
 /// The person the agent works for: what it says to them, and their yes or no.
@@ -61,6 +67,13 @@ pub interface Person {
     fn confirm(mut self, question: str): bool
     /// A line of what is happening, for the window and the log.
     fn note(mut self, line: str)
+    /// Speaks the first sentences of a reply the model is still writing, before it is whole.
+    @blocking
+    fn say_part(mut self, part: str)
+    /// The whole of a reply whose first part was said with `say_part`: shown, and the rest
+    /// (`rest`) spoken.
+    @blocking
+    fn say_rest(mut self, text: str, rest: str)
 }
 
 /// How a command ended.
@@ -91,6 +104,9 @@ pub struct Settings {
     pub has_quick: bool = false
     /// Whether to save commands that worked as macros, and replay them.
     pub use_macros: bool = true
+    /// Whether nothing is really done (`--dry-run`): `expect` is not checked, since the
+    /// screen won't change.
+    pub dry: bool = false
 }
 
 /// What the model is told once, at the start of every conversation. It stays the same, so
@@ -170,6 +186,14 @@ pub struct Agent {
     asked_yes: bool = false
     /// The model's calls for the latest command, for the window and the tour.
     pub rounds: i64 = 0
+    /// How long the model took to write its first word for the latest command, from asking;
+    /// 0 when it wasn't asked.
+    pub first_word_ms: i64 = 0
+    /// The beginning of the `say` line being written that has been spoken already.
+    spoken_early: String = ""
+    /// When the screen was last looked at for a warm-up, so a command soon after plans from
+    /// the same look the server has read.
+    warmed_ms: i64 = 0
 
     /// Does a command, said or typed.
     @blocking
@@ -177,6 +201,8 @@ pub struct Agent {
         const heard = command.trim()
         self.person.note("heard: {heard}")
         self.rounds = 0
+        self.first_word_ms = 0
+        self.spoken_early.clear()
         self.done_steps.clear()
         self.said.clear()
         self.stale = true
@@ -242,6 +268,11 @@ pub struct Agent {
     @blocking
     fn plan_and_act(mut self, command: str): Outcome {
         const now = time.now_ms()
+        // A look made for a warm-up a moment ago is the screen the server has read.
+        if self.warmed_ms > 0 && now - self.warmed_ms < 6000 {
+            self.stale = false
+        }
+        self.warmed_ms = 0
         var s = match self.look() {
             Ok(s) => s
             Err(e) => return Failed("I can't see the screen: {e.message}")
@@ -251,11 +282,14 @@ pub struct Agent {
         } else {
             self.fresh = false
         }
-        self.history.push(Message { role: "user", content: "Command: {command}\n\nScreen:\n{s.outline(self.settings.max_elements)}" })
+        // The screen first and the command last: a warm-up sent while the user was still
+        // speaking (`warm`) leaves the screen read, so only the command is new to the model.
+        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), command) })
         self.planned = s.copy()
         while self.rounds < self.settings.max_rounds {
             const quick = self.rounds == 0 && self.settings.has_quick
             self.rounds += 1
+            const asked = time.now_ms()
             match self.brain.start(self.history, quick) {
                 Ok(_) => {}
                 Err(e) => return Failed("the model didn't answer: {e.message}")
@@ -274,6 +308,9 @@ pub struct Agent {
                     }
                 }
                 const reads = if const text = piece {
+                    if self.first_word_ms == 0 {
+                        self.first_word_ms = time.now_ms() - asked
+                    }
                     written.push(text)
                     reader.feed(text)
                 } else {
@@ -302,6 +339,14 @@ pub struct Agent {
                 }
                 if piece == None || off.len > 0 || ended != None || finished {
                     break
+                }
+                // A reply still being written: its whole sentences are spoken now.
+                if const so_far = reader.saying() {
+                    const end = plan.sentence_end(so_far)
+                    if end > self.spoken_early.len && so_far.starts_with(self.spoken_early) {
+                        self.person.say_part(so_far[self.spoken_early.len..end].trim())
+                        self.spoken_early = so_far[0..end].copy()
+                    }
                 }
             }
             self.brain.stop()
@@ -340,17 +385,38 @@ pub struct Agent {
         return Failed("I couldn't finish that in {self.settings.max_rounds} tries.")
     }
 
+    /// While the user is still speaking: looks at the screen and has the model's server read
+    /// the conversation up to the command, so that only the command is new when it comes.
+    @blocking
+    pub fn warm(mut self) {
+        const now = time.now_ms()
+        if now - self.last_ms > self.settings.follow_up_ms {
+            // A command that will start a new conversation.
+            self.stale = true
+            const s = self.look() ?? return
+            var msgs = [Message { role: "system", content: SYSTEM.copy() }, Message { role: "user", content: "Screen:\n{s.outline(self.settings.max_elements)}" }]
+            self.brain.warm(msgs)
+            self.warmed_ms = time.now_ms()
+        }
+    }
+
+    /// What the server said of the last plan.
+    pub fn stats(self): String {
+        return self.brain.stats()
+    }
+
     /// The screen now, looked at again if anything was done since the last look.
     @blocking
     fn look(mut self): Result<Screen> {
         if self.stale {
             self.seen = self.desktop.look()?
             self.stale = false
-            if self.seen.note != self.told_look {
-                self.told_look = self.seen.note.copy()
-                if self.seen.note.len > 0 {
-                    self.person.note("looking: {self.seen.note}")
-                }
+            // Which app and window are read, told when it changes; and why, when it isn't the
+            // one in front.
+            const reading = reading(self.seen)
+            if reading != self.told_look {
+                self.told_look = reading.copy()
+                self.person.note("looking: {reading}")
             }
         }
         return self.seen.copy()
@@ -383,7 +449,12 @@ pub struct Agent {
     fn step(mut self, act: Act): Ran {
         match act {
             Say(text) => {
-                self.person.say(text)
+                if self.spoken_early.len > 0 && text.starts_with(self.spoken_early) {
+                    self.person.say_rest(text, text[self.spoken_early.len..text.len].trim())
+                } else {
+                    self.person.say(text)
+                }
+                self.spoken_early.clear()
                 self.said = text.copy()
                 self.done_steps.push(plan.write(act))
                 return Went
@@ -401,7 +472,14 @@ pub struct Agent {
                 self.done_steps.push(plan.write(act))
                 return Went
             }
-            Expect(text) => return self.expect(text)
+            Expect(text) => {
+                if self.settings.dry {
+                    // Nothing was done, so the screen won't show it: not checked.
+                    self.person.note("would check: {text}")
+                    return Went
+                }
+                return self.expect(text)
+            }
             Wait(ms) => {
                 time.sleep_blocking(ms)
                 self.stale = true
@@ -550,6 +628,23 @@ fn title_case(w: str): String {
     return out
 }
 
+/// The user's message for a command: the screen, then the command.
+pub fn user_message(outline: str, command: str): String {
+    return "Screen:\n{outline}\n\nCommand: {command}"
+}
+
+/// Which app and window a look read, and why when it isn't the one in front.
+pub fn reading(s: Screen): String {
+    var out = "reading {if s.app.len > 0 { s.app.copy() } else { "?" }}"
+    if s.window.len > 0 {
+        out.push(" — {s.window}")
+    }
+    if s.note.len > 0 {
+        out.push(" ({s.note})")
+    }
+    return out
+}
+
 test "short commands to open an app need no model" {
     assert quick("Open Safari") == Some(Open("Safari"))
     assert quick("switch to visual studio code") == Some(Open("Visual Studio Code"))
@@ -631,4 +726,11 @@ test "actions in plain words" {
     const send = Node { role: "button", title: "Send" }
     assert words(Click("e4"), Some(send)) == "Click “Send”"
     assert words(Expect("Inbox"), None) == "Wait for “Inbox”"
+}
+
+test "the user's message puts the screen first, so the model's server keeps it read" {
+    const m = user_message("e1 button \"OK\"", "press ok")
+    assert m.starts_with("Screen:\n")
+    assert m.ends_with("Command: press ok")
+    assert reading(Screen { app: "Safari", window: "Apple" }) == "reading Safari — Apple"
 }

@@ -2,7 +2,8 @@
 //
 //   uni run examples/31_pilot --once "open the downloads folder"   one typed command
 //   uni run examples/31_pilot --listen                              talk at the terminal
-//   uni run examples/31_pilot --menu-bar                            in the menu bar, with a window
+//   uni run examples/31_pilot --menu-bar                            in the menu bar
+//   uni run examples/31_pilot --bench                               how fast the model answers
 //
 // Say what you want done; it reads the front window through the Accessibility API, has the
 // model (Qwen through LM Studio or oMLX, on this Mac) write a short plan of actions, runs them as they
@@ -11,8 +12,11 @@
 // on a made-up Mac with a scripted model, which is what the tests check.
 import io
 import os
+import time
 import pilot.agent
-import pilot.agent.{Agent, Outcome}
+import pilot.agent.{Agent, Message, Outcome}
+import pilot.llm.{Lm}
+import pilot.voice.{Voice}
 import pilot.demo.{Desk, Listener, Script}
 import pilot.mac.{Mac}
 import pilot.setup
@@ -21,10 +25,11 @@ import pilot.menubar
 import pilot.overlay
 
 const USAGE = """
-    usage: pilot [--check] [--once "command"] [--listen] [--menu-bar]
+    usage: pilot [--check] [--bench] [--once "command"] [--listen] [--menu-bar]
                  [--dry-run] [--quiet] [--hear-yes]
 
       --check          checks what Pilot needs on this Mac, and lists the server's models
+      --bench          times the model's first word for a command, as Pilot asks it
       --once "text"    does one typed command
       --listen         at the terminal: press Return and speak, or type a command
       --menu-bar       in the menu bar, with a small window to type or talk in
@@ -58,7 +63,7 @@ fn main(): Result<void> {
             once = args[i + 1].copy()
             mode = "once".copy()
             i += 1
-        } else if a == "--listen" || a == "--menu-bar" || a == "--check" {
+        } else if a == "--listen" || a == "--menu-bar" || a == "--check" || a == "--bench" {
             mode = a[2..a.len].copy()
         } else if a == "--dry-run" {
             dry = true
@@ -80,6 +85,9 @@ fn main(): Result<void> {
         _ = setup.check(s)
         return
     }
+    if mode == "bench" {
+        return bench(s)
+    }
     if mode == "menu-bar" {
         // macOS asks for Accessibility once; until it is allowed, each command says so in
         // Pilot's window.
@@ -89,14 +97,26 @@ fn main(): Result<void> {
     if !Mac.allowed(ask: true) {
         return error("Pilot isn't allowed to use Accessibility yet: System Settings > Privacy & Security > Accessibility, turn on this terminal, then quit and reopen it (run --check to see everything)")
     }
-    var a = setup.agent(s, dry, Box.new(Talk { voice: s.voice(), hears: hear || mode == "listen" }))
+    // One voice, live when it can be: the agent speaks with it and the loop hears with it.
+    var v = s.voice()
+    if mode == "listen" && v.live {
+        print("Loading the live voice (the first time, its models download)...")
+        match v.start_live() {
+            Ok(_) => print("Live voice ready.")
+            Err(e) => print("  · {e.message}; using the slower voice")
+        }
+    }
+    var a = setup.agent(s, dry, Box.new(Talk { voice: v.copy(), hears: hear || mode == "listen" }))
     if mode == "once" {
         show(a.run(once))
         return
     }
-    // --listen
+    if v.is_live() {
+        return converse(mut a, mut v)
+    }
+    // --listen, the slower way
     print("Press Return and speak, or type a command and press Return. Ctrl-D ends.")
-    var ears = s.voice()
+    var ears = v
     while true {
         io.write("> ")
         io.flush()
@@ -104,6 +124,7 @@ fn main(): Result<void> {
         var command = typed.trim().copy()
         if command.len == 0 {
             print("  listening...")
+            const began = time.now_ms()
             command = match ears.listen() {
                 Ok(t) => t
                 Err(e) => {
@@ -111,7 +132,7 @@ fn main(): Result<void> {
                     continue
                 }
             }
-            print("  heard: {command}")
+            print("  heard: {command} ({time.now_ms() - began} ms of listening and transcribing)")
             if command.len == 0 {
                 continue
             }
@@ -123,7 +144,92 @@ fn main(): Result<void> {
             _ => {}
         }
         show(o)
+        print("  time: {a.stats()}")
     }
+}
+
+/// Talking with Pilot, hands free: it hears each command as it is said, starts reading the
+/// screen to the model while you speak, and answers from its first sentence. Talking over it
+/// stops it and is the next command.
+@blocking
+fn converse(mut a: Agent, mut v: Voice): Result<void> {
+    print("Listening. Just talk; Ctrl-C ends.")
+    while true {
+        v.begin(600000)
+        var command = String.new()
+        var warmed = false
+        while true {
+            const h = v.heard(700000) ?? break
+            if h.kind == "start" || h.kind == "barge" {
+                io.write("\r  hearing...")
+                io.flush()
+            } else if h.kind == "partial" {
+                io.write("\r  hearing: {h.text}")
+                io.flush()
+                if !warmed {
+                    // While you speak, the model's server reads the screen.
+                    a.warm()
+                    warmed = true
+                }
+            } else if h.kind == "final" {
+                command = h.text.copy()
+                print("\r  heard: {command} (words ready {h.after_ms} ms after you stopped)")
+                break
+            } else if h.kind == "error" {
+                return error("the live voice stopped: {h.text}")
+            } else {
+                break
+            }
+        }
+        if command.len == 0 {
+            continue
+        }
+        const o = a.run(command)
+        match o {
+            Failed(_) => v.speak("Sorry, that didn't work.", cut: false)
+            _ => {}
+        }
+        show(o)
+        // How quick it was: from the end of your words to Pilot's first sound.
+        time.sleep_blocking(50)
+        const sound = v.answer_ms()
+        print("  time: {if sound > 0 { "first sound {sound} ms after you stopped; " } else { "" }}{a.stats()}")
+    }
+    return
+}
+
+/// `--bench`: asks the model as Pilot would, for a command on a screen of the usual size, and
+/// prints how long the first word took: first a screen the server hasn't read (cold), then the
+/// same screen with other commands (warm, the prefix cache at work), with thinking off and on.
+@blocking
+fn bench(s: setup.Settings): Result<void> {
+    var screen = String.new()
+    for i in 1..120 {
+        screen.push("e{i} button \"Item {i}\" = value {i * 7}\n")
+    }
+    const commands = ["open the third item", "scroll down a bit", "what is item 12 worth?"]
+    for thinking in [false, true] {
+        var lm = s.lm()
+        lm.thinking = thinking
+        print("{lm.kind} at {lm.base}, model {if lm.model.len > 0 { lm.model.copy() } else { "(first)" }}, thinking {if thinking { "on" } else { "off" }}:")
+        var n = 0
+        for c in commands {
+            // A screen of its own the first time, so it is cold; the same one after.
+            const salt = if n == 0 { "{time.now_ms()}" } else { "" }
+            const msgs = [Message { role: "system", content: agent.SYSTEM.copy() }, Message { role: "user", content: agent.user_message("{salt}\n{screen}", c) }]
+            const began = time.now_ms()
+            lm.start(msgs, false)?
+            var text = String.new()
+            while const t = lm.next()? {
+                text.push(t)
+            }
+            const total = time.now_ms() - began
+            const plan_line = text.trim().replace("\n", " | ")
+            print("  {if n == 0 { "cold" } else { "warm" }}: {lm.stats()}, whole plan {total} ms: {plan_line}")
+            n += 1
+        }
+    }
+    return
 }
 
 // ---- The tour: the agent on a made-up Mac, with plans written beforehand.

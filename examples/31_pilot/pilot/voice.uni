@@ -1,4 +1,12 @@
-// Voice in and out, with programs that run on the Mac and send nothing anywhere:
+// Voice in and out, with programs that run on the Mac and send nothing anywhere.
+//
+// Live, the quick way (`pilot/speech.uni`): one Python process with mlx-audio, started once,
+// that keeps its models loaded and the microphone open. It hears as the user speaks (Parakeet,
+// with Silero to tell when a turn ends, about half a second after the last word) and speaks
+// with Kokoro a sentence at a time, starting with the first; talking over it stops it. It
+// needs a Python with mlx-audio: `~/.pilot/venv` (see the README).
+//
+// Otherwise, the old way:
 //
 // - in: SoX's `rec` records from the microphone, starting when speech starts and stopping
 //   after a moment of silence; whisper.cpp turns it into text, either `whisper-cli` run on
@@ -16,6 +24,8 @@ import http
 import json
 import process
 import time
+import pilot.speech
+import pilot.speech.{Heard, Speech}
 
 pub struct Voice {
     /// Who speaks: `kokoro`, falling back to `say` when mlx-audio isn't installed, or `say`.
@@ -51,14 +61,113 @@ pub struct Voice {
     pub language: String = "en"
     /// Where the recording goes.
     pub file: String = "/tmp/pilot-command.wav"
+    /// Live voice: whether to use it when it can be, the Python with mlx-audio (empty to look
+    /// in `~/.pilot/venv`), the hearing model, how much silence ends a turn, whether talking
+    /// over Pilot stops it, and whether a soft tick says a turn was heard.
+    pub live: bool = true
+    pub python: String = ""
+    pub stt_model: String = "mlx-community/parakeet-tdt-0.6b-v2"
+    pub end_ms: i64 = 450
+    pub barge: bool = true
+    pub chime: bool = true
+    /// Where the voice process's script is written.
+    pub dir: String = "/tmp"
+    /// The live voice, once started; copies of this `Voice` share it.
+    engine: Speech? = None
     speaking: process.Child? = None
     /// Whether Kokoro can be used, once known.
     kokoro_ok: bool? = None
 
-    /// Says `text`, stopping anything still being said. With `wait`, returns once it is said.
+    /// Starts the live voice, when it is asked for and its Python is there: models load (the
+    /// first time, they download). An error says why not; the old way is used then.
     @blocking
-    pub fn speak(mut self, text: str, wait: bool = false) {
-        self.hush()
+    pub fn start_live(mut self): Result<void> {
+        if !self.live || self.engine != None {
+            return
+        }
+        const python = speech.find_python(self.python)
+        if python.len == 0 {
+            return error("no Python with mlx-audio: make ~/.pilot/venv as the README says, or set voice_python")
+        }
+        var sp = Speech { python: python, dir: self.dir.copy(), stt: self.stt_model.copy(), tts: self.kokoro_model.copy(), voice: self.kokoro_voice.copy(), speed: self.kokoro_speed, end_ms: self.end_ms, barge: self.barge, chime: self.chime }
+        sp.start()?
+        self.engine = Some(sp)
+        return
+    }
+
+    /// Live only: stops hearing, as when a call ends.
+    @blocking
+    pub fn cancel(self) {
+        if const sp = self.engine {
+            sp.cancel()
+        }
+    }
+
+    /// Ends the live voice's process.
+    @blocking
+    pub fn stop(mut self) {
+        if const sp = self.engine {
+            var e = sp.copy()
+            e.stop()
+        }
+        self.engine = None
+    }
+
+    /// Whether the live voice is running.
+    pub fn is_live(self): bool {
+        if const sp = self.engine {
+            return sp.running()
+        }
+        return false
+    }
+
+    /// Milliseconds from the end of the last command heard live to Pilot's first sound after
+    /// it; 0 when not known.
+    pub fn answer_ms(self): i64 {
+        if const sp = self.engine {
+            return sp.answer_ms()
+        }
+        return 0
+    }
+
+    /// When the last command heard live ended, by `time.now_ms`; 0 when not known.
+    pub fn turn_end(self): i64 {
+        if const sp = self.engine {
+            return sp.turn_end()
+        }
+        return 0
+    }
+
+    /// Says `text`. With `cut`, anything still being said stops first; without, it is said
+    /// after. With `wait`, returns once it is said (or the user talks over it).
+    @blocking
+    pub fn speak(mut self, text: str, wait: bool = false, cut: bool = true) {
+        if self.is_live() {
+            const sp = self.engine ?? return
+            if cut {
+                sp.hush()
+            }
+            if !self.speaks || text.trim().len == 0 {
+                return
+            }
+            const id = sp.say(text)
+            if wait {
+                const barges = sp.barges()
+                const until = time.now_ms() + 120000
+                while !sp.said(id) && sp.barges() == barges && sp.running() && time.now_ms() < until {
+                    time.sleep_blocking(20)
+                }
+            }
+            return
+        }
+        if cut {
+            self.hush()
+        } else if const c = self.speaking {
+            // Said after what is being said: wait for it.
+            var child = c.copy()
+            _ = child.wait_blocking()
+            self.speaking = None
+        }
         if !self.speaks || text.trim().len == 0 {
             return
         }
@@ -162,6 +271,9 @@ pub struct Voice {
     /// Stops what is being said.
     @blocking
     pub fn hush(mut self) {
+        if const sp = self.engine {
+            sp.hush()
+        }
         if const c = self.speaking {
             var child = c.copy()
             _ = child.kill()
@@ -170,10 +282,61 @@ pub struct Voice {
         self.speaking = None
     }
 
-    /// Records a command, from when speech starts to a moment of silence, and gives what was
+    /// Hears a command, from when speech starts to a moment of silence, and gives what was
     /// said; `""` when nothing was.
     @blocking
     pub fn listen(mut self): Result<String> {
+        return self.hear(60000, (part) => {})
+    }
+
+    /// Live only: starts hearing a command, waiting up to `wait_ms` for speech to start; what
+    /// is heard comes from `heard`.
+    @blocking
+    pub fn begin(self, wait_ms: i64) {
+        if const sp = self.engine {
+            sp.listen(wait_ms)
+        }
+    }
+
+    /// Live only: the next thing heard (`start`, `partial`, `final`, `nothing`, `barge`,
+    /// `error`), waiting up to `wait_ms`.
+    @blocking
+    pub fn heard(self, wait_ms: i64): Heard? {
+        if const sp = self.engine {
+            return sp.next(wait_ms)
+        }
+        return None
+    }
+
+    /// `listen`, waiting up to `wait_ms` for speech to start, and giving the words so far to
+    /// `partial` as they are heard (live only).
+    @blocking
+    pub fn hear(mut self, wait_ms: i64, partial: fn(str)): Result<String> {
+        if self.is_live() {
+            const sp = self.engine ?? return ""
+            sp.listen(wait_ms)
+            // Waiting for speech to start, and for the turn to end once it has.
+            var started = false
+            while true {
+                const h = sp.next(if started { 35000 } else { wait_ms + 60000 }) ?? return ""
+                if h.kind == "final" {
+                    return h.text.copy()
+                }
+                if h.kind == "nothing" {
+                    return ""
+                }
+                if h.kind == "error" {
+                    return error("the live voice: {h.text}")
+                }
+                if h.kind == "start" || h.kind == "barge" {
+                    started = true
+                }
+                if h.kind == "partial" {
+                    partial(h.text)
+                }
+            }
+            return ""
+        }
         self.hush()
         _ = fs.remove(self.file)
         var rec = process.command(self.recorder, [])

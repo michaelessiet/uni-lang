@@ -9,6 +9,9 @@ import toml
 import pilot.agent
 import pilot.agent.{Agent}
 import pilot.llm.{Lm}
+import pilot.servers
+import pilot.servers.{Server}
+import pilot.speech
 import pilot.mac.{Mac}
 import pilot.macros.{Macros}
 import pilot.talk.{DryRun}
@@ -16,40 +19,54 @@ import pilot.voice
 import pilot.voice.{Voice}
 
 pub const EXAMPLE = """
-    # Pilot's settings. Every line is optional.
+    # Pilot's settings. Every line is optional, and Pilot's menu changes the server, the model,
+    # MTP and the look for you.
 
-    # The model's server, any that speaks OpenAI's chat completions API: LM Studio (Developer
-    # tab, Start Server) at http://127.0.0.1:1234/v1, or oMLX at http://127.0.0.1:8000/v1.
-    # The models it should use, by the names `--check` lists; an empty model is the first one
-    # the server lists. A key, for a server that asks for one.
+    # The model's server: "lmstudio" (http://127.0.0.1:1234), "omlx" (http://127.0.0.1:8000),
+    # "splash" (Pilot starts it on http://127.0.0.1:8001), or "openai" for any other server with
+    # OpenAI's API. With server_kind empty, the port says which. The model, by the names the
+    # menu (or --check) lists; empty for the first. A key, for a server that asks for one
+    # (oMLX's is read from ~/.omlx/settings.json when this is empty).
+    server_kind = ""
     server = "http://127.0.0.1:1234/v1"
     api_key = ""
     model = ""
     # A small model tried first for each command, the large one only when it fails. Empty for
     # none.
     quick_model = ""
+    # Whether the model thinks before it plans: slower by seconds, so off.
+    thinking = false
 
-    # whisper.cpp: the model file, and a running whisper-server, which is quicker since it
-    # keeps the model loaded (start it with: whisper-server -m MODEL --port 8178).
+    # The live voice: one process with mlx-audio that keeps its models loaded, hears as you
+    # speak, and answers with Kokoro from the first sentence. It runs with the Python that has
+    # mlx-audio: voice_python, or $PILOT_PYTHON, or ~/.pilot/venv/bin/python.
+    live_voice = true
+    voice_python = ""
+    # How much silence ends a command (milliseconds), whether talking over Pilot stops it
+    # (best with headphones), and a soft tick when a command was heard.
+    end_ms = 450
+    barge_in = true
+    chime = true
+
+    # Without the live voice: whisper.cpp, the model file, and a running whisper-server.
     whisper_model = "~/Models/whisper/ggml-large-v3-turbo.bin"
     whisper_server = ""
 
-    # Spoken replies, and whether to speak at all. "kokoro" is Kokoro through mlx-audio
-    # (pip install mlx-audio misaki), falling back to macOS's own voice when it isn't
-    # installed; "say" is always macOS's voice.
+    # Spoken replies, and whether to speak at all. "kokoro" is Kokoro through mlx-audio,
+    # falling back to macOS's own voice when it can't run; "say" is always macOS's voice.
     speak = true
     speech = "kokoro"
-    # Kokoro's voice (af_heart, af_bella, am_adam, bf_emma, bm_george, ...), its model, and
-    # a running mlx-audio server, which answers sooner since it keeps the model loaded
-    # (start it with: mlx_audio.server --port 8880).
+    # Kokoro's voice (af_heart, af_bella, am_adam, bf_emma, bm_george, ...), its model, and,
+    # without the live voice, a running mlx-audio server (mlx_audio.server --port 8880).
     kokoro_voice = "af_heart"
     kokoro_model = "mlx-community/Kokoro-82M-bf16"
     kokoro_server = ""
     # macOS's voice, from System Settings, Spoken Content; empty for the system's.
     voice = ""
 
-    # The key that calls Pilot from any app in --menu-bar mode: a chord such as alt-space,
-    # cmd-shift-space or ctrl-alt-p.
+    # How Pilot shows itself in --menu-bar mode: "overlay", a small bar at the bottom of the
+    # screen, or "window". The key that calls it from any app: alt-space, cmd-shift-space, ...
+    look = "overlay"
     hotkey = "alt-space"
 
     # Whether commands that worked are saved and replayed without the model.
@@ -57,7 +74,15 @@ pub const EXAMPLE = """
     """
 
 pub struct Settings {
+    pub server_kind: String = ""
     pub server: String = "http://127.0.0.1:1234/v1"
+    pub thinking: bool = false
+    pub live_voice: bool = true
+    pub voice_python: String = ""
+    pub end_ms: i64 = 450
+    pub barge_in: bool = true
+    pub chime: bool = true
+    pub look: String = "overlay"
     pub model: String = ""
     pub quick_model: String = ""
     pub api_key: String = ""
@@ -74,10 +99,20 @@ pub struct Settings {
     /// Where they came from, or `""` when there was no file.
     pub file: String = ""
 
-    pub fn lm(self): Lm {
-        return Lm { base: self.server.copy(), model: self.model.copy(), quick_model: self.quick_model.copy(), api_key: self.api_key.copy() }
+    /// The model's server, as `servers` knows it.
+    pub fn host(self): Server {
+        return Server.from(self.server_kind, self.server, self.api_key)
     }
 
+    @blocking
+    pub fn lm(self): Lm {
+        const h = self.host()
+        // oMLX's key, when none is set, is its own.
+        const key = if self.api_key.len == 0 && h.kind == "omlx" { servers.omlx_key() } else { self.api_key.copy() }
+        return Lm { base: h.url(), kind: h.kind.copy(), model: self.model.copy(), quick_model: self.quick_model.copy(), api_key: key, thinking: self.thinking }
+    }
+
+    @blocking
     pub fn voice(self): Voice {
         return Voice {
             voice: self.voice.copy(),
@@ -88,6 +123,12 @@ pub struct Settings {
             kokoro_server: self.kokoro_server.copy(),
             model: self.whisper_model.copy(),
             server: self.whisper_server.copy(),
+            live: self.live_voice,
+            python: expand(self.voice_python),
+            end_ms: self.end_ms,
+            barge: self.barge_in,
+            chime: self.chime,
+            dir: folder(),
         }
     }
 }
@@ -120,7 +161,15 @@ pub fn load(): Result<Settings> {
     }
     const t = toml.parse(fs.read_text(file)?)?
     var s = Settings { file: file.copy() }
+    s.server_kind = text(t, "server_kind") ?? ""
     s.server = text(t, "server") ?? s.server.copy()
+    s.thinking = t.get("thinking")?.as_bool() ?? false
+    s.live_voice = t.get("live_voice")?.as_bool() ?? true
+    s.voice_python = text(t, "voice_python") ?? ""
+    s.end_ms = t.get("end_ms")?.as_int() ?? 450
+    s.barge_in = t.get("barge_in")?.as_bool() ?? true
+    s.chime = t.get("chime")?.as_bool() ?? true
+    s.look = text(t, "look") ?? s.look.copy()
     s.model = text(t, "model") ?? ""
     s.quick_model = text(t, "quick_model") ?? ""
     s.api_key = text(t, "api_key") ?? ""
@@ -141,6 +190,39 @@ pub fn load(): Result<Settings> {
         s.server = s.server[0..s.server.len - 1].copy()
     }
     return s
+}
+
+/// Sets one setting in the settings file, keeping the rest of it as it is: the line that sets
+/// it is replaced, or the setting added at the end. `value` is TOML: `"text"`, `true`, `12`.
+@blocking
+pub fn save(file: str, key: str, value: str): Result<void> {
+    const old = if fs.exists(file) { fs.read_text(file)? } else { EXAMPLE.copy() }
+    fs.write_text(file, set_line(old, key, value))?
+    return
+}
+
+/// `text` with `key = value` in place of the line that sets `key`, or added at the end.
+pub fn set_line(text: str, key: str, value: str): String {
+    var out: List<String> = []
+    var found = false
+    for line in text.lines() {
+        const t = line.trim()
+        if !found && (t.starts_with("{key} =") || t.starts_with("{key}=")) {
+            out.push("{key} = {value}")
+            found = true
+        } else {
+            out.push(line.copy())
+        }
+    }
+    if !found {
+        out.push("{key} = {value}")
+    }
+    return "{out.join("\n")}\n"
+}
+
+/// A text as a TOML string.
+pub fn quoted(text: str): String {
+    return "\"{text.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 }
 
 fn text(t: toml.Value, key: str): String? {
@@ -172,7 +254,7 @@ pub fn check(s: Settings): bool {
     const lm = s.lm()
     match lm.models() {
         Ok(models) => {
-            print("  ✓ The model server answers at {s.server}, with {models.len} model(s):")
+            print("  ✓ {servers.name(lm.kind)} answers at {s.server}, with {models.len} model(s):")
             for m in models {
                 const mark = if m == s.model || m == s.quick_model { "  <- in your settings" } else { "" }
                 print("      {m}{mark}")
@@ -183,17 +265,28 @@ pub fn check(s: Settings): bool {
             }
         }
         Err(e) => {
-            print("  ✗ The model server does not answer at {s.server}: {e.message}. In LM Studio, Developer tab, Start Server (or start oMLX)")
+            print("  ✗ {servers.name(lm.kind)} does not answer at {s.server}: {e.message}. Start it (LM Studio: Developer tab, Start Server; oMLX: its menu bar app), or pick another in Pilot's menu")
             ok = false
         }
     }
-    if has("rec") {
+    print(if s.thinking { "  · The model thinks before it plans (thinking = true): slower" } else { "  ✓ Thinking is off, so the model plans at once" })
+    const python = if s.live_voice { speech.find_python(expand(s.voice_python)) } else { "" }
+    if python.len > 0 {
+        print("  ✓ Live voice: {python} (Parakeet, Silero and Kokoro download the first time, about 1 GB)")
+    } else if s.live_voice {
+        print("  · No Python with mlx-audio at ~/.pilot/venv, so the slower voice is used: see the README")
+    }
+    if python.len > 0 {
+        // The live voice hears and speaks; the rest is only its fallback.
+    } else if has("rec") {
         print("  ✓ SoX's rec is installed (it will ask for the microphone the first time)")
     } else {
         print("  ✗ rec is missing: brew install sox")
         ok = false
     }
-    if s.whisper_server.len > 0 {
+    if python.len > 0 {
+        // Heard live.
+    } else if s.whisper_server.len > 0 {
         print("  · whisper-server is expected at {s.whisper_server}")
     } else if !has("whisper-cli") {
         print("  ✗ whisper-cli is missing: brew install whisper-cpp")
@@ -206,6 +299,8 @@ pub fn check(s: Settings): bool {
     }
     if !s.speak {
         print("  · Replies are shown, not spoken (speak = false)")
+    } else if python.len > 0 && s.speech == "kokoro" {
+        print("  ✓ Kokoro speaks replies, from the first sentence")
     } else if s.speech != "kokoro" {
         print("  ✓ Replies are spoken by macOS's own voice")
     } else if s.kokoro_server.len > 0 {
@@ -231,6 +326,14 @@ pub fn agent(s: Settings, dry: bool, own person: Box<any agent.Person>): Agent {
     a.settings.has_quick = s.quick_model.len > 0
     if dry {
         a.settings.max_rounds = 1
+        a.settings.dry = true
     }
     return a
+}
+
+test "a setting is changed in place, and the rest of the file kept" {
+    const t = "# the server\nserver = \"http://a\"\nmodel = \"x\"\n"
+    const u = set_line(t, "model", quoted("qwen"))
+    assert u == "# the server\nserver = \"http://a\"\nmodel = \"qwen\"\n"
+    assert set_line(t, "look", quoted("window")).ends_with("look = \"window\"\n")
 }

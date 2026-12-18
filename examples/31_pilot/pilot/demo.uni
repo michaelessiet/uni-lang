@@ -104,6 +104,8 @@ pub struct Desk implements Desktop {
 /// a few characters, and keeps what it was told last.
 pub struct Script implements Brain {
     pub plans: List<String> = []
+    /// Warm-ups asked for.
+    pub warmed: i64 = 0
     pub asked: i64 = 0
     pub told: String = ""
     pending: String = ""
@@ -145,6 +147,14 @@ pub struct Script implements Brain {
     pub fn stop(mut self) {
         self.at = self.pending.len
     }
+
+    pub fn warm(mut self, messages: [Message]) {
+        self.warmed += 1
+    }
+
+    pub fn stats(self): String {
+        return ""
+    }
 }
 
 /// A person who answers yes or no as written down, and whose replies are printed.
@@ -153,6 +163,14 @@ pub struct Listener implements Person {
     pub notes: bool = true
 
     pub fn say(mut self, text: str) {
+        print("  pilot says: {text}")
+    }
+
+    pub fn say_part(mut self, part: str) {
+        print("  pilot starts saying: {part}")
+    }
+
+    pub fn say_rest(mut self, text: str, rest: str) {
         print("  pilot says: {text}")
     }
 

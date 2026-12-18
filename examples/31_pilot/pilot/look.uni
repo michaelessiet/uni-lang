@@ -1,0 +1,48 @@
+// How Pilot looks: in the overlay look its window is put away, and Pilot is the bar at the
+// foot of the screen (see `overlay`), the item in the menu bar and the key that calls it; in
+// the window look it is the window. `ui` has no window that is there but not shown, so the
+// window is put away and brought back here, by its title, through AppKit.
+@experimental import apple
+
+/// Puts away the window titled `title` (`on` false), or brings it to the front and makes
+/// Pilot the app in front (`on` true); gives whether the window was found. Only on macOS, and
+/// only on the main thread, where `ui` runs the window.
+pub fn show_window(title: str, on: bool): bool {
+    if !apple.available() {
+        return false
+    }
+    unsafe {
+        const app = NSApplication.sharedApplication()
+        const all = app.windows()
+        for i in 0..all.count() {
+            const w = NSWindow.from_raw(all.objectAtIndex(i).raw())
+            const t = w.title() ?? continue
+            if apple.text(t) != title {
+                continue
+            }
+            if on {
+                w.makeKeyAndOrderFront(None)
+                app.activateIgnoringOtherApps(true)
+            } else if w.isVisible() {
+                w.orderOut(None)
+            }
+            return true
+        }
+    }
+    return false
+}
+
+@framework("AppKit")
+extern objc class NSApplication: apple.NSResponder {
+    fn sharedApplication(): NSApplication
+    fn windows(self): apple.NSArray
+    fn activateIgnoringOtherApps(self, flag: bool)
+}
+
+@framework("AppKit")
+extern objc class NSWindow: apple.NSResponder {
+    fn title(self): apple.NSString?
+    fn isVisible(self): bool
+    fn orderOut(self, sender: apple.NSObject?)
+    fn makeKeyAndOrderFront(self, sender: apple.NSObject?)
+}

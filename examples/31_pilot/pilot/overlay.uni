@@ -17,6 +17,7 @@
 //   arrow 400 300  210  96                   an arrow pointing at (210, 96)
 //   note  120 130  Typing "uni lang"         a note in a pill
 //   clear                                    nothing on the screen
+//   bar   listening  Open Safari and…  Thinking   Pilot's bar, at the foot of the screen
 //
 // with a tab between fields (spaces above, to read). The marks go away on their own a few
 // seconds after the last one came, so a mark left behind by a command that failed does not
@@ -37,8 +38,13 @@ pub enum Mark {
     Arrow(x0: f64, y0: f64, x1: f64, y1: f64)
     /// A short note in a rounded pill, its top-left corner at (x, y).
     Note(x: f64, y: f64, text: String)
-    /// Takes every mark away.
+    /// Takes every mark away. It leaves the bar.
     Clear
+    /// Pilot's bar, a dark pill at the foot of the screen that is Pilot in the overlay look:
+    /// `state` colours its dot (`listening`, `thinking`, `working`, `asking`, `done`,
+    /// `failed`); `top` is what was heard or said, and `bottom` what Pilot is doing. An empty
+    /// `state` takes the bar away. It stays until it is changed: it does not linger and go.
+    Bar(state: String, top: String, bottom: String)
 }
 
 /// How long the marks stay after the last one came, in milliseconds.
@@ -57,6 +63,7 @@ pub fn encode(m: Mark): String {
         Arrow(x0, y0, x1, y1) => "arrow\t{x0}\t{y0}\t{x1}\t{y1}"
         Note(x, y, text) => "note\t{x}\t{y}\t{escape(text)}"
         Clear => "clear".copy()
+        Bar(state, top, bottom) => "bar\t{escape(state)}\t{escape(top)}\t{escape(bottom)}"
     }
 }
 
@@ -88,6 +95,12 @@ pub fn decode(line: str): Mark? {
         const x1 = number(f[3]) ?? return None
         const y1 = number(f[4]) ?? return None
         return Mark.Arrow(x0, y0, x1, y1)
+    }
+    if f[0] == "bar" && f.len == 4 {
+        const state = unescape(f[1]) ?? return None
+        const top = unescape(f[2]) ?? return None
+        const bottom = unescape(f[3]) ?? return None
+        return Mark.Bar(state, top, bottom)
     }
     if f[0] == "note" && f.len == 4 {
         const x = number(f[1]) ?? return None
@@ -311,6 +324,8 @@ fn own_path(): String {
 /// draws them.
 struct Board {
     marks: List<Mark> = []
+    /// Pilot's bar, when it is shown.
+    bar: Mark? = None
     /// When the last mark came, by `time.now_ms()`.
     last_ms: i64 = 0
 
@@ -320,6 +335,13 @@ struct Board {
         if m == Mark.Clear {
             self.marks.clear()
             return
+        }
+        match m {
+            Bar(state, _, _) => {
+                self.bar = if state.len == 0 { None } else { Some(m.copy()) }
+                return
+            }
+            _ => {}
         }
         self.last_ms = now
         self.marks.push(m)
@@ -479,6 +501,7 @@ objc class MarksView: apple.NSView {
 
     fn drawRect(self, dirty: apple.CGRect) {
         const marks = self.board.lock().marks.copy()
+        const bar = self.board.lock().bar.copy()
         unsafe {
             // What was drawn before is wiped to clear, not drawn over: copied, not blended.
             NSGraphicsContext.saveGraphicsState()
@@ -497,14 +520,21 @@ objc class MarksView: apple.NSView {
                         _ = draw_pill(x, y, text, bounds, dark())
                     }
                     Clear => {}
+                    Bar(_, _, _) => {}
+                }
+            }
+            if const b = bar {
+                match b {
+                    Bar(state, top, bottom) => draw_bar(state, top, bottom, bounds)
+                    _ => {}
                 }
             }
         }
     }
 }
 
-// ---- Drawing. One accent colour, a blue-violet (#6E56CF), for what points at things; notes
-// in white on near-black. Everything that stands up from the screen has the same soft shadow
+// ---- Drawing. One accent colour, a warm terracotta (#C8684A), for what points at things;
+// notes and Pilot's bar in white on a warm near-black. Everything that stands up from the screen has the same soft shadow
 // below it.
 
 /// Space between a box and its ring, the ring's corner radius and its width.
@@ -521,11 +551,11 @@ const PILL_PAD_Y = 6.0
 const PILL_MAX_TEXT = 360.0
 
 unsafe fn accent(): NSColor {
-    return NSColor.colorWithSRGBRed_green_blue_alpha(110.0 / 255, 86.0 / 255, 207.0 / 255, 1)
+    return NSColor.colorWithSRGBRed_green_blue_alpha(200.0 / 255, 104.0 / 255, 74.0 / 255, 1)
 }
 
 unsafe fn dark(): NSColor {
-    return NSColor.colorWithSRGBRed_green_blue_alpha(0.07, 0.07, 0.08, 0.9)
+    return NSColor.colorWithSRGBRed_green_blue_alpha(0.105, 0.098, 0.092, 0.92)
 }
 
 /// The soft shadow under what is drawn until `NSGraphicsContext.restoreGraphicsState()`.
@@ -605,9 +635,14 @@ unsafe fn draw_arrow(x0: f64, y0: f64, x1: f64, y1: f64) {
 
 /// The attributes of a pill's text: the system font, semibold, in white.
 unsafe fn text_attributes(): apple.NSDictionary {
+    return attributes(TEXT_SIZE, NS_FONT_WEIGHT_SEMIBOLD, 1)
+}
+
+/// The system font at `size` and `weight`, in white at `alpha`.
+unsafe fn attributes(size: f64, weight: f64, alpha: f64): apple.NSDictionary {
     const a = apple.NSMutableDictionary.dictionaryWithCapacity(2)
-    a.setObject_forKey(NSFont.systemFontOfSize_weight(TEXT_SIZE, NS_FONT_WEIGHT_SEMIBOLD).as_NSObject(), apple.ns_string(NS_FONT_ATTRIBUTE).as_NSObject())
-    a.setObject_forKey(NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 1).as_NSObject(), apple.ns_string(NS_FOREGROUND_COLOR_ATTRIBUTE).as_NSObject())
+    a.setObject_forKey(NSFont.systemFontOfSize_weight(size, weight).as_NSObject(), apple.ns_string(NS_FONT_ATTRIBUTE).as_NSObject())
+    a.setObject_forKey(NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, alpha).as_NSObject(), apple.ns_string(NS_FOREGROUND_COLOR_ATTRIBUTE).as_NSObject())
     return a.as_NSDictionary()
 }
 
@@ -642,6 +677,101 @@ unsafe fn draw_pill(x: f64, y: f64, text: str, bounds: apple.CGRect, fill: NSCol
     NSGraphicsContext.restoreGraphicsState()
     drawn_string(text).drawWithRect_options_attributes(apple.rect(px + PILL_PAD_X, py + PILL_PAD_Y, t.width, t.height), NS_STRING_DRAWING_LINES, text_attributes())
     return frame
+}
+
+// ---- Pilot's bar: a quiet pill at the foot of the screen, above the Dock. A dot says what
+// Pilot is doing; the first line is what you said, what it asks or what it answered, and the
+// second, dimmer, what it is doing. Long lines end in an ellipsis rather than growing.
+
+const BAR_TEXT_MAX = 500.0
+const BAR_MIN_WIDTH = 220.0
+const BAR_PAD_X = 18.0
+const BAR_PAD_Y = 12.0
+const BAR_DOT = 10.0
+const BAR_GAP = 12.0
+/// Space between the bar and the Dock (or the foot of the screen).
+const BAR_LIFT = 20.0
+
+unsafe fn draw_bar(state: str, top: str, bottom: str, bounds: apple.CGRect) {
+    const top_attr = attributes(15, NS_FONT_WEIGHT_MEDIUM, 0.96)
+    const low_attr = attributes(13, NS_FONT_WEIGHT_REGULAR, 0.62)
+    const t = line_size(top, top_attr)
+    const b = if bottom.len > 0 { line_size(bottom, low_attr) } else { apple.CGSize { width: 0, height: 0 } }
+    const text_w = if t.width > b.width { t.width } else { b.width }
+    var w = BAR_PAD_X + BAR_DOT + BAR_GAP + text_w + BAR_PAD_X + 4
+    if w < BAR_MIN_WIDTH {
+        w = BAR_MIN_WIDTH
+    }
+    const between = if bottom.len > 0 { 3.0 } else { 0.0 }
+    const h = BAR_PAD_Y + t.height + between + b.height + BAR_PAD_Y
+    const x = math.floor((bounds.size.width - w) / 2)
+    const y = foot(bounds) - h - BAR_LIFT
+    const frame = apple.rect(x, y, w, h)
+    const radius = if h < 48 { h / 2 } else { 18.0 }
+    NSGraphicsContext.saveGraphicsState()
+    const s = NSShadow.new()
+    s.setShadowOffset(apple.CGSize { width: 0, height: -6 })
+    s.setShadowBlurRadius(24)
+    s.setShadowColor(NSColor.colorWithSRGBRed_green_blue_alpha(0, 0, 0, 0.35))
+    s.set()
+    dark().setFill()
+    NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(frame, radius, radius).fill()
+    NSGraphicsContext.restoreGraphicsState()
+    // A hairline round it, so it reads on a dark screen too.
+    const edge = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(apple.rect(x + 0.5, y + 0.5, w - 1, h - 1), radius, radius)
+    edge.setLineWidth(1)
+    NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 0.08).setStroke()
+    edge.stroke()
+    // The dot, centred on the first line.
+    const dx = x + BAR_PAD_X + BAR_DOT / 2
+    const dy = y + BAR_PAD_Y + t.height / 2
+    draw_dot(state, dx, dy)
+    const tx = x + BAR_PAD_X + BAR_DOT + BAR_GAP
+    drawn_string(top).drawWithRect_options_attributes(apple.rect(tx, y + BAR_PAD_Y, text_w, t.height), NS_STRING_DRAWING_LINES | NS_STRING_DRAWING_TRUNCATES, top_attr)
+    if bottom.len > 0 {
+        drawn_string(bottom).drawWithRect_options_attributes(apple.rect(tx, y + BAR_PAD_Y + t.height + between, text_w, b.height), NS_STRING_DRAWING_LINES | NS_STRING_DRAWING_TRUNCATES, low_attr)
+    }
+}
+
+/// The size of `text` on one line, no wider than `BAR_TEXT_MAX`.
+unsafe fn line_size(text: str, attr: apple.NSDictionary): apple.CGSize {
+    const one = drawn_string("Ag").boundingRectWithSize_options_attributes(apple.CGSize { width: 10000, height: 10000 }, NS_STRING_DRAWING_LINES, attr)
+    const r = drawn_string(text).boundingRectWithSize_options_attributes(apple.CGSize { width: 10000, height: 10000 }, NS_STRING_DRAWING_LINES, attr)
+    const w = if r.size.width > BAR_TEXT_MAX { BAR_TEXT_MAX } else { r.size.width }
+    return apple.CGSize { width: math.ceil(w), height: math.ceil(one.size.height) }
+}
+
+/// The dot: terracotta with a soft halo while Pilot listens, a terracotta ring while it
+/// thinks or works, amber when it needs you, green when done, red when it didn't work.
+unsafe fn draw_dot(state: str, cx: f64, cy: f64) {
+    const r = BAR_DOT / 2
+    if state == "listening" {
+        accent().colorWithAlphaComponent(0.28).setFill()
+        NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r - 4, cy - r - 4, BAR_DOT + 8, BAR_DOT + 8)).fill()
+        accent().setFill()
+        NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r, cy - r, BAR_DOT, BAR_DOT)).fill()
+    } else if state == "thinking" || state == "working" {
+        const ring = NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r + 1, cy - r + 1, BAR_DOT - 2, BAR_DOT - 2))
+        ring.setLineWidth(2)
+        accent().setStroke()
+        ring.stroke()
+    } else {
+        const c = if state == "asking" { NSColor.colorWithSRGBRed_green_blue_alpha(0.96, 0.65, 0.14, 1) } else if state == "done" { NSColor.colorWithSRGBRed_green_blue_alpha(0.25, 0.68, 0.45, 1) } else if state == "failed" { NSColor.colorWithSRGBRed_green_blue_alpha(0.9, 0.3, 0.3, 1) } else { NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 0.4) }
+        c.setFill()
+        NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r, cy - r, BAR_DOT, BAR_DOT)).fill()
+    }
+}
+
+/// The foot of the space windows may use on the main screen, above the Dock, counted from the
+/// top of the screen as the view counts.
+unsafe fn foot(bounds: apple.CGRect): f64 {
+    const screens = NSScreen.screens()
+    if screens.count() > 0 {
+        const s = NSScreen.from_raw(screens.objectAtIndex(0).raw())
+        const visible = s.visibleFrame()
+        return bounds.size.height - (visible.origin.y - s.frame().origin.y)
+    }
+    return bounds.size.height
 }
 
 unsafe fn drawn_string(text: str): NSString {
@@ -689,6 +819,7 @@ extern objc class NSScreen: apple.NSObject {
     fn screens(): apple.NSArray
     fn mainScreen(): NSScreen?
     fn frame(self): apple.CGRect
+    fn visibleFrame(self): apple.CGRect
 }
 
 @framework("AppKit")
@@ -704,6 +835,7 @@ extern objc class NSColor: apple.NSObject {
 extern objc class NSBezierPath: apple.NSObject {
     fn bezierPath(): NSBezierPath
     fn fillRect(rect: apple.CGRect)
+    fn bezierPathWithOvalInRect(rect: apple.CGRect): NSBezierPath
     fn bezierPathWithRoundedRect_xRadius_yRadius(rect: apple.CGRect, x_radius: f64, y_radius: f64): NSBezierPath
     fn moveToPoint(self, point: apple.CGPoint)
     fn lineToPoint(self, point: apple.CGPoint)
@@ -770,11 +902,16 @@ const NS_ROUND_LINE_CAP: u64 = 1
 const NS_ROUND_LINE_JOIN: u64 = 1
 /// `NSFontWeightSemibold`.
 const NS_FONT_WEIGHT_SEMIBOLD = 0.3
+/// `NSFontWeightMedium` and `NSFontWeightRegular`.
+const NS_FONT_WEIGHT_MEDIUM = 0.23
+const NS_FONT_WEIGHT_REGULAR = 0.0
 /// `NSFontAttributeName` and `NSForegroundColorAttributeName`, as their strings.
 const NS_FONT_ATTRIBUTE = "NSFont"
 const NS_FOREGROUND_COLOR_ATTRIBUTE = "NSColor"
 /// `NSStringDrawingUsesLineFragmentOrigin`: text drawn and measured as lines that wrap.
 const NS_STRING_DRAWING_LINES: u64 = 1
+/// `NSStringDrawingTruncatesLastVisibleLine`: an ellipsis where the text doesn't fit.
+const NS_STRING_DRAWING_TRUNCATES: u64 = 32
 /// `NSApplicationDidChangeScreenParametersNotification`.
 const NS_SCREENS_CHANGED = "NSApplicationDidChangeScreenParametersNotification"
 
@@ -788,6 +925,8 @@ test "marks go through a line and back" {
         Mark.Note(3, 4, "héllo 日本語 👋 ünï"),
         Mark.Note(5, 6, "bell\u{7} nul\0 del\u{7f}"),
         Mark.Clear,
+        Mark.Bar("listening", "Open Safari\tand search", ""),
+        Mark.Bar("", "", ""),
     ]
     for m in marks {
         const line = encode(m)
@@ -823,4 +962,16 @@ test "lines that are not marks are not read as marks" {
     ] {
         assert decode(line) == None
     }
+}
+
+test "the bar stays through a clear, and an empty state takes it away" {
+    var b = Board {}
+    b.take(Mark.Bar("listening", "Open Safari", ""), 10)
+    b.take(Mark.Ring(1, 2, 3, 4, "x"), 20)
+    b.take(Mark.Clear, 30)
+    assert b.marks.len == 0 && b.bar != None
+    _ = b.expire(100000)
+    assert b.bar != None
+    b.take(Mark.Bar("", "", ""), 40)
+    assert b.bar == None
 }

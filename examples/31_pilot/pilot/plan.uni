@@ -212,6 +212,22 @@ pub fn read(raw: str): Read {
     }
 }
 
+/// Where the last whole sentence of `text` ends: just after its `.`, `!` or `?`, when a space
+/// follows (so "3.5" and a sentence still being written don't count); 0 for none.
+pub fn sentence_end(text: str): i64 {
+    const b = text.bytes().to_list()
+    var end = 0
+    var i = 0
+    while i + 1 < b.len {
+        const c = b[i]
+        if (c == 46 || c == 33 || c == 63) && b[i + 1] == 32 {
+            end = i + 1
+        }
+        i += 1
+    }
+    return end
+}
+
 fn scroll(w: [String], line: str): Read {
     // scroll [target] up|down [amount]
     var i = 1
@@ -257,6 +273,31 @@ pub struct Reader {
         self.pending.clear()
         self.take(line, mut out)
         return out
+    }
+
+    /// The words of a `say` line still being written, so far: what may be spoken before the
+    /// line is whole. `None` when the line being written isn't one.
+    pub fn saying(self): String? {
+        if self.thinking {
+            return None
+        }
+        var line = self.pending.trim()
+        if line.starts_with("- ") || line.starts_with("* ") {
+            line = line[2..line.len].trim()
+        }
+        if const dot = line.find(". ") {
+            if dot > 0 && dot <= 3 && line[0..dot].bytes().all((b) => b >= 48 && b <= 57) {
+                line = line[dot + 2..line.len].trim()
+            }
+        }
+        if !line.starts_with("say ") {
+            return None
+        }
+        var text = line[4..line.len].trim().copy()
+        if text.starts_with("\"") {
+            text = text[1..text.len].copy()
+        }
+        return text.replace("\\\"", "\"")
     }
 
     fn take(mut self, line: str, mut out: List<Read>) {
@@ -327,4 +368,19 @@ test "a streamed plan gives each line once it is whole" {
     assert r.feed("1\nkey ret").len == 1
     assert r.feed("urn\n").len == 1
     assert r.finish().len == 0
+}
+
+test "a say line's first sentences can be spoken while it is still written" {
+    var r = Reader {}
+    _ = r.feed("click e3\nsay \"Opening Safari. Then")
+    const so_far = r.saying() ?? ""
+    assert so_far == "Opening Safari. Then"
+    assert so_far[0..sentence_end(so_far)] == "Opening Safari."
+    _ = r.feed(" the tab.\"\n")
+    assert r.saying() == None
+    var t = Reader {}
+    _ = t.feed("1. click e3")
+    assert t.saying() == None
+    assert sentence_end("It costs 3.5 dollars") == 0
+    assert sentence_end("Done! Next? Yes") == 11
 }

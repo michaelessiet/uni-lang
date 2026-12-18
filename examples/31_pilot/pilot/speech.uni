@@ -1,0 +1,320 @@
+// Pilot's voice process: `assets/pilot_voice.py`, run with the Python that has mlx-audio,
+// started once and kept running with its models loaded. It hears (the words as they are
+// said, and the end of each turn) and speaks (Kokoro, a sentence at a time, stopped at once
+// when the user talks over it). Pilot writes it commands in lines of JSON and reads its
+// events the same way; see the top of the script for both.
+//
+// A copy of a `Speech` is the same process: its pipes, channel and counters are shared, so
+// the window, the worker and the agent can each hold one.
+@experimental import assets
+import fs
+import json
+import os
+import process
+import time
+
+/// Something the voice process heard: `start`, `partial`, `final`, `nothing`, `barge`,
+/// `error`, or `ready`.
+pub struct Heard {
+    pub kind: String
+    pub text: String = ""
+    /// For `final`: how long after the last word the turn ended, and how long the last
+    /// transcription took, in milliseconds.
+    pub after_ms: i64 = 0
+    pub stt_ms: i64 = 0
+}
+
+pub struct Speech {
+    /// The Python to run the script with.
+    pub python: String
+    /// Where the script is written to run: Pilot's folder.
+    pub dir: String = "/tmp"
+    /// The models, and the voice.
+    pub stt: String = "mlx-community/parakeet-tdt-0.6b-v2"
+    pub tts: String = "mlx-community/Kokoro-82M-bf16"
+    pub voice: String = "af_heart"
+    pub speed: f64 = 1.0
+    /// How long a silence ends a turn, in milliseconds.
+    pub end_ms: i64 = 450
+    /// Whether talking over Pilot stops it, and whether a soft tick says a turn was heard.
+    pub barge: bool = true
+    pub chime: bool = true
+    child: process.Child? = None
+    heard: Channel<Heard> = Channel<Heard>.new()
+    ids: Atomic<i64> = Atomic.new(0)
+    /// When the latest turn ended (its last word), and when the first sound after it played:
+    /// Pilot's time to answer, as the user hears it.
+    turn_end_ms: Atomic<i64> = Atomic.new(0)
+    sound_ms: Atomic<i64> = Atomic.new(0)
+    /// The last `say` that was played to the end.
+    said_id: Atomic<i64> = Atomic.new(0)
+    alive: Atomic<bool> = Atomic.new(false)
+    /// How many times the user has talked over Pilot.
+    barged: Atomic<i64> = Atomic.new(0)
+
+    /// Starts the process and waits until its models are loaded: up to `wait_ms`, which the
+    /// first time includes downloading them.
+    @blocking
+    pub fn start(mut self, wait_ms: i64 = 600000): Result<void> {
+        if !fs.exists(self.python) {
+            return error("there is no Python at {self.python}")
+        }
+        const script = "{self.dir}/pilot_voice.py"
+        fs.write_text(script, assets.text("pilot_voice.py")?)?
+        var cmd = process.command(self.python, ["-I", script])
+        for a in self.args() {
+            cmd = cmd.arg(a)
+        }
+        cmd = cmd.stdin(Piped)
+        cmd = cmd.stdout(Piped)
+        cmd = cmd.stderr(Null)
+        // Hugging Face's downloads say nothing on a pipe; mlx-audio's progress bars neither.
+        cmd = cmd.env("TQDM_DISABLE", "1")
+        cmd = cmd.env("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+        const child = cmd.spawn()?
+        const out = child.stdout.copy()
+        self.child = Some(child)
+        self.alive.store(true)
+        const heard = self.heard
+        const alive = self.alive
+        const turn_end = self.turn_end_ms
+        const sound = self.sound_ms
+        const said = self.said_id
+        const barged = self.barged
+        _ = spawn(() => read_events(out, heard, alive, turn_end, sound, said, barged))
+        const until = time.now_ms() + wait_ms
+        while time.now_ms() < until {
+            const h = self.heard.receive_timeout_blocking(500) ?? None
+            if const got = h {
+                if got.kind == "ready" {
+                    return
+                }
+                if got.kind == "error" {
+                    self.stop()
+                    return error("the voice process stopped: {got.text}")
+                }
+            }
+            if !self.alive.load() {
+                return error("the voice process stopped while loading its models")
+            }
+        }
+        self.stop()
+        return error("the voice process took longer than {wait_ms / 1000} s to load its models")
+    }
+
+    /// The script's settings, as its command-line arguments.
+    pub fn args(self): List<String> {
+        return ["--stt", self.stt.copy(), "--tts", self.tts.copy(), "--voice", self.voice.copy(), "--speed", "{self.speed}", "--end-ms", "{self.end_ms}", "--barge", if self.barge { "1" } else { "0" }, "--chime", if self.chime { "1" } else { "0" }]
+    }
+
+    pub fn running(self): bool {
+        return self.child != None && self.alive.load()
+    }
+
+    /// Says `text` after whatever is already being said; its number, for `said`.
+    @blocking
+    pub fn say(self, text: str): i64 {
+        const id = self.ids.fetch_add(1) + 1
+        var o = json.object()
+        o.set("op", json.text("say"))
+        o.set("id", json.int(id))
+        o.set("text", json.text(text))
+        self.send(o)
+        return id
+    }
+
+    /// Stops speaking now.
+    @blocking
+    pub fn hush(self) {
+        self.send_op("hush")
+    }
+
+    /// Hears one turn: waits up to `wait_ms` for speech to start, counted from when Pilot
+    /// stops speaking. The turn comes back through `next`.
+    @blocking
+    pub fn listen(self, wait_ms: i64) {
+        // What was heard before this listen and not used is old, but for a turn that is
+        // already under way: a user who spoke over Pilot.
+        var keep: List<Heard> = []
+        while const h = self.heard.try_receive() {
+            if h.kind == "start" || h.kind == "final" || h.kind == "barge" {
+                keep.push(h)
+            }
+        }
+        for h in keep {
+            self.heard.send(h.copy())
+        }
+        if keep.len > 0 {
+            return
+        }
+        var o = json.object()
+        o.set("op", json.text("listen"))
+        o.set("wait_ms", json.int(wait_ms))
+        self.send(o)
+    }
+
+    /// Stops listening.
+    @blocking
+    pub fn cancel(self) {
+        self.send_op("cancel")
+    }
+
+    /// What was heard next, waiting up to `wait_ms`; `None` when nothing came.
+    @blocking
+    pub fn next(self, wait_ms: i64): Heard? {
+        return self.heard.receive_timeout_blocking(wait_ms) ?? None
+    }
+
+    /// How many times the user has talked over Pilot, which stopped it.
+    pub fn barges(self): i64 {
+        return self.barged.load()
+    }
+
+    /// Whether the `say` numbered `id` has been played to the end.
+    pub fn said(self, id: i64): bool {
+        return self.said_id.load() >= id
+    }
+
+    /// Milliseconds from the end of the user's last turn to the first sound Pilot made after
+    /// it; 0 when there has been none yet.
+    pub fn answer_ms(self): i64 {
+        const end = self.turn_end_ms.load()
+        const at = self.sound_ms.load()
+        return if end > 0 && at > end { at - end } else { 0 }
+    }
+
+    /// When the user's last turn ended, by `time.now_ms`.
+    pub fn turn_end(self): i64 {
+        return self.turn_end_ms.load()
+    }
+
+    @blocking
+    pub fn stop(mut self) {
+        if const c = self.child {
+            self.send_op("quit")
+            var input = c.stdin.copy()
+            input.close()
+            _ = c.terminate_blocking(grace_ms: 1500)
+        }
+        self.child = None
+        self.alive.store(false)
+    }
+
+    @blocking
+    fn send_op(self, op: str) {
+        var o = json.object()
+        o.set("op", json.text(op))
+        self.send(o)
+    }
+
+    @blocking
+    fn send(self, o: json.Value) {
+        if const c = self.child {
+            _ = c.stdin.write_blocking("{o.to_json()}\n")
+        }
+    }
+}
+
+/// Reads the process's events until it ends: hearing goes to `heard`; when sound plays and
+/// ends is kept in the counters.
+@blocking
+fn read_events(out: process.Pipe, heard: Channel<Heard>, alive: Atomic<bool>, turn_end: Atomic<i64>, sound: Atomic<i64>, said: Atomic<i64>, barged: Atomic<i64>) {
+    var pending = String.new()
+    while true {
+        const bytes = out.read_blocking() ?? break
+        if bytes.len == 0 {
+            break
+        }
+        pending.push(String.from_utf8_lossy(bytes))
+        while const nl = pending.find("\n") {
+            const line = pending[0..nl].copy()
+            pending = pending[nl + 1..pending.len].copy()
+            const h = event(line) ?? continue
+            const now = time.now_ms()
+            if h.kind == "sound" {
+                if sound.load() < turn_end.load() {
+                    sound.store(now)
+                }
+            } else if h.kind == "said" {
+                _ = said.fetch_max(h.after_ms)
+            } else {
+                if h.kind == "final" {
+                    turn_end.store(now - h.after_ms)
+                }
+                if h.kind == "barge" {
+                    _ = barged.fetch_add(1)
+                }
+                heard.send(h)
+            }
+        }
+    }
+    alive.store(false)
+    heard.send(Heard { kind: "error", text: "the voice process ended" })
+}
+
+/// An event line as a `Heard`; for `sound` and `said`, the number of the `say` is in
+/// `after_ms`. `None` for a line that isn't one.
+pub fn event(line: str): Heard? {
+    const v = json.parse(line).ok() ?? return None
+    const kind = v.get("ev").as_text() ?? return None
+    var h = Heard { kind: kind }
+    h.text = v.get("text").as_text() ?? v.get("message").as_text() ?? ""
+    h.after_ms = v.get("after_ms").as_int() ?? v.get("id").as_int() ?? 0
+    h.stt_ms = v.get("stt_ms").as_int() ?? 0
+    return h
+}
+
+/// Where Pilot looks for the Python that has mlx-audio, first to last: the one set in the
+/// settings, `$PILOT_PYTHON`, then `~/.pilot/venv` and Pilot's own folder.
+pub fn pythons(set: str, home: str, env: str): List<String> {
+    var out: List<String> = []
+    for p in [set, env, "{home}/.pilot/venv/bin/python", "{home}/Library/Application Support/Pilot/venv/bin/python"] {
+        if p.len > 0 && !out.contains(p.copy()) {
+            out.push(p.copy())
+        }
+    }
+    return out
+}
+
+/// The first of `pythons` that is there; `""` for none.
+@blocking
+pub fn find_python(set: str): String {
+    const home = os.home() ?? ""
+    const env = os.env("PILOT_PYTHON") ?? ""
+    for p in pythons(set, home, env) {
+        if fs.exists(p) {
+            return p.copy()
+        }
+    }
+    return ""
+}
+
+test "the voice process's lines are read as events" {
+    const f = event("\{\"ev\": \"final\", \"text\": \"open a new tab\", \"after_ms\": 470, \"stt_ms\": 3\}") ?? Heard { kind: "?" }
+    assert f.kind == "final"
+    assert f.text == "open a new tab"
+    assert f.after_ms == 470
+    assert f.stt_ms == 3
+    const s = event("\{\"ev\": \"said\", \"id\": 7\}") ?? Heard { kind: "?" }
+    assert s.kind == "said"
+    assert s.after_ms == 7
+    const e = event("\{\"ev\": \"error\", \"message\": \"no microphone\"\}") ?? Heard { kind: "?" }
+    assert e.text == "no microphone"
+    assert event("Downloading...") == None
+}
+
+test "Pilot looks for mlx-audio's Python in the settings, then ~/.pilot/venv" {
+    const p = pythons("", "/Users/m", "")
+    assert p[0] == "/Users/m/.pilot/venv/bin/python"
+    assert p.len == 2
+    const q = pythons("/opt/py", "/Users/m", "/env/py")
+    assert q[0] == "/opt/py"
+    assert q[1] == "/env/py"
+}
+
+test "the script is given the settings" {
+    const s = Speech { python: "/p", voice: "bm_george", barge: false }
+    const a = s.args()
+    assert a.contains("bm_george")
+    assert a[a.len - 3] == "0"
+}

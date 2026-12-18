@@ -1,10 +1,19 @@
 // Pilot in the menu bar: an item at the right of the menu bar, a key that calls Pilot from any
-// app, and a small window that is a command bar first: what you said, then each step as Pilot
-// does it, then what it says back.
+// app, and one of two looks. The overlay look (the default) has no window: Pilot is a quiet bar
+// at the foot of the screen, with what you are saying as you say it, then what it does and
+// what it answers, and the marks it draws on the screen. The window look is a small window
+// that is a command bar first: what you said, then each step as Pilot does it, then what it
+// says back, with a Model tab to pick the model's server and model.
+//
+// Talking is a conversation: Pilot hears you as you speak, starts the model on the screen
+// while you are still talking, speaks its answer from the first sentence, stops when you talk
+// over it, and listens a few seconds more after it answers, for what you say next.
 //
 // The agent runs on a worker thread of its own, so the window never waits for the model or
 // the Mac. Commands go to it on one channel; what it says, asks and does comes back on
-// another, which a stream in the window reads; a yes or no goes back on a third.
+// another, which a stream in the window reads; a yes or no goes back on a third. A second
+// worker picks the server and the model, loads and unloads models and switches MTP, so a
+// model loading never holds up a command.
 //
 // How it looks, and why:
 // - It answers at once. What you typed or said shows the moment you send it, with grey
@@ -21,13 +30,20 @@
 @experimental import ui.testing
 import pilot.agent
 import pilot.agent.{Outcome}
+import pilot.look
+import pilot.overlay
+import pilot.servers
 import pilot.setup
 import pilot.voice
 import pilot.voice.{Voice}
 import time
 
-/// Something for the window: `kind` is `status`, `heard`, `said`, `note`, `ask`, `answered`,
-/// `saved` or `done`.
+/// Something for the window: `kind` is `status`, `call` (a call started, `ok`, or ended),
+/// `hearing` (the words so far), `heard`, `said`, `note`, `ask`,
+/// `answered`, `saved`, `done` or `timing`; or, from the model's worker, `server` (its kind,
+/// with its name, the model and thinking in `items`), `models` (a line per model: its name,
+/// `1` if loaded, its MTP (`on`, `off` or `-`) and why not, between tabs) or `model_note`
+/// (what the model's worker is doing; `ok` while it still is).
 pub struct Note {
     pub kind: String
     pub text: String = ""
@@ -38,11 +54,16 @@ pub struct Note {
 }
 
 /// What the worker is asked to do: run a command, typed, or heard first (`listen`); or forget
-/// a saved command (all of them when `text` is empty).
+/// a saved command (all of them when `text` is empty). The model's worker is asked an
+/// `action` instead: `list`, `server` (`value` is its kind), `use`, `load` or `unload` (a
+/// model), `mtp` or `thinking` (`on`), or `look` (`value` is `overlay` or `window`).
 pub struct Job {
     pub text: String = ""
     pub listen: bool = false
     pub forget: bool = false
+    pub action: String = ""
+    pub value: String = ""
+    pub on: bool = false
 }
 
 /// The person, as the window and the worker see them: what Pilot says goes to the window and
@@ -58,7 +79,18 @@ struct Bridge implements agent.Person {
     @blocking
     pub fn say(mut self, text: str) {
         self.events.send(Note { kind: "said", text: text.copy() })
-        self.voice.speak(text)
+        self.voice.speak(text, cut: false)
+    }
+
+    @blocking
+    pub fn say_part(mut self, part: str) {
+        self.voice.speak(part, cut: false)
+    }
+
+    @blocking
+    pub fn say_rest(mut self, text: str, rest: str) {
+        self.events.send(Note { kind: "said", text: text.copy() })
+        self.voice.speak(rest, cut: false)
     }
 
     @blocking
@@ -96,38 +128,94 @@ struct Bridge implements agent.Person {
     }
 }
 
-/// The worker: runs each job as it comes, until the channel of jobs is closed.
+/// How long a call waits for you to say something before it ends on its own.
+const QUIET_MS = 45000
+
+/// The settings both workers use, behind a lock.
+struct Shared {
+    s: setup.Settings
+}
+
+/// The worker: runs each job as it comes, until the channel of jobs is closed. The settings
+/// are common with the model's worker, which counts up `version` when it changes them; the
+/// agent is made again for the next command then.
+///
+/// A job that listens starts a call, as on a phone: Pilot hears what you say, knows from your
+/// pause that you have finished, answers or does it, and listens again, until you end the call
+/// (the key or the Talk button again, which sets `ending`), say that's all, or say nothing for
+/// `QUIET_MS`. You can talk over Pilot while it speaks: it stops, and hears you.
 @blocking
-fn serve(s: setup.Settings, jobs: Channel<Job>, events: Channel<Note>, answers: Channel<bool>) {
+fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs: Channel<Job>, events: Channel<Note>, answers: Channel<bool>) {
     const spoken = Atomic.new(false)
-    var a = setup.agent(s, false, Box.new(Bridge { voice: s.voice(), events: events, answers: answers, spoken: spoken }))
-    var ears = s.voice()
+    var s = common.lock().s.copy()
+    // One voice, for hearing and speaking, so that Pilot hears you talk over it.
+    var v = s.voice()
+    match v.start_live() {
+        Ok(_) => {}
+        Err(e) => events.send(Note { kind: "note", text: "voice: {e.message}; using the slower recorder" })
+    }
+    var seen = version.load()
+    var a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken }))
     events.send(saved(a))
+    var in_call = false
     while true {
-        const next = jobs.receive_blocking()
-        if next == None {
-            return
+        var job = Job {}
+        if in_call && ending.load() {
+            in_call = false
+            v.hush()
+            events.send(Note { kind: "call", ok: false })
         }
-        const job = next ?? Job {}
+        if in_call {
+            // The call goes on: a typed command or a forget comes first.
+            job = jobs.try_receive() ?? Job { listen: true }
+        } else {
+            const next = jobs.receive_blocking()
+            if next == None {
+                v.stop()
+                return
+            }
+            job = (next ?? Job {}).copy()
+        }
         if job.forget {
             a.macros.forget(job.text)
             events.send(saved(a))
             continue
         }
+        if version.load() != seen {
+            seen = version.load()
+            s = common.lock().s.copy()
+            a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken }))
+        }
         var command = job.text.copy()
         spoken.store(job.listen)
         if job.listen {
-            ears.hush()
+            if !in_call {
+                in_call = v.is_live()
+                ending.store(false)
+                if in_call {
+                    events.send(Note { kind: "call", ok: true })
+                }
+            }
             events.send(Note { kind: "status", text: "listening" })
-            command = match ears.listen() {
+            command = match hear(mut a, mut v, events, ending, if in_call { QUIET_MS } else { 60000 }) {
                 Ok(t) => t
                 Err(e) => {
+                    in_call = false
+                    events.send(Note { kind: "call", ok: false })
                     events.send(Note { kind: "done", text: e.message.copy(), ok: false })
                     continue
                 }
             }
-            if command.len == 0 {
-                events.send(Note { kind: "done", text: "I didn't hear anything.", ok: false })
+            if command.len == 0 || ends_call(command) {
+                if in_call {
+                    in_call = false
+                    if command.len > 0 {
+                        v.speak("Okay.", cut: false)
+                    }
+                    events.send(Note { kind: "call", ok: false })
+                } else {
+                    events.send(Note { kind: "done", text: "I didn't hear anything.", ok: false })
+                }
                 continue
             }
         }
@@ -139,10 +227,239 @@ fn serve(s: setup.Settings, jobs: Channel<Job>, events: Channel<Note>, answers: 
             _ => false
         }
         if !worked {
-            ears.speak("Sorry, that didn't work.")
+            v.speak("Sorry, that didn't work.", cut: false)
         }
         events.send(Note { kind: "done", text: outcome(o), ok: worked })
         events.send(saved(a))
+        if job.listen {
+            time.sleep_blocking(50)
+            events.send(Note { kind: "timing", text: timing(v.answer_ms(), a.stats()) })
+        }
+    }
+}
+
+/// Hears a command, sending the words so far to the window as they come, and starting the
+/// model on the screen while you are still speaking; `""` when nothing was said within
+/// `wait_ms`, or the call was ended. Without the live voice, it records, then reads the
+/// recording.
+@blocking
+fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<bool>, wait_ms: i64): Result<String> {
+    if !v.is_live() {
+        return v.listen()
+    }
+    v.begin(wait_ms)
+    const until = time.now_ms() + wait_ms + 120000
+    var warmed = false
+    while true {
+        const got = v.heard(250)
+        if got == None {
+            if ending.load() {
+                v.cancel()
+                return ""
+            }
+            if time.now_ms() > until {
+                v.cancel()
+                return ""
+            }
+            continue
+        }
+        const h = got ?? return ""
+        if h.kind == "start" || h.kind == "barge" {
+            events.send(Note { kind: "hearing" })
+        } else if h.kind == "partial" {
+            events.send(Note { kind: "hearing", text: h.text.copy() })
+            if !warmed {
+                a.warm()
+                warmed = true
+            }
+        } else if h.kind == "final" {
+            return voice.clean(h.text)
+        } else if h.kind == "error" {
+            return error("the live voice stopped: {h.text}")
+        } else {
+            return ""
+        }
+    }
+    return ""
+}
+
+/// Whether what was said ends the call: "that's all", "goodbye", "stop listening", "end the
+/// call", "hang up" and the like, said on their own.
+pub fn ends_call(said: str): bool {
+    var t = String.new()
+    for ch in said.to_lower().chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ' ' {
+            t.push_char(ch)
+        } else if ch == '\'' || ch == '’' {
+            continue
+        } else {
+            t.push_char(' ')
+        }
+    }
+    var words: List<String> = []
+    for w in t.split(" ") {
+        if w.len > 0 {
+            words.push(w.copy())
+        }
+    }
+    const plain = words.join(" ")
+    for end in ["thats all", "that is all", "thatll be all", "thats it", "that is it", "goodbye", "good bye", "bye", "bye bye", "stop listening", "end call", "end the call", "hang up", "thats all thanks", "thats all thank you", "thanks thats all", "thank you thats all", "thanks bye", "thank you bye", "okay bye", "ok bye", "were done", "we are done", "im done", "i am done"] {
+        if plain == end {
+            return true
+        }
+    }
+    return false
+}
+
+/// How quick a spoken command was, in a line: from the end of your words to Pilot's first
+/// sound, and what the model's server said.
+pub fn timing(sound_ms: i64, stats: str): String {
+    var out = if sound_ms > 0 { "First sound {sound_ms} ms after you stopped" } else { String.new() }
+    if stats.len > 0 {
+        out.push(if out.len > 0 { "; {stats}" } else { stats.copy() })
+    }
+    return out
+}
+
+/// The model's worker: picks the server and the model, loads and unloads models and switches
+/// MTP and thinking, saving each choice in the settings file and telling the command worker
+/// through `version`. It says what it does in `model_note`s, and what there is in `server` and
+/// `models`.
+@blocking
+fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, events: Channel<Note>) {
+    tell_models(common, events, false)
+    while true {
+        const next = jobs.receive_blocking()
+        if next == None {
+            common.lock().s.host().stop_splash()
+            return
+        }
+        const job = next ?? Job {}
+        var s = common.lock().s.copy()
+        const h = s.host()
+        var changed = false
+        var said = String.new()
+        var failed = false
+        match job.action {
+            "server" => {
+                if job.value != h.kind {
+                    h.stop_splash()
+                    s.server_kind = job.value.copy()
+                    s.server = "{servers.preset(job.value)}/v1"
+                    s.model = String.new()
+                    keep(s, "server_kind", setup.quoted(s.server_kind))
+                    keep(s, "server", setup.quoted(s.server))
+                    keep(s, "model", setup.quoted(""))
+                    changed = true
+                    said = "Using {servers.name(job.value)}."
+                }
+            }
+            "use" => {
+                events.send(Note { kind: "model_note", text: "Loading {job.value}…", ok: true })
+                if const e = ready(h, job.value).err() {
+                    said = e.message.copy()
+                    failed = true
+                } else {
+                    s.model = job.value.copy()
+                    keep(s, "model", setup.quoted(s.model))
+                    changed = true
+                    said = "Using {job.value}."
+                }
+            }
+            "load" => {
+                events.send(Note { kind: "model_note", text: "Loading {job.value}…", ok: true })
+                match h.load(job.value) {
+                    Ok(_) => said = "Loaded {job.value}."
+                    Err(e) => {
+                        said = e.message.copy()
+                        failed = true
+                    }
+                }
+            }
+            "unload" => {
+                match h.unload(job.value) {
+                    Ok(_) => said = "Unloaded {job.value}."
+                    Err(e) => {
+                        said = e.message.copy()
+                        failed = true
+                    }
+                }
+            }
+            "mtp" => {
+                events.send(Note { kind: "model_note", text: "Turning MTP {if job.on { "on" } else { "off" }}; oMLX loads the model again…", ok: true })
+                match h.set_mtp(s.model, job.on) {
+                    Ok(_) => said = "MTP is {if job.on { "on" } else { "off" }}."
+                    Err(e) => {
+                        said = e.message.copy()
+                        failed = true
+                    }
+                }
+            }
+            "thinking" => {
+                s.thinking = job.on
+                keep(s, "thinking", if job.on { "true" } else { "false" })
+                changed = true
+                said = if job.on { "The model thinks before it answers: slower, sometimes better." } else { "Thinking is off: the model answers straight away." }
+            }
+            "look" => {
+                s.look = job.value.copy()
+                keep(s, "look", setup.quoted(s.look))
+            }
+            _ => {}
+        }
+        if changed {
+            common.lock().s = s
+            _ = version.fetch_add(1)
+        }
+        events.send(Note { kind: "model_note", text: said, ok: false })
+        tell_models(common, events, failed)
+    }
+}
+
+/// Loads the model if the server hasn't it loaded yet.
+@blocking
+fn ready(h: servers.Server, id: str): Result<void> {
+    for r in h.models()? {
+        if r.id == id && r.loaded {
+            return
+        }
+    }
+    return h.load(id)
+}
+
+/// Saves a setting, if Pilot has a settings file.
+@blocking
+fn keep(s: setup.Settings, key: str, value: str) {
+    if s.file.len > 0 {
+        _ = setup.save(s.file, key, value)
+    }
+}
+
+/// Tells the window the server, the model and the models there are. With no model chosen, the
+/// first loaded one is used, as the server would.
+@blocking
+fn tell_models(common: Mutex<Shared>, events: Channel<Note>, quiet: bool) {
+    const s = common.lock().s.copy()
+    const h = s.host()
+    events.send(Note { kind: "server", text: h.kind.copy(), items: [h.name(), s.model.copy(), if s.thinking { "on" } else { "off" }] })
+    match h.models() {
+        Ok(rows) => {
+            var items: List<String> = []
+            for r in rows {
+                const mtp = match r.mtp {
+                    Some(on) => if on { "on" } else { "off" }
+                    None => "-"
+                }
+                items.push("{r.id}\t{if r.loaded { "1" } else { "0" }}\t{mtp}\t{r.mtp_note}")
+            }
+            events.send(Note { kind: "models", items: items })
+        }
+        Err(e) => {
+            events.send(Note { kind: "models", ok: false })
+            if !quiet {
+                events.send(Note { kind: "model_note", text: "{h.name()} isn't answering at {h.root}: {e.message}", ok: false })
+            }
+        }
     }
 }
 
@@ -201,7 +518,7 @@ pub struct Step {
 
 /// The window's size; it is a panel to glance at, not a place to work in.
 const WIDTH: f64 = 420
-const HEIGHT: f64 = 480
+const HEIGHT: f64 = 500
 /// The Talk button, and the progress bar it becomes.
 const TALK: f64 = 88
 const BAR: f64 = 152
@@ -209,15 +526,59 @@ const BAR: f64 = 152
 const TAB: f64 = 96
 /// The pill's key, to find it in tests.
 const PILL: i64 = 901
+/// The servers Pilot can pick, as the settings name them.
+const KINDS: [str; 3] = ["lmstudio", "omlx", "splash"]
+
+/// Pilot's colours: warm near-black surfaces, quiet text, and one terracotta accent for the
+/// one thing to press. Always dark, so the window and the bar on the screen look alike.
+pub fn theme(): ui.Theme {
+    var t = ui.dark()
+    t.background = rgb(26, 25, 24, 1)
+    t.foreground = rgb(242, 239, 234, 1)
+    t.muted = rgb(154, 149, 142, 1)
+    t.accent = rgb(200, 104, 74, 1)
+    t.primary = rgb(200, 104, 74, 1)
+    t.on_primary = rgb(255, 255, 255, 1)
+    t.success = rgb(95, 185, 138, 1)
+    t.warning = rgb(233, 161, 59, 1)
+    t.danger = rgb(229, 98, 92, 1)
+    t.border = rgb(52, 49, 45, 1)
+    t.subtle = rgb(38, 36, 33, 1)
+    t.surface = rgb(34, 32, 30, 1)
+    t.elevated = rgb(43, 40, 38, 1)
+    t.popover = rgb(34, 32, 30, 0.96)
+    t.hover = rgb(255, 255, 255, 0.05)
+    t.pressed = rgb(255, 255, 255, 0.1)
+    t.selected = rgb(200, 104, 74, 0.16)
+    t.ring = rgb(200, 104, 74, 1)
+    t.selection = rgb(200, 104, 74, 0.3)
+    t.input_border = rgb(56, 52, 48, 1)
+    t.radius = 8
+    t.radius_large = 14
+    return t
+}
+
+fn rgb(r: i64, g: i64, b: i64, a: f64): ui.Rgba {
+    return ui.Rgba { r: (r as f64) / 255, g: (g as f64) / 255, b: (b as f64) / 255, a: a }
+}
 
 pub struct Pilot implements ui.Component {
     pub jobs: Channel<Job> = Channel<Job>.new()
+    /// For the model's worker.
+    pub model_jobs: Channel<Job> = Channel<Job>.new()
     pub events: Channel<Note> = Channel<Note>.new()
     pub answers: Channel<bool> = Channel<bool>.new()
+    /// Set to end a call; the worker reads it.
+    pub ending: Atomic<bool> = Atomic.new(false)
+    /// Pilot's bar on the screen, in the overlay look: what to show goes to a thread that
+    /// draws it.
+    pub bars: Channel<overlay.Mark> = Channel<overlay.Mark>.new()
     /// The key that calls Pilot from any app, as `ui` writes chords: `alt-space`.
     pub hotkey: String = "alt-space"
     @state pub phase: Phase = Ready
     @state pub heard: String = ""
+    /// Whether `heard` is still being said.
+    @state pub hearing: bool = false
     /// Which app Pilot reads, when it isn't the one in front.
     @state pub looking: String = ""
     @state pub steps: List<Step> = []
@@ -227,7 +588,26 @@ pub struct Pilot implements ui.Component {
     @state pub out_loud: bool = false
     @state pub typed: String = ""
     @state pub saved: List<String> = []
-    /// 0 for Now, 1 for Saved.
+    /// Whether a call is on: Pilot keeps listening between commands.
+    @state pub in_call: bool = false
+    /// How quick the last spoken command was.
+    @state pub timing: String = ""
+    /// `overlay` (no window, the bar on the screen) or `window`.
+    @state pub look: String = "window"
+    /// Whether the window is put away, in the overlay look.
+    @state pub hidden: bool = false
+    /// The bar last drawn, so the same one isn't sent twice.
+    @state pub last_bar: String = ""
+    /// The model's server, its name, the model, whether it thinks first, the models there are
+    /// (as `Note.items` gives them), and what the model's worker is doing.
+    @state pub server_kind: String = ""
+    @state pub server_name: String = ""
+    @state pub model: String = ""
+    @state pub thinking: bool = false
+    @state pub models: List<String> = []
+    @state pub model_note: String = ""
+    @state pub model_busy: bool = false
+    /// 0 for Now, 1 for Saved, 2 for Model.
     @state pub tab: i64 = 0
     @state pub active: bool = true
     @state pub beat: i64 = 0
@@ -239,28 +619,56 @@ pub struct Pilot implements ui.Component {
         const events = self.events
         return App(stays_open: !self.quitting) {
             if !self.quitting {
-                Window("Pilot", key: "pilot", width: WIDTH, height: HEIGHT, title_bar: Transparent, glass: 0.9, focused: self.summoned, on_active: (mut me, on) => me.shown(on), on_key: [Key("enter", (mut me) => me.answer(true)), Key("escape", (mut me) => me.answer(false))], global_keys: [Key(self.hotkey, (mut me) => me.summon())], status_items: [
-                    StatusItem(if self.busy() { "…" } else { "" }, icon: Bot, label: "Pilot") {
-                        MenuItem("Talk to Pilot", on_click: (mut me) => me.talk(), shortcut: self.hotkey, disabled: self.busy())
+                Window("Pilot", key: "pilot", width: WIDTH, height: HEIGHT, theme: theme(), dark_theme: theme(), title_bar: Transparent, focused: self.summoned && !self.hidden, on_active: (mut me, on) => me.shown(on), on_key: self.window_keys(), global_keys: self.global_keys(), status_items: [
+                    StatusItem(if self.in_call { "●" } else if self.busy() { "…" } else { "" }, icon: Bot, label: "Pilot") {
+                        MenuItem(if self.in_call { "End Call" } else { "Talk to Pilot" }, on_click: (mut me) => me.talk(), shortcut: self.hotkey)
+                        MenuItem("Type a Command…", on_click: (mut me) => me.type_command(), disabled: self.busy())
                         Divider()
+                        MenuItem("Server: {self.server_name}") {
+                            for k in KINDS {
+                                const kind = k.copy()
+                                MenuItem(servers.name(k), on_click: (mut me) => me.pick_server(kind), checked: self.server_kind == k, disabled: self.model_busy)
+                            }
+                        }
+                        MenuItem(if self.model.len > 0 { "Model: {short(self.model)}" } else { "Model" }) {
+                            for i, row in self.models {
+                                const f = fields(row)
+                                MenuItem(if f[1] == "1" { "{f[0]}  ·  loaded" } else { f[0].copy() }, on_click: (mut me) => me.use_model(i), checked: f[0] == self.current_model(), disabled: self.model_busy, key: 500 + i)
+                            }
+                            if self.models.len == 0 {
+                                MenuItem("No models: is {self.server_name} running?", disabled: true)
+                            }
+                            Divider()
+                            MenuItem("Unload {short(self.current_model())}", on_click: (mut me) => me.unload(), disabled: self.model_busy || !self.current_loaded())
+                            MenuItem("Refresh", on_click: (mut me) => me.ask_model("list", "", false))
+                        }
+                        MenuItem(if self.mtp_note().len == 0 { "MTP" } else { "MTP (not here)" }, on_click: (mut me) => me.toggle_mtp(), checked: self.mtp_on(), disabled: self.mtp_note().len > 0 || self.model_busy)
+                        MenuItem("Let the Model Think First", on_click: (mut me) => me.toggle_thinking(), checked: self.thinking, disabled: self.model_busy)
+                        Divider()
+                        MenuItem("Look") {
+                            MenuItem("Overlay", on_click: (mut me) => me.set_look("overlay"), checked: self.look == "overlay")
+                            MenuItem("Window", on_click: (mut me) => me.set_look("window"), checked: self.look == "window")
+                        }
                         MenuItem("Forget Saved Commands", on_click: (mut me) => me.forget(""), disabled: self.busy() || self.saved.len == 0)
                         Divider()
                         MenuItem("Quit Pilot", on_click: (mut me) => me.quit())
                     },
                 ]) {
-                    Column(padding_x: 16, padding_y: 12, gap: 14, grow: 1) {
+                    Column(padding_x: 20, padding_y: 14, gap: 16, grow: 1) {
                         // Streams first: an element is known by its place, and these must
                         // not move when the views after them come and go.
                         Stream(key: "events", run: (out) => pump(events, out), each: (mut me, n: Note) => me.got(n))
-                        if self.phase == Listening && self.active {
+                        if (self.phase == Listening || self.in_call) && self.active {
                             Stream(key: "breathe", run: (out) => breathe(out), each: (mut me, n: i64) => me.beat = n)
                         }
                         self.header()
                         self.command_bar()
                         if self.tab == 0 {
                             self.now()
-                        } else {
+                        } else if self.tab == 1 {
                             self.saved_list()
+                        } else {
+                            self.model_panel()
                         }
                         Spacer()
                         self.tabs()
@@ -270,6 +678,24 @@ pub struct Pilot implements ui.Component {
         }
     }
 
+    /// Return and Escape answer a question while Pilot asks one; otherwise Return is the
+    /// command field's, which sends the command.
+    fn window_keys(self): List<ui.KeyBinding<Pilot>> {
+        if self.asking.len > 0 {
+            return [Key("enter", (mut me) => me.answer(true)), Key("escape", (mut me) => me.answer(false))]
+        }
+        return []
+    }
+
+    /// The hotkey, always; and Return and Escape for a question while the window is put away,
+    /// so a question can be answered from any app.
+    fn global_keys(self): List<ui.KeyBinding<Pilot>> {
+        if self.hidden && self.asking.len > 0 {
+            return [Key(self.hotkey, (mut me) => me.summon()), Key("enter", (mut me) => me.answer(true)), Key("escape", (mut me) => me.answer(false))]
+        }
+        return [Key(self.hotkey, (mut me) => me.summon())]
+    }
+
     // ---- The parts of the window
 
     /// Pilot's name, its dot, what it is doing, and the key that calls it. The strip moves the
@@ -277,42 +703,62 @@ pub struct Pilot implements ui.Component {
     fn header(self): ui.View<Pilot> {
         const phase = self.phase
         const beat = self.beat
+        const call = self.in_call
         return Row(height: 28, gap: 8, align: Center) {
-            Row(width: 60) {}
-            Canvas("", paint: (mut p) => dot(mut p, phase, beat), width: 14, height: 14)
+            Row(width: 56) {}
+            Canvas("", paint: (mut p) => dot(mut p, phase, beat, call), width: 14, height: 14)
             Text("Pilot", weight: Semibold)
-            Text(phase_label(self.phase), style: Caption, color: Muted, key: 1)
+            Text(if self.in_call && self.phase == Listening { "On a call" } else { phase_label(self.phase) }, style: Caption, color: Muted, key: 1)
                 .transition(Fade)
             Spacer()
             Text(agent.keys(self.hotkey.replace("-", "+")), style: Caption, color: Muted)
-                .tooltip("Press it in any app to talk to Pilot")
+                .tooltip("Press it in any app to start or end a call with Pilot")
         }
             .drags_window()
     }
 
     /// The field to type a command in, and the Talk button, which is the progress bar while
-    /// Pilot works.
+    /// Pilot works, and End while a call is on.
     fn command_bar(self): ui.View<Pilot> {
-        return Row(height: 44, padding_x: 6, gap: 6, align: Center, radius: 12, background: Surface, border: Border) {
-            TextField(self.typed, on_change: (mut me, t: String) => me.typed = t, label: "Command", placeholder: "Tell Pilot what to do", bordered: false, on_submit: (mut me) => me.send(), autofocus: true, focused: self.summoned, disabled: self.busy(), grow: 1)
-            self.talk_button()
+        return Row(height: 48, padding_x: 8, gap: 8, align: Center, radius: 14, background: Surface, border: Border) {
+            TextField(self.typed, on_change: (mut me, t: String) => me.typed = t, label: "Command", placeholder: "Tell Pilot what to do", bordered: false, on_submit: (mut me) => me.send(), autofocus: true, focused: self.summoned, disabled: self.busy() && !self.in_call, grow: 1)
+            if self.typed.trim().len > 0 {
+                Pressable(on_click: (mut me) => me.send(), width: 34, height: 34, radius: 17, background: Primary, key: 8) {
+                    Row(grow: 1, align: Center, justify: Center) {
+                        Icon(ArrowUp, label: "Send", color: Rgb(1, 1, 1, 1), size: 16)
+                    }
+                }
+                    .tooltip("Send (↩)")
+                    .transition(Scale)
+            } else {
+                self.talk_button()
+            }
         }
-            .shadow(blur: 8, y: 2, color: Rgb(0, 0, 0, 0.06))
     }
 
     fn talk_button(self): ui.View<Pilot> {
+        if self.in_call && (self.phase == Listening || !self.busy()) {
+            return Pressable(on_click: (mut me) => me.talk(), width: TALK, height: 34, radius: 17, background: Subtle, border: Accent, key: 7) {
+                Row(grow: 1, gap: 6, align: Center, justify: Center) {
+                    Icon(Close, label: "", color: Accent, size: 14)
+                    Text("End", weight: Medium, color: Accent)
+                }
+            }
+                .tooltip("End the call")
+                .animated(curve: Snappy)
+        }
         if !self.busy() {
-            return Pressable(on_click: (mut me) => me.talk(), width: TALK, height: 32, radius: 16, background: Primary, key: 7) {
+            return Pressable(on_click: (mut me) => me.talk(), width: TALK, height: 34, radius: 17, background: Primary, key: 7) {
                 Row(grow: 1, gap: 6, align: Center, justify: Center) {
                     Icon(Bot, label: "", color: Rgb(1, 1, 1, 1), size: 14)
                     Text("Talk", weight: Medium, color: Rgb(1, 1, 1, 1))
                 }
             }
-                .tooltip("Talk to Pilot")
+                .tooltip("Start a call with Pilot: just talk, and it answers when you pause")
                 .animated(curve: Snappy)
         }
         const progress = self.progress()
-        return Pressable(on_click: (mut me) => me.nothing(), width: BAR, height: 32, radius: 16, background: Subtle, key: 7) {
+        return Pressable(on_click: (mut me) => me.nothing(), width: BAR, height: 34, radius: 17, background: Subtle, key: 7) {
             Column(grow: 1, padding_x: 14, gap: 4, justify: Center) {
                 Text(phase_label(self.phase), style: Caption, weight: Medium, wrap: false)
                 Canvas("Progress", paint: (mut p) => bar(mut p, progress), height: 3)
@@ -325,19 +771,19 @@ pub struct Pilot implements ui.Component {
     /// first command, what Pilot can do.
     fn now(self): ui.View<Pilot> {
         if self.heard.len == 0 && self.phase != Listening {
-            return Column(gap: 6, padding_x: 4, key: 20) {
-                Text("Say or type what you want done.", weight: Medium)
-                Text("“Open Safari and search for flights to Lisbon”, or “where's the Wi‑Fi setting?” to have it shown on screen.", style: Caption, color: Muted)
-                Text("Pilot asks before it sends, buys or deletes anything.", style: Caption, color: Muted)
+            return Column(gap: 8, padding_x: 4, key: 20) {
+                Text("Talk, or type what you want done.", weight: Medium)
+                Text("Press Talk or {agent.keys(self.hotkey.replace("-", "+"))} and just speak: Pilot answers when you pause, and keeps listening until you say “that's all” or press it again.", style: Caption, color: Muted, wrap: true)
+                Text("“Open Safari and search for flights to Lisbon”, or “where's the Wi‑Fi setting?” to have it shown on screen. Pilot asks before it sends, buys or deletes anything.", style: Caption, color: Muted, wrap: true)
             }
                 .transition(Fade)
         }
-        return Column(gap: 10, key: 21) {
+        return Column(gap: 12, key: 21) {
             if self.heard.len > 0 {
-                Text("“{self.heard}”", style: Heading, wrap: true, padding_x: 4, key: 22)
+                Text(if self.hearing { "{self.heard}…" } else { "“{self.heard}”" }, style: Heading, color: if self.hearing { Muted } else { Foreground }, wrap: true, padding_x: 4, key: 22)
                     .transition(Fade)
             } else {
-                Text("Listening…", style: Heading, color: Muted, padding_x: 4, key: 23)
+                Text(if self.in_call { "Listening. Just talk." } else { "Listening…" }, style: Heading, color: Muted, padding_x: 4, key: 23)
                     .transition(Fade)
             }
             if self.looking.len > 0 {
@@ -361,9 +807,11 @@ pub struct Pilot implements ui.Component {
                 }
             }
             if self.reply.len > 0 {
-                Row(gap: 8, padding_x: 4, key: 25) {
-                    Icon(MessageSquare, label: "", color: Muted, size: 14)
-                    Text(self.reply, wrap: true, grow: 1, width: 0)
+                Column(gap: 6, padding: 14, radius: 14, background: Surface, key: 25) {
+                    Text(self.reply, wrap: true)
+                    if self.timing.len > 0 {
+                        Text(self.timing, style: Caption, color: Muted, wrap: true)
+                    }
                 }
                     .transition(Rise)
             }
@@ -383,7 +831,7 @@ pub struct Pilot implements ui.Component {
     fn step_row(self, step: Step, i: i64): ui.View<Pilot> {
         const current = i == self.steps.len - 1 && step.mark == Doing
         const behind = self.asking.len > 0 && i < self.steps.len - 1
-        return Row(height: 30, gap: 10, padding_x: 8, align: Center, radius: 8, background: if current { Subtle } else { None }, opacity: if behind { 0.35 } else { 1 }, key: 100 + i) {
+        return Row(height: 32, gap: 10, padding_x: 10, align: Center, radius: 10, background: if current { Subtle } else { None }, opacity: if behind { 0.35 } else { 1 }, key: 100 + i) {
             Stack(width: 16, height: 16, align: Center) {
                 match step.mark {
                     Doing => Spinner(size: 14, key: 1).transition(Fade)
@@ -399,7 +847,7 @@ pub struct Pilot implements ui.Component {
 
     /// The question, opened under the step it is about.
     fn question(self): ui.View<Pilot> {
-        return Column(gap: 10, padding: 12, radius: 12, background: Surface, border: Border, key: 30) {
+        return Column(gap: 12, padding: 14, radius: 14, background: Surface, border: Border, key: 30) {
             Row(gap: 8, align: Start) {
                 Icon(CircleAlert, label: "", color: Warning, size: 16)
                 Text(self.asking, weight: Medium, wrap: true, grow: 1, width: 0)
@@ -410,7 +858,6 @@ pub struct Pilot implements ui.Component {
             }
             Text(if self.out_loud { "Or say yes or no. ↩ is yes, ⎋ is no." } else { "↩ is yes, ⎋ is no." }, style: Caption, color: Muted)
         }
-            .shadow(blur: 16, y: 4, color: Rgb(0, 0, 0, 0.08))
             .transition(Rise)
             .animated(curve: Smooth)
     }
@@ -420,7 +867,7 @@ pub struct Pilot implements ui.Component {
         if self.saved.len == 0 {
             return Column(gap: 6, padding_x: 4, key: 40) {
                 Text("Nothing saved yet.", weight: Medium)
-                Text("Commands that work are kept here, and next time run straight away, without the model.", style: Caption, color: Muted)
+                Text("Commands that work are kept here, and next time run straight away, without the model.", style: Caption, color: Muted, wrap: true)
             }
                 .transition(Fade)
         }
@@ -429,8 +876,8 @@ pub struct Pilot implements ui.Component {
                 const parts = item.split("\t").to_list()
                 const command = parts[0].copy()
                 const count = if parts.len > 1 { parts[1].copy() } else { "" }
-                Row(height: 34, gap: 8, padding_x: 8, align: Center, radius: 8, key: 200 + i) {
-                    Pressable(on_click: (mut me) => me.run_saved(i), grow: 1, height: 30) {
+                Row(height: 36, gap: 8, padding_x: 10, align: Center, radius: 10, key: 200 + i) {
+                    Pressable(on_click: (mut me) => me.run_saved(i), grow: 1, height: 32) {
                         Row(gap: 8, align: Center, grow: 1) {
                             Text(command, wrap: false, grow: 1, width: 0)
                             Text(if count == "1" { "1 step" } else { "{count} steps" }, style: Caption, color: Muted)
@@ -444,20 +891,74 @@ pub struct Pilot implements ui.Component {
             .transition(Fade)
     }
 
-    /// Now and Saved, with a pill that glides to the one shown.
+    /// The model: which server, which model (loading it if it isn't), MTP and thinking, and
+    /// how Pilot looks.
+    fn model_panel(self): ui.View<Pilot> {
+        var names: List<String> = []
+        var at = -1
+        for i, row in self.models {
+            const f = fields(row)
+            names.push(if f[1] == "1" { "{f[0]} · loaded" } else { f[0].copy() })
+            if f[0] == self.current_model() {
+                at = i
+            }
+        }
+        const note = self.mtp_note()
+        return Column(gap: 14, padding_x: 4, key: 50) {
+            Column(gap: 6) {
+                Text("Server", style: Caption, color: Muted)
+                Row(height: 32, radius: 10, background: Subtle, padding: 3, gap: 3) {
+                    for i, k in KINDS {
+                        const kind = k.copy()
+                        Pressable(on_click: (mut me) => me.pick_server(kind), grow: 1, height: 26, radius: 8, background: if self.server_kind == k { Surface } else { None }, key: 600 + i) {
+                            Row(grow: 1, align: Center, justify: Center) {
+                                Text(servers.name(k), style: Caption, weight: Medium, color: if self.server_kind == k { Foreground } else { Muted })
+                            }
+                        }
+                    }
+                }
+            }
+            Column(gap: 6) {
+                Text("Model", style: Caption, color: Muted)
+                Row(gap: 8, align: Center) {
+                    Select(at, options: names, label: "Model", on_change: (mut me, i) => me.use_model(i), placeholder: if self.models.len == 0 { "No models" } else { "Choose…" }, disabled: self.model_busy || self.models.len == 0, grow: 1)
+                    Button("Unload", on_click: (mut me) => me.unload(), disabled: self.model_busy || !self.current_loaded())
+                }
+            }
+            Column(gap: 4) {
+                Switch(self.mtp_on(), label: "MTP: predict several words at once", on_toggle: (mut me) => me.toggle_mtp(), disabled: note.len > 0 || self.model_busy)
+                if note.len > 0 {
+                    Text(note, style: Caption, color: Muted, wrap: true)
+                }
+            }
+            Switch(self.thinking, label: "Let the model think first (slower)", on_toggle: (mut me) => me.toggle_thinking(), disabled: self.model_busy)
+            Switch(self.look == "overlay", label: "Overlay: a bar on the screen, no window", on_toggle: (mut me) => me.set_look(if me.look == "overlay" { "window" } else { "overlay" }))
+            if self.model_note.len > 0 {
+                Row(gap: 8, align: Center) {
+                    if self.model_busy {
+                        Spinner(size: 12)
+                    }
+                    Text(self.model_note, style: Caption, color: Muted, wrap: true, grow: 1, width: 0)
+                }
+            }
+        }
+            .transition(Fade)
+    }
+
+    /// Now, Saved and Model, with a pill that glides to the one shown.
     fn tabs(self): ui.View<Pilot> {
         const at = (self.tab as f64) * TAB
         return Row(justify: Center) {
-            Stack(width: TAB * 2 + 6, height: 30, radius: 15, background: Subtle, align: Start) {
+            Stack(width: TAB * 3 + 6, height: 30, radius: 15, background: Subtle, align: Start) {
                 Row(padding: 3) {
                     Row(width: at, key: 1).animated(curve: Snappy)
-                    Row(width: TAB, height: 24, radius: 12, background: Surface, key: PILL)
-                        .shadow(blur: 3, y: 1, color: Rgb(0, 0, 0, 0.12))
+                    Row(width: TAB, height: 24, radius: 12, background: Elevated, key: PILL)
                         .animated(curve: Snappy)
                 }
                 Row(padding: 3) {
                     tab_label("Now", self.tab == 0, 0)
                     tab_label(if self.saved.len > 0 { "Saved · {self.saved.len}" } else { "Saved" }, self.tab == 1, 1)
+                    tab_label("Model", self.tab == 2, 2)
                 }
             }
         }
@@ -468,24 +969,54 @@ pub struct Pilot implements ui.Component {
     /// Runs the typed command.
     pub fn send(mut self) {
         const command = self.typed.trim().copy()
-        if command.len == 0 || self.busy() {
+        if command.len == 0 || (self.busy() && !self.in_call) {
             return
         }
         self.typed = String.new()
         self.start(Job { text: command })
+        if self.look == "overlay" {
+            self.put_away()
+        }
     }
 
-    /// Listens for a command and runs it.
+    /// Starts a call, or ends the one that is on.
     pub fn talk(mut self) {
+        if self.in_call {
+            self.end_call()
+            return
+        }
         if !self.busy() {
+            self.in_call = true
             self.start(Job { listen: true })
         }
     }
 
-    /// The hotkey: brings the window forward and listens.
+    /// Ends the call: Pilot stops listening once what it is doing is done.
+    pub fn end_call(mut self) {
+        self.ending.store(true)
+        self.in_call = false
+        if self.phase == Listening {
+            self.phase = if self.steps.len > 0 || self.reply.len > 0 { Finished } else { Ready }
+        }
+        self.sync_bar()
+    }
+
+    /// The hotkey: starts or ends a call. In the window look the window comes forward too.
     pub fn summon(mut self) {
-        self.summoned = true
+        if self.look == "window" {
+            self.summoned = true
+        }
         self.talk()
+    }
+
+    /// Opens the window to type a command, in either look.
+    pub fn type_command(mut self) {
+        self.tab = 0
+        self.summoned = true
+        if self.hidden {
+            _ = look.show_window("Pilot", true)
+            self.hidden = false
+        }
     }
 
     pub fn nothing(mut self) {}
@@ -513,14 +1044,22 @@ pub struct Pilot implements ui.Component {
 
     fn start(mut self, own job: Job) {
         self.tab = 0
+        self.clear_command()
         self.heard = if job.listen { String.new() } else { job.text.copy() }
+        self.phase = if job.listen { Listening } else { Thinking }
+        self.jobs.send(job)
+        self.sync_bar()
+    }
+
+    fn clear_command(mut self) {
+        self.heard = String.new()
+        self.hearing = false
         self.looking = String.new()
         self.steps = []
         self.reply = String.new()
         self.result = String.new()
         self.asking = String.new()
-        self.phase = if job.listen { Listening } else { Thinking }
-        self.jobs.send(job)
+        self.timing = String.new()
     }
 
     pub fn answer(mut self, yes: bool) {
@@ -530,7 +1069,10 @@ pub struct Pilot implements ui.Component {
     }
 
     pub fn quit(mut self) {
+        self.ending.store(true)
         self.jobs.close()
+        self.model_jobs.close()
+        self.bars.close()
         self.quitting = true
     }
 
@@ -538,7 +1080,119 @@ pub struct Pilot implements ui.Component {
         self.active = on
         if !on {
             self.summoned = false
+            // In the overlay look the window is for typing a command: it goes when you leave.
+            if self.look == "overlay" && !self.hidden {
+                self.put_away()
+            }
         }
+    }
+
+    // ---- The model, and how Pilot looks
+
+    fn ask_model(mut self, action: str, value: str, on: bool) {
+        if action != "list" && action != "look" && action != "thinking" && action != "unload" {
+            self.model_busy = true
+        }
+        self.model_jobs.send(Job { action: action.copy(), value: value.copy(), on: on })
+    }
+
+    fn pick_server(mut self, kind: str) {
+        if kind != self.server_kind && !self.model_busy {
+            self.models = []
+            self.ask_model("server", kind, false)
+        }
+    }
+
+    fn use_model(mut self, i: i64) {
+        if i >= 0 && i < self.models.len && !self.model_busy {
+            const id = fields(self.models[i])[0].copy()
+            self.ask_model("use", id, false)
+        }
+    }
+
+    fn unload(mut self) {
+        const id = self.current_model()
+        if id.len > 0 {
+            self.ask_model("unload", id, false)
+        }
+    }
+
+    fn toggle_mtp(mut self) {
+        if self.mtp_note().len == 0 {
+            self.ask_model("mtp", "", !self.mtp_on())
+        }
+    }
+
+    fn toggle_thinking(mut self) {
+        self.thinking = !self.thinking
+        self.ask_model("thinking", "", self.thinking)
+    }
+
+    /// Switches between the overlay and the window, and keeps the choice.
+    pub fn set_look(mut self, l: str) {
+        if l == self.look {
+            return
+        }
+        self.look = l.copy()
+        self.model_jobs.send(Job { action: "look", value: l.copy() })
+        if l == "window" {
+            if self.hidden {
+                _ = look.show_window("Pilot", true)
+                self.hidden = false
+            }
+            self.last_bar = String.new()
+            self.bars.send(overlay.Mark.Bar("", "", ""))
+        } else {
+            self.put_away()
+        }
+    }
+
+    /// Puts the window away, in the overlay look, and shows the bar.
+    fn put_away(mut self) {
+        self.hidden = look.show_window("Pilot", false)
+        self.sync_bar()
+    }
+
+    /// The model in use: the one chosen, or else the first loaded, which the server uses.
+    pub fn current_model(self): String {
+        if self.model.len > 0 {
+            return self.model.copy()
+        }
+        for row in self.models {
+            const f = fields(row)
+            if f[1] == "1" {
+                return f[0].copy()
+            }
+        }
+        return String.new()
+    }
+
+    fn current_row(self): List<String> {
+        const m = self.current_model()
+        for row in self.models {
+            const f = fields(row)
+            if f[0] == m {
+                return f
+            }
+        }
+        return ["", "0", "-", servers.mtp_note(self.server_kind)]
+    }
+
+    fn current_loaded(self): bool {
+        return self.current_row()[1] == "1"
+    }
+
+    pub fn mtp_on(self): bool {
+        return self.current_row()[2] == "on"
+    }
+
+    /// Why MTP can't be switched here; `""` when it can.
+    pub fn mtp_note(self): String {
+        const row = self.current_row()
+        if row[2] == "-" {
+            return if row[3].len > 0 { row[3].copy() } else { servers.mtp_note(self.server_kind) }
+        }
+        return String.new()
     }
 
     // ---- What the worker sends
@@ -546,11 +1200,31 @@ pub struct Pilot implements ui.Component {
     pub fn got(mut self, own n: Note) {
         match n.kind {
             "status" => {
-                if n.text == "listening" {
+                // On a call, the last answer stays in view until you speak again.
+                const shown = self.reply.len > 0 || self.result.len > 0
+                if n.text == "listening" && !(self.in_call && shown && !self.hearing) {
                     self.phase = Listening
                 }
             }
+            "call" => {
+                self.in_call = n.ok
+                if !n.ok && self.phase == Listening {
+                    self.phase = if self.steps.len > 0 || self.reply.len > 0 { Finished } else { Ready }
+                }
+            }
+            "hearing" => {
+                // Speech started: what was shown of the last command goes.
+                if !self.hearing {
+                    self.clear_command()
+                    self.hearing = true
+                }
+                self.phase = Listening
+                if n.text.len > 0 {
+                    self.heard = n.text
+                }
+            }
             "heard" => {
+                self.hearing = false
                 self.heard = n.text
                 self.phase = Thinking
             }
@@ -581,6 +1255,7 @@ pub struct Pilot implements ui.Component {
             }
             "saved" => self.saved = n.items
             "done" => {
+                self.hearing = false
                 self.asking = String.new()
                 self.finish_step(if n.ok { Did } else { Missed })
                 self.result = n.text
@@ -589,7 +1264,38 @@ pub struct Pilot implements ui.Component {
                     self.reply = self.result.copy()
                 }
             }
+            "timing" => self.timing = n.text
+            "server" => {
+                self.server_kind = n.text
+                self.server_name = if n.items.len > 0 { n.items[0].copy() } else { String.new() }
+                self.model = if n.items.len > 1 { n.items[1].copy() } else { String.new() }
+                self.thinking = n.items.len > 2 && n.items[2] == "on"
+            }
+            "models" => self.models = n.items
+            "model_note" => {
+                self.model_note = n.text
+                self.model_busy = n.ok
+            }
             _ => {}
+        }
+        if self.look == "overlay" {
+            if !self.hidden {
+                self.hidden = look.show_window("Pilot", false)
+            }
+            self.sync_bar()
+        }
+    }
+
+    /// Sends the bar for the overlay look, if it changed.
+    fn sync_bar(mut self) {
+        if self.look != "overlay" {
+            return
+        }
+        const b = bar_of(self)
+        const line = overlay.encode(b)
+        if line != self.last_bar {
+            self.last_bar = line
+            self.bars.send(b)
         }
     }
 
@@ -625,6 +1331,112 @@ pub struct Pilot implements ui.Component {
     }
 }
 
+/// Pilot's bar, for the overlay look: what it shows for where Pilot is. The bar goes when
+/// Pilot is idle and no call is on; `draw_bars` lets a finished answer stay a moment first.
+pub fn bar_of(p: Pilot): overlay.Mark {
+    const key = agent.keys(p.hotkey.replace("-", "+"))
+    return match p.phase {
+        Listening => {
+            if p.heard.len > 0 {
+                overlay.Mark.Bar("listening", tail(p.heard, 90), "Listening")
+            } else {
+                overlay.Mark.Bar("listening", if p.in_call { "Listening. Just talk." } else { "Listening…" }, if p.in_call { "Say “that's all” or press {key} to end" } else { "" })
+            }
+        }
+        Thinking => overlay.Mark.Bar("thinking", "“{head(p.heard, 90)}”", if p.looking.len > 0 { head(p.looking, 120) } else { "Thinking" })
+        Working => overlay.Mark.Bar("working", "“{head(p.heard, 90)}”", if p.steps.len > 0 { head(p.steps[p.steps.len - 1].text, 120) } else { "Working" })
+        Asking => overlay.Mark.Bar("asking", head(p.asking, 110), if p.out_loud { "Say yes or no, or press ↩ or ⎋" } else { "↩ is yes, ⎋ is no" })
+        Finished => overlay.Mark.Bar("done", head(if p.reply.len > 0 { p.reply } else { "Done." }, 120), if p.in_call { "Listening for what's next" } else { head(p.timing, 120) })
+        Failed => overlay.Mark.Bar("failed", head(p.result, 120), if p.in_call { "Listening for what's next" } else { "" })
+        Ready => overlay.Mark.Bar("", "", "")
+    }
+}
+
+/// The first `n` characters of `text`, with an ellipsis if there were more.
+fn head(text: str, n: i64): String {
+    const chars = text.chars().to_list()
+    if chars.len <= n {
+        return text.copy()
+    }
+    var out = String.new()
+    for i in 0..n - 1 {
+        out.push_char(chars[i])
+    }
+    out.push("…")
+    return out
+}
+
+/// The last `n` characters of `text`, for words still being said: the newest show.
+fn tail(text: str, n: i64): String {
+    const chars = text.chars().to_list()
+    if chars.len <= n {
+        return text.copy()
+    }
+    var out = "…".copy()
+    for i in chars.len - n + 1..chars.len {
+        out.push_char(chars[i])
+    }
+    return out
+}
+
+/// A model's line, as `Note.items` gives it: its name, `1` if loaded, its MTP, and why not.
+fn fields(row: str): List<String> {
+    var f: List<String> = []
+    for part in row.split("\t") {
+        f.push(part.copy())
+    }
+    while f.len < 4 {
+        f.push(String.new())
+    }
+    return f
+}
+
+/// A model's name without its publisher, for the menu's title.
+fn short(id: str): String {
+    const parts = id.split("/").to_list()
+    return if parts.len > 0 { parts[parts.len - 1].copy() } else { id.copy() }
+}
+
+/// Draws Pilot's bar on the screen as it changes. A finished answer stays a few seconds,
+/// then the bar goes, unless something new came; the bar stays while a call is on.
+@blocking
+fn draw_bars(bars: Channel<overlay.Mark>) {
+    var o = overlay.Overlay {}
+    var lingering = false
+    while true {
+        var m = overlay.Mark.Clear
+        if lingering {
+            match bars.receive_timeout_blocking(6000) {
+                Err(_) => {
+                    // Six seconds since a finished answer, and nothing new.
+                    _ = o.show(overlay.Mark.Bar("", "", ""))
+                    lingering = false
+                    continue
+                }
+                Ok(got) => {
+                    if got == None {
+                        o.close()
+                        return
+                    }
+                    m = (got ?? overlay.Mark.Clear).copy()
+                }
+            }
+        } else {
+            const got = bars.receive_blocking()
+            if got == None {
+                o.close()
+                return
+            }
+            m = (got ?? overlay.Mark.Clear).copy()
+        }
+        lingering = match m {
+            Bar(state, _, bottom) => (state == "done" || state == "failed") && !bottom.starts_with("Listening")
+            _ => false
+        }
+        _ = o.show(m)
+    }
+}
+
 /// The phase in a word or two.
 pub fn phase_label(p: Phase): String {
     return match p {
@@ -638,26 +1450,40 @@ pub fn phase_label(p: Phase): String {
     }
 }
 
-/// The dot by Pilot's name: grey when ready, the accent colour breathing while it listens,
-/// a ring while it works, amber when it needs you.
-fn dot(mut p: ui.Painter, phase: Phase, beat: i64) {
+/// The dot by Pilot's name: grey when ready, the accent colour breathing while it listens (and
+/// all through a call), a ring while it works, amber when it needs you.
+fn dot(mut p: ui.Painter, phase: Phase, beat: i64, call: bool) {
     const cx = p.width / 2
     const cy = p.height / 2
     match phase {
         Ready => p.circle(cx, cy, 4, Muted)
-        Listening => {
-            // A breath of about two seconds.
-            const t = ((beat % 60) as f64) / 60
-            const wave = if t < 0.5 { t * 2 } else { (1 - t) * 2 }
-            p.circle(cx, cy, 4 + 3 * wave, Accent, opacity: 0.25 + 0.2 * (1 - wave))
-            p.circle(cx, cy, 4, Accent)
-        }
+        Listening => breath(mut p, cx, cy, beat)
+        _ => {}
+    }
+    if phase == Listening || phase == Ready {
+        return
+    }
+    if call && (phase == Finished || phase == Failed) {
+        breath(mut p, cx, cy, beat)
+        return
+    }
+    match phase {
+        Ready => {}
+        Listening => {}
         Thinking => p.circle(cx, cy, 5, Accent, stroke: 2)
         Working => p.circle(cx, cy, 5, Accent, stroke: 2)
         Asking => p.circle(cx, cy, 5, Warning)
         Finished => p.circle(cx, cy, 5, Success)
         Failed => p.circle(cx, cy, 5, Danger)
     }
+}
+
+/// A breath of about two seconds, in the accent colour.
+fn breath(mut p: ui.Painter, cx: f64, cy: f64, beat: i64) {
+    const t = ((beat % 60) as f64) / 60
+    const wave = if t < 0.5 { t * 2 } else { (1 - t) * 2 }
+    p.circle(cx, cy, 4 + 3 * wave, Accent, opacity: 0.25 + 0.2 * (1 - wave))
+    p.circle(cx, cy, 4, Accent)
 }
 
 /// The progress line inside the busy button.
@@ -687,15 +1513,26 @@ fn placeholder(width: f64, i: i64): ui.View<Pilot> {
 /// Runs Pilot in the menu bar until it is quit.
 @blocking
 pub fn run(s: setup.Settings): Result<void> {
-    var p = Pilot { hotkey: s.hotkey.copy() }
+    var p = Pilot { hotkey: s.hotkey.copy(), look: if s.look == "window" { "window" } else { "overlay" } }
     const jobs = p.jobs
+    const model_jobs = p.model_jobs
     const events = p.events
     const answers = p.answers
-    const settings = s.copy()
-    var worker = spawn(() => serve(settings, jobs, events, answers))
+    const ending = p.ending
+    const bars = p.bars
+    const common = Mutex.new(Shared { s: s.copy() })
+    const version = Atomic.new(0)
+    var worker = spawn(() => serve(common, version, ending, jobs, events, answers))
+    var models = spawn(() => manage(common, version, model_jobs, events))
+    var drawer = spawn(() => draw_bars(bars))
     ui.run(p)
+    ending.store(true)
     jobs.close()
+    model_jobs.close()
+    bars.close()
     worker.detach()
+    models.detach()
+    drawer.detach()
     return
 }
 
@@ -770,4 +1607,80 @@ test "the question's buttons answer it, and the tabs move the pill" {
     t.settle()
     assert t.root.tab == 1 && t.frame_of(key: PILL).x > before.x
     t.expect_text("1 step")
+}
+
+test "Return in the command field sends the command" {
+    var t = ui.testing.start(Pilot {}, width: WIDTH, height: HEIGHT)
+    t.type_text(label: "Command", text: "open mail")
+    t.press("enter")
+    const job = t.root.jobs.try_receive() ?? Job {}
+    assert job.text == "open mail" && t.root.typed.len == 0 && t.root.phase == Thinking
+    assert t.root.answers.try_receive() == None
+}
+
+test "a send button comes with typing, and sends" {
+    var t = ui.testing.start(Pilot {}, width: WIDTH, height: HEIGHT)
+    t.refresh()
+    assert !t.exists(key: 8)
+    t.type_text(label: "Command", text: "open notes")
+    t.settle()
+    t.click(key: 8)
+    const job = t.root.jobs.try_receive() ?? Job {}
+    assert job.text == "open notes"
+}
+
+test "Return answers yes only while Pilot asks" {
+    var t = ui.testing.start(Pilot {}, width: WIDTH, height: HEIGHT)
+    t.root.typed = "send my reply to Ana".copy()
+    t.root.send()
+    _ = t.root.jobs.try_receive()
+    t.root.got(Note { kind: "ask", text: "Send it?" })
+    t.refresh()
+    t.press("enter")
+    assert t.root.answers.try_receive() == Some(true)
+    t.root.got(Note { kind: "answered", text: "yes" })
+    t.root.got(Note { kind: "done", text: "Sent." })
+    t.refresh()
+    t.type_text(label: "Command", text: "open mail")
+    t.press("enter")
+    assert t.root.answers.try_receive() == None
+    assert (t.root.jobs.try_receive() ?? Job {}).text == "open mail"
+}
+
+test "Talk starts a call that keeps listening, and Talk again ends it" {
+    var p = Pilot {}
+    p.talk()
+    assert p.in_call && p.phase == Listening && !p.ending.load()
+    assert (p.jobs.try_receive() ?? Job {}).listen
+    p.got(Note { kind: "hearing", text: "open mail" })
+    p.got(Note { kind: "heard", text: "open mail" })
+    p.got(Note { kind: "done", text: "Opened Mail." })
+    assert p.in_call
+    p.talk()
+    assert !p.in_call && p.ending.load()
+}
+
+test "a call ends on a goodbye, not on a command that mentions one" {
+    assert ends_call("That's all.") && ends_call("Okay, bye!") && ends_call("Stop listening")
+    assert !ends_call("open mail") && !ends_call("reply goodbye to Ana and send it")
+}
+
+test "the bar says what Pilot is doing" {
+    var p = Pilot {}
+    assert overlay.encode(bar_of(p)) == overlay.encode(overlay.Mark.Bar("", "", ""))
+    p.talk()
+    const listening = overlay.encode(bar_of(p))
+    assert listening.starts_with("bar\tlistening\t") && listening.contains("Just talk") && listening.contains("that's all")
+    p.got(Note { kind: "ask", text: "Send it?" })
+    assert overlay.encode(bar_of(p)).starts_with("bar\tasking\tSend it?\t")
+}
+
+test "the model in use and why MTP can't be switched" {
+    var p = Pilot {}
+    p.server_kind = "lmstudio".copy()
+    p.got(Note { kind: "models", items: ["a/one\t0\t-\t", "b/two\t1\t-\t"] })
+    assert p.current_model() == "b/two" && p.mtp_note().len > 0 && !p.mtp_on()
+    p.server_kind = "omlx".copy()
+    p.got(Note { kind: "models", items: ["b/two\t1\ton\t"] })
+    assert p.mtp_note().len == 0 && p.mtp_on()
 }

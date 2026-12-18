@@ -1,0 +1,326 @@
+// The model servers Pilot can use, and their models: which are there, which are loaded, loading
+// and unloading them, and MTP where the server lets it be switched.
+//
+// - LM Studio, http://127.0.0.1:1234: its own API lists, loads and unloads models
+//   (`/api/v1/models`). MTP is a draft picked in LM Studio's model settings, for GGUF models
+//   on its llama.cpp engine; its API has no switch for it.
+// - oMLX, http://127.0.0.1:8000: `/admin/api/models` lists models with whether MTP can run on
+//   each (only checkpoints that kept their MTP weights), `/v1/models/{id}/load` and `/unload`,
+//   and a model's settings switch MTP (`mtp_enabled`), which reloads it. Its key is in
+//   ~/.omlx/settings.json, read when none is set.
+// - Splash, run by Pilot as `splash serve --model ... --port 8001`, one model at a time: a
+//   model is "loaded" by starting Splash with it. It always decodes with its DFlash2 draft
+//   model, which does what MTP does; there is nothing to switch.
+import fs
+import http
+import json
+import os
+import process
+import time
+
+pub struct Row {
+    pub id: String
+    pub loaded: bool = false
+    /// MTP on this model: on, off, or `None` when it can't be switched here, with why in
+    /// `mtp_note`.
+    pub mtp: bool? = None
+    pub mtp_note: String = ""
+}
+
+/// Splash's process, when Pilot started it.
+struct Slot {
+    child: process.Child? = None
+}
+
+pub struct Server {
+    /// `lmstudio`, `omlx`, `splash`, or `openai` for any other server with OpenAI's API.
+    pub kind: String = "lmstudio"
+    /// The server's root, without `/v1`.
+    pub root: String = "http://127.0.0.1:1234"
+    pub api_key: String = ""
+    /// The `splash` program, and Splash's process when Pilot started it; copies share it.
+    pub splash: String = "splash"
+    splash_child: Mutex<Slot> = Mutex.new(Slot {})
+    client: http.Client = http.Client { timeout_ms: 600000, total_timeout_ms: 600000 }
+
+    /// The server as Pilot's settings name it: `server` is its URL, with or without `/v1`.
+    pub fn from(kind: str, server: str, api_key: str): Server {
+        var root = server.copy()
+        while root.ends_with("/") {
+            root = root[0..root.len - 1].copy()
+        }
+        if root.ends_with("/v1") {
+            root = root[0..root.len - 3].copy()
+        }
+        const k = if kind.len > 0 { kind.copy() } else { guess(root) }
+        return Server { kind: k, root: root, api_key: api_key.copy() }
+    }
+
+    /// The URL for Pilot's settings: the root with `/v1`.
+    pub fn url(self): String {
+        return "{self.root}/v1"
+    }
+
+    pub fn name(self): String {
+        return name(self.kind)
+    }
+
+    @blocking
+    fn headers(self): Map<String, String> {
+        var h = Map<String, String>.new()
+        h["content-type"] = "application/json".copy()
+        const key = self.key()
+        if key.len > 0 {
+            h["authorization"] = "Bearer {key}"
+        }
+        return h
+    }
+
+    /// The key: the one set, or oMLX's own.
+    @blocking
+    fn key(self): String {
+        if self.api_key.len > 0 || self.kind != "omlx" {
+            return self.api_key.copy()
+        }
+        return omlx_key()
+    }
+
+    @blocking
+    fn call(self, method: str, path: str, body: str): Result<json.Value> {
+        const r = self.client.send_blocking(method, "{self.root}{path}", self.headers(), body.bytes().to_list())?
+        if !r.is_success() {
+            var why = r.text()
+            if const v = json.parse(why).ok() {
+                why = v.get("detail").as_text() ?? v.get("error").get("message").as_text() ?? v.get("error").as_text() ?? why.copy()
+            }
+            return error("{self.name()} answered {r.status}: {why}")
+        }
+        if r.body.len == 0 {
+            return json.object()
+        }
+        return r.json()
+    }
+
+    /// Whether the server answers.
+    @blocking
+    pub fn answers(self): bool {
+        return self.call("GET", "/v1/models", "").is_ok()
+    }
+
+    /// The models, loaded first.
+    @blocking
+    pub fn models(self): Result<List<Row>> {
+        var out: List<Row> = []
+        if self.kind == "lmstudio" {
+            for m in self.call("GET", "/api/v1/models", "")?.items_of("models") {
+                if (m.get("type").as_text() ?? "llm") != "llm" {
+                    continue
+                }
+                const id = m.get("key").as_text() ?? continue
+                const gguf = (m.get("format").as_text() ?? "") == "gguf"
+                out.push(Row { id: id, loaded: m.get("loaded_instances").items().len > 0, mtp_note: if gguf { "turn MTP on in LM Studio's model settings (Speculative decoding)" } else { "LM Studio has MTP only for GGUF models" } })
+            }
+        } else if self.kind == "omlx" {
+            match self.call("GET", "/admin/api/models", "") {
+                Ok(v) => {
+                    for m in v.items_of("models") {
+                        const id = m.get("id").as_text() ?? continue
+                        const ok = m.get("mtp_compatible").as_bool() ?? false
+                        const on = m.get("settings").get("mtp_enabled").as_bool() ?? false
+                        var row = Row { id: id, loaded: m.get("loaded").as_bool() ?? false }
+                        if ok {
+                            row.mtp = Some(on)
+                        } else {
+                            row.mtp_note = m.get("mtp_compatibility_reason").as_text() ?? "this model has no MTP weights"
+                        }
+                        out.push(row)
+                    }
+                }
+                Err(_) => {
+                    // An older oMLX, or a key for inference only: the plain list.
+                    for m in self.call("GET", "/v1/models", "")?.items_of("data") {
+                        out.push(Row { id: m.get("id").as_text() ?? continue, loaded: true, mtp_note: "oMLX's admin key is needed to see MTP" })
+                    }
+                }
+            }
+        } else {
+            for m in self.call("GET", "/v1/models", "")?.items_of("data") {
+                out.push(Row { id: m.get("id").as_text() ?? continue, loaded: true, mtp_note: if self.kind == "splash" { "Splash always uses its DFlash2 draft, which does what MTP does" } else { "this server has no MTP switch Pilot knows" } })
+            }
+        }
+        var sorted: List<Row> = []
+        for r in out {
+            if r.loaded {
+                sorted.push(r.copy())
+            }
+        }
+        for r in out {
+            if !r.loaded {
+                sorted.push(r.copy())
+            }
+        }
+        return sorted
+    }
+
+    /// Loads a model, waiting until it is ready.
+    @blocking
+    pub fn load(self, id: str): Result<void> {
+        if self.kind == "lmstudio" {
+            var b = json.object()
+            b.set("model", json.text(id))
+            _ = self.call("POST", "/api/v1/models/load", b.to_json())?
+        } else if self.kind == "omlx" {
+            _ = self.call("POST", "/v1/models/{path_part(id)}/load", "")?
+        } else if self.kind == "splash" {
+            self.start_splash(id)?
+        } else {
+            return error("Pilot can't load models on this server; load it there")
+        }
+        return
+    }
+
+    /// Unloads a model, giving its memory back.
+    @blocking
+    pub fn unload(self, id: str): Result<void> {
+        if self.kind == "lmstudio" {
+            var b = json.object()
+            b.set("instance_id", json.text(id))
+            _ = self.call("POST", "/api/v1/models/unload", b.to_json())?
+        } else if self.kind == "omlx" {
+            _ = self.call("POST", "/v1/models/{path_part(id)}/unload", "")?
+        } else if self.kind == "splash" {
+            self.stop_splash()
+        } else {
+            return error("Pilot can't unload models on this server; unload it there")
+        }
+        return
+    }
+
+    /// Switches MTP on a model, where the server lets it be: oMLX reloads the model.
+    @blocking
+    pub fn set_mtp(self, id: str, on: bool): Result<void> {
+        if self.kind != "omlx" {
+            return error(mtp_note(self.kind))
+        }
+        var b = json.object()
+        b.set("mtp_enabled", json.boolean(on))
+        _ = self.call("PUT", "/admin/api/models/{path_part(id)}/settings", b.to_json())?
+        return
+    }
+
+    /// Starts Splash with a model, stopping the Splash Pilot started before; waits until it
+    /// answers, which the first time includes downloading the model.
+    @blocking
+    fn start_splash(self, id: str): Result<void> {
+        self.stop_splash()
+        const port = port_of(self.root)
+        var cmd = process.command(self.splash, ["serve", "--model", id, "--port", "{port}", "--idle-release", "off"])
+        if self.api_key.len > 0 {
+            cmd = cmd.arg("--api-key")
+            cmd = cmd.arg(self.api_key)
+        }
+        cmd = cmd.stdin(Null)
+        cmd = cmd.stdout(Null)
+        cmd = cmd.stderr(Null)
+        cmd = cmd.new_process_group()
+        const child = match cmd.spawn() {
+            Ok(c) => c
+            Err(e) => return error("Splash isn't installed (brew install incoai/tap/splash): {e.message}")
+        }
+        self.splash_child.lock().child = Some(child)
+        const until = time.now_ms() + 1800000
+        while time.now_ms() < until {
+            if self.answers() {
+                return
+            }
+            const running = self.splash_child.lock().child.copy()
+            if const c = running {
+                match c.try_wait() {
+                    Ok(None) => {}
+                    _ => return error("Splash stopped while starting; run `splash serve --model {id}` in a terminal to see why")
+                }
+            }
+            time.sleep_blocking(1000)
+        }
+        return error("Splash didn't answer within half an hour")
+    }
+
+    /// Stops the Splash Pilot started, if any.
+    @blocking
+    pub fn stop_splash(self) {
+        const was = take_child(mut self.splash_child.lock())
+        if const c = was {
+            _ = c.terminate_blocking(grace_ms: 5000)
+        }
+    }
+}
+
+fn take_child(mut slot: Slot): process.Child? {
+    const c = slot.child.copy()
+    slot.child = None
+    return c
+}
+
+/// The server kind a URL's port suggests: LM Studio 1234, oMLX 8000, Splash 8001.
+pub fn guess(root: str): String {
+    const port = port_of(root)
+    return if port == 1234 { "lmstudio" } else if port == 8000 { "omlx" } else if port == 8001 { "splash" } else { "openai" }
+}
+
+/// Where each server is, as Pilot sets it up.
+pub fn preset(kind: str): String {
+    return if kind == "omlx" { "http://127.0.0.1:8000" } else if kind == "splash" { "http://127.0.0.1:8001" } else { "http://127.0.0.1:1234" }
+}
+
+pub fn name(kind: str): String {
+    return if kind == "lmstudio" { "LM Studio" } else if kind == "omlx" { "oMLX" } else if kind == "splash" { "Splash" } else { "the server" }
+}
+
+/// Why MTP can't be switched from Pilot on a kind of server.
+pub fn mtp_note(kind: str): String {
+    return if kind == "lmstudio" { "LM Studio's API has no MTP switch: turn it on in LM Studio's model settings, for a GGUF model" } else if kind == "splash" { "Splash always uses its DFlash2 draft, which does what MTP does" } else if kind == "omlx" { "" } else { "this server has no MTP switch Pilot knows" }
+}
+
+fn port_of(root: str): i64 {
+    const after = if const i = root.find("://") { root[i + 3..root.len] } else { root }
+    const host = if const s = after.find("/") { after[0..s] } else { after }
+    if const c = host.find(":") {
+        return i64.parse(host[c + 1..host.len]) ?? 80
+    }
+    return 80
+}
+
+/// A model's name as one part of a URL path: `/` and spaces escaped.
+fn path_part(id: str): String {
+    return id.replace("%", "%25").replace("/", "%2F").replace(" ", "%20")
+}
+
+/// oMLX's own key, from ~/.omlx/settings.json (`auth.api_key`); `""` when there is none.
+@blocking
+pub fn omlx_key(): String {
+    const home = os.home() ?? return ""
+    const text = fs.read_text("{home}/.omlx/settings.json") ?? return ""
+    const v = json.parse(text).ok() ?? return ""
+    return v.get("auth").get("api_key").as_text() ?? ""
+}
+
+test "the server's kind comes from its port, and its root drops /v1" {
+    const s = Server.from("", "http://127.0.0.1:8000/v1/", "")
+    assert s.kind == "omlx"
+    assert s.root == "http://127.0.0.1:8000"
+    assert s.url() == "http://127.0.0.1:8000/v1"
+    assert guess("http://127.0.0.1:1234") == "lmstudio"
+    assert guess("http://127.0.0.1:8001") == "splash"
+    assert guess("http://localhost") == "openai"
+    assert Server.from("splash", "http://127.0.0.1:9000", "").kind == "splash"
+}
+
+test "a model's name is one part of a path" {
+    assert path_part("unsloth/Qwen4-35B-A3B-MLX-4bit") == "unsloth%2FQwen4-35B-A3B-MLX-4bit"
+}
+
+test "MTP says why when it can't be switched" {
+    assert mtp_note("splash").contains("DFlash2")
+    assert mtp_note("lmstudio").contains("GGUF")
+    assert mtp_note("omlx") == ""
+}

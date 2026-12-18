@@ -1,0 +1,228 @@
+// The apps on this Mac, by name, and the app a misheard name means.
+//
+// Speech-to-text hears app names badly: "open iMessage" comes back as "open eye message",
+// and "Xcode" as "ex code". So the names are given to the speech model as words to expect
+// (`words`), and a name that still comes back wrong is matched to an installed app
+// (`match_app`): first by what people call apps ("iMessage" is Messages), then by the name
+// with spaces and punctuation gone, then by a name that is spelt nearly the same.
+
+import fs
+import os
+
+/// Where apps are kept.
+const FOLDERS = ["/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities"]
+
+/// What people call an app, as speech-to-text writes it, and the app's own name.
+const ALIASES = [
+    ["imessage", "Messages"],
+    ["imessages", "Messages"],
+    ["texts", "Messages"],
+    ["text messages", "Messages"],
+    ["facetime", "FaceTime"],
+    ["settings", "System Settings"],
+    ["system preferences", "System Settings"],
+    ["preferences", "System Settings"],
+    ["vscode", "Visual Studio Code"],
+    ["vs code", "Visual Studio Code"],
+    ["code", "Visual Studio Code"],
+    ["chrome", "Google Chrome"],
+    ["google", "Google Chrome"],
+    ["word", "Microsoft Word"],
+    ["excel", "Microsoft Excel"],
+    ["powerpoint", "Microsoft PowerPoint"],
+    ["outlook", "Microsoft Outlook"],
+    ["teams", "Microsoft Teams"],
+    ["itunes", "Music"],
+    ["apple music", "Music"],
+    ["app store", "App Store"],
+    ["appstore", "App Store"],
+    ["mail", "Mail"],
+    ["email", "Mail"],
+    ["terminal", "Terminal"],
+    ["files", "Finder"],
+    ["lm studio", "LM Studio"],
+]
+
+/// Words the speech model is told to expect besides the apps' names.
+const COMMON = ["Pilot", "iMessage", "FaceTime", "Safari", "Finder", "Spotlight", "Dock", "menu bar", "tab", "window", "Wi-Fi", "Bluetooth", "Do Not Disturb", "AirDrop", "screenshot", "Downloads", "Desktop", "Documents"]
+
+/// The names of the apps installed on this Mac, without `.app`, sorted, each once.
+@blocking
+pub fn installed(): List<String> {
+    var folders: List<String> = []
+    for f in FOLDERS {
+        folders.push(f.copy())
+    }
+    const home = os.home() ?? ""
+    if home.len > 0 {
+        folders.push("{home}/Applications")
+    }
+    var out: List<String> = []
+    for d in folders {
+        const names = fs.list_dir(d) ?? continue
+        for n in names {
+            if n.ends_with(".app") && !n.starts_with(".") {
+                const name = n[0..n.len - 4].copy()
+                if !out.contains(name) {
+                    out.push(name)
+                }
+            }
+        }
+    }
+    out.sort()
+    return out
+}
+
+/// The words the speech model is told to expect: the common ones, then the apps' names, at
+/// most `most`. Names of helpers and uninstallers are left out.
+pub fn words(apps: [String], most: i64 = 120): List<String> {
+    var out: List<String> = []
+    for w in COMMON {
+        out.push(w.copy())
+    }
+    for a in apps {
+        if out.len >= most {
+            break
+        }
+        const lower = a.to_lower()
+        if lower.contains("uninstall") || lower.contains("helper") || lower.contains("updater") || out.contains(a) {
+            continue
+        }
+        out.push(a.copy())
+    }
+    return out
+}
+
+/// The installed app that `heard` names: `Messages` for "eye message", `Xcode` for "ex code".
+/// None when no app is near enough, so that a real name is never swapped for a wrong one.
+pub fn match_app(heard: str, apps: [String]): String? {
+    const forms = spellings(heard)
+    // Exactly, without case, spaces or punctuation.
+    for a in apps {
+        const k = plain(a)
+        for f in forms {
+            if f == k {
+                return a.copy()
+            }
+        }
+    }
+    // What people call an app.
+    for pair in ALIASES {
+        const k = plain(pair[0])
+        for f in forms {
+            if f == k && (apps.contains(pair[1].copy()) || apps.len == 0) {
+                return pair[1].copy()
+            }
+        }
+    }
+    // Spelt nearly the same: one change in four letters at most.
+    var best: String? = None
+    var best_d = 1000
+    for a in apps {
+        const k = plain(a)
+        if k.len < 3 {
+            continue
+        }
+        for f in forms {
+            const d = distance(f, k)
+            const most = if k.len < 6 { 1 } else { k.len / 4 }
+            if d <= most && d < best_d {
+                best = Some(a.copy())
+                best_d = d
+            }
+        }
+    }
+    return best
+}
+
+/// `heard` as it may be meant: as it is, and with the sounds of a letter written as the
+/// letter ("eye message" as "i message", "ex code" as "x code").
+fn spellings(heard: str): List<String> {
+    var out: List<String> = []
+    out.push(plain(heard))
+    var words: List<String> = []
+    for w in heard.to_lower().split(" ") {
+        if w.trim().len > 0 {
+            words.push(w.trim().copy())
+        }
+    }
+    var changed = false
+    var sounded: List<String> = []
+    for w in words {
+        const letter = if w == "eye" || w == "aye" || w == "ai" { "i" } else if w == "ex" { "x" } else if w == "em" { "m" } else if w == "el" { "l" } else { "" }
+        if letter.len > 0 {
+            sounded.push(letter.copy())
+            changed = true
+        } else {
+            sounded.push(w.copy())
+        }
+    }
+    if changed {
+        out.push(plain(sounded.join(" ")))
+    }
+    return out
+}
+
+/// A name without case, spaces or punctuation: "Visual Studio Code" is "visualstudiocode".
+pub fn plain(name: str): String {
+    var out = String.new()
+    for ch in name.to_lower().chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+            out.push_char(ch)
+        }
+    }
+    return out
+}
+
+/// How many letters must change to make `a` into `b`.
+pub fn distance(a: str, b: str): i64 {
+    const x = a.chars().to_list()
+    const y = b.chars().to_list()
+    var row: List<i64> = []
+    for j in 0..y.len + 1 {
+        row.push(j)
+    }
+    for i in 0..x.len {
+        var prev = row[0]
+        row[0] = i + 1
+        for j in 0..y.len {
+            const here = row[j + 1]
+            const cost = if x[i] == y[j] { 0 } else { 1 }
+            var best = prev + cost
+            if row[j] + 1 < best {
+                best = row[j] + 1
+            }
+            if here + 1 < best {
+                best = here + 1
+            }
+            row[j + 1] = best
+            prev = here
+        }
+    }
+    return row[y.len]
+}
+
+test "a misheard app name is matched to the app" {
+    const apps: List<String> = ["Messages", "Mail", "Safari", "Xcode", "Visual Studio Code", "System Settings", "Notes"]
+    assert match_app("eye message", apps) == Some("Messages")
+    assert match_app("I Message", apps) == Some("Messages")
+    assert match_app("iMessage", apps) == Some("Messages")
+    assert match_app("ex code", apps) == Some("Xcode")
+    assert match_app("visual studio code", apps) == Some("Visual Studio Code")
+    assert match_app("VS Code", apps) == Some("Visual Studio Code")
+    assert match_app("Safary", apps) == Some("Safari")
+    assert match_app("settings", apps) == Some("System Settings")
+    assert match_app("calendar", apps) == None
+    assert match_app("I know", apps) == None
+}
+
+test "the words to expect start with the common ones and skip helpers" {
+    const given: List<String> = ["Messages", "Zoom Uninstaller", "Slack"]
+    const w = words(given, most: 100)
+    assert w.contains("iMessage") && w.contains("Messages") && w.contains("Slack")
+    assert !w.contains("Zoom Uninstaller")
+}
+
+test "distance counts the letters to change" {
+    assert distance("kitten", "sitting") == 3 && distance("", "abc") == 3 && distance("same", "same") == 0
+}

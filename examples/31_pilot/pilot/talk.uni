@@ -18,7 +18,18 @@ pub struct Talk implements Person {
     @blocking
     pub fn say(mut self, text: str) {
         print("pilot: {text}")
-        self.voice.speak(text)
+        self.voice.speak(text, cut: false)
+    }
+
+    @blocking
+    pub fn say_part(mut self, part: str) {
+        self.voice.speak(part, cut: false)
+    }
+
+    @blocking
+    pub fn say_rest(mut self, text: str, rest: str) {
+        print("pilot: {text}")
+        self.voice.speak(rest, cut: false)
     }
 
     @blocking

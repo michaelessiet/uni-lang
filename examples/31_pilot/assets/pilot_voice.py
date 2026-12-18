@@ -1,0 +1,535 @@
+"""Pilot's voice: one process that stays running, with its models loaded, and hears and speaks.
+
+Pilot starts it with the Python that has mlx-audio (by default ~/.pilot/venv/bin/python) and
+talks to it in lines of JSON: commands on its standard input, events on its standard output.
+Everything runs on this Mac; nothing is sent anywhere.
+
+Hearing: the microphone is open the whole time. Silero, a small voice-activity model, marks
+each 32 ms of sound as speech or not. While Pilot listens, the words are transcribed as they
+are said (Parakeet, a fast speech-to-text model, on what was said so far), and the end of a
+turn is a short silence. The last words are transcribed as soon as the silence starts, so the
+text is usually ready the moment the turn ends.
+
+Speaking: Kokoro, a small natural voice, makes each sentence as it arrives and plays it into
+one output stream that stays open, so the first sentence is heard while the rest is still
+being written, and stopping is instant.
+
+Interrupting: while Pilot speaks, speech that is louder than Pilot's own voice coming back
+through the microphone stops it, and what is said becomes the next turn.
+
+Commands, one JSON object a line:
+  {"op": "listen", "wait_ms": 8000}          hear one turn; "wait_ms" is how long to wait for
+                                             speech to start (counted after Pilot stops speaking)
+  {"op": "cancel"}                           stop listening
+  {"op": "say", "id": 3, "text": "..."}      speak text, after what is already queued
+  {"op": "hush"}                             stop speaking now and forget what is queued
+  {"op": "set", "barge": true, ...}          change a setting (see Settings)
+  {"op": "quit"}
+
+Events:
+  {"ev": "ready", "stt": ..., "tts": ..., "load_ms": ...}
+  {"ev": "start"}                            speech started
+  {"ev": "partial", "text": ...}             the words so far
+  {"ev": "final", "text": ..., "after_ms": n, "stt_ms": n}
+                                             the turn; it ended "after_ms" after the last word
+  {"ev": "nothing"}                          no speech before "wait_ms" ran out
+  {"ev": "sound", "id": 3}                   the first sound of "say" 3 is playing
+  {"ev": "said", "id": 3}                    "say" 3 has been played to the end
+  {"ev": "barge"}                            the user spoke over Pilot, which stopped
+  {"ev": "error", "message": ...}
+"""
+
+import json
+import queue
+import re
+import sys
+import threading
+import time
+from collections import deque
+
+import numpy as np
+
+MIC_RATE = 16000
+FRAME = 512  # Silero's window at 16 kHz: 32 ms
+FRAME_MS = 1000.0 * FRAME / MIC_RATE
+
+
+class Settings:
+    stt = "mlx-community/parakeet-tdt-0.6b-v2"
+    tts = "mlx-community/Kokoro-82M-bf16"
+    vad = "mlx-community/silero-vad"
+    voice = "af_heart"
+    speed = 1.0
+    # A turn ends after this much silence.
+    end_ms = 450
+    # Speech starts after this many frames over the threshold.
+    start_frames = 3
+    threshold = 0.5
+    # How often the words so far are transcribed, while the user speaks.
+    partial_ms = 350
+    # The longest turn.
+    longest_ms = 30000
+    # Whether speaking over Pilot stops it, and how sure that has to be.
+    barge = True
+    barge_threshold = 0.8
+    barge_frames = 8
+    # How much louder than Pilot's own voice in the microphone the user must be.
+    barge_over_echo = 2.5
+    # A short soft tick when a turn ends, so the user knows they were heard.
+    chime = True
+
+
+SETTABLE = {
+    "voice": str, "speed": float, "end_ms": int, "threshold": float, "partial_ms": int,
+    "barge": bool, "barge_threshold": float, "barge_frames": int, "barge_over_echo": float,
+    "chime": bool,
+}
+
+_out_lock = threading.Lock()
+
+
+def emit(**event):
+    line = json.dumps(event, ensure_ascii=False)
+    with _out_lock:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+
+
+# ---- Text
+
+_SENTENCE_END = re.compile(r"(?<=[.!?…])[\"')\]]*\s+")
+
+
+def sentences(text):
+    """Text cut into sentences, each with its closing punctuation; short pieces are joined to
+    the next so that Kokoro is not given a word at a time."""
+    parts = [p.strip() for p in _SENTENCE_END.split(text.strip()) if p.strip()]
+    out = []
+    for p in parts:
+        if out and len(out[-1]) < 12:
+            out[-1] = out[-1] + " " + p
+        else:
+            out.append(p)
+    return out
+
+
+def clean_transcript(text):
+    """A transcript on one line, without marks for what was not speech."""
+    text = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text or "")
+    return " ".join(text.split())
+
+
+# ---- Hearing: the state of one turn, with no audio device or model, so it can be tested.
+
+
+class Turn:
+    """Decides, frame by frame, when speech starts and when the turn ends, and keeps the
+    audio of the turn with a little from before it started."""
+
+    PREROLL = 10  # frames kept from before speech started: 320 ms
+
+    def __init__(self, settings, wait_ms):
+        self.s = settings
+        self.wait_ms = wait_ms
+        self.waited_ms = 0.0
+        self.started = False
+        self.over = 0  # frames over the threshold in a row, before the start
+        self.silence_ms = 0.0
+        self.length_ms = 0.0
+        self.preroll = deque(maxlen=self.PREROLL)
+        self.frames = []
+        self.voiced = 0  # frames of speech so far
+        self.since_partial_ms = 0.0
+
+    def push(self, frame, probability):
+        """One frame and its probability of speech; returns what happened: "start", "end",
+        "nothing" (no speech in time), or None."""
+        speech = probability >= self.s.threshold
+        if not self.started:
+            self.preroll.append(frame)
+            self.waited_ms += FRAME_MS
+            self.over = self.over + 1 if speech else 0
+            if self.over >= self.s.start_frames:
+                self.started = True
+                self.frames = list(self.preroll)
+                self.voiced = self.over
+                return "start"
+            if self.wait_ms > 0 and self.waited_ms >= self.wait_ms:
+                return "nothing"
+            return None
+        self.frames.append(frame)
+        self.length_ms += FRAME_MS
+        self.since_partial_ms += FRAME_MS
+        if speech:
+            self.silence_ms = 0.0
+            self.voiced += 1
+        else:
+            self.silence_ms += FRAME_MS
+        if self.silence_ms >= self.s.end_ms or self.length_ms >= self.s.longest_ms:
+            return "end"
+        return None
+
+    def audio(self):
+        if not self.frames:
+            return np.zeros(0, dtype=np.float32)
+        return np.concatenate(self.frames).astype(np.float32)
+
+    def wants_partial(self):
+        if self.started and self.silence_ms == 0 and self.since_partial_ms >= self.s.partial_ms:
+            self.since_partial_ms = 0.0
+            return True
+        return False
+
+    def wants_early_final(self):
+        """True once, when the silence that may end the turn has lasted a moment: the words are
+        transcribed then, before the turn is known to have ended."""
+        return self.started and abs(self.silence_ms - 160.0) < FRAME_MS / 2
+
+
+class Barge:
+    """Decides when the user speaks over Pilot: speech that is likely, lasts a moment, and is
+    louder than Pilot's own voice heard back through the microphone."""
+
+    def __init__(self, settings):
+        self.s = settings
+        self.echo = 0.0  # the level of Pilot's voice in the microphone, learned as it speaks
+        self.run = 0
+
+    def push(self, level, probability, speaking_ms):
+        # The first half second of each reply teaches the echo's level, and cannot interrupt.
+        if speaking_ms < 500:
+            self.echo = max(self.echo * 0.9, level)
+            self.run = 0
+            return False
+        loud = level > self.echo * self.s.barge_over_echo + 0.004
+        if not loud:
+            # Pilot's voice gets louder and quieter as it speaks: follow it, slowly.
+            self.echo = max(self.echo * 0.995, 0.8 * self.echo + 0.2 * level)
+        if probability >= self.s.barge_threshold and loud:
+            self.run += 1
+        else:
+            self.run = 0
+        return self.run >= self.s.barge_frames
+
+    def reset(self):
+        self.echo = 0.0
+        self.run = 0
+
+
+def rms(frame):
+    return float(np.sqrt(np.mean(np.square(frame)))) if len(frame) else 0.0
+
+
+# ---- Speaking: one output stream that stays open.
+
+
+class Mouth:
+    def __init__(self, rate):
+        self.rate = rate
+        self.lock = threading.Lock()
+        self.chunks = deque()  # (id, samples, first, last)
+        self.events = deque()  # ("sound" | "said", id), from the audio thread
+        self.playing_since = None
+        self.stream = None
+
+    def open(self, sd):
+        self.stream = sd.OutputStream(
+            samplerate=self.rate, channels=1, dtype="float32", blocksize=480, callback=self._fill
+        )
+        self.stream.start()
+
+    def _fill(self, outdata, frames, _time, _status):
+        outdata.fill(0)
+        filled = 0
+        with self.lock:
+            while filled < frames and self.chunks:
+                cid, samples, first, last = self.chunks[0]
+                if first:
+                    self.events.append(("sound", cid))
+                    self.chunks[0] = (cid, samples, False, last)
+                    if self.playing_since is None:
+                        self.playing_since = time.monotonic()
+                n = min(frames - filled, len(samples))
+                outdata[filled:filled + n, 0] = samples[:n]
+                filled += n
+                if n == len(samples):
+                    self.chunks.popleft()
+                    if last:
+                        self.events.append(("said", cid))
+                else:
+                    self.chunks[0] = (cid, samples[n:], False, last)
+            if not self.chunks:
+                self.playing_since = None
+
+    def queue(self, cid, samples, first, last):
+        with self.lock:
+            self.chunks.append((cid, np.asarray(samples, dtype=np.float32).reshape(-1), first, last))
+
+    def hush(self):
+        with self.lock:
+            dropped = {c[0] for c in self.chunks}
+            self.chunks.clear()
+            self.playing_since = None
+        return dropped
+
+    def speaking_ms(self):
+        with self.lock:
+            if self.playing_since is None:
+                return None
+            return (time.monotonic() - self.playing_since) * 1000.0
+
+    def busy(self):
+        with self.lock:
+            return bool(self.chunks)
+
+    def take_events(self):
+        with self.lock:
+            out = list(self.events)
+            self.events.clear()
+        return out
+
+
+def tick(rate):
+    """A soft, short tick: 50 ms of a falling tone."""
+    t = np.arange(int(rate * 0.05)) / rate
+    tone = np.sin(2 * np.pi * (880 - 2400 * t) * t) * np.exp(-t * 60)
+    return (0.12 * tone).astype(np.float32)
+
+
+# ---- The engine: one thread does all the work with models, since MLX is happiest that way.
+
+
+class Engine:
+    def __init__(self, settings, stt, tts, vad, sd):
+        import mlx.core as mx
+
+        self.mx = mx
+        self.s = settings
+        self.stt = stt
+        self.tts = tts
+        self.vad = vad
+        self.vad_state = vad.initial_state(sample_rate=MIC_RATE)
+        self.mic = queue.Queue()
+        self.commands = queue.Queue()
+        self.mouth = Mouth(getattr(tts, "sample_rate", 24000))
+        self.mouth.open(sd)
+        self.tick = tick(self.mouth.rate)
+        self.speech = deque()  # (id, text) to make into sound
+        self.generation = 0  # raised by hush, so sentences made before it are dropped
+        self.turn = None
+        self.listen_wait = None  # a listen asked for while Pilot spoke
+        self.early = None  # (voiced frames, text) transcribed as the silence began
+        self.last_voice = None
+        self.barge = Barge(settings)
+        self.mic_stream = sd.InputStream(
+            samplerate=MIC_RATE, channels=1, dtype="float32", blocksize=FRAME, callback=self._heard
+        )
+        self.mic_stream.start()
+
+    def _heard(self, indata, _frames, _time, _status):
+        self.mic.put(indata[:, 0].copy())
+
+    # -- models
+
+    def probability(self, frame):
+        p, self.vad_state = self.vad.feed(frame, self.vad_state, sample_rate=MIC_RATE)
+        self.mx.eval(p)
+        return float(np.array(p).reshape(-1)[0])
+
+    def transcribe(self, audio):
+        if len(audio) < MIC_RATE // 5:
+            return ""
+        result = self.stt.generate(self.mx.array(audio))
+        return clean_transcript(getattr(result, "text", "") or "")
+
+    def make_sound(self, text):
+        parts = []
+        for r in self.tts.generate(text, voice=self.s.voice, speed=self.s.speed, lang_code=self.s.voice[:1] or "a"):
+            parts.append(np.array(r.audio, dtype=np.float32).reshape(-1))
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
+
+    # -- the loop
+
+    def run(self):
+        while True:
+            # Commands first: a hush must not wait for anything.
+            while True:
+                try:
+                    cmd = self.commands.get_nowait()
+                except queue.Empty:
+                    break
+                if not self.command(cmd):
+                    return
+            # Every frame the microphone has given.
+            heard = False
+            while True:
+                try:
+                    frame = self.mic.get_nowait()
+                except queue.Empty:
+                    break
+                heard = True
+                self.frame(frame)
+            for kind, cid in self.mouth.take_events():
+                if cid >= 0:
+                    emit(ev=kind, id=cid)
+            # Then one sentence to speak, if any is waiting: one at a time, so that hearing
+            # never waits long.
+            if self.speech:
+                self.speak_next()
+                continue
+            if not heard:
+                try:
+                    self.frame(self.mic.get(timeout=0.02))
+                except queue.Empty:
+                    pass
+
+    def command(self, cmd):
+        op = cmd.get("op")
+        if op == "quit":
+            return False
+        if op == "say":
+            cid = cmd.get("id", 0)
+            parts = sentences(cmd.get("text", ""))
+            for i, p in enumerate(parts):
+                self.speech.append((self.generation, cid, p, i == 0, i == len(parts) - 1))
+            if not parts:
+                emit(ev="said", id=cid)
+        elif op == "hush":
+            self.hush()
+        elif op == "listen":
+            self.start_listening(int(cmd.get("wait_ms", 8000)))
+        elif op == "cancel":
+            self.turn = None
+            self.listen_wait = None
+        elif op == "set":
+            for k, v in cmd.items():
+                if k in SETTABLE:
+                    setattr(self.s, k, SETTABLE[k](v))
+        return True
+
+    def hush(self):
+        self.generation += 1
+        self.speech.clear()
+        for cid in self.mouth.hush():
+            if cid >= 0:
+                emit(ev="said", id=cid)
+
+    def start_listening(self, wait_ms):
+        if self.mouth.busy() or self.speech:
+            # The wait starts once Pilot has finished speaking; speech before then interrupts.
+            self.listen_wait = wait_ms
+            return
+        self.turn = Turn(self.s, wait_ms)
+        self.early = None
+
+    def speak_next(self):
+        gen, cid, text, first, last = self.speech.popleft()
+        try:
+            sound = self.make_sound(text)
+        except Exception as e:  # a sentence Kokoro can't say is skipped, not fatal
+            emit(ev="error", message=f"Kokoro: {e}")
+            sound = np.zeros(0, dtype=np.float32)
+        if gen != self.generation:
+            return
+        if len(sound) == 0:
+            sound = np.zeros(1, dtype=np.float32)
+        self.mouth.queue(cid, sound, first, last)
+
+    def frame(self, frame):
+        p = self.probability(frame)
+        speaking_ms = self.mouth.speaking_ms()
+        if speaking_ms is not None:
+            if self.s.barge and self.barge.push(rms(frame), p, speaking_ms):
+                self.hush()
+                self.barge.reset()
+                emit(ev="barge")
+                self.turn = Turn(self.s, 0)
+                self.turn.started = True
+                self.turn.frames = [frame]
+                self.listen_wait = None
+                emit(ev="start")
+            return
+        self.barge.reset()
+        if self.turn is None and self.listen_wait is not None and not self.speech:
+            self.turn = Turn(self.s, self.listen_wait)
+            self.listen_wait = None
+            self.early = None
+        if self.turn is None:
+            return
+        what = self.turn.push(frame, p)
+        if p >= self.s.threshold:
+            self.last_voice = time.monotonic()
+        if what == "start":
+            self.last_voice = time.monotonic()
+            emit(ev="start")
+        elif what == "nothing":
+            self.turn = None
+            emit(ev="nothing")
+        elif what == "end":
+            self.finish()
+        elif self.turn.wants_early_final():
+            self.early = (self.turn.voiced, self.transcribe(self.turn.audio()))
+        elif self.turn.wants_partial():
+            text = self.transcribe(self.turn.audio())
+            if text:
+                emit(ev="partial", text=text)
+
+    def finish(self):
+        turn = self.turn
+        self.turn = None
+        if self.s.chime:
+            self.mouth.queue(-1, self.tick, False, False)
+        began = time.monotonic()
+        if self.early is not None and self.early[0] == turn.voiced:
+            text = self.early[1]
+        else:
+            text = self.transcribe(turn.audio())
+        self.early = None
+        after = (time.monotonic() - self.last_voice) * 1000.0 if self.last_voice else 0.0
+        emit(ev="final", text=text, after_ms=int(after), stt_ms=int((time.monotonic() - began) * 1000))
+
+
+def read_commands(engine):
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            engine.commands.put(json.loads(line))
+        except ValueError:
+            emit(ev="error", message=f"not JSON: {line[:80]}")
+    engine.commands.put({"op": "quit"})
+
+
+def main():
+    s = Settings()
+    args = sys.argv[1:]
+    for i in range(0, len(args) - 1, 2):
+        key = args[i].lstrip("-").replace("-", "_")
+        if hasattr(s, key):
+            kind = type(getattr(Settings, key))
+            setattr(s, key, (args[i + 1] in ("1", "true", "yes")) if kind is bool else kind(args[i + 1]))
+    began = time.monotonic()
+    try:
+        import sounddevice as sd
+        from mlx_audio.stt.utils import load as load_stt
+        from mlx_audio.tts.utils import load as load_tts
+        from mlx_audio.vad import load as load_vad
+
+        stt = load_stt(s.stt)
+        tts = load_tts(s.tts)
+        vad = load_vad(s.vad)
+        engine = Engine(s, stt, tts, vad, sd)
+        # A first sentence warms Kokoro, so the first reply isn't slower than the rest.
+        engine.make_sound("Ready.")
+    except Exception as e:
+        emit(ev="error", message=f"{type(e).__name__}: {e}")
+        return 1
+    emit(ev="ready", stt=s.stt, tts=s.tts, voice=s.voice, load_ms=int((time.monotonic() - began) * 1000))
+    threading.Thread(target=read_commands, args=(engine,), daemon=True).start()
+    engine.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

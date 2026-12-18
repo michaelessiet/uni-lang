@@ -1,36 +1,64 @@
-// The model, through LM Studio's server on this Mac: OpenAI's chat completions API at
-// http://127.0.0.1:1234/v1, with the plan streamed back token by token as server-sent events.
+// The model, through a model server on this Mac, with the plan streamed back token by token as
+// server-sent events: LM Studio (http://127.0.0.1:1234), oMLX (http://127.0.0.1:8000) or
+// Splash (Pilot starts it on http://127.0.0.1:8001), or any server with OpenAI's API.
 //
-// Nothing leaves the Mac: the server is local, and the model runs on it. LM Studio keeps the
-// beginning of the last conversation read (its prompt cache), and the agent keeps every
+// Nothing leaves the Mac: the server is local, and the model runs on it. Every server here
+// keeps the beginning of what it last read (its prefix cache), and the agent keeps each
 // conversation's beginning the same, so a new command only costs the model the new lines.
+//
+// Thinking is off unless asked for: the model writes the plan at once. oMLX and Splash take
+// that in each request (`chat_template_kwargs` and `reasoning_effort`); LM Studio's OpenAI API
+// ignores both, so with LM Studio the plan comes from its own chat API (`/api/v1/chat`), which
+// takes `reasoning: "off"`.
 import http
 import json
+import time
 import pilot.agent.{Brain, Message}
 
 pub struct Lm implements Brain {
-    /// The server, without a trailing slash.
+    /// The server, with `/v1` and without a trailing slash.
     pub base: String = "http://127.0.0.1:1234/v1"
-    /// The model that plans, as LM Studio names it; empty for the first one loaded.
+    /// Which server it is: `lmstudio`, `omlx`, `splash`, or `openai` for any other.
+    pub kind: String = "lmstudio"
+    /// The model that plans, as the server names it; empty for the first one loaded.
     pub model: String = ""
     /// A small, quick model for the first try at each command, when set.
     pub quick_model: String = ""
     pub temperature: f64 = 0.1
     pub max_tokens: i64 = 600
+    /// Whether the model may think before it writes the plan: slower, by seconds.
+    pub thinking: bool = false
     /// Sent with every request: `Authorization: Bearer ...` when the server asks for a key.
     pub api_key: String = ""
     client: http.Client = http.Client { timeout_ms: 120000, total_timeout_ms: 120000, max_body: 0 }
     res: http.StreamingResponse? = None
-    /// What came back in `reasoning_content`, which some models fill before answering; kept
-    /// for the log, never read as plan.
+    /// What the model thought, which some models write before answering; kept for the log,
+    /// never read as plan.
     pub thought: String = ""
+    /// The server refused the fields that turn thinking off, so they aren't sent again.
+    no_thinking_fields: bool = false
+    /// LM Studio's chat keeps each conversation: the last answer's id, and how many messages
+    /// the conversation had with that answer, so a follow-up sends only what is new.
+    last_id: String = ""
+    last_count: i64 = 0
+    sent_count: i64 = 0
+    /// For the timing line: when the request was sent, when the first word of the plan came,
+    /// and what the server said of it (time to first token, tokens thought).
+    asked_ms: i64 = 0
+    pub first_ms: i64 = 0
+    stats: String = ""
 
-    /// The models LM Studio has, loaded or able to load, by name.
+    /// The server's root, without `/v1`.
+    pub fn root(self): String {
+        return if self.base.ends_with("/v1") { self.base[0..self.base.len - 3].copy() } else { self.base.copy() }
+    }
+
+    /// The models the server can answer with, by name.
     @blocking
     pub fn models(self): Result<List<String>> {
         const r = self.client.send_blocking("GET", "{self.base}/models", self.headers(), List<u8>.new())?
         if !r.is_success() {
-            return error("LM Studio answered {r.status} to GET /models: {r.text()}")
+            return error("the server answered {r.status} to GET /models: {r.text()}")
         }
         var out: List<String> = []
         for m in r.json()?.items_of("data") {
@@ -48,7 +76,12 @@ pub struct Lm implements Brain {
         return h
     }
 
-    /// The request's body: the conversation, streamed, with the settings above.
+    fn model_for(self, quick: bool): String {
+        return if quick && self.quick_model.len > 0 { self.quick_model.copy() } else { self.model.copy() }
+    }
+
+    /// The request's body for OpenAI's chat completions API: the conversation, streamed, with
+    /// the settings above.
     pub fn body(self, messages: [Message], quick: bool): String {
         var list = json.array()
         for m in messages {
@@ -58,7 +91,7 @@ pub struct Lm implements Brain {
             list.push(o)
         }
         var b = json.object()
-        const model = if quick && self.quick_model.len > 0 { self.quick_model.copy() } else { self.model.copy() }
+        const model = self.model_for(quick)
         if model.len > 0 {
             b.set("model", json.text(model))
         }
@@ -66,20 +99,93 @@ pub struct Lm implements Brain {
         b.set("stream", json.boolean(true))
         b.set("temperature", json.number(self.temperature))
         b.set("max_tokens", json.int(self.max_tokens))
+        if !self.thinking && !self.no_thinking_fields {
+            var k = json.object()
+            k.set("enable_thinking", json.boolean(false))
+            b.set("chat_template_kwargs", k)
+            b.set("reasoning_effort", json.text("none"))
+        }
         return b.to_json()
+    }
+
+    /// The request's body for LM Studio's own chat API: the system prompt, and the new user
+    /// message after the last answer when the conversation goes on, or the whole of it.
+    pub fn native_body(self, messages: [Message], quick: bool): String {
+        var b = json.object()
+        b.set("model", json.text(self.model_for(quick)))
+        var system = String.new()
+        var start = 0
+        if messages.len > 0 && messages[0].role == "system" {
+            system = messages[0].content.copy()
+            start = 1
+        }
+        if system.len > 0 {
+            b.set("system_prompt", json.text(system))
+        }
+        if self.last_id.len > 0 && messages.len == self.last_count + 1 {
+            b.set("previous_response_id", json.text(self.last_id))
+            b.set("input", json.text(messages[messages.len - 1].content))
+        } else if messages.len - start == 1 {
+            b.set("input", json.text(messages[start].content))
+        } else {
+            // A conversation LM Studio didn't keep: written out, the last message last.
+            var all = String.new()
+            for m in messages[start..messages.len] {
+                if all.len > 0 {
+                    all.push("\n\n")
+                }
+                all.push(if m.role == "assistant" { "You answered:\n" } else { "" })
+                all.push(m.content)
+            }
+            b.set("input", json.text(all))
+        }
+        b.set("stream", json.boolean(true))
+        b.set("temperature", json.number(self.temperature))
+        b.set("max_output_tokens", json.int(self.max_tokens))
+        if !self.thinking && !self.no_thinking_fields {
+            b.set("reasoning", json.text("off"))
+        }
+        if self.max_tokens == 1 {
+            // A warm-up, not kept.
+            b.set("store", json.boolean(false))
+        }
+        return b.to_json()
+    }
+
+    fn native(self): bool {
+        return self.kind == "lmstudio"
     }
 
     @blocking
     pub fn start(mut self, messages: [Message], quick: bool): Result<void> {
         self.res = None
         self.thought.clear()
-        const body = self.body(messages, quick)
-        const r = self.client.send_streaming_blocking("POST", "{self.base}/chat/completions", self.headers(), body.bytes().to_list())?
-        if !r.is_success() {
+        self.stats.clear()
+        self.first_ms = 0
+        self.asked_ms = time.now_ms()
+        self.sent_count = messages.len
+        while true {
+            const url = if self.native() { "{self.root()}/api/v1/chat" } else { "{self.base}/chat/completions" }
+            const body = if self.native() { self.native_body(messages, quick) } else { self.body(messages, quick) }
+            const r = self.client.send_streaming_blocking("POST", url, self.headers(), body.bytes().to_list())?
+            if r.is_success() {
+                self.res = Some(r)
+                return
+            }
             const text = r.collect_blocking()?.text()
-            return error("LM Studio answered {r.status}: {text}")
+            // A server or model that doesn't take the fields that turn thinking off: asked
+            // again without them, and they aren't sent again.
+            if r.status >= 400 && r.status < 500 && !self.thinking && !self.no_thinking_fields && (text.contains("reasoning") || text.contains("chat_template_kwargs") || text.contains("enable_thinking")) {
+                self.no_thinking_fields = true
+                continue
+            }
+            // An answer LM Studio no longer has: the conversation is sent whole.
+            if self.native() && self.last_id.len > 0 && r.status >= 400 && r.status < 500 {
+                self.last_id.clear()
+                continue
+            }
+            return error("the model's server answered {r.status}: {text}")
         }
-        self.res = Some(r)
         return
     }
 
@@ -91,33 +197,124 @@ pub struct Lm implements Brain {
                 break
             }
             const v = e.json()?
+            if self.native() {
+                const kind = v.get("type").as_text() ?? e.name.copy()
+                if kind == "error" {
+                    return error("LM Studio: {v.get("error").get("message").as_text() ?? v.get("message").as_text() ?? e.data}")
+                }
+                if kind == "reasoning.delta" {
+                    self.thought.push(v.get("content").as_text() ?? "")
+                } else if kind == "message.delta" {
+                    const t = v.get("content").as_text() ?? ""
+                    if t.len > 0 {
+                        self.first_word()
+                        return t
+                    }
+                } else if kind == "chat.end" {
+                    const res = v.get("result")
+                    self.last_id = res.get("response_id").as_text() ?? ""
+                    self.last_count = self.sent_count + 1
+                    const st = res.get("stats")
+                    const ttft = st.get("time_to_first_token_seconds").as_number() ?? 0.0
+                    const thought = st.get("reasoning_output_tokens").as_int() ?? 0
+                    self.stats = "LM Studio: first token {(ttft * 1000.0) as i64} ms, {thought} thinking tokens"
+                }
+                continue
+            }
             if const err = v.get("error").get("message").as_text() {
-                return error("LM Studio: {err}")
+                return error("the model's server: {err}")
             }
             const delta = v.get("choices").at(0).get("delta")
             if const t = delta.get("reasoning_content").as_text() {
                 self.thought.push(t)
             }
+            if const t = delta.get("reasoning").as_text() {
+                self.thought.push(t)
+            }
             if const t = delta.get("content").as_text() {
                 if t.len > 0 {
+                    self.first_word()
                     return t
                 }
             }
         }
         self.res = None
+        if self.thought.len > 0 && self.stats.len == 0 {
+            self.stats = "the model thought {self.thought.len} characters first"
+        }
         return None
     }
 
+    fn first_word(mut self) {
+        if self.first_ms == 0 {
+            self.first_ms = time.now_ms() - self.asked_ms
+        }
+    }
+
+    /// Sends `messages` for one token, so the server reads them now and keeps them read.
+    @blocking
+    pub fn warm(mut self, messages: [Message]) {
+        const max = self.max_tokens
+        const id = self.last_id.copy()
+        const count = self.last_count
+        self.max_tokens = 1
+        // LM Studio isn't to keep this as the conversation.
+        self.last_id.clear()
+        if self.start(messages, false).is_ok() {
+            while const _ = self.next() ?? None {}
+        }
+        self.res = None
+        self.max_tokens = max
+        self.last_id = id
+        self.last_count = count
+        self.stats.clear()
+    }
+
+    pub fn stats(self): String {
+        var out = if self.first_ms > 0 { "model's first word {self.first_ms} ms" } else { String.new() }
+        if self.stats.len > 0 {
+            out.push(if out.len > 0 { " ({self.stats})" } else { self.stats.copy() })
+        }
+        return out
+    }
+
     pub fn stop(mut self) {
-        // Dropping the response closes its connection, which tells LM Studio to stop writing.
+        // Dropping the response closes its connection, which tells the server to stop
+        // writing. LM Studio then keeps an answer that isn't what the agent kept.
+        if self.res != None {
+            self.last_id.clear()
+        }
         self.res = None
     }
 }
 
-test "the request streams the conversation to the model asked for" {
-    const lm = Lm { model: "qwen", quick_model: "small" }
+test "the request streams the conversation to the model asked for, thinking off" {
+    const lm = Lm { model: "qwen", quick_model: "small", kind: "omlx" }
     const msgs = [Message { role: "system", content: "s" }, Message { role: "user", content: "say \"hi\"" }]
-    assert lm.body(msgs, false) == "\{\"model\":\"qwen\",\"messages\":[\{\"role\":\"system\",\"content\":\"s\"\},\{\"role\":\"user\",\"content\":\"say \\\"hi\\\"\"\}],\"stream\":true,\"temperature\":0.1,\"max_tokens\":600\}"
+    assert lm.body(msgs, false) == "\{\"model\":\"qwen\",\"messages\":[\{\"role\":\"system\",\"content\":\"s\"\},\{\"role\":\"user\",\"content\":\"say \\\"hi\\\"\"\}],\"stream\":true,\"temperature\":0.1,\"max_tokens\":600,\"chat_template_kwargs\":\{\"enable_thinking\":false\},\"reasoning_effort\":\"none\"\}"
     assert lm.body(msgs, true).contains("\"model\":\"small\"")
-    assert !(Lm {}).body(msgs, false).contains("model")
+    assert !(Lm {}).body(msgs, false).contains("\"model\"")
+    assert !(Lm { thinking: true }).body(msgs, false).contains("enable_thinking")
+}
+
+test "LM Studio's own chat is asked with thinking off" {
+    const lm = Lm { model: "qwen" }
+    const msgs = [Message { role: "system", content: "s" }, Message { role: "user", content: "open mail" }]
+    const b = lm.native_body(msgs, false)
+    assert b.contains("\"system_prompt\":\"s\"")
+    assert b.contains("\"input\":\"open mail\"")
+    assert b.contains("\"reasoning\":\"off\"")
+    assert lm.root() == "http://127.0.0.1:1234"
+}
+
+test "a follow-up to LM Studio sends only what is new" {
+    var lm = Lm { model: "qwen" }
+    lm.last_id = "resp_1"
+    lm.last_count = 3
+    const msgs = [Message { role: "system", content: "s" }, Message { role: "user", content: "a" }, Message { role: "assistant", content: "b" }, Message { role: "user", content: "c" }]
+    const b = lm.native_body(msgs, false)
+    assert b.contains("\"previous_response_id\":\"resp_1\"")
+    assert b.contains("\"input\":\"c\"")
+    lm.last_id.clear()
+    assert lm.native_body(msgs, false).contains("You answered:\\nb")
 }
