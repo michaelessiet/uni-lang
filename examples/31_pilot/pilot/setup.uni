@@ -44,19 +44,20 @@ pub const EXAMPLE = """
     pilot_mtp = false
 
     # The live voice keeps its models loaded, hears as you speak, and answers with Kokoro from
-    # the first sentence. voice_engine "native" runs it in Pilot, on sherpa-onnx, with models
-    # downloaded the first time into voice_dir (empty: ~/.pilot/voice, about 1.5 GB); "python"
+    # the first sentence. voice_engine "auto" uses "python" when that Python is there, as it
+    # hears best, and "native" otherwise. "native" runs it in Pilot, on sherpa-onnx, with models
+    # downloaded the first time into voice_dir (empty: ~/.pilot/voice, about 1.8 GB); "python"
     # runs it with mlx-audio in the Python at voice_python, or $PILOT_PYTHON, or
     # ~/.pilot/venv/bin/python, which is also used when the native one can't start.
     live_voice = true
-    voice_engine = "native"
+    voice_engine = "auto"
     voice_dir = ""
     voice_python = ""
     # Whether Pilot learns your voice over your first turns and then ignores other voices.
     know_my_voice = true
     # How much silence ends a command (milliseconds), whether talking over Pilot stops it
     # (best with headphones), and a soft tick when a command was heard.
-    end_ms = 450
+    end_ms = 700
     barge_in = true
     chime = true
     # Hearing: a fast model shows your words as you say them, and a careful one hears the
@@ -97,11 +98,11 @@ pub struct Settings {
     pub mlx_python: String = ""
     pub pilot_mtp: bool = false
     pub live_voice: bool = true
-    pub voice_engine: String = "native"
+    pub voice_engine: String = "auto"
     pub voice_dir: String = ""
     pub voice_python: String = ""
     pub know_my_voice: bool = true
-    pub end_ms: i64 = 450
+    pub end_ms: i64 = 700
     pub barge_in: bool = true
     pub chime: bool = true
     pub hearing: String = "mlx-community/parakeet-tdt-0.6b-v2"
@@ -203,7 +204,12 @@ pub fn load(): Result<Settings> {
     s.voice_engine = text(t, "voice_engine") ?? s.voice_engine.copy()
     s.voice_dir = expand(text(t, "voice_dir") ?? "")
     s.know_my_voice = t.get("know_my_voice")?.as_bool() ?? true
-    s.end_ms = t.get("end_ms")?.as_int() ?? 450
+    s.end_ms = t.get("end_ms")?.as_int() ?? 700
+    // 450 was the default written into settings files before Dec 18: it cut people off
+    // mid-command, so it is read as the new default.
+    if s.end_ms == 450 {
+        s.end_ms = 700
+    }
     s.barge_in = t.get("barge_in")?.as_bool() ?? true
     s.chime = t.get("chime")?.as_bool() ?? true
     s.hearing = text(t, "hearing") ?? s.hearing.copy()

@@ -1,0 +1,316 @@
+// What Pilot knows of the Mac beyond the front window: which apps are installed, which are
+// open and what their windows are, the browser you use, and the files you touched lately.
+//
+// A short command leaves most of itself unsaid: "open Brave" means the app Brave Browser,
+// "my browser" the one you use, "that PDF" the one you downloaded a minute ago. The model can
+// only fill those in from what it is told, so every command goes with a few lines about the
+// Mac (`line`), and the conversation starts with the apps installed (`apps_line`).
+
+import file
+import fs
+import pilot.apps
+
+/// Words that mark an app as part of another, never opened by name.
+const HIDDEN = ["uninstall", "helper", "updater", "crash", "agent", "installer", "migration"]
+
+/// Folders whose newest files are what "that file" most likely means.
+pub const RECENT_FOLDERS = ["Downloads", "Desktop", "Documents"]
+
+/// Browsers by the id the Mac knows them by, and their names.
+const BROWSER_IDS = [
+    ["com.apple.safari", "Safari"],
+    ["com.google.chrome", "Google Chrome"],
+    ["com.brave.browser", "Brave Browser"],
+    ["company.thebrowser.browser", "Arc"],
+    ["org.mozilla.firefox", "Firefox"],
+    ["com.microsoft.edgemac", "Microsoft Edge"],
+    ["com.operasoftware.opera", "Opera"],
+    ["com.vivaldi.vivaldi", "Vivaldi"],
+    ["app.zen-browser.zen", "Zen"],
+    ["com.kagi.kagimacos", "Orion"],
+    ["company.thebrowser.dia", "Dia"],
+]
+
+/// An app with a window open, and its windows' titles, front to back.
+pub struct Open {
+    pub app: String
+    pub titles: List<String> = []
+}
+
+/// A file touched lately: its name, the folder it is in, and when.
+pub struct Recent {
+    pub name: String
+    pub folder: String
+    pub modified_ms: i64
+}
+
+/// The first line of the conversation's system message about this Mac: the apps installed,
+/// so that a short or misheard name is read as one of them.
+pub fn apps_line(installed: [String], most: i64 = 160): String {
+    var names: List<String> = []
+    for a in installed {
+        if names.len >= most {
+            break
+        }
+        const lower = a.to_lower()
+        var hidden = false
+        for h in HIDDEN {
+            if lower.contains(h) {
+                hidden = true
+            }
+        }
+        if !hidden && !names.contains(a) {
+            names.push(a.copy())
+        }
+    }
+    if names.len == 0 {
+        return String.new()
+    }
+    return "Apps on this Mac: {names.join(", ")}."
+}
+
+/// A few lines about the Mac now, for the model with each command: what is open, front to
+/// back, the browser, and the files touched lately.
+pub fn line(open: [Open], browser: str, recent: [Recent], now_ms: i64): String {
+    var out = String.new()
+    if open.len > 0 {
+        var parts: List<String> = []
+        for o in open {
+            var p = o.app.copy()
+            var titles: List<String> = []
+            for t in o.titles {
+                const s = t.trim()
+                if s.len > 0 && titles.len < 2 {
+                    titles.push("“{cut(s, 50)}”")
+                }
+            }
+            if titles.len > 0 {
+                p.push(" ({titles.join(", ")})")
+            }
+            parts.push(p)
+        }
+        out.push("Open, front to back: {parts.join("; ")}.")
+    }
+    if browser.len > 0 {
+        if out.len > 0 {
+            out.push("\n")
+        }
+        out.push("Browser: {browser}.")
+    }
+    if recent.len > 0 {
+        var parts: List<String> = []
+        for r in recent {
+            parts.push("{r.name} in {r.folder}, {ago(now_ms - r.modified_ms)}")
+        }
+        if out.len > 0 {
+            out.push("\n")
+        }
+        out.push("Recent files: {parts.join("; ")}.")
+    }
+    if out.len == 0 {
+        return out
+    }
+    return "Mac:\n{out}"
+}
+
+/// How long ago, in a word or two: "just now", "5 min ago", "3 h ago", "2 days ago".
+pub fn ago(ms: i64): String {
+    const min = ms / 60000
+    if min < 1 {
+        return "just now"
+    }
+    if min < 60 {
+        return "{min} min ago"
+    }
+    if min < 48 * 60 {
+        return "{min / 60} h ago"
+    }
+    return "{min / (24 * 60)} days ago"
+}
+
+fn cut(s: str, most: i64): String {
+    if s.len <= most {
+        return s.copy()
+    }
+    var out = String.new()
+    for (i, ch) in s.chars().enumerate() {
+        if i >= most {
+            out.push("…")
+            break
+        }
+        out.push_char(ch)
+    }
+    return out
+}
+
+/// The newest files in the user's folders (`RECENT_FOLDERS` under `home`), at most `most`,
+/// changed within `days`. Hidden files and folders are left out.
+@blocking
+pub fn recent(home: str, now_ms: i64, most: i64 = 6, days: i64 = 7): List<Recent> {
+    var all: List<Recent> = []
+    for f in RECENT_FOLDERS {
+        const dir = "{home}/{f}"
+        const names = fs.list_dir(dir) ?? continue
+        for n in names {
+            if n.starts_with(".") {
+                continue
+            }
+            const info = file.info("{dir}/{n}") ?? continue
+            if !info.is_file() || now_ms - info.modified_ms > days * 24 * 3600 * 1000 {
+                continue
+            }
+            all.push(Recent { name: n.copy(), folder: f.copy(), modified_ms: info.modified_ms })
+        }
+    }
+    all.sort_by((a, b) => a.modified_ms > b.modified_ms)
+    var out: List<Recent> = []
+    for r in all {
+        if out.len >= most {
+            break
+        }
+        out.push(r.copy())
+    }
+    return out
+}
+
+/// The name of the browser whose id `id` is, or the id when it isn't known.
+pub fn browser_name(id: str): String {
+    const lower = id.to_lower()
+    for pair in BROWSER_IDS {
+        if pair[0] == lower {
+            return pair[1].copy()
+        }
+    }
+    return String.new()
+}
+
+/// The default browser's id, from what `defaults read
+/// com.apple.LaunchServices/com.apple.launchservices.secure LSHandlers` prints: the role of
+/// the handler of `https` links. Empty when it isn't set, and Safari is the browser.
+pub fn default_browser_id(handlers: str): String {
+    // Each handler is a block between braces, holding LSHandlerURLScheme and
+    // LSHandlerRoleAll lines in any order.
+    var scheme = String.new()
+    var role = String.new()
+    for raw in handlers.split("\n") {
+        const l = raw.trim()
+        if l.starts_with("\{") {
+            scheme.clear()
+            role.clear()
+        } else if l.starts_with("LSHandlerURLScheme") {
+            scheme = value_of(l)
+        } else if l.starts_with("LSHandlerRoleAll") {
+            role = value_of(l)
+        }
+        if (l.starts_with("\}") || l.ends_with("\}") || l.ends_with("\},")) && scheme == "https" && role.len > 0 {
+            return role
+        }
+    }
+    if scheme == "https" && role.len > 0 {
+        return role
+    }
+    return String.new()
+}
+
+/// What follows `=` in a line such as `LSHandlerRoleAll = "com.brave.browser";`.
+fn value_of(l: str): String {
+    const eq = l.find("=") ?? return String.new()
+    var v = l[eq + 1..l.len].trim()
+    if v.ends_with(";") {
+        v = v[0..v.len - 1].trim()
+    }
+    if v.starts_with("\"") && v.ends_with("\"") && v.len >= 2 {
+        v = v[1..v.len - 1]
+    }
+    return v.to_lower()
+}
+
+/// The folder in your home that `heard` names: "downloads", "my desktop", "documents folder".
+pub fn home_folder(heard: str): String? {
+    var t = apps.plain(heard)
+    for w in ["my", "the"] {
+        if t.starts_with(w) {
+            t = t[w.len..t.len].copy()
+        }
+    }
+    if t.ends_with("folder") {
+        t = t[0..t.len - 6].copy()
+    }
+    for f in ["Downloads", "Desktop", "Documents", "Pictures", "Music", "Movies", "Applications"] {
+        if t == f.to_lower() {
+            return Some(f.copy())
+        }
+    }
+    if t == "home" {
+        return Some(String.new())
+    }
+    return None
+}
+
+test "the apps line leaves out helpers and uninstallers" {
+    const given: List<String> = ["Brave Browser", "Zoom Uninstaller", "Slack", "Google Chrome Helper", "Visual Studio Code"]
+    const l = apps_line(given)
+    assert l == "Apps on this Mac: Brave Browser, Slack, Visual Studio Code."
+    const none: List<String> = []
+    assert apps_line(none) == ""
+}
+
+test "the Mac's line says what is open, the browser and recent files" {
+    const now = 1000000000
+    const open: List<Open> = [Open { app: "Slack", titles: ["general - Acme"] }, Open { app: "Brave Browser", titles: ["GitHub", "YouTube", "Mail"] }, Open { app: "Terminal" }]
+    const recent: List<Recent> = [Recent { name: "report.pdf", folder: "Downloads", modified_ms: now - 120000 }]
+    const l = line(open, "Brave Browser", recent, now)
+    assert l == "Mac:\nOpen, front to back: Slack (“general - Acme”); Brave Browser (“GitHub”, “YouTube”); Terminal.\nBrowser: Brave Browser.\nRecent files: report.pdf in Downloads, 2 min ago."
+    const no_open: List<Open> = []
+    const no_recent: List<Recent> = []
+    assert line(no_open, "", no_recent, now) == ""
+}
+
+test "how long ago, in a word or two" {
+    assert ago(5000) == "just now" && ago(5 * 60000) == "5 min ago" && ago(3 * 3600000) == "3 h ago" && ago(3 * 86400000) == "3 days ago"
+}
+
+test "the default browser is read from the Mac's handlers" {
+    const handlers = """
+        (
+                \{
+                LSHandlerContentType = "public.html";
+                LSHandlerRoleAll = "com.apple.safari";
+            \},
+                \{
+                LSHandlerPreferredVersions =         \{
+                    LSHandlerRoleAll = "-";
+                \};
+                LSHandlerRoleAll = "com.brave.browser";
+                LSHandlerURLScheme = https;
+            \},
+                \{
+                LSHandlerRoleAll = "com.brave.browser";
+                LSHandlerURLScheme = http;
+            \}
+        )
+        """
+    assert default_browser_id(handlers) == "com.brave.browser"
+    assert browser_name("com.brave.browser") == "Brave Browser"
+    assert browser_name("com.example.thing") == ""
+    assert default_browser_id("(\n)") == ""
+}
+
+test "a folder in your home is known by its name" {
+    assert home_folder("downloads") == Some("Downloads")
+    assert home_folder("my Desktop") == Some("Desktop")
+    assert home_folder("the documents folder") == Some("Documents")
+    assert home_folder("Brave") == None
+}
+
+test "the newest files come first" {
+    const base = file.temp_dir("pilot-context-")?
+    _ = fs.create_dir("{base}/Downloads")
+    _ = fs.create_dir("{base}/Desktop")
+    _ = fs.write_text("{base}/Downloads/a.pdf", "a")
+    _ = fs.write_text("{base}/Desktop/.hidden", "h")
+    const now = file.info("{base}/Downloads/a.pdf")?.modified_ms
+    const r = recent(base, now + 1000)
+    assert r.len == 1 && r[0].name == "a.pdf" && r[0].folder == "Downloads"
+    _ = file.remove_all(base)
+}

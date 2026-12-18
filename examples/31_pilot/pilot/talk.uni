@@ -82,4 +82,14 @@ pub struct DryRun implements Desktop {
         print("  would do: {plan.write(act)}{on}")
         return
     }
+
+    @blocking
+    pub fn about(mut self): String {
+        return self.inner.about()
+    }
+
+    @blocking
+    pub fn installed(mut self): List<String> {
+        return self.inner.installed()
+    }
 }

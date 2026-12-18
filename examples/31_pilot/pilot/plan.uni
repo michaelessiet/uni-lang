@@ -30,6 +30,8 @@ pub enum Act {
     Type(target: String, text: String)
     Key(keys: String)
     Open(app: String)
+    /// Finds a file by its name, or part of it, and opens it.
+    File(name: String)
     Url(url: String)
     /// Brings one of the app's windows to the front: `w2`, or text in its title.
     Window(target: String)
@@ -72,6 +74,7 @@ pub fn write(a: Act): String {
         Type(t, text) => if t.len == 0 { "type {quote(text)}" } else { "type {target(t)} {quote(text)}" }
         Key(k) => "key {k}"
         Open(app) => "open {quote(app)}"
+        File(name) => "file {quote(name)}"
         Url(u) => "url {quote(u)}"
         Window(t) => if is_window(t) { "window {t}" } else { "window {quote(t)}" }
         Scroll(t, down, n) => if t.len == 0 { "scroll {if down { "down" } else { "up" }} {n}" } else { "scroll {target(t)} {if down { "down" } else { "up" }} {n}" }
@@ -221,6 +224,7 @@ pub fn read(raw: str): Read {
         "type" => if n == 2 { Step(Type("", arg)) } else if n == 3 { Step(Type(arg, w[2].copy())) } else { bad(line) }
         "key" | "keys" => if n == 2 { Step(Key(arg.to_lower())) } else { bad(line) }
         "open" => if n >= 2 { Step(Open(w[1..n].join(" "))) } else { bad(line) }
+        "file" => if n >= 2 { Step(File(w[1..n].join(" "))) } else { bad(line) }
         "url" | "link" => if n == 2 { Step(Url(full_url(arg))) } else { bad(line) }
         "window" => if n >= 2 { Step(Window(w[1..n].join(" "))) } else { bad(line) }
         "ignore" => Step(Ignore)

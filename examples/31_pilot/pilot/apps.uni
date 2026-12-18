@@ -41,7 +41,43 @@ const ALIASES = [
     ["terminal", "Terminal"],
     ["files", "Finder"],
     ["lm studio", "LM Studio"],
+    ["brave", "Brave Browser"],
+    ["brave browser", "Brave Browser"],
+    ["edge", "Microsoft Edge"],
+    ["zoom", "zoom.us"],
+    ["whatsapp", "WhatsApp"],
+    ["photoshop", "Adobe Photoshop"],
+    ["calculator", "Calculator"],
+    ["clock", "Clock"],
+    ["activity monitor", "Activity Monitor"],
+    ["task manager", "Activity Monitor"],
+    ["music", "Music"],
+    ["spotify", "Spotify"],
+    ["notes", "Notes"],
+    ["reminders", "Reminders"],
+    ["calendar", "Calendar"],
+    ["maps", "Maps"],
+    ["photos", "Photos"],
+    ["preview", "Preview"],
+    ["omlx", "oMLX"],
 ]
+
+/// Words around an app's name that aren't part of it: "open the Brave app".
+const FILLER = ["the", "my", "app", "application", "please", "up"]
+
+/// What people say for the web browser they use, rather than its name.
+const BROWSER_WORDS = ["browser", "web browser", "the browser", "my browser", "internet", "the internet", "web"]
+
+/// Whether `heard` means whatever browser you use rather than an app by name: "my browser".
+pub fn means_browser(heard: str): bool {
+    const t = heard.trim().to_lower()
+    for w in BROWSER_WORDS {
+        if t == w {
+            return true
+        }
+    }
+    return false
+}
 
 /// Words the speech model is told to expect besides the apps' names.
 const COMMON = ["Pilot", "iMessage", "FaceTime", "Safari", "Finder", "Spotlight", "Dock", "menu bar", "tab", "window", "Wi-Fi", "Bluetooth", "Do Not Disturb", "AirDrop", "screenshot", "Downloads", "Desktop", "Documents"]
@@ -132,6 +168,26 @@ pub fn match_app(heard: str, apps: [String]): String? {
             }
         }
     }
+    // The first words of an app's name: "Brave" is Brave Browser, "Android" Android Studio.
+    // The shortest name wins, so that "Xcode" isn't taken for "Xcode Beta".
+    var first: String? = None
+    for a in apps {
+        const k = plain(a)
+        for f in forms {
+            if f.len >= 3 && k.len > f.len && k.starts_with(f) && starts_words(a, f) {
+                const better = match first {
+                    Some(b) => a.len < b.len
+                    None => true
+                }
+                if better {
+                    first = Some(a.copy())
+                }
+            }
+        }
+    }
+    if first.is_some() {
+        return first
+    }
     // Spelt nearly the same: one change in four letters at most.
     var best: String? = None
     var best_d = 1000
@@ -152,6 +208,22 @@ pub fn match_app(heard: str, apps: [String]): String? {
     return best
 }
 
+/// Whether `f`, a name without spaces, is the first whole words of `name`: "brave" of "Brave
+/// Browser", but not "bra".
+fn starts_words(name: str, f: str): bool {
+    var so_far = String.new()
+    for w in name.to_lower().split(" ") {
+        so_far.push(plain(w))
+        if so_far == f {
+            return true
+        }
+        if so_far.len >= f.len {
+            return false
+        }
+    }
+    return false
+}
+
 /// `heard` as it may be meant: as it is, and with the sounds of a letter written as the
 /// letter ("eye message" as "i message", "ex code" as "x code").
 fn spellings(heard: str): List<String> {
@@ -159,9 +231,13 @@ fn spellings(heard: str): List<String> {
     out.push(plain(heard))
     var words: List<String> = []
     for w in heard.to_lower().split(" ") {
-        if w.trim().len > 0 {
-            words.push(w.trim().copy())
+        const t = plain(w)
+        if t.len > 0 && !FILLER.contains(t) {
+            words.push(t.copy())
         }
+    }
+    if words.len > 0 && plain(words.join(" ")) != out[0] {
+        out.push(plain(words.join(" ")))
     }
     var changed = false
     var sounded: List<String> = []
@@ -231,6 +307,25 @@ test "a misheard app name is matched to the app" {
     assert match_app("settings", apps) == Some("System Settings")
     assert match_app("calendar", apps) == None
     assert match_app("I know", apps) == None
+}
+
+test "a short name opens the app it starts" {
+    const apps: List<String> = ["Brave Browser", "Android Studio", "Xcode", "Xcode Beta", "Notes", "Google Chrome", "Visual Studio Code", "Notion", "Notion Calendar"]
+    assert match_app("Brave", apps) == Some("Brave Browser")
+    assert match_app("brave", apps) == Some("Brave Browser")
+    assert match_app("the Brave app", apps) == Some("Brave Browser")
+    assert match_app("Android", apps) == Some("Android Studio")
+    assert match_app("Xcode", apps) == Some("Xcode")
+    assert match_app("Notion", apps) == Some("Notion")
+    assert match_app("Chrome", apps) == Some("Google Chrome")
+    assert match_app("Code", apps) == Some("Visual Studio Code")
+    assert match_app("bra", apps) == None
+    assert match_app("Studio", apps) == None
+}
+
+test "my browser means the browser, not an app" {
+    assert means_browser("my browser") && means_browser("Browser") && means_browser("the internet")
+    assert !means_browser("Brave")
 }
 
 test "the words to expect start with the common ones and skip helpers" {

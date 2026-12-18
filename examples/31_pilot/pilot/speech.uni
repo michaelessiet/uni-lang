@@ -46,7 +46,7 @@ pub struct Speech {
     pub voice: String = "af_heart"
     pub speed: f64 = 1.0
     /// How long a silence ends a turn, in milliseconds.
-    pub end_ms: i64 = 450
+    pub end_ms: i64 = 700
     /// Whether talking over Pilot stops it, and whether a soft tick says a turn was heard.
     pub barge: bool = true
     pub chime: bool = true
@@ -221,6 +221,15 @@ pub struct Speech {
     @blocking
     pub fn mine(self) {
         self.send_op("mine")
+    }
+
+    /// Speaks in Kokoro's voice `voice` from now on.
+    @blocking
+    pub fn set_voice(self, voice: str) {
+        var o = json.object()
+        o.set("op", json.text("set"))
+        o.set("voice", json.text(voice))
+        self.send(o)
     }
 
     /// Forgets the user's voice; it is learned again from the next turns.

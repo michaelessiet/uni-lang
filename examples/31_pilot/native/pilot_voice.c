@@ -35,7 +35,7 @@
 
 #define MIC_RATE 16000
 #define FRAME 512
-#define PREROLL 10
+#define PREROLL 16
 #define RING (MIC_RATE * 60)
 
 /* ---- sherpa-onnx, opened at run time */
@@ -276,14 +276,19 @@ int32_t pv_careful(const char *dir, int32_t threads) {
     return 1;
 }
 
-/* Kokoro, from its folder (sherpa-onnx's kokoro-int8-multi-lang-v1_0); the number of voices. */
+/* Kokoro, from its folder (sherpa-onnx's kokoro-multi-lang-v1_0, or the int8 one); the number of
+ * voices. */
 int32_t pv_tts(const char *dir, const char *lexicon_name, int32_t threads) {
     if (!lib) return 0;
     SherpaOnnxOfflineTtsConfig c;
     memset(&c, 0, sizeof c);
-    char *model = join(dir, "model.int8.onnx"), *voices = join(dir, "voices.bin"),
+    char *model = join(dir, "model.onnx"), *voices = join(dir, "voices.bin"),
          *tokens = join(dir, "tokens.txt"), *data = join(dir, "espeak-ng-data"),
          *lexicon = join(dir, lexicon_name), *dict = join(dir, "dict");
+    if (!exists(model)) {
+        free(model);
+        model = join(dir, "model.int8.onnx");
+    }
     c.model.kokoro.model = model;
     c.model.kokoro.voices = voices;
     c.model.kokoro.tokens = tokens;
@@ -397,7 +402,7 @@ static void turn_add(const float *s, int64_t n) {
     turn_len += n;
 }
 
-/* Starts a turn with the frames before this one (`preroll` of them, at most 10) and this one. */
+/* Starts a turn with the frames before this one (`preroll` of them, at most 16) and this one. */
 void pv_turn_start(int32_t preroll) {
     turn_len = 0;
     if (preroll > PREROLL) preroll = PREROLL;
@@ -444,6 +449,14 @@ int32_t pv_turn_save(const char *path) {
     return 1;
 }
 
+/* The language the careful model writes, as Qwen3-ASR names it ("English"); empty to let it
+   guess. */
+static char careful_language[64] = "English";
+
+void pv_language(const char *name) {
+    snprintf(careful_language, sizeof careful_language, "%s", name ? name : "");
+}
+
 /* What was said in the turn, into `out` (UTF-8); its length, or -1 when the model failed.
    `which` is 0 for the fast model, 1 for the careful one, which is given `words`, the names to
    expect, joined with commas. */
@@ -459,6 +472,11 @@ int64_t pv_transcribe(int32_t which, const char *words, char *out, int64_t cap) 
     if (!s) return -1;
     if (r == careful && careful_takes_words && words && words[0]) {
         p_SherpaOnnxOfflineStreamSetOption(s, "hotwords", words);
+    }
+    /* Held to one language, Qwen3-ASR doesn't write a short English word in Chinese
+       ("hey" as 嘿), which it does about one time in five when left to guess. */
+    if (r == careful && careful_language[0]) {
+        p_SherpaOnnxOfflineStreamSetOption(s, "language", careful_language);
     }
     p_SherpaOnnxAcceptWaveformOffline(s, MIC_RATE, turn, (int32_t)turn_len);
     p_SherpaOnnxDecodeOfflineStream(r, s);

@@ -74,7 +74,7 @@ pub struct Voice {
     pub live: bool = true
     /// Which runs it: `native`, in Pilot with sherpa-onnx, falling back to `python` (mlx-audio)
     /// when it can't start; and where the native voice's models are (empty: `~/.pilot/voice`).
-    pub live_engine: String = "native"
+    pub live_engine: String = "auto"
     pub voice_dir: String = ""
     /// Whether the native voice learns the user's voice and ignores others.
     pub speaker: bool = true
@@ -84,7 +84,7 @@ pub struct Voice {
     /// The names to expect in what is said: apps, names on the screen. Given to the live
     /// voice's careful model, and to whisper.cpp as its prompt.
     pub words: List<String> = []
-    pub end_ms: i64 = 450
+    pub end_ms: i64 = 700
     pub barge: bool = true
     pub chime: bool = true
     /// Where the voice process's script is written.
@@ -104,6 +104,19 @@ pub struct Voice {
     pub fn start_live(mut self, progress: fn(Progress)): Result<void> {
         if !self.live || self.engine != None {
             return
+        }
+        // "auto": the mlx-audio voice when its Python is on this Mac, as it hears better
+        // (Qwen3-ASR 1.7B on the GPU, against the built-in voice's 0.6B on the CPU); the built-in
+        // one otherwise, or when that one won't start.
+        if self.live_engine == "auto" && speech.find_python(self.python).len > 0 {
+            match self.start_python() {
+                Ok(_) => return
+                Err(e) => {
+                    self.start_native(progress)?
+                    self.fallback = "mlx-audio's voice didn't start ({e.message}), so the built-in one is used"
+                    return
+                }
+            }
         }
         if self.live_engine != "python" {
             match self.start_native(progress) {
@@ -200,6 +213,16 @@ pub struct Voice {
             e.stop()
         }
         self.engine = None
+    }
+
+    /// Starts the live voice again when it has stopped; true when it was started again.
+    @blocking
+    pub fn restart_live(mut self): bool {
+        if !self.live || self.is_live() {
+            return false
+        }
+        self.stop()
+        return self.start_live((p: Progress) => {}).is_ok()
     }
 
     /// Whether the live voice is running.
@@ -408,6 +431,15 @@ pub struct Voice {
     pub fn mine(self) {
         if const sp = self.engine {
             sp.mine()
+        }
+    }
+
+    /// Speaks in Kokoro's voice `voice` from now on, live or not.
+    @blocking
+    pub fn set_voice(mut self, voice: str) {
+        self.kokoro_voice = voice.copy()
+        if const sp = self.engine {
+            sp.set_voice(voice)
         }
     }
 

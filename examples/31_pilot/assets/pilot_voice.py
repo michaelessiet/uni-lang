@@ -95,7 +95,9 @@ class Settings:
     voice = "af_heart"
     speed = 1.0
     # A turn ends after this much silence.
-    end_ms = 450
+    end_ms = 700
+    # ...or this much more when the words so far can't end a command ("open", "send it to").
+    unfinished_ms = 900
     # Speech starts after this many frames over the threshold.
     start_frames = 3
     threshold = 0.5
@@ -133,7 +135,24 @@ SETTABLE = {
 }
 
 # The most names given to a model at once: more slows it and blurs the hint.
-MOST_WORDS = 100
+MOST_WORDS = 12
+# And no more than this many characters: Qwen3-ASR reads the names before the audio, and a
+# long list leaves less room for what was said.
+MOST_WORD_CHARS = 160
+
+UNFINISHED = set("open launch start close quit switch go send reply tell message text email call search find show play read type write say ask click press select move put add remind set turn to the a an my your his her their our this that for with on in into at of from about and or but then so if is are uh um erm like".split())
+
+
+def unfinished(words):
+    """Whether the words so far plainly go on: they end in a word that can't end a command."""
+    t = (words or "").strip()
+    if not t:
+        return False
+    if t.endswith(",") or t.endswith("-"):
+        return True
+    ws = ["".join(c for c in w.lower() if "a" <= c <= "z") for w in t.split()]
+    ws = [w for w in ws if w]
+    return bool(ws) and ws[-1] in UNFINISHED
 
 # Models to compare when --models isn't given.
 COMPARE = [
@@ -173,11 +192,12 @@ def sentences(text):
 
 def clean_words(words):
     """The names to expect, trimmed, without repeats, and no more than MOST_WORDS."""
-    out, seen = [], set()
+    out, seen, chars = [], set(), 0
     for w in words or []:
-        w = " ".join(str(w).split())
-        if not w or len(w) > 40 or w.lower() in seen:
+        w = " ".join(str(w).replace(",", " ").split())
+        if not w or len(w) > 40 or w.lower() in seen or chars + len(w) + 1 > MOST_WORD_CHARS:
             continue
+        chars += len(w) + 1
         seen.add(w.lower())
         out.append(w)
         if len(out) >= MOST_WORDS:
@@ -217,7 +237,7 @@ class Turn:
     """Decides, frame by frame, when speech starts and when the turn ends, and keeps the
     audio of the turn with a little from before it started."""
 
-    PREROLL = 10  # frames kept from before speech started: 320 ms
+    PREROLL = 16  # frames kept from before speech started: 512 ms, so "hey" keeps its h
 
     def __init__(self, settings, wait_ms):
         self.s = settings
@@ -231,6 +251,7 @@ class Turn:
         self.frames = []
         self.voiced = 0  # frames of speech so far
         self.since_partial_ms = 0.0
+        self.need_ms = 0  # the silence that ends this turn, when longer than end_ms
 
     def push(self, frame, probability):
         """One frame and its probability of speech; returns what happened: "start", "end",
@@ -256,7 +277,8 @@ class Turn:
             self.voiced += 1
         else:
             self.silence_ms += FRAME_MS
-        if self.silence_ms >= self.s.end_ms or self.length_ms >= self.s.longest_ms:
+        end = max(self.s.end_ms, self.need_ms)
+        if self.silence_ms >= end or self.length_ms >= self.s.longest_ms:
             return "end"
         return None
 
@@ -368,7 +390,8 @@ def judge(score, known, threshold, voiced_ms, playing, stricter=0.1):
     plainly someone else's."""
     if not known or score < -0.99:
         return True, ""
-    bar = threshold + (stricter if playing else 0.0)
+    # With nothing else playing, only a voice plainly not the user's is left out.
+    bar = threshold + stricter if playing else threshold - 0.15
     if voiced_ms < 800:
         bar -= 0.15
     if score >= bar:
@@ -857,10 +880,15 @@ class Engine:
             self.finish()
         elif self.turn.wants_early_final():
             self.early = (self.turn.voiced, self.transcribe(self.turn.audio(), final=True))
+            self.wait_for(self.early[1])
         elif self.turn.wants_partial():
             text = self.transcribe(self.turn.audio())
             if text:
+                self.wait_for(text)
                 emit(ev="partial", text=text)
+
+    def wait_for(self, words):
+        self.turn.need_ms = self.s.end_ms + self.s.unfinished_ms if unfinished(words) else 0
 
     def finish(self):
         turn = self.turn

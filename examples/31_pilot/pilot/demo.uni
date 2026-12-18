@@ -20,6 +20,15 @@ pub struct Desk implements Desktop {
     pub page: String = ""
     pub looks: i64 = 0
 
+    /// The made-up desktop has nothing beyond its window to tell.
+    pub fn about(mut self): String {
+        return String.new()
+    }
+
+    pub fn installed(mut self): List<String> {
+        return []
+    }
+
     pub fn look(mut self): Result<Screen> {
         self.looks += 1
         var s = Screen { app: self.app.copy(), apps: ["Finder", "Safari", "Mail"] }

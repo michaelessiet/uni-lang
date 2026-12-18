@@ -60,13 +60,64 @@ What makes it quick on a local model:
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
 
+## What changed after your fourth test (Dec 18, night)
+
+**Hearing.** Four things made the built-in voice worse than the Python one, and each is fixed:
+
+- Too many names. Pilot gave the speech model up to 100 names to expect (the apps on the Mac
+  and the screen). Qwen3-ASR has room for 512 tokens in all, so the names crowded out the
+  recording and the end of a command was cut off. It now gets at most 12 short names: six
+  from the screen, then the apps. On 110 recorded commands in 15 accents, with noise, echo
+  and pauses, 41% came back wrong as it was, and 14.5% with the short list in English.
+- No language. Qwen guessed the language each time and wrote "hey" as 嘿. It's now told
+  English (`language`), which on single words alone took mistakes from 22% to 7%.
+- Too short a pause. 450 ms of silence ended a command, which cut "open... Brave" in two.
+  It's now 700 ms (`end_ms`), and 1.6 s after a word that plainly goes on ("open", "to",
+  "the", "and", "um").
+- The start of "hey" was clipped. Pilot now keeps 512 ms from before you start speaking.
+
+`voice_engine = "auto"` (the new default) uses the Python voice when its Python is there, as
+it was before, and the built-in one otherwise. `voice_engine = "native"` picks the built-in.
+
+**Calls stay on.** A call ended by itself after a command that heard nothing or after three
+voice errors. Now only a goodbye, ⌥Space or the Talk button ends it. An empty turn is passed
+over, and a voice that fails is started again.
+
+**Small talk gets an answer.** "Hey", "how are you", "thanks" are answered in words, with
+nothing done on the screen, and the model is told the same for any question that isn't a
+command. Before, "how are you doing" with Slack in front had it read Slack out.
+
+**Pilot knows the Mac.** With each command the model now gets the apps open (front to back,
+with their windows), the default browser and the files you changed lately in Downloads,
+Desktop and Documents; at the start of a conversation it gets every app installed. "Open
+Brave" opens Brave Browser, "open my browser" the one you use, "open downloads" that folder,
+and a new action, `file "name"`, finds a file with Spotlight and opens it. A short name
+matches the app it starts ("Android" is Android Studio), and greetings and "open X" need no
+model at all.
+
+**Pilot and the model's server stay in step.** When the server refuses Pilot's key (oMLX's key
+changed while Pilot ran: the 401), isn't running, or hasn't the model, Pilot reads oMLX's key
+again, starts the server (opens oMLX, starts LM Studio's server, or starts the built-in one with
+the model you picked, a Qwen if none was), loads the model, and runs the command again once. If
+that fails, it says why in a sentence. The same happens when Pilot starts, and the Model tab
+says what it did.
+
+**Pilot's voice sounds as before.** The built-in voice used the int8 copy of Kokoro, which
+sounds unlike the voice it was made from: on five sentences its sound was nearly as far from
+the full model as a different speaker is. It now uses the full model (350 MB rather than
+130 MB, and two to three times quicker on a CPU). The menu and the Model tab have a voice
+picker with 14 English voices; picking one says a line in it.
+
+**`--voice-check` takes a folder** of recordings, each with its words beside it
+(`command.wav` and `command.txt`), and says how many it heard right.
+
 ## What changed in the third round (Dec 18, evening)
 
 **The voice is built in.** Pilot no longer needs a Python for its voice. It runs on
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)'s C library (Apache-2.0), called from uni
 (`native/pilot_voice.c`, `pilot/engine.uni`): Silero hears when you speak, Parakeet shows your
 words as you say them, Qwen3-ASR hears the whole command, Kokoro answers, and CAM++ knows your
-voice. The library and the models download the first time the voice starts, about 1.5 GB, into
+voice. The library and the models download the first time the voice starts, about 1.8 GB, into
 `~/.pilot/voice`; the window shows a progress bar ("Getting Pilot's voice ready"). The old
 Python voice is still there as `voice_engine = "python"`, and is used when the built-in one
 can't start. On Linux here it heard "Open Slack and go to my messages." right, 3.5 s after a
@@ -198,7 +249,7 @@ export PATH="$PWD/compiler/target/release:$PATH"
 ```
 
 The voice needs nothing installed: the first time it starts, it downloads sherpa-onnx's
-library and its five models from sherpa-onnx's GitHub releases, about 1.5 GB, into
+library and its five models from sherpa-onnx's GitHub releases, about 1.8 GB, into
 `~/.pilot/voice` (`voice_dir` changes where). To try it on a recording without a call:
 
 ```sh
@@ -309,11 +360,13 @@ uni run examples/31_pilot --listen
 ```
 
 With the live voice, just speak: your words show as you say them, and a short pause ends the
-command (`end_ms`, 450 ms). Without it, Pilot records with `rec` until a second of silence and
+command (`end_ms`, 700 ms; longer after a word that goes on). Without it, Pilot records with `rec` until a second of silence and
 reads the recording with whisper.cpp, now with five beams and your app names as its prompt.
 
 If it mishears you, try `--voice-check` with a recording of yourself
-(`rec -r 16000 -c 1 /tmp/command.wav`, then Ctrl-C) and send me what it heard.
+(`rec -r 16000 -c 1 /tmp/command.wav`, then Ctrl-C) and send me what it heard. Give it a folder
+of recordings, each with a `.txt` of what you said beside it, and it counts how many it got
+right.
 
 ### 6. Menu bar
 
@@ -323,8 +376,8 @@ uni run examples/31_pilot --menu-bar
 
 A robot icon in the menu bar. Press ⌥Space in any app (the `hotkey` setting changes it), or
 the Talk button, and a call starts, which turns the microphone on: Pilot keeps listening, acts or answers when you finish a
-sentence, and listens again. Say "that's all", "bye" or "hang up", press ⌥Space again, or stay
-quiet for 45 seconds to end it, which turns the microphone off. Talking over Pilot stops it; with speakers rather than
+sentence, and listens again. Say "that's all", "bye" or "hang up", or press ⌥Space again to
+end it, which turns the microphone off; nothing else ends it. Talking over Pilot stops it; with speakers rather than
 headphones, Pilot only stops when you're clearly louder than its own voice.
 
 The look is the overlay by default: a small bar at the bottom of the screen. Switch to the

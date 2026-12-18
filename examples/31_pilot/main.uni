@@ -10,6 +10,7 @@
 // stream in, and asks the model again only when the screen does not turn out as planned.
 // Anything that sends, deletes or pays waits for your yes. With no arguments it plays a tour
 // on a made-up Mac with a scripted model, which is what the tests check.
+import fs
 import io
 import os
 import time
@@ -247,7 +248,11 @@ fn voice_check(s: setup.Settings, wav: str): Result<void> {
     const began = time.now_ms()
     v.start_live(shown)?
     print("  loaded in {time.now_ms() - began} ms{if v.live_note().len > 0 { ": {v.live_note()}" } else { "" }}")
-    v.expect_words(["Slack", "iMessage", "Juan José", "Safari"])
+    // The names a call gives it: a few on the screen, then the common apps.
+    v.expect_words(["Slack", "iMessage", "Juan José", "Safari", "Brave Browser", "Finder", "Mail", "Messages", "Notes", "Visual Studio Code"])
+    if fs.is_dir(wav) {
+        return voice_check_folder(mut v, wav)
+    }
     native.feed_silence(300)
     const n = native.feed_wav(wav)?
     native.feed_silence(1200)
@@ -261,6 +266,61 @@ fn voice_check(s: setup.Settings, wav: str): Result<void> {
     print("  said it back: first sound after {first} ms, all of it in {time.now_ms() - said_at} ms")
     v.stop()
     return
+}
+
+/// Plays each recording in `dir` that has its words beside it (`name.wav` and `name.txt`) to
+/// the built-in voice, one after another as a call would hear them, and counts how many
+/// come back right: for trying the voice on your own voice, accent and room.
+@blocking
+fn voice_check_folder(mut v: Voice, dir: str): Result<void> {
+    var names = fs.list_dir(dir)?
+    names.sort()
+    var tried = 0
+    var right = 0
+    var slow: i64 = 0
+    for n in names {
+        if !n.ends_with(".wav") {
+            continue
+        }
+        const base = n[0..n.len - 4]
+        const want = (fs.read_text("{dir}/{base}.txt") ?? continue).trim().copy()
+        native.feed_silence(300)
+        _ = native.feed_wav("{dir}/{n}")?
+        native.feed_silence(1500)
+        const at = time.now_ms()
+        const text = v.hear(8000, (p: str) => {}) ?? String.new()
+        const ms = time.now_ms() - at
+        if ms > slow {
+            slow = ms
+        }
+        tried += 1
+        const ok = same_words(text, want)
+        if ok {
+            right += 1
+        }
+        print("  {if ok { "ok  " } else { "MISS" }} {base}: \"{text}\"{if ok { "" } else { " (said: \"{want}\")" }}")
+    }
+    v.stop()
+    if tried == 0 {
+        return error("{dir} has no recordings with their words beside them (name.wav and name.txt)")
+    }
+    print("\n{right} of {tried} heard right ({right * 100 / tried}%); the slowest took {slow} ms after the speech ended")
+    return
+}
+
+/// Whether two transcripts have the same words, without case or punctuation.
+fn same_words(a: str, b: str): bool {
+    return words_only(a) == words_only(b)
+}
+
+fn words_only(t: str): String {
+    var out = String.new()
+    for ch in t.to_lower().chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ' ' {
+            out.push_char(ch)
+        }
+    }
+    return out.split(" ").filter((w) => w.len > 0).to_list().join(" ")
 }
 
 // ---- The tour: the agent on a made-up Mac, with plans written beforehand.

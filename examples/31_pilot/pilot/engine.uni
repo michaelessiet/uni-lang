@@ -66,8 +66,11 @@ pub interface Sound {
 
 /// The engine's settings: the script's, as far as they apply here.
 pub struct Settings {
-    /// A turn ends after this much silence, in milliseconds.
-    pub end_ms: i64 = 450
+    /// A turn ends after this much silence, in milliseconds...
+    pub end_ms: i64 = 700
+    /// ...or this much more when the words so far can't be the end of a command ("open",
+    /// "send it to"): people stop to think of a name.
+    pub unfinished_ms: i64 = 900
     /// Speech starts after this many frames of it.
     pub start_frames: i64 = 3
     /// How often the words so far are transcribed, while the user speaks.
@@ -90,6 +93,8 @@ pub struct Settings {
     pub speaker_stricter: f64 = 0.1
     pub speaker_learn: i64 = 3
     pub voiceprint: String = ""
+    /// The language the careful model writes, as Qwen3-ASR names it; empty to let it guess.
+    pub language: String = "English"
 }
 
 // ---- Text
@@ -136,13 +141,20 @@ pub fn sentences(text: str): List<String> {
 }
 
 /// The most names given to the careful model at once: more slows it and blurs the hint.
-pub const MOST_WORDS: i64 = 100
+pub const MOST_WORDS: i64 = 12
+/// And no more than this many characters, all told: Qwen3-ASR reads the names before the
+/// audio, in the same 512 tokens, so a long list leaves less room for what was said and cuts
+/// it short ("open Brave" heard as "open"). With 120 names, a test set of commands said in
+/// different accents over noise came out 41% wrong; with 7, 15%.
+pub const MOST_WORD_CHARS: i64 = 160
 
 /// The names to expect, trimmed, without repeats or commas (they are given joined by commas),
-/// and no more than `MOST_WORDS`.
+/// and no more than `MOST_WORDS` names or `MOST_WORD_CHARS` characters. The first are kept, so
+/// the names likeliest to be said go first.
 pub fn clean_words(words: [String]): List<String> {
     var out: List<String> = []
     var seen: List<String> = []
+    var chars = 0
     for w in words {
         var t = String.new()
         for part in w.replace(",", " ").split(" ") {
@@ -158,6 +170,10 @@ pub fn clean_words(words: [String]): List<String> {
         if t.len == 0 || t.len > 40 || seen.contains(low.copy()) {
             continue
         }
+        if chars + t.len + 1 > MOST_WORD_CHARS {
+            continue
+        }
+        chars = chars + t.len + 1
         seen.push(low)
         out.push(t)
         if out.len >= MOST_WORDS {
@@ -165,6 +181,40 @@ pub fn clean_words(words: [String]): List<String> {
         }
     }
     return out
+}
+
+/// Words that can't end a command, as the last word heard: a verb waiting for what
+/// ("open", "send"), a word waiting for a name ("to", "the", "my"), "and".
+const UNFINISHED = ["open", "launch", "start", "close", "quit", "switch", "go", "send", "reply", "tell", "message", "text", "email", "call", "search", "find", "show", "play", "read", "type", "write", "say", "ask", "click", "press", "select", "move", "put", "add", "remind", "set", "turn", "to", "the", "a", "an", "my", "your", "his", "her", "their", "our", "this", "that", "for", "with", "on", "in", "into", "at", "of", "from", "about", "and", "or", "but", "then", "so", "if", "is", "are", "uh", "um", "erm", "like"]
+
+/// Whether `words`, so far, plainly go on: they end in one of `UNFINISHED`, or a comma.
+pub fn unfinished(words: str): bool {
+    const t = words.trim()
+    if t.len == 0 {
+        return false
+    }
+    if t.ends_with(",") || t.ends_with("-") {
+        return true
+    }
+    // The models end most turns with a full stop, finished or not: go by the last word.
+    var last = String.new()
+    for w in t.to_lower().split(" ") {
+        var clean = String.new()
+        for ch in w.chars() {
+            if ch >= 'a' && ch <= 'z' {
+                clean.push_char(ch)
+            }
+        }
+        if clean.len > 0 {
+            last = clean
+        }
+    }
+    for u in UNFINISHED {
+        if last == u {
+            return true
+        }
+    }
+    return false
 }
 
 /// A transcript on one line, without marks for what was not speech ("[music]", "(laughs)").
@@ -244,6 +294,8 @@ pub struct Turn {
     pub voiced: i64 = 0
     pub silence_ms: f64 = 0.0
     over: i64 = 0
+    /// The silence that ends this turn, when longer than the settings' `end_ms`.
+    pub need_ms: i64 = 0
     length_ms: f64 = 0.0
     since_partial_ms: f64 = 0.0
 
@@ -270,16 +322,17 @@ pub struct Turn {
         } else {
             self.silence_ms = self.silence_ms + FRAME_MS
         }
-        if self.silence_ms >= s.end_ms as f64 || self.length_ms >= s.longest_ms as f64 {
+        const end = if self.need_ms > s.end_ms { self.need_ms } else { s.end_ms }
+        if self.silence_ms >= end as f64 || self.length_ms >= s.longest_ms as f64 {
             return Ended
         }
         return Going
     }
 
-    /// How many frames from before the start belong to the turn: up to 9, with the one that
-    /// started it, 320 ms in all.
+    /// How many frames from before the start belong to the turn: up to 15, with the one that
+    /// started it, 512 ms in all, so the first sound of a short word ("hey") isn't lost.
     pub fn before(self): i64 {
-        return if self.waited - 1 < 9 { self.waited - 1 } else { 9 }
+        return if self.waited - 1 < 15 { self.waited - 1 } else { 15 }
     }
 
     /// Whether to show the words so far now.
@@ -412,7 +465,11 @@ pub fn judge(score: f64, known: bool, voiced_ms: f64, playing: bool, s: Settings
     if !known || score < -0.99 {
         return None
     }
-    var bar = s.speaker_threshold + (if playing { s.speaker_stricter } else { 0.0 })
+    // With nothing else playing, the voice is almost always the user's: only a voice plainly
+    // not theirs is left out (another person scored 0.12 to 0.21 in tests). A Mac's
+    // microphone and an accent score lower than the test recordings did, and a command
+    // dropped for it is worse than one heard from someone else in the room.
+    var bar = if playing { s.speaker_threshold + s.speaker_stricter } else { s.speaker_threshold - 0.15 }
     if voiced_ms < 800.0 {
         bar = bar - 0.15
     }
@@ -716,9 +773,12 @@ pub struct Engine {
                 if self.turn.wants_early_final() {
                     self.early_voiced = self.turn.voiced
                     self.early_text = self.transcribe(true)
+                    const said = self.early_text.copy()
+                    self.wait_for(said)
                 } else if self.turn.wants_partial(self.s.partial_ms) {
                     const text = self.transcribe(false)
                     if text.len > 0 {
+                        self.wait_for(text)
                         self.emit(Heard { kind: "partial", text: text })
                     }
                 }
@@ -726,10 +786,27 @@ pub struct Engine {
         }
     }
 
+    /// How long the silence after `words` must be to end the turn: longer when they can't be
+    /// the end of a command.
+    fn wait_for(mut self, words: str) {
+        self.turn.need_ms = if unfinished(words) { self.s.end_ms + self.s.unfinished_ms } else { 0 }
+    }
+
     @blocking
     fn transcribe(mut self, careful: bool): String {
         match self.sound.transcribe(careful, self.words) {
-            Ok(t) => return clean_transcript(t)
+            Ok(t) => {
+                const text = clean_transcript(t)
+                // The careful model heard nothing where there was speech: the fast one may
+                // have.
+                if careful && text.len == 0 {
+                    match self.sound.transcribe(false, self.words) {
+                        Ok(f) => return clean_transcript(f)
+                        Err(_) => return text
+                    }
+                }
+                return text
+            }
             Err(e) => {
                 if !careful {
                     return ""
@@ -912,6 +989,51 @@ test "sentences are cut at their ends, and short ones joined to the next" {
     assert sentences("Version 2.5 is out.").len == 1
 }
 
+test "a command that plainly goes on waits longer for the rest" {
+    assert unfinished("Open")
+    assert unfinished("open.")
+    assert unfinished("Reply to Juan José and")
+    assert unfinished("send it to")
+    assert unfinished("Search the web for,")
+    assert !unfinished("Open Brave.")
+    assert !unfinished("How are you doing?")
+    assert !unfinished("Hey.")
+    assert !unfinished("")
+}
+
+test "the engine waits out a pause after a word that goes on" {
+    var t = Turn { wait_ms: 0 }
+    const s = Settings {}
+    for _ in 0..5 {
+        _ = t.push(true, s)
+    }
+    t.need_ms = s.end_ms + s.unfinished_ms
+    var ended = false
+    // 700 ms of silence: not yet, as the words were "open".
+    for _ in 0..23 {
+        ended = ended || t.push(false, s) == Ended
+    }
+    assert !ended
+    for _ in 0..30 {
+        ended = ended || t.push(false, s) == Ended
+    }
+    assert ended
+}
+
+test "the names to expect stay few and short" {
+    var many: List<String> = []
+    for i in 0..100 {
+        many.push("Application number {i}")
+    }
+    const w = clean_words(many)
+    assert w.len <= MOST_WORDS
+    var chars = 0
+    for x in w {
+        chars = chars + x.len + 1
+    }
+    assert chars <= MOST_WORD_CHARS
+}
+
 test "names to expect are cleaned, and commas taken out" {
     const w = clean_words(["Slack", " slack ", "Juan  José", "Smith, Jane", ""])
     assert w.len == 3
@@ -943,8 +1065,8 @@ test "a turn starts after three frames of speech, and ends after the silence" {
         n = n + 1
     }
     assert step == Step.Ended
-    // 450 ms of silence is 15 frames.
-    assert n == 15
+    // 700 ms of silence is 22 frames.
+    assert n == 22
     var quiet = Turn { wait_ms: 100 }
     assert quiet.push(false, s) == Step.Going
     assert quiet.push(false, s) == Step.Going
@@ -996,18 +1118,20 @@ test "a voice is learned, and a turn in another is not passed on" {
     assert judge(0.9, true, 2000.0, false, s) == None
     assert judge(0.1, true, 2000.0, false, s) != None
     assert judge(0.1, false, 2000.0, false, s) == None
-    // Short turns get a lower bar; other sound playing, a higher one.
+    // Short turns get a lower bar; other sound playing, a higher one; with nothing playing,
+    // only a voice plainly someone else's is left out.
     assert judge(0.25, true, 500.0, false, s) == None
+    assert judge(0.25, true, 2000.0, false, s) == None
     assert judge(0.4, true, 2000.0, true, s) != None
 }
 
 test "the engine hears a turn and says what it heard" {
     const sink = Sink.new()
-    var fake = Fake { frames: frames(20, 20) }
+    var fake = Fake { frames: frames(20, 30) }
     var e = engine(Settings { chime: false }, Box.new(fake), sink.share(), false)
     _ = e.command("\{\"op\": \"listen\", \"wait_ms\": 5000\}")
     _ = e.command("\{\"op\": \"words\", \"words\": [\"Slack\"]\}")
-    for _ in 0..40 {
+    for _ in 0..50 {
         if const f = e.sound.frame() {
             e.frame(f)
         }
@@ -1073,11 +1197,11 @@ test "speaking over Pilot stops it and starts a turn" {
 
 test "once the voice is known, a turn in another voice is ignored and listening goes on" {
     const sink = Sink.new()
-    var fake = Fake { frames: frames(30, 20), embedding: [0.0, 1.0, 0.0] }
+    var fake = Fake { frames: frames(30, 30), embedding: [0.0, 1.0, 0.0] }
     var e = engine(Settings { chime: false }, Box.new(fake), sink.share(), true)
     e.print = Voiceprint { learn: 1, turns: 3, sum: [1.0, 0.0, 0.0] }
     _ = e.command("\{\"op\": \"listen\", \"wait_ms\": 5000\}")
-    for _ in 0..50 {
+    for _ in 0..60 {
         if const f = e.sound.frame() {
             e.frame(f)
         }
@@ -1089,10 +1213,10 @@ test "once the voice is known, a turn in another voice is ignored and listening 
 
 test "a turn the user says is theirs teaches their voice" {
     const sink = Sink.new()
-    var fake = Fake { frames: frames(30, 20), embedding: [0.0, 1.0, 0.0] }
+    var fake = Fake { frames: frames(30, 30), embedding: [0.0, 1.0, 0.0] }
     var e = engine(Settings { chime: false, speaker_learn: 1 }, Box.new(fake), sink.share(), true)
     _ = e.command("\{\"op\": \"listen\", \"wait_ms\": 5000\}")
-    for _ in 0..50 {
+    for _ in 0..60 {
         if const f = e.sound.frame() {
             e.frame(f)
         }

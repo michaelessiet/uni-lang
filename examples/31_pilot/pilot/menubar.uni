@@ -28,6 +28,9 @@
 //   only where something changed: quick springs for what happens often.
 @experimental import ui
 @experimental import ui.testing
+import fs
+import os
+import process
 import pilot.apps
 import pilot.kit.{Progress}
 import pilot.agent
@@ -58,10 +61,60 @@ pub struct Note {
     pub part: f64 = 0.0
 }
 
+/// Kokoro's English voices to pick from, and how the menu names them. The rest are other
+/// languages.
+pub const VOICES = [
+    ["af_heart", "Heart (American, warm)"],
+    ["af_bella", "Bella (American, bright)"],
+    ["af_nicole", "Nicole (American, soft)"],
+    ["af_sarah", "Sarah (American)"],
+    ["af_nova", "Nova (American)"],
+    ["af_sky", "Sky (American)"],
+    ["am_michael", "Michael (American)"],
+    ["am_adam", "Adam (American)"],
+    ["am_puck", "Puck (American)"],
+    ["am_echo", "Echo (American)"],
+    ["bf_emma", "Emma (British)"],
+    ["bf_isabella", "Isabella (British)"],
+    ["bm_george", "George (British)"],
+    ["bm_lewis", "Lewis (British)"],
+]
+
+/// What Pilot says in a voice just picked.
+const PREVIEW = "Hi, I'm Pilot. This is how I'll sound."
+
+/// How the menu names voice `id`: its name, or the id for one not in `VOICES`.
+pub fn voice_label(id: str): String {
+    for pair in VOICES {
+        if pair[0] == id {
+            return pair[1].copy()
+        }
+    }
+    return id.copy()
+}
+
+fn voice_labels(): List<String> {
+    var out: List<String> = []
+    for pair in VOICES {
+        out.push(pair[1].copy())
+    }
+    return out
+}
+
+fn voice_index(id: str): i64 {
+    for (i, pair) in VOICES.iter().enumerate() {
+        if pair[0] == id {
+            return i
+        }
+    }
+    return 0
+}
+
 /// What the worker is asked to do: run a command, typed, or heard first (`listen`); or forget
 /// a saved command (all of them when `text` is empty). The model's worker is asked an
 /// `action` instead: `list`, `server` (`value` is its kind), `use`, `load` or `unload` (a
-/// model), `mtp` or `thinking` (`on`), or `look` (`value` is `overlay` or `window`).
+/// model), `mtp` or `thinking` (`on`), `look` (`value` is `overlay` or `window`), or `voice`
+/// (`value` is Kokoro's voice, which the worker also speaks a line in).
 pub struct Job {
     pub text: String = ""
     pub listen: bool = false
@@ -179,7 +232,8 @@ struct Bridge implements agent.Person {
     }
 }
 
-/// How long a call waits for you to say something before it ends on its own.
+/// How long a call listens before it starts listening afresh (it doesn't end: only a goodbye,
+/// the key or the Talk button ends a call).
 const QUIET_MS = 45000
 
 /// The settings both workers use, behind a lock.
@@ -193,10 +247,11 @@ struct Shared {
 ///
 /// A job that listens starts a call, as on a phone: Pilot hears what you say, knows from your
 /// pause that you have finished, answers or does it, and listens again, until you end the call
-/// (the key or the Talk button again, which sets `ending`), say that's all, or say nothing for
-/// `QUIET_MS`. You can talk over Pilot while it speaks: it stops, and hears you.
+/// (the key or the Talk button again, which sets `ending`) or say that's all. Silence, a turn
+/// heard as nothing, and a voice that stops working don't end it: the voice is started again
+/// and the call goes on. You can talk over Pilot while it speaks: it stops, and hears you.
 @blocking
-fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs: Channel<Job>, events: Channel<Note>, answers: Channel<bool>) {
+fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs: Channel<Job>, events: Channel<Note>, answers: Channel<bool>, model_jobs: Channel<Job>, reconnected: Channel<String>) {
     const spoken = Atomic.new(false)
     var s = common.lock().s.copy()
     // One voice, for hearing and speaking, so that Pilot hears you talk over it.
@@ -251,6 +306,12 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             }
             job = (next ?? Job {}).copy()
         }
+        if job.action == "voice" {
+            v.set_voice(job.value)
+            log.line(log_file, "voice", "speaking as {job.value}")
+            v.speak(PREVIEW, cut: true)
+            continue
+        }
         if job.action == "forget_voice" {
             v.forget_voice()
             log.line(log_file, "voice", "forgot your voice")
@@ -277,8 +338,14 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                     events.send(Note { kind: "call", ok: true })
                 }
             }
-            // The names on the screen first, then the apps: what speech gets wrong most.
-            var expected = a.screen_names()
+            // The names on the screen first, then the apps: what speech gets wrong most. The
+            // speech model takes only a few (`engine.MOST_WORDS`), so the screen gets half.
+            var expected: List<String> = []
+            for w in a.screen_names() {
+                if expected.len < 6 {
+                    expected.push(w.copy())
+                }
+            }
             for w in app_words {
                 expected.push(w.copy())
             }
@@ -292,19 +359,27 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                 }
                 Err(e) => {
                     log.line(log_file, "voice error", e.message)
-                    // One failure to hear doesn't end a call; three in a row do.
-                    missed += 1
-                    if in_call && missed < 3 {
-                        events.send(Note { kind: "note", text: "voice: {e.message}" })
+                    if in_call && !ending.load() {
+                        // A call never ends because hearing failed: the voice is started
+                        // again, with a pause that grows if it keeps failing.
+                        missed += 1
+                        events.send(Note { kind: "note", text: "voice: {e.message}; starting it again" })
+                        if v.restart_live() {
+                            // Pilot speaks with the voice that was started again.
+                            a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
+                        }
+                        time.sleep_blocking(if missed < 5 { 300 * missed } else { 1500 })
                         continue
                     }
-                    in_call = false
                     missed = 0
-                    v.end_call()
-                    events.send(Note { kind: "call", ok: false })
                     events.send(Note { kind: "done", text: e.message.copy(), ok: false })
                     continue
                 }
+            }
+            // On a call, silence or a turn heard as nothing is no command: listen again.
+            if command.len == 0 && in_call && !ending.load() {
+                log.line(log_file, "heard", "(nothing: listening on)")
+                continue
             }
             if command.len == 0 || ends_call(command) {
                 if in_call {
@@ -326,7 +401,28 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         if in_call && v.is_live() {
             v.watch()
         }
-        const o = a.run(command)
+        var o = a.run(command)
+        // The model's server didn't take it: a key changed under Pilot, or the server isn't
+        // running. The model's worker gets it going again, with the key read afresh, and the
+        // command is tried once more when nothing of it was done yet.
+        if const why = server_trouble(o) {
+            if !a.did_anything() {
+                log.line(log_file, "model", "reconnecting: {why}")
+                events.send(Note { kind: "note", text: "model: {why}; reconnecting" })
+                model_jobs.send(Job { action: "reconnect" })
+                const back = reconnected.receive_blocking() ?? "Pilot is quitting"
+                if back.len == 0 {
+                    seen = version.load()
+                    s = common.lock().s.copy()
+                    a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
+                    log.line(log_file, "model", "reconnected; trying again")
+                    o = a.run(command)
+                } else {
+                    log.line(log_file, "model", "not reconnected: {back}")
+                    o = Outcome.Failed(back.copy())
+                }
+            }
+        }
         const worked = match o {
             Finished(_) => true
             Asked(_) => true
@@ -490,11 +586,25 @@ pub fn timing(sound_ms: i64, stats: str): String {
 /// through `version`. It says what it does in `model_note`s, and what there is in `server` and
 /// `models`.
 @blocking
-fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, events: Channel<Note>) {
-    tell_models(common, events, false)
+fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, events: Channel<Note>, reconnected: Channel<String>) {
     // One server for all the jobs: it holds the process Pilot started for Splash or its own
     // server, to stop it when another server is picked or Pilot quits.
     var h = common.lock().s.host()
+    // At the start, the server is brought up if it isn't running (oMLX opened, LM Studio's
+    // server started, Pilot's own started with the model picked), so the first command works.
+    if !h.answers() {
+        var s = common.lock().s.copy()
+        events.send(Note { kind: "model_note", text: "Starting {h.name()}…", ok: true })
+        match bring_up(mut h, mut s, false) {
+            Ok(did) => {
+                common.lock().s = s
+                _ = version.fetch_add(1)
+                events.send(Note { kind: "model_note", text: did, ok: false })
+            }
+            Err(e) => events.send(Note { kind: "model_note", text: e.message.copy(), ok: false })
+        }
+    }
+    tell_models(common, events, false)
     while true {
         const next = jobs.receive_blocking()
         if next == None {
@@ -577,6 +687,28 @@ fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, event
                 s.look = job.value.copy()
                 keep(s, "look", setup.quoted(s.look))
             }
+            "voice" => {
+                s.kokoro_voice = job.value.copy()
+                keep(s, "kokoro_voice", setup.quoted(s.kokoro_voice))
+            }
+            "reconnect" => {
+                events.send(Note { kind: "model_note", text: "Reconnecting to {h.name()}…", ok: true })
+                match bring_up(mut h, mut s, true) {
+                    Ok(did) => {
+                        said = did.copy()
+                        // The command worker makes its agent again from these, with the key
+                        // read afresh, as soon as it hears back: so they are set first.
+                        common.lock().s = s.copy()
+                        _ = version.fetch_add(1)
+                        reconnected.send("")
+                    }
+                    Err(e) => {
+                        said = e.message.copy()
+                        failed = true
+                        reconnected.send(e.message.copy())
+                    }
+                }
+            }
             _ => {}
         }
         if changed {
@@ -586,6 +718,120 @@ fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, event
         events.send(Note { kind: "model_note", text: said, ok: false })
         tell_models(common, events, failed)
     }
+}
+
+/// Why a command failed when the model's server is to blame and reconnecting may help: its key
+/// was refused, it isn't running, or the model isn't there. `None` for any other failure.
+pub fn server_trouble(o: Outcome): String? {
+    const why = match o {
+        Failed(w) => w.to_lower()
+        _ => return None
+    }
+    if !why.contains("model") && !why.contains("server") {
+        return None
+    }
+    for sign in ["answered 401", "answered 403", "answered 404", "invalid api key", "authentication", "refused", "connect", "not found", "no model", "not loaded"] {
+        if why.contains(sign) {
+            return Some(sign.copy())
+        }
+    }
+    return None
+}
+
+/// Gets the model's server answering with the model loaded: started when it isn't running
+/// (oMLX opened, LM Studio's server started, Pilot's own or Splash started with the model),
+/// with oMLX's key read again when its key is refused. `pick` lets a server with no model
+/// picked start with one found on this Mac (a Qwen first). Says what it did.
+@blocking
+fn bring_up(mut h: servers.Server, mut s: setup.Settings, pick: bool): Result<String> {
+    var did: List<String> = []
+    // A key set in Pilot's settings that oMLX no longer takes: oMLX's own is used instead.
+    if h.kind == "omlx" && h.api_key.len > 0 && !h.answers() {
+        const was = h.api_key.copy()
+        h.api_key = String.new()
+        if h.answers() {
+            s.api_key = String.new()
+            keep(s, "api_key", setup.quoted(""))
+            did.push("using oMLX's own key")
+        } else {
+            h.api_key = was
+        }
+    }
+    if !h.answers() {
+        match h.kind {
+            "omlx" => {
+                if os.TARGET != "macos" {
+                    return error("oMLX isn't answering at {h.root}")
+                }
+                _ = process.command("open", ["-g", "-a", "oMLX"]).output_blocking()
+                did.push("opened oMLX")
+            }
+            "lmstudio" => {
+                const home = os.home() ?? ""
+                const lms = "{home}/.lmstudio/bin/lms"
+                if !fs.exists(lms) {
+                    return error("LM Studio isn't running: open it once, then try again")
+                }
+                _ = process.command(lms, ["server", "start"]).output_blocking()
+                did.push("started LM Studio's server")
+            }
+            "pilot" | "splash" => {
+                if s.model.len == 0 {
+                    if !pick {
+                        return error("{h.name()} has no model picked: pick one in Pilot's menu, Model")
+                    }
+                    s.model = first_local_model() ?? return error("{h.name()} has no model to load: there are none in ~/.omlx/models, ~/.lmstudio/models or ~/.pilot/models")
+                    keep(s, "model", setup.quoted(s.model))
+                }
+                h.load(s.model)?
+                did.push("started {h.name()} with {short(s.model)}")
+            }
+            _ => return error("{h.name()} isn't answering at {h.root}: start it, or pick another server in Pilot's menu")
+        }
+        const until = time.now_ms() + 90000
+        while !h.answers() && time.now_ms() < until {
+            time.sleep_blocking(500)
+        }
+        if !h.answers() {
+            return error(still_down(h))
+        }
+    }
+    // The server answers; the model it is to use is loaded.
+    if s.model.len > 0 && (h.kind == "omlx" || h.kind == "lmstudio") {
+        ready(h, s.model)?
+    }
+    if did.len == 0 {
+        did.push("{h.name()} answers again")
+    }
+    return "Reconnected: {did.join(", ")}."
+}
+
+/// Why the server still doesn't answer, in a sentence: its key refused, or nothing there.
+@blocking
+fn still_down(h: servers.Server): String {
+    const why = match h.models() {
+        Ok(_) => return "{h.name()} answers now."
+        Err(e) => e.message.to_lower()
+    }
+    if why.contains("401") || why.contains("403") {
+        return if h.kind == "omlx" { "oMLX refuses Pilot's key: check the key in oMLX's settings, or set api_key in Pilot's settings" } else { "{h.name()} refuses Pilot's key: set api_key in Pilot's settings" }
+    }
+    return "{h.name()} didn't start: open it, or pick another server in Pilot's menu"
+}
+
+/// A model folder on this Mac to start Pilot's own server with: a Qwen first.
+@blocking
+fn first_local_model(): String? {
+    const all = servers.local_models()
+    for m in all {
+        if m.to_lower().contains("qwen") {
+            return m.copy()
+        }
+    }
+    if all.len > 0 {
+        return all[0].copy()
+    }
+    return None
 }
 
 /// Loads the model if the server hasn't it loaded yet.
@@ -789,6 +1035,8 @@ pub struct Pilot implements ui.Component {
     @state pub loading_part: f64 = 0.0
     /// `overlay` (no window, the bar on the screen) or `window`.
     @state pub look: String = "window"
+    /// Kokoro's voice that Pilot speaks in.
+    @state pub voice: String = "af_heart"
     /// Whether the window is put away, in the overlay look.
     @state pub hidden: bool = false
     /// The bar last drawn, so the same one isn't sent twice.
@@ -840,6 +1088,12 @@ pub struct Pilot implements ui.Component {
                         MenuItem(if self.mtp_note().len == 0 { "MTP" } else { "MTP (not here)" }, on_click: (mut me) => me.toggle_mtp(), checked: self.mtp_on(), disabled: self.mtp_note().len > 0 || self.model_busy)
                         MenuItem("Let the Model Think First", on_click: (mut me) => me.toggle_thinking(), checked: self.thinking, disabled: self.model_busy)
                         Divider()
+                        MenuItem("Voice: {voice_label(self.voice)}") {
+                            for pair in VOICES {
+                                const id = pair[0].copy()
+                                MenuItem(pair[1].copy(), on_click: (mut me) => me.pick_voice(id), checked: self.voice == pair[0])
+                            }
+                        }
                         MenuItem("Look") {
                             MenuItem("Overlay", on_click: (mut me) => me.set_look("overlay"), checked: self.look == "overlay")
                             MenuItem("Window", on_click: (mut me) => me.set_look("window"), checked: self.look == "window")
@@ -970,7 +1224,7 @@ pub struct Pilot implements ui.Component {
             const part = self.loading_part
             return Column(gap: 8, padding_x: 4, key: 19) {
                 Text("Getting Pilot's voice ready", weight: Medium)
-                Text("The first time, Pilot downloads its voice models from sherpa-onnx on GitHub, about 1.5 GB. They run on this Mac; nothing you say leaves it.", style: Caption, color: Muted, wrap: true)
+                Text("The first time, Pilot downloads its voice models from sherpa-onnx on GitHub, about 1.8 GB. They run on this Mac; nothing you say leaves it.", style: Caption, color: Muted, wrap: true)
                 Canvas("Download progress", paint: (mut p) => bar(mut p, part), height: 4)
                 Text(self.loading, style: Caption, color: Muted, wrap: true)
             }
@@ -1138,6 +1392,13 @@ pub struct Pilot implements ui.Component {
                 }
             }
             Switch(self.thinking, label: "Let the model think first (slower)", on_toggle: (mut me) => me.toggle_thinking(), disabled: self.model_busy)
+            Column(gap: 6) {
+                Text("Voice", style: Caption, color: Muted)
+                Row(gap: 8, align: Center) {
+                    Select(voice_index(self.voice), options: voice_labels(), label: "Voice", on_change: (mut me, i) => me.pick_voice(VOICES[i][0]), grow: 1)
+                    Button("Hear It", on_click: (mut me) => me.pick_voice(me.voice.copy()), disabled: self.busy())
+                }
+            }
             Switch(self.look == "overlay", label: "Overlay: a bar on the screen, no window", on_toggle: (mut me) => me.set_look(if me.look == "overlay" { "window" } else { "overlay" }))
             if self.model_note.len > 0 {
                 Row(gap: 8, align: Center) {
@@ -1342,6 +1603,13 @@ pub struct Pilot implements ui.Component {
     }
 
     /// Switches between the overlay and the window, and keeps the choice.
+    /// Speaks in `id` from now on, saved in the settings, and says a line in it.
+    pub fn pick_voice(mut self, id: str) {
+        self.voice = id.copy()
+        self.model_jobs.send(Job { action: "voice", value: id.copy() })
+        self.jobs.send(Job { action: "voice", value: id.copy() })
+    }
+
     pub fn set_look(mut self, l: str) {
         if l == self.look {
             return
@@ -1730,7 +1998,7 @@ fn placeholder(width: f64, i: i64): ui.View<Pilot> {
 /// Runs Pilot in the menu bar until it is quit.
 @blocking
 pub fn run(s: setup.Settings): Result<void> {
-    var p = Pilot { hotkey: s.hotkey.copy(), look: if s.look == "window" { "window" } else { "overlay" } }
+    var p = Pilot { hotkey: s.hotkey.copy(), look: if s.look == "window" { "window" } else { "overlay" }, voice: s.kokoro_voice.copy() }
     const jobs = p.jobs
     const model_jobs = p.model_jobs
     const events = p.events
@@ -1739,13 +2007,15 @@ pub fn run(s: setup.Settings): Result<void> {
     const bars = p.bars
     const common = Mutex.new(Shared { s: s.copy() })
     const version = Atomic.new(0)
-    var worker = spawn(() => serve(common, version, ending, jobs, events, answers))
-    var models = spawn(() => manage(common, version, model_jobs, events))
+    const reconnected = Channel<String>.new()
+    var worker = spawn(() => serve(common, version, ending, jobs, events, answers, model_jobs, reconnected))
+    var models = spawn(() => manage(common, version, model_jobs, events, reconnected))
     var drawer = spawn(() => draw_bars(bars))
     ui.run(p)
     ending.store(true)
     jobs.close()
     model_jobs.close()
+    reconnected.close()
     bars.close()
     worker.detach()
     models.detach()
@@ -1908,6 +2178,13 @@ test "the model in use and why MTP can't be switched" {
     p.server_kind = "omlx".copy()
     p.got(Note { kind: "models", items: ["b/two\t1\ton\t"] })
     assert p.mtp_note().len == 0 && p.mtp_on()
+}
+
+test "a refused key or a server that isn't there is server trouble; other failures aren't" {
+    assert server_trouble(Outcome.Failed("the model didn't answer: the model's server answered 401: Invalid API key")) == Some("answered 401")
+    assert server_trouble(Outcome.Failed("the model didn't answer: connection refused")) == Some("refused")
+    assert server_trouble(Outcome.Failed("there is no app called Brave")) == None
+    assert server_trouble(Outcome.Finished("")) == None
 }
 
 test "a failure is said with its reason, in a short sentence" {

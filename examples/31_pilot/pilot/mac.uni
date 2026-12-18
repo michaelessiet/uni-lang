@@ -6,10 +6,13 @@
 @experimental import accessibility
 @experimental import input
 @experimental import screen
+import file
+import os
 import process
 @experimental import signal
 import time
 import pilot.apps
+import pilot.context
 import pilot.front
 import pilot.front.{Candidate, Shown}
 import pilot.agent.{Desktop}
@@ -55,6 +58,13 @@ pub struct Mac implements Desktop {
     asked: Set<i64> = Set<i64>.new()
     /// The clear window above everything that Pilot draws its rings, arrows and notes on.
     marks: Overlay = Overlay {}
+    /// The apps installed, read once; the default browser, read once; the recent files, read
+    /// again after a minute.
+    apps_seen: List<String> = []
+    browser: String = ""
+    browser_read: bool = false
+    recent: List<context.Recent> = []
+    recent_ms: i64 = 0
 
     /// Whether this program may read and act on other apps; with `ask`, shows the system's
     /// dialog that leads to the setting when it may not.
@@ -293,14 +303,44 @@ pub struct Mac implements Desktop {
             }
             Key(k) => input.press(key_name(k))?
             Open(heard) => {
-                // Speech gets app names wrong ("open eye message"), so the name is matched
-                // against the apps that are installed before it is opened.
-                const app = apps.match_app(heard, apps.installed()) ?? heard.copy()
+                // "my browser": the one you have open, else the default.
+                if apps.means_browser(heard) {
+                    const b = self.your_browser()
+                    if b.len == 0 {
+                        return error("I don't know which browser you use")
+                    }
+                    const o = process.command("open", ["-a", b]).output_blocking()?
+                    if !o.status.is_success() {
+                        return error("{b} didn't open")
+                    }
+                    self.wait_for(b)
+                    return
+                }
+                // "open downloads": a folder in your home, in Finder.
+                if const folder = context.home_folder(heard) {
+                    if apps.match_app(heard, self.installed()) == None {
+                        const home = os.home() ?? return error("I can't find your home folder")
+                        const path = if folder.len > 0 { "{home}/{folder}" } else { home.copy() }
+                        _ = process.command("open", [path]).output_blocking()?
+                        self.wait_for("Finder")
+                        return
+                    }
+                }
+                // Speech gets app names wrong ("open eye message") and people say short names
+                // ("open Brave"), so the name is matched against the apps installed.
+                const app = apps.match_app(heard, self.installed()) ?? heard.copy()
                 const o = process.command("open", ["-a", app]).output_blocking()?
                 if !o.status.is_success() {
                     return error("there is no app called {heard}")
                 }
                 self.wait_for(app)
+            }
+            File(name) => {
+                const path = self.find_file(name) ?? return error("I couldn't find a file called {name}")
+                const o = process.command("open", [path]).output_blocking()?
+                if !o.status.is_success() {
+                    return error("{name} didn't open")
+                }
             }
             Url(u) => {
                 if !u.starts_with("https://") && !u.starts_with("http://") {
@@ -376,6 +416,104 @@ pub struct Mac implements Desktop {
             }
         }
         return None
+    }
+
+    /// The Mac beyond the front window, for the model: the apps open front to back with their
+    /// windows, the browser, the files touched lately.
+    @blocking
+    pub fn about(mut self): String {
+        var open: List<context.Open> = []
+        for w in screen.windows() {
+            if w.layer != 0 || w.app.len == 0 {
+                continue
+            }
+            var found = false
+            for i in 0..open.len {
+                if open[i].app == w.app {
+                    found = true
+                    if w.title.len > 0 {
+                        open[i].titles.push(w.title.copy())
+                    }
+                }
+            }
+            if !found && open.len < 8 {
+                var titles: List<String> = []
+                if w.title.len > 0 {
+                    titles.push(w.title.copy())
+                }
+                open.push(context.Open { app: w.app.copy(), titles: titles })
+            }
+        }
+        const now = time.now_ms()
+        if now - self.recent_ms > 60000 {
+            self.recent = context.recent(os.home() ?? "", now)
+            self.recent_ms = now
+        }
+        return context.line(open, self.default_browser(), self.recent, now)
+    }
+
+    /// The apps installed, read once.
+    @blocking
+    pub fn installed(mut self): List<String> {
+        if self.apps_seen.len == 0 {
+            self.apps_seen = apps.installed()
+        }
+        return self.apps_seen.copy()
+    }
+
+    /// The Mac's default browser, by name; empty when it can't be told.
+    @blocking
+    fn default_browser(mut self): String {
+        if !self.browser_read {
+            self.browser_read = true
+            const out = process.command("defaults", ["read", "com.apple.LaunchServices/com.apple.launchservices.secure", "LSHandlers"]).output_blocking()
+            const id = if const o = out.ok() { context.default_browser_id(o.text()) } else { String.new() }
+            self.browser = if id.len == 0 { "Safari".copy() } else { context.browser_name(id) }
+        }
+        return self.browser.copy()
+    }
+
+    /// The browser to open for "my browser": the first one with a window open, else the
+    /// default.
+    @blocking
+    fn your_browser(mut self): String {
+        var open_apps: List<String> = []
+        for w in screen.windows() {
+            if w.layer == 0 && !open_apps.contains(w.app.copy()) {
+                open_apps.push(w.app.copy())
+            }
+        }
+        if const b = apps.open_browser(open_apps) {
+            return b
+        }
+        return self.default_browser()
+    }
+
+    /// The file `name` names, through Spotlight in your home: the newest of those whose name
+    /// holds it.
+    @blocking
+    fn find_file(self, name: str): String? {
+        const home = os.home() ?? return None
+        const o = process.command("mdfind", ["-onlyin", home, "-name", name]).output_blocking().ok() ?? return None
+        var best: String? = None
+        var best_ms: i64 = -1
+        var looked = 0
+        for raw in o.text().split("\n") {
+            const p = raw.trim()
+            if p.len == 0 || p.contains("/Library/") || p.contains("/.") {
+                continue
+            }
+            looked += 1
+            if looked > 200 {
+                break
+            }
+            const info = file.info(p) ?? continue
+            if info.is_file() && info.modified_ms > best_ms {
+                best = Some(p.copy())
+                best_ms = info.modified_ms
+            }
+        }
+        return best
     }
 
     /// Waits up to two seconds for `app` to come to the front.

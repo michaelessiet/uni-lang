@@ -12,6 +12,7 @@ extern fn pv_version(out: *u8, cap: i64): i64
 extern fn pv_vad(model: *u8, threshold: f64, barge: f64): i32
 extern fn pv_fast(dir: *u8, threads: i32): i32
 extern fn pv_careful(dir: *u8, threads: i32): i32
+extern fn pv_language(name: *u8)
 extern fn pv_tts(dir: *u8, lexicon: *u8, threads: i32): i32
 extern fn pv_speaker(model: *u8, threads: i32): i32
 extern fn pv_frame(rms: *f64): i32
@@ -249,6 +250,8 @@ pub fn load(kit: Kit, s: engine.Settings, threads: i64): Result<Loaded> {
         if pv_careful(careful.ptr, threads as i32) == 0 {
             out.notes.push("{last_error()}; Parakeet hears the whole turn too")
         }
+        const language = s.language.to_c()
+        pv_language(language.ptr)
         const tts = kit.tts().to_c()
         const lexicon = (if s.voice.starts_with("b") { "lexicon-gb-en.txt" } else { "lexicon-us-en.txt" }).to_c()
         check(pv_tts(tts.ptr, lexicon.ptr, threads as i32) > 0)?

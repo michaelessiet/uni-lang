@@ -128,7 +128,7 @@ def one_turn(e):
         e.command({"op": "listen", "wait_ms": 4000})
         for _ in range(20):
             e.frame(SPEECH)
-        for _ in range(15):
+        for _ in range(25):
             e.frame(QUIET)
     return ev
 
@@ -152,6 +152,18 @@ class TextTest(unittest.TestCase):
 
 
 class TurnTest(unittest.TestCase):
+    def test_words_that_go_on_wait_longer(self):
+        self.assertTrue(pv.unfinished("Open"))
+        self.assertTrue(pv.unfinished("reply to Juan José and"))
+        self.assertFalse(pv.unfinished("Open Brave."))
+        self.assertFalse(pv.unfinished("How are you doing?"))
+        t = pv.Turn(pv.Settings(), 0)
+        for _ in range(5):
+            t.push(SPEECH, 0.9)
+        t.need_ms = 1600
+        ends = [t.push(QUIET, 0.0) for _ in range(60)]
+        self.assertEqual(ends.index("end"), 49)  # 50 frames of 32 ms is 1600 ms
+
     def test_a_turn_starts_with_speech_and_ends_after_silence(self):
         t = pv.Turn(pv.Settings(), 2000)
         what = [t.push(SPEECH, 0.9) for _ in range(3)]
@@ -159,8 +171,8 @@ class TurnTest(unittest.TestCase):
         self.assertEqual(len(t.frames), 3)
         for _ in range(20):
             self.assertIsNone(t.push(SPEECH, 0.9))
-        ends = [t.push(QUIET, 0.0) for _ in range(15)]
-        self.assertEqual(ends.index("end"), 14)  # 15 frames of 32 ms is 480 ms, over 450
+        ends = [t.push(QUIET, 0.0) for _ in range(25)]
+        self.assertEqual(ends.index("end"), 21)  # 22 frames of 32 ms is 704 ms, over 700
 
     def test_no_speech_in_time_is_nothing(self):
         t = pv.Turn(pv.Settings(), 320)
@@ -200,7 +212,7 @@ class EngineTest(unittest.TestCase):
             e.command({"op": "listen", "wait_ms": 4000})
             for _ in range(40):
                 e.frame(SPEECH)
-            for _ in range(15):
+            for _ in range(25):
                 e.frame(QUIET)
         kinds = ev.kinds()
         self.assertEqual(kinds[0], "start")
@@ -215,7 +227,7 @@ class EngineTest(unittest.TestCase):
             e.command({"op": "listen", "wait_ms": 4000})
             for _ in range(20):
                 e.frame(SPEECH)
-            for _ in range(15):
+            for _ in range(25):
                 e.frame(QUIET)
         self.assertEqual(e.stt.calls, 1)
 
@@ -387,7 +399,7 @@ def long_turn(e, frame, voiced=40):
         e.command({"op": "listen", "wait_ms": 4000})
         for _ in range(voiced):
             e.frame(frame)
-        for _ in range(15):
+        for _ in range(25):
             e.frame(QUIET)
     return ev
 
@@ -410,9 +422,10 @@ class VoiceTest(unittest.TestCase):
         self.assertFalse(pv.judge(0.4, True, 0.35, 2000, True)[0])
         # Not known yet: everything passes.
         self.assertTrue(pv.judge(-1.0, False, 0.35, 2000, True)[0])
+        self.assertTrue(pv.judge(0.25, True, 0.35, 2000, False)[0])
         # A short turn gets the benefit of the doubt, but not a plainly different voice.
         self.assertTrue(pv.judge(0.25, True, 0.35, 500, False)[0])
-        self.assertFalse(pv.judge(0.05, True, 0.35, 500, False)[0])
+        self.assertFalse(pv.judge(0.0, True, 0.35, 500, False)[0])
 
     def test_another_voice_is_ignored_and_listening_goes_on(self):
         e = engine()

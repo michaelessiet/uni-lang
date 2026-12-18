@@ -13,6 +13,8 @@
 //   runs from the saved steps without the model, which is asked only if a step fails.
 // - Short commands such as "open Safari" are done without the model at all.
 import time
+import pilot.apps
+import pilot.context
 import pilot.guard
 import pilot.macros.{Macros}
 import pilot.plan
@@ -29,6 +31,14 @@ pub interface Desktop {
     /// Does one action. `node` is the element it acts on, from the latest look, when it has one.
     @blocking
     fn act(mut self, act: Act, node: Node?): Result<void>
+    /// A few lines about the computer beyond the front window: the apps open, the browser,
+    /// the files touched lately. Empty where there is nothing to say.
+    @blocking
+    fn about(mut self): String
+    /// The apps installed, by name, for the model to read short names as; empty where the
+    /// desktop can't tell.
+    @blocking
+    fn installed(mut self): List<String>
 }
 
 /// A message of the conversation with the model.
@@ -137,7 +147,9 @@ pub const SYSTEM = """
     type e7 "text"       put text into a field; type "text" types where the focus is
     key cmd+l            press keys: cmd, shift, alt, ctrl with a key, or return, tab, escape,
                          delete, up, down, left, right, space, pageup, pagedown, home, end, f1-f12
-    open "App Name"      open an app or bring it to the front
+    open "App Name"      open an app or bring it to the front; open "browser" opens the
+                         user's browser, open "Downloads" a folder in their home
+    file "name"          find a file by (part of) its name and open it
     url "https://..."    open a link in the browser the user has open
     window w2            bring another window of the app to the front (w numbers are listed
                          at the top of the outline), or window "words in its title"
@@ -155,6 +167,15 @@ pub const SYSTEM = """
     done                 the command is finished
 
     Rules:
+    - Talk that isn't a command (hello, how are you, thanks, a question about you, or one
+      you can answer yourself) gets a short friendly say and done, nothing else: don't
+      read the screen out, click or open anything for it. Act on the screen only when the
+      user asks for something to be done, found, shown or read.
+    - Commands are short and leave things out: "open Brave" means the app Brave Browser,
+      "code" Visual Studio Code, "my browser" the browser named under Mac. Read a name as
+      the app on this Mac it is closest to (the apps are listed below), an open window
+      ("the other window", "that tab"), or a recent file ("that PDF"), and act on it. Ask
+      only when two things fit equally well.
     - Write all the actions you can foresee at once, so they run without asking you again.
     - Use only element numbers from the latest outline. After an action that changes the
       window, name elements by their text in quotes, or write expect and stop; you will get
@@ -208,6 +229,8 @@ pub struct Agent {
     pub settings: Settings = Settings {}
     /// The last command's conversation, and when it ended, for follow-ups.
     history: List<Message> = []
+    /// The system message: `SYSTEM` and the apps installed, made once.
+    system_text: String = ""
     last_ms: i64 = 0
     /// The latest look, the look the model planned from, and whether anything was done since
     /// the latest.
@@ -343,7 +366,7 @@ pub struct Agent {
             Err(e) => return Failed("I can't see the screen: {e.message}")
         }
         if self.history.len == 0 || now - self.last_ms > self.settings.follow_up_ms {
-            self.history = [Message { role: "system", content: SYSTEM.copy() }]
+            self.history = [Message { role: "system", content: self.system() }]
         } else {
             // A follow-up keeps the conversation, so "the first one" means the results the last
             // command showed; a long one keeps its latest turns.
@@ -353,6 +376,12 @@ pub struct Agent {
         // The screen first and the command last: a warm-up sent while the user was still
         // speaking (`warm`) leaves the screen read, so only the command is new to the model.
         var extra = s.named_lines(command)
+        // What the Mac has besides this window, so that "open Brave", "my browser" and "that
+        // file" can be read as you mean them.
+        const about = self.desktop.about()
+        if about.len > 0 {
+            extra = "{about.trim()}\n{if extra.len > 0 { "\n" } else { "" }}{extra}"
+        }
         if self.heard_note.len > 0 {
             extra.push("{if extra.len > 0 { "\n" } else { "" }}({self.heard_note})\n")
             self.heard_note.clear()
@@ -476,10 +505,27 @@ pub struct Agent {
             // A command that will start a new conversation.
             self.stale = true
             const s = self.look() ?? return
-            var msgs = [Message { role: "system", content: SYSTEM.copy() }, Message { role: "user", content: "Screen:\n{s.outline(self.settings.max_elements)}" }]
+            var msgs = [Message { role: "system", content: self.system() }, Message { role: "user", content: "Screen:\n{s.outline(self.settings.max_elements)}" }]
             self.brain.warm(msgs)
             self.warmed_ms = time.now_ms()
         }
+    }
+
+    /// The system message: `SYSTEM`, then the apps installed, made once, since a message that
+    /// stays the same is one the model's server keeps read.
+    @blocking
+    fn system(mut self): String {
+        if self.system_text.len == 0 {
+            const installed = self.desktop.installed()
+            const apps = context.apps_line(installed)
+            self.system_text = if apps.len > 0 { "{SYSTEM.trim()}\n\n{apps}" } else { SYSTEM.copy() }
+        }
+        return self.system_text.copy()
+    }
+
+    /// Whether the last command did anything on the screen, so that it can't simply be run again.
+    pub fn did_anything(self): bool {
+        return self.done_steps.len > 0
     }
 
     /// What the server said of the last plan.
@@ -758,6 +804,7 @@ pub fn opens(act: Act, node: Node?): i64 {
     return match act {
         Url(_) => 2
         Open(_) => 2
+        File(_) => 2
         Window(_) => 2
         Key(k) => if k == "return" || k == "enter" || NEW_PLACE_KEYS.contains(k.copy()) { 2 } else { 1 }
         Click(_) | DoubleClick(_) => {
@@ -819,9 +866,65 @@ pub fn trim(mut history: List<Message>, most: i64) {
     history = kept
 }
 
-/// A command that needs no model: "open Safari", "switch to Mail", "launch Xcode".
+/// Greetings and thanks, as speech-to-text writes them without punctuation, and the answer.
+const SMALL_TALK = [
+    ["hi", "Hi! What can I do for you?"],
+    ["hello", "Hello! What can I do for you?"],
+    ["hey", "Hey! What can I do for you?"],
+    ["hey pilot", "Hey! What can I do for you?"],
+    ["hi pilot", "Hi! What can I do for you?"],
+    ["hello pilot", "Hello! What can I do for you?"],
+    ["good morning", "Good morning! What can I do for you?"],
+    ["good afternoon", "Good afternoon! What can I do for you?"],
+    ["good evening", "Good evening! What can I do for you?"],
+    ["how are you", "I'm good, thanks. What can I do for you?"],
+    ["how are you doing", "I'm doing well, thanks. What can I do for you?"],
+    ["hey how are you", "I'm good, thanks. What can I do for you?"],
+    ["hey how are you doing", "I'm doing well, thanks. What can I do for you?"],
+    ["hows it going", "All good here. What can I do for you?"],
+    ["how is it going", "All good here. What can I do for you?"],
+    ["whats up", "Not much. What can I do for you?"],
+    ["thanks", "You're welcome."],
+    ["thank you", "You're welcome."],
+    ["thanks pilot", "You're welcome."],
+    ["thank you pilot", "You're welcome."],
+    ["thats all", "Okay."],
+]
+
+/// The command's words, lower case, without punctuation: "Hey, how are you?" is
+/// "hey how are you".
+fn bare(command: str): String {
+    var out = String.new()
+    var space = false
+    for ch in command.to_lower().chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+            if space && out.len > 0 {
+                out.push(" ")
+            }
+            space = false
+            out.push_char(ch)
+        } else if ch == ' ' {
+            space = true
+        }
+    }
+    return out
+}
+
+/// A command that needs no model: "open Safari", "switch to Mail", "launch Xcode", and a
+/// greeting or thanks, which gets a few words back rather than anything done on the screen.
 pub fn quick(command: str): Act? {
-    const lower = command.to_lower()
+    const plain_words = bare(command)
+    for pair in SMALL_TALK {
+        if plain_words == pair[0] {
+            return Say(pair[1].copy())
+        }
+    }
+    // Speech-to-text ends a command with a full stop: "Open Brave."
+    var said = command.trim().copy()
+    while said.len > 0 && (said.ends_with(".") || said.ends_with("!") || said.ends_with("?") || said.ends_with(",")) {
+        said = said[0..said.len - 1].trim().copy()
+    }
+    const lower = said.to_lower()
     var words: List<String> = []
     for w in lower.split(" ") {
         const t = w.trim()
@@ -842,8 +945,12 @@ pub fn quick(command: str): Act? {
     } else {
         return None
     }
+    // "open my browser", "open the browser".
+    if apps.means_browser(words[skip..words.len].join(" ")) {
+        return Open("browser")
+    }
     // Only a name: "open safari", not "open the downloads folder in finder".
-    const rest = command.trim().split(" ").to_list()
+    const rest = said.split(" ").to_list()
     if rest.len - skip > 3 || words[skip] == "the" || words[skip] == "a" || words[skip] == "my" || lower.contains(" in ") || lower.contains(".") {
         return None
     }
@@ -896,6 +1003,16 @@ test "short commands to open an app need no model" {
     assert quick("open the downloads folder in finder") == None
     assert quick("open example.com") == None
     assert quick("Safari") == None
+    assert quick("open my browser") == Some(Open("browser"))
+    assert quick("Open Brave.") == Some(Open("Brave"))
+    assert quick("open brave") == Some(Open("Brave"))
+}
+
+test "greetings and thanks get words back, not screen actions" {
+    assert quick("Hey, how are you doing?") == Some(Say("I'm doing well, thanks. What can I do for you?"))
+    assert quick("Hello.") == Some(Say("Hello! What can I do for you?"))
+    assert quick("thank you") == Some(Say("You're welcome."))
+    assert quick("How are you doing with the report?") == None
 }
 
 /// An action in a few plain words, for a person watching: `Click “Send”`, `Press ⌘L`.
@@ -913,6 +1030,7 @@ pub fn words(act: Act, node: Node?): String {
         Type(_, text) => if called.len > 0 { "Type “{text}” in {called}" } else { "Type “{text}”" }
         Key(k) => "Press {keys(k)}"
         Open(app) => "Open {app}"
+        File(f) => "Open the file “{f}”"
         Url(u) => "Open {u}"
         Scroll(_, down, _) => if down { "Scroll down" } else { "Scroll up" }
         Wait(_) => "Wait a moment"

@@ -50,8 +50,11 @@ pub struct Kit {
         return "{self.dir}/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
     }
 
+    /// Kokoro at full precision: the int8 one is smaller but sounds plainly unlike the voice
+    /// it was made from (its sound is nearly as far from it as another speaker's), and is no
+    /// quicker on a CPU.
     pub fn tts(self): String {
-        return "{self.dir}/kokoro-int8-multi-lang-v1_0"
+        return "{self.dir}/kokoro-multi-lang-v1_0"
     }
 
     pub fn speaker(self): String {
@@ -71,7 +74,7 @@ pub struct Kit {
             Part { name: "sherpa-onnx", url: "{RELEASES}/v{SHERPA}/sherpa-onnx-v{SHERPA}-{os_name}-shared.tar.bz2", size: if self.mac { 20314448 } else { 26000000 }, path: self.sherpa_dir(), archive: true },
             Part { name: "Silero (when you speak)", url: "{RELEASES}/asr-models/silero_vad.onnx", size: 643854, path: self.vad() },
             Part { name: "CAM++ (your voice)", url: "{RELEASES}/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", size: 28281164, path: self.speaker() },
-            Part { name: "Kokoro (Pilot's voice)", url: "{RELEASES}/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2", size: 132353410, path: self.tts(), archive: true },
+            Part { name: "Kokoro (Pilot's voice)", url: "{RELEASES}/tts-models/kokoro-multi-lang-v1_0.tar.bz2", size: 349886476, path: self.tts(), archive: true },
             Part { name: "Parakeet (your words as you speak)", url: "{RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2", size: 482440461, path: self.fast(), archive: true },
             Part { name: "Qwen3-ASR (your words, carefully)", url: "{RELEASES}/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2", size: 878702423, path: self.careful(), archive: true },
         ]
@@ -206,8 +209,8 @@ test "the kit names its files, and downloads the small parts first" {
     for p in parts {
         total = total + p.size
     }
-    assert total > 1500000000 && total < 1600000000
-    assert last_part(parts[3].url) == "kokoro-int8-multi-lang-v1_0.tar.bz2"
+    assert total > 1700000000 && total < 1800000000
+    assert last_part(parts[3].url) == "kokoro-multi-lang-v1_0.tar.bz2"
 }
 
 test "progress reads as a line" {
