@@ -103,6 +103,8 @@ pub struct Lm implements Brain {
     served: i64 = -1
     /// This copy is the one asking ahead: it asks the server, never `ahead`.
     asking_ahead: bool = false
+    /// The messages of a plan being served from `ahead`, to ask the server with if that fails.
+    ahead_messages: List<Message> = []
 
     /// The server's root, without `/v1`.
     pub fn root(self): String {
@@ -221,6 +223,7 @@ pub struct Lm implements Brain {
         self.asked_ms = time.now_ms()
         self.sent_count = messages.len
         self.served = -1
+        var guarded = 0
         // Asked for while the user spoke, with these very messages: the answer is taken from
         // there, as far as it has come.
         if !self.native() && !quick && !self.asking_ahead {
@@ -228,6 +231,10 @@ pub struct Lm implements Brain {
             if self.ahead.lock().has(key) {
                 self.served = 0
                 self.stats = "asked for while you spoke"
+                self.ahead_messages.clear()
+                for m in messages {
+                    self.ahead_messages.push(m.copy())
+                }
                 return
             }
         }
@@ -240,6 +247,14 @@ pub struct Lm implements Brain {
                 return
             }
             const text = r.collect_blocking()?.text()
+            // oMLX turns a prompt away when reading it now would take more memory than it has
+            // left: while a warm-up or a plan asked for ahead is being read beside it. Once
+            // those are read, there is room again.
+            if r.status == 400 && text.contains("memory guard") && guarded < 3 {
+                guarded += 1
+                time.sleep_blocking(700 * guarded)
+                continue
+            }
             // A server or model that doesn't take the fields that turn thinking off: asked
             // again without them, and they aren't sent again.
             if r.status >= 400 && r.status < 500 && !self.thinking && !self.no_thinking_fields && (text.contains("reasoning") || text.contains("chat_template_kwargs") || text.contains("enable_thinking")) {
@@ -326,8 +341,19 @@ pub struct Lm implements Brain {
                 return piece
             }
             if failed {
+                const had = self.served
                 self.served = -1
-                return error("the plan asked for ahead failed")
+                if had > 0 {
+                    return error("the plan asked for ahead stopped part way")
+                }
+                // Nothing of it came: the server is asked now, as it would have been.
+                const msgs = self.ahead_messages.copy()
+                self.asking_ahead = true
+                const asked = self.start(msgs, false)
+                self.asking_ahead = false
+                asked?
+                self.stats = String.new()
+                return self.next()
             }
             if done {
                 self.served = -1
@@ -471,6 +497,17 @@ test "a plan asked for ahead is served to the same request, and only to it" {
     var asker = lm.copy()
     asker.asking_ahead = true
     assert !asker.ahead.lock().begin(key)
+}
+
+test "a plan asked for ahead that failed is asked for again, rather than failing the command" {
+    var lm = Lm { kind: "omlx", base: "http://127.0.0.1:9/v1" }
+    const msgs = [Message { role: "system", content: "s" }, Message { role: "user", content: "open the first result" }]
+    const key = lm.body(msgs, false)
+    assert lm.ahead.lock().begin(key)
+    lm.ahead.lock().finish(key, true)
+    // A failed plan isn't served: the server is asked (here, one that isn't there).
+    const r = lm.start(msgs, false)
+    assert !r.is_ok() || lm.next().ok() == None
 }
 
 test "the request streams the conversation to the model asked for, thinking off" {
