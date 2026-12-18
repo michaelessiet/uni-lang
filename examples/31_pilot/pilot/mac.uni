@@ -5,8 +5,12 @@
 // terminal when run with `uni run`, for Pilot.app when built as an app.
 @experimental import accessibility
 @experimental import input
+@experimental import screen
 import process
+@experimental import signal
 import time
+import pilot.front
+import pilot.front.{Candidate, Shown}
 import pilot.agent.{Desktop}
 import pilot.overlay
 import pilot.overlay.{Mark, Overlay}
@@ -21,8 +25,18 @@ pub struct Mac implements Desktop {
     /// How deep and how many elements a look reads.
     pub max_depth: i64 = 14
     pub max_nodes: i64 = 1500
-    /// How long to wait for an app's answer before giving up on it, in milliseconds.
+    /// How long to wait for an app's answer before giving up on it, in milliseconds: for the
+    /// first questions (which app, which window), and then for reading the window.
+    pub ask_ms: i64 = 700
     pub timeout_ms: i64 = 2000
+    /// How long an app that didn't answer is passed over, in milliseconds.
+    pub silent_ms: i64 = 30000
+    /// Apps that didn't answer lately, with when to try them again.
+    silent: Map<i64, i64> = Map<i64, i64>.new()
+    /// The app read in place of the one in front, when it didn't answer: brought to the front
+    /// before anything is clicked or typed, so the keys go where the model meant them.
+    stand_in: i64 = 0
+    stand_in_name: String = ""
     /// The elements of the latest look, by path, to act on.
     elements: Map<String, accessibility.Element> = Map<String, accessibility.Element>.new()
     /// The apps already asked to build their whole tree (Electron apps, Chromium browsers).
@@ -45,27 +59,96 @@ pub struct Mac implements Desktop {
         return false
     }
 
+    /// Reads the app in front, and when it doesn't answer (some apps never answer the
+    /// Accessibility API, or take too long), the next app with a window, front to back, saying
+    /// which in the screen's note.
     @blocking
     pub fn look(mut self): Result<Screen> {
         if !accessibility.is_trusted() {
             return error("Pilot isn't allowed to use Accessibility yet: turn it on in System Settings, Privacy & Security, Accessibility")
         }
-        const app = accessibility.focused_application()?
-        app.set_timeout_ms(self.timeout_ms)
-        const pid = app.pid() ?? 0
-        if pid > 0 && self.asked.insert(pid) {
+        const now = time.now_ms()
+        var silent: List<i64> = []
+        for pid, until in self.silent {
+            if until > now {
+                silent.push(pid)
+            }
+        }
+        const everyone = accessibility.system_wide()
+        everyone.set_timeout_ms(self.ask_ms)
+        var focused: Candidate? = None
+        var why = String.new()
+        match everyone.element("AXFocusedApplication") {
+            Ok(app) => {
+                app.set_timeout_ms(self.ask_ms)
+                const pid = app.pid() ?? 0
+                focused = Some(Candidate { pid: pid, app: (app.title() ?? "").copy() })
+            }
+            Err(e) => why = "the app in front didn't say which it is ({e.message})"
+        }
+        var shown: List<Shown> = []
+        for w in screen.windows() {
+            shown.push(Shown { pid: w.pid, app: w.app.copy(), layer: w.layer, width: w.frame.width, height: w.frame.height })
+        }
+        const tries = front.order(focused, shown, signal.pid(), silent)
+        var skipped: List<String> = []
+        for c in tries {
+            match self.read(c) {
+                Ok(s) => {
+                    var seen = s
+                    seen.note = front.note(skipped, seen.app)
+                    self.stand_in = if skipped.len > 0 { c.pid } else { 0 }
+                    self.stand_in_name = seen.app.copy()
+                    return seen
+                }
+                Err(e) => {
+                    self.silent[c.pid] = now + self.silent_ms
+                    skipped.push(c.app.copy())
+                    why = "{if c.app.len > 0 { c.app.copy() } else { "an app".copy() }} didn't answer ({e.message})"
+                }
+            }
+        }
+        if why.len == 0 {
+            why = "no app has a window open"
+        }
+        return error("I couldn't read any app: {why}")
+    }
+
+    /// Reads one app's front window, or errors when the app doesn't answer.
+    @blocking
+    fn read(mut self, c: Candidate): Result<Screen> {
+        const app = accessibility.application(c.pid)
+        app.set_timeout_ms(self.ask_ms)
+        if self.asked.insert(c.pid) {
             // Electron apps and Chromium browsers build their tree only when asked; the first
             // look may still find it empty, and the next ones fill in.
             _ = app.enable_full_tree()
         }
-        var s = Screen { app: app.title() ?? "" }
+        const name = match app.title() {
+            Ok(t) => if t.len > 0 { t } else { c.app.copy() }
+            Err(e) => {
+                if front.is_silent(e.message) {
+                    return Err(e)
+                }
+                c.app.copy()
+            }
+        }
+        var s = Screen { app: name }
         self.elements.clear()
         const window = match app.element("AXFocusedWindow") {
             Ok(w) => w
-            Err(_) => {
-                // No window in front (the Finder's desktop, an app with all windows closed).
-                s.window = "(no window)"
-                return s
+            Err(e) => {
+                if front.is_silent(e.message) {
+                    return Err(e)
+                }
+                // No window in focus: the app's first window, or none (the Finder's desktop, an
+                // app with all windows closed).
+                const all = app.elements("AXWindows") ?? []
+                if all.len == 0 {
+                    s.window = "(no window)"
+                    return s
+                }
+                all[0].copy()
             }
         }
         window.set_timeout_ms(self.timeout_ms)
@@ -122,6 +205,12 @@ pub struct Mac implements Desktop {
     @blocking
     pub fn act(mut self, act: Act, node: Node?): Result<void> {
         const el = if const n = node { self.elements.get(n.path)?.copy() } else { None }
+        if self.stand_in > 0 && touches(act) {
+            // The app read wasn't the one in front: bring it forward so the click or the keys
+            // reach it.
+            _ = accessibility.application(self.stand_in).set("AXFrontmost", accessibility.Value.Flag(true))
+            self.wait_for(self.stand_in_name)
+        }
         match act {
             Click(_) => {
                 const n = node ?? return error("nothing to click")
@@ -222,6 +311,19 @@ pub struct Mac implements Desktop {
             }
             time.sleep_blocking(100)
         }
+    }
+}
+
+/// Whether an action clicks, types, presses keys or scrolls in the app in front.
+fn touches(a: Act): bool {
+    return match a {
+        Click(_) => true
+        DoubleClick(_) => true
+        RightClick(_) => true
+        Type(_, _) => true
+        Key(_) => true
+        Scroll(_, _, _) => true
+        _ => false
     }
 }
 

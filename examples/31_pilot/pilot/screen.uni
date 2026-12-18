@@ -44,6 +44,9 @@ pub struct Screen {
     pub nodes: List<Node> = []
     /// The apps running, by name, for `open` and `switch`.
     pub apps: List<String> = []
+    /// What the model and the person should know about this look: that the app in front
+    /// didn't answer and another is read in its place.
+    pub note: String = ""
 
     /// The element numbered `id` in the outline (`e12` or `12`).
     pub fn find(self, id: str): Node? {
@@ -92,6 +95,9 @@ pub struct Screen {
     pub fn outline(self, limit: i64 = 300): String {
         var out = String.new()
         out.push("app \"{self.app}\", window \"{self.window}\"\n")
+        if self.note.len > 0 {
+            out.push("({self.note})\n")
+        }
         var written = 0
         for (i, n) in self.nodes.iter().enumerate() {
             if written >= limit {
@@ -222,4 +228,9 @@ test "a diff names what came, went and changed" {
     assert d.text == "~ e1 field \"Address\" = \"uni-lang\"\n+ e2 button \"Go\"\n- link \"News\"\n"
     assert d.changes == 3
     assert diff(b, b).changes == 0
+}
+
+test "the outline says when another app is read in place of the one in front" {
+    const s = Screen { app: "Safari", window: "Start Page", note: "Claude Duet didn't answer Accessibility, so I'm looking at Safari" }
+    assert s.outline() == "app \"Safari\", window \"Start Page\"\n(Claude Duet didn't answer Accessibility, so I'm looking at Safari)\n"
 }

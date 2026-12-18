@@ -39,7 +39,10 @@ pub struct Talk implements Person {
 
     pub fn note(mut self, line: str) {
         // The steps in plain words are for the menu bar's window; the lines say them already.
-        if self.notes && !line.starts_with("step: ") {
+        if line.starts_with("looking: ") {
+            // Which app is read, when the one in front didn't answer: always shown.
+            print("  · {line[9..line.len]}")
+        } else if self.notes && !line.starts_with("step: ") {
             print("  · {line}")
         }
     }

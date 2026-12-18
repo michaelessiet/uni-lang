@@ -1,0 +1,130 @@
+// Which app Pilot reads when the one in front won't answer: some apps never answer the
+// Accessibility API (or take too long), and one of them in front shouldn't leave Pilot blind.
+// Pilot then reads the next app with a window, front to back, and says which.
+//
+// This file holds the choosing, which needs no Mac; mac.uni does the asking.
+
+/// A window on the screen, as much of it as the choosing needs.
+pub struct Shown {
+    pub pid: i64
+    pub app: String
+    /// 0 for an app's ordinary windows; higher for the menu bar, the Dock and panels.
+    pub layer: i64
+    pub width: f64
+    pub height: f64
+}
+
+/// An app to try reading.
+pub struct Candidate {
+    pub pid: i64
+    pub app: String
+}
+
+/// The apps to try, in order: the focused app first when the system named one, then each app
+/// with an ordinary window, front to back. Pilot itself, apps that stayed silent lately, and
+/// apps seen twice are left out; at most `limit` are tried.
+pub fn order(focused: Candidate?, windows: [Shown], me: i64, silent: [i64], limit: i64 = 4): List<Candidate> {
+    var out: List<Candidate> = []
+    var seen = Set<i64>.new()
+    seen.insert(me)
+    for p in silent {
+        seen.insert(p)
+    }
+    if const f = focused {
+        if f.pid > 0 && seen.insert(f.pid) {
+            out.push(f.copy())
+        }
+    }
+    for w in windows {
+        if out.len >= limit {
+            break
+        }
+        if w.layer != 0 || w.width < 40 || w.height < 40 || w.pid <= 0 {
+            continue
+        }
+        if seen.insert(w.pid) {
+            out.push(Candidate { pid: w.pid, app: w.app.copy() })
+        }
+    }
+    return out
+}
+
+/// What Pilot tells the person, and the model, when it reads another app than the one in
+/// front: empty when nothing was skipped.
+pub fn note(skipped: [String], reading: str): String {
+    if skipped.len == 0 {
+        return String.new()
+    }
+    var names = String.new()
+    for i, s in skipped {
+        if i > 0 {
+            names.push(if i == skipped.len - 1 { " or " } else { ", " })
+        }
+        names.push(if s.len > 0 { s.copy() } else { "an app".copy() })
+    }
+    return "{names} didn't answer Accessibility, so I'm looking at {reading}"
+}
+
+/// Whether an Accessibility error means the app didn't answer, rather than that what was asked
+/// for isn't there: then the next app is worth trying.
+pub fn is_silent(message: str): bool {
+    const m = message.to_lower()
+    return m.contains("did not answer") || m.contains("cannot complete") || m.contains("-25204") || m.contains("not responding") || m.contains("timed out")
+}
+
+test "the focused app comes first, then windows front to back" {
+    const ws = [
+        Shown { pid: 9, app: "Window Server", layer: 25, width: 1512, height: 33 },
+        Shown { pid: 5, app: "Claude Duet", layer: 0, width: 900, height: 700 },
+        Shown { pid: 7, app: "Safari", layer: 0, width: 1200, height: 800 },
+        Shown { pid: 7, app: "Safari", layer: 0, width: 600, height: 400 },
+        Shown { pid: 8, app: "Mail", layer: 0, width: 1000, height: 700 },
+    ]
+    const got = order(Some(Candidate { pid: 5, app: "Claude Duet" }), ws, 1, [])
+    assert got.len == 3
+    assert got[0].app == "Claude Duet"
+    assert got[1].app == "Safari"
+    assert got[2].app == "Mail"
+}
+
+test "with no focused app, the front window's app is first" {
+    const ws = [
+        Shown { pid: 5, app: "Claude Duet", layer: 0, width: 900, height: 700 },
+        Shown { pid: 7, app: "Safari", layer: 0, width: 1200, height: 800 },
+    ]
+    const got = order(None, ws, 1, [])
+    assert got[0].app == "Claude Duet"
+    assert got[1].app == "Safari"
+}
+
+test "Pilot, silent apps, panels and tiny windows are left out" {
+    const ws = [
+        Shown { pid: 1, app: "Pilot", layer: 0, width: 420, height: 480 },
+        Shown { pid: 4, app: "Overlay", layer: 1000, width: 1512, height: 982 },
+        Shown { pid: 6, app: "Tiny", layer: 0, width: 20, height: 20 },
+        Shown { pid: 5, app: "Claude Duet", layer: 0, width: 900, height: 700 },
+        Shown { pid: 7, app: "Safari", layer: 0, width: 1200, height: 800 },
+    ]
+    const got = order(None, ws, 1, [5])
+    assert got.len == 1
+    assert got[0].app == "Safari"
+}
+
+test "at most a few apps are tried" {
+    var ws: List<Shown> = []
+    for i in 0..10 {
+        ws.push(Shown { pid: 10 + i, app: "App {i}", layer: 0, width: 500, height: 500 })
+    }
+    assert order(None, ws, 1, [], limit: 3).len == 3
+}
+
+test "the note names what was skipped and what is read" {
+    assert note([], "Safari") == ""
+    assert note(["Claude Duet"], "Safari") == "Claude Duet didn't answer Accessibility, so I'm looking at Safari"
+    assert note(["Claude Duet", "Notes"], "Safari") == "Claude Duet or Notes didn't answer Accessibility, so I'm looking at Safari"
+}
+
+test "an app that doesn't answer is told from one that has no window" {
+    assert is_silent("cannot read AXFocusedApplication: the app did not answer in time (-25204)")
+    assert !is_silent("there is no AXFocusedWindow")
+}

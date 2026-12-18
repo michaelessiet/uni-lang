@@ -40,7 +40,8 @@ What makes it quick on a local model:
 | `pilot/plan.uni` | The plan language, read line by line as it streams |
 | `pilot/screen.uni` | The outline the model reads, and the diff between two looks |
 | `pilot/guard.uni` | What needs a yes |
-| `pilot/mac.uni` | This Mac: the Accessibility tree, clicks and keys (`std/accessibility`, `std/input`) |
+| `pilot/mac.uni` | This Mac: the Accessibility tree, clicks and keys (`std/accessibility`, `std/input`, `std/screen`) |
+| `pilot/front.uni` | Which app to read when the one in front doesn't answer Accessibility |
 | `pilot/llm.uni` | The model server, streamed (`std/http` server-sent events) |
 | `pilot/voice.uni` | `rec` (sox) and whisper.cpp to hear; Kokoro (mlx-audio), or `say`, to speak |
 | `pilot/overlay.uni` | The clear, click-through window Pilot draws rings, arrows and notes on (`pilot --overlay`) |
@@ -91,7 +92,7 @@ If that last line speaks, Pilot will too. For replies that start sooner, keep th
 with `mlx_audio.server --port 8880` and set `kokoro_server = "http://127.0.0.1:8880"` (8880,
 not the server's default 8000, which oMLX may be using).
 
-Build uni from this branch (it carries the streaming, Accessibility, input and global keys
+Build uni from this branch (it carries the streaming, Accessibility, input, global keys and screen
 branches too).
 
 ### 2. The model server
@@ -101,7 +102,9 @@ branches too).
   is usually the faster one on Apple silicon.
 - **or oMLX**: start it and set `server = "http://127.0.0.1:8000/v1"` in the settings.
 - Thinking is fine: Pilot ignores `<think>` and the reasoning field, but it costs time on every
-  command, so turn it off if your server or model lets you.
+  command, so turn it off if your server or model lets you. LM Studio ignores the request to
+  turn it off that comes with each command (`enable_thinking`), so switch it off in LM Studio
+  itself, in the model's settings, where your build has the toggle.
 
 ### 3. Settings and permissions
 
@@ -149,6 +152,12 @@ them.
 Worth noting for each: whether it did the right thing, how long it took, and how many times
 it asked the model. If Chrome or VS Code show only their toolbars in the outline, that's the
 web or Electron content not being exposed, which is the thing to report.
+
+Some apps never answer the Accessibility API (Claude Duet is one), or take too long. When the app
+in front doesn't answer within 0.7 s, Pilot reads the next app with a window, front to back,
+says so (“Claude Duet didn't answer Accessibility, so I'm looking at Safari”), passes over that
+app for 30 s, and brings the app it read to the front before it clicks or types there. To try
+it, run a dry run with Claude Duet in front and Safari behind it.
 
 ### 5. Voice
 
@@ -199,8 +208,9 @@ squashing toggle, which don't fit a small tool window.
 
 ## Not yet
 
-- A screenshot fallback for apps that draw their content (games, some canvases): ScreenCaptureKit
-  support is in its own pull request.
+- A screenshot fallback for apps that draw their content (games, some canvases): this branch now
+  carries the screen pull request, but Pilot uses it only to list windows, not yet to show the
+  model a picture.
 - The drawing covers the main screen only.
 - Closing the window with ⌘W leaves Pilot in the menu bar, but the hotkey doesn't open the
   window again yet; quit and start it again.

@@ -161,6 +161,8 @@ pub struct Agent {
     done_steps: List<String> = []
     /// The words said at the end, from `say`.
     said: String = ""
+    /// The latest note on which app is read, told once until it changes.
+    told_look: String = ""
     /// Whether this command started a conversation of its own, and whether it asked the
     /// person for a yes: only a command that did the first and not the second is saved, since
     /// "the second one" means nothing later, and a step that sends is not to be replayed.
@@ -344,6 +346,12 @@ pub struct Agent {
         if self.stale {
             self.seen = self.desktop.look()?
             self.stale = false
+            if self.seen.note != self.told_look {
+                self.told_look = self.seen.note.copy()
+                if self.seen.note.len > 0 {
+                    self.person.note("looking: {self.seen.note}")
+                }
+            }
         }
         return self.seen.copy()
     }

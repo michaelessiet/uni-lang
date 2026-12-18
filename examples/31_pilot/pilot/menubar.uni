@@ -218,6 +218,8 @@ pub struct Pilot implements ui.Component {
     pub hotkey: String = "alt-space"
     @state pub phase: Phase = Ready
     @state pub heard: String = ""
+    /// Which app Pilot reads, when it isn't the one in front.
+    @state pub looking: String = ""
     @state pub steps: List<Step> = []
     @state pub reply: String = ""
     @state pub result: String = ""
@@ -336,6 +338,10 @@ pub struct Pilot implements ui.Component {
                     .transition(Fade)
             } else {
                 Text("Listening…", style: Heading, color: Muted, padding_x: 4, key: 23)
+                    .transition(Fade)
+            }
+            if self.looking.len > 0 {
+                Text(self.looking, style: Caption, color: Muted, wrap: true, padding_x: 4, key: 29)
                     .transition(Fade)
             }
             Column(gap: 2, key: 24) {
@@ -508,6 +514,7 @@ pub struct Pilot implements ui.Component {
     fn start(mut self, own job: Job) {
         self.tab = 0
         self.heard = if job.listen { String.new() } else { job.text.copy() }
+        self.looking = String.new()
         self.steps = []
         self.reply = String.new()
         self.result = String.new()
@@ -553,6 +560,8 @@ pub struct Pilot implements ui.Component {
                     self.finish_step(Did)
                     self.steps.push(Step { text: n.text[6..n.text.len].copy() })
                     self.phase = Working
+                } else if n.text.starts_with("looking: ") {
+                    self.looking = n.text[9..n.text.len].copy()
                 } else if n.text.starts_with("asking the model") {
                     self.phase = Thinking
                 }
@@ -705,6 +714,19 @@ test "the window follows the worker through a command" {
     p.got(Note { kind: "said", text: "Sent." })
     p.got(Note { kind: "done", text: "Sent." })
     assert p.phase == Finished && !p.busy() && p.steps[1].mark == Did && p.reply == "Sent."
+}
+
+test "the window says which app is read when the one in front didn't answer" {
+    var p = Pilot {}
+    p.typed = "open a new tab".copy()
+    p.send()
+    p.got(Note { kind: "note", text: "looking: Claude Duet didn't answer Accessibility, so I'm looking at Safari" })
+    assert p.looking == "Claude Duet didn't answer Accessibility, so I'm looking at Safari"
+    assert p.steps.len == 0
+    p.got(Note { kind: "done", text: "Opened a tab." })
+    p.typed = "close it".copy()
+    p.send()
+    assert p.looking.len == 0
 }
 
 test "a no marks the step not done, and a failure says why" {
