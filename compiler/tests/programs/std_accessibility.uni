@@ -1,0 +1,21 @@
+// The `accessibility` module away from macOS (docs/std/accessibility.md): it compiles, says
+// whether it is available, and its plain helpers work; tests/objc/accessibility.uni reads a real
+// window on a Mac.
+@experimental import accessibility
+@experimental import apple
+
+fn main() {
+    // Available exactly where Apple's frameworks are, which this file does not depend on.
+    print("available where Apple's frameworks are: {accessibility.available() == apple.available()}")
+    print(accessibility.error_text(-25211))
+    print(accessibility.error_text(-25205))
+    print(accessibility.error_text(1))
+    const f = accessibility.Frame { x: 10, y: 20, width: 100, height: 40 }
+    const c = f.center()
+    print("center: {c.0}, {c.1}")
+    const v = accessibility.Value.Rect(1, 2, 3, 4)
+    match v {
+        Rect(x, y, w, h) => print("rect: {x} {y} {w} {h}"),
+        _ => print("not a rect"),
+    }
+}

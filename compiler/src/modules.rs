@@ -37,6 +37,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("postgres", include_str!("../std/postgres.uni")),
     ("process", include_str!("../std/process.uni")),
     ("apple", include_str!("../std/apple.uni")),
+    ("accessibility", include_str!("../std/accessibility.uni")),
     ("compress", include_str!("../std/compress.uni")),
     ("regex", include_str!("../std/regex.uni")),
     ("args", include_str!("../std/args.uni")),
@@ -106,7 +107,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
 /// Modules of the standard library whose whole API is experimental (docs/stability.md):
 /// importing one warns (W0003) unless the package turns on `[features] experimental` or the
 /// import is written `@experimental import NAME`.
-pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "diff", "protobuf", "grpc", "fuzzy", "jsonschema", "assets", "ui", "ui.testing", "ui.gpu", "ui.editor", "ui.markdown", "ui.term", "layout", "unicode", "font", "text", "image", "vector", "apple", "treesitter"];
+pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "diff", "protobuf", "grpc", "fuzzy", "jsonschema", "assets", "ui", "ui.testing", "ui.gpu", "ui.editor", "ui.markdown", "ui.term", "layout", "unicode", "font", "text", "image", "vector", "apple", "accessibility", "treesitter"];
 
 /// Parts of standard library modules for some systems, named for them as a program's files are
 /// (SPEC.md section 12.2): of `host.macos.uni` and `host.uni`, a module built for macOS takes

@@ -1,0 +1,893 @@
+//! The macOS Accessibility API: the elements of other apps' windows, as a screen reader sees
+//! them, read and acted on. Experimental: write `@experimental import accessibility`.
+//!
+//! An `Element` is one thing on the screen: an app, a window, a button, a text field. It has
+//! attributes, read by name (`"AXRole"`, `"AXTitle"`, `"AXValue"`, `"AXChildren"`), and
+//! actions, done by name (`"AXPress"`). `system_wide()` reaches every app, `application(pid)`
+//! one, and `focused_element()` what the keyboard is typing into. `snapshot` reads a whole
+//! tree of them at once, as a model that drives the computer would read the screen.
+//!
+//! ```uni,ignore
+//! @experimental import accessibility
+//!
+//! fn main(): Result<void> {
+//!     if !accessibility.is_trusted() {
+//!         accessibility.ask_trust()
+//!         return error("allow this program in System Settings, then run it again")
+//!     }
+//!     const app = accessibility.focused_application()?
+//!     print(app.snapshot(max_depth: 4)?.outline())
+//!     const field = accessibility.focused_element()?
+//!     field.set_text("Hello")?
+//! }
+//! ```
+//!
+//! The system lets a program use it only once the person has allowed it in System Settings,
+//! Privacy & Security, Accessibility; until then every call fails with an error that says so,
+//! and `is_trusted()` is false. Each call asks the other app and waits for its answer, up to
+//! the element's time limit (`set_timeout_ms`, the system's 6 s unless set), so every function
+//! that reads or acts is `@blocking`: async code runs them in `spawn`. An app that is busy, or
+//! answers from the same thread that asks, as a program asking about its own windows from the
+//! main thread does, is not answered until the limit.
+//!
+//! On other systems the module compiles, `available()` is false, and the functions that ask
+//! the system trap.
+
+@experimental import apple
+
+/// Whether this is macOS, where the Accessibility API is.
+pub fn available(): bool {
+    return apple.available()
+}
+
+/// Whether the person has allowed this program to use Accessibility. Without it, reading
+/// another app's elements and acting on them fail. A program started from a terminal is
+/// allowed when the terminal is.
+pub fn is_trusted(): bool {
+    unsafe {
+        return __objc<bool>(c"rt:AXIsProcessTrusted@ApplicationServices")
+    }
+}
+
+/// Whether this program may use Accessibility, as `is_trusted`; when it may not, the system
+/// also shows its dialog that leads the person to System Settings, once for each program.
+pub fn ask_trust(): bool {
+    unsafe {
+        const pool = apple.push_pool()
+        defer apple.pop_pool(pool)
+        const yes = __objc<*void>(c"send:numberWithBool:", __objc<*void>(c"class:NSNumber"), true)
+        const key = apple.ns_string("AXTrustedCheckOptionPrompt")
+        const options = __objc<*void>(c"send:dictionaryWithObject:forKey:", __objc<*void>(c"class:NSDictionary"), yes, key.raw())
+        return __objc<bool>(c"rt:AXIsProcessTrustedWithOptions@ApplicationServices", options)
+    }
+}
+
+/// The element that stands for every app: its `focused_application` and `element_at` reach
+/// any of them.
+pub fn system_wide(): Element {
+    unsafe {
+        return owned(__objc<*void>(c"rt:AXUIElementCreateSystemWide@ApplicationServices"))
+    }
+}
+
+/// The element of the app whose process is `pid`. It is made whatever the process; reading
+/// it fails if there is no such app.
+pub fn application(pid: i64): Element {
+    unsafe {
+        return owned(__objc<*void>(c"rt:AXUIElementCreateApplication@ApplicationServices", pid as i32))
+    }
+}
+
+/// The app in front, the one the keyboard types into.
+@blocking
+pub fn focused_application(): Result<Element> {
+    return system_wide().element("AXFocusedApplication")
+}
+
+/// The element the keyboard types into, in whichever app is in front.
+@blocking
+pub fn focused_element(): Result<Element> {
+    return system_wide().element("AXFocusedUIElement")
+}
+
+/// The element at a point on the screen, in points from the top left of the main display,
+/// in whichever app is there: the deepest one, such as a button rather than its window.
+@blocking
+pub fn element_at(x: f64, y: f64): Result<Element> {
+    return system_wide().element_at(x, y)
+}
+
+/// The text the system gives for an Accessibility error code, as the messages of this module
+/// use it.
+pub fn error_text(code: i64): str {
+    return match code {
+        -25200 => "the app could not do it",
+        -25201 => "an argument is not one it takes",
+        -25202 => "the element is gone",
+        -25204 => "the app did not answer in time",
+        -25205 => "the element has no such attribute",
+        -25206 => "the element has no such action",
+        -25208 => "the app does not support it",
+        -25211 => "this program is not allowed to use Accessibility; allow it in System Settings, Privacy & Security, Accessibility",
+        -25212 => "the attribute has no value",
+        -25213 => "the element has no such attribute",
+        _ => "the Accessibility API failed",
+    }
+}
+
+/// A reference counted Core Foundation object, released with the last copy that holds it.
+struct Ref {
+    ptr: *void
+
+    fn drop(mut self) {
+        if self.ptr != null {
+            unsafe {
+                __objc<void>(c"rt:CFRelease@CoreFoundation", self.ptr)
+            }
+        }
+    }
+}
+
+/// An element made by a function that gives its reference to the caller.
+fn owned(ptr: *void): Element {
+    return Element { at: shared Ref { ptr: ptr } }
+}
+
+/// An element held by something else, such as an array: retained for its own reference.
+fn borrowed(ptr: *void): Element {
+    unsafe {
+        return owned(__objc<*void>(c"rt:CFRetain@CoreFoundation", ptr))
+    }
+}
+
+/// One thing on the screen, in some app: the app itself, a window, a control, a piece of text.
+/// Copies refer to the same element; two elements found apart are compared with `is_same`.
+pub struct Element {
+    at: shared Ref
+
+    /// The `AXUIElementRef`, for calls of the framework this module does not make; the element
+    /// keeps its reference.
+    pub fn raw(self): *void {
+        return self.at.ptr
+    }
+
+    /// Whether `other` is the same element, though found another way.
+    pub fn is_same(self, other: Element): bool {
+        unsafe {
+            return __objc<bool>(c"rt:CFEqual@CoreFoundation", self.at.ptr, other.at.ptr)
+        }
+    }
+
+    /// How long a call on this element, and on the elements read from it, waits for the app
+    /// to answer; 0 goes back to the system's limit of 6 s. On `system_wide()` it is the limit
+    /// for every element without one of its own.
+    pub fn set_timeout_ms(self, ms: i64) {
+        unsafe {
+            _ = __objc<i32>(c"rt:AXUIElementSetMessagingTimeout@ApplicationServices", self.at.ptr, (ms as f64 / 1000.0) as f32)
+        }
+    }
+
+    /// The process the element belongs to.
+    @blocking
+    pub fn pid(self): Result<i64> {
+        unsafe {
+            const out = alloc<i32>(1)
+            defer free(out)
+            out[0] = 0
+            const err = __objc<i32>(c"rt:AXUIElementGetPid@ApplicationServices", self.at.ptr, out) as i64
+            if err != 0 {
+                return error(failed(err, "cannot tell whose element it is"))
+            }
+            return out[0] as i64
+        }
+    }
+
+    /// An attribute by name, such as `"AXRole"`, `"AXTitle"`, `"AXValue"` or `"AXFrame"`.
+    /// An attribute the element does not have, or that has no value, is an error.
+    @blocking
+    pub fn attribute(self, name: str): Result<Value> {
+        unsafe {
+            const v = self.copy_value(name)?
+            defer __objc<void>(c"rt:CFRelease@CoreFoundation", v)
+            return value_of(v)
+        }
+    }
+
+    /// An attribute that may be missing: `None` where `attribute` fails because the element
+    /// has no such attribute or no value for it.
+    @blocking
+    pub fn attribute_or_none(self, name: str): Result<Value?> {
+        unsafe {
+            const at = apple.ns_string(name)
+            const out = alloc<*void>(1)
+            defer free(out)
+            out[0] = null
+            const err = __objc<i32>(c"rt:AXUIElementCopyAttributeValue@ApplicationServices", self.at.ptr, at.raw(), out) as i64
+            if err == -25212 || err == -25205 || err == -25213 || (err == 0 && out[0] == null) {
+                return None
+            }
+            if err != 0 {
+                return error(failed(err, "cannot read {name}"))
+            }
+            defer __objc<void>(c"rt:CFRelease@CoreFoundation", out[0])
+            return Some(value_of(out[0]))
+        }
+    }
+
+    /// A text attribute, or `""` where the element has none.
+    @blocking
+    pub fn text(self, name: str): Result<String> {
+        return match self.attribute_or_none(name)? {
+            Some(Text(t)) => t,
+            Some(Number(n)) => "{n}",
+            Some(Flag(on)) => if on { "1" } else { "0" },
+            _ => "",
+        }
+    }
+
+    /// `AXRole`: what kind of element it is, such as `"AXButton"`, `"AXTextField"` or
+    /// `"AXWindow"`.
+    @blocking
+    pub fn role(self): Result<String> {
+        return self.text("AXRole")
+    }
+
+    /// `AXSubrole`, which some roles have, such as `"AXCloseButton"`.
+    @blocking
+    pub fn subrole(self): Result<String> {
+        return self.text("AXSubrole")
+    }
+
+    /// `AXTitle`: the text on it, such as a button's or a window's.
+    @blocking
+    pub fn title(self): Result<String> {
+        return self.text("AXTitle")
+    }
+
+    /// `AXDescription`: what it is for, as a screen reader says it, when it has no title.
+    @blocking
+    pub fn description(self): Result<String> {
+        return self.text("AXDescription")
+    }
+
+    /// `AXValue` as text: a field's text, a checkbox's `0` or `1`, a slider's number.
+    @blocking
+    pub fn value_text(self): Result<String> {
+        return self.text("AXValue")
+    }
+
+    /// `AXIdentifier`, a name the app's developer gave it that does not change with the language.
+    @blocking
+    pub fn identifier(self): Result<String> {
+        return self.text("AXIdentifier")
+    }
+
+    /// The element in an attribute that holds one, such as `"AXFocusedUIElement"`,
+    /// `"AXFocusedWindow"` or `"AXParent"`.
+    @blocking
+    pub fn element(self, name: str): Result<Element> {
+        return match self.attribute(name)? {
+            Element(e) => e,
+            _ => error("cannot read {name}: it is not an element"),
+        }
+    }
+
+    /// `AXChildren`: the elements inside it, in the app's order; none where it has none.
+    @blocking
+    pub fn children(self): Result<List<Element>> {
+        return self.elements("AXChildren")
+    }
+
+    /// The elements in an attribute that holds a list of them, such as `"AXWindows"` or
+    /// `"AXChildren"`; none where the element has no such attribute.
+    @blocking
+    pub fn elements(self, name: str): Result<List<Element>> {
+        var out: List<Element> = []
+        match self.attribute_or_none(name)? {
+            Some(List(items)) => {
+                for v in items {
+                    match v {
+                        Element(e) => out.push(e.copy()),
+                        _ => {}
+                    }
+                }
+            }
+            Some(Element(e)) => out.push(e),
+            _ => {}
+        }
+        return out
+    }
+
+    /// `AXParent`: the element it is inside, `None` for an app.
+    @blocking
+    pub fn parent(self): Result<Element?> {
+        return match self.attribute_or_none("AXParent")? {
+            Some(Element(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Where it is on the screen, in points from the top left of the main display, from
+    /// `AXPosition` and `AXSize`; `None` for an element that is not on the screen.
+    @blocking
+    pub fn frame(self): Result<Frame?> {
+        return frame_of(self.attribute_or_none("AXPosition")?, self.attribute_or_none("AXSize")?)
+    }
+
+    /// `AXEnabled`: whether it can be used; true where the element does not say or cannot
+    /// be read.
+    @blocking
+    pub fn is_enabled(self): bool {
+        return match self.attribute_or_none("AXEnabled") {
+            Ok(Some(Flag(on))) => on,
+            _ => true,
+        }
+    }
+
+    /// `AXFocused`: whether the keyboard types into it; false where it cannot be read.
+    @blocking
+    pub fn is_focused(self): bool {
+        return match self.attribute_or_none("AXFocused") {
+            Ok(Some(Flag(on))) => on,
+            _ => false,
+        }
+    }
+
+    /// The names of the attributes it has.
+    @blocking
+    pub fn attribute_names(self): Result<List<String>> {
+        unsafe {
+            const out = alloc<*void>(1)
+            defer free(out)
+            out[0] = null
+            const err = __objc<i32>(c"rt:AXUIElementCopyAttributeNames@ApplicationServices", self.at.ptr, out) as i64
+            if err != 0 {
+                return error(failed(err, "cannot list its attributes"))
+            }
+            return names(out[0])
+        }
+    }
+
+    /// The names of the actions it can do, such as `"AXPress"`, `"AXShowMenu"`, `"AXIncrement"`,
+    /// `"AXConfirm"` or `"AXRaise"`.
+    @blocking
+    pub fn action_names(self): Result<List<String>> {
+        unsafe {
+            const out = alloc<*void>(1)
+            defer free(out)
+            out[0] = null
+            const err = __objc<i32>(c"rt:AXUIElementCopyActionNames@ApplicationServices", self.at.ptr, out) as i64
+            if err != 0 {
+                return error(failed(err, "cannot list its actions"))
+            }
+            return names(out[0])
+        }
+    }
+
+    /// Whether an attribute can be set, as `AXValue` of a text field or `AXFocused` can; false
+    /// where the element does not have it or cannot be read.
+    @blocking
+    pub fn is_settable(self, name: str): bool {
+        unsafe {
+            const at = apple.ns_string(name)
+            const out = alloc<u8>(1)
+            defer free(out)
+            out[0] = 0
+            const err = __objc<i32>(c"rt:AXUIElementIsAttributeSettable@ApplicationServices", self.at.ptr, at.raw(), out) as i64
+            return err == 0 && out[0] != 0
+        }
+    }
+
+    /// Does an action by name, such as `"AXPress"`.
+    @blocking
+    pub fn perform(self, action: str): Result<void> {
+        unsafe {
+            const a = apple.ns_string(action)
+            const err = __objc<i32>(c"rt:AXUIElementPerformAction@ApplicationServices", self.at.ptr, a.raw()) as i64
+            if err != 0 {
+                return error(failed(err, "cannot do {action}"))
+            }
+        }
+    }
+
+    /// `AXPress`: what a click on a button, checkbox or menu item does.
+    @blocking
+    pub fn press(self): Result<void> {
+        return self.perform("AXPress")
+    }
+
+    /// `AXRaise`: brings a window to the front of its app.
+    @blocking
+    pub fn raise(self): Result<void> {
+        return self.perform("AXRaise")
+    }
+
+    /// Sets an attribute to a value: text, a number, true or false, a point, a size or a range.
+    /// What an app accepts depends on the attribute.
+    @blocking
+    pub fn set(self, name: str, value: Value): Result<void> {
+        unsafe {
+            const v = make(value)?
+            defer __objc<void>(c"rt:CFRelease@CoreFoundation", v)
+            const at = apple.ns_string(name)
+            const err = __objc<i32>(c"rt:AXUIElementSetAttributeValue@ApplicationServices", self.at.ptr, at.raw(), v) as i64
+            if err != 0 {
+                return error(failed(err, "cannot set {name}"))
+            }
+        }
+    }
+
+    /// Sets `AXValue` to text: what a text field holds, all of it.
+    @blocking
+    pub fn set_text(self, text: str): Result<void> {
+        return self.set("AXValue", Value.Text(text.copy()))
+    }
+
+    /// Sets `AXFocused`, so that the keyboard types into it.
+    @blocking
+    pub fn focus(self): Result<void> {
+        return self.set("AXFocused", Value.Flag(true))
+    }
+
+    /// Moves a window to a point on the screen (`AXPosition`).
+    @blocking
+    pub fn move_to(self, x: f64, y: f64): Result<void> {
+        return self.set("AXPosition", Value.Point(x, y))
+    }
+
+    /// Sets a window's size (`AXSize`).
+    @blocking
+    pub fn resize(self, width: f64, height: f64): Result<void> {
+        return self.set("AXSize", Value.Size(width, height))
+    }
+
+    /// Asks an app that builds its accessibility tree only for a screen reader to build it
+    /// now, so that its windows have more than a few empty groups: apps made with Electron,
+    /// such as VS Code, Slack or Discord, through `AXManualAccessibility`, and browsers made
+    /// with Chromium, such as Chrome, through `AXEnhancedUserInterface`. Call it on the app's
+    /// element (`application(pid)`); the app may take a moment to fill the tree in. It says
+    /// whether the app took either; other apps take neither and need neither.
+    /// `AXEnhancedUserInterface` makes some apps animate their windows differently while it
+    /// is on, so `set("AXEnhancedUserInterface", Value.Flag(false))` turns it back off.
+    @blocking
+    pub fn enable_full_tree(self): Result<bool> {
+        var took = false
+        for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+            match self.set(name, Value.Flag(true)) {
+                Ok(_) => took = true,
+                Err(e) => {
+                    if e.message.contains("(-25211)") || e.message.contains("(-25202)") {
+                        return Err(e)
+                    }
+                }
+            }
+        }
+        return took
+    }
+
+    /// The deepest element at a point on the screen, among this app's elements, or any app's
+    /// for `system_wide()`.
+    @blocking
+    pub fn element_at(self, x: f64, y: f64): Result<Element> {
+        unsafe {
+            const out = alloc<*void>(1)
+            defer free(out)
+            out[0] = null
+            const err = __objc<i32>(c"rt:AXUIElementCopyElementAtPosition@ApplicationServices", self.at.ptr, x as f32, y as f32, out) as i64
+            if err != 0 || out[0] == null {
+                return error(failed(if err == 0 { -25212 } else { err }, "cannot find an element at {x}, {y}"))
+            }
+            return owned(out[0])
+        }
+    }
+
+    /// The element and those inside it, to `max_depth` levels below it and at most `max_nodes`
+    /// in all, each with what a reader of the screen needs: role, title, value, where it is and
+    /// what it can do. Elements that cannot be read are left out rather than failing the rest.
+    @blocking
+    pub fn snapshot(self, max_depth: i64 = 8, max_nodes: i64 = 2000): Result<Node> {
+        var left = max_nodes - 1
+        var root = read_node(self)?
+        fill(mut root, max_depth, mut left)
+        return root
+    }
+
+    /// The attribute's value as a new reference, which the caller releases.
+    @blocking
+    fn copy_value(self, name: str): Result<*void> {
+        unsafe {
+            const at = apple.ns_string(name)
+            const out = alloc<*void>(1)
+            defer free(out)
+            out[0] = null
+            const err = __objc<i32>(c"rt:AXUIElementCopyAttributeValue@ApplicationServices", self.at.ptr, at.raw(), out) as i64
+            if err != 0 {
+                return error(failed(err, "cannot read {name}"))
+            }
+            if out[0] == null {
+                return error(failed(-25212, "cannot read {name}"))
+            }
+            return out[0]
+        }
+    }
+}
+
+/// An element's rectangle on the screen, in points from the top left of the main display.
+pub struct Frame {
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    pub height: f64
+
+    /// Its middle, where a click on it lands.
+    pub fn center(self): (f64, f64) {
+        return (self.x + self.width / 2, self.y + self.height / 2)
+    }
+}
+
+/// The value of an attribute.
+pub enum Value {
+    /// Text, as `AXTitle` and a text field's `AXValue` are.
+    Text(text: String)
+    /// A number, as a slider's `AXValue` is.
+    Number(value: f64)
+    /// True or false, as `AXEnabled` and `AXFocused` are.
+    Flag(on: bool)
+    /// A point, as `AXPosition` is.
+    Point(x: f64, y: f64)
+    /// A size, as `AXSize` is.
+    Size(width: f64, height: f64)
+    /// A rectangle, as `AXFrame` is.
+    Rect(x: f64, y: f64, width: f64, height: f64)
+    /// A range of characters, as `AXSelectedTextRange` is.
+    Range(location: i64, length: i64)
+    /// An element, as `AXParent` and `AXFocusedUIElement` are.
+    Element(element: Element)
+    /// A list of values, as `AXChildren` is.
+    List(items: List<Value>)
+    /// Anything else, such as a URL or attributed text: the system's description of it.
+    Other(description: String)
+}
+
+/// An element as `snapshot` read it, with those inside it.
+pub struct Node {
+    /// The element, to act on.
+    pub element: Element
+    pub role: String = ""
+    pub subrole: String = ""
+    pub title: String = ""
+    pub description: String = ""
+    /// `AXValue` as text, as `value_text` gives it.
+    pub value: String = ""
+    pub identifier: String = ""
+    pub frame: Frame? = None
+    pub is_enabled: bool = true
+    pub is_focused: bool = false
+    /// What it can do, such as `"AXPress"`.
+    pub actions: List<String> = []
+    pub children: List<Node> = []
+
+    /// The tree as indented lines, one for each element, with its role, title or description,
+    /// value and frame: a compact view of a window for a person or a language model to read.
+    pub fn outline(self): String {
+        var out = String.new()
+        write_outline(self, 0, mut out)
+        return out
+    }
+
+    /// The nodes of the tree, this one first, in the order `outline` writes them.
+    pub fn all(self): List<Node> {
+        var out: List<Node> = []
+        collect(self, mut out)
+        return out
+    }
+}
+
+fn collect(n: Node, mut out: List<Node>) {
+    out.push(n.copy())
+    for c in n.children {
+        collect(c, mut out)
+    }
+}
+
+fn write_outline(n: Node, depth: i64, mut out: String) {
+    var line = String.new()
+    var i = 0
+    while i < depth {
+        line.push("  ")
+        i += 1
+    }
+    line.push(n.role)
+    if n.subrole != "" {
+        line.push("/{n.subrole}")
+    }
+    const name = if n.title != "" { n.title.copy() } else { n.description.copy() }
+    if name != "" {
+        line.push(" \"{name}\"")
+    }
+    if n.value != "" && n.value != name {
+        line.push(" = \"{n.value}\"")
+    }
+    if const f = n.frame {
+        line.push(" @{f.x:.0},{f.y:.0} {f.width:.0}x{f.height:.0}")
+    }
+    if !n.is_enabled {
+        line.push(" disabled")
+    }
+    if n.is_focused {
+        line.push(" focused")
+    }
+    out.push(line)
+    out.push("\n")
+    for c in n.children {
+        write_outline(c, depth + 1, mut out)
+    }
+}
+
+/// The attributes `snapshot` reads, in one message to the app for each element.
+const SNAPSHOT_NAMES: [str; 11] = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXPosition", "AXSize", "AXEnabled", "AXFocused", "AXChildren"]
+
+/// One element's attributes for `snapshot`, without its children's.
+@blocking
+fn read_node(e: Element): Result<Node> {
+    var node = Node { element: e.copy() }
+    unsafe {
+        const pool = apple.push_pool()
+        defer apple.pop_pool(pool)
+        const names = __objc<*void>(c"send:array", __objc<*void>(c"class:NSMutableArray"))
+        for n in SNAPSHOT_NAMES {
+            __objc<void>(c"send:addObject:", names, apple.ns_string(n).raw())
+        }
+        const out = alloc<*void>(1)
+        defer free(out)
+        out[0] = null
+        const err = __objc<i32>(c"rt:AXUIElementCopyMultipleAttributeValues@ApplicationServices", e.at.ptr, names, 0 as u32, out) as i64
+        if err != 0 || out[0] == null {
+            return error(failed(if err == 0 { -25212 } else { err }, "cannot read the element"))
+        }
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", out[0])
+        const n = __objc<i64>(c"rt:CFArrayGetCount@CoreFoundation", out[0])
+        var vals: List<Value?> = []
+        var i: i64 = 0
+        while i < n {
+            const v = __objc<*void>(c"rt:CFArrayGetValueAtIndex@CoreFoundation", out[0], i)
+            // A missing attribute comes back as an AXValue that holds its error.
+            vals.push(if v == null || is_error_value(v) { None } else { Some(value_of(v)) })
+            i += 1
+        }
+        while vals.len < SNAPSHOT_NAMES.len {
+            vals.push(None)
+        }
+        node.role = shown(vals[0])
+        node.subrole = shown(vals[1])
+        node.title = shown(vals[2])
+        node.description = shown(vals[3])
+        node.value = shown(vals[4])
+        node.identifier = shown(vals[5])
+        node.frame = frame_of(vals[6], vals[7])
+        match vals[8] {
+            Some(Flag(on)) => node.is_enabled = on,
+            _ => {}
+        }
+        match vals[9] {
+            Some(Flag(on)) => node.is_focused = on,
+            _ => {}
+        }
+        match vals[10] {
+            Some(List(items)) => {
+                for v in items {
+                    match v {
+                        Element(c) => node.children.push(Node { element: c.copy() }),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    node.actions = e.action_names() ?? []
+    return node
+}
+
+/// Reads the children `read_node` found, to `depth` more levels and while `left` allows.
+@blocking
+fn fill(mut node: Node, depth: i64, mut left: i64) {
+    if depth <= 0 {
+        node.children = []
+        return
+    }
+    var kept: List<Node> = []
+    for c in node.children {
+        if left <= 0 {
+            break
+        }
+        match read_node(c.element) {
+            Ok(n) => {
+                left -= 1
+                var child = n
+                fill(mut child, depth - 1, mut left)
+                kept.push(child)
+            }
+            Err(_) => {}
+        }
+    }
+    node.children = kept
+}
+
+/// A frame from `AXPosition` and `AXSize`, where both are there.
+fn frame_of(at: Value?, size: Value?): Frame? {
+    return match at {
+        Some(Point(x, y)) => match size {
+            Some(Size(w, h)) => Some(Frame { x: x, y: y, width: w, height: h }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn shown(v: Value?): String {
+    return match v {
+        Some(Text(t)) => t.copy(),
+        Some(Number(n)) => if n > -1e15 && n < 1e15 && n == (n as i64) as f64 { "{n as i64}" } else { "{n}" },
+        Some(Flag(on)) => if on { "1" } else { "0" },
+        _ => "",
+    }
+}
+
+fn failed(code: i64, what: str): String {
+    return "{what}: {error_text(code)} ({code})"
+}
+
+/// The texts in a CFArray of strings, which this releases.
+fn names(array: *void): List<String> {
+    var out: List<String> = []
+    if array == null {
+        return out
+    }
+    unsafe {
+        const n = __objc<i64>(c"rt:CFArrayGetCount@CoreFoundation", array)
+        var i: i64 = 0
+        while i < n {
+            out.push(apple.text(apple.NSString.from_raw(__objc<*void>(c"rt:CFArrayGetValueAtIndex@CoreFoundation", array, i))))
+            i += 1
+        }
+        __objc<void>(c"rt:CFRelease@CoreFoundation", array)
+    }
+    return out
+}
+
+fn type_id(v: *void): u64 {
+    unsafe {
+        return __objc<u64>(c"rt:CFGetTypeID@CoreFoundation", v)
+    }
+}
+
+/// Whether a value is an AXValue that holds an error, as missing attributes come back from
+/// `AXUIElementCopyMultipleAttributeValues`.
+fn is_error_value(v: *void): bool {
+    unsafe {
+        if type_id(v) != __objc<u64>(c"rt:AXValueGetTypeID@ApplicationServices") {
+            return false
+        }
+        return __objc<u32>(c"rt:AXValueGetType@ApplicationServices", v) == 5
+    }
+}
+
+/// A Core Foundation value as a `Value`; the value is not released.
+fn value_of(v: *void): Value {
+    unsafe {
+        const t = type_id(v)
+        if t == __objc<u64>(c"rt:CFStringGetTypeID@CoreFoundation") {
+            return Value.Text(apple.text(apple.NSString.from_raw(v)))
+        }
+        if t == __objc<u64>(c"rt:CFBooleanGetTypeID@CoreFoundation") {
+            return Value.Flag(__objc<bool>(c"rt:CFBooleanGetValue@CoreFoundation", v))
+        }
+        if t == __objc<u64>(c"rt:CFNumberGetTypeID@CoreFoundation") {
+            const out = alloc<f64>(1)
+            defer free(out)
+            out[0] = 0.0
+            // kCFNumberDoubleType
+            _ = __objc<bool>(c"rt:CFNumberGetValue@CoreFoundation", v, 13 as i64, out)
+            return Value.Number(out[0])
+        }
+        if t == __objc<u64>(c"rt:AXUIElementGetTypeID@ApplicationServices") {
+            return Value.Element(borrowed(v))
+        }
+        if t == __objc<u64>(c"rt:CFArrayGetTypeID@CoreFoundation") {
+            var items: List<Value> = []
+            const n = __objc<i64>(c"rt:CFArrayGetCount@CoreFoundation", v)
+            var i: i64 = 0
+            while i < n {
+                items.push(value_of(__objc<*void>(c"rt:CFArrayGetValueAtIndex@CoreFoundation", v, i)))
+                i += 1
+            }
+            return Value.List(items)
+        }
+        if t == __objc<u64>(c"rt:AXValueGetTypeID@ApplicationServices") {
+            const kind = __objc<u32>(c"rt:AXValueGetType@ApplicationServices", v)
+            if kind == 1 {
+                const p = alloc<apple.CGPoint>(1)
+                defer free(p)
+                _ = __objc<bool>(c"rt:AXValueGetValue@ApplicationServices", v, 1 as u32, p)
+                return Value.Point(p[0].x, p[0].y)
+            }
+            if kind == 2 {
+                const s = alloc<apple.CGSize>(1)
+                defer free(s)
+                _ = __objc<bool>(c"rt:AXValueGetValue@ApplicationServices", v, 2 as u32, s)
+                return Value.Size(s[0].width, s[0].height)
+            }
+            if kind == 3 {
+                const r = alloc<apple.CGRect>(1)
+                defer free(r)
+                _ = __objc<bool>(c"rt:AXValueGetValue@ApplicationServices", v, 3 as u32, r)
+                return Value.Rect(r[0].origin.x, r[0].origin.y, r[0].size.width, r[0].size.height)
+            }
+            if kind == 4 {
+                const r = alloc<CFRange>(1)
+                defer free(r)
+                _ = __objc<bool>(c"rt:AXValueGetValue@ApplicationServices", v, 4 as u32, r)
+                return Value.Range(r[0].location, r[0].length)
+            }
+        }
+        const d = __objc<*void>(c"rt:CFCopyDescription@CoreFoundation", v)
+        if d == null {
+            return Value.Other("")
+        }
+        return Value.Other(apple.text(apple.NSString.from_owned(d)))
+    }
+}
+
+extern struct CFRange {
+    location: i64
+    length: i64
+}
+
+/// A new Core Foundation value for `v`, which the caller releases.
+fn make(v: Value): Result<*void> {
+    unsafe {
+        match v {
+            Text(t) => {
+                const s = apple.ns_string(t)
+                return __objc<*void>(c"rt:CFRetain@CoreFoundation", s.raw())
+            }
+            Number(n) => {
+                const p = alloc<f64>(1)
+                defer free(p)
+                p[0] = n
+                return __objc<*void>(c"rt:CFNumberCreate@CoreFoundation", null, 13 as i64, p)
+            }
+            Flag(on) => {
+                const b = __objc<*void>(c"send:numberWithBool:", __objc<*void>(c"class:NSNumber"), on)
+                return __objc<*void>(c"rt:CFRetain@CoreFoundation", b)
+            }
+            Point(x, y) => {
+                const p = alloc<apple.CGPoint>(1)
+                defer free(p)
+                p[0] = apple.CGPoint { x: x, y: y }
+                return __objc<*void>(c"rt:AXValueCreate@ApplicationServices", 1 as u32, p)
+            }
+            Size(w, h) => {
+                const s = alloc<apple.CGSize>(1)
+                defer free(s)
+                s[0] = apple.CGSize { width: w, height: h }
+                return __objc<*void>(c"rt:AXValueCreate@ApplicationServices", 2 as u32, s)
+            }
+            Rect(x, y, w, h) => {
+                const r = alloc<apple.CGRect>(1)
+                defer free(r)
+                r[0] = apple.rect(x, y, w, h)
+                return __objc<*void>(c"rt:AXValueCreate@ApplicationServices", 3 as u32, r)
+            }
+            Range(location, length) => {
+                const r = alloc<CFRange>(1)
+                defer free(r)
+                r[0] = CFRange { location: location, length: length }
+                return __objc<*void>(c"rt:AXValueCreate@ApplicationServices", 4 as u32, r)
+            }
+            Element(e) => return __objc<*void>(c"rt:CFRetain@CoreFoundation", e.at.ptr),
+            _ => return error("cannot set an attribute to a list or another kind of value"),
+        }
+    }
+}
