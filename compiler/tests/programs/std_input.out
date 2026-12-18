@@ -1,0 +1,14 @@
+available where Apple's frameworks are: true
+cmd+shift+t: key 17, held cmd+shift
+Return: key 36, held 
+ctrl+alt+delete: key 51, held control+option
+cmd+,: key 43, held cmd
+cmd++: key 24, held shift+cmd
+f5: key 96, held 
+cmd+left: key 123, held cmd
+esc: key 53, held 
+cannot read the shortcut "": it names no key
+cannot read the shortcut "cmd+shift": it names no key
+cannot read the shortcut "a+b": it names two keys
+cannot read the shortcut "cmd+banana": `banana` is not a key
+a: 0, /: 44, up: 126, none: true

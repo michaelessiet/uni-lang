@@ -1,0 +1,426 @@
+//! Synthetic mouse and keyboard input on macOS: moves, clicks, drags and scrolls of the
+//! pointer, keys and shortcuts, and typed text, posted to the system as if the person did them,
+//! to whichever app is under the pointer or in front. Experimental: write
+//! `@experimental import input`.
+//!
+//! ```uni,ignore
+//! @experimental import input
+//!
+//! fn main(): Result<void> {
+//!     if !input.is_trusted() {
+//!         input.ask_trust()
+//!         return error("allow this program in System Settings, then run it again")
+//!     }
+//!     input.click(400, 300)
+//!     input.type_text("Hello, world")
+//!     input.press("cmd+s")?
+//! }
+//! ```
+//!
+//! Points are in the screen's points from the top left of the main display, as
+//! `accessibility` gives frames. The system delivers posted events only
+//! once the person has allowed the program in System Settings, Privacy & Security,
+//! Accessibility; until then they are dropped without an error, and `is_trusted()` is false.
+//!
+//! Key codes are positions on the keyboard, named as on a US keyboard: `press("cmd+z")` presses
+//! the key where Z is on that layout, whatever the person's layout puts there. `type_text`
+//! types characters, whatever the layout.
+//!
+//! On other systems the module compiles, `available()` is false, and the functions that post
+//! events trap.
+
+@experimental import apple
+import time
+
+/// Whether this is macOS, where events can be posted.
+pub fn available(): bool {
+    return apple.available()
+}
+
+/// Whether the system delivers the events this program posts: whether the person has allowed
+/// it in System Settings, Privacy & Security, Accessibility.
+pub fn is_trusted(): bool {
+    unsafe {
+        return __objc<bool>(c"rt:CGPreflightPostEventAccess@CoreGraphics")
+    }
+}
+
+/// Whether the system delivers the events this program posts, as `is_trusted`; when it does
+/// not, the system also shows its dialog that leads the person to System Settings.
+pub fn ask_trust(): bool {
+    unsafe {
+        return __objc<bool>(c"rt:CGRequestPostEventAccess@CoreGraphics")
+    }
+}
+
+/// A mouse button.
+pub enum Button {
+    Left
+    Right
+    Middle
+}
+
+/// A key held with another: `cmd`, `shift`, `option` (alt) and `control` (ctrl), and `fn`.
+pub enum Modifier {
+    Command
+    Shift
+    Option
+    Control
+    Function
+}
+
+/// Where the pointer is.
+pub fn mouse_position(): (f64, f64) {
+    unsafe {
+        const e = __objc<*void>(c"rt:CGEventCreate@CoreGraphics", null)
+        defer release(e)
+        const at = __objc<apple.CGPoint>(c"rt:CGEventGetLocation@CoreGraphics", e)
+        return (at.x, at.y)
+    }
+}
+
+/// Moves the pointer to a point.
+pub fn move_mouse(x: f64, y: f64) {
+    post_mouse(5, x, y, 0, 0)
+}
+
+/// Presses a button at a point, without letting it go.
+pub fn mouse_down(x: f64, y: f64, button: Button = Button.Left, count: i64 = 1) {
+    post_mouse(down_type(button), x, y, button_number(button), count)
+}
+
+/// Lets a button go at a point.
+pub fn mouse_up(x: f64, y: f64, button: Button = Button.Left, count: i64 = 1) {
+    post_mouse(up_type(button), x, y, button_number(button), count)
+}
+
+/// Clicks at a point: the pointer moves there, and the button is pressed and let go `count`
+/// times, 2 for a double click.
+pub fn click(x: f64, y: f64, button: Button = Button.Left, count: i64 = 1) {
+    move_mouse(x, y)
+    var n = 1
+    while n <= count {
+        mouse_down(x, y, button, n)
+        mouse_up(x, y, button, n)
+        n += 1
+    }
+}
+
+/// `click` with the right button, which opens a context menu.
+pub fn right_click(x: f64, y: f64) {
+    click(x, y, Button.Right)
+}
+
+/// `click` twice, which opens a file or selects a word.
+pub fn double_click(x: f64, y: f64) {
+    click(x, y, Button.Left, 2)
+}
+
+/// Drags with a button held from one point to another, in `steps` moves `step_ms` apart, as a
+/// hand would, so that the app sees the drag start and follow the pointer.
+pub async fn drag(from_x: f64, from_y: f64, to_x: f64, to_y: f64, steps: i64 = 20, step_ms: i64 = 10, button: Button = Button.Left) {
+    move_mouse(from_x, from_y)
+    mouse_down(from_x, from_y, button)
+    var i = 1
+    while i <= steps {
+        await time.sleep(step_ms)
+        const t = i as f64 / steps as f64
+        post_mouse(dragged_type(button), from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t, button_number(button), 1)
+        i += 1
+    }
+    await time.sleep(step_ms)
+    mouse_up(to_x, to_y, button)
+}
+
+/// `drag` for code that is not async.
+@blocking
+pub fn drag_blocking(from_x: f64, from_y: f64, to_x: f64, to_y: f64, steps: i64 = 20, step_ms: i64 = 10, button: Button = Button.Left) {
+    move_mouse(from_x, from_y)
+    mouse_down(from_x, from_y, button)
+    var i = 1
+    while i <= steps {
+        time.sleep_blocking(step_ms)
+        const t = i as f64 / steps as f64
+        post_mouse(dragged_type(button), from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t, button_number(button), 1)
+        i += 1
+    }
+    time.sleep_blocking(step_ms)
+    mouse_up(to_x, to_y, button)
+}
+
+/// Scrolls whatever is under the pointer by lines: positive `dy` scrolls the content up, as
+/// turning the wheel towards you does, and positive `dx` to the left.
+pub fn scroll(dy: i64, dx: i64 = 0) {
+    post_scroll(0, dy, dx)
+}
+
+/// Scrolls by pixels, as a trackpad does, for finer steps than `scroll`.
+pub fn scroll_pixels(dy: i64, dx: i64 = 0) {
+    post_scroll(1, dy, dx)
+}
+
+/// Presses and lets go of a key, by its code (`KEY_RETURN`, `key_code("a")`), with the
+/// modifiers held.
+pub fn key(code: i64, modifiers: [Modifier] = []) {
+    key_down(code, modifiers)
+    key_up(code, modifiers)
+}
+
+/// Presses a key without letting it go.
+pub fn key_down(code: i64, modifiers: [Modifier] = []) {
+    post_key(code, true, flags(modifiers))
+}
+
+/// Lets a key go.
+pub fn key_up(code: i64, modifiers: [Modifier] = []) {
+    post_key(code, false, flags(modifiers))
+}
+
+/// Presses a shortcut written as keys joined by `+`: modifiers (`cmd`, `shift`, `option` or
+/// `alt`, `ctrl` or `control`, `fn`) and one key, as in `"cmd+shift+t"`, `"return"`, `"esc"`,
+/// `"f5"`, `"left"` or `"cmd+,"`. A name that is not a key is an error.
+pub fn press(shortcut: str): Result<void> {
+    const (code, mods) = parse_shortcut(shortcut)?
+    key(code, mods)
+}
+
+/// The key and modifiers of a shortcut, as `press` reads it.
+pub fn parse_shortcut(shortcut: str): Result<(i64, List<Modifier>)> {
+    var mods: List<Modifier> = []
+    var code = -1
+    var rest = shortcut.trim().to_lower()
+    // `cmd++` is Command and the plus key, which is Shift and `=`.
+    if rest == "+" || rest.ends_with("++") {
+        code = KEY_EQUALS
+        mods.push(Modifier.Shift)
+        rest = rest[0..rest.len - if rest == "+" { 1 } else { 2 }].copy()
+    }
+    if rest != "" {
+        for raw in rest.split("+") {
+            const part = raw.trim()
+            if part == "" {
+                return error("cannot read the shortcut \"{shortcut}\": a `+` with no key")
+            }
+            if const mod = modifier_named(part) {
+                mods.push(mod)
+                continue
+            }
+            if code >= 0 {
+                return error("cannot read the shortcut \"{shortcut}\": it names two keys")
+            }
+            code = key_code(part) ?? return error("cannot read the shortcut \"{shortcut}\": `{part}` is not a key")
+        }
+    }
+    if code < 0 {
+        return error("cannot read the shortcut \"{shortcut}\": it names no key")
+    }
+    return (code, mods)
+}
+
+/// Types text as if on a keyboard, whatever the keyboard's layout: each piece of up to 20
+/// characters is one key event that carries the characters. Some apps read keys rather than
+/// the characters they carry, as games do; for those, `key` the codes instead.
+pub fn type_text(text: str) {
+    var units: List<u16> = []
+    for c in text.chars() {
+        var n = c as u32
+        if n == 10 {
+            // A line break is the Return key, which apps that take text treat as one.
+            flush_text(mut units)
+            key(KEY_RETURN)
+            continue
+        }
+        if n >= 0x10000 {
+            n -= 0x10000
+            units.push((0xD800 + (n >> 10)) as u16)
+            units.push((0xDC00 + (n & 0x3FF)) as u16)
+        } else {
+            units.push(n as u16)
+        }
+        if units.len >= 20 {
+            flush_text(mut units)
+        }
+    }
+    flush_text(mut units)
+}
+
+/// The code of a key by its name: a letter, digit or punctuation mark as on a US keyboard
+/// (`"a"`, `"7"`, `"/"`), or a named key (`"return"`, `"tab"`, `"space"`, `"delete"`,
+/// `"forward_delete"`, `"esc"`, `"left"`, `"right"`, `"up"`, `"down"`, `"home"`, `"end"`,
+/// `"page_up"`, `"page_down"`, `"f1"` to `"f12"`).
+pub fn key_code(name: str): i64? {
+    const n = name.to_lower()
+    return match n {
+        "a" => 0, "s" => 1, "d" => 2, "f" => 3, "h" => 4, "g" => 5, "z" => 6, "x" => 7, "c" => 8, "v" => 9,
+        "b" => 11, "q" => 12, "w" => 13, "e" => 14, "r" => 15, "y" => 16, "t" => 17,
+        "1" => 18, "2" => 19, "3" => 20, "4" => 21, "6" => 22, "5" => 23, "=" => KEY_EQUALS, "9" => 25, "7" => 26,
+        "-" => 27, "8" => 28, "0" => 29, "]" => 30, "o" => 31, "u" => 32, "[" => 33, "i" => 34, "p" => 35,
+        "l" => 37, "j" => 38, "'" => 39, "k" => 40, ";" => 41, "\\" => 42, "," => 43, "/" => 44,
+        "n" => 45, "m" => 46, "." => 47, "`" => 50,
+        "return" | "enter" => KEY_RETURN,
+        "tab" => KEY_TAB,
+        "space" => KEY_SPACE,
+        "delete" | "backspace" => KEY_DELETE,
+        "esc" | "escape" => KEY_ESCAPE,
+        "forward_delete" => KEY_FORWARD_DELETE,
+        "home" => KEY_HOME,
+        "end" => KEY_END,
+        "page_up" | "pageup" => KEY_PAGE_UP,
+        "page_down" | "pagedown" => KEY_PAGE_DOWN,
+        "left" => KEY_LEFT,
+        "right" => KEY_RIGHT,
+        "down" => KEY_DOWN,
+        "up" => KEY_UP,
+        "f1" => 122, "f2" => 120, "f3" => 99, "f4" => 118, "f5" => 96, "f6" => 97,
+        "f7" => 98, "f8" => 100, "f9" => 101, "f10" => 109, "f11" => 103, "f12" => 111,
+        _ => None,
+    }
+}
+
+pub const KEY_RETURN: i64 = 36
+pub const KEY_EQUALS: i64 = 24
+pub const KEY_TAB: i64 = 48
+pub const KEY_SPACE: i64 = 49
+pub const KEY_DELETE: i64 = 51
+pub const KEY_ESCAPE: i64 = 53
+pub const KEY_FORWARD_DELETE: i64 = 117
+pub const KEY_HOME: i64 = 115
+pub const KEY_END: i64 = 119
+pub const KEY_PAGE_UP: i64 = 116
+pub const KEY_PAGE_DOWN: i64 = 121
+pub const KEY_LEFT: i64 = 123
+pub const KEY_RIGHT: i64 = 124
+pub const KEY_DOWN: i64 = 125
+pub const KEY_UP: i64 = 126
+
+fn modifier_named(name: str): Modifier? {
+    return match name {
+        "cmd" | "command" | "meta" | "super" => Some(Modifier.Command),
+        "shift" => Some(Modifier.Shift),
+        "option" | "opt" | "alt" => Some(Modifier.Option),
+        "ctrl" | "control" => Some(Modifier.Control),
+        "fn" | "function" => Some(Modifier.Function),
+        _ => None,
+    }
+}
+
+/// The `CGEventFlags` for modifiers.
+fn flags(modifiers: [Modifier]): u64 {
+    var f: u64 = 0
+    for m in modifiers {
+        f = f | match m {
+            Command => 0x100000 as u64,
+            Shift => 0x20000 as u64,
+            Option => 0x80000 as u64,
+            Control => 0x40000 as u64,
+            Function => 0x800000 as u64,
+        }
+    }
+    return f
+}
+
+fn button_number(b: Button): u32 {
+    return match b {
+        Left => 0 as u32,
+        Right => 1 as u32,
+        Middle => 2 as u32,
+    }
+}
+
+fn down_type(b: Button): u32 {
+    return match b {
+        Left => 1 as u32,
+        Right => 3 as u32,
+        Middle => 25 as u32,
+    }
+}
+
+fn up_type(b: Button): u32 {
+    return match b {
+        Left => 2 as u32,
+        Right => 4 as u32,
+        Middle => 26 as u32,
+    }
+}
+
+fn dragged_type(b: Button): u32 {
+    return match b {
+        Left => 6 as u32,
+        Right => 7 as u32,
+        Middle => 27 as u32,
+    }
+}
+
+fn release(e: *void) {
+    if e != null {
+        unsafe {
+            __objc<void>(c"rt:CFRelease@CoreFoundation", e)
+        }
+    }
+}
+
+/// Posts an event at the HID level, where the person's own input enters, and releases it.
+fn post(e: *void) {
+    if e == null {
+        return
+    }
+    unsafe {
+        __objc<void>(c"rt:CGEventPost@CoreGraphics", 0 as u32, e)
+    }
+    release(e)
+}
+
+fn post_mouse(kind: u32, x: f64, y: f64, button: u32, count: i64) {
+    unsafe {
+        const e = __objc<*void>(c"rt:CGEventCreateMouseEvent@CoreGraphics", null, kind, apple.CGPoint { x: x, y: y }, button)
+        if e != null && count > 1 {
+            // kCGMouseEventClickState: which click of a double or triple click this is.
+            __objc<void>(c"rt:CGEventSetIntegerValueField@CoreGraphics", e, 1 as u32, count)
+        }
+        post(e)
+    }
+}
+
+fn post_scroll(units: u32, dy: i64, dx: i64) {
+    unsafe {
+        // CGEventCreateScrollWheelEvent2, which unlike the first takes a fixed number of
+        // arguments; units 0 are lines, 1 pixels.
+        post(__objc<*void>(c"rt:CGEventCreateScrollWheelEvent2@CoreGraphics", null, units, 2 as u32, dy as i32, dx as i32, 0 as i32))
+    }
+}
+
+fn post_key(code: i64, down: bool, flags: u64) {
+    unsafe {
+        const e = __objc<*void>(c"rt:CGEventCreateKeyboardEvent@CoreGraphics", null, code as u16, down)
+        if e == null {
+            return
+        }
+        __objc<void>(c"rt:CGEventSetFlags@CoreGraphics", e, flags)
+        post(e)
+    }
+}
+
+/// Posts the characters as one key press and release, and empties the list.
+fn flush_text(mut units: List<u16>) {
+    if units.len == 0 {
+        return
+    }
+    unsafe {
+        const p = alloc<u16>(units.len)
+        defer free(p)
+        var i = 0
+        while i < units.len {
+            p[i] = units[i]
+            i += 1
+        }
+        for down in [true, false] {
+            const e = __objc<*void>(c"rt:CGEventCreateKeyboardEvent@CoreGraphics", null, 0 as u16, down)
+            if e != null {
+                __objc<void>(c"rt:CGEventSetFlags@CoreGraphics", e, 0 as u64)
+                __objc<void>(c"rt:CGEventKeyboardSetUnicodeString@CoreGraphics", e, units.len as u64, p)
+                post(e)
+            }
+        }
+    }
+    units = []
+}
