@@ -51,15 +51,16 @@ class Stt:
 class CarefulStt:
     """A model that takes the names to expect, as Qwen3-ASR and Whisper do."""
 
-    def __init__(self, fails=False):
+    def __init__(self, fails=False, text="Open my DMs with Juan José"):
         self.args = []
         self.fails = fails
+        self.text = text
 
     def generate(self, audio, language=None, hotwords=None, **kwargs):
         self.args.append({"language": language, "hotwords": hotwords})
         if self.fails:
             raise RuntimeError("out of memory")
-        return types.SimpleNamespace(text="Open my DMs with Juan José")
+        return types.SimpleNamespace(text=self.text)
 
 
 class PromptStt:
@@ -316,6 +317,14 @@ class HearingTest(unittest.TestCase):
         self.assertIn("warn", ev.kinds())
         self.assertEqual(ev.lines[-1]["ev"], "final")
         self.assertTrue(ev.lines[-1]["text"].startswith("word"))
+
+    def test_the_names_read_back_are_not_taken_as_what_was_said(self):
+        e = engine(final_stt=CarefulStt(text="Slack Juan José iMessage"), words=["Slack", "Juan José", "iMessage"])
+        ev = one_turn(e)
+        self.assertEqual(ev.lines[-1]["ev"], "final")
+        self.assertTrue(ev.lines[-1]["text"].startswith("word"))
+        self.assertTrue(pv.echoes_names("Slack, Juan José and iMessage.", ["Slack", "Juan José", "iMessage"]))
+        self.assertFalse(pv.echoes_names("Open Slack.", ["Slack", "Juan José", "iMessage"]))
 
     def test_models_without_hotwords_get_a_prompt_or_nothing(self):
         self.assertEqual(pv.bias_args(PromptStt().generate, ["Slack", "Notes"], "en"), {"initial_prompt": "Slack, Notes."})

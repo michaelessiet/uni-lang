@@ -284,11 +284,26 @@ fn voice_check_folder(mut v: Voice, dir: str): Result<void> {
         }
         const base = n[0..n.len - 4]
         const want = (fs.read_text("{dir}/{base}.txt") ?? continue).trim().copy()
+        native.wait_quiet(5000)
+        // Listening first, then the recording: given before, it would be read and dropped
+        // while nothing listens, at computer speed.
+        v.begin(8000)
+        time.sleep_blocking(200)
         native.feed_silence(300)
         _ = native.feed_wav("{dir}/{n}")?
         native.feed_silence(1500)
         const at = time.now_ms()
-        const text = v.hear(8000, (p: str) => {}) ?? String.new()
+        var text = String.new()
+        while true {
+            const h = v.heard(60000) ?? break
+            if h.kind == "final" {
+                text = h.text.copy()
+                break
+            }
+            if h.kind == "nothing" || h.kind == "error" {
+                break
+            }
+        }
         const ms = time.now_ms() - at
         if ms > slow {
             slow = ms

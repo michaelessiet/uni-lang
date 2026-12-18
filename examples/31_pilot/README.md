@@ -62,7 +62,7 @@ What makes it quick on a local model:
 
 ## What changed after your fourth test (Dec 18, night)
 
-**Hearing.** Four things made the built-in voice worse than the Python one, and each is fixed:
+**Hearing.** Five things made hearing worse, and each is fixed:
 
 - Too many names. Pilot gave the speech model up to 100 names to expect (the apps on the Mac
   and the screen). Qwen3-ASR has room for 512 tokens in all, so the names crowded out the
@@ -75,6 +75,14 @@ What makes it quick on a local model:
   It's now 700 ms (`end_ms`), and 1.6 s after a word that plainly goes on ("open", "to",
   "the", "and", "um").
 - The start of "hey" was clipped. Pilot now keeps 512 ms from before you start speaking.
+- On a very short sound, Qwen sometimes answered with its list of names ("Slack iMessage
+  Juan José Safari…") instead of what was said. When three or more of the names come back
+  in the order they were given, Pilot uses the fast model's words instead.
+
+Played through the whole built-in voice here (28 of those commands, on this computer's CPU,
+which is much slower than the Mac), 18 came back word for word and 4 more only differ in
+ways that don't change the command ("Hello" for "Hey", "message" for "messages"). The rest
+were heavy accents over noise: "Unileans" for "uni lang", "Slow down" for "Scroll down".
 
 `voice_engine = "auto"` (the new default) uses the Python voice when its Python is there, as
 it was before, and the built-in one otherwise. `voice_engine = "native"` picks the built-in.

@@ -224,6 +224,22 @@ def bias_args(generate, words, language):
     return args
 
 
+def echoes_names(text, words):
+    """Whether `text` only reads back the names it was told to expect: on very short sounds
+    Qwen3-ASR can answer with its hotword list in place of what was said. Three or more of the
+    names, in the order they were given, is that."""
+    t, at, found = (text or "").lower(), 0, 0
+    for w in words or []:
+        name = str(w).lower()
+        if not name:
+            continue
+        i = t.find(name, at)
+        if i >= 0:
+            found += 1
+            at = i + len(name)
+    return found >= 3
+
+
 def clean_transcript(text):
     """A transcript on one line, without marks for what was not speech."""
     text = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", text or "")
@@ -732,7 +748,11 @@ class Engine:
             # The careful model failed on this turn: the fast one's words are better than none.
             emit(ev="warn", message=f"{type(e).__name__}: {e}")
             result = self.stt.generate(self.mx.array(audio))
-        return clean_transcript(getattr(result, "text", "") or "")
+        text = clean_transcript(getattr(result, "text", "") or "")
+        if final and model is not self.stt and echoes_names(text, self.words):
+            # Only the names read back is not what was said: the fast model's words are.
+            text = clean_transcript(getattr(self.stt.generate(self.mx.array(audio)), "text", "") or "")
+        return text
 
     def make_sound(self, text):
         parts = []

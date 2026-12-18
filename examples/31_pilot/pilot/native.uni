@@ -213,6 +213,19 @@ pub fn feed_wav(path: str): Result<i64> {
     }
 }
 
+/// Waits up to `most_ms` for the speaker to finish what it plays (a chime, a reply): a
+/// recording given while it plays would be heard all at once, at computer speed, while a
+/// real voice would be heard as the sound plays.
+@blocking
+pub fn wait_quiet(most_ms: i64) {
+    const until = time.now_ms() + most_ms
+    unsafe {
+        while (pv_speaking_ms() >= 0.0 || pv_busy() != 0) && time.now_ms() < until {
+            time.sleep_blocking(20)
+        }
+    }
+}
+
 /// Gives the microphone silence: `ms` of it.
 pub fn feed_silence(ms: i64) {
     var zeros = List<f64>.filled(0.0, ms * 16)

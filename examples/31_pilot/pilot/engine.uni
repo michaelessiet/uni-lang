@@ -243,6 +243,26 @@ pub fn clean_transcript(text: str): String {
     return tidy
 }
 
+/// Whether `text` only reads back the names it was told to expect: on very short sounds
+/// Qwen3-ASR can answer with its hotword list ("Slack iMessage Safari Brave Browser…") in
+/// place of what was said. Three or more of the names, in the order they were given, is that.
+pub fn echoes_names(text: str, words: [String]): bool {
+    const t = text.to_lower()
+    var found = 0
+    var at = 0
+    for w in words {
+        const name = w.to_lower()
+        if name.len == 0 || at > t.len {
+            continue
+        }
+        if const i = t[at..t.len].find(name) {
+            found = found + 1
+            at = at + i + name.len
+        }
+    }
+    return found >= 3
+}
+
 /// An app's name from its process's: "Brave Browser Helper (Renderer)" is "Brave Browser",
 /// "com.apple.WebKit.GPU" is "Safari".
 pub fn app_name(process: str): String {
@@ -796,7 +816,11 @@ pub struct Engine {
     fn transcribe(mut self, careful: bool): String {
         match self.sound.transcribe(careful, self.words) {
             Ok(t) => {
-                const text = clean_transcript(t)
+                var text = clean_transcript(t)
+                // Only the names read back is not what was said.
+                if careful && echoes_names(text, self.words) {
+                    text = String.new()
+                }
                 // The careful model heard nothing where there was speech: the fast one may
                 // have.
                 if careful && text.len == 0 {
@@ -1145,6 +1169,15 @@ test "the engine hears a turn and says what it heard" {
     assert kinds.contains("partial")
     assert kinds[kinds.len - 1] == "final"
     assert got[got.len - 1].text == "open slack."
+}
+
+test "the names read back are not taken as what was said" {
+    const names: List<String> = ["Slack", "iMessage", "Juan José", "Safari", "Brave Browser"]
+    assert echoes_names("Slack iMessage Juan José Safari Brave Browser", names)
+    assert echoes_names("Slack, iMessage, Safari.", names)
+    assert !echoes_names("Open Slack.", names)
+    assert !echoes_names("Open Safari and Slack and iMessage", names)
+    assert !echoes_names("Hey.", names)
 }
 
 test "nothing said in time is told as nothing" {
