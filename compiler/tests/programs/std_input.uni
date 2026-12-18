@@ -1,0 +1,32 @@
+// The `input` module away from macOS (docs/std/input.md): it compiles, says whether it is
+// available, and reads shortcuts and key names; tests/objc/input_events.uni posts events on a
+// Mac.
+@experimental import input
+@experimental import apple
+
+fn shown(shortcut: str): String {
+    return match input.parse_shortcut(shortcut) {
+        Ok(s) => {
+            var names: List<String> = []
+            for m in s.1 {
+                names.push(match m {
+                    Command => "cmd",
+                    Shift => "shift",
+                    Option => "option",
+                    Control => "control",
+                    Function => "fn",
+                })
+            }
+            "{shortcut}: key {s.0}, held {names.join("+")}"
+        }
+        Err(e) => e.message.copy(),
+    }
+}
+
+fn main() {
+    print("available where Apple's frameworks are: {input.available() == apple.available()}")
+    for s in ["cmd+shift+t", "Return", "ctrl+alt+delete", "cmd+,", "cmd++", "f5", "cmd+left", "esc", "", "cmd+shift", "a+b", "cmd+banana"] {
+        print(shown(s))
+    }
+    print("a: {input.key_code("a") ?? -1}, /: {input.key_code("/") ?? -1}, up: {input.key_code("UP") ?? -1}, none: {input.key_code("nope") == None}")
+}

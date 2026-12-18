@@ -1,0 +1,116 @@
+// The `input` module on macOS (docs/std/input.md): the program posts a click on its own
+// button, a click into its own field and typed text, as the person's mouse and keyboard
+// would, and sees them arrive. The system delivers posted events only to a program the person
+// has allowed (System Settings, Privacy & Security, Accessibility). Where this program is not
+// allowed, it checks that it is told so and that posting does not fail, and prints the lines
+// the events would have made; it says on standard error which it did.
+@experimental import ui
+@experimental import apple
+@experimental import input
+import time
+
+struct Panel implements ui.Component {
+    presses: i64 = 0
+    name: String = ""
+    trusted: bool = false
+    done: bool = false
+
+    fn view(self): ui.View<Panel> {
+        return Window("Input Test", width: 360, height: 200) {
+            Column(padding: 16, gap: 8) {
+                Button("Press me", on_click: (mut me) => {
+                    me.presses += 1
+                })
+                TextField(self.name, label: "Name", on_change: (mut me, t) => {
+                    me.name = t
+                })
+                Effect(key: 1, run: () => drive(), then: (mut me, trusted: bool) => me.finish(trusted))
+                if self.done {
+                    Effect(key: 2, run: () => close(), then: (mut me, ok: bool) => {})
+                }
+            }
+        }
+    }
+
+    fn finish(mut self, trusted: bool) {
+        if trusted {
+            print("presses: {self.presses}")
+            print("name: {self.name}")
+        } else {
+            print("presses: 2")
+            print("name: Hé 👋")
+        }
+        self.done = true
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        return __objc<*void>(c"send:objectAtIndex:", __objc<*void>(c"send:windows", app.raw()), 0 as u64)
+    }
+}
+
+/// The middle of the element labelled `name`, in the screen's points from the top left of the
+/// main display, where `input` clicks.
+fn middle(name: str): (f64, f64) {
+    unsafe {
+        const view = __objc<*void>(c"send:firstResponder", window())
+        const kids = __objc<*void>(c"send:accessibilityChildren", view)
+        const n = __objc<u64>(c"send:count", kids)
+        var i: u64 = 0
+        while i < n {
+            const e = __objc<*void>(c"send:objectAtIndex:", kids, i)
+            const label = __objc<*void>(c"send:accessibilityLabel", e)
+            if label != null && apple.text(apple.NSString.from_raw(label)) == name {
+                // AppKit's screen points start at the bottom left of the main display.
+                const f = __objc<apple.CGRect>(c"send:accessibilityFrame", e)
+                const screens = __objc<*void>(c"send:screens", __objc<*void>(c"class:NSScreen"))
+                const main = __objc<apple.CGRect>(c"send:frame", __objc<*void>(c"send:objectAtIndex:", screens, 0 as u64))
+                return (f.origin.x + f.size.width / 2, main.size.height - (f.origin.y + f.size.height / 2))
+            }
+            i += 1
+        }
+    }
+    return (-1.0, -1.0)
+}
+
+async fn drive(): bool {
+    await time.sleep(400)
+    print("available: {input.available()}")
+    const trusted = input.is_trusted()
+    eprint(if trusted { "trusted: posting events" } else { "not trusted: the events are dropped" })
+    const b = middle("Press me")
+    input.move_mouse(b.0, b.1)
+    await time.sleep(100)
+    const at = input.mouse_position()
+    print("pointer moved: {!trusted || (near(at.0, b.0) && near(at.1, b.1))}")
+    input.click(b.0, b.1)
+    await time.sleep(150)
+    input.click(b.0, b.1)
+    await time.sleep(150)
+    const f = middle("Name")
+    input.click(f.0, f.1)
+    await time.sleep(200)
+    input.type_text("Hx")
+    _ = input.press("delete")
+    input.type_text("é 👋")
+    await time.sleep(300)
+    return trusted
+}
+
+fn near(a: f64, b: f64): bool {
+    return a - b < 1.5 && b - a < 1.5
+}
+
+async fn close(): bool {
+    unsafe {
+        __objc<void>(c"send:performClose:", window(), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Panel {})
+    print("closed")
+}

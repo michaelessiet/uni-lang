@@ -74,7 +74,7 @@ element; two found apart are compared with `e.is_same(other)`.
 | `e.set_timeout_ms(ms)`, `e.pid()`, `e.raw()` | |
 
 Points are in the screen's points from the top left of the main display, as the Accessibility
-API gives them.
+API gives them, which is also where [`input`](input.md) clicks.
 
 A `Value` is `Text(text)`, `Number(value)`, `Flag(on)`, `Point(x, y)`, `Size(width, height)`,
 `Rect(x, y, width, height)`, `Range(location, length)`, `Element(element)`, `List(items)`, or
