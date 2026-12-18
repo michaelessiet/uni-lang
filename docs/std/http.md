@@ -354,6 +354,59 @@ header lines hold a lone CR or LF is an error. Informational responses (`100 Con
 and a chunked response is read by the same rules as a chunked request (see
 [What the server refuses](#what-the-server-refuses)).
 
+### Streaming responses
+
+`send_streaming` sends a request like `send` but returns as soon as the status and headers have
+come, and the body is read as it arrives. That is what a server that writes its answer a
+little at a time needs, such as a language model's `/v1/chat/completions` with
+`"stream": true`, which sends each token as a server-sent event:
+
+```uni
+import http
+import io
+
+async fn main(): Result<void> {
+    var headers = Map<String, String>.new()
+    headers["content-type"] = "application/json".copy()
+    const body = "\{\"model\": \"local\", \"stream\": true, \"messages\": [\{\"role\": \"user\", \"content\": \"Hi\"\}]\}"
+    const res = await http.send_streaming("POST", "http://127.0.0.1:1234/v1/chat/completions", headers, body.bytes().to_list())?
+    if !res.is_success() {
+        print("the server said {res.status}: {(await res.collect())?.text()}")
+        return
+    }
+    while const e = await res.next_event()? {
+        if e.data == "[DONE]" {
+            break
+        }
+        io.write(e.json()?.get("choices").at(0).get("delta").get("content").as_text() ?? "")
+    }
+    print("")
+}
+```
+
+| Async | Blocking | Does |
+|---|---|---|
+| `http.send_streaming(method, url, headers, body: [u8])`, `c.send_streaming(...)` | `send_streaming_blocking` | A `StreamingResponse` once the headers have come; redirects are followed first |
+| `s.next()` | `s.next_blocking()` | The next piece of the body as `List<u8>`, as it arrived: each chunk of a chunked body whole, otherwise what one read gave; `None` at the end |
+| `s.next_event()` | `s.next_event_blocking()` | The next server-sent event of the body, or `None` at its end |
+| `s.collect()` | `s.collect_blocking()` | The rest of the body as a `Response` |
+
+A `StreamingResponse` has `status` and `headers`, `s.header(name)` and `s.is_success()`.
+`s.close()` stops reading early; the connection is closed, since the rest of the body is still
+on it. One read to the end goes back to the client to be used again, as after `send`.
+
+The client's limits apply as they do to `send`, with two differences: `total_timeout_ms` limits
+only the wait for the headers, since a stream may rightly last longer than any limit, and
+`timeout_ms` limits each wait for the next piece. `max_body` limits the bytes read in all. The
+body is not decompressed, so the request asks for `accept-encoding: identity` unless it gives
+that header itself, and a response that is compressed anyway is an error.
+
+Events are read as the HTML standard says (`text/event-stream`): `data` lines are joined with
+`\n`, an event's `name` is `"message"` unless an `event` line names it, `id` is the last id
+seen, and comments and events with no data are skipped. `e.json()` parses an event's data.
+`http.EventDecoder` does the same for bytes from anywhere else: `d.feed(bytes)` adds what came
+and `d.next()` gives each whole event, with `d.last_id()` and `d.retry_ms()` for reconnecting.
+
 ## WebSockets
 
 | | |

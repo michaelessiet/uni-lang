@@ -62,10 +62,17 @@ fn describe_notice(n: Notice): String {
 
 /// The window's Dock badge and menu, its status items, and its handlers for a click on a
 /// notification and for opening, into the runtime as its view gives them.
-fn lower_services<S>(own badge: String, own dock: List<View<S>>, own status: List<View<S>>, own notice_click: fn(mut S, own String)?, own open_urls: fn(mut S, own List<String>)?, cx: Lower<S>, mut rt: Runtime, path: str) {
+fn lower_services<S>(own badge: String, own dock: List<View<S>>, own status: List<View<S>>, own notice_click: fn(mut S, own String)?, own open_urls: fn(mut S, own List<String>)?, own global: List<KeyBinding<S>>, cx: Lower<S>, mut rt: Runtime, path: str) {
     rt.dock_badge = badge
     rt.dock_menu = lower_bar(dock, cx, "{path}/dock")
     rt.status_items = lower_bar(status, cx, "{path}/status")
+    rt.global_keys = []
+    global.reverse()
+    while global.len > 0 {
+        const k = global.pop()!
+        rt.global_keys.push(GlobalKey { chord: canonical_keys(k.chord), owner: cx.owner.copy(), slot: cx.table.actions.len })
+        cx.table.actions.push(k.handler)
+    }
     rt.notice_slot = -1
     if notice_click != None {
         cx.table.edits.push(take(mut notice_click)!)
@@ -83,6 +90,42 @@ fn lower_services<S>(own badge: String, own dock: List<View<S>>, own status: Lis
         rt.open_owner = cx.owner.copy()
         rt.open_slot = cx.table.drops.len - 1
     }
+}
+
+/// A key of the window's `global_keys`: its chord, as `canonical_keys` writes it, and the
+/// component and slot of its handler.
+struct GlobalKey {
+    chord: String
+    owner: String
+    slot: i64
+}
+
+/// Runs the handler of the global key bound to `chord`, as the system does when it is pressed
+/// while another program is in front. Whether the window binds it.
+fn run_global_key(mut rt: Runtime, chord: str): bool {
+    const want = canonical_keys(chord)
+    var found: GlobalKey? = None
+    for k in rt.global_keys {
+        if found == None && k.chord == want {
+            found = Some(k.copy())
+        }
+    }
+    const k = found ?? return false
+    if !rt.instances.contains(k.owner) {
+        return false
+    }
+    rt.run_action(k.owner, k.slot)
+    return true
+}
+
+/// The chords of the window's `global_keys`, a line each, as the system is asked to hold them.
+fn describe_global_keys(keys: List<GlobalKey>): String {
+    var out: String = ""
+    for k in keys {
+        out.push(k.chord)
+        out.push("\n")
+    }
+    return out
 }
 
 /// Runs the window's `on_notification_click` with the key of the notification clicked.
