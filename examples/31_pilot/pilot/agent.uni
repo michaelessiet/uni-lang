@@ -114,6 +114,10 @@ pub const SYSTEM = """
     confirm "question"   ask the user yes or no before going on
     say "short reply"    say something to the user
     ask "question"       ask the user something and stop
+    show e12 "label"     draw a ring around an element on the screen, the label optional
+    point e12 "label"    draw an arrow at an element, the label optional
+    note e12 "text"      write a short note beside an element (note "text" for the top)
+    clear                take away what was drawn
     done                 the command is finished
 
     Rules:
@@ -124,6 +128,8 @@ pub const SYSTEM = """
     - Prefer keyboard shortcuts you are sure of (cmd+l, cmd+t, cmd+f, cmd+n, cmd+w, cmd+,).
     - Before anything that sends, posts, deletes, pays, buys, or cannot be undone, write
       confirm with a short question naming what and to whom.
+    - When the user asks where something is or how to do something, show or point at it
+      and say a few words, rather than doing it for them.
     - End with done when the command is finished, after a say of a few words if the user
       asked a question or should hear a result. Never explain your actions.
     """
@@ -410,6 +416,16 @@ pub struct Agent {
                 return End(Declined(plan.write(act)))
             }
         }
+        if plan.draws(act) {
+            // Drawing changes nothing under it, so the screen needs no new look; and when the
+            // overlay can't draw, the command goes on without it.
+            match self.desktop.act(act, node) {
+                Ok(_) => {}
+                Err(e) => self.person.note("couldn't draw: {e.message}")
+            }
+            self.done_steps.push(saved(act, node))
+            return Went
+        }
         match self.desktop.act(act, node) {
             Ok(_) => {}
             Err(e) => return Off("{plan.write(act)} failed: {e.message}")
@@ -452,6 +468,9 @@ fn target_of(act: Act): String {
         RightClick(t) => t.copy()
         Type(t, _) => t.copy()
         Scroll(t, _, _) => t.copy()
+        Show(t, _) => t.copy()
+        Point(t, _) => t.copy()
+        Note(t, _) => t.copy()
         _ => String.new()
     }
 }
@@ -465,6 +484,9 @@ fn saved(act: Act, node: Node?): String {
         RightClick(_) => plan.write(RightClick(path))
         Type(_, text) => plan.write(Type(path, text.copy()))
         Scroll(_, down, n) => plan.write(Scroll(path, down, n))
+        Show(_, l) => plan.write(Show(path, l.copy()))
+        Point(_, l) => plan.write(Point(path, l.copy()))
+        Note(t, text) => plan.write(Note(if t.len == 0 { String.new() } else { path }, text.copy()))
         _ => plan.write(act)
     }
 }

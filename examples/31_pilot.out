@@ -96,5 +96,16 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
   pilot says: Sent.
   => finished: Sent.
 
+> where is Ana's mail
+  · heard: where is Ana's mail
+  · model asked: 12 messages, 6 new lines to read
+  · do: show e2 "Ana"
+    [mac] show e2 "Ana" on window/table/row:0
+  · do: point e2 "Here"
+    [mac] point e2 "Here" on window/table/row:0
+  · do: say "It's the top one, circled."
+  pilot says: It's the top one, circled.
+  => finished: It's the top one, circled.
+
 Saved commands:
   search the web for uni lang: key cmd+l; type @window/toolbar/field:Address "uni lang"; key return; expect "uni lang - Search"; say "Here are the results."

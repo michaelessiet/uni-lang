@@ -35,7 +35,26 @@ pub enum Act {
     Confirm(question: String)
     Say(text: String)
     Ask(question: String)
+    /// Draws a ring around an element, with a label beside it when there is one.
+    Show(target: String, label: String)
+    /// Draws an arrow pointing at an element, with a note at its tail when there is one.
+    Point(target: String, label: String)
+    /// Writes a note beside an element, or at the top of the screen with no element.
+    Note(target: String, text: String)
+    /// Takes away what was drawn.
+    Clear
     Done
+}
+
+/// Whether an action only draws over the screen, which changes nothing in the apps under it.
+pub fn draws(a: Act): bool {
+    return match a {
+        Show(_, _) => true
+        Point(_, _) => true
+        Note(_, _) => true
+        Clear => true
+        _ => false
+    }
 }
 
 /// An action as a plan line, which is also how macros are saved.
@@ -54,6 +73,10 @@ pub fn write(a: Act): String {
         Confirm(q) => "confirm {quote(q)}"
         Say(text) => "say {quote(text)}"
         Ask(q) => "ask {quote(q)}"
+        Show(t, l) => if l.len == 0 { "show {target(t)}" } else { "show {target(t)} {quote(l)}" }
+        Point(t, l) => if l.len == 0 { "point {target(t)}" } else { "point {target(t)} {quote(l)}" }
+        Note(t, text) => if t.len == 0 { "note {quote(text)}" } else { "note {target(t)} {quote(text)}" }
+        Clear => "clear"
         Done => "done"
     }
 }
@@ -180,6 +203,10 @@ pub fn read(raw: str): Read {
         "confirm" => if n == 2 { Step(Confirm(arg)) } else { bad(line) }
         "say" => if n >= 2 { Step(Say(w[1..n].join(" "))) } else { bad(line) }
         "ask" => if n >= 2 { Step(Ask(w[1..n].join(" "))) } else { bad(line) }
+        "show" | "circle" | "highlight" => if n == 2 { Step(Show(arg, "")) } else if n == 3 { Step(Show(arg, w[2].copy())) } else { bad(line) }
+        "point" => if n == 2 { Step(Point(arg, "")) } else if n == 3 { Step(Point(arg, w[2].copy())) } else { bad(line) }
+        "note" => if n == 2 { Step(Note("", arg)) } else if n == 3 { Step(Note(arg, w[2].copy())) } else { bad(line) }
+        "clear" => Step(Clear)
         "done" => Step(Done)
         _ => bad(line)
     }
@@ -278,6 +305,20 @@ test "plan lines are read into actions" {
         }
     }
     assert lines.join("|") == "click \"Downloads\"|type e3 \"say \\\"hi\\\"\"|key cmd+l|scroll down 3|scroll e4 up 2|expect \"Downloads\"|! not an action: wave|done"
+}
+
+test "drawing lines are read and written back" {
+    var lines: List<String> = []
+    for s in parse("show e4 \"Address bar\"\ncircle e2\npoint \"Send\" \"Press this\"\nnote \"Here it is\"\nnote e9 \"Your draft\"\nclear") {
+        match s {
+            Step(a) => {
+                assert draws(a)
+                lines.push(write(a))
+            }
+            _ => lines.push("?")
+        }
+    }
+    assert lines.join("|") == "show e4 \"Address bar\"|show e2|point \"Send\" \"Press this\"|note \"Here it is\"|note e9 \"Your draft\"|clear"
 }
 
 test "a streamed plan gives each line once it is whole" {

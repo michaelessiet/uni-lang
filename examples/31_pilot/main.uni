@@ -18,6 +18,7 @@ import pilot.mac.{Mac}
 import pilot.setup
 import pilot.talk.{Talk}
 import pilot.menubar
+import pilot.overlay
 
 const USAGE = """
     usage: pilot [--check] [--once "command"] [--listen] [--menu-bar]
@@ -37,6 +38,10 @@ const USAGE = """
 @blocking
 fn main(): Result<void> {
     const args = os.args()
+    // Pilot draws on screen from a second copy of itself, started with this flag.
+    if args.len == 2 && args[1] == "--overlay" {
+        return overlay.serve()
+    }
     if args.len == 1 {
         tour()
         return
@@ -142,9 +147,11 @@ fn tour() {
         "confirm \"Send the reply to ana@example.com?\"\nclick e4\ndone\n",
         // "send it": the model forgets to ask, and the guard asks instead.
         "click e4\nexpect \"Inbox\"\nsay \"Sent.\"\ndone\n",
+        // "where is Ana's mail": the model shows it on screen rather than opening it.
+        "show e2 \"Ana\"\npoint e2 \"Here\"\nsay \"It's the top one, circled.\"\ndone\n",
     ]
     var a = Agent { desktop: Box.new(Desk {}), brain: Box.new(Script { plans: plans }), person: Box.new(Listener { answers: [false, true] }) }
-    for command in ["Open Safari", "search the web for uni lang", "open the github one", "Search the web for uni lang, please", "open mail", "send my reply to Ana", "send it"] {
+    for command in ["Open Safari", "search the web for uni lang", "open the github one", "Search the web for uni lang, please", "open mail", "send my reply to Ana", "send it", "where is Ana's mail"] {
         print("> {command}")
         const o = a.run(command)
         show(o)

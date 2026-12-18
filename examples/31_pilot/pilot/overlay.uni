@@ -1,0 +1,826 @@
+// Marks on the screen: Pilot circles the element it is about to press, points an arrow at it
+// and writes a short note beside it, over whatever app is in front, the way a person showing
+// someone round a Mac would.
+//
+// The marks are drawn in a window of their own that covers the main screen: clear, without a
+// border or a shadow, above every other window (menus, full-screen apps, every Space), and
+// never in the way. It takes no clicks, no keys and no focus, so what Pilot does through the
+// Accessibility API and the mouse goes to the app underneath as if it were not there.
+//
+// That window belongs to a process of its own: this same program started again with the
+// single argument `--overlay`, which runs `serve`. AppKit wants its windows on the main
+// thread of an application, and the agent's main thread is busy with other things (the
+// terminal, the model, `ui`'s own window in the menu bar), so the overlay gets a whole
+// application to itself and is told what to draw one line at a time on its standard input:
+//
+//   ring  120  80  200  32  Search field     a ring round a box, with a label
+//   arrow 400 300  210  96                   an arrow pointing at (210, 96)
+//   note  120 130  Typing "uni lang"         a note in a pill
+//   clear                                    nothing on the screen
+//
+// with a tab between fields (spaces above, to read). The marks go away on their own a few
+// seconds after the last one came, so a mark left behind by a command that failed does not
+// stay on the screen.
+@experimental import apple
+import io
+import math
+import os
+import process
+import time
+
+/// A mark on the screen. Coordinates are screen points from the top-left of the main screen,
+/// as the Accessibility API gives element frames.
+pub enum Mark {
+    /// A rounded ring around a box, with its label beside it if the label is not empty.
+    Ring(x: f64, y: f64, w: f64, h: f64, label: String)
+    /// An arrow from (x0, y0) pointing at (x1, y1).
+    Arrow(x0: f64, y0: f64, x1: f64, y1: f64)
+    /// A short note in a rounded pill, its top-left corner at (x, y).
+    Note(x: f64, y: f64, text: String)
+    /// Takes every mark away.
+    Clear
+}
+
+/// How long the marks stay after the last one came, in milliseconds.
+const LINGER_MS = 6000
+/// The most marks on the screen at once; the oldest go first.
+const MOST_MARKS = 24
+
+// ---- Marks as lines of text.
+
+/// A mark as one line of text, with no newline: the fields are separated by tabs, and the
+/// text in them is escaped (`\\`, `\t`, `\n`, `\r`, and `\xHH` for other control characters),
+/// so a line never breaks and a field never splits.
+pub fn encode(m: Mark): String {
+    return match m {
+        Ring(x, y, w, h, label) => "ring\t{x}\t{y}\t{w}\t{h}\t{escape(label)}"
+        Arrow(x0, y0, x1, y1) => "arrow\t{x0}\t{y0}\t{x1}\t{y1}"
+        Note(x, y, text) => "note\t{x}\t{y}\t{escape(text)}"
+        Clear => "clear".copy()
+    }
+}
+
+/// The mark a line written by `encode` stands for; `None` for anything else: an unknown kind,
+/// the wrong number of fields, a number that is not one (or is not finite), or a broken
+/// escape.
+pub fn decode(line: str): Mark? {
+    const f = line.split("\t").to_list()
+    if f.len == 0 {
+        return None
+    }
+    if f[0] == "clear" && f.len == 1 {
+        return Mark.Clear
+    }
+    if f[0] == "ring" && f.len == 6 {
+        const x = number(f[1]) ?? return None
+        const y = number(f[2]) ?? return None
+        const w = number(f[3]) ?? return None
+        const h = number(f[4]) ?? return None
+        if w < 0 || h < 0 {
+            return None
+        }
+        const label = unescape(f[5]) ?? return None
+        return Mark.Ring(x, y, w, h, label)
+    }
+    if f[0] == "arrow" && f.len == 5 {
+        const x0 = number(f[1]) ?? return None
+        const y0 = number(f[2]) ?? return None
+        const x1 = number(f[3]) ?? return None
+        const y1 = number(f[4]) ?? return None
+        return Mark.Arrow(x0, y0, x1, y1)
+    }
+    if f[0] == "note" && f.len == 4 {
+        const x = number(f[1]) ?? return None
+        const y = number(f[2]) ?? return None
+        const text = unescape(f[3]) ?? return None
+        return Mark.Note(x, y, text)
+    }
+    return None
+}
+
+/// A coordinate: a finite number, well inside what any screen could be.
+fn number(s: str): f64? {
+    const v = f64.parse(s).ok() ?? return None
+    if v != v || v > 1e7 || v < -1e7 {
+        return None
+    }
+    return v
+}
+
+fn escape(s: str): String {
+    var out = String.new()
+    for ch in s.chars() {
+        const n = ch as u32
+        if ch == '\\' {
+            out.push("\\\\")
+        } else if ch == '\t' {
+            out.push("\\t")
+        } else if ch == '\n' {
+            out.push("\\n")
+        } else if ch == '\r' {
+            out.push("\\r")
+        } else if n < 32 || n == 127 {
+            out.push("\\x")
+            out.push_char(hex_digit(n / 16))
+            out.push_char(hex_digit(n % 16))
+        } else {
+            out.push_char(ch)
+        }
+    }
+    return out
+}
+
+/// The text `escape` wrote, or `None` for a backslash that starts no escape it writes.
+fn unescape(s: str): String? {
+    var out = String.new()
+    const cs = s.chars().to_list()
+    var i = 0
+    while i < cs.len {
+        const ch = cs[i]
+        if ch != '\\' {
+            out.push_char(ch)
+            i += 1
+            continue
+        }
+        if i + 1 >= cs.len {
+            return None
+        }
+        const e = cs[i + 1]
+        if e == '\\' {
+            out.push_char('\\')
+        } else if e == 't' {
+            out.push_char('\t')
+        } else if e == 'n' {
+            out.push_char('\n')
+        } else if e == 'r' {
+            out.push_char('\r')
+        } else if e == 'x' {
+            if i + 3 >= cs.len {
+                return None
+            }
+            const hi = hex_value(cs[i + 2]) ?? return None
+            const lo = hex_value(cs[i + 3]) ?? return None
+            out.push_char((hi * 16 + lo) as char)
+            i += 2
+        } else {
+            return None
+        }
+        i += 2
+    }
+    return out
+}
+
+fn hex_digit(n: u32): char {
+    return if n < 10 { (48 + n) as char } else { (87 + n) as char }
+}
+
+fn hex_value(c: char): u32? {
+    const n = c as u32
+    if n >= 48 && n <= 57 {
+        return n - 48
+    }
+    if n >= 97 && n <= 102 {
+        return n - 87
+    }
+    if n >= 65 && n <= 70 {
+        return n - 55
+    }
+    return None
+}
+
+// ---- The client, in the agent.
+
+/// The overlay, as the agent uses it, from any thread: each mark is a line written to the
+/// overlay's process, which is started the first time a mark is shown.
+pub struct Overlay {
+    child: process.Child? = None
+
+    /// Shows a mark (or, with `Clear`, takes them all away). The overlay's process is started
+    /// on the first mark, and started again once if it has ended since.
+    @blocking
+    pub fn show(mut self, m: Mark): Result<void> {
+        if !apple.available() {
+            return error("the overlay draws only on macOS")
+        }
+        const line = "{encode(m)}\n"
+        if self.running() && self.write(line) {
+            return
+        }
+        // Not started yet, or ended (perhaps between the look and the line): what is left of
+        // it is waited for, and it starts again.
+        self.stop()
+        self.child = start()?
+        if !self.write(line) {
+            self.stop()
+            return error("the overlay ended as soon as it started")
+        }
+        return
+    }
+
+    /// Takes every mark away, if the overlay is showing any.
+    @blocking
+    pub fn clear(mut self) {
+        if self.running() {
+            _ = self.write("{encode(Mark.Clear)}\n")
+        }
+    }
+
+    /// Ends the overlay's process: its input closes, and it ends as it reads to the end.
+    @blocking
+    pub fn close(mut self) {
+        self.stop()
+    }
+
+    /// Whether the overlay's process was started and has not ended.
+    fn running(mut self): bool {
+        match self.child {
+            Some(mut c) => {
+                return match c.try_wait() {
+                    Ok(None) => true
+                    _ => false
+                }
+            }
+            None => {
+                return false
+            }
+        }
+    }
+
+    /// Writes a line to the overlay; false if it could not be written.
+    @blocking
+    fn write(mut self, line: str): bool {
+        match self.child {
+            Some(mut c) => {
+                return c.stdin.write_blocking(line).is_ok()
+            }
+            None => {
+                return false
+            }
+        }
+    }
+
+    /// Closes the overlay's input and waits a moment for it to end, then stops it.
+    @blocking
+    fn stop(mut self) {
+        match self.child {
+            Some(mut c) => {
+                c.stdin.close()
+                const until = time.now_ms() + 1000
+                var ended = false
+                while !ended && time.now_ms() < until {
+                    match c.try_wait() {
+                        Ok(None) => time.sleep_blocking(20)
+                        _ => ended = true
+                    }
+                }
+                if !ended {
+                    _ = c.kill()
+                }
+                _ = c.wait_blocking()
+            }
+            None => {}
+        }
+        self.child = None
+    }
+}
+
+/// Starts this program again as the overlay, with a pipe to its input. Its output goes
+/// nowhere, and what it says about a failure goes where this program's does.
+@blocking
+fn start(): Result<process.Child> {
+    return process.command(own_path(), ["--overlay"]).stdin(process.Stdio.Piped).stdout(process.Stdio.Null).spawn()
+}
+
+/// The file this program was started from: the bundle's executable, which for a program
+/// outside an app bundle is the program itself, or the name it was started by.
+fn own_path(): String {
+    unsafe {
+        if const p = NSBundle.mainBundle().executablePath() {
+            const path = apple.text(apple.NSString.from_raw(p.raw()))
+            if path.len > 0 {
+                return path
+            }
+        }
+    }
+    return os.args()[0].copy()
+}
+
+// ---- The overlay's process.
+
+/// What the overlay shows, shared by the thread that reads the lines and the main thread that
+/// draws them.
+struct Board {
+    marks: List<Mark> = []
+    /// When the last mark came, by `time.now_ms()`.
+    last_ms: i64 = 0
+
+    /// Takes a mark that came at `now`: `Clear` takes the others away, and any other is
+    /// added, the oldest going when there are too many.
+    fn take(mut self, own m: Mark, now: i64) {
+        if m == Mark.Clear {
+            self.marks.clear()
+            return
+        }
+        self.last_ms = now
+        self.marks.push(m)
+        while self.marks.len > MOST_MARKS {
+            _ = self.marks.remove(0)
+        }
+    }
+
+    /// The marks go once `LINGER_MS` have passed since the last came, at `now`; gives whether
+    /// they went. (Not when one came since the timer was set: that one sets it again.)
+    fn expire(mut self, now: i64): bool {
+        if now - self.last_ms < LINGER_MS - 100 {
+            return false
+        }
+        self.marks.clear()
+        return true
+    }
+}
+
+/// The overlay's `main`: an application of its own, with no Dock icon and no menu bar, that
+/// draws the marks it reads on its standard input until that input ends. Only on macOS.
+@blocking
+pub fn serve(): Result<void> {
+    if !apple.available() {
+        return error("the overlay draws only on macOS")
+    }
+    const board = Mutex.new(Board {})
+    unsafe {
+        const app = NSApplication.sharedApplication()
+        // An accessory: no Dock icon, no menu bar of its own, and it is never the app in front.
+        _ = app.setActivationPolicy(NS_ACTIVATION_ACCESSORY)
+        // `--overlay` is this program's own argument: AppKit is not to open it as a file.
+        const no = apple.NSDictionary.dictionaryWithObject_forKey(apple.ns_string("NO").as_NSObject(), apple.ns_string("NSTreatUnknownArgumentsAsOpen").as_NSObject())
+        apple.NSUserDefaults.standardUserDefaults().registerDefaults(no)
+        const frame = main_screen()
+        // A panel that does not make its application active, without a border: borderless
+        // windows never become the key window, so the keys stay with the app in front.
+        const panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer(frame, NS_WINDOW_BORDERLESS | NS_WINDOW_NONACTIVATING_PANEL, apple.NS_BACKING_BUFFERED, false)
+        const window = panel.as_NSWindow()
+        window.setReleasedWhenClosed(false)
+        window.setOpaque(false)
+        window.setBackgroundColor(apple.NSColor.clearColor())
+        window.setAnimationBehavior(apple.NS_WINDOW_ANIMATION_NONE)
+        panel.setHasShadow(false)
+        panel.setIgnoresMouseEvents(true)
+        panel.setHidesOnDeactivate(false)
+        panel.setBecomesKeyOnlyIfNeeded(true)
+        panel.setLevel(NS_SCREEN_SAVER_WINDOW_LEVEL)
+        panel.setCollectionBehavior(NS_JOIN_ALL_SPACES | NS_STATIONARY | NS_IGNORES_CYCLE | NS_FULL_SCREEN_AUXILIARY)
+        const view = MarksView.new(board: board)
+        view.as_NSView().setFrame(apple.rect(0, 0, frame.size.width, frame.size.height))
+        view.as_NSView().setAutoresizingMask(apple.NS_VIEW_WIDTH_SIZABLE | apple.NS_VIEW_HEIGHT_SIZABLE)
+        window.setContentView(view.as_NSView())
+        // A display added, taken away or set to another resolution: the panel covers the
+        // main screen again.
+        apple.NSNotificationCenter.defaultCenter().addObserver_selector_name_object(view.as_NSObject(), apple.selector("pilotScreensChanged:"), apple.ns_string(NS_SCREENS_CHANGED), None)
+        // Shown without making the application active.
+        panel.orderFrontRegardless()
+        // The lines come on a thread of their own; the view is reached from it by its
+        // address, and only to ask the main thread to look at the board again.
+        const address = view.raw() as i64
+        spawn(() => read_marks(board, address)).detach()
+        // Until `pilotInputEnded:` ends the program.
+        app.run()
+    }
+    return
+}
+
+/// Reads marks from standard input until it ends, putting them on the board and asking the
+/// view (at `address`) to draw them; at the end, asks the main thread to end the program.
+@blocking
+fn read_marks(board: Mutex<Board>, address: i64) {
+    while const line = io.read_line() {
+        const m = decode(line) ?? continue
+        board.lock().take(m, time.now_ms())
+        tell(address, "pilotMarksChanged:")
+    }
+    tell(address, "pilotInputEnded:")
+}
+
+/// Sends the view at `address` the message `selector`, on the main thread, without waiting.
+fn tell(address: i64, selector: str) {
+    unsafe {
+        // This thread has no autorelease pool of its own.
+        const pool = apple.push_pool()
+        defer apple.pop_pool(pool)
+        const view = apple.NSObject.from_raw(address as *void)
+        view.performSelectorOnMainThread_withObject_waitUntilDone(apple.selector(selector), None, false)
+    }
+}
+
+/// The main screen, the one with the menu bar, where the Accessibility API's coordinates
+/// start: as AppKit counts, its frame starts at (0, 0) from its bottom-left corner.
+fn main_screen(): apple.CGRect {
+    unsafe {
+        const screens = NSScreen.screens()
+        if screens.count() > 0 {
+            return NSScreen.from_raw(screens.objectAtIndex(0).raw()).frame()
+        }
+        if const s = NSScreen.mainScreen() {
+            return s.frame()
+        }
+    }
+    return apple.rect(0, 0, 1440, 900)
+}
+
+/// The window's view: flipped, so that y grows downward from the top of the screen as the
+/// Accessibility API's coordinates do, and drawing the marks on the board.
+objc class MarksView: apple.NSView {
+    board: Mutex<Board>
+
+    fn isFlipped(self): bool {
+        return true
+    }
+
+    /// The board changed: drawn again, and cleared `LINGER_MS` after the last mark.
+    @selector("pilotMarksChanged:")
+    fn marks_changed(self, sender: apple.NSObject?) {
+        unsafe {
+            const view = self.object()
+            view.as_NSView().setNeedsDisplay(true)
+            apple.NSObject.cancelPreviousPerformRequestsWithTarget(view.as_NSObject())
+            const modes = apple.NSMutableArray.arrayWithCapacity(1)
+            modes.addObject(apple.common_modes().as_NSObject())
+            view.as_NSObject().performSelector_withObject_afterDelay_inModes(apple.selector("pilotLingerEnded:"), None, LINGER_MS as f64 / 1000, modes.as_NSArray())
+        }
+    }
+
+    /// `LINGER_MS` after the last mark it was told of: the marks go, unless one came since,
+    /// on its way to `pilotMarksChanged:`, which waits again.
+    @selector("pilotLingerEnded:")
+    fn linger_ended(self, sender: apple.NSObject?) {
+        _ = self.board.lock().expire(time.now_ms())
+        unsafe {
+            self.object().as_NSView().setNeedsDisplay(true)
+        }
+    }
+
+    /// Standard input ended: the agent closed it, or ended.
+    @selector("pilotInputEnded:")
+    fn input_ended(self, sender: apple.NSObject?) {
+        unsafe {
+            NSApplication.sharedApplication().terminate(None)
+        }
+        // `terminate:` ends the program; should it not, this does.
+        os.exit(0)
+    }
+
+    /// The displays changed: the window covers the main screen again.
+    @selector("pilotScreensChanged:")
+    fn screens_changed(self, note: apple.NSObject?) {
+        unsafe {
+            const w = self.object().as_NSView().window() ?? return
+            NSPanel.from_raw(w.raw()).setFrame_display(main_screen(), true)
+        }
+    }
+
+    fn drawRect(self, dirty: apple.CGRect) {
+        const marks = self.board.lock().marks.copy()
+        unsafe {
+            // What was drawn before is wiped to clear, not drawn over: copied, not blended.
+            NSGraphicsContext.saveGraphicsState()
+            if const g = NSGraphicsContext.currentContext() {
+                g.setCompositingOperation(apple.NS_COMPOSITE_COPY)
+            }
+            NSColor.clearColor().setFill()
+            NSBezierPath.fillRect(dirty)
+            NSGraphicsContext.restoreGraphicsState()
+            const bounds = self.object().as_NSView().bounds()
+            for m in marks {
+                match m {
+                    Ring(x, y, w, h, label) => draw_ring(x, y, w, h, label, bounds)
+                    Arrow(x0, y0, x1, y1) => draw_arrow(x0, y0, x1, y1)
+                    Note(x, y, text) => {
+                        _ = draw_pill(x, y, text, bounds, dark())
+                    }
+                    Clear => {}
+                }
+            }
+        }
+    }
+}
+
+// ---- Drawing. One accent colour, a blue-violet (#6E56CF), for what points at things; notes
+// in white on near-black. Everything that stands up from the screen has the same soft shadow
+// below it.
+
+/// Space between a box and its ring, the ring's corner radius and its width.
+const RING_PAD = 6.0
+const RING_RADIUS = 10.0
+const LINE_WIDTH = 3.0
+/// The arrow's head: its length along the arrow and half its width.
+const HEAD_LENGTH = 14.0
+const HEAD_HALF_WIDTH = 7.0
+/// A pill's text: its size, the space round it and the widest it gets before it wraps.
+const TEXT_SIZE = 14.0
+const PILL_PAD_X = 10.0
+const PILL_PAD_Y = 6.0
+const PILL_MAX_TEXT = 360.0
+
+unsafe fn accent(): NSColor {
+    return NSColor.colorWithSRGBRed_green_blue_alpha(110.0 / 255, 86.0 / 255, 207.0 / 255, 1)
+}
+
+unsafe fn dark(): NSColor {
+    return NSColor.colorWithSRGBRed_green_blue_alpha(0.07, 0.07, 0.08, 0.9)
+}
+
+/// The soft shadow under what is drawn until `NSGraphicsContext.restoreGraphicsState()`.
+unsafe fn set_shadow() {
+    const s = NSShadow.new()
+    // A shadow's offset is not flipped with the view: down is negative.
+    s.setShadowOffset(apple.CGSize { width: 0, height: -2 })
+    s.setShadowBlurRadius(6)
+    s.setShadowColor(NSColor.colorWithSRGBRed_green_blue_alpha(0, 0, 0, 0.35))
+    s.set()
+}
+
+unsafe fn draw_ring(x: f64, y: f64, w: f64, h: f64, label: str, bounds: apple.CGRect) {
+    const r = apple.rect(x - RING_PAD, y - RING_PAD, w + 2 * RING_PAD, h + 2 * RING_PAD)
+    const path = NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(r, RING_RADIUS, RING_RADIUS)
+    // A faint wash of the accent inside, then the ring.
+    accent().colorWithAlphaComponent(0.08).setFill()
+    path.fill()
+    NSGraphicsContext.saveGraphicsState()
+    set_shadow()
+    accent().setStroke()
+    path.setLineWidth(LINE_WIDTH)
+    path.stroke()
+    NSGraphicsContext.restoreGraphicsState()
+    if label.len == 0 {
+        return
+    }
+    // The label in a pill of the accent's colour: to the right of the ring if it fits there,
+    // else to its left, else under it.
+    const size = pill_size(label)
+    const right = r.origin.x + r.size.width + 8
+    const left = r.origin.x - 8 - size.width
+    const top = r.origin.y + (r.size.height - size.height) / 2
+    if right + size.width <= bounds.size.width {
+        _ = draw_pill(right, top, label, bounds, accent())
+    } else if left >= 0 {
+        _ = draw_pill(left, top, label, bounds, accent())
+    } else {
+        _ = draw_pill(r.origin.x, r.origin.y + r.size.height + 8, label, bounds, accent())
+    }
+}
+
+unsafe fn draw_arrow(x0: f64, y0: f64, x1: f64, y1: f64) {
+    const dx = x1 - x0
+    const dy = y1 - y0
+    const length = math.sqrt(dx * dx + dy * dy)
+    if length < 1 {
+        return
+    }
+    // The unit vector along the arrow, and the one across it.
+    const ux = dx / length
+    const uy = dy / length
+    const head = if length < HEAD_LENGTH * 2 { length / 2 } else { HEAD_LENGTH }
+    const half = head * HEAD_HALF_WIDTH / HEAD_LENGTH
+    const bx = x1 - ux * head
+    const by = y1 - uy * head
+    NSGraphicsContext.saveGraphicsState()
+    set_shadow()
+    accent().setStroke()
+    accent().setFill()
+    // The shaft stops inside the head, so its round end does not show past the point.
+    const shaft = NSBezierPath.bezierPath()
+    shaft.setLineWidth(LINE_WIDTH)
+    shaft.setLineCapStyle(NS_ROUND_LINE_CAP)
+    shaft.moveToPoint(apple.CGPoint { x: x0, y: y0 })
+    shaft.lineToPoint(apple.CGPoint { x: bx + ux * 2, y: by + uy * 2 })
+    shaft.stroke()
+    const tip = NSBezierPath.bezierPath()
+    tip.setLineJoinStyle(NS_ROUND_LINE_JOIN)
+    tip.moveToPoint(apple.CGPoint { x: x1, y: y1 })
+    tip.lineToPoint(apple.CGPoint { x: bx - uy * half, y: by + ux * half })
+    tip.lineToPoint(apple.CGPoint { x: bx + uy * half, y: by - ux * half })
+    tip.closePath()
+    tip.fill()
+    NSGraphicsContext.restoreGraphicsState()
+}
+
+/// The attributes of a pill's text: the system font, semibold, in white.
+unsafe fn text_attributes(): apple.NSDictionary {
+    const a = apple.NSMutableDictionary.dictionaryWithCapacity(2)
+    a.setObject_forKey(NSFont.systemFontOfSize_weight(TEXT_SIZE, NS_FONT_WEIGHT_SEMIBOLD).as_NSObject(), apple.ns_string(NS_FONT_ATTRIBUTE).as_NSObject())
+    a.setObject_forKey(NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 1).as_NSObject(), apple.ns_string(NS_FOREGROUND_COLOR_ATTRIBUTE).as_NSObject())
+    return a.as_NSDictionary()
+}
+
+/// The text's own size, wrapped at `PILL_MAX_TEXT`.
+unsafe fn text_size(text: str): apple.CGSize {
+    const s = drawn_string(text)
+    const r = s.boundingRectWithSize_options_attributes(apple.CGSize { width: PILL_MAX_TEXT, height: 10000 }, NS_STRING_DRAWING_LINES, text_attributes())
+    return apple.CGSize { width: math.ceil(r.size.width), height: math.ceil(r.size.height) }
+}
+
+/// A pill's size around `text`.
+unsafe fn pill_size(text: str): apple.CGSize {
+    const t = text_size(text)
+    return apple.CGSize { width: t.width + 2 * PILL_PAD_X, height: t.height + 2 * PILL_PAD_Y }
+}
+
+/// Draws `text` in a pill of `fill` with its top-left corner at (x, y), moved in to stay on
+/// the screen; gives the pill's frame.
+unsafe fn draw_pill(x: f64, y: f64, text: str, bounds: apple.CGRect, fill: NSColor): apple.CGRect {
+    const t = text_size(text)
+    const w = t.width + 2 * PILL_PAD_X
+    const h = t.height + 2 * PILL_PAD_Y
+    const px = clamp(x, 4, bounds.size.width - w - 4)
+    const py = clamp(y, 4, bounds.size.height - h - 4)
+    const frame = apple.rect(px, py, w, h)
+    // A capsule while it is one line; a rounded box once it wraps.
+    const radius = if h < 2 * TEXT_SIZE + 2 * PILL_PAD_Y { h / 2 } else { RING_RADIUS }
+    NSGraphicsContext.saveGraphicsState()
+    set_shadow()
+    fill.setFill()
+    NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius(frame, radius, radius).fill()
+    NSGraphicsContext.restoreGraphicsState()
+    drawn_string(text).drawWithRect_options_attributes(apple.rect(px + PILL_PAD_X, py + PILL_PAD_Y, t.width, t.height), NS_STRING_DRAWING_LINES, text_attributes())
+    return frame
+}
+
+unsafe fn drawn_string(text: str): NSString {
+    const t = text.to_c()
+    return NSString.stringWithUTF8String(t.ptr)
+}
+
+fn clamp(v: f64, lo: f64, hi: f64): f64 {
+    if hi < lo {
+        return lo
+    }
+    return if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+// ---- AppKit, beyond what `std apple` declares. Some of these classes are in `std apple`
+// too (as `apple.NSString`, `apple.NSColor` ...); here they have the methods this file needs,
+// and the two name the same objects.
+
+@framework("AppKit")
+extern objc class NSApplication: apple.NSResponder {
+    fn sharedApplication(): NSApplication
+    fn setActivationPolicy(self, policy: i64): bool
+    fn finishLaunching(self)
+    fn run(self)
+    fn terminate(self, sender: apple.NSObject?)
+}
+
+/// A window that need not make its application active: the overlay's.
+@framework("AppKit")
+extern objc class NSPanel: apple.NSWindow {
+    fn alloc(): NSPanel
+    fn initWithContentRect_styleMask_backing_defer(own self, rect: apple.CGRect, style: u64, backing: u64, deferred: bool): NSPanel
+    fn setLevel(self, level: i64)
+    fn setIgnoresMouseEvents(self, flag: bool)
+    fn setHasShadow(self, flag: bool)
+    fn setCollectionBehavior(self, behavior: u64)
+    fn setHidesOnDeactivate(self, flag: bool)
+    fn setBecomesKeyOnlyIfNeeded(self, flag: bool)
+    fn setFrame_display(self, frame: apple.CGRect, display: bool)
+    fn orderFrontRegardless(self)
+}
+
+@framework("AppKit")
+extern objc class NSScreen: apple.NSObject {
+    fn screens(): apple.NSArray
+    fn mainScreen(): NSScreen?
+    fn frame(self): apple.CGRect
+}
+
+@framework("AppKit")
+extern objc class NSColor: apple.NSObject {
+    fn colorWithSRGBRed_green_blue_alpha(red: f64, green: f64, blue: f64, alpha: f64): NSColor
+    fn colorWithAlphaComponent(self, alpha: f64): NSColor
+    fn clearColor(): NSColor
+    fn setFill(self)
+    fn setStroke(self)
+}
+
+@framework("AppKit")
+extern objc class NSBezierPath: apple.NSObject {
+    fn bezierPath(): NSBezierPath
+    fn fillRect(rect: apple.CGRect)
+    fn bezierPathWithRoundedRect_xRadius_yRadius(rect: apple.CGRect, x_radius: f64, y_radius: f64): NSBezierPath
+    fn moveToPoint(self, point: apple.CGPoint)
+    fn lineToPoint(self, point: apple.CGPoint)
+    fn closePath(self)
+    fn setLineWidth(self, width: f64)
+    fn setLineCapStyle(self, style: u64)
+    fn setLineJoinStyle(self, style: u64)
+    fn stroke(self)
+    fn fill(self)
+}
+
+@framework("AppKit")
+extern objc class NSGraphicsContext: apple.NSObject {
+    fn currentContext(): NSGraphicsContext?
+    fn saveGraphicsState()
+    fn restoreGraphicsState()
+    fn setCompositingOperation(self, operation: u64)
+}
+
+@framework("AppKit")
+extern objc class NSShadow: apple.NSObject {
+    fn new(): NSShadow
+    fn setShadowOffset(self, offset: apple.CGSize)
+    fn setShadowBlurRadius(self, radius: f64)
+    fn setShadowColor(self, color: NSColor?)
+    fn set(self)
+}
+
+@framework("AppKit")
+extern objc class NSFont: apple.NSObject {
+    fn systemFontOfSize_weight(size: f64, weight: f64): NSFont
+}
+
+/// Foundation's strings, with AppKit's drawing of them.
+@framework("Foundation")
+extern objc class NSString: apple.NSObject {
+    fn stringWithUTF8String(text: *u8): NSString
+    fn boundingRectWithSize_options_attributes(self, size: apple.CGSize, options: u64, attributes: apple.NSDictionary): apple.CGRect
+    fn drawWithRect_options_attributes(self, rect: apple.CGRect, options: u64, attributes: apple.NSDictionary)
+}
+
+@framework("Foundation")
+extern objc class NSBundle: apple.NSObject {
+    fn mainBundle(): NSBundle
+    fn executablePath(self): NSString?
+}
+
+/// `NSApplicationActivationPolicyAccessory`: no Dock icon and no menu bar.
+const NS_ACTIVATION_ACCESSORY: i64 = 1
+/// `NSWindowStyleMaskBorderless` and `NSWindowStyleMaskNonactivatingPanel`.
+const NS_WINDOW_BORDERLESS: u64 = 0
+const NS_WINDOW_NONACTIVATING_PANEL: u64 = 128
+/// `NSScreenSaverWindowLevel` (`kCGScreenSaverWindowLevel`): above the menu bar, menus and
+/// full-screen apps.
+const NS_SCREEN_SAVER_WINDOW_LEVEL: i64 = 1000
+/// `NSWindowCollectionBehavior`: on every Space, left where it is by Mission Control and
+/// Exposé, out of the window cycle (Cmd-`), and allowed over a full-screen app.
+const NS_JOIN_ALL_SPACES: u64 = 1
+const NS_STATIONARY: u64 = 16
+const NS_IGNORES_CYCLE: u64 = 64
+const NS_FULL_SCREEN_AUXILIARY: u64 = 256
+/// `NSLineCapStyleRound` and `NSLineJoinStyleRound`.
+const NS_ROUND_LINE_CAP: u64 = 1
+const NS_ROUND_LINE_JOIN: u64 = 1
+/// `NSFontWeightSemibold`.
+const NS_FONT_WEIGHT_SEMIBOLD = 0.3
+/// `NSFontAttributeName` and `NSForegroundColorAttributeName`, as their strings.
+const NS_FONT_ATTRIBUTE = "NSFont"
+const NS_FOREGROUND_COLOR_ATTRIBUTE = "NSColor"
+/// `NSStringDrawingUsesLineFragmentOrigin`: text drawn and measured as lines that wrap.
+const NS_STRING_DRAWING_LINES: u64 = 1
+/// `NSApplicationDidChangeScreenParametersNotification`.
+const NS_SCREENS_CHANGED = "NSApplicationDidChangeScreenParametersNotification"
+
+test "marks go through a line and back" {
+    const marks: List<Mark> = [
+        Mark.Ring(120, 80.5, 200, 32, "Search field"),
+        Mark.Ring(0, 0, 0, 0, ""),
+        Mark.Arrow(-10.25, 300, 210, 96),
+        Mark.Note(120, 130, "Typing \"uni lang\""),
+        Mark.Note(1, 2, "tab\there, line\nbreak, return\r, back\\slash \\n"),
+        Mark.Note(3, 4, "héllo 日本語 👋 ünï"),
+        Mark.Note(5, 6, "bell\u{7} nul\0 del\u{7f}"),
+        Mark.Clear,
+    ]
+    for m in marks {
+        const line = encode(m)
+        assert !line.contains("\n")
+        assert !line.contains("\r")
+        assert decode(line) == Some(m.copy())
+    }
+}
+
+test "text is escaped so that a line stays one line" {
+    assert encode(Mark.Note(1, 2, "a\tb\nc")) == "note\t1.0\t2.0\ta\\tb\\nc"
+    assert encode(Mark.Clear) == "clear"
+}
+
+test "lines that are not marks are not read as marks" {
+    for line in [
+        "",
+        "clear\t",
+        "circle\t1\t2\t3\t4\tx",
+        "ring\t1\t2\t3\t4",
+        "ring\t1\t2\t3\t4\tx\textra",
+        "ring\t1\t2\t-3\t4\tx",
+        "ring\tone\t2\t3\t4\tx",
+        "arrow\t1\t2\t3",
+        "arrow\t1\t2\t3\tnan",
+        "arrow\t1\t2\t3\t1e999",
+        "note\t1\t2\tbad \\q escape",
+        "note\t1\t2\tends in \\",
+        "note\t1\t2\tshort \\x4",
+        "note\t1\t2\tnot hex \\xzz",
+        "note\t1\t2",
+        "Note\t1\t2\tx",
+    ] {
+        assert decode(line) == None
+    }
+}

@@ -8,6 +8,8 @@
 import process
 import time
 import pilot.agent.{Desktop}
+import pilot.overlay
+import pilot.overlay.{Mark, Overlay}
 import pilot.plan.{Act}
 import pilot.screen.{Node, Rect, Screen}
 
@@ -25,6 +27,8 @@ pub struct Mac implements Desktop {
     elements: Map<String, accessibility.Element> = Map<String, accessibility.Element>.new()
     /// The apps already asked to build their whole tree (Electron apps, Chromium browsers).
     asked: Set<i64> = Set<i64>.new()
+    /// The clear window above everything that Pilot draws its rings, arrows and notes on.
+    marks: Overlay = Overlay {}
 
     /// Whether this program may read and act on other apps; with `ask`, shows the system's
     /// dialog that leads to the setting when it may not.
@@ -181,6 +185,26 @@ pub struct Mac implements Desktop {
                 }
                 input.scroll(if down { amount } else { -amount })
             }
+            Show(_, label) => {
+                const n = node ?? return error("nothing to show")
+                self.marks.show(Mark.Ring(n.frame.x, n.frame.y, n.frame.w, n.frame.h, label.copy()))?
+            }
+            Point(_, label) => {
+                const n = node ?? return error("nothing to point at")
+                const tip = arrow_tail(n.frame)
+                self.marks.show(Mark.Arrow(tip.0, tip.1, tip.2, tip.3))?
+                if !label.is_empty() {
+                    self.marks.show(Mark.Note(tip.0, tip.1 + 12, label.copy()))?
+                }
+            }
+            Note(_, text) => {
+                if const n = node {
+                    self.marks.show(Mark.Note(n.frame.x, n.frame.y + n.frame.h + 10, text.copy()))?
+                } else {
+                    self.marks.show(Mark.Note(60, 60, text.copy()))?
+                }
+            }
+            Clear => self.marks.clear()
             _ => {}
         }
         return
@@ -291,4 +315,16 @@ test "keys from the plan are named as input reads them" {
 
 test "roles are written short" {
     assert plain("AXSplitGroup") == "split group"
+}
+
+/// Where an arrow at `r` starts and ends: from below and to the left of it, or to the right
+/// when it sits near the left edge, to just outside its left or right middle.
+fn arrow_tail(r: Rect): (f64, f64, f64, f64) {
+    const y1 = r.center_y()
+    if r.x < 200 {
+        const x1 = r.x + r.w + 6
+        return (x1 + 140, y1 + 90, x1, y1)
+    }
+    const x1 = r.x - 6
+    return (x1 - 140, y1 + 90, x1, y1)
 }
