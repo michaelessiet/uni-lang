@@ -3,17 +3,19 @@
 // this morning" mean something hours later. They live in ~/.pilot/conversations: an index
 // (`conversations.json`, with the one in use) and one file a conversation, a line a command.
 //
-// The newest commands go to the model with each command, before the screen. They are given in
-// pages (`PAGE`) and only ever grow within one, so that from one command to the next the text
-// the model's server has read only gains lines at its end and its cache still fits; the
-// times in it are the clock's, never "2 minutes ago", for the same reason.
+// The whole conversation goes to the model with each command, before the screen: a summary
+// of its older part, once it has grown past `SUMMARY_AT`, and every command since. It only
+// gains lines at its end from one command to the next (until a new summary takes the place of
+// older lines), so that the text the model's server has read still fits its cache; the times
+// in it are the clock's, never "2 minutes ago", for the same reason. The summary is written by
+// the model, away from any command (`summary_job`, `summarize`).
 import date
 import file
 import fs
 import json
 import time
+import pilot.agent.{Brain, Message}
 
-/// How many commands are given whole, at least: the last page and the one before.
 /// The time now as the conversations keep it: the clock's, in milliseconds since 1970, so that
 /// it is shown and told to the model as the date and time it was. (`time.now_ms` counts from
 /// when the Mac started, which reads as a day in January 1970.)
@@ -21,10 +23,21 @@ pub fn now(): i64 {
     return date.unix_ms()
 }
 
-pub const PAGE = 8
+/// What is kept of a command and of an answer, in characters, and what the model is given of
+/// an answer in the conversation.
+const MOST_SAID = 1000
+const MOST_ANSWER = 4000
+const SHOWN_ANSWER = 600
 
-/// What is kept of an answer or a command, in characters.
-const MOST_CHARS = 200
+/// When the commands since the summary pass this many characters, the older of them are
+/// summarized, all but the newest `KEEP_WHOLE`; and the most given to the model, past which
+/// the oldest are left out until the summary comes.
+pub const SUMMARY_AT = 6000
+pub const KEEP_WHOLE = 10
+pub const MOST_CONTEXT = 9000
+
+/// A new conversation's name until its first command names it.
+pub const NEW_NAME = "New chat"
 
 /// One command in a conversation: what was said, the steps done, and what Pilot said back.
 pub struct Entry {
@@ -67,8 +80,40 @@ pub struct Listed {
     pub file: String = ""
     pub last_ms: i64 = 0
     pub count: i64 = 0
+    /// Its last command, for the list of conversations.
+    pub said: String = ""
+    /// What its first `summarized` commands came to, written by the model.
+    pub summary: String = ""
+    pub summarized: i64 = 0
     /// Its commands, when there is no folder to keep them in.
     kept: List<Entry> = []
+
+    pub fn to_json(self): json.Value {
+        var o = json.object()
+        o.set("name", json.text(self.name))
+        o.set("file", json.text(self.file))
+        o.set("last", json.int(self.last_ms))
+        o.set("count", json.int(self.count))
+        o.set("said", json.text(self.said))
+        o.set("summary", json.text(self.summary))
+        o.set("summarized", json.int(self.summarized))
+        return o
+    }
+}
+
+/// A conversation as `Listed.to_json` wrote it; none for anything else.
+pub fn listed_from(v: json.Value): Listed? {
+    const name = v.get("name").as_text() ?? return None
+    return Listed { name: name, file: v.get("file").as_text() ?? "", last_ms: v.get("last").as_int() ?? 0, count: v.get("count").as_int() ?? 0, said: v.get("said").as_text() ?? "", summary: v.get("summary").as_text() ?? "", summarized: v.get("summarized").as_int() ?? 0 }
+}
+
+/// Older commands of a conversation for the model to summarize: the conversation's name, how
+/// many of its commands the summary will cover, and the text to summarize (the summary so far
+/// and the commands after it).
+pub struct SummaryJob {
+    pub name: String = ""
+    pub upto: i64 = 0
+    pub text: String = ""
 }
 
 /// What a command said to do with conversations, rather than on the screen.
@@ -106,9 +151,10 @@ pub struct History {
             if const text = fs.read_text("{dir}/conversations.json").ok() {
                 if const v = json.parse(text).ok() {
                     for item in v.items_of("conversations") {
-                        const name = item.get("name").as_text() ?? continue
-                        const f = item.get("file").as_text() ?? continue
-                        h.listed.push(Listed { name: name, file: f, last_ms: item.get("last").as_int() ?? 0, count: item.get("count").as_int() ?? 0 })
+                        const l = listed_from(item) ?? continue
+                        if l.file.len > 0 {
+                            h.listed.push(l)
+                        }
                     }
                     h.name = v.get("current").as_text() ?? "Main"
                 }
@@ -157,12 +203,7 @@ pub struct History {
         }
         var list = json.array()
         for l in self.listed {
-            var o = json.object()
-            o.set("name", json.text(l.name))
-            o.set("file", json.text(l.file))
-            o.set("last", json.int(l.last_ms))
-            o.set("count", json.int(l.count))
-            list.push(o)
+            list.push(l.to_json())
         }
         var root = json.object()
         root.set("current", json.text(self.name))
@@ -174,8 +215,16 @@ pub struct History {
     @blocking
     pub fn add(mut self, own e: Entry) {
         var kept = e.copy()
-        kept.said = cut(e.said, MOST_CHARS)
-        kept.answer = cut(e.answer, MOST_CHARS)
+        kept.said = cut(e.said, MOST_SAID)
+        kept.answer = cut(e.answer, MOST_ANSWER)
+        // A new conversation is named by its first command, as a chat app names a chat.
+        if self.entries.len == 0 && self.name.starts_with(NEW_NAME) {
+            if const i = self.index_of(self.name) {
+                const named = self.unique(title_of(kept.said))
+                self.listed[i].name = named.copy()
+                self.name = named
+            }
+        }
         if const i = self.index_of(self.name) {
             if self.dir.len > 0 {
                 match file.append("{self.dir}/{self.listed[i].file}") {
@@ -191,6 +240,7 @@ pub struct History {
             }
             self.listed[i].last_ms = kept.at_ms
             self.listed[i].count = self.listed[i].count + 1
+            self.listed[i].said = cut(kept.said, 120)
             // The one used last comes first.
             const l = self.listed.remove(i)
             self.listed.insert(0, l)
@@ -205,12 +255,31 @@ pub struct History {
     pub fn start(mut self, name: str, now_ms: i64) {
         var n = name.trim().copy()
         if n.len == 0 {
-            n = "Conversation of {date.at_offset(now_ms, self.offset_min).format("%b %e, %R").replace("  ", " ")}"
+            // An empty one already there is used again, as a chat app does.
+            for l in self.listed {
+                if l.name.starts_with(NEW_NAME) && l.count == 0 {
+                    const empty = l.name.copy()
+                    self.use_named(empty)
+                    return
+                }
+            }
+            n = self.unique(NEW_NAME)
         }
         if self.index_of(n) == None {
             self.listed.insert(0, Listed { name: n.copy(), file: self.file_for(n, now_ms), last_ms: now_ms })
         }
         self.use_named(n)
+    }
+
+    /// `name`, or with a number after it when that is taken: "Taxes 2".
+    fn unique(self, name: str): String {
+        var n = name.copy()
+        var k = 2
+        while self.index_of(n) != None {
+            n = "{name} {k}"
+            k += 1
+        }
+        return n
     }
 
     /// Opens the conversation whose name best fits `name`: the same, then one starting with it,
@@ -252,12 +321,35 @@ pub struct History {
         self.write_index()
     }
 
+    /// Deletes a conversation and its file. When it was the one in use, the one used last
+    /// after it is opened, or a new Main when none is left.
+    @blocking
+    pub fn delete(mut self, name: str) {
+        const i = self.index_of(name) ?? return
+        const l = self.listed.remove(i)
+        if self.dir.len > 0 {
+            _ = fs.remove("{self.dir}/{l.file}")
+        }
+        if self.listed.len == 0 {
+            self.listed.push(Listed { name: "Main", file: self.file_for("Main", 0) })
+        }
+        if self.name == name {
+            const next = self.listed[0].name.copy()
+            self.use_named(next)
+        } else {
+            self.write_index()
+        }
+    }
+
     /// Forgets what this conversation holds; it stays, empty.
     @blocking
     pub fn clear(mut self) {
         self.entries.clear()
         if const i = self.index_of(self.name) {
             self.listed[i].count = 0
+            self.listed[i].said = String.new()
+            self.listed[i].summary = String.new()
+            self.listed[i].summarized = 0
             self.listed[i].kept.clear()
             if self.dir.len > 0 {
                 _ = fs.write_text("{self.dir}/{self.listed[i].file}", "")
@@ -312,27 +404,126 @@ pub struct History {
         return false
     }
 
-    /// What the model is told of this conversation before the screen: its name and its
-    /// newest commands, oldest first, then the time now (`now_ms`, when given), for "this
-    /// morning" and "an hour ago"; nothing when it holds none. It is made once a command, so
-    /// that the warm-up, the plan asked for ahead and the command all start the same way.
+    /// What the model is told of this conversation before the screen: its name, the summary
+    /// of its older commands, and every command since, oldest first, then the time now
+    /// (`now_ms`, when given), for "this morning" and "an hour ago"; nothing when it holds
+    /// none. It is made once a command, so that the warm-up, the plan asked for ahead and the
+    /// command all start the same way.
     pub fn context(self, now_ms: i64 = 0): String {
         if self.entries.len == 0 {
             return String.new()
         }
-        var out = "Conversation: {self.name}. Earlier in it, oldest first:\n"
-        for e in self.entries[first_shown(self.entries.len)..self.entries.len] {
-            out.push("- {date.at_offset(e.at_ms, self.offset_min).format("%a %b %e %R").replace("  ", " ")}: “{e.said}”")
-            if e.did.len > 0 {
-                out.push(" → {e.did.join("; ")}")
+        const l = self.listed_now()
+        const from = if l.summarized <= self.entries.len { l.summarized } else { 0 }
+        var lines: List<String> = []
+        var chars = 0
+        var first = self.entries.len
+        // The newest that fit, should the summary not have come yet.
+        while first > from {
+            const line = self.line(self.entries[first - 1])
+            if chars + line.len > MOST_CONTEXT && lines.len > 0 {
+                break
             }
-            if e.answer.len > 0 {
-                out.push(if e.ok { " → said: {e.answer}" } else { " → failed: {e.answer}" })
-            }
-            out.push("\n")
+            chars += line.len
+            lines.insert(0, line)
+            first -= 1
+        }
+        var out = "Conversation: {self.name}.\n"
+        if from > 0 && l.summary.len > 0 {
+            out.push("Summary of its first {from} commands: {l.summary.trim()}\n")
+        }
+        if first > from {
+            out.push("({first - from} commands after that aren't shown.)\n")
+        }
+        out.push(if from > 0 { "Then, oldest first:\n" } else { "Its commands, oldest first:\n" })
+        for line in lines {
+            out.push(line)
         }
         if now_ms > 0 {
-            out.push("It's now {date.at_offset(now_ms, self.offset_min).format("%a %b %e %R").replace("  ", " ")}.\n")
+            out.push("It's now {self.when(now_ms, "%a %b %e %R")}.\n")
+        }
+        return out
+    }
+
+    /// A command as the model is told it.
+    fn line(self, e: Entry): String {
+        var out = "- {self.when(e.at_ms, "%a %b %e %R")}: “{e.said}”"
+        if e.did.len > 0 {
+            out.push(" → {e.did.join("; ")}")
+        }
+        if e.answer.len > 0 {
+            const a = cut(e.answer, SHOWN_ANSWER)
+            out.push(if e.ok { " → said: {a}" } else { " → failed: {a}" })
+        }
+        out.push("\n")
+        return out
+    }
+
+    fn when(self, ms: i64, pattern: str): String {
+        return date.at_offset(ms, self.offset_min).format(pattern).replace("  ", " ")
+    }
+
+    fn listed_now(self): Listed {
+        if const i = self.index_of(self.name) {
+            return self.listed[i].copy()
+        }
+        return Listed { name: self.name.copy() }
+    }
+
+    /// The older commands to summarize, when the commands since the last summary have grown
+    /// past `SUMMARY_AT`: all but the newest `KEEP_WHOLE`, after the summary so far.
+    pub fn summary_job(self): SummaryJob? {
+        const l = self.listed_now()
+        const from = if l.summarized <= self.entries.len { l.summarized } else { 0 }
+        var chars = 0
+        for e in self.entries[from..self.entries.len] {
+            chars += self.line(e).len
+        }
+        if chars <= SUMMARY_AT || self.entries.len - from <= KEEP_WHOLE {
+            return None
+        }
+        const upto = self.entries.len - KEEP_WHOLE
+        var text = String.new()
+        if from > 0 && l.summary.len > 0 {
+            text.push("Summary so far, of the first {from} commands: {l.summary.trim()}\n\nThen:\n")
+        }
+        for e in self.entries[from..upto] {
+            text.push(self.line(e))
+        }
+        return SummaryJob { name: self.name.copy(), upto: upto, text: text }
+    }
+
+    /// Keeps a summary the model wrote of conversation `name`'s first `upto` commands.
+    @blocking
+    pub fn set_summary(mut self, name: str, upto: i64, summary: str) {
+        const i = self.index_of(name) ?? return
+        if upto <= self.listed[i].summarized || summary.trim().len == 0 {
+            return
+        }
+        self.listed[i].summary = summary.trim().copy()
+        self.listed[i].summarized = upto
+        self.write_index()
+    }
+
+    /// Every conversation for the window, as JSON lines, the one used last first.
+    pub fn listed_lines(self): List<String> {
+        var out: List<String> = []
+        for l in self.listed {
+            var o = l.to_json()
+            // The window needs no summary.
+            o.set("summary", json.text(""))
+            out.push(o.to_json())
+        }
+        return out
+    }
+
+    /// The newest `most` commands of this conversation for the window, as JSON lines, oldest
+    /// first.
+    pub fn entry_lines(self, most: i64 = 400): List<String> {
+        var out: List<String> = []
+        const from = if self.entries.len > most { self.entries.len - most } else { 0 }
+        for e in self.entries[from..self.entries.len] {
+            out.push(e.to_json().to_json())
         }
         return out
     }
@@ -350,15 +541,6 @@ pub struct History {
         }
         return out
     }
-}
-
-/// Where the first command given to the model is, of `n`: the start of the page before the
-/// last, so that between one and two pages are given and the list only grows within a page.
-pub fn first_shown(n: i64): i64 {
-    if n <= PAGE * 2 {
-        return 0
-    }
-    return ((n - 1) / PAGE - 1) * PAGE
 }
 
 /// Lower case, letters and digits, one space between words; without "the", "my" and
@@ -470,6 +652,76 @@ pub fn ask(heard: str): Ask? {
     return None
 }
 
+// ---- How the chat window shows times.
+
+/// The day `ms` falls on, as a number of days since 1970, at `offset_min` minutes east of UTC.
+pub fn day_of(ms: i64, offset_min: i64): i64 {
+    const local = ms + offset_min * 60000
+    return if local >= 0 { local / 86400000 } else { (local - 86399999) / 86400000 }
+}
+
+/// The heading a conversation goes under in the list, by when it was last used: "Today",
+/// "Yesterday", "Previous 7 days", "Previous 30 days" or "Older".
+pub fn age_group(ms: i64, now_ms: i64, offset_min: i64): String {
+    const days = day_of(now_ms, offset_min) - day_of(ms, offset_min)
+    return (if days <= 0 { "Today" } else if days == 1 { "Yesterday" } else if days < 7 { "Previous 7 days" } else if days < 30 { "Previous 30 days" } else { "Older" }).copy()
+}
+
+/// The day over the messages of that day: "Today", "Yesterday", or "Friday, Dec 18".
+pub fn day_label(ms: i64, now_ms: i64, offset_min: i64): String {
+    const days = day_of(now_ms, offset_min) - day_of(ms, offset_min)
+    if days == 0 {
+        return "Today".copy()
+    }
+    if days == 1 {
+        return "Yesterday".copy()
+    }
+    return date.at_offset(ms, offset_min).format("%A, %b %e").replace("  ", " ")
+}
+
+/// The time of a message: "9:41 PM".
+pub fn clock(ms: i64, offset_min: i64): String {
+    var t = date.at_offset(ms, offset_min).format("%I:%M %p")
+    if t.starts_with("0") {
+        t = t[1..t.len].copy()
+    }
+    return t
+}
+
+test "times as the chat window shows them" {
+    const now = 1766092860000 // Thu Dec 18 2025, 21:21 UTC
+    assert clock(now, 60) == "10:21 PM"
+    assert day_label(now - 3600000, now, 60) == "Today"
+    assert day_label(now - 86400000, now, 60) == "Yesterday"
+    assert day_label(now - 3 * 86400000, now, 60) == "Monday, Dec 15"
+    assert age_group(now, now, 60) == "Today" && age_group(now - 5 * 86400000, now, 60) == "Previous 7 days"
+    assert age_group(now - 90 * 86400000, now, 60) == "Older"
+}
+
+/// A chat's name from its first command, as a chat app makes one: its first words, with the
+/// first letter capital. "open slack and read my latest messages" is "Open slack and read my
+/// latest…".
+pub fn title_of(said: str): String {
+    var words: List<String> = []
+    for w in said.trim().split(" ") {
+        if w.len > 0 {
+            words.push(w.copy())
+        }
+    }
+    if words.len == 0 {
+        return NEW_NAME.copy()
+    }
+    const most = 6
+    var t = words[0..if words.len > most { most } else { words.len }].join(" ")
+    while t.ends_with(".") || t.ends_with("?") || t.ends_with("!") || t.ends_with(",") {
+        t = t[0..t.len - 1].copy()
+    }
+    if words.len > most {
+        t.push("…")
+    }
+    return title(t)
+}
+
 /// A name as said, with its first letter capital: "the trip to lisbon" is "Trip to lisbon".
 fn title(said: str): String {
     var t = said.trim().copy()
@@ -494,6 +746,34 @@ fn title(said: str): String {
         }
     }
     return out
+}
+
+/// What the model is told to do with a summary job's text.
+pub const SUMMARY_PROMPT = """
+    You keep notes of a conversation between a user and Pilot, an assistant that controls
+    their Mac. Below are commands the user gave, with what Pilot did and said. Write a short
+    summary of them for Pilot to read later: what the user asked for and why, what was found
+    or decided (names, files, numbers, answers), what was left unfinished, and anything the
+    user said they like or want. Plain sentences, oldest first, under 150 words. Leave out
+    greetings and anything that didn't matter. Write only the summary.
+    """
+
+/// The summary the model writes of `job`; stopped, with an error, when `stop` turns true, as
+/// it does when the user speaks, so that a summary never holds up a command.
+@blocking
+pub fn summarize(mut brain: Box<any Brain>, job: SummaryJob, stop: fn(): bool, quick: bool = false): Result<String> {
+    const messages = [Message { role: "system", content: SUMMARY_PROMPT.trim().copy() }, Message { role: "user", content: job.text.copy() }]
+    brain.start(messages, quick)?
+    var out = String.new()
+    while true {
+        if stop() {
+            brain.stop()
+            return error("stopped for a command")
+        }
+        const piece = brain.next()? ?? break
+        out.push(piece)
+    }
+    return out.trim().copy()
 }
 
 /// What Pilot says back to a command about conversations, having done it.
@@ -545,13 +825,14 @@ test "commands about conversations are told from commands on the screen" {
     assert ask("open the general channel") == None
 }
 
-test "a conversation keeps its commands and gives the newest to the model" {
+test "a conversation keeps its commands and gives them to the model" {
     var h = History { offset_min: 60 }
+    h.listed.push(Listed { name: "Main", file: "main.jsonl" })
     assert h.context() == ""
     h.add(Entry { at_ms: 1766070000000, said: "open Slack", did: ["Open Slack"] })
     h.add(Entry { at_ms: 1766070060000, said: "who wrote last?", answer: "Ada, about the build." })
     const c = h.context()
-    assert c.starts_with("Conversation: Main. Earlier in it, oldest first:\n")
+    assert c.starts_with("Conversation: Main.\nIts commands, oldest first:\n")
     assert c.contains("“open Slack” → Open Slack\n")
     assert c.contains("“who wrote last?” → said: Ada, about the build.\n")
     // Its times are the clock's, so the text only grows from one command to the next.
@@ -560,20 +841,72 @@ test "a conversation keeps its commands and gives the newest to the model" {
     assert h.context(1766070180000).ends_with("\nIt's now Thu Dec 18 16:03.\n")
 }
 
-test "the model gets one to two pages, and the text only grows within a page" {
-    assert first_shown(3) == 0
-    assert first_shown(16) == 0
-    assert first_shown(17) == 8
-    assert first_shown(24) == 8
-    assert first_shown(25) == 16
+test "older commands are summarized, and the summary takes their place" {
     var h = History {}
-    for i in 0..20 {
-        h.add(Entry { at_ms: 1766070000000 + i * 60000, said: "command {i}" })
+    h.listed.push(Listed { name: "Main", file: "main.jsonl" })
+    for i in 0..30 {
+        h.add(Entry { at_ms: 1766070000000 + i * 60000, said: "find the invoice from supplier number {i} and tell me its total", answer: "The invoice from supplier {i} is for 1,{i}00 dollars, due at the end of the month." })
     }
-    var before = h.context()
-    assert !before.contains("“command 7”") && before.contains("“command 8”")
-    h.add(Entry { at_ms: 1766080000000, said: "command 20" })
-    assert h.context().starts_with(before)
+    // Under the line, nothing to summarize, and the model sees every command.
+    assert h.summary_job() == None
+    assert h.context().contains("supplier number 0 ")
+    for i in 30..60 {
+        h.add(Entry { at_ms: 1766080000000 + i * 60000, said: "find the invoice from supplier number {i} and tell me its total", answer: "The invoice from supplier {i} is for 1,{i}00 dollars, due at the end of the month." })
+    }
+    const job = h.summary_job() ?? SummaryJob {}
+    assert job.upto == 60 - KEEP_WHOLE && job.text.contains("supplier number 0 ") && !job.text.contains("supplier number 55 ")
+    // Before the summary comes, the newest that fit are given.
+    assert h.context().contains("aren't shown") && h.context().contains("supplier number 59 ")
+    h.set_summary("Main", job.upto, "The user went through supplier invoices 0 to 49.")
+    const c = h.context()
+    assert c.starts_with("Conversation: Main.\nSummary of its first 50 commands: The user went through supplier invoices 0 to 49.\nThen, oldest first:\n")
+    assert !c.contains("supplier number 49 ") && c.contains("supplier number 50 ")
+    assert h.summary_job() == None
+}
+
+test "a summary is written by the model, and stops for a command" {
+    const job = SummaryJob { name: "Main", upto: 5, text: "- Fri Dec 18 21:02: “open Slack” → Open Slack\n" }
+    var brain: Box<any Brain> = Box.new(Notes { text: "The user opened Slack." })
+    assert summarize(mut brain, job, () => false) == Ok("The user opened Slack.")
+    assert summarize(mut brain, job, () => true).is_error()
+}
+
+test "a new chat is named by its first command" {
+    assert title_of("open slack and read my latest messages please") == "Open slack and read my latest…"
+    assert title_of("What's on my screen?") == "What's on my screen"
+    var h = History {}
+    h.listed.push(Listed { name: "Main", file: "main.jsonl" })
+    h.start("", 1)
+    assert h.name == NEW_NAME
+    h.add(Entry { at_ms: 2, said: "find flights to Lisbon" })
+    assert h.name == "Find flights to Lisbon" && h.names()[0] == "Find flights to Lisbon"
+    h.start("", 3)
+    h.start("", 4)
+    assert h.names().len == 3
+}
+
+/// A model that writes `text`, a word at a time.
+struct Notes implements Brain {
+    text: String = ""
+    at: i64 = 0
+    fn start(mut self, messages: [Message], quick: bool): Result<void> {
+        self.at = 0
+        return
+    }
+    fn next(mut self): Result<String?> {
+        const words = self.text.split(" ").to_list()
+        if self.at >= words.len {
+            return None
+        }
+        self.at += 1
+        return "{if self.at > 1 { " " } else { "" }}{words[self.at - 1]}"
+    }
+    fn stop(mut self) {}
+    fn warm(mut self, messages: [Message]) {}
+    fn prefetch(mut self, messages: [Message]) {}
+    fn stats(self): String {
+        return ""
+    }
 }
 
 test "conversations start, switch by part of a name, and clear" {
@@ -595,6 +928,8 @@ test "conversations start, switch by part of a name, and clear" {
     assert h.entries.len == 0
     assert answer(mut h, Switch("taxes"), 4).starts_with("I don't have a conversation called taxes")
     assert answer(mut h, List, 4) == "2 conversations: Trip to Lisbon, Main."
+    h.delete("Trip to Lisbon")
+    assert h.name == "Main" && h.names() == ["Main"] && h.entries.len == 1
 }
 
 test "conversations are kept on disk and opened again" {

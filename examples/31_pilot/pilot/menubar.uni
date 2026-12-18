@@ -29,11 +29,15 @@
 @experimental import ui
 @experimental import ui.testing
 import fs
+import json
 import os
 import process
 import pilot.apps
 import pilot.history
 import pilot.history.{History}
+import pilot.memory
+import pilot.memory.{Memory}
+@experimental import ui.markdown
 import pilot.kit.{Progress}
 import pilot.agent
 import pilot.engine
@@ -150,6 +154,8 @@ struct Bridge implements agent.Person {
 
     @blocking
     pub fn say_part(mut self, part: str) {
+        // The start of the reply, for the chat window to show as it is written.
+        self.events.send(Note { kind: "saying", text: part.copy() })
         self.voice.speak(part, cut: false)
     }
 
@@ -260,9 +266,18 @@ struct Shared {
 /// heard as nothing, and a voice that stops working don't end it: the voice is started again
 /// and the call goes on. You can talk over Pilot while it speaks: it stops, and hears you.
 @blocking
-fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs: Channel<Job>, events: Channel<Note>, answers: Channel<bool>, model_jobs: Channel<Job>, reconnected: Channel<String>) {
+fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs: Channel<Job>, events: Channel<Note>, answers: Channel<bool>, model_jobs: Channel<Job>, reconnected: Channel<String>, quiet: Quiet) {
     const spoken = Atomic.new(false)
     var s = common.lock().s.copy()
+    // The conversations, like channels: the one in use is given to the model with each
+    // command, whole, its older part summarized (`quiet`); and what Pilot remembers about
+    // you, in every conversation. Read first, so that the chat window has them at once.
+    var past = History.open(if s.history { conversations_dir() } else { "" })
+    var mem = Memory.load(if s.history { "{pilot_home()}/memory.md" } else { "" })
+    events.send(conversation_note(past))
+    events.send(history_note(past))
+    events.send(memory_note(mem))
+    var summarizing = false
     // One voice, for hearing and speaking, so that Pilot hears you talk over it.
     var v = s.voice()
     const got_ready = (pr: Progress) => events.send(Note { kind: "loading", text: if pr.stage == "done" { "" } else { pr.line() }, part: pr.fraction() })
@@ -284,10 +299,6 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
     var seen = version.load()
     var a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
     events.send(saved(a))
-    // The conversations, like channels: the one in use is given to the model with each command.
-    var past = History.open(if s.history { conversations_dir() } else { "" })
-    events.send(conversation_note(past))
-    events.send(history_note(past))
     var in_call = false
     const log_file = log.path()
     log.line(log_file, "started", "Pilot, with {s.server}")
@@ -298,6 +309,8 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
     const app_words = apps.words(apps.installed(), most: 70)
     while true {
         var job = Job {}
+        // Nothing is being heard or run until a turn starts.
+        quiet.busy.store(false)
         if in_call && ending.load() {
             in_call = false
             v.hush()
@@ -336,6 +349,32 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             events.send(saved(a))
             continue
         }
+        // A summary the model wrote while nobody was speaking.
+        while const done = quiet.summaries.try_receive() {
+            past.set_summary(done.name, done.upto, done.text)
+            summarizing = false
+            log.line(log_file, "conversation", "summarized the first {done.upto} commands of {done.name}")
+        }
+        if job.action == "warm" {
+            // Typing in the chat window: the server reads the conversation and the screen
+            // while the rest is typed.
+            a.earlier = if s.history { past.context(history.now()) } else { String.new() }
+            a.set_memory(mem.text())
+            a.warm()
+            continue
+        }
+        if job.action == "forget_fact" {
+            _ = mem.forget(job.value)
+            events.send(memory_note(mem))
+            continue
+        }
+        if job.action == "delete_conversation" {
+            past.delete(job.value)
+            a.new_conversation()
+            events.send(conversation_note(past))
+            events.send(history_note(past))
+            continue
+        }
         if job.action == "conversation" || job.action == "new_conversation" || job.action == "clear_conversation" {
             const ask = if job.action == "conversation" { history.Ask.Switch(job.value.copy()) } else if job.action == "new_conversation" { history.Ask.Start(job.value.copy()) } else { history.Ask.Clear }
             const said = history.answer(mut past, ask, history.now())
@@ -353,6 +392,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         // What the model is told of this conversation: before listening, so that the warm-up
         // while you speak has the server read it too.
         a.earlier = if s.history { past.context(history.now()) } else { String.new() }
+        a.set_memory(mem.text())
         var command = job.text.copy()
         spoken.store(job.listen || over)
         if job.listen {
@@ -376,7 +416,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             }
             v.expect_words(expected)
             events.send(Note { kind: "status", text: "listening" })
-            command = match hear(mut a, mut v, events, ending, if in_call { QUIET_MS } else { 60000 }) {
+            command = match hear(mut a, mut v, events, ending, if in_call { QUIET_MS } else { 60000 }, quiet.busy) {
                 Ok(t) => {
                     missed = 0
                     a.heard_note = heard_note(t)
@@ -424,6 +464,22 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         events.send(Note { kind: "heard", text: command.copy() })
         // "New conversation about the trip", "switch to the trip conversation": Pilot's own,
         // not the screen's.
+        // "Remember that...", "what do you remember about me?": Pilot's own too.
+        if const ask = memory.ask(command) {
+            const said = if s.history { memory.answer(mut mem, ask) } else { "Memory is off: history = false in settings.toml." }
+            a.set_memory(mem.text())
+            log.line(log_file, "memory", said)
+            v.speak(said, cut: false)
+            events.send(memory_note(mem))
+            if s.history {
+                past.add(history.Entry { at_ms: history.now(), said: command.trim().copy(), answer: said.copy() })
+                events.send(conversation_note(past))
+                events.send(history_note(past))
+            }
+            events.send(Note { kind: "said", text: said.copy() })
+            events.send(Note { kind: "done", text: said.copy(), ok: true })
+            continue
+        }
         if const ask = history.ask(command) {
             const said = if s.history { history.answer(mut past, ask, history.now()) } else { "Conversations are off: history = false in settings.toml." }
             a.new_conversation()
@@ -438,6 +494,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         if in_call && v.is_live() {
             v.watch()
         }
+        quiet.busy.store(true)
         var o = a.run(command)
         // The model's server didn't take it: a key changed under Pilot, or the server isn't
         // running. The model's worker gets it going again, with the key read afresh, and the
@@ -468,12 +525,31 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             Interrupted(_) => true
             _ => false
         }
+        quiet.busy.store(false)
+        quiet.idle_since.store(time.now_ms())
         log.line(log_file, if worked { "done" } else { "failed" }, outcome(o))
         if s.history {
             if const e = entry(command, o, a.did, history.now()) {
                 past.add(e)
                 events.send(conversation_note(past))
                 events.send(history_note(past))
+            }
+            // What the model asked to remember about you.
+            if a.learned.len > 0 {
+                for f in a.learned {
+                    if mem.add(f) {
+                        log.line(log_file, "memory", "remembered: {f}")
+                    }
+                }
+                events.send(memory_note(mem))
+            }
+            // The conversation has grown past what is given whole: its older part is
+            // summarized, away from any command.
+            if !summarizing {
+                if const wanted = past.summary_job() {
+                    summarizing = true
+                    quiet.wanted.send(wanted)
+                }
             }
         }
         match o {
@@ -519,7 +595,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
 /// `wait_ms`, or the call was ended. Without the live voice, it records, then reads the
 /// recording.
 @blocking
-fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<bool>, wait_ms: i64): Result<Turn> {
+fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<bool>, wait_ms: i64, busy: Atomic<bool>): Result<Turn> {
     if !v.is_live() {
         return Turn { text: v.listen()? }
     }
@@ -551,6 +627,9 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
         }
         const h = got ?? return Turn {}
         if h.kind == "start" || h.kind == "barge" {
+            // The user is speaking: a summary being written stops, so it doesn't hold up the
+            // model's server.
+            busy.store(true)
             if h.kind == "barge" {
                 log.line(log.path(), "talk-over", "Pilot stopped speaking")
             }
@@ -822,10 +901,68 @@ fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, event
 
 /// Why a command failed when the model's server is to blame and reconnecting may help: its key
 /// was refused, it isn't running, or the model isn't there. `None` for any other failure.
-/// Where the conversations are kept: ~/.pilot/conversations.
-fn conversations_dir(): String {
+/// ~/.pilot, made if it is missing.
+@blocking
+fn pilot_home(): String {
     const home = os.env("HOME") ?? ""
-    return if home.len > 0 { "{home}/.pilot/conversations" } else { String.new() }
+    if home.len == 0 {
+        return String.new()
+    }
+    _ = fs.create_dir("{home}/.pilot")
+    return "{home}/.pilot"
+}
+
+/// Where the conversations are kept: ~/.pilot/conversations.
+@blocking
+fn conversations_dir(): String {
+    const home = pilot_home()
+    return if home.len > 0 { "{home}/conversations" } else { String.new() }
+}
+
+/// What the worker and the summary writer share: whether a command is being heard or run,
+/// when the last ended, and the summaries asked for and written.
+pub struct Quiet {
+    pub busy: Atomic<bool> = Atomic.new(false)
+    pub idle_since: Atomic<i64> = Atomic.new(0)
+    pub wanted: Channel<history.SummaryJob> = Channel<history.SummaryJob>.new()
+    pub summaries: Channel<history.SummaryJob> = Channel<history.SummaryJob>.new()
+}
+
+/// Writes the summaries the worker asks for, with the model, only while nobody is speaking
+/// and no command runs (and has run for `QUIET_FOR_MS`): one that is being written when the
+/// user starts speaking stops, and is written again later.
+@blocking
+fn summarize_quietly(common: Mutex<Shared>, quiet: Quiet) {
+    while true {
+        const job = quiet.wanted.receive_blocking() ?? return
+        var tries = 0
+        while tries < 5 {
+            while quiet.busy.load() || time.now_ms() - quiet.idle_since.load() < QUIET_FOR_MS {
+                time.sleep_blocking(500)
+            }
+            const s = common.lock().s.copy()
+            var brain: Box<any agent.Brain> = Box.new(s.lm())
+            const busy = quiet.busy
+            match history.summarize(mut brain, job, () => busy.load(), quick: s.quick_model.len > 0) {
+                Ok(text) => {
+                    quiet.summaries.send(history.SummaryJob { name: job.name.copy(), upto: job.upto, text: text })
+                    break
+                }
+                Err(e) => {
+                    log.line(log.path(), "conversation", "summary not written: {e.message}")
+                    tries += 1
+                }
+            }
+        }
+    }
+}
+
+/// How long after a command a summary may be written.
+const QUIET_FOR_MS: i64 = 4000
+
+/// What Pilot remembers, for the chat window.
+fn memory_note(m: Memory): Note {
+    return Note { kind: "memory", items: m.facts.copy() }
 }
 
 /// What a command adds to the conversation; nothing for words not said to Pilot, and for
@@ -856,14 +993,16 @@ pub fn entry(command: str, o: Outcome, did: [String], now_ms: i64): history.Entr
     return history.Entry { at_ms: now_ms, said: command.trim().copy(), did: steps, answer: answer, ok: ok }
 }
 
-/// The conversation in use and the others, for the menu: `text` is its name, `items` all.
+/// The conversation in use and the others, for the menu and the chat window: `text` is its
+/// name, `items` each as a JSON line (`history.Listed`), the one used last first.
 fn conversation_note(h: History): Note {
-    return Note { kind: "conversations", text: h.name.copy(), items: h.names() }
+    return Note { kind: "conversations", text: h.name.copy(), items: h.listed_lines() }
 }
 
-/// The conversation's commands, newest first, for the window's History tab.
+/// The conversation's commands, oldest first, as JSON lines (`history.Entry`), for the chat
+/// window.
 fn history_note(h: History): Note {
-    return Note { kind: "history", items: h.lines() }
+    return Note { kind: "history", text: h.name.copy(), items: h.entry_lines() }
 }
 
 pub fn server_trouble(o: Outcome): String? {
@@ -1098,6 +1237,16 @@ pub struct Step {
     pub mark: Mark = Doing
 }
 
+/// The chat window's size, its list of chats, and the column its messages are set in, as
+/// wide as reads well.
+const CHAT_WIDTH: f64 = 980
+const CHAT_HEIGHT: f64 = 700
+const SIDEBAR: f64 = 260
+const COLUMN: f64 = 720
+
+/// What an empty chat offers to start with.
+const SUGGESTIONS = ["What's on my screen?", "Open my latest download", "What do you remember about me?"]
+
 /// The window's size; it is a panel to glance at, not a place to work in.
 const WIDTH: f64 = 420
 const HEIGHT: f64 = 500
@@ -1105,7 +1254,7 @@ const HEIGHT: f64 = 500
 const TALK: f64 = 88
 const BAR: f64 = 152
 /// The tabs at the foot, and the pill that glides between them.
-const TAB: f64 = 88
+const TAB: f64 = 96
 /// The pill's key, to find it in tests.
 const PILL: i64 = 901
 /// The servers Pilot can pick, as the settings name them.
@@ -1113,6 +1262,41 @@ const KINDS: [str; 4] = ["pilot", "lmstudio", "omlx", "splash"]
 
 /// Pilot's colours: warm near-black surfaces, quiet text, and one terracotta accent for the
 /// one thing to press. Always dark, so the window and the bar on the screen look alike.
+/// Your words in the chat: on the right, in a bubble, with their time under them.
+fn said_bubble(text: str, time: str): ui.View<Pilot> {
+    return Column(align: End, gap: 4) {
+        Text(text, padding_x: 14, padding_y: 9, radius: 18, background: Subtle, max_width: 520)
+        Text(time, style: Caption, color: Muted, padding_x: 6)
+    }
+}
+
+/// The chat window's themes: the system's light and dark, with Pilot's colour.
+pub fn chat_light(): ui.Theme {
+    var t = ui.light()
+    t.accent = rgb(196, 92, 60, 1)
+    t.primary = rgb(196, 92, 60, 1)
+    t.ring = rgb(196, 92, 60, 1)
+    t.selected = rgb(0, 0, 0, 0.07)
+    t.selection = rgb(196, 92, 60, 0.25)
+    t.subtle = rgb(238, 237, 234, 1)
+    t.surface = rgb(247, 246, 244, 1)
+    t.border = rgb(226, 224, 220, 1)
+    t.input_border = rgb(222, 220, 216, 1)
+    t.radius = 8
+    t.radius_large = 14
+    return t
+}
+
+pub fn chat_dark(): ui.Theme {
+    var t = theme()
+    t.selected = rgb(255, 255, 255, 0.08)
+    t.subtle = rgb(56, 53, 50, 1)
+    t.surface = rgb(30, 29, 27, 1)
+    t.background = rgb(37, 35, 33, 1)
+    t.elevated = rgb(46, 43, 41, 1)
+    return t
+}
+
 pub fn theme(): ui.Theme {
     var t = ui.dark()
     t.background = rgb(26, 25, 24, 1)
@@ -1170,11 +1354,22 @@ pub struct Pilot implements ui.Component {
     @state pub out_loud: bool = false
     @state pub typed: String = ""
     @state pub saved: List<String> = []
-    /// The conversation in use, the others, and its commands ("time\tsaid\tanswer", newest
-    /// first).
+    /// The chat window: whether it is open (and to be brought forward), the conversation in
+    /// use, every conversation, the one in use's messages, what Pilot remembers, what is being
+    /// typed, whether the list of conversations or the memory page is shown, and the messages
+    /// whose steps are opened.
+    @state pub chat_open: bool = false
+    @state pub chat_raise: bool = false
     @state pub conversation: String = "Main"
-    @state pub conversations: List<String> = []
-    @state pub past: List<String> = []
+    @state pub chats: List<history.Listed> = []
+    @state pub messages: List<history.Entry> = []
+    @state pub facts: List<String> = []
+    @state pub draft: String = ""
+    @state pub sidebar: bool = true
+    @state pub show_memory: bool = false
+    @state pub open_steps: List<i64> = []
+    /// Minutes east of UTC, for the times shown: the Mac's.
+    @state pub offset_min: i64 = 0
     /// Whether a call is on: Pilot keeps listening between commands.
     @state pub in_call: bool = false
     /// How quick the last spoken command was.
@@ -1199,7 +1394,7 @@ pub struct Pilot implements ui.Component {
     @state pub models: List<String> = []
     @state pub model_note: String = ""
     @state pub model_busy: bool = false
-    /// 0 for Now, 1 for History, 2 for Saved, 3 for Model.
+    /// 0 for Now, 1 for Saved, 2 for Model.
     @state pub tab: i64 = 0
     @state pub active: bool = true
     @state pub beat: i64 = 0
@@ -1210,6 +1405,9 @@ pub struct Pilot implements ui.Component {
     fn view(self): ui.View<Pilot> {
         const events = self.events
         return App(stays_open: !self.quitting) {
+            if !self.quitting && self.chat_open {
+                self.chat_window()
+            }
             if !self.quitting {
                 Window("Pilot", key: "pilot", width: WIDTH, height: HEIGHT, theme: theme(), dark_theme: theme(), title_bar: Transparent, focused: self.summoned && !self.hidden, on_active: (mut me, on) => me.shown(on), on_key: self.window_keys(), global_keys: self.global_keys(), status_items: [
                     StatusItem(if self.in_call { "●" } else if self.busy() { "…" } else { "" }, icon: Bot, label: "Pilot") {
@@ -1237,15 +1435,8 @@ pub struct Pilot implements ui.Component {
                         MenuItem(if self.mtp_note().len == 0 { "MTP" } else { "MTP (not here)" }, on_click: (mut me) => me.toggle_mtp(), checked: self.mtp_on(), disabled: self.mtp_note().len > 0 || self.model_busy)
                         MenuItem("Let the Model Think First", on_click: (mut me) => me.toggle_thinking(), checked: self.thinking, disabled: self.model_busy)
                         Divider()
-                        MenuItem("Conversation: {self.conversation}") {
-                            for name in self.conversations {
-                                const n = name.copy()
-                                MenuItem(name.copy(), on_click: (mut me) => me.use_conversation(n), checked: name == self.conversation)
-                            }
-                            Divider()
-                            MenuItem("New Conversation", on_click: (mut me) => me.new_conversation())
-                            MenuItem("Clear This Conversation", on_click: (mut me) => me.clear_conversation(), disabled: self.past.len == 0)
-                        }
+                        MenuItem("Open Chat", on_click: (mut me) => me.open_chat())
+                        MenuItem("New Chat", on_click: (mut me) => me.new_chat())
                         MenuItem("Voice: {voice_label(self.voice)}") {
                             for pair in VOICES {
                                 const id = pair[0].copy()
@@ -1274,8 +1465,6 @@ pub struct Pilot implements ui.Component {
                         if self.tab == 0 {
                             self.now()
                         } else if self.tab == 1 {
-                            self.history_list()
-                        } else if self.tab == 2 {
                             self.saved_list()
                         } else {
                             self.model_panel()
@@ -1321,6 +1510,8 @@ pub struct Pilot implements ui.Component {
             Text(if self.in_call && self.phase == Listening { "On a call" } else { phase_label(self.phase) }, style: Caption, color: Muted, key: 1)
                 .transition(Fade)
             Spacer()
+            IconButton(MessageSquare, label: "Open chat", on_click: (mut me) => me.open_chat(), size: 24)
+                .tooltip("Your conversations with Pilot, to read and type in")
             Text(agent.keys(self.hotkey.replace("-", "+")), style: Caption, color: Muted)
                 .tooltip("Press it in any app to start or end a call with Pilot")
         }
@@ -1483,49 +1674,6 @@ pub struct Pilot implements ui.Component {
     }
 
     /// The saved commands, which run again without the model.
-    /// The conversation in use: its name, the others to go back to, and what was said in it,
-    /// newest first.
-    fn history_list(self): ui.View<Pilot> {
-        return Column(gap: 8, key: 45) {
-            Row(gap: 8, align: Center, padding_x: 4) {
-                Text(self.conversation.copy(), weight: Medium, wrap: false, grow: 1, width: 0)
-                Button("New", on_click: (mut me) => me.new_conversation(), style: Ghost, size: Small)
-            }
-            if self.conversations.len > 1 {
-                Row(gap: 6, padding_x: 4) {
-                    for i, name in self.conversations {
-                        if name != self.conversation && i < 5 {
-                            const n = name.copy()
-                            Button(name.copy(), on_click: (mut me) => me.use_conversation(n), style: Outline, size: Small)
-                        }
-                    }
-                }
-            }
-            if self.past.len == 0 {
-                Text("Nothing said here yet. What you say and what Pilot does are kept here, and Pilot remembers them for “do that again” and “the file from before”. Say “new conversation about…” to start another.", style: Caption, color: Muted, wrap: true, key: 46)
-            } else {
-                Column(gap: 2, key: 47) {
-                    for i, item in self.past {
-                        if i < 12 {
-                            const parts = item.split("\t").to_list()
-                            Column(gap: 1, padding_x: 10, padding_y: 5, radius: 10, key: 500 + i) {
-                                Row(gap: 8, align: Center) {
-                                    Text(if parts.len > 1 { parts[1].copy() } else { item.copy() }, wrap: false, grow: 1, width: 0)
-                                    Text(parts[0].copy(), style: Caption, color: Muted)
-                                }
-                                if parts.len > 2 {
-                                    Text(parts[2].copy(), style: Caption, color: Muted, wrap: false)
-                                }
-                            }
-                                .transition(Rise)
-                        }
-                    }
-                }
-            }
-        }
-            .transition(Fade)
-    }
-
     fn saved_list(self): ui.View<Pilot> {
         if self.saved.len == 0 {
             return Column(gap: 6, padding_x: 4, key: 40) {
@@ -1619,7 +1767,7 @@ pub struct Pilot implements ui.Component {
     fn tabs(self): ui.View<Pilot> {
         const at = (self.tab as f64) * TAB
         return Row(justify: Center) {
-            Stack(width: TAB * 4 + 6, height: 30, radius: 15, background: Subtle, align: Start) {
+            Stack(width: TAB * 3 + 6, height: 30, radius: 15, background: Subtle, align: Start) {
                 Row(padding: 3) {
                     Row(width: at, key: 1).animated(curve: Snappy)
                     Row(width: TAB, height: 24, radius: 12, background: Elevated, key: PILL)
@@ -1627,9 +1775,8 @@ pub struct Pilot implements ui.Component {
                 }
                 Row(padding: 3) {
                     tab_label("Now", self.tab == 0, 0)
-                    tab_label("History", self.tab == 1, 1)
-                    tab_label(if self.saved.len > 0 { "Saved · {self.saved.len}" } else { "Saved" }, self.tab == 2, 2)
-                    tab_label("Model", self.tab == 3, 3)
+                    tab_label(if self.saved.len > 0 { "Saved · {self.saved.len}" } else { "Saved" }, self.tab == 1, 1)
+                    tab_label("Model", self.tab == 2, 2)
                 }
             }
         }
@@ -1699,18 +1846,394 @@ pub struct Pilot implements ui.Component {
         }
     }
 
-    /// Goes back to a conversation: Pilot is given what was said in it from the next command.
+    /// Goes to a conversation: it is shown at once, and Pilot is given what was said in it
+    /// from the next command.
     pub fn use_conversation(mut self, name: str) {
+        self.show_memory = false
+        if name == self.conversation {
+            return
+        }
+        self.conversation = name.copy()
+        self.messages.clear()
+        self.open_steps.clear()
         self.jobs.send(Job { action: "conversation", value: name.copy() })
     }
 
-    /// Starts a conversation, named by when it started.
-    pub fn new_conversation(mut self) {
+    /// Starts a chat, named by its first message, and opens the chat window on it.
+    pub fn new_chat(mut self) {
+        self.open_chat()
+        self.conversation = history.NEW_NAME.copy()
+        self.messages.clear()
+        self.open_steps.clear()
         self.jobs.send(Job { action: "new_conversation" })
     }
 
-    pub fn clear_conversation(mut self) {
+    pub fn clear_conversation(mut self, name: str) {
+        if name != self.conversation {
+            self.use_conversation(name)
+        }
+        self.messages.clear()
         self.jobs.send(Job { action: "clear_conversation" })
+    }
+
+    pub fn delete_conversation(mut self, name: str) {
+        self.jobs.send(Job { action: "delete_conversation", value: name.copy() })
+    }
+
+    pub fn open_chat(mut self) {
+        self.chat_open = true
+        self.chat_raise = true
+        self.show_memory = false
+        // A menu bar app's window comes to the front only when the app does.
+        _ = look.show_window("Chat", true)
+    }
+
+    pub fn close_chat(mut self) {
+        self.chat_open = false
+        self.chat_raise = false
+    }
+
+    fn chat_active(mut self, on: bool) {
+        if on {
+            self.chat_raise = false
+        }
+    }
+
+    /// What is typed in the chat window; the first letter has the model's server read the
+    /// conversation and the screen while the rest is typed.
+    fn drafting(mut self, own text: String) {
+        if self.draft.len == 0 && text.len > 0 && !self.busy() {
+            self.jobs.send(Job { action: "warm" })
+        }
+        self.draft = text
+    }
+
+    /// Sends what is typed in the chat window to the conversation in use.
+    pub fn chat_send(mut self) {
+        const text = self.draft.trim().copy()
+        if text.len == 0 || (self.busy() && !self.in_call) {
+            return
+        }
+        self.draft = String.new()
+        self.show_memory = false
+        self.start(Job { text: text })
+    }
+
+    fn suggest(mut self, text: str) {
+        self.draft = text.copy()
+        self.chat_send()
+    }
+
+    fn toggle_steps(mut self, i: i64) {
+        var kept: List<i64> = []
+        var was = false
+        for k in self.open_steps {
+            if k == i {
+                was = true
+            } else {
+                kept.push(k)
+            }
+        }
+        if !was {
+            kept.push(i)
+        }
+        self.open_steps = kept
+    }
+
+    pub fn forget_fact(mut self, fact: str) {
+        var kept: List<String> = []
+        for f in self.facts {
+            if f != fact {
+                kept.push(f.copy())
+            }
+        }
+        self.facts = kept
+        self.jobs.send(Job { action: "forget_fact", value: fact.copy() })
+    }
+
+    // ---- The chat window: conversations in a list at its side, like Claude Duet's channels,
+    // and the one in use as a chat, newest at the bottom, with a field to type in.
+
+    fn chat_window(self): ui.View<Pilot> {
+        return Window("Chat", key: "chat", width: CHAT_WIDTH, height: CHAT_HEIGHT, theme: chat_light(), dark_theme: chat_dark(), title_bar: Transparent, focused: self.chat_raise, on_active: (mut me, on) => me.chat_active(on), on_close: (mut me) => me.close_chat(), on_key: [Key("cmd-n", (mut me) => me.new_chat())]) {
+            Row(grow: 1) {
+                if self.sidebar {
+                    self.chat_sidebar()
+                        .transition(SlideRight)
+                    Divider(key: 59)
+                }
+                self.chat_main()
+            }
+        }
+    }
+
+    /// The conversations, the one used last first, under the day they were used; the memory
+    /// page at the foot.
+    fn chat_sidebar(self): ui.View<Pilot> {
+        const now = history.now()
+        const off = self.offset_min
+        return Column(width: SIDEBAR, padding_x: 10, padding_y: 8, gap: 2, background: Surface, key: 60) {
+            Row(height: 36, align: Center, gap: 2) {
+                // Room for the window's buttons.
+                Row(width: 70) {}
+                Spacer()
+                IconButton(PanelLeft, label: "Hide the list of chats", on_click: (mut me) => me.sidebar = false, size: 28)
+                    .tooltip("Hide chats")
+                IconButton(SquarePen, label: "New chat", on_click: (mut me) => me.new_chat(), size: 28)
+                    .tooltip("New chat")
+            }
+                .drags_window()
+            Scroll(grow: 1, gap: 1, padding_y: 6) {
+                for i, c in self.chats {
+                    const group = history.age_group(c.last_ms, now, off)
+                    if i == 0 || history.age_group(self.chats[i - 1].last_ms, now, off) != group {
+                        Text(group, style: Caption, weight: Medium, color: Muted, padding_x: 10, padding_y: 6, key: 3000 + i)
+                    }
+                    self.chat_row(i, c)
+                }
+            }
+            Divider()
+            Pressable(on_click: (mut me) => me.show_memory = true, selected: self.show_memory, padding_x: 10, radius: 8, key: 61) {
+                Row(height: 36, gap: 8, align: Center) {
+                    Icon(Star, label: "", color: Muted, size: 14)
+                    Text("Memory", grow: 1)
+                    if self.facts.len > 0 {
+                        Text("{self.facts.len}", style: Caption, color: Muted)
+                    }
+                }
+            }
+        }
+    }
+
+    fn chat_row(self, i: i64, c: history.Listed): ui.View<Pilot> {
+        const name = c.name.copy()
+        const clear = c.name.copy()
+        const gone = c.name.copy()
+        const on = !self.show_memory && c.name == self.conversation
+        return Pressable(on_click: (mut me) => me.use_conversation(name), selected: on, padding_x: 10, radius: 8, key: 1000 + i) {
+            Row(height: 32, align: Center) {
+                Text(c.name.copy(), wrap: false, lines: 1, grow: 1, width: 0, weight: if on { Medium } else { Regular })
+            }
+        }
+            .context_menu([MenuItem("Clear Chat", on_click: (mut me) => me.clear_conversation(clear)), MenuItem("Delete Chat", on_click: (mut me) => me.delete_conversation(gone))])
+            .tooltip(if c.said.len > 0 { "Last: {c.said}" } else { "" })
+    }
+
+    /// The conversation in use, or the memory page.
+    fn chat_main(self): ui.View<Pilot> {
+        return Column(grow: 1, background: Elevated, key: 70) {
+            self.chat_top()
+            if self.show_memory {
+                self.memory_page()
+            } else if self.messages.len == 0 && !self.live_turn() {
+                self.chat_empty()
+            } else {
+                ListView(self.turns(), row: (me, i) => me.turn_view(i), estimated_height: 120, anchor: Bottom, grow: 1, scroll_to: self.turns() - 1, key: 71)
+            }
+            if !self.show_memory {
+                self.composer()
+            }
+        }
+    }
+
+    /// The chat's name, what Pilot is doing, and a call.
+    fn chat_top(self): ui.View<Pilot> {
+        const title = if self.show_memory { "Memory" } else { self.conversation.copy() }
+        const state = if self.in_call && self.phase == Listening { "On a call" } else if self.busy() { phase_label(self.phase) } else { "" }
+        return Row(height: 48, padding_x: 14, gap: 8, align: Center, key: 72) {
+            if !self.sidebar {
+                Row(width: 70) {}
+                IconButton(PanelLeft, label: "Show the list of chats", on_click: (mut me) => me.sidebar = true, size: 28)
+                IconButton(SquarePen, label: "New chat", on_click: (mut me) => me.new_chat(), size: 28)
+            }
+            Text(title, weight: Semibold, wrap: false, lines: 1, grow: 1, width: 0)
+            if state.len > 0 {
+                Row(gap: 6, align: Center, key: 73) {
+                    if self.phase != Asking {
+                        Spinner(size: 12)
+                    }
+                    Text(state, style: Caption, color: Muted)
+                }
+                    .transition(Fade)
+            }
+            Button(if self.in_call { "End Call" } else { "Talk" }, on_click: (mut me) => me.talk(), style: if self.in_call { Danger } else { Ghost }, size: Small)
+                .tooltip(if self.in_call { "Stop listening" } else { "Talk to Pilot: it listens until you say goodbye" })
+        }
+            .drags_window()
+    }
+
+    /// Before anything is said: what Pilot is, and a few things to start with.
+    fn chat_empty(self): ui.View<Pilot> {
+        return Column(grow: 1, align: Center, justify: Center, gap: 12, padding_x: 32, key: 74) {
+            Icon(Bot, label: "", color: Accent, size: 30)
+            Text("What can I do for you?", style: Title, weight: Semibold, align: Center)
+            Text("Type here or talk. Pilot sees your screen, remembers this chat, and keeps what you ask it to remember in every chat.", color: Muted, align: Center, max_width: 440)
+            Row(gap: 8, padding_y: 8) {
+                for i, s in SUGGESTIONS {
+                    const said = s.copy()
+                    Button(s, on_click: (mut me) => me.suggest(said), style: Outline, size: Small, key: 75 + i)
+                }
+            }
+        }
+            .transition(Fade)
+    }
+
+    /// The messages, and the one Pilot is working on.
+    fn turns(self): i64 {
+        return self.messages.len + if self.live_turn() { 1 } else { 0 }
+    }
+
+    /// Whether the command Pilot is working on isn't among the messages yet.
+    fn live_turn(self): bool {
+        if !self.busy() || self.heard.len == 0 {
+            return false
+        }
+        if self.messages.len > 0 && self.messages[self.messages.len - 1].said == self.heard.trim() && history.now() - self.messages[self.messages.len - 1].at_ms < 15000 {
+            return false
+        }
+        return true
+    }
+
+    /// One message and Pilot's reply: the day over the first of a day, your words on the
+    /// right, the steps Pilot took, folded, and its reply.
+    fn turn_view(self, i: i64): ui.View<Pilot> {
+        if i >= self.messages.len {
+            return self.live_view(i)
+        }
+        const e = self.messages[i]
+        const off = self.offset_min
+        const day = history.day_of(e.at_ms, off)
+        const first = i == 0 || history.day_of(self.messages[i - 1].at_ms, off) != day
+        return Row(justify: Center, padding_x: 28, key: 5000 + i) {
+            Column(max_width: COLUMN, width: 0, grow: 1, gap: 10, padding_y: 10) {
+                if first {
+                    Text(history.day_label(e.at_ms, history.now(), off), style: Caption, weight: Medium, color: Muted, align: Center, padding_y: 6)
+                }
+                said_bubble(e.said, history.clock(e.at_ms, off))
+                if e.did.len > 0 {
+                    self.steps_fold(i, e.did)
+                }
+                if !e.ok {
+                    Row(gap: 8, padding_x: 12, padding_y: 9, radius: 12, background: Subtle, align: Center) {
+                        Icon(CircleAlert, label: "Didn't work", color: Danger, size: 15)
+                        Text(e.answer.copy(), grow: 1, width: 0)
+                    }
+                } else if e.answer.len > 0 {
+                    markdown.Markdown(e.answer.copy(), actions: true)
+                } else if e.did.len == 0 {
+                    Text("Done.", color: Muted)
+                }
+            }
+        }
+    }
+
+    /// The command Pilot is working on: your words, the steps so far, and the reply as it is
+    /// written, or what Pilot is doing until it is.
+    fn live_view(self, i: i64): ui.View<Pilot> {
+        return Row(justify: Center, padding_x: 28, key: 5000 + i) {
+            Column(max_width: COLUMN, width: 0, grow: 1, gap: 10, padding_y: 10) {
+                said_bubble(self.heard, "now")
+                if self.steps.len > 0 {
+                    Column(gap: 5, padding_x: 4) {
+                        for k, st in self.steps {
+                            Row(gap: 8, align: Center, key: 6000 + k) {
+                                if st.mark == Doing {
+                                    Spinner(size: 12)
+                                } else {
+                                    Icon(if st.mark == Did { Check } else { CircleX }, label: "", color: if st.mark == Did { Success } else { Danger }, size: 12)
+                                }
+                                Text(st.text.copy(), style: Caption, color: Muted)
+                            }
+                                .transition(Rise)
+                        }
+                    }
+                }
+                if self.asking.len > 0 {
+                    Column(gap: 10, padding: 14, radius: 14, background: Surface, border: Border) {
+                        Text(self.asking.copy(), weight: Medium)
+                        Row(gap: 8) {
+                            Button("Do it", on_click: (mut me) => me.answer(true), style: Primary, size: Small)
+                            Button("Don't", on_click: (mut me) => me.answer(false), size: Small)
+                        }
+                    }
+                        .transition(Rise)
+                } else if self.reply.len > 0 {
+                    markdown.Markdown(self.reply.copy())
+                } else {
+                    Row(gap: 8, align: Center, key: 6999) {
+                        Spinner(size: 14)
+                        Text("{phase_label(self.phase)}…", color: Muted)
+                    }
+                        .transition(Fade)
+                }
+            }
+        }
+    }
+
+    /// "Did 3 steps", which opens to the steps.
+    fn steps_fold(self, i: i64, did: [String]): ui.View<Pilot> {
+        const open = self.open_steps.contains(i)
+        return Column(gap: 6, align: Start) {
+            Pressable(on_click: (mut me) => me.toggle_steps(i), padding_x: 8, padding_y: 4, radius: 8) {
+                Row(gap: 6, align: Center) {
+                    Icon(if open { ChevronDown } else { ChevronRight }, label: "", color: Muted, size: 12)
+                    Text(if did.len == 1 { "Did 1 step" } else { "Did {did.len} steps" }, style: Caption, color: Muted)
+                }
+            }
+            if open {
+                Column(gap: 5, padding_x: 14) {
+                    for k, d in did {
+                        Row(gap: 8, align: Center, key: k) {
+                            Icon(Check, label: "", color: Success, size: 12)
+                            Text(d.copy(), style: Caption, color: Muted)
+                        }
+                    }
+                }
+                    .transition(Rise)
+            }
+        }
+    }
+
+    /// Where you type: Return sends; the button beside it sends too.
+    fn composer(self): ui.View<Pilot> {
+        const ready = self.draft.trim().len > 0 && (!self.busy() || self.in_call)
+        return Row(justify: Center, padding_x: 28, padding_y: 12, key: 80) {
+            Column(max_width: COLUMN, width: 0, grow: 1, gap: 6) {
+                Row(gap: 6, padding_x: 6, padding_y: 6, align: Center, radius: 22, background: Surface, border: Border) {
+                    TextField(self.draft, on_change: (mut me, t) => me.drafting(t), label: "Message Pilot", placeholder: if self.busy() && !self.in_call { "Pilot is working…" } else { "Message Pilot" }, bordered: false, on_submit: (mut me) => me.chat_send(), autofocus: true, grow: 1, key: 81)
+                    IconButton(ArrowUp, label: "Send", on_click: (mut me) => me.chat_send(), disabled: !ready, size: 30)
+                }
+                    .shadow(blur: 10, y: 2, color: Rgb(0, 0, 0, 0.06))
+                Text("Pilot acts on your Mac, and asks first before it sends, deletes or pays.", style: Caption, color: Muted, align: Center)
+            }
+        }
+    }
+
+    /// What Pilot remembers about you, in every chat, each to forget.
+    fn memory_page(self): ui.View<Pilot> {
+        return Scroll(grow: 1, key: 90) {
+            Row(justify: Center, padding_x: 28) {
+                Column(max_width: COLUMN, width: 0, grow: 1, gap: 14, padding_y: 12) {
+                    Text("Pilot keeps these in every chat. Tell it “remember that…” to add one, or “forget that…”; it also keeps what you tell it about yourself. They're in ~/.pilot/memory.md too.", color: Muted)
+                    if self.facts.len == 0 {
+                        Text("Nothing yet.", color: Muted, padding_y: 12)
+                    } else {
+                        Column(radius: 12, background: Surface, border: Border) {
+                            for i, f in self.facts {
+                                if i > 0 {
+                                    Divider(key: 9100 + i)
+                                }
+                                const fact = f.copy()
+                                Row(padding_x: 14, padding_y: 10, gap: 10, align: Center, key: 9000 + i) {
+                                    Text(f.copy(), grow: 1, width: 0)
+                                    IconButton(Trash, label: "Forget “{f}”", on_click: (mut me) => me.forget_fact(fact), size: 26)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Pilot learns your voice again, as when it was learned from someone else's.
@@ -1960,9 +2483,34 @@ pub struct Pilot implements ui.Component {
             "saved" => self.saved = n.items
             "conversations" => {
                 self.conversation = n.text
-                self.conversations = n.items
+                var list: List<history.Listed> = []
+                for item in n.items {
+                    if const v = json.parse(item).ok() {
+                        if const l = history.listed_from(v) {
+                            list.push(l)
+                        }
+                    }
+                }
+                self.chats = list
             }
-            "history" => self.past = n.items
+            "history" => {
+                if n.text != self.conversation {
+                    self.open_steps.clear()
+                }
+                self.conversation = n.text
+                var list: List<history.Entry> = []
+                for item in n.items {
+                    if const e = history.entry_from(item) {
+                        list.push(e)
+                    }
+                }
+                self.messages = list
+            }
+            "memory" => self.facts = n.items
+            // The start of the reply, as it is written.
+            "saying" => if self.busy() && n.text.len > self.reply.len {
+                self.reply = n.text
+            }
             "done" => {
                 self.hearing = false
                 self.asking = String.new()
@@ -2232,7 +2780,13 @@ pub fn run(s: setup.Settings): Result<void> {
     const common = Mutex.new(Shared { s: s.copy() })
     const version = Atomic.new(0)
     const reconnected = Channel<String>.new()
-    var worker = spawn(() => serve(common, version, ending, jobs, events, answers, model_jobs, reconnected))
+    // Handles, shared by the worker and the summary writer.
+    const busy = Atomic.new(false)
+    const idle_since = Atomic.new(0)
+    const wanted = Channel<history.SummaryJob>.new()
+    const summaries = Channel<history.SummaryJob>.new()
+    var worker = spawn(() => serve(common, version, ending, jobs, events, answers, model_jobs, reconnected, Quiet { busy: busy, idle_since: idle_since, wanted: wanted, summaries: summaries }))
+    var notes = spawn(() => summarize_quietly(common, Quiet { busy: busy, idle_since: idle_since, wanted: wanted, summaries: summaries }))
     var models = spawn(() => manage(common, version, model_jobs, events, reconnected))
     var drawer = spawn(() => draw_bars(bars))
     ui.run(p)
@@ -2241,7 +2795,9 @@ pub fn run(s: setup.Settings): Result<void> {
     model_jobs.close()
     reconnected.close()
     bars.close()
+    wanted.close()
     worker.detach()
+    notes.detach()
     models.detach()
     drawer.detach()
     return
@@ -2316,7 +2872,7 @@ test "the question's buttons answer it, and the tabs move the pill" {
     const before = t.frame_of(key: PILL)
     t.click(text: "Saved · 1")
     t.settle()
-    assert t.root.tab == 2 && t.frame_of(key: PILL).x > before.x
+    assert t.root.tab == 1 && t.frame_of(key: PILL).x > before.x
     t.expect_text("1 step")
 }
 
@@ -2427,19 +2983,125 @@ test "what a command adds to its conversation" {
     assert entry("thanks", Outcome.Finished("You're welcome."), [], 8) == None
 }
 
-test "the History tab shows the conversation, and its buttons go to another" {
+/// A chat as one would be after a morning's work, for the chat window's tests and pictures.
+fn sample_chat(): List<Note> {
+    var out: List<Note> = []
+    const now = history.now()
+    const at = now - 3 * 3600000
+    const chats = [
+        history.Listed { name: "Invoices for December", last_ms: now - 600000, count: 4, said: "Which of them is overdue?" },
+        history.Listed { name: "Main", last_ms: now - 3 * 3600000, count: 12 },
+        history.Listed { name: "Trip to Lisbon", last_ms: now - 86400000 - 3600000, count: 7 },
+        history.Listed { name: "Slack catch-up", last_ms: now - 3 * 86400000, count: 3 },
+        history.Listed { name: "uni-lang PR review", last_ms: now - 12 * 86400000, count: 9 },
+    ]
+    var items: List<String> = []
+    for c in chats {
+        items.push(c.to_json().to_json())
+    }
+    out.push(Note { kind: "conversations", text: "Invoices for December", items: items })
+    const entries = [
+        history.Entry { at_ms: at, said: "Open my Downloads and find the invoices from December", did: ["Open Finder", "Open “Downloads”", "Search “invoice”"], answer: "I found **4 invoices** from December in Downloads:\n\n- Acme Hosting, $240\n- Figma, $45\n- Linear, $96\n- Northwind Studio, **$1,800**" },
+        history.Entry { at_ms: at + 120000, said: "Which of them is overdue?", did: ["Open “Northwind-Studio-INV-0142.pdf”"], answer: "Only **Northwind Studio**'s. It was due on **December 12**, so it's 6 days late. The others are paid by card each month." },
+        history.Entry { at_ms: now - 700000, said: "Draft a polite reminder to them in Mail but don't send it", did: ["Open Mail", "Press ⌘N", "Type the reminder"], answer: "The draft is open in Mail, addressed to billing@northwind.studio. I haven't sent it." },
+        history.Entry { at_ms: now - 600000, said: "Remember that I pay Northwind on the 10th", answer: "Okay, I'll remember that." },
+    ]
+    var lines: List<String> = []
+    for e in entries {
+        lines.push(e.to_json().to_json())
+    }
+    out.push(Note { kind: "history", text: "Invoices for December", items: lines })
+    out.push(Note { kind: "memory", items: ["My name is Michael", "I pay Northwind on the 10th", "Open work links in Brave"] })
+    return out
+}
+
+test "the chat window shows the chats at its side and the one in use as a chat" {
     var t = ui.testing.start(Pilot {}, width: WIDTH, height: HEIGHT)
-    t.root.got(Note { kind: "conversations", text: "Trip to Lisbon", items: ["Trip to Lisbon", "Main"] })
-    t.root.got(Note { kind: "history", items: ["Dec 18, 21:02\tfind flights to Lisbon\tThree flights on Friday."] })
-    t.refresh()
-    t.click(text: "History")
-    t.settle()
-    assert t.root.tab == 1
+    for n in sample_chat() {
+        t.root.got(n.copy())
+    }
+    t.click(label: "Open chat")
+    assert t.root.chat_open && t.windows().contains("chat")
+    t.use_window("chat")
     t.expect_text("Trip to Lisbon")
-    t.expect_text("find flights to Lisbon")
-    t.expect_text("Three flights on Friday.")
-    t.click(text: "Main")
-    assert (t.root.jobs.try_receive() ?? Job {}) == Job { action: "conversation", value: "Main" }
-    t.click(text: "New")
-    assert (t.root.jobs.try_receive() ?? Job {}).action == "new_conversation"
+    t.expect_text("Yesterday")
+    t.expect_text("Which of them is overdue?")
+    t.expect_text("Did 3 steps")
+    // The steps open under it.
+    t.click(text: "Did 1 step")
+    t.settle()
+    assert t.root.open_steps == [1]
+    t.expect_text("Open “Northwind-Studio-INV-0142.pdf”")
+    // Another chat is shown at once, and the worker opens it.
+    t.click(text: "Trip to Lisbon")
+    assert t.root.conversation == "Trip to Lisbon"
+    assert (t.root.jobs.try_receive() ?? Job {}) == Job { action: "conversation", value: "Trip to Lisbon" }
+    // Memory, and forgetting a fact.
+    t.click(text: "Memory")
+    t.expect_text("Open work links in Brave")
+    t.click(label: "Forget “Open work links in Brave”")
+    assert t.root.facts.len == 2
+    assert (t.root.jobs.try_receive() ?? Job {}).action == "forget_fact"
+}
+
+test "what is typed in the chat window is sent to the chat in use" {
+    var t = ui.testing.start(Pilot {}, width: WIDTH, height: HEIGHT)
+    t.root.open_chat()
+    t.refresh()
+    t.use_window("chat")
+    t.expect_text("What can I do for you?")
+    t.root.drafting("what's on my screen")
+    // The first letter has the server read ahead.
+    assert (t.root.jobs.try_receive() ?? Job {}).action == "warm"
+    t.root.chat_send()
+    assert (t.root.jobs.try_receive() ?? Job {}).text == "what's on my screen"
+    assert t.root.draft == "" && t.root.busy()
+    // While Pilot works, your words show at once, then its steps and its reply as written.
+    t.root.got(Note { kind: "note", text: "step: Read the screen" })
+    t.root.got(Note { kind: "saying", text: "You have Safari open on" })
+    t.refresh()
+    t.expect_text("what's on my screen")
+    t.expect_text("Read the screen")
+    t.expect_text("You have Safari open on")
+}
+
+test "the chat window's pictures, light and dark, when asked for" {
+    const dir = os.env("PILOT_SHOTS") ?? return
+    var t = ui.testing.start(Pilot { offset_min: 60 }, width: WIDTH, height: HEIGHT)
+    for n in sample_chat() {
+        t.root.got(n.copy())
+    }
+    t.root.open_chat()
+    t.refresh()
+    t.use_window("chat")
+    t.click(text: "Did 1 step")
+    t.settle()
+    const shot = (mut t: ui.Tester<Pilot>, name: str) => {
+        match t.render() {
+            Ok(img) => _ = img.save_png("{dir}/{name}.png")
+            Err(e) => print("no picture: {e.message}")
+        }
+    }
+    shot(mut t, "chat-light")
+    t.set_appearance(true)
+    t.settle()
+    shot(mut t, "chat-dark")
+    t.root.got(Note { kind: "heard", text: "Is the reminder ready to send?" })
+    t.root.phase = Working
+    t.root.got(Note { kind: "note", text: "step: Open Mail" })
+    t.root.got(Note { kind: "saying", text: "Yes, the draft to billing@northwind.studio is" })
+    t.refresh()
+    t.settle()
+    shot(mut t, "chat-working-dark")
+    t.set_appearance(false)
+    t.click(text: "Memory")
+    t.settle()
+    shot(mut t, "memory-light")
+    t.click(text: "Trip to Lisbon")
+    t.root.got(Note { kind: "history", text: "Trip to Lisbon", items: [] })
+    t.root.phase = Ready
+    t.root.heard = String.new()
+    t.refresh()
+    t.settle()
+    shot(mut t, "new-light")
 }

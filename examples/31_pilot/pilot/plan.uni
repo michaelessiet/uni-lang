@@ -40,6 +40,8 @@ pub enum Act {
     Expect(text: String)
     Confirm(question: String)
     Say(text: String)
+    /// Keeps a lasting fact about the user, for every conversation after this one.
+    Remember(fact: String)
     Ask(question: String)
     /// Draws a ring around an element, with a label beside it when there is one.
     Show(target: String, label: String)
@@ -82,6 +84,7 @@ pub fn write(a: Act): String {
         Expect(text) => "expect {quote(text)}"
         Confirm(q) => "confirm {quote(q)}"
         Say(text) => "say {quote(text)}"
+        Remember(fact) => "remember {quote(fact)}"
         Ask(q) => "ask {quote(q)}"
         Show(t, l) => if l.len == 0 { "show {target(t)}" } else { "show {target(t)} {quote(l)}" }
         Point(t, l) => if l.len == 0 { "point {target(t)}" } else { "point {target(t)} {quote(l)}" }
@@ -236,6 +239,7 @@ pub fn read(raw: str): Read {
         "expect" => if n == 2 { Step(Expect(arg)) } else { bad(line) }
         "confirm" => if n == 2 { Step(Confirm(arg)) } else { bad(line) }
         "say" => if n >= 2 { Step(Say(w[1..n].join(" "))) } else { bad(line) }
+        "remember" => if n >= 2 { Step(Remember(w[1..n].join(" "))) } else { bad(line) }
         "ask" => if n >= 2 { Step(Ask(w[1..n].join(" "))) } else { bad(line) }
         "show" | "circle" | "highlight" => if n == 2 { Step(Show(arg, "")) } else if n == 3 { Step(Show(arg, w[2].copy())) } else { bad(line) }
         "point" => if n == 2 { Step(Point(arg, "")) } else if n == 3 { Step(Point(arg, w[2].copy())) } else { bad(line) }
