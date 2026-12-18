@@ -29,6 +29,9 @@ pub struct Heard {
     pub playing: List<String> = []
     pub voice: f64 = -1.0
     pub known: bool = false
+    /// For `partial`: whether the words so far are in the user's voice, as far as can be told,
+    /// so that Pilot may act on them before the turn ends.
+    pub mine: bool = true
 }
 
 pub struct Speech {

@@ -306,8 +306,10 @@ pub struct History {
     }
 
     /// What the model is told of this conversation before the screen: its name and its
-    /// newest commands, oldest first, or nothing when it holds none.
-    pub fn context(self): String {
+    /// newest commands, oldest first, then the time now (`now_ms`, when given), for "this
+    /// morning" and "an hour ago"; nothing when it holds none. It is made once a command, so
+    /// that the warm-up, the plan asked for ahead and the command all start the same way.
+    pub fn context(self, now_ms: i64 = 0): String {
         if self.entries.len == 0 {
             return String.new()
         }
@@ -321,6 +323,9 @@ pub struct History {
                 out.push(if e.ok { " → said: {e.answer}" } else { " → failed: {e.answer}" })
             }
             out.push("\n")
+        }
+        if now_ms > 0 {
+            out.push("It's now {date.at_offset(now_ms, self.offset_min).format("%a %b %e %R").replace("  ", " ")}.\n")
         }
         return out
     }
@@ -540,6 +545,7 @@ test "a conversation keeps its commands and gives the newest to the model" {
     // Its times are the clock's, so the text only grows from one command to the next.
     h.add(Entry { at_ms: 1766070120000, said: "thanks" })
     assert h.context().starts_with(c)
+    assert h.context(1766070180000).ends_with("\nIt's now Thu Dec 18 16:03.\n")
 }
 
 test "the model gets one to two pages, and the text only grows within a page" {

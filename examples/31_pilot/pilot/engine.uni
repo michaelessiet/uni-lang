@@ -826,6 +826,22 @@ pub struct Engine {
         self.emit(Heard { kind: "start" })
     }
 
+    /// Whether the turn so far is in the user's voice, for acting on its words before it ends:
+    /// true when the voice isn't known (as a whole turn would be taken then), false while it is
+    /// too short to tell.
+    @blocking
+    fn so_far_is_user(mut self): bool {
+        if !self.knows_voices || !self.s.speaker || !self.print.known() {
+            return true
+        }
+        const e = self.sound.embed()
+        if e.len == 0 {
+            return false
+        }
+        const playing = self.others_playing()
+        return judge(self.print.score(e), true, self.turn.voiced as f64 * FRAME_MS, playing, self.s) == None
+    }
+
     /// Whether the turn kept so far (`frames` of it) is in the user's voice, with other sound
     /// playing; a voice too short to tell is not taken as theirs.
     @blocking
@@ -930,11 +946,18 @@ pub struct Engine {
                     self.early_text = self.transcribe(true)
                     const said = self.early_text.copy()
                     self.wait_for(said)
+                    // The silence has begun: these are most likely the whole turn's words, so
+                    // Pilot can ask for their plan while the turn waits out the silence.
+                    if said.len > 0 {
+                        const mine = self.so_far_is_user()
+                        self.emit(Heard { kind: "early", text: said.copy(), mine: mine })
+                    }
                 } else if self.turn.wants_partial(self.s.partial_ms) {
                     const text = self.transcribe(false)
                     if text.len > 0 {
                         self.wait_for(text)
-                        self.emit(Heard { kind: "partial", text: text })
+                        const mine = self.so_far_is_user()
+                        self.emit(Heard { kind: "partial", text: text, mine: mine })
                     }
                 }
             }
@@ -1410,6 +1433,27 @@ test "with its voice cancelled, Pilot lowers it at the first sound over it, befo
     // Not stopped (it isn't speech yet), but lowered.
     assert !e.hearing
     assert e.ducked_at >= 0
+}
+
+test "words so far in another voice are marked as not the user's, so nothing is done on them" {
+    const sink = Sink.new()
+    var fake = Fake { frames: frames(40, 0), embedding: [0.0, 1.0, 0.0] }
+    var e = engine(Settings { chime: false, partial_ms: 100 }, Box.new(fake), sink.share(), true)
+    e.print = Voiceprint { learn: 1, turns: 3, sum: [1.0, 0.0, 0.0] }
+    _ = e.command("\{\"op\": \"listen\", \"wait_ms\": 5000\}")
+    for _ in 0..40 {
+        if const f = e.sound.frame() {
+            e.frame(f)
+        }
+    }
+    var partials = 0
+    for h in heard_all(sink) {
+        if h.kind == "partial" {
+            partials += 1
+            assert !h.mine
+        }
+    }
+    assert partials > 0
 }
 
 /// Frames of the engine fed until it is hearing a turn, or they run out.

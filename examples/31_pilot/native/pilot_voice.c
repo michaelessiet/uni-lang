@@ -365,6 +365,9 @@ static void mix_in(float *s, int64_t n) {
     pthread_mutex_unlock(&mix_lock);
 }
 
+static void start_inject_watch(void);
+int64_t pv_mix_wav(const char *path);
+
 static float frame[FRAME];
 static float history[PREROLL][FRAME];
 static int64_t frames_seen;
@@ -972,6 +975,7 @@ int32_t pv_echo_cancelled(void) {
 
 /* Opens the microphone (macOS asks the user the first time); 1 when it is open. */
 int32_t pv_mic_open(void) {
+    start_inject_watch();
     if (in_q || vp_running) return 1;
     if (vp_open()) return 1;
     AudioStreamBasicDescription f = mono(MIC_RATE);
@@ -1152,6 +1156,30 @@ int64_t pv_mix_wav(const char *path) {
     int64_t n = w->num_samples;
     p_SherpaOnnxFreeWave(w);
     return n;
+}
+
+/* For testing a running Pilot end to end: with PILOT_TEST_INJECT=1 in its environment, a WAV
+   file put at /tmp/pilot-inject.wav is said into the microphone (`pv_mix_wav`) and removed. */
+static void *inject_watch(void *unused) {
+    (void)unused;
+    for (;;) {
+        if (exists("/tmp/pilot-inject.wav")) {
+            usleep(50000);
+            pv_mix_wav("/tmp/pilot-inject.wav");
+            unlink("/tmp/pilot-inject.wav");
+        }
+        usleep(20000);
+    }
+    return NULL;
+}
+
+static void start_inject_watch(void) {
+    static int started;
+    const char *on = getenv("PILOT_TEST_INJECT");
+    if (started || !on || on[0] != '1') return;
+    started = 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, inject_watch, NULL) == 0) pthread_detach(t);
 }
 
 /* Gives the microphone a WAV file, at 16 kHz; its length in samples, or -1. */

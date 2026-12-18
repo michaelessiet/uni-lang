@@ -3,6 +3,7 @@
 // in small pieces as a server would stream them, and a person whose answers are written
 // down beforehand. Everything the agent does is printed, so the tour's output shows it.
 import time
+import pilot.agent
 import pilot.agent.{Agent, Brain, Desktop, Message, Person}
 import pilot.plan
 import pilot.plan.{Act}
@@ -121,8 +122,9 @@ pub struct Desk implements Desktop {
 /// a few characters, and keeps what it was told last.
 pub struct Script implements Brain {
     pub plans: List<String> = []
-    /// Warm-ups asked for.
+    /// Warm-ups asked for, and plans asked for ahead.
     pub warmed: i64 = 0
+    pub prefetched: i64 = 0
     pub asked: i64 = 0
     pub told: String = ""
     pending: String = ""
@@ -167,6 +169,10 @@ pub struct Script implements Brain {
 
     pub fn warm(mut self, messages: [Message]) {
         self.warmed += 1
+    }
+
+    pub fn prefetch(mut self, messages: [Message]) {
+        self.prefetched += 1
     }
 
     pub fn stats(self): String {
@@ -310,6 +316,42 @@ test "a command starts on the page as it is, however busy it says it is" {
     }
     // Nothing was done yet, so there is nothing to wait for: the model reads it now.
     assert took < 1000
+}
+
+test "the start of a command is done while it is still being said, and only the rest after" {
+    var script = Script { plans: ["say \"Here's the draft to Ana.\"\ndone\n"] }
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(script), person: Box.new(Listener { notes: false }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    // The words so far: not yet a whole first part, then one.
+    assert !a.act_early("Open Mail")
+    assert a.act_early("Open Mail and")
+    // Once is enough while the same command is being said.
+    assert !a.act_early("Open Mail and show me")
+    const o = a.run("Open Mail and show me the draft to Ana.")
+    assert match o {
+        Finished(_) => true
+        _ => false
+    }
+}
+
+test "a command's first part is found in what is said so far" {
+    assert agent.first_clause("Open Slack and go to my messages") == Some("open slack")
+    assert agent.first_clause("Open Slack, then search for uni lang") == Some("open slack")
+    assert agent.first_clause("Open Slack") == None
+    assert agent.first_clause("open and") == None
+    assert agent.after_clause("Open Slack and go to my messages.", "open slack") == Some("go to my messages")
+    assert agent.after_clause("Open Slack.", "open slack") == Some("")
+    assert agent.after_clause("Open Mail and reply", "open slack") == None
+}
+
+test "a whole-sounding command's plan is asked for ahead, once" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(Script { plans: ["done\n"] }), person: Box.new(Listener { notes: false }) }
+    a.settings.follow_up_ms = -1
+    a.speculate("search the web for uni lang")
+    a.speculate("Search the web for uni lang.")
+    a.speculate("open Mail")
+    assert a.speculated == "search the web for uni lang"
 }
 
 test "words not meant for Pilot are left alone" {

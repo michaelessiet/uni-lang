@@ -15,6 +15,56 @@ import json
 import time
 import pilot.agent.{Brain, Message}
 
+/// A plan asked for ahead (`Lm.prefetch`): the request it was, and the answer as it has come.
+/// Each method is one step under the lock (`ahead.lock().add(...)`), so none sees another
+/// half done.
+pub struct Ahead {
+    pub key: String = ""
+    pub text: String = ""
+    pub done: bool = false
+    pub failed: bool = false
+
+    /// Takes `key` as the plan wanted, unless it already is; false then.
+    pub fn begin(mut self, key: str): bool {
+        if self.key == key {
+            return false
+        }
+        self.key = key.copy()
+        self.text = String.new()
+        self.done = false
+        self.failed = false
+        return true
+    }
+
+    /// Adds a piece of the plan for `key`; false when another plan is wanted now.
+    pub fn add(mut self, key: str, piece: str): bool {
+        if self.key != key {
+            return false
+        }
+        self.text.push(piece)
+        return true
+    }
+
+    /// The plan for `key` has ended, or failed.
+    pub fn finish(mut self, key: str, failed: bool) {
+        if self.key == key {
+            self.done = true
+            self.failed = failed
+        }
+    }
+
+    /// Whether this is the plan for `key`, and it hasn't failed.
+    pub fn has(self, key: str): bool {
+        return self.key == key && !self.failed
+    }
+
+    /// What there is of the plan from byte `from` on, and whether it has ended or failed.
+    pub fn read(self, from: i64): (String, bool, bool) {
+        const rest = if from < self.text.len { self.text[from..self.text.len].copy() } else { String.new() }
+        return (rest, self.done, self.failed)
+    }
+}
+
 pub struct Lm implements Brain {
     /// The server, with `/v1` and without a trailing slash.
     pub base: String = "http://127.0.0.1:1234/v1"
@@ -47,6 +97,12 @@ pub struct Lm implements Brain {
     asked_ms: i64 = 0
     pub first_ms: i64 = 0
     stats: String = ""
+    /// The plan asked for ahead, shared with the thread that asks for it; and how much of it
+    /// `next` has given, when `start` is serving it (-1 when not).
+    ahead: Mutex<Ahead> = Mutex.new(Ahead {})
+    served: i64 = -1
+    /// This copy is the one asking ahead: it asks the server, never `ahead`.
+    asking_ahead: bool = false
 
     /// The server's root, without `/v1`.
     pub fn root(self): String {
@@ -164,6 +220,17 @@ pub struct Lm implements Brain {
         self.first_ms = 0
         self.asked_ms = time.now_ms()
         self.sent_count = messages.len
+        self.served = -1
+        // Asked for while the user spoke, with these very messages: the answer is taken from
+        // there, as far as it has come.
+        if !self.native() && !quick && !self.asking_ahead {
+            const key = self.body(messages, false)
+            if self.ahead.lock().has(key) {
+                self.served = 0
+                self.stats = "asked for while you spoke"
+                return
+            }
+        }
         while true {
             const url = if self.native() { "{self.root()}/api/v1/chat" } else { "{self.base}/chat/completions" }
             const body = if self.native() { self.native_body(messages, quick) } else { self.body(messages, quick) }
@@ -191,6 +258,9 @@ pub struct Lm implements Brain {
 
     @blocking
     pub fn next(mut self): Result<String?> {
+        if self.served >= 0 {
+            return self.next_ahead()
+        }
         const r = self.res ?? return None
         while const e = r.next_event_blocking()? {
             if e.data == "[DONE]" {
@@ -245,15 +315,75 @@ pub struct Lm implements Brain {
         return None
     }
 
+    /// The next piece of the plan asked for ahead, waiting for it while it is still coming.
+    @blocking
+    fn next_ahead(mut self): Result<String?> {
+        while true {
+            const (piece, done, failed) = self.ahead.lock().read(self.served)
+            if piece.len > 0 {
+                self.served += piece.len
+                self.first_word()
+                return piece
+            }
+            if failed {
+                self.served = -1
+                return error("the plan asked for ahead failed")
+            }
+            if done {
+                self.served = -1
+                return None
+            }
+            time.sleep_blocking(5)
+        }
+        return None
+    }
+
+    /// Asks for the plan for `messages` on a thread of its own, keeping the answer in `ahead`
+    /// as it streams in. Not for LM Studio's own chat, which keeps conversations itself.
+    pub fn prefetch(mut self, messages: [Message]) {
+        if self.native() {
+            return
+        }
+        const key = self.body(messages, false)
+        if !self.ahead.lock().begin(key) {
+            return
+        }
+        var asker = self.copy()
+        asker.res = None
+        asker.served = -1
+        asker.asking_ahead = true
+        var msgs: List<Message> = []
+        for m in messages {
+            msgs.push(m.copy())
+        }
+        spawn(() => ask_ahead(asker.copy(), msgs.copy(), key.copy())).detach()
+    }
+
     fn first_word(mut self) {
         if self.first_ms == 0 {
             self.first_ms = time.now_ms() - self.asked_ms
         }
     }
 
-    /// Sends `messages` for one token, so the server reads them now and keeps them read.
+    /// Sends `messages` for one token, so the server reads them now and keeps them read: on a
+    /// thread of its own, since reading a screen takes the server a second, and the user is
+    /// still speaking.
     @blocking
     pub fn warm(mut self, messages: [Message]) {
+        var w = self.copy()
+        w.res = None
+        w.served = -1
+        w.asking_ahead = true
+        var msgs: List<Message> = []
+        for m in messages {
+            msgs.push(m.copy())
+        }
+        spawn(() => warm_now(w.copy(), msgs.copy())).detach()
+    }
+
+    /// `warm`, here and now.
+    @blocking
+    pub fn warm_now(mut self, messages: [Message]) {
         const max = self.max_tokens
         const id = self.last_id.copy()
         const count = self.last_count
@@ -286,6 +416,61 @@ pub struct Lm implements Brain {
         }
         self.res = None
     }
+}
+
+/// The thread `warm` starts.
+@blocking
+fn warm_now(own lm: Lm, own messages: List<Message>) {
+    var l = lm
+    l.warm_now(messages)
+}
+
+/// The thread `prefetch` starts: the plan for `messages`, into `lm.ahead` as it comes, as long
+/// as `key` is still the plan wanted.
+@blocking
+fn ask_ahead(own lm: Lm, own messages: List<Message>, own key: String) {
+    var l = lm
+    if !l.start(messages, false).is_ok() {
+        l.ahead.lock().finish(key, true)
+        return
+    }
+    while true {
+        match l.next() {
+            Ok(got) => {
+                const piece = got ?? break
+                if !l.ahead.lock().add(key, piece) {
+                    // Another plan is wanted now: this one is dropped.
+                    l.stop()
+                    return
+                }
+            }
+            Err(_) => {
+                l.ahead.lock().finish(key, true)
+                return
+            }
+        }
+    }
+    l.ahead.lock().finish(key, false)
+}
+
+test "a plan asked for ahead is served to the same request, and only to it" {
+    var lm = Lm { kind: "omlx" }
+    const msgs = [Message { role: "system", content: "s" }, Message { role: "user", content: "open the first result" }]
+    const key = lm.body(msgs, false)
+    // As the thread asking ahead leaves it.
+    assert lm.ahead.lock().begin(key)
+    assert lm.ahead.lock().add(key, "click e3\n")
+    lm.ahead.lock().finish(key, false)
+    assert lm.start(msgs, false).is_ok()
+    var got = String.new()
+    while const piece = lm.next().ok() ?? None {
+        got.push(piece)
+    }
+    assert got == "click e3\n"
+    // The copy that asks ahead doesn't serve itself.
+    var asker = lm.copy()
+    asker.asking_ahead = true
+    assert !asker.ahead.lock().begin(key)
 }
 
 test "the request streams the conversation to the model asked for, thinking off" {

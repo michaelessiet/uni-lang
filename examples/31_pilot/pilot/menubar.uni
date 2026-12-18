@@ -36,6 +36,7 @@ import pilot.history
 import pilot.history.{History}
 import pilot.kit.{Progress}
 import pilot.agent
+import pilot.engine
 import pilot.agent.{Outcome}
 import pilot.log
 import pilot.look
@@ -351,7 +352,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         }
         // What the model is told of this conversation: before listening, so that the warm-up
         // while you speak has the server read it too.
-        a.earlier = if s.history { past.context() } else { String.new() }
+        a.earlier = if s.history { past.context(time.now_ms()) } else { String.new() }
         var command = job.text.copy()
         spoken.store(job.listen || over)
         if job.listen {
@@ -451,7 +452,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                     seen = version.load()
                     s = common.lock().s.copy()
                     a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
-                    a.earlier = if s.history { past.context() } else { String.new() }
+                    a.earlier = if s.history { past.context(time.now_ms()) } else { String.new() }
                     log.line(log_file, "model", "reconnected; trying again")
                     o = a.run(command)
                 } else {
@@ -524,12 +525,20 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
     }
     // Whether the user spoke over Pilot's last reply, which stopped it.
     var barged = false
+    var last_partial = String.new()
     v.begin(wait_ms)
     const until = time.now_ms() + wait_ms + 120000
     var warmed = false
+    var speaking = false
     while true {
-        const got = v.heard(250)
+        const got = v.heard(100)
         if got == None {
+            // While the user speaks, the screen is read again every so often, so the command
+            // plans from what is there now; not once its plan has been asked for, which was
+            // asked with the screen as it was then.
+            if speaking && a.speculated.len == 0 && time.now_ms() - a.looked_ms() > 700 {
+                a.refresh()
+            }
             if ending.load() {
                 v.cancel()
                 return Turn {}
@@ -545,13 +554,36 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
             if h.kind == "barge" {
                 log.line(log.path(), "talk-over", "Pilot stopped speaking")
             }
+            speaking = true
             barged = barged || h.kind == "barge"
             events.send(Note { kind: "hearing" })
         } else if h.kind == "partial" {
             events.send(Note { kind: "hearing", text: h.text.copy() })
+            // Acting while the user speaks: the first part of the command, once it is plainly
+            // a part ("open Slack and..."), is done now; and once the words stop changing and
+            // don't end on a word that goes on, the plan for them is asked for, so that it is
+            // there when they stop.
+            if h.mine && a.act_early(h.text) {
+                log.line(log.path(), "early", "did the start of \"{h.text}\" while you spoke")
+                warmed = true
+                // What it opened is the screen now.
+                a.refresh()
+            }
+            const said = voice.clean(h.text)
+            if h.mine && said.len > 0 && same_words(said, last_partial) && !engine.unfinished(said) {
+                a.speculate(said)
+            }
+            last_partial = said.copy()
             if !warmed {
                 a.warm()
                 warmed = true
+            }
+        } else if h.kind == "early" {
+            // The silence after the words has begun: their plan is asked for now, while the
+            // turn waits to be sure it has ended.
+            const said = voice.clean(h.text)
+            if h.mine && said.len > 0 && !engine.unfinished(said) {
+                a.speculate(said)
             }
         } else if h.kind == "final" {
             return Turn { text: voice.clean(h.text), playing: h.playing.copy(), barged: barged }
@@ -573,6 +605,21 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
         }
     }
     return Turn {}
+}
+
+/// Whether two transcripts have the same words, case and punctuation aside.
+fn same_words(a: str, b: str): bool {
+    return words_of(a) == words_of(b)
+}
+
+fn words_of(s: str): String {
+    var out = String.new()
+    for ch in s.to_lower().chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ' ' {
+            out.push_char(ch)
+        }
+    }
+    return out.trim().copy()
 }
 
 /// A turn heard: its words, the other apps playing sound then, and whether the user spoke
