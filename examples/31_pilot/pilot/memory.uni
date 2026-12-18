@@ -1,0 +1,260 @@
+// What Pilot remembers about you across every conversation, as Claude Duet's memory does:
+// short facts, one a line, in ~/.pilot/memory.md, which you can read and edit yourself. They
+// go into the model's system message, which changes only when a fact does, so the server's
+// cache of it holds from one command to the next.
+//
+// A fact comes from you ("remember that my standup is at 9:30") or from the model, which
+// writes `remember "..."` when you tell it something lasting about yourself. "Forget that my
+// standup is at 9:30" takes one away, and "what do you remember about me?" lists them.
+import file
+import fs
+
+/// The most facts kept, and the longest; the oldest go first.
+pub const MOST_FACTS = 60
+const MOST_FACT = 200
+
+/// What a command asked of Pilot's memory.
+pub enum Ask {
+    Remember(fact: String)
+    Forget(what: String)
+    List
+}
+
+pub struct Memory {
+    /// The file; none in the tour and the tests.
+    pub file: String = ""
+    pub facts: List<String> = []
+
+    /// The facts in `file`: its lines that start with "- ".
+    @blocking
+    pub fn load(file: str): Memory {
+        var m = Memory { file: file.copy() }
+        const text = fs.read_text(file) ?? return m
+        for line in text.split("\n") {
+            const t = line.trim()
+            if t.starts_with("- ") && t.len > 2 {
+                m.facts.push(t[2..t.len].trim().copy())
+            }
+        }
+        return m
+    }
+
+    /// Keeps a fact, unless it is kept already; false then.
+    @blocking
+    pub fn add(mut self, fact: str): bool {
+        var f = fact.trim().copy()
+        while f.ends_with(".") {
+            f = f[0..f.len - 1].trim().copy()
+        }
+        if f.len == 0 {
+            return false
+        }
+        if f.len > MOST_FACT {
+            f = f[0..MOST_FACT].copy()
+        }
+        for k in self.facts {
+            if loose(k) == loose(f) {
+                return false
+            }
+        }
+        // A fact of the same subject that changed replaces the old one: "my standup is at
+        // 10" for "my standup is at 9:30".
+        for i in 0..self.facts.len {
+            if same_subject(self.facts[i], f) {
+                self.facts[i] = f.copy()
+                self.write()
+                return true
+            }
+        }
+        self.facts.push(f)
+        while self.facts.len > MOST_FACTS {
+            _ = self.facts.remove(0)
+        }
+        self.write()
+        return true
+    }
+
+    /// Forgets the facts that hold `what`; how many.
+    @blocking
+    pub fn forget(mut self, what: str): i64 {
+        const w = loose(what)
+        if w.len == 0 {
+            return 0
+        }
+        var kept: List<String> = []
+        var gone = 0
+        for f in self.facts {
+            if loose(f).contains(w) || (w.len > 12 && w.contains(loose(f))) {
+                gone += 1
+            } else {
+                kept.push(f.copy())
+            }
+        }
+        if gone > 0 {
+            self.facts = kept
+            self.write()
+        }
+        return gone
+    }
+
+    /// What the model's system message says of the user; nothing when nothing is kept.
+    pub fn text(self): String {
+        if self.facts.len == 0 {
+            return String.new()
+        }
+        var out = "What the user has told you to remember, from earlier conversations (\"I\" and \"my\" are the user):\n".copy()
+        for f in self.facts {
+            out.push("- {f}\n")
+        }
+        return out
+    }
+
+    @blocking
+    fn write(self) {
+        if self.file.len == 0 {
+            return
+        }
+        var out = "# What Pilot remembers about you\n\nOne fact a line. Edit or delete lines as you like; Pilot reads this file when it starts.\n\n".copy()
+        for f in self.facts {
+            out.push("- {f}\n")
+        }
+        _ = fs.write_text(self.file, out)
+    }
+}
+
+/// Lower case, letters, digits and single spaces.
+fn loose(t: str): String {
+    var out = String.new()
+    var space = false
+    for ch in t.to_lower().chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+            if space && out.len > 0 {
+                out.push(" ")
+            }
+            out.push_char(ch)
+            space = false
+        } else {
+            space = true
+        }
+    }
+    return out
+}
+
+/// Whether two facts say what one thing is, with a different value: the same words up to
+/// " is " or " are ".
+fn same_subject(a: str, b: str): bool {
+    for joint in [" is ", " are ", " = "] {
+        const x = loose(a)
+        const y = loose(b)
+        if const i = x.find(joint) {
+            if const j = y.find(joint) {
+                return i > 3 && x[0..i] == y[0..j]
+            }
+        }
+    }
+    return false
+}
+
+/// What a command asks of Pilot's memory, when it is about it: "remember that ...",
+/// "forget that ...", "what do you remember about me?".
+pub fn ask(heard: str): Ask? {
+    var t = heard.trim().copy()
+    while t.ends_with(".") || t.ends_with("!") || t.ends_with("?") {
+        t = t[0..t.len - 1].trim().copy()
+    }
+    const low = t.to_lower().replace("’", "'")
+    for lead in ["pilot, ", "pilot ", "please ", "hey pilot, ", "hey pilot "] {
+        if low.starts_with(lead) {
+            return ask(t[lead.len..t.len])
+        }
+    }
+    for list in ["what do you remember about me", "what do you remember", "what do you know about me", "what have you remembered", "show me what you remember", "list what you remember"] {
+        if low == list {
+            return Some(List)
+        }
+    }
+    for lead in ["remember that ", "remember: ", "please remember that ", "note that ", "keep in mind that ", "don't forget that "] {
+        if low.starts_with(lead) && t.len > lead.len {
+            return Some(Remember(t[lead.len..t.len].trim().copy()))
+        }
+    }
+    for lead in ["forget that ", "forget what i said about ", "forget about ", "stop remembering that ", "you can forget that "] {
+        if low.starts_with(lead) && t.len > lead.len {
+            return Some(Forget(t[lead.len..t.len].trim().copy()))
+        }
+    }
+    return None
+}
+
+/// `w` with its first letter capital.
+fn capital(w: str): String {
+    var out = String.new()
+    var first = true
+    for ch in w.trim().chars() {
+        if first {
+            var one = String.new()
+            one.push_char(ch)
+            out.push(one.to_upper())
+            first = false
+        } else {
+            out.push_char(ch)
+        }
+    }
+    return out
+}
+
+/// What Pilot says back to a command about its memory, having done it.
+@blocking
+pub fn answer(mut m: Memory, a: Ask): String {
+    return match a {
+        Remember(fact) => {
+            if m.add(capital(fact)) { "Okay, I'll remember that." } else { "I already knew that." }
+        }
+        Forget(what) => {
+            const n = m.forget(what)
+            if n == 0 { "I don't have anything about that." } else if n == 1 { "Okay, I've forgotten it." } else { "Okay, I've forgotten {n} things about that." }
+        }
+        List => {
+            if m.facts.len == 0 {
+                "Nothing yet. Tell me “remember that…” and I'll keep it in every conversation."
+            } else {
+                var out = "I remember {m.facts.len} thing{if m.facts.len == 1 { "" } else { "s" }}:"
+                for f in m.facts {
+                    out.push("\n- {f}")
+                }
+                out
+            }
+        }
+    }
+}
+
+test "commands about memory" {
+    assert ask("Remember that my standup is at 9:30.") == Some(Remember("my standup is at 9:30"))
+    assert ask("Pilot, forget that my standup is at 9:30") == Some(Forget("my standup is at 9:30"))
+    assert ask("What do you remember about me?") == Some(List)
+    assert ask("remember the milk") == None
+    assert ask("open the Remember app") == None
+}
+
+test "facts are kept as the user's, replaced when they change, and forgotten" {
+    var m = Memory {}
+    assert answer(mut m, Remember("my standup is at 9:30")) == "Okay, I'll remember that."
+    assert m.facts == ["My standup is at 9:30"]
+    assert answer(mut m, Remember("my standup is at 9:30")) == "I already knew that."
+    assert answer(mut m, Remember("my standup is at 10")) == "Okay, I'll remember that."
+    assert m.facts == ["My standup is at 10"]
+    assert answer(mut m, Remember("I prefer Brave for work links")) == "Okay, I'll remember that."
+    assert m.text().ends_with("conversations (\"I\" and \"my\" are the user):\n- My standup is at 10\n- I prefer Brave for work links\n")
+    assert answer(mut m, Forget("standup")) == "Okay, I've forgotten it."
+    assert m.facts.len == 1
+    assert answer(mut m, List).starts_with("I remember 1 thing:\n- ")
+}
+
+test "memory is kept in a file you can read" {
+    const dir = file.temp_dir("pilot-memory") ?? return
+    var m = Memory.load("{dir}/memory.md")
+    _ = m.add("The user's name is Michael")
+    const again = Memory.load("{dir}/memory.md")
+    assert again.facts == ["The user's name is Michael"]
+    _ = file.remove_all(dir)
+}

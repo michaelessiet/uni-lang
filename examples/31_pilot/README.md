@@ -56,34 +56,42 @@ What makes it quick on a local model:
 | `pilot/log.uni` | The debug log, `~/.pilot/pilot.log` |
 | `pilot/overlay.uni` | The clear, click-through window Pilot draws rings, arrows and notes on (`pilot --overlay`) |
 | `pilot/menubar.uni` | The menu bar item, the hotkey and the window; the agent on a worker thread |
-| `pilot/history.uni` | Conversations, like channels: what you said and what Pilot did, in `~/.pilot/conversations` |
+| `pilot/history.uni` | Chats, like channels: what you said and what Pilot did, in `~/.pilot/conversations`, and their summaries |
+| `pilot/memory.uni` | What Pilot remembers about you in every chat, in `~/.pilot/memory.md` |
 | `pilot/macros.uni` | Saved commands, in `~/Library/Application Support/Pilot/macros.json` |
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
 
-## Conversations (Dec 18, night)
+## Chat, conversations and memory (Dec 18, night)
 
-Pilot keeps conversations the way Claude Duet keeps channels. Each has a name and holds what
-you said in it, the steps Pilot did and what it said back, in `~/.pilot/conversations` (an
-index, `conversations.json`, and a file a conversation). There is one called Main to start.
+Pilot has a chat window, laid out like ChatGPT's Mac app: open it with the speech-bubble
+button in Pilot's window, or Open Chat in the menu. Typed and spoken commands go to the
+same conversations.
 
-- **The model remembers.** With each command the model is told the conversation's newest 8 to
-  15 commands, so "do that again", "open the file from this morning" and "what did I ask you
-  an hour ago?" mean something long after the two-minute follow-up has passed.
-- **No added wait.** That list goes at the start of the message, before the screen, and is
-  part of what Pilot has the server read while you are still speaking, so a spoken command
-  waits no longer than before. Times in it are the clock's, and it is given in pages of 8 that
-  only grow, so the server's cached copy still fits from one command to the next. A typed
-  command, which has no warm-up, reads it fresh: a few hundred tokens, a thousand at most.
-- **By voice:** "new conversation" (or "new conversation about the trip"), "switch to the trip
-  conversation", "which conversation is this?", "what conversations do I have?", "clear this
-  conversation". These are Pilot's own, answered at once without the model. "Chat" also
-  starts one; only "conversation" switches, since "switch to the team chat" is about Slack.
-- **In the window:** a History tab shows the conversation's commands, newest first, with
-  buttons for the others and New. The menu has Conversation, with each one, New
-  Conversation and Clear This Conversation.
-- Words not said to Pilot, and hello or thanks, aren't kept. `history = false` in
-  `settings.toml` turns it all off.
+- **Chats at the side**, like Claude Duet's channels, under Today, Yesterday, Previous 7
+  days and so on. The pen starts a new chat (⌘N), named by its first message. Right-click a
+  chat to clear or delete it; the panel button hides the list.
+- **The chat itself:** your words on the right in a bubble with their time, Pilot's reply on
+  the left in Markdown, and the steps it took folded into "Did 3 steps" above it. While Pilot
+  works you see your message at once, each step as it runs and the reply as it is written.
+  Type at the bottom and press Return; Talk starts a call in the same chat.
+- **Memory:** the page at the foot of the list shows what Pilot remembers about you in every
+  chat, each with a button to forget it. Say or type "remember that my standup is at 9:30",
+  "forget that…" or "what do you remember about me?"; the model also keeps what you tell it
+  about yourself (`remember "..."`). They live in `~/.pilot/memory.md`, which you can edit.
+- **The model sees the whole chat:** every command, what Pilot did and said. Once a chat's
+  commands pass about 6,000 characters, Pilot has the model summarize all but the newest 10,
+  and the summary takes their place. Summaries are written only while nobody is speaking and
+  no command runs, and one stops the moment you start to speak, so it never holds up a
+  command.
+- **Speed:** the chat goes at the start of the message, before the screen, and only grows
+  from one command to the next, so the model's server keeps it in its cache; your memory is in
+  the system message, which changes only when a fact does. While you speak, and from the first
+  letter you type in the chat window, Pilot has the server read the chat and the screen, so
+  the command itself adds only its own words. Hello, thanks, the memory and chat commands are
+  answered at once without the model.
+- Everything is kept in `~/.pilot/conversations` and `~/.pilot/memory.md`. `history = false`
+  in `settings.toml` turns it all off.
 
 ## What changed after the test on your Mac (Dec 18, late night)
 

@@ -168,6 +168,8 @@ pub const SYSTEM = """
     expect "text"        check the screen now shows this text; if not, you will be asked again
     confirm "question"   ask the user yes or no before going on
     say "short reply"    say something to the user
+    remember "fact"      keep a lasting fact the user told you about themselves (a name,
+                         a preference, where they keep something), for later conversations
     ask "question"       ask the user something and stop
     ignore               what you heard wasn't said to you: do nothing
     show e12 "label"     draw a ring around an element on the screen, the label optional
@@ -298,6 +300,11 @@ pub struct Agent {
     pub earlier: String = ""
     /// The steps the last command did, in plain words, for the conversation's history.
     pub did: List<String> = []
+    /// What the model asked to remember during the last command (`remember`), for the
+    /// worker to keep.
+    pub learned: List<String> = []
+    /// What Pilot remembers about the user (`memory.Memory.text`), in the system message.
+    memory_text: String = ""
     /// The start of a command already done while the user was still speaking (`act_early`),
     /// in `bare` words, and when; the command it was the start of does only the rest.
     early: String = ""
@@ -328,6 +335,7 @@ pub struct Agent {
         self.asked_yes = false
         self.typed.clear()
         self.did.clear()
+        self.learned.clear()
         self.checked = false
         // What was said over the last command is this one, so it can't stop this one too.
         self.cut_in.clear()
@@ -430,7 +438,7 @@ pub struct Agent {
         const note = self.heard_note.copy()
         self.heard_note.clear()
         const extra = self.extra_for(s, said, note)
-        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), said, named: extra, earlier: self.earlier) })
+        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), said, named: extra, earlier: self.earlier_at(now)) })
         self.planned = s.copy()
         while self.rounds < self.settings.max_rounds {
             const quick = self.rounds == 0 && self.settings.has_quick
@@ -631,7 +639,7 @@ pub struct Agent {
             trim(mut msgs, 24)
         }
         const extra = self.extra_for(s, heard, note)
-        msgs.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), heard, named: extra, earlier: self.earlier) })
+        msgs.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), heard, named: extra, earlier: self.earlier_at(now)) })
         self.brain.prefetch(msgs)
         self.speculated = heard
     }
@@ -673,7 +681,7 @@ pub struct Agent {
             msgs = self.history.copy()
             trim(mut msgs, 24)
         }
-        msgs.push(Message { role: "user", content: "{lead(self.earlier)}Screen:\n{s.outline(self.settings.max_elements)}" })
+        msgs.push(Message { role: "user", content: "{lead(self.earlier_at(now))}Screen:\n{s.outline(self.settings.max_elements)}" })
         self.brain.warm(msgs)
         self.warmed_ms = time.now_ms()
     }
@@ -686,8 +694,30 @@ pub struct Agent {
             const installed = self.desktop.installed()
             const apps = context.apps_line(installed)
             self.system_text = if apps.len > 0 { "{SYSTEM.trim()}\n\n{apps}" } else { SYSTEM.copy() }
+            if self.memory_text.len > 0 {
+                self.system_text.push("\n\n{self.memory_text.trim()}")
+            }
         }
         return self.system_text.copy()
+    }
+
+    /// The conversation so far for the message of a command at `now`: none for a follow-up,
+    /// whose first message gave it already, so that it isn't read again at every turn.
+    fn earlier_at(self, now: i64): String {
+        if self.history.len > 0 && now - self.last_ms <= self.settings.follow_up_ms {
+            return String.new()
+        }
+        return self.earlier.copy()
+    }
+
+    /// What Pilot remembers about the user, for the system message: it is made again only
+    /// when this changes, so that the server's cache of it holds otherwise.
+    pub fn set_memory(mut self, text: str) {
+        if text != self.memory_text {
+            self.memory_text = text.copy()
+            self.system_text.clear()
+            self.history.clear()
+        }
     }
 
     /// A new conversation from the next command: nothing said before is a follow-up.
@@ -864,6 +894,11 @@ pub struct Agent {
             Ignore => {
                 self.person.note("not said to me: ignored")
                 return End(Ignored)
+            }
+            Remember(fact) => {
+                self.learned.push(fact.copy())
+                self.person.note("remembered: {fact}")
+                return Went
             }
             Say(text) => {
                 if self.spoken_early.len > 0 && text.starts_with(self.spoken_early) {
@@ -1069,7 +1104,7 @@ pub fn trim(mut history: List<Message>, most: i64) {
         return
     }
     var start = history.len - (most - 1)
-    while start < history.len && !history[start].content.starts_with("Screen:") {
+    while start < history.len && !history[start].content.starts_with("Screen:") && !history[start].content.starts_with("Conversation:") {
         start += 1
     }
     if start >= history.len {
