@@ -15,12 +15,18 @@ import pilot.front.{Candidate, Shown}
 import pilot.agent.{Desktop}
 import pilot.overlay
 import pilot.overlay.{Mark, Overlay}
+import pilot.plan
 import pilot.plan.{Act}
 import pilot.screen.{Node, Rect, Screen}
 
 /// Containers that say nothing themselves: left out of the outline, with what they hold
 /// lifted a level.
 const QUIET: [str; 9] = ["AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem", "AXUnknown", "AXGrowArea", "AXMatte", "AXRuler"]
+
+/// Roles pressed by their own action (`AXPress`) rather than a click where they are: asking
+/// each element what it can do would double the time a look takes, so the role decides, and a
+/// press that fails is a click.
+const PRESSED: [str; 11] = ["AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXDisclosureTriangle", "AXTab", "AXComboBox"]
 
 pub struct Mac implements Desktop {
     /// How deep and how many elements a look reads. Web pages and Electron apps (Slack,
@@ -42,6 +48,9 @@ pub struct Mac implements Desktop {
     stand_in_name: String = ""
     /// The elements of the latest look, by path, to act on.
     elements: Map<String, accessibility.Element> = Map<String, accessibility.Element>.new()
+    /// The windows of the app read, front first, as the outline numbers them (`w1`, `w2`...).
+    windows: List<accessibility.Element> = []
+    read_pid: i64 = 0
     /// The apps already asked to build their whole tree (Electron apps, Chromium browsers).
     asked: Set<i64> = Set<i64>.new()
     /// The clear window above everything that Pilot draws its rings, arrows and notes on.
@@ -156,10 +165,22 @@ pub struct Mac implements Desktop {
             }
         }
         window.set_timeout_ms(self.timeout_ms)
+        // All of the app's windows, this one first, so that "the other window" means something.
+        self.windows = [window.copy()]
+        self.read_pid = c.pid
+        for w in app.elements("AXWindows") ?? [] {
+            if !w.is_same(window) && (w.role() ?? "") == "AXWindow" {
+                self.windows.push(w.copy())
+            }
+        }
         var tries = if first { 4 } else { 1 }
         while true {
-            const root = window.snapshot(max_depth: self.max_depth, max_nodes: self.max_nodes)?
+            const root = window.snapshot(max_depth: self.max_depth, max_nodes: self.max_nodes, actions: false)?
             s.window = if root.title.len > 0 { root.title.copy() } else { s.app.copy() }
+            s.windows = [s.window.copy()]
+            for w in self.windows[1..self.windows.len] {
+                s.windows.push((w.title() ?? "").copy())
+            }
             s.nodes.clear()
             self.elements.clear()
             var taken = Map<String, i64>.new()
@@ -202,7 +223,9 @@ pub struct Mac implements Desktop {
             if const f = n.frame {
                 node.frame = Rect { x: f.x, y: f.y, w: f.width, h: f.height }
             }
-            node.pressable = n.actions.contains("AXPress")
+            node.pressable = PRESSED.contains(n.role.copy())
+            node.url = n.url.copy()
+            node.busy = n.is_busy
             // Text with nothing in it, and images with no name, tell the model nothing.
             const empty = node.title.len == 0 && node.value.len == 0
             if !(empty && (n.role == "AXStaticText" || n.role == "AXImage")) {
@@ -283,7 +306,30 @@ pub struct Mac implements Desktop {
                 if !u.starts_with("https://") && !u.starts_with("http://") {
                     return error("only web links open: {u}")
                 }
+                // In the browser you have open, front to back; else the Mac's default browser.
+                var open_apps: List<String> = []
+                for w in screen.windows() {
+                    if w.layer == 0 && !open_apps.contains(w.app.copy()) {
+                        open_apps.push(w.app.copy())
+                    }
+                }
+                if const b = apps.open_browser(open_apps) {
+                    const o = process.command("open", ["-a", b, u]).output_blocking()?
+                    if o.status.is_success() {
+                        self.wait_for(b)
+                        return
+                    }
+                }
                 _ = process.command("open", [u]).output_blocking()?
+            }
+            Window(t) => {
+                const w = self.window_named(t) ?? return error("there is no window \"{t}\": the app has {self.windows.len}")
+                _ = w.set("AXMinimized", accessibility.Value.Flag(false))
+                _ = w.raise()
+                _ = w.set("AXMain", accessibility.Value.Flag(true))
+                if self.read_pid > 0 {
+                    _ = accessibility.application(self.read_pid).set("AXFrontmost", accessibility.Value.Flag(true))
+                }
             }
             Scroll(_, down, amount) => {
                 if const n = node {
@@ -316,6 +362,22 @@ pub struct Mac implements Desktop {
         return
     }
 
+    /// The window a `window` action names: `w2`, or text in its title.
+    @blocking
+    fn window_named(self, t: str): accessibility.Element? {
+        if plan.is_window(t) {
+            const n = i64.parse(t[1..t.len]) ?? 0
+            return if n >= 1 && n <= self.windows.len { Some(self.windows[n - 1].copy()) } else { None }
+        }
+        const want = t.to_lower()
+        for w in self.windows {
+            if (w.title() ?? "").to_lower().contains(want) {
+                return w.copy()
+            }
+        }
+        return None
+    }
+
     /// Waits up to two seconds for `app` to come to the front.
     @blocking
     fn wait_for(self, app: str) {
@@ -340,6 +402,7 @@ fn touches(a: Act): bool {
         Type(_, _) => true
         Key(_) => true
         Scroll(_, _, _) => true
+        Window(_) => true
         _ => false
     }
 }

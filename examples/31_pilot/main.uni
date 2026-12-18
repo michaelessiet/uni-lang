@@ -240,6 +240,8 @@ fn show(o: Outcome) {
         Asked(q) => "asked: {q}"
         Declined(step) => "declined: {step}"
         Failed(why) => "failed: {why}"
+        Ignored => "ignored: not said to Pilot"
+        Interrupted(said) => "interrupted: {said}"
     }
     print("  => {text}\n")
 }

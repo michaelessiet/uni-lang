@@ -485,10 +485,13 @@ pub struct Element {
     /// in all, each with what a reader of the screen needs: role, title, value, where it is and
     /// what it can do. Elements that cannot be read are left out rather than failing the rest.
     @blocking
-    pub fn snapshot(self, max_depth: i64 = 8, max_nodes: i64 = 2000): Result<Node> {
+    ///
+    /// With `actions: false`, what each element can do is not asked (its `actions` is empty),
+    /// which halves the questions put to the app: much quicker for a large window.
+    pub fn snapshot(self, max_depth: i64 = 8, max_nodes: i64 = 2000, actions: bool = true): Result<Node> {
         var left = max_nodes - 1
-        var root = read_node(self)?
-        fill(mut root, max_depth, mut left)
+        var root = read_node(self, actions)?
+        fill(mut root, max_depth, mut left, actions)
         return root
     }
 
@@ -527,7 +530,7 @@ pub struct Frame {
 
 /// The value of an attribute.
 pub enum Value {
-    /// Text, as `AXTitle` and a text field's `AXValue` are.
+    /// Text, as `AXTitle` and a text field's `AXValue` are, and a link's address (`AXURL`).
     Text(text: String)
     /// A number, as a slider's `AXValue` is.
     Number(value: f64)
@@ -545,7 +548,7 @@ pub enum Value {
     Element(element: Element)
     /// A list of values, as `AXChildren` is.
     List(items: List<Value>)
-    /// Anything else, such as a URL or attributed text: the system's description of it.
+    /// Anything else, such as attributed text: the system's description of it.
     Other(description: String)
 }
 
@@ -560,9 +563,14 @@ pub struct Node {
     /// `AXValue` as text, as `value_text` gives it.
     pub value: String = ""
     pub identifier: String = ""
+    /// Where a link goes (`AXURL`), or a web page's address: empty for other elements.
+    pub url: String = ""
     pub frame: Frame? = None
     pub is_enabled: bool = true
     pub is_focused: bool = false
+    /// Whether it is still loading: a web page that isn't loaded yet (`AXLoaded`), or an
+    /// element the page marks busy (`AXElementBusy`, `aria-busy`).
+    pub is_busy: bool = false
     /// What it can do, such as `"AXPress"`.
     pub actions: List<String> = []
     pub children: List<Node> = []
@@ -625,11 +633,11 @@ fn write_outline(n: Node, depth: i64, mut out: String) {
 }
 
 /// The attributes `snapshot` reads, in one message to the app for each element.
-const SNAPSHOT_NAMES: [str; 11] = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXPosition", "AXSize", "AXEnabled", "AXFocused", "AXChildren"]
+const SNAPSHOT_NAMES: [str; 14] = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXIdentifier", "AXPosition", "AXSize", "AXEnabled", "AXFocused", "AXChildren", "AXURL", "AXLoaded", "AXElementBusy"]
 
 /// One element's attributes for `snapshot`, without its children's.
 @blocking
-fn read_node(e: Element): Result<Node> {
+fn read_node(e: Element, actions: bool = true): Result<Node> {
     var node = Node { element: e.copy() }
     unsafe {
         const pool = apple.push_pool()
@@ -684,14 +692,25 @@ fn read_node(e: Element): Result<Node> {
             }
             _ => {}
         }
+        node.url = shown(vals[11])
+        match vals[12] {
+            Some(Flag(on)) => node.is_busy = !on,
+            _ => {}
+        }
+        match vals[13] {
+            Some(Flag(on)) => node.is_busy = node.is_busy || on,
+            _ => {}
+        }
     }
-    node.actions = e.action_names() ?? []
+    if actions {
+        node.actions = e.action_names() ?? []
+    }
     return node
 }
 
 /// Reads the children `read_node` found, to `depth` more levels and while `left` allows.
 @blocking
-fn fill(mut node: Node, depth: i64, mut left: i64) {
+fn fill(mut node: Node, depth: i64, mut left: i64, actions: bool = true) {
     if depth <= 0 {
         node.children = []
         return
@@ -701,11 +720,11 @@ fn fill(mut node: Node, depth: i64, mut left: i64) {
         if left <= 0 {
             break
         }
-        match read_node(c.element) {
+        match read_node(c.element, actions) {
             Ok(n) => {
                 left -= 1
                 var child = n
-                fill(mut child, depth - 1, mut left)
+                fill(mut child, depth - 1, mut left, actions)
                 kept.push(child)
             }
             Err(_) => {}
@@ -793,6 +812,13 @@ fn value_of(v: *void): Value {
         }
         if t == __objc<u64>(c"rt:AXUIElementGetTypeID@ApplicationServices") {
             return Value.Element(borrowed(v))
+        }
+        if t == __objc<u64>(c"rt:CFURLGetTypeID@CoreFoundation") {
+            // A link's address (`AXURL`), as its text; the URL keeps the string.
+            const text = __objc<*void>(c"rt:CFURLGetString@CoreFoundation", v)
+            if text != null {
+                return Value.Text(apple.text(apple.NSString.from_raw(text)))
+            }
         }
         if t == __objc<u64>(c"rt:CFArrayGetTypeID@CoreFoundation") {
             var items: List<Value> = []

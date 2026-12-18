@@ -117,6 +117,7 @@ class Events:
 def engine(final_stt=None, words=(), **settings):
     s = pv.Settings()
     s.chime = False
+    s.speaker = "off"
     for k, v in settings.items():
         setattr(s, k, v)
     return pv.Engine(s, Stt(), Tts(), Vad(), Sd(), final_stt=final_stt, words=words)
@@ -347,6 +348,132 @@ class MicTest(unittest.TestCase):
         self.assertIsNotNone(e.mic_stream)
         e.command({"op": "mic", "on": False})
         self.assertIsNotNone(e.mic_stream)
+
+
+class FakeSpeaker:
+    """Embeddings from the turn's loudness: 0.2 is the user's voice, anything else isn't."""
+
+    def __init__(self, known=True):
+        self.print = pv.Voiceprint(1)
+        if known:
+            self.print.add([1.0, 0.0])
+        self.learned = []
+
+    def ready(self):
+        return True
+
+    def embed(self, audio):
+        loud = float(np.max(np.abs(audio)))
+        return np.array([1.0, 0.0] if abs(loud - 0.2) < 0.01 else [0.0, 1.0], dtype=np.float32)
+
+    def learn(self, e):
+        self.learned.append(e)
+        self.print.add(e)
+
+    def forget(self):
+        self.print = pv.Voiceprint(1)
+
+
+class FakePlaying:
+    def __init__(self, apps=()):
+        self.apps = list(apps)
+
+    def now(self):
+        return self.apps
+
+
+def long_turn(e, frame, voiced=40):
+    with Events() as ev:
+        e.command({"op": "listen", "wait_ms": 4000})
+        for _ in range(voiced):
+            e.frame(frame)
+        for _ in range(15):
+            e.frame(QUIET)
+    return ev
+
+
+class VoiceTest(unittest.TestCase):
+    def test_a_voiceprint_learns_and_scores(self):
+        vp = pv.Voiceprint(2)
+        self.assertFalse(vp.known())
+        vp.add([1.0, 0.1])
+        vp.add([0.9, 0.0])
+        self.assertTrue(vp.known())
+        self.assertGreater(vp.score([1.0, 0.05]), 0.9)
+        self.assertLess(vp.score([0.0, 1.0]), 0.2)
+        again = pv.Voiceprint.from_array(vp.to_array(), 2)
+        self.assertEqual(again.turns, 2)
+        self.assertAlmostEqual(again.score([1.0, 0.0]), vp.score([1.0, 0.0]), places=5)
+
+    def test_the_bar_is_higher_while_other_sound_plays(self):
+        self.assertTrue(pv.judge(0.4, True, 0.35, 2000, False)[0])
+        self.assertFalse(pv.judge(0.4, True, 0.35, 2000, True)[0])
+        # Not known yet: everything passes.
+        self.assertTrue(pv.judge(-1.0, False, 0.35, 2000, True)[0])
+        # A short turn gets the benefit of the doubt, but not a plainly different voice.
+        self.assertTrue(pv.judge(0.25, True, 0.35, 500, False)[0])
+        self.assertFalse(pv.judge(0.05, True, 0.35, 500, False)[0])
+
+    def test_another_voice_is_ignored_and_listening_goes_on(self):
+        e = engine()
+        e.speaker = FakeSpeaker()
+        e.playing = FakePlaying(["YouTube"])
+        ev = long_turn(e, np.full(pv.FRAME, 0.4, dtype=np.float32))
+        self.assertIn("ignored", ev.kinds())
+        self.assertNotIn("final", ev.kinds())
+        ignored = [l for l in ev.lines if l["ev"] == "ignored"][0]
+        self.assertEqual(ignored["playing"], ["YouTube"])
+        self.assertIsNotNone(e.turn)
+        self.assertFalse(e.turn.started)
+
+    def test_the_users_voice_passes_and_says_what_was_playing(self):
+        e = engine()
+        e.speaker = FakeSpeaker()
+        e.playing = FakePlaying(["Music"])
+        ev = long_turn(e, SPEECH)
+        final = ev.lines[-1]
+        self.assertEqual(final["ev"], "final")
+        self.assertEqual(final["playing"], ["Music"])
+        self.assertGreater(final["voice"], 0.9)
+
+    def test_mine_learns_only_from_a_turn_with_no_other_sound(self):
+        e = engine()
+        e.speaker = FakeSpeaker(known=False)
+        e.playing = FakePlaying(["Music"])
+        long_turn(e, SPEECH)
+        e.command({"op": "mine"})
+        self.assertEqual(e.speaker.learned, [])
+        e.playing = FakePlaying()
+        long_turn(e, SPEECH)
+        e.command({"op": "mine"})
+        self.assertEqual(len(e.speaker.learned), 1)
+        e.command({"op": "mine"})  # once per turn
+        self.assertEqual(len(e.speaker.learned), 1)
+
+    def test_a_turn_already_started_is_kept_by_the_next_listen(self):
+        e = engine()
+        with Events():
+            e.command({"op": "listen", "wait_ms": 0})
+            for _ in range(5):
+                e.frame(SPEECH)
+            started = e.turn
+            self.assertTrue(started.started)
+            e.command({"op": "listen", "wait_ms": 8000})
+        self.assertIs(e.turn, started)
+
+    def test_a_watch_waits_as_long_as_it_takes(self):
+        e = engine()
+        with Events() as ev:
+            e.command({"op": "listen", "wait_ms": 0})
+            for _ in range(500):
+                e.frame(QUIET)
+        self.assertEqual(ev.kinds(), [])
+        self.assertIsNotNone(e.turn)
+
+    def test_app_names_come_from_their_processes(self):
+        self.assertEqual(pv.app_name("Brave Browser Helper (Renderer)"), "Brave Browser")
+        self.assertEqual(pv.app_name("com.apple.WebKit.GPU"), "Safari")
+        self.assertEqual(pv.app_name("Spotify"), "Spotify")
 
 
 if __name__ == "__main__":

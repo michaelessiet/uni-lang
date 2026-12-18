@@ -14,7 +14,8 @@ import process
 import time
 
 /// Something the voice process heard: `start`, `partial`, `final`, `nothing`, `barge`,
-/// `error`, or `ready`.
+/// `ignored` (a turn not in the user's voice), `voice` (how well it knows that voice),
+/// `warn`, `error`, or `ready`.
 pub struct Heard {
     pub kind: String
     pub text: String = ""
@@ -22,6 +23,12 @@ pub struct Heard {
     /// transcription took, in milliseconds.
     pub after_ms: i64 = 0
     pub stt_ms: i64 = 0
+    /// For `final` and `ignored`: the other apps playing sound then, and how like the user's
+    /// voice it was (-1 when not known); for `voice`, whether it is known and from how many
+    /// turns (in `after_ms`).
+    pub playing: List<String> = []
+    pub voice: f64 = -1.0
+    pub known: bool = false
 }
 
 pub struct Speech {
@@ -96,7 +103,7 @@ pub struct Speech {
                     return
                 }
                 if got.kind == "warn" {
-                    self.loaded_note = got.text.copy()
+                    self.loaded_note = if self.loaded_note.len > 0 { "{self.loaded_note}; {got.text}" } else { got.text.copy() }
                 }
                 if got.kind == "error" {
                     self.stop()
@@ -174,6 +181,34 @@ pub struct Speech {
         o.set("op", json.text("listen"))
         o.set("wait_ms", json.int(wait_ms))
         self.send(o)
+    }
+
+    /// Listens while Pilot works, for as long as it takes, so that the user can speak over
+    /// it; a turn started then is kept by the next `listen`. Nothing heard before is dropped.
+    @blocking
+    pub fn watch(self) {
+        var o = json.object()
+        o.set("op", json.text("listen"))
+        o.set("wait_ms", json.int(0))
+        self.send(o)
+    }
+
+    /// What was heard, without waiting; `None` when nothing has come.
+    pub fn heard_now(self): Heard? {
+        return self.heard.try_receive()
+    }
+
+    /// Says the last turn was the user's and was acted on: the voice process learns their
+    /// voice from it.
+    @blocking
+    pub fn mine(self) {
+        self.send_op("mine")
+    }
+
+    /// Forgets the user's voice; it is learned again from the next turns.
+    @blocking
+    pub fn forget_voice(self) {
+        self.send_op("forget_voice")
     }
 
     /// Stops listening.
@@ -293,6 +328,16 @@ pub fn event(line: str): Heard? {
     h.text = v.get("text").as_text() ?? v.get("message").as_text() ?? ""
     h.after_ms = v.get("after_ms").as_int() ?? v.get("id").as_int() ?? 0
     h.stt_ms = v.get("stt_ms").as_int() ?? 0
+    for p in v.get("playing").items() {
+        if const name = p.as_text() {
+            h.playing.push(name)
+        }
+    }
+    h.voice = v.get("voice").as_number() ?? -1.0
+    h.known = v.get("known").as_bool() ?? false
+    if h.kind == "voice" {
+        h.after_ms = v.get("turns").as_int() ?? 0
+    }
     return h
 }
 
@@ -333,6 +378,12 @@ test "the voice process's lines are read as events" {
     const e = event("\{\"ev\": \"error\", \"message\": \"no microphone\"\}") ?? Heard { kind: "?" }
     assert e.text == "no microphone"
     assert event("Downloading...") == None
+    const i = event("\{\"ev\": \"ignored\", \"text\": \"and now the weather\", \"voice\": 0.12, \"playing\": [\"Brave Browser\"]\}") ?? Heard { kind: "?" }
+    assert i.kind == "ignored"
+    assert i.playing.len == 1 && i.playing[0] == "Brave Browser"
+    assert i.voice > 0.1 && i.voice < 0.2
+    const k = event("\{\"ev\": \"voice\", \"known\": true, \"turns\": 3\}") ?? Heard { kind: "?" }
+    assert k.known && k.after_ms == 3
 }
 
 test "Pilot looks for mlx-audio's Python in the settings, then ~/.pilot/venv" {

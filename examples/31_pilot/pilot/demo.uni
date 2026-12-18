@@ -38,7 +38,7 @@ pub struct Desk implements Desktop {
                 s.nodes.push(Node { role: "link", title: "Uni: a language that compiles to C", depth: 1, path: "window/web/link:0" })
                 s.nodes.push(Node { role: "link", title: "uni-lang on GitHub", depth: 1, path: "window/web/link:1" })
             } else if self.loading {
-                s.nodes.push(Node { role: "progress", title: "Loading", depth: 1, path: "window/progress" })
+                s.nodes.push(Node { role: "web page", title: "Loading", depth: 1, path: "window/web", busy: true })
             } else {
                 s.nodes.push(Node { role: "link", title: "Favourites", depth: 1, path: "window/web/link:fav" })
             }
@@ -161,6 +161,11 @@ pub struct Script implements Brain {
 pub struct Listener implements Person {
     pub answers: List<bool> = []
     pub notes: bool = true
+    /// What the person says over Pilot, and after how many of Pilot's checks for it: a test of
+    /// interrupting.
+    pub cut_in: String = ""
+    pub cut_in_after: i64 = 0
+    checks: i64 = 0
 
     pub fn say(mut self, text: str) {
         print("  pilot says: {text}")
@@ -181,11 +186,64 @@ pub struct Listener implements Person {
     }
 
     @blocking
+    pub fn interrupted(mut self): String? {
+        self.checks += 1
+        if self.cut_in.len > 0 && self.checks > self.cut_in_after {
+            const said = self.cut_in.copy()
+            self.cut_in.clear()
+            print("  you say over it: {said}")
+            return said
+        }
+        return None
+    }
+
+    @blocking
     pub fn note(mut self, line: str) {
         // The steps in plain words are for the menu bar's window; the lines say them already.
         if self.notes && !line.starts_with("step: ") && !line.starts_with("wrote: ") {
             print("  · {line}")
         }
+    }
+}
+
+test "what is said over Pilot stops it, and is what comes next" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(Script { plans: [
+        "type e4 \"uni\"\nkey return\nexpect \"uni - Search\"\ndone\n",
+    ] }), person: Box.new(Listener { notes: false, cut_in: "no wait, open Mail", cut_in_after: 1 }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    const o = a.run("search for uni")
+    assert match o {
+        Interrupted(said) => said == "no wait, open Mail"
+        _ => false
+    }
+    assert a.heard_note.contains("spoke over you")
+}
+
+test "words not meant for Pilot are left alone" {
+    var desk = Desk { app: "Safari" }
+    var a = Agent { desktop: Box.new(desk), brain: Box.new(Script { plans: ["ignore\n"] }), person: Box.new(Listener { notes: false }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    const o = a.run("and that's the weather for tonight")
+    assert match o {
+        Ignored => true
+        _ => false
+    }
+}
+
+test "after Return, Pilot reads the page once it has loaded, not while it loads" {
+    var script = Script { plans: [
+        "type e4 \"uni\"\nkey return\n",
+        "click \"uni-lang on GitHub\"\ndone\n",
+    ] }
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(script), person: Box.new(Listener { notes: false }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    const o = a.run("search for uni and open the GitHub link")
+    assert match o {
+        Finished(_) => true
+        _ => false
     }
 }
 

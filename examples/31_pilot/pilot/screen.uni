@@ -34,6 +34,10 @@ pub struct Node {
     pub focused: bool = false
     /// Whether it can be pressed by its own action (`AXPress`) rather than a click.
     pub pressable: bool = false
+    /// Where a link goes; empty for anything else.
+    pub url: String = ""
+    /// Whether it is still loading: a web page not yet loaded, or a part marked busy.
+    pub busy: bool = false
 }
 
 /// Words of a command that name nothing on the screen by themselves.
@@ -47,6 +51,9 @@ pub struct Screen {
     pub nodes: List<Node> = []
     /// The apps running, by name, for `open` and `switch`.
     pub apps: List<String> = []
+    /// The titles of the app's windows, front to back: the first is the one read. The outline
+    /// numbers them `w1`, `w2`..., for the `window` action.
+    pub windows: List<String> = []
     /// What the model and the person should know about this look: that the app in front
     /// didn't answer and another is read in its place.
     pub note: String = ""
@@ -206,26 +213,158 @@ pub struct Screen {
     }
 
     /// The outline the model reads: a heading, then one line for each element, indented by
-    /// depth: `e12 button "Back"`, with its value and state when it has them. At most `limit`
-    /// elements are written; the rest are counted.
+    /// depth: `e12 button "Back"`, with its value and state when it has them, and where a link
+    /// goes. At most `limit` elements are written: what is outside the window is left out, and
+    /// so is a text that only repeats the name of the element it is in; when that is still too
+    /// many, a sidebar is cut short first, so that the main part of the window (a chat's
+    /// messages, a page) is what the model reads. Elements keep their numbers either way.
     pub fn outline(self, limit: i64 = 300): String {
         var out = String.new()
         out.push("app \"{self.app}\", window \"{self.window}\"\n")
+        if self.windows.len > 1 {
+            out.push("windows of {self.app}, front first:")
+            for (i, w) in self.windows.iter().enumerate() {
+                out.push("{if i == 0 { " " } else { ", " }}w{i + 1} \"{clip(if w.len > 0 { w } else { "(untitled)" }, 60)}\"{if i == 0 { " (this one)" } else { "" }}")
+            }
+            out.push("\n")
+        }
         if self.note.len > 0 {
             out.push("({self.note})\n")
         }
-        var written = 0
-        for (i, n) in self.nodes.iter().enumerate() {
-            if written >= limit {
-                out.push("... {self.nodes.len - written} more elements\n")
-                break
-            }
+        if self.loading() {
+            out.push("(still loading)\n")
+        }
+        const keep = self.kept(limit)
+        for i in keep {
+            const n = self.nodes[i]
             out.push("  ".repeat(math_min(n.depth, 12)))
             out.push("e{i + 1} {line(n)}\n")
-            written += 1
+        }
+        const left = self.shown_count() - keep.len
+        if left > 0 {
+            out.push("... {left} more elements\n")
         }
         return out
     }
+
+    /// Whether anything on the screen is still loading.
+    pub fn loading(self): bool {
+        for n in self.nodes {
+            if n.busy {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// A short mark of what the screen shows, which changes when the window or what is in it
+    /// does: to tell whether an action has changed anything yet.
+    pub fn signature(self): String {
+        var letters = 0
+        for n in self.nodes {
+            letters += n.title.len + n.value.len
+        }
+        return "{self.app}|{self.window}|{self.nodes.len}|{letters}"
+    }
+
+    /// How many elements the outline could write: those not outside the window, nor repeating
+    /// the element they are in.
+    fn shown_count(self): i64 {
+        var count = 0
+        const marks = self.marks()
+        for m in marks {
+            if m == 0 {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// For each element: 0 to write it, 1 when it is outside the window, 2 when it only repeats
+    /// the name of the element it is in.
+    fn marks(self): List<i64> {
+        var out: List<i64> = []
+        const win = if self.nodes.len > 0 && self.nodes[0].role == "window" { self.nodes[0].frame.copy() } else { Rect {} }
+        // The titles of the elements each element is in, by depth.
+        var above: List<(i64, String)> = []
+        for (i, n) in self.nodes.iter().enumerate() {
+            while above.len > 0 && above[above.len - 1].0 >= n.depth {
+                _ = above.pop()
+            }
+            var mark = 0
+            if i > 0 && !n.focused && !win.is_empty() && !n.frame.is_empty() && !overlaps(n.frame, win) {
+                mark = 1
+            } else if i > 0 && !n.focused && n.title.len > 0 && n.value.len == 0 && n.url.len == 0 {
+                for a in above {
+                    if a.1 == n.title {
+                        mark = 2
+                        break
+                    }
+                }
+            }
+            out.push(mark)
+            if n.title.len > 0 {
+                above.push((n.depth, n.title.copy()))
+            }
+        }
+        return out
+    }
+
+    /// The elements the outline writes, by index, at most `limit` of them.
+    pub fn kept(self, limit: i64): List<i64> {
+        const marks = self.marks()
+        var shown: List<i64> = []
+        for (i, m) in marks.iter().enumerate() {
+            if m == 0 {
+                shown.push(i)
+            }
+        }
+        if shown.len <= limit {
+            return shown
+        }
+        // Too many: a sidebar along the left of a wide window (a chat app's channels, a mail
+        // app's folders) keeps its first rows and the one chosen, so the rest of the window fits.
+        const win = if self.nodes.len > 0 { self.nodes[0].frame.copy() } else { Rect {} }
+        var side: List<i64> = []
+        if win.w >= 600 {
+            for i in shown {
+                const f = self.nodes[i].frame
+                if i > 0 && !f.is_empty() && f.x + f.w <= win.x + win.w * 0.34 {
+                    side.push(i)
+                }
+            }
+        }
+        const room_for_side = limit / 4
+        var out: List<i64> = []
+        if side.len > room_for_side {
+            var kept_side = 0
+            var dropped = Set<i64>.new()
+            for i in side {
+                const n = self.nodes[i]
+                if kept_side < room_for_side || n.focused || n.value.len > 0 {
+                    kept_side += 1
+                } else {
+                    _ = dropped.insert(i)
+                }
+            }
+            for i in shown {
+                if !dropped.contains(i) {
+                    out.push(i)
+                }
+            }
+        } else {
+            out = shown
+        }
+        while out.len > limit {
+            _ = out.pop()
+        }
+        return out
+    }
+}
+
+/// Whether two rectangles overlap.
+fn overlaps(a: Rect, b: Rect): bool {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
 /// Text without case, accents or punctuation, words split by single spaces: "Juan José!" is
@@ -300,6 +439,9 @@ pub fn line(n: Node): String {
     }
     if n.value.len > 0 && n.value != n.title {
         s.push(" = \"{clip(n.value, 120)}\"")
+    }
+    if n.url.len > 0 && n.url != n.title {
+        s.push(" -> {clip(n.url, 160)}")
     }
     if n.focused {
         s.push(" (focused)")
@@ -393,6 +535,56 @@ test "the outline numbers elements and indents them" {
     assert (s.find("e2")?.title ?? "") == "Back"
     assert s.find("9") == None
     assert s.shows("downloads")
+}
+
+test "a link says where it goes, and a page that is loading says so" {
+    const s = Screen { app: "Brave Browser", window: "Slack", windows: ["Slack", "uni-lang", ""], nodes: [
+        Node { role: "window", title: "Slack", path: "w" },
+        Node { role: "link", title: "github.com/michaelessiet/uni-lang/pull/112", url: "https://github.com/michaelessiet/uni-lang/pull/112", depth: 1, path: "w/link:0" },
+        Node { role: "web page", title: "Slack", depth: 1, busy: true, path: "w/web" },
+    ] }
+    const o = s.outline()
+    assert o.contains("windows of Brave Browser, front first: w1 \"Slack\" (this one), w2 \"uni-lang\", w3 \"(untitled)\"\n")
+    assert o.contains("(still loading)\n")
+    assert o.contains("link \"github.com/michaelessiet/uni-lang/pull/112\" -> https://github.com/michaelessiet/uni-lang/pull/112")
+    assert s.loading()
+}
+
+test "a long chat keeps its messages, and the sidebar is cut short" {
+    var nodes: List<Node> = [Node { role: "window", title: "Slack", path: "w", frame: Rect { x: 0, y: 0, w: 1400, h: 900 } }]
+    for i in 0..120 {
+        nodes.push(Node { role: "row", title: "channel {i}", depth: 1, path: "w/side/row:{i}", frame: Rect { x: 10, y: (10 + i * 4) as f64, w: 250, h: 4 } })
+    }
+    for i in 0..40 {
+        nodes.push(Node { role: "text", title: "message {i}", depth: 1, path: "w/chat/text:{i}", frame: Rect { x: 400, y: (10 + i * 20) as f64, w: 900, h: 20 } })
+    }
+    // Off the window: not written.
+    nodes.push(Node { role: "text", title: "far away", depth: 1, path: "w/x", frame: Rect { x: 3000, y: 0, w: 10, h: 10 } })
+    const s = Screen { app: "Slack", window: "Juan José", nodes: nodes }
+    const o = s.outline(limit: 80)
+    assert o.contains("message 0\"") && o.contains("message 39\"")
+    assert o.contains("channel 0\"")
+    assert !o.contains("channel 100\"")
+    assert !o.contains("far away")
+    assert o.contains("more elements")
+    // Elements keep their numbers: message 39 is still e161.
+    assert o.contains("e161 text \"message 39\"")
+}
+
+test "a text that repeats the element it is in is left out" {
+    const s = Screen { app: "Slack", window: "w", nodes: [
+        Node { role: "window", title: "w", path: "w" },
+        Node { role: "button", title: "Juan José", depth: 1, path: "w/b" },
+        Node { role: "text", title: "Juan José", depth: 2, path: "w/b/t" },
+    ] }
+    assert s.outline().split("Juan José").count() == 2
+}
+
+test "the signature changes with what the window shows" {
+    var s = Screen { app: "Mail", window: "Inbox", nodes: [Node { role: "field", title: "To", value: "", path: "w/f" }] }
+    const before = s.signature()
+    s.nodes[0].value = "ana@example.com"
+    assert s.signature() != before
 }
 
 test "a diff names what came, went and changed" {

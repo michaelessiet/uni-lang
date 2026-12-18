@@ -75,6 +75,10 @@ pub interface Person {
     /// (`rest`) spoken.
     @blocking
     fn say_rest(mut self, text: str, rest: str)
+    /// What the person has just said over Pilot while it works, when they have: "wait, scratch
+    /// that", "summarize that". Asked often, so it must not wait.
+    @blocking
+    fn interrupted(mut self): String?
 }
 
 /// How a command ended.
@@ -87,6 +91,10 @@ pub enum Outcome {
     Declined(step: String)
     /// It could not be done.
     Failed(reason: String)
+    /// What was heard wasn't said to Pilot (a video, someone else talking): nothing was done.
+    Ignored
+    /// The person said something else while Pilot worked, which is the next command.
+    Interrupted(command: String)
 }
 
 pub struct Settings {
@@ -98,6 +106,12 @@ pub struct Settings {
     pub expect_ms: i64 = 2500
     /// How long to wait after an action before looking again.
     pub settle_ms: i64 = 150
+    /// After an action, how long to wait for a page or an app that is still loading, and for
+    /// the window to change at all after one that opens something (a link, an app, Return).
+    pub load_ms: i64 = 10000
+    pub change_ms: i64 = 4000
+    /// How long to keep looking for an element that isn't on the screen yet.
+    pub find_ms: i64 = 2000
     /// A follow-up said within this many milliseconds continues the last command's
     /// conversation, so "the second one" means something.
     pub follow_up_ms: i64 = 120000
@@ -124,13 +138,16 @@ pub const SYSTEM = """
     key cmd+l            press keys: cmd, shift, alt, ctrl with a key, or return, tab, escape,
                          delete, up, down, left, right, space, pageup, pagedown, home, end, f1-f12
     open "App Name"      open an app or bring it to the front
-    url "https://..."    open a link in the default browser
+    url "https://..."    open a link in the browser the user has open
+    window w2            bring another window of the app to the front (w numbers are listed
+                         at the top of the outline), or window "words in its title"
     scroll e3 down 5     scroll an element, or scroll down 5 for the window
     wait 500             wait some milliseconds
     expect "text"        check the screen now shows this text; if not, you will be asked again
     confirm "question"   ask the user yes or no before going on
     say "short reply"    say something to the user
     ask "question"       ask the user something and stop
+    ignore               what you heard wasn't said to you: do nothing
     show e12 "label"     draw a ring around an element on the screen, the label optional
     point e12 "label"    draw an arrow at an element, the label optional
     note e12 "text"      write a short note beside an element (note "text" for the top)
@@ -155,6 +172,21 @@ pub const SYSTEM = """
       command showed: choose from those results.
     - When the user asks where something is or how to do something, show or point at it
       and say a few words, rather than doing it for them.
+    - When the user asks you to read something (messages, a page, an email), read it from
+      the outline and say it in a few sentences: who wrote what, newest last. It is already
+      on the screen, so don't click to find it.
+    - A link shows where it goes after ->. To open a link, write url with that address; it
+      opens in the browser the user has open.
+    - The app's other windows are listed at the top as w2, w3...: to go to one, write
+      window w2. To open a new window, key cmd+n.
+    - The actions wait for pages to load. If the outline says it is still loading, write
+      expect with the text you need rather than acting on what isn't there yet.
+    - The words were heard through a microphone, and may not have been said to you: a video
+      or a song playing, someone else in the room, half a sentence that asks nothing. Then
+      write only ignore. When sound is playing on the Mac, be stricter.
+    - The user may speak over you to change course ("wait, no", "scratch that") or to ask
+      about what you just said ("summarize that", "open the second link you mentioned"):
+      "that" and "it" mean what you last said or showed.
     - End with done when the command is finished, after a say of a few words if the user
       asked a question or should hear a result. Never explain your actions.
     """
@@ -209,6 +241,17 @@ pub struct Agent {
     /// When the screen was last looked at for a warm-up, so a command soon after plans from
     /// the same look the server has read.
     warmed_ms: i64 = 0
+    /// The last action done, for the next look to wait for it: 0 for none, 1 for one that may
+    /// change a little (a button, typing), 2 for one that opens something (a link, a row, an
+    /// app, Return); with what the screen looked like before it and when it was done.
+    after: i64 = 0
+    before_sig: String = ""
+    acted_ms: i64 = 0
+    /// What the next command's message tells the model besides the screen: that the person
+    /// spoke over Pilot, that sound is playing. Set before `run`, used once.
+    pub heard_note: String = ""
+    /// The words the person spoke over Pilot with, once noticed, for `run` to give back.
+    cut_in: String = ""
 
     /// The short names on the screen the model last saw, for the speech model to expect.
     pub fn screen_names(self): List<String> {
@@ -309,7 +352,12 @@ pub struct Agent {
         }
         // The screen first and the command last: a warm-up sent while the user was still
         // speaking (`warm`) leaves the screen read, so only the command is new to the model.
-        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), command, named: s.named_lines(command)) })
+        var extra = s.named_lines(command)
+        if self.heard_note.len > 0 {
+            extra.push("{if extra.len > 0 { "\n" } else { "" }}({self.heard_note})\n")
+            self.heard_note.clear()
+        }
+        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), command, named: extra) })
         self.planned = s.copy()
         while self.rounds < self.settings.max_rounds {
             const quick = self.rounds == 0 && self.settings.has_quick
@@ -365,6 +413,10 @@ pub struct Agent {
                 if piece == None || off.len > 0 || ended != None || finished {
                     break
                 }
+                // The person spoke over Pilot: what it was writing is dropped.
+                if self.check_cut_in() {
+                    break
+                }
                 // A reply still being written: its whole sentences are spoken now.
                 if const so_far = reader.saying() {
                     const end = plan.sentence_end(so_far)
@@ -378,6 +430,9 @@ pub struct Agent {
             // The model's whole answer goes to the log, so a run can be read back later.
             self.person.note("wrote: {written.trim()}")
             self.history.push(Message { role: "assistant", content: written.trim().copy() })
+            if self.cut_in.len > 0 {
+                return self.cut_off()
+            }
             if const o = ended {
                 return o.copy()
             }
@@ -436,7 +491,7 @@ pub struct Agent {
     @blocking
     fn look(mut self): Result<Screen> {
         if self.stale {
-            self.seen = self.desktop.look()?
+            self.seen = self.settled()?
             self.stale = false
             // Which app and window are read, told when it changes; and why, when it isn't the
             // one in front.
@@ -449,32 +504,110 @@ pub struct Agent {
         return self.seen.copy()
     }
 
+    /// The screen after the last action has had its effect: a page or app still loading is
+    /// waited for (up to `load_ms`), and after an action that opens something, the window is
+    /// waited for until it changes at all (up to `change_ms`) and then until it stops changing,
+    /// so the next step acts on what is really there.
+    @blocking
+    fn settled(mut self): Result<Screen> {
+        const kind = self.after
+        self.after = 0
+        const start = time.now_ms()
+        var told = false
+        var last = String.new()
+        var s = self.desktop.look()?
+        while true {
+            const waited = time.now_ms() - start
+            if self.check_cut_in() {
+                return s
+            }
+            if s.loading() && waited < self.settings.load_ms {
+                if !told {
+                    self.person.note("waiting for {if s.window.len > 0 { s.window.copy() } else { s.app.copy() }} to load")
+                    told = true
+                }
+            } else if kind >= 2 && s.signature() == self.before_sig && waited < (if kind == 2 { self.settings.change_ms } else { 1500 }) {
+                // Nothing has changed yet: a page or an app on its way.
+            } else if kind >= 2 && s.signature() != last && waited < self.settings.change_ms + 1500 {
+                // It changed: once more, to see that it has stopped changing (a chat's messages
+                // come in after its name).
+                last = s.signature()
+            } else {
+                return s
+            }
+            time.sleep_blocking(if kind >= 2 { 250 } else { 300 })
+            s = self.desktop.look()?
+        }
+        return s
+    }
+
+    /// Whether the person has spoken over Pilot since it last asked; what they said is kept
+    /// in `cut_in`.
+    @blocking
+    fn check_cut_in(mut self): bool {
+        if self.cut_in.len > 0 {
+            return true
+        }
+        if const said = self.person.interrupted() {
+            if said.trim().len > 0 {
+                self.cut_in = said.trim().copy()
+                self.person.note("interrupted: {self.cut_in}")
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Stops the command the person spoke over, telling the model so for the next one.
+    fn cut_off(mut self): Outcome {
+        const said = self.cut_in.copy()
+        self.cut_in.clear()
+        self.heard_note = "You were stopped there: the user spoke over you with what follows."
+        self.last_ms = time.now_ms()
+        return Interrupted(said)
+    }
+
     /// The element a target names, on the screen now: an element number from the outline the
     /// model planned from, found again by its path; text, found by its title or value; or a
-    /// saved path.
+    /// saved path. One that isn't there yet is looked for again for a moment (`find_ms`),
+    /// since a page or a list may still be filling in.
     @blocking
     fn resolve(mut self, target: str): Result<Node?, String> {
         if target.len == 0 {
             return None
         }
-        const s = match self.look() {
-            Ok(s) => s
-            Err(e) => return Err("I can't see the screen: {e.message}")
+        const until = time.now_ms() + self.settings.find_ms
+        while true {
+            const s = match self.look() {
+                Ok(s) => s
+                Err(e) => return Err("I can't see the screen: {e.message}")
+            }
+            const found = find(s, self.planned, target)
+            match found {
+                Ok(n) => return n.copy()
+                Err(why) => {
+                    if self.settings.dry || time.now_ms() >= until || self.check_cut_in() {
+                        return Err(why.copy())
+                    }
+                }
+            }
+            time.sleep_blocking(300)
+            self.stale = true
         }
-        if plan.is_id(target) {
-            const was = self.planned.find(target) ?? return Err("there is no element {target}")
-            return Some(s.find_path(was.path) ?? return Err("{target} ({screen.line(was)}) is no longer on the screen"))
-        }
-        if target.starts_with("@") {
-            return Some(s.find_path(target[1..target.len]) ?? return Err("the saved element is no longer on the screen"))
-        }
-        return Some(s.find_text(target) ?? return Err("nothing on the screen says \"{target}\""))
+        return None
     }
 
     /// Runs one action: finds its element, asks first when it is risky, does it, and checks.
     @blocking
     fn step(mut self, act: Act): Ran {
+        if self.check_cut_in() {
+            return End(Interrupted(self.cut_in.copy()))
+        }
         match act {
+            Ignore => {
+                self.person.note("not said to me: ignored")
+                return End(Ignored)
+            }
             Say(text) => {
                 if self.spoken_early.len > 0 && text.starts_with(self.spoken_early) {
                     self.person.say_rest(text, text[self.spoken_early.len..text.len].trim())
@@ -550,6 +683,9 @@ pub struct Agent {
             _ => {}
         }
         self.stale = true
+        self.after = opens(act, node)
+        self.before_sig = s.signature()
+        self.acted_ms = time.now_ms()
         time.sleep_blocking(self.settings.settle_ms)
         self.done_steps.push(saved(act, node))
         return Went
@@ -587,13 +723,48 @@ pub struct Agent {
                 }
                 Err(e) => return Off("I can't see the screen: {e.message}")
             }
-            if time.now_ms() >= until {
+            const loading = self.seen.loading() && time.now_ms() < until + self.settings.load_ms
+            if (time.now_ms() >= until && !loading) || self.check_cut_in() {
                 return Off("the screen doesn't show \"{text}\"")
             }
             time.sleep_blocking(250)
             self.stale = true
         }
         return Went
+    }
+}
+
+/// The element `target` names on screen `s`; `planned` is the look the model numbered from.
+fn find(s: Screen, planned: Screen, target: str): Result<Node?, String> {
+    if plan.is_id(target) {
+        const was = planned.find(target) ?? return Err("there is no element {target}")
+        return Some(s.find_path(was.path) ?? return Err("{target} ({screen.line(was)}) is no longer on the screen"))
+    }
+    if target.starts_with("@") {
+        return Some(s.find_path(target[1..target.len]) ?? return Err("the saved element is no longer on the screen"))
+    }
+    return Some(s.find_text(target) ?? return Err("nothing on the screen says \"{target}\""))
+}
+
+/// Keys that go somewhere new: a new window or tab, closing one, reloading, back and forward,
+/// the next window, the next app.
+const NEW_PLACE_KEYS = ["cmd+n", "cmd+t", "cmd+w", "cmd+r", "cmd+[", "cmd+]", "cmd+`", "cmd+tab", "cmd+shift+t", "cmd+shift+n"]
+
+/// How much an action may change the window, for the look after it to wait: 2 for one that
+/// goes somewhere (a link, an app, a window, Return), so the look waits for the change and
+/// the loading; 3 for one that may (a row of a list, a tab), which waits a moment for it;
+/// 1 for the rest, which only waits for loading.
+pub fn opens(act: Act, node: Node?): i64 {
+    return match act {
+        Url(_) => 2
+        Open(_) => 2
+        Window(_) => 2
+        Key(k) => if k == "return" || k == "enter" || NEW_PLACE_KEYS.contains(k.copy()) { 2 } else { 1 }
+        Click(_) | DoubleClick(_) => {
+            const role = if const n = node { n.role.copy() } else { String.new() }
+            if role == "link" || role == "menu item" { 2 } else if role == "row" || role == "cell" || role == "tab" || role == "radio" || role == "tree item" || role == "outline row" { 3 } else { 1 }
+        }
+        _ => 1
     }
 }
 
@@ -791,6 +962,19 @@ pub fn keys(chord: str): String {
         }
     }
     return "{ordered}{key}"
+}
+
+test "the look after an action waits longer for one that goes somewhere" {
+    const link = Node { role: "link", title: "PR 112" }
+    const row = Node { role: "row", title: "Juan José" }
+    const button = Node { role: "button", title: "Bold" }
+    assert opens(Url("https://github.com"), None) == 2
+    assert opens(Key("return"), None) == 2
+    assert opens(Key("cmd+n"), None) == 2
+    assert opens(Key("cmd+c"), None) == 1
+    assert opens(Click("e3"), link) == 2
+    assert opens(Click("e4"), row) == 3
+    assert opens(Click("e5"), button) == 1
 }
 
 test "actions in plain words" {

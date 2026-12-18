@@ -7,13 +7,15 @@
 //   type e7 "hello"            puts text in a field (`type "hello"` types where the focus is)
 //   key cmd+l                  a key with its modifiers: cmd, shift, alt (option), ctrl
 //   open "Safari"              opens an app, or brings it to the front
-//   url "https://example.com"  opens a link in the default browser
+//   url "https://example.com"  opens a link in the browser that is open, else the default one
+//   window w2                  brings another window of the app to the front (or "its title")
 //   scroll e3 down 5           scrolls an element, or the window with no element
 //   wait 500                   waits, in milliseconds
 //   expect "Downloads"         checks that the screen now shows this; if not, plans again
 //   confirm "Send it to Ana?"  asks the user for a yes before going on
 //   say "Done, it's sent."     says this aloud
 //   ask "Which Ana?"           asks the user, and stops
+//   ignore                     what was heard wasn't meant for Pilot (a video, someone else)
 //   done                       the command is done
 //
 // A line that is none of these is a problem the agent tells the model about when it plans
@@ -29,6 +31,8 @@ pub enum Act {
     Key(keys: String)
     Open(app: String)
     Url(url: String)
+    /// Brings one of the app's windows to the front: `w2`, or text in its title.
+    Window(target: String)
     Scroll(target: String, down: bool, amount: i64)
     Wait(ms: i64)
     Expect(text: String)
@@ -43,6 +47,8 @@ pub enum Act {
     Note(target: String, text: String)
     /// Takes away what was drawn.
     Clear
+    /// What was heard wasn't said to Pilot: a video, someone else in the room.
+    Ignore
     Done
 }
 
@@ -67,6 +73,7 @@ pub fn write(a: Act): String {
         Key(k) => "key {k}"
         Open(app) => "open {quote(app)}"
         Url(u) => "url {quote(u)}"
+        Window(t) => if is_window(t) { "window {t}" } else { "window {quote(t)}" }
         Scroll(t, down, n) => if t.len == 0 { "scroll {if down { "down" } else { "up" }} {n}" } else { "scroll {target(t)} {if down { "down" } else { "up" }} {n}" }
         Wait(ms) => "wait {ms}"
         Expect(text) => "expect {quote(text)}"
@@ -77,8 +84,29 @@ pub fn write(a: Act): String {
         Point(t, l) => if l.len == 0 { "point {target(t)}" } else { "point {target(t)} {quote(l)}" }
         Note(t, text) => if t.len == 0 { "note {quote(text)}" } else { "note {target(t)} {quote(text)}" }
         Clear => "clear"
+        Ignore => "ignore"
         Done => "done"
     }
+}
+
+/// Whether `t` is a window's number in the outline, `w2`.
+pub fn is_window(t: str): bool {
+    if t.len < 2 || !t.starts_with("w") {
+        return false
+    }
+    return t[1..t.len].bytes().all((b) => b >= 48 && b <= 57)
+}
+
+/// A link as the model may write it, made whole: `github.com/x` is `https://github.com/x`.
+pub fn full_url(u: str): String {
+    const t = u.trim()
+    if t.starts_with("https://") || t.starts_with("http://") || t.len == 0 {
+        return t.copy()
+    }
+    if t.starts_with("www.") || (t.contains(".") && !t.contains(" ") && !t.contains(":")) {
+        return "https://{t}"
+    }
+    return t.copy()
 }
 
 /// A target as written in a line: numbers and paths bare, text in quotes.
@@ -193,7 +221,9 @@ pub fn read(raw: str): Read {
         "type" => if n == 2 { Step(Type("", arg)) } else if n == 3 { Step(Type(arg, w[2].copy())) } else { bad(line) }
         "key" | "keys" => if n == 2 { Step(Key(arg.to_lower())) } else { bad(line) }
         "open" => if n >= 2 { Step(Open(w[1..n].join(" "))) } else { bad(line) }
-        "url" => if n == 2 { Step(Url(arg)) } else { bad(line) }
+        "url" | "link" => if n == 2 { Step(Url(full_url(arg))) } else { bad(line) }
+        "window" => if n >= 2 { Step(Window(w[1..n].join(" "))) } else { bad(line) }
+        "ignore" => Step(Ignore)
         "scroll" => scroll(w, line)
         "wait" => match i64.parse(arg) {
             Ok(ms) => Step(Wait(if ms > 10000 { 10000 } else { ms }))
@@ -346,6 +376,18 @@ test "plan lines are read into actions" {
         }
     }
     assert lines.join("|") == "click \"Downloads\"|type e3 \"say \\\"hi\\\"\"|key cmd+l|scroll down 3|scroll e4 up 2|expect \"Downloads\"|! not an action: wave|done"
+}
+
+test "windows, links and ignore are read" {
+    var lines: List<String> = []
+    for s in parse("window w2\nwindow \"Pull requests\"\nurl \"github.com/michaelessiet/uni-lang/pull/112\"\nignore") {
+        match s {
+            Step(a) => lines.push(write(a))
+            _ => lines.push("?")
+        }
+    }
+    assert lines.join("|") == "window w2|window \"Pull requests\"|url \"https://github.com/michaelessiet/uni-lang/pull/112\"|ignore"
+    assert full_url("mailto:a@b.c") == "mailto:a@b.c" && full_url("http://x.y") == "http://x.y"
 }
 
 test "drawing lines are read and written back" {

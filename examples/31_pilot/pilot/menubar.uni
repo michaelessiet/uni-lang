@@ -133,6 +133,39 @@ struct Bridge implements agent.Person {
         return yes
     }
 
+    /// What the user said over Pilot while it worked, on a call; `None` when nothing yet.
+    /// Speech starting is shown; a turn in another voice, or one heard over other sound before
+    /// Pilot knows the user's voice, doesn't stop the work.
+    @blocking
+    pub fn interrupted(mut self): String? {
+        if !self.spoken.load() {
+            return None
+        }
+        while const h = self.voice.heard_now() {
+            if h.kind == "final" {
+                const said = voice.clean(h.text)
+                if said.len == 0 {
+                    continue
+                }
+                if h.playing.len > 0 && h.voice < 0.0 {
+                    log.line(self.log, "not a cut-in", "{said} (over {h.playing.join(", ")})")
+                    self.events.send(Note { kind: "note", text: "heard \"{said}\" over {h.playing.join(", ")}: not taken as you" })
+                    continue
+                }
+                log.line(self.log, "cut in", said)
+                return said
+            } else if h.kind == "start" || h.kind == "barge" {
+                self.events.send(Note { kind: "note", text: "hearing you…" })
+            } else if h.kind == "ignored" {
+                log.line(self.log, "ignored", "{h.text} ({h.voice})")
+                self.events.send(Note { kind: "note", text: "ignored \"{h.text}\": not your voice" })
+            } else if h.kind == "warn" || h.kind == "error" {
+                self.events.send(Note { kind: "note", text: "voice: {h.text}" })
+            }
+        }
+        return None
+    }
+
     @blocking
     pub fn note(mut self, line: str) {
         log.line(self.log, "note", line)
@@ -185,6 +218,8 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
     const log_file = log.path()
     log.line(log_file, "started", "Pilot, with {s.server}")
     var missed = 0
+    // What the user said over Pilot while it worked: the next command, without listening.
+    var cut_in = String.new()
     // The apps on this Mac, for the speech model to expect: read once.
     const app_words = apps.words(apps.installed(), most: 70)
     while true {
@@ -195,7 +230,11 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             v.end_call()
             events.send(Note { kind: "call", ok: false })
         }
-        if in_call {
+        const over = cut_in.len > 0
+        if over {
+            job = Job { text: cut_in.copy() }
+            cut_in.clear()
+        } else if in_call {
             // The call goes on: a typed command or a forget comes first.
             job = jobs.try_receive() ?? Job { listen: true }
         } else {
@@ -205,6 +244,12 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                 return
             }
             job = (next ?? Job {}).copy()
+        }
+        if job.action == "forget_voice" {
+            v.forget_voice()
+            log.line(log_file, "voice", "forgot your voice")
+            events.send(Note { kind: "note", text: "voice: I'll learn your voice again from what you say next" })
+            continue
         }
         if job.forget {
             a.macros.forget(job.text)
@@ -217,7 +262,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
         }
         var command = job.text.copy()
-        spoken.store(job.listen)
+        spoken.store(job.listen || over)
         if job.listen {
             if !in_call {
                 in_call = v.is_live()
@@ -236,7 +281,8 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             command = match hear(mut a, mut v, events, ending, if in_call { QUIET_MS } else { 60000 }) {
                 Ok(t) => {
                     missed = 0
-                    t
+                    a.heard_note = heard_note(t)
+                    t.text
                 }
                 Err(e) => {
                     log.line(log_file, "voice error", e.message)
@@ -268,15 +314,37 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                 continue
             }
         }
-        log.line(log_file, if job.listen { "heard" } else { "typed" }, command)
+        log.line(log_file, if over { "heard over Pilot" } else if job.listen { "heard" } else { "typed" }, command)
         events.send(Note { kind: "heard", text: command.copy() })
+        // On a call, Pilot hears you while it works, so that you can stop or steer it.
+        if in_call && v.is_live() {
+            v.watch()
+        }
         const o = a.run(command)
         const worked = match o {
             Finished(_) => true
             Asked(_) => true
+            Ignored => true
+            Interrupted(_) => true
             _ => false
         }
         log.line(log_file, if worked { "done" } else { "failed" }, outcome(o))
+        match o {
+            Interrupted(said) => {
+                // What was said over Pilot is the next command; what Pilot was saying stops.
+                v.hush()
+                cut_in = said.copy()
+                events.send(Note { kind: "done", text: outcome(o), ok: true })
+                continue
+            }
+            Ignored => {
+                events.send(Note { kind: "done", text: outcome(o), ok: true })
+                continue
+            }
+            Finished(_) => if job.listen || over { v.mine() }
+            Asked(_) => if job.listen || over { v.mine() }
+            _ => {}
+        }
         // A step that went wrong is said out loud, with why, and the call goes on.
         match o {
             Failed(why) => v.speak(spoken_failure(why), cut: false)
@@ -298,10 +366,12 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
 /// `wait_ms`, or the call was ended. Without the live voice, it records, then reads the
 /// recording.
 @blocking
-fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<bool>, wait_ms: i64): Result<String> {
+fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<bool>, wait_ms: i64): Result<Turn> {
     if !v.is_live() {
-        return v.listen()
+        return Turn { text: v.listen()? }
     }
+    // Whether the user spoke over Pilot's last reply, which stopped it.
+    var barged = false
     v.begin(wait_ms)
     const until = time.now_ms() + wait_ms + 120000
     var warmed = false
@@ -310,16 +380,17 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
         if got == None {
             if ending.load() {
                 v.cancel()
-                return ""
+                return Turn {}
             }
             if time.now_ms() > until {
                 v.cancel()
-                return ""
+                return Turn {}
             }
             continue
         }
-        const h = got ?? return ""
+        const h = got ?? return Turn {}
         if h.kind == "start" || h.kind == "barge" {
+            barged = barged || h.kind == "barge"
             events.send(Note { kind: "hearing" })
         } else if h.kind == "partial" {
             events.send(Note { kind: "hearing", text: h.text.copy() })
@@ -328,17 +399,46 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
                 warmed = true
             }
         } else if h.kind == "final" {
-            return voice.clean(h.text)
+            return Turn { text: voice.clean(h.text), playing: h.playing.copy(), barged: barged }
+        } else if h.kind == "ignored" {
+            // Not the user's voice: the voice process listens on.
+            log.line(log.path(), "ignored", "{h.text} ({h.voice})")
+            events.send(Note { kind: "note", text: "ignored \"{h.text}\": not your voice" })
+        } else if h.kind == "voice" {
+            if h.known && h.after_ms <= 3 {
+                events.send(Note { kind: "note", text: "voice: I know your voice now, so other voices are ignored" })
+            }
+        } else if h.kind == "nothing" {
+            return Turn {}
         } else if h.kind == "error" {
             return error("the live voice stopped: {h.text}")
         } else if h.kind == "warn" {
             // Something the voice worked around, such as the careful model failing on a turn.
             events.send(Note { kind: "note", text: "voice: {h.text}" })
-        } else {
-            return ""
         }
     }
-    return ""
+    return Turn {}
+}
+
+/// A turn heard: its words, the other apps playing sound then, and whether the user spoke
+/// over Pilot's last reply to say it.
+struct Turn {
+    text: String = ""
+    playing: List<String> = []
+    barged: bool = false
+}
+
+/// What the model is told about how a turn was heard, so that it can tell a command from
+/// a video and knows when it was cut off; `""` when there's nothing to say.
+fn heard_note(t: Turn): String {
+    var parts: List<String> = []
+    if t.playing.len > 0 {
+        parts.push("Sound is playing on the Mac from {t.playing.join(", ")}, so what was heard may come from it rather than the user")
+    }
+    if t.barged {
+        parts.push("The user spoke over your last reply, so they may not have heard all of it")
+    }
+    return parts.join(". ")
 }
 
 /// Whether what was said ends the call: "that's all", "goodbye", "stop listening", "end the
@@ -556,6 +656,8 @@ pub fn outcome(o: Outcome): String {
         Asked(q) => q.copy()
         Declined(step) => "Stopped before: {step}"
         Failed(why) => "That didn't work: {why}"
+        Ignored => "That didn't sound meant for me, so I left it."
+        Interrupted(said) => "Stopped: you said \"{said}\""
     }
 }
 
@@ -726,6 +828,7 @@ pub struct Pilot implements ui.Component {
                             MenuItem("Window", on_click: (mut me) => me.set_look("window"), checked: self.look == "window")
                         }
                         MenuItem("Forget Saved Commands", on_click: (mut me) => me.forget(""), disabled: self.busy() || self.saved.len == 0)
+                        MenuItem("Forget My Voice", on_click: (mut me) => me.forget_voice(), disabled: self.busy())
                         Divider()
                         MenuItem("Quit Pilot", on_click: (mut me) => me.quit())
                     },
@@ -1100,6 +1203,13 @@ pub struct Pilot implements ui.Component {
     pub fn forget(mut self, own command: String) {
         if !self.busy() {
             self.jobs.send(Job { text: command, forget: true })
+        }
+    }
+
+    /// Pilot learns your voice again, as when it was learned from someone else's.
+    pub fn forget_voice(mut self) {
+        if !self.busy() {
+            self.jobs.send(Job { action: "forget_voice" })
         }
     }
 

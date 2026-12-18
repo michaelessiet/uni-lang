@@ -285,6 +285,7 @@ pub fn check(s: Settings): bool {
     if python.len > 0 {
         print("  ✓ Live voice: {python}")
         print("    The first start downloads its models, about 4 GB: {s.hearing}, {if s.hearing_final.len > 0 { "{s.hearing_final}, " } else { "" }}{s.kokoro_model} and Silero")
+        print("    and, with sherpa-onnx installed, a 30 MB model that learns your voice, so that other voices are ignored")
     } else if s.live_voice {
         print("  · No Python with mlx-audio at ~/.pilot/venv, so the slower voice is used: see the README")
     }

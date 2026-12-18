@@ -331,6 +331,38 @@ pub struct Voice {
         }
     }
 
+    /// Live only: listens while Pilot works, so that the user can speak over it.
+    @blocking
+    pub fn watch(self) {
+        if const sp = self.engine {
+            sp.watch()
+        }
+    }
+
+    /// Live only: what was heard, without waiting.
+    pub fn heard_now(self): Heard? {
+        if const sp = self.engine {
+            return sp.heard_now()
+        }
+        return None
+    }
+
+    /// Live only: the last turn was the user's, so the voice process learns their voice.
+    @blocking
+    pub fn mine(self) {
+        if const sp = self.engine {
+            sp.mine()
+        }
+    }
+
+    /// Live only: forgets the user's voice.
+    @blocking
+    pub fn forget_voice(self) {
+        if const sp = self.engine {
+            sp.forget_voice()
+        }
+    }
+
     /// Live only: the next thing heard (`start`, `partial`, `final`, `nothing`, `barge`,
     /// `error`), waiting up to `wait_ms`.
     @blocking

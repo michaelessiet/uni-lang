@@ -46,6 +46,23 @@ const ALIASES = [
 /// Words the speech model is told to expect besides the apps' names.
 const COMMON = ["Pilot", "iMessage", "FaceTime", "Safari", "Finder", "Spotlight", "Dock", "menu bar", "tab", "window", "Wi-Fi", "Bluetooth", "Do Not Disturb", "AirDrop", "screenshot", "Downloads", "Desktop", "Documents"]
 
+/// Web browsers, by the name their windows go by.
+const BROWSERS = ["Safari", "Google Chrome", "Brave Browser", "Arc", "Firefox", "Microsoft Edge", "Opera", "Vivaldi", "Chromium", "Orion", "Zen", "Zen Browser", "DuckDuckGo", "Dia", "Comet", "Safari Technology Preview", "Firefox Developer Edition", "Google Chrome Canary", "Brave Browser Beta", "Arc Search"]
+
+/// The browser a link should open in: the first browser among the apps with a window open,
+/// front to back, since that is the one you are using; `None` when none is open, and the Mac's
+/// default browser is used.
+pub fn open_browser(front_to_back: [String]): String? {
+    for app in front_to_back {
+        for b in BROWSERS {
+            if app == b {
+                return app.copy()
+            }
+        }
+    }
+    return None
+}
+
 /// The names of the apps installed on this Mac, without `.app`, sorted, each once.
 @blocking
 pub fn installed(): List<String> {
@@ -225,4 +242,9 @@ test "the words to expect start with the common ones and skip helpers" {
 
 test "distance counts the letters to change" {
     assert distance("kitten", "sitting") == 3 && distance("", "abc") == 3 && distance("same", "same") == 0
+}
+
+test "a link opens in the browser you have open" {
+    assert open_browser(["Slack", "Brave Browser", "Safari"]) == Some("Brave Browser")
+    assert open_browser(["Slack", "Finder"]) == None
 }

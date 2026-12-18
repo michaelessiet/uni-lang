@@ -48,6 +48,12 @@ pub struct Talk implements Person {
         return voice.is_yes(answer)
     }
 
+    /// At the terminal, Pilot isn't spoken over while it works.
+    @blocking
+    pub fn interrupted(mut self): String? {
+        return None
+    }
+
     @blocking
     pub fn note(mut self, line: str) {
         // The steps in plain words are for the menu bar's window; the lines say them already.

@@ -26,6 +26,7 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
   · do: key return
     [mac] key return
   · do: expect "uni lang - Search"
+  · waiting for Start Page to load
   · looking: reading Safari — uni lang - Search
   · do: say "Here are the results."
   pilot says: Here are the results.
@@ -71,7 +72,7 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
     [mac] key cmd+l
     [mac] type @window/toolbar/field:Address "uni lang" on window/toolbar/field:Address
     [mac] key return
-  · looking: reading Safari — Start Page
+  · waiting for Start Page to load
   · looking: reading Safari — uni lang - Search
   pilot says: Here are the results.
   => finished: Here are the results.

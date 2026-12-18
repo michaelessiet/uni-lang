@@ -19,7 +19,15 @@ one output stream that stays open, so the first sentence is heard while the rest
 being written, and stopping is instant.
 
 Interrupting: while Pilot speaks, speech that is louder than Pilot's own voice coming back
-through the microphone stops it, and what is said becomes the next turn.
+through the microphone stops it, and what is said becomes the next turn. While Pilot works on a
+command, a "listen" with "wait_ms": 0 hears what is said over it.
+
+Whose voice: Pilot learns the user's voice from the turns Pilot acted on ({"op": "mine"} after
+each), as a speaker embedding (CAM++, a small model run with sherpa-onnx, downloaded once from
+GitHub). Once it knows it, a turn in another voice (a video, someone else in the room) is not
+passed on: it is told as "ignored", and Pilot goes on listening. Without sherpa-onnx this is off.
+Each turn also says which other apps are playing sound (macOS 14.2 and later), so that Pilot can
+be stricter when a video plays.
 
 Commands, one JSON object a line:
   {"op": "listen", "wait_ms": 8000}          hear one turn; "wait_ms" is how long to wait for
@@ -31,14 +39,22 @@ Commands, one JSON object a line:
   {"op": "hush"}                             stop speaking now and forget what is queued
   {"op": "set", "barge": true, ...}          change a setting (see Settings)
   {"op": "words", "words": ["Slack", ...]}   the names to expect: app names, names on screen
+  {"op": "mine"}                             the last turn was the user's: learn their voice
+  {"op": "forget_voice"}                     forget the user's voice
   {"op": "quit"}
 
 Events:
   {"ev": "ready", "stt": ..., "final_stt": ..., "tts": ..., "load_ms": ...}
   {"ev": "start"}                            speech started
   {"ev": "partial", "text": ...}             the words so far
-  {"ev": "final", "text": ..., "after_ms": n, "stt_ms": n, "model": ...}
-                                             the turn; it ended "after_ms" after the last word
+  {"ev": "final", "text": ..., "after_ms": n, "stt_ms": n, "model": ..., "playing": [...],
+   "voice": 0.62}                            the turn; it ended "after_ms" after the last word;
+                                             "playing" are the other apps making sound, and
+                                             "voice" how like the user's voice it was (-1 for
+                                             not known yet)
+  {"ev": "ignored", "text": ..., "voice": 0.1, "why": ...}
+                                             a turn not in the user's voice, not passed on
+  {"ev": "voice", "known": true, "turns": 3}  how well Pilot knows the user's voice
   {"ev": "nothing"}                          no speech before "wait_ms" ran out
   {"ev": "sound", "id": 3}                   the first sound of "say" 3 is playing
   {"ev": "said", "id": 3}                    "say" 3 has been played to the end
@@ -97,12 +113,23 @@ class Settings:
     chime = True
     # Whether the microphone stays open between calls (it opens with the first listen).
     mic_always = False
+    # Knowing the user's voice: "auto" when sherpa-onnx is installed, or "off".
+    speaker = "auto"
+    speaker_model = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
+    # Where the user's voice is kept, and the model; empty for ~/.pilot.
+    speaker_dir = ""
+    # How like the user's voice a turn must be (cosine similarity, -1 to 1), and how much more
+    # while another app plays sound.
+    speaker_threshold = 0.35
+    speaker_stricter = 0.1
+    # Turns of the user's voice to learn before it is used.
+    speaker_learn = 3
 
 
 SETTABLE = {
     "voice": str, "speed": float, "end_ms": int, "threshold": float, "partial_ms": int,
     "barge": bool, "barge_threshold": float, "barge_frames": int, "barge_over_echo": float,
-    "chime": bool, "language": str,
+    "chime": bool, "language": str, "speaker_threshold": float, "speaker_stricter": float,
 }
 
 # The most names given to a model at once: more slows it and blurs the hint.
@@ -259,7 +286,7 @@ class Barge:
         self.echo = 0.0  # the level of Pilot's voice in the microphone, learned as it speaks
         self.run = 0
 
-    def push(self, level, probability, speaking_ms):
+    def push(self, level, probability, speaking_ms, others=False):
         # The first half second of each reply teaches the echo's level, and cannot interrupt.
         if speaking_ms < 500:
             self.echo = max(self.echo * 0.9, level)
@@ -273,7 +300,8 @@ class Barge:
             self.run += 1
         else:
             self.run = 0
-        return self.run >= self.s.barge_frames
+        # Another app's sound is not Pilot's echo and may be loud: be twice as sure then.
+        return self.run >= self.s.barge_frames * (2 if others else 1)
 
     def reset(self):
         self.echo = 0.0
@@ -282,6 +310,235 @@ class Barge:
 
 def rms(frame):
     return float(np.sqrt(np.mean(np.square(frame)))) if len(frame) else 0.0
+
+
+# ---- Whose voice: the user's, learned from their turns.
+
+
+def unit(v):
+    v = np.asarray(v, dtype=np.float32).reshape(-1)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 0 else v
+
+
+class Voiceprint:
+    """The user's voice as the mean of embeddings of turns they said, and how alike a new turn
+    is. Has no model in it, so it can be tested; `Speaker` makes the embeddings."""
+
+    def __init__(self, learn=3):
+        self.learn = learn
+        self.sum = None
+        self.turns = 0
+
+    def known(self):
+        return self.turns >= self.learn and self.sum is not None
+
+    def add(self, embedding):
+        e = unit(embedding)
+        if self.sum is None:
+            self.sum = e.copy()
+        elif self.turns >= 50:
+            # Keep up with the voice slowly, as a voice and its microphone change.
+            self.sum = self.sum * 0.98 + e
+        else:
+            self.sum = self.sum + e
+        self.turns += 1
+
+    def score(self, embedding):
+        if self.sum is None:
+            return -1.0
+        return float(unit(self.sum) @ unit(embedding))
+
+    def to_array(self):
+        return np.concatenate([[float(self.turns)], self.sum]).astype(np.float32)
+
+    @staticmethod
+    def from_array(a, learn=3):
+        vp = Voiceprint(learn)
+        a = np.asarray(a, dtype=np.float32).reshape(-1)
+        if len(a) > 1:
+            vp.turns = int(a[0])
+            vp.sum = a[1:].copy()
+        return vp
+
+
+def judge(score, known, threshold, voiced_ms, playing, stricter=0.1):
+    """Whether a turn is passed on, and why not: a known voice must be like enough, more so
+    while another app plays sound; a turn too short to judge well is let through unless it is
+    plainly someone else's."""
+    if not known or score < -0.99:
+        return True, ""
+    bar = threshold + (stricter if playing else 0.0)
+    if voiced_ms < 800:
+        bar -= 0.15
+    if score >= bar:
+        return True, ""
+    return False, f"not your voice ({score:.2f}, needs {bar:.2f})"
+
+
+class Speaker:
+    """Makes speaker embeddings with sherpa-onnx, loading in the background (the model is
+    downloaded the first time), and keeps the user's voiceprint in a file."""
+
+    def __init__(self, settings):
+        import os
+
+        self.s = settings
+        base = settings.speaker_dir or os.path.join(os.path.expanduser("~"), ".pilot")
+        self.model_path = os.path.join(base, "models", os.path.basename(settings.speaker_model))
+        self.print_path = os.path.join(base, "voiceprint.npy")
+        self.extractor = None
+        self.failed = ""
+        self.print = Voiceprint(settings.speaker_learn)
+        try:
+            self.print = Voiceprint.from_array(np.load(self.print_path), settings.speaker_learn)
+        except Exception:
+            pass
+        threading.Thread(target=self._load, daemon=True).start()
+
+    def _load(self):
+        import os
+        import urllib.request
+
+        try:
+            import sherpa_onnx
+
+            if not os.path.exists(self.model_path):
+                os.makedirs(os.path.dirname(self.model_path), exist_ok=True)
+                part = self.model_path + ".part"
+                urllib.request.urlretrieve(self.s.speaker_model, part)
+                os.replace(part, self.model_path)
+            config = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=self.model_path, num_threads=1, debug=False, provider="cpu")
+            self.extractor = sherpa_onnx.SpeakerEmbeddingExtractor(config)
+            emit(ev="voice", known=self.print.known(), turns=self.print.turns)
+        except Exception as e:
+            self.failed = f"{type(e).__name__}: {e}"
+            emit(ev="warn", message=f"knowing your voice is off: {self.failed}")
+
+    def ready(self):
+        return self.extractor is not None
+
+    def embed(self, audio):
+        if self.extractor is None or len(audio) < MIC_RATE // 2:
+            return None
+        stream = self.extractor.create_stream()
+        stream.accept_waveform(sample_rate=MIC_RATE, waveform=np.asarray(audio, dtype=np.float32))
+        stream.input_finished()
+        if not self.extractor.is_ready(stream):
+            return None
+        return np.array(self.extractor.compute(stream), dtype=np.float32)
+
+    def learn(self, embedding):
+        import os
+
+        was = self.print.known()
+        self.print.add(embedding)
+        try:
+            os.makedirs(os.path.dirname(self.print_path), exist_ok=True)
+            np.save(self.print_path, self.print.to_array())
+        except OSError:
+            pass
+        if self.print.known() != was or self.print.turns <= self.s.speaker_learn:
+            emit(ev="voice", known=self.print.known(), turns=self.print.turns)
+
+    def forget(self):
+        import os
+
+        self.print = Voiceprint(self.s.speaker_learn)
+        try:
+            os.remove(self.print_path)
+        except OSError:
+            pass
+        emit(ev="voice", known=False, turns=0)
+
+
+# ---- Other apps' sound: which processes are playing audio now (Core Audio, macOS 14.2+).
+
+
+def _fourcc(code):
+    return int.from_bytes(code.encode("ascii"), "big")
+
+
+class Playing:
+    """Lists the other processes playing sound, by name, through Core Audio's process objects.
+    Gives None where that can't be read (older macOS, not a Mac)."""
+
+    def __init__(self):
+        self.ok = False
+        try:
+            import ctypes
+            import ctypes.util
+            import os
+
+            self.ct = ctypes
+            self.ca = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+            self.proc = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
+
+            class Address(ctypes.Structure):
+                _fields_ = [("selector", ctypes.c_uint32), ("scope", ctypes.c_uint32), ("element", ctypes.c_uint32)]
+
+            self.Address = Address
+            self.me = os.getpid()
+            self.ok = True
+        except Exception:
+            self.ok = False
+        self.cache = (0.0, None)
+
+    def _get(self, obj, selector, kind, count=None):
+        ct = self.ct
+        addr = self.Address(_fourcc(selector), _fourcc("glob"), 0)
+        size = ct.c_uint32(0)
+        if self.ca.AudioObjectGetPropertyDataSize(ct.c_uint32(obj), ct.byref(addr), 0, None, ct.byref(size)) != 0:
+            return None
+        n = count if count is not None else max(1, size.value // ct.sizeof(kind))
+        buf = (kind * n)()
+        size = ct.c_uint32(ct.sizeof(buf))
+        if self.ca.AudioObjectGetPropertyData(ct.c_uint32(obj), ct.byref(addr), 0, None, ct.byref(size), buf) != 0:
+            return None
+        return list(buf)[: size.value // ct.sizeof(kind)]
+
+    def name(self, pid):
+        buf = self.ct.create_string_buffer(256)
+        if self.proc.proc_name(int(pid), buf, 256) <= 0:
+            return ""
+        return app_name(buf.value.decode("utf-8", "replace"))
+
+    def now(self):
+        if not self.ok:
+            return None
+        at, last = self.cache
+        if time.monotonic() - at < 1.0:
+            return last
+        try:
+            ct = self.ct
+            objects = self._get(1, "prs#", ct.c_uint32) or []
+            names = []
+            for o in objects:
+                running = self._get(o, "piro", ct.c_uint32, 1)
+                if not running or not running[0]:
+                    continue
+                pid = (self._get(o, "ppid", ct.c_int32, 1) or [0])[0]
+                if pid == self.me or pid <= 0:
+                    continue
+                n = self.name(pid)
+                if n and n not in names:
+                    names.append(n)
+            result = names
+        except Exception:
+            result = None
+        self.cache = (time.monotonic(), result)
+        return result
+
+
+def app_name(process):
+    """An app's name from its process's: "Brave Browser Helper (Renderer)" is "Brave Browser",
+    "com.apple.WebKit.GPU" is "Safari"."""
+    n = process.strip()
+    if n.startswith("com.apple.WebKit"):
+        return "Safari"
+    n = re.sub(r"\s*\(.*\)$", "", n)
+    n = re.sub(r"\s+Helper$", "", n)
+    return n
 
 
 # ---- Speaking: one output stream that stays open.
@@ -389,6 +646,18 @@ class Engine:
         self.barge = Barge(settings)
         self.sd = sd
         self.mic_stream = None
+        self.playing = Playing()
+        self.speaker = None
+        if settings.speaker != "off":
+            try:
+                import sherpa_onnx  # noqa: F401
+
+                self.speaker = Speaker(settings)
+            except ImportError:
+                emit(ev="warn", message="knowing your voice is off: sherpa-onnx isn't installed")
+        # The last turn passed on, for "mine": its voice, and whether other sound was playing.
+        self.last_embedding = None
+        self.last_playing = False
         if settings.mic_always:
             self.open_mic()
 
@@ -509,6 +778,14 @@ class Engine:
             self.listen_wait = None
         elif op == "words":
             self.words = clean_words(cmd.get("words", []))
+        elif op == "mine":
+            # The last turn was the user's, said with no other sound playing: learn from it.
+            if self.speaker is not None and self.last_embedding is not None and not self.last_playing:
+                self.speaker.learn(self.last_embedding)
+            self.last_embedding = None
+        elif op == "forget_voice":
+            if self.speaker is not None:
+                self.speaker.forget()
         elif op == "set":
             for k, v in cmd.items():
                 if k in SETTABLE:
@@ -523,6 +800,9 @@ class Engine:
                 emit(ev="said", id=cid)
 
     def start_listening(self, wait_ms):
+        if self.turn is not None and self.turn.started:
+            # The user is already speaking (over Pilot while it worked): that turn goes on.
+            return
         if self.mouth.busy() or self.speech:
             # The wait starts once Pilot has finished speaking; speech before then interrupts.
             self.listen_wait = wait_ms
@@ -547,7 +827,7 @@ class Engine:
         p = self.probability(frame)
         speaking_ms = self.mouth.speaking_ms()
         if speaking_ms is not None:
-            if self.s.barge and self.barge.push(rms(frame), p, speaking_ms):
+            if self.s.barge and self.barge.push(rms(frame), p, speaking_ms, others=bool(self.playing.now())):
                 self.hush()
                 self.barge.reset()
                 emit(ev="barge")
@@ -595,7 +875,25 @@ class Engine:
         self.early = None
         after = (time.monotonic() - self.last_voice) * 1000.0 if self.last_voice else 0.0
         model = self.s.final_stt or self.s.stt
-        emit(ev="final", text=text, after_ms=int(after), stt_ms=int((time.monotonic() - began) * 1000), model=model)
+        playing = self.playing.now() or []
+        score, known, embedding = -1.0, False, None
+        if self.speaker is not None and self.speaker.ready() and text:
+            try:
+                embedding = self.speaker.embed(turn.audio())
+            except Exception as e:
+                emit(ev="warn", message=f"voice check: {type(e).__name__}: {e}")
+            if embedding is not None:
+                known = self.speaker.print.known()
+                score = self.speaker.print.score(embedding) if known else -1.0
+        passed, why = judge(score, known, self.s.speaker_threshold, turn.voiced * FRAME_MS, bool(playing), self.s.speaker_stricter)
+        if not passed:
+            emit(ev="ignored", text=text, voice=round(score, 3), why=why, playing=playing)
+            # Not the user: listen on, for as long as this turn was waited for.
+            self.turn = Turn(self.s, turn.wait_ms)
+            return
+        self.last_embedding = embedding
+        self.last_playing = bool(playing)
+        emit(ev="final", text=text, after_ms=int(after), stt_ms=int((time.monotonic() - began) * 1000), model=model, playing=playing, voice=round(score, 3))
 
 
 def read_commands(engine):

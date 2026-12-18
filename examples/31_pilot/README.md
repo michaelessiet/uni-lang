@@ -56,6 +56,51 @@ What makes it quick on a local model:
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
 
+## What changed after your second test (Dec 18, afternoon)
+
+What to try first, in this order:
+
+1. **Slack, a link in a DM**: "open my DMs with Juan José", then "open the GitHub link he sent".
+   Pilot now reads the whole chat, with each link's address (`link "…" -> https://…`), and
+   opens it in the browser you have open (front to back: Brave, Chrome, Safari, Arc and
+   others), else your default.
+2. **Windows of one app**: with three Brave windows open, "go to the other Brave window", "the
+   one with uni-lang", or "open a new window". The outline now lists them (`w1 "…" (this one),
+   w2 "…"`), and `window w2` brings one forward.
+3. **A slow page**: "go to github.com/michaelessiet/uni-lang and open the pull requests".
+   After anything that goes somewhere (Return, a link, a URL, a new window), Pilot waits for the
+   window to change and for the page to finish loading (macOS's AXLoaded and aria-busy, up to
+   10 s) before it reads it again, and a target that isn't there yet is looked for again for
+   two seconds before it counts as failed.
+4. **Talking over Pilot**: on a call, say "no wait, open Mail instead" while it works or while
+   it answers. It stops, and does what you said next; the model is told it was cut off, so
+   "expand on that" or "open that" refer to what it was saying.
+5. **A video playing**: play a YouTube video with people talking while on a call. Pilot learns
+   your voice from your first three commands (said with nothing else playing), then ignores
+   turns in other voices ("ignored … not your voice" in the window). It also knows which app is
+   making sound, and asks the model to `ignore` words that weren't said to it.
+
+Behind those:
+
+- **Why it missed the Slack messages**: the outline stopped at 300 elements, in the order of
+  the window, so Slack's sidebar used them all. Now elements outside the window and text that
+  only repeats its row's name are left out, and when there's still too much, the sidebar keeps
+  its first rows and the rest goes to the chat.
+- **Faster looks**: reading the screen no longer asks every element for its actions (half the
+  Accessibility calls), and the outline sent to the model is shorter.
+- **Knowing your voice** runs CAM++ (a 30 MB speaker model from sherpa-onnx's GitHub releases,
+  downloaded once to `~/.pilot/models`), about 50 ms a turn. On real recordings it scored the
+  same speaker 0.55 to 0.89 and different speakers 0.12 to 0.21; a turn passes at 0.35, or
+  0.45 while another app plays sound. Your voice is kept in `~/.pilot/voiceprint.npy`; if it
+  learned the wrong voice, use menu bar icon > Forget My Voice. Without sherpa-onnx installed,
+  this is off and everything else works.
+- **Talking over Pilot while speakers play other sound** takes twice as long a burst of speech,
+  so the video's voices don't stop it.
+
+Not done: real echo cancellation of the Mac's own sound (it needs Apple's voice processing
+or a system audio tap, which can't be tried here). The voice check and the `ignore` step do the
+job meanwhile.
+
 ## What changed after your first run (Dec 18)
 
 - **The crash** ("a shared mut value was changed while a call was using it") was in uni's own
@@ -113,8 +158,10 @@ The live voice needs mlx-audio in a Python of its own. You already have `~/.pilo
 it up to date and add the audio packages:
 
 ```sh
-~/.pilot/venv/bin/python -m pip install -U mlx-audio misaki sounddevice
+~/.pilot/venv/bin/python -m pip install -U mlx-audio misaki sounddevice sherpa-onnx
 ```
+
+`sherpa-onnx` is for knowing your voice (see above); Pilot works without it.
 
 Pilot finds that Python by itself. It looks, in order, at `voice_python` in the settings,
 `$PILOT_PYTHON`, `~/.pilot/venv/bin/python`, then `~/Library/Application Support/Pilot/venv`.
