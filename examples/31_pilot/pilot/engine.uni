@@ -92,8 +92,8 @@ pub struct Settings {
     /// The same with Pilot's voice cancelled from the microphone: what is left of it is faint
     /// and hardly ever speech, so the user's voice needs only to be above it.
     pub barge_over_echo_cancelled: f64 = 1.0
-    /// While another app plays sound, speech over Pilot stops it only once this much of it
-    /// has been heard and is the user's voice: a video's voice is loud too.
+    /// With the user's voice known, speech over Pilot stops it only once this much of it has
+    /// been heard and is theirs: a video's voice, a TV's or another person's is loud too.
     pub barge_check_ms: f64 = 600.0
     /// How long Pilot's voice stays lowered for a sound that may be speech over it, when the
     /// speech isn't confirmed.
@@ -891,9 +891,10 @@ pub struct Engine {
             }
             const others = self.s.barge && self.others_playing()
             if self.s.barge && self.barge.push(f.level, f.sure, speaking, others, self.s) {
-                if others && self.knows_voices && self.s.speaker && self.print.known() {
-                    // Another app plays sound, which may be what was heard: listen on a moment
-                    // and check the voice before stopping (`barge_check_ms`).
+                if self.knows_voices && self.s.speaker && self.print.known() {
+                    // It may not be the user: another app's sound, a TV, someone else in the
+                    // room. Pilot's voice is already lowered (`duck_for`); it stops once a
+                    // moment of the speech is known to be in the user's voice (`barge_check_ms`).
                     self.checking = 0
                     self.sound.turn_start(self.s.barge_frames * 2)
                     return
@@ -1454,6 +1455,18 @@ test "words so far in another voice are marked as not the user's, so nothing is 
         }
     }
     assert partials > 0
+}
+
+test "with the user's voice known, another voice over Pilot doesn't stop it, other sound or not" {
+    const sink = Sink.new()
+    var fake = Fake { frames: frames(60, 0), speaking: 800.0, embedding: [0.0, 1.0, 0.0] }
+    var e = engine(Settings {}, Box.new(fake), sink.share(), true)
+    e.print = Voiceprint { learn: 1, turns: 3, sum: [1.0, 0.0, 0.0] }
+    e.barge.echo = 0.01
+    feed_until_heard(mut e, 60)
+    for h in heard_all(sink) {
+        assert h.kind != "barge"
+    }
 }
 
 /// Frames of the engine fed until it is hearing a turn, or they run out.

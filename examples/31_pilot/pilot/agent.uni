@@ -93,6 +93,10 @@ pub interface Person {
     /// that", "summarize that". Asked often, so it must not wait.
     @blocking
     fn interrupted(mut self): String?
+    /// Whether the person has taken over the Mac since this was last asked (moved the mouse,
+    /// pressed Esc twice), and how: Pilot stops at once, with nothing to do next. Asked often.
+    @blocking
+    fn took_over(mut self): String?
 }
 
 /// How a command ended.
@@ -300,6 +304,9 @@ pub struct Agent {
     early_ms: i64 = 0
     /// The command, as it was said, whose plan was asked for ahead (`speculate`).
     pub speculated: String = ""
+    /// How the person took over the Mac while this command ran (`Person.took_over`), which
+    /// stops it like speech over it, with nothing to do next; empty when they didn't.
+    taken_over: String = ""
 
     /// The short names on the screen the model last saw, for the speech model to expect.
     pub fn screen_names(self): List<String> {
@@ -324,6 +331,9 @@ pub struct Agent {
         self.checked = false
         // What was said over the last command is this one, so it can't stop this one too.
         self.cut_in.clear()
+        // Moving the mouse before this command doesn't stop it.
+        self.taken_over.clear()
+        _ = self.person.took_over()
         self.first_look = true
         // Its start may be done already, while it was being said.
         if const rest = self.after_early(heard) {
@@ -493,7 +503,7 @@ pub struct Agent {
             // The model's whole answer goes to the log, so a run can be read back later.
             self.person.note("wrote: {written.trim()}")
             self.history.push(Message { role: "assistant", content: written.trim().copy() })
-            if self.cut_in.len > 0 {
+            if self.cut_in.len > 0 || self.taken_over.len > 0 {
                 return self.cut_off()
             }
             if const o = ended {
@@ -781,7 +791,12 @@ pub struct Agent {
     /// in `cut_in`.
     @blocking
     fn check_cut_in(mut self): bool {
-        if self.cut_in.len > 0 {
+        if self.cut_in.len > 0 || self.taken_over.len > 0 {
+            return true
+        }
+        if const why = self.person.took_over() {
+            self.taken_over = why.copy()
+            self.person.note("stopped: {why}")
             return true
         }
         if const said = self.person.interrupted() {
@@ -796,6 +811,12 @@ pub struct Agent {
 
     /// Stops the command the person spoke over, telling the model so for the next one.
     fn cut_off(mut self): Outcome {
+        if self.taken_over.len > 0 {
+            self.heard_note = "You were stopped there: the user took over the Mac ({self.taken_over})."
+            self.taken_over.clear()
+            self.last_ms = time.now_ms()
+            return Interrupted(String.new())
+        }
         const said = self.cut_in.copy()
         self.cut_in.clear()
         self.heard_note = "You were stopped there: the user spoke over you with what follows."

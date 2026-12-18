@@ -189,6 +189,8 @@ pub struct Listener implements Person {
     pub cut_in: String = ""
     pub cut_in_after: i64 = 0
     checks: i64 = 0
+    pub take_over_after: i64 = 0
+    take_over_checks: i64 = 0
 
     pub fn say(mut self, text: str) {
         print("  pilot says: {text}")
@@ -206,6 +208,20 @@ pub struct Listener implements Person {
         const yes = if self.answers.len > 0 { self.answers.remove(0) } else { false }
         print("  pilot asks: {question}  -> {if yes { "yes" } else { "no" }}")
         return yes
+    }
+
+    /// Takes over the Mac (moves the mouse) after this many of Pilot's checks, when set.
+    @blocking
+    pub fn took_over(mut self): String? {
+        if self.take_over_after > 0 {
+            self.take_over_checks += 1
+            if self.take_over_checks > self.take_over_after {
+                self.take_over_after = 0
+                print("  you move the mouse")
+                return Some("you moved the mouse".copy())
+            }
+        }
+        return None
     }
 
     @blocking
@@ -352,6 +368,20 @@ test "a whole-sounding command's plan is asked for ahead, once" {
     a.speculate("Search the web for uni lang.")
     a.speculate("open Mail")
     assert a.speculated == "search the web for uni lang"
+}
+
+test "moving the mouse while Pilot works stops it, with nothing to do next" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(Script { plans: [
+        "type e4 \"uni\"\nkey return\nexpect \"uni - Search\"\ndone\n",
+    ] }), person: Box.new(Listener { notes: false, take_over_after: 2 }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    const o = a.run("search for uni")
+    assert match o {
+        Interrupted(said) => said.len == 0
+        _ => false
+    }
+    assert a.heard_note.contains("took over")
 }
 
 test "words not meant for Pilot are left alone" {
