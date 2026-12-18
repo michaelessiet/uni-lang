@@ -14,6 +14,13 @@ import json
 import time
 
 /// How many commands are given whole, at least: the last page and the one before.
+/// The time now as the conversations keep it: the clock's, in milliseconds since 1970, so that
+/// it is shown and told to the model as the date and time it was. (`time.now_ms` counts from
+/// when the Mac started, which reads as a day in January 1970.)
+pub fn now(): i64 {
+    return date.unix_ms()
+}
+
 pub const PAGE = 8
 
 /// What is kept of an answer or a command, in characters.
@@ -514,6 +521,11 @@ pub fn answer(mut h: History, a: Ask, now_ms: i64): String {
             "I've cleared {h.name}."
         }
     }
+}
+
+test "the time kept is the clock's" {
+    // After 2024 began, in milliseconds since 1970.
+    assert now() > 1704067200000
 }
 
 test "commands about conversations are told from commands on the screen" {

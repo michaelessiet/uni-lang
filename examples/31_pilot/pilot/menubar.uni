@@ -338,7 +338,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         }
         if job.action == "conversation" || job.action == "new_conversation" || job.action == "clear_conversation" {
             const ask = if job.action == "conversation" { history.Ask.Switch(job.value.copy()) } else if job.action == "new_conversation" { history.Ask.Start(job.value.copy()) } else { history.Ask.Clear }
-            const said = history.answer(mut past, ask, time.now_ms())
+            const said = history.answer(mut past, ask, history.now())
             a.new_conversation()
             log.line(log_file, "conversation", said)
             events.send(conversation_note(past))
@@ -352,7 +352,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         }
         // What the model is told of this conversation: before listening, so that the warm-up
         // while you speak has the server read it too.
-        a.earlier = if s.history { past.context(time.now_ms()) } else { String.new() }
+        a.earlier = if s.history { past.context(history.now()) } else { String.new() }
         var command = job.text.copy()
         spoken.store(job.listen || over)
         if job.listen {
@@ -425,7 +425,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         // "New conversation about the trip", "switch to the trip conversation": Pilot's own,
         // not the screen's.
         if const ask = history.ask(command) {
-            const said = if s.history { history.answer(mut past, ask, time.now_ms()) } else { "Conversations are off: history = false in settings.toml." }
+            const said = if s.history { history.answer(mut past, ask, history.now()) } else { "Conversations are off: history = false in settings.toml." }
             a.new_conversation()
             log.line(log_file, "conversation", said)
             v.speak(said, cut: false)
@@ -452,7 +452,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                     seen = version.load()
                     s = common.lock().s.copy()
                     a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
-                    a.earlier = if s.history { past.context(time.now_ms()) } else { String.new() }
+                    a.earlier = if s.history { past.context(history.now()) } else { String.new() }
                     log.line(log_file, "model", "reconnected; trying again")
                     o = a.run(command)
                 } else {
@@ -470,7 +470,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         }
         log.line(log_file, if worked { "done" } else { "failed" }, outcome(o))
         if s.history {
-            if const e = entry(command, o, a.did, time.now_ms()) {
+            if const e = entry(command, o, a.did, history.now()) {
                 past.add(e)
                 events.send(conversation_note(past))
                 events.send(history_note(past))
