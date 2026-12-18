@@ -352,6 +352,19 @@ static void mic_put(const float *s, int64_t n) {
 }
 
 /* The frame being looked at, the frames before it (for the start of a turn), and the turn. */
+/* A recording mixed into what the microphone hears, as it is heard, in real time: a voice in
+   the room as it is after echo cancelling, for checking how Pilot is spoken over
+   (`--barge-check`) while the speakers and the microphone run for real. */
+static pthread_mutex_t mix_lock = PTHREAD_MUTEX_INITIALIZER;
+static float *mix;
+static int64_t mix_n, mix_at;
+
+static void mix_in(float *s, int64_t n) {
+    pthread_mutex_lock(&mix_lock);
+    for (int64_t i = 0; i < n && mix_at < mix_n; i++) s[i] += mix[mix_at++];
+    pthread_mutex_unlock(&mix_lock);
+}
+
 static float frame[FRAME];
 static float history[PREROLL][FRAME];
 static int64_t frames_seen;
@@ -541,6 +554,18 @@ static void event(int32_t kind, int64_t id) {
     ev_in++;
 }
 
+/* How loud Pilot plays its voice: 1, or lower while someone may be starting to speak over it
+   (`pv_duck`), reached smoothly so the change makes no click. */
+static float gain_now = 1.0f, gain_want = 1.0f;
+
+/* Lowers Pilot's voice at once (`on`), for speech over it that may be the user's, until it is
+   known to be (a hush) or not (back up). */
+void pv_duck(int32_t on) {
+    pthread_mutex_lock(&out_lock);
+    gain_want = on ? 0.25f : 1.0f;
+    pthread_mutex_unlock(&out_lock);
+}
+
 /* Fills `out` with the next `n` samples of the queue, and silence after; called by the device. */
 static void fill(float *out, int64_t n) {
     int64_t filled = 0;
@@ -550,8 +575,10 @@ static void fill(float *out, int64_t n) {
         if (c->first) {
             event(1, c->id);
             c->first = 0;
-            if (playing_since < 0) playing_since = now_ms();
         }
+        /* Any chunk of a say sounding is Pilot speaking, not only its first: the queue can run
+           dry between two sentences, and the next must count as speaking again. */
+        if (playing_since < 0 && c->id >= 0) playing_since = now_ms();
         int64_t take = c->n - c->at;
         if (take > n - filled) take = n - filled;
         memcpy(out + filled, c->samples + c->at, (size_t)take * sizeof(float));
@@ -566,6 +593,13 @@ static void fill(float *out, int64_t n) {
         }
     }
     if (!head) playing_since = -1;
+    /* About 10 ms to go from one gain to the other. */
+    const float step = 100.0f / (float)tts_rate;
+    for (int64_t i = 0; i < filled; i++) {
+        if (gain_now < gain_want) gain_now = fminf(gain_want, gain_now + step);
+        else if (gain_now > gain_want) gain_now = fmaxf(gain_want, gain_now - step);
+        out[i] *= gain_now;
+    }
     pthread_mutex_unlock(&out_lock);
     for (int64_t i = filled; i < n; i++) out[i] = 0;
 }
@@ -588,18 +622,108 @@ static void queue_samples(int64_t id, const float *s, int64_t n, int first, int 
 /* Says `text` with Kokoro in voice `voice` at `speed`, and queues it, as part of say `id`
    (`first` and `last` say whether it starts or ends it). The milliseconds it took to make, or
    -1 when Kokoro failed (an empty chunk is queued then, so the say still ends). */
+/* Sentences are made into sound on a thread of their own, in order, so that the engine goes
+   on hearing the microphone while Kokoro works (a sentence takes it a second or two on a CPU),
+   and the next sentence is made while this one plays. A hush drops those not yet made, and one
+   being made when it came is dropped once it is. */
+typedef struct Say {
+    char *text;
+    int32_t voice;
+    double speed;
+    int64_t id;
+    int first, last;
+    long round;
+    struct Say *next;
+} Say;
+
+static pthread_mutex_t say_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t say_ready = PTHREAD_COND_INITIALIZER;
+static Say *say_head, *say_tail;
+static long say_round; /* raised by each hush */
+static int say_making;  /* a sentence is being made now */
+static int say_thread_on;
+
+static void *say_worker(void *unused) {
+    (void)unused;
+    for (;;) {
+        pthread_mutex_lock(&say_lock);
+        while (!say_head) pthread_cond_wait(&say_ready, &say_lock);
+        Say *s = say_head;
+        say_head = s->next;
+        if (!say_head) say_tail = NULL;
+        int wanted = s->round == say_round;
+        say_making = wanted;
+        pthread_mutex_unlock(&say_lock);
+        if (wanted) {
+            const SherpaOnnxGeneratedAudio *a = NULL;
+            if (tts && s->text[0]) a = p_SherpaOnnxOfflineTtsGenerate(tts, s->text, s->voice, (float)s->speed);
+            pthread_mutex_lock(&say_lock);
+            /* Queued under say_lock, so a hush can't come between the check and the queueing. */
+            if (s->round == say_round) {
+                if (a) queue_samples(s->id, a->samples, a->n, s->first, s->last);
+                else queue_samples(s->id, NULL, 0, s->first, s->last);
+            }
+            say_making = 0;
+            pthread_mutex_unlock(&say_lock);
+            if (a) p_SherpaOnnxDestroyOfflineTtsGeneratedAudio(a);
+        }
+        free(s->text);
+        free(s);
+    }
+    return NULL;
+}
+
+/* Drops the sentences still to be made and waits, up to three seconds, for the one being made:
+   before the program ends, so that nothing is in a model then. */
+void pv_shutdown(void) {
+    pthread_mutex_lock(&say_lock);
+    say_round++;
+    while (say_head) {
+        Say *s = say_head;
+        say_head = s->next;
+        free(s->text);
+        free(s);
+    }
+    say_tail = NULL;
+    pthread_mutex_unlock(&say_lock);
+    for (int i = 0; i < 300; i++) {
+        pthread_mutex_lock(&say_lock);
+        int busy = say_making;
+        pthread_mutex_unlock(&say_lock);
+        if (!busy) break;
+        usleep(10000);
+    }
+}
+
+/* Says `text` with Kokoro in voice `voice` at `speed`, as part of say `id` (`first` and `last`
+   say whether it starts or ends it): queued to be made into sound and played, at once. 0, or
+   -1 when Kokoro isn't loaded. */
 double pv_say(const char *text, int32_t voice, double speed, int64_t id, int32_t first, int32_t last) {
-    double began = now_ms();
-    const SherpaOnnxGeneratedAudio *a = NULL;
-    if (tts && text && text[0]) a = p_SherpaOnnxOfflineTtsGenerate(tts, text, voice, (float)speed);
-    if (!a) {
+    if (!tts) {
         queue_samples(id, NULL, 0, first, last);
-        if (!tts) set_error("%sKokoro isn't loaded", "");
+        set_error("%sKokoro isn't loaded", "");
         return -1;
     }
-    queue_samples(id, a->samples, a->n, first, last);
-    p_SherpaOnnxDestroyOfflineTtsGeneratedAudio(a);
-    return now_ms() - began;
+    Say *s = calloc(1, sizeof *s);
+    s->text = strdup(text ? text : "");
+    s->voice = voice;
+    s->speed = speed;
+    s->id = id;
+    s->first = first;
+    s->last = last;
+    pthread_mutex_lock(&say_lock);
+    if (!say_thread_on) {
+        pthread_t t;
+        say_thread_on = pthread_create(&t, NULL, say_worker, NULL) == 0;
+        if (say_thread_on) pthread_detach(t);
+    }
+    s->round = say_round;
+    if (say_tail) say_tail->next = s;
+    else say_head = s;
+    say_tail = s;
+    pthread_cond_signal(&say_ready);
+    pthread_mutex_unlock(&say_lock);
+    return 0;
 }
 
 /* A soft, short tick, so the user knows a turn was heard: 50 ms of a falling tone. */
@@ -618,6 +742,15 @@ void pv_tick(void) {
    `ids`, and how many is returned. */
 int32_t pv_hush(int64_t *ids, int32_t cap) {
     int32_t n = 0;
+    /* Sentences not made yet, and the one being made, are dropped too. */
+    pthread_mutex_lock(&say_lock);
+    say_round++;
+    for (Say *s = say_head; s; s = s->next) {
+        int seen = 0;
+        for (int32_t i = 0; i < n; i++) seen |= ids[i] == s->id;
+        if (!seen && s->id >= 0 && n < cap) ids[n++] = s->id;
+    }
+    pthread_mutex_unlock(&say_lock);
     pthread_mutex_lock(&out_lock);
     Chunk *c = head;
     while (c) {
@@ -631,6 +764,7 @@ int32_t pv_hush(int64_t *ids, int32_t cap) {
     }
     head = tail = NULL;
     playing_since = -1;
+    gain_now = gain_want = 1.0f;
     pthread_mutex_unlock(&out_lock);
     return n;
 }
@@ -645,8 +779,11 @@ double pv_speaking_ms(void) {
 
 /* Whether anything is queued to play. */
 int32_t pv_busy(void) {
+    pthread_mutex_lock(&say_lock);
+    int32_t b = say_head != NULL || say_making;
+    pthread_mutex_unlock(&say_lock);
     pthread_mutex_lock(&out_lock);
-    int32_t b = head != NULL;
+    b = b || head != NULL;
     pthread_mutex_unlock(&out_lock);
     return b;
 }
@@ -677,6 +814,7 @@ static void heard(void *user, AudioQueueRef q, AudioQueueBufferRef b, const Audi
     (void)t;
     (void)packets;
     (void)d;
+    mix_in((float *)b->mAudioData, b->mAudioDataByteSize / sizeof(float));
     mic_put((const float *)b->mAudioData, b->mAudioDataByteSize / sizeof(float));
     if (mic_on) AudioQueueEnqueueBuffer(q, b, 0, NULL);
 }
@@ -703,9 +841,139 @@ static AudioStreamBasicDescription mono(double rate) {
     return f;
 }
 
+/* Voice Processing I/O, while the microphone is open: the microphone and the speaker in one
+   unit, so that what Pilot says is taken back out of what the microphone hears (Apple's echo
+   canceller, with its noise suppression), and the user can be heard over it. Other apps' sound
+   isn't taken out by it; their ducking is kept at its least, so music doesn't drop when Pilot
+   listens. PILOT_NO_VPIO=1 in the environment uses the plain microphone. */
+static void vp_say(const char *what, OSStatus s) {
+    const char *on = getenv("PILOT_VPIO_DEBUG");
+    if (on && on[0] == '1') fprintf(stderr, "%.0f vpio: %s (%d)\n", fmod(now_ms(), 100000.0), what, (int)s);
+}
+
+static AudioUnit vp;
+static int vp_running;
+/* The unit runs both sides at Kokoro's rate (it takes only one); the microphone is brought down
+   to MIC_RATE as it comes, by linear interpolation: where the next sample falls between two of
+   the unit's, and the last of the unit's before it. */
+static double vp_pos;
+static float vp_last;
+
+static OSStatus vp_heard(void *user, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *t,
+                         UInt32 bus, UInt32 n, AudioBufferList *unused) {
+    (void)user;
+    (void)bus;
+    (void)unused;
+    float s[4096];
+    if (n > 4096) n = 4096;
+    AudioBufferList l;
+    l.mNumberBuffers = 1;
+    l.mBuffers[0].mNumberChannels = 1;
+    l.mBuffers[0].mDataByteSize = n * sizeof(float);
+    l.mBuffers[0].mData = s;
+    if (AudioUnitRender(vp, flags, t, 1, n, &l) != 0 || !mic_on) return 0;
+    float down[4096];
+    int64_t k = 0;
+    const double step = (double)tts_rate / MIC_RATE;
+    /* vp_pos counts from the sample before this buffer (vp_last), at index -1. */
+    while (vp_pos < n - 1 && k < 4096) {
+        int64_t i = (int64_t)floor(vp_pos);
+        double f = vp_pos - i;
+        float a = i < 0 ? vp_last : s[i], b = s[i + 1];
+        down[k++] = (float)(a + (b - a) * f);
+        vp_pos += step;
+    }
+    vp_pos -= n;
+    vp_last = s[n - 1];
+    mix_in(down, k);
+    mic_put(down, k);
+    return 0;
+}
+
+static OSStatus vp_play(void *user, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *t,
+                        UInt32 bus, UInt32 n, AudioBufferList *out) {
+    (void)user;
+    (void)flags;
+    (void)t;
+    (void)bus;
+    fill((float *)out->mBuffers[0].mData, n);
+    return 0;
+}
+
+static AudioStreamBasicDescription mono(double rate);
+
+static int vp_open(void) {
+    const char *off = getenv("PILOT_NO_VPIO");
+    if (off && off[0] == '1') return 0;
+    vp_say("opening", 0);
+    AudioComponentDescription d = {kAudioUnitType_Output, kAudioUnitSubType_VoiceProcessingIO,
+                                   kAudioUnitManufacturer_Apple, 0, 0};
+    AudioComponent c = AudioComponentFindNext(NULL, &d);
+    if (!c || AudioComponentInstanceNew(c, &vp) != 0) return 0;
+    UInt32 one = 1;
+    AudioStreamBasicDescription in = mono(tts_rate), out = mono(tts_rate);
+    vp_pos = -1;
+    vp_last = 0;
+    AURenderCallbackStruct heard_cb = {vp_heard, NULL}, play_cb = {vp_play, NULL};
+    int ok = AudioUnitSetProperty(vp, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &one,
+                                  sizeof one) == 0 &&
+             AudioUnitSetProperty(vp, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 1, &in,
+                                  sizeof in) == 0 &&
+             AudioUnitSetProperty(vp, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &out,
+                                  sizeof out) == 0 &&
+             AudioUnitSetProperty(vp, kAudioOutputUnitProperty_SetInputCallback, kAudioUnitScope_Global, 1,
+                                  &heard_cb, sizeof heard_cb) == 0 &&
+             AudioUnitSetProperty(vp, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &play_cb,
+                                  sizeof play_cb) == 0;
+    vp_say(ok ? "set up" : "setting up failed", 0);
+    if (ok) {
+        if (__builtin_available(macOS 14.0, *)) {
+            AUVoiceIOOtherAudioDuckingConfiguration duck = {true, kAUVoiceIOOtherAudioDuckingLevelMin};
+            AudioUnitSetProperty(vp, kAUVoiceIOProperty_OtherAudioDuckingConfiguration, kAudioUnitScope_Global, 0,
+                                 &duck, sizeof duck);
+        }
+        OSStatus st = AudioUnitInitialize(vp);
+        vp_say("initialized", st);
+        ok = st == 0;
+    }
+    mic_on = ok;
+    OSStatus started = ok ? AudioOutputUnitStart(vp) : -1;
+    vp_say("started", started);
+    if (ok && started != 0) {
+        AudioUnitUninitialize(vp);
+        ok = 0;
+    }
+    if (!ok) {
+        mic_on = 0;
+        AudioComponentInstanceDispose(vp);
+        vp = NULL;
+        return 0;
+    }
+    vp_running = 1;
+    /* What Pilot says goes through the unit now, for it to know what to take out. */
+    if (out_q) AudioQueuePause(out_q);
+    return 1;
+}
+
+static void vp_close(void) {
+    mic_on = 0;
+    AudioOutputUnitStop(vp);
+    AudioUnitUninitialize(vp);
+    AudioComponentInstanceDispose(vp);
+    vp = NULL;
+    vp_running = 0;
+    if (out_q) AudioQueueStart(out_q, NULL);
+}
+
+/* Whether the microphone is heard through Voice Processing I/O. */
+int32_t pv_echo_cancelled(void) {
+    return vp_running;
+}
+
 /* Opens the microphone (macOS asks the user the first time); 1 when it is open. */
 int32_t pv_mic_open(void) {
-    if (in_q) return 1;
+    if (in_q || vp_running) return 1;
+    if (vp_open()) return 1;
     AudioStreamBasicDescription f = mono(MIC_RATE);
     OSStatus s = AudioQueueNewInput(&f, heard, NULL, NULL, NULL, 0, &in_q);
     if (s != 0) {
@@ -731,6 +999,7 @@ int32_t pv_mic_open(void) {
 
 /* Closes the microphone, so macOS shows it off, and forgets what it heard. */
 void pv_mic_close(void) {
+    if (vp_running) vp_close();
     if (in_q) {
         mic_on = 0;
         AudioQueueStop(in_q, true);
@@ -806,6 +1075,11 @@ int64_t pv_playing(char *out, int64_t cap) {
 
 #else
 
+/* No device, so no echo cancelling. */
+int32_t pv_echo_cancelled(void) {
+    return 0;
+}
+
 /* No device: the microphone is what `pv_feed` gives, and a thread plays the speaker's queue to
    nowhere, at real speed times `pace`. */
 static int out_open;
@@ -860,6 +1134,24 @@ void pv_feed(const double *samples, int64_t n) {
         for (int64_t j = 0; j < k; j++) buf[j] = (float)samples[i + j];
         mic_put(buf, k);
     }
+}
+
+/* Mixes a WAV file (16 kHz) into what the microphone hears from now on, in real time; its length
+   in samples, or -1. */
+int64_t pv_mix_wav(const char *path) {
+    if (!lib) return -1;
+    const SherpaOnnxWave *w = p_SherpaOnnxReadWave(path);
+    if (!w) return -1;
+    pthread_mutex_lock(&mix_lock);
+    free(mix);
+    mix = malloc(sizeof(float) * (size_t)(w->num_samples > 0 ? w->num_samples : 1));
+    memcpy(mix, w->samples, sizeof(float) * (size_t)w->num_samples);
+    mix_n = w->num_samples;
+    mix_at = 0;
+    pthread_mutex_unlock(&mix_lock);
+    int64_t n = w->num_samples;
+    p_SherpaOnnxFreeWave(w);
+    return n;
 }
 
 /* Gives the microphone a WAV file, at 16 kHz; its length in samples, or -1. */

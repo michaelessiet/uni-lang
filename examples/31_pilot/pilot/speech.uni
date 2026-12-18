@@ -286,6 +286,17 @@ pub struct Speech {
     pub fn stop(mut self) {
         if const i = self.inbox {
             i.send("\{\"op\": \"quit\"\}")
+            // The built-in voice runs on a thread of this program: it is waited for, so that
+            // the program doesn't end while it is still in a model.
+            const until = time.now_ms() + 3000
+            while time.now_ms() < until {
+                const got = self.heard.receive_timeout_blocking(100) ?? None
+                if const h = got {
+                    if h.kind == "stopped" {
+                        break
+                    }
+                }
+            }
         }
         self.inbox = None
         if const c = self.child {

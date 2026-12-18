@@ -211,6 +211,10 @@ struct Bridge implements agent.Person {
                 log.line(self.log, "cut in", said)
                 return said
             } else if h.kind == "start" || h.kind == "barge" {
+                if h.kind == "barge" {
+                    // Pilot's voice has just been stopped for it: when, for timing interrupts.
+                    log.line(self.log, "talk-over", "Pilot stopped speaking")
+                }
                 self.events.send(Note { kind: "note", text: "hearing you…" })
             } else if h.kind == "ignored" {
                 log.line(self.log, "ignored", "{h.text} ({h.voice})")
@@ -498,6 +502,9 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
         }
         const h = got ?? return Turn {}
         if h.kind == "start" || h.kind == "barge" {
+            if h.kind == "barge" {
+                log.line(log.path(), "talk-over", "Pilot stopped speaking")
+            }
             barged = barged || h.kind == "barge"
             events.send(Note { kind: "hearing" })
         } else if h.kind == "partial" {

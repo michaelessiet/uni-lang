@@ -13,6 +13,7 @@
 import fs
 import io
 import os
+import process
 import time
 import pilot.agent
 import pilot.agent.{Agent, Message, Outcome}
@@ -31,6 +32,7 @@ import pilot.overlay
 const USAGE = """
     usage: pilot [--check] [--bench [servers]] [--once "command"] [--listen] [--menu-bar]
                  [--dry-run] [--quiet] [--hear-yes] [--voice-check file.wav]
+                 [--barge-check voice.wav [--under sound]]
 
       --check          checks what Pilot needs on this Mac, and lists the server's models
       --bench [servers]  times each model server with Pilot's prompts: the first word,
@@ -43,6 +45,9 @@ const USAGE = """
       --quiet          prints replies without speaking them
       --hear-yes       with --once, listens for yes or no rather than reading it typed
       --voice-check f  plays a recording to the built-in voice as if spoken, and times it
+      --barge-check f  has Pilot speak, plays recording f out loud over it, and says whether
+                       and how soon Pilot stopped; with --under, plays another sound (music,
+                       a video's audio) all along; f "none" plays only that
 
     Settings: ~/Library/Application Support/Pilot/settings.toml
     """
@@ -60,6 +65,7 @@ fn main(): Result<void> {
     }
     var once = String.new()
     var wav = String.new()
+    var under = String.new()
     var mode = String.new()
     var dry = false
     var quiet = false
@@ -76,6 +82,13 @@ fn main(): Result<void> {
         } else if a == "--voice-check" && i + 1 < args.len {
             wav = args[i + 1].copy()
             mode = "voice-check".copy()
+            i += 1
+        } else if a == "--barge-check" && i + 1 < args.len {
+            wav = args[i + 1].copy()
+            mode = "barge-check".copy()
+            i += 1
+        } else if a == "--under" && i + 1 < args.len {
+            under = args[i + 1].copy()
             i += 1
         } else if a == "--bench" {
             mode = "bench".copy()
@@ -112,6 +125,9 @@ fn main(): Result<void> {
     }
     if mode == "voice-check" {
         return voice_check(s, wav)
+    }
+    if mode == "barge-check" {
+        return barge_check(s, wav, under)
     }
     if mode == "bench" {
         if bench_kinds.len == 0 {
@@ -269,6 +285,67 @@ fn voice_check(s: setup.Settings, wav: str): Result<void> {
     const first = v.turn_end() + v.answer_ms() - said_at
     print("  said it back: first sound after {first} ms, all of it in {time.now_ms() - said_at} ms")
     v.stop()
+    return
+}
+
+/// What Pilot says in `--barge-check`: long enough to be spoken over.
+const LONG_REPLY = "Here is what I found. The first result is the project's page on GitHub, with its readme, its issues and its pull requests. The second is a talk about how it compiles to C, and the third is a page of examples, from a small web server to a voice agent that runs a Mac. Tell me which one to open, or ask me to read one of them to you."
+
+/// Has Pilot speak with the built-in voice, the microphone open as in a call (with Voice
+/// Processing I/O on a Mac), plays `voice` out loud over it a moment in, while `under` (a song,
+/// a video's audio) plays all along, and prints what the voice heard and how soon after
+/// `voice` started Pilot stopped. `voice` "none" checks that `under` alone doesn't stop it.
+@blocking
+fn barge_check(s: setup.Settings, voice: str, under: str): Result<void> {
+    var v = s.voice()
+    v.live = true
+    v.live_engine = "native"
+    print("Loading the built-in voice...")
+    v.start_live((pr: Progress) => {})?
+    v.watch()
+    var background: process.Child? = None
+    if under.len > 0 {
+        background = process.command("afplay", [under]).stdout(process.Stdio.Null).spawn().ok()
+        print("  playing {under} all along")
+    }
+    time.sleep_blocking(1500)
+    print("  {if native.echo_cancelled() { "the microphone is heard through Voice Processing I/O" } else { "the microphone is heard plainly" }}")
+    v.speak(LONG_REPLY)
+    // The voice comes in once Pilot has been speaking for a moment, mid-sentence.
+    const asked = time.now_ms()
+    while native.speaking_ms() < 1500.0 && time.now_ms() - asked < 15000 {
+        time.sleep_blocking(20)
+    }
+    const at = time.now_ms()
+    var talker: process.Child? = None
+    if voice != "none" {
+        // A voice in the room: mixed into the microphone, as it is once Pilot's own voice and
+        // the Mac's sound are taken out (played on the speakers, it would be the Mac's sound).
+        _ = native.mix_wav(voice)?
+        print("  +0 ms: {voice} spoken over Pilot")
+    }
+    var stopped: i64 = -1
+    while time.now_ms() - at < 12000 {
+        const h = v.heard(100) ?? continue
+        const ms = time.now_ms() - at
+        if h.kind == "duck" {
+            print("  +{ms} ms: Pilot's voice lowered")
+        } else if h.kind == "barge" {
+            stopped = ms
+            print("  +{ms} ms: Pilot stopped speaking")
+        } else if h.kind == "final" {
+            print("  +{ms} ms: heard \"{h.text}\" (voice {h.voice})")
+        } else if h.kind == "ignored" {
+            print("  +{ms} ms: left out \"{h.text}\", not your voice ({h.voice})")
+        }
+    }
+    for c in [background, talker] {
+        if const child = c {
+            _ = child.kill()
+        }
+    }
+    v.stop()
+    print(if stopped >= 0 { "Stopped {stopped} ms after the voice began." } else if voice == "none" { "Not stopped: right, with no one speaking over it." } else { "Not stopped." })
     return
 }
 

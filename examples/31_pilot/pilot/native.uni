@@ -30,6 +30,10 @@ extern fn pv_busy(): i32
 extern fn pv_event(id: *i64): i32
 extern fn pv_mic_open(): i32
 extern fn pv_mic_close()
+extern fn pv_echo_cancelled(): i32
+extern fn pv_mix_wav(path: *u8): i64
+extern fn pv_shutdown()
+extern fn pv_duck(on: i32)
 extern fn pv_out_open(): i32
 extern fn pv_playing(out: *u8, cap: i64): i64
 extern fn pv_feed(samples: *f64, n: i64)
@@ -155,6 +159,23 @@ pub struct Native implements Sound {
         }
     }
 
+    fn echo_cancelled(self): bool {
+        return echo_cancelled()
+    }
+
+    @blocking
+    fn shutdown(mut self) {
+        unsafe {
+            pv_shutdown()
+        }
+    }
+
+    fn duck(mut self, on: bool) {
+        unsafe {
+            pv_duck(if on { 1 } else { 0 })
+        }
+    }
+
     fn busy(self): bool {
         unsafe {
             return pv_busy() != 0
@@ -228,6 +249,34 @@ pub fn wait_quiet(most_ms: i64) {
         while (pv_speaking_ms() >= 0.0 || pv_busy() != 0) && time.now_ms() < until {
             time.sleep_blocking(20)
         }
+    }
+}
+
+/// Whether the microphone is heard through Voice Processing I/O, which takes Pilot's own voice
+/// back out of it (on a Mac, while the microphone is open).
+pub fn echo_cancelled(): bool {
+    unsafe {
+        return pv_echo_cancelled() != 0
+    }
+}
+
+/// Mixes a recording into what the microphone hears, from now on and as it is heard: a voice in
+/// the room, for `--barge-check`.
+pub fn mix_wav(path: str): Result<i64> {
+    const p = path.to_c()
+    unsafe {
+        const n = pv_mix_wav(p.ptr)
+        if n < 0 {
+            return error("{path} isn't a 16 kHz WAV file")
+        }
+        return n
+    }
+}
+
+/// How long the speaker has been playing Pilot's voice without a break, in ms; -1 when silent.
+pub fn speaking_ms(): f64 {
+    unsafe {
+        return pv_speaking_ms()
     }
 }
 
