@@ -1503,7 +1503,10 @@ the view is built again. It answers from the tree as it is now:
 - whether it is enabled, focused, selected or expanded.
 
 Pressing, focusing, incrementing, decrementing and cancelling (dismiss) through it do what
-`Tester.perform` does. An element that cannot do what is asked says so. The view gives the
+`Tester.perform` does. An element that cannot do what is asked says so. Setting a text
+field's or text area's value replaces its text as if the person selected all of it and typed
+the new text, so its `on_change` runs; this is how dictation, and a program driving the window
+through the [`accessibility`](accessibility.md) module, fill it in. The view gives the
 focused element and the element at a point. After each frame it announces what changed:
 - the focus moving (`AXFocusedUIElementChanged`);
 - one element's value or state changing, with the elements otherwise the same

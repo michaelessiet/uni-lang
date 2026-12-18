@@ -1531,6 +1531,19 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
         return a.states.contains("expanded")
     }
 
+    /// A field's text, replaced: by a program driving the window through the Accessibility
+    /// API (`AXValue`), or by dictation. Typed into it in place of all it shows, so that its
+    /// `on_change` is given the new text as it is when the person types it.
+    fn setAccessibilityValue(self, value: apple.NSObject?) {
+        var text: String = ""
+        if const v = value {
+            unsafe {
+                text = apple.text(apple.NSString.from_raw(__objc<*void>(c"send:description", v.raw())))
+            }
+        }
+        _ = access_set_text(self.host, self.path, text)
+    }
+
     fn accessibilityPerformPress(self): bool {
         return access_perform(self.host, self.path, "press")
     }
@@ -2609,6 +2622,26 @@ fn access_perform(h: shared mut Host, path: str, action: str): bool {
     }
     const n = find(h.rt.tree, path) ?? return false
     perform_action(mut h.rt, n, action)
+    changed(h)
+    return true
+}
+
+/// Replaces the text of the field at `path` as if the person selected all it shows and typed
+/// `text`. Whether it is a field that can be typed in.
+fn access_set_text(h: shared mut Host, path: str, text: str): bool {
+    const n = find(h.rt.tree, path) ?? return false
+    if (n.kind != TextField && n.kind != TextArea) || n.style.disabled {
+        return false
+    }
+    h.rt.set_focus(path)
+    h.rt.key("cmd-a")
+    h.rt.rebuild()
+    if text.len == 0 {
+        h.rt.key("backspace")
+        h.rt.rebuild()
+    } else {
+        h.rt.type_text(text)
+    }
     changed(h)
     return true
 }
