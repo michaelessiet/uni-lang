@@ -2,6 +2,7 @@
 // looks and actions as the Accessibility API would, a model that plays back written plans
 // in small pieces as a server would stream them, and a person whose answers are written
 // down beforehand. Everything the agent does is printed, so the tour's output shows it.
+import time
 import pilot.agent.{Agent, Brain, Desktop, Message, Person}
 import pilot.plan
 import pilot.plan.{Act}
@@ -19,6 +20,10 @@ pub struct Desk implements Desktop {
     /// The page a link led to.
     pub page: String = ""
     pub looks: i64 = 0
+    /// A spinner on the page that never stops, as some web apps keep (a chat, a console).
+    pub always_busy: bool = false
+    /// With `always_busy`, a figure on the page that changes at every look (live prices).
+    pub churn: bool = false
 
     /// The made-up desktop has nothing beyond its window to tell.
     pub fn about(mut self): String {
@@ -50,6 +55,9 @@ pub struct Desk implements Desktop {
                 s.nodes.push(Node { role: "web page", title: "Loading", depth: 1, path: "window/web", busy: true })
             } else {
                 s.nodes.push(Node { role: "link", title: "Favourites", depth: 1, path: "window/web/link:fav" })
+            }
+            if self.always_busy {
+                s.nodes.push(Node { role: "progress", title: if self.churn { "Syncing {self.looks}" } else { "Syncing".copy() }, depth: 1, path: "window/web/progress", busy: true })
             }
             if self.loading {
                 self.loading = false
@@ -227,6 +235,69 @@ test "what is said over Pilot stops it, and is what comes next" {
         _ => false
     }
     assert a.heard_note.contains("spoke over you")
+}
+
+test "what was said over Pilot runs once as the next command, and doesn't stop it again" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(Script {}), person: Box.new(Listener { notes: false, cut_in: "open Mail", cut_in_after: 0 }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    // Stopped at its first step, before anything was done.
+    const first = a.run("open Finder")
+    assert match first {
+        Interrupted(said) => said == "open Mail"
+        _ => false
+    }
+    // What was said is the next command, as the menu bar runs it; it must run, not stop again.
+    const next = a.run("open Mail")
+    assert match next {
+        Finished(_) => true
+        _ => false
+    }
+}
+
+test "looking ahead while the user speaks leaves their words for the turn" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(Script {}), person: Box.new(Listener { notes: false, cut_in: "open Mail", cut_in_after: 0 }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    // Warming up while the words are still coming must not take them as a cut-in: they are
+    // the next turn, which the hearing loop is waiting for.
+    a.warm()
+    // So they are still there to be heard, here as speech over the next command.
+    const o = a.run("open Finder")
+    assert match o {
+        Interrupted(said) => said == "open Mail"
+        _ => false
+    }
+}
+
+test "a page that always says it is busy isn't waited on for long" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari", always_busy: true }), brain: Box.new(Script { plans: ["say \"It's the start page.\"\ndone\n"] }), person: Box.new(Listener { notes: false }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    const began = time.now_ms()
+    const o = a.run("what's on this page")
+    const took = time.now_ms() - began
+    assert match o {
+        Finished(_) => true
+        _ => false
+    }
+    // Nothing on it changes, so it counts as loaded after a moment, not after load_ms (10 s).
+    assert took < 4000
+}
+
+test "a command starts on the page as it is, however busy it says it is" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari", always_busy: true, churn: true }), brain: Box.new(Script { plans: ["say \"It's the start page.\"\ndone\n"] }), person: Box.new(Listener { notes: false }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    const began = time.now_ms()
+    const o = a.run("what's on this page")
+    const took = time.now_ms() - began
+    assert match o {
+        Finished(_) => true
+        _ => false
+    }
+    // Nothing was done yet, so there is nothing to wait for: the model reads it now.
+    assert took < 1000
 }
 
 test "words not meant for Pilot are left alone" {

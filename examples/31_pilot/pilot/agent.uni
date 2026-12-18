@@ -119,6 +119,8 @@ pub struct Settings {
     /// After an action, how long to wait for a page or an app that is still loading, and for
     /// the window to change at all after one that opens something (a link, an app, Return).
     pub load_ms: i64 = 10000
+    /// How long a page that says it is busy may stay unchanged before it counts as loaded.
+    pub still_ms: i64 = 1500
     pub change_ms: i64 = 4000
     /// How long to keep looking for an element that isn't on the screen yet.
     pub find_ms: i64 = 2000
@@ -198,8 +200,10 @@ pub const SYSTEM = """
       on the screen, so don't click to find it.
     - A link shows where it goes after ->. To open a link, write url with that address; it
       opens in the browser the user has open.
-    - The app's other windows are listed at the top as w2, w3...: to go to one, write
-      window w2. To open a new window, key cmd+n.
+    - The app's windows are listed at the top as w1, w2..., the one you see marked (this
+      one); the numbers don't change when another comes to the front. To go to one, write
+      window w2 and then done, unless there is more to do in it. To open a new window, key
+      cmd+n.
     - The actions wait for pages to load. If the outline says it is still loading, write
       expect with the text you need rather than acting on what isn't there yet.
     - The words were heard through a microphone, and may not have been said to you: a video
@@ -275,6 +279,8 @@ pub struct Agent {
     pub heard_note: String = ""
     /// The words the person spoke over Pilot with, once noticed, for `run` to give back.
     cut_in: String = ""
+    /// The command's first look is still to come: it reads the screen as it is (`settled`).
+    first_look: bool = false
 
     /// The short names on the screen the model last saw, for the speech model to expect.
     pub fn screen_names(self): List<String> {
@@ -296,6 +302,9 @@ pub struct Agent {
         self.asked_yes = false
         self.typed.clear()
         self.checked = false
+        // What was said over the last command is this one, so it can't stop this one too.
+        self.cut_in.clear()
+        self.first_look = true
         if heard.len == 0 {
             return Failed("I didn't catch that.")
         }
@@ -502,9 +511,12 @@ pub struct Agent {
     pub fn warm(mut self) {
         const now = time.now_ms()
         if now - self.last_ms > self.settings.follow_up_ms {
-            // A command that will start a new conversation.
+            // A command that will start a new conversation. The screen is read as it is, not
+            // waited on (`settled`): that wait checks for speech over Pilot, and the words
+            // still coming are the turn being heard, which would be taken from it. The
+            // command looks again anyway.
             self.stale = true
-            const s = self.look() ?? return
+            const s = self.desktop.look() ?? return
             var msgs = [Message { role: "system", content: self.system() }, Message { role: "user", content: "Screen:\n{s.outline(self.settings.max_elements)}" }]
             self.brain.warm(msgs)
             self.warmed_ms = time.now_ms()
@@ -528,8 +540,12 @@ pub struct Agent {
         return self.done_steps.len > 0
     }
 
-    /// What the server said of the last plan.
+    /// What the server said of the last plan; nothing when the last command didn't ask the
+    /// model (a quick command or saved steps), whose numbers would be the one before's.
     pub fn stats(self): String {
+        if self.rounds == 0 {
+            return String.new()
+        }
         return self.brain.stats()
     }
 
@@ -562,19 +578,42 @@ pub struct Agent {
         var told = false
         var last = String.new()
         var s = self.desktop.look()?
+        // Before Pilot has done anything there is nothing to wait for: the person is looking
+        // at this screen, and the outline says when it is still loading. Waiting here held
+        // every command on a page that never stops loading (a chat, a live console).
+        if self.first_look {
+            self.first_look = false
+            return s
+        }
+        // A scroll loads nothing, and the next look shows it.
+        if kind == 5 {
+            return s
+        }
+        // Some pages say they are busy all the time (a chat, a console with a spinner): one
+        // that is busy but hasn't changed for `still_ms` is taken as loaded, rather than
+        // waited on for all of `load_ms` before every command.
+        var still = s.signature()
+        var still_since = start
         while true {
             const waited = time.now_ms() - start
             if self.check_cut_in() {
                 return s
             }
-            if s.loading() && waited < self.settings.load_ms {
+            const sig = s.signature()
+            if sig != still {
+                still = sig
+                still_since = time.now_ms()
+            }
+            const stuck = time.now_ms() - still_since >= self.settings.still_ms
+            // Going to another window loads nothing: its page is as it was, busy or not.
+            if s.loading() && kind != 4 && waited < self.settings.load_ms && !stuck {
                 if !told {
                     self.person.note("waiting for {if s.window.len > 0 { s.window.copy() } else { s.app.copy() }} to load")
                     told = true
                 }
             } else if kind >= 2 && s.signature() == self.before_sig && waited < (if kind == 2 { self.settings.change_ms } else { 1500 }) {
                 // Nothing has changed yet: a page or an app on its way.
-            } else if kind >= 2 && s.signature() != last && waited < self.settings.change_ms + 1500 {
+            } else if kind >= 2 && kind != 4 && s.signature() != last && waited < self.settings.change_ms + 1500 {
                 // It changed: once more, to see that it has stopped changing (a chat's messages
                 // come in after its name).
                 last = s.signature()
@@ -647,7 +686,7 @@ pub struct Agent {
     @blocking
     fn step(mut self, act: Act): Ran {
         if self.check_cut_in() {
-            return End(Interrupted(self.cut_in.copy()))
+            return End(self.cut_off())
         }
         match act {
             Ignore => {
@@ -799,13 +838,16 @@ const NEW_PLACE_KEYS = ["cmd+n", "cmd+t", "cmd+w", "cmd+r", "cmd+[", "cmd+]", "c
 /// How much an action may change the window, for the look after it to wait: 2 for one that
 /// goes somewhere (a link, an app, a window, Return), so the look waits for the change and
 /// the loading; 3 for one that may (a row of a list, a tab), which waits a moment for it;
-/// 1 for the rest, which only waits for loading.
+/// 4 for another window of the app, which waits a moment for the change but loads nothing;
+/// 5 for a scroll, which neither loads nor needs to be waited for; 1 for the rest, which only
+/// waits for loading.
 pub fn opens(act: Act, node: Node?): i64 {
     return match act {
         Url(_) => 2
         Open(_) => 2
         File(_) => 2
-        Window(_) => 2
+        Window(_) => 4
+        Scroll(_, _, _) => 5
         Key(k) => if k == "return" || k == "enter" || NEW_PLACE_KEYS.contains(k.copy()) { 2 } else { 1 }
         Click(_) | DoubleClick(_) => {
             const role = if const n = node { n.role.copy() } else { String.new() }
@@ -888,6 +930,23 @@ const SMALL_TALK = [
     ["thank you", "You're welcome."],
     ["thanks pilot", "You're welcome."],
     ["thank you pilot", "You're welcome."],
+    ["thank you so much", "You're welcome."],
+    ["thanks a lot", "You're welcome."],
+    ["thanks thats great", "You're welcome."],
+    ["thank you thats great", "You're welcome."],
+    ["thats great", "Glad to help."],
+    ["thats great thanks", "You're welcome."],
+    ["great thanks", "You're welcome."],
+    ["perfect", "Glad to help."],
+    ["perfect thanks", "You're welcome."],
+    ["awesome", "Glad to help."],
+    ["awesome thanks", "You're welcome."],
+    ["nice", "Glad to help."],
+    ["cool", "Glad to help."],
+    ["cool thanks", "You're welcome."],
+    ["what can you do", "I can open apps and windows, find things on the screen and click, type and scroll for you, read what's there, and show you where things are. I ask before sending, deleting or buying anything."],
+    ["what can you do for me", "I can open apps and windows, find things on the screen and click, type and scroll for you, read what's there, and show you where things are. I ask before sending, deleting or buying anything."],
+    ["who are you", "I'm Pilot. I run your Mac for you when you tell me what to do."],
     ["thats all", "Okay."],
 ]
 
@@ -1013,6 +1072,11 @@ test "greetings and thanks get words back, not screen actions" {
     assert quick("Hello.") == Some(Say("Hello! What can I do for you?"))
     assert quick("thank you") == Some(Say("You're welcome."))
     assert quick("How are you doing with the report?") == None
+    assert quick("Thanks, that's great!") == Some(Say("You're welcome."))
+    assert quick("What can you do?") != None
+    // Only the whole of what was said: a command after the thanks still goes to the model.
+    assert quick("Thanks, now open Mail") == None
+    assert quick("That's great, scroll down") == None
 }
 
 /// An action in a few plain words, for a person watching: `Click “Send”`, `Press ⌘L`.
@@ -1093,6 +1157,8 @@ test "the look after an action waits longer for one that goes somewhere" {
     assert opens(Click("e3"), link) == 2
     assert opens(Click("e4"), row) == 3
     assert opens(Click("e5"), button) == 1
+    assert opens(Window("w2"), None) == 4
+    assert opens(Scroll("", true, 3), None) == 5
 }
 
 test "actions in plain words" {

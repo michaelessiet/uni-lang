@@ -63,6 +63,8 @@ fn check(ok: bool): Result<void> {
 pub struct Native implements Sound {
     /// Where the last turn is kept as a WAV, to hear what was heard; empty for nowhere.
     pub keep_turn: String = ""
+    /// Hears only what is fed, with the microphone left shut (`engine.Settings.feed_only`).
+    pub feed_only: bool = false
 
     fn frame(mut self): Frame? {
         var rms = 0.0
@@ -191,6 +193,9 @@ pub struct Native implements Sound {
 
     @blocking
     fn mic(mut self, on: bool): Result<void> {
+        if self.feed_only {
+            return
+        }
         unsafe {
             if on {
                 return check(pv_mic_open() != 0)
@@ -305,7 +310,7 @@ pub fn serve(kit: Kit, s: engine.Settings, sink: Sink, inbox: Channel<String>, k
             for n in l.notes {
                 sink.put(Heard { kind: "warn", text: n.copy() })
             }
-            var e = engine.engine(s, Box.new(Native { keep_turn: keep_turn.copy() }), sink.share(), l.knows_voices)
+            var e = engine.engine(s, Box.new(Native { keep_turn: keep_turn.copy(), feed_only: s.feed_only }), sink.share(), l.knows_voices)
             sink.put(Heard { kind: "ready", text: "sherpa-onnx {l.version}, loaded in {l.ms} ms" })
             if l.knows_voices {
                 sink.put(Heard { kind: "voice", known: e.print.known(), after_ms: e.print.turns })

@@ -51,8 +51,12 @@ pub struct Mac implements Desktop {
     stand_in_name: String = ""
     /// The elements of the latest look, by path, to act on.
     elements: Map<String, accessibility.Element> = Map<String, accessibility.Element>.new()
-    /// The windows of the app read, front first, as the outline numbers them (`w1`, `w2`...).
+    /// The windows of the app read, as the outline numbers them (`w1`, `w2`...): in an order
+    /// kept from look to look (`front.window_order`), by their titles in `window_titles`, for
+    /// the app `read_pid`.
     windows: List<accessibility.Element> = []
+    window_titles: List<String> = []
+    this_window: i64 = 0
     read_pid: i64 = 0
     /// The apps already asked to build their whole tree (Electron apps, Chromium browsers).
     asked: Set<i64> = Set<i64>.new()
@@ -119,7 +123,7 @@ pub struct Mac implements Desktop {
                 Ok(s) => {
                     var seen = s
                     seen.note = front.note(skipped, seen.app)
-                    self.stand_in = if skipped.len > 0 { c.pid } else { 0 }
+                    self.stand_in = if skipped.len > 0 || front.needs_raise(focused, c.pid) { c.pid } else { 0 }
                     self.stand_in_name = seen.app.copy()
                     return seen
                 }
@@ -175,21 +179,40 @@ pub struct Mac implements Desktop {
             }
         }
         window.set_timeout_ms(self.timeout_ms)
-        // All of the app's windows, this one first, so that "the other window" means something.
-        self.windows = [window.copy()]
-        self.read_pid = c.pid
+        // All of the app's windows, numbered the same way from one look to the next, so that
+        // "the other window" means something and a window brought forward keeps its number.
+        var front_first: List<accessibility.Element> = [window.copy()]
         for w in app.elements("AXWindows") ?? [] {
             if !w.is_same(window) && (w.role() ?? "") == "AXWindow" {
-                self.windows.push(w.copy())
+                front_first.push(w.copy())
+            }
+        }
+        if c.pid != self.read_pid {
+            self.window_titles.clear()
+        }
+        self.read_pid = c.pid
+        var titles: List<String> = []
+        for w in front_first {
+            titles.push((w.title() ?? "").copy())
+        }
+        const order = front.window_order(titles, mut self.window_titles)
+        self.windows.clear()
+        var named: List<String> = []
+        for (at, i) in order.iter().enumerate() {
+            self.windows.push(front_first[i].copy())
+            named.push(titles[i].copy())
+            if i == 0 {
+                self.this_window = at
             }
         }
         var tries = if first { 4 } else { 1 }
         while true {
             const root = window.snapshot(max_depth: self.max_depth, max_nodes: self.max_nodes, actions: false)?
             s.window = if root.title.len > 0 { root.title.copy() } else { s.app.copy() }
-            s.windows = [s.window.copy()]
-            for w in self.windows[1..self.windows.len] {
-                s.windows.push((w.title() ?? "").copy())
+            s.windows = named.copy()
+            s.this_window = self.this_window
+            if self.this_window < s.windows.len {
+                s.windows[self.this_window] = s.window.copy()
             }
             s.nodes.clear()
             self.elements.clear()
@@ -256,7 +279,7 @@ pub struct Mac implements Desktop {
             // The app read wasn't the one in front: bring it forward so the click or the keys
             // reach it.
             _ = accessibility.application(self.stand_in).set("AXFrontmost", accessibility.Value.Flag(true))
-            self.wait_for(self.stand_in_name)
+            self.wait_for(self.stand_in_name, pid: self.stand_in)
         }
         match act {
             Click(_) => {
@@ -518,10 +541,28 @@ pub struct Mac implements Desktop {
 
     /// Waits up to two seconds for `app` to come to the front.
     @blocking
-    fn wait_for(self, app: str) {
+    fn wait_for(self, app: str, pid: i64 = 0) {
         const until = time.now_ms() + 2000
+        var id = pid
         while time.now_ms() < until {
-            if const a = accessibility.focused_application().ok() {
+            // The app itself says whether it is in front: asking the system which app is goes
+            // unanswered while a Chromium or Electron app (Brave, Slack) is in front, and this
+            // would wait its whole two seconds. The app is found by the name on its windows.
+            if id == 0 {
+                for w in screen.windows() {
+                    if w.app.to_lower() == app.to_lower() {
+                        id = w.pid
+                        break
+                    }
+                }
+            }
+            if id > 0 {
+                const it = accessibility.application(id)
+                it.set_timeout_ms(self.ask_ms)
+                if (it.text("AXFrontmost") ?? "") == "1" {
+                    return
+                }
+            } else if const a = accessibility.focused_application().ok() {
                 if (a.title() ?? "").to_lower() == app.to_lower() {
                     return
                 }

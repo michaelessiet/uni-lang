@@ -78,6 +78,8 @@ pub struct Voice {
     pub voice_dir: String = ""
     /// Whether the native voice learns the user's voice and ignores others.
     pub speaker: bool = true
+    /// The built-in voice hears only recordings fed to it, not the microphone (`--voice-check`).
+    pub feed_only: bool = false
     pub python: String = ""
     pub stt_model: String = "mlx-community/parakeet-tdt-0.6b-v2"
     pub final_stt_model: String = "mlx-community/Qwen3-ASR-1.7B-8bit"
@@ -142,7 +144,7 @@ pub struct Voice {
         if !k.ready() {
             kit.fetch(k, progress)?
         }
-        const s = engine.Settings { end_ms: self.end_ms, barge: self.barge, chime: self.chime, voice: self.kokoro_voice.copy(), speed: self.kokoro_speed, speaker: self.speaker, voiceprint: k.voiceprint() }
+        const s = engine.Settings { end_ms: self.end_ms, barge: self.barge, chime: self.chime, voice: self.kokoro_voice.copy(), speed: self.kokoro_speed, speaker: self.speaker, feed_only: self.feed_only, voiceprint: k.voiceprint() }
         var sp = Speech { python: "", dir: self.dir.copy(), voice: self.kokoro_voice.copy(), speed: self.kokoro_speed, end_ms: self.end_ms, barge: self.barge, chime: self.chime }
         const inbox = Channel<String>.new()
         const sink = sp.sink()

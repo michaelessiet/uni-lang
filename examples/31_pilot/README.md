@@ -60,6 +60,39 @@ What makes it quick on a local model:
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
 
+## What changed after the test on your Mac (Dec 18, late night)
+
+Run on the Mac itself, with typed commands sent to the menu bar Pilot, these were wrong or slow,
+and each is fixed (times are from the command sent to Pilot saying it was done):
+
+- **A cut-in that never let go.** Speech over a quick command ("open Brave") stopped it, ran as
+  the next command, and stopped that one too, thousands of times a second until Pilot died.
+  What was said over a command now runs once.
+- **Words lost while you were still speaking.** Reading the screen ahead of the command waited
+  for the page to load, and while waiting took your words as speech over Pilot: the turn
+  wasn't heard for two minutes. That look no longer waits or listens.
+- **Type a Command… didn't bring Pilot forward**, so what you typed went to the app in front.
+- **Clicks on an app behind Pilot's window** (after a typed command) didn't reach it: the app
+  read is now brought forward whenever it isn't the one in front.
+- **Opening Brave or Slack took 2.2 s** where Finder took 0.25 s: Pilot waited out two seconds
+  asking macOS which app was in front, which Chromium and Electron apps leave unanswered. It
+  asks the app itself now: all opens take 0.23 to 0.26 s.
+- **Switching windows went back and forth**, since the windows were numbered front first and
+  the one just left became w2. The numbers now stay put while Pilot works, and the one you see
+  is marked (this one).
+- **Every command on a live page waited up to 10 s** (WhatsApp, a console with live figures
+  says it is loading all the time). The first look of a command doesn't wait any more, a page
+  that is busy but unchanged for 1.5 s counts as loaded, and going to another window or
+  scrolling doesn't wait for loading at all. "go to the WhatsApp window": 7.6 s before, 0.8 s
+  now; "scroll down": 4.8 s before, 0.8 s now.
+- **Thanks and "what can you do"** went to the model (2 s); they are answered at once now,
+  when they are all that was said.
+- **`--voice-check` on a folder** heard 1 recording in 60: it kept the microphone open and
+  left out every voice but the one Pilot has learned (yours). It now hears only the
+  recordings, in any voice, and leaves the voiceprint alone. On 60 recordings in six accents
+  made with macOS's voices, 49 came back word for word; 6 of the 11 misses were "uni lang".
+- The log has milliseconds, and typed commands' timings, so a run can be timed from it.
+
 ## What changed after your fourth test (Dec 18, night)
 
 **Hearing.** Five things made hearing worse, and each is fixed:

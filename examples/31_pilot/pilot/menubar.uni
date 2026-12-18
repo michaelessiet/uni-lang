@@ -459,6 +459,12 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             const t = timing(v.answer_ms(), a.stats())
             log.line(log_file, "timing", t)
             events.send(Note { kind: "timing", text: t })
+        } else {
+            // A typed command's timing goes to the log too, so its speed can be read back.
+            const t = timing(0, a.stats())
+            if t.len > 0 {
+                log.line(log_file, "timing", t)
+            }
         }
     }
 }
@@ -1480,8 +1486,9 @@ pub struct Pilot implements ui.Component {
     pub fn type_command(mut self) {
         self.tab = 0
         self.summoned = true
-        if self.hidden {
-            _ = look.show_window("Pilot", true)
+        // Pilot is made the app in front even when its window is already there, behind
+        // another: a menu item doesn't make it so, and typing would go to the other app.
+        if look.show_window("Pilot", true) {
             self.hidden = false
         }
     }

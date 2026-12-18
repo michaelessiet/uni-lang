@@ -89,6 +89,9 @@ pub struct Settings {
     /// while another app plays sound, and how many turns are learned before it is used; where
     /// it is kept (empty: not kept).
     pub speaker: bool = true
+    /// Only what is given with `feed` is heard, not the microphone, which stays shut: for
+    /// `--voice-check`, so that the room doesn't get into the recordings.
+    pub feed_only: bool = false
     pub speaker_threshold: f64 = 0.35
     pub speaker_stricter: f64 = 0.1
     pub speaker_learn: i64 = 3

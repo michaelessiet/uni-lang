@@ -35,7 +35,8 @@ pub fn line(to: str, what: str, text: str) {
         Err(_) => {}
     }
     var f = file.append(to) ?? return
-    _ = f.write("{date.now_local().format("%F %T")} {what}: {one_line(text)}\n")
+    // To the millisecond, so that how long each step took can be read back.
+    _ = f.write("{date.now_local().format("%F %T.%L")} {what}: {one_line(text)}\n")
 }
 
 /// The last half of the log, from a line's start.

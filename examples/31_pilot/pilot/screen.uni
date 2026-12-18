@@ -51,9 +51,11 @@ pub struct Screen {
     pub nodes: List<Node> = []
     /// The apps running, by name, for `open` and `switch`.
     pub apps: List<String> = []
-    /// The titles of the app's windows, front to back: the first is the one read. The outline
-    /// numbers them `w1`, `w2`..., for the `window` action.
+    /// The titles of the app's windows, in an order that stays the same while Pilot works
+    /// in the app (not front to back, which a `window` action changes): `this_window` is the
+    /// one read. The outline numbers them `w1`, `w2`..., for the `window` action.
     pub windows: List<String> = []
+    pub this_window: i64 = 0
     /// What the model and the person should know about this look: that the app in front
     /// didn't answer and another is read in its place.
     pub note: String = ""
@@ -222,9 +224,9 @@ pub struct Screen {
         var out = String.new()
         out.push("app \"{self.app}\", window \"{self.window}\"\n")
         if self.windows.len > 1 {
-            out.push("windows of {self.app}, front first:")
+            out.push("windows of {self.app}:")
             for (i, w) in self.windows.iter().enumerate() {
-                out.push("{if i == 0 { " " } else { ", " }}w{i + 1} \"{clip(if w.len > 0 { w } else { "(untitled)" }, 60)}\"{if i == 0 { " (this one)" } else { "" }}")
+                out.push("{if i == 0 { " " } else { ", " }}w{i + 1} \"{clip(if w.len > 0 { w } else { "(untitled)" }, 60)}\"{if i == self.this_window { " (this one)" } else { "" }}")
             }
             out.push("\n")
         }
@@ -544,7 +546,11 @@ test "a link says where it goes, and a page that is loading says so" {
         Node { role: "web page", title: "Slack", depth: 1, busy: true, path: "w/web" },
     ] }
     const o = s.outline()
-    assert o.contains("windows of Brave Browser, front first: w1 \"Slack\" (this one), w2 \"uni-lang\", w3 \"(untitled)\"\n")
+    assert o.contains("windows of Brave Browser: w1 \"Slack\" (this one), w2 \"uni-lang\", w3 \"(untitled)\"\n")
+    // After going to another window, the numbers stay and the mark moves.
+    var after = s.copy()
+    after.this_window = 1
+    assert after.outline().contains("windows of Brave Browser: w1 \"Slack\", w2 \"uni-lang\" (this one), w3 \"(untitled)\"\n")
     assert o.contains("(still loading)\n")
     assert o.contains("link \"github.com/michaelessiet/uni-lang/pull/112\" -> https://github.com/michaelessiet/uni-lang/pull/112")
     assert s.loading()

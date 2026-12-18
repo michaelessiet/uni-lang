@@ -240,6 +240,10 @@ fn voice_check(s: setup.Settings, wav: str): Result<void> {
     var v = s.voice()
     v.live = true
     v.live_engine = "native"
+    // Recordings only: the room's sound stays out, and a recording in another voice than the
+    // one Pilot has learned (yours) is still heard, since it is the hearing being checked.
+    v.feed_only = true
+    v.speaker = false
     const shown = (pr: Progress) => {
         io.write("\r  {pr.line()}     ")
         io.flush()

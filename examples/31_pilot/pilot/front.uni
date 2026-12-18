@@ -49,6 +49,63 @@ pub fn order(focused: Candidate?, windows: [Shown], me: i64, silent: [i64], limi
     return out
 }
 
+/// Whether the app read (`read`, a pid) has to be brought forward before Pilot clicks or
+/// types in it: whenever it isn't the app the system named as focused. That is the case when
+/// an app in front didn't answer, when the system didn't say which app is in front, and when
+/// Pilot's own window is in front, as it is after a typed command, which order() leaves out.
+pub fn needs_raise(focused: Candidate?, read: i64): bool {
+    if const f = focused {
+        return f.pid != read
+    }
+    return true
+}
+
+/// A window's title without the count of unread items some put in front ("(161) WhatsApp"),
+/// which changes while the window stays the same.
+pub fn steady(title: str): String {
+    const t = title.trim()
+    if t.starts_with("(") {
+        if const close = t.find(") ") {
+            var digits = close > 1
+            for ch in t[1..close].chars() {
+                if ch < '0' || ch > '9' {
+                    digits = false
+                }
+            }
+            if digits {
+                return t[close + 2..t.len].copy()
+            }
+        }
+    }
+    return t.copy()
+}
+
+/// The order to number an app's windows in, as indexes into `titles` (front to back): the
+/// same from one look to the next, so that the window a `window w2` brought forward is still
+/// w2 after. Windows seen before keep their places in `known`; new ones go after, and are
+/// added to it.
+pub fn window_order(titles: [String], mut known: List<String>): List<i64> {
+    var out: List<i64> = []
+    var used = Set<i64>.new()
+    for k in known {
+        for (i, t) in titles.iter().enumerate() {
+            if !used.contains(i) && steady(t) == k {
+                out.push(i)
+                used.insert(i)
+                break
+            }
+        }
+    }
+    for (i, t) in titles.iter().enumerate() {
+        if !used.contains(i) {
+            out.push(i)
+            used.insert(i)
+            known.push(steady(t))
+        }
+    }
+    return out
+}
+
 /// What Pilot tells the person, and the model, when it reads another app than the one in
 /// front: empty when nothing was skipped.
 pub fn note(skipped: [String], reading: str): String {
@@ -116,6 +173,29 @@ test "at most a few apps are tried" {
         ws.push(Shown { pid: 10 + i, app: "App {i}", layer: 0, width: 500, height: 500 })
     }
     assert order(None, ws, 1, [], limit: 3).len == 3
+}
+
+test "the app read is brought forward unless it is the one in front" {
+    // Slack in front and read: nothing to do.
+    assert !needs_raise(Some(Candidate { pid: 7, app: "Slack" }), 7)
+    // Pilot's window in front (left out of the order), Slack read: Slack comes forward first.
+    assert needs_raise(Some(Candidate { pid: 1, app: "Pilot" }), 7)
+    // Claude Duet in front but silent, Safari read instead.
+    assert needs_raise(Some(Candidate { pid: 5, app: "Claude Duet" }), 8)
+    // The system didn't say which app is in front.
+    assert needs_raise(None, 7)
+}
+
+test "an app's windows keep their numbers when another comes to the front" {
+    var known: List<String> = []
+    // First look, front to back: WhatsApp, Fireblocks, Safe.
+    assert window_order(["(161) WhatsApp", "Fireblocks Console", "Safe Wallet"], mut known) == [0, 1, 2]
+    // After `window w2`, Fireblocks is in front; WhatsApp has a new message. The numbers stay.
+    assert window_order(["Fireblocks Console", "(162) WhatsApp", "Safe Wallet"], mut known) == [1, 0, 2]
+    // A new window goes last; a closed one leaves no gap.
+    assert window_order(["New Tab", "Safe Wallet", "(162) WhatsApp"], mut known) == [2, 1, 0]
+    assert steady("(161) WhatsApp") == "WhatsApp"
+    assert steady("(draft) notes") == "(draft) notes"
 }
 
 test "the note names what was skipped and what is read" {
