@@ -4,10 +4,13 @@
 //   after a moment of silence; whisper.cpp turns it into text, either `whisper-cli` run on
 //   the recording, or, quicker since the model stays loaded, a `whisper-server` already
 //   running, which is sent the recording over HTTP on this Mac.
-// - out: macOS's own `say`.
+// - out: Kokoro, a small, natural-sounding voice model, run with mlx-audio, which starts
+//   speaking while the rest of the reply is still being made; or, quicker still since the
+//   model stays loaded, an `mlx_audio.server` already running. When neither is there,
+//   macOS's own `say`.
 //
-// `brew install sox whisper-cpp` installs both programs; the model is a file of its own
-// (see the README).
+// `brew install sox whisper-cpp` installs the first two programs; the whisper model is a
+// file of its own, and mlx-audio a Python package (see the README).
 import fs
 import http
 import json
@@ -15,6 +18,19 @@ import process
 import time
 
 pub struct Voice {
+    /// Who speaks: `kokoro`, falling back to `say` when mlx-audio isn't installed, or `say`.
+    pub speech: String = "kokoro"
+    /// mlx-audio's program, the Kokoro model, and its voice: the voice's first letter is its
+    /// accent (`a` American, `b` British).
+    pub kokoro: String = "mlx_audio.tts.generate"
+    pub kokoro_model: String = "mlx-community/Kokoro-82M-bf16"
+    pub kokoro_voice: String = "af_heart"
+    pub kokoro_speed: f64 = 1.0
+    /// A running `mlx_audio.server`, such as `http://127.0.0.1:8880`; when set, it is used
+    /// instead of starting mlx-audio for each reply.
+    pub kokoro_server: String = ""
+    /// Where a reply from the server goes before it is played.
+    pub reply_file: String = "/tmp/pilot-reply.wav"
     /// `say -v`: a voice from System Settings, Spoken Content; empty for the system's.
     pub voice: String = ""
     /// `say -r`: words a minute; 0 for the system's.
@@ -36,6 +52,8 @@ pub struct Voice {
     /// Where the recording goes.
     pub file: String = "/tmp/pilot-command.wav"
     speaking: process.Child? = None
+    /// Whether Kokoro can be used, once known.
+    kokoro_ok: bool? = None
 
     /// Says `text`, stopping anything still being said. With `wait`, returns once it is said.
     @blocking
@@ -43,6 +61,18 @@ pub struct Voice {
         self.hush()
         if !self.speaks || text.trim().len == 0 {
             return
+        }
+        if self.uses_kokoro() {
+            match self.kokoro_command(text) {
+                Ok(cmd) => {
+                    if self.run(cmd, wait) {
+                        return
+                    }
+                }
+                Err(_) => {}
+            }
+            // Kokoro failed: `say` from now on.
+            self.kokoro_ok = Some(false)
         }
         var cmd = process.command("say", [])
         if self.voice.len > 0 {
@@ -54,18 +84,78 @@ pub struct Voice {
             cmd = cmd.arg("{self.rate}")
         }
         cmd = cmd.arg(text)
-        cmd = cmd.stdout(Null)
-        cmd = cmd.stderr(Null)
-        match cmd.spawn() {
+        _ = self.run(cmd, wait)
+    }
+
+    /// Whether replies are spoken by Kokoro: asked for, and mlx-audio is installed or its
+    /// server set.
+    @blocking
+    pub fn uses_kokoro(mut self): bool {
+        if self.speech != "kokoro" {
+            return false
+        }
+        if const known = self.kokoro_ok {
+            return known
+        }
+        const ok = self.kokoro_server.len > 0 || installed(self.kokoro)
+        self.kokoro_ok = Some(ok)
+        return ok
+    }
+
+    /// The command that says `text` with Kokoro: mlx-audio, streaming, which plays as it
+    /// goes; or, with a server, `afplay` on what the server made.
+    @blocking
+    fn kokoro_command(self, text: str): Result<process.Command> {
+        if self.kokoro_server.len > 0 {
+            var body = json.object()
+            body.set("model", json.text(self.kokoro_model))
+            body.set("input", json.text(text))
+            body.set("voice", json.text(self.kokoro_voice))
+            body.set("speed", json.number(self.kokoro_speed))
+            body.set("lang_code", json.text(accent(self.kokoro_voice)))
+            body.set("response_format", json.text("wav"))
+            var h = Map<String, String>.new()
+            h["content-type"] = "application/json"
+            const r = http.send_blocking("POST", "{self.kokoro_server}/v1/audio/speech", h, body.to_json().bytes().to_list())?
+            if !r.is_success() {
+                return error("mlx-audio answered {r.status}")
+            }
+            fs.write_bytes(self.reply_file, r.body)?
+            return process.command("afplay", [self.reply_file])
+        }
+        var cmd = process.command(self.kokoro, ["--model"])
+        cmd = cmd.arg(self.kokoro_model)
+        cmd = cmd.arg("--voice")
+        cmd = cmd.arg(self.kokoro_voice)
+        cmd = cmd.arg("--lang_code")
+        cmd = cmd.arg(accent(self.kokoro_voice))
+        cmd = cmd.arg("--speed")
+        cmd = cmd.arg("{self.kokoro_speed}")
+        cmd = cmd.arg("--stream")
+        cmd = cmd.arg("--text")
+        cmd = cmd.arg(text)
+        return cmd
+    }
+
+    /// Starts `cmd` quietly, and waits for it with `wait`; whether it started (and, waited
+    /// for, worked).
+    @blocking
+    fn run(mut self, cmd: process.Command, wait: bool): bool {
+        var c = cmd.copy().stdout(Null)
+        c = c.stderr(Null)
+        match c.spawn() {
             Ok(child) => {
                 if wait {
-                    var c = child
-                    _ = c.wait_blocking()
-                } else {
-                    self.speaking = Some(child)
+                    var w = child
+                    match w.wait_blocking() {
+                        Ok(st) => return st.is_success()
+                        Err(_) => return false
+                    }
                 }
+                self.speaking = Some(child)
+                return true
             }
-            Err(_) => {}
+            Err(_) => return false
         }
     }
 
@@ -160,6 +250,20 @@ pub struct Voice {
     }
 }
 
+/// Whether `program` is on the PATH.
+@blocking
+pub fn installed(program: str): bool {
+    match process.command("/bin/sh", ["-c", "command -v \"$0\" >/dev/null", program]).output_blocking() {
+        Ok(o) => return o.status.is_success()
+        Err(_) => return false
+    }
+}
+
+/// The accent of a Kokoro voice, its first letter: `a` for `af_heart`.
+pub fn accent(voice: str): String {
+    return if voice.len > 0 { voice[0..1].copy() } else { "a" }
+}
+
 /// A transcript without whisper's marks for what was not speech (`[BLANK_AUDIO]`,
 /// `(wind blowing)`), on one line.
 pub fn clean(text: str): String {
@@ -202,6 +306,21 @@ pub fn is_yes(answer: str): bool {
 test "whisper's marks for silence and noise are left out" {
     assert clean(" [BLANK_AUDIO]\n") == ""
     assert clean(" Open Safari. (keyboard clicking)\n") == "Open Safari."
+}
+
+test "a Kokoro voice's first letter is its accent" {
+    assert accent("af_heart") == "a"
+    assert accent("bm_george") == "b"
+    assert accent("") == "a"
+}
+
+test "with say asked for, Kokoro is not used" {
+    var v = Voice { speech: "say" }
+    assert !v.uses_kokoro()
+    var k = Voice { kokoro: "pilot-no-such-program" }
+    assert !k.uses_kokoro()
+    var s = Voice { kokoro_server: "http://127.0.0.1:8880" }
+    assert s.uses_kokoro()
 }
 
 test "only a clear yes is a yes" {

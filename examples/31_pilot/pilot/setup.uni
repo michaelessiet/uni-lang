@@ -12,6 +12,7 @@ import pilot.llm.{Lm}
 import pilot.mac.{Mac}
 import pilot.macros.{Macros}
 import pilot.talk.{DryRun}
+import pilot.voice
 import pilot.voice.{Voice}
 
 pub const EXAMPLE = """
@@ -33,9 +34,19 @@ pub const EXAMPLE = """
     whisper_model = "~/Models/whisper/ggml-large-v3-turbo.bin"
     whisper_server = ""
 
-    # Spoken replies: a voice from System Settings, Spoken Content, and whether to speak.
-    voice = ""
+    # Spoken replies, and whether to speak at all. "kokoro" is Kokoro through mlx-audio
+    # (pip install mlx-audio misaki), falling back to macOS's own voice when it isn't
+    # installed; "say" is always macOS's voice.
     speak = true
+    speech = "kokoro"
+    # Kokoro's voice (af_heart, af_bella, am_adam, bf_emma, bm_george, ...), its model, and
+    # a running mlx-audio server, which answers sooner since it keeps the model loaded
+    # (start it with: mlx_audio.server --port 8880).
+    kokoro_voice = "af_heart"
+    kokoro_model = "mlx-community/Kokoro-82M-bf16"
+    kokoro_server = ""
+    # macOS's voice, from System Settings, Spoken Content; empty for the system's.
+    voice = ""
 
     # Whether commands that worked are saved and replayed without the model.
     macros = true
@@ -50,6 +61,10 @@ pub struct Settings {
     pub whisper_server: String = ""
     pub voice: String = ""
     pub speak: bool = true
+    pub speech: String = "kokoro"
+    pub kokoro_voice: String = "af_heart"
+    pub kokoro_model: String = "mlx-community/Kokoro-82M-bf16"
+    pub kokoro_server: String = ""
     pub macros: bool = true
     /// Where they came from, or `""` when there was no file.
     pub file: String = ""
@@ -59,7 +74,16 @@ pub struct Settings {
     }
 
     pub fn voice(self): Voice {
-        return Voice { voice: self.voice.copy(), speaks: self.speak, model: self.whisper_model.copy(), server: self.whisper_server.copy() }
+        return Voice {
+            voice: self.voice.copy(),
+            speaks: self.speak,
+            speech: self.speech.copy(),
+            kokoro_voice: self.kokoro_voice.copy(),
+            kokoro_model: self.kokoro_model.copy(),
+            kokoro_server: self.kokoro_server.copy(),
+            model: self.whisper_model.copy(),
+            server: self.whisper_server.copy(),
+        }
     }
 }
 
@@ -99,6 +123,13 @@ pub fn load(): Result<Settings> {
     s.whisper_server = text(t, "whisper_server") ?? ""
     s.voice = text(t, "voice") ?? ""
     s.speak = t.get("speak")?.as_bool() ?? true
+    s.speech = text(t, "speech") ?? s.speech.copy()
+    s.kokoro_voice = text(t, "kokoro_voice") ?? s.kokoro_voice.copy()
+    s.kokoro_model = text(t, "kokoro_model") ?? s.kokoro_model.copy()
+    s.kokoro_server = text(t, "kokoro_server") ?? ""
+    while s.kokoro_server.ends_with("/") {
+        s.kokoro_server = s.kokoro_server[0..s.kokoro_server.len - 1].copy()
+    }
     s.macros = t.get("macros")?.as_bool() ?? true
     while s.server.ends_with("/") {
         s.server = s.server[0..s.server.len - 1].copy()
@@ -113,7 +144,7 @@ fn text(t: toml.Value, key: str): String? {
 /// Whether a program is on the `PATH`.
 @blocking
 fn has(program: str): bool {
-    return process.command("/bin/sh", ["-c", "command -v \"$0\" >/dev/null", program]).output_blocking().is_ok()
+    return voice.installed(program)
 }
 
 /// Checks what Pilot needs, printing a line for each, and whether all of it is there.
@@ -166,6 +197,18 @@ pub fn check(s: Settings): bool {
         ok = false
     } else {
         print("  ✓ whisper-cli and its model are there")
+    }
+    if !s.speak {
+        print("  · Replies are shown, not spoken (speak = false)")
+    } else if s.speech != "kokoro" {
+        print("  ✓ Replies are spoken by macOS's own voice")
+    } else if s.kokoro_server.len > 0 {
+        print("  · Kokoro's server is expected at {s.kokoro_server}")
+    } else if has("mlx_audio.tts.generate") {
+        print("  ✓ Kokoro will speak replies (its model downloads the first time)")
+    } else {
+        // Not a failure: `say` speaks instead.
+        print("  · Kokoro isn't installed, so macOS's voice will speak: pip install mlx-audio misaki")
     }
     print(if ok { "Ready." } else { "Fix the lines marked ✗ and run --check again." })
     return ok
