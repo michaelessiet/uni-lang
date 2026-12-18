@@ -55,6 +55,7 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`vector`](vector.md) | Paths, transforms and SVG path data, tessellated into antialiased triangles for the GPU or drawn into images (experimental) |
 | [`ui`](ui.md), `ui.testing`, `ui.gpu`, `ui.editor`, `ui.markdown`, `ui.term` | User interfaces as components, with real text, drawn with the GPU, headless or in a window on macOS, and their tests; a code editor over a rope, Markdown, and a terminal (experimental) |
 | [`apple`](apple.md) | Apple's frameworks as Objective-C classes: Foundation, AppKit, QuartzCore and Metal (experimental) |
+| [`accessibility`](accessibility.md) | Other apps' windows on macOS through the Accessibility API: their elements read as a tree, pressed, focused and typed into (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |

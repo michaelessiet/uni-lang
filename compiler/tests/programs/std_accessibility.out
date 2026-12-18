@@ -1,0 +1,6 @@
+available where Apple's frameworks are: true
+this program is not allowed to use Accessibility; allow it in System Settings, Privacy & Security, Accessibility
+the element has no such attribute
+the Accessibility API failed
+center: 60.0, 40.0
+rect: 1.0 2.0 3.0 4.0
