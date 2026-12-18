@@ -192,6 +192,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         if in_call && ending.load() {
             in_call = false
             v.hush()
+            v.end_call()
             events.send(Note { kind: "call", ok: false })
         }
         if in_call {
@@ -247,6 +248,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                     }
                     in_call = false
                     missed = 0
+                    v.end_call()
                     events.send(Note { kind: "call", ok: false })
                     events.send(Note { kind: "done", text: e.message.copy(), ok: false })
                     continue
@@ -255,6 +257,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             if command.len == 0 || ends_call(command) {
                 if in_call {
                     in_call = false
+                    v.end_call()
                     if command.len > 0 {
                         v.speak("Okay.", cut: false)
                     }

@@ -4,7 +4,8 @@ Pilot starts it with the Python that has mlx-audio (by default ~/.pilot/venv/bin
 talks to it in lines of JSON: commands on its standard input, events on its standard output.
 Everything runs on this Mac; nothing is sent anywhere.
 
-Hearing: the microphone is open the whole time. Silero, a small voice-activity model, marks
+Hearing: the microphone is open only during a call: the first "listen" opens it, and
+{"op": "mic", "on": false} closes it when the call ends. Silero, a small voice-activity model, marks
 each 32 ms of sound as speech or not. While Pilot listens, the words are shown as they are
 said (Parakeet, a fast speech-to-text model, on what was said so far), and the end of a turn
 is a short silence. The turn itself is transcribed by a more careful model (Qwen3-ASR by
@@ -24,6 +25,8 @@ Commands, one JSON object a line:
   {"op": "listen", "wait_ms": 8000}          hear one turn; "wait_ms" is how long to wait for
                                              speech to start (counted after Pilot stops speaking)
   {"op": "cancel"}                           stop listening
+  {"op": "mic", "on": false}                 close the microphone (a call ended); "listen"
+                                             opens it again
   {"op": "say", "id": 3, "text": "..."}      speak text, after what is already queued
   {"op": "hush"}                             stop speaking now and forget what is queued
   {"op": "set", "barge": true, ...}          change a setting (see Settings)
@@ -92,6 +95,8 @@ class Settings:
     barge_over_echo = 2.5
     # A short soft tick when a turn ends, so the user knows they were heard.
     chime = True
+    # Whether the microphone stays open between calls (it opens with the first listen).
+    mic_always = False
 
 
 SETTABLE = {
@@ -382,10 +387,35 @@ class Engine:
         self.early = None  # (voiced frames, text) transcribed as the silence began
         self.last_voice = None
         self.barge = Barge(settings)
-        self.mic_stream = sd.InputStream(
+        self.sd = sd
+        self.mic_stream = None
+        if settings.mic_always:
+            self.open_mic()
+
+    def open_mic(self):
+        if self.mic_stream is not None:
+            return
+        self.vad_state = self.vad.initial_state(sample_rate=MIC_RATE)
+        self.mic_stream = self.sd.InputStream(
             samplerate=MIC_RATE, channels=1, dtype="float32", blocksize=FRAME, callback=self._heard
         )
         self.mic_stream.start()
+
+    def close_mic(self):
+        """Closes the microphone, so macOS shows it off, and forgets what it heard."""
+        stream, self.mic_stream = self.mic_stream, None
+        if stream is not None:
+            stream.stop()
+            stream.close()
+        self.turn = None
+        self.listen_wait = None
+        self.early = None
+        self.barge.reset()
+        while True:
+            try:
+                self.mic.get_nowait()
+            except queue.Empty:
+                break
 
     def _heard(self, indata, _frames, _time, _status):
         self.mic.put(indata[:, 0].copy())
@@ -467,7 +497,13 @@ class Engine:
         elif op == "hush":
             self.hush()
         elif op == "listen":
+            self.open_mic()
             self.start_listening(int(cmd.get("wait_ms", 8000)))
+        elif op == "mic":
+            if cmd.get("on", True):
+                self.open_mic()
+            elif not self.s.mic_always:
+                self.close_mic()
         elif op == "cancel":
             self.turn = None
             self.listen_wait = None

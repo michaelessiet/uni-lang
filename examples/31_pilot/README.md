@@ -118,8 +118,11 @@ it up to date and add the audio packages:
 
 Pilot finds that Python by itself. It looks, in order, at `voice_python` in the settings,
 `$PILOT_PYTHON`, `~/.pilot/venv/bin/python`, then `~/Library/Application Support/Pilot/venv`.
-The first start downloads four models from Hugging Face (about 3 GB in all, once): Parakeet,
-Qwen3-ASR 1.7B, Kokoro and Silero. `--check` says whether the live voice can run. The
+The first start downloads four models from Hugging Face, about 4 GB in all, once: Parakeet
+(the words as you speak), Qwen3-ASR 1.7B (the whole command), Kokoro (the voice) and Silero
+(when you're speaking). `--check` says whether the live voice can run and lists them. The
+microphone is on only during a call: it opens when you press ⌥Space or Talk, and closes when
+the call ends. The
 `mlx_audio.server` on port 8880 isn't needed any more: the live voice keeps Kokoro loaded
 itself.
 
@@ -226,9 +229,9 @@ uni run examples/31_pilot --menu-bar
 ```
 
 A robot icon in the menu bar. Press ⌥Space in any app (the `hotkey` setting changes it), or
-the Talk button, and a call starts: Pilot keeps listening, acts or answers when you finish a
+the Talk button, and a call starts, which turns the microphone on: Pilot keeps listening, acts or answers when you finish a
 sentence, and listens again. Say "that's all", "bye" or "hang up", press ⌥Space again, or stay
-quiet for 45 seconds to end it. Talking over Pilot stops it; with speakers rather than
+quiet for 45 seconds to end it, which turns the microphone off. Talking over Pilot stops it; with speakers rather than
 headphones, Pilot only stops when you're clearly louder than its own voice.
 
 The look is the overlay by default: a small bar at the bottom of the screen. Switch to the

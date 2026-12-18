@@ -127,6 +127,15 @@ pub struct Voice {
         }
     }
 
+    /// Live only: the call ended, so hearing stops and the microphone closes until the next.
+    @blocking
+    pub fn end_call(self) {
+        if const sp = self.engine {
+            sp.cancel()
+            sp.close_mic()
+        }
+    }
+
     /// Ends the live voice's process.
     @blocking
     pub fn stop(mut self) {

@@ -283,7 +283,8 @@ pub fn check(s: Settings): bool {
     print(if s.thinking { "  · The model thinks before it plans (thinking = true): slower" } else { "  ✓ Thinking is off, so the model plans at once" })
     const python = if s.live_voice { speech.find_python(expand(s.voice_python)) } else { "" }
     if python.len > 0 {
-        print("  ✓ Live voice: {python} (Parakeet, Silero and Kokoro download the first time, about 1 GB)")
+        print("  ✓ Live voice: {python}")
+        print("    The first start downloads its models, about 4 GB: {s.hearing}, {if s.hearing_final.len > 0 { "{s.hearing_final}, " } else { "" }}{s.kokoro_model} and Silero")
     } else if s.live_voice {
         print("  · No Python with mlx-audio at ~/.pilot/venv, so the slower voice is used: see the README")
     }

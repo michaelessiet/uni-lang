@@ -75,10 +75,20 @@ class Tts:
 
 
 class Stream:
+    opened = 0
+
     def __init__(self, **kw):
         self.kw = kw
+        self.running = False
+        Stream.opened += 1
 
     def start(self):
+        self.running = True
+
+    def stop(self):
+        self.running = False
+
+    def close(self):
         pass
 
 
@@ -308,6 +318,35 @@ class HearingTest(unittest.TestCase):
         self.assertEqual(s.final_stt, "")
         self.assertEqual(s.end_ms, 600)
         self.assertEqual(extra, {"compare": "a.wav", "words": "Slack"})
+
+
+
+class MicTest(unittest.TestCase):
+    def test_the_microphone_is_closed_until_a_call_listens(self):
+        e = engine()
+        self.assertIsNone(e.mic_stream)
+        with Events():
+            e.command({"op": "listen", "wait_ms": 4000})
+        self.assertTrue(e.mic_stream.running)
+
+    def test_ending_a_call_closes_the_microphone_and_drops_the_turn(self):
+        e = engine()
+        with Events():
+            e.command({"op": "listen", "wait_ms": 4000})
+            e.frame(SPEECH)
+        stream = e.mic_stream
+        e.mic.put(SPEECH)
+        e.command({"op": "mic", "on": False})
+        self.assertIsNone(e.mic_stream)
+        self.assertFalse(stream.running)
+        self.assertIsNone(e.turn)
+        self.assertTrue(e.mic.empty())
+
+    def test_mic_always_keeps_it_open(self):
+        e = engine(mic_always=True)
+        self.assertIsNotNone(e.mic_stream)
+        e.command({"op": "mic", "on": False})
+        self.assertIsNotNone(e.mic_stream)
 
 
 if __name__ == "__main__":
