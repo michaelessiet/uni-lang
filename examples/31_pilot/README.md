@@ -60,8 +60,8 @@ untested, and the window has only been checked by its layout and tests, never se
 - **Open LM Studio once by hand.** Its command line tool and its server won't start until it
   has been opened and its first screens are done.
 - **Check the Qwen model finished downloading.** It was saving to
-  `~/.lmstudio/models/unsloth/Qwen4-35B-A3B-MLX-4bit` overnight and was last seen about 30%
-  done. When it's complete, that folder holds about 35 GB:
+  `~/.lmstudio/models/unsloth/Qwen4-35B-A3B-MLX-4bit`. It stopped partway overnight and was
+  resumed on the morning of Dec 18. When it's complete, that folder holds about 35 GB:
 
   ```sh
   du -sh ~/.lmstudio/models/unsloth/Qwen4-35B-A3B-MLX-4bit
