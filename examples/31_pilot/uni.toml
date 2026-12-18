@@ -20,4 +20,4 @@ include = ["native"]
 libraries = ["dl", "m", "pthread"]
 
 [native.target.macos]
-frameworks = ["AudioToolbox", "CoreAudio", "CoreGraphics"]
+frameworks = ["AudioToolbox", "CoreAudio", "CoreGraphics", "Carbon"]
