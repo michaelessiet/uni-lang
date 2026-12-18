@@ -55,6 +55,20 @@ Nothing here has run on a Mac yet. It compiles and its tests pass on Linux, and 
 macOS is generated, but the Accessibility, input, voice, drawing and menu bar parts are
 untested, and the window has only been checked by its layout and tests, never seen drawn.
 
+### 0. Before anything else
+
+- **Open LM Studio once by hand.** Its command line tool and its server won't start until it
+  has been opened and its first screens are done.
+- **Check the Qwen model finished downloading.** It was saving to
+  `~/.lmstudio/models/unsloth/Qwen4-35B-A3B-MLX-4bit` overnight and was last seen about 30%
+  done. When it's complete, that folder holds about 35 GB:
+
+  ```sh
+  du -sh ~/.lmstudio/models/unsloth/Qwen4-35B-A3B-MLX-4bit
+  ```
+
+  If it's much smaller, start the download again from LM Studio's Discover tab.
+
 ### 1. Install
 
 ```sh
