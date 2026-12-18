@@ -1,0 +1,413 @@
+//! What is on the screen on macOS: the windows open, and pictures of a window or a whole
+//! display. Experimental: write `@experimental import screen`.
+//!
+//! For what the Accessibility API cannot read: an app that draws its content itself, as a
+//! video editor's timeline, a game or a canvas does, shows a model its pixels instead.
+//! `windows()` lists the windows open, front to back, with the app each belongs to;
+//! `window(id)` takes a picture of one, whatever is in front of it, and `display()` of the
+//! whole main display. A picture is an `image.Image` at the screen's pixels (twice the points
+//! on a Retina display), to encode as PNG for a model.
+//!
+//! ```uni,ignore
+//! @experimental import screen
+//! @experimental import image
+//! import file
+//!
+//! fn main(): Result<void> {
+//!     if !screen.is_allowed() {
+//!         screen.ask()
+//!         return error("allow this program in System Settings, then run it again")
+//!     }
+//!     for w in screen.windows() {
+//!         if w.app == "Final Cut Pro" {
+//!             const picture = screen.window(w.id)?
+//!             file.create("timeline.png")?.write_bytes(image.encode_png(picture))?
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! The pictures come from ScreenCaptureKit, which the system lets a program use once the person
+//! has allowed it in System Settings, Privacy & Security, Screen & System Audio Recording;
+//! until then they fail with an error that says so, and `is_allowed()` is false. The list of
+//! windows needs no permission, but without it the system leaves out their titles. Taking a
+//! picture waits for the system, so `window` and `display` are `@blocking`: async code runs
+//! them in `spawn`. They are answered on a queue of the system's, and never from the main
+//! thread of a program in `ui.run`, which may call them from any thread.
+//!
+//! On other systems the module compiles, `available()` is false, and the functions that ask
+//! the system trap.
+
+@experimental import apple
+@experimental import image
+
+/// Whether this is macOS, where the screen can be read.
+pub fn available(): bool {
+    return apple.available()
+}
+
+/// Whether the person has allowed this program to record the screen. Without it, pictures
+/// fail and windows have no titles. A program started from a terminal is allowed when the
+/// terminal is.
+pub fn is_allowed(): bool {
+    unsafe {
+        return __objc<bool>(c"rt:CGPreflightScreenCaptureAccess@CoreGraphics")
+    }
+}
+
+/// Whether this program may record the screen, as `is_allowed`; when it may not, the system
+/// also shows its dialog that leads the person to System Settings, once for each program.
+pub fn ask(): bool {
+    unsafe {
+        return __objc<bool>(c"rt:CGRequestScreenCaptureAccess@CoreGraphics")
+    }
+}
+
+/// Where something is on the screen, in points, from the top left of the main display.
+pub struct Frame {
+    pub x: f64
+    pub y: f64
+    pub width: f64
+    pub height: f64
+}
+
+/// A window open on the screen, as the window server knows it.
+pub struct Window {
+    /// The window server's number for it, which `window` takes.
+    pub id: i64
+    /// The process of the app it belongs to, and that app's name.
+    pub pid: i64
+    pub app: String
+    /// Its title; empty where the app gives none, or the program may not record the screen.
+    pub title: String
+    pub frame: Frame
+    /// Its layer: 0 for an app's ordinary windows; higher for the menu bar, the Dock and
+    /// panels above them.
+    pub layer: i64
+    pub is_on_screen: bool
+}
+
+/// `kCGWindowListOptionAll`, `kCGWindowListOptionOnScreenOnly` and
+/// `kCGWindowListExcludeDesktopElements`.
+const LIST_ALL: u32 = 0
+const LIST_ON_SCREEN: u32 = 1
+const LIST_NO_DESKTOP: u32 = 16
+
+/// The windows open, front to back: those on the screen, or with `on_screen_only: false`
+/// also those minimized, hidden or on another Space; with `pid`, only that app's. The desktop
+/// and its icons are left out.
+pub fn windows(pid: i64? = None, on_screen_only: bool = true): List<Window> {
+    var out: List<Window> = []
+    unsafe {
+        const pool = apple.push_pool()
+        defer apple.pop_pool(pool)
+        const options = (if on_screen_only { LIST_ON_SCREEN } else { LIST_ALL }) | LIST_NO_DESKTOP
+        const list = __objc<*void>(c"rt:CGWindowListCopyWindowInfo@CoreGraphics", options, 0 as u32)
+        if list == null {
+            return out
+        }
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", list)
+        const n = __objc<i64>(c"send:count", list)
+        var i = 0
+        while i < n {
+            const d = __objc<*void>(c"send:objectAtIndex:", list, i as u64)
+            i += 1
+            const owner = number(d, "kCGWindowOwnerPID")
+            if const want = pid {
+                if owner != want {
+                    continue
+                }
+            }
+            const bounds = __objc<*void>(c"send:objectForKey:", d, apple.ns_string("kCGWindowBounds").raw())
+            var frame = Frame { x: 0, y: 0, width: 0, height: 0 }
+            if bounds != null {
+                frame = Frame { x: real(bounds, "X"), y: real(bounds, "Y"), width: real(bounds, "Width"), height: real(bounds, "Height") }
+            }
+            out.push(Window { id: number(d, "kCGWindowNumber"), pid: owner, app: words(d, "kCGWindowOwnerName"), title: words(d, "kCGWindowName"), frame: frame, layer: number(d, "kCGWindowLayer"), is_on_screen: number(d, "kCGWindowIsOnscreen") != 0 })
+        }
+    }
+    return out
+}
+
+/// The windows of the app with process `pid` that are on the screen, at the ordinary layer:
+/// those a person sees and works in, front to back.
+pub fn app_windows(pid: i64): List<Window> {
+    var out: List<Window> = []
+    for w in windows(pid: pid) {
+        if w.layer == 0 && w.frame.width > 0 && w.frame.height > 0 {
+            out.push(w.copy())
+        }
+    }
+    return out
+}
+
+/// A number in a dictionary the window server gave, 0 where there is none.
+fn number(d: *void, key: str): i64 {
+    unsafe {
+        const v = __objc<*void>(c"send:objectForKey:", d, apple.ns_string(key).raw())
+        if v == null {
+            return 0
+        }
+        return __objc<i64>(c"send:longLongValue", v)
+    }
+}
+
+fn real(d: *void, key: str): f64 {
+    unsafe {
+        const v = __objc<*void>(c"send:objectForKey:", d, apple.ns_string(key).raw())
+        if v == null {
+            return 0
+        }
+        return __objc<f64>(c"send:doubleValue", v)
+    }
+}
+
+fn words(d: *void, key: str): String {
+    unsafe {
+        const v = __objc<*void>(c"send:objectForKey:", d, apple.ns_string(key).raw())
+        if v == null {
+            return ""
+        }
+        return apple.text(apple.NSString.from_raw(v))
+    }
+}
+
+// ---- Pictures, through ScreenCaptureKit. Its answers come to completion blocks, called on a
+// queue of the system's: each is a block laid out by hand (the compiler has no blocks), whose
+// `invoke` keeps what it was given, retained, and signals a semaphore the caller waits on.
+
+/// A block's descriptor: its size, and the types of its arguments.
+extern struct BlockDescriptor {
+    reserved: u64
+    size: u64
+    signature: *u8
+}
+
+/// A completion block `void (^)(id or CGImageRef result, NSError *error)`.
+extern struct AnswerBlock {
+    isa: *void
+    flags: i32
+    reserved: i32
+    invoke: extern fn(*void, *void, *void)
+    descriptor: *BlockDescriptor
+    semaphore: *void
+    result: *void
+    error: *void
+}
+
+/// `BLOCK_IS_GLOBAL | BLOCK_HAS_SIGNATURE`: the system copies it as it is, and never frees it.
+const BLOCK_FLAGS: i32 = 1342177280
+
+fn answer_block(signature: *u8): *AnswerBlock {
+    unsafe {
+        const descriptor = alloc<BlockDescriptor>(1)
+        descriptor.* = BlockDescriptor { reserved: 0, size: size_of<AnswerBlock>() as u64, signature: signature }
+        const isa = __objc<*void>(c"rt:dlsym", (-2 as i64) as *void, c"_NSConcreteGlobalBlock")
+        const b = alloc<AnswerBlock>(1)
+        b.* = AnswerBlock { isa: isa, flags: BLOCK_FLAGS, reserved: 0, invoke: answered, descriptor: descriptor, semaphore: __objc<*void>(c"rt:dispatch_semaphore_create", 0 as i64), result: null, error: null }
+        return b
+    }
+}
+
+/// The system's answer: called as the block's `invoke`, on a queue of the system's.
+fn answered(block: *void, result: *void, error: *void) {
+    unsafe {
+        const b = block as *AnswerBlock
+        if result != null {
+            b.result = __objc<*void>(c"rt:CFRetain@CoreFoundation", result)
+        }
+        if error != null {
+            b.error = __objc<*void>(c"rt:CFRetain@CoreFoundation", error)
+        }
+        _ = __objc<i64>(c"rt:dispatch_semaphore_signal", b.semaphore)
+    }
+}
+
+/// Waits up to `timeout_ms` for the block's answer: its result, retained, or what went wrong.
+/// A block the system has not answered in time is kept, since the system may still call it.
+fn wait(b: *AnswerBlock, timeout_ms: i64, what: str): Result<*void> {
+    unsafe {
+        const deadline = __objc<u64>(c"rt:dispatch_time", 0 as u64, timeout_ms * 1000000)
+        if __objc<i64>(c"rt:dispatch_semaphore_wait", b.semaphore, deadline) != 0 {
+            return error("the system did not answer for {what} within {timeout_ms} ms")
+        }
+        const result = b.result
+        const err = b.error
+        __objc<void>(c"rt:dispatch_release", b.semaphore)
+        free(b.descriptor)
+        free(b)
+        if err != null {
+            const message = apple.text(apple.NSString.from_raw(__objc<*void>(c"send:localizedDescription", err)))
+            const code = __objc<i64>(c"send:code", err)
+            __objc<void>(c"rt:CFRelease@CoreFoundation", err)
+            if result != null {
+                __objc<void>(c"rt:CFRelease@CoreFoundation", result)
+            }
+            return error(failed(code, what, message))
+        }
+        if result == null {
+            return error("the system gave nothing for {what}")
+        }
+        return result
+    }
+}
+
+/// `SCStreamErrorUserDeclined`: the person has not allowed the program to record the screen.
+const USER_DECLINED: i64 = -3801
+
+fn failed(code: i64, what: str, message: str): String {
+    if code == USER_DECLINED {
+        return "this program is not allowed to record the screen; allow it in System Settings, Privacy & Security, Screen & System Audio Recording"
+    }
+    return "could not take {what}: {message} (error {code})"
+}
+
+/// What ScreenCaptureKit can record: its windows and displays, retained.
+@blocking
+fn shareable(timeout_ms: i64): Result<*void> {
+    unsafe {
+        const b = answer_block(c"v24@?0@8@16")
+        __objc<void>(c"send:getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:", __objc<*void>(c"class:SCShareableContent@ScreenCaptureKit"), false, false, b as *void)
+        return wait(b, timeout_ms, "the windows on the screen")
+    }
+}
+
+/// A picture of the window numbered `id` (`Window.id`), as it is drawn, whatever is in front
+/// of it, without its shadow; its whole content even where it is partly off the screen. A
+/// window minimized or on another Space may give a blank picture, or an old one.
+@blocking
+pub fn window(id: i64, timeout_ms: i64 = 5000): Result<image.Image> {
+    unsafe {
+        const pool = apple.push_pool()
+        defer apple.pop_pool(pool)
+        const content = shareable(timeout_ms)?
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", content)
+        const list = __objc<*void>(c"send:windows", content)
+        var found: *void = null
+        const n = __objc<i64>(c"send:count", list)
+        var i = 0
+        while i < n && found == null {
+            const w = __objc<*void>(c"send:objectAtIndex:", list, i as u64)
+            if __objc<u32>(c"send:windowID", w) as i64 == id {
+                found = w
+            }
+            i += 1
+        }
+        if found == null {
+            return error("no window numbered {id} is open")
+        }
+        const filter = __objc<*void>(c"send:initWithDesktopIndependentWindow:", __objc<*void>(c"send:alloc", __objc<*void>(c"class:SCContentFilter@ScreenCaptureKit")), found)
+        defer __objc<void>(c"rt:objc_release", filter)
+        const frame = __objc<apple.CGRect>(c"send:frame", found)
+        const config = configuration(filter, frame.size.width, frame.size.height)
+        defer __objc<void>(c"rt:objc_release", config)
+        __objc<void>(c"send:setIgnoreShadowsSingleWindow:", config, true)
+        return picture(filter, config, timeout_ms, "a picture of window {id}")
+    }
+}
+
+/// A picture of the main display, everything on it as the person sees it, without the
+/// pointer.
+@blocking
+pub fn display(timeout_ms: i64 = 5000): Result<image.Image> {
+    unsafe {
+        const pool = apple.push_pool()
+        defer apple.pop_pool(pool)
+        const content = shareable(timeout_ms)?
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", content)
+        const main = __objc<u32>(c"rt:CGMainDisplayID@CoreGraphics")
+        const list = __objc<*void>(c"send:displays", content)
+        var found: *void = null
+        const n = __objc<i64>(c"send:count", list)
+        var i = 0
+        while i < n {
+            const d = __objc<*void>(c"send:objectAtIndex:", list, i as u64)
+            if found == null || __objc<u32>(c"send:displayID", d) == main {
+                found = d
+            }
+            i += 1
+        }
+        if found == null {
+            return error("no display to take a picture of")
+        }
+        const none = __objc<*void>(c"send:array", __objc<*void>(c"class:NSArray"))
+        const filter = __objc<*void>(c"send:initWithDisplay:excludingWindows:", __objc<*void>(c"send:alloc", __objc<*void>(c"class:SCContentFilter@ScreenCaptureKit")), found, none)
+        defer __objc<void>(c"rt:objc_release", filter)
+        const width = __objc<i64>(c"send:width", found) as f64
+        const height = __objc<i64>(c"send:height", found) as f64
+        const config = configuration(filter, width, height)
+        defer __objc<void>(c"rt:objc_release", config)
+        return picture(filter, config, timeout_ms, "a picture of the display")
+    }
+}
+
+/// How a picture is taken: at the screen's pixels for something `width` by `height` points,
+/// without the pointer. Retained.
+fn configuration(filter: *void, width: f64, height: f64): *void {
+    unsafe {
+        const scale = __objc<f32>(c"send:pointPixelScale", filter) as f64
+        const k = if scale > 0 { scale } else { 1.0 }
+        const config = __objc<*void>(c"send:init", __objc<*void>(c"send:alloc", __objc<*void>(c"class:SCStreamConfiguration@ScreenCaptureKit")))
+        __objc<void>(c"send:setWidth:", config, pixels(width * k))
+        __objc<void>(c"send:setHeight:", config, pixels(height * k))
+        __objc<void>(c"send:setShowsCursor:", config, false)
+        return config
+    }
+}
+
+/// A length in pixels, at least 1.
+fn pixels(length: f64): u64 {
+    const n = (length + 0.5) as i64
+    return if n < 1 { 1 as u64 } else { n as u64 }
+}
+
+@blocking
+fn picture(filter: *void, config: *void, timeout_ms: i64, what: str): Result<image.Image> {
+    unsafe {
+        const b = answer_block(c"v24@?0^\{CGImage=\}8@16")
+        __objc<void>(c"send:captureImageWithFilter:configuration:completionHandler:", __objc<*void>(c"class:SCScreenshotManager@ScreenCaptureKit"), filter, config, b as *void)
+        const shot = wait(b, timeout_ms, what)?
+        defer __objc<void>(c"rt:CFRelease@CoreFoundation", shot)
+        return pixels_of(shot)
+    }
+}
+
+/// `kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big`: RGBA, a byte each, in order.
+const RGBA: u32 = 16385
+
+/// A `CGImage`'s pixels, drawn into an image's own: red, green, blue and alpha.
+fn pixels_of(shot: *void): Result<image.Image> {
+    unsafe {
+        const width = __objc<u64>(c"rt:CGImageGetWidth@CoreGraphics", shot) as i64
+        const height = __objc<u64>(c"rt:CGImageGetHeight@CoreGraphics", shot) as i64
+        if width <= 0 || height <= 0 {
+            return error("the system gave an empty picture")
+        }
+        var out = image.new(width, height)
+        const space = __objc<*void>(c"rt:CGColorSpaceCreateDeviceRGB@CoreGraphics")
+        defer __objc<void>(c"rt:CGColorSpaceRelease@CoreGraphics", space)
+        const context = __objc<*void>(c"rt:CGBitmapContextCreate@CoreGraphics", &out.pixels[0], width as u64, height as u64, 8 as u64, (width * 4) as u64, space, RGBA)
+        if context == null {
+            return error("could not make room for a {width} by {height} picture")
+        }
+        __objc<void>(c"rt:CGContextDrawImage@CoreGraphics", context, apple.rect(0, 0, width as f64, height as f64), shot)
+        __objc<void>(c"rt:CGContextRelease@CoreGraphics", context)
+        unpremultiply(mut out)
+        return out
+    }
+}
+
+/// The image's colours as they are, where the drawing left them multiplied by their alpha.
+fn unpremultiply(mut img: image.Image) {
+    var i = 0
+    while i < img.pixels.len {
+        const a = img.pixels[i + 3] as i64
+        if a > 0 && a < 255 {
+            for c in 0..3 {
+                const v = (img.pixels[i + c] as i64 * 255 + a / 2) / a
+                img.pixels[i + c] = (if v > 255 { 255 } else { v }) as u8
+            }
+        }
+        i += 4
+    }
+}
