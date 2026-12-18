@@ -1541,7 +1541,11 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
                 text = apple.text(apple.NSString.from_raw(__objc<*void>(c"send:description", v.raw())))
             }
         }
-        _ = access_set_text(self.host, self.path, text)
+        // TEMPORARY: what AppKit hands over, while the macOS test is looked into.
+        eprint("[ax] setAccessibilityValue {self.path}: '{text}' (given {value != None})")
+        const ok = access_set_text(self.host, self.path, text)
+        const after = find(self.host.rt.tree, self.path)
+        eprint("[ax] set: {ok}, focus '{self.host.rt.focus}', text now '{after?.text ?? "?"}'")
     }
 
     fn accessibilityPerformPress(self): bool {
