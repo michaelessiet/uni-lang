@@ -76,8 +76,8 @@ pub struct Voice {
     /// when it can't start; and where the native voice's models are (empty: `~/.pilot/voice`).
     pub live_engine: String = "auto"
     pub voice_dir: String = ""
-    /// Which model writes the words as they are said: `nemotron` or `parakeet` (empty: the kit's
-    /// default, Nemotron).
+    /// Which model writes the words as they are said: `parakeet` or `nemotron` (empty: the kit's
+    /// default, Parakeet).
     pub live_words: String = ""
     /// Whether the native voice learns the user's voice and ignores others.
     pub speaker: bool = true

@@ -26,18 +26,21 @@ pub struct Part {
 }
 
 /// The streaming model's folder in sherpa-onnx's releases: NVIDIA's Nemotron Speech Streaming
-/// (English, 0.6B, int8) with 560 ms chunks. On 144 test commands it got more words right than
-/// its 160 ms build and than Parakeet, and its words arrive while you speak.
+/// (English, 0.6B, int8) with 560 ms chunks, the best of its builds on Pilot's test commands
+/// (the 160 ms and 80 ms ones and Nemotron 3.5 got more words wrong). Next to Parakeet as Pilot
+/// runs it, it shows each word later (about 0.5 s behind, a chunk, on any machine, against
+/// about 0.1 s plus Parakeet's time), but hears better over noise and costs the same however
+/// long you speak; so Parakeet stays the default, and `live_words = "nemotron"` picks it.
 pub const NEMOTRON: str = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
 
 pub struct Kit {
     pub dir: String
     /// Whether this is a Mac, whose library is a .dylib.
     pub mac: bool = true
-    /// Which model shows the words as they are said: `nemotron` (streamed) or `parakeet` (the
-    /// turn so far, transcribed again every 350 ms). The other one is used when this one
+    /// Which model shows the words as they are said: `parakeet` (the turn so far, transcribed
+    /// again every 350 ms) or `nemotron` (streamed). The other one is used when this one
     /// doesn't load, if it is on disk; only this one is downloaded.
-    pub words: String = "nemotron"
+    pub words: String = "parakeet"
 
     fn sherpa_dir(self): String {
         return "{self.dir}/sherpa-onnx-v{SHERPA}-{if self.mac { "osx-arm64" } else { "linux-x64" }}-shared"
@@ -62,7 +65,7 @@ pub struct Kit {
 
     /// Whether the words as said come from Nemotron.
     pub fn streams(self): bool {
-        return self.words != "parakeet"
+        return self.words == "nemotron"
     }
 
     pub fn careful(self): String {
@@ -123,13 +126,13 @@ pub struct Kit {
 }
 
 /// The kit in `dir`, or in `$PILOT_VOICE_DIR`, or `~/.pilot/voice`; `words` picks the model for
-/// the words as said (`nemotron`, the default, or `parakeet`), else `$PILOT_LIVE_WORDS`.
+/// the words as said (`parakeet`, the default, or `nemotron`), else `$PILOT_LIVE_WORDS`.
 @blocking
 pub fn kit(dir: str = "", words: str = ""): Kit {
     const home = os.home() ?? "/tmp"
     const env = os.env("PILOT_VOICE_DIR") ?? ""
     const d = if dir.len > 0 { dir.copy() } else if env.len > 0 { env.copy() } else { "{home}/.pilot/voice" }
-    const w = if words.len > 0 { words.copy() } else { os.env("PILOT_LIVE_WORDS") ?? "nemotron" }
+    const w = if words.len > 0 { words.copy() } else { os.env("PILOT_LIVE_WORDS") ?? "parakeet" }
     return Kit { dir: d, mac: os.TARGET == "macos", words: w }
 }
 
@@ -236,15 +239,18 @@ test "the kit names its files, and downloads the small parts first" {
     }
     assert total > 1700000000 && total < 1800000000
     assert last_part(parts[3].url) == "kokoro-multi-lang-v1_0.tar.bz2"
-    assert parts[4].path == k.live() && parts[4].name.starts_with("Nemotron")
-    assert last_part(parts[4].url) == "{NEMOTRON}.tar.bz2"
+    assert parts[4].path == k.fast()
 }
 
-test "parakeet can still be picked for the words as said" {
-    const k = Kit { dir: "/v", words: "parakeet" }
-    assert !k.streams()
-    assert k.parts()[4].path == k.fast()
-    assert Kit { dir: "/v" }.streams()
+test "nemotron can be picked for the words as said, and is downloaded in Parakeet's place" {
+    const k = Kit { dir: "/v", words: "nemotron" }
+    assert k.streams()
+    assert !Kit { dir: "/v" }.streams()
+    const parts = k.parts()
+    assert parts.len == 6
+    assert parts[4].path == k.live() && parts[4].name.starts_with("Nemotron")
+    assert last_part(parts[4].url) == "{NEMOTRON}.tar.bz2"
+    assert k.live() == "/v/sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
 }
 
 test "progress reads as a line" {

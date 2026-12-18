@@ -52,9 +52,10 @@ pub const EXAMPLE = """
     live_voice = true
     voice_engine = "auto"
     voice_dir = ""
-    # Which model writes your words while you speak: "nemotron" (streamed, so they keep up
-    # with you) or "parakeet" (the words so far, written out again every 350 ms).
-    live_words = "nemotron"
+    # Which model writes your words while you speak: "parakeet" (the words so far, written out
+    # again every 350 ms; the soonest) or "nemotron" (streamed, about half a second behind you,
+    # but better over noise). Changing it downloads the other model, about 460 MB.
+    live_words = "parakeet"
     voice_python = ""
     # Whether Pilot learns your voice over your first turns and then ignores other voices.
     know_my_voice = true

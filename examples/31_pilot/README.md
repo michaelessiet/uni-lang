@@ -60,6 +60,32 @@ What makes it quick on a local model:
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
 
+## Nemotron for your words as you speak (`live_words`)
+
+Pilot can now show your words with NVIDIA's Nemotron Speech Streaming 0.6B (560 ms chunks,
+int8), streamed through sherpa-onnx 1.13.8, which already runs it. Set `live_words = "nemotron"`
+in the settings (or `PILOT_LIVE_WORDS=nemotron`); the first start downloads it, about 460 MB.
+Parakeet stays the default, and whichever isn't picked is used when the picked one doesn't load
+and the other is on disk. Qwen3-ASR still hears the whole command either way.
+
+Measured on Linux (4 cores, no GPU) on 144 recorded commands: 36 Pilot commands read by 36
+synthetic voices with accents (Piper's L2-ARCTIC and VCTK voices: Arabic, Mandarin, Hindi,
+Korean, Spanish, Vietnamese, Indian, Scottish, Irish and others), a quarter with noise or a
+second voice under them. Real accented recordings couldn't be fetched from here.
+
+| | Words wrong (all / clean / noisy) | Names right | Word shown after it's said (median) | Final words after you stop |
+|---|---|---|---|---|
+| Parakeet, as Pilot runs it | 27.0% / 22.4% / 40.7% | 13 of 56 | 0.28 s (0.11 s with no compute time) | 0.41 s |
+| Nemotron 560 ms | 26.3% / 24.6% / 31.5% | 7 of 56 | 0.67 s (0.51 s with no compute time) | 0.44 s |
+| Nemotron 160 ms | 27.9% / 26.7% / 31.5% | 9 of 56 | 0.60 s (0.47 s) | 0.51 s |
+| Qwen3-ASR (the whole command, told the names) | 24.6% / 19.5% / 39.8% | 22 of 56 | | 1.6 s |
+
+Nemotron 3.5 (multilingual, 41.7% wrong) and the 80 ms build (about 31%) did worse. Nemotron
+waits for a chunk of sound before it writes, so its words come about half a second behind on
+any machine; Parakeet transcribes the turn so far every 350 ms, so on a Mac, where it is much
+faster than here, its words come sooner. Nemotron is the better choice in a noisy room, and its
+cost doesn't grow with a long command.
+
 ## What changed after the test on your Mac (Dec 18, late night)
 
 Run on the Mac itself, with typed commands sent to the menu bar Pilot, these were wrong or slow,
