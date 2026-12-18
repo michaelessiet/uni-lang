@@ -1,5 +1,6 @@
 // The voice's devices and models, in `native/pilot_voice.c`, as a `Sound` for the engine; and
 // `serve`, which loads them and runs the engine, on a thread of its own.
+import fs
 import time
 import pilot.engine
 import pilot.engine.{Engine, Frame, Sound}
@@ -11,6 +12,7 @@ extern fn pv_load(path: *u8): i32
 extern fn pv_version(out: *u8, cap: i64): i64
 extern fn pv_vad(model: *u8, threshold: f64, barge: f64): i32
 extern fn pv_fast(dir: *u8, threads: i32): i32
+extern fn pv_live(dir: *u8, threads: i32): i32
 extern fn pv_careful(dir: *u8, threads: i32): i32
 extern fn pv_language(name: *u8)
 extern fn pv_tts(dir: *u8, lexicon: *u8, threads: i32): i32
@@ -327,13 +329,16 @@ pub struct Loaded {
     pub ms: i64 = 0
     pub version: String = ""
     pub knows_voices: bool = false
+    /// Which model shows the words as they are said: `Nemotron` or `Parakeet`.
+    pub words: String = ""
     /// What didn't load but was worked around.
     pub notes: List<String> = []
 }
 
-/// Loads sherpa-onnx and the models from the kit, and opens the speaker. Silero and Parakeet
-/// must load; without Qwen3-ASR the turn is transcribed by Parakeet too, and without CAM++
-/// every voice is passed on.
+/// Loads sherpa-onnx and the models from the kit, and opens the speaker. Silero and a model for
+/// the words as said (Nemotron, streamed, or Parakeet; the other one when the kit's choice
+/// doesn't load and the other is on disk) must load; without Qwen3-ASR the turn is transcribed
+/// by that model too, and without CAM++ every voice is passed on.
 @blocking
 pub fn load(kit: Kit, s: engine.Settings, threads: i64): Result<Loaded> {
     const began = time.now_ms()
@@ -345,11 +350,10 @@ pub fn load(kit: Kit, s: engine.Settings, threads: i64): Result<Loaded> {
         out.version = text_of(buf, pv_version(&buf[0], 64))
         const vad = kit.vad().to_c()
         check(pv_vad(vad.ptr, 0.5, 0.8) != 0)?
-        const fast = kit.fast().to_c()
-        check(pv_fast(fast.ptr, threads as i32) != 0)?
+        out.words = load_words(kit, threads, mut out.notes)?
         const careful = kit.careful().to_c()
         if pv_careful(careful.ptr, threads as i32) == 0 {
-            out.notes.push("{last_error()}; Parakeet hears the whole turn too")
+            out.notes.push("{last_error()}; {out.words} hears the whole turn too")
         }
         const language = s.language.to_c()
         pv_language(language.ptr)
@@ -375,6 +379,32 @@ pub fn load(kit: Kit, s: engine.Settings, threads: i64): Result<Loaded> {
     return out
 }
 
+/// Loads the model for the words as said: the kit's choice, else the other one if it is on
+/// disk. Its name.
+@blocking
+fn load_words(kit: Kit, threads: i64, mut notes: List<String>): Result<String> {
+    const order = if kit.streams() { ["Nemotron", "Parakeet"] } else { ["Parakeet", "Nemotron"] }
+    var why: List<String> = []
+    for name in order {
+        const dir = if name == "Nemotron" { kit.live() } else { kit.fast() }
+        if name != order[0] && !fs.is_dir(dir) {
+            continue
+        }
+        const d = dir.to_c()
+        unsafe {
+            const ok = if name == "Nemotron" { pv_live(d.ptr, threads as i32) } else { pv_fast(d.ptr, threads as i32) }
+            if ok != 0 {
+                for w in why {
+                    notes.push("{w}; {name} shows your words instead")
+                }
+                return name.copy()
+            }
+        }
+        why.push(last_error())
+    }
+    return error(why.join("; "))
+}
+
 /// How many threads each model gets: half the fast cores, two to six. The models run one at a
 /// time, but Kokoro and the hearing models may overlap with the language model on the GPU.
 pub fn threads(): i64 {
@@ -394,7 +424,7 @@ pub fn serve(kit: Kit, s: engine.Settings, sink: Sink, inbox: Channel<String>, k
                 sink.put(Heard { kind: "warn", text: n.copy() })
             }
             var e = engine.engine(s, Box.new(Native { keep_turn: keep_turn.copy(), feed_only: s.feed_only }), sink.share(), l.knows_voices)
-            sink.put(Heard { kind: "ready", text: "sherpa-onnx {l.version}, loaded in {l.ms} ms" })
+            sink.put(Heard { kind: "ready", text: "sherpa-onnx {l.version}, loaded in {l.ms} ms, words as said by {l.words}" })
             if l.knows_voices {
                 sink.put(Heard { kind: "voice", known: e.print.known(), after_ms: e.print.turns })
             }

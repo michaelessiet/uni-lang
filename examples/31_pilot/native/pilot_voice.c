@@ -76,6 +76,13 @@ FN(SherpaOnnxDestroyOnlineStream);
 FN(SherpaOnnxReadWave);
 FN(SherpaOnnxFreeWave);
 FN(SherpaOnnxGetVersionStr);
+FN(SherpaOnnxCreateOnlineRecognizer);
+FN(SherpaOnnxDestroyOnlineRecognizer);
+FN(SherpaOnnxCreateOnlineStream);
+FN(SherpaOnnxIsOnlineStreamReady);
+FN(SherpaOnnxDecodeOnlineStream);
+FN(SherpaOnnxGetOnlineStreamResult);
+FN(SherpaOnnxDestroyOnlineRecognizerResult);
 
 static void *lib;
 static char error_text[512];
@@ -142,6 +149,13 @@ int32_t pv_load(const char *path) {
     LOAD(SherpaOnnxReadWave);
     LOAD(SherpaOnnxFreeWave);
     LOAD(SherpaOnnxGetVersionStr);
+    LOAD(SherpaOnnxCreateOnlineRecognizer);
+    LOAD(SherpaOnnxDestroyOnlineRecognizer);
+    LOAD(SherpaOnnxCreateOnlineStream);
+    LOAD(SherpaOnnxIsOnlineStreamReady);
+    LOAD(SherpaOnnxDecodeOnlineStream);
+    LOAD(SherpaOnnxGetOnlineStreamResult);
+    LOAD(SherpaOnnxDestroyOnlineRecognizerResult);
     return 1;
 }
 
@@ -176,6 +190,9 @@ static int exists(const char *path) {
 
 static const SherpaOnnxVoiceActivityDetector *vad_turn, *vad_barge;
 static const SherpaOnnxOfflineRecognizer *fast, *careful;
+/* The streaming model (Nemotron), when it loaded: it hears the turn as it is said, a chunk at a
+   time, in place of the fast model. */
+static const SherpaOnnxOnlineRecognizer *live;
 static int careful_takes_words;
 static const SherpaOnnxOfflineTts *tts;
 static int tts_rate = 24000;
@@ -240,6 +257,49 @@ int32_t pv_fast(const char *dir, int32_t threads) {
     if (!fast) {
         set_error("Parakeet didn't load from %s", dir);
         return 0;
+    }
+    return 1;
+}
+
+/* The streaming model, for the words as they are said: NVIDIA's Nemotron Speech Streaming
+   (cache-aware FastConformer, RNN-T), from sherpa-onnx's folder for it, whose name gives its
+   chunk ("...-560ms-int8-..."). Each turn is fed to it frame by frame and decoded a chunk at a
+   time as the chunks fill, so the words so far are there to read at any moment, at no cost. */
+static double live_pad_s = 0.86;
+
+int32_t pv_live(const char *dir, int32_t threads) {
+    if (!lib) return 0;
+    SherpaOnnxOnlineRecognizerConfig c;
+    memset(&c, 0, sizeof c);
+    char *enc = join(dir, "encoder.int8.onnx"), *dec = join(dir, "decoder.int8.onnx"),
+         *joi = join(dir, "joiner.int8.onnx"), *tok = join(dir, "tokens.txt");
+    c.feat_config.sample_rate = MIC_RATE;
+    c.feat_config.feature_dim = 80;
+    c.decoding_method = "greedy_search";
+    c.model_config.transducer.encoder = enc;
+    c.model_config.transducer.decoder = dec;
+    c.model_config.transducer.joiner = joi;
+    c.model_config.tokens = tok;
+    c.model_config.num_threads = threads;
+    c.model_config.provider = "cpu";
+    c.enable_endpoint = 0;
+    if (exists(enc)) live = p_SherpaOnnxCreateOnlineRecognizer(&c);
+    free(enc);
+    free(dec);
+    free(joi);
+    free(tok);
+    if (!live) {
+        set_error("Nemotron didn't load from %s", dir);
+        return 0;
+    }
+    /* The end of a turn is heard once silence is fed after it: a chunk and 0.3 s more (with
+       0.3 s alone, a 560 ms model gave "main mess" for "main messages"). */
+    const char *ms = strstr(dir, "ms-");
+    if (ms) {
+        const char *d = ms;
+        while (d > dir && d[-1] >= '0' && d[-1] <= '9') d--;
+        int chunk = atoi(d);
+        if (chunk > 0) live_pad_s = chunk / 1000.0 + 0.3;
     }
     return 1;
 }
@@ -419,6 +479,66 @@ static void turn_add(const float *s, int64_t n) {
     turn_len += n;
 }
 
+/* The turn, as the streaming model hears it: fed as the turn grows, and decoded as its chunks
+   fill. `live_done` once the end has been asked for (silence fed, input finished); were the turn
+   to go on after that, it is heard again from its start. */
+static const SherpaOnnxOnlineStream *live_stream;
+static int64_t live_fed;
+static int live_done;
+/* The careful model was asked since the turn last grew: a fast transcript asked for now is a
+   stand-in for the careful one, so it is the whole turn's, with its end heard. */
+static int careful_asked;
+
+static void live_decode(void) {
+    while (p_SherpaOnnxIsOnlineStreamReady(live, live_stream)) {
+        p_SherpaOnnxDecodeOnlineStream(live, live_stream);
+    }
+}
+
+static void live_catch_up(void) {
+    if (!live) return;
+    if (!live_stream || live_done) {
+        if (live_stream) p_SherpaOnnxDestroyOnlineStream(live_stream);
+        live_stream = p_SherpaOnnxCreateOnlineStream(live);
+        live_fed = 0;
+        live_done = 0;
+        if (!live_stream) return;
+    }
+    if (turn_len > live_fed) {
+        p_SherpaOnnxOnlineStreamAcceptWaveform(live_stream, MIC_RATE, turn + live_fed,
+                                               (int32_t)(turn_len - live_fed));
+        live_fed = turn_len;
+        live_decode();
+    }
+}
+
+/* The words so far, or, with `end`, the whole turn's (silence fed after it to hear its end). */
+static int64_t live_text(int end, char *out, int64_t cap) {
+    live_catch_up();
+    if (!live_stream) {
+        set_error("%sNemotron couldn't start a stream", "");
+        return -1;
+    }
+    if (end && !live_done) {
+        int32_t n = (int32_t)(live_pad_s * MIC_RATE);
+        float *pad = calloc((size_t)n, sizeof(float));
+        p_SherpaOnnxOnlineStreamAcceptWaveform(live_stream, MIC_RATE, pad, n);
+        free(pad);
+        p_SherpaOnnxOnlineStreamInputFinished(live_stream);
+        live_decode();
+        live_done = 1;
+    }
+    const SherpaOnnxOnlineRecognizerResult *res = p_SherpaOnnxGetOnlineStreamResult(live, live_stream);
+    int64_t n = 0;
+    if (res && res->text) {
+        n = (int64_t)strlen(res->text);
+        if (n > cap) n = cap;
+        memcpy(out, res->text, (size_t)n);
+    }
+    if (res) p_SherpaOnnxDestroyOnlineRecognizerResult(res);
+    return n;
+}
+
 /* Starts a turn with the frames before this one (`preroll` of them, at most 16) and this one. */
 void pv_turn_start(int32_t preroll) {
     turn_len = 0;
@@ -429,11 +549,20 @@ void pv_turn_start(int32_t preroll) {
         if (i >= 0) turn_add(history[i % PREROLL], FRAME);
     }
     turn_add(frame, FRAME);
+    careful_asked = 0;
+    if (live) {
+        if (live_stream) p_SherpaOnnxDestroyOnlineStream(live_stream);
+        live_stream = NULL;
+        live_catch_up();
+    }
 }
 
 /* Adds this frame to the turn. */
 void pv_turn_add(void) {
     turn_add(frame, FRAME);
+    careful_asked = 0;
+    /* After the end was asked for, the turn is heard again only if its words are asked for. */
+    if (!live_done) live_catch_up();
 }
 
 int64_t pv_turn_samples(void) {
@@ -478,6 +607,14 @@ void pv_language(const char *name) {
    `which` is 0 for the fast model, 1 for the careful one, which is given `words`, the names to
    expect, joined with commas. */
 int64_t pv_transcribe(int32_t which, const char *words, char *out, int64_t cap) {
+    if (live && !(which == 1 && careful)) {
+        /* Nemotron: the words so far while the user speaks; the whole turn when it stands in
+           for the careful model (not loaded, or asked just before and failed). */
+        if (turn_len < MIC_RATE / 5) return 0;
+        int end = which == 1 || careful_asked;
+        return live_text(end, out, cap);
+    }
+    if (which == 1) careful_asked = 1;
     const SherpaOnnxOfflineRecognizer *r = which == 1 && careful ? careful : fast;
     if (!r) r = careful;
     if (!r) {

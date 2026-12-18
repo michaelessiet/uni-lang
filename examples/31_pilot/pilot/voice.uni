@@ -76,6 +76,9 @@ pub struct Voice {
     /// when it can't start; and where the native voice's models are (empty: `~/.pilot/voice`).
     pub live_engine: String = "auto"
     pub voice_dir: String = ""
+    /// Which model writes the words as they are said: `nemotron` or `parakeet` (empty: the kit's
+    /// default, Nemotron).
+    pub live_words: String = ""
     /// Whether the native voice learns the user's voice and ignores others.
     pub speaker: bool = true
     /// The built-in voice hears only recordings fed to it, not the microphone (`--voice-check`).
@@ -140,7 +143,7 @@ pub struct Voice {
     /// The voice engine in Pilot, on its own thread, downloading what it needs first.
     @blocking
     fn start_native(mut self, progress: fn(Progress)): Result<void> {
-        const k = kit.kit(self.voice_dir)
+        const k = kit.kit(self.voice_dir, self.live_words)
         if !k.ready() {
             kit.fetch(k, progress)?
         }

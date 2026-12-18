@@ -1,5 +1,5 @@
 // What the voice needs on disk: sherpa-onnx's C library and the models, downloaded once, the
-// first time the voice starts, from sherpa-onnx's releases on GitHub (about 1.6 GB), into
+// first time the voice starts, from sherpa-onnx's releases on GitHub (about 1.7 GB), into
 // `~/.pilot/voice`. Each part is fetched with curl to a `.download` file, unpacked with tar,
 // and only then moved into place, so a part that was cut off is fetched again.
 import file
@@ -25,10 +25,19 @@ pub struct Part {
     pub archive: bool = false
 }
 
+/// The streaming model's folder in sherpa-onnx's releases: NVIDIA's Nemotron Speech Streaming
+/// (English, 0.6B, int8) with 560 ms chunks. On 144 test commands it got more words right than
+/// its 160 ms build and than Parakeet, and its words arrive while you speak.
+pub const NEMOTRON: str = "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
+
 pub struct Kit {
     pub dir: String
     /// Whether this is a Mac, whose library is a .dylib.
     pub mac: bool = true
+    /// Which model shows the words as they are said: `nemotron` (streamed) or `parakeet` (the
+    /// turn so far, transcribed again every 350 ms). The other one is used when this one
+    /// doesn't load, if it is on disk; only this one is downloaded.
+    pub words: String = "nemotron"
 
     fn sherpa_dir(self): String {
         return "{self.dir}/sherpa-onnx-v{SHERPA}-{if self.mac { "osx-arm64" } else { "linux-x64" }}-shared"
@@ -44,6 +53,16 @@ pub struct Kit {
 
     pub fn fast(self): String {
         return "{self.dir}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+    }
+
+    /// Nemotron, streamed.
+    pub fn live(self): String {
+        return "{self.dir}/{NEMOTRON}"
+    }
+
+    /// Whether the words as said come from Nemotron.
+    pub fn streams(self): bool {
+        return self.words != "parakeet"
     }
 
     pub fn careful(self): String {
@@ -75,7 +94,11 @@ pub struct Kit {
             Part { name: "Silero (when you speak)", url: "{RELEASES}/asr-models/silero_vad.onnx", size: 643854, path: self.vad() },
             Part { name: "CAM++ (your voice)", url: "{RELEASES}/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", size: 28281164, path: self.speaker() },
             Part { name: "Kokoro (Pilot's voice)", url: "{RELEASES}/tts-models/kokoro-multi-lang-v1_0.tar.bz2", size: 349886476, path: self.tts(), archive: true },
-            Part { name: "Parakeet (your words as you speak)", url: "{RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2", size: 482440461, path: self.fast(), archive: true },
+            if self.streams() {
+                Part { name: "Nemotron (your words as you speak)", url: "{RELEASES}/asr-models/{NEMOTRON}.tar.bz2", size: 463945051, path: self.live(), archive: true }
+            } else {
+                Part { name: "Parakeet (your words as you speak)", url: "{RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2", size: 482440461, path: self.fast(), archive: true }
+            },
             Part { name: "Qwen3-ASR (your words, carefully)", url: "{RELEASES}/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2", size: 878702423, path: self.careful(), archive: true },
         ]
     }
@@ -99,13 +122,15 @@ pub struct Kit {
     }
 }
 
-/// The kit in `dir`, or in `$PILOT_VOICE_DIR`, or `~/.pilot/voice`.
+/// The kit in `dir`, or in `$PILOT_VOICE_DIR`, or `~/.pilot/voice`; `words` picks the model for
+/// the words as said (`nemotron`, the default, or `parakeet`), else `$PILOT_LIVE_WORDS`.
 @blocking
-pub fn kit(dir: str = ""): Kit {
+pub fn kit(dir: str = "", words: str = ""): Kit {
     const home = os.home() ?? "/tmp"
     const env = os.env("PILOT_VOICE_DIR") ?? ""
     const d = if dir.len > 0 { dir.copy() } else if env.len > 0 { env.copy() } else { "{home}/.pilot/voice" }
-    return Kit { dir: d, mac: os.TARGET == "macos" }
+    const w = if words.len > 0 { words.copy() } else { os.env("PILOT_LIVE_WORDS") ?? "nemotron" }
+    return Kit { dir: d, mac: os.TARGET == "macos", words: w }
 }
 
 /// How the download is going.
@@ -211,6 +236,15 @@ test "the kit names its files, and downloads the small parts first" {
     }
     assert total > 1700000000 && total < 1800000000
     assert last_part(parts[3].url) == "kokoro-multi-lang-v1_0.tar.bz2"
+    assert parts[4].path == k.live() && parts[4].name.starts_with("Nemotron")
+    assert last_part(parts[4].url) == "{NEMOTRON}.tar.bz2"
+}
+
+test "parakeet can still be picked for the words as said" {
+    const k = Kit { dir: "/v", words: "parakeet" }
+    assert !k.streams()
+    assert k.parts()[4].path == k.fast()
+    assert Kit { dir: "/v" }.streams()
 }
 
 test "progress reads as a line" {

@@ -52,6 +52,9 @@ pub const EXAMPLE = """
     live_voice = true
     voice_engine = "auto"
     voice_dir = ""
+    # Which model writes your words while you speak: "nemotron" (streamed, so they keep up
+    # with you) or "parakeet" (the words so far, written out again every 350 ms).
+    live_words = "nemotron"
     voice_python = ""
     # Whether Pilot learns your voice over your first turns and then ignores other voices.
     know_my_voice = true
@@ -100,6 +103,7 @@ pub struct Settings {
     pub live_voice: bool = true
     pub voice_engine: String = "auto"
     pub voice_dir: String = ""
+    pub live_words: String = ""
     pub voice_python: String = ""
     pub know_my_voice: bool = true
     pub end_ms: i64 = 700
@@ -154,6 +158,7 @@ pub struct Settings {
             live: self.live_voice,
             live_engine: self.voice_engine.copy(),
             voice_dir: self.voice_dir.copy(),
+            live_words: self.live_words.copy(),
             speaker: self.know_my_voice,
             python: expand(self.voice_python),
             end_ms: self.end_ms,
@@ -203,6 +208,7 @@ pub fn load(): Result<Settings> {
     s.voice_python = text(t, "voice_python") ?? ""
     s.voice_engine = text(t, "voice_engine") ?? s.voice_engine.copy()
     s.voice_dir = expand(text(t, "voice_dir") ?? "")
+    s.live_words = text(t, "live_words") ?? ""
     s.know_my_voice = t.get("know_my_voice")?.as_bool() ?? true
     s.end_ms = t.get("end_ms")?.as_int() ?? 700
     // 450 was the default written into settings files before Dec 18: it cut people off
@@ -332,7 +338,7 @@ pub fn check(s: Settings): bool {
     print(if s.thinking { "  · The model thinks before it plans (thinking = true): slower" } else { "  ✓ Thinking is off, so the model plans at once" })
     var python = if s.live_voice { speech.find_python(expand(s.voice_python)) } else { "" }
     if s.live_voice && s.voice_engine != "python" {
-        const k = kit.kit(s.voice_dir)
+        const k = kit.kit(s.voice_dir, s.live_words)
         const missing = k.missing()
         if missing.len == 0 {
             print("  ✓ The built-in voice (sherpa-onnx) and its models are in {k.dir}")
