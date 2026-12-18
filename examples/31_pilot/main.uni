@@ -122,6 +122,7 @@ fn main(): Result<void> {
         i += 1
     }
     var s = setup.load()?
+    native.watch_user()
     if quiet {
         s.speak = false
     }

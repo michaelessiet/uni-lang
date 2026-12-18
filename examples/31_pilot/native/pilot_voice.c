@@ -29,6 +29,7 @@
 #ifdef __APPLE__
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
+#include <CoreGraphics/CoreGraphics.h>
 #include <libproc.h>
 #include <sys/sysctl.h>
 #endif
@@ -968,6 +969,86 @@ static void vp_close(void) {
     if (out_q) AudioQueueStart(out_q, NULL);
 }
 
+/* The user taking over while Pilot works, as Skydive stops: moving or clicking the mouse, or
+   pressing Esc twice. A thread looks every 30 ms at the system's input state, which needs no
+   permission beyond what Pilot has; Pilot's own clicks and keys (`pv_own_input`) don't count. */
+static double own_input_at = -1e12;
+static volatile int32_t took_over;
+static volatile int32_t hushed_for_user;
+static int watching_user;
+int32_t pv_hush(int64_t *ids, int32_t cap);
+
+/* The user took over (`kind`): noted for the command, and Pilot's voice, if it is speaking,
+   stops at once, whatever the rest of Pilot is busy with. */
+static void user_took_over(int32_t kind) {
+    took_over = kind;
+    if (pv_speaking_ms() >= 0 || pv_busy()) {
+        int64_t ids[64];
+        pv_hush(ids, 64);
+        hushed_for_user = 1;
+    }
+}
+
+static double since_ms(CGEventType t) {
+    return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, t) * 1000.0;
+}
+
+static void *watch_user(void *unused) {
+    (void)unused;
+    double esc_last = -1e12;
+    int esc_was_down = 0;
+    for (;;) {
+        double now = now_ms();
+        double idle = since_ms(kCGEventMouseMoved);
+        double d = since_ms(kCGEventLeftMouseDragged);
+        if (d < idle) idle = d;
+        d = since_ms(kCGEventLeftMouseDown);
+        if (d < idle) idle = d;
+        d = since_ms(kCGEventRightMouseDown);
+        if (d < idle) idle = d;
+        if (idle < 100 && now - idle > own_input_at + 500 && took_over != 1) user_took_over(1);
+        int down = CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, (CGKeyCode)53);
+        if (down && !esc_was_down && now > own_input_at + 500) {
+            if (now - esc_last < 700) {
+                user_took_over(2);
+                esc_last = -1e12;
+            } else {
+                esc_last = now;
+            }
+        }
+        esc_was_down = down;
+        usleep(30000);
+    }
+    return NULL;
+}
+
+/* Starts watching for the user taking over, once. */
+void pv_watch_user(void) {
+    if (watching_user) return;
+    watching_user = 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, watch_user, NULL) == 0) pthread_detach(t);
+}
+
+/* Pilot is about to click, type or press keys itself: what follows isn't the user. */
+void pv_own_input(void) {
+    own_input_at = now_ms();
+}
+
+/* Whether Pilot's voice was stopped for the user taking over since this was last asked. */
+int32_t pv_hushed_for_user(void) {
+    int32_t h = hushed_for_user;
+    hushed_for_user = 0;
+    return h;
+}
+
+/* Whether the user took over since this was last asked: 0 no, 1 the mouse, 2 Esc twice. */
+int32_t pv_took_over(void) {
+    int32_t k = took_over;
+    took_over = 0;
+    return k;
+}
+
 /* Whether the microphone is heard through Voice Processing I/O. */
 int32_t pv_echo_cancelled(void) {
     return vp_running;
@@ -1079,8 +1160,17 @@ int64_t pv_playing(char *out, int64_t cap) {
 
 #else
 
-/* No device, so no echo cancelling. */
+/* No device, so no echo cancelling, and no user input to watch. */
 int32_t pv_echo_cancelled(void) {
+    return 0;
+}
+
+void pv_watch_user(void) {}
+void pv_own_input(void) {}
+int32_t pv_hushed_for_user(void) {
+    return 0;
+}
+int32_t pv_took_over(void) {
     return 0;
 }
 

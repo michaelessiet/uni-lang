@@ -5,6 +5,7 @@ import pilot.agent.{Desktop, Person}
 import pilot.plan
 import pilot.plan.{Act}
 import pilot.screen.{Node, Screen}
+import pilot.native
 import pilot.voice
 import pilot.voice.{Voice}
 
@@ -52,6 +53,12 @@ pub struct Talk implements Person {
     @blocking
     pub fn interrupted(mut self): String? {
         return None
+    }
+
+    /// Moving the mouse or pressing Esc twice stops it.
+    @blocking
+    pub fn took_over(mut self): String? {
+        return native.took_over()
     }
 
     @blocking

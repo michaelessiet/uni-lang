@@ -14,6 +14,7 @@ import time
 import pilot.apps
 import pilot.context
 import pilot.front
+import pilot.native
 import pilot.front.{Candidate, Shown}
 import pilot.agent.{Desktop}
 import pilot.overlay
@@ -275,6 +276,10 @@ pub struct Mac implements Desktop {
     @blocking
     pub fn act(mut self, act: Act, node: Node?): Result<void> {
         const el = if const n = node { self.elements.get(n.path)?.copy() } else { None }
+        // What Pilot does with the mouse and keys isn't the user taking over.
+        if touches(act) {
+            native.own_input()
+        }
         if self.stand_in > 0 && touches(act) {
             // The app read wasn't the one in front: bring it forward so the click or the keys
             // reach it.

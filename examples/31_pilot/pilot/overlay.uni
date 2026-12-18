@@ -468,6 +468,29 @@ objc class MarksView: apple.NSView {
             modes.addObject(apple.common_modes().as_NSObject())
             view.as_NSObject().performSelector_withObject_afterDelay_inModes(apple.selector("pilotLingerEnded:"), None, LINGER_MS as f64 / 1000, modes.as_NSArray())
         }
+        self.orb_tick(None)
+    }
+
+    /// While the orb moves, the overlay is drawn again every 33 ms.
+    @selector("pilotOrbTick:")
+    fn orb_tick(self, sender: apple.NSObject?) {
+        var moves = false
+        if const b = self.board.lock().bar.copy() {
+            match b {
+                Bar(state, _, _) => moves = orb_moves(state)
+                _ => {}
+            }
+        }
+        if !moves {
+            return
+        }
+        unsafe {
+            const view = self.object()
+            view.as_NSView().setNeedsDisplay(true)
+            const modes = apple.NSMutableArray.arrayWithCapacity(1)
+            modes.addObject(apple.common_modes().as_NSObject())
+            view.as_NSObject().performSelector_withObject_afterDelay_inModes(apple.selector("pilotOrbTick:"), None, 0.033, modes.as_NSArray())
+        }
     }
 
     /// `LINGER_MS` after the last mark it was told of: the marks go, unless one came since,
@@ -688,6 +711,8 @@ const BAR_MIN_WIDTH = 220.0
 const BAR_PAD_X = 18.0
 const BAR_PAD_Y = 12.0
 const BAR_DOT = 10.0
+/// The orb that leads the bar: Pilot's state at a glance, as Skydive's floating orb.
+const ORB = 28.0
 const BAR_GAP = 12.0
 /// Space between the bar and the Dock (or the foot of the screen).
 const BAR_LIFT = 20.0
@@ -698,12 +723,15 @@ unsafe fn draw_bar(state: str, top: str, bottom: str, bounds: apple.CGRect) {
     const t = line_size(top, top_attr)
     const b = if bottom.len > 0 { line_size(bottom, low_attr) } else { apple.CGSize { width: 0, height: 0 } }
     const text_w = if t.width > b.width { t.width } else { b.width }
-    var w = BAR_PAD_X + BAR_DOT + BAR_GAP + text_w + BAR_PAD_X + 4
+    var w = BAR_PAD_X + ORB + BAR_GAP + text_w + BAR_PAD_X + 4
     if w < BAR_MIN_WIDTH {
         w = BAR_MIN_WIDTH
     }
     const between = if bottom.len > 0 { 3.0 } else { 0.0 }
-    const h = BAR_PAD_Y + t.height + between + b.height + BAR_PAD_Y
+    var h = BAR_PAD_Y + t.height + between + b.height + BAR_PAD_Y
+    if h < ORB + 2 * BAR_PAD_Y - 6 {
+        h = ORB + 2 * BAR_PAD_Y - 6
+    }
     const x = math.floor((bounds.size.width - w) / 2)
     const y = foot(bounds) - h - BAR_LIFT
     const frame = apple.rect(x, y, w, h)
@@ -722,11 +750,11 @@ unsafe fn draw_bar(state: str, top: str, bottom: str, bounds: apple.CGRect) {
     edge.setLineWidth(1)
     NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 0.08).setStroke()
     edge.stroke()
-    // The dot, centred on the first line.
-    const dx = x + BAR_PAD_X + BAR_DOT / 2
-    const dy = y + BAR_PAD_Y + t.height / 2
-    draw_dot(state, dx, dy)
-    const tx = x + BAR_PAD_X + BAR_DOT + BAR_GAP
+    // The orb, centred in the bar's height.
+    const dx = x + BAR_PAD_X + ORB / 2
+    const dy = y + h / 2
+    draw_orb(state, dx, dy, time.now_ms())
+    const tx = x + BAR_PAD_X + ORB + BAR_GAP
     drawn_string(top).drawWithRect_options_attributes(apple.rect(tx, y + BAR_PAD_Y, text_w, t.height), NS_STRING_DRAWING_LINES | NS_STRING_DRAWING_TRUNCATES, top_attr)
     if bottom.len > 0 {
         drawn_string(bottom).drawWithRect_options_attributes(apple.rect(tx, y + BAR_PAD_Y + t.height + between, text_w, b.height), NS_STRING_DRAWING_LINES | NS_STRING_DRAWING_TRUNCATES, low_attr)
@@ -741,24 +769,41 @@ unsafe fn line_size(text: str, attr: apple.NSDictionary): apple.CGSize {
     return apple.CGSize { width: math.ceil(w), height: math.ceil(one.size.height) }
 }
 
-/// The dot: terracotta with a soft halo while Pilot listens, a terracotta ring while it
-/// thinks or works, amber when it needs you, green when done, red when it didn't work.
-unsafe fn draw_dot(state: str, cx: f64, cy: f64) {
-    const r = BAR_DOT / 2
+/// Whether the orb moves in `state`: it breathes while Pilot listens and turns while it thinks
+/// or works, so the overlay is drawn again some 30 times a second then.
+pub fn orb_moves(state: str): bool {
+    return state == "listening" || state == "thinking" || state == "working"
+}
+
+/// The orb at (cx, cy), at the time `now_ms`: terracotta, with a halo that breathes while Pilot
+/// listens, and a white arc that turns round it while it thinks or works; amber when it needs
+/// you, green when done, red when it didn't work, grey when idle. A soft highlight at its top
+/// makes it read as a sphere.
+unsafe fn draw_orb(state: str, cx: f64, cy: f64, now_ms: i64) {
+    const r = ORB / 2
+    const t = now_ms as f64 / 1000.0
+    const busy = state == "thinking" || state == "working"
+    const base = if state == "listening" || busy { accent() } else if state == "asking" { NSColor.colorWithSRGBRed_green_blue_alpha(0.96, 0.65, 0.14, 1) } else if state == "done" { NSColor.colorWithSRGBRed_green_blue_alpha(0.25, 0.68, 0.45, 1) } else if state == "failed" { NSColor.colorWithSRGBRed_green_blue_alpha(0.9, 0.3, 0.3, 1) } else { NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 0.35) }
     if state == "listening" {
-        accent().colorWithAlphaComponent(0.28).setFill()
-        NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r - 4, cy - r - 4, BAR_DOT + 8, BAR_DOT + 8)).fill()
-        accent().setFill()
-        NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r, cy - r, BAR_DOT, BAR_DOT)).fill()
-    } else if state == "thinking" || state == "working" {
-        const ring = NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r + 1, cy - r + 1, BAR_DOT - 2, BAR_DOT - 2))
-        ring.setLineWidth(2)
-        accent().setStroke()
-        ring.stroke()
-    } else {
-        const c = if state == "asking" { NSColor.colorWithSRGBRed_green_blue_alpha(0.96, 0.65, 0.14, 1) } else if state == "done" { NSColor.colorWithSRGBRed_green_blue_alpha(0.25, 0.68, 0.45, 1) } else if state == "failed" { NSColor.colorWithSRGBRed_green_blue_alpha(0.9, 0.3, 0.3, 1) } else { NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 0.4) }
-        c.setFill()
-        NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r, cy - r, BAR_DOT, BAR_DOT)).fill()
+        // Breathing, once every 1.4 s.
+        const k = 0.5 + 0.5 * math.sin(t * 2.0 * math.PI / 1.4)
+        const halo = r + 3.0 + 5.0 * k
+        base.colorWithAlphaComponent(0.18 + 0.17 * k).setFill()
+        NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - halo, cy - halo, halo * 2, halo * 2)).fill()
+    }
+    base.setFill()
+    NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r, cy - r, ORB, ORB)).fill()
+    NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 0.28).setFill()
+    NSBezierPath.bezierPathWithOvalInRect(apple.rect(cx - r * 0.55, cy - r * 0.8, r * 1.1, r * 0.7)).fill()
+    if busy {
+        // A third of a turn, going round once a second.
+        const start = (t * 360.0) % 360.0
+        const arc = NSBezierPath.bezierPath()
+        arc.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(apple.CGPoint { x: cx, y: cy }, r + 4.0, start, start + 120.0, false)
+        arc.setLineWidth(3)
+        arc.setLineCapStyle(1)
+        NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 0.9).setStroke()
+        arc.stroke()
     }
 }
 
@@ -842,6 +887,7 @@ extern objc class NSBezierPath: apple.NSObject {
     fn closePath(self)
     fn setLineWidth(self, width: f64)
     fn setLineCapStyle(self, style: u64)
+    fn appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise(self, center: apple.CGPoint, radius: f64, start: f64, end: f64, clockwise: bool)
     fn setLineJoinStyle(self, style: u64)
     fn stroke(self)
     fn fill(self)
@@ -914,6 +960,11 @@ const NS_STRING_DRAWING_LINES: u64 = 1
 const NS_STRING_DRAWING_TRUNCATES: u64 = 32
 /// `NSApplicationDidChangeScreenParametersNotification`.
 const NS_SCREENS_CHANGED = "NSApplicationDidChangeScreenParametersNotification"
+
+test "the orb moves only while Pilot listens, thinks or works" {
+    assert orb_moves("listening") && orb_moves("thinking") && orb_moves("working")
+    assert !orb_moves("done") && !orb_moves("asking") && !orb_moves("failed") && !orb_moves("")
+}
 
 test "marks go through a line and back" {
     const marks: List<Mark> = [

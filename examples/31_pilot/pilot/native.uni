@@ -34,6 +34,10 @@ extern fn pv_echo_cancelled(): i32
 extern fn pv_mix_wav(path: *u8): i64
 extern fn pv_shutdown()
 extern fn pv_duck(on: i32)
+extern fn pv_watch_user()
+extern fn pv_own_input()
+extern fn pv_took_over(): i32
+extern fn pv_hushed_for_user(): i32
 extern fn pv_out_open(): i32
 extern fn pv_playing(out: *u8, cap: i64): i64
 extern fn pv_feed(samples: *f64, n: i64)
@@ -270,6 +274,36 @@ pub fn mix_wav(path: str): Result<i64> {
             return error("{path} isn't a 16 kHz WAV file")
         }
         return n
+    }
+}
+
+/// Starts watching for the user taking over the Mac while Pilot works (`took_over`).
+pub fn watch_user() {
+    unsafe {
+        pv_watch_user()
+    }
+}
+
+/// Pilot is about to click, type or press keys itself: that isn't the user taking over.
+pub fn own_input() {
+    unsafe {
+        pv_own_input()
+    }
+}
+
+/// How the user took over since this was last asked: moving or clicking the mouse, or pressing
+/// Esc twice; `None` when they didn't.
+pub fn took_over(): String? {
+    unsafe {
+        const k = pv_took_over()
+        return if k == 1 { Some("you moved the mouse".copy()) } else if k == 2 { Some("you pressed Esc twice".copy()) } else { None }
+    }
+}
+
+/// Whether Pilot's voice was stopped at once for the user taking over since this was last asked.
+pub fn hushed_for_user(): bool {
+    unsafe {
+        return pv_hushed_for_user() != 0
     }
 }
 

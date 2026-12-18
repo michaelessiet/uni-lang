@@ -37,6 +37,7 @@ import pilot.agent
 import pilot.engine
 import pilot.agent.{Outcome}
 import pilot.log
+import pilot.native
 import pilot.look
 import pilot.overlay
 import pilot.servers
@@ -227,6 +228,14 @@ struct Bridge implements agent.Person {
         return None
     }
 
+    /// Moving the mouse or pressing Esc twice while Pilot works stops it, as Skydive does.
+    @blocking
+    pub fn took_over(mut self): String? {
+        const why = native.took_over() ?? return None
+        log.line(self.log, "took over", why)
+        return why
+    }
+
     @blocking
     pub fn note(mut self, line: str) {
         log.line(self.log, "note", line)
@@ -259,6 +268,8 @@ struct Shared {
 fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs: Channel<Job>, events: Channel<Note>, answers: Channel<bool>, model_jobs: Channel<Job>, reconnected: Channel<String>) {
     const spoken = Atomic.new(false)
     var s = common.lock().s.copy()
+    // Moving the mouse or pressing Esc twice stops Pilot while it works or speaks.
+    native.watch_user()
     // One voice, for hearing and speaking, so that Pilot hears you talk over it.
     var v = s.voice()
     const got_ready = (pr: Progress) => events.send(Note { kind: "loading", text: if pr.stage == "done" { "" } else { pr.line() }, part: pr.fraction() })
@@ -498,6 +509,12 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
             // asked with the screen as it was then.
             if speaking && a.speculated.len == 0 && time.now_ms() - a.looked_ms() > 700 {
                 a.refresh()
+            }
+            // Taking over the Mac stops Pilot's voice at once (the watcher does it); it is
+            // noted here, and the engine told, so that what it was saying is dropped too.
+            if native.hushed_for_user() {
+                log.line(log.path(), "took over", "Pilot stopped speaking")
+                v.hush()
             }
             if ending.load() {
                 v.cancel()
@@ -977,7 +994,7 @@ pub fn outcome(o: Outcome): String {
         Declined(step) => "Stopped before: {step}"
         Failed(why) => "That didn't work: {why}"
         Ignored => "That didn't sound meant for me, so I left it."
-        Interrupted(said) => "Stopped: you said \"{said}\""
+        Interrupted(said) => if said.len > 0 { "Stopped: you said \"{said}\"" } else { "Stopped." }
     }
 }
 
@@ -1949,6 +1966,7 @@ fn short(id: str): String {
 fn draw_bars(bars: Channel<overlay.Mark>) {
     var o = overlay.Overlay {}
     var lingering = false
+    var told = false
     while true {
         var m = overlay.Mark.Clear
         if lingering {
@@ -1979,7 +1997,16 @@ fn draw_bars(bars: Channel<overlay.Mark>) {
             Bar(state, _, bottom) => (state == "done" || state == "failed") && !bottom.starts_with("Listening")
             _ => false
         }
-        _ = o.show(m)
+        // Why it can't draw goes to the log, once, rather than nowhere.
+        match o.show(m) {
+            Ok(_) => told = false
+            Err(e) => {
+                if !told {
+                    log.line(log.path(), "overlay", "can't draw: {e.message}")
+                    told = true
+                }
+            }
+        }
     }
 }
 
