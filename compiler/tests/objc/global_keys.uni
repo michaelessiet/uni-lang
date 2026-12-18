@@ -1,0 +1,129 @@
+// Global keys on macOS (docs/std/ui.md, "The system's services"): the window's `global_keys`
+// are held with the system as Carbon hot keys, which another program (here, the program
+// itself) can then not take, and a hot key pressed runs its handler. The program sends the
+// application's event target the event the system sends for a hot key pressed, as no key can
+// be pressed for it on a machine nobody sits at.
+@experimental import ui
+@experimental import apple
+import time
+
+/// `'UniK'`, the signature uni's hot keys carry, and Carbon's codes.
+const SIGNATURE: u32 = 1433299275
+const KEYBOARD: u32 = 1801812322
+const HOT_KEY_PRESSED: u32 = 5
+const DIRECT_OBJECT: u32 = 757935405
+const HOT_KEY_ID: u32 = 1751869796
+
+extern struct HotkeyId {
+    signature: u32
+    id: u32
+}
+
+struct Keys implements ui.Component {
+    listening: bool = false
+    shown: i64 = 0
+    step: i64 = 0
+
+    fn view(self): ui.View<Keys> {
+        return Window("Keys", width: 320, height: 200, global_keys: [
+            Key("ctrl-alt-cmd-f12", (mut me) => me.listening = !me.listening),
+            Key("ctrl-alt-shift-cmd-k", (mut me) => me.shown += 1),
+        ]) {
+            Column(padding: 16) {
+                Text(if self.listening { "Listening" } else { "Idle" })
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, ok: bool) => me.next(ok))
+            }
+        }
+    }
+
+    fn next(mut self, ok: bool) {
+        match self.step {
+            1 => print("the first key is held: {ok}"),
+            2 => print("sent the first: {ok}; listening {self.listening}, shown {self.shown}"),
+            3 => print("sent the second: {ok}; listening {self.listening}, shown {self.shown}"),
+            4 => print("another program's key goes on: {ok}; listening {self.listening}, shown {self.shown}"),
+            _ => {},
+        }
+        self.step += 1
+    }
+}
+
+/// Whether the system holds ctrl-alt-cmd-f12 already: taking it again is refused.
+fn held(): bool {
+    unsafe {
+        const out = alloc<*void>(1)
+        defer free(out)
+        out.* = null
+        const target = __objc<*void>(c"rt:GetApplicationEventTarget@Carbon")
+        // F12, with cmdKey | optionKey | controlKey.
+        const status = __objc<i32>(c"rt:RegisterEventHotKey@Carbon", 111 as u32, (256 | 2048 | 4096) as u32, HotkeyId { signature: 1415934836, id: 1 }, target, 0 as u32, out as *void)
+        if status == 0 {
+            _ = __objc<i32>(c"rt:UnregisterEventHotKey@Carbon", out.*)
+            return false
+        }
+        return true
+    }
+}
+
+/// Sends the application the event the system sends when hot key `id` of `signature` is
+/// pressed. Carbon's answer: 0 when a handler took it.
+fn press(signature: u32, id: u32): i32 {
+    unsafe {
+        const out = alloc<*void>(1)
+        defer free(out)
+        out.* = null
+        if __objc<i32>(c"rt:CreateEvent@Carbon", null, KEYBOARD, HOT_KEY_PRESSED, 0.0, 0 as u32, out as *void) != 0 {
+            panic("no event")
+        }
+        const event = out.*
+        const key = alloc<HotkeyId>(1)
+        defer free(key)
+        key.* = HotkeyId { signature: signature, id: id }
+        _ = __objc<i32>(c"rt:SetEventParameter@Carbon", event, DIRECT_OBJECT, HOT_KEY_ID, 8 as u64, key as *void)
+        const status = __objc<i32>(c"rt:SendEventToEventTarget@Carbon", event, __objc<*void>(c"rt:GetApplicationEventTarget@Carbon"))
+        __objc<void>(c"rt:ReleaseEvent@Carbon", event)
+        return status
+    }
+}
+
+/// The program's window, found by its title.
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = apple.NSArray.from_raw(__objc<*void>(c"send:windows", app.raw()))
+        var i: u64 = 0
+        while i < ws.count() {
+            const w = ws.objectAtIndex(i)
+            if apple.text(apple.NSString.from_raw(__objc<*void>(c"send:title", w.raw()))) == "Keys" {
+                return w.raw()
+            }
+            i += 1
+        }
+        panic("no window")
+    }
+}
+
+async fn drive(step: i64): bool {
+    var ok = true
+    match step {
+        0 => {},
+        1 => ok = held(),
+        2 => ok = press(SIGNATURE, 1) == 0,
+        3 => ok = press(SIGNATURE, 2) == 0,
+        // eventNotHandledErr: the program's handler leaves it to the next.
+        4 => ok = press(1415934836, 1) == -9874,
+        _ => {
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+            return true
+        },
+    }
+    await time.sleep(400)
+    return ok
+}
+
+fn main() {
+    ui.run(Keys {})
+    print("closed")
+}
