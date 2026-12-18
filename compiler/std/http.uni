@@ -2754,6 +2754,296 @@ pub struct Client {
         return to
     }
 
+    /// Any request, following redirects, whose response body is read as it arrives rather than
+    /// all at once: server-sent events, a model's answer a token at a time, a download too large
+    /// to hold. It gives the response as soon as its headers have arrived, and `next` or
+    /// `next_event` reads the body. `total_timeout_ms` limits the time until the headers;
+    /// after them, `timeout_ms` limits each wait for more of the body, and `max_body` the whole
+    /// of it. The request asks for the body as it is (`accept-encoding: identity`, unless
+    /// `headers` names an encoding), since a compressed body is not decompressed as it streams:
+    /// a server that compresses it anyway is an error.
+    pub async fn send_streaming(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse> {
+        const deadline = if self.total_timeout_ms > 0 { time.now_ms() + self.total_timeout_ms } else { 0 }
+        var m = method.to_upper()
+        var target = url.copy()
+        var data = List<u8>.new()
+        data.extend(body)
+        var sent = streaming_headers(headers)
+        var first = true
+        var hops = 0
+        while true {
+            const res = await self.stream_once(m, target, sent, data, deadline, first)?
+            if hops >= self.max_redirects || res.header("location") == None || !is_redirect(res.status) {
+                return streamable(res, target)
+            }
+            const head = Response { status: res.status, headers: res.headers.copy() }
+            res.copy().close()
+            target = self.next_hop(target, head, mut m, mut data, mut sent, mut first)?
+            hops += 1
+        }
+        return error("unreachable")
+    }
+
+    /// `send_streaming` for code that is not async.
+    @blocking
+    pub fn send_streaming_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse> {
+        const deadline = if self.total_timeout_ms > 0 { time.now_ms() + self.total_timeout_ms } else { 0 }
+        var m = method.to_upper()
+        var target = url.copy()
+        var data = List<u8>.new()
+        data.extend(body)
+        var sent = streaming_headers(headers)
+        var first = true
+        var hops = 0
+        while true {
+            const res = self.stream_once_blocking(m, target, sent, data, deadline, first)?
+            if hops >= self.max_redirects || res.header("location") == None || !is_redirect(res.status) {
+                return streamable(res, target)
+            }
+            const head = Response { status: res.status, headers: res.headers.copy() }
+            res.copy().close()
+            target = self.next_hop(target, head, mut m, mut data, mut sent, mut first)?
+            hops += 1
+        }
+        return error("unreachable")
+    }
+
+    /// One streamed request, without following redirects; tried once more on a new
+    /// connection as `once` is.
+    async fn stream_once(self, method: str, url: str, headers: Map<String, String>, body: [u8], deadline: i64, first: bool): Result<StreamingResponse> {
+        const u = parse_url(url)?
+        const proxy = proxy_for(u)
+        const request = request_bytes(method, u, proxy, self.headers, headers, body, self.keep_alive, first)?
+        if const res = await self.stream_attempt(method, u, proxy, request, deadline, true)? {
+            return res.copy()
+        }
+        if const res = await self.stream_attempt(method, u, proxy, request, deadline, false)? {
+            return res.copy()
+        }
+        return error("cannot fetch {url}: the server closed the connection without answering")
+    }
+
+    @blocking
+    fn stream_once_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8], deadline: i64, first: bool): Result<StreamingResponse> {
+        const u = parse_url(url)?
+        const proxy = proxy_for(u)
+        const request = request_bytes(method, u, proxy, self.headers, headers, body, self.keep_alive, first)?
+        if const res = self.stream_attempt_blocking(method, u, proxy, request, deadline, true)? {
+            return res.copy()
+        }
+        if const res = self.stream_attempt_blocking(method, u, proxy, request, deadline, false)? {
+            return res.copy()
+        }
+        return error("cannot fetch {url}: the server closed the connection without answering")
+    }
+
+    /// One try of a streamed request, as `attempt`; a response that arrives keeps its
+    /// connection's place among the server's connections in use until its body is over.
+    async fn stream_attempt(self, method: str, u: Url, proxy: Proxy?, request: [u8], deadline: i64, reuse: bool): Result<StreamingResponse?> {
+        const key = pool_key(u)
+        const kept = await self.slot(key, deadline, reuse)?
+        const r = await self.stream_head(method, u, proxy, request, deadline, key, kept)
+        match r {
+            Ok(Some(s)) => {
+                return Some(s.copy())
+            }
+            Ok(None) => {
+                self.given_back(key)
+                return Ok(None)
+            }
+            Err(e) => {
+                self.given_back(key)
+                return Err(e.copy())
+            }
+        }
+    }
+
+    @blocking
+    fn stream_attempt_blocking(self, method: str, u: Url, proxy: Proxy?, request: [u8], deadline: i64, reuse: bool): Result<StreamingResponse?> {
+        const key = pool_key(u)
+        const kept = self.slot_blocking(key, deadline, reuse)?
+        const r = self.stream_head_blocking(method, u, proxy, request, deadline, key, kept)
+        match r {
+            Ok(Some(s)) => {
+                return Some(s.copy())
+            }
+            Ok(None) => {
+                self.given_back(key)
+                return Ok(None)
+            }
+            Err(e) => {
+                self.given_back(key)
+                return Err(e.copy())
+            }
+        }
+    }
+
+    /// Sends a request and reads the response until its headers; `None` when a kept
+    /// connection turned out to be closed.
+    async fn stream_head(self, method: str, u: Url, proxy: Proxy?, request: [u8], deadline: i64, key: str, kept: net.Conn?): Result<StreamingResponse?> {
+        const fresh = kept == None
+        const conn = match kept {
+            Some(c) => c.copy(),
+            None => await open(u, proxy, self, deadline)?,
+        }
+        if !fresh && !idempotent(method) && !conn.is_idle() {
+            conn.close()
+            return Ok(None)
+        }
+        var inc = Incoming { head_only: method == "HEAD" }
+        var failed: Error? = None
+        var written = false
+        match left_of(deadline, self.timeout_ms) {
+            Ok(ms) => {
+                if const e = (await conn.with_timeout(ms).write_bytes(request)).err() {
+                    failed = Some(e.copy())
+                } else {
+                    written = true
+                }
+            }
+            Err(e) => {
+                failed = Some(e.copy())
+            }
+        }
+        while failed == None {
+            match inc.parse(self.max_header, self.max_body) {
+                Ok(done) => {
+                    if done || inc.has_head {
+                        break
+                    }
+                }
+                Err(e) => {
+                    failed = Some(e.copy())
+                    break
+                }
+            }
+            match left_of(deadline, self.timeout_ms) {
+                Ok(ms) => {
+                    match await conn.with_timeout(ms).read() {
+                        Ok(part) => {
+                            if part.len == 0 {
+                                inc.ended = true
+                            } else {
+                                inc.add(part)
+                            }
+                        }
+                        Err(e) => {
+                            failed = Some(e.copy())
+                        }
+                    }
+                }
+                Err(e) => {
+                    failed = Some(e.copy())
+                }
+            }
+        }
+        if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
+            conn.close()
+            if written && !idempotent(method) {
+                return error(unanswered(method, u))
+            }
+            return Ok(None)
+        }
+        if const e = failed {
+            conn.close()
+            return Err(e.copy())
+        }
+        return Some(self.streamed(key, conn, inc))
+    }
+
+    @blocking
+    fn stream_head_blocking(self, method: str, u: Url, proxy: Proxy?, request: [u8], deadline: i64, key: str, kept: net.Conn?): Result<StreamingResponse?> {
+        const fresh = kept == None
+        const conn = match kept {
+            Some(c) => c.copy(),
+            None => open_blocking(u, proxy, self, deadline)?,
+        }
+        if !fresh && !idempotent(method) && !conn.is_idle() {
+            conn.close()
+            return Ok(None)
+        }
+        var inc = Incoming { head_only: method == "HEAD" }
+        var failed: Error? = None
+        var written = false
+        match left_of(deadline, self.timeout_ms) {
+            Ok(ms) => {
+                if const e = conn.with_timeout(ms).write_bytes_blocking(request).err() {
+                    failed = Some(e.copy())
+                } else {
+                    written = true
+                }
+            }
+            Err(e) => {
+                failed = Some(e.copy())
+            }
+        }
+        while failed == None {
+            match inc.parse(self.max_header, self.max_body) {
+                Ok(done) => {
+                    if done || inc.has_head {
+                        break
+                    }
+                }
+                Err(e) => {
+                    failed = Some(e.copy())
+                    break
+                }
+            }
+            match left_of(deadline, self.timeout_ms) {
+                Ok(ms) => {
+                    match conn.with_timeout(ms).read_blocking() {
+                        Ok(part) => {
+                            if part.len == 0 {
+                                inc.ended = true
+                            } else {
+                                inc.add(part)
+                            }
+                        }
+                        Err(e) => {
+                            failed = Some(e.copy())
+                        }
+                    }
+                }
+                Err(e) => {
+                    failed = Some(e.copy())
+                }
+            }
+        }
+        if failed != None && !fresh && inc.w.buf.len == 0 && !net.is_timeout(failed!) {
+            conn.close()
+            if written && !idempotent(method) {
+                return error(unanswered(method, u))
+            }
+            return Ok(None)
+        }
+        if const e = failed {
+            conn.close()
+            return Err(e.copy())
+        }
+        return Some(self.streamed(key, conn, inc))
+    }
+
+    /// The response whose headers `inc` has read, its body to be read from `conn`.
+    fn streamed(self, key: str, conn: net.Conn, inc: Incoming): StreamingResponse {
+        var w = Wire {}
+        w.buf.extend(inc.w.buf[inc.body_at..inc.w.buf.len])
+        if inc.want == -1 {
+            w.start_chunks(0)
+        }
+        const head = Response { status: inc.status, headers: inc.headers.copy() }
+        const s = Streaming {
+            client: self.copy(),
+            key: key.copy(),
+            conn: conn.copy(),
+            wire: w,
+            want: inc.want,
+            left: inc.want,
+            eof: inc.ended,
+            reusable: self.keep_alive && !inc.conflict && !asks_close(head),
+        }
+        return StreamingResponse { status: inc.status, headers: inc.headers.copy(), state: Mutex.new(s) }
+    }
+
     /// Closes the connections kept for later requests, for every copy of the client. Those
     /// left are closed when the last copy is dropped.
     pub fn close(own self) {
@@ -2977,6 +3267,491 @@ struct Incoming {
     }
 }
 
+/// A response whose body is read as it arrives, from `Client.send_streaming` or
+/// `http.send_streaming`. Read it with `next`, a piece at a time, or with `next_event`, as
+/// server-sent events; not both, and from one task at a time. Copies share the connection.
+/// Once the body is over its connection is kept for later requests, as `send` keeps one;
+/// `close`, or dropping the last copy, before then closes it.
+pub struct StreamingResponse {
+    /// The status code, as 200 or 404.
+    pub status: i64
+    /// Headers by name, in lower case.
+    pub headers: Map<String, String> = Map<String, String>.new()
+    state: Mutex<Streaming>
+
+    /// A header by name, in any case.
+    pub fn header(self, name: str): String? {
+        return header_in(self.headers, name)
+    }
+
+    /// Whether the status is 2xx.
+    pub fn is_success(self): bool {
+        return self.status >= 200 && self.status < 300
+    }
+
+    /// The next piece of the body, as much as has arrived (a chunked body's pieces without
+    /// their framing), or `None` once the body is over. An error for a body that ends too
+    /// soon, breaks HTTP's framing, is larger than `max_body`, or waits longer than
+    /// `timeout_ms` for more; the connection closes then.
+    pub async fn next(self): Result<List<u8>?> {
+        while true {
+            match self.state.lock().step() {
+                Ok(Piece(data)) => {
+                    return Some(data.copy())
+                }
+                Ok(End) => {
+                    return Ok(None)
+                }
+                Ok(More) => {}
+                Err(e) => {
+                    return Err(e.copy())
+                }
+            }
+            const conn = self.state.lock().conn.copy()
+            const ms = self.state.lock().client.timeout_ms
+            match await conn.with_timeout(ms).read() {
+                Ok(part) => {
+                    self.state.lock().arrived(part)
+                }
+                Err(e) => {
+                    self.state.lock().finish(false)
+                    return Err(e.copy())
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    /// `next` for code that is not async.
+    @blocking
+    pub fn next_blocking(self): Result<List<u8>?> {
+        while true {
+            match self.state.lock().step() {
+                Ok(Piece(data)) => {
+                    return Some(data.copy())
+                }
+                Ok(End) => {
+                    return Ok(None)
+                }
+                Ok(More) => {}
+                Err(e) => {
+                    return Err(e.copy())
+                }
+            }
+            const conn = self.state.lock().conn.copy()
+            const ms = self.state.lock().client.timeout_ms
+            match conn.with_timeout(ms).read_blocking() {
+                Ok(part) => {
+                    self.state.lock().arrived(part)
+                }
+                Err(e) => {
+                    self.state.lock().finish(false)
+                    return Err(e.copy())
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    /// The next server-sent event of a `text/event-stream` body, read as `EventDecoder` reads
+    /// one, or `None` once the body is over; an event the body ends inside is dropped, as
+    /// browsers drop it.
+    pub async fn next_event(self): Result<Event?> {
+        while true {
+            if const e = self.state.lock().events.next() {
+                return Some(e.copy())
+            }
+            match await self.next()? {
+                Some(data) => {
+                    self.state.lock().events.feed(data)
+                }
+                None => {
+                    return Ok(None)
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    /// `next_event` for code that is not async.
+    @blocking
+    pub fn next_event_blocking(self): Result<Event?> {
+        while true {
+            if const e = self.state.lock().events.next() {
+                return Some(e.copy())
+            }
+            match self.next_blocking()? {
+                Some(data) => {
+                    self.state.lock().events.feed(data)
+                }
+                None => {
+                    return Ok(None)
+                }
+            }
+        }
+        return Ok(None)
+    }
+
+    /// Reads the rest of the body, or all of it, and gives it with the status and headers as a
+    /// `Response`, as `send` would have.
+    pub async fn collect(self): Result<Response> {
+        var body = List<u8>.new()
+        while const data = await self.next()? {
+            body.extend(data)
+        }
+        return Response { status: self.status, headers: self.headers.copy(), body: body }
+    }
+
+    /// `collect` for code that is not async.
+    @blocking
+    pub fn collect_blocking(self): Result<Response> {
+        var body = List<u8>.new()
+        while const data = self.next_blocking()? {
+            body.extend(data)
+        }
+        return Response { status: self.status, headers: self.headers.copy(), body: body }
+    }
+
+    /// Stops reading: the connection closes, for every copy, unless the body was over and it
+    /// was kept for later requests.
+    pub fn close(own self) {
+        self.state.lock().finish(false)
+    }
+}
+
+/// What a streamed body's reader does next.
+enum Step {
+    /// Hands out body bytes.
+    Piece(data: List<u8>)
+    /// The body is over.
+    End
+    /// Waits for more to arrive.
+    More
+}
+
+/// A streamed response's connection and what has arrived on it. Dropped with the last copy of
+/// the response: a body not read to its end closes its connection.
+struct Streaming {
+    client: Client
+    /// The server's key in the client's pool, whose count of connections in use this one is
+    /// part of until the body is over.
+    key: String
+    conn: net.Conn
+    /// The bytes that arrived and were not handed out yet: `wire.at` is the first. A chunked
+    /// body's size lines are read in place.
+    wire: Wire
+    /// How the end of the body is known, as in `Incoming`.
+    want: i64
+    /// For a body of known length, the bytes of it still to come.
+    left: i64
+    /// The body bytes handed out so far.
+    given: i64 = 0
+    /// The server finished sending.
+    eof: bool
+    /// The body has been read to its end.
+    over: bool = false
+    /// The connection has been kept or closed.
+    done: bool = false
+    /// Whether the connection may carry another request once the body is over.
+    reusable: bool
+    events: EventDecoder = EventDecoder {}
+
+    /// Bytes that arrived; none once the server has finished.
+    fn arrived(mut self, data: [u8]) {
+        if data.len == 0 {
+            self.eof = true
+        } else {
+            self.wire.buf.extend(data)
+        }
+    }
+
+    /// The next thing to do. An error closes the connection.
+    fn step(mut self): Result<Step> {
+        if self.done {
+            return Step.End
+        }
+        match self.piece() {
+            Ok(data) => {
+                if data.len > 0 {
+                    return Step.Piece(data.copy())
+                }
+            }
+            Err(e) => {
+                self.finish(false)
+                return Err(e.copy())
+            }
+        }
+        if self.over {
+            self.finish(true)
+            return Step.End
+        }
+        if self.eof {
+            self.finish(false)
+            return error("the response ended before its body did")
+        }
+        return Step.More
+    }
+
+    /// The body bytes that have arrived and not been handed out.
+    fn piece(mut self): Result<List<u8>> {
+        var out = List<u8>.new()
+        const max = self.client.max_body
+        if self.want == -3 {
+            self.over = true
+        } else if self.want >= 0 {
+            const have = self.wire.buf.len - self.wire.at
+            const n = if have < self.left { have } else { self.left }
+            out.extend(self.wire.buf[self.wire.at..self.wire.at + n])
+            self.wire.at += n
+            self.left -= n
+            if self.left == 0 {
+                self.over = true
+            }
+        } else if self.want == -2 {
+            out.extend(self.wire.buf[self.wire.at..self.wire.buf.len])
+            self.wire.at = self.wire.buf.len
+            if self.eof {
+                self.over = true
+            }
+        } else {
+            const cap = if max > 0 { max } else { 9223372036854775807 }
+            const end = match more_chunks(mut self.wire, cap, self.client.max_header) {
+                Ok(n) => n,
+                Err(e) => {
+                    return error(if e.message.contains("too large") && !e.message.contains("size") { "the response body is larger than {max} bytes" } else { e.message.copy() })
+                }
+            }
+            out.extend(self.wire.out)
+            self.wire.out.clear()
+            if end >= 0 {
+                self.over = true
+            }
+        }
+        self.given += out.len
+        if max > 0 && self.given > max {
+            return error("the response body is larger than {max} bytes")
+        }
+        // Drop what has been read, once it is all of the buffer or more than 64 KiB.
+        const at = self.wire.at
+        if at > 0 && (at == self.wire.buf.len || at > 65536) {
+            var rest = List<u8>.new()
+            rest.extend(self.wire.buf[at..self.wire.buf.len])
+            self.wire.buf = rest
+            self.wire.moved(at)
+        }
+        return out
+    }
+
+    /// Done with the connection: kept for later requests if the body was read to its end and
+    /// nothing came after it, closed otherwise.
+    fn finish(mut self, read_all: bool) {
+        if self.done {
+            return
+        }
+        self.done = true
+        if read_all && self.reusable && self.want != -2 && !self.eof && self.wire.at == self.wire.buf.len {
+            self.client.keep(self.key, self.conn)
+        } else {
+            self.conn.copy().close()
+        }
+        self.client.given_back(self.key)
+    }
+
+    fn drop(mut self) {
+        self.finish(false)
+    }
+}
+
+/// The headers of a streamed request: `headers`, asking for the body as it is unless they
+/// name an encoding.
+fn streaming_headers(headers: Map<String, String>): Map<String, String> {
+    var out = headers.copy()
+    if header_in(headers, "accept-encoding") == None {
+        out["accept-encoding"] = "identity".copy()
+    }
+    return out
+}
+
+/// `res`, unless its body is compressed, which cannot be read as it streams.
+fn streamable(res: StreamingResponse, url: str): Result<StreamingResponse> {
+    const coding = (res.header("content-encoding") ?? "").trim().to_lower()
+    if coding.len > 0 && coding != "identity" && res.state.lock().want != -3 {
+        res.copy().close()
+        return error("cannot stream the response from {url}: the server compressed it with {coding}, which is not decompressed as it streams")
+    }
+    return res.copy()
+}
+
+/// A server-sent event: what a `text/event-stream` body says between two blank lines.
+pub struct Event {
+    /// The event's type, from its `event:` line; `"message"` when it has none.
+    pub name: String = "message"
+    /// Its `data:` lines, joined by line ends.
+    pub data: String = ""
+    /// The last `id:` the stream gave, at this event or before; empty if none.
+    pub id: String = ""
+
+    /// The data, parsed as JSON.
+    pub fn json(self): Result<json.Value> {
+        return json.parse(self.data)
+    }
+}
+
+/// Reads server-sent events from the bytes of a `text/event-stream` body as they arrive, by
+/// the rules browsers follow (the HTML standard's "event stream interpretation"): lines end in
+/// CR, LF or both; a line starting with `:` is a comment; `event:`, `data:`, `id:` and
+/// `retry:` are the fields, one space after the colon dropped, and other fields are ignored;
+/// a blank line ends an event, which has data or is not one.
+///
+/// ```uni
+/// var d = http.EventDecoder {}
+/// d.feed("data: \{\"token\": \"Hel".bytes().to_list())
+/// assert d.next() == None
+/// d.feed("lo\"\}\n\n".bytes().to_list())
+/// const e = d.next()!
+/// assert e.json()?.get("token").as_text() == Some("Hello")
+/// ```
+pub struct EventDecoder {
+    buf: List<u8> = List<u8>.new()
+    /// Where the next line starts in `buf`.
+    at: i64 = 0
+    /// How far the end of that line has been looked for.
+    scanned: i64 = 0
+    /// The last line ended with a CR that was the last byte to arrive: an LF first in what
+    /// comes next ends the same line.
+    after_cr: bool = false
+    /// The byte order mark a stream may start with has been looked for.
+    started: bool = false
+    name: String = ""
+    data: String = ""
+    last_id: String = ""
+    retry: i64 = -1
+
+    /// Adds bytes that arrived.
+    pub fn feed(mut self, data: [u8]) {
+        self.buf.extend(data)
+    }
+
+    /// The next whole event, or `None` until more bytes arrive.
+    pub fn next(mut self): Event? {
+        while true {
+            if !self.started {
+                const have = self.buf.len - self.at
+                const bom: List<u8> = [239, 187, 191]
+                var i = 0
+                while i < have && i < 3 && self.buf[self.at + i] == bom[i] {
+                    i += 1
+                }
+                if i == 3 {
+                    self.at += 3
+                } else if i == have {
+                    return None
+                }
+                self.started = true
+                self.scanned = self.at
+            }
+            if self.after_cr && self.at < self.buf.len {
+                if self.buf[self.at] == 10 {
+                    self.at += 1
+                    self.scanned = self.at
+                }
+                self.after_cr = false
+            }
+            var i = if self.scanned > self.at { self.scanned } else { self.at }
+            while i < self.buf.len && self.buf[i] != 10 && self.buf[i] != 13 {
+                i += 1
+            }
+            if i == self.buf.len {
+                self.scanned = i
+                self.compact()
+                return None
+            }
+            const line = String.from_utf8_lossy(self.buf[self.at..i])
+            if self.buf[i] == 13 && i + 1 == self.buf.len {
+                self.after_cr = true
+                self.at = i + 1
+            } else if self.buf[i] == 13 && self.buf[i + 1] == 10 {
+                self.at = i + 2
+            } else {
+                self.at = i + 1
+            }
+            self.scanned = self.at
+            if const e = self.line(line) {
+                return e.copy()
+            }
+        }
+        return None
+    }
+
+    /// The last `id:` the stream gave, which a client sends back as `last-event-id` when it
+    /// connects again.
+    pub fn last_id(self): String {
+        return self.last_id.copy()
+    }
+
+    /// How long the stream asked a client to wait before connecting again (`retry:`), or -1
+    /// if it has not said.
+    pub fn retry_ms(self): i64 {
+        return self.retry
+    }
+
+    /// One line; the event it ends, if it is blank and one was given.
+    fn line(mut self, line: str): Event? {
+        if line.len == 0 {
+            if self.data.len == 0 {
+                self.name = ""
+                return None
+            }
+            var data = self.data.copy()
+            if data.ends_with("\n") {
+                data = data[0..data.len - 1].copy()
+            }
+            const e = Event { name: if self.name.len == 0 { "message".copy() } else { self.name.copy() }, data: data, id: self.last_id.copy() }
+            self.name = ""
+            self.data = ""
+            return e
+        }
+        if line.starts_with(":") {
+            return None
+        }
+        var field = line
+        var value = ""
+        if const colon = line.find(":") {
+            field = line[0..colon]
+            value = line[colon + 1..line.len]
+            if value.starts_with(" ") {
+                value = value[1..value.len]
+            }
+        }
+        if field == "event" {
+            self.name = value.copy()
+        } else if field == "data" {
+            self.data.push(value)
+            self.data.push("\n")
+        } else if field == "id" {
+            if !value.contains_char(0 as char) {
+                self.last_id = value.copy()
+            }
+        } else if field == "retry" {
+            if value.len > 0 && value.bytes().all((c) => c >= '0' && c <= '9') {
+                self.retry = i64.parse(value) ?? self.retry
+            }
+        }
+        return None
+    }
+
+    /// Drops the lines already read, once they are all of `buf` or more than 64 KiB.
+    fn compact(mut self) {
+        if self.at > 0 && (self.at == self.buf.len || self.at > 65536) {
+            var rest = List<u8>.new()
+            rest.extend(self.buf[self.at..self.buf.len])
+            self.buf = rest
+            self.scanned -= self.at
+            self.at = 0
+        }
+    }
+}
+
 /// A response's `content-length`: digits, or the same digits repeated as `5, 5`.
 fn response_length(text: str): i64? {
     var n = -1
@@ -3039,6 +3814,35 @@ pub fn post_blocking(url: str, body: str, content_type: str = "application/json"
 @blocking
 pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response> {
     return one_shot().send_blocking(method, url, headers, body)
+}
+
+/// Any request on a connection of its own, its body read as it arrives: `Client.send_streaming`.
+///
+/// ```uni,no_run
+/// import io
+///
+/// async fn main(): Result<void> {
+///     var headers = Map<String, String>.new()
+///     headers["content-type"] = "application/json".copy()
+///     const body = "\{\"model\": \"local\", \"stream\": true, \"messages\": [\{\"role\": \"user\", \"content\": \"Hi\"\}]\}"
+///     const res = await http.send_streaming("POST", "http://127.0.0.1:1234/v1/chat/completions", headers, body.bytes().to_list())?
+///     while const e = await res.next_event()? {
+///         if e.data == "[DONE]" {
+///             break
+///         }
+///         const token = e.json()?.get("choices").at(0).get("delta").get("content").as_text() ?? ""
+///         io.write(token)
+///     }
+/// }
+/// ```
+pub async fn send_streaming(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse> {
+    return await one_shot().send_streaming(method, url, headers, body)
+}
+
+/// `send_streaming` for code that is not async.
+@blocking
+pub fn send_streaming_blocking(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse> {
+    return one_shot().send_streaming_blocking(method, url, headers, body)
 }
 
 fn is_redirect(status: i64): bool {

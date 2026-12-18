@@ -1,0 +1,75 @@
+events
+  200 text/event-stream true
+  delta: Hel
+  delta: lo
+  delta:  there
+  done (message)
+  text: Hello there
+chunked
+  200 text/plain
+  piece: Hel
+  piece: lo
+  piece:  there
+  end
+sized
+  200 -
+  piece: Hel
+  piece: lo
+  piece:  there
+  end
+until the server closes
+  200 -
+  piece: Hel
+  piece: lo
+  piece:  there
+  end
+no body
+  204 -
+  end
+a chunk split across reads
+  200 -
+  piece: Hello
+  end
+sized, ending too soon
+  200 -
+  piece: Hel
+  piece: lo
+  error: the response ended before its body did
+chunked, ending too soon
+  200 -
+  piece: Hel
+  error: the response ended before its body did
+a bad chunk
+  200 -
+  piece: Hel
+  error: a chunk without a size
+compressed
+  error: cannot stream the response from http://127.0.0.1:PORT/: the server compressed it with gzip, which is not decompressed as it streams
+max_body
+  piece: abc
+  error: the response body is larger than 4 bytes
+a server that stops sending
+  piece: abc
+  timed out: true
+keep-alive
+  ok
+  ok
+  ok
+  then send: ok
+  after close: ok
+  connections: 2
+decoder
+  add id=7 data=one|two
+  message id=7 data=three
+  message id=7 data=four
+  message id=7 data=five
+  message id=7 data=six
+  message id= data=seven
+  message id= data=eight
+  message id= data=
+  message id= data= nine
+  retry_ms 1500, last_id ""
+  waiting: true
+  waiting: true
+  message id= data=ten
+  tiny id= data=eleven

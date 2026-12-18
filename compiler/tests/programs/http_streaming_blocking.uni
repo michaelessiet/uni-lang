@@ -1,0 +1,44 @@
+// `send_streaming_blocking` and the `_blocking` readers, in a `main` that is not async, against
+// a server on a worker thread that sends server-sent events in pieces as the client reads.
+import http
+import net
+import time
+
+@blocking
+fn serve(l: net.Listener, read: Channel<bool>): Result<void> {
+    const conn = l.accept_blocking(3000)?.with_timeout(3000)
+    var seen = String.new()
+    while !seen.contains("\r\n\r\n") {
+        const part = conn.read_blocking()?
+        if part.len == 0 {
+            return
+        }
+        seen.push(String.from_utf8_lossy(part))
+    }
+    const identity = seen.contains("accept-encoding: identity")
+    conn.write_blocking("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nx-identity: {identity}\r\n\r\n")?
+    for word in ["one", "two", "three"] {
+        const event = "data: {word}\n\n"
+        conn.write_blocking("{event.len:x}\r\n{event}\r\n")?
+        if read.receive_timeout_blocking(2000).is_error() {
+            print("server: the client did not read {word} before the next was sent")
+        }
+    }
+    conn.write_blocking("0\r\n\r\n")?
+    _ = conn.read_blocking()
+}
+
+fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const port = l.port
+    const read = Channel<bool>.new()
+    const worker = spawn(() => serve(l, read))
+    const res = http.send_streaming_blocking("GET", "http://127.0.0.1:{port}/", Map<String, String>.new(), List<u8>.new())?
+    print("{res.status}, asked for the body as it is: {res.header("x-identity") ?? "-"}")
+    while const e = res.next_event_blocking()? {
+        print("event: {e.data}")
+        read.send(true)
+    }
+    print("end")
+    worker.wait()?
+}

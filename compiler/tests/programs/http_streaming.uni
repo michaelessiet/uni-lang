@@ -1,0 +1,275 @@
+// The HTTP client reading response bodies as they arrive (`send_streaming`): server-sent
+// events from an `http` server, chunked, sized and unsized bodies from servers written with
+// `net` that wait for the client to have read each piece before sending the next, a kept
+// connection reused once a streamed body is over, bodies that end too soon or grow too large,
+// and the event decoder on its own.
+import http
+import net
+import time
+
+fn bytes(text: str): List<u8> {
+    return text.bytes().to_list()
+}
+
+// Server-sent events, each sent only once the client has read the one before.
+async fn events(req: http.Request, read_signal: Channel<bool>): http.Response {
+    const out = Channel<String>.new()
+    const gone = Channel<bool>.new()
+    feed(out, gone, read_signal).detach()
+    return http.event_stream(out, gone)
+}
+
+async fn moved(req: http.Request): http.Response {
+    return http.redirect("/events")
+}
+
+// Each sent only once the client has said, on `read_signal`, that it read the one before.
+async fn feed(out: Channel<String>, gone: Channel<bool>, read_signal: Channel<bool>) {
+    for word in ["Hel", "lo", " there"] {
+        out.send(http.event("\{\"token\": \"{word}\"\}", "delta"))
+        select {
+            await gone.receive() => break
+            await read_signal.receive() => {}
+        }
+    }
+    out.send(http.event("[DONE]"))
+    out.close()
+}
+
+// One connection: reads a request, then writes each of `parts`, waiting for the client to
+// say it read the one before (or, unless `paced`, a moment); closes the connection after
+// them if `close`.
+async fn serve_parts(l: net.Listener, parts: [String], close: bool, read_signal: Channel<bool>, paced: bool = true) {
+    const conn = match await l.accept(3000) {
+        Ok(c) => c.with_timeout(3000),
+        Err(_) => return,
+    }
+    var seen = String.new()
+    while !seen.contains("\r\n\r\n") {
+        match await conn.read() {
+            Ok(part) => {
+                if part.len == 0 {
+                    return
+                }
+                seen.push(String.from_utf8_lossy(part))
+            }
+            Err(_) => return,
+        }
+    }
+    for i, p in parts {
+        if i > 0 && !paced {
+            await time.sleep(50)
+        } else if i > 0 {
+            select {
+                await read_signal.receive() => {}
+                await time.sleep(2000) => {
+                    print("  (the client did not read piece {i - 1})")
+                }
+            }
+        }
+        _ = await conn.write_bytes(bytes(p))
+    }
+    if close {
+        conn.close()
+    } else {
+        // Leave it open for a while, as a server keeping it alive does.
+        _ = await conn.read()
+    }
+}
+
+// Reads a streamed body piece by piece, telling the server after each.
+async fn read_pieces(res: http.StreamingResponse, read_signal: Channel<bool>): Result<void> {
+    while const data = await res.next()? {
+        print("  piece: {String.from_utf8_lossy(data)}")
+        read_signal.send(true)
+    }
+    print("  end")
+}
+
+async fn raw(name: str, parts: [String], close: bool, paced: bool = true): Result<void> {
+    print(name)
+    const read_signal = Channel<bool>.new()
+    const l = net.listen("127.0.0.1", 0)?
+    const server = serve_parts(l, parts, close, read_signal, paced)
+    match await http.send_streaming("GET", "http://127.0.0.1:{l.port}/", Map<String, String>.new(), List<u8>.new()) {
+        Ok(res) => {
+            print("  {res.status} {res.header("content-type") ?? "-"}")
+            match await read_pieces(res, read_signal) {
+                Ok(_) => {}
+                Err(e) => {
+                    print("  error: {e.message}")
+                }
+            }
+        }
+        Err(e) => {
+            print("  error: {e.message.replace("{l.port}", "PORT")}")
+        }
+    }
+    l.close()
+    await server
+}
+
+// A server that answers every request on a connection with `reply`, counting connections.
+async fn keep_serving(l: net.Listener, reply: [u8], accepted: Atomic<i64>) {
+    while true {
+        const conn = match await l.accept(1500) {
+            Ok(c) => c.with_timeout(1500),
+            Err(_) => return,
+        }
+        accepted.fetch_add(1)
+        var seen = String.new()
+        while true {
+            match await conn.read() {
+                Ok(part) => {
+                    if part.len == 0 {
+                        break
+                    }
+                    seen.push(String.from_utf8_lossy(part))
+                }
+                Err(_) => break,
+            }
+            while const at = seen.find("\r\n\r\n") {
+                seen = seen[at + 4..seen.len].copy()
+                _ = await conn.write_bytes(reply)
+            }
+        }
+    }
+}
+
+fn drain(mut d: http.EventDecoder) {
+    while const e = d.next() {
+        print("  {e.name} id={e.id} data={e.data.replace("\n", "|")}")
+    }
+}
+
+async fn main(): Result<void> {
+    const read_signal = Channel<bool>.new()
+    // Server-sent events from an `http` server, a token at a time, after a redirect.
+    print("events")
+    const server = http.listen(0)?
+    var r = http.Router {}
+    r.get("/events", (req: http.Request) => events(req, read_signal))
+    r.get("/go", (req: http.Request) => moved(req))
+    const serving = server.serve(r)
+    const res = await http.send_streaming("GET", "http://127.0.0.1:{server.port()}/go", Map<String, String>.new(), List<u8>.new())?
+    print("  {res.status} {res.header("content-type") ?? "-"} {res.is_success()}")
+    var text = String.new()
+    while const e = await res.next_event()? {
+        if e.data == "[DONE]" {
+            print("  done ({e.name})")
+            break
+        }
+        const token = e.json()?.get("token").as_text() ?? ""
+        text.push(token)
+        print("  {e.name}: {token}")
+        read_signal.send(true)
+    }
+    print("  text: {text}")
+    res.close()
+    server.stop()
+    await serving?
+
+    // Bodies from servers that wait for each piece to be read.
+    await raw("chunked", ["HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ntransfer-encoding: chunked\r\n\r\n3\r\nHel\r\n", "2\r\nlo\r\n", "6\r\n there\r\n0\r\n\r\n"], false)?
+    await raw("sized", ["HTTP/1.1 200 OK\r\ncontent-length: 11\r\n\r\nHel", "lo", " there"], false)?
+    await raw("until the server closes", ["HTTP/1.1 200 OK\r\n\r\nHel", "lo", " there"], true)?
+    await raw("no body", ["HTTP/1.1 204 No Content\r\n\r\n"], false)?
+    await raw("a chunk split across reads", ["HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nHe", "llo\r\n0\r\n", "\r\n"], false, paced: false)?
+
+    // Bodies that go wrong.
+    await raw("sized, ending too soon", ["HTTP/1.1 200 OK\r\ncontent-length: 11\r\n\r\nHel", "lo"], true)?
+    await raw("chunked, ending too soon", ["HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nHel\r\n"], true)?
+    await raw("a bad chunk", ["HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nHel\r\n", "zz\r\n"], false)?
+    await raw("compressed", ["HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: 3\r\n\r\nabc"], false)?
+
+    print("max_body")
+    const capped_signal = Channel<bool>.new()
+    var small = http.Client { max_body: 4 }
+    const l = net.listen("127.0.0.1", 0)?
+    const big = serve_parts(l, ["HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n", "3\r\ndef\r\n0\r\n\r\n"], false, capped_signal)
+    const capped = await small.send_streaming("GET", "http://127.0.0.1:{l.port}/", Map<String, String>.new(), List<u8>.new())?
+    match await read_pieces(capped, capped_signal) {
+        Ok(_) => {}
+        Err(e) => {
+            print("  error: {e.message}")
+        }
+    }
+    l.close()
+    await big
+
+    print("a server that stops sending")
+    const slow_signal = Channel<bool>.new()
+    var quick = http.Client { timeout_ms: 200 }
+    const l2 = net.listen("127.0.0.1", 0)?
+    const stalled = serve_parts(l2, ["HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nabc", "def"], false, slow_signal)
+    const slow = await quick.send_streaming("GET", "http://127.0.0.1:{l2.port}/", Map<String, String>.new(), List<u8>.new())?
+    print("  piece: {String.from_utf8_lossy((await slow.next()?)!)}")
+    match await slow.next() {
+        Ok(_) => print("  no error"),
+        Err(e) => print("  timed out: {http.is_timeout(e)}"),
+    }
+    slow_signal.send(true)
+    l2.close()
+    await stalled
+
+    // A streamed body read to its end leaves its connection for the next request.
+    print("keep-alive")
+    const l3 = net.listen("127.0.0.1", 0)?
+    const accepted = Atomic<i64>.new(0)
+    const kept = keep_serving(l3, bytes("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"), accepted)
+    const c = http.Client {}
+    const url = "http://127.0.0.1:{l3.port}/"
+    for i in 0..3 {
+        const s = await c.send_streaming("GET", url, Map<String, String>.new(), List<u8>.new())?
+        print("  {(await s.collect()?).text()}")
+    }
+    const plain = await c.get(url)?
+    print("  then send: {plain.text()}")
+    // One left unread closes its connection, and the next request opens another.
+    const unread = await c.send_streaming("GET", url, Map<String, String>.new(), List<u8>.new())?
+    unread.close()
+    print("  after close: {(await c.get(url)?).text()}")
+    print("  connections: {accepted.load()}")
+    c.close()
+    l3.close()
+    await kept
+
+    // The decoder by itself.
+    print("decoder")
+    var d = http.EventDecoder {}
+    // A byte order mark, a comment, `event`, `id` and data over two lines, ending in CRLF.
+    d.feed([239, 187, 191])
+    d.feed(bytes(": a comment\r\nevent: add\r\nid: 7\r\ndata: one\r\ndata:two\r\n\r\n"))
+    drain(mut d)
+    // Lines ending in CR alone, one of them the last byte of a piece.
+    d.feed(bytes("data: three\r"))
+    d.feed(bytes("\rdata: four\r\r"))
+    drain(mut d)
+    // An LF after a CR that ended a piece belongs to that line.
+    d.feed(bytes("data: five\r"))
+    d.feed(bytes("\n\n"))
+    drain(mut d)
+    // The id stays for later events; an empty id clears it; an id with NUL is ignored.
+    d.feed(bytes("data: six\n\nid\ndata: seven\n\nid: a\u{0}b\ndata: eight\n\n"))
+    drain(mut d)
+    // No data: no event, and the type does not carry over. `data` without a colon is an
+    // empty line of data. Unknown fields are ignored.
+    d.feed(bytes("event: lost\n\ndata\n\nfoo: bar\ndata:  nine\n\n"))
+    drain(mut d)
+    // `retry` with digits only.
+    d.feed(bytes("retry: 1500\n\nretry: 2x\n\n"))
+    drain(mut d)
+    print("  retry_ms {d.retry_ms()}, last_id \"{d.last_id()}\"")
+    // An event not yet ended by a blank line waits for one.
+    d.feed(bytes("data: ten"))
+    print("  waiting: {d.next() == None}")
+    d.feed(bytes("\n"))
+    print("  waiting: {d.next() == None}")
+    d.feed(bytes("\n"))
+    drain(mut d)
+    // Pieces of one byte.
+    for b in bytes("event: tiny\ndata: eleven\n\n") {
+        d.feed([b])
+    }
+    drain(mut d)
+}
