@@ -1,0 +1,104 @@
+// Commands that worked, saved with their steps, so that saying one again runs it without the
+// model. Each step names its element by path (`click @window/toolbar/button:Downloads`),
+// which a later look finds again even though the element numbers have changed; a step whose
+// element is gone sends the command to the model instead.
+import fs
+import json
+
+pub struct Macros {
+    /// Where they are kept; none in the tour and the tests, which keep them in memory.
+    pub file: String = ""
+    pub saved: Map<String, List<String>> = Map<String, List<String>>.new()
+
+    /// The macros in `file`, or none when it is missing or unreadable.
+    @blocking
+    pub fn load(file: str): Macros {
+        var m = Macros { file: file.copy() }
+        const text = fs.read_text(file) ?? return m
+        const v = json.parse(text) ?? return m
+        for item in v.items_of("macros") {
+            const command = item.get("command").as_text() ?? continue
+            var steps: List<String> = []
+            for s in item.items_of("steps") {
+                steps.push(s.as_text() ?? continue)
+            }
+            if steps.len > 0 {
+                m.saved[command] = steps
+            }
+        }
+        return m
+    }
+
+    /// The steps saved for what was said, matched without case, punctuation or extra words of
+    /// politeness.
+    pub fn get(self, command: str): List<String>? {
+        return self.saved.get(key(command))?.copy()
+    }
+
+    /// Saves the steps for a command, and writes the file.
+    @blocking
+    pub fn put(mut self, command: str, own steps: List<String>) {
+        self.saved[key(command)] = steps
+        self.write()
+    }
+
+    /// Forgets one command, or all of them with none.
+    @blocking
+    pub fn forget(mut self, command: str = "") {
+        if command.len == 0 {
+            self.saved.clear()
+        } else {
+            _ = self.saved.remove(key(command))
+        }
+        self.write()
+    }
+
+    @blocking
+    fn write(self) {
+        if self.file.len == 0 {
+            return
+        }
+        var list = json.array()
+        for command, steps in self.saved {
+            var item = json.object()
+            item.set("command", json.text(command))
+            var s = json.array()
+            for line in steps {
+                s.push(json.text(line))
+            }
+            item.set("steps", s)
+            list.push(item)
+        }
+        var root = json.object()
+        root.set("macros", list)
+        _ = fs.write_text(self.file, root.pretty())
+    }
+}
+
+/// A command as macros are keyed: lower case, letters and digits, without "please" and the
+/// like, one space between words.
+pub fn key(command: str): String {
+    var cleaned = String.new()
+    for ch in command.to_lower().chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch as u32 > 127 {
+            cleaned.push_char(ch)
+        } else {
+            cleaned.push_char(' ')
+        }
+    }
+    var words: List<String> = []
+    for w in cleaned.split(" ") {
+        if w.len > 0 && w != "please" && w != "hey" && w != "pilot" && w != "can" && w != "you" && w != "could" {
+            words.push(w.copy())
+        }
+    }
+    return words.join(" ")
+}
+
+test "commands are matched without case, punctuation or please" {
+    assert key("Please, open my Downloads!") == "open my downloads"
+    var m = Macros {}
+    m.put("Show my downloads", ["key cmd+alt+l"])
+    assert m.get("show my downloads please") != None
+    assert m.get("show my documents") == None
+}

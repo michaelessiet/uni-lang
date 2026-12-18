@@ -1,0 +1,123 @@
+// The model, through LM Studio's server on this Mac: OpenAI's chat completions API at
+// http://127.0.0.1:1234/v1, with the plan streamed back token by token as server-sent events.
+//
+// Nothing leaves the Mac: the server is local, and the model runs on it. LM Studio keeps the
+// beginning of the last conversation read (its prompt cache), and the agent keeps every
+// conversation's beginning the same, so a new command only costs the model the new lines.
+import http
+import json
+import pilot.agent.{Brain, Message}
+
+pub struct Lm implements Brain {
+    /// The server, without a trailing slash.
+    pub base: String = "http://127.0.0.1:1234/v1"
+    /// The model that plans, as LM Studio names it; empty for the first one loaded.
+    pub model: String = ""
+    /// A small, quick model for the first try at each command, when set.
+    pub quick_model: String = ""
+    pub temperature: f64 = 0.1
+    pub max_tokens: i64 = 600
+    /// Sent with every request: `Authorization: Bearer ...` when the server asks for a key.
+    pub api_key: String = ""
+    client: http.Client = http.Client { timeout_ms: 120000, total_timeout_ms: 120000, max_body: 0 }
+    res: http.StreamingResponse? = None
+    /// What came back in `reasoning_content`, which some models fill before answering; kept
+    /// for the log, never read as plan.
+    pub thought: String = ""
+
+    /// The models LM Studio has, loaded or able to load, by name.
+    @blocking
+    pub fn models(self): Result<List<String>> {
+        const r = self.client.send_blocking("GET", "{self.base}/models", self.headers(), List<u8>.new())?
+        if !r.is_success() {
+            return error("LM Studio answered {r.status} to GET /models: {r.text()}")
+        }
+        var out: List<String> = []
+        for m in r.json()?.items_of("data") {
+            out.push(m.get("id").as_text() ?? continue)
+        }
+        return out
+    }
+
+    fn headers(self): Map<String, String> {
+        var h = Map<String, String>.new()
+        h["content-type"] = "application/json".copy()
+        if self.api_key.len > 0 {
+            h["authorization"] = "Bearer {self.api_key}"
+        }
+        return h
+    }
+
+    /// The request's body: the conversation, streamed, with the settings above.
+    pub fn body(self, messages: [Message], quick: bool): String {
+        var list = json.array()
+        for m in messages {
+            var o = json.object()
+            o.set("role", json.text(m.role))
+            o.set("content", json.text(m.content))
+            list.push(o)
+        }
+        var b = json.object()
+        const model = if quick && self.quick_model.len > 0 { self.quick_model.copy() } else { self.model.copy() }
+        if model.len > 0 {
+            b.set("model", json.text(model))
+        }
+        b.set("messages", list)
+        b.set("stream", json.boolean(true))
+        b.set("temperature", json.number(self.temperature))
+        b.set("max_tokens", json.int(self.max_tokens))
+        return b.to_json()
+    }
+
+    @blocking
+    pub fn start(mut self, messages: [Message], quick: bool): Result<void> {
+        self.res = None
+        self.thought.clear()
+        const body = self.body(messages, quick)
+        const r = self.client.send_streaming_blocking("POST", "{self.base}/chat/completions", self.headers(), body.bytes().to_list())?
+        if !r.is_success() {
+            const text = r.collect_blocking()?.text()
+            return error("LM Studio answered {r.status}: {text}")
+        }
+        self.res = Some(r)
+        return
+    }
+
+    @blocking
+    pub fn next(mut self): Result<String?> {
+        const r = self.res ?? return None
+        while const e = r.next_event_blocking()? {
+            if e.data == "[DONE]" {
+                break
+            }
+            const v = e.json()?
+            if const err = v.get("error").get("message").as_text() {
+                return error("LM Studio: {err}")
+            }
+            const delta = v.get("choices").at(0).get("delta")
+            if const t = delta.get("reasoning_content").as_text() {
+                self.thought.push(t)
+            }
+            if const t = delta.get("content").as_text() {
+                if t.len > 0 {
+                    return t
+                }
+            }
+        }
+        self.res = None
+        return None
+    }
+
+    pub fn stop(mut self) {
+        // Dropping the response closes its connection, which tells LM Studio to stop writing.
+        self.res = None
+    }
+}
+
+test "the request streams the conversation to the model asked for" {
+    const lm = Lm { model: "qwen", quick_model: "small" }
+    const msgs = [Message { role: "system", content: "s" }, Message { role: "user", content: "say \"hi\"" }]
+    assert lm.body(msgs, false) == "\{\"model\":\"qwen\",\"messages\":[\{\"role\":\"system\",\"content\":\"s\"\},\{\"role\":\"user\",\"content\":\"say \\\"hi\\\"\"\}],\"stream\":true,\"temperature\":0.1,\"max_tokens\":600\}"
+    assert lm.body(msgs, true).contains("\"model\":\"small\"")
+    assert !(Lm {}).body(msgs, false).contains("model")
+}

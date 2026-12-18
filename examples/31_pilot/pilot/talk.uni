@@ -1,0 +1,63 @@
+// The person at this Mac: replies spoken with `say` and printed, and yes or no heard through
+// the microphone or typed at the terminal.
+import io
+import pilot.agent.{Desktop, Person}
+import pilot.plan
+import pilot.plan.{Act}
+import pilot.screen.{Node, Screen}
+import pilot.voice
+import pilot.voice.{Voice}
+
+pub struct Talk implements Person {
+    pub voice: Voice = Voice {}
+    /// Whether a yes or no is heard (true) or typed (false).
+    pub hears: bool = false
+    /// Whether to print what the agent is doing.
+    pub notes: bool = true
+
+    @blocking
+    pub fn say(mut self, text: str) {
+        print("pilot: {text}")
+        self.voice.speak(text)
+    }
+
+    @blocking
+    pub fn confirm(mut self, question: str): bool {
+        print("pilot asks: {question}")
+        if self.hears {
+            self.voice.speak("{question} Say yes or no.", wait: true)
+            const answer = self.voice.listen() ?? ""
+            print("you said: {answer}")
+            return voice.is_yes(answer)
+        }
+        self.voice.speak(question)
+        io.write("yes or no? ")
+        io.flush()
+        const answer = io.read_line() ?? ""
+        return voice.is_yes(answer)
+    }
+
+    pub fn note(mut self, line: str) {
+        if self.notes {
+            print("  · {line}")
+        }
+    }
+}
+
+/// A desktop that looks but only says what it would do: for trying the model on real windows
+/// without touching them (`--dry-run`).
+pub struct DryRun implements Desktop {
+    pub inner: Box<any Desktop>
+
+    @blocking
+    pub fn look(mut self): Result<Screen> {
+        return self.inner.look()
+    }
+
+    @blocking
+    pub fn act(mut self, act: Act, node: Node?): Result<void> {
+        const on = if const n = node { " ({n.role} \"{n.title}\")" } else { "" }
+        print("  would do: {plan.write(act)}{on}")
+        return
+    }
+}

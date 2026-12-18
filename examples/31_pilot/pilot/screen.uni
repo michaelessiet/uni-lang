@@ -1,0 +1,225 @@
+// What the agent sees: the front window as a list of elements from the Accessibility tree,
+// written out as a short outline for the model, and the difference between two looks.
+//
+// Elements are numbered in the outline (`e12`), and those numbers change from one look to the
+// next. Each element also has a `path`, its roles and names from the window down, which stays
+// the same while the element does: diffs and saved macros go by the path.
+
+/// Where an element is on the screen, in points, from the top left of the main display.
+pub struct Rect {
+    pub x: f64 = 0
+    pub y: f64 = 0
+    pub w: f64 = 0
+    pub h: f64 = 0
+
+    pub fn center_x(self): f64 { return self.x + self.w / 2 }
+    pub fn center_y(self): f64 { return self.y + self.h / 2 }
+    pub fn is_empty(self): bool { return self.w <= 0 || self.h <= 0 }
+}
+
+/// One element of the front window.
+pub struct Node {
+    /// The short role: `button`, `field`, `text`, `link`, `row`, `menu item`, ...
+    pub role: String
+    /// What it is called: its title, label, description or placeholder, the first given.
+    pub title: String = ""
+    /// What it holds: a field's text, a checkbox's state, a slider's number.
+    pub value: String = ""
+    pub frame: Rect = Rect {}
+    /// How deep it is under the window, for the outline's indentation.
+    pub depth: i64 = 0
+    /// Its roles and names from the window down, which stays the same while it does.
+    pub path: String = ""
+    pub enabled: bool = true
+    pub focused: bool = false
+    /// Whether it can be pressed by its own action (`AXPress`) rather than a click.
+    pub pressable: bool = false
+}
+
+/// One look at the screen: the app in front, its front window, and that window's elements in
+/// order, the window first.
+pub struct Screen {
+    pub app: String = ""
+    pub window: String = ""
+    pub nodes: List<Node> = []
+    /// The apps running, by name, for `open` and `switch`.
+    pub apps: List<String> = []
+
+    /// The element numbered `id` in the outline (`e12` or `12`).
+    pub fn find(self, id: str): Node? {
+        const digits = if id.starts_with("e") { id[1..id.len] } else { id }
+        const n = i64.parse(digits) ?? 0
+        if n < 1 || n > self.nodes.len {
+            return None
+        }
+        return self.nodes[n - 1].copy()
+    }
+
+    /// The element whose path is `path`.
+    pub fn find_path(self, path: str): Node? {
+        for n in self.nodes {
+            if n.path == path {
+                return n.copy()
+            }
+        }
+        return None
+    }
+
+    /// The first element whose title or value has `text` in it, ignoring case.
+    pub fn find_text(self, text: str): Node? {
+        const want = text.to_lower()
+        for n in self.nodes {
+            if n.title.to_lower().contains(want) || n.value.to_lower().contains(want) {
+                return n.copy()
+            }
+        }
+        return None
+    }
+
+    /// Whether any title or value has `text` in it, ignoring case, or the window's or app's
+    /// name does.
+    pub fn shows(self, text: str): bool {
+        const want = text.to_lower()
+        if self.window.to_lower().contains(want) || self.app.to_lower().contains(want) {
+            return true
+        }
+        return self.find_text(text) != None
+    }
+
+    /// The outline the model reads: a heading, then one line for each element, indented by
+    /// depth: `e12 button "Back"`, with its value and state when it has them. At most `limit`
+    /// elements are written; the rest are counted.
+    pub fn outline(self, limit: i64 = 300): String {
+        var out = String.new()
+        out.push("app \"{self.app}\", window \"{self.window}\"\n")
+        var written = 0
+        for (i, n) in self.nodes.iter().enumerate() {
+            if written >= limit {
+                out.push("... {self.nodes.len - written} more elements\n")
+                break
+            }
+            out.push("  ".repeat(math_min(n.depth, 12)))
+            out.push("e{i + 1} {line(n)}\n")
+            written += 1
+        }
+        return out
+    }
+}
+
+/// An element as the outline and the diff write it, without its number.
+pub fn line(n: Node): String {
+    var s = n.role.copy()
+    if n.title.len > 0 {
+        s.push(" \"{clip(n.title, 80)}\"")
+    }
+    if n.value.len > 0 && n.value != n.title {
+        s.push(" = \"{clip(n.value, 120)}\"")
+    }
+    if n.focused {
+        s.push(" (focused)")
+    }
+    if !n.enabled {
+        s.push(" (disabled)")
+    }
+    return s
+}
+
+/// `text` on one line, at most `max` bytes, cut at a character and marked with an ellipsis.
+pub fn clip(text: str, max: i64): String {
+    var out = String.new()
+    for ch in text.chars() {
+        if out.len >= max {
+            out.push("…")
+            break
+        }
+        if ch == '\n' || ch == '\r' || ch == '\t' {
+            out.push_char(' ')
+        } else if ch == '"' {
+            out.push_char('\'')
+        } else {
+            out.push_char(ch)
+        }
+    }
+    return out
+}
+
+fn math_min(a: i64, b: i64): i64 {
+    return if a < b { a } else { b }
+}
+
+/// What changed from `before` to `after`, as the model reads it: a new app or window, and
+/// the elements that came, went or changed, by path, with their numbers in `after`. Empty
+/// when nothing changed. At most `limit` lines; a change bigger than that is better sent as
+/// the whole outline, which `is_big` says.
+pub struct Diff {
+    pub text: String = ""
+    pub changes: i64 = 0
+    pub is_big: bool = false
+}
+
+pub fn diff(before: Screen, after: Screen, limit: i64 = 40): Diff {
+    var d = Diff {}
+    if before.app != after.app || before.window != after.window {
+        d.text.push("now app \"{after.app}\", window \"{after.window}\"\n")
+        d.changes += 1
+    }
+    var old = Map<String, String>.new()
+    for n in before.nodes {
+        old[n.path] = line(n)
+    }
+    var seen = Set<String>.new()
+    for (i, n) in after.nodes.iter().enumerate() {
+        _ = seen.insert(n.path.copy())
+        const now = line(n)
+        if const was = old.get(n.path) {
+            if was != now {
+                d.changes += 1
+                if d.changes <= limit {
+                    d.text.push("~ e{i + 1} {now}\n")
+                }
+            }
+        } else {
+            d.changes += 1
+            if d.changes <= limit {
+                d.text.push("+ e{i + 1} {now}\n")
+            }
+        }
+    }
+    for n in before.nodes {
+        if !seen.contains(n.path) {
+            d.changes += 1
+            if d.changes <= limit {
+                d.text.push("- {line(n)}\n")
+            }
+        }
+    }
+    d.is_big = d.changes > limit
+    return d
+}
+
+test "the outline numbers elements and indents them" {
+    const s = Screen { app: "Finder", window: "Downloads", nodes: [
+        Node { role: "window", title: "Downloads", path: "window" },
+        Node { role: "button", title: "Back", depth: 1, path: "window/button:Back" },
+        Node { role: "field", title: "Search", value: "", depth: 1, focused: true, path: "window/field:Search" },
+    ] }
+    assert s.outline() == "app \"Finder\", window \"Downloads\"\ne1 window \"Downloads\"\n  e2 button \"Back\"\n  e3 field \"Search\" (focused)\n"
+    assert (s.find("e2")?.title ?? "") == "Back"
+    assert s.find("9") == None
+    assert s.shows("downloads")
+}
+
+test "a diff names what came, went and changed" {
+    const a = Screen { app: "Safari", window: "Start", nodes: [
+        Node { role: "field", title: "Address", value: "", path: "w/field:Address" },
+        Node { role: "link", title: "News", path: "w/link:News" },
+    ] }
+    const b = Screen { app: "Safari", window: "Start", nodes: [
+        Node { role: "field", title: "Address", value: "uni-lang", path: "w/field:Address" },
+        Node { role: "button", title: "Go", path: "w/button:Go" },
+    ] }
+    const d = diff(a, b)
+    assert d.text == "~ e1 field \"Address\" = \"uni-lang\"\n+ e2 button \"Go\"\n- link \"News\"\n"
+    assert d.changes == 3
+    assert diff(b, b).changes == 0
+}

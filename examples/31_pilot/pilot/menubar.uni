@@ -1,0 +1,284 @@
+// Pilot in the menu bar: an item at the right of the menu bar, and a small window with what
+// Pilot hears, says and is doing, a field to type a command in, and Yes and No when it asks.
+//
+// The agent runs on a worker thread of its own, so the window never waits for the model or
+// the Mac. Commands go to it on one channel; what it says, asks and does comes back on
+// another, which a stream in the window reads; a Yes or No goes back on a third.
+//
+// A global hotkey (a key that calls Pilot from any app) comes with ui's hotkey support, which
+// is still being added: until then, the menu bar item's Talk to Pilot, or the window's Talk
+// button, starts listening.
+@experimental import ui
+import pilot.agent
+import pilot.agent.{Outcome}
+import pilot.setup
+import pilot.voice
+import pilot.voice.{Voice}
+
+/// Something for the window: `kind` is `status`, `heard`, `said`, `note`, `ask`,
+/// `answered` or `done`.
+pub struct Note {
+    pub kind: String
+    pub text: String = ""
+}
+
+/// What the worker is asked to do: run a command, typed, or heard first (`listen`); or forget
+/// the saved commands.
+pub struct Job {
+    pub text: String = ""
+    pub listen: bool = false
+    pub forget: bool = false
+}
+
+/// The person, as the window and the worker see them: what Pilot says goes to the window and
+/// is spoken; a question is spoken, and answered by Yes or No in the window, or out loud when
+/// the command was spoken.
+struct Bridge implements agent.Person {
+    voice: Voice
+    events: Channel<Note>
+    answers: Channel<bool>
+    /// Whether the command being run was spoken, so that a yes or no may be too.
+    spoken: Atomic<bool>
+
+    @blocking
+    pub fn say(mut self, text: str) {
+        self.events.send(Note { kind: "said", text: text.copy() })
+        self.voice.speak(text)
+    }
+
+    @blocking
+    pub fn confirm(mut self, question: str): bool {
+        // An answer clicked before this question was asked is not an answer to it.
+        while self.answers.try_receive() != None {}
+        self.events.send(Note { kind: "ask", text: question.copy() })
+        if self.spoken.load() {
+            self.voice.speak("{question} Say yes or no.", wait: true)
+            const heard = voice.clean(self.voice.listen() ?? "")
+            if heard.len > 0 {
+                self.events.send(Note { kind: "answered", text: heard.copy() })
+                return voice.is_yes(heard)
+            }
+        } else {
+            self.voice.speak(question)
+        }
+        // Two minutes for a click; no answer is a no.
+        const got = self.answers.receive_timeout_blocking(120000) ?? None
+        const yes = got ?? false
+        self.events.send(Note { kind: "answered", text: if yes { "yes" } else { "no" } })
+        return yes
+    }
+
+    pub fn note(mut self, line: str) {
+        self.events.send(Note { kind: "note", text: line.copy() })
+    }
+}
+
+/// The worker: runs each job as it comes, until the channel of jobs is closed.
+@blocking
+fn serve(s: setup.Settings, jobs: Channel<Job>, events: Channel<Note>, answers: Channel<bool>) {
+    const spoken = Atomic.new(false)
+    var a = setup.agent(s, false, Box.new(Bridge { voice: s.voice(), events: events, answers: answers, spoken: spoken }))
+    var ears = s.voice()
+    while true {
+        const next = jobs.receive_blocking()
+        if next == None {
+            return
+        }
+        const job = next ?? Job {}
+        if job.forget {
+            a.macros.forget()
+            events.send(Note { kind: "done", text: "Forgot the saved commands." })
+            continue
+        }
+        var command = job.text.copy()
+        spoken.store(job.listen)
+        if job.listen {
+            ears.hush()
+            events.send(Note { kind: "status", text: "Listening…" })
+            command = match ears.listen() {
+                Ok(t) => t
+                Err(e) => {
+                    events.send(Note { kind: "done", text: e.message.copy() })
+                    continue
+                }
+            }
+            if command.len == 0 {
+                events.send(Note { kind: "done", text: "I didn't hear anything." })
+                continue
+            }
+        }
+        events.send(Note { kind: "heard", text: command.copy() })
+        const o = a.run(command)
+        events.send(Note { kind: "done", text: outcome(o) })
+    }
+}
+
+/// An outcome, as the window's status line.
+pub fn outcome(o: Outcome): String {
+    return match o {
+        Finished(said) => if said.len > 0 { said.copy() } else { "Done." }
+        Asked(q) => q.copy()
+        Declined(step) => "Stopped before: {step}"
+        Failed(why) => "That didn't work: {why}"
+    }
+}
+
+/// Reads what the worker sends, for the window, until the channel is closed.
+async fn pump(events: Channel<Note>, out: ui.Outlet<Note>) {
+    while true {
+        const n = await events.receive()
+        if const note = n {
+            out.send(note.copy())
+        } else {
+            return
+        }
+    }
+}
+
+/// The lines of the window's log it keeps.
+const KEPT: i64 = 8
+
+pub struct Pilot implements ui.Component {
+    pub jobs: Channel<Job> = Channel<Job>.new()
+    pub events: Channel<Note> = Channel<Note>.new()
+    pub answers: Channel<bool> = Channel<bool>.new()
+    @state pub status: String = "Ready. Type a command, or click Talk."
+    @state pub lines: List<String> = []
+    @state pub asking: String = ""
+    @state pub busy: bool = false
+    @state pub typed: String = ""
+    @state pub quitting: bool = false
+
+    fn view(self): ui.View<Pilot> {
+        const events = self.events
+        return App(stays_open: !self.quitting) {
+            if !self.quitting {
+                Window("Pilot", key: "pilot", width: 400, height: 320, status_items: [
+                    StatusItem(if self.busy { "…" } else { "" }, icon: Bot, label: "Pilot") {
+                        MenuItem("Talk to Pilot", on_click: (mut me) => me.talk(), disabled: self.busy)
+                        Divider()
+                        MenuItem("Forget Saved Commands", on_click: (mut me) => me.forget(), disabled: self.busy)
+                        Divider()
+                        MenuItem("Quit Pilot", on_click: (mut me) => me.quit())
+                    },
+                ]) {
+                    Column(padding: 16, gap: 8) {
+                        Stream(key: "events", run: (out) => pump(events, out), each: (mut me, n: Note) => me.got(n))
+                        Text(self.status, style: Heading, wrap: true)
+                        for line in self.lines {
+                            Text(line, style: Caption, wrap: true)
+                        }
+                        if self.asking.len > 0 {
+                            Text(self.asking, wrap: true)
+                            Row(gap: 8) {
+                                Button("Yes", on_click: (mut me) => me.answer(true), style: Primary)
+                                Button("No", on_click: (mut me) => me.answer(false))
+                            }
+                        }
+                        Row(gap: 8) {
+                            TextField(self.typed, on_change: (mut me, t: String) => me.typed = t, placeholder: "Tell Pilot what to do", on_submit: (mut me) => me.send(), disabled: self.busy)
+                            Button("Talk", on_click: (mut me) => me.talk(), disabled: self.busy)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs the typed command.
+    pub fn send(mut self) {
+        const command = self.typed.trim().copy()
+        if command.len == 0 || self.busy {
+            return
+        }
+        self.typed = String.new()
+        self.start(Job { text: command })
+    }
+
+    /// Listens for a command and runs it.
+    pub fn talk(mut self) {
+        if !self.busy {
+            self.start(Job { listen: true })
+        }
+    }
+
+    pub fn forget(mut self) {
+        if !self.busy {
+            self.start(Job { forget: true })
+        }
+    }
+
+    fn start(mut self, own job: Job) {
+        self.busy = true
+        self.status = if job.listen { "Listening…".copy() } else { "Working…".copy() }
+        self.jobs.send(job)
+    }
+
+    pub fn answer(mut self, yes: bool) {
+        if self.asking.len > 0 {
+            self.answers.send(yes)
+        }
+    }
+
+    pub fn quit(mut self) {
+        self.jobs.close()
+        self.quitting = true
+    }
+
+    /// What the worker sent.
+    pub fn got(mut self, own n: Note) {
+        match n.kind {
+            "status" => self.status = n.text
+            "heard" => {
+                self.status = "Working…".copy()
+                self.log("you: {n.text}")
+            }
+            "said" => self.log("pilot: {n.text}")
+            "note" => self.log("· {n.text}")
+            "ask" => self.asking = n.text
+            "answered" => {
+                self.log("answer: {n.text}")
+                self.asking = String.new()
+            }
+            "done" => {
+                self.busy = false
+                self.asking = String.new()
+                self.status = n.text
+            }
+            _ => {}
+        }
+    }
+
+    fn log(mut self, own line: String) {
+        self.lines.push(line)
+        while self.lines.len > KEPT {
+            _ = self.lines.remove(0)
+        }
+    }
+}
+
+/// Runs Pilot in the menu bar until it is quit.
+@blocking
+pub fn run(s: setup.Settings): Result<void> {
+    var p = Pilot {}
+    const jobs = p.jobs
+    const events = p.events
+    const answers = p.answers
+    const settings = s.copy()
+    var worker = spawn(() => serve(settings, jobs, events, answers))
+    ui.run(p)
+    jobs.close()
+    worker.detach()
+    return
+}
+
+test "the window shows what the worker sends" {
+    var p = Pilot {}
+    p.got(Note { kind: "heard", text: "open safari" })
+    p.got(Note { kind: "ask", text: "I'm about to press Send. Should I?" })
+    assert (p.asking.len > 0)
+    p.got(Note { kind: "answered", text: "yes" })
+    p.got(Note { kind: "done", text: "Sent." })
+    assert (p.status == "Sent." && !p.busy && p.asking.len == 0)
+    assert (p.lines.len == 2)
+}

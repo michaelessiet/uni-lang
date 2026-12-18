@@ -1,0 +1,526 @@
+// The agent: a command in, the screen read, a plan from the model run as it streams, and the
+// model asked again only when the screen does not turn out as planned.
+//
+// What makes it quick, on a Mac and a model of its own:
+//
+// - The model writes several actions at once, and each runs as soon as its line is complete.
+//   The model is called again only when an `expect` fails, an element is gone, or the plan
+//   ends without `done`.
+// - When it is called again, it is sent what changed on the screen, not the whole screen, and
+//   the conversation keeps the same beginning, so that LM Studio reuses what it has already
+//   read (its prompt cache) and only reads the new lines.
+// - A command that worked is saved with the elements it used, by their paths; said again, it
+//   runs from the saved steps without the model, which is asked only if a step fails.
+// - Short commands such as "open Safari" are done without the model at all.
+import time
+import pilot.guard
+import pilot.macros.{Macros}
+import pilot.plan
+import pilot.plan.{Act, Read, Reader}
+import pilot.screen
+import pilot.screen.{Node, Screen}
+
+/// What reads the screen and acts on it: this Mac through the Accessibility API, or a made-up
+/// desktop in the tour and the tests.
+pub interface Desktop {
+    /// The front window now.
+    @blocking
+    fn look(mut self): Result<Screen>
+    /// Does one action. `node` is the element it acts on, from the latest look, when it has one.
+    @blocking
+    fn act(mut self, act: Act, node: Node?): Result<void>
+}
+
+/// A message of the conversation with the model.
+pub struct Message {
+    pub role: String
+    pub content: String
+}
+
+/// The model, which writes plans: a local one through LM Studio, or a script in the tour.
+pub interface Brain {
+    /// Starts a plan for the conversation so far. `quick` asks for the small model, when there
+    /// is one, rather than the large.
+    @blocking
+    fn start(mut self, messages: [Message], quick: bool): Result<void>
+    /// The next piece of the plan as it streams in; `None` at its end.
+    @blocking
+    fn next(mut self): Result<String?>
+    /// Stops the plan being written, when the agent will not use the rest.
+    @blocking
+    fn stop(mut self)
+}
+
+/// The person the agent works for: what it says to them, and their yes or no.
+pub interface Person {
+    /// Says something aloud (and shows it).
+    @blocking
+    fn say(mut self, text: str)
+    /// Asks a yes or no question, aloud; whether they said yes. No answer is a no.
+    @blocking
+    fn confirm(mut self, question: str): bool
+    /// A line of what is happening, for the window and the log.
+    fn note(mut self, line: str)
+}
+
+/// How a command ended.
+pub enum Outcome {
+    /// Done, with what was said at the end.
+    Finished(said: String)
+    /// The agent asked the person something, and waits for the next command.
+    Asked(question: String)
+    /// The person said no to a step.
+    Declined(step: String)
+    /// It could not be done.
+    Failed(reason: String)
+}
+
+pub struct Settings {
+    /// Times the model may be asked about one command.
+    pub max_rounds: i64 = 6
+    /// The most elements of the outline sent to the model.
+    pub max_elements: i64 = 300
+    /// How long an `expect` waits for the screen to show its text, in milliseconds.
+    pub expect_ms: i64 = 2500
+    /// How long to wait after an action before looking again.
+    pub settle_ms: i64 = 150
+    /// A follow-up said within this many milliseconds continues the last command's
+    /// conversation, so "the second one" means something.
+    pub follow_up_ms: i64 = 120000
+    /// Whether the small model is tried first.
+    pub has_quick: bool = false
+    /// Whether to save commands that worked as macros, and replay them.
+    pub use_macros: bool = true
+}
+
+/// What the model is told once, at the start of every conversation. It stays the same, so
+/// that the model's server keeps it read.
+pub const SYSTEM = """
+    You control a Mac for the user, who speaks commands. You see the front window as an
+    outline of its elements, one a line: a number (e12), a role, its name in quotes, and
+    its value after `=`. You answer with actions, one a line, and nothing else:
+
+    click e12            press an element (or click "Name" to press the first with that name)
+    double e12           double-click
+    right e12            right-click
+    type e7 "text"       put text into a field; type "text" types where the focus is
+    key cmd+l            press keys: cmd, shift, alt, ctrl with a key, or return, tab, escape,
+                         delete, up, down, left, right, space, pageup, pagedown, home, end, f1-f12
+    open "App Name"      open an app or bring it to the front
+    url "https://..."    open a link in the default browser
+    scroll e3 down 5     scroll an element, or scroll down 5 for the window
+    wait 500             wait some milliseconds
+    expect "text"        check the screen now shows this text; if not, you will be asked again
+    confirm "question"   ask the user yes or no before going on
+    say "short reply"    say something to the user
+    ask "question"       ask the user something and stop
+    done                 the command is finished
+
+    Rules:
+    - Write all the actions you can foresee at once, so they run without asking you again.
+    - Use only element numbers from the latest outline. After an action that changes the
+      window, name elements by their text in quotes, or write expect and stop; you will get
+      the changes.
+    - Prefer keyboard shortcuts you are sure of (cmd+l, cmd+t, cmd+f, cmd+n, cmd+w, cmd+,).
+    - Before anything that sends, posts, deletes, pays, buys, or cannot be undone, write
+      confirm with a short question naming what and to whom.
+    - End with done when the command is finished, after a say of a few words if the user
+      asked a question or should hear a result. Never explain your actions.
+    """
+
+/// A step's result, as the plan runs.
+enum Ran {
+    Went
+    /// The screen did not turn out as planned; the model is told why.
+    Off(why: String)
+    /// The command ends here.
+    End(outcome: Outcome)
+}
+
+pub struct Agent {
+    pub desktop: Box<any Desktop>
+    pub brain: Box<any Brain>
+    pub person: Box<any Person>
+    pub macros: Macros = Macros {}
+    pub settings: Settings = Settings {}
+    /// The last command's conversation, and when it ended, for follow-ups.
+    history: List<Message> = []
+    last_ms: i64 = 0
+    /// The latest look, the look the model planned from, and whether anything was done since
+    /// the latest.
+    seen: Screen = Screen {}
+    planned: Screen = Screen {}
+    stale: bool = true
+    /// The steps that worked, with their elements by path, to save as a macro.
+    done_steps: List<String> = []
+    /// The words said at the end, from `say`.
+    said: String = ""
+    /// Whether this command started a conversation of its own, and whether it asked the
+    /// person for a yes: only a command that did the first and not the second is saved, since
+    /// "the second one" means nothing later, and a step that sends is not to be replayed.
+    fresh: bool = true
+    asked_yes: bool = false
+    /// The model's calls for the latest command, for the window and the tour.
+    pub rounds: i64 = 0
+
+    /// Does a command, said or typed.
+    @blocking
+    pub fn run(mut self, command: str): Outcome {
+        const heard = command.trim()
+        self.person.note("heard: {heard}")
+        self.rounds = 0
+        self.done_steps.clear()
+        self.said.clear()
+        self.stale = true
+        self.fresh = true
+        self.asked_yes = false
+        if heard.len == 0 {
+            return Failed("I didn't catch that.")
+        }
+        // Quick commands, without the model.
+        if const act = quick(heard) {
+            self.person.note("quick: {plan.write(act)}")
+            const r = self.step(act)
+            return match r {
+                Went => Finished("")
+                Off(why) => Failed(why.copy())
+                End(o) => o.copy()
+            }
+        }
+        // A saved macro.
+        if self.settings.use_macros {
+            if const steps = self.macros.get(heard) {
+                self.person.note("replaying {steps.len} saved steps")
+                match self.replay(steps) {
+                    Some(outcome) => return outcome
+                    None => self.person.note("the saved steps did not fit the screen; asking the model")
+                }
+                self.done_steps.clear()
+                self.said.clear()
+                self.stale = true
+            }
+        }
+        const outcome = self.plan_and_act(heard)
+        match outcome {
+            Finished(_) => {
+                if self.settings.use_macros && self.done_steps.len > 0 && self.fresh && !self.asked_yes {
+                    self.macros.put(heard, self.done_steps.copy())
+                }
+            }
+            _ => {}
+        }
+        self.last_ms = time.now_ms()
+        return outcome
+    }
+
+    /// Runs saved steps; `None` when one does not fit and the model should be asked instead.
+    @blocking
+    fn replay(mut self, steps: [String]): Outcome? {
+        for line in steps {
+            match plan.read(line) {
+                Step(act) => {
+                    match self.step(act) {
+                        Went => {}
+                        Off(_) => return None
+                        End(o) => return o
+                    }
+                }
+                _ => return None
+            }
+        }
+        return Finished(self.said.copy())
+    }
+
+    @blocking
+    fn plan_and_act(mut self, command: str): Outcome {
+        const now = time.now_ms()
+        var s = match self.look() {
+            Ok(s) => s
+            Err(e) => return Failed("I can't see the screen: {e.message}")
+        }
+        if self.history.len == 0 || self.history.len > 24 || now - self.last_ms > self.settings.follow_up_ms {
+            self.history = [Message { role: "system", content: SYSTEM.copy() }]
+        } else {
+            self.fresh = false
+        }
+        self.history.push(Message { role: "user", content: "Command: {command}\n\nScreen:\n{s.outline(self.settings.max_elements)}" })
+        self.planned = s.copy()
+        while self.rounds < self.settings.max_rounds {
+            const quick = self.rounds == 0 && self.settings.has_quick
+            self.rounds += 1
+            match self.brain.start(self.history, quick) {
+                Ok(_) => {}
+                Err(e) => return Failed("the model didn't answer: {e.message}")
+            }
+            var reader = Reader {}
+            var written = String.new()
+            var off = String.new()
+            var ended: Outcome? = None
+            var finished = false
+            while true {
+                const piece = match self.brain.next() {
+                    Ok(p) => p
+                    Err(e) => {
+                        self.brain.stop()
+                        return Failed("the model stopped: {e.message}")
+                    }
+                }
+                const reads = if const text = piece {
+                    written.push(text)
+                    reader.feed(text)
+                } else {
+                    reader.finish()
+                }
+                for r in reads {
+                    if off.len > 0 || ended != None || finished {
+                        break
+                    }
+                    match r {
+                        Step(act) => {
+                            if act == Done {
+                                finished = true
+                            } else {
+                                self.person.note("do: {plan.write(act)}")
+                                match self.step(act) {
+                                    Went => {}
+                                    Off(why) => off = why
+                                    End(o) => ended = Some(o)
+                                }
+                            }
+                        }
+                        Problem(p) => off = "{p}. Write only the actions listed."
+                        Skip => {}
+                    }
+                }
+                if piece == None || off.len > 0 || ended != None || finished {
+                    break
+                }
+            }
+            self.brain.stop()
+            self.history.push(Message { role: "assistant", content: written.trim().copy() })
+            if const o = ended {
+                return o.copy()
+            }
+            if finished {
+                return Finished(self.said.copy())
+            }
+            // Asked again: what went wrong, or that the plan ended without `done`, and what
+            // changed on the screen since the model last saw it.
+            const after = match self.look() {
+                Ok(a) => a
+                Err(e) => return Failed("I can't see the screen: {e.message}")
+            }
+            const d = screen.diff(self.planned, after)
+            var told = String.new()
+            if off.len > 0 {
+                told.push("That didn't go as planned: {off}\n")
+            } else {
+                told.push("The actions ran, but you didn't write done.\n")
+            }
+            if d.is_big {
+                told.push("The screen is now:\n{after.outline(self.settings.max_elements)}")
+            } else if d.changes == 0 {
+                told.push("The screen did not change.\n")
+            } else {
+                told.push("Changes on the screen, with the new numbers:\n{d.text}")
+            }
+            told.push("Write the actions that are left, or done.")
+            self.person.note("asking the model again ({self.rounds})")
+            self.history.push(Message { role: "user", content: told })
+            self.planned = after
+        }
+        return Failed("I couldn't finish that in {self.settings.max_rounds} tries.")
+    }
+
+    /// The screen now, looked at again if anything was done since the last look.
+    @blocking
+    fn look(mut self): Result<Screen> {
+        if self.stale {
+            self.seen = self.desktop.look()?
+            self.stale = false
+        }
+        return self.seen.copy()
+    }
+
+    /// The element a target names, on the screen now: an element number from the outline the
+    /// model planned from, found again by its path; text, found by its title or value; or a
+    /// saved path.
+    @blocking
+    fn resolve(mut self, target: str): Result<Node?, String> {
+        if target.len == 0 {
+            return None
+        }
+        const s = match self.look() {
+            Ok(s) => s
+            Err(e) => return Err("I can't see the screen: {e.message}")
+        }
+        if plan.is_id(target) {
+            const was = self.planned.find(target) ?? return Err("there is no element {target}")
+            return Some(s.find_path(was.path) ?? return Err("{target} ({screen.line(was)}) is no longer on the screen"))
+        }
+        if target.starts_with("@") {
+            return Some(s.find_path(target[1..target.len]) ?? return Err("the saved element is no longer on the screen"))
+        }
+        return Some(s.find_text(target) ?? return Err("nothing on the screen says \"{target}\""))
+    }
+
+    /// Runs one action: finds its element, asks first when it is risky, does it, and checks.
+    @blocking
+    fn step(mut self, act: Act): Ran {
+        match act {
+            Say(text) => {
+                self.person.say(text)
+                self.said = text.copy()
+                self.done_steps.push(plan.write(act))
+                return Went
+            }
+            Ask(q) => {
+                self.person.say(q)
+                return End(Asked(q.copy()))
+            }
+            Confirm(q) => {
+                self.asked_yes = true
+                if !self.person.confirm(q) {
+                    self.person.say("Okay, I won't.")
+                    return End(Declined(q.copy()))
+                }
+                self.done_steps.push(plan.write(act))
+                return Went
+            }
+            Expect(text) => return self.expect(text)
+            Wait(ms) => {
+                time.sleep_blocking(ms)
+                self.stale = true
+                self.done_steps.push(plan.write(act))
+                return Went
+            }
+            Done => return Went
+            _ => {}
+        }
+        const target = target_of(act)
+        const node = match self.resolve(target) {
+            Ok(n) => n
+            Err(why) => return Off(why)
+        }
+        const s = self.seen.copy()
+        if const why = guard.why(act, node, s) {
+            self.asked_yes = true
+            if !self.person.confirm("I'm about to {why}. Should I?") {
+                self.person.say("Okay, I won't.")
+                return End(Declined(plan.write(act)))
+            }
+        }
+        match self.desktop.act(act, node) {
+            Ok(_) => {}
+            Err(e) => return Off("{plan.write(act)} failed: {e.message}")
+        }
+        self.stale = true
+        time.sleep_blocking(self.settings.settle_ms)
+        self.done_steps.push(saved(act, node))
+        return Went
+    }
+
+    /// Waits for the screen to show `text`, looking again until `expect_ms` has passed.
+    @blocking
+    fn expect(mut self, text: str): Ran {
+        const until = time.now_ms() + self.settings.expect_ms
+        while true {
+            match self.look() {
+                Ok(s) => {
+                    if s.shows(text) {
+                        self.done_steps.push(plan.write(Expect(text.copy())))
+                        return Went
+                    }
+                }
+                Err(e) => return Off("I can't see the screen: {e.message}")
+            }
+            if time.now_ms() >= until {
+                return Off("the screen doesn't show \"{text}\"")
+            }
+            time.sleep_blocking(250)
+            self.stale = true
+        }
+        return Went
+    }
+}
+
+/// The element an action acts on, as written in the plan; empty for none.
+fn target_of(act: Act): String {
+    return match act {
+        Click(t) => t.copy()
+        DoubleClick(t) => t.copy()
+        RightClick(t) => t.copy()
+        Type(t, _) => t.copy()
+        Scroll(t, _, _) => t.copy()
+        _ => String.new()
+    }
+}
+
+/// An action as a macro saves it: its element by path, which a later look finds again.
+fn saved(act: Act, node: Node?): String {
+    const path = if const n = node { "@{n.path}" } else { String.new() }
+    return match act {
+        Click(_) => plan.write(Click(path))
+        DoubleClick(_) => plan.write(DoubleClick(path))
+        RightClick(_) => plan.write(RightClick(path))
+        Type(_, text) => plan.write(Type(path, text.copy()))
+        Scroll(_, down, n) => plan.write(Scroll(path, down, n))
+        _ => plan.write(act)
+    }
+}
+
+/// A command that needs no model: "open Safari", "switch to Mail", "launch Xcode".
+pub fn quick(command: str): Act? {
+    const lower = command.to_lower()
+    var words: List<String> = []
+    for w in lower.split(" ") {
+        const t = w.trim()
+        if t.len > 0 {
+            words.push(t.copy())
+        }
+    }
+    if words.len < 2 {
+        return None
+    }
+    var skip = 0
+    if words[0] == "open" || words[0] == "launch" || words[0] == "start" {
+        skip = 1
+    } else if words.len >= 3 && words[0] == "switch" && words[1] == "to" {
+        skip = 2
+    } else if words.len >= 3 && words[0] == "go" && words[1] == "to" {
+        skip = 2
+    } else {
+        return None
+    }
+    // Only a name: "open safari", not "open the downloads folder in finder".
+    const rest = command.trim().split(" ").to_list()
+    if rest.len - skip > 3 || words[skip] == "the" || words[skip] == "a" || words[skip] == "my" || lower.contains(" in ") || lower.contains(".") {
+        return None
+    }
+    var name = String.new()
+    for (i, w) in rest.iter().enumerate() {
+        if i >= skip && w.len > 0 {
+            if name.len > 0 {
+                name.push(" ")
+            }
+            name.push(title_case(w.trim()))
+        }
+    }
+    return Open(name)
+}
+
+fn title_case(w: str): String {
+    var out = String.new()
+    for (i, ch) in w.chars().enumerate() {
+        out.push_char(if i == 0 && ch >= 'a' && ch <= 'z' { ((ch as u32) - 32) as char } else { ch })
+    }
+    return out
+}
+
+test "short commands to open an app need no model" {
+    assert quick("Open Safari") == Some(Open("Safari"))
+    assert quick("switch to visual studio code") == Some(Open("Visual Studio Code"))
+    assert quick("open the downloads folder in finder") == None
+    assert quick("open example.com") == None
+    assert quick("Safari") == None
+}

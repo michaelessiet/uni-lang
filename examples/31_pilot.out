@@ -1,0 +1,100 @@
+Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a made-up Mac:
+
+> Open Safari
+  · heard: Open Safari
+  · quick: open "Safari"
+    [mac] open "Safari"
+  => finished
+
+> search the web for uni lang
+  · heard: search the web for uni lang
+  · model asked: 2 messages, 9 new lines to read
+      | Command: search the web for uni lang
+      | 
+      | Screen:
+      | app "Safari", window "Start Page"
+      | e1 window "Start Page"
+      |   e2 toolbar
+      |     e3 button "Back"
+      |     e4 field "Address"
+      |   e5 link "Favourites"
+  · do: key cmd+l
+    [mac] key cmd+l
+  · do: type e4 "uni lang"
+    [mac] type e4 "uni lang" on window/toolbar/field:Address
+  · do: key return
+    [mac] key return
+  · do: expect "uni lang - Search"
+  · do: say "Here are the results."
+  pilot says: Here are the results.
+  => finished: Here are the results.
+
+> open the github one
+  · heard: open the github one
+  · model asked: 4 messages, 10 new lines to read
+      | Command: open the github one
+      | 
+      | Screen:
+      | app "Safari", window "uni lang - Search"
+      | e1 window "uni lang - Search"
+      |   e2 toolbar
+      |     e3 button "Back"
+      |     e4 field "Address" = "uni lang"
+      |   e5 link "Uni: a language that compiles to C"
+      |   e6 link "uni-lang on GitHub"
+  · do: click "GitHub"
+    [mac] click "GitHub" on window/web/link:1
+  · do: expect "Pull requests"
+  · asking the model again (1)
+  · model asked: 6 messages, 11 new lines to read
+      | That didn't go as planned: the screen doesn't show "Pull requests"
+      | Changes on the screen, with the new numbers:
+      | now app "Safari", window "GitHub - michaelessiet/uni-lang"
+      | ~ e1 window "GitHub - michaelessiet/uni-lang"
+      | + e5 heading "michaelessiet/uni-lang"
+      | + e6 link "Code"
+      | + e7 link "Issues"
+      | + e8 text "A language that compiles to C"
+      | - link "Uni: a language that compiles to C"
+      | - link "uni-lang on GitHub"
+      | Write the actions that are left, or done.
+  · do: say "It's open."
+  pilot says: It's open.
+  => finished: It's open.
+
+> Search the web for uni lang, please
+  · heard: Search the web for uni lang, please
+  · replaying 5 saved steps
+    [mac] key cmd+l
+    [mac] type @window/toolbar/field:Address "uni lang" on window/toolbar/field:Address
+    [mac] key return
+  pilot says: Here are the results.
+  => finished: Here are the results.
+
+> open mail
+  · heard: open mail
+  · quick: open "Mail"
+    [mac] open "Mail"
+  => finished
+
+> send my reply to Ana
+  · heard: send my reply to Ana
+  · model asked: 8 messages, 8 new lines to read
+  · do: confirm "Send the reply to ana@example.com?"
+  pilot asks: Send the reply to ana@example.com?  -> no
+  pilot says: Okay, I won't.
+  => declined: Send the reply to ana@example.com?
+
+> send it
+  · heard: send it
+  · model asked: 10 messages, 8 new lines to read
+  · do: click e4
+  pilot asks: I'm about to press "Send", which may send. Should I?  -> yes
+    [mac] click e4 on window/toolbar/button:Send
+  · do: expect "Inbox"
+  · do: say "Sent."
+  pilot says: Sent.
+  => finished: Sent.
+
+Saved commands:
+  search the web for uni lang: key cmd+l; type @window/toolbar/field:Address "uni lang"; key return; expect "uni lang - Search"; say "Here are the results."

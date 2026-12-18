@@ -1,0 +1,156 @@
+// pilot: a voice agent that runs this Mac for you, with a model on this Mac.
+//
+//   uni run examples/31_pilot --once "open the downloads folder"   one typed command
+//   uni run examples/31_pilot --listen                              talk at the terminal
+//   uni run examples/31_pilot --menu-bar                            in the menu bar, with a window
+//
+// Say what you want done; it reads the front window through the Accessibility API, has the
+// model (Qwen through LM Studio or oMLX, on this Mac) write a short plan of actions, runs them as they
+// stream in, and asks the model again only when the screen does not turn out as planned.
+// Anything that sends, deletes or pays waits for your yes. With no arguments it plays a tour
+// on a made-up Mac with a scripted model, which is what the tests check.
+import io
+import os
+import pilot.agent
+import pilot.agent.{Agent, Outcome}
+import pilot.demo.{Desk, Listener, Script}
+import pilot.mac.{Mac}
+import pilot.setup
+import pilot.talk.{Talk}
+import pilot.menubar
+
+const USAGE = """
+    usage: pilot [--check] [--once "command"] [--listen] [--menu-bar]
+                 [--dry-run] [--quiet] [--hear-yes]
+
+      --check          checks what Pilot needs on this Mac, and lists the server's models
+      --once "text"    does one typed command
+      --listen         at the terminal: press Return and speak, or type a command
+      --menu-bar       in the menu bar, with a small window to type or talk in
+      --dry-run        reads the screen and asks the model, but only prints the actions
+      --quiet          prints replies without speaking them
+      --hear-yes       with --once, listens for yes or no rather than reading it typed
+
+    Settings: ~/Library/Application Support/Pilot/settings.toml
+    """
+
+@blocking
+fn main(): Result<void> {
+    const args = os.args()
+    if args.len == 1 {
+        tour()
+        return
+    }
+    var once = String.new()
+    var mode = String.new()
+    var dry = false
+    var quiet = false
+    var hear = false
+    var i = 1
+    while i < args.len {
+        const a = args[i]
+        if a == "--once" && i + 1 < args.len {
+            once = args[i + 1].copy()
+            mode = "once".copy()
+            i += 1
+        } else if a == "--listen" || a == "--menu-bar" || a == "--check" {
+            mode = a[2..a.len].copy()
+        } else if a == "--dry-run" {
+            dry = true
+        } else if a == "--quiet" {
+            quiet = true
+        } else if a == "--hear-yes" {
+            hear = true
+        } else {
+            print(USAGE)
+            return error("unknown option: {a}")
+        }
+        i += 1
+    }
+    var s = setup.load()?
+    if quiet {
+        s.speak = false
+    }
+    if mode == "check" {
+        _ = setup.check(s)
+        return
+    }
+    if mode == "menu-bar" {
+        // macOS asks for Accessibility once; until it is allowed, each command says so in
+        // Pilot's window.
+        _ = Mac.allowed(ask: true)
+        return menubar.run(s)
+    }
+    if !Mac.allowed(ask: true) {
+        return error("Pilot isn't allowed to use Accessibility yet: System Settings > Privacy & Security > Accessibility, turn on this terminal, then quit and reopen it (run --check to see everything)")
+    }
+    var a = setup.agent(s, dry, Box.new(Talk { voice: s.voice(), hears: hear || mode == "listen" }))
+    if mode == "once" {
+        show(a.run(once))
+        return
+    }
+    // --listen
+    print("Press Return and speak, or type a command and press Return. Ctrl-D ends.")
+    var ears = s.voice()
+    while true {
+        io.write("> ")
+        io.flush()
+        const typed = io.read_line() ?? break
+        var command = typed.trim().copy()
+        if command.len == 0 {
+            print("  listening...")
+            command = match ears.listen() {
+                Ok(t) => t
+                Err(e) => {
+                    print("  {e.message}")
+                    continue
+                }
+            }
+            print("  heard: {command}")
+            if command.len == 0 {
+                continue
+            }
+        }
+        show(a.run(command))
+    }
+}
+
+// ---- The tour: the agent on a made-up Mac, with plans written beforehand.
+
+fn show(o: Outcome) {
+    const text = match o {
+        Finished(said) => if said.len > 0 { "finished: {said}" } else { "finished" }
+        Asked(q) => "asked: {q}"
+        Declined(step) => "declined: {step}"
+        Failed(why) => "failed: {why}"
+    }
+    print("  => {text}\n")
+}
+
+@blocking
+fn tour() {
+    print("Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a made-up Mac:\n")
+    const plans: List<String> = [
+        // "search the web for uni lang": the model's whole plan, streamed; `expect` finds the
+        // page still loading and waits for it.
+        "<think>\nSafari is open.\n</think>\nkey cmd+l\ntype e4 \"uni lang\"\nkey return\nexpect \"uni lang - Search\"\nsay \"Here are the results.\"\ndone\n",
+        // "open the github one": a link by its text; the model guessed at the page, wrongly,
+        // so it is told what changed on the screen and asked again.
+        "click \"GitHub\"\nexpect \"Pull requests\"\n",
+        "say \"It's open.\"\ndone\n",
+        // "send my reply to Ana": the model asks first, as it is told to.
+        "confirm \"Send the reply to ana@example.com?\"\nclick e4\ndone\n",
+        // "send it": the model forgets to ask, and the guard asks instead.
+        "click e4\nexpect \"Inbox\"\nsay \"Sent.\"\ndone\n",
+    ]
+    var a = Agent { desktop: Box.new(Desk {}), brain: Box.new(Script { plans: plans }), person: Box.new(Listener { answers: [false, true] }) }
+    for command in ["Open Safari", "search the web for uni lang", "open the github one", "Search the web for uni lang, please", "open mail", "send my reply to Ana", "send it"] {
+        print("> {command}")
+        const o = a.run(command)
+        show(o)
+    }
+    print("Saved commands:")
+    for command, steps in a.macros.saved {
+        print("  {command}: {steps.join("; ")}")
+    }
+}

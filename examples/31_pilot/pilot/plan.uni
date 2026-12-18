@@ -1,0 +1,289 @@
+// A plan: what the model writes, one action a line, read as it streams in so that the first
+// action runs while the model is still writing the rest.
+//
+//   click e12                  presses element 12 of the outline
+//   click "Downloads"          presses the first element with that text
+//   double e4 / right e4       a double click, a right click
+//   type e7 "hello"            puts text in a field (`type "hello"` types where the focus is)
+//   key cmd+l                  a key with its modifiers: cmd, shift, alt (option), ctrl
+//   open "Safari"              opens an app, or brings it to the front
+//   url "https://example.com"  opens a link in the default browser
+//   scroll e3 down 5           scrolls an element, or the window with no element
+//   wait 500                   waits, in milliseconds
+//   expect "Downloads"         checks that the screen now shows this; if not, plans again
+//   confirm "Send it to Ana?"  asks the user for a yes before going on
+//   say "Done, it's sent."     says this aloud
+//   ask "Which Ana?"           asks the user, and stops
+//   done                       the command is done
+//
+// A line that is none of these is a problem the agent tells the model about when it plans
+// again. Anything between `<think>` and `</think>`, and code fences, are left out.
+
+/// One action of a plan. A `target` is an element's number (`e12`), its text in quotes, or,
+/// in a saved macro, its path (`@window/button:Back`).
+pub enum Act {
+    Click(target: String)
+    DoubleClick(target: String)
+    RightClick(target: String)
+    Type(target: String, text: String)
+    Key(keys: String)
+    Open(app: String)
+    Url(url: String)
+    Scroll(target: String, down: bool, amount: i64)
+    Wait(ms: i64)
+    Expect(text: String)
+    Confirm(question: String)
+    Say(text: String)
+    Ask(question: String)
+    Done
+}
+
+/// An action as a plan line, which is also how macros are saved.
+pub fn write(a: Act): String {
+    return match a {
+        Click(t) => "click {target(t)}"
+        DoubleClick(t) => "double {target(t)}"
+        RightClick(t) => "right {target(t)}"
+        Type(t, text) => if t.len == 0 { "type {quote(text)}" } else { "type {target(t)} {quote(text)}" }
+        Key(k) => "key {k}"
+        Open(app) => "open {quote(app)}"
+        Url(u) => "url {quote(u)}"
+        Scroll(t, down, n) => if t.len == 0 { "scroll {if down { "down" } else { "up" }} {n}" } else { "scroll {target(t)} {if down { "down" } else { "up" }} {n}" }
+        Wait(ms) => "wait {ms}"
+        Expect(text) => "expect {quote(text)}"
+        Confirm(q) => "confirm {quote(q)}"
+        Say(text) => "say {quote(text)}"
+        Ask(q) => "ask {quote(q)}"
+        Done => "done"
+    }
+}
+
+/// A target as written in a line: numbers and paths bare, text in quotes.
+fn target(t: str): String {
+    if is_id(t) || t.starts_with("@") {
+        return t.copy()
+    }
+    return quote(t)
+}
+
+/// Whether `t` is an element's number, `e12`.
+pub fn is_id(t: str): bool {
+    if t.len < 2 || !t.starts_with("e") {
+        return false
+    }
+    return t[1..t.len].bytes().all((b) => b >= 48 && b <= 57)
+}
+
+pub fn quote(text: str): String {
+    var out = String.new()
+    out.push_char('"')
+    for ch in text.chars() {
+        if ch == '"' || ch == '\\' {
+            out.push_char('\\')
+            out.push_char(ch)
+        } else if ch == '\n' {
+            out.push("\\n")
+        } else {
+            out.push_char(ch)
+        }
+    }
+    out.push_char('"')
+    return out
+}
+
+/// A line read: an action, nothing (a blank line, a comment, a fence), or a problem.
+pub enum Read {
+    Step(act: Act)
+    Skip
+    Problem(text: String)
+}
+
+/// The words of a line: bare words, and quoted strings with `\"`, `\\` and `\n` in them.
+fn words(line: str): List<String> {
+    var out: List<String> = []
+    var cur = String.new()
+    var quoted = false
+    var in_word = false
+    var escape = false
+    for ch in line.chars() {
+        if quoted {
+            if escape {
+                cur.push_char(if ch == 'n' { '\n' } else if ch == 't' { '\t' } else { ch })
+                escape = false
+            } else if ch == '\\' {
+                escape = true
+            } else if ch == '"' {
+                quoted = false
+                out.push(cur.copy())
+                cur.clear()
+                in_word = false
+            } else {
+                cur.push_char(ch)
+            }
+        } else if ch == '"' {
+            if in_word {
+                out.push(cur.copy())
+                cur.clear()
+            }
+            quoted = true
+            in_word = true
+        } else if ch == ' ' || ch == '\t' {
+            if in_word {
+                out.push(cur.copy())
+                cur.clear()
+                in_word = false
+            }
+        } else {
+            cur.push_char(ch)
+            in_word = true
+        }
+    }
+    if in_word || quoted {
+        out.push(cur.copy())
+    }
+    return out
+}
+
+/// Reads one line of a plan.
+pub fn read(raw: str): Read {
+    var line = raw.trim()
+    // Lists the model may make of it: "- click e3", "1. click e3", "* click e3".
+    if line.starts_with("- ") || line.starts_with("* ") {
+        line = line[2..line.len].trim()
+    }
+    if const dot = line.find(". ") {
+        if dot > 0 && dot <= 3 && line[0..dot].bytes().all((b) => b >= 48 && b <= 57) {
+            line = line[dot + 2..line.len].trim()
+        }
+    }
+    if line.len == 0 || line.starts_with("#") || line.starts_with("//") || line.starts_with("```") {
+        return Skip
+    }
+    const w = words(line)
+    const verb = w[0].to_lower()
+    const n = w.len
+    const arg = if n > 1 { w[1].copy() } else { String.new() }
+    return match verb {
+        "click" | "press" => if n == 2 { Step(Click(arg)) } else { bad(line) }
+        "double" => if n == 2 { Step(DoubleClick(arg)) } else { bad(line) }
+        "right" => if n == 2 { Step(RightClick(arg)) } else { bad(line) }
+        "type" => if n == 2 { Step(Type("", arg)) } else if n == 3 { Step(Type(arg, w[2].copy())) } else { bad(line) }
+        "key" | "keys" => if n == 2 { Step(Key(arg.to_lower())) } else { bad(line) }
+        "open" => if n >= 2 { Step(Open(w[1..n].join(" "))) } else { bad(line) }
+        "url" => if n == 2 { Step(Url(arg)) } else { bad(line) }
+        "scroll" => scroll(w, line)
+        "wait" => match i64.parse(arg) {
+            Ok(ms) => Step(Wait(if ms > 10000 { 10000 } else { ms }))
+            Err(_) => bad(line)
+        }
+        "expect" => if n == 2 { Step(Expect(arg)) } else { bad(line) }
+        "confirm" => if n == 2 { Step(Confirm(arg)) } else { bad(line) }
+        "say" => if n >= 2 { Step(Say(w[1..n].join(" "))) } else { bad(line) }
+        "ask" => if n >= 2 { Step(Ask(w[1..n].join(" "))) } else { bad(line) }
+        "done" => Step(Done)
+        _ => bad(line)
+    }
+}
+
+fn scroll(w: [String], line: str): Read {
+    // scroll [target] up|down [amount]
+    var i = 1
+    var t = String.new()
+    if w.len > i && w[i] != "up" && w[i] != "down" {
+        t = w[i].copy()
+        i += 1
+    }
+    if w.len <= i || (w[i] != "up" && w[i] != "down") {
+        return bad(line)
+    }
+    const down = w[i] == "down"
+    const amount = if w.len > i + 1 { i64.parse(w[i + 1]) ?? 3 } else { 3 }
+    return Step(Scroll(t, down, amount))
+}
+
+fn bad(line: str): Read {
+    return Problem("not an action: {line}")
+}
+
+/// Reads a plan as it streams in: text goes in as it comes, and whole lines come out as they
+/// are completed, without what the model thought aloud.
+pub struct Reader {
+    pending: String = ""
+    thinking: bool = false
+
+    /// Adds text that came, and gives the lines it completed.
+    pub fn feed(mut self, text: str): List<Read> {
+        self.pending.push(text)
+        var out: List<Read> = []
+        while const nl = self.pending.find("\n") {
+            const line = self.pending[0..nl].copy()
+            self.pending = self.pending[nl + 1..self.pending.len].copy()
+            self.take(line, mut out)
+        }
+        return out
+    }
+
+    /// The last line, which had no line break after it.
+    pub fn finish(mut self): List<Read> {
+        var out: List<Read> = []
+        const line = self.pending.copy()
+        self.pending.clear()
+        self.take(line, mut out)
+        return out
+    }
+
+    fn take(mut self, line: str, mut out: List<Read>) {
+        var rest = line.copy()
+        if self.thinking {
+            if const end = rest.find("</think>") {
+                self.thinking = false
+                rest = rest[end + 8..rest.len].copy()
+            } else {
+                return
+            }
+        }
+        if const start = rest.find("<think>") {
+            const before = rest[0..start].copy()
+            if const end = rest.find("</think>") {
+                rest = "{before}{rest[end + 8..rest.len]}"
+            } else {
+                self.thinking = true
+                rest = before
+            }
+        }
+        const r = read(rest)
+        match r {
+            Skip => {}
+            _ => out.push(r)
+        }
+    }
+}
+
+/// A whole plan read at once.
+pub fn parse(text: str): List<Read> {
+    var r = Reader {}
+    var out = r.feed(text)
+    out.extend(r.finish())
+    return out
+}
+
+test "plan lines are read into actions" {
+    const steps = parse("<think>\nthe user wants downloads\n</think>\n1. click \"Downloads\"\n- type e3 \"say \\\"hi\\\"\"\nkey cmd+L\nscroll down\nscroll e4 up 2\nexpect \"Downloads\"\nwave\ndone")
+    var lines: List<String> = []
+    for s in steps {
+        match s {
+            Step(a) => lines.push(write(a))
+            Problem(p) => lines.push("! {p}")
+            Skip => {}
+        }
+    }
+    assert lines.join("|") == "click \"Downloads\"|type e3 \"say \\\"hi\\\"\"|key cmd+l|scroll down 3|scroll e4 up 2|expect \"Downloads\"|! not an action: wave|done"
+}
+
+test "a streamed plan gives each line once it is whole" {
+    var r = Reader {}
+    assert r.feed("click e").len == 0
+    assert r.feed("1\nkey ret").len == 1
+    assert r.feed("urn\n").len == 1
+    assert r.finish().len == 0
+}

@@ -1,0 +1,187 @@
+// Pilot's settings, from `~/Library/Application Support/Pilot/settings.toml`, and the check of
+// what it needs on this Mac (`--check`).
+@experimental import accessibility
+@experimental import input
+import fs
+import os
+import process
+import toml
+import pilot.agent
+import pilot.agent.{Agent}
+import pilot.llm.{Lm}
+import pilot.mac.{Mac}
+import pilot.macros.{Macros}
+import pilot.talk.{DryRun}
+import pilot.voice.{Voice}
+
+pub const EXAMPLE = """
+    # Pilot's settings. Every line is optional.
+
+    # The model's server, any that speaks OpenAI's chat completions API: LM Studio (Developer
+    # tab, Start Server) at http://127.0.0.1:1234/v1, or oMLX at http://127.0.0.1:8000/v1.
+    # The models it should use, by the names `--check` lists; an empty model is the first one
+    # the server lists. A key, for a server that asks for one.
+    server = "http://127.0.0.1:1234/v1"
+    api_key = ""
+    model = ""
+    # A small model tried first for each command, the large one only when it fails. Empty for
+    # none.
+    quick_model = ""
+
+    # whisper.cpp: the model file, and a running whisper-server, which is quicker since it
+    # keeps the model loaded (start it with: whisper-server -m MODEL --port 8178).
+    whisper_model = "~/Models/whisper/ggml-large-v3-turbo.bin"
+    whisper_server = ""
+
+    # Spoken replies: a voice from System Settings, Spoken Content, and whether to speak.
+    voice = ""
+    speak = true
+
+    # Whether commands that worked are saved and replayed without the model.
+    macros = true
+    """
+
+pub struct Settings {
+    pub server: String = "http://127.0.0.1:1234/v1"
+    pub model: String = ""
+    pub quick_model: String = ""
+    pub api_key: String = ""
+    pub whisper_model: String = ""
+    pub whisper_server: String = ""
+    pub voice: String = ""
+    pub speak: bool = true
+    pub macros: bool = true
+    /// Where they came from, or `""` when there was no file.
+    pub file: String = ""
+
+    pub fn lm(self): Lm {
+        return Lm { base: self.server.copy(), model: self.model.copy(), quick_model: self.quick_model.copy(), api_key: self.api_key.copy() }
+    }
+
+    pub fn voice(self): Voice {
+        return Voice { voice: self.voice.copy(), speaks: self.speak, model: self.whisper_model.copy(), server: self.whisper_server.copy() }
+    }
+}
+
+/// Pilot's folder, made if it is missing.
+@blocking
+pub fn folder(): String {
+    const home = os.home() ?? "/tmp"
+    const dir = "{home}/Library/Application Support/Pilot"
+    _ = fs.create_dir(dir)
+    return dir
+}
+
+/// `~/x` as a path from the home folder.
+pub fn expand(path: str): String {
+    if path.starts_with("~/") {
+        return "{os.home() ?? ""}{path[1..path.len]}"
+    }
+    return path.copy()
+}
+
+/// The settings in Pilot's folder; the defaults, and an example file written, when there is
+/// none.
+@blocking
+pub fn load(): Result<Settings> {
+    const file = "{folder()}/settings.toml"
+    if !fs.exists(file) {
+        _ = fs.write_text(file, EXAMPLE)
+        return Settings {}
+    }
+    const t = toml.parse(fs.read_text(file)?)?
+    var s = Settings { file: file.copy() }
+    s.server = text(t, "server") ?? s.server.copy()
+    s.model = text(t, "model") ?? ""
+    s.quick_model = text(t, "quick_model") ?? ""
+    s.api_key = text(t, "api_key") ?? ""
+    s.whisper_model = expand(text(t, "whisper_model") ?? "")
+    s.whisper_server = text(t, "whisper_server") ?? ""
+    s.voice = text(t, "voice") ?? ""
+    s.speak = t.get("speak")?.as_bool() ?? true
+    s.macros = t.get("macros")?.as_bool() ?? true
+    while s.server.ends_with("/") {
+        s.server = s.server[0..s.server.len - 1].copy()
+    }
+    return s
+}
+
+fn text(t: toml.Value, key: str): String? {
+    return t.get(key)?.as_text()
+}
+
+/// Whether a program is on the `PATH`.
+@blocking
+fn has(program: str): bool {
+    return process.command("/bin/sh", ["-c", "command -v \"$0\" >/dev/null", program]).output_blocking().is_ok()
+}
+
+/// Checks what Pilot needs, printing a line for each, and whether all of it is there.
+@blocking
+pub fn check(s: Settings): bool {
+    var ok = true
+    print("Settings: {if s.file.len > 0 { s.file.copy() } else { "none yet; an example was written to {folder()}/settings.toml" }}")
+    if !accessibility.available() {
+        print("  ✗ This is not macOS: Pilot reads and drives a Mac.")
+        return false
+    }
+    if accessibility.is_trusted() && input.is_trusted() {
+        print("  ✓ Accessibility is allowed")
+    } else {
+        print("  ✗ Accessibility is not allowed: System Settings > Privacy & Security > Accessibility, turn on your terminal (or Pilot.app), then quit and reopen it")
+        _ = accessibility.ask_trust()
+        ok = false
+    }
+    const lm = s.lm()
+    match lm.models() {
+        Ok(models) => {
+            print("  ✓ The model server answers at {s.server}, with {models.len} model(s):")
+            for m in models {
+                const mark = if m == s.model || m == s.quick_model { "  <- in your settings" } else { "" }
+                print("      {m}{mark}")
+            }
+            if s.model.len > 0 && !models.contains(s.model) {
+                print("  ✗ The model in your settings, {s.model}, is not one of these")
+                ok = false
+            }
+        }
+        Err(e) => {
+            print("  ✗ The model server does not answer at {s.server}: {e.message}. In LM Studio, Developer tab, Start Server (or start oMLX)")
+            ok = false
+        }
+    }
+    if has("rec") {
+        print("  ✓ SoX's rec is installed (it will ask for the microphone the first time)")
+    } else {
+        print("  ✗ rec is missing: brew install sox")
+        ok = false
+    }
+    if s.whisper_server.len > 0 {
+        print("  · whisper-server is expected at {s.whisper_server}")
+    } else if !has("whisper-cli") {
+        print("  ✗ whisper-cli is missing: brew install whisper-cpp")
+        ok = false
+    } else if s.whisper_model.len == 0 || !fs.exists(s.whisper_model) {
+        print("  ✗ No whisper model at \"{s.whisper_model}\": download one and set whisper_model")
+        ok = false
+    } else {
+        print("  ✓ whisper-cli and its model are there")
+    }
+    print(if ok { "Ready." } else { "Fix the lines marked ✗ and run --check again." })
+    return ok
+}
+
+/// The agent for this Mac, with the settings, asking `person`. A dry run only says what it
+/// would do, plans once, and neither reads nor saves commands.
+@blocking
+pub fn agent(s: Settings, dry: bool, own person: Box<any agent.Person>): Agent {
+    const desktop: Box<any agent.Desktop> = if dry { Box.new(DryRun { inner: Box.new(Mac {}) }) } else { Box.new(Mac {}) }
+    var a = Agent { desktop: desktop, brain: Box.new(s.lm()), person: person }
+    a.macros = if s.macros && !dry { Macros.load("{folder()}/macros.json") } else { Macros {} }
+    a.settings.use_macros = s.macros && !dry
+    a.settings.has_quick = s.quick_model.len > 0
+    if dry {
+        a.settings.max_rounds = 1
+    }
+    return a
+}

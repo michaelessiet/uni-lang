@@ -1,0 +1,108 @@
+// Which actions wait for the user's yes: those that send, delete, pay or can't be taken back.
+// The model is asked to write `confirm` before them itself; this is the check that does not
+// depend on the model remembering to.
+import pilot.plan.{Act}
+import pilot.screen.{Node, Screen}
+
+/// Words on a button or menu item that mean the press sends, deletes, pays or commits.
+const RISKY_WORDS: [str; 34] = [
+    "send", "delete", "remove", "erase", "trash", "discard", "pay", "purchase", "buy",
+    "order", "checkout", "check out", "transfer", "submit", "post", "publish", "tweet",
+    "reply", "share", "sign", "subscribe", "unsubscribe", "uninstall", "format", "empty",
+    "merge", "deploy", "confirm", "approve", "accept", "book", "reserve", "donate", "withdraw",
+]
+
+/// Keys that send or delete in most apps.
+const RISKY_KEYS: [str; 6] = ["cmd+return", "cmd+enter", "cmd+delete", "cmd+backspace", "shift+cmd+delete", "cmd+shift+delete"]
+
+/// Apps where Return in a text box sends a message.
+const CHAT_APPS: [str; 9] = ["Messages", "Slack", "Mail", "WhatsApp", "Discord", "Telegram", "Microsoft Teams", "Signal", "Messenger"]
+
+/// Why `act` should wait for a yes, on the element `node` it acts on (if any) and the screen
+/// `s` it acts in; `None` when it can just go ahead.
+pub fn why(act: Act, node: Node?, s: Screen): String? {
+    return match act {
+        Click(_) | DoubleClick(_) => {
+            const n = node.copy()?
+            const word = risky_word(n.title) ?? risky_word(n.value)?
+            return "press \"{n.title}\", which may {word}"
+        }
+        Key(k) => {
+            for r in RISKY_KEYS {
+                if k == r {
+                    return "press {k}, which sends or deletes in most apps"
+                }
+            }
+            if (k == "return" || k == "enter") && is_chat(s.app) && typing_in(s) {
+                return "press Return in {s.app}, which sends the message"
+            }
+            return None
+        }
+        Type(_, text) => {
+            if text.ends_with("\n") && is_chat(s.app) {
+                return "type a line ending in Return in {s.app}, which sends it"
+            }
+            return None
+        }
+        _ => None
+    }
+}
+
+/// The risky word in `text`, as a whole word, ignoring case.
+pub fn risky_word(text: str): String? {
+    const t = text.to_lower()
+    for w in RISKY_WORDS {
+        var from = 0
+        while const at = t[from..t.len].find(w) {
+            const start = from + at
+            const end = start + w.len
+            const before_ok = start == 0 || !is_letter(t[start - 1])
+            const after_ok = end >= t.len || !is_letter(t[end])
+            if before_ok && after_ok {
+                return w.copy()
+            }
+            from = end
+        }
+    }
+    return None
+}
+
+fn is_letter(b: u8): bool {
+    return (b >= 97 && b <= 122) || (b >= 65 && b <= 90)
+}
+
+fn is_chat(app: str): bool {
+    for a in CHAT_APPS {
+        if app == a {
+            return true
+        }
+    }
+    return false
+}
+
+/// Whether the focus is in a text box.
+fn typing_in(s: Screen): bool {
+    for n in s.nodes {
+        if n.focused && (n.role == "field" || n.role == "text area") {
+            return true
+        }
+    }
+    return false
+}
+
+test "presses that send or delete wait for a yes" {
+    const s = Screen { app: "Mail" }
+    assert why(Click("e1"), Some(Node { role: "button", title: "Send" }), s) != None
+    assert why(Click("e1"), Some(Node { role: "button", title: "Move to Trash" }), s) != None
+    assert why(Click("e1"), Some(Node { role: "button", title: "Sender details" }), s) == None
+    assert why(Click("e1"), Some(Node { role: "button", title: "Back" }), s) == None
+    assert why(Key("cmd+return"), None, s) != None
+    assert why(Key("cmd+l"), None, s) == None
+}
+
+test "Return sends only in a chat app's text box" {
+    const box = Node { role: "text area", focused: true }
+    assert why(Key("return"), None, Screen { app: "Slack", nodes: [box.copy()] }) != None
+    assert why(Key("return"), None, Screen { app: "Safari", nodes: [box.copy()] }) == None
+    assert why(Key("return"), None, Screen { app: "Slack" }) == None
+}

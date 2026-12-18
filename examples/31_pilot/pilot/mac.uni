@@ -1,0 +1,294 @@
+// This Mac: the front window read through the Accessibility API, and actions done through it
+// or as mouse and keyboard events.
+//
+// Both need the permission in System Settings, Privacy & Security, Accessibility: for the
+// terminal when run with `uni run`, for Pilot.app when built as an app.
+@experimental import accessibility
+@experimental import input
+import process
+import time
+import pilot.agent.{Desktop}
+import pilot.plan.{Act}
+import pilot.screen.{Node, Rect, Screen}
+
+/// Containers that say nothing themselves: left out of the outline, with what they hold
+/// lifted a level.
+const QUIET: [str; 9] = ["AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem", "AXUnknown", "AXGrowArea", "AXMatte", "AXRuler"]
+
+pub struct Mac implements Desktop {
+    /// How deep and how many elements a look reads.
+    pub max_depth: i64 = 14
+    pub max_nodes: i64 = 1500
+    /// How long to wait for an app's answer before giving up on it, in milliseconds.
+    pub timeout_ms: i64 = 2000
+    /// The elements of the latest look, by path, to act on.
+    elements: Map<String, accessibility.Element> = Map<String, accessibility.Element>.new()
+    /// The apps already asked to build their whole tree (Electron apps, Chromium browsers).
+    asked: Set<i64> = Set<i64>.new()
+
+    /// Whether this program may read and act on other apps; with `ask`, shows the system's
+    /// dialog that leads to the setting when it may not.
+    pub fn allowed(ask: bool = false): bool {
+        if !accessibility.available() {
+            return false
+        }
+        if accessibility.is_trusted() {
+            return true
+        }
+        if ask {
+            _ = accessibility.ask_trust()
+        }
+        return false
+    }
+
+    @blocking
+    pub fn look(mut self): Result<Screen> {
+        if !accessibility.is_trusted() {
+            return error("Pilot isn't allowed to use Accessibility yet: turn it on in System Settings, Privacy & Security, Accessibility")
+        }
+        const app = accessibility.focused_application()?
+        app.set_timeout_ms(self.timeout_ms)
+        const pid = app.pid() ?? 0
+        if pid > 0 && self.asked.insert(pid) {
+            // Electron apps and Chromium browsers build their tree only when asked; the first
+            // look may still find it empty, and the next ones fill in.
+            _ = app.enable_full_tree()
+        }
+        var s = Screen { app: app.title() ?? "" }
+        self.elements.clear()
+        const window = match app.element("AXFocusedWindow") {
+            Ok(w) => w
+            Err(_) => {
+                // No window in front (the Finder's desktop, an app with all windows closed).
+                s.window = "(no window)"
+                return s
+            }
+        }
+        window.set_timeout_ms(self.timeout_ms)
+        const root = window.snapshot(max_depth: self.max_depth, max_nodes: self.max_nodes)?
+        s.window = if root.title.len > 0 { root.title.copy() } else { s.app.copy() }
+        var taken = Map<String, i64>.new()
+        self.add(root, "", 0, mut s, mut taken, true)
+        return s
+    }
+
+    /// Adds an element and those inside it to the screen, with paths from the window down.
+    fn add(mut self, n: accessibility.Node, parent: str, depth: i64, mut s: Screen, mut taken: Map<String, i64>, is_root: bool) {
+        const quiet = !is_root && is_quiet(n)
+        var path = String.new()
+        var d = depth
+        if quiet {
+            path = parent.copy()
+        } else {
+            const role = short_role(n)
+            var name = if n.identifier.len > 0 { n.identifier.copy() } else if n.title.len > 0 { n.title.copy() } else if n.description.len > 0 { n.description.copy() } else { String.new() }
+            if name.len > 40 {
+                name = name[0..byte_floor(name, 40)].copy()
+            }
+            path = if is_root { "window".copy() } else { "{parent}/{role}:{name}" }
+            // Two elements with the same role and name in one place get numbers after the first.
+            taken.get_or_insert(path.copy(), 0) += 1
+            const seen = taken[path]
+            if seen > 1 {
+                path = "{path}#{seen}"
+            }
+            var node = Node { role: role, path: path.copy(), depth: depth, enabled: n.is_enabled, focused: n.is_focused }
+            const text_like = n.role == "AXStaticText" || n.role == "AXHeading"
+            node.title = if n.title.len > 0 { n.title.copy() } else if n.description.len > 0 { n.description.copy() } else if text_like { n.value.copy() } else { String.new() }
+            if !text_like {
+                node.value = n.value.copy()
+            }
+            if const f = n.frame {
+                node.frame = Rect { x: f.x, y: f.y, w: f.width, h: f.height }
+            }
+            node.pressable = n.actions.contains("AXPress")
+            // Text with nothing in it, and images with no name, tell the model nothing.
+            const empty = node.title.len == 0 && node.value.len == 0
+            if !(empty && (n.role == "AXStaticText" || n.role == "AXImage")) {
+                self.elements[path.copy()] = n.element.copy()
+                s.nodes.push(node)
+            }
+            d = depth + 1
+        }
+        for c in n.children {
+            self.add(c, path, d, mut s, mut taken, false)
+        }
+    }
+
+    @blocking
+    pub fn act(mut self, act: Act, node: Node?): Result<void> {
+        const el = if const n = node { self.elements.get(n.path)?.copy() } else { None }
+        match act {
+            Click(_) => {
+                const n = node ?? return error("nothing to click")
+                if n.pressable {
+                    if const e = el {
+                        if e.press().is_ok() {
+                            return
+                        }
+                    }
+                }
+                input.click(n.frame.center_x(), n.frame.center_y())
+            }
+            DoubleClick(_) => {
+                const n = node ?? return error("nothing to click")
+                input.double_click(n.frame.center_x(), n.frame.center_y())
+            }
+            RightClick(_) => {
+                const n = node ?? return error("nothing to click")
+                if const e = el {
+                    if e.perform("AXShowMenu").is_ok() {
+                        return
+                    }
+                }
+                input.right_click(n.frame.center_x(), n.frame.center_y())
+            }
+            Type(_, text) => {
+                if const n = node {
+                    // Focus the field: by the Accessibility API, or a click where it is.
+                    var focused = false
+                    if const e = el {
+                        focused = e.focus().is_ok()
+                    }
+                    if !focused {
+                        input.click(n.frame.center_x(), n.frame.center_y())
+                    }
+                    time.sleep_blocking(60)
+                    // A one-line field is replaced; a text area is typed into where the caret is.
+                    if n.role != "text area" {
+                        input.press("cmd+a")?
+                    }
+                }
+                input.type_text(text)
+            }
+            Key(k) => input.press(key_name(k))?
+            Open(app) => {
+                const o = process.command("open", ["-a", app]).output_blocking()?
+                if !o.status.is_success() {
+                    return error("there is no app called {app}")
+                }
+                self.wait_for(app)
+            }
+            Url(u) => {
+                if !u.starts_with("https://") && !u.starts_with("http://") {
+                    return error("only web links open: {u}")
+                }
+                _ = process.command("open", [u]).output_blocking()?
+            }
+            Scroll(_, down, amount) => {
+                if const n = node {
+                    input.move_mouse(n.frame.center_x(), n.frame.center_y())
+                }
+                input.scroll(if down { amount } else { -amount })
+            }
+            _ => {}
+        }
+        return
+    }
+
+    /// Waits up to two seconds for `app` to come to the front.
+    @blocking
+    fn wait_for(self, app: str) {
+        const until = time.now_ms() + 2000
+        while time.now_ms() < until {
+            if const a = accessibility.focused_application().ok() {
+                if (a.title() ?? "").to_lower() == app.to_lower() {
+                    return
+                }
+            }
+            time.sleep_blocking(100)
+        }
+    }
+}
+
+/// Whether an element is a container with nothing of its own to say.
+fn is_quiet(n: accessibility.Node): bool {
+    if n.title.len > 0 || n.description.len > 0 || n.identifier.len > 0 && n.role != "AXGroup" {
+        return false
+    }
+    for r in QUIET {
+        if n.role == r {
+            return true
+        }
+    }
+    return false
+}
+
+/// A role as the outline writes it: `button`, `field`, `text area`, `link`.
+pub fn short_role(n: accessibility.Node): String {
+    if n.subrole == "AXSearchField" || n.subrole == "AXSecureTextField" {
+        return if n.subrole == "AXSecureTextField" { "password field".copy() } else { "field".copy() }
+    }
+    return match n.role {
+        "AXTextField" => "field"
+        "AXTextArea" => "text area"
+        "AXStaticText" => "text"
+        "AXPopUpButton" => "popup"
+        "AXMenuButton" => "menu button"
+        "AXComboBox" => "combo box"
+        "AXCheckBox" => "checkbox"
+        "AXRadioButton" => "radio"
+        "AXTabGroup" => "tabs"
+        "AXWebArea" => "web page"
+        "AXDisclosureTriangle" => "disclosure"
+        "AXIncrementor" => "stepper"
+        "AXMenuItem" => "menu item"
+        "AXMenuBarItem" => "menu"
+        _ => plain(n.role)
+    }.copy()
+}
+
+/// `AXSplitGroup` as `split group`.
+fn plain(role: str): String {
+    const r = if role.starts_with("AX") { role[2..role.len] } else { role }
+    var out = String.new()
+    for ch in r.chars() {
+        if ch >= 'A' && ch <= 'Z' {
+            if out.len > 0 {
+                out.push_char(' ')
+            }
+            out.push_char(((ch as u32) + 32) as char)
+        } else {
+            out.push_char(ch)
+        }
+    }
+    return out
+}
+
+/// A key as the plan writes it, as `input.press` reads it.
+pub fn key_name(k: str): String {
+    var out: List<String> = []
+    for part in k.to_lower().split("+") {
+        out.push(match part.trim() {
+            "escape" => "esc"
+            "enter" => "return"
+            "backspace" => "delete"
+            "pageup" => "page_up"
+            "pagedown" => "page_down"
+            "option" | "opt" => "alt"
+            "command" => "cmd"
+            "control" => "ctrl"
+            p => p
+        }.copy())
+    }
+    return out.join("+")
+}
+
+/// The largest index at most `at` that starts a character of `s`.
+fn byte_floor(s: str, at: i64): i64 {
+    var i = at
+    while i > 0 && (s[i] & 0xC0) == 0x80 {
+        i -= 1
+    }
+    return i
+}
+
+test "keys from the plan are named as input reads them" {
+    assert key_name("cmd+L") == "cmd+l"
+    assert key_name("escape") == "esc"
+    assert key_name("shift+cmd+pagedown") == "shift+cmd+page_down"
+}
+
+test "roles are written short" {
+    assert plain("AXSplitGroup") == "split group"
+}

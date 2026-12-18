@@ -1,0 +1,215 @@
+// Voice in and out, with programs that run on the Mac and send nothing anywhere:
+//
+// - in: SoX's `rec` records from the microphone, starting when speech starts and stopping
+//   after a moment of silence; whisper.cpp turns it into text, either `whisper-cli` run on
+//   the recording, or, quicker since the model stays loaded, a `whisper-server` already
+//   running, which is sent the recording over HTTP on this Mac.
+// - out: macOS's own `say`.
+//
+// `brew install sox whisper-cpp` installs both programs; the model is a file of its own
+// (see the README).
+import fs
+import http
+import json
+import process
+import time
+
+pub struct Voice {
+    /// `say -v`: a voice from System Settings, Spoken Content; empty for the system's.
+    pub voice: String = ""
+    /// `say -r`: words a minute; 0 for the system's.
+    pub rate: i64 = 0
+    /// Whether to speak at all; with false, replies are only shown.
+    pub speaks: bool = true
+    /// The recorder, and how long the silence is that ends a command, in seconds.
+    pub recorder: String = "rec"
+    pub silence: String = "1.0"
+    /// The longest command, in seconds.
+    pub longest: i64 = 20
+    /// whisper.cpp: the program, and its model file (`ggml-*.bin`).
+    pub whisper: String = "whisper-cli"
+    pub model: String = ""
+    /// A running `whisper-server`, such as `http://127.0.0.1:8178`; when set, it is used
+    /// instead of `whisper-cli`.
+    pub server: String = ""
+    pub language: String = "en"
+    /// Where the recording goes.
+    pub file: String = "/tmp/pilot-command.wav"
+    speaking: process.Child? = None
+
+    /// Says `text`, stopping anything still being said. With `wait`, returns once it is said.
+    @blocking
+    pub fn speak(mut self, text: str, wait: bool = false) {
+        self.hush()
+        if !self.speaks || text.trim().len == 0 {
+            return
+        }
+        var cmd = process.command("say", [])
+        if self.voice.len > 0 {
+            cmd = cmd.arg("-v")
+            cmd = cmd.arg(self.voice)
+        }
+        if self.rate > 0 {
+            cmd = cmd.arg("-r")
+            cmd = cmd.arg("{self.rate}")
+        }
+        cmd = cmd.arg(text)
+        cmd = cmd.stdout(Null)
+        cmd = cmd.stderr(Null)
+        match cmd.spawn() {
+            Ok(child) => {
+                if wait {
+                    var c = child
+                    _ = c.wait_blocking()
+                } else {
+                    self.speaking = Some(child)
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Stops what is being said.
+    @blocking
+    pub fn hush(mut self) {
+        if const c = self.speaking {
+            var child = c.copy()
+            _ = child.kill()
+            _ = child.wait_blocking()
+        }
+        self.speaking = None
+    }
+
+    /// Records a command, from when speech starts to a moment of silence, and gives what was
+    /// said; `""` when nothing was.
+    @blocking
+    pub fn listen(mut self): Result<String> {
+        self.hush()
+        _ = fs.remove(self.file)
+        var rec = process.command(self.recorder, [])
+        for a in ["-q", "-c", "1", "-r", "16000", "-b", "16"] {
+            rec = rec.arg(a)
+        }
+        rec = rec.arg(self.file)
+        for a in ["silence", "1", "0.1", "1%", "1"] {
+            rec = rec.arg(a)
+        }
+        rec = rec.arg(self.silence)
+        for a in ["1%", "trim", "0"] {
+            rec = rec.arg(a)
+        }
+        rec = rec.arg("{self.longest}")
+        rec = rec.timeout_ms((self.longest + 10) * 1000)
+        match rec.output_blocking() {
+            Ok(o) => {
+                if !o.status.is_success() {
+                    return error("{self.recorder} could not record: {o.error_text().trim()}")
+                }
+            }
+            Err(e) => {
+                if !process.is_timeout(e) {
+                    return error("{self.recorder} could not record ({e.message}); is SoX installed? brew install sox")
+                }
+            }
+        }
+        if !fs.exists(self.file) {
+            return ""
+        }
+        return self.transcribe(self.file)
+    }
+
+    /// The text of a recording.
+    @blocking
+    pub fn transcribe(self, file: str): Result<String> {
+        if self.server.len > 0 {
+            return clean(self.ask_server(file)?)
+        }
+        if self.model.len == 0 {
+            return error("no whisper.cpp model is set: put its path in the settings as whisper_model")
+        }
+        var cmd = process.command(self.whisper, ["-m"])
+        cmd = cmd.arg(self.model)
+        for a in ["-f", file, "-nt", "-np", "-l"] {
+            cmd = cmd.arg(a)
+        }
+        cmd = cmd.arg(self.language)
+        cmd = cmd.timeout_ms(60000)
+        const o = cmd.output_blocking()?
+        if !o.status.is_success() {
+            return error("{self.whisper} failed: {o.error_text().trim()}")
+        }
+        return clean(o.text())
+    }
+
+    /// Sends a recording to `whisper-server`'s `/inference`, as a form with the file in it.
+    @blocking
+    fn ask_server(self, file: str): Result<String> {
+        const wav = fs.read_bytes(file)?
+        const boundary = "pilot-{time.now_ms()}"
+        var body: List<u8> = []
+        body.extend("--{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"command.wav\"\r\ncontent-type: audio/wav\r\n\r\n".bytes().to_list())
+        body.extend(wav)
+        body.extend("\r\n--{boundary}\r\ncontent-disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--{boundary}\r\ncontent-disposition: form-data; name=\"language\"\r\n\r\n{self.language}\r\n--{boundary}--\r\n".bytes().to_list())
+        var h = Map<String, String>.new()
+        h["content-type"] = "multipart/form-data; boundary={boundary}"
+        const r = http.send_blocking("POST", "{self.server}/inference", h, body)?
+        if !r.is_success() {
+            return error("whisper-server answered {r.status}: {r.text()}")
+        }
+        return r.json()?.get("text").as_text() ?? ""
+    }
+}
+
+/// A transcript without whisper's marks for what was not speech (`[BLANK_AUDIO]`,
+/// `(wind blowing)`), on one line.
+pub fn clean(text: str): String {
+    var out = String.new()
+    var depth = 0
+    for ch in text.chars() {
+        if ch == '[' || ch == '(' {
+            depth += 1
+        } else if (ch == ']' || ch == ')') && depth > 0 {
+            depth -= 1
+        } else if depth == 0 {
+            out.push_char(if ch == '\n' || ch == '\r' || ch == '\t' { ' ' } else { ch })
+        }
+    }
+    var words: List<String> = []
+    for w in out.split(" ") {
+        if w.len > 0 {
+            words.push(w.copy())
+        }
+    }
+    return words.join(" ")
+}
+
+/// Whether an answer is a yes: "yes", "yeah", "sure", "go ahead", "do it", "okay", "confirm".
+pub fn is_yes(answer: str): bool {
+    const a = clean(answer).to_lower()
+    for no in ["no", "nope", "don't", "do not", "stop", "cancel", "wait"] {
+        if a == no || a.starts_with("{no} ") || a.starts_with("{no},") || a.starts_with("{no}.") {
+            return false
+        }
+    }
+    for yes in ["yes", "yeah", "yep", "yup", "sure", "go ahead", "do it", "okay", "ok", "confirm", "please do", "send it", "correct"] {
+        if a == yes || a.starts_with("{yes} ") || a.starts_with("{yes},") || a.starts_with("{yes}.") || a.starts_with("{yes}!") {
+            return true
+        }
+    }
+    return false
+}
+
+test "whisper's marks for silence and noise are left out" {
+    assert clean(" [BLANK_AUDIO]\n") == ""
+    assert clean(" Open Safari. (keyboard clicking)\n") == "Open Safari."
+}
+
+test "only a clear yes is a yes" {
+    assert is_yes("Yes.")
+    assert is_yes("yeah, send it")
+    assert is_yes("Go ahead")
+    assert !is_yes("No, wait")
+    assert !is_yes("")
+    assert !is_yes("yesterday's file")
+    assert !is_yes("what?")
+}

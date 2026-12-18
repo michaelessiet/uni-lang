@@ -1,0 +1,8 @@
+# Marks the project root: `import pilot.screen` means pilot/screen.uni from here.
+
+# `uni build --release --app examples/31_pilot` makes Pilot.app, which stays in the menu bar
+# and listens for its hotkey rather than playing the tour.
+[app]
+name = "Pilot"
+id = "dev.uni.examples.pilot"
+args = ["--menu-bar"]
