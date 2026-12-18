@@ -28,8 +28,10 @@
 //   only where something changed: quick springs for what happens often.
 @experimental import ui
 @experimental import ui.testing
+import pilot.apps
 import pilot.agent
 import pilot.agent.{Outcome}
+import pilot.log
 import pilot.look
 import pilot.overlay
 import pilot.servers
@@ -75,9 +77,12 @@ struct Bridge implements agent.Person {
     answers: Channel<bool>
     /// Whether the command being run was spoken, so that a yes or no may be too.
     spoken: Atomic<bool>
+    /// Pilot's log file (`pilot.log`): what was heard, written, done and said.
+    log: String = ""
 
     @blocking
     pub fn say(mut self, text: str) {
+        log.line(self.log, "said", text)
         self.events.send(Note { kind: "said", text: text.copy() })
         self.voice.speak(text, cut: false)
     }
@@ -89,6 +94,7 @@ struct Bridge implements agent.Person {
 
     @blocking
     pub fn say_rest(mut self, text: str, rest: str) {
+        log.line(self.log, "said", text)
         self.events.send(Note { kind: "said", text: text.copy() })
         self.voice.speak(rest, cut: false)
     }
@@ -98,6 +104,7 @@ struct Bridge implements agent.Person {
         // An answer clicked before this question was asked is not an answer to it.
         while self.answers.try_receive() != None {}
         const out_loud = self.spoken.load()
+        log.line(self.log, "asked", question)
         self.events.send(Note { kind: "ask", text: question.copy(), ok: out_loud })
         if out_loud {
             self.voice.speak("{question} Say yes or no.", wait: true)
@@ -107,6 +114,7 @@ struct Bridge implements agent.Person {
             }
             const heard = voice.clean(self.voice.listen() ?? "")
             if heard.len > 0 {
+                log.line(self.log, "answered", heard)
                 self.events.send(Note { kind: "answered", text: heard.copy() })
                 return voice.is_yes(heard)
             }
@@ -118,12 +126,19 @@ struct Bridge implements agent.Person {
         return self.answered(got ?? false)
     }
 
+    @blocking
     fn answered(mut self, yes: bool): bool {
+        log.line(self.log, "answered", if yes { "yes" } else { "no" })
         self.events.send(Note { kind: "answered", text: if yes { "yes" } else { "no" } })
         return yes
     }
 
+    @blocking
     pub fn note(mut self, line: str) {
+        log.line(self.log, "note", line)
+        if line.starts_with("wrote: ") {
+            return
+        }
         self.events.send(Note { kind: "note", text: line.copy() })
     }
 }
@@ -151,13 +166,27 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
     // One voice, for hearing and speaking, so that Pilot hears you talk over it.
     var v = s.voice()
     match v.start_live() {
-        Ok(_) => {}
-        Err(e) => events.send(Note { kind: "note", text: "voice: {e.message}; using the slower recorder" })
+        Ok(_) => {
+            const n = v.live_note()
+            if n.len > 0 {
+                log.line(log.path(), "voice", n)
+                events.send(Note { kind: "note", text: "voice: {n}" })
+            }
+        }
+        Err(e) => {
+            log.line(log.path(), "voice", "not live: {e.message}")
+            events.send(Note { kind: "note", text: "voice: {e.message}; using the slower recorder" })
+        }
     }
     var seen = version.load()
-    var a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken }))
+    var a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
     events.send(saved(a))
     var in_call = false
+    const log_file = log.path()
+    log.line(log_file, "started", "Pilot, with {s.server}")
+    var missed = 0
+    // The apps on this Mac, for the speech model to expect: read once.
+    const app_words = apps.words(apps.installed(), most: 70)
     while true {
         var job = Job {}
         if in_call && ending.load() {
@@ -184,7 +213,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         if version.load() != seen {
             seen = version.load()
             s = common.lock().s.copy()
-            a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken }))
+            a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
         }
         var command = job.text.copy()
         spoken.store(job.listen)
@@ -196,11 +225,28 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                     events.send(Note { kind: "call", ok: true })
                 }
             }
+            // The names on the screen first, then the apps: what speech gets wrong most.
+            var expected = a.screen_names()
+            for w in app_words {
+                expected.push(w.copy())
+            }
+            v.expect_words(expected)
             events.send(Note { kind: "status", text: "listening" })
             command = match hear(mut a, mut v, events, ending, if in_call { QUIET_MS } else { 60000 }) {
-                Ok(t) => t
+                Ok(t) => {
+                    missed = 0
+                    t
+                }
                 Err(e) => {
+                    log.line(log_file, "voice error", e.message)
+                    // One failure to hear doesn't end a call; three in a row do.
+                    missed += 1
+                    if in_call && missed < 3 {
+                        events.send(Note { kind: "note", text: "voice: {e.message}" })
+                        continue
+                    }
                     in_call = false
+                    missed = 0
                     events.send(Note { kind: "call", ok: false })
                     events.send(Note { kind: "done", text: e.message.copy(), ok: false })
                     continue
@@ -219,6 +265,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                 continue
             }
         }
+        log.line(log_file, if job.listen { "heard" } else { "typed" }, command)
         events.send(Note { kind: "heard", text: command.copy() })
         const o = a.run(command)
         const worked = match o {
@@ -226,14 +273,19 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             Asked(_) => true
             _ => false
         }
-        if !worked {
-            v.speak("Sorry, that didn't work.", cut: false)
+        log.line(log_file, if worked { "done" } else { "failed" }, outcome(o))
+        // A step that went wrong is said out loud, with why, and the call goes on.
+        match o {
+            Failed(why) => v.speak(spoken_failure(why), cut: false)
+            _ => {}
         }
         events.send(Note { kind: "done", text: outcome(o), ok: worked })
         events.send(saved(a))
         if job.listen {
             time.sleep_blocking(50)
-            events.send(Note { kind: "timing", text: timing(v.answer_ms(), a.stats()) })
+            const t = timing(v.answer_ms(), a.stats())
+            log.line(log_file, "timing", t)
+            events.send(Note { kind: "timing", text: t })
         }
     }
 }
@@ -276,6 +328,9 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
             return voice.clean(h.text)
         } else if h.kind == "error" {
             return error("the live voice stopped: {h.text}")
+        } else if h.kind == "warn" {
+            // Something the voice worked around, such as the careful model failing on a turn.
+            events.send(Note { kind: "note", text: "voice: {h.text}" })
         } else {
             return ""
         }
@@ -474,6 +529,24 @@ fn saved(a: agent.Agent): Note {
 }
 
 /// An outcome, in a line.
+/// What Pilot says when a command fails: that it didn't work, and why, in a sentence or two.
+pub fn spoken_failure(why: str): String {
+    const reason = why.trim()
+    if reason.len == 0 {
+        return "Sorry, that didn't work."
+    }
+    const chars = reason.chars().to_list()
+    var short = String.new()
+    for (i, ch) in chars.iter().enumerate() {
+        if i >= 140 {
+            short.push("…")
+            break
+        }
+        short.push_char(ch)
+    }
+    return "That didn't work: {short}."
+}
+
 pub fn outcome(o: Outcome): String {
     return match o {
         Finished(said) => if said.len > 0 { said.copy() } else { "Done." }
@@ -1683,4 +1756,10 @@ test "the model in use and why MTP can't be switched" {
     p.server_kind = "omlx".copy()
     p.got(Note { kind: "models", items: ["b/two\t1\ton\t"] })
     assert p.mtp_note().len == 0 && p.mtp_on()
+}
+
+test "a failure is said with its reason, in a short sentence" {
+    assert spoken_failure("the screen doesn't show \"Inbox\"") == "That didn't work: the screen doesn't show \"Inbox\"."
+    assert spoken_failure("") == "Sorry, that didn't work."
+    assert spoken_failure("x".repeat(300)).len < 170
 }

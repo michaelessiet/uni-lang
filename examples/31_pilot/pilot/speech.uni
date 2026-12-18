@@ -31,6 +31,10 @@ pub struct Speech {
     pub dir: String = "/tmp"
     /// The models, and the voice.
     pub stt: String = "mlx-community/parakeet-tdt-0.6b-v2"
+    /// The careful model the whole turn is transcribed with, told the names to expect; empty
+    /// to use `stt` for both.
+    pub final_stt: String = "mlx-community/Qwen3-ASR-1.7B-8bit"
+    pub language: String = "en"
     pub tts: String = "mlx-community/Kokoro-82M-bf16"
     pub voice: String = "af_heart"
     pub speed: f64 = 1.0
@@ -39,6 +43,8 @@ pub struct Speech {
     /// Whether talking over Pilot stops it, and whether a soft tick says a turn was heard.
     pub barge: bool = true
     pub chime: bool = true
+    /// What didn't load but was worked around, such as the careful hearing model: shown once.
+    pub loaded_note: String = ""
     child: process.Child? = None
     heard: Channel<Heard> = Channel<Heard>.new()
     ids: Atomic<i64> = Atomic.new(0)
@@ -89,6 +95,9 @@ pub struct Speech {
                 if got.kind == "ready" {
                     return
                 }
+                if got.kind == "warn" {
+                    self.loaded_note = got.text.copy()
+                }
                 if got.kind == "error" {
                     self.stop()
                     return error("the voice process stopped: {got.text}")
@@ -104,7 +113,7 @@ pub struct Speech {
 
     /// The script's settings, as its command-line arguments.
     pub fn args(self): List<String> {
-        return ["--stt", self.stt.copy(), "--tts", self.tts.copy(), "--voice", self.voice.copy(), "--speed", "{self.speed}", "--end-ms", "{self.end_ms}", "--barge", if self.barge { "1" } else { "0" }, "--chime", if self.chime { "1" } else { "0" }]
+        return ["--stt", self.stt.copy(), "--final-stt", self.final_stt.copy(), "--language", self.language.copy(), "--tts", self.tts.copy(), "--voice", self.voice.copy(), "--speed", "{self.speed}", "--end-ms", "{self.end_ms}", "--barge", if self.barge { "1" } else { "0" }, "--chime", if self.chime { "1" } else { "0" }]
     }
 
     pub fn running(self): bool {
@@ -121,6 +130,20 @@ pub struct Speech {
         o.set("text", json.text(text))
         self.send(o)
         return id
+    }
+
+    /// The names to expect in what is said next: app names, names on the screen. Speech
+    /// models get names wrong ("Yamil" for "Juan José") unless told them.
+    @blocking
+    pub fn expect_words(self, words: [String]) {
+        var list = json.array()
+        for w in words {
+            list.push(json.text(w))
+        }
+        var o = json.object()
+        o.set("op", json.text("words"))
+        o.set("words", list)
+        self.send(o)
     }
 
     /// Stops speaking now.
@@ -316,5 +339,6 @@ test "the script is given the settings" {
     const s = Speech { python: "/p", voice: "bm_george", barge: false }
     const a = s.args()
     assert a.contains("bm_george")
+    assert a.contains("--final-stt") && a.contains("mlx-community/Qwen3-ASR-1.7B-8bit") && a.contains("--language")
     assert a[a.len - 3] == "0"
 }

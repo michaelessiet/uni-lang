@@ -15,9 +15,12 @@ Say (or type) what you want done, and Pilot does it in the app in front:
 5. Asked where something is or how to do something, it shows you instead: it circles the
    element, points an arrow at it or writes a note beside it, on a clear window over the
    screen that clicks pass through (`show`, `point`, `note`, `clear`; `pilot/overlay.uni`).
-6. It answers out loud with Kokoro, a small natural-sounding voice model run on the Mac by
-   mlx-audio, which starts speaking before the whole reply is made; macOS's `say` speaks when
-   Kokoro isn't installed.
+6. It hears and answers like a phone call. One Python process (`assets/pilot_voice.py`, run
+   with mlx-audio) stays running with its models loaded: it shows your words as you say them,
+   notices when you've finished, hears the whole command with a careful model that is told the
+   names of your apps and of what's on the screen, and answers with Kokoro, a natural voice,
+   from the first sentence. You can talk over it to stop it. macOS's `say` and whisper.cpp
+   are used when mlx-audio isn't installed.
 
 What makes it quick on a local model:
 
@@ -43,18 +46,45 @@ What makes it quick on a local model:
 | `pilot/mac.uni` | This Mac: the Accessibility tree, clicks and keys (`std/accessibility`, `std/input`, `std/screen`) |
 | `pilot/front.uni` | Which app to read when the one in front doesn't answer Accessibility |
 | `pilot/llm.uni` | The model server, streamed (`std/http` server-sent events) |
-| `pilot/voice.uni` | `rec` (sox) and whisper.cpp to hear; Kokoro (mlx-audio), or `say`, to speak |
+| `pilot/voice.uni`, `pilot/speech.uni` | The live voice (`assets/pilot_voice.py`); or `rec` (sox) and whisper.cpp to hear and `say` to speak |
+| `pilot/apps.uni` | The apps on this Mac: matching a misheard name ("eye message" is Messages) |
+| `pilot/servers.uni` | LM Studio, oMLX and Splash: their models, loading and unloading, MTP |
+| `pilot/log.uni` | The debug log, `~/.pilot/pilot.log` |
 | `pilot/overlay.uni` | The clear, click-through window Pilot draws rings, arrows and notes on (`pilot --overlay`) |
 | `pilot/menubar.uni` | The menu bar item, the hotkey and the window; the agent on a worker thread |
 | `pilot/macros.uni` | Saved commands, in `~/Library/Application Support/Pilot/macros.json` |
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
 
+## What changed after your first run (Dec 18)
+
+- **The crash** ("a shared mut value was changed while a call was using it") was in uni's own
+  window code: macOS tells a window it lost focus while Pilot is still handling an event, and
+  that wrote to state that was in use. uni now only marks it and reads the window's state on
+  its next pass (`compiler/std/ui/host.macos.uni`, with a macOS test,
+  `compiler/tests/objc/focus_in_handler.uni`).
+- **Slack**: Pilot reads much deeper into the window and asks Electron apps for their full
+  tree, waiting a moment for it the first time. The names in your command are matched to what's
+  on the screen, accents and all ("Juan Jose" and "juanjo" find the row "Juan José"), and the
+  model is told to click what is already there instead of searching. Follow-ups such as
+  "choose the first one" keep the results just shown.
+- **A failed step** is said out loud with the reason, and the call goes on.
+- **Saved commands** are kept only when the screen proved the command worked. Text Pilot typed
+  itself no longer counts as proof (that's how "Yamil" got saved).
+- **Hearing**: Parakeet shows your words as you speak, and Qwen3-ASR (1.7B, 8-bit) hears the
+  whole command, told your app names and the names on the screen. "open eye message" opens
+  Messages, because app names are matched to the apps installed.
+- **The text box**: Return sends, and there's a Send button.
+- **A debug log** at `~/.pilot/pilot.log`: what was heard, the model's whole answer, each
+  step, what failed and why, and the timing.
+- **Before you start**, remove the bad "Yamil" saved command: menu bar icon > Forget Saved
+  Commands, or the bin beside it in Saved.
+
 ## Morning test on your Mac
 
-Nothing here has run on a Mac yet. It compiles and its tests pass on Linux, and its C for
-macOS is generated, but the Accessibility, input, voice, drawing and menu bar parts are
-untested, and the window has only been checked by its layout and tests, never seen drawn.
+Everything compiles and its tests pass on Linux, and its C for macOS is generated. The live
+voice, the Slack changes and the crash fix have not run on a Mac yet; the timings below are
+what to measure, not what was measured.
 
 ### 0. Before anything else
 
@@ -79,32 +109,39 @@ curl -L -o ~/Models/whisper/ggml-large-v3-turbo.bin \
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
 ```
 
-For Kokoro's voice (optional: without it, macOS's `say` speaks). It's a Python package; the
-model downloads from Hugging Face the first time Pilot speaks:
+The live voice needs mlx-audio in a Python of its own. You already have `~/.pilot/venv`; bring
+it up to date and add the audio packages:
 
 ```sh
-python3 -m pip install -U mlx-audio misaki
-mlx_audio.tts.generate --model mlx-community/Kokoro-82M-bf16 --voice af_heart --lang_code a \
-  --stream --text "Hello, I'm Pilot."
+~/.pilot/venv/bin/python -m pip install -U mlx-audio misaki sounddevice
 ```
 
-If that last line speaks, Pilot will too. For replies that start sooner, keep the model loaded
-with `mlx_audio.server --port 8880` and set `kokoro_server = "http://127.0.0.1:8880"` (8880,
-not the server's default 8000, which oMLX may be using).
+Pilot finds that Python by itself. It looks, in order, at `voice_python` in the settings,
+`$PILOT_PYTHON`, `~/.pilot/venv/bin/python`, then `~/Library/Application Support/Pilot/venv`.
+The first start downloads four models from Hugging Face (about 3 GB in all, once): Parakeet,
+Qwen3-ASR 1.7B, Kokoro and Silero. `--check` says whether the live voice can run. The
+`mlx_audio.server` on port 8880 isn't needed any more: the live voice keeps Kokoro loaded
+itself.
 
 Build uni from this branch (it carries the streaming, Accessibility, input, global keys and screen
 branches too).
 
 ### 2. The model server
 
-- **LM Studio**: load your Qwen4 35B-A3B build with a context length of 16k or more, then in
-  the Developer tab start the server (it listens at `http://127.0.0.1:1234/v1`). An MLX build
-  is usually the faster one on Apple silicon.
-- **or oMLX**: start it and set `server = "http://127.0.0.1:8000/v1"` in the settings.
-- Thinking is fine: Pilot ignores `<think>` and the reasoning field, but it costs time on every
-  command, so turn it off if your server or model lets you. LM Studio ignores the request to
-  turn it off that comes with each command (`enable_thinking`), so switch it off in LM Studio
-  itself, in the model's settings, where your build has the toggle.
+Pick the server and the model in Pilot's Model tab (or the menu bar icon's Model menu). Pilot
+lists the models and loads the one you pick; an Unload button frees its memory.
+
+- **oMLX** (`http://127.0.0.1:8000`) is the one to try first for speed: its API loads and
+  unloads models, it keeps prompt caches between calls, and it switches MTP per model.
+- **LM Studio** (`:1234`) works as before. MTP is a draft model you pick in LM Studio's own
+  model settings, so Pilot shows its switch greyed out with the reason.
+- **Splash**: Pilot starts it (`splash serve`, port 8001) with the model you pick. It always
+  uses its own draft model, so there's no MTP switch.
+- **Thinking** is off: on your first run it cost 6 to 13 seconds a command. LM Studio ignores
+  the request to turn it off that comes with each command, so switch it off in LM Studio's
+  model settings too.
+- `uni run examples/31_pilot --bench` times the model's first word on each server, the way
+  Pilot asks.
 
 ### 3. Settings and permissions
 
@@ -165,9 +202,22 @@ it, run a dry run with Claude Duet in front and Safari behind it.
 uni run examples/31_pilot --listen
 ```
 
-Press Return, speak, and stop; it records until a second of silence. With
-`whisper-server -m ~/Models/whisper/ggml-large-v3-turbo.bin --port 8178` running and
-`whisper_server = "http://127.0.0.1:8178"` in the settings, it hears faster.
+With the live voice, just speak: your words show as you say them, and a short pause ends the
+command (`end_ms`, 450 ms). Without it, Pilot records with `rec` until a second of silence and
+reads the recording with whisper.cpp, now with five beams and your app names as its prompt.
+
+If it mishears you, compare the speech models on your own voice. Record a command, then run
+each model on it with the names it would be told:
+
+```sh
+rec -r 16000 -c 1 /tmp/command.wav    # say the command, then Ctrl-C
+~/.pilot/venv/bin/python -I examples/31_pilot/assets/pilot_voice.py \
+  --compare /tmp/command.wav --words "Messages, Slack, Juan José"
+```
+
+It prints what Parakeet, Whisper large-v3-turbo and Qwen3-ASR (0.6B and 1.7B) heard, and how
+long each took. Put the best in the settings as `hearing_final` (and `hearing` for the words
+shown while you speak).
 
 ### 6. Menu bar
 
@@ -175,8 +225,18 @@ Press Return, speak, and stop; it records until a second of silence. With
 uni run examples/31_pilot --menu-bar
 ```
 
-A robot icon in the menu bar, and Pilot's window. Press ⌥Space in any app (the `hotkey`
-setting changes it) and it comes forward and listens. Things to look at:
+A robot icon in the menu bar. Press ⌥Space in any app (the `hotkey` setting changes it), or
+the Talk button, and a call starts: Pilot keeps listening, acts or answers when you finish a
+sentence, and listens again. Say "that's all", "bye" or "hang up", press ⌥Space again, or stay
+quiet for 45 seconds to end it. Talking over Pilot stops it; with speakers rather than
+headphones, Pilot only stops when you're clearly louder than its own voice.
+
+The look is the overlay by default: a small bar at the bottom of the screen. Switch to the
+window in the menu (Look) or the Model tab.
+
+The timing line under each spoken command is the one to note: how long from when you stopped
+talking to Pilot's first sound, and how long the model took. The same lines are in
+`~/.pilot/pilot.log`. Things to look at:
 
 - **At once**: what you typed or said shows straight away, with grey lines while the model
   thinks, which the steps replace as they run.
@@ -184,7 +244,7 @@ setting changes it) and it comes forward and listens. Things to look at:
 - **Each step** appears as it runs, in plain words ("Click “Send”", "Press ⌘L"), with a
   spinner that becomes a green check.
 - **A question** opens under its step and fades the others back; Return is yes, Escape no,
-  or say it when the command was spoken.
+  or say it when the command was spoken. Otherwise Return sends what you typed.
 - **Saved** at the bottom lists the saved commands: click one to run it, or the bin to forget
   it. The pill should glide between Now and Saved.
 - **The dot** by Pilot's name breathes only while listening, and stops when the window is
@@ -206,7 +266,17 @@ action, and motion only where something changed. Not used: hold-to-confirm (a lo
 fires for fingers, not the mouse, in ui today), velocity tilt, the magnetic button and the
 squashing toggle, which don't fit a small tool window.
 
+## If something goes wrong
+
+`~/.pilot/pilot.log` has each command as heard, the model's whole answer, each step, what
+failed and why, and the timing. It keeps about 2 MB. Send me the lines around the problem.
+
 ## Not yet
+
+- Pilot can't restart itself after a crash; start it again from the terminal.
+- uni's window code still changes its state from a few other macOS callbacks (closing,
+  resizing, the system's appearance). They weren't the cause of this crash, but they could
+  cause the same kind.
 
 - A screenshot fallback for apps that draw their content (games, some canvases): this branch now
   carries the screen pull request, but Pilot uses it only to list windows, not yet to show the

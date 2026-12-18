@@ -48,6 +48,7 @@ pub struct Talk implements Person {
         return voice.is_yes(answer)
     }
 
+    @blocking
     pub fn note(mut self, line: str) {
         // The steps in plain words are for the menu bar's window; the lines say them already.
         if line.starts_with("looking: ") {

@@ -47,6 +47,11 @@ pub const EXAMPLE = """
     end_ms = 450
     barge_in = true
     chime = true
+    # Hearing: a fast model shows your words as you say them, and a careful one hears the
+    # whole command, told the names of your apps and of what is on the screen. Compare them
+    # on your own voice with the command in the README; empty hearing_final uses the fast one.
+    hearing = "mlx-community/parakeet-tdt-0.6b-v2"
+    hearing_final = "mlx-community/Qwen3-ASR-1.7B-8bit"
 
     # Without the live voice: whisper.cpp, the model file, and a running whisper-server.
     whisper_model = "~/Models/whisper/ggml-large-v3-turbo.bin"
@@ -82,6 +87,8 @@ pub struct Settings {
     pub end_ms: i64 = 450
     pub barge_in: bool = true
     pub chime: bool = true
+    pub hearing: String = "mlx-community/parakeet-tdt-0.6b-v2"
+    pub hearing_final: String = "mlx-community/Qwen3-ASR-1.7B-8bit"
     pub look: String = "overlay"
     pub model: String = ""
     pub quick_model: String = ""
@@ -128,6 +135,8 @@ pub struct Settings {
             end_ms: self.end_ms,
             barge: self.barge_in,
             chime: self.chime,
+            stt_model: self.hearing.copy(),
+            final_stt_model: self.hearing_final.copy(),
             dir: folder(),
         }
     }
@@ -169,6 +178,8 @@ pub fn load(): Result<Settings> {
     s.end_ms = t.get("end_ms")?.as_int() ?? 450
     s.barge_in = t.get("barge_in")?.as_bool() ?? true
     s.chime = t.get("chime")?.as_bool() ?? true
+    s.hearing = text(t, "hearing") ?? s.hearing.copy()
+    s.hearing_final = text(t, "hearing_final") ?? s.hearing_final.copy()
     s.look = text(t, "look") ?? s.look.copy()
     s.model = text(t, "model") ?? ""
     s.quick_model = text(t, "quick_model") ?? ""

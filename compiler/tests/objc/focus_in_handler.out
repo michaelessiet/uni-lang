@@ -1,0 +1,5 @@
+at first: true
+put away and brought back in a handler: true
+put away in a handler: false
+brought back in a handler: true
+closed

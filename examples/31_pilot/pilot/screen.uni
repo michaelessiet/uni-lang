@@ -36,6 +36,9 @@ pub struct Node {
     pub pressable: bool = false
 }
 
+/// Words of a command that name nothing on the screen by themselves.
+const COMMON_WORDS = ["open", "go", "to", "the", "a", "an", "my", "me", "with", "and", "or", "in", "on", "at", "of", "for", "from", "click", "press", "tap", "show", "find", "search", "choose", "pick", "select", "first", "second", "third", "last", "one", "it", "this", "that", "please", "dm", "dms", "message", "messages", "chat", "chats", "conversation", "thread", "channel", "can", "you", "could", "would", "send", "reply", "type", "write", "new", "now", "up", "down", "back", "close", "switch", "start", "is", "are", "be", "what", "where", "how", "who", "i", "want", "need", "lets", "let", "button", "tab", "window", "app"]
+
 /// One look at the screen: the app in front, its front window, and that window's elements in
 /// order, the window first.
 pub struct Screen {
@@ -89,6 +92,119 @@ pub struct Screen {
         return self.find_text(text) != None
     }
 
+    /// The short names on the screen, for the speech model to expect: a contact, a channel, a
+    /// file. Titles of one to four words with a letter in them; the longest text is left out.
+    pub fn names(self, most: i64 = 30): List<String> {
+        var out: List<String> = []
+        for n in self.nodes {
+            if out.len >= most {
+                break
+            }
+            if n.role == "window" || n.role == "app" {
+                continue
+            }
+            const t = n.title.trim()
+            if t.len < 2 || t.len > 30 || t.split(" ").to_list().len > 4 || out.contains(t.copy()) {
+                continue
+            }
+            var letters = 0
+            for ch in t.chars() {
+                if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch > '\u{7f}' {
+                    letters += 1
+                }
+            }
+            if letters < 2 {
+                continue
+            }
+            out.push(t.copy())
+        }
+        return out
+    }
+
+    /// The elements whose names the command says, best first, as indexes into `nodes`: "open my
+    /// DMs with Juan Jose" finds the row "Juan José". Names are compared without case, accents,
+    /// spaces or punctuation, so speech-to-text's spelling still finds the screen's; a name the
+    /// command shortens or slightly misspells is found too ("juanjo", "Juan Hose"). The app's own
+    /// name and common words are not matched.
+    pub fn named(self, command: str, most: i64 = 8): List<i64> {
+        var words: List<String> = []
+        for w in fold(command).split(" ") {
+            if w.len > 0 {
+                words.push(w.copy())
+            }
+        }
+        const app = plain_of(self.app)
+        // Runs of one to three words, joined without spaces; a run of only common words is left out.
+        var runs: List<String> = []
+        for i in 0..words.len {
+            var joined = String.new()
+            var all_common = true
+            for j in i..words.len {
+                if j - i >= 3 {
+                    break
+                }
+                joined.push(words[j])
+                if !COMMON_WORDS.contains(words[j].copy()) {
+                    all_common = false
+                }
+                if !all_common && joined.len >= 3 && joined != app && !runs.contains(joined) {
+                    runs.push(joined.copy())
+                }
+            }
+        }
+        var scored: List<(i64, i64, i64)> = []
+        for (i, n) in self.nodes.iter().enumerate() {
+            const name = if n.title.len > 0 { n.title.copy() } else { n.value.copy() }
+            if name.len == 0 || name.len > 60 || n.role == "window" {
+                continue
+            }
+            const k = plain_of(name)
+            if k.len < 3 || k == app {
+                continue
+            }
+            var best = 0
+            for r in runs {
+                var score = 0
+                if r == k {
+                    score = 4
+                } else if r.len >= 5 && k.len >= 5 && (k.starts_with(r) || r.starts_with(k)) {
+                    score = 3
+                } else if r.len >= 5 && k.len >= 5 && edits(r, k) <= k.len / 5 {
+                    score = 2
+                }
+                if score > best {
+                    best = score
+                }
+            }
+            if best > 0 {
+                scored.push((best, name.len, i))
+            }
+        }
+        scored.sort_by((a, b) => a.0 > b.0 || (a.0 == b.0 && (a.1 < b.1 || (a.1 == b.1 && a.2 < b.2))))
+        var out: List<i64> = []
+        for t in scored {
+            if out.len >= most {
+                break
+            }
+            out.push(t.2)
+        }
+        return out
+    }
+
+    /// What the model is told besides the outline: the elements the command names, with their
+    /// numbers, so that it clicks what is already there rather than searching for it.
+    pub fn named_lines(self, command: str): String {
+        const found = self.named(command)
+        if found.len == 0 {
+            return String.new()
+        }
+        var out: String = "On the screen and named in the command:\n"
+        for i in found {
+            out.push("e{i + 1} {line(self.nodes[i])}\n")
+        }
+        return out
+    }
+
     /// The outline the model reads: a heading, then one line for each element, indented by
     /// depth: `e12 button "Back"`, with its value and state when it has them. At most `limit`
     /// elements are written; the rest are counted.
@@ -110,6 +226,70 @@ pub struct Screen {
         }
         return out
     }
+}
+
+/// Text without case, accents or punctuation, words split by single spaces: "Juan José!" is
+/// "juan jose".
+pub fn fold(text: str): String {
+    var out = String.new()
+    var space = true
+    for ch in text.to_lower().chars() {
+        const c = plain_letter(ch)
+        if c != ' ' {
+            out.push_char(c)
+            space = false
+        } else if !space {
+            out.push_char(' ')
+            space = true
+        }
+    }
+    return out.trim().copy()
+}
+
+/// Text without case, accents, spaces or punctuation: "Juan José" is "juanjose".
+pub fn plain_of(text: str): String {
+    return fold(text).replace(" ", "")
+}
+
+/// A letter or digit without its accent, in lower case; a space for anything else.
+fn plain_letter(ch: char): char {
+    if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+        return ch
+    }
+    const accents = [("àáâãäåāă", 'a'), ("çćč", 'c'), ("ďđ", 'd'), ("èéêëēėęě", 'e'), ("ğ", 'g'), ("ìíîïīį", 'i'), ("ł", 'l'), ("ñńň", 'n'), ("òóôõöøō", 'o'), ("ŕř", 'r'), ("śšş", 's'), ("ťţ", 't'), ("ùúûüūůű", 'u'), ("ýÿ", 'y'), ("źżž", 'z')]
+    for pair in accents {
+        if pair.0.contains_char(ch) {
+            return pair.1
+        }
+    }
+    return ' '
+}
+
+/// How many letters must change to make `a` into `b`.
+pub fn edits(a: str, b: str): i64 {
+    const x = a.chars().to_list()
+    const y = b.chars().to_list()
+    var row: List<i64> = []
+    for j in 0..y.len + 1 {
+        row.push(j)
+    }
+    for i in 0..x.len {
+        var prev = row[0]
+        row[0] = i + 1
+        for j in 0..y.len {
+            const here = row[j + 1]
+            var best = prev + (if x[i] == y[j] { 0 } else { 1 })
+            if row[j] + 1 < best {
+                best = row[j] + 1
+            }
+            if here + 1 < best {
+                best = here + 1
+            }
+            row[j + 1] = best
+            prev = here
+        }
+    }
+    return row[y.len]
 }
 
 /// An element as the outline and the diff write it, without its number.
@@ -233,4 +413,38 @@ test "a diff names what came, went and changed" {
 test "the outline says when another app is read in place of the one in front" {
     const s = Screen { app: "Safari", window: "Start Page", note: "Claude Duet didn't answer Accessibility, so I'm looking at Safari" }
     assert s.outline() == "app \"Safari\", window \"Start Page\"\n(Claude Duet didn't answer Accessibility, so I'm looking at Safari)\n"
+}
+
+test "a name the command says is found on the screen, accents and all" {
+    const s = Screen { app: "Slack", window: "Slack", nodes: [
+        Node { role: "window", title: "Slack", path: "window" },
+        Node { role: "field", title: "Search", path: "w/field:Search" },
+        Node { role: "row", title: "Juan José", depth: 1, path: "w/row:Juan José" },
+        Node { role: "row", title: "Ana Okafor", depth: 1, path: "w/row:Ana Okafor" },
+        Node { role: "text", title: "Juan José joined the channel and said hello to everyone in it, a long line", depth: 2, path: "w/text:Juan" },
+    ] }
+    assert s.named("open my slack DMs to Juan Jose") == [2]
+    assert s.named("open my DMs with juanjo") == [2]
+    assert s.named("message Ana") == []
+    assert s.named("message Ana Okafor") == [3]
+    assert s.named("open slack") == []
+    assert s.named_lines("DMs to Juan Jose") == "On the screen and named in the command:\ne3 row \"Juan José\"\n"
+}
+
+test "names are folded without accents or punctuation" {
+    assert fold("Juan José!") == "juan jose" && plain_of("Mónica  O'Neil") == "monicaoneil"
+    assert edits("juanhose", "juanjose") == 1
+}
+
+test "the short names on a screen are what the speech model is told to expect" {
+    const s = Screen { app: "Slack", nodes: [
+        Node { role: "window", title: "Slack" },
+        Node { role: "row", title: "Juan José" },
+        Node { role: "row", title: "Juan José" },
+        Node { role: "button", title: "+" },
+        Node { role: "text", title: "a long message that someone wrote in the channel today" },
+        Node { role: "row", title: "design-team" },
+    ] }
+    const n = s.names()
+    assert n.len == 2 && n[0] == "Juan José" && n[1] == "design-team"
 }

@@ -1,0 +1,71 @@
+// Pilot's log, for finding out what went wrong after a run: what was heard, what the model
+// wrote, each step and its result, what Pilot said, and how long it took. One line each, with
+// the time, in ~/.pilot/pilot.log. When the file passes 2 MB it is started again, keeping
+// the last part.
+//
+// It holds what you said and what was on your screen, and stays on this Mac.
+
+import date
+import file
+import fs
+import os
+
+/// The most the log keeps.
+const MOST = 2000000
+
+/// Where the log is: ~/.pilot/pilot.log.
+pub fn path(): String {
+    const home = os.home() ?? ""
+    return if home.len > 0 { "{home}/.pilot/pilot.log" } else { "".copy() }
+}
+
+/// Writes one line to the log at `to`, with the time; nothing when `to` is empty or the file
+/// can't be written, since the log must never stop Pilot.
+@blocking
+pub fn line(to: str, what: str, text: str) {
+    if to.len == 0 {
+        return
+    }
+    match file.info(to) {
+        Ok(info) => {
+            if info.size > MOST {
+                keep_end(to)
+            }
+        }
+        Err(_) => {}
+    }
+    var f = file.append(to) ?? return
+    _ = f.write("{date.now_local().format("%F %T")} {what}: {one_line(text)}\n")
+}
+
+/// The last half of the log, from a line's start.
+@blocking
+fn keep_end(to: str) {
+    const text = fs.read_text(to) ?? return
+    var from = text.len / 2
+    while from < text.len && text[from] != '\n' {
+        from += 1
+    }
+    const rest = if from < text.len { text[from + 1..text.len] } else { "" }
+    _ = fs.write_text(to, rest)
+}
+
+/// `text` on one line: line breaks as ` ⏎ `.
+pub fn one_line(text: str): String {
+    return text.trim().replace("\r", "").replace("\n", " ⏎ ")
+}
+
+test "a line of the log stays one line" {
+    assert one_line("click e3\nexpect \"Inbox\"\ndone\n") == "click e3 ⏎ expect \"Inbox\" ⏎ done"
+}
+
+test "the log is written and kept short" {
+    const dir = file.temp_dir()?
+    defer file.remove_all(dir) ?? print("not removed")
+    const to = "{dir}/pilot.log"
+    line(to, "heard", "open mail")
+    line(to, "plan", "open \"Mail\"\ndone")
+    const text = fs.read_text(to)?
+    assert text.contains(" heard: open mail\n") && text.contains(" plan: open \"Mail\" ⏎ done\n")
+    line("", "heard", "nothing is written without a file")
+}

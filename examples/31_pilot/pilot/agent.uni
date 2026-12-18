@@ -66,6 +66,7 @@ pub interface Person {
     @blocking
     fn confirm(mut self, question: str): bool
     /// A line of what is happening, for the window and the log.
+    @blocking
     fn note(mut self, line: str)
     /// Speaks the first sentences of a reply the model is still writing, before it is whole.
     @blocking
@@ -144,6 +145,14 @@ pub const SYSTEM = """
     - Prefer keyboard shortcuts you are sure of (cmd+l, cmd+t, cmd+f, cmd+n, cmd+w, cmd+,).
     - Before anything that sends, posts, deletes, pays, buys, or cannot be undone, write
       confirm with a short question naming what and to whom.
+    - What the user wants may already be on the screen: the elements listed as named in the
+      command are. Click one of those rather than searching for it.
+    - The command was heard by speech-to-text, so names in it may be misspelt or cut short.
+      Go by the screen's spelling ("Juan José", not "juanjo"); type a name into a search box
+      only as the screen or the command spells it in full. If you can't tell who or what is
+      meant, ask.
+    - A follow-up such as "the first one", "that one" or "open it" means what the last
+      command showed: choose from those results.
     - When the user asks where something is or how to do something, show or point at it
       and say a few words, rather than doing it for them.
     - End with done when the command is finished, after a say of a few words if the user
@@ -184,6 +193,12 @@ pub struct Agent {
     /// "the second one" means nothing later, and a step that sends is not to be replayed.
     fresh: bool = true
     asked_yes: bool = false
+    /// What this command typed, and whether the screen showed something that proves it worked:
+    /// an `expect` that passed on text Pilot did not type itself. A command is saved as a macro
+    /// only when it was checked, since text Pilot typed shows on the screen whether or not it
+    /// was the right thing to type (a misheard name typed into a search box is still there).
+    typed: List<String> = []
+    checked: bool = false
     /// The model's calls for the latest command, for the window and the tour.
     pub rounds: i64 = 0
     /// How long the model took to write its first word for the latest command, from asking;
@@ -194,6 +209,11 @@ pub struct Agent {
     /// When the screen was last looked at for a warm-up, so a command soon after plans from
     /// the same look the server has read.
     warmed_ms: i64 = 0
+
+    /// The short names on the screen the model last saw, for the speech model to expect.
+    pub fn screen_names(self): List<String> {
+        return self.planned.names()
+    }
 
     /// Does a command, said or typed.
     @blocking
@@ -208,6 +228,8 @@ pub struct Agent {
         self.stale = true
         self.fresh = true
         self.asked_yes = false
+        self.typed.clear()
+        self.checked = false
         if heard.len == 0 {
             return Failed("I didn't catch that.")
         }
@@ -237,7 +259,7 @@ pub struct Agent {
         const outcome = self.plan_and_act(heard)
         match outcome {
             Finished(_) => {
-                if self.settings.use_macros && self.done_steps.len > 0 && self.fresh && !self.asked_yes {
+                if self.settings.use_macros && self.done_steps.len > 0 && self.fresh && !self.asked_yes && self.checked {
                     self.macros.put(heard, self.done_steps.copy())
                 }
             }
@@ -277,14 +299,17 @@ pub struct Agent {
             Ok(s) => s
             Err(e) => return Failed("I can't see the screen: {e.message}")
         }
-        if self.history.len == 0 || self.history.len > 24 || now - self.last_ms > self.settings.follow_up_ms {
+        if self.history.len == 0 || now - self.last_ms > self.settings.follow_up_ms {
             self.history = [Message { role: "system", content: SYSTEM.copy() }]
         } else {
+            // A follow-up keeps the conversation, so "the first one" means the results the last
+            // command showed; a long one keeps its latest turns.
             self.fresh = false
+            trim(mut self.history, 24)
         }
         // The screen first and the command last: a warm-up sent while the user was still
         // speaking (`warm`) leaves the screen read, so only the command is new to the model.
-        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), command) })
+        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), command, named: s.named_lines(command)) })
         self.planned = s.copy()
         while self.rounds < self.settings.max_rounds {
             const quick = self.rounds == 0 && self.settings.has_quick
@@ -350,6 +375,8 @@ pub struct Agent {
                 }
             }
             self.brain.stop()
+            // The model's whole answer goes to the log, so a run can be read back later.
+            self.person.note("wrote: {written.trim()}")
             self.history.push(Message { role: "assistant", content: written.trim().copy() })
             if const o = ended {
                 return o.copy()
@@ -518,10 +545,26 @@ pub struct Agent {
             Ok(_) => {}
             Err(e) => return Off("{plan.write(act)} failed: {e.message}")
         }
+        match act {
+            Type(_, text) => self.typed.push(text.trim().to_lower())
+            _ => {}
+        }
         self.stale = true
         time.sleep_blocking(self.settings.settle_ms)
         self.done_steps.push(saved(act, node))
         return Went
+    }
+
+    /// Whether `text` is in what this command typed, so that the screen showing it proves
+    /// nothing.
+    fn was_typed(self, text: str): bool {
+        const want = text.trim().to_lower()
+        for t in self.typed {
+            if want.len > 0 && t.contains(want) {
+                return true
+            }
+        }
+        return false
     }
 
     /// Waits for the screen to show `text`, looking again until `expect_ms` has passed.
@@ -534,6 +577,11 @@ pub struct Agent {
                 Ok(s) => {
                     if s.shows(text) {
                         self.done_steps.push(plan.write(Expect(text.copy())))
+                        if self.was_typed(text) {
+                            self.person.note("not proof: “{text}” is what I typed")
+                        } else {
+                            self.checked = true
+                        }
                         return Went
                     }
                 }
@@ -578,6 +626,26 @@ fn saved(act: Act, node: Node?): String {
         Note(t, text) => plan.write(Note(if t.len == 0 { String.new() } else { path }, text.copy()))
         _ => plan.write(act)
     }
+}
+
+/// Keeps the system message and the latest messages, at most `most` in all, starting with a
+/// command of the user's, so that a long conversation goes on without losing the last results.
+pub fn trim(mut history: List<Message>, most: i64) {
+    if history.len <= most {
+        return
+    }
+    var start = history.len - (most - 1)
+    while start < history.len && !history[start].content.starts_with("Screen:") {
+        start += 1
+    }
+    if start >= history.len {
+        return
+    }
+    var kept: List<Message> = [history[0].copy()]
+    for m in history[start..history.len] {
+        kept.push(m.copy())
+    }
+    history = kept
 }
 
 /// A command that needs no model: "open Safari", "switch to Mail", "launch Xcode".
@@ -629,8 +697,14 @@ fn title_case(w: str): String {
 }
 
 /// The user's message for a command: the screen, then the command.
-pub fn user_message(outline: str, command: str): String {
-    return "Screen:\n{outline}\n\nCommand: {command}"
+/// `named` is what `Screen.named_lines` gives: it comes after the screen, so that a warm-up's
+/// screen stays the start of the message.
+pub fn user_message(outline: str, command: str, named: str = ""): String {
+    const screen = outline.trim()
+    if named.len > 0 {
+        return "Screen:\n{screen}\n\n{named.trim()}\n\nCommand: {command}"
+    }
+    return "Screen:\n{screen}\n\nCommand: {command}"
 }
 
 /// Which app and window a look read, and why when it isn't the one in front.
@@ -733,4 +807,22 @@ test "the user's message puts the screen first, so the model's server keeps it r
     assert m.starts_with("Screen:\n")
     assert m.ends_with("Command: press ok")
     assert reading(Screen { app: "Safari", window: "Apple" }) == "reading Safari — Apple"
+}
+
+test "the elements a command names come after the screen" {
+    const m = user_message("e1 row \"Juan José\"", "open my DMs to Juan Jose", named: "On the screen and named in the command:\ne1 row \"Juan José\"\n")
+    assert m.starts_with("Screen:\ne1 row") && m.contains("named in the command:\ne1") && m.ends_with("Command: open my DMs to Juan Jose")
+}
+
+test "a long conversation keeps its system message and latest command" {
+    var h: List<Message> = [Message { role: "system", content: "rules" }]
+    for i in 0..10 {
+        h.push(Message { role: "user", content: "Screen:\n{i}" })
+        h.push(Message { role: "assistant", content: "done" })
+        h.push(Message { role: "user", content: "That didn't go as planned" })
+        h.push(Message { role: "assistant", content: "done" })
+    }
+    trim(mut h, 24)
+    assert h.len <= 24 && h[0].content == "rules" && h[1].content.starts_with("Screen:") && h[h.len - 1].content == "done"
+    assert h[h.len - 4].content == "Screen:\n9"
 }

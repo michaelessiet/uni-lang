@@ -48,6 +48,25 @@ class Stt:
         return types.SimpleNamespace(text=" ".join(["word"] * max(1, voiced // 10)))
 
 
+class CarefulStt:
+    """A model that takes the names to expect, as Qwen3-ASR and Whisper do."""
+
+    def __init__(self, fails=False):
+        self.args = []
+        self.fails = fails
+
+    def generate(self, audio, language=None, hotwords=None, **kwargs):
+        self.args.append({"language": language, "hotwords": hotwords})
+        if self.fails:
+            raise RuntimeError("out of memory")
+        return types.SimpleNamespace(text="Open my DMs with Juan José")
+
+
+class PromptStt:
+    def generate(self, audio, initial_prompt=None):
+        return types.SimpleNamespace(text=initial_prompt or "")
+
+
 class Tts:
     sample_rate = 24000
 
@@ -85,12 +104,22 @@ class Events:
         return [e["ev"] for e in self.lines]
 
 
-def engine(**settings):
+def engine(final_stt=None, words=(), **settings):
     s = pv.Settings()
     s.chime = False
     for k, v in settings.items():
         setattr(s, k, v)
-    return pv.Engine(s, Stt(), Tts(), Vad(), Sd())
+    return pv.Engine(s, Stt(), Tts(), Vad(), Sd(), final_stt=final_stt, words=words)
+
+
+def one_turn(e):
+    with Events() as ev:
+        e.command({"op": "listen", "wait_ms": 4000})
+        for _ in range(20):
+            e.frame(SPEECH)
+        for _ in range(15):
+            e.frame(QUIET)
+    return ev
 
 
 def play(e, seconds=0.05):
@@ -231,6 +260,54 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(e.mouth.busy())
         self.assertIsNotNone(e.turn)
         self.assertTrue(e.turn.started)
+
+
+
+class HearingTest(unittest.TestCase):
+    def test_the_turn_is_heard_by_the_careful_model_told_the_names(self):
+        careful = CarefulStt()
+        e = engine(final_stt=careful, words=["Slack", "Juan José", "iMessage"])
+        ev = one_turn(e)
+        self.assertEqual(ev.lines[-1]["ev"], "final")
+        self.assertEqual(ev.lines[-1]["text"], "Open my DMs with Juan José")
+        self.assertEqual(careful.args[-1], {"language": "en", "hotwords": ["Slack", "Juan José", "iMessage"]})
+
+    def test_the_names_can_change_between_turns(self):
+        careful = CarefulStt()
+        e = engine(final_stt=careful)
+        e.command({"op": "words", "words": ["Messages", " Juan   José ", "messages", ""]})
+        one_turn(e)
+        self.assertEqual(careful.args[-1]["hotwords"], ["Messages", "Juan José"])
+
+    def test_partials_stay_with_the_fast_model(self):
+        careful = CarefulStt()
+        e = engine(final_stt=careful)
+        ev = one_turn(e)
+        self.assertIn("partial", ev.kinds())
+        self.assertGreater(e.stt.calls, 0)
+        self.assertEqual(len(careful.args), 1)
+
+    def test_when_the_careful_model_fails_the_fast_one_is_used(self):
+        e = engine(final_stt=CarefulStt(fails=True))
+        ev = one_turn(e)
+        self.assertIn("warn", ev.kinds())
+        self.assertEqual(ev.lines[-1]["ev"], "final")
+        self.assertTrue(ev.lines[-1]["text"].startswith("word"))
+
+    def test_models_without_hotwords_get_a_prompt_or_nothing(self):
+        self.assertEqual(pv.bias_args(PromptStt().generate, ["Slack", "Notes"], "en"), {"initial_prompt": "Slack, Notes."})
+        self.assertEqual(pv.bias_args(Stt().generate, ["Slack"], "en"), {})
+
+    def test_names_are_capped(self):
+        many = [f"name {i}" for i in range(500)]
+        self.assertEqual(len(pv.clean_words(many)), pv.MOST_WORDS)
+        self.assertEqual(pv.clean_words(["x" * 60, "Notes"]), ["Notes"])
+
+    def test_arguments_set_settings_and_pass_the_rest_on(self):
+        s, extra = pv.parse_args(["--final-stt", "", "--end-ms", "600", "--compare", "a.wav", "--words", "Slack"])
+        self.assertEqual(s.final_stt, "")
+        self.assertEqual(s.end_ms, 600)
+        self.assertEqual(extra, {"compare": "a.wav", "words": "Slack"})
 
 
 if __name__ == "__main__":

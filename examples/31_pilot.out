@@ -8,9 +8,8 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
 
 > search the web for uni lang
   · heard: search the web for uni lang
+  · looking: reading Safari — Start Page
   · model asked: 2 messages, 9 new lines to read
-      | Command: search the web for uni lang
-      | 
       | Screen:
       | app "Safari", window "Start Page"
       | e1 window "Start Page"
@@ -18,6 +17,8 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
       |     e3 button "Back"
       |     e4 field "Address"
       |   e5 link "Favourites"
+      | 
+      | Command: search the web for uni lang
   · do: key cmd+l
     [mac] key cmd+l
   · do: type e4 "uni lang"
@@ -25,6 +26,7 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
   · do: key return
     [mac] key return
   · do: expect "uni lang - Search"
+  · looking: reading Safari — uni lang - Search
   · do: say "Here are the results."
   pilot says: Here are the results.
   => finished: Here are the results.
@@ -32,8 +34,6 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
 > open the github one
   · heard: open the github one
   · model asked: 4 messages, 10 new lines to read
-      | Command: open the github one
-      | 
       | Screen:
       | app "Safari", window "uni lang - Search"
       | e1 window "uni lang - Search"
@@ -42,9 +42,12 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
       |     e4 field "Address" = "uni lang"
       |   e5 link "Uni: a language that compiles to C"
       |   e6 link "uni-lang on GitHub"
+      | 
+      | Command: open the github one
   · do: click "GitHub"
     [mac] click "GitHub" on window/web/link:1
   · do: expect "Pull requests"
+  · looking: reading Safari — GitHub - michaelessiet/uni-lang
   · asking the model again (1)
   · model asked: 6 messages, 11 new lines to read
       | That didn't go as planned: the screen doesn't show "Pull requests"
@@ -68,6 +71,8 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
     [mac] key cmd+l
     [mac] type @window/toolbar/field:Address "uni lang" on window/toolbar/field:Address
     [mac] key return
+  · looking: reading Safari — Start Page
+  · looking: reading Safari — uni lang - Search
   pilot says: Here are the results.
   => finished: Here are the results.
 
@@ -79,7 +84,16 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
 
 > send my reply to Ana
   · heard: send my reply to Ana
+  · looking: reading Mail — Re: Lunch on Friday
   · model asked: 8 messages, 8 new lines to read
+      | Screen:
+      | app "Mail", window "Re: Lunch on Friday"
+      | e1 window "Re: Lunch on Friday"
+      |   e2 field "To" = "ana@example.com"
+      |   e3 text area "Message" = "Friday works for me."
+      |   e4 button "Send"
+      | 
+      | Command: send my reply to Ana
   · do: confirm "Send the reply to ana@example.com?"
   pilot asks: Send the reply to ana@example.com?  -> no
   pilot says: Okay, I won't.
@@ -88,10 +102,19 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
 > send it
   · heard: send it
   · model asked: 10 messages, 8 new lines to read
+      | Screen:
+      | app "Mail", window "Re: Lunch on Friday"
+      | e1 window "Re: Lunch on Friday"
+      |   e2 field "To" = "ana@example.com"
+      |   e3 text area "Message" = "Friday works for me."
+      |   e4 button "Send"
+      | 
+      | Command: send it
   · do: click e4
   pilot asks: I'm about to press "Send", which may send. Should I?  -> yes
     [mac] click e4 on window/toolbar/button:Send
   · do: expect "Inbox"
+  · looking: reading Mail — Inbox
   · do: say "Sent."
   pilot says: Sent.
   => finished: Sent.
@@ -99,6 +122,12 @@ Run `uni run examples/31_pilot --listen` on a Mac to talk to it. A tour, on a ma
 > where is Ana's mail
   · heard: where is Ana's mail
   · model asked: 12 messages, 6 new lines to read
+      | Screen:
+      | app "Mail", window "Inbox"
+      | e1 window "Inbox"
+      |   e2 row "Ana: Lunch on Friday"
+      | 
+      | Command: where is Ana's mail
   · do: show e2 "Ana"
     [mac] show e2 "Ana" on window/table/row:0
   · do: point e2 "Here"

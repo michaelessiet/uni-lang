@@ -67,6 +67,10 @@ pub struct Voice {
     pub live: bool = true
     pub python: String = ""
     pub stt_model: String = "mlx-community/parakeet-tdt-0.6b-v2"
+    pub final_stt_model: String = "mlx-community/Qwen3-ASR-1.7B-8bit"
+    /// The names to expect in what is said: apps, names on the screen. Given to the live
+    /// voice's careful model, and to whisper.cpp as its prompt.
+    pub words: List<String> = []
     pub end_ms: i64 = 450
     pub barge: bool = true
     pub chime: bool = true
@@ -89,10 +93,30 @@ pub struct Voice {
         if python.len == 0 {
             return error("no Python with mlx-audio: make ~/.pilot/venv as the README says, or set voice_python")
         }
-        var sp = Speech { python: python, dir: self.dir.copy(), stt: self.stt_model.copy(), tts: self.kokoro_model.copy(), voice: self.kokoro_voice.copy(), speed: self.kokoro_speed, end_ms: self.end_ms, barge: self.barge, chime: self.chime }
+        var sp = Speech { python: python, dir: self.dir.copy(), stt: self.stt_model.copy(), final_stt: self.final_stt_model.copy(), language: self.language.copy(), tts: self.kokoro_model.copy(), voice: self.kokoro_voice.copy(), speed: self.kokoro_speed, end_ms: self.end_ms, barge: self.barge, chime: self.chime }
         sp.start()?
         self.engine = Some(sp)
         return
+    }
+
+    /// The names to expect in what is said next.
+    @blocking
+    pub fn expect_words(mut self, words: [String]) {
+        self.words.clear()
+        for w in words {
+            self.words.push(w.copy())
+        }
+        if const sp = self.engine {
+            sp.expect_words(words)
+        }
+    }
+
+    /// What the live voice worked around while it loaded; `""` when nothing.
+    pub fn live_note(self): String {
+        if const sp = self.engine {
+            return sp.loaded_note.copy()
+        }
+        return ""
     }
 
     /// Live only: stops hearing, as when a call ends.
@@ -382,10 +406,16 @@ pub struct Voice {
         }
         var cmd = process.command(self.whisper, ["-m"])
         cmd = cmd.arg(self.model)
-        for a in ["-f", file, "-nt", "-np", "-l"] {
+        // Five beams, and the names to expect as the prompt: whisper spells names it was
+        // given the way they were given.
+        for a in ["-f", file, "-nt", "-np", "-bs", "5", "-l"] {
             cmd = cmd.arg(a)
         }
         cmd = cmd.arg(self.language)
+        if self.words.len > 0 {
+            cmd = cmd.arg("--prompt")
+            cmd = cmd.arg(prompt(self.words))
+        }
         cmd = cmd.timeout_ms(60000)
         const o = cmd.output_blocking()?
         if !o.status.is_success() {
@@ -402,7 +432,11 @@ pub struct Voice {
         var body: List<u8> = []
         body.extend("--{boundary}\r\ncontent-disposition: form-data; name=\"file\"; filename=\"command.wav\"\r\ncontent-type: audio/wav\r\n\r\n".bytes().to_list())
         body.extend(wav)
-        body.extend("\r\n--{boundary}\r\ncontent-disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--{boundary}\r\ncontent-disposition: form-data; name=\"language\"\r\n\r\n{self.language}\r\n--{boundary}--\r\n".bytes().to_list())
+        body.extend("\r\n--{boundary}\r\ncontent-disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n--{boundary}\r\ncontent-disposition: form-data; name=\"language\"\r\n\r\n{self.language}\r\n".bytes().to_list())
+        if self.words.len > 0 {
+            body.extend("--{boundary}\r\ncontent-disposition: form-data; name=\"prompt\"\r\n\r\n{prompt(self.words)}\r\n".bytes().to_list())
+        }
+        body.extend("--{boundary}--\r\n".bytes().to_list())
         var h = Map<String, String>.new()
         h["content-type"] = "multipart/form-data; boundary={boundary}"
         const r = http.send_blocking("POST", "{self.server}/inference", h, body)?
@@ -411,6 +445,25 @@ pub struct Voice {
         }
         return r.json()?.get("text").as_text() ?? ""
     }
+}
+
+/// The names to expect, as a prompt for whisper: "Slack, Juan José, Messages." Whisper reads
+/// at most 224 tokens of prompt, so the first names, which matter most, are kept.
+pub fn prompt(words: [String]): String {
+    var out = String.new()
+    for w in words {
+        if out.len + w.len > 600 {
+            break
+        }
+        if out.len > 0 {
+            out.push(", ")
+        }
+        out.push(w)
+    }
+    if out.len > 0 {
+        out.push(".")
+    }
+    return out
 }
 
 /// Whether `program` is on the PATH.
@@ -494,4 +547,17 @@ test "only a clear yes is a yes" {
     assert !is_yes("")
     assert !is_yes("yesterday's file")
     assert !is_yes("what?")
+}
+
+test "whisper's prompt is the names, the first ones kept" {
+    const few: List<String> = ["Slack", "Juan José", "Messages"]
+    assert prompt(few) == "Slack, Juan José, Messages."
+    const none: List<String> = []
+    assert prompt(none) == ""
+    var many: List<String> = []
+    for i in 0..400 {
+        many.push("Name {i}")
+    }
+    const p = prompt(many)
+    assert p.starts_with("Name 0, Name 1") && p.len < 620
 }

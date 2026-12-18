@@ -45,10 +45,14 @@ struct Host {
     link: apple.CADisplayLink? = None
     /// Whether any of the window can be seen. Hidden, it is not drawn, and nothing ticks.
     visible: bool = true
-    occlusion_due: bool = false
     /// Whether the window is the key window, the one the keys go to. With `visible`, whether
     /// it is active for `Window(on_active:)`.
     key: bool = true
+    /// Set by the window delegate when the window is covered or seen again, or takes or gives
+    /// up the keys: the loop then reads `visible` and `key` from the window on its next turn. An
+    /// atomic, since AppKit tells of it from inside the calls that cause it, which may be a
+    /// handler of the program's that runs while the loop holds the host.
+    window_due: Atomic<bool> = Atomic.new(false)
     /// The frames presented.
     drawn: i64 = 0
     /// What the menu bar's items run, by their tags: `key:` and a chord to press, or the path
@@ -2249,20 +2253,24 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
         wake_window(null, 0, null)
     }
 
-    /// The window was covered, minimised or put away, or can be seen again.
+    /// The window was covered, minimised or put away, or can be seen again. Like the two
+    /// below, it only marks the window's state due (`window_due`) and wakes the loop, which
+    /// reads the state on its next turn: AppKit calls these from inside the calls that cause
+    /// them, and a handler of the program's that orders its window out or in runs while the
+    /// loop holds the host, so writing the host's fields here would change it under that call.
     fn windowDidChangeOcclusionState(self, note: apple.NSObject) {
-        self.host.occlusion_due = true
+        self.host.window_due.store(true)
         wake_window(null, 0, null)
     }
 
     /// The window became the one the keys go to, or another window or app did.
     fn windowDidBecomeKey(self, note: apple.NSObject) {
-        self.host.key = true
+        self.host.window_due.store(true)
         wake_window(null, 0, null)
     }
 
     fn windowDidResignKey(self, note: apple.NSObject) {
-        self.host.key = false
+        self.host.window_due.store(true)
         wake_window(null, 0, null)
     }
 
@@ -3507,11 +3515,14 @@ fn step_once(h: shared mut Host): f64 {
         built = read_system(h)
     }
     const was_hidden = !h.visible
-    if h.occlusion_due {
-        h.occlusion_due = false
+    // Whether the window can be seen and takes the keys, read here when the window delegate
+    // said either changed (see `windowDidChangeOcclusionState`).
+    if h.window_due.load() {
+        h.window_due.store(false)
         if const window = h.window {
             unsafe {
                 h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
+                h.key = window.isKeyWindow()
             }
         }
     }

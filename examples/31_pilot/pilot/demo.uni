@@ -2,7 +2,7 @@
 // looks and actions as the Accessibility API would, a model that plays back written plans
 // in small pieces as a server would stream them, and a person whose answers are written
 // down beforehand. Everything the agent does is printed, so the tour's output shows it.
-import pilot.agent.{Brain, Desktop, Message, Person}
+import pilot.agent.{Agent, Brain, Desktop, Message, Person}
 import pilot.plan
 import pilot.plan.{Act}
 import pilot.screen.{Node, Rect, Screen}
@@ -180,10 +180,24 @@ pub struct Listener implements Person {
         return yes
     }
 
+    @blocking
     pub fn note(mut self, line: str) {
         // The steps in plain words are for the menu bar's window; the lines say them already.
-        if self.notes && !line.starts_with("step: ") {
+        if self.notes && !line.starts_with("step: ") && !line.starts_with("wrote: ") {
             print("  · {line}")
         }
     }
+}
+
+test "a command is saved only when the screen proved it worked, not by what Pilot typed" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(Script { plans: [
+        "type e4 \"yamil\"\nexpect \"yamil\"\ndone\n",
+        "type e4 \"uni\"\nkey return\nexpect \"uni - Search\"\ndone\n",
+    ] }), person: Box.new(Listener { notes: false }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    _ = a.run("search my dms for yamil")
+    assert a.macros.get("search my dms for yamil") == None
+    _ = a.run("search for uni")
+    assert a.macros.get("search for uni") != None
 }

@@ -9,6 +9,7 @@
 import process
 @experimental import signal
 import time
+import pilot.apps
 import pilot.front
 import pilot.front.{Candidate, Shown}
 import pilot.agent.{Desktop}
@@ -22,9 +23,11 @@ import pilot.screen.{Node, Rect, Screen}
 const QUIET: [str; 9] = ["AXGroup", "AXScrollArea", "AXSplitGroup", "AXLayoutArea", "AXLayoutItem", "AXUnknown", "AXGrowArea", "AXMatte", "AXRuler"]
 
 pub struct Mac implements Desktop {
-    /// How deep and how many elements a look reads.
-    pub max_depth: i64 = 14
-    pub max_nodes: i64 = 1500
+    /// How deep and how many elements a look reads. Web pages and Electron apps (Slack,
+    /// Discord, VS Code) nest their elements deeply: a row of Slack's sidebar is some thirty
+    /// levels down, most of them groups that the outline leaves out.
+    pub max_depth: i64 = 40
+    pub max_nodes: i64 = 3000
     /// How long to wait for an app's answer before giving up on it, in milliseconds: for the
     /// first questions (which app, which window), and then for reading the window.
     pub ask_ms: i64 = 700
@@ -119,9 +122,10 @@ pub struct Mac implements Desktop {
     fn read(mut self, c: Candidate): Result<Screen> {
         const app = accessibility.application(c.pid)
         app.set_timeout_ms(self.ask_ms)
-        if self.asked.insert(c.pid) {
-            // Electron apps and Chromium browsers build their tree only when asked; the first
-            // look may still find it empty, and the next ones fill in.
+        // Electron apps and Chromium browsers build their tree only when asked, and the first
+        // look after asking may find it nearly empty: it is read again a few times while it fills.
+        const first = self.asked.insert(c.pid)
+        if first {
             _ = app.enable_full_tree()
         }
         const name = match app.title() {
@@ -152,10 +156,20 @@ pub struct Mac implements Desktop {
             }
         }
         window.set_timeout_ms(self.timeout_ms)
-        const root = window.snapshot(max_depth: self.max_depth, max_nodes: self.max_nodes)?
-        s.window = if root.title.len > 0 { root.title.copy() } else { s.app.copy() }
-        var taken = Map<String, i64>.new()
-        self.add(root, "", 0, mut s, mut taken, true)
+        var tries = if first { 4 } else { 1 }
+        while true {
+            const root = window.snapshot(max_depth: self.max_depth, max_nodes: self.max_nodes)?
+            s.window = if root.title.len > 0 { root.title.copy() } else { s.app.copy() }
+            s.nodes.clear()
+            self.elements.clear()
+            var taken = Map<String, i64>.new()
+            self.add(root, "", 0, mut s, mut taken, true)
+            tries -= 1
+            if tries <= 0 || s.nodes.len >= 25 {
+                break
+            }
+            time.sleep_blocking(300)
+        }
         return s
     }
 
@@ -255,10 +269,13 @@ pub struct Mac implements Desktop {
                 input.type_text(text)
             }
             Key(k) => input.press(key_name(k))?
-            Open(app) => {
+            Open(heard) => {
+                // Speech gets app names wrong ("open eye message"), so the name is matched
+                // against the apps that are installed before it is opened.
+                const app = apps.match_app(heard, apps.installed()) ?? heard.copy()
                 const o = process.command("open", ["-a", app]).output_blocking()?
                 if !o.status.is_success() {
-                    return error("there is no app called {app}")
+                    return error("there is no app called {heard}")
                 }
                 self.wait_for(app)
             }

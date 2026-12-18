@@ -5,10 +5,13 @@ talks to it in lines of JSON: commands on its standard input, events on its stan
 Everything runs on this Mac; nothing is sent anywhere.
 
 Hearing: the microphone is open the whole time. Silero, a small voice-activity model, marks
-each 32 ms of sound as speech or not. While Pilot listens, the words are transcribed as they
-are said (Parakeet, a fast speech-to-text model, on what was said so far), and the end of a
-turn is a short silence. The last words are transcribed as soon as the silence starts, so the
-text is usually ready the moment the turn ends.
+each 32 ms of sound as speech or not. While Pilot listens, the words are shown as they are
+said (Parakeet, a fast speech-to-text model, on what was said so far), and the end of a turn
+is a short silence. The turn itself is transcribed by a more careful model (Qwen3-ASR by
+default), which is told the words Pilot expects (the apps on this Mac and the names on the
+screen) so that "iMessage" and "Juan José" come out as written. The last words are
+transcribed as soon as the silence starts, so the text is usually ready the moment the turn
+ends.
 
 Speaking: Kokoro, a small natural voice, makes each sentence as it arrives and plays it into
 one output stream that stays open, so the first sentence is heard while the rest is still
@@ -24,21 +27,27 @@ Commands, one JSON object a line:
   {"op": "say", "id": 3, "text": "..."}      speak text, after what is already queued
   {"op": "hush"}                             stop speaking now and forget what is queued
   {"op": "set", "barge": true, ...}          change a setting (see Settings)
+  {"op": "words", "words": ["Slack", ...]}   the names to expect: app names, names on screen
   {"op": "quit"}
 
 Events:
-  {"ev": "ready", "stt": ..., "tts": ..., "load_ms": ...}
+  {"ev": "ready", "stt": ..., "final_stt": ..., "tts": ..., "load_ms": ...}
   {"ev": "start"}                            speech started
   {"ev": "partial", "text": ...}             the words so far
-  {"ev": "final", "text": ..., "after_ms": n, "stt_ms": n}
+  {"ev": "final", "text": ..., "after_ms": n, "stt_ms": n, "model": ...}
                                              the turn; it ended "after_ms" after the last word
   {"ev": "nothing"}                          no speech before "wait_ms" ran out
   {"ev": "sound", "id": 3}                   the first sound of "say" 3 is playing
   {"ev": "said", "id": 3}                    "say" 3 has been played to the end
   {"ev": "barge"}                            the user spoke over Pilot, which stopped
+  {"ev": "warn", "message": ...}             something didn't work but Pilot carries on
   {"ev": "error", "message": ...}
+
+Comparing models on one recording, to pick the one that hears you best:
+  python pilot_voice.py --compare command.wav [--models a,b,c] [--words "Slack, Juan José"]
 """
 
+import inspect
 import json
 import queue
 import re
@@ -55,7 +64,13 @@ FRAME_MS = 1000.0 * FRAME / MIC_RATE
 
 
 class Settings:
+    # The words so far, while the user speaks: fast.
     stt = "mlx-community/parakeet-tdt-0.6b-v2"
+    # The turn, once it ends: careful, and told the names to expect. Empty to use `stt`.
+    final_stt = "mlx-community/Qwen3-ASR-1.7B-8bit"
+    language = "en"
+    # A file of names to expect, one a line (more come with the "words" op).
+    words_file = ""
     tts = "mlx-community/Kokoro-82M-bf16"
     vad = "mlx-community/silero-vad"
     voice = "af_heart"
@@ -82,8 +97,19 @@ class Settings:
 SETTABLE = {
     "voice": str, "speed": float, "end_ms": int, "threshold": float, "partial_ms": int,
     "barge": bool, "barge_threshold": float, "barge_frames": int, "barge_over_echo": float,
-    "chime": bool,
+    "chime": bool, "language": str,
 }
+
+# The most names given to a model at once: more slows it and blurs the hint.
+MOST_WORDS = 100
+
+# Models to compare when --models isn't given.
+COMPARE = [
+    "mlx-community/parakeet-tdt-0.6b-v2",
+    "mlx-community/whisper-large-v3-turbo-asr-fp16",
+    "mlx-community/Qwen3-ASR-0.6B-8bit",
+    "mlx-community/Qwen3-ASR-1.7B-8bit",
+]
 
 _out_lock = threading.Lock()
 
@@ -111,6 +137,39 @@ def sentences(text):
         else:
             out.append(p)
     return out
+
+
+def clean_words(words):
+    """The names to expect, trimmed, without repeats, and no more than MOST_WORDS."""
+    out, seen = [], set()
+    for w in words or []:
+        w = " ".join(str(w).split())
+        if not w or len(w) > 40 or w.lower() in seen:
+            continue
+        seen.add(w.lower())
+        out.append(w)
+        if len(out) >= MOST_WORDS:
+            break
+    return out
+
+
+def bias_args(generate, words, language):
+    """The arguments that tell a model's `generate` the names to expect and the language, for
+    the models that take them by name (Qwen3-ASR and Whisper take hotwords; Parakeet takes
+    neither and gets none)."""
+    try:
+        params = inspect.signature(generate).parameters
+    except (TypeError, ValueError):
+        return {}
+    args = {}
+    if words:
+        if "hotwords" in params:
+            args["hotwords"] = list(words)
+        elif "initial_prompt" in params:
+            args["initial_prompt"] = ", ".join(words) + "."
+    if language and "language" in params:
+        args["language"] = language
+    return args
 
 
 def clean_transcript(text):
@@ -300,12 +359,14 @@ def tick(rate):
 
 
 class Engine:
-    def __init__(self, settings, stt, tts, vad, sd):
+    def __init__(self, settings, stt, tts, vad, sd, final_stt=None, words=()):
         import mlx.core as mx
 
         self.mx = mx
         self.s = settings
         self.stt = stt
+        self.final_stt = final_stt or stt
+        self.words = clean_words(words)
         self.tts = tts
         self.vad = vad
         self.vad_state = vad.initial_state(sample_rate=MIC_RATE)
@@ -336,10 +397,19 @@ class Engine:
         self.mx.eval(p)
         return float(np.array(p).reshape(-1)[0])
 
-    def transcribe(self, audio):
+    def transcribe(self, audio, final=False):
         if len(audio) < MIC_RATE // 5:
             return ""
-        result = self.stt.generate(self.mx.array(audio))
+        model = self.final_stt if final else self.stt
+        args = bias_args(model.generate, self.words, self.s.language) if final else {}
+        try:
+            result = model.generate(self.mx.array(audio), **args)
+        except Exception as e:
+            if not final or model is self.stt:
+                raise
+            # The careful model failed on this turn: the fast one's words are better than none.
+            emit(ev="warn", message=f"{type(e).__name__}: {e}")
+            result = self.stt.generate(self.mx.array(audio))
         return clean_transcript(getattr(result, "text", "") or "")
 
     def make_sound(self, text):
@@ -401,6 +471,8 @@ class Engine:
         elif op == "cancel":
             self.turn = None
             self.listen_wait = None
+        elif op == "words":
+            self.words = clean_words(cmd.get("words", []))
         elif op == "set":
             for k, v in cmd.items():
                 if k in SETTABLE:
@@ -468,7 +540,7 @@ class Engine:
         elif what == "end":
             self.finish()
         elif self.turn.wants_early_final():
-            self.early = (self.turn.voiced, self.transcribe(self.turn.audio()))
+            self.early = (self.turn.voiced, self.transcribe(self.turn.audio(), final=True))
         elif self.turn.wants_partial():
             text = self.transcribe(self.turn.audio())
             if text:
@@ -483,10 +555,11 @@ class Engine:
         if self.early is not None and self.early[0] == turn.voiced:
             text = self.early[1]
         else:
-            text = self.transcribe(turn.audio())
+            text = self.transcribe(turn.audio(), final=True)
         self.early = None
         after = (time.monotonic() - self.last_voice) * 1000.0 if self.last_voice else 0.0
-        emit(ev="final", text=text, after_ms=int(after), stt_ms=int((time.monotonic() - began) * 1000))
+        model = self.s.final_stt or self.s.stt
+        emit(ev="final", text=text, after_ms=int(after), stt_ms=int((time.monotonic() - began) * 1000), model=model)
 
 
 def read_commands(engine):
@@ -501,14 +574,63 @@ def read_commands(engine):
     engine.commands.put({"op": "quit"})
 
 
-def main():
+def read_words(path):
+    if not path:
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [line.strip() for line in f if line.strip()]
+    except OSError as e:
+        emit(ev="warn", message=f"can't read {path}: {e}")
+        return []
+
+
+def parse_args(argv):
+    """Settings from `--key value` pairs, and the other options (compare, models, words)."""
     s = Settings()
-    args = sys.argv[1:]
-    for i in range(0, len(args) - 1, 2):
-        key = args[i].lstrip("-").replace("-", "_")
-        if hasattr(s, key):
+    extra = {}
+    for i in range(0, len(argv) - 1, 2):
+        key = argv[i].lstrip("-").replace("-", "_")
+        if hasattr(Settings, key) and not key.startswith("_"):
             kind = type(getattr(Settings, key))
-            setattr(s, key, (args[i + 1] in ("1", "true", "yes")) if kind is bool else kind(args[i + 1]))
+            setattr(s, key, (argv[i + 1] in ("1", "true", "yes")) if kind is bool else kind(argv[i + 1]))
+        else:
+            extra[key] = argv[i + 1]
+    return s, extra
+
+
+def compare(path, models, words, language):
+    """Transcribes one recording with each model and prints what each heard, and how fast."""
+    from mlx_audio.stt.utils import load as load_stt
+
+    print(f"Names given: {', '.join(words) if words else '(none)'}")
+    for name in models:
+        try:
+            began = time.monotonic()
+            model = load_stt(name)
+            load_ms = (time.monotonic() - began) * 1000
+            args = bias_args(model.generate, words, language)
+            model.generate(path, **args)  # once to warm it
+            began = time.monotonic()
+            result = model.generate(path, **args)
+            ms = (time.monotonic() - began) * 1000
+            hint = "with names" if ("hotwords" in args or "initial_prompt" in args) else "no names"
+            text = clean_transcript(getattr(result, "text", "") or "")
+            print(f"{name}\n  {ms:6.0f} ms ({hint}, loaded in {load_ms / 1000:.1f} s): {text}")
+        except Exception as e:
+            print(f"{name}\n  failed: {type(e).__name__}: {e}")
+        sys.stdout.flush()
+    return 0
+
+
+def main():
+    s, extra = parse_args(sys.argv[1:])
+    words = read_words(s.words_file)
+    if "words" in extra:
+        words += [w.strip() for w in extra["words"].split(",")]
+    if "compare" in extra:
+        models = [m.strip() for m in extra.get("models", ",".join(COMPARE)).split(",") if m.strip()]
+        return compare(extra["compare"], models, clean_words(words), s.language)
     began = time.monotonic()
     try:
         import sounddevice as sd
@@ -517,15 +639,23 @@ def main():
         from mlx_audio.vad import load as load_vad
 
         stt = load_stt(s.stt)
+        final_stt = None
+        if s.final_stt and s.final_stt != s.stt:
+            try:
+                final_stt = load_stt(s.final_stt)
+            except Exception as e:
+                # Hearing still works with the fast model alone.
+                emit(ev="warn", message=f"{s.final_stt} didn't load ({type(e).__name__}: {e}); using {s.stt}")
+                s.final_stt = ""
         tts = load_tts(s.tts)
         vad = load_vad(s.vad)
-        engine = Engine(s, stt, tts, vad, sd)
+        engine = Engine(s, stt, tts, vad, sd, final_stt=final_stt, words=words)
         # A first sentence warms Kokoro, so the first reply isn't slower than the rest.
         engine.make_sound("Ready.")
     except Exception as e:
         emit(ev="error", message=f"{type(e).__name__}: {e}")
         return 1
-    emit(ev="ready", stt=s.stt, tts=s.tts, voice=s.voice, load_ms=int((time.monotonic() - began) * 1000))
+    emit(ev="ready", stt=s.stt, final_stt=s.final_stt or s.stt, tts=s.tts, voice=s.voice, load_ms=int((time.monotonic() - began) * 1000))
     threading.Thread(target=read_commands, args=(engine,), daemon=True).start()
     engine.run()
     return 0
