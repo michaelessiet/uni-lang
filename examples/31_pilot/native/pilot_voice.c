@@ -30,6 +30,8 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreGraphics/CoreGraphics.h>
+#include <Carbon/Carbon.h>
+#include <dispatch/dispatch.h>
 #include <libproc.h>
 #include <sys/sysctl.h>
 #endif
@@ -1024,6 +1026,7 @@ static void *watch_user(void *unused) {
 
 /* Starts watching for the user taking over, once. */
 void pv_watch_user(void) {
+    start_inject_watch();
     if (watching_user) return;
     watching_user = 1;
     pthread_t t;
@@ -1250,9 +1253,41 @@ int64_t pv_mix_wav(const char *path) {
 
 /* For testing a running Pilot end to end: with PILOT_TEST_INJECT=1 in its environment, a WAV
    file put at /tmp/pilot-inject.wav is said into the microphone (`pv_mix_wav`) and removed. */
+#ifdef __APPLE__
+/* Presses hot key `id` of the program's global keys (ui's, signature 'Uni+'... as the host
+   registers them) by posting the event the system posts for it: for testing ⌥Space on a Mac
+   nobody sits at, which a key pressed by a program can't do. */
+/* On the main thread (Carbon's event queues belong to it): sent to the application's event
+   target, where the host's hot key handler takes it, as the system's would be. */
+static void send_hot_key(void *id) {
+    EventRef e = NULL;
+    if (CreateEvent(NULL, kEventClassKeyboard, kEventHotKeyPressed, 0, kEventAttributeNone, &e) != noErr) return;
+    EventHotKeyID key = {1433299275u, (UInt32)(uintptr_t)id};
+    SetEventParameter(e, kEventParamDirectObject, typeEventHotKeyID, sizeof key, &key);
+    SendEventToEventTarget(e, GetApplicationEventTarget());
+    ReleaseEvent(e);
+}
+
+static void press_hot_key(uint32_t id) {
+    dispatch_async_f(dispatch_get_main_queue(), (void *)(uintptr_t)id, send_hot_key);
+}
+#endif
+
 static void *inject_watch(void *unused) {
     (void)unused;
     for (;;) {
+#ifdef __APPLE__
+        if (exists("/tmp/pilot-hotkey")) {
+            uint32_t id = 1;
+            FILE *f = fopen("/tmp/pilot-hotkey", "r");
+            if (f) {
+                if (fscanf(f, "%u", &id) != 1) id = 1;
+                fclose(f);
+            }
+            unlink("/tmp/pilot-hotkey");
+            press_hot_key(id);
+        }
+#endif
         if (exists("/tmp/pilot-inject.wav")) {
             usleep(50000);
             pv_mix_wav("/tmp/pilot-inject.wav");

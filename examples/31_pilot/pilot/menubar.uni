@@ -620,6 +620,13 @@ fn hear(mut a: agent.Agent, mut v: Voice, events: Channel<Note>, ending: Atomic<
     var warmed = false
     var speaking = false
     while true {
+        // The call ended (the key, the button): asked first, every time round, since with
+        // speech in the room something is heard all the time and a wait for nothing never
+        // comes.
+        if ending.load() {
+            v.cancel()
+            return Turn {}
+        }
         const got = v.heard(100)
         if got == None {
             // While the user speaks, the screen is read again every so often, so the command
