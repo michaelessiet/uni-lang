@@ -522,6 +522,7 @@ pub extern objc class NSWindow: NSResponder {
     fn makeFirstResponder(self, responder: NSResponder?): bool
     fn setAcceptsMouseMovedEvents(self, flag: bool)
     fn isVisible(self): bool
+    fn isKeyWindow(self): bool
     fn close(self)
     fn windowNumber(self): i64
     fn setContentMinSize(self, size: CGSize)
