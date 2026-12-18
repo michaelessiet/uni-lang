@@ -12,6 +12,12 @@ Say (or type) what you want done, and Pilot does it in the app in front:
    sent only what changed on the screen, not the whole outline.
 4. Anything that sends, deletes, pays, posts or submits waits for your yes, whether or not
    the model remembered to ask (`pilot/guard.uni`).
+5. Asked where something is or how to do something, it shows you instead: it circles the
+   element, points an arrow at it or writes a note beside it, on a clear window over the
+   screen that clicks pass through (`show`, `point`, `note`, `clear`; `pilot/overlay.uni`).
+6. It answers out loud with Kokoro, a small natural-sounding voice model run on the Mac by
+   mlx-audio, which starts speaking before the whole reply is made; macOS's `say` speaks when
+   Kokoro isn't installed.
 
 What makes it quick on a local model:
 
@@ -36,8 +42,9 @@ What makes it quick on a local model:
 | `pilot/guard.uni` | What needs a yes |
 | `pilot/mac.uni` | This Mac: the Accessibility tree, clicks and keys (`std/accessibility`, `std/input`) |
 | `pilot/llm.uni` | The model server, streamed (`std/http` server-sent events) |
-| `pilot/voice.uni` | `rec` (sox) and whisper.cpp to hear, `say` to speak |
-| `pilot/menubar.uni` | The menu bar item and window; the agent on a worker thread |
+| `pilot/voice.uni` | `rec` (sox) and whisper.cpp to hear; Kokoro (mlx-audio), or `say`, to speak |
+| `pilot/overlay.uni` | The clear, click-through window Pilot draws rings, arrows and notes on (`pilot --overlay`) |
+| `pilot/menubar.uni` | The menu bar item, the hotkey and the window; the agent on a worker thread |
 | `pilot/macros.uni` | Saved commands, in `~/Library/Application Support/Pilot/macros.json` |
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
@@ -45,7 +52,8 @@ What makes it quick on a local model:
 ## Morning test on your Mac
 
 Nothing here has run on a Mac yet. It compiles and its tests pass on Linux, and its C for
-macOS is generated, but the Accessibility, input, voice and menu bar parts are untested.
+macOS is generated, but the Accessibility, input, voice, drawing and menu bar parts are
+untested, and the window has only been checked by its layout and tests, never seen drawn.
 
 ### 1. Install
 
@@ -56,7 +64,21 @@ curl -L -o ~/Models/whisper/ggml-large-v3-turbo.bin \
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
 ```
 
-Build uni from this branch (it carries the streaming, Accessibility and input branches too).
+For Kokoro's voice (optional: without it, macOS's `say` speaks). It's a Python package; the
+model downloads from Hugging Face the first time Pilot speaks:
+
+```sh
+python3 -m pip install -U mlx-audio misaki
+mlx_audio.tts.generate --model mlx-community/Kokoro-82M-bf16 --voice af_heart --lang_code a \
+  --stream --text "Hello, I'm Pilot."
+```
+
+If that last line speaks, Pilot will too. For replies that start sooner, keep the model loaded
+with `mlx_audio.server --port 8880` and set `kokoro_server = "http://127.0.0.1:8880"` (8880,
+not the server's default 8000, which oMLX may be using).
+
+Build uni from this branch (it carries the streaming, Accessibility, input and global keys
+branches too).
 
 ### 2. The model server
 
@@ -81,7 +103,7 @@ System Settings > Privacy & Security:
   quit and reopen the terminal.
 - **Microphone**: the terminal asks the first time `rec` listens; allow it.
 
-Run `--check` again until every line has a ✓.
+Run `--check` again until every line has a ✓. Its last line says which voice will speak.
 
 ### 4. Typed commands first
 
@@ -105,6 +127,11 @@ Then for real, with the app named in front. Each prints the model calls and ever
 Run the Safari search twice: the second time should say "replaying saved steps" and not ask
 the model.
 
+Then ask where things are, which should draw on the screen instead of acting: in Safari
+`where's the address bar`, in System Settings `where do I turn on Wi-Fi`. A ring, an arrow and
+a short note should appear over the window for about six seconds, and clicks should go through
+them.
+
 Worth noting for each: whether it did the right thing, how long it took, and how many times
 it asked the model. If Chrome or VS Code show only their toolbars in the outline, that's the
 web or Electron content not being exposed, which is the thing to report.
@@ -125,12 +152,41 @@ Press Return, speak, and stop; it records until a second of silence. With
 uni run examples/31_pilot --menu-bar
 ```
 
-A robot icon in the menu bar, and a small window: type a command, or click Talk. Questions show
-Yes and No (and are asked out loud when the command was spoken). There's no global hotkey yet:
-it comes with the hotkey support still being added to ui.
+A robot icon in the menu bar, and Pilot's window. Press ⌥Space in any app (the `hotkey`
+setting changes it) and it comes forward and listens. Things to look at:
+
+- **At once**: what you typed or said shows straight away, with grey lines while the model
+  thinks, which the steps replace as they run.
+- **The Talk button** turns into a progress bar while Pilot works, and back when it's done.
+- **Each step** appears as it runs, in plain words ("Click “Send”", "Press ⌘L"), with a
+  spinner that becomes a green check.
+- **A question** opens under its step and fades the others back; Return is yes, Escape no,
+  or say it when the command was spoken.
+- **Saved** at the bottom lists the saved commands: click one to run it, or the bin to forget
+  it. The pill should glide between Now and Saved.
+- **The dot** by Pilot's name breathes only while listening, and stops when the window is
+  behind another.
+
+If another app already holds ⌥Space, Pilot says so on the terminal and the menu
+item still works; set another `hotkey`.
+
+## How the window was designed
+
+From the two videos you sent, seen only as still frames, and the Impeccable design guides:
+Impeccable's own installer couldn't be run here (its site is blocked from this workspace), so
+its guides were read from its source on GitHub. What came from them: answer within a few
+hundred milliseconds with an echo and placeholders (the Doherty threshold, skeleton handoff);
+the button that becomes the progress (button to progress); a question that expands in place
+and dims everything else (expand the same element, stage the focus); a pill that glides between
+tabs; few choices and large targets (Hick's and Fitts's laws); one colour for the one main
+action, and motion only where something changed. Not used: hold-to-confirm (a long press
+fires for fingers, not the mouse, in ui today), velocity tilt, the magnetic button and the
+squashing toggle, which don't fit a small tool window.
 
 ## Not yet
 
-- A global hotkey, once ui has one.
-- A screenshot fallback for apps that draw their content (games, some canvases), once uni can
-  call ScreenCaptureKit.
+- A screenshot fallback for apps that draw their content (games, some canvases): ScreenCaptureKit
+  support is in its own pull request.
+- The drawing covers the main screen only.
+- Closing the window with ⌘W leaves Pilot in the menu bar, but the hotkey doesn't open the
+  window again yet; quit and start it again.

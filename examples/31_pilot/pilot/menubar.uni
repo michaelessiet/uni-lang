@@ -1,29 +1,44 @@
-// Pilot in the menu bar: an item at the right of the menu bar, and a small window with what
-// Pilot hears, says and is doing, a field to type a command in, and Yes and No when it asks.
+// Pilot in the menu bar: an item at the right of the menu bar, a key that calls Pilot from any
+// app, and a small window that is a command bar first: what you said, then each step as Pilot
+// does it, then what it says back.
 //
 // The agent runs on a worker thread of its own, so the window never waits for the model or
 // the Mac. Commands go to it on one channel; what it says, asks and does comes back on
-// another, which a stream in the window reads; a Yes or No goes back on a third.
+// another, which a stream in the window reads; a yes or no goes back on a third.
 //
-// A global hotkey (a key that calls Pilot from any app) comes with ui's hotkey support, which
-// is still being added: until then, the menu bar item's Talk to Pilot, or the window's Talk
-// button, starts listening.
+// How it looks, and why:
+// - It answers at once. What you typed or said shows the moment you send it, with grey
+//   placeholder lines while the model thinks, which the steps take the place of as they come.
+// - The Talk button becomes the progress bar while Pilot works, so where you clicked is where
+//   you see it working; it turns back into Talk when Pilot is done.
+// - A question opens under the step it is about, and the other steps fade back, so the one
+//   thing to decide stands out; Return is yes and Escape is no, or say it.
+// - One thing moves for show: the dot by Pilot's name, which breathes while Pilot listens and
+//   stops when the window is behind another (on_active).
+// - Few choices, large targets, the system's accent colour for the one main action, and motion
+//   only where something changed: quick springs for what happens often.
 @experimental import ui
+@experimental import ui.testing
 import pilot.agent
 import pilot.agent.{Outcome}
 import pilot.setup
 import pilot.voice
 import pilot.voice.{Voice}
+import time
 
-/// Something for the window: `kind` is `status`, `heard`, `said`, `note`, `ask`,
-/// `answered` or `done`.
+/// Something for the window: `kind` is `status`, `heard`, `said`, `note`, `ask`, `answered`,
+/// `saved` or `done`.
 pub struct Note {
     pub kind: String
     pub text: String = ""
+    /// For `done`, whether the command worked; for `ask`, whether a spoken answer is heard.
+    pub ok: bool = true
+    /// For `saved`, the saved commands, each with its number of steps after a tab.
+    pub items: List<String> = []
 }
 
 /// What the worker is asked to do: run a command, typed, or heard first (`listen`); or forget
-/// the saved commands.
+/// a saved command (all of them when `text` is empty).
 pub struct Job {
     pub text: String = ""
     pub listen: bool = false
@@ -31,8 +46,8 @@ pub struct Job {
 }
 
 /// The person, as the window and the worker see them: what Pilot says goes to the window and
-/// is spoken; a question is spoken, and answered by Yes or No in the window, or out loud when
-/// the command was spoken.
+/// is spoken; a question is spoken, and answered in the window, or out loud when the command
+/// was spoken.
 struct Bridge implements agent.Person {
     voice: Voice
     events: Channel<Note>
@@ -50,9 +65,14 @@ struct Bridge implements agent.Person {
     pub fn confirm(mut self, question: str): bool {
         // An answer clicked before this question was asked is not an answer to it.
         while self.answers.try_receive() != None {}
-        self.events.send(Note { kind: "ask", text: question.copy() })
-        if self.spoken.load() {
+        const out_loud = self.spoken.load()
+        self.events.send(Note { kind: "ask", text: question.copy(), ok: out_loud })
+        if out_loud {
             self.voice.speak("{question} Say yes or no.", wait: true)
+            // A click while Pilot was asking out loud answers it too.
+            if const clicked = self.answers.try_receive() {
+                return self.answered(clicked)
+            }
             const heard = voice.clean(self.voice.listen() ?? "")
             if heard.len > 0 {
                 self.events.send(Note { kind: "answered", text: heard.copy() })
@@ -63,7 +83,10 @@ struct Bridge implements agent.Person {
         }
         // Two minutes for a click; no answer is a no.
         const got = self.answers.receive_timeout_blocking(120000) ?? None
-        const yes = got ?? false
+        return self.answered(got ?? false)
+    }
+
+    fn answered(mut self, yes: bool): bool {
         self.events.send(Note { kind: "answered", text: if yes { "yes" } else { "no" } })
         return yes
     }
@@ -79,6 +102,7 @@ fn serve(s: setup.Settings, jobs: Channel<Job>, events: Channel<Note>, answers: 
     const spoken = Atomic.new(false)
     var a = setup.agent(s, false, Box.new(Bridge { voice: s.voice(), events: events, answers: answers, spoken: spoken }))
     var ears = s.voice()
+    events.send(saved(a))
     while true {
         const next = jobs.receive_blocking()
         if next == None {
@@ -86,34 +110,53 @@ fn serve(s: setup.Settings, jobs: Channel<Job>, events: Channel<Note>, answers: 
         }
         const job = next ?? Job {}
         if job.forget {
-            a.macros.forget()
-            events.send(Note { kind: "done", text: "Forgot the saved commands." })
+            a.macros.forget(job.text)
+            events.send(saved(a))
             continue
         }
         var command = job.text.copy()
         spoken.store(job.listen)
         if job.listen {
             ears.hush()
-            events.send(Note { kind: "status", text: "Listening…" })
+            events.send(Note { kind: "status", text: "listening" })
             command = match ears.listen() {
                 Ok(t) => t
                 Err(e) => {
-                    events.send(Note { kind: "done", text: e.message.copy() })
+                    events.send(Note { kind: "done", text: e.message.copy(), ok: false })
                     continue
                 }
             }
             if command.len == 0 {
-                events.send(Note { kind: "done", text: "I didn't hear anything." })
+                events.send(Note { kind: "done", text: "I didn't hear anything.", ok: false })
                 continue
             }
         }
         events.send(Note { kind: "heard", text: command.copy() })
         const o = a.run(command)
-        events.send(Note { kind: "done", text: outcome(o) })
+        const worked = match o {
+            Finished(_) => true
+            Asked(_) => true
+            _ => false
+        }
+        if !worked {
+            ears.speak("Sorry, that didn't work.")
+        }
+        events.send(Note { kind: "done", text: outcome(o), ok: worked })
+        events.send(saved(a))
     }
 }
 
-/// An outcome, as the window's status line.
+/// The saved commands, for the window's Saved tab.
+fn saved(a: agent.Agent): Note {
+    var items: List<String> = []
+    for command, steps in a.macros.saved {
+        items.push("{command}\t{steps.len}")
+    }
+    items.sort()
+    return Note { kind: "saved", items: items }
+}
+
+/// An outcome, in a line.
 pub fn outcome(o: Outcome): String {
     return match o {
         Finished(said) => if said.len > 0 { said.copy() } else { "Done." }
@@ -135,60 +178,291 @@ async fn pump(events: Channel<Note>, out: ui.Outlet<Note>) {
     }
 }
 
-/// The lines of the window's log it keeps.
-const KEPT: i64 = 8
+/// A beat for the listening dot, about thirty times a second.
+async fn breathe(out: ui.Outlet<i64>) {
+    var i = 0
+    while true {
+        out.send(i)
+        i += 1
+        await time.sleep(33)
+    }
+}
+
+/// Where Pilot is with a command.
+pub enum Phase { Ready, Listening, Thinking, Working, Asking, Finished, Failed }
+
+/// A step, as the window shows it.
+pub enum Mark { Doing, Did, Missed }
+
+pub struct Step {
+    pub text: String
+    pub mark: Mark = Doing
+}
+
+/// The window's size; it is a panel to glance at, not a place to work in.
+const WIDTH: f64 = 420
+const HEIGHT: f64 = 480
+/// The Talk button, and the progress bar it becomes.
+const TALK: f64 = 88
+const BAR: f64 = 152
+/// The tabs at the foot, and the pill that glides between them.
+const TAB: f64 = 96
+/// The pill's key, to find it in tests.
+const PILL: i64 = 901
 
 pub struct Pilot implements ui.Component {
     pub jobs: Channel<Job> = Channel<Job>.new()
     pub events: Channel<Note> = Channel<Note>.new()
     pub answers: Channel<bool> = Channel<bool>.new()
-    @state pub status: String = "Ready. Type a command, or click Talk."
-    @state pub lines: List<String> = []
+    /// The key that calls Pilot from any app, as `ui` writes chords: `alt-space`.
+    pub hotkey: String = "alt-space"
+    @state pub phase: Phase = Ready
+    @state pub heard: String = ""
+    @state pub steps: List<Step> = []
+    @state pub reply: String = ""
+    @state pub result: String = ""
     @state pub asking: String = ""
-    @state pub busy: bool = false
+    @state pub out_loud: bool = false
     @state pub typed: String = ""
+    @state pub saved: List<String> = []
+    /// 0 for Now, 1 for Saved.
+    @state pub tab: i64 = 0
+    @state pub active: bool = true
+    @state pub beat: i64 = 0
+    /// True for a moment when the hotkey asks for the window to come to the front.
+    @state pub summoned: bool = false
     @state pub quitting: bool = false
 
     fn view(self): ui.View<Pilot> {
         const events = self.events
         return App(stays_open: !self.quitting) {
             if !self.quitting {
-                Window("Pilot", key: "pilot", width: 400, height: 320, status_items: [
-                    StatusItem(if self.busy { "…" } else { "" }, icon: Bot, label: "Pilot") {
-                        MenuItem("Talk to Pilot", on_click: (mut me) => me.talk(), disabled: self.busy)
+                Window("Pilot", key: "pilot", width: WIDTH, height: HEIGHT, title_bar: Transparent, glass: 0.9, focused: self.summoned, on_active: (mut me, on) => me.shown(on), on_key: [Key("enter", (mut me) => me.answer(true)), Key("escape", (mut me) => me.answer(false))], global_keys: [Key(self.hotkey, (mut me) => me.summon())], status_items: [
+                    StatusItem(if self.busy() { "…" } else { "" }, icon: Bot, label: "Pilot") {
+                        MenuItem("Talk to Pilot", on_click: (mut me) => me.talk(), shortcut: self.hotkey, disabled: self.busy())
                         Divider()
-                        MenuItem("Forget Saved Commands", on_click: (mut me) => me.forget(), disabled: self.busy)
+                        MenuItem("Forget Saved Commands", on_click: (mut me) => me.forget(""), disabled: self.busy() || self.saved.len == 0)
                         Divider()
                         MenuItem("Quit Pilot", on_click: (mut me) => me.quit())
                     },
                 ]) {
-                    Column(padding: 16, gap: 8) {
+                    Column(padding_x: 16, padding_y: 12, gap: 14, grow: 1) {
+                        // Streams first: an element is known by its place, and these must
+                        // not move when the views after them come and go.
                         Stream(key: "events", run: (out) => pump(events, out), each: (mut me, n: Note) => me.got(n))
-                        Text(self.status, style: Heading, wrap: true)
-                        for line in self.lines {
-                            Text(line, style: Caption, wrap: true)
+                        if self.phase == Listening && self.active {
+                            Stream(key: "breathe", run: (out) => breathe(out), each: (mut me, n: i64) => me.beat = n)
                         }
-                        if self.asking.len > 0 {
-                            Text(self.asking, wrap: true)
-                            Row(gap: 8) {
-                                Button("Yes", on_click: (mut me) => me.answer(true), style: Primary)
-                                Button("No", on_click: (mut me) => me.answer(false))
-                            }
+                        self.header()
+                        self.command_bar()
+                        if self.tab == 0 {
+                            self.now()
+                        } else {
+                            self.saved_list()
                         }
-                        Row(gap: 8) {
-                            TextField(self.typed, on_change: (mut me, t: String) => me.typed = t, placeholder: "Tell Pilot what to do", on_submit: (mut me) => me.send(), disabled: self.busy)
-                            Button("Talk", on_click: (mut me) => me.talk(), disabled: self.busy)
-                        }
+                        Spacer()
+                        self.tabs()
                     }
                 }
             }
         }
     }
 
+    // ---- The parts of the window
+
+    /// Pilot's name, its dot, what it is doing, and the key that calls it. The strip moves the
+    /// window, and leaves room at the left for the window's buttons.
+    fn header(self): ui.View<Pilot> {
+        const phase = self.phase
+        const beat = self.beat
+        return Row(height: 28, gap: 8, align: Center) {
+            Row(width: 60) {}
+            Canvas("", paint: (mut p) => dot(mut p, phase, beat), width: 14, height: 14)
+            Text("Pilot", weight: Semibold)
+            Text(phase_label(self.phase), style: Caption, color: Muted, key: 1)
+                .transition(Fade)
+            Spacer()
+            Text(agent.keys(self.hotkey.replace("-", "+")), style: Caption, color: Muted)
+                .tooltip("Press it in any app to talk to Pilot")
+        }
+            .drags_window()
+    }
+
+    /// The field to type a command in, and the Talk button, which is the progress bar while
+    /// Pilot works.
+    fn command_bar(self): ui.View<Pilot> {
+        return Row(height: 44, padding_x: 6, gap: 6, align: Center, radius: 12, background: Surface, border: Border) {
+            TextField(self.typed, on_change: (mut me, t: String) => me.typed = t, label: "Command", placeholder: "Tell Pilot what to do", bordered: false, on_submit: (mut me) => me.send(), autofocus: true, focused: self.summoned, disabled: self.busy(), grow: 1)
+            self.talk_button()
+        }
+            .shadow(blur: 8, y: 2, color: Rgb(0, 0, 0, 0.06))
+    }
+
+    fn talk_button(self): ui.View<Pilot> {
+        if !self.busy() {
+            return Pressable(on_click: (mut me) => me.talk(), width: TALK, height: 32, radius: 16, background: Primary, key: 7) {
+                Row(grow: 1, gap: 6, align: Center, justify: Center) {
+                    Icon(Bot, label: "", color: Rgb(1, 1, 1, 1), size: 14)
+                    Text("Talk", weight: Medium, color: Rgb(1, 1, 1, 1))
+                }
+            }
+                .tooltip("Talk to Pilot")
+                .animated(curve: Snappy)
+        }
+        const progress = self.progress()
+        return Pressable(on_click: (mut me) => me.nothing(), width: BAR, height: 32, radius: 16, background: Subtle, key: 7) {
+            Column(grow: 1, padding_x: 14, gap: 4, justify: Center) {
+                Text(phase_label(self.phase), style: Caption, weight: Medium, wrap: false)
+                Canvas("Progress", paint: (mut p) => bar(mut p, progress), height: 3)
+            }
+        }
+            .animated(curve: Snappy)
+    }
+
+    /// The command now: what was said, the steps, a question, and the answer; or, before the
+    /// first command, what Pilot can do.
+    fn now(self): ui.View<Pilot> {
+        if self.heard.len == 0 && self.phase != Listening {
+            return Column(gap: 6, padding_x: 4, key: 20) {
+                Text("Say or type what you want done.", weight: Medium)
+                Text("“Open Safari and search for flights to Lisbon”, or “where's the Wi‑Fi setting?” to have it shown on screen.", style: Caption, color: Muted)
+                Text("Pilot asks before it sends, buys or deletes anything.", style: Caption, color: Muted)
+            }
+                .transition(Fade)
+        }
+        return Column(gap: 10, key: 21) {
+            if self.heard.len > 0 {
+                Text("“{self.heard}”", style: Heading, wrap: true, padding_x: 4, key: 22)
+                    .transition(Fade)
+            } else {
+                Text("Listening…", style: Heading, color: Muted, padding_x: 4, key: 23)
+                    .transition(Fade)
+            }
+            Column(gap: 2, key: 24) {
+                for i, step in self.steps {
+                    self.step_row(step, i)
+                    if self.asking.len > 0 && i == self.steps.len - 1 {
+                        self.question()
+                    }
+                }
+                if self.asking.len > 0 && self.steps.len == 0 {
+                    self.question()
+                }
+                if self.phase == Thinking && self.steps.len == 0 {
+                    placeholder(220, 0)
+                    placeholder(170, 1)
+                    placeholder(196, 2)
+                }
+            }
+            if self.reply.len > 0 {
+                Row(gap: 8, padding_x: 4, key: 25) {
+                    Icon(MessageSquare, label: "", color: Muted, size: 14)
+                    Text(self.reply, wrap: true, grow: 1, width: 0)
+                }
+                    .transition(Rise)
+            }
+            if self.phase == Failed {
+                Row(gap: 8, padding_x: 4, key: 26) {
+                    Icon(CircleAlert, label: "", color: Danger, size: 14)
+                    Text(self.result, style: Caption, color: Muted, wrap: true, grow: 1, width: 0)
+                }
+                    .transition(Rise)
+            }
+        }
+            .transition(Fade)
+    }
+
+    /// One step: its mark, and what it does in plain words. While Pilot asks about the last
+    /// step, the others fade back.
+    fn step_row(self, step: Step, i: i64): ui.View<Pilot> {
+        const current = i == self.steps.len - 1 && step.mark == Doing
+        const behind = self.asking.len > 0 && i < self.steps.len - 1
+        return Row(height: 30, gap: 10, padding_x: 8, align: Center, radius: 8, background: if current { Subtle } else { None }, opacity: if behind { 0.35 } else { 1 }, key: 100 + i) {
+            Stack(width: 16, height: 16, align: Center) {
+                match step.mark {
+                    Doing => Spinner(size: 14, key: 1).transition(Fade)
+                    Did => Icon(CircleCheck, label: "done", color: Success, size: 16, key: 2).transition(Fade)
+                    Missed => Icon(CircleX, label: "not done", color: Danger, size: 16, key: 3).transition(Fade)
+                }
+            }
+            Text(step.text, wrap: false, color: if step.mark == Doing { Foreground } else { Muted }, grow: 1, width: 0)
+        }
+            .transition(Rise)
+            .animated(curve: Snappy)
+    }
+
+    /// The question, opened under the step it is about.
+    fn question(self): ui.View<Pilot> {
+        return Column(gap: 10, padding: 12, radius: 12, background: Surface, border: Border, key: 30) {
+            Row(gap: 8, align: Start) {
+                Icon(CircleAlert, label: "", color: Warning, size: 16)
+                Text(self.asking, weight: Medium, wrap: true, grow: 1, width: 0)
+            }
+            Row(gap: 8) {
+                Button("Do it", on_click: (mut me) => me.answer(true), style: Primary, grow: 1)
+                Button("Don't", on_click: (mut me) => me.answer(false), grow: 1)
+            }
+            Text(if self.out_loud { "Or say yes or no. ↩ is yes, ⎋ is no." } else { "↩ is yes, ⎋ is no." }, style: Caption, color: Muted)
+        }
+            .shadow(blur: 16, y: 4, color: Rgb(0, 0, 0, 0.08))
+            .transition(Rise)
+            .animated(curve: Smooth)
+    }
+
+    /// The saved commands, which run again without the model.
+    fn saved_list(self): ui.View<Pilot> {
+        if self.saved.len == 0 {
+            return Column(gap: 6, padding_x: 4, key: 40) {
+                Text("Nothing saved yet.", weight: Medium)
+                Text("Commands that work are kept here, and next time run straight away, without the model.", style: Caption, color: Muted)
+            }
+                .transition(Fade)
+        }
+        return Column(gap: 2, key: 41) {
+            for i, item in self.saved {
+                const parts = item.split("\t").to_list()
+                const command = parts[0].copy()
+                const count = if parts.len > 1 { parts[1].copy() } else { "" }
+                Row(height: 34, gap: 8, padding_x: 8, align: Center, radius: 8, key: 200 + i) {
+                    Pressable(on_click: (mut me) => me.run_saved(i), grow: 1, height: 30) {
+                        Row(gap: 8, align: Center, grow: 1) {
+                            Text(command, wrap: false, grow: 1, width: 0)
+                            Text(if count == "1" { "1 step" } else { "{count} steps" }, style: Caption, color: Muted)
+                        }
+                    }
+                    IconButton(Trash, label: "Forget “{command}”", on_click: (mut me) => me.forget_saved(i), disabled: self.busy())
+                }
+                    .transition(Rise)
+            }
+        }
+            .transition(Fade)
+    }
+
+    /// Now and Saved, with a pill that glides to the one shown.
+    fn tabs(self): ui.View<Pilot> {
+        const at = (self.tab as f64) * TAB
+        return Row(justify: Center) {
+            Stack(width: TAB * 2 + 6, height: 30, radius: 15, background: Subtle, align: Start) {
+                Row(padding: 3) {
+                    Row(width: at, key: 1).animated(curve: Snappy)
+                    Row(width: TAB, height: 24, radius: 12, background: Surface, key: PILL)
+                        .shadow(blur: 3, y: 1, color: Rgb(0, 0, 0, 0.12))
+                        .animated(curve: Snappy)
+                }
+                Row(padding: 3) {
+                    tab_label("Now", self.tab == 0, 0)
+                    tab_label(if self.saved.len > 0 { "Saved · {self.saved.len}" } else { "Saved" }, self.tab == 1, 1)
+                }
+            }
+        }
+    }
+
+    // ---- What the person does
+
     /// Runs the typed command.
     pub fn send(mut self) {
         const command = self.typed.trim().copy()
-        if command.len == 0 || self.busy {
+        if command.len == 0 || self.busy() {
             return
         }
         self.typed = String.new()
@@ -197,20 +471,48 @@ pub struct Pilot implements ui.Component {
 
     /// Listens for a command and runs it.
     pub fn talk(mut self) {
-        if !self.busy {
+        if !self.busy() {
             self.start(Job { listen: true })
         }
     }
 
-    pub fn forget(mut self) {
-        if !self.busy {
-            self.start(Job { forget: true })
+    /// The hotkey: brings the window forward and listens.
+    pub fn summon(mut self) {
+        self.summoned = true
+        self.talk()
+    }
+
+    pub fn nothing(mut self) {}
+
+    pub fn forget(mut self, own command: String) {
+        if !self.busy() {
+            self.jobs.send(Job { text: command, forget: true })
+        }
+    }
+
+    fn forget_saved(mut self, i: i64) {
+        if i < self.saved.len {
+            const command = self.saved[i].split("\t").to_list()[0].copy()
+            self.forget(command)
+        }
+    }
+
+    fn run_saved(mut self, i: i64) {
+        if i < self.saved.len && !self.busy() {
+            const command = self.saved[i].split("\t").to_list()[0].copy()
+            self.tab = 0
+            self.start(Job { text: command })
         }
     }
 
     fn start(mut self, own job: Job) {
-        self.busy = true
-        self.status = if job.listen { "Listening…".copy() } else { "Working…".copy() }
+        self.tab = 0
+        self.heard = if job.listen { String.new() } else { job.text.copy() }
+        self.steps = []
+        self.reply = String.new()
+        self.result = String.new()
+        self.asking = String.new()
+        self.phase = if job.listen { Listening } else { Thinking }
         self.jobs.send(job)
     }
 
@@ -225,42 +527,158 @@ pub struct Pilot implements ui.Component {
         self.quitting = true
     }
 
-    /// What the worker sent.
+    fn shown(mut self, on: bool) {
+        self.active = on
+        if !on {
+            self.summoned = false
+        }
+    }
+
+    // ---- What the worker sends
+
     pub fn got(mut self, own n: Note) {
         match n.kind {
-            "status" => self.status = n.text
+            "status" => {
+                if n.text == "listening" {
+                    self.phase = Listening
+                }
+            }
             "heard" => {
-                self.status = "Working…".copy()
-                self.log("you: {n.text}")
+                self.heard = n.text
+                self.phase = Thinking
             }
-            "said" => self.log("pilot: {n.text}")
-            "note" => self.log("· {n.text}")
-            "ask" => self.asking = n.text
+            "said" => self.reply = n.text
+            "note" => {
+                if n.text.starts_with("step: ") {
+                    self.finish_step(Did)
+                    self.steps.push(Step { text: n.text[6..n.text.len].copy() })
+                    self.phase = Working
+                } else if n.text.starts_with("asking the model") {
+                    self.phase = Thinking
+                }
+            }
+            "ask" => {
+                self.asking = n.text
+                self.out_loud = n.ok
+                self.phase = Asking
+            }
             "answered" => {
-                self.log("answer: {n.text}")
+                const yes = voice.is_yes(n.text)
                 self.asking = String.new()
+                self.phase = Working
+                if !yes {
+                    self.finish_step(Missed)
+                }
             }
+            "saved" => self.saved = n.items
             "done" => {
-                self.busy = false
                 self.asking = String.new()
-                self.status = n.text
+                self.finish_step(if n.ok { Did } else { Missed })
+                self.result = n.text
+                self.phase = if n.ok { Finished } else { Failed }
+                if n.ok && self.reply.len == 0 {
+                    self.reply = self.result.copy()
+                }
             }
             _ => {}
         }
     }
 
-    fn log(mut self, own line: String) {
-        self.lines.push(line)
-        while self.lines.len > KEPT {
-            _ = self.lines.remove(0)
+    /// Marks the step being done, if there is one.
+    fn finish_step(mut self, mark: Mark) {
+        if self.steps.len > 0 {
+            const last = self.steps.len - 1
+            if self.steps[last].mark == Doing {
+                self.steps[last].mark = mark
+            }
         }
     }
+
+    // ---- What the view reads
+
+    pub fn busy(self): bool {
+        return self.phase == Listening || self.phase == Thinking || self.phase == Working || self.phase == Asking
+    }
+
+    /// How far along the command is, from 0 to 1: a sliver at once, then most of the way in
+    /// shrinking steps, as no one knows how many steps there will be.
+    fn progress(self): f64 {
+        if self.phase == Listening {
+            return 0
+        }
+        var done = 0
+        for s in self.steps {
+            if s.mark != Doing {
+                done += 1
+            }
+        }
+        return 0.12 + 0.8 * (1 - 1 / ((done + 1) as f64))
+    }
+}
+
+/// The phase in a word or two.
+pub fn phase_label(p: Phase): String {
+    return match p {
+        Ready => "Ready"
+        Listening => "Listening"
+        Thinking => "Thinking"
+        Working => "Working"
+        Asking => "Needs you"
+        Finished => "Done"
+        Failed => "Didn't work"
+    }
+}
+
+/// The dot by Pilot's name: grey when ready, the accent colour breathing while it listens,
+/// a ring while it works, amber when it needs you.
+fn dot(mut p: ui.Painter, phase: Phase, beat: i64) {
+    const cx = p.width / 2
+    const cy = p.height / 2
+    match phase {
+        Ready => p.circle(cx, cy, 4, Muted)
+        Listening => {
+            // A breath of about two seconds.
+            const t = ((beat % 60) as f64) / 60
+            const wave = if t < 0.5 { t * 2 } else { (1 - t) * 2 }
+            p.circle(cx, cy, 4 + 3 * wave, Accent, opacity: 0.25 + 0.2 * (1 - wave))
+            p.circle(cx, cy, 4, Accent)
+        }
+        Thinking => p.circle(cx, cy, 5, Accent, stroke: 2)
+        Working => p.circle(cx, cy, 5, Accent, stroke: 2)
+        Asking => p.circle(cx, cy, 5, Warning)
+        Finished => p.circle(cx, cy, 5, Success)
+        Failed => p.circle(cx, cy, 5, Danger)
+    }
+}
+
+/// The progress line inside the busy button.
+fn bar(mut p: ui.Painter, progress: f64) {
+    p.rect(0, 0, p.width, p.height, Border, radius: p.height / 2)
+    p.rect(0, 0, p.width * progress, p.height, Accent, radius: p.height / 2)
+}
+
+/// A tab's name, over the pill when it is the one shown.
+fn tab_label(name: str, on: bool, tab: i64): ui.View<Pilot> {
+    return Pressable(on_click: (mut me) => me.tab = tab, width: TAB, height: 24, radius: 12) {
+        Row(grow: 1, align: Center, justify: Center) {
+            Text(name, style: Caption, weight: Medium, color: if on { Foreground } else { Muted })
+        }
+    }
+}
+
+/// A grey line where a step will be: the model is still thinking.
+fn placeholder(width: f64, i: i64): ui.View<Pilot> {
+    return Row(height: 30, gap: 10, padding_x: 8, align: Center, key: 300 + i) {
+        Row(width: 16, height: 16, radius: 8, background: Subtle)
+        Row(width: width, height: 10, radius: 5, background: Subtle)
+    }
+        .transition(Fade)
 }
 
 /// Runs Pilot in the menu bar until it is quit.
 @blocking
 pub fn run(s: setup.Settings): Result<void> {
-    var p = Pilot {}
+    var p = Pilot { hotkey: s.hotkey.copy() }
     const jobs = p.jobs
     const events = p.events
     const answers = p.answers
@@ -272,13 +690,62 @@ pub fn run(s: setup.Settings): Result<void> {
     return
 }
 
-test "the window shows what the worker sends" {
+test "the window follows the worker through a command" {
     var p = Pilot {}
-    p.got(Note { kind: "heard", text: "open safari" })
+    p.typed = "send my reply to Ana".copy()
+    p.send()
+    assert p.phase == Thinking && p.heard == "send my reply to Ana" && p.busy()
+    p.got(Note { kind: "note", text: "step: Click “Send”" })
+    assert p.steps.len == 1 && p.phase == Working
     p.got(Note { kind: "ask", text: "I'm about to press Send. Should I?" })
-    assert (p.asking.len > 0)
+    assert p.phase == Asking && p.asking.len > 0
     p.got(Note { kind: "answered", text: "yes" })
+    p.got(Note { kind: "note", text: "step: Wait for “Inbox”" })
+    assert p.steps.len == 2 && p.steps[0].mark == Did
+    p.got(Note { kind: "said", text: "Sent." })
     p.got(Note { kind: "done", text: "Sent." })
-    assert (p.status == "Sent." && !p.busy && p.asking.len == 0)
-    assert (p.lines.len == 2)
+    assert p.phase == Finished && !p.busy() && p.steps[1].mark == Did && p.reply == "Sent."
+}
+
+test "a no marks the step not done, and a failure says why" {
+    var p = Pilot {}
+    p.typed = "delete the folder".copy()
+    p.send()
+    p.got(Note { kind: "note", text: "step: Click “Delete”" })
+    p.got(Note { kind: "ask", text: "Delete it?" })
+    p.got(Note { kind: "answered", text: "no" })
+    assert p.steps[0].mark == Missed
+    p.got(Note { kind: "done", text: "Stopped before: click e3", ok: false })
+    assert p.phase == Failed && p.result == "Stopped before: click e3"
+}
+
+test "progress starts at once and only grows" {
+    var p = Pilot {}
+    p.typed = "open mail".copy()
+    p.send()
+    const first = p.progress()
+    assert first > 0.1
+    p.got(Note { kind: "note", text: "step: Open Mail" })
+    p.got(Note { kind: "note", text: "step: Wait for “Inbox”" })
+    assert p.progress() > first && p.progress() < 1
+}
+
+test "the question's buttons answer it, and the tabs move the pill" {
+    var t = ui.testing.start(Pilot {}, width: WIDTH, height: HEIGHT)
+    t.root.typed = "send my reply to Ana".copy()
+    t.root.send()
+    t.root.got(Note { kind: "note", text: "step: Click “Send”" })
+    t.root.got(Note { kind: "ask", text: "Send it?" })
+    t.refresh()
+    t.settle()
+    t.expect_text("Send it?")
+    t.click(text: "Do it")
+    assert t.root.answers.try_receive() == Some(true)
+    t.root.got(Note { kind: "saved", items: ["open mail\t1"] })
+    t.refresh()
+    const before = t.frame_of(key: PILL)
+    t.click(text: "Saved · 1")
+    t.settle()
+    assert t.root.tab == 1 && t.frame_of(key: PILL).x > before.x
+    t.expect_text("1 step")
 }

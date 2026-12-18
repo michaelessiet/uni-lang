@@ -48,6 +48,10 @@ pub const EXAMPLE = """
     # macOS's voice, from System Settings, Spoken Content; empty for the system's.
     voice = ""
 
+    # The key that calls Pilot from any app in --menu-bar mode: a chord such as alt-space,
+    # cmd-shift-space or ctrl-alt-p.
+    hotkey = "alt-space"
+
     # Whether commands that worked are saved and replayed without the model.
     macros = true
     """
@@ -66,6 +70,7 @@ pub struct Settings {
     pub kokoro_model: String = "mlx-community/Kokoro-82M-bf16"
     pub kokoro_server: String = ""
     pub macros: bool = true
+    pub hotkey: String = "alt-space"
     /// Where they came from, or `""` when there was no file.
     pub file: String = ""
 
@@ -131,6 +136,7 @@ pub fn load(): Result<Settings> {
         s.kokoro_server = s.kokoro_server[0..s.kokoro_server.len - 1].copy()
     }
     s.macros = t.get("macros")?.as_bool() ?? true
+    s.hotkey = text(t, "hotkey") ?? s.hotkey.copy()
     while s.server.ends_with("/") {
         s.server = s.server[0..s.server.len - 1].copy()
     }

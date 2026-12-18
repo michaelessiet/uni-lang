@@ -163,7 +163,8 @@ pub struct Listener implements Person {
     }
 
     pub fn note(mut self, line: str) {
-        if self.notes {
+        // The steps in plain words are for the menu bar's window; the lines say them already.
+        if self.notes && !line.starts_with("step: ") {
             print("  · {line}")
         }
     }

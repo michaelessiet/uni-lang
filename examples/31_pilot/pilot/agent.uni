@@ -408,6 +408,8 @@ pub struct Agent {
             Ok(n) => n
             Err(why) => return Off(why)
         }
+        // For a window that shows each step as it is done, in plain words.
+        self.person.note("step: {words(act, node)}")
         const s = self.seen.copy()
         if const why = guard.why(act, node, s) {
             self.asked_yes = true
@@ -439,6 +441,7 @@ pub struct Agent {
     /// Waits for the screen to show `text`, looking again until `expect_ms` has passed.
     @blocking
     fn expect(mut self, text: str): Ran {
+        self.person.note("step: {words(Expect(text.copy()), None)}")
         const until = time.now_ms() + self.settings.expect_ms
         while true {
             match self.look() {
@@ -545,4 +548,79 @@ test "short commands to open an app need no model" {
     assert quick("open the downloads folder in finder") == None
     assert quick("open example.com") == None
     assert quick("Safari") == None
+}
+
+/// An action in a few plain words, for a person watching: `Click “Send”`, `Press ⌘L`.
+pub fn words(act: Act, node: Node?): String {
+    var name = "it".copy()
+    var called = String.new()
+    if const n = node {
+        name = if n.title.len > 0 { "“{n.title}”" } else { "the {n.role}" }
+        called = n.title.copy()
+    }
+    return match act {
+        Click(_) => "Click {name}"
+        DoubleClick(_) => "Double-click {name}"
+        RightClick(_) => "Right-click {name}"
+        Type(_, text) => if called.len > 0 { "Type “{text}” in {called}" } else { "Type “{text}”" }
+        Key(k) => "Press {keys(k)}"
+        Open(app) => "Open {app}"
+        Url(u) => "Open {u}"
+        Scroll(_, down, _) => if down { "Scroll down" } else { "Scroll up" }
+        Wait(_) => "Wait a moment"
+        Expect(text) => "Wait for “{text}”"
+        Show(_, _) => "Circle {name}"
+        Point(_, _) => "Point at {name}"
+        Note(_, text) => "Write “{text}”"
+        Clear => "Clear the drawings"
+        _ => plan.write(act)
+    }
+}
+
+/// Keys as macOS menus write them: `cmd+shift+t` as `⇧⌘T`.
+pub fn keys(chord: str): String {
+    var mods = String.new()
+    var key = String.new()
+    for part in chord.split("+") {
+        match part.to_lower() {
+            "ctrl" => mods.push("⌃")
+            "control" => mods.push("⌃")
+            "alt" => mods.push("⌥")
+            "option" => mods.push("⌥")
+            "opt" => mods.push("⌥")
+            "shift" => mods.push("⇧")
+            "cmd" => mods.push("⌘")
+            "command" => mods.push("⌘")
+            "return" => key = "↩".copy()
+            "enter" => key = "↩".copy()
+            "tab" => key = "⇥".copy()
+            "escape" => key = "⎋".copy()
+            "esc" => key = "⎋".copy()
+            "delete" => key = "⌫".copy()
+            "backspace" => key = "⌫".copy()
+            "space" => key = "Space".copy()
+            "up" => key = "↑".copy()
+            "down" => key = "↓".copy()
+            "left" => key = "←".copy()
+            "right" => key = "→".copy()
+            _ => key = part.to_upper()
+        }
+    }
+    // macOS orders them ⌃⌥⇧⌘ whatever order they were written in.
+    var ordered = String.new()
+    for m in ["⌃", "⌥", "⇧", "⌘"] {
+        if mods.contains(m) {
+            ordered.push(m)
+        }
+    }
+    return "{ordered}{key}"
+}
+
+test "actions in plain words" {
+    assert keys("cmd+l") == "⌘L"
+    assert keys("shift+cmd+t") == "⇧⌘T"
+    assert keys("return") == "↩"
+    const send = Node { role: "button", title: "Send" }
+    assert words(Click("e4"), Some(send)) == "Click “Send”"
+    assert words(Expect("Inbox"), None) == "Wait for “Inbox”"
 }
