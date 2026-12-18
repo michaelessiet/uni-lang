@@ -118,9 +118,20 @@ fn look(pid: i64): Result<void> {
     }
     print("pressed: {pressed}")
     const f = field ?? return error("no text field")
+    eprint("field settable: value {f.is_settable("AXValue")}, focused {f.is_settable("AXFocused")}")
     f.focus()?
+    time.sleep_blocking(100)
+    match app.element("AXFocusedUIElement") {
+        Ok(e) => eprint("focused after focus(): {e.is_same(f)} ({e.role() ?? "?"})"),
+        Err(e) => eprint("focused after focus(): {e.message}"),
+    }
     f.set_text("Ada")?
     time.sleep_blocking(300)
+    for n in win.snapshot(max_depth: 10)?.all() {
+        if n.role == "AXTextField" {
+            eprint("field in a new snapshot: '{n.value}'")
+        }
+    }
     print("field: {f.value_text()?}")
     const at = (b.frame()? ?? return error("the button has no frame")).center()
     // What is at the button's middle is the button.
