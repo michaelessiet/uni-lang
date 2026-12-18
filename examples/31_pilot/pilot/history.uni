@@ -1,0 +1,596 @@
+// Conversations, like channels in Claude Duet: each has a name and keeps what was said in it
+// and what Pilot did, so that "do that again", "the file from before" and "what did I ask you
+// this morning" mean something hours later. They live in ~/.pilot/conversations: an index
+// (`conversations.json`, with the one in use) and one file a conversation, a line a command.
+//
+// The newest commands go to the model with each command, before the screen. They are given in
+// pages (`PAGE`) and only ever grow within one, so that from one command to the next the text
+// the model's server has read only gains lines at its end and its cache still fits; the
+// times in it are the clock's, never "2 minutes ago", for the same reason.
+import date
+import file
+import fs
+import json
+import time
+
+/// How many commands are given whole, at least: the last page and the one before.
+pub const PAGE = 8
+
+/// What is kept of an answer or a command, in characters.
+const MOST_CHARS = 200
+
+/// One command in a conversation: what was said, the steps done, and what Pilot said back.
+pub struct Entry {
+    pub at_ms: i64 = 0
+    pub said: String = ""
+    pub did: List<String> = []
+    pub answer: String = ""
+    pub ok: bool = true
+
+    pub fn to_json(self): json.Value {
+        var o = json.object()
+        o.set("at", json.int(self.at_ms))
+        o.set("said", json.text(self.said))
+        var d = json.array()
+        for s in self.did {
+            d.push(json.text(s))
+        }
+        o.set("did", d)
+        o.set("answer", json.text(self.answer))
+        o.set("ok", json.boolean(self.ok))
+        return o
+    }
+}
+
+/// The entry in a line of a conversation's file; none for a line that isn't one.
+pub fn entry_from(line: str): Entry? {
+    const v = json.parse(line) ?? return None
+    const said = v.get("said").as_text() ?? return None
+    var did: List<String> = []
+    for s in v.items_of("did") {
+        did.push(s.as_text() ?? continue)
+    }
+    return Entry { at_ms: v.get("at").as_int() ?? 0, said: said, did: did, answer: v.get("answer").as_text() ?? "", ok: v.get("ok").as_bool() ?? true }
+}
+
+/// A conversation, as the index lists it.
+pub struct Listed {
+    pub name: String = ""
+    /// Its file's name in the folder.
+    pub file: String = ""
+    pub last_ms: i64 = 0
+    pub count: i64 = 0
+    /// Its commands, when there is no folder to keep them in.
+    kept: List<Entry> = []
+}
+
+/// What a command said to do with conversations, rather than on the screen.
+pub enum Ask {
+    /// A new conversation, named or not.
+    Start(name: String)
+    /// Back to one, by (part of) its name.
+    Switch(name: String)
+    /// Which there are.
+    List
+    /// Which this is.
+    Which
+    /// Forget what this one holds.
+    Clear
+}
+
+pub struct History {
+    /// The folder; none in the tour and the tests, which keep everything in memory.
+    pub dir: String = ""
+    /// Every conversation, the one used last first.
+    pub listed: List<Listed> = []
+    /// The one in use, and what it holds.
+    pub name: String = "Main"
+    pub entries: List<Entry> = []
+    /// Minutes east of UTC, for the times given to the model: the Mac's.
+    pub offset_min: i64 = 0
+
+    /// The conversations in `dir`, with the one used last open; a "Main" one when there are
+    /// none.
+    @blocking
+    pub fn open(dir: str): History {
+        var h = History { dir: dir.copy(), offset_min: date.now_local().offset_min }
+        if dir.len > 0 {
+            _ = fs.create_dir(dir)
+            if const text = fs.read_text("{dir}/conversations.json").ok() {
+                if const v = json.parse(text).ok() {
+                    for item in v.items_of("conversations") {
+                        const name = item.get("name").as_text() ?? continue
+                        const f = item.get("file").as_text() ?? continue
+                        h.listed.push(Listed { name: name, file: f, last_ms: item.get("last").as_int() ?? 0, count: item.get("count").as_int() ?? 0 })
+                    }
+                    h.name = v.get("current").as_text() ?? "Main"
+                }
+            }
+        }
+        if h.listed.len == 0 {
+            h.listed.push(Listed { name: "Main", file: "main.jsonl" })
+            h.name = "Main"
+        }
+        if h.index_of(h.name) == None {
+            h.name = h.listed[0].name.copy()
+        }
+        h.read_entries()
+        return h
+    }
+
+    fn index_of(self, name: str): i64? {
+        for i in 0..self.listed.len {
+            if self.listed[i].name == name {
+                return i
+            }
+        }
+        return None
+    }
+
+    @blocking
+    fn read_entries(mut self) {
+        self.entries.clear()
+        const i = self.index_of(self.name) ?? return
+        if self.dir.len == 0 {
+            self.entries = self.listed[i].kept.copy()
+            return
+        }
+        const text = fs.read_text("{self.dir}/{self.listed[i].file}") ?? return
+        for line in text.split("\n") {
+            if const e = entry_from(line) {
+                self.entries.push(e)
+            }
+        }
+    }
+
+    @blocking
+    fn write_index(self) {
+        if self.dir.len == 0 {
+            return
+        }
+        var list = json.array()
+        for l in self.listed {
+            var o = json.object()
+            o.set("name", json.text(l.name))
+            o.set("file", json.text(l.file))
+            o.set("last", json.int(l.last_ms))
+            o.set("count", json.int(l.count))
+            list.push(o)
+        }
+        var root = json.object()
+        root.set("current", json.text(self.name))
+        root.set("conversations", list)
+        _ = fs.write_text("{self.dir}/conversations.json", root.pretty())
+    }
+
+    /// Keeps a command of this conversation.
+    @blocking
+    pub fn add(mut self, own e: Entry) {
+        var kept = e.copy()
+        kept.said = cut(e.said, MOST_CHARS)
+        kept.answer = cut(e.answer, MOST_CHARS)
+        if const i = self.index_of(self.name) {
+            if self.dir.len > 0 {
+                match file.append("{self.dir}/{self.listed[i].file}") {
+                    Ok(f) => {
+                        var out = f
+                        _ = out.write("{kept.to_json().to_json()}\n")
+                    }
+                    Err(_) => {}
+                }
+            }
+            if self.dir.len == 0 {
+                self.listed[i].kept.push(kept.copy())
+            }
+            self.listed[i].last_ms = kept.at_ms
+            self.listed[i].count = self.listed[i].count + 1
+            // The one used last comes first.
+            const l = self.listed.remove(i)
+            self.listed.insert(0, l)
+        }
+        self.entries.push(kept)
+        self.write_index()
+    }
+
+    /// Starts a conversation, called `name` or, without one, by when it started; one of that
+    /// name already there is opened instead.
+    @blocking
+    pub fn start(mut self, name: str, now_ms: i64) {
+        var n = name.trim().copy()
+        if n.len == 0 {
+            n = "Conversation of {date.at_offset(now_ms, self.offset_min).format("%b %e, %R").replace("  ", " ")}"
+        }
+        if self.index_of(n) == None {
+            self.listed.insert(0, Listed { name: n.copy(), file: self.file_for(n, now_ms), last_ms: now_ms })
+        }
+        self.use_named(n)
+    }
+
+    /// Opens the conversation whose name best fits `name`: the same, then one starting with it,
+    /// then one holding it; false, with nothing changed, when none does.
+    @blocking
+    pub fn switch(mut self, name: str): bool {
+        const found = self.find(name) ?? return false
+        self.use_named(found)
+        return true
+    }
+
+    pub fn find(self, name: str): String? {
+        const want = loose(name)
+        if want.len == 0 {
+            return None
+        }
+        for l in self.listed {
+            if loose(l.name) == want {
+                return l.name.copy()
+            }
+        }
+        for l in self.listed {
+            if loose(l.name).starts_with(want) {
+                return l.name.copy()
+            }
+        }
+        for l in self.listed {
+            if loose(l.name).contains(want) || want.contains(loose(l.name)) {
+                return l.name.copy()
+            }
+        }
+        return None
+    }
+
+    @blocking
+    fn use_named(mut self, name: str) {
+        self.name = name.copy()
+        self.read_entries()
+        self.write_index()
+    }
+
+    /// Forgets what this conversation holds; it stays, empty.
+    @blocking
+    pub fn clear(mut self) {
+        self.entries.clear()
+        if const i = self.index_of(self.name) {
+            self.listed[i].count = 0
+            self.listed[i].kept.clear()
+            if self.dir.len > 0 {
+                _ = fs.write_text("{self.dir}/{self.listed[i].file}", "")
+            }
+        }
+        self.write_index()
+    }
+
+    /// The names, the one used last first.
+    pub fn names(self): List<String> {
+        var out: List<String> = []
+        for l in self.listed {
+            out.push(l.name.copy())
+        }
+        return out
+    }
+
+    /// A file name for a new conversation, from its name, not yet taken.
+    fn file_for(self, name: str, now_ms: i64): String {
+        var base = String.new()
+        for ch in name.to_lower().chars() {
+            if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+                base.push_char(ch)
+            } else if base.len > 0 && !base.ends_with("-") {
+                base.push("-")
+            }
+            if base.len >= 40 {
+                break
+            }
+        }
+        while base.ends_with("-") {
+            base = base[0..base.len - 1].copy()
+        }
+        if base.len == 0 {
+            base = "c{now_ms}"
+        }
+        var f = "{base}.jsonl"
+        var n = 2
+        while self.has_file(f) {
+            f = "{base}-{n}.jsonl"
+            n += 1
+        }
+        return f
+    }
+
+    fn has_file(self, f: str): bool {
+        for l in self.listed {
+            if l.file == f {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// What the model is told of this conversation before the screen: its name and its
+    /// newest commands, oldest first, or nothing when it holds none.
+    pub fn context(self): String {
+        if self.entries.len == 0 {
+            return String.new()
+        }
+        var out = "Conversation: {self.name}. Earlier in it, oldest first:\n"
+        for e in self.entries[first_shown(self.entries.len)..self.entries.len] {
+            out.push("- {date.at_offset(e.at_ms, self.offset_min).format("%a %b %e %R").replace("  ", " ")}: “{e.said}”")
+            if e.did.len > 0 {
+                out.push(" → {e.did.join("; ")}")
+            }
+            if e.answer.len > 0 {
+                out.push(if e.ok { " → said: {e.answer}" } else { " → failed: {e.answer}" })
+            }
+            out.push("\n")
+        }
+        return out
+    }
+
+    /// The commands of this conversation for the window, newest first: "time\tsaid\tanswer".
+    pub fn lines(self, most: i64 = 40): List<String> {
+        var out: List<String> = []
+        var i = self.entries.len - 1
+        while i >= 0 && out.len < most {
+            const e = self.entries[i]
+            const when = date.at_offset(e.at_ms, self.offset_min).format("%b %e, %R").replace("  ", " ")
+            const what = if e.answer.len > 0 { e.answer.copy() } else if e.did.len > 0 { e.did.join("; ") } else { "Done." }
+            out.push("{when}\t{e.said}\t{what}")
+            i -= 1
+        }
+        return out
+    }
+}
+
+/// Where the first command given to the model is, of `n`: the start of the page before the
+/// last, so that between one and two pages are given and the list only grows within a page.
+pub fn first_shown(n: i64): i64 {
+    if n <= PAGE * 2 {
+        return 0
+    }
+    return ((n - 1) / PAGE - 1) * PAGE
+}
+
+/// Lower case, letters and digits, one space between words; without "the", "my" and
+/// "conversation".
+fn loose(name: str): String {
+    var out = String.new()
+    var word = String.new()
+    for ch in "{name.to_lower()} ".chars() {
+        if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+            word.push_char(ch)
+        } else if word.len > 0 {
+            if word != "the" && word != "my" && word != "conversation" && word != "chat" && word != "channel" {
+                if out.len > 0 {
+                    out.push(" ")
+                }
+                out.push(word)
+            }
+            word.clear()
+        }
+    }
+    return out
+}
+
+fn cut(text: str, most: i64): String {
+    const t = text.trim()
+    if t.chars().count() <= most {
+        return t.copy()
+    }
+    var out = String.new()
+    var n = 0
+    for ch in t.chars() {
+        if n >= most - 1 {
+            break
+        }
+        out.push_char(ch)
+        n += 1
+    }
+    out.push("…")
+    return out
+}
+
+/// What a command asks of conversations, when it is about them: "new conversation about the
+/// trip", "switch to the trip conversation", "which conversations are there".
+pub fn ask(heard: str): Ask? {
+    var t = String.new()
+    for ch in heard.trim().to_lower().chars() {
+        if ch == '.' || ch == '!' || ch == '?' || ch == ',' {
+            continue
+        }
+        t.push_char(if ch == '’' { '\'' } else { ch })
+    }
+    for please in ["please ", "pilot ", "hey pilot ", "okay "] {
+        if t.starts_with(please) {
+            t = t[please.len..t.len].trim().copy()
+        }
+    }
+    for please in [" please"] {
+        if t.ends_with(please) {
+            t = t[0..t.len - please.len].trim().copy()
+        }
+    }
+    // "Chat" only starts one: "switch to the team chat" and "open the general channel" are
+    // about Slack or Teams, not Pilot.
+    for k in ["conversation", "chat"] {
+        for start in ["start a new {k}", "start new {k}", "new {k}", "start a {k}", "open a new {k}", "make a new {k}"] {
+            if t == start {
+                return Some(Start(String.new()))
+            }
+            for joint in [" about ", " called ", " named ", " for ", " on "] {
+                if t.starts_with("{start}{joint}") {
+                    return Some(Start(title(t[start.len + joint.len..t.len])))
+                }
+            }
+        }
+    }
+    for k in ["conversation"] {
+        for which in ["which {k} is this", "what {k} is this", "which {k} am i in", "what {k} am i in", "what {k} are we in", "which {k} are we in"] {
+            if t == which {
+                return Some(Which)
+            }
+        }
+        for list in ["list {k}s", "list my {k}s", "list the {k}s", "which {k}s are there", "what {k}s are there", "which {k}s do i have", "what {k}s do i have", "show my {k}s", "show {k}s"] {
+            if t == list {
+                return Some(List)
+            }
+        }
+        for clear in ["clear this {k}", "forget this {k}", "clear the {k}", "start this {k} over"] {
+            if t == clear {
+                return Some(Clear)
+            }
+        }
+        // "switch to the trip conversation", "go back to trip", "switch conversation to trip".
+        for go in ["switch {k} to ", "change {k} to ", "go to {k} ", "open {k} "] {
+            if t.starts_with(go) {
+                return Some(Switch(t[go.len..t.len].trim().copy()))
+            }
+        }
+        if t.ends_with(" {k}") {
+            for go in ["switch to ", "go back to ", "go to ", "back to ", "open ", "continue "] {
+                if t.starts_with(go) {
+                    const name = t[go.len..t.len - k.len - 1].trim()
+                    if name.len > 0 {
+                        return Some(Switch(name.copy()))
+                    }
+                }
+            }
+        }
+    }
+    return None
+}
+
+/// A name as said, with its first letter capital: "the trip to lisbon" is "Trip to lisbon".
+fn title(said: str): String {
+    var t = said.trim().copy()
+    for lead in ["the ", "my ", "a "] {
+        if t.starts_with(lead) {
+            t = t[lead.len..t.len].trim().copy()
+        }
+    }
+    if t.len == 0 {
+        return t
+    }
+    var out = String.new()
+    var first = true
+    for ch in t.chars() {
+        if first {
+            var one = String.new()
+            one.push_char(ch)
+            out.push(one.to_upper())
+            first = false
+        } else {
+            out.push_char(ch)
+        }
+    }
+    return out
+}
+
+/// What Pilot says back to a command about conversations, having done it.
+@blocking
+pub fn answer(mut h: History, a: Ask, now_ms: i64): String {
+    return match a {
+        Start(name) => {
+            h.start(name, now_ms)
+            "New conversation: {h.name}."
+        }
+        Switch(name) => {
+            if h.switch(name) {
+                "Back to {h.name}{if h.entries.len > 0 { ", where you last said “{h.entries[h.entries.len - 1].said}”" } else { "" }}."
+            } else {
+                "I don't have a conversation called {name}. Say “new conversation about {name}” to start one."
+            }
+        }
+        List => {
+            const names = h.names()
+            if names.len == 1 { "Just one: {names[0]}." } else { "{names.len} conversations: {names[0..if names.len > 6 { 6 } else { names.len }].join(", ")}{if names.len > 6 { ", and more" } else { "" }}." }
+        }
+        Which => "This is {h.name}{if h.entries.len > 0 { ", with {h.entries.len} command{if h.entries.len == 1 { "" } else { "s" }}" } else { "" }}."
+        Clear => {
+            h.clear()
+            "I've cleared {h.name}."
+        }
+    }
+}
+
+test "commands about conversations are told from commands on the screen" {
+    assert ask("New conversation.") == Some(Start(""))
+    assert ask("start a new conversation about the trip to Lisbon") == Some(Start("Trip to lisbon"))
+    assert ask("new chat called Taxes") == Some(Start("Taxes"))
+    assert ask("Switch to the trip conversation.") == Some(Switch("the trip"))
+    assert ask("go back to the taxes conversation") == Some(Switch("the taxes"))
+    assert ask("switch to the team chat") == None
+    assert ask("switch conversation to taxes") == Some(Switch("taxes"))
+    assert ask("Which conversation is this?") == Some(Which)
+    assert ask("What conversations do I have?") == Some(List)
+    assert ask("clear this conversation") == Some(Clear)
+    assert ask("open Slack") == None
+    assert ask("switch to Safari") == None
+    assert ask("start a new conversation with Ada on Slack") == None
+    assert ask("open the general channel") == None
+}
+
+test "a conversation keeps its commands and gives the newest to the model" {
+    var h = History { offset_min: 60 }
+    assert h.context() == ""
+    h.add(Entry { at_ms: 1766070000000, said: "open Slack", did: ["Open Slack"] })
+    h.add(Entry { at_ms: 1766070060000, said: "who wrote last?", answer: "Ada, about the build." })
+    const c = h.context()
+    assert c.starts_with("Conversation: Main. Earlier in it, oldest first:\n")
+    assert c.contains("“open Slack” → Open Slack\n")
+    assert c.contains("“who wrote last?” → said: Ada, about the build.\n")
+    // Its times are the clock's, so the text only grows from one command to the next.
+    h.add(Entry { at_ms: 1766070120000, said: "thanks" })
+    assert h.context().starts_with(c)
+}
+
+test "the model gets one to two pages, and the text only grows within a page" {
+    assert first_shown(3) == 0
+    assert first_shown(16) == 0
+    assert first_shown(17) == 8
+    assert first_shown(24) == 8
+    assert first_shown(25) == 16
+    var h = History {}
+    for i in 0..20 {
+        h.add(Entry { at_ms: 1766070000000 + i * 60000, said: "command {i}" })
+    }
+    var before = h.context()
+    assert !before.contains("“command 7”") && before.contains("“command 8”")
+    h.add(Entry { at_ms: 1766080000000, said: "command 20" })
+    assert h.context().starts_with(before)
+}
+
+test "conversations start, switch by part of a name, and clear" {
+    var h = History {}
+    h.listed.push(Listed { name: "Main", file: "main.jsonl" })
+    h.add(Entry { at_ms: 1, said: "open Mail" })
+    h.start("Trip to Lisbon", 2)
+    assert h.name == "Trip to Lisbon" && h.entries.len == 0
+    assert h.names()[0] == "Trip to Lisbon"
+    h.add(Entry { at_ms: 3, said: "find flights" })
+    assert h.switch("main")
+    assert h.name == "Main"
+    assert h.switch("the trip")
+    assert h.name == "Trip to Lisbon"
+    assert !h.switch("taxes")
+    assert h.name == "Trip to Lisbon"
+    assert answer(mut h, Which, 4) == "This is Trip to Lisbon, with 1 command."
+    assert answer(mut h, Clear, 4) == "I've cleared Trip to Lisbon."
+    assert h.entries.len == 0
+    assert answer(mut h, Switch("taxes"), 4).starts_with("I don't have a conversation called taxes")
+    assert answer(mut h, List, 4) == "2 conversations: Trip to Lisbon, Main."
+}
+
+test "conversations are kept on disk and opened again" {
+    const dir = file.temp_dir("pilot-history") ?? return
+    var h = History.open(dir)
+    assert h.name == "Main"
+    h.add(Entry { at_ms: 1766070000000, said: "open Slack", did: ["Open Slack"], answer: "", ok: true })
+    h.start("Taxes", 1766070060000)
+    h.add(Entry { at_ms: 1766070120000, said: "open the W-2", ok: false, answer: "I couldn't find it." })
+    var again = History.open(dir)
+    assert again.name == "Taxes"
+    assert again.entries.len == 1 && again.entries[0].said == "open the W-2" && !again.entries[0].ok
+    assert again.switch("main")
+    assert again.entries.len == 1 && again.entries[0].did == ["Open Slack"]
+    assert History.open(dir).name == "Main"
+    _ = file.remove_all(dir)
+}

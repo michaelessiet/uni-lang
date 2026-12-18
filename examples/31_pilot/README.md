@@ -56,9 +56,34 @@ What makes it quick on a local model:
 | `pilot/log.uni` | The debug log, `~/.pilot/pilot.log` |
 | `pilot/overlay.uni` | The clear, click-through window Pilot draws rings, arrows and notes on (`pilot --overlay`) |
 | `pilot/menubar.uni` | The menu bar item, the hotkey and the window; the agent on a worker thread |
+| `pilot/history.uni` | Conversations, like channels: what you said and what Pilot did, in `~/.pilot/conversations` |
 | `pilot/macros.uni` | Saved commands, in `~/Library/Application Support/Pilot/macros.json` |
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
+
+## Conversations (Dec 18, night)
+
+Pilot keeps conversations the way Claude Duet keeps channels. Each has a name and holds what
+you said in it, the steps Pilot did and what it said back, in `~/.pilot/conversations` (an
+index, `conversations.json`, and a file a conversation). There is one called Main to start.
+
+- **The model remembers.** With each command the model is told the conversation's newest 8 to
+  15 commands, so "do that again", "open the file from this morning" and "what did I ask you
+  an hour ago?" mean something long after the two-minute follow-up has passed.
+- **No added wait.** That list goes at the start of the message, before the screen, and is
+  part of what Pilot has the server read while you are still speaking, so a spoken command
+  waits no longer than before. Times in it are the clock's, and it is given in pages of 8 that
+  only grow, so the server's cached copy still fits from one command to the next. A typed
+  command, which has no warm-up, reads it fresh: a few hundred tokens, a thousand at most.
+- **By voice:** "new conversation" (or "new conversation about the trip"), "switch to the trip
+  conversation", "which conversation is this?", "what conversations do I have?", "clear this
+  conversation". These are Pilot's own, answered at once without the model. "Chat" also
+  starts one; only "conversation" switches, since "switch to the team chat" is about Slack.
+- **In the window:** a History tab shows the conversation's commands, newest first, with
+  buttons for the others and New. The menu has Conversation, with each one, New
+  Conversation and Clear This Conversation.
+- Words not said to Pilot, and hello or thanks, aren't kept. `history = false` in
+  `settings.toml` turns it all off.
 
 ## What changed after the test on your Mac (Dec 18, late night)
 

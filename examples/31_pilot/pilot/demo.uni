@@ -270,6 +270,18 @@ test "looking ahead while the user speaks leaves their words for the turn" {
     }
 }
 
+test "the steps a command did are kept in plain words for the conversation" {
+    var a = Agent { desktop: Box.new(Desk { app: "Safari" }), brain: Box.new(Script { plans: ["type e4 \"uni\"\nkey return\ndone\n"] }), person: Box.new(Listener { notes: false }) }
+    a.settings.follow_up_ms = -1
+    a.settings.settle_ms = 0
+    a.earlier = "Conversation: Main. Earlier in it, oldest first:\n- Fri Dec 18 21:02: “open Safari” → Open Safari\n"
+    _ = a.run("search for uni")
+    assert a.did.len == 2 && a.did[1] == "Press ↩"
+    a.new_conversation()
+    _ = a.run("open Mail")
+    assert a.did == ["Open Mail"]
+}
+
 test "a page that always says it is busy isn't waited on for long" {
     var a = Agent { desktop: Box.new(Desk { app: "Safari", always_busy: true }), brain: Box.new(Script { plans: ["say \"It's the start page.\"\ndone\n"] }), person: Box.new(Listener { notes: false }) }
     a.settings.follow_up_ms = -1

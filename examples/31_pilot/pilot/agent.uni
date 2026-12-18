@@ -12,6 +12,7 @@
 // - A command that worked is saved with the elements it used, by their paths; said again, it
 //   runs from the saved steps without the model, which is asked only if a step fails.
 // - Short commands such as "open Safari" are done without the model at all.
+import date
 import time
 import pilot.apps
 import pilot.context
@@ -193,6 +194,10 @@ pub const SYSTEM = """
       meant, ask.
     - A follow-up such as "the first one", "that one" or "open it" means what the last
       command showed: choose from those results.
+    - A message may start with the conversation so far: commands said earlier, with what
+      you did and said. Use it for "again", "that file", "the one from this morning" and
+      questions about what was done, and say the answer from it; don't redo those commands
+      unless the user asks.
     - When the user asks where something is or how to do something, show or point at it
       and say a few words, rather than doing it for them.
     - When the user asks you to read something (messages, a page, an email), read it from
@@ -281,6 +286,11 @@ pub struct Agent {
     cut_in: String = ""
     /// The command's first look is still to come: it reads the screen as it is (`settled`).
     first_look: bool = false
+    /// What the model is told of the conversation before the screen (`history.context`): set
+    /// before `warm` and `run`, kept until it is set again.
+    pub earlier: String = ""
+    /// The steps the last command did, in plain words, for the conversation's history.
+    pub did: List<String> = []
 
     /// The short names on the screen the model last saw, for the speech model to expect.
     pub fn screen_names(self): List<String> {
@@ -301,6 +311,7 @@ pub struct Agent {
         self.fresh = true
         self.asked_yes = false
         self.typed.clear()
+        self.did.clear()
         self.checked = false
         // What was said over the last command is this one, so it can't stop this one too.
         self.cut_in.clear()
@@ -385,6 +396,11 @@ pub struct Agent {
         // The screen first and the command last: a warm-up sent while the user was still
         // speaking (`warm`) leaves the screen read, so only the command is new to the model.
         var extra = s.named_lines(command)
+        if self.earlier.len > 0 {
+            // For "this morning" and "an hour ago" in what was said earlier; here, after the
+            // screen, it doesn't change the start of the message the server has read.
+            extra = "It's now {now_text()}.\n{if extra.len > 0 { "\n" } else { "" }}{extra}"
+        }
         // What the Mac has besides this window, so that "open Brave", "my browser" and "that
         // file" can be read as you mean them.
         const about = self.desktop.about()
@@ -395,7 +411,7 @@ pub struct Agent {
             extra.push("{if extra.len > 0 { "\n" } else { "" }}({self.heard_note})\n")
             self.heard_note.clear()
         }
-        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), command, named: extra) })
+        self.history.push(Message { role: "user", content: user_message(s.outline(self.settings.max_elements), command, named: extra, earlier: self.earlier) })
         self.planned = s.copy()
         while self.rounds < self.settings.max_rounds {
             const quick = self.rounds == 0 && self.settings.has_quick
@@ -517,7 +533,7 @@ pub struct Agent {
             // command looks again anyway.
             self.stale = true
             const s = self.desktop.look() ?? return
-            var msgs = [Message { role: "system", content: self.system() }, Message { role: "user", content: "Screen:\n{s.outline(self.settings.max_elements)}" }]
+            var msgs = [Message { role: "system", content: self.system() }, Message { role: "user", content: "{lead(self.earlier)}Screen:\n{s.outline(self.settings.max_elements)}" }]
             self.brain.warm(msgs)
             self.warmed_ms = time.now_ms()
         }
@@ -533,6 +549,12 @@ pub struct Agent {
             self.system_text = if apps.len > 0 { "{SYSTEM.trim()}\n\n{apps}" } else { SYSTEM.copy() }
         }
         return self.system_text.copy()
+    }
+
+    /// A new conversation from the next command: nothing said before is a follow-up.
+    pub fn new_conversation(mut self) {
+        self.history.clear()
+        self.last_ms = 0
     }
 
     /// Whether the last command did anything on the screen, so that it can't simply be run again.
@@ -757,6 +779,7 @@ pub struct Agent {
                 Err(e) => self.person.note("couldn't draw: {e.message}")
             }
             self.done_steps.push(saved(act, node))
+            self.did.push(words(act, node))
             return Went
         }
         match self.desktop.act(act, node) {
@@ -773,6 +796,7 @@ pub struct Agent {
         self.acted_ms = time.now_ms()
         time.sleep_blocking(self.settings.settle_ms)
         self.done_steps.push(saved(act, node))
+        self.did.push(words(act, node))
         return Went
     }
 
@@ -1036,12 +1060,25 @@ fn title_case(w: str): String {
 /// The user's message for a command: the screen, then the command.
 /// `named` is what `Screen.named_lines` gives: it comes after the screen, so that a warm-up's
 /// screen stays the start of the message.
-pub fn user_message(outline: str, command: str, named: str = ""): String {
+/// `earlier` is the conversation so far (`history.context`), first, so that it is part of
+/// what a warm-up has the server read.
+pub fn user_message(outline: str, command: str, named: str = "", earlier: str = ""): String {
     const screen = outline.trim()
     if named.len > 0 {
-        return "Screen:\n{screen}\n\n{named.trim()}\n\nCommand: {command}"
+        return "{lead(earlier)}Screen:\n{screen}\n\n{named.trim()}\n\nCommand: {command}"
     }
-    return "Screen:\n{screen}\n\nCommand: {command}"
+    return "{lead(earlier)}Screen:\n{screen}\n\nCommand: {command}"
+}
+
+/// The conversation so far, as the start of a user message.
+fn lead(earlier: str): String {
+    const e = earlier.trim()
+    return if e.len > 0 { "{e}\n\n" } else { String.new() }
+}
+
+/// The time now, as the conversation's history gives it: "Fri Dec 18 22:41".
+fn now_text(): String {
+    return date.now_local().format("%a %b %e %R").replace("  ", " ")
 }
 
 /// Which app and window a look read, and why when it isn't the one in front.
@@ -1180,6 +1217,15 @@ test "the user's message puts the screen first, so the model's server keeps it r
 test "the elements a command names come after the screen" {
     const m = user_message("e1 row \"Juan José\"", "open my DMs to Juan Jose", named: "On the screen and named in the command:\ne1 row \"Juan José\"\n")
     assert m.starts_with("Screen:\ne1 row") && m.contains("named in the command:\ne1") && m.ends_with("Command: open my DMs to Juan Jose")
+}
+
+test "the conversation so far comes first, so that a warm-up has the server read it too" {
+    const earlier = "Conversation: Main. Earlier in it, oldest first:\n- Fri Dec 18 21:02: “open Slack” → Open Slack\n"
+    const m = user_message("e1 button \"OK\"", "press ok", named: "It's now Fri Dec 18 21:05.\n", earlier: earlier)
+    // What `warm` sends is the start of what the command sends.
+    assert m.starts_with("{lead(earlier)}Screen:\ne1 button")
+    assert m.starts_with("Conversation: Main.") && m.contains("open Slack") && m.ends_with("Command: press ok")
+    assert user_message("e1", "x") == "Screen:\ne1\n\nCommand: x"
 }
 
 test "a long conversation keeps its system message and latest command" {

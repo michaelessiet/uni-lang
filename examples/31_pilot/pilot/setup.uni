@@ -89,6 +89,12 @@ pub const EXAMPLE = """
 
     # Whether commands that worked are saved and replayed without the model.
     macros = true
+
+    # Whether Pilot keeps conversations, like channels: what you said and what it did, in
+    # ~/.pilot/conversations, with the newest given to the model so that "do that again" and
+    # "the file from this morning" mean something later. "new conversation about the trip"
+    # starts one, "switch to the trip conversation" goes back to it.
+    history = true
     """
 
 pub struct Settings {
@@ -120,6 +126,7 @@ pub struct Settings {
     pub kokoro_model: String = "mlx-community/Kokoro-82M-bf16"
     pub kokoro_server: String = ""
     pub macros: bool = true
+    pub history: bool = true
     pub hotkey: String = "alt-space"
     /// Where they came from, or `""` when there was no file.
     pub file: String = ""
@@ -230,6 +237,7 @@ pub fn load(): Result<Settings> {
         s.kokoro_server = s.kokoro_server[0..s.kokoro_server.len - 1].copy()
     }
     s.macros = t.get("macros")?.as_bool() ?? true
+    s.history = t.get("history")?.as_bool() ?? true
     s.hotkey = text(t, "hotkey") ?? s.hotkey.copy()
     while s.server.ends_with("/") {
         s.server = s.server[0..s.server.len - 1].copy()

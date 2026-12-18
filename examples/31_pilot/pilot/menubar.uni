@@ -32,6 +32,8 @@ import fs
 import os
 import process
 import pilot.apps
+import pilot.history
+import pilot.history.{History}
 import pilot.kit.{Progress}
 import pilot.agent
 import pilot.agent.{Outcome}
@@ -114,7 +116,9 @@ fn voice_index(id: str): i64 {
 /// a saved command (all of them when `text` is empty). The model's worker is asked an
 /// `action` instead: `list`, `server` (`value` is its kind), `use`, `load` or `unload` (a
 /// model), `mtp` or `thinking` (`on`), `look` (`value` is `overlay` or `window`), or `voice`
-/// (`value` is Kokoro's voice, which the worker also speaks a line in).
+/// (`value` is Kokoro's voice, which the worker also speaks a line in). The command worker
+/// also takes `conversation` (open the one named `value`), `new_conversation` (one named
+/// `value`, or by when it started) and `clear_conversation`.
 pub struct Job {
     pub text: String = ""
     pub listen: bool = false
@@ -279,6 +283,10 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
     var seen = version.load()
     var a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
     events.send(saved(a))
+    // The conversations, like channels: the one in use is given to the model with each command.
+    var past = History.open(if s.history { conversations_dir() } else { "" })
+    events.send(conversation_note(past))
+    events.send(history_note(past))
     var in_call = false
     const log_file = log.path()
     log.line(log_file, "started", "Pilot, with {s.server}")
@@ -327,11 +335,23 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             events.send(saved(a))
             continue
         }
+        if job.action == "conversation" || job.action == "new_conversation" || job.action == "clear_conversation" {
+            const ask = if job.action == "conversation" { history.Ask.Switch(job.value.copy()) } else if job.action == "new_conversation" { history.Ask.Start(job.value.copy()) } else { history.Ask.Clear }
+            const said = history.answer(mut past, ask, time.now_ms())
+            a.new_conversation()
+            log.line(log_file, "conversation", said)
+            events.send(conversation_note(past))
+            events.send(history_note(past))
+            continue
+        }
         if version.load() != seen {
             seen = version.load()
             s = common.lock().s.copy()
             a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
         }
+        // What the model is told of this conversation: before listening, so that the warm-up
+        // while you speak has the server read it too.
+        a.earlier = if s.history { past.context() } else { String.new() }
         var command = job.text.copy()
         spoken.store(job.listen || over)
         if job.listen {
@@ -401,6 +421,18 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
         }
         log.line(log_file, if over { "heard over Pilot" } else if job.listen { "heard" } else { "typed" }, command)
         events.send(Note { kind: "heard", text: command.copy() })
+        // "New conversation about the trip", "switch to the trip conversation": Pilot's own,
+        // not the screen's.
+        if const ask = history.ask(command) {
+            const said = if s.history { history.answer(mut past, ask, time.now_ms()) } else { "Conversations are off: history = false in settings.toml." }
+            a.new_conversation()
+            log.line(log_file, "conversation", said)
+            v.speak(said, cut: false)
+            events.send(conversation_note(past))
+            events.send(history_note(past))
+            events.send(Note { kind: "done", text: said.copy(), ok: true })
+            continue
+        }
         // On a call, Pilot hears you while it works, so that you can stop or steer it.
         if in_call && v.is_live() {
             v.watch()
@@ -419,6 +451,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
                     seen = version.load()
                     s = common.lock().s.copy()
                     a = setup.agent(s, false, Box.new(Bridge { voice: v.copy(), events: events, answers: answers, spoken: spoken, log: log.path() }))
+                    a.earlier = if s.history { past.context() } else { String.new() }
                     log.line(log_file, "model", "reconnected; trying again")
                     o = a.run(command)
                 } else {
@@ -435,6 +468,13 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             _ => false
         }
         log.line(log_file, if worked { "done" } else { "failed" }, outcome(o))
+        if s.history {
+            if const e = entry(command, o, a.did, time.now_ms()) {
+                past.add(e)
+                events.send(conversation_note(past))
+                events.send(history_note(past))
+            }
+        }
         match o {
             Interrupted(said) => {
                 // What was said over Pilot is the next command; what Pilot was saying stops.
@@ -735,6 +775,50 @@ fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, event
 
 /// Why a command failed when the model's server is to blame and reconnecting may help: its key
 /// was refused, it isn't running, or the model isn't there. `None` for any other failure.
+/// Where the conversations are kept: ~/.pilot/conversations.
+fn conversations_dir(): String {
+    const home = os.env("HOME") ?? ""
+    return if home.len > 0 { "{home}/.pilot/conversations" } else { String.new() }
+}
+
+/// What a command adds to the conversation; nothing for words not said to Pilot, and for
+/// hello and thanks, which say nothing later.
+pub fn entry(command: str, o: Outcome, did: [String], now_ms: i64): history.Entry? {
+    match o {
+        Ignored => return None
+        _ => {}
+    }
+    if const act = agent.quick(command) {
+        match act {
+            Say(_) => return None
+            _ => {}
+        }
+    }
+    const (answer, ok) = match o {
+        Finished(said) => (said.copy(), true)
+        Asked(q) => (q.copy(), true)
+        Declined(step) => ("I stopped before: {step}, as you said.", true)
+        Failed(why) => (why.copy(), false)
+        Interrupted(said) => ("You stopped me and said “{said}”.", true)
+        Ignored => (String.new(), true)
+    }
+    var steps: List<String> = []
+    for d in did {
+        steps.push(d.copy())
+    }
+    return history.Entry { at_ms: now_ms, said: command.trim().copy(), did: steps, answer: answer, ok: ok }
+}
+
+/// The conversation in use and the others, for the menu: `text` is its name, `items` all.
+fn conversation_note(h: History): Note {
+    return Note { kind: "conversations", text: h.name.copy(), items: h.names() }
+}
+
+/// The conversation's commands, newest first, for the window's History tab.
+fn history_note(h: History): Note {
+    return Note { kind: "history", items: h.lines() }
+}
+
 pub fn server_trouble(o: Outcome): String? {
     const why = match o {
         Failed(w) => w.to_lower()
@@ -974,7 +1058,7 @@ const HEIGHT: f64 = 500
 const TALK: f64 = 88
 const BAR: f64 = 152
 /// The tabs at the foot, and the pill that glides between them.
-const TAB: f64 = 96
+const TAB: f64 = 88
 /// The pill's key, to find it in tests.
 const PILL: i64 = 901
 /// The servers Pilot can pick, as the settings name them.
@@ -1039,6 +1123,11 @@ pub struct Pilot implements ui.Component {
     @state pub out_loud: bool = false
     @state pub typed: String = ""
     @state pub saved: List<String> = []
+    /// The conversation in use, the others, and its commands ("time\tsaid\tanswer", newest
+    /// first).
+    @state pub conversation: String = "Main"
+    @state pub conversations: List<String> = []
+    @state pub past: List<String> = []
     /// Whether a call is on: Pilot keeps listening between commands.
     @state pub in_call: bool = false
     /// How quick the last spoken command was.
@@ -1063,7 +1152,7 @@ pub struct Pilot implements ui.Component {
     @state pub models: List<String> = []
     @state pub model_note: String = ""
     @state pub model_busy: bool = false
-    /// 0 for Now, 1 for Saved, 2 for Model.
+    /// 0 for Now, 1 for History, 2 for Saved, 3 for Model.
     @state pub tab: i64 = 0
     @state pub active: bool = true
     @state pub beat: i64 = 0
@@ -1101,6 +1190,15 @@ pub struct Pilot implements ui.Component {
                         MenuItem(if self.mtp_note().len == 0 { "MTP" } else { "MTP (not here)" }, on_click: (mut me) => me.toggle_mtp(), checked: self.mtp_on(), disabled: self.mtp_note().len > 0 || self.model_busy)
                         MenuItem("Let the Model Think First", on_click: (mut me) => me.toggle_thinking(), checked: self.thinking, disabled: self.model_busy)
                         Divider()
+                        MenuItem("Conversation: {self.conversation}") {
+                            for name in self.conversations {
+                                const n = name.copy()
+                                MenuItem(name.copy(), on_click: (mut me) => me.use_conversation(n), checked: name == self.conversation)
+                            }
+                            Divider()
+                            MenuItem("New Conversation", on_click: (mut me) => me.new_conversation())
+                            MenuItem("Clear This Conversation", on_click: (mut me) => me.clear_conversation(), disabled: self.past.len == 0)
+                        }
                         MenuItem("Voice: {voice_label(self.voice)}") {
                             for pair in VOICES {
                                 const id = pair[0].copy()
@@ -1129,6 +1227,8 @@ pub struct Pilot implements ui.Component {
                         if self.tab == 0 {
                             self.now()
                         } else if self.tab == 1 {
+                            self.history_list()
+                        } else if self.tab == 2 {
                             self.saved_list()
                         } else {
                             self.model_panel()
@@ -1336,6 +1436,49 @@ pub struct Pilot implements ui.Component {
     }
 
     /// The saved commands, which run again without the model.
+    /// The conversation in use: its name, the others to go back to, and what was said in it,
+    /// newest first.
+    fn history_list(self): ui.View<Pilot> {
+        return Column(gap: 8, key: 45) {
+            Row(gap: 8, align: Center, padding_x: 4) {
+                Text(self.conversation.copy(), weight: Medium, wrap: false, grow: 1, width: 0)
+                Button("New", on_click: (mut me) => me.new_conversation(), style: Ghost, size: Small)
+            }
+            if self.conversations.len > 1 {
+                Row(gap: 6, padding_x: 4) {
+                    for i, name in self.conversations {
+                        if name != self.conversation && i < 5 {
+                            const n = name.copy()
+                            Button(name.copy(), on_click: (mut me) => me.use_conversation(n), style: Outline, size: Small)
+                        }
+                    }
+                }
+            }
+            if self.past.len == 0 {
+                Text("Nothing said here yet. What you say and what Pilot does are kept here, and Pilot remembers them for “do that again” and “the file from before”. Say “new conversation about…” to start another.", style: Caption, color: Muted, wrap: true, key: 46)
+            } else {
+                Column(gap: 2, key: 47) {
+                    for i, item in self.past {
+                        if i < 12 {
+                            const parts = item.split("\t").to_list()
+                            Column(gap: 1, padding_x: 10, padding_y: 5, radius: 10, key: 500 + i) {
+                                Row(gap: 8, align: Center) {
+                                    Text(if parts.len > 1 { parts[1].copy() } else { item.copy() }, wrap: false, grow: 1, width: 0)
+                                    Text(parts[0].copy(), style: Caption, color: Muted)
+                                }
+                                if parts.len > 2 {
+                                    Text(parts[2].copy(), style: Caption, color: Muted, wrap: false)
+                                }
+                            }
+                                .transition(Rise)
+                        }
+                    }
+                }
+            }
+        }
+            .transition(Fade)
+    }
+
     fn saved_list(self): ui.View<Pilot> {
         if self.saved.len == 0 {
             return Column(gap: 6, padding_x: 4, key: 40) {
@@ -1429,7 +1572,7 @@ pub struct Pilot implements ui.Component {
     fn tabs(self): ui.View<Pilot> {
         const at = (self.tab as f64) * TAB
         return Row(justify: Center) {
-            Stack(width: TAB * 3 + 6, height: 30, radius: 15, background: Subtle, align: Start) {
+            Stack(width: TAB * 4 + 6, height: 30, radius: 15, background: Subtle, align: Start) {
                 Row(padding: 3) {
                     Row(width: at, key: 1).animated(curve: Snappy)
                     Row(width: TAB, height: 24, radius: 12, background: Elevated, key: PILL)
@@ -1437,8 +1580,9 @@ pub struct Pilot implements ui.Component {
                 }
                 Row(padding: 3) {
                     tab_label("Now", self.tab == 0, 0)
-                    tab_label(if self.saved.len > 0 { "Saved · {self.saved.len}" } else { "Saved" }, self.tab == 1, 1)
-                    tab_label("Model", self.tab == 2, 2)
+                    tab_label("History", self.tab == 1, 1)
+                    tab_label(if self.saved.len > 0 { "Saved · {self.saved.len}" } else { "Saved" }, self.tab == 2, 2)
+                    tab_label("Model", self.tab == 3, 3)
                 }
             }
         }
@@ -1506,6 +1650,20 @@ pub struct Pilot implements ui.Component {
         if !self.busy() {
             self.jobs.send(Job { text: command, forget: true })
         }
+    }
+
+    /// Goes back to a conversation: Pilot is given what was said in it from the next command.
+    pub fn use_conversation(mut self, name: str) {
+        self.jobs.send(Job { action: "conversation", value: name.copy() })
+    }
+
+    /// Starts a conversation, named by when it started.
+    pub fn new_conversation(mut self) {
+        self.jobs.send(Job { action: "new_conversation" })
+    }
+
+    pub fn clear_conversation(mut self) {
+        self.jobs.send(Job { action: "clear_conversation" })
     }
 
     /// Pilot learns your voice again, as when it was learned from someone else's.
@@ -1753,6 +1911,11 @@ pub struct Pilot implements ui.Component {
                 }
             }
             "saved" => self.saved = n.items
+            "conversations" => {
+                self.conversation = n.text
+                self.conversations = n.items
+            }
+            "history" => self.past = n.items
             "done" => {
                 self.hearing = false
                 self.asking = String.new()
@@ -2106,7 +2269,7 @@ test "the question's buttons answer it, and the tabs move the pill" {
     const before = t.frame_of(key: PILL)
     t.click(text: "Saved · 1")
     t.settle()
-    assert t.root.tab == 1 && t.frame_of(key: PILL).x > before.x
+    assert t.root.tab == 2 && t.frame_of(key: PILL).x > before.x
     t.expect_text("1 step")
 }
 
@@ -2205,4 +2368,31 @@ test "a failure is said with its reason, in a short sentence" {
     assert spoken_failure("the screen doesn't show \"Inbox\"") == "That didn't work: the screen doesn't show \"Inbox\"."
     assert spoken_failure("") == "Sorry, that didn't work."
     assert spoken_failure("x".repeat(300)).len < 170
+}
+
+test "what a command adds to its conversation" {
+    const done = entry("open Mail", Outcome.Finished(""), ["Open Mail"], 5) ?? history.Entry {}
+    assert done.said == "open Mail" && done.did == ["Open Mail"] && done.ok && done.at_ms == 5
+    const failed = entry("open the W-2", Outcome.Failed("I couldn't find it."), [], 6) ?? history.Entry {}
+    assert !failed.ok && failed.answer == "I couldn't find it."
+    // Words not said to Pilot, and hello or thanks, aren't kept.
+    assert entry("and then she said", Outcome.Ignored, [], 7) == None
+    assert entry("thanks", Outcome.Finished("You're welcome."), [], 8) == None
+}
+
+test "the History tab shows the conversation, and its buttons go to another" {
+    var t = ui.testing.start(Pilot {}, width: WIDTH, height: HEIGHT)
+    t.root.got(Note { kind: "conversations", text: "Trip to Lisbon", items: ["Trip to Lisbon", "Main"] })
+    t.root.got(Note { kind: "history", items: ["Dec 18, 21:02\tfind flights to Lisbon\tThree flights on Friday."] })
+    t.refresh()
+    t.click(text: "History")
+    t.settle()
+    assert t.root.tab == 1
+    t.expect_text("Trip to Lisbon")
+    t.expect_text("find flights to Lisbon")
+    t.expect_text("Three flights on Friday.")
+    t.click(text: "Main")
+    assert (t.root.jobs.try_receive() ?? Job {}) == Job { action: "conversation", value: "Main" }
+    t.click(text: "New")
+    assert (t.root.jobs.try_receive() ?? Job {}).action == "new_conversation"
 }
