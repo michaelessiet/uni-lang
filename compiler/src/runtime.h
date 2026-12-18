@@ -30,6 +30,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <errno.h>
+#if defined(__APPLE__) || defined(__GLIBC__)
+#include <execinfo.h>
+#define UNI_HAS_BACKTRACE 1
+#endif
 #include <signal.h>
 #include <locale.h>
 #if defined(__APPLE__)
@@ -252,6 +256,17 @@ static UNI_NORETURN void uni_trap(int line, int col, const char *fmt, ...) {
         line %= 1000000;
     }
     fprintf(stderr, color ? "\n  \x1b[94m-->\x1b[0m %s:%d:%d\n" : "\n  --> %s:%d:%d\n", file, line, col);
+#ifdef UNI_HAS_BACKTRACE
+    /* UNI_BACKTRACE=1: the native calls that led here, for a panic that is hard to place. */
+    {
+        const char *want = getenv("UNI_BACKTRACE");
+        if (want && want[0] == '1') {
+            void *frames[64];
+            int n = backtrace(frames, 64);
+            backtrace_symbols_fd(frames, n, 2);
+        }
+    }
+#endif
     /* A test's own failure goes back to the test; on any other thread the jump would land on a
      * stack that is not this thread's, so a panic there ends the program. */
     if (uni_test_active && uni_is_main) longjmp(uni_test_jmp, 1);
