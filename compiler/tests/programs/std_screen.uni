@@ -1,0 +1,11 @@
+// The `screen` module away from macOS (docs/std/screen.md): it compiles and says whether it is
+// available; tests/objc/screen.uni lists windows and takes pictures on a Mac.
+@experimental import screen
+@experimental import apple
+
+fn main() {
+    // Available exactly where Apple's frameworks are, which this file does not depend on.
+    print("available where Apple's frameworks are: {screen.available() == apple.available()}")
+    const w = screen.Window { id: 7, pid: 42, app: "Editor", title: "Timeline", frame: screen.Frame { x: 0, y: 25, width: 1440, height: 875 }, layer: 0, is_on_screen: true }
+    print("{w.app} \"{w.title}\": {w.frame.width} by {w.frame.height}")
+}

@@ -57,6 +57,7 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`apple`](apple.md) | Apple's frameworks as Objective-C classes: Foundation, AppKit, QuartzCore and Metal (experimental) |
 | [`accessibility`](accessibility.md) | Other apps' windows on macOS through the Accessibility API: their elements read as a tree, pressed, focused and typed into (experimental) |
 | [`input`](input.md) | Synthetic mouse and keyboard input on macOS: clicks, drags, scrolls, shortcuts and typed text, posted as if the person did them (experimental) |
+| [`screen`](screen.md) | The windows open on macOS, and pictures of a window or the display through ScreenCaptureKit, for apps whose content the Accessibility API cannot read (experimental) |
 | [`math`](math.md) | Square roots, powers, trigonometry, rounding and constants |
 | [`time`](time.md) | Sleeping and a monotonic clock |
 | [`random`](random.md) | Random numbers, from the operating system or from a seed |
