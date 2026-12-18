@@ -53,6 +53,8 @@ pub struct Speech {
     /// What didn't load but was worked around, such as the careful hearing model: shown once.
     pub loaded_note: String = ""
     child: process.Child? = None
+    /// The voice engine running in Pilot, when it is used in place of the process.
+    inbox: Channel<String>? = None
     heard: Channel<Heard> = Channel<Heard>.new()
     ids: Atomic<i64> = Atomic.new(0)
     /// When the latest turn ended (its last word), and when the first sound after it played:
@@ -88,13 +90,29 @@ pub struct Speech {
         const out = child.stdout.copy()
         self.child = Some(child)
         self.alive.store(true)
-        const heard = self.heard
+        const sink = self.sink()
         const alive = self.alive
-        const turn_end = self.turn_end_ms
-        const sound = self.sound_ms
-        const said = self.said_id
-        const barged = self.barged
-        _ = spawn(() => read_events(out, heard, alive, turn_end, sound, said, barged))
+        _ = spawn(() => read_events(out, sink, alive))
+        return self.wait_ready(wait_ms)
+    }
+
+    /// Where the voice's events go.
+    pub fn sink(self): Sink {
+        return Sink { heard: self.heard, turn_end: self.turn_end_ms, sound: self.sound_ms, said: self.said_id, barged: self.barged }
+    }
+
+    /// Uses the voice engine running in Pilot, which reads commands from `inbox` and sends its
+    /// events to `sink()`, in place of the process; then waits for it to load, as `start` does.
+    @blocking
+    pub fn attach(mut self, inbox: Channel<String>, wait_ms: i64 = 600000): Result<void> {
+        self.inbox = Some(inbox)
+        self.alive.store(true)
+        return self.wait_ready(wait_ms)
+    }
+
+    /// Waits for `ready`, up to `wait_ms`, keeping what was worked around.
+    @blocking
+    fn wait_ready(mut self, wait_ms: i64): Result<void> {
         const until = time.now_ms() + wait_ms
         while time.now_ms() < until {
             const h = self.heard.receive_timeout_blocking(500) ?? None
@@ -124,7 +142,7 @@ pub struct Speech {
     }
 
     pub fn running(self): bool {
-        return self.child != None && self.alive.load()
+        return (self.child != None || self.inbox != None) && self.alive.load()
     }
 
     /// Says `text` after whatever is already being said; its number, for `said`.
@@ -257,6 +275,10 @@ pub struct Speech {
 
     @blocking
     pub fn stop(mut self) {
+        if const i = self.inbox {
+            i.send("\{\"op\": \"quit\"\}")
+        }
+        self.inbox = None
         if const c = self.child {
             self.send_op("quit")
             var input = c.stdin.copy()
@@ -276,16 +298,70 @@ pub struct Speech {
 
     @blocking
     fn send(self, o: json.Value) {
+        if const i = self.inbox {
+            i.send(o.to_json())
+            return
+        }
         if const c = self.child {
             _ = c.stdin.write_blocking("{o.to_json()}\n")
         }
     }
 }
 
-/// Reads the process's events until it ends: hearing goes to `heard`; when sound plays and
-/// ends is kept in the counters.
+/// Where events go: the channel `next` reads, and the counters for when sound plays and ends.
+/// The voice process's reader and the native engine both send through one; copies share it.
+pub struct Sink {
+    heard: Channel<Heard>
+    turn_end: Atomic<i64>
+    sound: Atomic<i64>
+    said: Atomic<i64>
+    barged: Atomic<i64>
+
+    /// A sink of its own, for tests.
+    pub fn new(): Sink {
+        return Sink { heard: Channel<Heard>.new(), turn_end: Atomic.new(0), sound: Atomic.new(0), said: Atomic.new(0), barged: Atomic.new(0) }
+    }
+
+    /// One event: hearing goes to the channel; for `sound` and `said`, the number of the `say`
+    /// is in `after_ms`, and only the counters change.
+    pub fn put(self, own h: Heard) {
+        const now = time.now_ms()
+        if h.kind == "sound" {
+            if self.sound.load() < self.turn_end.load() {
+                self.sound.store(now)
+            }
+        } else if h.kind == "said" {
+            _ = self.said.fetch_max(h.after_ms)
+        } else {
+            if h.kind == "final" {
+                self.turn_end.store(now - h.after_ms)
+            }
+            if h.kind == "barge" {
+                _ = self.barged.fetch_add(1)
+            }
+            self.heard.send(h)
+        }
+    }
+
+    /// Another handle on the same sink.
+    pub fn share(self): Sink {
+        return Sink { heard: self.heard, turn_end: self.turn_end, sound: self.sound, said: self.said, barged: self.barged }
+    }
+
+    /// The number of the last `say` that was spoken to its end.
+    pub fn last_said(self): i64 {
+        return self.said.load()
+    }
+
+    /// What was heard, without waiting.
+    pub fn take(self): Heard? {
+        return self.heard.try_receive()
+    }
+}
+
+/// Reads the process's events until it ends.
 @blocking
-fn read_events(out: process.Pipe, heard: Channel<Heard>, alive: Atomic<bool>, turn_end: Atomic<i64>, sound: Atomic<i64>, said: Atomic<i64>, barged: Atomic<i64>) {
+fn read_events(out: process.Pipe, sink: Sink, alive: Atomic<bool>) {
     var pending = String.new()
     while true {
         const bytes = out.read_blocking() ?? break
@@ -297,26 +373,11 @@ fn read_events(out: process.Pipe, heard: Channel<Heard>, alive: Atomic<bool>, tu
             const line = pending[0..nl].copy()
             pending = pending[nl + 1..pending.len].copy()
             const h = event(line) ?? continue
-            const now = time.now_ms()
-            if h.kind == "sound" {
-                if sound.load() < turn_end.load() {
-                    sound.store(now)
-                }
-            } else if h.kind == "said" {
-                _ = said.fetch_max(h.after_ms)
-            } else {
-                if h.kind == "final" {
-                    turn_end.store(now - h.after_ms)
-                }
-                if h.kind == "barge" {
-                    _ = barged.fetch_add(1)
-                }
-                heard.send(h)
-            }
+            sink.put(h)
         }
     }
     alive.store(false)
-    heard.send(Heard { kind: "error", text: "the voice process ended" })
+    sink.put(Heard { kind: "error", text: "the voice process ended" })
 }
 
 /// An event line as a `Heard`; for `sound` and `said`, the number of the `say` is in

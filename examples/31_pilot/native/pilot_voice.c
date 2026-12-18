@@ -1,0 +1,877 @@
+/* Pilot's voice, the native part: the microphone and the speaker, and the speech models, run
+ * with sherpa-onnx in this process. Nothing here decides anything; `pilot/engine.uni` does,
+ * a frame at a time, and calls these functions.
+ *
+ * sherpa-onnx is not linked: its library is downloaded with the models on first launch, and
+ * opened with dlopen by `pv_load`, so Pilot builds and runs without it. Its header, vendored
+ * in `native/sherpa-onnx` (Apache-2.0, from sherpa-onnx v1.13.8), gives the structs.
+ *
+ * The audio: 16 kHz mono from the microphone, in frames of 512 samples (32 ms, Silero's
+ * window), kept in a ring until the engine takes them; and Kokoro's 24 kHz mono to the speaker,
+ * from a queue of chunks, each with the number of the `say` it belongs to, so the engine knows
+ * when each starts to sound and when it has been played to the end. On macOS both are Audio
+ * Queues; elsewhere there is no device: `pv_feed` gives the microphone samples, and a thread
+ * plays the speaker's queue to nowhere at real speed (for tests).
+ */
+#include <dlfcn.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#include "sherpa-onnx/c-api/c-api.h"
+
+#ifdef __APPLE__
+#include <AudioToolbox/AudioToolbox.h>
+#include <CoreAudio/CoreAudio.h>
+#include <libproc.h>
+#include <sys/sysctl.h>
+#endif
+
+#define MIC_RATE 16000
+#define FRAME 512
+#define PREROLL 10
+#define RING (MIC_RATE * 60)
+
+/* ---- sherpa-onnx, opened at run time */
+
+#define FN(name) static __typeof__(&name) p_##name
+FN(SherpaOnnxCreateVoiceActivityDetector);
+FN(SherpaOnnxDestroyVoiceActivityDetector);
+FN(SherpaOnnxVoiceActivityDetectorAcceptWaveform);
+FN(SherpaOnnxVoiceActivityDetectorDetected);
+FN(SherpaOnnxVoiceActivityDetectorClear);
+FN(SherpaOnnxVoiceActivityDetectorReset);
+FN(SherpaOnnxCreateOfflineRecognizer);
+FN(SherpaOnnxDestroyOfflineRecognizer);
+FN(SherpaOnnxCreateOfflineStream);
+FN(SherpaOnnxDestroyOfflineStream);
+FN(SherpaOnnxAcceptWaveformOffline);
+FN(SherpaOnnxOfflineStreamSetOption);
+FN(SherpaOnnxDecodeOfflineStream);
+FN(SherpaOnnxGetOfflineStreamResult);
+FN(SherpaOnnxDestroyOfflineRecognizerResult);
+FN(SherpaOnnxCreateOfflineTts);
+FN(SherpaOnnxDestroyOfflineTts);
+FN(SherpaOnnxOfflineTtsSampleRate);
+FN(SherpaOnnxOfflineTtsNumSpeakers);
+FN(SherpaOnnxOfflineTtsGenerate);
+FN(SherpaOnnxDestroyOfflineTtsGeneratedAudio);
+FN(SherpaOnnxCreateSpeakerEmbeddingExtractor);
+FN(SherpaOnnxDestroySpeakerEmbeddingExtractor);
+FN(SherpaOnnxSpeakerEmbeddingExtractorDim);
+FN(SherpaOnnxSpeakerEmbeddingExtractorCreateStream);
+FN(SherpaOnnxSpeakerEmbeddingExtractorIsReady);
+FN(SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding);
+FN(SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding);
+FN(SherpaOnnxOnlineStreamAcceptWaveform);
+FN(SherpaOnnxOnlineStreamInputFinished);
+FN(SherpaOnnxDestroyOnlineStream);
+FN(SherpaOnnxReadWave);
+FN(SherpaOnnxFreeWave);
+FN(SherpaOnnxGetVersionStr);
+
+static void *lib;
+static char error_text[512];
+
+static void set_error(const char *fmt, const char *a) {
+    snprintf(error_text, sizeof error_text, fmt, a ? a : "");
+}
+
+/* The last error, copied into `out`; its length. */
+int64_t pv_error(char *out, int64_t cap) {
+    int64_t n = (int64_t)strlen(error_text);
+    if (n > cap) n = cap;
+    memcpy(out, error_text, (size_t)n);
+    return n;
+}
+
+#define LOAD(name)                                          \
+    p_##name = (__typeof__(p_##name))dlsym(lib, #name);     \
+    if (!p_##name) {                                        \
+        set_error("sherpa-onnx has no %s", #name);          \
+        return 0;                                           \
+    }
+
+/* Opens sherpa-onnx's C library at `path`; 1 when it and every function Pilot uses are there. */
+int32_t pv_load(const char *path) {
+    if (lib) return 1;
+    lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!lib) {
+        const char *e = dlerror();
+        set_error("can't open sherpa-onnx: %s", e ? e : path);
+        return 0;
+    }
+    LOAD(SherpaOnnxCreateVoiceActivityDetector);
+    LOAD(SherpaOnnxDestroyVoiceActivityDetector);
+    LOAD(SherpaOnnxVoiceActivityDetectorAcceptWaveform);
+    LOAD(SherpaOnnxVoiceActivityDetectorDetected);
+    LOAD(SherpaOnnxVoiceActivityDetectorClear);
+    LOAD(SherpaOnnxVoiceActivityDetectorReset);
+    LOAD(SherpaOnnxCreateOfflineRecognizer);
+    LOAD(SherpaOnnxDestroyOfflineRecognizer);
+    LOAD(SherpaOnnxCreateOfflineStream);
+    LOAD(SherpaOnnxDestroyOfflineStream);
+    LOAD(SherpaOnnxAcceptWaveformOffline);
+    LOAD(SherpaOnnxOfflineStreamSetOption);
+    LOAD(SherpaOnnxDecodeOfflineStream);
+    LOAD(SherpaOnnxGetOfflineStreamResult);
+    LOAD(SherpaOnnxDestroyOfflineRecognizerResult);
+    LOAD(SherpaOnnxCreateOfflineTts);
+    LOAD(SherpaOnnxDestroyOfflineTts);
+    LOAD(SherpaOnnxOfflineTtsSampleRate);
+    LOAD(SherpaOnnxOfflineTtsNumSpeakers);
+    LOAD(SherpaOnnxOfflineTtsGenerate);
+    LOAD(SherpaOnnxDestroyOfflineTtsGeneratedAudio);
+    LOAD(SherpaOnnxCreateSpeakerEmbeddingExtractor);
+    LOAD(SherpaOnnxDestroySpeakerEmbeddingExtractor);
+    LOAD(SherpaOnnxSpeakerEmbeddingExtractorDim);
+    LOAD(SherpaOnnxSpeakerEmbeddingExtractorCreateStream);
+    LOAD(SherpaOnnxSpeakerEmbeddingExtractorIsReady);
+    LOAD(SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding);
+    LOAD(SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding);
+    LOAD(SherpaOnnxOnlineStreamAcceptWaveform);
+    LOAD(SherpaOnnxOnlineStreamInputFinished);
+    LOAD(SherpaOnnxDestroyOnlineStream);
+    LOAD(SherpaOnnxReadWave);
+    LOAD(SherpaOnnxFreeWave);
+    LOAD(SherpaOnnxGetVersionStr);
+    return 1;
+}
+
+/* sherpa-onnx's version, such as "1.13.8"; its length. */
+int64_t pv_version(char *out, int64_t cap) {
+    if (!lib) return 0;
+    const char *v = p_SherpaOnnxGetVersionStr();
+    int64_t n = (int64_t)strlen(v);
+    if (n > cap) n = cap;
+    memcpy(out, v, (size_t)n);
+    return n;
+}
+
+static double now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+
+static char *join(const char *dir, const char *name) {
+    size_t n = strlen(dir) + strlen(name) + 2;
+    char *p = malloc(n);
+    snprintf(p, n, "%s/%s", dir, name);
+    return p;
+}
+
+static int exists(const char *path) {
+    return access(path, R_OK) == 0;
+}
+
+/* ---- The models */
+
+static const SherpaOnnxVoiceActivityDetector *vad_turn, *vad_barge;
+static const SherpaOnnxOfflineRecognizer *fast, *careful;
+static int careful_takes_words;
+static const SherpaOnnxOfflineTts *tts;
+static int tts_rate = 24000;
+static const SherpaOnnxSpeakerEmbeddingExtractor *speaker;
+
+static const SherpaOnnxVoiceActivityDetector *make_vad(const char *model, float threshold) {
+    SherpaOnnxVadModelConfig c;
+    memset(&c, 0, sizeof c);
+    c.silero_vad.model = model;
+    c.silero_vad.threshold = threshold;
+    /* The engine counts frames itself: these only keep sherpa's own smoothing short, so that
+       `Detected` follows each 32 ms frame. */
+    c.silero_vad.min_silence_duration = 0.03f;
+    c.silero_vad.min_speech_duration = 0.0f;
+    c.silero_vad.max_speech_duration = 600.0f;
+    c.silero_vad.window_size = FRAME;
+    c.sample_rate = MIC_RATE;
+    c.num_threads = 1;
+    c.provider = "cpu";
+    return p_SherpaOnnxCreateVoiceActivityDetector(&c, 30.0f);
+}
+
+/* Silero, twice: one decides when the user speaks (`threshold`), the other, surer, whether
+   they speak over Pilot (`barge`). */
+int32_t pv_vad(const char *model, double threshold, double barge) {
+    if (!lib) return 0;
+    if (!exists(model)) {
+        set_error("there is no %s", model);
+        return 0;
+    }
+    vad_turn = make_vad(model, (float)threshold);
+    vad_barge = make_vad(model, (float)barge);
+    if (!vad_turn || !vad_barge) {
+        set_error("Silero didn't load from %s", model);
+        return 0;
+    }
+    return 1;
+}
+
+/* The fast model, for the words as they are said: Parakeet (NeMo TDT), from its folder. */
+int32_t pv_fast(const char *dir, int32_t threads) {
+    if (!lib) return 0;
+    SherpaOnnxOfflineRecognizerConfig c;
+    memset(&c, 0, sizeof c);
+    char *enc = join(dir, "encoder.int8.onnx"), *dec = join(dir, "decoder.int8.onnx"),
+         *joi = join(dir, "joiner.int8.onnx"), *tok = join(dir, "tokens.txt");
+    c.feat_config.sample_rate = MIC_RATE;
+    c.feat_config.feature_dim = 80;
+    c.decoding_method = "greedy_search";
+    c.model_config.transducer.encoder = enc;
+    c.model_config.transducer.decoder = dec;
+    c.model_config.transducer.joiner = joi;
+    c.model_config.tokens = tok;
+    c.model_config.model_type = "nemo_transducer";
+    c.model_config.num_threads = threads;
+    c.model_config.provider = "cpu";
+    if (exists(enc)) fast = p_SherpaOnnxCreateOfflineRecognizer(&c);
+    free(enc);
+    free(dec);
+    free(joi);
+    free(tok);
+    if (!fast) {
+        set_error("Parakeet didn't load from %s", dir);
+        return 0;
+    }
+    return 1;
+}
+
+/* The careful model, for the whole turn, told the names to expect: Qwen3-ASR, from its folder. */
+int32_t pv_careful(const char *dir, int32_t threads) {
+    if (!lib) return 0;
+    SherpaOnnxOfflineRecognizerConfig c;
+    memset(&c, 0, sizeof c);
+    char *front = join(dir, "conv_frontend.onnx"), *enc = join(dir, "encoder.int8.onnx"),
+         *dec = join(dir, "decoder.int8.onnx"), *tok = join(dir, "tokenizer");
+    c.decoding_method = "greedy_search";
+    c.model_config.qwen3_asr.conv_frontend = front;
+    c.model_config.qwen3_asr.encoder = enc;
+    c.model_config.qwen3_asr.decoder = dec;
+    c.model_config.qwen3_asr.tokenizer = tok;
+    c.model_config.qwen3_asr.max_total_len = 512;
+    c.model_config.qwen3_asr.max_new_tokens = 128;
+    c.model_config.qwen3_asr.temperature = 1e-6f;
+    c.model_config.qwen3_asr.top_p = 0.8f;
+    c.model_config.qwen3_asr.seed = 42;
+    c.model_config.qwen3_asr.hotwords = "";
+    c.model_config.num_threads = threads;
+    c.model_config.provider = "cpu";
+    if (exists(enc)) careful = p_SherpaOnnxCreateOfflineRecognizer(&c);
+    free(front);
+    free(enc);
+    free(dec);
+    free(tok);
+    if (!careful) {
+        set_error("Qwen3-ASR didn't load from %s", dir);
+        return 0;
+    }
+    careful_takes_words = 1;
+    return 1;
+}
+
+/* Kokoro, from its folder (sherpa-onnx's kokoro-int8-multi-lang-v1_0); the number of voices. */
+int32_t pv_tts(const char *dir, const char *lexicon_name, int32_t threads) {
+    if (!lib) return 0;
+    SherpaOnnxOfflineTtsConfig c;
+    memset(&c, 0, sizeof c);
+    char *model = join(dir, "model.int8.onnx"), *voices = join(dir, "voices.bin"),
+         *tokens = join(dir, "tokens.txt"), *data = join(dir, "espeak-ng-data"),
+         *lexicon = join(dir, lexicon_name), *dict = join(dir, "dict");
+    c.model.kokoro.model = model;
+    c.model.kokoro.voices = voices;
+    c.model.kokoro.tokens = tokens;
+    c.model.kokoro.data_dir = data;
+    c.model.kokoro.lexicon = lexicon;
+    c.model.kokoro.dict_dir = dict;
+    c.model.kokoro.length_scale = 1.0f;
+    c.model.num_threads = threads;
+    c.model.provider = "cpu";
+    c.max_num_sentences = 1;
+    if (exists(model)) tts = p_SherpaOnnxCreateOfflineTts(&c);
+    free(model);
+    free(voices);
+    free(tokens);
+    free(data);
+    free(lexicon);
+    free(dict);
+    if (!tts) {
+        set_error("Kokoro didn't load from %s", dir);
+        return 0;
+    }
+    tts_rate = p_SherpaOnnxOfflineTtsSampleRate(tts);
+    return p_SherpaOnnxOfflineTtsNumSpeakers(tts);
+}
+
+/* CAM++, the model that tells voices apart; the length of its embeddings. */
+int32_t pv_speaker(const char *model, int32_t threads) {
+    if (!lib) return 0;
+    if (!exists(model)) {
+        set_error("there is no %s", model);
+        return 0;
+    }
+    SherpaOnnxSpeakerEmbeddingExtractorConfig c;
+    memset(&c, 0, sizeof c);
+    c.model = model;
+    c.num_threads = threads;
+    c.provider = "cpu";
+    speaker = p_SherpaOnnxCreateSpeakerEmbeddingExtractor(&c);
+    if (!speaker) {
+        set_error("the voice model didn't load from %s", model);
+        return 0;
+    }
+    return p_SherpaOnnxSpeakerEmbeddingExtractorDim(speaker);
+}
+
+/* ---- The microphone: a ring of samples, written by the device, read a frame at a time */
+
+static pthread_mutex_t mic_lock = PTHREAD_MUTEX_INITIALIZER;
+static float *ring;
+static int64_t ring_in, ring_out; /* samples written and read, ever */
+static int mic_on;
+
+static void mic_put(const float *s, int64_t n) {
+    pthread_mutex_lock(&mic_lock);
+    if (!ring) ring = calloc(RING, sizeof(float));
+    for (int64_t i = 0; i < n; i++) ring[(ring_in + i) % RING] = s[i];
+    ring_in += n;
+    /* Fallen behind by more than the ring: the oldest is lost. */
+    if (ring_in - ring_out > RING) ring_out = ring_in - RING;
+    pthread_mutex_unlock(&mic_lock);
+}
+
+/* The frame being looked at, the frames before it (for the start of a turn), and the turn. */
+static float frame[FRAME];
+static float history[PREROLL][FRAME];
+static int64_t frames_seen;
+static float *turn;
+static int64_t turn_len, turn_cap;
+
+static double level(const float *s, int n) {
+    double sum = 0;
+    for (int i = 0; i < n; i++) sum += (double)s[i] * s[i];
+    return n ? sqrt(sum / n) : 0.0;
+}
+
+/* Takes the next frame from the microphone and gives it to Silero. Returns 0 when no frame is
+   waiting; else 1, plus 2 when it is speech, plus 4 when it is surely speech (for talking over
+   Pilot). `rms` gets its level. */
+int32_t pv_frame(double *rms) {
+    pthread_mutex_lock(&mic_lock);
+    if (!ring || ring_in - ring_out < FRAME) {
+        pthread_mutex_unlock(&mic_lock);
+        return 0;
+    }
+    for (int i = 0; i < FRAME; i++) frame[i] = ring[(ring_out + i) % RING];
+    ring_out += FRAME;
+    pthread_mutex_unlock(&mic_lock);
+    memcpy(history[frames_seen % PREROLL], frame, sizeof frame);
+    frames_seen++;
+    *rms = level(frame, FRAME);
+    int32_t out = 1;
+    if (vad_turn) {
+        p_SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad_turn, frame, FRAME);
+        if (p_SherpaOnnxVoiceActivityDetectorDetected(vad_turn)) out |= 2;
+        p_SherpaOnnxVoiceActivityDetectorClear(vad_turn);
+    }
+    if (vad_barge) {
+        p_SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad_barge, frame, FRAME);
+        if (p_SherpaOnnxVoiceActivityDetectorDetected(vad_barge)) out |= 4;
+        p_SherpaOnnxVoiceActivityDetectorClear(vad_barge);
+    }
+    return out;
+}
+
+static void turn_add(const float *s, int64_t n) {
+    if (turn_len + n > turn_cap) {
+        turn_cap = (turn_len + n) * 2 + MIC_RATE;
+        turn = realloc(turn, (size_t)turn_cap * sizeof(float));
+    }
+    memcpy(turn + turn_len, s, (size_t)n * sizeof(float));
+    turn_len += n;
+}
+
+/* Starts a turn with the frames before this one (`preroll` of them, at most 10) and this one. */
+void pv_turn_start(int32_t preroll) {
+    turn_len = 0;
+    if (preroll > PREROLL) preroll = PREROLL;
+    int64_t have = frames_seen - 1;
+    if (preroll > have) preroll = (int32_t)have;
+    for (int64_t i = frames_seen - 1 - preroll; i < frames_seen - 1; i++) {
+        if (i >= 0) turn_add(history[i % PREROLL], FRAME);
+    }
+    turn_add(frame, FRAME);
+}
+
+/* Adds this frame to the turn. */
+void pv_turn_add(void) {
+    turn_add(frame, FRAME);
+}
+
+int64_t pv_turn_samples(void) {
+    return turn_len;
+}
+
+/* Saves the turn as a WAV, to hear what was heard. */
+int32_t pv_turn_save(const char *path) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    int32_t bytes = (int32_t)(turn_len * 2);
+    int32_t rate = MIC_RATE, byte_rate = MIC_RATE * 2, sub = 16, fmt = 1 | (1 << 16);
+    int32_t chunk = 36 + bytes, align = 2 | (16 << 16);
+    fwrite("RIFF", 1, 4, f);
+    fwrite(&chunk, 4, 1, f);
+    fwrite("WAVEfmt ", 1, 8, f);
+    fwrite(&sub, 4, 1, f);
+    fwrite(&fmt, 4, 1, f);
+    fwrite(&rate, 4, 1, f);
+    fwrite(&byte_rate, 4, 1, f);
+    fwrite(&align, 4, 1, f);
+    fwrite("data", 1, 4, f);
+    fwrite(&bytes, 4, 1, f);
+    for (int64_t i = 0; i < turn_len; i++) {
+        float v = turn[i] < -1 ? -1 : turn[i] > 1 ? 1 : turn[i];
+        int16_t s = (int16_t)(v * 32767);
+        fwrite(&s, 2, 1, f);
+    }
+    fclose(f);
+    return 1;
+}
+
+/* What was said in the turn, into `out` (UTF-8); its length, or -1 when the model failed.
+   `which` is 0 for the fast model, 1 for the careful one, which is given `words`, the names to
+   expect, joined with commas. */
+int64_t pv_transcribe(int32_t which, const char *words, char *out, int64_t cap) {
+    const SherpaOnnxOfflineRecognizer *r = which == 1 && careful ? careful : fast;
+    if (!r) r = careful;
+    if (!r) {
+        set_error("%sno speech model is loaded", "");
+        return -1;
+    }
+    if (turn_len < MIC_RATE / 5) return 0;
+    const SherpaOnnxOfflineStream *s = p_SherpaOnnxCreateOfflineStream(r);
+    if (!s) return -1;
+    if (r == careful && careful_takes_words && words && words[0]) {
+        p_SherpaOnnxOfflineStreamSetOption(s, "hotwords", words);
+    }
+    p_SherpaOnnxAcceptWaveformOffline(s, MIC_RATE, turn, (int32_t)turn_len);
+    p_SherpaOnnxDecodeOfflineStream(r, s);
+    const SherpaOnnxOfflineRecognizerResult *res = p_SherpaOnnxGetOfflineStreamResult(s);
+    int64_t n = 0;
+    if (res && res->text) {
+        n = (int64_t)strlen(res->text);
+        if (n > cap) n = cap;
+        memcpy(out, res->text, (size_t)n);
+    }
+    if (res) p_SherpaOnnxDestroyOfflineRecognizerResult(res);
+    p_SherpaOnnxDestroyOfflineStream(s);
+    return n;
+}
+
+/* The turn's voice as an embedding, into `out`; its length, or 0 when the turn is too short or
+   the model isn't loaded. */
+int32_t pv_embed(double *out, int32_t cap) {
+    if (!speaker || turn_len < MIC_RATE / 2) return 0;
+    const SherpaOnnxOnlineStream *s = p_SherpaOnnxSpeakerEmbeddingExtractorCreateStream(speaker);
+    if (!s) return 0;
+    p_SherpaOnnxOnlineStreamAcceptWaveform(s, MIC_RATE, turn, (int32_t)turn_len);
+    p_SherpaOnnxOnlineStreamInputFinished(s);
+    int32_t n = 0;
+    if (p_SherpaOnnxSpeakerEmbeddingExtractorIsReady(speaker, s)) {
+        const float *e = p_SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(speaker, s);
+        if (e) {
+            n = p_SherpaOnnxSpeakerEmbeddingExtractorDim(speaker);
+            if (n > cap) n = cap;
+            for (int32_t i = 0; i < n; i++) out[i] = e[i];
+            p_SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding(e);
+        }
+    }
+    p_SherpaOnnxDestroyOnlineStream(s);
+    return n;
+}
+
+/* ---- The speaker: chunks of sound, played in order */
+
+typedef struct Chunk {
+    int64_t id;
+    float *samples;
+    int64_t n, at;
+    int first, last;
+    struct Chunk *next;
+} Chunk;
+
+static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
+static Chunk *head, *tail;
+static double playing_since = -1;
+/* What has happened to the chunks, for the engine: 1 sound, 2 said, with the say's number. */
+#define EVENTS 256
+static int32_t ev_kind[EVENTS];
+static int64_t ev_id[EVENTS];
+static int64_t ev_in, ev_out;
+
+static void event(int32_t kind, int64_t id) {
+    if (id < 0) return;
+    if (ev_in - ev_out >= EVENTS) ev_out++;
+    ev_kind[ev_in % EVENTS] = kind;
+    ev_id[ev_in % EVENTS] = id;
+    ev_in++;
+}
+
+/* Fills `out` with the next `n` samples of the queue, and silence after; called by the device. */
+static void fill(float *out, int64_t n) {
+    int64_t filled = 0;
+    pthread_mutex_lock(&out_lock);
+    while (filled < n && head) {
+        Chunk *c = head;
+        if (c->first) {
+            event(1, c->id);
+            c->first = 0;
+            if (playing_since < 0) playing_since = now_ms();
+        }
+        int64_t take = c->n - c->at;
+        if (take > n - filled) take = n - filled;
+        memcpy(out + filled, c->samples + c->at, (size_t)take * sizeof(float));
+        filled += take;
+        c->at += take;
+        if (c->at >= c->n) {
+            head = c->next;
+            if (!head) tail = NULL;
+            if (c->last) event(2, c->id);
+            free(c->samples);
+            free(c);
+        }
+    }
+    if (!head) playing_since = -1;
+    pthread_mutex_unlock(&out_lock);
+    for (int64_t i = filled; i < n; i++) out[i] = 0;
+}
+
+static void queue_samples(int64_t id, const float *s, int64_t n, int first, int last) {
+    Chunk *c = calloc(1, sizeof *c);
+    c->id = id;
+    c->n = n > 0 ? n : 1;
+    c->samples = calloc((size_t)c->n, sizeof(float));
+    if (n > 0) memcpy(c->samples, s, (size_t)n * sizeof(float));
+    c->first = first;
+    c->last = last;
+    pthread_mutex_lock(&out_lock);
+    if (tail) tail->next = c;
+    else head = c;
+    tail = c;
+    pthread_mutex_unlock(&out_lock);
+}
+
+/* Says `text` with Kokoro in voice `voice` at `speed`, and queues it, as part of say `id`
+   (`first` and `last` say whether it starts or ends it). The milliseconds it took to make, or
+   -1 when Kokoro failed (an empty chunk is queued then, so the say still ends). */
+double pv_say(const char *text, int32_t voice, double speed, int64_t id, int32_t first, int32_t last) {
+    double began = now_ms();
+    const SherpaOnnxGeneratedAudio *a = NULL;
+    if (tts && text && text[0]) a = p_SherpaOnnxOfflineTtsGenerate(tts, text, voice, (float)speed);
+    if (!a) {
+        queue_samples(id, NULL, 0, first, last);
+        if (!tts) set_error("%sKokoro isn't loaded", "");
+        return -1;
+    }
+    queue_samples(id, a->samples, a->n, first, last);
+    p_SherpaOnnxDestroyOfflineTtsGeneratedAudio(a);
+    return now_ms() - began;
+}
+
+/* A soft, short tick, so the user knows a turn was heard: 50 ms of a falling tone. */
+void pv_tick(void) {
+    int n = tts_rate / 20;
+    float *s = malloc(sizeof(float) * (size_t)n);
+    for (int i = 0; i < n; i++) {
+        double t = (double)i / tts_rate;
+        s[i] = (float)(0.12 * sin(2 * M_PI * (880 - 2400 * t) * t) * exp(-t * 60));
+    }
+    queue_samples(-1, s, n, 0, 0);
+    free(s);
+}
+
+/* Stops at once and forgets what is queued; the numbers of the says that were dropped go in
+   `ids`, and how many is returned. */
+int32_t pv_hush(int64_t *ids, int32_t cap) {
+    int32_t n = 0;
+    pthread_mutex_lock(&out_lock);
+    Chunk *c = head;
+    while (c) {
+        Chunk *next = c->next;
+        int seen = 0;
+        for (int32_t i = 0; i < n; i++) seen |= ids[i] == c->id;
+        if (!seen && c->id >= 0 && n < cap) ids[n++] = c->id;
+        free(c->samples);
+        free(c);
+        c = next;
+    }
+    head = tail = NULL;
+    playing_since = -1;
+    pthread_mutex_unlock(&out_lock);
+    return n;
+}
+
+/* How long the speaker has been playing without a break, in milliseconds; -1 when silent. */
+double pv_speaking_ms(void) {
+    pthread_mutex_lock(&out_lock);
+    double since = playing_since;
+    pthread_mutex_unlock(&out_lock);
+    return since < 0 ? -1 : now_ms() - since;
+}
+
+/* Whether anything is queued to play. */
+int32_t pv_busy(void) {
+    pthread_mutex_lock(&out_lock);
+    int32_t b = head != NULL;
+    pthread_mutex_unlock(&out_lock);
+    return b;
+}
+
+/* The next thing that happened to the queue: 0 none, 1 a say started to sound, 2 a say was
+   played to the end; its number in `id`. */
+int32_t pv_event(int64_t *id) {
+    pthread_mutex_lock(&out_lock);
+    int32_t k = 0;
+    if (ev_out < ev_in) {
+        k = ev_kind[ev_out % EVENTS];
+        *id = ev_id[ev_out % EVENTS];
+        ev_out++;
+    }
+    pthread_mutex_unlock(&out_lock);
+    return k;
+}
+
+/* ---- The devices */
+
+#ifdef __APPLE__
+
+static AudioQueueRef in_q, out_q;
+
+static void heard(void *user, AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *t,
+                  UInt32 packets, const AudioStreamPacketDescription *d) {
+    (void)user;
+    (void)t;
+    (void)packets;
+    (void)d;
+    mic_put((const float *)b->mAudioData, b->mAudioDataByteSize / sizeof(float));
+    if (mic_on) AudioQueueEnqueueBuffer(q, b, 0, NULL);
+}
+
+static void play(void *user, AudioQueueRef q, AudioQueueBufferRef b) {
+    (void)user;
+    int64_t n = b->mAudioDataBytesCapacity / sizeof(float);
+    fill((float *)b->mAudioData, n);
+    b->mAudioDataByteSize = (UInt32)(n * sizeof(float));
+    AudioQueueEnqueueBuffer(q, b, 0, NULL);
+}
+
+static AudioStreamBasicDescription mono(double rate) {
+    AudioStreamBasicDescription f;
+    memset(&f, 0, sizeof f);
+    f.mSampleRate = rate;
+    f.mFormatID = kAudioFormatLinearPCM;
+    f.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+    f.mBytesPerPacket = 4;
+    f.mFramesPerPacket = 1;
+    f.mBytesPerFrame = 4;
+    f.mChannelsPerFrame = 1;
+    f.mBitsPerChannel = 32;
+    return f;
+}
+
+/* Opens the microphone (macOS asks the user the first time); 1 when it is open. */
+int32_t pv_mic_open(void) {
+    if (in_q) return 1;
+    AudioStreamBasicDescription f = mono(MIC_RATE);
+    OSStatus s = AudioQueueNewInput(&f, heard, NULL, NULL, NULL, 0, &in_q);
+    if (s != 0) {
+        in_q = NULL;
+        set_error("the microphone didn't open (%s)", "AudioQueueNewInput");
+        return 0;
+    }
+    mic_on = 1;
+    for (int i = 0; i < 4; i++) {
+        AudioQueueBufferRef b;
+        AudioQueueAllocateBuffer(in_q, FRAME * sizeof(float), &b);
+        AudioQueueEnqueueBuffer(in_q, b, 0, NULL);
+    }
+    if (AudioQueueStart(in_q, NULL) != 0) {
+        AudioQueueDispose(in_q, true);
+        in_q = NULL;
+        mic_on = 0;
+        set_error("the microphone didn't start (%s)", "is Pilot allowed to use it?");
+        return 0;
+    }
+    return 1;
+}
+
+/* Closes the microphone, so macOS shows it off, and forgets what it heard. */
+void pv_mic_close(void) {
+    if (in_q) {
+        mic_on = 0;
+        AudioQueueStop(in_q, true);
+        AudioQueueDispose(in_q, true);
+        in_q = NULL;
+    }
+    pthread_mutex_lock(&mic_lock);
+    ring_out = ring_in;
+    pthread_mutex_unlock(&mic_lock);
+}
+
+/* Opens the speaker, at Kokoro's rate, and keeps it open: 20 ms buffers, so a hush is heard at
+   once. */
+int32_t pv_out_open(void) {
+    if (out_q) return 1;
+    AudioStreamBasicDescription f = mono(tts_rate);
+    if (AudioQueueNewOutput(&f, play, NULL, NULL, NULL, 0, &out_q) != 0) {
+        out_q = NULL;
+        set_error("the speaker didn't open (%s)", "AudioQueueNewOutput");
+        return 0;
+    }
+    for (int i = 0; i < 3; i++) {
+        AudioQueueBufferRef b;
+        AudioQueueAllocateBuffer(out_q, (UInt32)(tts_rate / 50 * sizeof(float)), &b);
+        play(NULL, out_q, b);
+    }
+    AudioQueueStart(out_q, NULL);
+    return 1;
+}
+
+static UInt32 get_size(AudioObjectID obj, UInt32 selector) {
+    AudioObjectPropertyAddress a = {selector, kAudioObjectPropertyScopeGlobal, 0};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(obj, &a, 0, NULL, &size) != 0) return 0;
+    return size;
+}
+
+static int get(AudioObjectID obj, UInt32 selector, void *out, UInt32 size) {
+    AudioObjectPropertyAddress a = {selector, kAudioObjectPropertyScopeGlobal, 0};
+    return AudioObjectGetPropertyData(obj, &a, 0, NULL, &size, out) == 0;
+}
+
+#define FOURCC(a, b, c, d) (((UInt32)(a) << 24) | ((UInt32)(b) << 16) | ((UInt32)(c) << 8) | (UInt32)(d))
+
+/* The other processes playing sound now, by name, one a line, into `out` (macOS 14.2 and
+   later, through Core Audio's process objects); the length, or -1 where it can't be read. */
+int64_t pv_playing(char *out, int64_t cap) {
+    UInt32 size = get_size(kAudioObjectSystemObject, FOURCC('p', 'r', 's', '#'));
+    if (size == 0) return -1;
+    AudioObjectID *objs = malloc(size);
+    if (!get(kAudioObjectSystemObject, FOURCC('p', 'r', 's', '#'), objs, size)) {
+        free(objs);
+        return -1;
+    }
+    int64_t n = 0;
+    pid_t me = getpid();
+    for (UInt32 i = 0; i < size / sizeof(AudioObjectID); i++) {
+        UInt32 running = 0;
+        pid_t pid = 0;
+        if (!get(objs[i], FOURCC('p', 'i', 'r', 'o'), &running, sizeof running) || !running) continue;
+        if (!get(objs[i], FOURCC('p', 'p', 'i', 'd'), &pid, sizeof pid) || pid <= 0 || pid == me) continue;
+        char name[256];
+        if (proc_name(pid, name, sizeof name) <= 0) continue;
+        int64_t len = (int64_t)strlen(name);
+        if (n + len + 1 > cap) break;
+        memcpy(out + n, name, (size_t)len);
+        n += len;
+        out[n++] = '\n';
+    }
+    free(objs);
+    return n;
+}
+
+#else
+
+/* No device: the microphone is what `pv_feed` gives, and a thread plays the speaker's queue to
+   nowhere, at real speed times `pace`. */
+static int out_open;
+static double pace = 1.0;
+
+int32_t pv_mic_open(void) {
+    mic_on = 1;
+    return 1;
+}
+
+void pv_mic_close(void) {
+    mic_on = 0;
+    pthread_mutex_lock(&mic_lock);
+    ring_out = ring_in;
+    pthread_mutex_unlock(&mic_lock);
+}
+
+static void *nowhere(void *arg) {
+    (void)arg;
+    float buf[480];
+    for (;;) {
+        int64_t n = tts_rate / 50;
+        if (n > 480) n = 480;
+        fill(buf, n);
+        usleep((useconds_t)(20000 / pace));
+    }
+    return NULL;
+}
+
+int32_t pv_out_open(void) {
+    if (out_open) return 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, nowhere, NULL) != 0) return 0;
+    pthread_detach(t);
+    out_open = 1;
+    return 1;
+}
+
+int64_t pv_playing(char *out, int64_t cap) {
+    (void)out;
+    (void)cap;
+    return -1;
+}
+
+#endif
+
+/* Gives the microphone samples, as if heard: for tests, and on systems with no device. */
+void pv_feed(const double *samples, int64_t n) {
+    float buf[1024];
+    for (int64_t i = 0; i < n; i += 1024) {
+        int64_t k = n - i < 1024 ? n - i : 1024;
+        for (int64_t j = 0; j < k; j++) buf[j] = (float)samples[i + j];
+        mic_put(buf, k);
+    }
+}
+
+/* Gives the microphone a WAV file, at 16 kHz; its length in samples, or -1. */
+int64_t pv_feed_wav(const char *path) {
+    if (!lib) return -1;
+    const SherpaOnnxWave *w = p_SherpaOnnxReadWave(path);
+    if (!w) return -1;
+    int64_t n = w->num_samples;
+    if (w->sample_rate == MIC_RATE) {
+        mic_put(w->samples, n);
+    } else {
+        /* Nearest sample is enough for a test. */
+        int64_t m = n * MIC_RATE / w->sample_rate;
+        float *s = malloc(sizeof(float) * (size_t)m);
+        for (int64_t i = 0; i < m; i++) s[i] = w->samples[i * w->sample_rate / MIC_RATE];
+        mic_put(s, m);
+        free(s);
+        n = m;
+    }
+    p_SherpaOnnxFreeWave(w);
+    return n;
+}
+
+/* How many cores the models may use: the fast ones, on a Mac with two kinds. */
+int64_t pv_cores(void) {
+#ifdef __APPLE__
+    int n = 0;
+    size_t size = sizeof n;
+    if (sysctlbyname("hw.perflevel0.logicalcpu", &n, &size, NULL, 0) == 0 && n > 0) return n;
+#endif
+    long c = sysconf(_SC_NPROCESSORS_ONLN);
+    return c > 0 ? c : 2;
+}

@@ -4,7 +4,8 @@ Say (or type) what you want done, and Pilot does it in the app in front:
 
 1. It reads the front window through the Accessibility API, as an outline of numbered
    elements (`e12 button "Send"`), not a screenshot.
-2. A local model, through any server that speaks OpenAI's chat API (LM Studio, oMLX), writes a
+2. A local model, through Pilot's own MLX server or any server that speaks OpenAI's chat API
+   (LM Studio, oMLX, Splash), writes a
    short plan in a line-per-action language: `key cmd+l`, `type e4 "uni lang"`, `key return`,
    `expect "Search"`, `done`.
 3. Each line runs as soon as it has streamed in. The model is asked again only when the
@@ -15,12 +16,11 @@ Say (or type) what you want done, and Pilot does it in the app in front:
 5. Asked where something is or how to do something, it shows you instead: it circles the
    element, points an arrow at it or writes a note beside it, on a clear window over the
    screen that clicks pass through (`show`, `point`, `note`, `clear`; `pilot/overlay.uni`).
-6. It hears and answers like a phone call. One Python process (`assets/pilot_voice.py`, run
-   with mlx-audio) stays running with its models loaded: it shows your words as you say them,
-   notices when you've finished, hears the whole command with a careful model that is told the
-   names of your apps and of what's on the screen, and answers with Kokoro, a natural voice,
-   from the first sentence. You can talk over it to stop it. macOS's `say` and whisper.cpp
-   are used when mlx-audio isn't installed.
+6. It hears and answers like a phone call. Its voice runs inside Pilot, on sherpa-onnx, with
+   its models loaded: it shows your words as you say them, notices when you've finished, hears
+   the whole command with a careful model that is told the names of your apps and of what's on
+   the screen, and answers with Kokoro, a natural voice, from the first sentence. You can talk
+   over it to stop it.
 
 What makes it quick on a local model:
 
@@ -46,15 +46,55 @@ What makes it quick on a local model:
 | `pilot/mac.uni` | This Mac: the Accessibility tree, clicks and keys (`std/accessibility`, `std/input`, `std/screen`) |
 | `pilot/front.uni` | Which app to read when the one in front doesn't answer Accessibility |
 | `pilot/llm.uni` | The model server, streamed (`std/http` server-sent events) |
-| `pilot/voice.uni`, `pilot/speech.uni` | The live voice (`assets/pilot_voice.py`); or `rec` (sox) and whisper.cpp to hear and `say` to speak |
+| `pilot/voice.uni`, `pilot/speech.uni` | The voice: built in, or the Python one (`assets/pilot_voice.py`); or `rec` (sox) and whisper.cpp to hear and `say` to speak |
+| `pilot/engine.uni`, `pilot/native.uni`, `native/pilot_voice.c` | The built-in voice: turns, talking over Pilot, your voice; sherpa-onnx and the microphone and speakers |
+| `pilot/kit.uni` | The built-in voice's library and models, downloaded on first use |
+| `assets/pilot_mlx_server.py` | Pilot's own MLX model server |
+| `pilot/speedtest.uni` | `--bench` |
 | `pilot/apps.uni` | The apps on this Mac: matching a misheard name ("eye message" is Messages) |
-| `pilot/servers.uni` | LM Studio, oMLX and Splash: their models, loading and unloading, MTP |
+| `pilot/servers.uni` | The built-in server, LM Studio, oMLX and Splash: their models, loading and unloading, MTP |
 | `pilot/log.uni` | The debug log, `~/.pilot/pilot.log` |
 | `pilot/overlay.uni` | The clear, click-through window Pilot draws rings, arrows and notes on (`pilot --overlay`) |
 | `pilot/menubar.uni` | The menu bar item, the hotkey and the window; the agent on a worker thread |
 | `pilot/macros.uni` | Saved commands, in `~/Library/Application Support/Pilot/macros.json` |
 | `pilot/setup.uni` | Settings, and `--check` |
 | `pilot/demo.uni`, `pilot/talk.uni` | The made-up Mac and model for the tour; the person at the terminal |
+
+## What changed in the third round (Dec 18, evening)
+
+**The voice is built in.** Pilot no longer needs a Python for its voice. It runs on
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)'s C library (Apache-2.0), called from uni
+(`native/pilot_voice.c`, `pilot/engine.uni`): Silero hears when you speak, Parakeet shows your
+words as you say them, Qwen3-ASR hears the whole command, Kokoro answers, and CAM++ knows your
+voice. The library and the models download the first time the voice starts, about 1.5 GB, into
+`~/.pilot/voice`; the window shows a progress bar ("Getting Pilot's voice ready"). The old
+Python voice is still there as `voice_engine = "python"`, and is used when the built-in one
+can't start. On Linux here it heard "Open Slack and go to my messages." right, 3.5 s after a
+2.5 s recording on a 4-core machine with no GPU.
+
+**A built-in model server** (Built-in, the first choice in the Model tab). Pilot starts it
+on port 8090 with the model you pick, from the MLX folders under `~/.lmstudio/models`,
+`~/.omlx/models` and `~/.pilot/models`. It's made for one user asking Pilot's kind of
+question:
+
+- No queue and no batching: one request at a time, straight to the model.
+- Pilot's system prompt is read once, when the model loads, and kept. Qwen4's linear-attention
+  layers can't be cut back to a shared start, so the server keeps a checkpoint exactly where
+  the system prompt ends, and one every 1,024 tokens after it. A new screen reads only the
+  screen; a second command on the same screen reads little more than the command.
+- Greedy decoding, thinking off, the weights kept in memory, large prefill steps.
+- The MTP switch drafts with the model's own MTP head, when the checkpoint has one. If it
+  hasn't, the switch says so.
+
+It's `assets/pilot_mlx_server.py`, on mlx-vlm (which has Qwen4; mlx-lm doesn't yet) and mlx-lm
+(both MIT). The ideas come from oMLX and Splash (both Apache-2.0): checkpoints for recurrent
+state, warming the prompt, and token counts streamed at the end. No code was copied. On a
+small random Qwen4 model here, its answers with the cache are the same as without.
+
+**`--bench` times every server** with the same Pilot prompts, one server at a time, unloading
+the model after each so only one copy is in memory: the built-in one (with MTP too), oMLX,
+LM Studio, and Splash if it's installed. For each it gives the first word on a fresh prompt,
+on a new screen and on a follow-up, and prefill and decode speed, then a table.
 
 ## What changed after your second test (Dec 18, afternoon)
 
@@ -127,9 +167,10 @@ job meanwhile.
 
 ## Morning test on your Mac
 
-Everything compiles and its tests pass on Linux, and its C for macOS is generated. The live
-voice, the Slack changes and the crash fix have not run on a Mac yet; the timings below are
-what to measure, not what was measured.
+Everything compiles and its tests pass on Linux. The built-in voice and the built-in model
+server ran here on Linux (the voice on its real models, the server on a small test model);
+neither has run on a Mac yet, and its microphone and speaker code has only been compiled by
+CI. The timings below are what to measure, not what was measured.
 
 ### 0. Before anything else
 
@@ -147,42 +188,47 @@ what to measure, not what was measured.
 
 ### 1. Install
 
-```sh
-brew install sox whisper-cpp
-mkdir -p ~/Models/whisper
-curl -L -o ~/Models/whisper/ggml-large-v3-turbo.bin \
-  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
-```
-
-The live voice needs mlx-audio in a Python of its own. You already have `~/.pilot/venv`; bring
-it up to date and add the audio packages:
+Build uni from this branch (it carries the streaming, Accessibility, input, global keys and
+screen branches too):
 
 ```sh
-~/.pilot/venv/bin/python -m pip install -U mlx-audio misaki sounddevice sherpa-onnx
+cd ~/uni-lang && git fetch origin && git checkout claude/pilot-agent && git pull
+(cd compiler && cargo build --release)
+export PATH="$PWD/compiler/target/release:$PATH"
 ```
 
-`sherpa-onnx` is for knowing your voice (see above); Pilot works without it.
+The voice needs nothing installed: the first time it starts, it downloads sherpa-onnx's
+library and its five models from sherpa-onnx's GitHub releases, about 1.5 GB, into
+`~/.pilot/voice` (`voice_dir` changes where). To try it on a recording without a call:
 
-Pilot finds that Python by itself. It looks, in order, at `voice_python` in the settings,
-`$PILOT_PYTHON`, `~/.pilot/venv/bin/python`, then `~/Library/Application Support/Pilot/venv`.
-The first start downloads four models from Hugging Face, about 4 GB in all, once: Parakeet
-(the words as you speak), Qwen3-ASR 1.7B (the whole command), Kokoro (the voice) and Silero
-(when you're speaking). `--check` says whether the live voice can run and lists them. The
-microphone is on only during a call: it opens when you press ⌥Space or Talk, and closes when
-the call ends. The
-`mlx_audio.server` on port 8880 isn't needed any more: the live voice keeps Kokoro loaded
-itself.
+```sh
+say -o /tmp/command.wav --data-format=LEI16@16000 "Open Slack and go to my messages"
+uni run examples/31_pilot --voice-check /tmp/command.wav
+```
 
-Build uni from this branch (it carries the streaming, Accessibility, input, global keys and screen
-branches too).
+It prints the download, then the words as heard, how long hearing took, and how soon Pilot
+started saying them back. Your microphone is open during it too, so keep quiet.
+
+The Python voice (`voice_engine = "python"`, mlx-audio in `~/.pilot/venv`) and `rec` with
+whisper.cpp are still there as fallbacks, but aren't needed.
 
 ### 2. The model server
 
 Pick the server and the model in Pilot's Model tab (or the menu bar icon's Model menu). Pilot
 lists the models and loads the one you pick; an Unload button frees its memory.
 
-- **oMLX** (`http://127.0.0.1:8000`) is the one to try first for speed: its API loads and
-  unloads models, it keeps prompt caches between calls, and it switches MTP per model.
+- **Built-in** (`:8090`): Pilot's own MLX server, started by Pilot. It needs a Python with
+  mlx-lm and mlx-vlm. Pilot uses `~/.pilot/mlx-venv` when there is one, else the Python inside
+  oMLX.app. The venv is the safer choice, because oMLX's copy of mlx-vlm is its own fork:
+
+  ```sh
+  python3 -m venv ~/.pilot/mlx-venv
+  ~/.pilot/mlx-venv/bin/pip install -U mlx-lm mlx-vlm
+  ```
+
+  What it says while loading is in `~/.pilot/mlx-server.log`.
+- **oMLX** (`:8000`): its API loads and unloads models, keeps prompt caches between calls, and
+  switches MTP per model.
 - **LM Studio** (`:1234`) works as before. MTP is a draft model you pick in LM Studio's own
   model settings, so Pilot shows its switch greyed out with the reason.
 - **Splash**: Pilot starts it (`splash serve`, port 8001) with the model you pick. It always
@@ -190,8 +236,18 @@ lists the models and loads the one you pick; an Unload button frees its memory.
 - **Thinking** is off: on your first run it cost 6 to 13 seconds a command. LM Studio ignores
   the request to turn it off that comes with each command, so switch it off in LM Studio's
   model settings too.
-- `uni run examples/31_pilot --bench` times the model's first word on each server, the way
-  Pilot asks.
+
+To see which is fastest on your Mac, quit nothing and run:
+
+```sh
+uni run examples/31_pilot --bench
+```
+
+It goes through Built-in (MTP off, then on), oMLX, LM Studio and Splash, each with the
+Qwen4-35B-A3B model it finds (`--bench-model` names another), loading it, timing it and
+unloading it before the next. oMLX and LM Studio have to be open to be included. The table
+at the end has the first word on a fresh prompt, a new screen and a follow-up, then prefill
+and decode speed. `--bench pilot,omlx` runs only those.
 
 ### 3. Settings and permissions
 
@@ -256,18 +312,8 @@ With the live voice, just speak: your words show as you say them, and a short pa
 command (`end_ms`, 450 ms). Without it, Pilot records with `rec` until a second of silence and
 reads the recording with whisper.cpp, now with five beams and your app names as its prompt.
 
-If it mishears you, compare the speech models on your own voice. Record a command, then run
-each model on it with the names it would be told:
-
-```sh
-rec -r 16000 -c 1 /tmp/command.wav    # say the command, then Ctrl-C
-~/.pilot/venv/bin/python -I examples/31_pilot/assets/pilot_voice.py \
-  --compare /tmp/command.wav --words "Messages, Slack, Juan José"
-```
-
-It prints what Parakeet, Whisper large-v3-turbo and Qwen3-ASR (0.6B and 1.7B) heard, and how
-long each took. Put the best in the settings as `hearing_final` (and `hearing` for the words
-shown while you speak).
+If it mishears you, try `--voice-check` with a recording of yourself
+(`rec -r 16000 -c 1 /tmp/command.wav`, then Ctrl-C) and send me what it heard.
 
 ### 6. Menu bar
 

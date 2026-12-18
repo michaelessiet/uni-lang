@@ -3,7 +3,7 @@
 //   uni run examples/31_pilot --once "open the downloads folder"   one typed command
 //   uni run examples/31_pilot --listen                              talk at the terminal
 //   uni run examples/31_pilot --menu-bar                            in the menu bar
-//   uni run examples/31_pilot --bench                               how fast the model answers
+//   uni run examples/31_pilot --bench                               every model server, timed
 //
 // Say what you want done; it reads the front window through the Accessibility API, has the
 // model (Qwen through LM Studio or oMLX, on this Mac) write a short plan of actions, runs them as they
@@ -15,6 +15,8 @@ import os
 import time
 import pilot.agent
 import pilot.agent.{Agent, Message, Outcome}
+import pilot.speedtest
+import pilot.kit.{Progress}
 import pilot.llm.{Lm}
 import pilot.voice.{Voice}
 import pilot.demo.{Desk, Listener, Script}
@@ -22,20 +24,24 @@ import pilot.mac.{Mac}
 import pilot.setup
 import pilot.talk.{Talk}
 import pilot.menubar
+import pilot.native
 import pilot.overlay
 
 const USAGE = """
-    usage: pilot [--check] [--bench] [--once "command"] [--listen] [--menu-bar]
-                 [--dry-run] [--quiet] [--hear-yes]
+    usage: pilot [--check] [--bench [servers]] [--once "command"] [--listen] [--menu-bar]
+                 [--dry-run] [--quiet] [--hear-yes] [--voice-check file.wav]
 
       --check          checks what Pilot needs on this Mac, and lists the server's models
-      --bench          times the model's first word for a command, as Pilot asks it
+      --bench [servers]  times each model server with Pilot's prompts: the first word,
+                       prefill and decode speed. servers: pilot,omlx,lmstudio,splash (all
+                       by default); --bench-model names the model (default: qwen4-35b-a3b)
       --once "text"    does one typed command
       --listen         at the terminal: press Return and speak, or type a command
       --menu-bar       in the menu bar, with a small window to type or talk in
       --dry-run        reads the screen and asks the model, but only prints the actions
       --quiet          prints replies without speaking them
       --hear-yes       with --once, listens for yes or no rather than reading it typed
+      --voice-check f  plays a recording to the built-in voice as if spoken, and times it
 
     Settings: ~/Library/Application Support/Pilot/settings.toml
     """
@@ -52,10 +58,13 @@ fn main(): Result<void> {
         return
     }
     var once = String.new()
+    var wav = String.new()
     var mode = String.new()
     var dry = false
     var quiet = false
     var hear = false
+    var bench_kinds: List<String> = []
+    var bench_model = "qwen4-35b-a3b".copy()
     var i = 1
     while i < args.len {
         const a = args[i]
@@ -63,7 +72,22 @@ fn main(): Result<void> {
             once = args[i + 1].copy()
             mode = "once".copy()
             i += 1
-        } else if a == "--listen" || a == "--menu-bar" || a == "--check" || a == "--bench" {
+        } else if a == "--voice-check" && i + 1 < args.len {
+            wav = args[i + 1].copy()
+            mode = "voice-check".copy()
+            i += 1
+        } else if a == "--bench" {
+            mode = "bench".copy()
+            if i + 1 < args.len && !args[i + 1].starts_with("--") {
+                for k in args[i + 1].split(",") {
+                    bench_kinds.push(k.trim().copy())
+                }
+                i += 1
+            }
+        } else if a == "--bench-model" && i + 1 < args.len {
+            bench_model = args[i + 1].copy()
+            i += 1
+        } else if a == "--listen" || a == "--menu-bar" || a == "--check" {
             mode = a[2..a.len].copy()
         } else if a == "--dry-run" {
             dry = true
@@ -85,8 +109,14 @@ fn main(): Result<void> {
         _ = setup.check(s)
         return
     }
+    if mode == "voice-check" {
+        return voice_check(s, wav)
+    }
     if mode == "bench" {
-        return bench(s)
+        if bench_kinds.len == 0 {
+            bench_kinds = ["pilot", "omlx", "lmstudio", "splash"]
+        }
+        return speedtest.all(s, bench_kinds, bench_model)
     }
     if mode == "menu-bar" {
         // macOS asks for Accessibility once; until it is allowed, each command says so in
@@ -101,7 +131,11 @@ fn main(): Result<void> {
     var v = s.voice()
     if mode == "listen" && v.live {
         print("Loading the live voice (the first time, its models download)...")
-        match v.start_live() {
+        const shown = (pr: Progress) => {
+            io.write("\r  {pr.line()}     ")
+            io.flush()
+        }
+        match v.start_live(shown) {
             Ok(_) => print("Live voice ready.")
             Err(e) => print("  · {e.message}; using the slower voice")
         }
@@ -198,37 +232,34 @@ fn converse(mut a: Agent, mut v: Voice): Result<void> {
     return
 }
 
-/// `--bench`: asks the model as Pilot would, for a command on a screen of the usual size, and
-/// prints how long the first word took: first a screen the server hasn't read (cold), then the
-/// same screen with other commands (warm, the prefix cache at work), with thinking off and on.
+/// The built-in voice on a recording: it is given to the microphone, then silence, and what is
+/// heard is said back. Each step is timed. On a Mac the microphone is open too, so keep quiet.
 @blocking
-fn bench(s: setup.Settings): Result<void> {
-    var screen = String.new()
-    for i in 1..120 {
-        screen.push("e{i} button \"Item {i}\" = value {i * 7}\n")
+fn voice_check(s: setup.Settings, wav: str): Result<void> {
+    var v = s.voice()
+    v.live = true
+    v.live_engine = "native"
+    const shown = (pr: Progress) => {
+        io.write("\r  {pr.line()}     ")
+        io.flush()
     }
-    const commands = ["open the third item", "scroll down a bit", "what is item 12 worth?"]
-    for thinking in [false, true] {
-        var lm = s.lm()
-        lm.thinking = thinking
-        print("{lm.kind} at {lm.base}, model {if lm.model.len > 0 { lm.model.copy() } else { "(first)" }}, thinking {if thinking { "on" } else { "off" }}:")
-        var n = 0
-        for c in commands {
-            // A screen of its own the first time, so it is cold; the same one after.
-            const salt = if n == 0 { "{time.now_ms()}" } else { "" }
-            const msgs = [Message { role: "system", content: agent.SYSTEM.copy() }, Message { role: "user", content: agent.user_message("{salt}\n{screen}", c) }]
-            const began = time.now_ms()
-            lm.start(msgs, false)?
-            var text = String.new()
-            while const t = lm.next()? {
-                text.push(t)
-            }
-            const total = time.now_ms() - began
-            const plan_line = text.trim().replace("\n", " | ")
-            print("  {if n == 0 { "cold" } else { "warm" }}: {lm.stats()}, whole plan {total} ms: {plan_line}")
-            n += 1
-        }
-    }
+    print("Loading the built-in voice (the first time, its models download)...")
+    const began = time.now_ms()
+    v.start_live(shown)?
+    print("  loaded in {time.now_ms() - began} ms{if v.live_note().len > 0 { ": {v.live_note()}" } else { "" }}")
+    v.expect_words(["Slack", "iMessage", "Juan José", "Safari"])
+    native.feed_silence(300)
+    const n = native.feed_wav(wav)?
+    native.feed_silence(1200)
+    const heard_at = time.now_ms()
+    const partial = (p: str) => print("  … {p}")
+    const text = v.hear(5000, partial)?
+    print("  heard \"{text}\" from {n / 16} ms of speech, in {time.now_ms() - heard_at} ms")
+    const said_at = time.now_ms()
+    v.speak("I heard: {text}", wait: true)
+    const first = v.turn_end() + v.answer_ms() - said_at
+    print("  said it back: first sound after {first} ms, all of it in {time.now_ms() - said_at} ms")
+    v.stop()
     return
 }
 

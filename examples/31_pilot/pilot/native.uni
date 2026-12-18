@@ -1,0 +1,301 @@
+// The voice's devices and models, in `native/pilot_voice.c`, as a `Sound` for the engine; and
+// `serve`, which loads them and runs the engine, on a thread of its own.
+import time
+import pilot.engine
+import pilot.engine.{Engine, Frame, Sound}
+import pilot.kit.{Kit}
+import pilot.speech.{Heard, Sink}
+
+extern fn pv_error(out: *u8, cap: i64): i64
+extern fn pv_load(path: *u8): i32
+extern fn pv_version(out: *u8, cap: i64): i64
+extern fn pv_vad(model: *u8, threshold: f64, barge: f64): i32
+extern fn pv_fast(dir: *u8, threads: i32): i32
+extern fn pv_careful(dir: *u8, threads: i32): i32
+extern fn pv_tts(dir: *u8, lexicon: *u8, threads: i32): i32
+extern fn pv_speaker(model: *u8, threads: i32): i32
+extern fn pv_frame(rms: *f64): i32
+extern fn pv_turn_start(before: i32)
+extern fn pv_turn_add()
+extern fn pv_turn_samples(): i64
+extern fn pv_turn_save(path: *u8): i32
+extern fn pv_transcribe(which: i32, words: *u8, out: *u8, cap: i64): i64
+extern fn pv_embed(out: *f64, cap: i32): i32
+extern fn pv_say(text: *u8, voice: i32, speed: f64, id: i64, first: i32, last: i32): f64
+extern fn pv_tick()
+extern fn pv_hush(ids: *i64, cap: i32): i32
+extern fn pv_speaking_ms(): f64
+extern fn pv_busy(): i32
+extern fn pv_event(id: *i64): i32
+extern fn pv_mic_open(): i32
+extern fn pv_mic_close()
+extern fn pv_out_open(): i32
+extern fn pv_playing(out: *u8, cap: i64): i64
+extern fn pv_feed(samples: *f64, n: i64)
+extern fn pv_feed_wav(path: *u8): i64
+extern fn pv_cores(): i64
+
+fn text_of(buf: [u8], n: i64): String {
+    if n <= 0 {
+        return ""
+    }
+    return String.from_utf8_lossy(buf[0..n])
+}
+
+/// The last error of the native part.
+pub fn last_error(): String {
+    var buf = List<u8>.filled(0, 512)
+    unsafe {
+        const n = pv_error(&buf[0], 512)
+        return text_of(buf, n)
+    }
+}
+
+fn check(ok: bool): Result<void> {
+    if !ok {
+        return error(last_error())
+    }
+    return
+}
+
+/// The devices and models, loaded.
+pub struct Native implements Sound {
+    /// Where the last turn is kept as a WAV, to hear what was heard; empty for nowhere.
+    pub keep_turn: String = ""
+
+    fn frame(mut self): Frame? {
+        var rms = 0.0
+        unsafe {
+            const got = pv_frame(&rms)
+            if got == 0 {
+                return None
+            }
+            return Some(Frame { speech: (got & 2) != 0, sure: (got & 4) != 0, level: rms })
+        }
+    }
+
+    fn turn_start(mut self, before: i64) {
+        unsafe {
+            pv_turn_start(before as i32)
+        }
+    }
+
+    fn turn_add(mut self) {
+        unsafe {
+            pv_turn_add()
+        }
+    }
+
+    @blocking
+    fn transcribe(mut self, careful: bool, words: [String]): Result<String> {
+        const w = words.join(",").to_c()
+        var buf = List<u8>.filled(0, 8192)
+        unsafe {
+            const n = pv_transcribe(if careful { 1 } else { 0 }, w.ptr, &buf[0], 8192)
+            if n < 0 {
+                return error(last_error())
+            }
+            if careful && self.keep_turn.len > 0 {
+                const p = self.keep_turn.to_c()
+                _ = pv_turn_save(p.ptr)
+            }
+            return text_of(buf, n)
+        }
+    }
+
+    @blocking
+    fn embed(mut self): List<f64> {
+        var buf = List<f64>.filled(0.0, 1024)
+        unsafe {
+            const n = pv_embed(&buf[0], 1024) as i64
+            var out: List<f64> = []
+            for i in 0..n {
+                out.push(buf[i])
+            }
+            return out
+        }
+    }
+
+    @blocking
+    fn say(mut self, text: str, voice: str, speed: f64, id: i64, first: bool, last: bool): Result<void> {
+        const t = text.to_c()
+        unsafe {
+            const ms = pv_say(t.ptr, engine.voice_number(voice) as i32, speed, id, if first { 1 } else { 0 }, if last { 1 } else { 0 })
+            if ms < 0.0 {
+                return error(last_error())
+            }
+        }
+        return
+    }
+
+    fn tick(mut self) {
+        unsafe {
+            pv_tick()
+        }
+    }
+
+    fn hush(mut self): List<i64> {
+        var ids = List<i64>.filled(0, 64)
+        unsafe {
+            const n = pv_hush(&ids[0], 64) as i64
+            var out: List<i64> = []
+            for i in 0..n {
+                out.push(ids[i])
+            }
+            return out
+        }
+    }
+
+    fn speaking_ms(self): f64 {
+        unsafe {
+            return pv_speaking_ms()
+        }
+    }
+
+    fn busy(self): bool {
+        unsafe {
+            return pv_busy() != 0
+        }
+    }
+
+    fn played(mut self): Heard? {
+        var id: i64 = 0
+        unsafe {
+            const k = pv_event(&id)
+            if k == 0 {
+                return None
+            }
+            return Some(Heard { kind: if k == 1 { "sound" } else { "said" }, after_ms: id })
+        }
+    }
+
+    @blocking
+    fn playing(mut self): List<String>? {
+        var buf = List<u8>.filled(0, 4096)
+        unsafe {
+            const n = pv_playing(&buf[0], 4096)
+            if n < 0 {
+                return None
+            }
+            var out: List<String> = []
+            for line in text_of(buf, n).lines() {
+                const name = engine.app_name(line)
+                if name.len > 0 && !out.contains(name.copy()) {
+                    out.push(name)
+                }
+            }
+            return out
+        }
+    }
+
+    @blocking
+    fn mic(mut self, on: bool): Result<void> {
+        unsafe {
+            if on {
+                return check(pv_mic_open() != 0)
+            }
+            pv_mic_close()
+        }
+        return
+    }
+}
+
+/// Gives the microphone a recording, as if heard: for checking the voice without a microphone.
+pub fn feed_wav(path: str): Result<i64> {
+    const p = path.to_c()
+    unsafe {
+        const n = pv_feed_wav(p.ptr)
+        if n < 0 {
+            return error("can't read {path}")
+        }
+        return n
+    }
+}
+
+/// Gives the microphone silence: `ms` of it.
+pub fn feed_silence(ms: i64) {
+    var zeros = List<f64>.filled(0.0, ms * 16)
+    unsafe {
+        pv_feed(&zeros[0], zeros.len)
+    }
+}
+
+/// How long the models took to load, and what sherpa-onnx is.
+pub struct Loaded {
+    pub ms: i64 = 0
+    pub version: String = ""
+    pub knows_voices: bool = false
+    /// What didn't load but was worked around.
+    pub notes: List<String> = []
+}
+
+/// Loads sherpa-onnx and the models from the kit, and opens the speaker. Silero and Parakeet
+/// must load; without Qwen3-ASR the turn is transcribed by Parakeet too, and without CAM++
+/// every voice is passed on.
+@blocking
+pub fn load(kit: Kit, s: engine.Settings, threads: i64): Result<Loaded> {
+    const began = time.now_ms()
+    var out = Loaded {}
+    const lib = kit.library().to_c()
+    unsafe {
+        check(pv_load(lib.ptr) != 0)?
+        var buf = List<u8>.filled(0, 64)
+        out.version = text_of(buf, pv_version(&buf[0], 64))
+        const vad = kit.vad().to_c()
+        check(pv_vad(vad.ptr, 0.5, 0.8) != 0)?
+        const fast = kit.fast().to_c()
+        check(pv_fast(fast.ptr, threads as i32) != 0)?
+        const careful = kit.careful().to_c()
+        if pv_careful(careful.ptr, threads as i32) == 0 {
+            out.notes.push("{last_error()}; Parakeet hears the whole turn too")
+        }
+        const tts = kit.tts().to_c()
+        const lexicon = (if s.voice.starts_with("b") { "lexicon-gb-en.txt" } else { "lexicon-us-en.txt" }).to_c()
+        check(pv_tts(tts.ptr, lexicon.ptr, threads as i32) > 0)?
+        if s.speaker {
+            const spk = kit.speaker().to_c()
+            if pv_speaker(spk.ptr, 1) > 0 {
+                out.knows_voices = true
+            } else {
+                out.notes.push("knowing your voice is off: {last_error()}")
+            }
+        }
+        check(pv_out_open() != 0)?
+        // A first sentence warms Kokoro, so the first reply isn't slower than the rest; it is
+        // made, not played.
+        _ = pv_say(c"Ready.", 3, 1.0, -1, 0, 0)
+        var ids = List<i64>.filled(0, 4)
+        _ = pv_hush(&ids[0], 4)
+    }
+    out.ms = time.now_ms() - began
+    return out
+}
+
+/// How many threads each model gets: half the fast cores, two to six. The models run one at a
+/// time, but Kokoro and the hearing models may overlap with the language model on the GPU.
+pub fn threads(): i64 {
+    unsafe {
+        const n = pv_cores() / 2
+        return if n < 2 { 2 } else if n > 6 { 6 } else { n }
+    }
+}
+
+/// Loads the models and runs the engine until `quit`, sending `ready` (or `error`) to `sink`
+/// first. Runs on a thread of its own: the models are used only from it.
+@blocking
+pub fn serve(kit: Kit, s: engine.Settings, sink: Sink, inbox: Channel<String>, keep_turn: str = "") {
+    match load(kit, s, threads()) {
+        Ok(l) => {
+            for n in l.notes {
+                sink.put(Heard { kind: "warn", text: n.copy() })
+            }
+            var e = engine.engine(s, Box.new(Native { keep_turn: keep_turn.copy() }), sink.share(), l.knows_voices)
+            sink.put(Heard { kind: "ready", text: "sherpa-onnx {l.version}, loaded in {l.ms} ms" })
+            if l.knows_voices {
+                sink.put(Heard { kind: "voice", known: e.print.known(), after_ms: e.print.turns })
+            }
+            e.run(inbox)
+        }
+        Err(err) => sink.put(Heard { kind: "error", text: "{err}" })
+    }
+}

@@ -11,6 +11,7 @@ import pilot.agent.{Agent}
 import pilot.llm.{Lm}
 import pilot.servers
 import pilot.servers.{Server}
+import pilot.kit
 import pilot.speech
 import pilot.mac.{Mac}
 import pilot.macros.{Macros}
@@ -22,7 +23,8 @@ pub const EXAMPLE = """
     # Pilot's settings. Every line is optional, and Pilot's menu changes the server, the model,
     # MTP and the look for you.
 
-    # The model's server: "lmstudio" (http://127.0.0.1:1234), "omlx" (http://127.0.0.1:8000),
+    # The model's server: "pilot" (Pilot's own MLX server, which Pilot starts on
+    # http://127.0.0.1:8090), "lmstudio" (http://127.0.0.1:1234), "omlx" (http://127.0.0.1:8000),
     # "splash" (Pilot starts it on http://127.0.0.1:8001), or "openai" for any other server with
     # OpenAI's API. With server_kind empty, the port says which. The model, by the names the
     # menu (or --check) lists; empty for the first. A key, for a server that asks for one
@@ -36,12 +38,22 @@ pub const EXAMPLE = """
     quick_model = ""
     # Whether the model thinks before it plans: slower by seconds, so off.
     thinking = false
+    # Pilot's own server: the Python with mlx-lm and mlx-vlm that runs it (empty:
+    # ~/.pilot/mlx-venv, else the one inside oMLX.app), and whether it drafts with MTP.
+    mlx_python = ""
+    pilot_mtp = false
 
-    # The live voice: one process with mlx-audio that keeps its models loaded, hears as you
-    # speak, and answers with Kokoro from the first sentence. It runs with the Python that has
-    # mlx-audio: voice_python, or $PILOT_PYTHON, or ~/.pilot/venv/bin/python.
+    # The live voice keeps its models loaded, hears as you speak, and answers with Kokoro from
+    # the first sentence. voice_engine "native" runs it in Pilot, on sherpa-onnx, with models
+    # downloaded the first time into voice_dir (empty: ~/.pilot/voice, about 1.5 GB); "python"
+    # runs it with mlx-audio in the Python at voice_python, or $PILOT_PYTHON, or
+    # ~/.pilot/venv/bin/python, which is also used when the native one can't start.
     live_voice = true
+    voice_engine = "native"
+    voice_dir = ""
     voice_python = ""
+    # Whether Pilot learns your voice over your first turns and then ignores other voices.
+    know_my_voice = true
     # How much silence ends a command (milliseconds), whether talking over Pilot stops it
     # (best with headphones), and a soft tick when a command was heard.
     end_ms = 450
@@ -82,8 +94,13 @@ pub struct Settings {
     pub server_kind: String = ""
     pub server: String = "http://127.0.0.1:1234/v1"
     pub thinking: bool = false
+    pub mlx_python: String = ""
+    pub pilot_mtp: bool = false
     pub live_voice: bool = true
+    pub voice_engine: String = "native"
+    pub voice_dir: String = ""
     pub voice_python: String = ""
+    pub know_my_voice: bool = true
     pub end_ms: i64 = 450
     pub barge_in: bool = true
     pub chime: bool = true
@@ -108,7 +125,10 @@ pub struct Settings {
 
     /// The model's server, as `servers` knows it.
     pub fn host(self): Server {
-        return Server.from(self.server_kind, self.server, self.api_key)
+        var h = Server.from(self.server_kind, self.server, self.api_key)
+        h.python = self.mlx_python.copy()
+        h.want_mtp(self.pilot_mtp)
+        return h
     }
 
     @blocking
@@ -131,6 +151,9 @@ pub struct Settings {
             model: self.whisper_model.copy(),
             server: self.whisper_server.copy(),
             live: self.live_voice,
+            live_engine: self.voice_engine.copy(),
+            voice_dir: self.voice_dir.copy(),
+            speaker: self.know_my_voice,
             python: expand(self.voice_python),
             end_ms: self.end_ms,
             barge: self.barge_in,
@@ -173,8 +196,13 @@ pub fn load(): Result<Settings> {
     s.server_kind = text(t, "server_kind") ?? ""
     s.server = text(t, "server") ?? s.server.copy()
     s.thinking = t.get("thinking")?.as_bool() ?? false
+    s.mlx_python = text(t, "mlx_python") ?? ""
+    s.pilot_mtp = t.get("pilot_mtp")?.as_bool() ?? false
     s.live_voice = t.get("live_voice")?.as_bool() ?? true
     s.voice_python = text(t, "voice_python") ?? ""
+    s.voice_engine = text(t, "voice_engine") ?? s.voice_engine.copy()
+    s.voice_dir = expand(text(t, "voice_dir") ?? "")
+    s.know_my_voice = t.get("know_my_voice")?.as_bool() ?? true
     s.end_ms = t.get("end_ms")?.as_int() ?? 450
     s.barge_in = t.get("barge_in")?.as_bool() ?? true
     s.chime = t.get("chime")?.as_bool() ?? true
@@ -263,26 +291,55 @@ pub fn check(s: Settings): bool {
         ok = false
     }
     const lm = s.lm()
-    match lm.models() {
-        Ok(models) => {
-            print("  ✓ {servers.name(lm.kind)} answers at {s.server}, with {models.len} model(s):")
-            for m in models {
-                const mark = if m == s.model || m == s.quick_model { "  <- in your settings" } else { "" }
-                print("      {m}{mark}")
-            }
-            if s.model.len > 0 && !models.contains(s.model) {
-                print("  ✗ The model in your settings, {s.model}, is not one of these")
+    if s.host().kind == "pilot" {
+        match servers.mlx_python(s.mlx_python) {
+            Ok(py) => print("  ✓ Pilot's MLX server runs on {py.path}")
+            Err(e) => {
+                print("  ✗ {e.message}")
                 ok = false
             }
         }
-        Err(e) => {
-            print("  ✗ {servers.name(lm.kind)} does not answer at {s.server}: {e.message}. Start it (LM Studio: Developer tab, Start Server; oMLX: its menu bar app), or pick another in Pilot's menu")
-            ok = false
+        const found = servers.local_models()
+        print("  · {found.len} MLX model(s) on this Mac; Pilot starts its server with the one you pick:")
+        for m in found {
+            print("      {m}{if m == s.model { "  <- in your settings" } else { "" }}")
+        }
+    } else {
+        match lm.models() {
+            Ok(models) => {
+                print("  ✓ {servers.name(lm.kind)} answers at {s.server}, with {models.len} model(s):")
+                for m in models {
+                    const mark = if m == s.model || m == s.quick_model { "  <- in your settings" } else { "" }
+                    print("      {m}{mark}")
+                }
+                if s.model.len > 0 && !models.contains(s.model) {
+                    print("  ✗ The model in your settings, {s.model}, is not one of these")
+                    ok = false
+                }
+            }
+            Err(e) => {
+                print("  ✗ {servers.name(lm.kind)} does not answer at {s.server}: {e.message}. Start it (LM Studio: Developer tab, Start Server; oMLX: its menu bar app), or pick another in Pilot's menu")
+                ok = false
+            }
         }
     }
     print(if s.thinking { "  · The model thinks before it plans (thinking = true): slower" } else { "  ✓ Thinking is off, so the model plans at once" })
-    const python = if s.live_voice { speech.find_python(expand(s.voice_python)) } else { "" }
-    if python.len > 0 {
+    var python = if s.live_voice { speech.find_python(expand(s.voice_python)) } else { "" }
+    if s.live_voice && s.voice_engine != "python" {
+        const k = kit.kit(s.voice_dir)
+        const missing = k.missing()
+        if missing.len == 0 {
+            print("  ✓ The built-in voice (sherpa-onnx) and its models are in {k.dir}")
+        } else {
+            var mb: i64 = 0
+            for p in missing {
+                mb = mb + p.size / 1000000
+            }
+            print("  · The built-in voice downloads {missing.len} part(s), about {mb} MB, into {k.dir} the first time it starts")
+        }
+        // It hears and speaks; mlx-audio is only its fallback.
+        python = "built-in".copy()
+    } else if python.len > 0 {
         print("  ✓ Live voice: {python}")
         print("    The first start downloads its models, about 4 GB: {s.hearing}, {if s.hearing_final.len > 0 { "{s.hearing_final}, " } else { "" }}{s.kokoro_model} and Silero")
         print("    and, with sherpa-onnx installed, a 30 MB model that learns your voice, so that other voices are ignored")

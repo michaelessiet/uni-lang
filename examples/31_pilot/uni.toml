@@ -6,3 +6,18 @@
 name = "Pilot"
 id = "dev.uni.examples.pilot"
 args = ["--menu-bar"]
+
+[app.macos]
+info = { NSMicrophoneUsageDescription = "Pilot listens for your commands during a call." }
+
+# The voice: native/pilot_voice.c loads sherpa-onnx's C library (downloaded on first use, see
+# pilot/kit.uni) and drives the microphone and speakers with AudioToolbox.
+[native]
+sources = ["native/pilot_voice.c"]
+include = ["native"]
+
+[native.target.linux]
+libraries = ["dl", "m", "pthread"]
+
+[native.target.macos]
+frameworks = ["AudioToolbox", "CoreAudio"]

@@ -1,0 +1,1104 @@
+// Pilot's voice, in Pilot: the microphone, the speaker and the speech models, with no Python.
+//
+// `native/pilot_voice.c` holds the devices and runs the models with sherpa-onnx: Silero marks
+// each 32 ms frame of the microphone as speech or not, Parakeet transcribes what was said so
+// far, Qwen3-ASR the whole turn (told the names to expect), Kokoro speaks, and CAM++ tells the
+// user's voice from others. This file decides, frame by frame, as `assets/pilot_voice.py`
+// does: when a turn starts and ends, when the user talks over Pilot, which turns are theirs.
+// It reads the same commands and sends the same events (see the top of that script), so the
+// rest of Pilot can't tell the two apart.
+//
+// The engine runs on a thread of its own, started by `serve`, with the models loaded there.
+// Its logic talks to the devices and models through `Sound`, so the tests below run it with
+// none.
+import fs
+import json
+import math
+import os
+import time
+import pilot.speech.{Heard, Sink}
+
+/// 16 kHz from the microphone, in frames of 512 samples: 32 ms.
+pub const FRAME_MS: f64 = 32.0
+
+/// One frame from the microphone: whether Silero thinks it is speech, whether it is surely
+/// speech (for talking over Pilot), and how loud it is.
+pub struct Frame {
+    pub speech: bool
+    pub sure: bool = false
+    pub level: f64 = 0.0
+}
+
+/// The microphone, the speaker and the models, as the engine sees them. The turn's audio is kept
+/// behind this: the engine says when it starts and what to add.
+pub interface Sound {
+    /// The next frame heard; `None` when none is waiting.
+    fn frame(mut self): Frame?
+    /// A turn starts with this frame and the `before` frames heard before it.
+    fn turn_start(mut self, before: i64)
+    fn turn_add(mut self)
+    /// What was said in the turn: the fast model, or the careful one told `words`.
+    @blocking
+    fn transcribe(mut self, careful: bool, words: [String]): Result<String>
+    /// The turn's voice as an embedding; empty when it can't be made.
+    @blocking
+    fn embed(mut self): List<f64>
+    /// Makes `text` into sound and queues it, as part of say `id`.
+    @blocking
+    fn say(mut self, text: str, voice: str, speed: f64, id: i64, first: bool, last: bool): Result<void>
+    /// A soft tick, queued.
+    fn tick(mut self)
+    /// Stops at once; the says that were dropped.
+    fn hush(mut self): List<i64>
+    /// How long the speaker has played without a break; negative when silent.
+    fn speaking_ms(self): f64
+    /// Whether anything is queued to play.
+    fn busy(self): bool
+    /// What happened to the queue: `sound` when say `id` started to sound, `said` when it ended.
+    fn played(mut self): Heard?
+    /// The other apps playing sound; `None` where that can't be known.
+    @blocking
+    fn playing(mut self): List<String>?
+    /// Opens or closes the microphone.
+    @blocking
+    fn mic(mut self, on: bool): Result<void>
+}
+
+/// The engine's settings: the script's, as far as they apply here.
+pub struct Settings {
+    /// A turn ends after this much silence, in milliseconds.
+    pub end_ms: i64 = 450
+    /// Speech starts after this many frames of it.
+    pub start_frames: i64 = 3
+    /// How often the words so far are transcribed, while the user speaks.
+    pub partial_ms: i64 = 350
+    pub longest_ms: i64 = 30000
+    /// Whether speaking over Pilot stops it: for this many frames of sure speech, this much
+    /// louder than Pilot's own voice in the microphone.
+    pub barge: bool = true
+    pub barge_frames: i64 = 8
+    pub barge_over_echo: f64 = 2.5
+    pub chime: bool = true
+    /// Kokoro's voice and speed.
+    pub voice: String = "af_heart"
+    pub speed: f64 = 1.0
+    /// Knowing the user's voice: how like it a turn must be (cosine similarity), how much more
+    /// while another app plays sound, and how many turns are learned before it is used; where
+    /// it is kept (empty: not kept).
+    pub speaker: bool = true
+    pub speaker_threshold: f64 = 0.35
+    pub speaker_stricter: f64 = 0.1
+    pub speaker_learn: i64 = 3
+    pub voiceprint: String = ""
+}
+
+// ---- Text
+
+/// Text cut into sentences, each with its closing punctuation; short pieces are joined to the
+/// next so that Kokoro is not given a word at a time.
+pub fn sentences(text: str): List<String> {
+    var parts: List<String> = []
+    var cur = String.new()
+    var ended = false
+    for ch in text.trim().chars() {
+        if ended && (ch == ' ' || ch == '\n' || ch == '\t') {
+            const p = cur.trim().copy()
+            if p.len > 0 {
+                parts.push(p)
+            }
+            cur.clear()
+            ended = false
+            continue
+        }
+        cur.push_char(ch)
+        if ch == '.' || ch == '!' || ch == '?' || ch == '…' {
+            ended = true
+        } else if ended && (ch == '"' || ch == '\'' || ch == ')' || ch == ']' || ch == '”' || ch == '’') {
+            // Closing marks after the end stay with the sentence.
+        } else {
+            ended = false
+        }
+    }
+    const last = cur.trim().copy()
+    if last.len > 0 {
+        parts.push(last)
+    }
+    var out: List<String> = []
+    for p in parts {
+        if out.len > 0 && out[out.len - 1].len < 12 {
+            const joined = "{out[out.len - 1]} {p}"
+            out[out.len - 1] = joined
+        } else {
+            out.push(p.copy())
+        }
+    }
+    return out
+}
+
+/// The most names given to the careful model at once: more slows it and blurs the hint.
+pub const MOST_WORDS: i64 = 100
+
+/// The names to expect, trimmed, without repeats or commas (they are given joined by commas),
+/// and no more than `MOST_WORDS`.
+pub fn clean_words(words: [String]): List<String> {
+    var out: List<String> = []
+    var seen: List<String> = []
+    for w in words {
+        var t = String.new()
+        for part in w.replace(",", " ").split(" ") {
+            const p = part.trim()
+            if p.len > 0 {
+                if t.len > 0 {
+                    t.push(" ")
+                }
+                t.push(p)
+            }
+        }
+        const low = t.to_lower()
+        if t.len == 0 || t.len > 40 || seen.contains(low.copy()) {
+            continue
+        }
+        seen.push(low)
+        out.push(t)
+        if out.len >= MOST_WORDS {
+            break
+        }
+    }
+    return out
+}
+
+/// A transcript on one line, without marks for what was not speech ("[music]", "(laughs)").
+pub fn clean_transcript(text: str): String {
+    var out = String.new()
+    var depth = 0
+    for ch in text.chars() {
+        if ch == '[' || ch == '(' {
+            depth = depth + 1
+            out.push_char(' ')
+        } else if (ch == ']' || ch == ')') && depth > 0 {
+            depth = depth - 1
+        } else if depth == 0 {
+            out.push_char(if ch == '\n' || ch == '\t' { ' ' } else { ch })
+        }
+    }
+    var tidy = String.new()
+    for w in out.split(" ") {
+        if w.len > 0 {
+            if tidy.len > 0 {
+                tidy.push(" ")
+            }
+            tidy.push(w)
+        }
+    }
+    return tidy
+}
+
+/// An app's name from its process's: "Brave Browser Helper (Renderer)" is "Brave Browser",
+/// "com.apple.WebKit.GPU" is "Safari".
+pub fn app_name(process: str): String {
+    var n = process.trim().copy()
+    if n.starts_with("com.apple.WebKit") {
+        return "Safari"
+    }
+    if n.ends_with(")") {
+        if const at = n.find(" (") {
+            n = n[0..at].trim().copy()
+        }
+    }
+    if n.ends_with(" Helper") {
+        n = n[0..n.len - 7].trim().copy()
+    }
+    return n
+}
+
+/// Kokoro's voices, in the order of sherpa-onnx's model (kokoro v1.0): a voice's number is its
+/// place here.
+pub const VOICES: [str; 54] = ["af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky", "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck", "am_santa", "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable", "bm_george", "bm_lewis", "ef_dora", "em_alex", "ff_siwis", "hf_alpha", "hf_beta", "hm_omega", "hm_psi", "if_sara", "im_nicola", "jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo", "pf_dora", "pm_alex", "pm_santa", "zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_xiaoyi", "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang", "em_santa"]
+
+/// A voice's number; af_heart's (3) for one that isn't there.
+pub fn voice_number(voice: str): i64 {
+    for i in 0..VOICES.len {
+        if VOICES[i] == voice {
+            return i
+        }
+    }
+    return 3
+}
+
+// ---- Hearing: the state of one turn, with no audio, so it can be tested.
+
+pub enum Step {
+    Going
+    Started
+    Ended
+    NoSpeech
+}
+
+/// Decides, frame by frame, when speech starts and when the turn ends.
+pub struct Turn {
+    /// How long to wait for speech to start; 0 for as long as it takes.
+    pub wait_ms: i64 = 8000
+    pub started: bool = false
+    /// Frames looked at before the start, and frames of speech since.
+    pub waited: i64 = 0
+    pub voiced: i64 = 0
+    pub silence_ms: f64 = 0.0
+    over: i64 = 0
+    length_ms: f64 = 0.0
+    since_partial_ms: f64 = 0.0
+
+    /// One frame; what happened.
+    pub fn push(mut self, speech: bool, s: Settings): Step {
+        if !self.started {
+            self.waited = self.waited + 1
+            self.over = if speech { self.over + 1 } else { 0 }
+            if self.over >= s.start_frames {
+                self.started = true
+                self.voiced = self.over
+                return Started
+            }
+            if self.wait_ms > 0 && self.waited as f64 * FRAME_MS >= self.wait_ms as f64 {
+                return NoSpeech
+            }
+            return Going
+        }
+        self.length_ms = self.length_ms + FRAME_MS
+        self.since_partial_ms = self.since_partial_ms + FRAME_MS
+        if speech {
+            self.silence_ms = 0.0
+            self.voiced = self.voiced + 1
+        } else {
+            self.silence_ms = self.silence_ms + FRAME_MS
+        }
+        if self.silence_ms >= s.end_ms as f64 || self.length_ms >= s.longest_ms as f64 {
+            return Ended
+        }
+        return Going
+    }
+
+    /// How many frames from before the start belong to the turn: up to 9, with the one that
+    /// started it, 320 ms in all.
+    pub fn before(self): i64 {
+        return if self.waited - 1 < 9 { self.waited - 1 } else { 9 }
+    }
+
+    /// Whether to show the words so far now.
+    pub fn wants_partial(mut self, partial_ms: i64): bool {
+        if self.started && self.silence_ms == 0.0 && self.since_partial_ms >= partial_ms as f64 {
+            self.since_partial_ms = 0.0
+            return true
+        }
+        return false
+    }
+
+    /// True once, when the silence that may end the turn has lasted a moment: the words are
+    /// transcribed then, before the turn is known to have ended.
+    pub fn wants_early_final(self): bool {
+        return self.started && math.abs(self.silence_ms - 160.0) < FRAME_MS / 2.0
+    }
+}
+
+/// Decides when the user speaks over Pilot: speech that is surely speech, lasts a moment, and
+/// is louder than Pilot's own voice heard back through the microphone.
+pub struct Barge {
+    /// The level of Pilot's voice in the microphone, learned as it speaks.
+    pub echo: f64 = 0.0
+    run: i64 = 0
+
+    pub fn push(mut self, level: f64, sure: bool, speaking_ms: f64, others: bool, s: Settings): bool {
+        // The first half second of each reply teaches the echo's level, and cannot interrupt.
+        if speaking_ms < 500.0 {
+            self.echo = math.max(self.echo * 0.9, level)
+            self.run = 0
+            return false
+        }
+        const loud = level > self.echo * s.barge_over_echo + 0.004
+        if !loud {
+            // Pilot's voice gets louder and quieter as it speaks: follow it, slowly.
+            self.echo = math.max(self.echo * 0.995, 0.8 * self.echo + 0.2 * level)
+        }
+        self.run = if sure && loud { self.run + 1 } else { 0 }
+        // Another app's sound is not Pilot's echo and may be loud: be twice as sure then.
+        return self.run >= s.barge_frames * (if others { 2 } else { 1 })
+    }
+
+    pub fn reset(mut self) {
+        self.echo = 0.0
+        self.run = 0
+    }
+}
+
+// ---- Whose voice: the user's, learned from their turns.
+
+fn unit(v: [f64]): List<f64> {
+    var n = 0.0
+    for x in v {
+        n = n + x * x
+    }
+    n = math.sqrt(n)
+    var out: List<f64> = []
+    for x in v {
+        out.push(if n > 0.0 { x / n } else { x })
+    }
+    return out
+}
+
+/// The user's voice as the sum of the embeddings of turns they said, and how alike a new turn
+/// is.
+pub struct Voiceprint {
+    pub learn: i64 = 3
+    pub turns: i64 = 0
+    pub sum: List<f64> = []
+
+    pub fn known(self): bool {
+        return self.turns >= self.learn && self.sum.len > 0
+    }
+
+    pub fn add(mut self, embedding: [f64]) {
+        const e = unit(embedding)
+        if self.sum.len != e.len {
+            self.sum = e
+            self.turns = 1
+            return
+        }
+        // Past 50 turns, keep up with the voice slowly, as a voice and its microphone change.
+        const keep = if self.turns >= 50 { 0.98 } else { 1.0 }
+        for i in 0..e.len {
+            self.sum[i] = self.sum[i] * keep + e[i]
+        }
+        self.turns = self.turns + 1
+    }
+
+    /// Cosine similarity, -1 to 1; -1 when nothing is known.
+    pub fn score(self, embedding: [f64]): f64 {
+        if self.sum.len == 0 || self.sum.len != embedding.len {
+            return -1.0
+        }
+        const a = unit(self.sum)
+        const b = unit(embedding)
+        var dot = 0.0
+        for i in 0..a.len {
+            dot = dot + a[i] * b[i]
+        }
+        return dot
+    }
+
+    pub fn to_json(self): String {
+        var o = json.object()
+        o.set("turns", json.int(self.turns))
+        var list = json.array()
+        for x in self.sum {
+            list.push(json.number(x))
+        }
+        o.set("sum", list)
+        return o.to_json()
+    }
+}
+
+pub fn voiceprint_from(text: str, learn: i64): Voiceprint {
+    var vp = Voiceprint { learn: learn }
+    const v = json.parse(text).ok() ?? return vp
+    vp.turns = v.get("turns").as_int() ?? 0
+    for x in v.get("sum").items() {
+        vp.sum.push(x.as_number() ?? 0.0)
+    }
+    return vp
+}
+
+/// Whether a turn is passed on, and why not: a known voice must be like enough, more so while
+/// another app plays sound; a turn too short to judge well is let through unless it is plainly
+/// someone else's.
+pub fn judge(score: f64, known: bool, voiced_ms: f64, playing: bool, s: Settings): String? {
+    if !known || score < -0.99 {
+        return None
+    }
+    var bar = s.speaker_threshold + (if playing { s.speaker_stricter } else { 0.0 })
+    if voiced_ms < 800.0 {
+        bar = bar - 0.15
+    }
+    if score >= bar {
+        return None
+    }
+    return Some("not your voice ({score:.2}, needs {bar:.2})")
+}
+
+// ---- The engine
+
+/// A sentence waiting to be made into sound.
+struct Line {
+    generation: i64
+    id: i64
+    text: String
+    first: bool
+    last: bool
+}
+
+pub struct Engine {
+    pub s: Settings
+    sound: Box<any Sound>
+    sink: Sink
+    words: List<String> = []
+    lines: List<Line> = []
+    /// Raised by a hush, so that sentences made before it are dropped.
+    generation: i64 = 0
+    /// The turn being heard, when `hearing`.
+    turn: Turn = Turn {}
+    hearing: bool = false
+    /// A listen asked for while Pilot spoke: it starts once Pilot stops.
+    pending: bool = false
+    pending_ms: i64 = 0
+    /// What the careful model made of the turn as its silence began, and from how many frames
+    /// of speech; used when the turn ends with no more speech.
+    early_voiced: i64 = -1
+    early_text: String = ""
+    last_voice_ms: i64 = 0
+    barge: Barge = Barge {}
+    pub print: Voiceprint = Voiceprint {}
+    /// Whether the voice model is loaded.
+    pub knows_voices: bool = false
+    /// The last turn passed on, for `mine`: its voice, and whether other sound played then.
+    last_embedding: List<f64> = []
+    last_playing: bool = false
+    mic_open: bool = false
+    /// What was last heard as playing, and when, since asking Core Audio takes a moment.
+    playing_at: i64 = 0
+    playing_now: List<String>? = None
+
+    fn emit(self, own h: Heard) {
+        self.sink.put(h)
+    }
+
+    fn warn(self, text: str) {
+        self.sink.put(Heard { kind: "warn", text: text.copy() })
+    }
+
+    /// Runs until `quit` or the end of `inbox`: commands first, since a hush must not wait;
+    /// then every frame the microphone gave; then one sentence to make into sound, if any is
+    /// waiting, one at a time so that hearing never waits long.
+    @blocking
+    pub fn run(mut self, inbox: Channel<String>) {
+        while true {
+            while const line = inbox.try_receive() {
+                if !self.command(line) {
+                    return
+                }
+            }
+            var heard = false
+            while const f = self.sound.frame() {
+                heard = true
+                self.frame(f)
+            }
+            while const h = self.sound.played() {
+                self.emit(h)
+            }
+            if self.lines.len > 0 {
+                self.speak_next()
+                continue
+            }
+            if !heard {
+                time.sleep_blocking(8)
+            }
+        }
+    }
+
+    /// One command; false for `quit`.
+    @blocking
+    pub fn command(mut self, line: str): bool {
+        const c = json.parse(line).ok() ?? return true
+        const op = c.get("op").as_text() ?? ""
+        if op == "quit" {
+            return false
+        } else if op == "say" {
+            const id = c.get("id").as_int() ?? 0
+            const parts = sentences(c.get("text").as_text() ?? "")
+            for i in 0..parts.len {
+                self.lines.push(Line { generation: self.generation, id: id, text: parts[i].copy(), first: i == 0, last: i == parts.len - 1 })
+            }
+            if parts.len == 0 {
+                self.emit(Heard { kind: "said", after_ms: id })
+            }
+        } else if op == "hush" {
+            self.hush()
+        } else if op == "listen" {
+            self.open_mic()
+            self.start_listening(c.get("wait_ms").as_int() ?? 8000)
+        } else if op == "mic" {
+            if c.get("on").as_bool() ?? true {
+                self.open_mic()
+            } else {
+                self.close_mic()
+            }
+        } else if op == "cancel" {
+            self.hearing = false
+            self.pending = false
+        } else if op == "words" {
+            var w: List<String> = []
+            for x in c.get("words").items() {
+                if const t = x.as_text() {
+                    w.push(t)
+                }
+            }
+            self.words = clean_words(w)
+        } else if op == "mine" {
+            // The last turn was the user's, said with no other sound playing: learn from it.
+            if self.last_embedding.len > 0 && !self.last_playing {
+                self.learn()
+            }
+            self.last_embedding.clear()
+        } else if op == "forget_voice" {
+            self.print = Voiceprint { learn: self.s.speaker_learn }
+            if self.s.voiceprint.len > 0 && fs.exists(self.s.voiceprint) {
+                _ = fs.remove(self.s.voiceprint)
+            }
+            self.emit(Heard { kind: "voice", known: false, after_ms: 0 })
+        } else if op == "set" {
+            self.set(c)
+        }
+        return true
+    }
+
+    fn set(mut self, c: json.Value) {
+        if const v = c.get("voice").as_text() {
+            self.s.voice = v
+        }
+        if const v = c.get("speed").as_number() {
+            self.s.speed = v
+        }
+        if const v = c.get("end_ms").as_int() {
+            self.s.end_ms = v
+        }
+        if const v = c.get("partial_ms").as_int() {
+            self.s.partial_ms = v
+        }
+        if const v = c.get("barge").as_bool() {
+            self.s.barge = v
+        }
+        if const v = c.get("barge_frames").as_int() {
+            self.s.barge_frames = v
+        }
+        if const v = c.get("barge_over_echo").as_number() {
+            self.s.barge_over_echo = v
+        }
+        if const v = c.get("chime").as_bool() {
+            self.s.chime = v
+        }
+        if const v = c.get("speaker_threshold").as_number() {
+            self.s.speaker_threshold = v
+        }
+        if const v = c.get("speaker_stricter").as_number() {
+            self.s.speaker_stricter = v
+        }
+    }
+
+    @blocking
+    fn open_mic(mut self) {
+        if self.mic_open {
+            return
+        }
+        match self.sound.mic(true) {
+            Ok(_) => self.mic_open = true
+            Err(e) => self.emit(Heard { kind: "error", text: "{e}" })
+        }
+    }
+
+    /// Closes the microphone, so macOS shows it off, and forgets what it heard.
+    @blocking
+    fn close_mic(mut self) {
+        if self.mic_open {
+            _ = self.sound.mic(false)
+        }
+        self.mic_open = false
+        self.hearing = false
+        self.pending = false
+        self.early_voiced = -1
+        self.barge.reset()
+    }
+
+    fn hush(mut self) {
+        self.generation = self.generation + 1
+        self.lines.clear()
+        for id in self.sound.hush() {
+            self.emit(Heard { kind: "said", after_ms: id })
+        }
+    }
+
+    fn start_listening(mut self, wait_ms: i64) {
+        if self.hearing && self.turn.started {
+            // The user is already speaking (over Pilot while it worked): that turn goes on.
+            return
+        }
+        if self.sound.busy() || self.lines.len > 0 {
+            // The wait starts once Pilot has finished speaking; speech before then interrupts.
+            self.pending = true
+            self.pending_ms = wait_ms
+            return
+        }
+        self.turn = Turn { wait_ms: wait_ms }
+        self.hearing = true
+        self.early_voiced = -1
+    }
+
+    @blocking
+    fn speak_next(mut self) {
+        const l = self.lines.remove(0)
+        match self.sound.say(l.text, self.s.voice, self.s.speed, if l.generation == self.generation { l.id } else { -1 }, l.first, l.last) {
+            Ok(_) => {}
+            // A sentence Kokoro can't say is skipped, not fatal.
+            Err(e) => self.emit(Heard { kind: "error", text: "Kokoro: {e}" })
+        }
+        if l.generation != self.generation {
+            // Hushed while it was made: what was queued is dropped.
+            _ = self.sound.hush()
+        }
+    }
+
+    @blocking
+    fn others_playing(mut self): bool {
+        const now = time.now_ms()
+        if now - self.playing_at > 1000 {
+            self.playing_now = self.sound.playing()
+            self.playing_at = now
+        }
+        if const p = self.playing_now {
+            return p.len > 0
+        }
+        return false
+    }
+
+    /// One frame from the microphone.
+    @blocking
+    pub fn frame(mut self, f: Frame) {
+        const speaking = self.sound.speaking_ms()
+        if speaking >= 0.0 {
+            const others = self.s.barge && self.others_playing()
+            if self.s.barge && self.barge.push(f.level, f.sure, speaking, others, self.s) {
+                self.hush()
+                self.barge.reset()
+                self.emit(Heard { kind: "barge" })
+                self.turn = Turn { wait_ms: 0, started: true }
+                self.hearing = true
+                self.pending = false
+                self.early_voiced = -1
+                self.sound.turn_start(0)
+                self.emit(Heard { kind: "start" })
+            }
+            return
+        }
+        self.barge.reset()
+        if !self.hearing && self.pending && self.lines.len == 0 {
+            self.turn = Turn { wait_ms: self.pending_ms }
+            self.hearing = true
+            self.pending = false
+            self.early_voiced = -1
+        }
+        if !self.hearing {
+            return
+        }
+        if self.turn.started {
+            self.sound.turn_add()
+        }
+        const step = self.turn.push(f.speech, self.s)
+        if f.speech {
+            self.last_voice_ms = time.now_ms()
+        }
+        match step {
+            Started => {
+                self.sound.turn_start(self.turn.before())
+                self.last_voice_ms = time.now_ms()
+                self.emit(Heard { kind: "start" })
+            }
+            NoSpeech => {
+                self.hearing = false
+                self.emit(Heard { kind: "nothing" })
+            }
+            Ended => self.finish()
+            Going => {
+                if self.turn.wants_early_final() {
+                    self.early_voiced = self.turn.voiced
+                    self.early_text = self.transcribe(true)
+                } else if self.turn.wants_partial(self.s.partial_ms) {
+                    const text = self.transcribe(false)
+                    if text.len > 0 {
+                        self.emit(Heard { kind: "partial", text: text })
+                    }
+                }
+            }
+        }
+    }
+
+    @blocking
+    fn transcribe(mut self, careful: bool): String {
+        match self.sound.transcribe(careful, self.words) {
+            Ok(t) => return clean_transcript(t)
+            Err(e) => {
+                if !careful {
+                    return ""
+                }
+                // The careful model failed on this turn: the fast one's words are better than
+                // none.
+                self.warn("{e}")
+                match self.sound.transcribe(false, self.words) {
+                    Ok(t) => return clean_transcript(t)
+                    Err(_) => return ""
+                }
+            }
+        }
+    }
+
+    /// The turn ended: its words, whose voice, and on to Pilot, or not.
+    @blocking
+    fn finish(mut self) {
+        const turn = self.turn.copy()
+        self.hearing = false
+        if self.s.chime {
+            self.sound.tick()
+        }
+        const began = time.now_ms()
+        const text = if self.early_voiced == turn.voiced { self.early_text.copy() } else { self.transcribe(true) }
+        self.early_voiced = -1
+        const after = if self.last_voice_ms > 0 { time.now_ms() - self.last_voice_ms } else { 0 }
+        const playing = self.sound.playing() ?? []
+        var score = -1.0
+        var embedding: List<f64> = []
+        if self.knows_voices && self.s.speaker && text.len > 0 {
+            embedding = self.sound.embed()
+            if embedding.len > 0 && self.print.known() {
+                score = self.print.score(embedding)
+            }
+        }
+        if const why = judge(score, self.print.known(), turn.voiced as f64 * FRAME_MS, playing.len > 0, self.s) {
+            self.emit(Heard { kind: "ignored", text: text, voice: score, playing: playing.copy() })
+            _ = why
+            // Not the user: listen on, for as long as this turn was waited for.
+            self.turn = Turn { wait_ms: turn.wait_ms }
+            self.hearing = true
+            return
+        }
+        self.last_embedding = embedding
+        self.last_playing = playing.len > 0
+        self.emit(Heard { kind: "final", text: text, after_ms: after, stt_ms: time.now_ms() - began, playing: playing, voice: score })
+    }
+
+    @blocking
+    fn learn(mut self) {
+        const was = self.print.known()
+        self.print.add(self.last_embedding)
+        if self.s.voiceprint.len > 0 {
+            _ = fs.write_text(self.s.voiceprint, self.print.to_json())
+        }
+        if self.print.known() != was || self.print.turns <= self.s.speaker_learn {
+            self.emit(Heard { kind: "voice", known: self.print.known(), after_ms: self.print.turns })
+        }
+    }
+}
+
+/// An engine on `sound`, with the user's voice read from where the settings keep it.
+@blocking
+pub fn engine(s: Settings, own sound: Box<any Sound>, own sink: Sink, knows_voices: bool): Engine {
+    var e = Engine { s: s.copy(), sound: sound, sink: sink, knows_voices: knows_voices }
+    e.print = Voiceprint { learn: s.speaker_learn }
+    if s.voiceprint.len > 0 && fs.exists(s.voiceprint) {
+        if const text = fs.read_text(s.voiceprint).ok() {
+            e.print = voiceprint_from(text, s.speaker_learn)
+        }
+    }
+    return e
+}
+
+// ---- Tests, with no device and no model
+
+/// A microphone and speaker made of lists: the frames to hear, and what was said.
+struct Fake implements Sound {
+    frames: List<Frame> = []
+    at: i64 = 0
+    words_heard: String = "open slack"
+    said: List<String> = []
+    queued: List<i64> = []
+    speaking: f64 = -1.0
+    events: List<Heard> = []
+    turns: i64 = 0
+    embedding: List<f64> = []
+    others: List<String> = []
+
+    fn frame(mut self): Frame? {
+        if self.at >= self.frames.len {
+            return None
+        }
+        self.at = self.at + 1
+        return Some(self.frames[self.at - 1].copy())
+    }
+    fn turn_start(mut self, before: i64) {
+        _ = before
+        self.turns = self.turns + 1
+    }
+    fn turn_add(mut self) {}
+    @blocking
+    fn transcribe(mut self, careful: bool, words: [String]): Result<String> {
+        _ = words
+        return if careful { "{self.words_heard}." } else { self.words_heard.copy() }
+    }
+    @blocking
+    fn embed(mut self): List<f64> {
+        return self.embedding.copy()
+    }
+    @blocking
+    fn say(mut self, text: str, voice: str, speed: f64, id: i64, first: bool, last: bool): Result<void> {
+        _ = voice
+        _ = speed
+        _ = first
+        self.said.push(text.copy())
+        self.queued.push(id)
+        if last {
+            self.events.push(Heard { kind: "said", after_ms: id })
+        }
+        return
+    }
+    fn tick(mut self) {}
+    fn hush(mut self): List<i64> {
+        const q = self.queued.copy()
+        self.queued.clear()
+        return q
+    }
+    fn speaking_ms(self): f64 {
+        return self.speaking
+    }
+    fn busy(self): bool {
+        return false
+    }
+    fn played(mut self): Heard? {
+        if self.events.len == 0 {
+            return None
+        }
+        return Some(self.events.remove(0))
+    }
+    @blocking
+    fn playing(mut self): List<String>? {
+        return Some(self.others.copy())
+    }
+    @blocking
+    fn mic(mut self, on: bool): Result<void> {
+        _ = on
+        return
+    }
+}
+
+fn frames(speech: i64, silence: i64): List<Frame> {
+    var out: List<Frame> = []
+    for _ in 0..speech {
+        out.push(Frame { speech: true, sure: true, level: 0.1 })
+    }
+    for _ in 0..silence {
+        out.push(Frame { speech: false, level: 0.001 })
+    }
+    return out
+}
+
+@blocking
+fn heard_all(sink: Sink): List<Heard> {
+    var out: List<Heard> = []
+    while const h = sink.take() {
+        out.push(h)
+    }
+    return out
+}
+
+test "sentences are cut at their ends, and short ones joined to the next" {
+    const s = sentences("Done. I opened Slack and sent it! Anything else? (Say no.) Ok")
+    assert s.len == 3
+    assert s[0] == "Done. I opened Slack and sent it!"
+    assert s[1] == "Anything else?"
+    assert s[2] == "(Say no.) Ok"
+    assert sentences("   ").len == 0
+    assert sentences("Version 2.5 is out.").len == 1
+}
+
+test "names to expect are cleaned, and commas taken out" {
+    const w = clean_words(["Slack", " slack ", "Juan  José", "Smith, Jane", ""])
+    assert w.len == 3
+    assert w[1] == "Juan José"
+    assert w[2] == "Smith Jane"
+}
+
+test "marks for what wasn't speech are taken out of a transcript" {
+    assert clean_transcript("[music] open (laughs) Slack\n") == "open Slack"
+    assert app_name("Brave Browser Helper (Renderer)") == "Brave Browser"
+    assert app_name("com.apple.WebKit.GPU") == "Safari"
+    assert app_name("Spotify") == "Spotify"
+    assert voice_number("bm_george") == 26
+    assert voice_number("nobody") == 3
+}
+
+test "a turn starts after three frames of speech, and ends after the silence" {
+    const s = Settings {}
+    var t = Turn { wait_ms: 8000 }
+    assert t.push(false, s) == Going
+    assert t.push(true, s) == Step.Going
+    assert t.push(true, s) == Step.Going
+    assert t.push(true, s) == Step.Started
+    assert t.before() == 3
+    var step = Step.Going
+    var n = 0
+    while step == Step.Going && n < 100 {
+        step = t.push(false, s)
+        n = n + 1
+    }
+    assert step == Step.Ended
+    // 450 ms of silence is 15 frames.
+    assert n == 15
+    var quiet = Turn { wait_ms: 100 }
+    assert quiet.push(false, s) == Step.Going
+    assert quiet.push(false, s) == Step.Going
+    assert quiet.push(false, s) == Step.Going
+    assert quiet.push(false, s) == Step.NoSpeech
+}
+
+test "talking over Pilot needs to be louder than its echo, and longer while other sound plays" {
+    const s = Settings {}
+    var b = Barge {}
+    assert !b.push(0.05, true, 100.0, false, s)
+    var hit = 0
+    for i in 0..20 {
+        if b.push(0.5, true, 800.0, false, s) && hit == 0 {
+            hit = i + 1
+        }
+    }
+    assert hit == 8
+    b.reset()
+    _ = b.push(0.05, true, 100.0, false, s)
+    hit = 0
+    for i in 0..20 {
+        if b.push(0.5, true, 800.0, true, s) && hit == 0 {
+            hit = i + 1
+        }
+    }
+    assert hit == 16
+    // As loud as the echo is not talking over it.
+    b.reset()
+    _ = b.push(0.3, true, 100.0, false, s)
+    var got = false
+    for _ in 0..20 {
+        got = got || b.push(0.3, true, 800.0, false, s)
+    }
+    assert !got
+}
+
+test "a voice is learned, and a turn in another is not passed on" {
+    const s = Settings {}
+    var vp = Voiceprint { learn: 2 }
+    vp.add([1.0, 0.0, 0.1])
+    assert !vp.known()
+    vp.add([0.9, 0.1, 0.0])
+    assert vp.known()
+    assert vp.score([1.0, 0.0, 0.0]) > 0.9
+    assert vp.score([0.0, 1.0, 0.0]) < 0.2
+    const back = voiceprint_from(vp.to_json(), 2)
+    assert back.turns == 2 && back.known()
+    assert judge(0.9, true, 2000.0, false, s) == None
+    assert judge(0.1, true, 2000.0, false, s) != None
+    assert judge(0.1, false, 2000.0, false, s) == None
+    // Short turns get a lower bar; other sound playing, a higher one.
+    assert judge(0.25, true, 500.0, false, s) == None
+    assert judge(0.4, true, 2000.0, true, s) != None
+}
+
+test "the engine hears a turn and says what it heard" {
+    const sink = Sink.new()
+    var fake = Fake { frames: frames(20, 20) }
+    var e = engine(Settings { chime: false }, Box.new(fake), sink.share(), false)
+    _ = e.command("\{\"op\": \"listen\", \"wait_ms\": 5000\}")
+    _ = e.command("\{\"op\": \"words\", \"words\": [\"Slack\"]\}")
+    for _ in 0..40 {
+        if const f = e.sound.frame() {
+            e.frame(f)
+        }
+    }
+    const got = heard_all(sink)
+    var kinds: List<String> = []
+    for h in got {
+        kinds.push(h.kind.copy())
+    }
+    assert kinds.contains("start")
+    assert kinds.contains("partial")
+    assert kinds[kinds.len - 1] == "final"
+    assert got[got.len - 1].text == "open slack."
+}
+
+test "nothing said in time is told as nothing" {
+    const sink = Sink.new()
+    var e = engine(Settings {}, Box.new(Fake { frames: frames(0, 10) }), sink.share(), false)
+    _ = e.command("\{\"op\": \"listen\", \"wait_ms\": 200\}")
+    for _ in 0..10 {
+        if const f = e.sound.frame() {
+            e.frame(f)
+        }
+    }
+    const got = heard_all(sink)
+    assert got.len == 1 && got[0].kind == "nothing"
+}
+
+test "a say is cut into sentences, and a hush drops what is queued" {
+    const sink = Sink.new()
+    var e = engine(Settings {}, Box.new(Fake {}), sink.share(), false)
+    _ = e.command("\{\"op\": \"say\", \"id\": 4, \"text\": \"Opening Slack now. Then the message to Juan.\"\}")
+    assert e.lines.len == 2
+    e.speak_next()
+    _ = e.command("\{\"op\": \"hush\"\}")
+    assert e.lines.len == 0
+    // A said event only moves the sink's count, for the worker to wait on.
+    assert sink.last_said() == 4
+    _ = e.command("\{\"op\": \"say\", \"id\": 5, \"text\": \"\"\}")
+    assert sink.last_said() == 5
+    assert heard_all(sink).len == 0
+}
+
+test "speaking over Pilot stops it and starts a turn" {
+    const sink = Sink.new()
+    var fake = Fake { frames: frames(30, 0), speaking: 800.0 }
+    var e = engine(Settings {}, Box.new(fake), sink.share(), false)
+    // Pilot's echo, quiet, then the user, loud.
+    e.barge.echo = 0.01
+    for _ in 0..30 {
+        if const f = e.sound.frame() {
+            e.frame(f)
+            if e.hearing {
+                break
+            }
+        }
+    }
+    const got = heard_all(sink)
+    assert got.len == 2
+    assert got[0].kind == "barge" && got[1].kind == "start"
+    assert e.turn.started
+}
+
+test "once the voice is known, a turn in another voice is ignored and listening goes on" {
+    const sink = Sink.new()
+    var fake = Fake { frames: frames(30, 20), embedding: [0.0, 1.0, 0.0] }
+    var e = engine(Settings { chime: false }, Box.new(fake), sink.share(), true)
+    e.print = Voiceprint { learn: 1, turns: 3, sum: [1.0, 0.0, 0.0] }
+    _ = e.command("\{\"op\": \"listen\", \"wait_ms\": 5000\}")
+    for _ in 0..50 {
+        if const f = e.sound.frame() {
+            e.frame(f)
+        }
+    }
+    const got = heard_all(sink)
+    assert got[got.len - 1].kind == "ignored"
+    assert e.hearing
+}
+
+test "a turn the user says is theirs teaches their voice" {
+    const sink = Sink.new()
+    var fake = Fake { frames: frames(30, 20), embedding: [0.0, 1.0, 0.0] }
+    var e = engine(Settings { chime: false, speaker_learn: 1 }, Box.new(fake), sink.share(), true)
+    _ = e.command("\{\"op\": \"listen\", \"wait_ms\": 5000\}")
+    for _ in 0..50 {
+        if const f = e.sound.frame() {
+            e.frame(f)
+        }
+    }
+    _ = e.command("\{\"op\": \"mine\"\}")
+    assert e.print.known()
+    const got = heard_all(sink)
+    assert got[got.len - 1].kind == "voice" && got[got.len - 1].known
+}

@@ -1,10 +1,13 @@
 // Voice in and out, with programs that run on the Mac and send nothing anywhere.
 //
-// Live, the quick way (`pilot/speech.uni`): one Python process with mlx-audio, started once,
-// that keeps its models loaded and the microphone open. It hears as the user speaks (Parakeet,
-// with Silero to tell when a turn ends, about half a second after the last word) and speaks
-// with Kokoro a sentence at a time, starting with the first; talking over it stops it. It
-// needs a Python with mlx-audio: `~/.pilot/venv` (see the README).
+// Live, the quick way: the voice engine in Pilot itself (`pilot/engine.uni`), on sherpa-onnx's
+// C library (`native/pilot_voice.c`), with its models downloaded the first time (`pilot/kit.uni`).
+// It keeps them loaded and the microphone open during a call, hears as the user speaks
+// (Parakeet, with Silero to tell when a turn ends, about half a second after the last word),
+// hears the whole turn again with Qwen3-ASR told the names to expect, and speaks with Kokoro a
+// sentence at a time, starting with the first; talking over it stops it. With
+// `voice_engine = "python"`, the same engine runs in Python with mlx-audio instead
+// (`pilot/speech.uni`), which needs `~/.pilot/venv` (see the README).
 //
 // Otherwise, the old way:
 //
@@ -24,6 +27,10 @@ import http
 import json
 import process
 import time
+import pilot.engine
+import pilot.kit
+import pilot.kit.{Progress}
+import pilot.native
 import pilot.speech
 import pilot.speech.{Heard, Speech}
 
@@ -65,6 +72,12 @@ pub struct Voice {
     /// in `~/.pilot/venv`), the hearing model, how much silence ends a turn, whether talking
     /// over Pilot stops it, and whether a soft tick says a turn was heard.
     pub live: bool = true
+    /// Which runs it: `native`, in Pilot with sherpa-onnx, falling back to `python` (mlx-audio)
+    /// when it can't start; and where the native voice's models are (empty: `~/.pilot/voice`).
+    pub live_engine: String = "native"
+    pub voice_dir: String = ""
+    /// Whether the native voice learns the user's voice and ignores others.
+    pub speaker: bool = true
     pub python: String = ""
     pub stt_model: String = "mlx-community/parakeet-tdt-0.6b-v2"
     pub final_stt_model: String = "mlx-community/Qwen3-ASR-1.7B-8bit"
@@ -78,17 +91,57 @@ pub struct Voice {
     pub dir: String = "/tmp"
     /// The live voice, once started; copies of this `Voice` share it.
     engine: Speech? = None
+    /// Why the built-in voice wasn't used, when mlx-audio's was.
+    fallback: String = ""
     speaking: process.Child? = None
     /// Whether Kokoro can be used, once known.
     kokoro_ok: bool? = None
 
-    /// Starts the live voice, when it is asked for and its Python is there: models load (the
-    /// first time, they download). An error says why not; the old way is used then.
+    /// Starts the live voice, when it is asked for: models load (the first time, the native
+    /// voice's download, and `progress` is told how it goes). An error says why not; the old
+    /// way is used then.
     @blocking
-    pub fn start_live(mut self): Result<void> {
+    pub fn start_live(mut self, progress: fn(Progress)): Result<void> {
         if !self.live || self.engine != None {
             return
         }
+        if self.live_engine != "python" {
+            match self.start_native(progress) {
+                Ok(_) => return
+                Err(e) => {
+                    const python = speech.find_python(self.python)
+                    if python.len == 0 {
+                        return e
+                    }
+                    self.start_python()?
+                    self.fallback = "the built-in voice didn't start ({e.message}), so mlx-audio's is used"
+                    return
+                }
+            }
+        }
+        return self.start_python()
+    }
+
+    /// The voice engine in Pilot, on its own thread, downloading what it needs first.
+    @blocking
+    fn start_native(mut self, progress: fn(Progress)): Result<void> {
+        const k = kit.kit(self.voice_dir)
+        if !k.ready() {
+            kit.fetch(k, progress)?
+        }
+        const s = engine.Settings { end_ms: self.end_ms, barge: self.barge, chime: self.chime, voice: self.kokoro_voice.copy(), speed: self.kokoro_speed, speaker: self.speaker, voiceprint: k.voiceprint() }
+        var sp = Speech { python: "", dir: self.dir.copy(), voice: self.kokoro_voice.copy(), speed: self.kokoro_speed, end_ms: self.end_ms, barge: self.barge, chime: self.chime }
+        const inbox = Channel<String>.new()
+        const sink = sp.sink()
+        const to_engine = inbox
+        _ = spawn(() => native.serve(k, s, sink, to_engine))
+        sp.attach(inbox, 120000)?
+        self.engine = Some(sp)
+        return
+    }
+
+    @blocking
+    fn start_python(mut self): Result<void> {
         const python = speech.find_python(self.python)
         if python.len == 0 {
             return error("no Python with mlx-audio: make ~/.pilot/venv as the README says, or set voice_python")
@@ -114,6 +167,9 @@ pub struct Voice {
     /// What the live voice worked around while it loaded; `""` when nothing.
     pub fn live_note(self): String {
         if const sp = self.engine {
+            if self.fallback.len > 0 {
+                return if sp.loaded_note.len > 0 { "{self.fallback}; {sp.loaded_note}" } else { self.fallback.copy() }
+            }
             return sp.loaded_note.copy()
         }
         return ""

@@ -29,6 +29,7 @@
 @experimental import ui
 @experimental import ui.testing
 import pilot.apps
+import pilot.kit.{Progress}
 import pilot.agent
 import pilot.agent.{Outcome}
 import pilot.log
@@ -53,6 +54,8 @@ pub struct Note {
     pub ok: bool = true
     /// For `saved`, the saved commands, each with its number of steps after a tab.
     pub items: List<String> = []
+    /// For `loading`, how far along, from 0 to 1.
+    pub part: f64 = 0.0
 }
 
 /// What the worker is asked to do: run a command, typed, or heard first (`listen`); or forget
@@ -198,8 +201,10 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
     var s = common.lock().s.copy()
     // One voice, for hearing and speaking, so that Pilot hears you talk over it.
     var v = s.voice()
-    match v.start_live() {
+    const got_ready = (pr: Progress) => events.send(Note { kind: "loading", text: if pr.stage == "done" { "" } else { pr.line() }, part: pr.fraction() })
+    match v.start_live(got_ready) {
         Ok(_) => {
+            events.send(Note { kind: "loading" })
             const n = v.live_note()
             if n.len > 0 {
                 log.line(log.path(), "voice", n)
@@ -207,6 +212,7 @@ fn serve(common: Mutex<Shared>, version: Atomic<i64>, ending: Atomic<bool>, jobs
             }
         }
         Err(e) => {
+            events.send(Note { kind: "loading" })
             log.line(log.path(), "voice", "not live: {e.message}")
             events.send(Note { kind: "note", text: "voice: {e.message}; using the slower recorder" })
         }
@@ -486,15 +492,17 @@ pub fn timing(sound_ms: i64, stats: str): String {
 @blocking
 fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, events: Channel<Note>) {
     tell_models(common, events, false)
+    // One server for all the jobs: it holds the process Pilot started for Splash or its own
+    // server, to stop it when another server is picked or Pilot quits.
+    var h = common.lock().s.host()
     while true {
         const next = jobs.receive_blocking()
         if next == None {
-            common.lock().s.host().stop_splash()
+            h.stop_splash()
             return
         }
         const job = next ?? Job {}
         var s = common.lock().s.copy()
-        const h = s.host()
         var changed = false
         var said = String.new()
         var failed = false
@@ -508,6 +516,7 @@ fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, event
                     keep(s, "server_kind", setup.quoted(s.server_kind))
                     keep(s, "server", setup.quoted(s.server))
                     keep(s, "model", setup.quoted(""))
+                    h = s.host()
                     changed = true
                     said = "Using {servers.name(job.value)}."
                 }
@@ -544,7 +553,12 @@ fn manage(common: Mutex<Shared>, version: Atomic<i64>, jobs: Channel<Job>, event
                 }
             }
             "mtp" => {
-                events.send(Note { kind: "model_note", text: "Turning MTP {if job.on { "on" } else { "off" }}; oMLX loads the model again…", ok: true })
+                events.send(Note { kind: "model_note", text: "Turning MTP {if job.on { "on" } else { "off" }}; {h.name()} loads the model again…", ok: true })
+                if h.kind == "pilot" {
+                    s.pilot_mtp = job.on
+                    keep(s, "pilot_mtp", if job.on { "true" } else { "false" })
+                    changed = true
+                }
                 match h.set_mtp(s.model, job.on) {
                     Ok(_) => said = "MTP is {if job.on { "on" } else { "off" }}."
                     Err(e) => {
@@ -705,7 +719,7 @@ const TAB: f64 = 96
 /// The pill's key, to find it in tests.
 const PILL: i64 = 901
 /// The servers Pilot can pick, as the settings name them.
-const KINDS: [str; 3] = ["lmstudio", "omlx", "splash"]
+const KINDS: [str; 4] = ["pilot", "lmstudio", "omlx", "splash"]
 
 /// Pilot's colours: warm near-black surfaces, quiet text, and one terracotta accent for the
 /// one thing to press. Always dark, so the window and the bar on the screen look alike.
@@ -770,6 +784,9 @@ pub struct Pilot implements ui.Component {
     @state pub in_call: bool = false
     /// How quick the last spoken command was.
     @state pub timing: String = ""
+    /// What the voice's first start is downloading, and how far along it is.
+    @state pub loading: String = ""
+    @state pub loading_part: f64 = 0.0
     /// `overlay` (no window, the bar on the screen) or `window`.
     @state pub look: String = "window"
     /// Whether the window is put away, in the overlay look.
@@ -949,6 +966,16 @@ pub struct Pilot implements ui.Component {
     /// The command now: what was said, the steps, a question, and the answer; or, before the
     /// first command, what Pilot can do.
     fn now(self): ui.View<Pilot> {
+        if self.heard.len == 0 && self.phase != Listening && self.loading.len > 0 {
+            const part = self.loading_part
+            return Column(gap: 8, padding_x: 4, key: 19) {
+                Text("Getting Pilot's voice ready", weight: Medium)
+                Text("The first time, Pilot downloads its voice models from sherpa-onnx on GitHub, about 1.5 GB. They run on this Mac; nothing you say leaves it.", style: Caption, color: Muted, wrap: true)
+                Canvas("Download progress", paint: (mut p) => bar(mut p, part), height: 4)
+                Text(self.loading, style: Caption, color: Muted, wrap: true)
+            }
+                .transition(Fade)
+        }
         if self.heard.len == 0 && self.phase != Listening {
             return Column(gap: 8, padding_x: 4, key: 20) {
                 Text("Talk, or type what you want done.", weight: Medium)
@@ -1415,6 +1442,10 @@ pub struct Pilot implements ui.Component {
                 self.phase = Thinking
             }
             "said" => self.reply = n.text
+            "loading" => {
+                self.loading = n.text
+                self.loading_part = n.part
+            }
             "note" => {
                 if n.text.starts_with("step: ") {
                     self.finish_step(Did)
@@ -1534,7 +1565,7 @@ pub fn bar_of(p: Pilot): overlay.Mark {
         Asking => overlay.Mark.Bar("asking", head(p.asking, 110), if p.out_loud { "Say yes or no, or press ↩ or ⎋" } else { "↩ is yes, ⎋ is no" })
         Finished => overlay.Mark.Bar("done", head(if p.reply.len > 0 { p.reply } else { "Done." }, 120), if p.in_call { "Listening for what's next" } else { head(p.timing, 120) })
         Failed => overlay.Mark.Bar("failed", head(p.result, 120), if p.in_call { "Listening for what's next" } else { "" })
-        Ready => overlay.Mark.Bar("", "", "")
+        Ready => if p.loading.len > 0 { overlay.Mark.Bar("working", "Getting Pilot's voice ready", head(p.loading, 120)) } else { overlay.Mark.Bar("", "", "") }
     }
 }
 
@@ -1859,6 +1890,14 @@ test "the bar says what Pilot is doing" {
     assert listening.starts_with("bar\tlistening\t") && listening.contains("Just talk") && listening.contains("that's all")
     p.got(Note { kind: "ask", text: "Send it?" })
     assert overlay.encode(bar_of(p)).starts_with("bar\tasking\tSend it?\t")
+}
+
+test "the voice's download is shown until it is done" {
+    var p = Pilot {}
+    p.got(Note { kind: "loading", text: "Downloading Kokoro (Pilot's voice): 20 of 1544 MB (1%)", part: 0.01 })
+    assert overlay.encode(bar_of(p)).contains("Getting Pilot's voice ready")
+    p.got(Note { kind: "loading" })
+    assert overlay.encode(bar_of(p)) == overlay.encode(overlay.Mark.Bar("", "", ""))
 }
 
 test "the model in use and why MTP can't be switched" {

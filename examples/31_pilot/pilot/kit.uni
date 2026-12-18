@@ -1,0 +1,217 @@
+// What the voice needs on disk: sherpa-onnx's C library and the models, downloaded once, the
+// first time the voice starts, from sherpa-onnx's releases on GitHub (about 1.6 GB), into
+// `~/.pilot/voice`. Each part is fetched with curl to a `.download` file, unpacked with tar,
+// and only then moved into place, so a part that was cut off is fetched again.
+import file
+import fs
+import os
+import process
+import time
+
+/// sherpa-onnx's version: the last before 2.0, whose Kokoro still reads any word aloud (2.0
+/// leaves out words it has no pronunciation for, such as names).
+pub const SHERPA: str = "1.13.8"
+const RELEASES: str = "https://github.com/k2-fsa/sherpa-onnx/releases/download"
+
+/// One thing to download.
+pub struct Part {
+    /// What it is, for the progress line.
+    pub name: String
+    pub url: String
+    /// About how big, in bytes, for the progress.
+    pub size: i64
+    /// The file or folder it becomes, in the kit's folder: an archive unpacks to a folder.
+    pub path: String
+    pub archive: bool = false
+}
+
+pub struct Kit {
+    pub dir: String
+    /// Whether this is a Mac, whose library is a .dylib.
+    pub mac: bool = true
+
+    fn sherpa_dir(self): String {
+        return "{self.dir}/sherpa-onnx-v{SHERPA}-{if self.mac { "osx-arm64" } else { "linux-x64" }}-shared"
+    }
+
+    pub fn library(self): String {
+        return "{self.sherpa_dir()}/lib/libsherpa-onnx-c-api.{if self.mac { "dylib" } else { "so" }}"
+    }
+
+    pub fn vad(self): String {
+        return "{self.dir}/silero_vad.onnx"
+    }
+
+    pub fn fast(self): String {
+        return "{self.dir}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+    }
+
+    pub fn careful(self): String {
+        return "{self.dir}/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"
+    }
+
+    pub fn tts(self): String {
+        return "{self.dir}/kokoro-int8-multi-lang-v1_0"
+    }
+
+    pub fn speaker(self): String {
+        return "{self.dir}/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx"
+    }
+
+    /// Where the user's voice is kept.
+    pub fn voiceprint(self): String {
+        return "{self.dir}/voiceprint.json"
+    }
+
+    /// Everything, in the order it is fetched: the small parts first, so that a slow network
+    /// still gets the voice going sooner.
+    pub fn parts(self): List<Part> {
+        const os_name = if self.mac { "osx-arm64" } else { "linux-x64" }
+        return [
+            Part { name: "sherpa-onnx", url: "{RELEASES}/v{SHERPA}/sherpa-onnx-v{SHERPA}-{os_name}-shared.tar.bz2", size: if self.mac { 20314448 } else { 26000000 }, path: self.sherpa_dir(), archive: true },
+            Part { name: "Silero (when you speak)", url: "{RELEASES}/asr-models/silero_vad.onnx", size: 643854, path: self.vad() },
+            Part { name: "CAM++ (your voice)", url: "{RELEASES}/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx", size: 28281164, path: self.speaker() },
+            Part { name: "Kokoro (Pilot's voice)", url: "{RELEASES}/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2", size: 132353410, path: self.tts(), archive: true },
+            Part { name: "Parakeet (your words as you speak)", url: "{RELEASES}/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2", size: 482440461, path: self.fast(), archive: true },
+            Part { name: "Qwen3-ASR (your words, carefully)", url: "{RELEASES}/asr-models/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2", size: 878702423, path: self.careful(), archive: true },
+        ]
+    }
+
+    /// The parts not on disk yet.
+    @blocking
+    pub fn missing(self): List<Part> {
+        var out: List<Part> = []
+        for p in self.parts() {
+            const there = if p.archive { fs.is_dir(p.path) } else { fs.exists(p.path) }
+            if !there {
+                out.push(p.copy())
+            }
+        }
+        return out
+    }
+
+    @blocking
+    pub fn ready(self): bool {
+        return self.missing().len == 0
+    }
+}
+
+/// The kit in `dir`, or in `$PILOT_VOICE_DIR`, or `~/.pilot/voice`.
+@blocking
+pub fn kit(dir: str = ""): Kit {
+    const home = os.home() ?? "/tmp"
+    const env = os.env("PILOT_VOICE_DIR") ?? ""
+    const d = if dir.len > 0 { dir.copy() } else if env.len > 0 { env.copy() } else { "{home}/.pilot/voice" }
+    return Kit { dir: d, mac: os.TARGET == "macos" }
+}
+
+/// How the download is going.
+pub struct Progress {
+    /// The part being fetched.
+    pub name: String = ""
+    pub done: i64 = 0
+    pub total: i64 = 0
+    /// What is happening: `downloading`, `unpacking`, or `done`.
+    pub stage: String = "downloading"
+
+    /// "Downloading Kokoro (Pilot's voice): 412 of 1,544 MB (27%)".
+    pub fn line(self): String {
+        if self.stage == "done" {
+            return "The voice models are ready"
+        }
+        const pct = if self.total > 0 { self.done * 100 / self.total } else { 0 }
+        const verb = if self.stage == "unpacking" { "Unpacking" } else { "Downloading" }
+        return "{verb} {self.name}: {self.done / 1000000} of {self.total / 1000000} MB ({pct}%)"
+    }
+
+    pub fn fraction(self): f64 {
+        return if self.total > 0 { self.done as f64 / self.total as f64 } else { 0.0 }
+    }
+}
+
+/// Downloads what is missing, telling `report` how it goes about four times a second.
+@blocking
+pub fn fetch(kit: Kit, report: fn(Progress)): Result<void> {
+    const todo = kit.missing()
+    if todo.len == 0 {
+        return
+    }
+    fs.create_dir(kit.dir)?
+    var total: i64 = 0
+    for p in todo {
+        total = total + p.size
+    }
+    var before: i64 = 0
+    for p in todo {
+        const dest = if p.archive { "{kit.dir}/{last_part(p.url)}" } else { p.path.copy() }
+        const part = "{dest}.download"
+        var cmd = process.command("curl", ["-L", "--fail", "-sS", "--retry", "3", "-o", part, p.url])
+        cmd = cmd.stdout(process.Stdio.Null)
+        cmd = cmd.stderr(process.Stdio.Piped)
+        var child = cmd.spawn()?
+        while (child.try_wait()?) == None {
+            const got = match file.info(part) {
+                Ok(i) => i.size,
+                Err(_) => 0,
+            }
+            report(Progress { name: p.name.copy(), done: before + got, total: total })
+            time.sleep_blocking(250)
+        }
+        const status = child.wait_blocking()?
+        if !status.is_success() {
+            _ = fs.remove(part)
+            return error("couldn't download {p.name} from {p.url}")
+        }
+        before = before + p.size
+        if p.archive {
+            report(Progress { name: p.name.copy(), done: before, total: total, stage: "unpacking" })
+            fs.rename(part, dest)?
+            const out = process.command("tar", ["-xjf", dest, "-C", kit.dir]).output_blocking()
+            _ = fs.remove(dest)
+            match out {
+                Ok(o) => {
+                    if !o.status.is_success() {
+                        return error("couldn't unpack {p.name}")
+                    }
+                }
+                Err(e) => return error("couldn't unpack {p.name}: {e}")
+            }
+            if !fs.is_dir(p.path) {
+                return error("{p.name} unpacked, but {p.path} isn't there")
+            }
+        } else {
+            fs.rename(part, p.path)?
+        }
+    }
+    report(Progress { stage: "done", done: total, total: total })
+    return
+}
+
+fn last_part(url: str): String {
+    var last = ""
+    for piece in url.split("/") {
+        last = piece
+    }
+    return last.copy()
+}
+
+test "the kit names its files, and downloads the small parts first" {
+    const k = Kit { dir: "/v", mac: true }
+    assert k.library() == "/v/sherpa-onnx-v1.13.8-osx-arm64-shared/lib/libsherpa-onnx-c-api.dylib"
+    const parts = k.parts()
+    assert parts.len == 6
+    assert parts[0].name == "sherpa-onnx"
+    assert parts[parts.len - 1].path == k.careful()
+    var total: i64 = 0
+    for p in parts {
+        total = total + p.size
+    }
+    assert total > 1500000000 && total < 1600000000
+    assert last_part(parts[3].url) == "kokoro-int8-multi-lang-v1_0.tar.bz2"
+}
+
+test "progress reads as a line" {
+    const p = Progress { name: "Kokoro (Pilot's voice)", done: 412000000, total: 1544000000 }
+    assert p.line() == "Downloading Kokoro (Pilot's voice): 412 of 1544 MB (26%)"
+    assert Progress { stage: "done" }.line() == "The voice models are ready"
+}

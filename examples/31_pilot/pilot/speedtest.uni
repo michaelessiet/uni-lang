@@ -1,0 +1,360 @@
+// `--bench`: the same Pilot-style prompts sent to each model server, one server at a time, and
+// timed: the first word, how fast the prompt is read (prefill) and how fast words come after
+// it (decode).
+//
+// Each server gets its model loaded, a warm-up, then four questions:
+// - fresh: a system prompt no server has seen, so the whole prompt is read; this is prefill
+//   speed.
+// - new screen: Pilot's system prompt, cached after the first command, and a screen it hasn't
+//   seen; the first command on a new screen.
+// - follow-up: the same screen, another command; what a server keeps between commands shows
+//   here.
+// - decode: a long answer (counting in words), for decode speed.
+// Thinking is off everywhere, and the model is unloaded after its server's turn, so that only
+// one copy is in memory at a time.
+import http
+import json
+import time
+import pilot.agent
+import pilot.servers
+import pilot.servers.{Server}
+import pilot.setup
+
+/// One question's numbers, as the client saw them.
+pub struct Run {
+    pub first_ms: i64 = 0
+    pub total_ms: i64 = 0
+    pub prompt_tokens: i64 = 0
+    pub cached: i64 = 0
+    pub tokens: i64 = 0
+    /// Chunks of thinking, when the server thought though it was asked not to.
+    pub thought: i64 = 0
+    pub text: String = ""
+    /// Whether the server gave token counts (`usage`); else words were counted by chunk.
+    pub counted: bool = false
+
+    /// Words a second after the first.
+    pub fn decode_tps(self): i64 {
+        const span = self.total_ms - self.first_ms
+        return if span > 0 && self.tokens > 1 { (self.tokens - 1) * 1000 / span } else { 0 }
+    }
+
+    /// Prompt tokens read a second, counting only those not cached.
+    pub fn prefill_tps(self): i64 {
+        const read = self.prompt_tokens - self.cached
+        return if self.first_ms > 0 && read > 0 { read * 1000 / self.first_ms } else { 0 }
+    }
+
+    pub fn line(self): String {
+        var out = "first word {self.first_ms} ms, {self.tokens} tokens in {self.total_ms} ms"
+        if self.prompt_tokens > 0 {
+            out.push(", prompt {self.prompt_tokens} tokens ({self.cached} cached), prefill {self.prefill_tps()} tok/s")
+        }
+        out.push(", decode {self.decode_tps()} tok/s")
+        if !self.counted {
+            out.push(" (counted by chunk: no usage from this server)")
+        }
+        if self.thought > 0 {
+            out.push(", it thought ({self.thought} chunks) though asked not to")
+        }
+        return out
+    }
+}
+
+/// One server's results.
+pub struct Score {
+    pub name: String
+    pub model: String = ""
+    pub fresh: Run = Run {}
+    pub screen: Run = Run {}
+    pub follow: Run = Run {}
+    pub decode: Run = Run {}
+    pub note: String = ""
+}
+
+/// Asks a server one question, streamed, and times it.
+@blocking
+pub fn ask(root: str, key: str, model: str, system: str, user: str, max_tokens: i64): Result<Run> {
+    const client = http.Client { timeout_ms: 900000, total_timeout_ms: 900000 }
+    var h = Map<String, String>.new()
+    h["content-type"] = "application/json".copy()
+    if key.len > 0 {
+        h["authorization"] = "Bearer {key}"
+    }
+    var plain = false
+    while true {
+        var b = json.object()
+        b.set("model", json.text(model))
+        var msgs = json.array()
+        for pair in [["system", system], ["user", user]] {
+            var m = json.object()
+            m.set("role", json.text(pair[0]))
+            m.set("content", json.text(pair[1]))
+            msgs.push(m)
+        }
+        b.set("messages", msgs)
+        b.set("stream", json.boolean(true))
+        var so = json.object()
+        so.set("include_usage", json.boolean(true))
+        b.set("stream_options", so)
+        b.set("temperature", json.number(0.0))
+        b.set("max_tokens", json.number(max_tokens as f64))
+        if !plain {
+            var k = json.object()
+            k.set("enable_thinking", json.boolean(false))
+            b.set("chat_template_kwargs", k)
+            b.set("reasoning_effort", json.text("none"))
+        }
+        const began = time.now_ms()
+        const r = client.send_streaming_blocking("POST", "{root}/v1/chat/completions", h, b.to_json().bytes().to_list())?
+        if !r.is_success() {
+            const text = r.collect_blocking()?.text()
+            if !plain && r.status >= 400 && r.status < 500 {
+                plain = true
+                continue
+            }
+            return error("answered {r.status}: {text}")
+        }
+        var run = Run {}
+        var last = began
+        var chunks = 0
+        while const e = r.next_event_blocking()? {
+            if e.data == "[DONE]" {
+                break
+            }
+            const v = e.json()?
+            const u = v.get("usage")
+            if const n = u.get("completion_tokens").as_int() {
+                run.tokens = n
+                run.prompt_tokens = u.get("prompt_tokens").as_int() ?? 0
+                run.cached = u.get("prompt_tokens_details").get("cached_tokens").as_int() ?? 0
+                run.counted = true
+            }
+            for c in v.items_of("choices") {
+                const d = c.get("delta")
+                const said = d.get("content").as_text() ?? ""
+                const thought = d.get("reasoning_content").as_text() ?? d.get("reasoning").as_text() ?? ""
+                if said.len > 0 || thought.len > 0 {
+                    const now = time.now_ms()
+                    if run.first_ms == 0 {
+                        run.first_ms = now - began
+                    }
+                    last = now
+                    chunks += 1
+                    if thought.len > 0 {
+                        run.thought += 1
+                    }
+                    run.text.push(said)
+                }
+            }
+        }
+        run.total_ms = last - began
+        if !run.counted {
+            run.tokens = chunks
+        }
+        return run
+    }
+    return error("unreachable")
+}
+
+/// A screen of the usual size, as Pilot outlines it.
+pub fn screen(): String {
+    var out = String.new()
+    for i in 1..120 {
+        out.push("e{i} button \"Item {i}\" = value {i * 7}\n")
+    }
+    return out
+}
+
+/// The four questions on one server that already has its model loaded.
+@blocking
+pub fn run(name: str, root: str, key: str, model: str): Result<Score> {
+    var res = Score { name: name.copy(), model: model.copy() }
+    const sys = agent.SYSTEM
+    const scr = screen()
+    // A warm-up: loads what the server loads lazily and caches Pilot's system prompt.
+    _ = ask(root, key, model, sys, agent.user_message("warm-up\n{scr}", "say hi"), 8)?
+    const salt = "{time.now_ms()}"
+    res.fresh = ask(root, key, model, "Session {salt}.\n{sys}", agent.user_message(scr, "open the third item"), 64)?
+    res.screen = ask(root, key, model, sys, agent.user_message("Window {salt}\n{scr}", "open the third item"), 64)?
+    res.follow = ask(root, key, model, sys, agent.user_message("Window {salt}\n{scr}", "what is item 12 worth?"), 64)?
+    res.decode = ask(root, key, model, "You are a helpful assistant.", "Count from one to two hundred in words, separated by commas. Only the words.", 400)?
+    return res
+}
+
+/// Every server in `kinds`, one after the other, with the model that matches `want`; prints
+/// each as it goes, then a table.
+@blocking
+pub fn all(s: setup.Settings, kinds: [String], want: str): Result<void> {
+    var scores: List<Score> = []
+    for kind in kinds {
+        var h = Server.from(kind, servers.preset(kind), if kind == s.host().kind { s.api_key } else { "" })
+        h.python = s.mlx_python.copy()
+        const label = servers.name(kind)
+        print("{label} at {h.root}:")
+        for sc in one(h, want) {
+            if sc.note.len > 0 {
+                print("  {sc.note}")
+            } else {
+                print("  {sc.name}, {sc.model}")
+                print("    fresh:      {sc.fresh.line()}")
+                print("    new screen: {sc.screen.line()}")
+                print("    follow-up:  {sc.follow.line()}")
+                print("    decode:     {sc.decode.line()}")
+                print("    plan: {sc.follow.text.trim().replace("\n", " | ")}")
+            }
+            scores.push(sc.copy())
+        }
+    }
+    print("")
+    print(table(scores))
+    return
+}
+
+/// One server's scores: with MTP off, and on too where the server can switch it.
+@blocking
+fn one(h: Server, want: str): List<Score> {
+    const label = servers.name(h.kind)
+    var out: List<Score> = []
+    var model = String.new()
+    var loaded = false
+    var mtp: bool? = None
+    if h.kind == "pilot" || h.kind == "splash" {
+        model = pick(servers.local_models(), want)
+        if model.len == 0 {
+            out.push(Score { name: label, note: "no MLX model matching \"{want}\" in ~/.omlx/models, ~/.lmstudio/models or ~/.pilot/models" })
+            return out
+        }
+        mtp = if h.kind == "pilot" { Some(false) } else { None }
+    } else {
+        if !h.answers() {
+            out.push(Score { name: label, note: "isn't running; start it to include it" })
+            return out
+        }
+        const rows = match h.models() {
+            Ok(r) => r
+            Err(e) => {
+                out.push(Score { name: label, note: e.message.copy() })
+                return out
+            }
+        }
+        var ids: List<String> = []
+        for r in rows {
+            ids.push(r.id.copy())
+        }
+        model = pick(ids, want)
+        for r in rows {
+            if r.id == model {
+                loaded = r.loaded
+                mtp = r.mtp
+            }
+        }
+        if model.len == 0 {
+            out.push(Score { name: label, note: "has no model matching \"{want}\"" })
+            return out
+        }
+    }
+    var tries: List<bool> = [false]
+    if mtp != None {
+        tries.push(true)
+    }
+    const was = mtp ?? false
+    for on in tries {
+        const name = if mtp == None { label.copy() } else { "{label}{if on { " MTP" } else { "" }}" }
+        if h.kind == "pilot" {
+            h.want_mtp(on)
+        } else if mtp != None {
+            if const e = h.set_mtp(model, on).err() {
+                out.push(Score { name: name, note: "MTP {if on { "on" } else { "off" }}: {e.message}" })
+                continue
+            }
+        }
+        if h.kind == "pilot" || h.kind == "splash" || !loaded {
+            print("  loading {model}{if on { " with MTP" } else { "" }}…")
+            if const e = h.load(model).err() {
+                out.push(Score { name: name, note: e.message.copy() })
+                continue
+            }
+        }
+        if h.kind == "pilot" && on {
+            const rows = h.models().ok() ?? []
+            var drafting = false
+            var why = String.new()
+            for r in rows {
+                if r.loaded {
+                    drafting = r.mtp == Some(true)
+                    why = r.mtp_note.copy()
+                }
+            }
+            if !drafting {
+                out.push(Score { name: name, note: "MTP didn't turn on: {why}" })
+                continue
+            }
+        }
+        // Splash names a local model `local/NAME`; the others take the name they list.
+        var asked = model.copy()
+        if h.kind == "splash" {
+            for r in h.models().ok() ?? [] {
+                asked = r.id.copy()
+            }
+        }
+        match run(name, h.root, h.key(), asked) {
+            Ok(sc) => out.push(sc)
+            Err(e) => out.push(Score { name: name, note: e.message.copy() })
+        }
+    }
+    if mtp != None && h.kind == "omlx" {
+        _ = h.set_mtp(model, was)
+    }
+    // Only one copy of the model in memory at a time: the next server needs the room.
+    _ = h.unload(model)
+    print("  unloaded {model}")
+    return out
+}
+
+/// The model a server has that matches `want` (case aside), loaded ones first; `""` if none.
+pub fn pick(ids: [String], want: str): String {
+    const w = want.to_lower()
+    for id in ids {
+        if id.to_lower().contains(w) {
+            return id.copy()
+        }
+    }
+    return String.new()
+}
+
+/// The table of all servers' results.
+pub fn table(results: [Score]): String {
+    var out = "server      first word: fresh / new screen / follow-up    prefill tok/s   decode tok/s\n".copy()
+    for r in results {
+        if r.note.len > 0 {
+            out.push("{pad(r.name, 11)} {r.note}\n")
+            continue
+        }
+        const firsts = "{r.fresh.first_ms} / {r.screen.first_ms} / {r.follow.first_ms} ms"
+        out.push("{pad(r.name, 11)} {pad(firsts, 42)} {pad("{r.fresh.prefill_tps()}", 15)} {r.decode.decode_tps()}\n")
+    }
+    return out
+}
+
+fn pad(s: str, n: i64): String {
+    var out = s.copy()
+    while out.len < n {
+        out.push(" ")
+    }
+    return out
+}
+
+test "speeds come from the times and the counts" {
+    const r = Run { first_ms: 200, total_ms: 1200, prompt_tokens: 3000, cached: 1000, tokens: 101, counted: true }
+    assert r.decode_tps() == 100
+    assert r.prefill_tps() == 10000
+    assert r.line().contains("decode 100 tok/s")
+    assert pick(["a/Other", "unsloth/Qwen4-35B-A3B-MLX-4bit"], "qwen4-35b") == "unsloth/Qwen4-35B-A3B-MLX-4bit"
+    assert pick(["a"], "b") == ""
+}
+
+test "the table has a line for each server" {
+    const t = table([Score { name: "Built-in", decode: Run { first_ms: 10, total_ms: 110, tokens: 11 } }, Score { name: "Splash", note: "not installed" }])
+    assert t.contains("Built-in") && t.contains("Splash      not installed")
+}
