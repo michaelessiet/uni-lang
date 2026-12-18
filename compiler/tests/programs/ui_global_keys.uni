@@ -1,0 +1,60 @@
+// uni: test
+// Global keys (docs/std/ui.md, "The system's services"): keys a window asks the system to hold
+// for it, which run while another program is in front. A test reads the chords held, as the
+// system is asked for them, and presses one as the user would.
+@experimental import ui
+@experimental import ui.testing
+
+struct Dictation implements ui.Component {
+    @state listening: bool = false
+    @state shown: i64 = 0
+    @state quick: bool = true
+
+    fn view(self): ui.View<Dictation> {
+        var keys: List<ui.KeyBinding<Dictation>> = [
+            Key("cmd-shift-space", (mut me) => me.listening = !me.listening),
+            Key("ctrl-alt-D", (mut me) => me.shown += 1),
+        ]
+        if self.quick {
+            keys.push(Key("shift-cmd-f12", (mut me) => me.quick = false))
+        }
+        return Window("Dictation", global_keys: keys, status_items: [
+            StatusItem(if self.listening { "Listening" } else { "Idle" }),
+        ]) {
+            Text(if self.listening { "Listening" } else { "Idle" })
+        }
+    }
+}
+
+struct Plain implements ui.Component {
+    fn view(self): ui.View<Plain> {
+        return Window("Plain") {
+            Text("No keys")
+        }
+    }
+}
+
+test "the keys held, written one way" {
+    var app = ui.testing.start(Dictation {})
+    print(app.global_keys())
+}
+
+test "pressing a global key runs its handler" {
+    var app = ui.testing.start(Dictation {})
+    print("pressed: {app.press_global_key("cmd-shift-space")}")
+    app.expect_text("Listening")
+    print("status items: {app.status_items()}")
+    // The modifiers in any order.
+    print("pressed: {app.press_global_key("shift-cmd-space")}, listening {app.root.listening}")
+    print("pressed: {app.press_global_key("alt-ctrl-D")}, shown {app.root.shown}")
+    print("pressed one not held: {app.press_global_key("cmd-space")}")
+}
+
+test "the keys follow the view" {
+    var app = ui.testing.start(Dictation {})
+    print("pressed: {app.press_global_key("cmd-shift-f12")}")
+    print(app.global_keys())
+    print("pressed it again: {app.press_global_key("cmd-shift-f12")}")
+    var plain = ui.testing.start(Plain {})
+    print("plain holds none: \"{plain.global_keys()}\", pressed: {plain.press_global_key("cmd-shift-space")}")
+}

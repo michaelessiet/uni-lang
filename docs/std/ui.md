@@ -1015,6 +1015,13 @@ Window("Mail", dock_badge: if self.unread > 0 { "{self.unread}" } else { "" }, d
   `on_notification_click` the key, as a `String`. The first one asks the user whether the
   program may post them; until they answer, those posted wait, and if they say no, they are
   dropped.
+- **`global_keys`** are `Key`s that run while another program is in front, and while the
+  window is hidden or minimized: `Key("cmd-shift-space", (mut me) => me.listen())` for a
+  launcher or a dictation tool. Each is one chord, a key with modifiers (letters, digits,
+  punctuation, `space`, `enter`, `tab`, `escape`, `backspace`, `delete`, the arrows, `home`,
+  `end`, `pageup`, `pagedown`, `f1` to `f12`), held for the program while it is in the view.
+  A key another program or the system holds already is not taken from it: the program says so
+  on standard error, and its other keys are held.
 - **`on_open_urls`** is given what the system asks the program to open: files opened with it
   in the Finder or dropped on its icon in the Dock, as their paths, and links of the URL
   schemes it registers, as written (`notes://open/42`), also when they are what started it.
@@ -1031,14 +1038,18 @@ framework is loaded when the first is posted. Only an application, built with `u
 --app` and signed, can post notifications: a program run on its own (`uni run`) says so on
 standard error the first time, and goes on without them. While the program is in front its
 notifications show as they do when it is not, as banners. All of it goes when `ui.run`
-returns. Where `ui.run` has no window, none of it is shown.
+returns. Where `ui.run` has no window, none of it is shown. A global key is a Carbon hot key
+(`RegisterEventHotKey`), which needs no permission from the user, unlike a monitor of every key
+typed: the system takes the key while it is held, so the program in front does not see it.
+On other systems global keys are not held yet.
 
 Tests read and use them as the system would show them: `Tester.dock_badge()`,
 `dock_menu()` and `choose_dock_menu("New Message")`; `status_items()`, as text with each
 item's title, icon and label and its menu under it, and `choose_status_item("3 > Mark All
 Read")`, which clicks one named by its title (or label) or chooses in its menu; the
 notifications posted, `notifications()`, as `"m-12": title "Ada", body "Lunch?"`, and
-`click_notification("m-12")`; and `open_urls(urls)`.
+`click_notification("m-12")`; `open_urls(urls)`; and `global_keys()`, the chords held a line
+each, and `press_global_key("cmd-shift-space")`, which runs its handler as the system does.
 
 ## Controls
 
@@ -1545,6 +1556,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |
 | `status_items()`, `choose_status_item(titles)` | The status items as text; one clicked, or an item of its menu chosen, `"Sync > Pause"` |
+| `global_keys()`, `press_global_key(chord)` | The window's global keys, a chord a line; one pressed as while another program is in front |
 | `notifications()`, `click_notification(id)`, `open_urls(urls)` | The notifications posted, and a click on one; files and URLs the system opens with the program |
 | `run_effects()`, `step_effects()`, `running()` | Runs the tasks of effects and streams to the end, or one turn each; how many are running |
 | `accessibility()`, `expect_accessibility(text)`, `perform(action, ...)` | The accessibility tree as text, and a screen reader's actions |

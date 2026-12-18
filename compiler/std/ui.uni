@@ -852,6 +852,7 @@ pub struct View<S> {
     badge: String = ""
     dock: List<View<S>> = []
     status: List<View<S>> = []
+    global_keys: List<KeyBinding<S>> = []
     notice_click: fn(mut S, own String)? = None
     open_urls: fn(mut S, own List<String>)? = None
     /// A native view's: what it shows, and a web view's handlers.
@@ -898,12 +899,14 @@ pub struct View<S> {
     /// to its menu there; `status_items` the `StatusItem`s it shows at the right of the menu
     /// bar. `on_notification_click` is given the key of a `Notification` the user clicked, and
     /// `on_open_urls` the files (as paths) and URLs the system asks the program to open.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own children: List<View<S>> = []): View<S> {
+    /// `global_keys` are `Key`s that run while another program is in front, and while the
+    /// window is hidden or minimized: a launcher's or a dictation tool's `"cmd-shift-space"`.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys }
     }
 
     /// A program of several windows: its children are its `Window`s, each open while it is in
@@ -2305,7 +2308,7 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         if rt.menu_bar.len == 0 && rt.app_menus.len > 0 {
             rt.menu_bar = rt.app_menus.copy()
         }
-        lower_services(v.badge, v.dock, v.status, take(mut v.notice_click), take(mut v.open_urls), cx, mut rt, path)
+        lower_services(v.badge, v.dock, v.status, take(mut v.notice_click), take(mut v.open_urls), swap_out(mut v.global_keys, []), cx, mut rt, path)
         if v.active != None {
             const h = shared take(mut v.active)!
             n.active_slot = cx.table.actions.len
@@ -3619,6 +3622,8 @@ struct Runtime {
     notice_slot: i64 = -1
     open_owner: String = ""
     open_slot: i64 = -1
+    /// The window's `global_keys`, which the platform registers with the system.
+    global_keys: List<GlobalKey> = []
     /// The notifications posted, in order; the platform posts them from its own count on.
     notices: List<Notice> = []
     /// The layers that trap the focus, open at the last frame, and where the focus was before
@@ -7398,6 +7403,20 @@ pub struct Tester<C> {
         const opened = open_urls_in(mut self.rt, given)
         self.frame()
         return opened
+    }
+
+    /// The keys the window asks the system to hold for it (`Window(global_keys:)`), a line
+    /// each, as `"cmd-shift-space"`.
+    pub fn global_keys(self): String {
+        return describe_global_keys(self.rt.global_keys)
+    }
+
+    /// Presses a global key, as the user does while another program is in front: its handler
+    /// runs, and a frame. Whether the window binds `chord`, written as `Key` takes it.
+    pub fn press_global_key(mut self, chord: str): bool {
+        const pressed = run_global_key(mut self.rt, chord)
+        self.frame()
+        return pressed
     }
 
     /// Text an input method is composing, shown in the focused field at the caret: the
