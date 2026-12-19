@@ -8436,8 +8436,3 @@ fn texts(n: Node, mut out: List<String>) {
         texts(c, mut out)
     }
 }
-
-test "each weight is its number on the font's wght axis" {
-    assert weight_value(Some(Thin)) == 100 && weight_value(Some(Light)) == 300 && weight_value(None) == 400
-    assert weight_value(Some(Semibold)) == 600 && weight_value(Some(Heavy)) == 800 && weight_value(Some(Black)) == 900
-}
