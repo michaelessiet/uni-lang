@@ -2152,11 +2152,24 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
             // A wheel's notches are lines; a trackpad's deltas are points already.
             var dy = event.scrollingDeltaY()
+            var dx = event.scrollingDeltaX()
             if !event.hasPreciseScrollingDeltas() {
                 dy *= 16
+                dx *= 16
+                // A mouse's wheel with Shift held scrolls across, as AppKit's views do.
+                if (event.modifierFlags() & apple.NS_FLAG_SHIFT) != 0 && dx == 0 {
+                    dx = dy
+                    dy = 0
+                }
             }
             self.host.rt.pointer_move(p.x, p.y)
-            wheel(mut self.host.rt, p.x, p.y, -dy)
+            // A row that scrolls across takes the sideways part; the rest goes up or down.
+            if dx != 0 && wheel_x(mut self.host.rt, p.x, p.y, -dx) && math.abs(dx) >= math.abs(dy) {
+                dy = 0
+            }
+            if dy != 0 {
+                wheel(mut self.host.rt, p.x, p.y, -dy)
+            }
         }
         changed(self.host)
     }

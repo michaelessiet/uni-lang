@@ -1,0 +1,5 @@
+the last chip starts past the row's edge: true
+scrolled across by 200: true
+no further than its last chip: true
+the chip scrolled into view is pressed: true
+a row that fits doesn't move: true

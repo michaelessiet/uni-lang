@@ -778,7 +778,7 @@ fn place_blocks(mut rt: Runtime) {
         rt.boxes.tree.set_style(id, bs)
         rt.boxes.tree.compute_with(id, mut rt.texts, width: Some(math.max(0.0, w)))
         trail.push(0)
-        place_at(rt.boxes, mut rt.tree, trail, 0, x, y, rt.scroll)
+        place_at(rt.boxes, mut rt.tree, trail, 0, x, y, rt.scroll, rt.scroll_x)
     }
 }
 
