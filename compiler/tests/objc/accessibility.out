@@ -1,0 +1,14 @@
+available: true
+app pid: true
+app role: AXApplication
+window role: AXWindow
+found the button: true
+found the field: true
+found the text: true
+button can press: true
+button frame inside the window: true
+pressed: true
+field: Ada
+element at its middle: true
+checked: true
+closed

@@ -59,7 +59,7 @@ struct Host {
     menu_built: bool = false
     menu_target: apple.NSObject? = None
     /// The screen reader's elements, by the path of the element each stands for, and the
-    /// accessibility tree they answer from, made again after a frame (`access_due`). Nothing
+    /// accessibility tree they answer from, made again after a build or a frame (`access_due`). Nothing
     /// is made, and nothing announced, until something asks the view for its children.
     access_elements: Map<String, apple.NSObject> = Map<String, apple.NSObject>.new()
     access: List<AccessNode> = []
@@ -1353,6 +1353,9 @@ fn want_frame(h: shared mut Host, why: i64) {
 fn rebuild(h: shared mut Host, why: i64) {
     const start = stats_clock(h)
     h.rt.rebuild()
+    // What the elements answer is made again from the new tree when next asked, not only
+    // after a frame: a program that sets a field's value reads it back before one is drawn.
+    h.access_due = true
     count_build(h, start)
     want_frame(h, why)
 }
@@ -1529,6 +1532,19 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
     fn isAccessibilityExpanded(self): bool {
         const a = access_node(self.host, self.path) ?? return false
         return a.states.contains("expanded")
+    }
+
+    /// A field's text, replaced: by a program driving the window through the Accessibility
+    /// API (`AXValue`), or by dictation. Typed into it in place of all it shows, so that its
+    /// `on_change` is given the new text as it is when the person types it.
+    fn setAccessibilityValue(self, value: apple.NSObject?) {
+        var text: String = ""
+        if const v = value {
+            unsafe {
+                text = apple.text(apple.NSString.from_raw(__objc<*void>(c"send:description", v.raw())))
+            }
+        }
+        _ = access_set_text(self.host, self.path, text)
     }
 
     fn accessibilityPerformPress(self): bool {
@@ -2609,6 +2625,26 @@ fn access_perform(h: shared mut Host, path: str, action: str): bool {
     }
     const n = find(h.rt.tree, path) ?? return false
     perform_action(mut h.rt, n, action)
+    changed(h)
+    return true
+}
+
+/// Replaces the text of the field at `path` as if the person selected all it shows and typed
+/// `text`. Whether it is a field that can be typed in.
+fn access_set_text(h: shared mut Host, path: str, text: str): bool {
+    const n = find(h.rt.tree, path) ?? return false
+    if (n.kind != TextField && n.kind != TextArea) || n.style.disabled {
+        return false
+    }
+    h.rt.set_focus(path)
+    h.rt.key("cmd-a")
+    h.rt.rebuild()
+    if text.len == 0 {
+        h.rt.key("backspace")
+        h.rt.rebuild()
+    } else {
+        h.rt.type_text(text)
+    }
     changed(h)
     return true
 }

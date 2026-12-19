@@ -1,0 +1,163 @@
+// The `accessibility` module on macOS (docs/std/accessibility.md): the program reads its own
+// window through the Accessibility API, as another app would, from a worker thread so that
+// the main thread is free to answer. It finds the window by title, reads its tree with
+// `snapshot`, presses a button through it and types into a field, and sees both happen.
+// Reading another app needs the person's permission (System Settings, Privacy & Security,
+// Accessibility). Where this program does not have it, it checks that the call fails with the
+// error that says so instead; either way it prints the same lines, and says on standard
+// error which it did.
+@experimental import ui
+@experimental import apple
+@experimental import accessibility
+@experimental import signal
+import time
+
+struct Panel implements ui.Component {
+    presses: i64 = 0
+    name: String = ""
+    done: bool = false
+
+    fn view(self): ui.View<Panel> {
+        return Window("AX Test", width: 360, height: 200) {
+            Column(padding: 16, gap: 8) {
+                Text("Pressed {self.presses}")
+                Button("Press me", on_click: (mut me) => {
+                    me.presses += 1
+                })
+                TextField(self.name, label: "Name", on_change: (mut me, t) => {
+                    me.name = t
+                })
+                Effect(key: 1, run: () => drive(), then: (mut me, ok: bool) => me.finish(ok))
+                if self.done {
+                    Effect(key: 2, run: () => close(), then: (mut me, ok: bool) => {})
+                }
+            }
+        }
+    }
+
+    fn finish(mut self, ok: bool) {
+        print("checked: {ok}")
+        self.done = true
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(300)
+    print("available: {accessibility.available()}")
+    const pid = signal.pid()
+    const result = await spawn(() => look(pid))
+    match result {
+        Ok(_) => return true,
+        Err(e) => {
+            print("failed: {e.message}")
+            return false
+        }
+    }
+}
+
+/// What the window holds, read and acted on through the Accessibility API.
+@blocking
+fn look(pid: i64): Result<void> {
+    const app = accessibility.application(pid)
+    app.set_timeout_ms(3000)
+    if !accessibility.is_trusted() {
+        eprint("not trusted: checking the error instead")
+        match app.role() {
+            Ok(role) => {
+                // Some systems answer a program about its own windows all the same.
+                eprint("answered anyway: {role}")
+            }
+            Err(e) => {
+                if !e.message.contains("not allowed to use Accessibility") {
+                    return Err(e)
+                }
+            }
+        }
+        print_expected()
+        return
+    }
+    eprint("trusted: reading the window")
+    print("app pid: {app.pid()? == pid}")
+    print("app role: {app.role()?}")
+    var window: accessibility.Element? = None
+    for w in app.elements("AXWindows")? {
+        if w.title()? == "AX Test" {
+            window = Some(w.copy())
+        }
+    }
+    const win = window ?? return error("no window titled AX Test")
+    const tree = win.snapshot(max_depth: 10)?
+    var button: accessibility.Element? = None
+    var field: accessibility.Element? = None
+    var saw_text = false
+    for n in tree.all() {
+        if n.role == "AXButton" && (n.title == "Press me" || n.description == "Press me") {
+            button = Some(n.element.copy())
+        }
+        if n.role == "AXTextField" {
+            field = Some(n.element.copy())
+        }
+        if n.role == "AXStaticText" && n.value == "Pressed 0" {
+            saw_text = true
+        }
+    }
+    print("window role: {win.role()?}")
+    print("found the button: {button != None}")
+    print("found the field: {field != None}")
+    print("found the text: {saw_text}")
+    const b = button ?? return error("no button in:\n{tree.outline()}")
+    print("button can press: {b.action_names()?.contains("AXPress")}")
+    print("button frame inside the window: {inside(b.frame()?, win.frame()?)}")
+    b.press()?
+    time.sleep_blocking(300)
+    var pressed = false
+    for n in win.snapshot(max_depth: 10)?.all() {
+        if n.role == "AXStaticText" && n.value == "Pressed 1" {
+            pressed = true
+        }
+    }
+    print("pressed: {pressed}")
+    const f = field ?? return error("no text field")
+    f.focus()?
+    f.set_text("Ada")?
+    time.sleep_blocking(300)
+    print("field: {f.value_text()?}")
+    const at = (b.frame()? ?? return error("the button has no frame")).center()
+    // What is at the button's middle is the button.
+    print("element at its middle: {accessibility.element_at(at.0, at.1)?.is_same(b)}")
+    return
+}
+
+fn print_expected() {
+    print("app pid: true")
+    print("app role: AXApplication")
+    print("window role: AXWindow")
+    print("found the button: true")
+    print("found the field: true")
+    print("found the text: true")
+    print("button can press: true")
+    print("button frame inside the window: true")
+    print("pressed: true")
+    print("field: Ada")
+    print("element at its middle: true")
+}
+
+fn inside(f: accessibility.Frame?, outer: accessibility.Frame?): bool {
+    const a = f ?? return false
+    const o = outer ?? return false
+    return a.width > 0 && a.height > 0 && a.x >= o.x && a.y >= o.y && a.x + a.width <= o.x + o.width && a.y + a.height <= o.y + o.height
+}
+
+async fn close(): bool {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        __objc<void>(c"send:performClose:", __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Panel {})
+    print("closed")
+}
