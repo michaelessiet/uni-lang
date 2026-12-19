@@ -224,7 +224,8 @@ fn answered(block: *void, result: *void, error: *void) {
 }
 
 /// Waits up to `timeout_ms` for the block's answer: its result, retained, or what went wrong.
-/// A block the system has not answered in time is kept, since the system may still call it.
+/// The block is kept either way (a few dozen bytes): one the system has not answered in time,
+/// since it may still call it, and one it answered, since it may still release it.
 fn wait(b: *AnswerBlock, timeout_ms: i64, what: str): Result<*void> {
     unsafe {
         const deadline = __objc<u64>(c"rt:dispatch_time", 0 as u64, timeout_ms * 1000000)
@@ -233,9 +234,11 @@ fn wait(b: *AnswerBlock, timeout_ms: i64, what: str): Result<*void> {
         }
         const result = b.result
         const err = b.error
+        // The block itself is not freed: the system may still release it after its `invoke`
+        // has signalled, on its own queue, and reads its flags to do so; freed, that read
+        // found whatever had taken its memory, and the program crashed now and then. A global
+        // block's release does nothing, so kept as it is, the late release is harmless.
         __objc<void>(c"rt:dispatch_release", b.semaphore)
-        free(b.descriptor)
-        free(b)
         if err != null {
             const message = apple.text(apple.NSString.from_raw(__objc<*void>(c"send:localizedDescription", err)))
             const code = __objc<i64>(c"send:code", err)

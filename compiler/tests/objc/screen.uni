@@ -73,6 +73,7 @@ fn look(pid: i64): Result<void> {
     }
     eprint("allowed: taking pictures")
     const shot = screen.window(w.id)?
+    eprint("took the window's")
     // At the screen's scale, 1 or 2 pixels a point.
     if shot.width < 360 || shot.height < 240 {
         return error("a picture {shot.width} by {shot.height}")
@@ -80,6 +81,7 @@ fn look(pid: i64): Result<void> {
     const c = shot.pixel(shot.width / 2, shot.height / 2)
     print("picture of the window: {if c.r > 180 && c.g < 100 && c.b < 100 { "red" } else { "{c.r},{c.g},{c.b}" }}")
     const all = screen.display()?
+    eprint("took the display's")
     print("picture of the display: {if all.width >= shot.width { "taken" } else { "too small" }}")
     return
 }
