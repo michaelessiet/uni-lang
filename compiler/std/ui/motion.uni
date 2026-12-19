@@ -58,6 +58,9 @@ struct Anim {
     dx: Spring
     dy: Spring
     scale: Spring
+    /// How far the scroll views it is in were scrolled, in all, when its frame was last
+    /// taken: scrolling moves it with them at once, not on its spring.
+    scroll: f64 = 0
 }
 
 fn new_anim(curve: Curve, f: Rect): Anim {
@@ -102,18 +105,35 @@ fn transition_from(t: Transition): (f64, f64, f64, f64) {
 /// `.transition` that appeared enters, and one that is gone leaves as a ghost. Under Reduce
 /// Motion everything arrives at once.
 fn sync_anims(mut rt: Runtime) {
+    // The window changed size since the last frame: what `.animated` moves is the view's own
+    // change, not the window's, so everything takes its new frame at once (it eased after the
+    // window's edge, and lagged behind a resize).
+    const resized = rt.motion_width >= 0.0 && (rt.width != rt.motion_width || rt.height != rt.motion_height)
+    rt.motion_width = rt.width
+    rt.motion_height = rt.height
     if rt.anims.len == 0 && rt.present.len == 0 && rt.ghosts.len == 0 && !has_motion(rt.tree) {
         return
     }
     var now: Map<String, Node> = Map<String, Node>.new()
-    collect_motion(rt.tree, mut now)
+    var scrolled: Map<String, f64> = Map<String, f64>.new()
+    collect_motion(rt, rt.tree, mut now, mut scrolled, 0.0)
     for p, n in now {
         const curve = n.style.animated ?? Spring
         const f = n.frame
+        const scroll = scrolled.get(p) ?? 0.0
         if const old = rt.anims.get(p) {
             var a = old.copy()
-            if rt.reduce_motion {
+            // Scrolling moves it with the content it is in, at once: on its spring, a row's
+            // parts trailed behind it as a list scrolled.
+            const by = scroll - a.scroll
+            if by != 0.0 {
+                a.y.value -= by
+                a.y.target -= by
+            }
+            a.scroll = scroll
+            if rt.reduce_motion || resized {
                 a = new_anim(curve, f)
+                a.scroll = scroll
             } else {
                 a.x.target = f.x
                 a.y.target = f.y
@@ -131,6 +151,7 @@ fn sync_anims(mut rt: Runtime) {
             continue
         }
         var a = new_anim(curve, f)
+        a.scroll = scroll
         if const t = n.style.transition {
             // A view that appears after the first frame enters.
             if rt.frames > 0 && !rt.reduce_motion {
@@ -186,12 +207,16 @@ fn has_motion(n: Node): bool {
     return false
 }
 
-fn collect_motion(n: Node, mut out: Map<String, Node>) {
+/// The views that move under `.animated` or `.transition`, by path, and how far the scroll
+/// views each is in are scrolled in all (`scroll`, those above `n`).
+fn collect_motion(rt: Runtime, n: Node, mut out: Map<String, Node>, mut scrolled: Map<String, f64>, scroll: f64) {
     if n.style.animated != None || n.style.transition != None {
         out[n.path.copy()] = n.copy()
+        scrolled[n.path.copy()] = scroll
     }
+    const inner = if n.kind == Scroll || n.kind == List { scroll + (rt.scroll.get(n.path) ?? 0.0) } else { scroll }
     for c in n.children {
-        collect_motion(c, mut out)
+        collect_motion(rt, c, mut out, mut scrolled, inner)
     }
 }
 

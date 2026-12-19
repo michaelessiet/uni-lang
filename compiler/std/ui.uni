@@ -3493,6 +3493,9 @@ struct Runtime {
     width: f64 = 800
     height: f64 = 600
     sized: bool = false
+    /// The window's size when the animations last took their frames (`sync_anims`); -1 before.
+    motion_width: f64 = -1
+    motion_height: f64 = -1
     theme: Theme = Theme {}
     instances: Map<String, Box<any Instance>> = Map<String, Box<any Instance>> {}
     tree: Node = Node {}

@@ -107,3 +107,64 @@ test "Reduce Motion" {
     app.refresh()
     print("animating {app.is_animating()}: {drawn(app.scene(), "fill=#366ffbff")} {drawn(app.scene(), "#30a46c")}")
 }
+
+struct Feed implements ui.Component {
+    fn view(self): ui.View<Feed> {
+        return Window("Feed", width: 400, height: 300) {
+            Scroll(grow: 1, key: 5) {
+                Column(padding: 16, gap: 8) {
+                    for i in 0..30 {
+                        Row(gap: 8, key: 100 + i) {
+                            Text("Message {i}")
+                            if i == 3 {
+                                Text("Did 1 step", padding: 4, background: Success, radius: 6, key: 10)
+                                    .animated(curve: Snappy)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The y of the first quad drawn in `fill`.
+fn drawn_y(scene: str, fill: str): f64 {
+    const line = drawn(scene, fill)
+    const parts = line.split(" ").to_list()
+    return if parts.len > 2 { f64.parse(parts[2]) ?? -1.0 } else { -1.0 }
+}
+
+fn fill_of(scene: str, y: f64): String {
+    for line in scene.split("\n") {
+        const parts = line.split(" ").to_list()
+        if line.starts_with("quad") && parts.len > 5 && (f64.parse(parts[2]) ?? -9.0) == math.round(y) {
+            for p in parts {
+                if p.starts_with("fill=") {
+                    return p.copy()
+                }
+            }
+        }
+    }
+    return "".copy()
+}
+
+test "an animated view scrolls with its content at once, not on its spring" {
+    var app = ui.testing.start(Feed {})
+    const fill = fill_of(app.scene(), app.frame_of(key: 10).y)
+    app.scroll(60, key: 5)
+    const laid = app.frame_of(key: 10).y
+    print("scrolled: laid out at y {math.round(laid)}, drawn at y {math.round(drawn_y(app.scene(), fill))}, animating {app.is_animating()}")
+    app.scroll(-30, key: 5)
+    print("scrolled back: laid out at y {math.round(app.frame_of(key: 10).y)}, drawn at y {math.round(drawn_y(app.scene(), fill))}")
+}
+
+test "an animated view takes the window's new size at once, not on its spring" {
+    var app = ui.testing.start(Drawer { wide: true })
+    app.resize(600, 300)
+    print("resized: laid out at {at(app.frame_of(key: 1))}, drawn {drawn(app.scene(), "fill=#366ffbff")}, animating {app.is_animating()}")
+    // Its own change still moves on its spring.
+    app.root.wide = false
+    app.refresh()
+    print("its own move after: animating {app.is_animating()}")
+}

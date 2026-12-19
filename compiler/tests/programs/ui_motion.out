@@ -34,4 +34,10 @@ out: not drawn
 ok      a view comes in and goes out
 animating false: quad 333 16 51 36 fill=#366ffbff radius=8 quad 16 104 368 36 fill=#30a46cff radius=8
 ok      Reduce Motion
-4 passed, 0 failed
+scrolled: laid out at y 40.0, drawn at y 40.0, animating false
+scrolled back: laid out at y 70.0, drawn at y 70.0
+ok      an animated view scrolls with its content at once, not on its spring
+resized: laid out at 533.0,16.0 51.0x36.0, drawn quad 533 16 51 36 fill=#366ffbff radius=8, animating false
+its own move after: animating true
+ok      an animated view takes the window's new size at once, not on its spring
+6 passed, 0 failed
