@@ -39,16 +39,34 @@ struct Host {
     glazed: bool = false
     /// The system's settings changed: the loop reads them at its next turn, not while AppKit
     /// tells of it, which may be in the middle of a task or a frame.
-    system_due: bool = false
+    system_due: Atomic<bool> = Atomic.new(false)
+    /// How many menus AppKit is tracking (open), from its notifications: while one is, a turn
+    /// of AppKit's tracking loop runs the async loop but not the host's `step`. A host step
+    /// from inside a menu's tracking ran while the host was in use further out (an
+    /// Accessibility press, a status item's menu opened from the loop's wait), and changed it
+    /// under that use. An atomic, set by the notifications as the ones above are.
+    menus_open: Atomic<i64> = Atomic.new(0)
     /// Ticks at the screen's refresh while something moves (`CADisplayLink`); before macOS
     /// 14, which has none, a timer does.
     link: apple.CADisplayLink? = None
     /// Whether any of the window can be seen. Hidden, it is not drawn, and nothing ticks.
     visible: bool = true
-    occlusion_due: bool = false
     /// Whether the window is the key window, the one the keys go to. With `visible`, whether
     /// it is active for `Window(on_active:)`.
     key: bool = true
+    /// Set by the window delegate when the window is covered or seen again (`occlusion_due`,
+    /// read from the window on the loop's next turn), or takes the keys (`key_due` 1) or gives
+    /// them up (2), the last of which the loop copies to `key`. Atomics, since AppKit tells of
+    /// these from inside the calls that cause them, which may be a handler of the program's
+    /// that runs while the loop holds the host.
+    occlusion_due: Atomic<bool> = Atomic.new(false)
+    key_due: Atomic<i64> = Atomic.new(0)
+    /// Menu items chosen (`UniMenuTarget`), as `MENUS_*`, a tab and the item's action, for the
+    /// loop to run on its next turn. A channel for the same reason as the atomics above:
+    /// AppKit sends an item's action from inside the calls that cause it (an Accessibility
+    /// press, or a status item changed while its menu is open), which may run while the loop
+    /// holds the host, and running it there changed the host under that call.
+    chosen: Channel<String> = Channel<String>.new()
     /// The frames presented.
     drawn: i64 = 0
     /// What the menu bar's items run, by their tags: `key:` and a chord to press, or the path
@@ -1819,7 +1837,7 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
 
     /// The system's appearance changed, light or dark.
     fn viewDidChangeEffectiveAppearance(self) {
-        self.host.system_due = true
+        self.host.system_due.store(true)
         wake_window(null, 0, null)
     }
 
@@ -2245,24 +2263,44 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
 
     /// The system's accent colour or its accessibility settings changed.
     fn systemChanged(self, note: apple.NSObject) {
-        self.host.system_due = true
+        // Marked, not done here: see `windowDidChangeOcclusionState`.
+        self.host.system_due.store(true)
         wake_window(null, 0, null)
     }
 
-    /// The window was covered, minimised or put away, or can be seen again.
+    /// A menu began or ended being tracked (it opened or closed): counted, for
+    /// `turn_while_tracking`.
+    @selector("uniMenuBegan:")
+    fn menu_began(self, note: apple.NSObject) {
+        _ = self.host.menus_open.fetch_add(1)
+    }
+
+    @selector("uniMenuEnded:")
+    fn menu_ended(self, note: apple.NSObject) {
+        if self.host.menus_open.fetch_sub(1) <= 0 {
+            self.host.menus_open.store(0)
+        }
+        wake_window(null, 0, null)
+    }
+
+    /// The window was covered, minimised or put away, or can be seen again. Like the two
+    /// below, it only marks the change due (`occlusion_due`, `key_due`) and wakes the loop,
+    /// which takes it on its next turn: AppKit calls these from inside the calls that cause
+    /// them, and a handler of the program's that orders its window out or in runs while the
+    /// loop holds the host, so writing the host's fields here would change it under that call.
     fn windowDidChangeOcclusionState(self, note: apple.NSObject) {
-        self.host.occlusion_due = true
+        self.host.occlusion_due.store(true)
         wake_window(null, 0, null)
     }
 
     /// The window became the one the keys go to, or another window or app did.
     fn windowDidBecomeKey(self, note: apple.NSObject) {
-        self.host.key = true
+        self.host.key_due.store(1)
         wake_window(null, 0, null)
     }
 
     fn windowDidResignKey(self, note: apple.NSObject) {
-        self.host.key = false
+        self.host.key_due.store(2)
         wake_window(null, 0, null)
     }
 
@@ -2442,7 +2480,9 @@ fn resume_quit_event(declined: bool) {
 /// mode alone, does not tick for the frames of an animation then.)
 fn turn_while_tracking(h: shared mut Host) {
     var next: f64 = 0
-    if h.stepping {
+    // Inside a step, or while a menu is open: the async loop turns, and the host waits for
+    // the menu to close (`menus_open`).
+    if h.stepping || h.menus_open.load() > 0 {
         unsafe {
             next = __objc<i64>(c"loop:turn") as f64
         }
@@ -2481,14 +2521,11 @@ objc class UniMenuTarget: apple.NSObject {
             if tag < 0 || tag >= actions.len {
                 return
             }
-            const action = actions[tag].copy()
-            if action.starts_with("key:") {
-                self.host.rt.key(action[4..action.len])
-            } else if const n = menu_item_at(self.host.rt, self.menus, action) {
-                _ = choose_bar_item(mut self.host.rt, n)
-            }
+            // Run on the loop's next turn (`run_chosen`), not here: this may be inside a
+            // call that holds the host.
+            self.host.chosen.send("{self.menus}\t{actions[tag]}")
         }
-        changed(self.host)
+        wake_window(null, 0, null)
     }
 }
 
@@ -3134,6 +3171,25 @@ fn changed(h: shared mut Host) {
     rebuild(h, WHY_INPUT)
 }
 
+/// Runs the menu items chosen since the last turn (`UniMenuTarget.choose_item`), in order,
+/// saying whether there were any.
+fn run_chosen(h: shared mut Host): bool {
+    var ran = false
+    while const c = h.chosen.try_receive() {
+        const tab = c.find("\t") ?? continue
+        const menus = i64.parse(c[0..tab]) ?? MENUS_BAR
+        const action = c[tab + 1..c.len].copy()
+        if action.starts_with("key:") {
+            h.rt.key(action[4..action.len])
+        } else if const n = menu_item_at(h.rt, menus, action) {
+            _ = choose_bar_item(mut h.rt, n)
+        }
+        changed(h)
+        ran = true
+    }
+    return ran
+}
+
 /// The view's size and scale, given to the runtime when they changed.
 fn sync_size(h: shared mut Host) {
     var width = h.rt.width
@@ -3502,18 +3558,26 @@ fn step_once(h: shared mut Host): f64 {
         next = __objc<i64>(c"loop:turn")
     }
     var built = false
-    if h.system_due {
-        h.system_due = false
+    if run_chosen(h) {
+        built = true
+    }
+    if h.system_due.swap(false) {
         built = read_system(h)
     }
     const was_hidden = !h.visible
-    if h.occlusion_due {
-        h.occlusion_due = false
+    // Whether the window can be seen and takes the keys, taken here when the window delegate
+    // said either changed (see `windowDidChangeOcclusionState`).
+    if h.occlusion_due.load() {
+        h.occlusion_due.store(false)
         if const window = h.window {
             unsafe {
                 h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
             }
         }
+    }
+    const key_due = h.key_due.swap(0)
+    if key_due != 0 {
+        h.key = key_due == 1
     }
     if (h.visible && h.key) != h.rt.active {
         h.rt.set_active(h.visible && h.key)
@@ -3704,6 +3768,9 @@ fn show_window(own rt: Runtime): Result<void> {
         const changed_sel = apple.selector("systemChanged:")
         const colors = apple.NSNotificationCenter.defaultCenter()
         colors.addObserver_selector_name_object(delegate.as_NSObject(), changed_sel, apple.ns_string(apple.NS_SYSTEM_COLORS_CHANGED), None)
+        // Menus opening and closing, the program's own and its status items'.
+        colors.addObserver_selector_name_object(delegate.as_NSObject(), apple.selector("uniMenuBegan:"), apple.ns_string("NSMenuDidBeginTrackingNotification"), None)
+        colors.addObserver_selector_name_object(delegate.as_NSObject(), apple.selector("uniMenuEnded:"), apple.ns_string("NSMenuDidEndTrackingNotification"), None)
         const workspace = apple.NSWorkspace.sharedWorkspace().notificationCenter()
         workspace.addObserver_selector_name_object(delegate.as_NSObject(), changed_sel, apple.ns_string(apple.NS_ACCESSIBILITY_DISPLAY_OPTIONS_CHANGED), None)
         _ = window.makeFirstResponder(view.as_NSResponder())

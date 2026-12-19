@@ -1,0 +1,89 @@
+// A handler that puts its own window away and brings it back (docs/std/ui.md, "Windows"). AppKit
+// tells the window's delegate of the change from inside `orderOut:` and
+// `makeKeyAndOrderFront:`, while the window's loop is handing the handler its effect's result;
+// the delegate only marks the window's state due, and the loop reads it on its next turn, so the
+// handler runs to its end and `on_active` hears where the window ends up. Each line is whether
+// the window was active at the end of a step.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Focus implements ui.Component {
+    step: i64 = 0
+    active: bool = true
+
+    fn view(self): ui.View<Focus> {
+        return Window("Focus", width: 320, height: 200, on_active: (mut me, on) => me.active = on) {
+            Column(padding: 16) {
+                Text("Focus")
+                Effect(key: self.step, run: () => drive(self.step), then: (mut me, said: String) => me.next(said))
+            }
+        }
+    }
+
+    fn next(mut self, said: String) {
+        if said.len > 0 {
+            print("{said}: {self.active}")
+        }
+        // In the handler itself, as Pilot does when it puts its window away for its overlay.
+        if self.step == 1 {
+            unsafe {
+                __objc<void>(c"send:orderOut:", window(), null)
+                __objc<void>(c"send:makeKeyAndOrderFront:", window(), null)
+            }
+        } else if self.step == 2 {
+            unsafe {
+                __objc<void>(c"send:orderOut:", window(), null)
+            }
+        } else if self.step == 3 {
+            unsafe {
+                __objc<void>(c"send:makeKeyAndOrderFront:", window(), null)
+            }
+        }
+        self.step += 1
+    }
+}
+
+fn window(): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        return __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64)
+    }
+}
+
+async fn drive(step: i64): String {
+    match step {
+        0 => {
+            await time.sleep(800)
+            return ""
+        },
+        1 => {
+            await time.sleep(100)
+            return "at first"
+        },
+        2 => {
+            await time.sleep(600)
+            return "put away and brought back in a handler"
+        },
+        3 => {
+            await time.sleep(600)
+            return "put away in a handler"
+        },
+        4 => {
+            await time.sleep(600)
+            return "brought back in a handler"
+        },
+        _ => {
+            unsafe {
+                __objc<void>(c"send:performClose:", window(), null)
+            }
+            return ""
+        },
+    }
+}
+
+fn main() {
+    ui.run(Focus {})
+    print("closed")
+}

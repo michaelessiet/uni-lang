@@ -69,7 +69,7 @@ element; two found apart are compared with `e.is_same(other)`.
 | `e.attribute_names()`, `e.action_names()` | What it has and what it can do |
 | `e.perform(action)`, `e.press()`, `e.raise()` | Actions, such as `"AXPress"`, `"AXRaise"`, `"AXShowMenu"`, `"AXIncrement"` |
 | `e.set(name, value)`, `e.set_text(text)`, `e.focus()`, `e.move_to(x, y)`, `e.resize(w, h)` | Attributes that can be set |
-| `e.snapshot(max_depth, max_nodes)` | The element and those inside it, as a tree of `Node`s |
+| `e.snapshot(max_depth, max_nodes, actions)` | The element and those inside it, as a tree of `Node`s |
 | `e.enable_full_tree()` | Asks an Electron app or a Chromium browser to build its tree |
 | `e.set_timeout_ms(ms)`, `e.pid()`, `e.raw()` | |
 
@@ -78,13 +78,18 @@ API gives them, which is also where [`input`](input.md) clicks.
 
 A `Value` is `Text(text)`, `Number(value)`, `Flag(on)`, `Point(x, y)`, `Size(width, height)`,
 `Rect(x, y, width, height)`, `Range(location, length)`, `Element(element)`, `List(items)`, or
-`Other(description)` for anything else, such as a URL.
+`Other(description)` for anything else. A URL, such as a link's `AXURL`, is `Text` of its
+address.
 
 ## Snapshots
 
 `e.snapshot(max_depth: 8, max_nodes: 2000)` reads an element and those inside it in one pass,
 asking each element for its role, subrole, title, description, value, identifier, position,
-size, whether it is enabled and focused, and its children in one message. Elements that
+size, whether it is enabled and focused, a link's address (`node.url`), whether it is still
+loading (`node.is_busy`: a web page whose `AXLoaded` is false, or an element marked
+`AXElementBusy`, as `aria-busy` is), and its children in one message. With
+`actions: false` it skips asking each element for its actions, which halves the calls on a
+large window. Elements that
 cannot be read are left out rather than failing the rest. Each `Node` keeps its `element`, to
 act on, and `node.outline()` writes the tree as indented lines, a compact view of a window for
 a person or a language model to read. `node.all()` lists the nodes in the same order.
