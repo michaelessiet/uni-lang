@@ -970,10 +970,13 @@ struct Docs implements ui.Component {
   `has_ended()` is whether `ui.run` would have returned. `move_window(x, y)` and `window_frame()`
   place the window in front on the screen and read where it is.
 
-On macOS `ui.run` shows one window so far: the one at the top of the view, or an `App`'s first.
-The program's other windows open, run and are tested headless, but are not shown, and
-`ui.run` returns when the window shown closes. A window with a key is kept where it was put
-across runs (`NSWindow`'s frame autosave).
+On macOS each of the program's windows is a window of AppKit's, shown while it is open: one
+that opens comes to the front with the keys, and one that asks with `focused` comes to the
+front while the one in front before it is still open (not when that one closed, so a window
+the program put away stays away). A click on a window brings it to the front of the
+program's, as `use_window` does; the person closing one runs its `on_close`. The menu bar is
+the menus of the window in front. A window with a key is kept where it was put across runs
+(`NSWindow`'s frame autosave); one without opens below and to the right of one already open.
 
 ## The system's services
 
@@ -1921,9 +1924,10 @@ it post them. A status item shows a title and an icon and opens a menu, not a vi
 own (a popover); its icons are Lucide's. Files and links that reach the program while no
 window is running (`ui.run` has not started, or has returned) are not kept for it. Only
 macOS has a Dock, status items, notifications and opening so far. In a program of [several
-windows](#several-windows), the Dock's badge and menu, the status items and the handlers of
-clicks and opening are those of one window, the window in front (on macOS, the one shown),
-not gathered from all of them; the notifications posted are the program's.
+windows](#several-windows), the Dock's badge and menu, the status items, the global keys and
+the handlers of clicks and opening are each those of one window, not gathered from all of
+them: on macOS, the first window open that gives them (in the order the windows first
+opened), and in tests the window in front; the notifications posted are the program's.
 
 Native views ([above](#native-views)) have a host on macOS alone, which has not yet been run on
 a Mac; elsewhere, and on iOS, they are empty boxes. There, a screen reader is told of a native

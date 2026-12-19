@@ -512,6 +512,9 @@ pub extern objc class NSWindow: NSResponder {
     fn setTitle(self, title: NSString)
     fn center(self)
     fn makeKeyAndOrderFront(self, sender: NSObject?)
+    fn orderFront(self, sender: NSObject?)
+    fn cascadeTopLeftFromPoint(self, point: CGPoint): CGPoint
+    fn setFrameTopLeftPoint(self, point: CGPoint)
     fn setContentView(self, view: NSView)
     fn contentView(self): NSView?
     fn backingScaleFactor(self): f64
