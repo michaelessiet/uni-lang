@@ -495,6 +495,10 @@ struct Vertex {
 pub struct Mesh {
     pub vertices: List<f32> = []
     pub bounds: Rect = Rect {}
+    /// Whether no two of its triangles cover the same point: the fill of one convex polygon
+    /// (`convex_fill`), its inside and its fringe side by side. Such a mesh drawn translucent
+    /// as it is looks as it would drawn opaque into a layer laid on at that opacity.
+    pub convex: bool = false
 
     /// How many triangles the mesh has.
     pub fn triangle_count(self): i64 {
@@ -503,7 +507,7 @@ pub struct Mesh {
 
     /// The mesh moved by `dx`, `dy`.
     pub fn translate(self, dx: f64, dy: f64): Mesh {
-        var out = Mesh { vertices: List<f32>.with_capacity(self.vertices.len), bounds: Rect { x: self.bounds.x + dx, y: self.bounds.y + dy, width: self.bounds.width, height: self.bounds.height } }
+        var out = Mesh { vertices: List<f32>.with_capacity(self.vertices.len), bounds: Rect { x: self.bounds.x + dx, y: self.bounds.y + dy, width: self.bounds.width, height: self.bounds.height }, convex: self.convex }
         const fx = dx as f32
         const fy = dy as f32
         var i = 0
@@ -823,7 +827,9 @@ fn convex_fill(points: [Point], fw: f64): Mesh? {
         const j = (i + 1) % n
         out.quad(inner[i], 1, outer[i], 0, outer[j], 0, inner[j], 1)
     }
-    return out.finish()
+    var mesh = out.finish()
+    mesh.convex = true
+    return mesh
 }
 
 fn fill_lines(lines: [Polyline], rule: FillRule, fw: f64): Mesh {
