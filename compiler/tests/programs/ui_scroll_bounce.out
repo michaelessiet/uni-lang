@@ -1,0 +1,5 @@
+a wheel stops at the top: true
+a swipe pulls it past the top: true, less than it moved: true
+further, by less again: true
+held while the fingers are on: true
+lifted, it springs back: true

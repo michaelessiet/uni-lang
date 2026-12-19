@@ -821,6 +821,9 @@ pub extern objc class NSEvent: NSObject {
     fn rotation(self): f32
     /// Where a gesture is: `NS_EVENT_PHASE_BEGAN` and the others.
     fn phase(self): u64
+    /// Where the scrolling a trackpad's swipe goes on with after the fingers lift is: the
+    /// same phases, 0 for an event that isn't of it.
+    fn momentumPhase(self): u64
     fn isARepeat(self): bool
     fn timestamp(self): f64
     fn otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(kind: u64, location: CGPoint, flags: u64, time: f64, window: i64, context: NSObject?, subtype: i16, data1: i64, data2: i64): NSEvent

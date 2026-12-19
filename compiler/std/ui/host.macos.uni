@@ -2163,12 +2163,17 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
                 }
             }
             self.host.rt.pointer_move(p.x, p.y)
+            // A trackpad's fingers are on it from the gesture's start until it ends; what scrolls
+            // on after them (momentum) has no phase of its own. While they are on it, a view
+            // pulled past its end stays there; then it springs back.
+            const phase = event.phase()
+            self.host.rt.stretch_held = phase != 0 && (phase & (apple.NS_EVENT_PHASE_ENDED | apple.NS_EVENT_PHASE_CANCELLED)) == 0
             // A row that scrolls across takes the sideways part; the rest goes up or down.
             if dx != 0 && wheel_x(mut self.host.rt, p.x, p.y, -dx) && math.abs(dx) >= math.abs(dy) {
                 dy = 0
             }
             if dy != 0 {
-                wheel(mut self.host.rt, p.x, p.y, -dy)
+                wheel(mut self.host.rt, p.x, p.y, -dy, elastic: event.hasPreciseScrollingDeltas())
             }
         }
         changed(self.host)
