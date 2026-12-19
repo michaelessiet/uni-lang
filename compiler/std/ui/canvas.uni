@@ -61,7 +61,10 @@ pub struct Painter {
     pub fn fill(mut self, path: vector.Path, color: Color, opacity: f64 = 1) {
         const mesh = vector.fill(path, scale: self.scale)
         if mesh.vertices.len > 0 {
-            self.marks.push(Shape(mesh, color, opacity, false))
+            // A convex shape (a circle, a rounded box) has no triangles over each other: drawn
+            // translucent as it is, without a layer the size of the window for each.
+            const flat = mesh.convex
+            self.marks.push(Shape(mesh, color, opacity, flat))
         }
     }
 
