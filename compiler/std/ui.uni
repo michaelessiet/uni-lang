@@ -6147,6 +6147,12 @@ fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
     const r = n.frame
     const radius = corner(t, n.style.radius)
     const faded = opacity < 1
+    // What is behind a layer is blurred under it as it fades in or out, by as much as it shows:
+    // drawn apart from what is behind it, a layer being faded can't blur it, and its blur
+    // came at once when it was all there.
+    if faded && n.style.blur > 0 {
+        scene.commands.push(Backdrop(r, radius, n.style.blur * opacity))
+    }
     if faded {
         scene.commands.push(Layer(None, 0, opacity))
     }
@@ -6158,7 +6164,6 @@ fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
     } else {
         scene.commands.push(Shadow(r, radius, 24, t.shadow))
     }
-    // A layer being faded is drawn apart from what is behind it, which it cannot blur.
     if n.style.blur > 0 && !faded {
         scene.commands.push(Backdrop(r, radius, n.style.blur))
     }

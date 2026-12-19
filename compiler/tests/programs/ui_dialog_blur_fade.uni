@@ -1,0 +1,42 @@
+// A dialog fading in blurs what is behind it by as much as it shows: a little at first, all of
+// it at the end. Drawn apart while it faded, it blurred nothing until it was all there, and its
+// blur came at once.
+@experimental import ui
+@experimental import ui.testing
+
+struct App implements ui.Component {
+    @state open: bool = false
+
+    fn view(self): ui.View<App> {
+        return Column(grow: 1) {
+            Button("Open", on_click: (mut me) => me.open = true)
+            if self.open {
+                Dialog("Hello", on_dismiss: (mut me) => me.open = false) {
+                    Text("A dialog")
+                }
+                    .transition(Fade)
+            }
+        }
+    }
+}
+
+fn blurs(mut t: ui.Tester<App>): String {
+    var out: List<String> = []
+    for line in t.scene().lines() {
+        if line.starts_with("backdrop") {
+            const at = line.find("blur=") ?? 0
+            out.push(line[at..line.len].copy())
+        }
+    }
+    return if out.len == 0 { "none" } else { out.join(", ") }
+}
+
+fn main() {
+    var t = ui.testing.start(App {}, width: 600, height: 400)
+    t.click(text: "Open")
+    print("as it starts to show: {blurs(mut t)}")
+    t.advance(80)
+    print("part way: {blurs(mut t)}")
+    t.advance(2000)
+    print("shown: {blurs(mut t)}")
+}
