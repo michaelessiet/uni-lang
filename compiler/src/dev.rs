@@ -150,7 +150,7 @@ pub fn run_watch(file: &str, args: &[String], opts: &BuildOptions) -> i32 {
         match crate::build(&l, opts) {
             Some(a) => {
                 stop(&mut child);
-                match Command::new(&a.exe).args(args).env("UNI_LINE_OUTPUT", "1").spawn() {
+                match Command::new(crate::run_path(&a.exe, file)).args(args).env("UNI_LINE_OUTPUT", "1").spawn() {
                     Ok(c) => child = Some(c),
                     Err(e) => {
                         ui::error(&format!("cannot run {}: {}", a.exe.display(), e));

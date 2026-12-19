@@ -162,6 +162,57 @@ pub fn store(staged: &Path, key: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+/// The executable at `exe` under the name `name`, for `uni run` to start it by: macOS names
+/// the application in the menu bar, the Dock and Activity Monitor after the executable's file,
+/// which in the cache is the hash it is kept by. A hard link beside it, in a folder of its own
+/// (`named/HASH/NAME` in the cache, or the build's scratch folder), costs no room; the links
+/// of executables the cache no longer has are removed. `exe` itself when the link cannot be
+/// made, or `name` is not a file name.
+pub fn named(exe: &Path, name: &str) -> PathBuf {
+    let usable = !name.is_empty() && !name.starts_with('.') && !name.contains('/') && !name.contains('\\') && !name.contains(':') && !name.contains('\0');
+    let (Some(parent), Some(file)) = (exe.parent(), exe.file_name()) else { return exe.to_path_buf() };
+    if !usable || file == std::ffi::OsStr::new(name) {
+        return exe.to_path_buf();
+    }
+    let folder = parent.join("named");
+    let dir = folder.join(file);
+    let link = dir.join(name);
+    if same_file(exe, &link) {
+        return link;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::create_dir_all(&dir).is_err() || std::fs::hard_link(exe, &link).is_err() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return exe.to_path_buf();
+    }
+    // The links of executables that are gone.
+    if let Ok(rd) = std::fs::read_dir(&folder) {
+        for e in rd.filter_map(|e| e.ok()) {
+            if !parent.join(e.file_name()).is_file() {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    link
+}
+
+/// Whether two paths are the same file: the same device and inode.
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
 /// Removes the oldest files of a folder beyond `keep` files or `bytes` in all, keeping the
 /// newest whatever its size and what was made or used lately (`RECENT`), and what builds that
 /// were killed left there long ago: files and folders with `.tmp` in their names (`STALE`).
@@ -289,6 +340,9 @@ pub fn clear() -> (usize, u64) {
     }
     let (mut n, mut bytes, mut parts) = (0, 0, 0);
     walk(&dir(), false, &mut n, &mut bytes);
+    // Links to the executables (`named`): no room of their own.
+    let (mut links, mut linked) = (0, 0);
+    walk(&dir().join("named"), true, &mut links, &mut linked);
     walk(&objects_dir(), true, &mut parts, &mut bytes);
     walk(&runtime_dir(), true, &mut parts, &mut bytes);
     walk(&native_dir(), true, &mut parts, &mut bytes);
@@ -298,6 +352,30 @@ pub fn clear() -> (usize, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_links() {
+        let d = std::env::temp_dir().join(format!("uni-cache-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let exe = d.join("0123abcd");
+        std::fs::write(&exe, "x").unwrap();
+        let link = named(&exe, "Pilot");
+        assert_eq!(link, d.join("named").join("0123abcd").join("Pilot"));
+        assert!(same_file(&exe, &link));
+        // Asked again, the same link; a name that is no file name, the executable itself.
+        assert_eq!(named(&exe, "Pilot"), link);
+        assert_eq!(named(&exe, "a/b"), exe);
+        assert_eq!(named(&exe, ""), exe);
+        // Another executable's link removes those of executables that are gone.
+        let other = d.join("4567ef");
+        std::fs::write(&other, "y").unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        let second = named(&other, "Pilot");
+        assert!(same_file(&other, &second));
+        assert!(!d.join("named").join("0123abcd").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[test]
     fn pruning() {

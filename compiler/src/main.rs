@@ -1274,9 +1274,28 @@ fn cmd_run(args: &[String]) -> i32 {
     }
     let src = Freed::new(load(file));
     match build(&src, &opts) {
-        Some(a) => run_binary(&a.exe, &args[at + 1..]),
+        Some(a) => run_binary(&run_path(&a.exe, file), &args[at + 1..]),
         None => 1,
     }
+}
+
+/// The path `uni run` starts a program by: on macOS, a link named after the program
+/// (`program_name`), since the menu bar, the Dock and Activity Monitor name an application by
+/// its executable's file, which in the build cache is a hash.
+pub(crate) fn run_path(exe: &Path, file: &str) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        cache::named(exe, &program_name(file))
+    } else {
+        exe.to_path_buf()
+    }
+}
+
+/// The name of the program in `file`: its app's (`[app] name` in `uni.toml`, as `uni build
+/// --app` names it), or else its folder's or file's.
+fn program_name(file: &str) -> String {
+    let stem = stem_of(file);
+    let root = modules::project_root(Path::new(&entry_path(file)), None);
+    app::read(&root, &stem, "macos").map(|a| a.name).unwrap_or(stem)
 }
 
 /// `uni run --ios`, `--android` or `--device NAME`: the program as an app on a phone, simulator

@@ -847,12 +847,19 @@ struct TargetHandle {
     }
 }
 
-/// What a device has of an atlas: its size and generation when it was last sent whole.
+/// What a device has of an atlas: whose it is (its kind, and the owner `Device.upload` was
+/// given), and its size and generation when it was last sent whole.
 struct Sent {
+    which: i64 = 0
+    owner: i64 = 0
     width: i64 = 0
     height: i64 = 0
     generation: i64 = -1
 }
+
+/// The most atlases of each kind a device keeps copies of, for that many owners (windows): the
+/// one least lately sent goes beyond it, and is sent whole again if its owner comes back.
+const MOST_ATLASES = 8
 
 /// A GPU, or a software renderer standing in for one, ready to draw: `name` is the device's,
 /// as its driver gives it, and `software` says whether it draws with the processor (as Mesa's
@@ -861,8 +868,11 @@ pub struct Device {
     pub name: String
     pub software: bool
     handle: shared Handle
-    /// What it has of the coverage atlas and of the colour atlas, which copies share.
-    sent: shared mut List<Sent>
+    /// What it has of the coverage atlases and of the colour atlases, the least lately sent
+    /// first, which copies share; and, for each kind, the owner whose atlas it has in place:
+    /// the one frames draw from.
+    sent: shared mut List<Sent> = shared mut List<Sent>.new()
+    bound: shared mut List<i64> = shared mut [-1, -1]
     metal: shared mut Metal? = None
     /// Which of its textures' slots are taken, which copies share.
     slots: shared mut List<bool> = shared mut List<bool>.filled(false, MAX_TEXTURES)
@@ -977,53 +987,111 @@ pub struct Device {
     /// Brings the device's copy of a font atlas up to date: its tiles written since the last
     /// time, or all of it after it grew or was packed again. An atlas of one byte a pixel is
     /// the coverage atlas that `Frame.sprite` reads, one of four the colour atlas of
-    /// `Frame.color_sprite`.
-    pub fn upload(self, mut atlas: font.Atlas): Result<void> {
+    /// `Frame.color_sprite`. Frames rendered after draw from it, until another of its kind is
+    /// uploaded.
+    ///
+    /// `owner` tells apart atlases that one device draws from by turns, such as each window's
+    /// own: what the device has of each owner's is kept apart, so that one window's tiles are
+    /// never written over another's (where they would show as wrong letters). A Metal device
+    /// keeps a copy of each (`MOST_ATLASES` of a kind at most); a software renderer has room
+    /// for one of each kind, and sends a whole atlas when its owner is not the one in place.
+    pub fn upload(self, mut atlas: font.Atlas, owner: i64 = 0): Result<void> {
         const which = if atlas.bytes_per_pixel == 1 { 0 } else { 1 }
-        const sent = self.sent[which]
         const dirty = atlas.take_dirty()
-        var status: i32 = 0
-        if const m = self.metal {
-            if sent.width != atlas.width || sent.height != atlas.height || sent.generation != atlas.generation {
-                unsafe {
-                    m.atlas(which, atlas.width, atlas.height, &atlas.pixels[0], [])?
-                }
-                self.sent[which] = Sent { width: atlas.width, height: atlas.height, generation: atlas.generation }
-            } else if dirty.len > 0 {
-                var tiles = List<i32>.with_capacity(dirty.len * 4)
-                for t in dirty {
-                    tiles.push(t.x as i32)
-                    tiles.push(t.y as i32)
-                    tiles.push(t.width as i32)
-                    tiles.push(t.height as i32)
-                }
-                unsafe {
-                    m.atlas(which, atlas.width, atlas.height, &atlas.pixels[0], tiles)?
-                }
+        // What the device has of this owner's atlas, made the most lately sent.
+        var sent = Sent { which: which, owner: owner }
+        for i in 0..self.sent.len {
+            if self.sent[i].which == which && self.sent[i].owner == owner {
+                sent = self.sent.remove(i)
+                break
             }
-            return
         }
-        if sent.width != atlas.width || sent.height != atlas.height || sent.generation != atlas.generation {
-            unsafe {
-                status = uni_gpu_atlas(self.handle.ptr, which as i32, atlas.width as i32, atlas.height as i32, &atlas.pixels[0], null, -1)
-            }
-            self.sent[which] = Sent { width: atlas.width, height: atlas.height, generation: atlas.generation }
-        } else if dirty.len > 0 {
-            var tiles = List<i32>.with_capacity(dirty.len * 4)
+        // The software renderer's one atlas of the kind holds another owner's tiles.
+        if self.metal == None && self.bound[which] != owner {
+            sent.generation = -1
+        }
+        const whole = sent.width != atlas.width || sent.height != atlas.height || sent.generation != atlas.generation
+        var tiles = List<i32>.with_capacity(dirty.len * 4)
+        if !whole {
             for t in dirty {
                 tiles.push(t.x as i32)
                 tiles.push(t.y as i32)
                 tiles.push(t.width as i32)
                 tiles.push(t.height as i32)
             }
+        }
+        sent.width = atlas.width
+        sent.height = atlas.height
+        sent.generation = atlas.generation
+        self.sent.push(sent)
+        self.bound[which] = owner
+        self.forget_atlases_beyond(which)
+        var status: i32 = 0
+        if const m = self.metal {
+            unsafe {
+                m.atlas(which, owner, atlas.width, atlas.height, &atlas.pixels[0], whole, tiles)?
+            }
+            return
+        }
+        if whole {
+            unsafe {
+                status = uni_gpu_atlas(self.handle.ptr, which as i32, atlas.width as i32, atlas.height as i32, &atlas.pixels[0], null, -1)
+            }
+        } else if dirty.len > 0 {
             unsafe {
                 status = uni_gpu_atlas(self.handle.ptr, which as i32, atlas.width as i32, atlas.height as i32, &atlas.pixels[0], &tiles[0], dirty.len as i32)
             }
         }
         if status != 0 {
+            // Not sent: whole the next time.
+            for i in 0..self.sent.len {
+                if self.sent[i].which == which && self.sent[i].owner == owner {
+                    self.sent[i].generation = -1
+                }
+            }
             return error("cannot send an atlas to the GPU: {self.last_error()}")
         }
         return
+    }
+
+    /// Lets go of the device's copies of `owner`'s atlases, such as a closed window's.
+    pub fn release_atlases(self, owner: i64) {
+        var i = 0
+        while i < self.sent.len {
+            if self.sent[i].owner == owner {
+                const gone = self.sent.remove(i)
+                if self.bound[gone.which] == owner {
+                    self.bound[gone.which] = -1
+                }
+                if const m = self.metal {
+                    m.drop_atlas(gone.which, owner)
+                }
+            } else {
+                i += 1
+            }
+        }
+    }
+
+    /// Keeps `MOST_ATLASES` of kind `which`, letting go of those least lately sent.
+    fn forget_atlases_beyond(self, which: i64) {
+        var count = 0
+        for e in self.sent {
+            if e.which == which {
+                count += 1
+            }
+        }
+        var i = 0
+        while count > MOST_ATLASES && i < self.sent.len {
+            if self.sent[i].which == which && self.sent[i].owner != self.bound[which] {
+                const gone = self.sent.remove(i)
+                count -= 1
+                if const m = self.metal {
+                    m.drop_atlas(which, gone.owner)
+                }
+            } else {
+                i += 1
+            }
+        }
     }
 
     /// Draws a frame into a target, after finishing it, and says what it took.
@@ -1261,7 +1329,7 @@ pub fn open(software: bool = false): Result<Device> {
     unsafe {
         soft = uni_gpu_software(ptr)
     }
-    return Device { name: text_of(ptr, 0), software: soft != 0, handle: shared Handle { ptr: ptr }, sent: shared mut [Sent {}, Sent {}] }
+    return Device { name: text_of(ptr, 0), software: soft != 0, handle: shared Handle { ptr: ptr } }
 }
 
 // ---- Tests

@@ -71,6 +71,13 @@ struct AtlasBlit {
     height: i64
 }
 
+/// An owner's atlas of a kind (0 coverage, 1 colour), as a texture of the GPU's.
+struct KeptAtlas {
+    which: i64
+    owner: i64
+    texture: apple.MTLTexture
+}
+
 /// The pipelines of one format, made on a worker thread while the program starts: Metal's
 /// objects cannot cross threads as Uni values, so each state is its address, holding a reference
 /// the main thread takes (`from_owned`).
@@ -90,9 +97,11 @@ struct Metal {
     library: apple.MTLLibrary? = None
     pipelines: List<MetalPipelines> = []
     sampler: apple.MTLSamplerState
-    /// The coverage and colour atlases, in the GPU's own memory: what is uploaded is copied
-    /// into them by the frames' command buffers (`blits`).
+    /// The coverage and colour atlases frames draw from now, in the GPU's own memory: what is
+    /// uploaded is copied into them by the frames' command buffers (`blits`). Each owner's
+    /// (`Device.upload`), such as each window's, is a texture of its own, kept in `kept`.
     atlases: List<apple.MTLTexture?> = [None, None]
+    kept: List<KeptAtlas> = []
     dummy: apple.MTLTexture
     /// The textures of their own that frames draw from (`Device.texture`), by their slots.
     textures: List<apple.MTLTexture?> = []
@@ -192,15 +201,23 @@ struct Metal {
         }
     }
 
-    /// Brings atlas `which` up to date from `pixels`, `width` by `height`: whole when `tiles`
-    /// is empty or its size changed, else the tiles, each four numbers (x, y, width, height).
+    /// Brings `owner`'s atlas `which` up to date from `pixels`, `width` by `height`, and puts
+    /// it in place for the frames after: whole when `whole` or its size changed, else the
+    /// tiles, each four numbers (x, y, width, height), none when nothing changed.
     /// The pixels are copied into the frame's staging buffer at once, and into the atlas by the
     /// next frame's command buffer, in order after the frames before it: nothing waits for the
     /// GPU.
-    fn atlas(mut self, which: i64, width: i64, height: i64, pixels: *u8, tiles: [i32]): Result<void> {
+    fn atlas(mut self, which: i64, owner: i64, width: i64, height: i64, pixels: *u8, whole_wanted: bool, tiles: [i32]): Result<void> {
         const bpp = if which == 0 { 1 } else { 4 }
-        var tex = self.atlases[which].copy()
-        var whole = tiles.len == 0
+        var tex: apple.MTLTexture? = None
+        var at = -1
+        for i, k in self.kept {
+            if k.which == which && k.owner == owner {
+                tex = k.texture.copy()
+                at = i
+            }
+        }
+        var whole = whole_wanted
         if const t = tex {
             unsafe {
                 if t.width() as i64 != width || t.height() as i64 != height {
@@ -210,11 +227,17 @@ struct Metal {
         }
         if tex == None {
             const format = if which == 0 { apple.MTL_PIXEL_R8_UNORM } else { apple.MTL_PIXEL_BGRA8_UNORM }
-            tex = self.texture(format, width, height, apple.MTL_STORAGE_PRIVATE, false)?
-            self.atlases[which] = tex.copy()
+            const made = self.texture(format, width, height, apple.MTL_STORAGE_PRIVATE, false)?
+            if at >= 0 {
+                self.kept[at].texture = made.copy()
+            } else {
+                self.kept.push(KeptAtlas { which: which, owner: owner, texture: made.copy() })
+            }
+            tex = made
             whole = true
         }
         const t = tex ?? return
+        self.atlases[which] = t.copy()
         if whole {
             return self.stage_tile(t, pixels, width, bpp, 0, 0, width, height)
         }
@@ -231,6 +254,19 @@ struct Metal {
             self.stage_tile(t, pixels, width, bpp, x, y, w, h)?
         }
         return
+    }
+
+    /// Lets go of `owner`'s atlas of kind `which`: frames in flight keep the texture until
+    /// they are done with it.
+    fn drop_atlas(mut self, which: i64, owner: i64) {
+        var i = 0
+        while i < self.kept.len {
+            if self.kept[i].which == which && self.kept[i].owner == owner {
+                _ = self.kept.remove(i)
+            } else {
+                i += 1
+            }
+        }
     }
 
     /// Texture `slot` to `width` by `height` `pixels` (premultiplied blue, green, red and alpha):
@@ -732,7 +768,7 @@ fn open_metal(): Result<Device> {
         const library = metal_library(device)
         _ = trace_step(trace, "metal_library", since, " loaded={library != None}")
         const m = shared mut Metal { device: device, queue: queue, functions: functions, sampler: sampler, dummy: dummy, library: library }
-        return Device { name: name, software: false, handle: shared Handle { ptr: null }, sent: shared mut [Sent {}, Sent {}], metal: m }
+        return Device { name: name, software: false, handle: shared Handle { ptr: null }, metal: m }
     }
 }
 
