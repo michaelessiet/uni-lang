@@ -1,0 +1,31 @@
+// A list with `fade` fades into the window's background at an edge with more past it: at its
+// foot before it is scrolled, at both edges part way down, and at its top only at its end.
+@experimental import ui
+@experimental import ui.testing
+
+struct App implements ui.Component {
+    fn view(self): ui.View<App> {
+        return Column(grow: 1) {
+            ListView(60, row: (me, i) => Text("Row {i}", padding: 8), row_height: 34, grow: 1, fade: 20, key: 1)
+        }
+    }
+}
+
+fn fades(mut t: ui.Tester<App>): String {
+    var out: List<String> = []
+    for line in t.scene().lines() {
+        if line.starts_with("linear") {
+            out.push(line.copy())
+        }
+    }
+    return "{out.len} ({out.join(" / ")})"
+}
+
+fn main() {
+    var t = ui.testing.start(App {}, width: 300, height: 200)
+    print("at the top: {fades(mut t)}")
+    t.scroll(300, key: 1)
+    print("part way: {fades(mut t)}")
+    t.scroll(100000, key: 1)
+    print("at the end: {fades(mut t)}")
+}
