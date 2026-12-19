@@ -119,3 +119,21 @@ test "the scene" {
     print(app.layout())
     print(app.scene())
 }
+
+struct Pictured implements ui.Component {
+    @state opened: i64 = 0
+
+    fn view(self): ui.View<Pictured> {
+        return Window("Pictured", width: 200, height: 100) {
+            Pressable(on_click: (mut me) => me.opened += 1, padding: 6) {
+                Canvas("expand", paint: (mut p) => {}, width: 14, height: 14)
+            }
+                .tooltip("Open in its own window")
+        }
+    }
+}
+
+test "a pressable with only a picture in it is called what its tooltip says" {
+    var app = ui.testing.start(Pictured {})
+    assert app.accessibility().contains("\"Open in its own window\"")
+}

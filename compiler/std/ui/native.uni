@@ -479,13 +479,28 @@ fn web_target(rt: Runtime, web: str): String {
     return ""
 }
 
+/// Whether the effect at `path` is in the window in place: the element it is written in is.
+fn asked_here(rt: Runtime, path: str): bool {
+    var slash = -1
+    var i = 0
+    for b in path.bytes() {
+        if b == 47 {
+            slash = i
+        }
+        i += 1
+    }
+    return slash > 0 && find(rt.tree, path[0..slash]) != None
+}
+
 /// The next web view's ask the host has not taken, marked taken, with the web view it is for.
-/// An ask for a web view that is not there is answered with an error first.
-fn next_web_ask(mut rt: Runtime): WebWork? {
+/// An ask for a web view that is not there is answered with an error first. With `here`, only
+/// the asks of effects in the window in place, for a platform that shows each window: a web
+/// view is found in the window of the effect that asks it.
+fn next_web_ask(mut rt: Runtime, here: bool = false): WebWork? {
     var i = 0
     while i < rt.running.len {
         if const a = rt.running[i].web {
-            if !a.taken {
+            if !a.taken && (!here || asked_here(rt, rt.running[i].path)) {
                 const path = rt.running[i].path.copy()
                 const key = rt.running[i].key.copy()
                 const target = web_target(rt, a.web)

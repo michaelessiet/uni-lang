@@ -9,32 +9,52 @@ const HAS_WINDOW = true
 /// window opens, which takes its size from the `Window` (`Runtime.layout`).
 const WINDOW_BUILDS_FIRST = false
 
-/// What the window's view and delegate share with the loop: the runtime, the device that
-/// draws it, and the text an input method is composing.
+/// What the windows' views and delegates share with the loop: the runtime, the device that
+/// draws them, and the window in place. Of the program's several windows, one is in place at a
+/// time, as in the runtime (`Runtime.use_window`): its window, views and what the host keeps of
+/// it are in the fields below marked as the window's, and each of the others keeps its own in
+/// a `HostWin` of `panes` (`use_pane`).
 struct Host {
     rt: Runtime
     device: shared gpu.Device
+    /// The window's: its Metal layer's surface, its window and view.
     surface: gpu.Surface? = None
     window: apple.NSWindow? = None
     view: apple.NSView? = None
-    /// The blurred desktop behind the window, for its glass.
+    /// The window's: the blurred desktop behind it, for its glass.
     glass: apple.NSView? = None
     title: String = ""
     marked: String = ""
+    /// The id of the program's window in place (`Runtime.wins`), 0 for the view's own; -1
+    /// while none is. The others, each with its id.
+    pane_id: i64 = -1
+    panes: List<HostWin> = []
+    /// The window last brought to the front, by id, for the runtime's order (`sync_panes`).
+    front_shown: i64 = -1
+    /// The windows the menu bar, the Dock's badge and menu, the status items, the global keys,
+    /// the clicks on notifications and the URLs opened go to, by id (`pick_services`): the key
+    /// window's menus, and the first window open that gives each of the others.
+    menu_win: i64 = -1
+    dock_win: i64 = -1
+    status_win: i64 = -1
+    keys_win: i64 = -1
+    notice_win: i64 = -1
+    open_win: i64 = -1
+    /// The signals a `HostWin` holds while it stands for none (`idle_pane`).
+    spare: shared WinSignals = shared WinSignals {}
+    /// The loop ends: the program's last window closed, or the application was asked to quit.
     closed: bool = false
-    /// The person closed the window: its `on_close` runs once the window's loop has ended
-    /// (`windowWillClose` may come while the runtime is in use, as when a handler closes it).
-    closed_by_person: bool = false
+    /// The window's: whether a frame of it is due.
     frame_due: bool = true
     /// When the window's loop last turned (`step`), for the time animations move by, and
     /// whether it is turning: a menu tracked from inside a turn (an effect's handler popping
     /// one up) turns the async loop alone, not the window's loop over again.
     clock: i64 = 0
     stepping: bool = false
-    /// The trackpad's gestures under way, magnify and rotate, which AppKit sends as two: to
-    /// `.on_pinch` they are one, from the first that begins to the last that ends.
+    /// The window's: the trackpad's gestures under way, magnify and rotate, which AppKit sends
+    /// as two: to `.on_pinch` they are one, from the first that begins to the last that ends.
     pad_gestures: i64 = 0
-    /// The window's background as AppKit was last told it, and whether it showed the glass.
+    /// The window's: its background as AppKit was last told it, and whether it showed the glass.
     background: Rgba = Rgba { a: -1 }
     glazed: bool = false
     /// The system's settings changed: the loop reads them at its next turn, not while AppKit
@@ -46,21 +66,15 @@ struct Host {
     /// Accessibility press, a status item's menu opened from the loop's wait), and changed it
     /// under that use. An atomic, set by the notifications as the ones above are.
     menus_open: Atomic<i64> = Atomic.new(0)
-    /// Ticks at the screen's refresh while something moves (`CADisplayLink`); before macOS
-    /// 14, which has none, a timer does.
+    /// The window's: ticks at the screen's refresh while something moves in it
+    /// (`CADisplayLink`); before macOS 14, which has none, a timer does.
     link: apple.CADisplayLink? = None
-    /// Whether any of the window can be seen. Hidden, it is not drawn, and nothing ticks.
+    /// The window's: whether any of it can be seen. Hidden, it is not drawn, and nothing ticks.
     visible: bool = true
-    /// Whether the window is the key window, the one the keys go to. With `visible`, whether
-    /// it is active for `Window(on_active:)`.
+    /// The window's: whether it is the key window, the one the keys go to. With `visible`,
+    /// whether it is active for `Window(on_active:)`. What its delegate says of either, and of
+    /// its closing and resizing, waits in its `WinSignals` for the loop's next turn.
     key: bool = true
-    /// Set by the window delegate when the window is covered or seen again (`occlusion_due`,
-    /// read from the window on the loop's next turn), or takes the keys (`key_due` 1) or gives
-    /// them up (2), the last of which the loop copies to `key`. Atomics, since AppKit tells of
-    /// these from inside the calls that cause them, which may be a handler of the program's
-    /// that runs while the loop holds the host.
-    occlusion_due: Atomic<bool> = Atomic.new(false)
-    key_due: Atomic<i64> = Atomic.new(0)
     /// Menu items chosen (`UniMenuTarget`), as `MENUS_*`, a tab and the item's action, for the
     /// loop to run on its next turn. A channel for the same reason as the atomics above:
     /// AppKit sends an item's action from inside the calls that cause it (an Accessibility
@@ -76,9 +90,10 @@ struct Host {
     menu_shown: String = ""
     menu_built: bool = false
     menu_target: apple.NSObject? = None
-    /// The screen reader's elements, by the path of the element each stands for, and the
-    /// accessibility tree they answer from, made again after a build or a frame (`access_due`). Nothing
-    /// is made, and nothing announced, until something asks the view for its children.
+    /// The window's: the screen reader's elements, by the path of the element each stands for,
+    /// and the accessibility tree they answer from, made again after a build or a frame
+    /// (`access_due`). Nothing is made, and nothing announced, until something asks the view
+    /// for its children.
     access_elements: Map<String, apple.NSObject> = Map<String, apple.NSObject>.new()
     access: List<AccessNode> = []
     access_due: bool = true
@@ -129,13 +144,157 @@ struct Host {
     notices_sent: i64 = 0
     notices_clicked: List<String> = []
     notices_warned: bool = false
-    /// The platform's views of the native elements, by their ids (`place_natives`), and
-    /// whether WebKit and AVFoundation were loaded, which they are when first needed.
+    /// The window's: the platform's views of the native elements, by their ids
+    /// (`place_natives`). Whether WebKit and AVFoundation were loaded, which they are when first
+    /// needed, is the host's.
     natives: Map<String, HostNative> = Map<String, HostNative>.new()
     /// The web views' asks being done (`sync_web`), each waiting for WebKit to call its block.
     web_calls: List<WebCall> = []
     webkit: bool = false
     avfoundation: bool = false
+}
+
+/// What AppKit says of one of the program's windows, from its delegate, for the loop to take on
+/// its next turn (`sync_signals`): that it was covered or seen again (read from the window
+/// then), that it took the keys (`key_due` 1) or gave them up (2), that the person closed it,
+/// that its size or scale changed while the loop was in a step. Atomics, kept apart from the
+/// host: AppKit tells of these from inside the calls that cause them, which may be a handler of
+/// the program's that runs while the loop holds the host, so writing the host's fields there
+/// would change it under that call. `chrome` is whether the window draws its own title bar,
+/// for its content view to answer AppKit at any time.
+struct WinSignals {
+    occlusion_due: Atomic<bool> = Atomic.new(false)
+    key_due: Atomic<i64> = Atomic.new(0)
+    close_due: Atomic<bool> = Atomic.new(false)
+    size_due: Atomic<bool> = Atomic.new(false)
+    chrome: Atomic<bool> = Atomic.new(false)
+}
+
+/// One of the program's windows as the host keeps it while another is in place: the fields of
+/// `Host` marked as the window's, exchanged with them by `use_pane`.
+struct HostWin {
+    id: i64
+    signals: shared WinSignals
+    surface: gpu.Surface? = None
+    window: apple.NSWindow? = None
+    view: apple.NSView? = None
+    glass: apple.NSView? = None
+    title: String = ""
+    marked: String = ""
+    frame_due: bool = true
+    pad_gestures: i64 = 0
+    background: Rgba = Rgba { a: -1 }
+    glazed: bool = false
+    link: apple.CADisplayLink? = None
+    visible: bool = true
+    key: bool = true
+    access_elements: Map<String, apple.NSObject> = Map<String, apple.NSObject>.new()
+    access: List<AccessNode> = []
+    access_due: bool = true
+    access_used: bool = false
+    access_focus: String = ""
+    access_lines: List<(String, String)> = []
+    access_posted: String = ""
+    natives: Map<String, HostNative> = Map<String, HostNative>.new()
+    web_calls: List<WebCall> = []
+}
+
+/// Exchanges the host's fields that are its window's with `p`'s.
+fn swap_pane(h: shared mut Host, mut p: HostWin) {
+    exchange(mut h.surface, mut p.surface)
+    exchange(mut h.window, mut p.window)
+    exchange(mut h.view, mut p.view)
+    exchange(mut h.glass, mut p.glass)
+    exchange(mut h.title, mut p.title)
+    exchange(mut h.marked, mut p.marked)
+    exchange(mut h.frame_due, mut p.frame_due)
+    exchange(mut h.pad_gestures, mut p.pad_gestures)
+    exchange(mut h.background, mut p.background)
+    exchange(mut h.glazed, mut p.glazed)
+    exchange(mut h.link, mut p.link)
+    exchange(mut h.visible, mut p.visible)
+    exchange(mut h.key, mut p.key)
+    exchange(mut h.access_elements, mut p.access_elements)
+    exchange(mut h.access, mut p.access)
+    exchange(mut h.access_due, mut p.access_due)
+    exchange(mut h.access_used, mut p.access_used)
+    exchange(mut h.access_focus, mut p.access_focus)
+    exchange(mut h.access_lines, mut p.access_lines)
+    exchange(mut h.access_posted, mut p.access_posted)
+    exchange(mut h.natives, mut p.natives)
+    exchange(mut h.web_calls, mut p.web_calls)
+}
+
+/// The place in `panes` of the window `id`; -1 when the host has no window for it.
+fn pane_at(h: shared mut Host, id: i64): i64 {
+    for i, p in h.panes {
+        if p.id == id {
+            return i
+        }
+    }
+    return -1
+}
+
+/// The ids of the program's windows open, the one in front first: the view's own alone while
+/// it is the only one, none for an `App` with none.
+fn open_ids(h: shared mut Host): List<i64> {
+    if h.rt.wins.len == 0 {
+        return if h.rt.is_app { [] } else { [0] }
+    }
+    return h.rt.order.copy()
+}
+
+/// Whether the runtime has the state of the window `id` in place.
+fn rt_on(rt: Runtime, id: i64): bool {
+    if rt.wins.len == 0 {
+        return id == 0
+    }
+    return rt.current >= 0 && rt.current < rt.wins.len && rt.wins[rt.current].id == id
+}
+
+/// Puts the program's window `id` in place: its state in the runtime's fields, and, where the
+/// host has a window for it, that window's in the host's. The one in place until now keeps its
+/// own in its `HostWin`.
+fn use_pane(h: shared mut Host, id: i64) {
+    if h.pane_id != id {
+        const to = pane_at(h, id)
+        if to >= 0 {
+            if h.pane_id >= 0 {
+                const from = pane_at(h, h.pane_id)
+                if from >= 0 {
+                    var away = swap_out(mut h.panes[from], idle_pane(h))
+                    swap_pane(h, mut away)
+                    h.panes[from] = away
+                }
+            }
+            var coming = swap_out(mut h.panes[to], idle_pane(h))
+            swap_pane(h, mut coming)
+            h.panes[to] = coming
+            h.pane_id = id
+        }
+    }
+    if h.rt.wins.len > 0 {
+        const i = h.rt.window_index(id)
+        if i >= 0 {
+            h.rt.use_window(i)
+        }
+    }
+}
+
+/// A `HostWin` that stands for none, while the one it holds the place of is out.
+fn idle_pane(h: shared mut Host): HostWin {
+    return HostWin { id: -1, signals: h.spare }
+}
+
+/// Puts the window `id` in place for a call AppKit makes on one of its views or elements or on
+/// its delegate, saying whether it is in place. Not while the loop is in a step, nor while a menu
+/// is open (one opened from a call further out, which holds the window in place): a call
+/// for the window in place goes on then, and one for another does nothing.
+fn enter(h: shared mut Host, id: i64): bool {
+    if !h.stepping && h.menus_open.load() == 0 {
+        use_pane(h, id)
+    }
+    return rt_on(h.rt, id) && (h.pane_id == id || pane_at(h, id) < 0)
 }
 
 // ---- Native views (docs/std/ui.md, "Native views"): each in a flipped container view of its
@@ -182,8 +341,13 @@ objc class UniNativeBox: apple.NSView {
 objc class UniWebDelegate: apple.NSObject, WKNavigationDelegate {
     host: shared mut Host
     id: String
+    /// The id of the program's window the web view is in.
+    win: i64
 
     fn webView_didCommitNavigation(self, web: apple.WKWebView, navigation: apple.NSObject?) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const url = web.URL() ?? return
             const text = url.absoluteString() ?? return
@@ -196,6 +360,9 @@ objc class UniWebDelegate: apple.NSObject, WKNavigationDelegate {
     }
 
     fn webView_didFinishNavigation(self, web: apple.WKWebView, navigation: apple.NSObject?) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const title = if const t = web.title() { apple.text(t) } else { "".copy() }
             const id = self.id.copy()
@@ -212,8 +379,13 @@ objc class UniWebDelegate: apple.NSObject, WKNavigationDelegate {
 objc class UniWebMessages: apple.NSObject, WKScriptMessageHandler {
     host: shared mut Host
     id: String
+    /// The id of the program's window the web view is in.
+    win: i64
 
     fn userContentController_didReceiveScriptMessage(self, controller: apple.WKUserContentController, message: apple.WKScriptMessage) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const body = message.body()
             const text = if body.isKindOfClass(apple.NSString.objc_class()) { apple.text(apple.NSString.from_raw(body.raw())) } else { apple.text(body.description()) }
@@ -342,10 +514,10 @@ fn make_native(h: shared mut Host, p: NativePlacement): HostNative? {
                 const content = config.userContentController()
                 set_page_scripts(content, p.scripts)
                 // The controller keeps its handler; `remove_native` takes it away again.
-                const messages = UniWebMessages.new(host: h, id: p.id.copy()).as_NSObject()
+                const messages = UniWebMessages.new(host: h, id: p.id.copy(), win: h.pane_id).as_NSObject()
                 content.addScriptMessageHandler_name(messages.copy(), apple.ns_string("uni"))
                 const web = apple.WKWebView.alloc().initWithFrame_configuration(zero, config)
-                const delegate = UniWebDelegate.new(host: h, id: p.id.copy()).as_NSObject()
+                const delegate = UniWebDelegate.new(host: h, id: p.id.copy(), win: h.pane_id).as_NSObject()
                 web.setNavigationDelegate(delegate.copy())
                 load_page(web, p.url)
                 box.addSubview(web.as_NSView())
@@ -630,7 +802,7 @@ fn web_answer(call: WebCall): WebAnswer {
 /// Gives the runtime the answers WebKit gave, and does the web views' asks that came: a step
 /// at once, a script or a snapshot with a block WebKit calls when it is done. Whether the view
 /// was built again.
-fn sync_web(h: shared mut Host): bool {
+fn sync_web(h: shared mut Host, here: bool): bool {
     var built = false
     var i = 0
     while i < h.web_calls.len {
@@ -652,7 +824,7 @@ fn sync_web(h: shared mut Host): bool {
     }
     while true {
         const before = h.rt.results_given
-        const work = next_web_ask(mut h.rt)
+        const work = next_web_ask(mut h.rt, here: here)
         if h.rt.results_given != before {
             built = true
         }
@@ -1584,13 +1756,21 @@ fn want_frame(h: shared mut Host, why: i64) {
     h.stats.why = h.stats.why | why
 }
 
-/// Builds what changed and lays it out again, and asks for a frame.
+/// Builds what changed and lays it out again, and asks for a frame of each window: a build
+/// may change any of them. The window in place before it is in place after.
 fn rebuild(h: shared mut Host, why: i64) {
     const start = stats_clock(h)
     h.rt.rebuild()
+    if h.pane_id >= 0 {
+        use_pane(h, h.pane_id)
+    }
     // What the elements answer is made again from the new tree when next asked, not only
     // after a frame: a program that sets a field's value reads it back before one is drawn.
     h.access_due = true
+    for i in 0..h.panes.len {
+        h.panes[i].access_due = true
+        h.panes[i].frame_due = true
+    }
     count_build(h, start)
     want_frame(h, why)
 }
@@ -1681,17 +1861,25 @@ fn stats_line(s: FrameStats): String {
 objc class UniAccessElement: apple.NSAccessibilityElement {
     host: shared mut Host
     path: String
+    /// The id of the program's window it is of.
+    win: i64
 
     fn isAccessibilityElement(self): bool {
         return true
     }
 
     fn accessibilityRole(self): apple.NSString {
+        if !enter(self.host, self.win) {
+            return apple.ns_string("AXUnknown")
+        }
         const a = access_node(self.host, self.path) ?? return apple.ns_string("AXUnknown")
         return apple.ns_string(ax_role(a.role))
     }
 
     fn accessibilitySubrole(self): apple.NSString? {
+        if !enter(self.host, self.win) {
+            return None
+        }
         const a = access_node(self.host, self.path) ?? return None
         return match a.role {
             Switch => Some(apple.ns_string("AXSwitch")),
@@ -1702,6 +1890,9 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
 
     /// The label; a text's words are its value, as AppKit's static texts give them.
     fn accessibilityLabel(self): apple.NSString? {
+        if !enter(self.host, self.win) {
+            return None
+        }
         const a = access_node(self.host, self.path) ?? return None
         if a.role == Text || a.label.len == 0 {
             return None
@@ -1711,6 +1902,9 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
 
     /// A checkbox's state and a slider's position as numbers, a field's text, a text's words.
     fn accessibilityValue(self): apple.NSObject? {
+        if !enter(self.host, self.win) {
+            return None
+        }
         const a = access_node(self.host, self.path) ?? return None
         unsafe {
             match a.role {
@@ -1730,41 +1924,65 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
     }
 
     fn accessibilityFrame(self): apple.CGRect {
+        if !enter(self.host, self.win) {
+            return apple.rect(0, 0, 0, 0)
+        }
         const a = access_node(self.host, self.path) ?? return apple.rect(0, 0, 0, 0)
         return screen_rect(self.host, a.frame)
     }
 
     fn accessibilityParent(self): apple.NSObject? {
+        if !enter(self.host, self.win) {
+            return None
+        }
         const found = find_access(access_nodes(self.host), self.path, "") ?? return None
         return access_object(self.host, found.1)
     }
 
     fn accessibilityChildren(self): apple.NSArray? {
+        if !enter(self.host, self.win) {
+            return None
+        }
         const a = access_node(self.host, self.path) ?? return None
         return access_array(self.host, a.children)
     }
 
     fn isAccessibilityEnabled(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         const a = access_node(self.host, self.path) ?? return false
         return !a.states.contains("disabled")
     }
 
     fn isAccessibilityFocused(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         return self.host.rt.focus == self.path
     }
 
     fn setAccessibilityFocused(self, flag: bool) {
+        if !enter(self.host, self.win) {
+            return
+        }
         if flag {
             _ = access_perform(self.host, self.path, "focus")
         }
     }
 
     fn isAccessibilitySelected(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         const a = access_node(self.host, self.path) ?? return false
         return a.states.contains("selected")
     }
 
     fn isAccessibilityExpanded(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         const a = access_node(self.host, self.path) ?? return false
         return a.states.contains("expanded")
     }
@@ -1773,6 +1991,9 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
     /// API (`AXValue`), or by dictation. Typed into it in place of all it shows, so that its
     /// `on_change` is given the new text as it is when the person types it.
     fn setAccessibilityValue(self, value: apple.NSObject?) {
+        if !enter(self.host, self.win) {
+            return
+        }
         var text: String = ""
         if const v = value {
             unsafe {
@@ -1783,19 +2004,31 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
     }
 
     fn accessibilityPerformPress(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         return access_perform(self.host, self.path, "press")
     }
 
     fn accessibilityPerformIncrement(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         return access_perform(self.host, self.path, "increment")
     }
 
     fn accessibilityPerformDecrement(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         return access_perform(self.host, self.path, "decrement")
     }
 
     /// Escape on a dialog or popover that can be dismissed.
     fn accessibilityPerformCancel(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         return access_perform(self.host, self.path, "dismiss")
     }
 }
@@ -1803,13 +2036,15 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
 /// The window's content: the glass at the back and the view drawn with Metal over it.
 objc class UniContent: apple.NSView {
     host: shared mut Host
+    /// What its window's delegate is told, and whether the window draws its own title bar.
+    signals: shared WinSignals
 
     /// Where AppKit lets the content have the clicks in a title bar it does not draw: all of
     /// it, so that it neither moves the window itself nor waits to tell a double click (as
     /// macOS 27 does) before a click reaches the view. `.drags_window()` moves it instead.
     @selector("_opaqueRectForWindowMoveWhenInTitlebar")
     fn content_in_title_bar(self): apple.CGRect {
-        if self.host.rt.title_bar == Standard {
+        if !self.signals.chrome.load() {
             return apple.rect(0, 0, 0, 0)
         }
         unsafe {
@@ -1822,6 +2057,8 @@ objc class UniContent: apple.NSView {
 /// the text of input methods, and is where drags out of elements start.
 objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     host: shared mut Host
+    /// The id of the program's window it shows.
+    win: i64
 
     fn isFlipped(self): bool {
         return true
@@ -1842,6 +2079,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn mouseDown(self, event: apple.NSEvent) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
             if self.host.rt.drags_window_at(p.x, p.y) {
@@ -1861,6 +2101,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn rightMouseDown(self, event: apple.NSEvent) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
             self.host.rt.pointer_down(p.x, p.y, count: event.clickCount(), secondary: true)
@@ -1877,6 +2120,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn mouseMoved(self, event: apple.NSEvent) {
+        if !enter(self.host, self.win) {
+            return
+        }
         self.moved(event)
         // Not while dragging: the pointer keeps the shape it was pressed with.
         show_cursor(self.host)
@@ -1891,11 +2137,17 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn mouseExited(self, event: apple.NSEvent) {
+        if !enter(self.host, self.win) {
+            return
+        }
         self.host.rt.pointer_move(-1, -1)
         changed(self.host)
     }
 
     fn scrollWheel(self, event: apple.NSEvent) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
             // A wheel's notches are lines; a trackpad's deltas are points already.
@@ -1924,6 +2176,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
 
     /// A step of a trackpad's pinch or rotation, to `.on_pinch`.
     fn pad(self, event: apple.NSEvent, scale_by: f64, rotate_by: f64) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
             const phase = event.phase()
@@ -1951,6 +2206,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     /// A key goes to the runtime as a chord, unless it is text for the focused field (or the
     /// input method is composing), which goes through the input method to `insertText`.
     fn keyDown(self, event: apple.NSEvent) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const named = special_key(event.keyCode())
             const flags = event.modifierFlags()
@@ -1980,6 +2238,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     // gives them (docs/std/ui.md, "Accessibility").
 
     fn accessibilityChildren(self): apple.NSArray? {
+        if !enter(self.host, self.win) {
+            return None
+        }
         start_access(self.host)
         const nodes = access_nodes(self.host)
         if nodes.len == 0 {
@@ -1990,6 +2251,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn accessibilityFocusedUIElement(self): apple.NSObject? {
+        if !enter(self.host, self.win) {
+            return self.object().as_NSObject()
+        }
         start_access(self.host)
         if const a = access_node(self.host, self.host.rt.focus) {
             return access_object(self.host, a.path)
@@ -1999,6 +2263,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
 
     /// The innermost element at a point of the screen.
     fn accessibilityHitTest(self, point: apple.CGPoint): apple.NSObject? {
+        if !enter(self.host, self.win) {
+            return self.object().as_NSObject()
+        }
         start_access(self.host)
         unsafe {
             const view = self.object().as_NSView()
@@ -2018,20 +2285,32 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     /// The last accessibility notification posted, as `name "label"`, for tests.
     @selector("_uniAccessibilityNotification")
     fn last_access_notification(self): apple.NSString {
+        if !enter(self.host, self.win) {
+            return apple.ns_string("")
+        }
         return apple.ns_string(self.host.access_posted)
     }
 
     // ---- NSDraggingDestination: files and text dragged from other programs, for `.on_drop`.
 
     fn draggingEntered(self, info: apple.NSDraggingInfo): u64 {
+        if !enter(self.host, self.win) {
+            return apple.NS_DRAG_OPERATION_NONE
+        }
         return dragging_at(self.host, self.object().as_NSView(), info)
     }
 
     fn draggingUpdated(self, info: apple.NSDraggingInfo): u64 {
+        if !enter(self.host, self.win) {
+            return apple.NS_DRAG_OPERATION_NONE
+        }
         return dragging_at(self.host, self.object().as_NSView(), info)
     }
 
     fn draggingExited(self, info: apple.NSDraggingInfo?) {
+        if !enter(self.host, self.win) {
+            return
+        }
         self.host.rt.drag_leave()
         want_frame(self.host, WHY_INPUT)
     }
@@ -2041,6 +2320,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn performDragOperation(self, info: apple.NSDraggingInfo): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(info.draggingLocation(), None)
             const took = self.host.rt.drop_at(p.x, p.y, dropped_from(info.draggingPasteboard()))
@@ -2058,6 +2340,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
 
     /// The drag ended, where something took it (a copy) or not.
     fn draggingSession_endedAtPoint_operation(self, session: apple.NSObject, point: apple.CGPoint, operation: u64) {
+        if !enter(self.host, self.win) {
+            return
+        }
         self.host.rt.end_drag(operation != apple.NS_DRAG_OPERATION_NONE)
         changed(self.host)
     }
@@ -2068,6 +2353,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     // gives it the composition alone.
 
     fn insertText_replacementRange(self, string: apple.NSObject, replacement: apple.NSRange) {
+        if !enter(self.host, self.win) {
+            return
+        }
         const s = input_text(string)
         if self.host.marked.len > 0 {
             self.host.marked = ""
@@ -2083,6 +2371,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     /// units of the text); a `replacement` range outside a composition is the text it
     /// reconverts, which the composition then replaces.
     fn setMarkedText_selectedRange_replacementRange(self, string: apple.NSObject, selected: apple.NSRange, replacement: apple.NSRange) {
+        if !enter(self.host, self.win) {
+            return
+        }
         const s = input_text(string)
         if self.host.marked.len == 0 && replacement.location != apple.NS_NOT_FOUND {
             select_input_range(self.host, replacement)
@@ -2098,6 +2389,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn unmarkText(self) {
+        if !enter(self.host, self.win) {
+            return
+        }
         if self.host.marked.len > 0 {
             self.host.marked = ""
             self.host.rt.commit_composition()
@@ -2106,10 +2400,16 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn hasMarkedText(self): bool {
+        if !enter(self.host, self.win) {
+            return false
+        }
         return self.host.marked.len > 0
     }
 
     fn markedRange(self): apple.NSRange {
+        if !enter(self.host, self.win) {
+            return apple.NSRange { location: apple.NS_NOT_FOUND, length: 0 }
+        }
         if self.host.marked.len == 0 {
             return apple.NSRange { location: apple.NS_NOT_FOUND, length: 0 }
         }
@@ -2122,6 +2422,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn selectedRange(self): apple.NSRange {
+        if !enter(self.host, self.win) {
+            return apple.NSRange { location: apple.NS_NOT_FOUND, length: 0 }
+        }
         if const doc = self.host.rt.input_document() {
             return doc_range(doc, doc.sel_start, doc.sel_end)
         }
@@ -2137,6 +2440,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     /// The document's text in a range, for reconversion and for the candidate window to follow
     /// the clause; none of a password's.
     fn attributedSubstringForProposedRange_actualRange(self, range: apple.NSRange, actual: *apple.NSRange): apple.NSAttributedString? {
+        if !enter(self.host, self.win) {
+            return None
+        }
         const doc = self.host.rt.input_document() ?? return None
         if doc.secure || range.location == apple.NS_NOT_FOUND {
             return None
@@ -2157,6 +2463,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
 
     /// The document's character nearest a point of the screen, on the focused field.
     fn characterIndexForPoint(self, point: apple.CGPoint): u64 {
+        if !enter(self.host, self.win) {
+            return apple.NS_NOT_FOUND
+        }
         const doc = self.host.rt.input_document() ?? return apple.NS_NOT_FOUND
         unsafe {
             const view = self.object().as_NSView()
@@ -2171,6 +2480,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     /// Where a range of the document is on the screen: the part on the line it starts on,
     /// which `actual` is set to. The candidate window goes under it.
     fn firstRectForCharacterRange_actualRange(self, range: apple.NSRange, actual: *apple.NSRange): apple.CGRect {
+        if !enter(self.host, self.win) {
+            return apple.rect(0, 0, 0, 0)
+        }
         var r = caret_rect(mut self.host.rt)
         if const doc = self.host.rt.input_document() {
             if range.location != apple.NS_NOT_FOUND {
@@ -2199,6 +2511,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     /// A command the input method passes on (`insertNewline:`, `moveLeft:`): the key it comes
     /// from, to the runtime, as if the input method had not seen it.
     fn doCommandBySelector(self, selector: *void) {
+        if !enter(self.host, self.win) {
+            return
+        }
         const chord = command_chord(apple.selector_name(selector))
         if chord.len > 0 {
             self.host.rt.key(chord)
@@ -2207,6 +2522,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 
     fn released(self, event: apple.NSEvent) {
+        if !enter(self.host, self.win) {
+            return
+        }
         unsafe {
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
             self.host.rt.pointer_up(p.x, p.y)
@@ -2217,6 +2535,9 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
 
     /// A move that changes nothing a frame shows (within a row, over empty space) draws nothing.
     fn moved(self, event: apple.NSEvent) {
+        if !enter(self.host, self.win) {
+            return
+        }
         var shows = false
         unsafe {
             const view = self.object().as_NSView()
@@ -2233,74 +2554,68 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
     }
 }
 
-/// The window's delegate: closing it ends `ui.run`; resizing it, or moving it to a screen of
-/// another scale, lays the view out again and draws it at once, since AppKit's own loop runs
-/// while the window is resized.
+/// A window's delegate: what AppKit says of the window waits in its `WinSignals` for the
+/// loop's next turn (see `WinSignals`); a resize, or a move to a screen of another scale, lays
+/// the view out again and draws it at once, since AppKit's own loop runs while the window is
+/// resized.
 objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
     host: shared mut Host
+    /// The id of the program's window it is the delegate of, and what it tells the loop.
+    win: i64
+    signals: shared WinSignals
 
+    /// The person closed the window: the loop runs its `on_close` and lets it go
+    /// (`sync_signals`), and `ui.run` ends when it was the program's last.
     fn windowWillClose(self, note: apple.NSObject) {
-        // Not animated as it goes: `ui.run` is about to return (`show_window`).
-        if const window = self.host.window {
-            unsafe {
-                window.setAnimationBehavior(apple.NS_WINDOW_ANIMATION_NONE)
+        // Not animated as it goes: `ui.run` may be about to return (`show_window`).
+        unsafe {
+            const w = __objc<*void>(c"send:object", note.raw())
+            if w != null {
+                __objc<void>(c"send:setAnimationBehavior:", w, apple.NS_WINDOW_ANIMATION_NONE)
             }
         }
-        // The person closed it: its `on_close` runs after the loop (`run_window`).
-        self.host.closed_by_person = true
-        self.host.closed = true
+        self.signals.close_due.store(true)
+        wake_window(null, 0, null)
     }
 
     fn windowDidResize(self, note: apple.NSObject) {
-        sync_size(self.host)
-        draw_window(self.host)
+        self.resized()
     }
 
     fn windowDidChangeBackingProperties(self, note: apple.NSObject) {
+        self.resized()
+    }
+
+    /// The view laid out again at the window's new size and drawn; or, inside a step of the
+    /// loop (a window made or moved by it), at its next turn.
+    fn resized(self) {
+        if !enter(self.host, self.win) {
+            self.signals.size_due.store(true)
+            wake_window(null, 0, null)
+            return
+        }
         sync_size(self.host)
         draw_window(self.host)
     }
 
-    /// The system's accent colour or its accessibility settings changed.
-    fn systemChanged(self, note: apple.NSObject) {
-        // Marked, not done here: see `windowDidChangeOcclusionState`.
-        self.host.system_due.store(true)
-        wake_window(null, 0, null)
-    }
-
-    /// A menu began or ended being tracked (it opened or closed): counted, for
-    /// `turn_while_tracking`.
-    @selector("uniMenuBegan:")
-    fn menu_began(self, note: apple.NSObject) {
-        _ = self.host.menus_open.fetch_add(1)
-    }
-
-    @selector("uniMenuEnded:")
-    fn menu_ended(self, note: apple.NSObject) {
-        if self.host.menus_open.fetch_sub(1) <= 0 {
-            self.host.menus_open.store(0)
-        }
-        wake_window(null, 0, null)
-    }
-
     /// The window was covered, minimised or put away, or can be seen again. Like the two
-    /// below, it only marks the change due (`occlusion_due`, `key_due`) and wakes the loop,
-    /// which takes it on its next turn: AppKit calls these from inside the calls that cause
-    /// them, and a handler of the program's that orders its window out or in runs while the
-    /// loop holds the host, so writing the host's fields here would change it under that call.
+    /// below, it only marks the change due and wakes the loop, which takes it on its next
+    /// turn: AppKit calls these from inside the calls that cause them, and a handler of the
+    /// program's that orders its window out or in runs while the loop holds the host, so
+    /// writing the host's fields here would change it under that call.
     fn windowDidChangeOcclusionState(self, note: apple.NSObject) {
-        self.host.occlusion_due.store(true)
+        self.signals.occlusion_due.store(true)
         wake_window(null, 0, null)
     }
 
     /// The window became the one the keys go to, or another window or app did.
     fn windowDidBecomeKey(self, note: apple.NSObject) {
-        self.host.key_due.store(1)
+        self.signals.key_due.store(1)
         wake_window(null, 0, null)
     }
 
     fn windowDidResignKey(self, note: apple.NSObject) {
-        self.host.key_due.store(2)
+        self.signals.key_due.store(2)
         wake_window(null, 0, null)
     }
 
@@ -2358,9 +2673,35 @@ objc class UniAppDelegate: apple.NSObject, NSApplicationDelegate {
         return TERMINATE_CANCEL
     }
 
-    /// The program's items of its menu in the Dock (`Window(dock_menu:)`).
+    /// The program's items of its menu in the Dock (`Window(dock_menu:)`), of the window that
+    /// gives them.
     fn applicationDockMenu(self, sender: apple.NSObject): apple.NSMenu? {
+        if !enter(self.host, self.host.dock_win) {
+            return None
+        }
         return dock_menu(self.host)
+    }
+
+    /// The system's accent colour or its accessibility settings changed.
+    fn systemChanged(self, note: apple.NSObject) {
+        // Marked, not done here: see `WinSignals`.
+        self.host.system_due.store(true)
+        wake_window(null, 0, null)
+    }
+
+    /// A menu began or ended being tracked (it opened or closed): counted, for
+    /// `turn_while_tracking`.
+    @selector("uniMenuBegan:")
+    fn menu_began(self, note: apple.NSObject) {
+        _ = self.host.menus_open.fetch_add(1)
+    }
+
+    @selector("uniMenuEnded:")
+    fn menu_ended(self, note: apple.NSObject) {
+        if self.host.menus_open.fetch_sub(1) <= 0 {
+            self.host.menus_open.store(0)
+        }
+        wake_window(null, 0, null)
     }
 
     /// Files and URLs the system asks the program to open (`Window(on_open_urls:)`): files
@@ -2382,6 +2723,9 @@ objc class UniAppDelegate: apple.NSObject, NSApplicationDelegate {
                 }
                 i += 1
             }
+        }
+        if !enter(self.host, self.host.open_win) {
+            return
         }
         if open_urls_in(mut self.host.rt, given) {
             changed(self.host)
@@ -2488,7 +2832,7 @@ fn turn_while_tracking(h: shared mut Host) {
         }
     } else {
         next = step(h)
-        if animating(h.rt) && h.visible {
+        if moving(h) {
             next = soonest(next, FRAME_MS)
         }
     }
@@ -2853,7 +3197,7 @@ fn access_object(h: shared mut Host, path: str): apple.NSObject? {
         return e.copy()
     }
     unsafe {
-        const e = UniAccessElement.new(host: h, path: path.copy()).as_NSObject()
+        const e = UniAccessElement.new(host: h, path: path.copy(), win: h.pane_id).as_NSObject()
         h.access_elements[path.copy()] = e.copy()
         return e
     }
@@ -3179,6 +3523,7 @@ fn run_chosen(h: shared mut Host): bool {
         const tab = c.find("\t") ?? continue
         const menus = i64.parse(c[0..tab]) ?? MENUS_BAR
         const action = c[tab + 1..c.len].copy()
+        use_pane(h, if menus == MENUS_DOCK { h.dock_win } else if menus == MENUS_STATUS { h.status_win } else { h.menu_win })
         if action.starts_with("key:") {
             h.rt.key(action[4..action.len])
         } else if const n = menu_item_at(h.rt, menus, action) {
@@ -3243,10 +3588,10 @@ fn draw_window(h: shared mut Host) {
         }
         h.title = title
     }
-    sync_menu_bar(h)
-    sync_badge(h)
-    sync_status_items(h)
-    sync_global_keys(h)
+    const at = pane_at(h, h.pane_id)
+    if at >= 0 {
+        h.panes[at].signals.chrome.store(h.rt.title_bar != Standard)
+    }
     // Hidden, the window is drawn when it can be seen again. A window put away is not
     // visible at once, before the system says it is covered (which can come late).
     if !h.visible || !shown_now(h) {
@@ -3562,41 +3907,37 @@ fn step_once(h: shared mut Host): f64 {
         built = true
     }
     if h.system_due.swap(false) {
-        built = read_system(h)
+        built = read_system(h) || built
     }
-    const was_hidden = !h.visible
-    // Whether the window can be seen and takes the keys, taken here when the window delegate
-    // said either changed (see `windowDidChangeOcclusionState`).
-    if h.occlusion_due.load() {
-        h.occlusion_due.store(false)
-        if const window = h.window {
-            unsafe {
-                h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
-            }
-        }
-    }
-    const key_due = h.key_due.swap(0)
-    if key_due != 0 {
-        h.key = key_due == 1
-    }
-    if (h.visible && h.key) != h.rt.active {
-        h.rt.set_active(h.visible && h.key)
-        rebuild(h, WHY_SYSTEM)
+    const was_hidden = !any_visible(h)
+    if sync_signals(h) {
         built = true
     }
     if h.rt.deliver_finished() {
         rebuild(h, WHY_EFFECT)
         built = true
     }
+    // A file dialog shows as a sheet on the window in front.
+    use_pane(h, front_id(h))
     if sync_dialog(h) {
         built = true
     }
-    if sync_web(h) {
+    // Each window's web views' asks, then those of effects in no window, which find no web view.
+    for id in pane_ids(h) {
+        use_pane(h, id)
+        if sync_web(h, true) {
+            built = true
+        }
+    }
+    use_pane(h, front_id(h))
+    if sync_web(h, false) {
         built = true
     }
+    use_pane(h, h.notice_win)
     if sync_notices(h) {
         built = true
     }
+    use_pane(h, h.keys_win)
     if sync_global_presses(h) {
         built = true
     }
@@ -3604,31 +3945,45 @@ fn step_once(h: shared mut Host): f64 {
     const now = time.now_ms()
     const dt = (now - h.clock) as f64
     h.clock = now
-    if animating(h.rt) {
+    if any_animating(h) {
         // After a stall, animations move on 100 ms, so that the rest is seen; after time
-        // hidden, a second, so that they are over.
+        // hidden, a second, so that they are over. Each window's move (`Runtime.advance`),
+        // and each that moves is drawn.
         const start = stats_clock(h)
         h.rt.advance(math.min(dt, if was_hidden { 1000.0 } else { 100.0 }))
         count_build(h, start)
-        want_frame(h, WHY_ANIMATION)
+        for id in pane_ids(h) {
+            use_pane(h, id)
+            if animating(h.rt) {
+                want_frame(h, WHY_ANIMATION)
+            }
+        }
     } else {
         h.rt.now += dt
-        const shown = h.rt.tip.shown
-        const keys = h.rt.pending_keys.len
-        tick_tooltip(mut h.rt)
-        tick_touch(mut h.rt)
-        tick_sequence(mut h.rt)
-        if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
-            rebuild(h, WHY_TIMER)
-            built = true
+        for id in pane_ids(h) {
+            use_pane(h, id)
+            const shown = h.rt.tip.shown
+            const keys = h.rt.pending_keys.len
+            tick_tooltip(mut h.rt)
+            tick_touch(mut h.rt)
+            tick_sequence(mut h.rt)
+            if h.rt.tip.shown != shown || h.rt.pending_keys.len != keys {
+                rebuild(h, WHY_TIMER)
+                built = true
+            }
         }
     }
-    if h.frame_due {
-        draw_window(h)
+    // The windows that opened since the last turn are made, and those that closed let go.
+    sync_panes(h)
+    for id in pane_ids(h) {
+        use_pane(h, id)
+        if h.frame_due {
+            draw_window(h)
+        }
     }
-    // The program's window this one shows left the view (`Runtime.shown`), or an `App` has
-    // no window open.
-    if h.rt.has_ended() || (h.rt.wins.len > 0 && h.rt.window_index(h.rt.shown) < 0) {
+    sync_services(h)
+    // The program's last window closed (or the view's own), or an `App` has no window open.
+    if h.rt.has_ended() {
         h.closed = true
     }
     report_stats(h)
@@ -3636,29 +3991,421 @@ fn step_once(h: shared mut Host): f64 {
         return 0
     }
     var wait = next as f64
-    if h.rt.tip.path.len > 0 && !h.rt.tip.shown && !h.rt.tip.hidden {
-        wait = soonest(wait, TOOLTIP_DELAY_MS - (h.rt.now - h.rt.tip.since))
-    }
-    if h.rt.pending_keys.len > 0 {
-        wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
+    for id in pane_ids(h) {
+        use_pane(h, id)
+        if h.rt.tip.path.len > 0 && !h.rt.tip.shown && !h.rt.tip.hidden {
+            wait = soonest(wait, TOOLTIP_DELAY_MS - (h.rt.now - h.rt.tip.since))
+        }
+        if h.rt.pending_keys.len > 0 {
+            wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
+        }
+        if const w = touch_wait(h.rt) {
+            wait = soonest(wait, w)
+        }
     }
     // The user's answer comes on another thread, which does not wake the loop.
     if h.notices_allowed == NOTICES_ASKING {
         wait = soonest(wait, NOTICE_ANSWER_MS)
     }
-    if const w = touch_wait(h.rt) {
-        wait = soonest(wait, w)
-    }
     const report = stats_due_ms(h)
     if report >= 0 {
         wait = soonest(wait, report)
     }
+    // The window in front is in place between turns.
+    use_pane(h, front_id(h))
     return wait
 }
 
 /// How often the loop looks for the user's answer while it is asked whether the program may
 /// post notifications.
 const NOTICE_ANSWER_MS: f64 = 100
+
+// ---- The program's windows (docs/std/ui.md, "Several windows"): one of AppKit's for each the
+// runtime has open, made when it opens and let go when it closes, each with its own view,
+// layer and delegate.
+
+/// The ids of the windows the host has, as `panes` holds them.
+fn pane_ids(h: shared mut Host): List<i64> {
+    var ids: List<i64> = []
+    for p in h.panes {
+        ids.push(p.id)
+    }
+    return ids
+}
+
+/// The window in front, by id: the runtime's (`Runtime.front`), which is the key window
+/// once the person picked one; 0 when none is open.
+fn front_id(h: shared mut Host): i64 {
+    const open = open_ids(h)
+    return if open.len > 0 { open[0] } else { 0 }
+}
+
+/// Whether any window can be seen.
+fn any_visible(h: shared mut Host): bool {
+    if h.pane_id >= 0 && h.visible {
+        return true
+    }
+    for p in h.panes {
+        if p.id != h.pane_id && p.visible {
+            return true
+        }
+    }
+    return false
+}
+
+/// Whether anything moves in any window.
+fn any_animating(h: shared mut Host): bool {
+    for id in pane_ids(h) {
+        use_pane(h, id)
+        if animating(h.rt) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Whether anything moves in a window that can be seen: frames are due at the screen's
+/// refresh.
+fn moving(h: shared mut Host): bool {
+    for id in pane_ids(h) {
+        use_pane(h, id)
+        if animating(h.rt) && h.visible {
+            return true
+        }
+    }
+    return false
+}
+
+/// Takes what each window's delegate said since the last turn (`WinSignals`): a window the
+/// person closed has its `on_close` run and closes (`Runtime.close_window`), which ends
+/// `ui.run` when it was the view's own; a window that took the keys comes to the front of the
+/// runtime's (`Runtime.raise_window`), and each window is active while it can be seen and has
+/// the keys. Whether the view was built again.
+fn sync_signals(h: shared mut Host): bool {
+    var built = false
+    for id in pane_ids(h) {
+        const at = pane_at(h, id)
+        if at < 0 {
+            continue
+        }
+        const closing = h.panes[at].signals.close_due.swap(false)
+        const occluded = h.panes[at].signals.occlusion_due.swap(false)
+        const key_due = h.panes[at].signals.key_due.swap(0)
+        const resized = h.panes[at].signals.size_due.swap(false)
+        use_pane(h, id)
+        if h.pane_id != id {
+            continue
+        }
+        if closing {
+            h.visible = false
+            h.key = false
+            const i = if h.rt.wins.len == 0 { h.rt.current } else { h.rt.window_index(id) }
+            if i >= 0 {
+                h.rt.close_window(i)
+            }
+            if !h.rt.has_ended() {
+                rebuild(h, WHY_INPUT)
+            }
+            built = true
+            continue
+        }
+        if occluded {
+            if const window = h.window {
+                unsafe {
+                    h.visible = (window.occlusionState() & apple.NS_WINDOW_OCCLUSION_VISIBLE) != 0
+                }
+            }
+        }
+        if key_due != 0 {
+            h.key = key_due == 1
+            if h.key && h.rt.wins.len > 0 && h.rt.front() != id {
+                h.rt.raise_window(h.rt.window_index(id))
+                h.front_shown = id
+                rebuild(h, WHY_SYSTEM)
+                built = true
+            }
+        }
+        if resized {
+            sync_size(h)
+            built = true
+        }
+        use_pane(h, id)
+        if (h.visible && h.key) != h.rt.active {
+            h.rt.set_active(h.visible && h.key)
+            rebuild(h, WHY_SYSTEM)
+            built = true
+        }
+    }
+    return built
+}
+
+/// Makes a window of AppKit's for each of the runtime's that opened, and lets go of those whose
+/// window closed. The window in front comes to the front when it opened, or when it asked to
+/// (`Window(focused:)`) while the one in front before was still open; not when the one in
+/// front closed, nor when it was put away by the program (`orderOut:`) and another closed.
+fn sync_panes(h: shared mut Host) {
+    const open = open_ids(h)
+    for id in pane_ids(h) {
+        if !open.contains(id) {
+            close_pane(h, id, false)
+        }
+    }
+    // Made from the back, so that the one in front is made last, over the others.
+    var j = open.len - 1
+    while j >= 0 {
+        if pane_at(h, open[j]) < 0 {
+            make_pane(h, open[j], j == 0)
+            if j == 0 {
+                h.front_shown = open[0]
+            }
+        }
+        j -= 1
+    }
+    if open.len == 0 || open[0] == h.front_shown {
+        return
+    }
+    const before = h.front_shown
+    h.front_shown = open[0]
+    if before < 0 || !open.contains(before) {
+        return
+    }
+    use_pane(h, open[0])
+    unsafe {
+        if const w = h.window {
+            w.makeKeyAndOrderFront(None)
+            apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
+        }
+    }
+}
+
+/// Makes the window of AppKit's for the program's window `id`, at the size its `Window` asks
+/// for, and shows it: in front and with the keys when `front`, behind the one in front
+/// otherwise. A window with a key comes back where it was last, and is kept there by it; one
+/// without opens where the system's cascade puts it, below and to the right of the one in front.
+fn make_pane(h: shared mut Host, id: i64, front: bool) {
+    const signals = shared WinSignals {}
+    h.panes.push(HostWin { id: id, signals: signals })
+    use_pane(h, id)
+    if h.pane_id != id {
+        return
+    }
+    unsafe {
+        const chrome = h.rt.title_bar != Standard
+        signals.chrome.store(chrome)
+        var style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE | apple.NS_WINDOW_RESIZABLE
+        if chrome {
+            style = style | apple.NS_WINDOW_FULL_SIZE_CONTENT_VIEW
+        }
+        const bounds = apple.rect(0, 0, h.rt.width, h.rt.height)
+        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false)
+        window.setReleasedWhenClosed(false)
+        window.setAcceptsMouseMovedEvents(true)
+        window.setContentMinSize(apple.CGSize { width: 120, height: 80 })
+        if chrome {
+            window.setTitlebarAppearsTransparent(true)
+            window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)
+        }
+        // The content: the glass at the back, the view drawn with Metal over it.
+        const content = UniContent.new(host: h, signals: signals).as_NSView()
+        content.setFrame(bounds)
+        const sizable = apple.NS_VIEW_WIDTH_SIZABLE | apple.NS_VIEW_HEIGHT_SIZABLE
+        const glass = apple.NSVisualEffectView.alloc().initWithFrame(bounds)
+        glass.setMaterial(apple.NS_MATERIAL_UNDER_WINDOW_BACKGROUND)
+        glass.setBlendingMode(apple.NS_BLENDING_BEHIND_WINDOW)
+        glass.setState(apple.NS_EFFECT_STATE_ACTIVE)
+        glass.as_NSView().setAutoresizingMask(sizable)
+        glass.as_NSView().setHidden(true)
+        content.addSubview(glass.as_NSView())
+        const view = UniView.new(host: h, win: id)
+        const layer = apple.CAMetalLayer.layer()
+        // A layer-hosting view: the layer is given before the view wants one.
+        view.as_NSView().setLayer(layer.as_CALayer())
+        view.as_NSView().setWantsLayer(true)
+        view.as_NSView().setFrame(bounds)
+        view.as_NSView().setAutoresizingMask(sizable)
+        content.addSubview(view.as_NSView())
+        // Files, text, links and pictures dragged from other programs, for `.on_drop`.
+        const dragged = apple.NSMutableArray.arrayWithCapacity(5)
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_FILE_URL).as_NSObject())
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING).as_NSObject())
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL).as_NSObject())
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG).as_NSObject())
+        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF).as_NSObject())
+        view.as_NSView().registerForDraggedTypes(dragged.as_NSArray())
+        window.setContentView(content)
+        h.glass = glass.as_NSView()
+        const delegate = UniWindowDelegate.new(host: h, win: id, signals: signals)
+        window.setDelegate(delegate.as_NSObject())
+        _ = window.makeFirstResponder(view.as_NSResponder())
+        match h.device.surface(layer) {
+            Ok(surface) => h.surface = surface,
+            Err(e) => eprint("ui: {e.message}"),
+        }
+        h.window = window.copy()
+        h.view = view.as_NSView()
+        h.rt.sized = true
+        sync_size(h)
+        window.center()
+        const key = window_key(h.rt)
+        var placed = false
+        if key.len > 0 {
+            placed = window.setFrameUsingName(apple.ns_string(key))
+            _ = window.setFrameAutosaveName(apple.ns_string(key))
+        }
+        if !placed {
+            if const other = front_window(h, id) {
+                const f = other.frame()
+                window.setFrameTopLeftPoint(window.cascadeTopLeftFromPoint(apple.CGPoint { x: f.origin.x, y: f.origin.y + f.size.height }))
+            }
+        }
+        if front {
+            window.makeKeyAndOrderFront(None)
+            apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
+        } else {
+            window.orderFront(None)
+            h.key = false
+        }
+        // Frames while something moves come at the screen's refresh.
+        if view.as_NSView().respondsToSelector(apple.selector("displayLinkWithTarget:selector:")) {
+            const link = view.as_NSView().displayLinkWithTarget_selector(delegate.as_NSObject(), apple.selector("refresh:"))
+            link.setPaused(true)
+            // The default mode alone, which the loop runs: `NSRunLoopCommonModes` is known by
+            // its address, which a string of the same name does not have.
+            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE))
+            h.link = link
+        }
+    }
+}
+
+/// The window of AppKit's of another of the program's windows than `id`, the first the host
+/// has that is on screen; for a new one to open below and to the right of.
+fn front_window(h: shared mut Host, id: i64): apple.NSWindow? {
+    for p in h.panes {
+        if p.id == id || p.id == h.pane_id {
+            continue
+        }
+        if const w = p.window {
+            unsafe {
+                if w.isVisible() {
+                    return Some(w.copy())
+                }
+            }
+        }
+    }
+    return None
+}
+
+/// Lets go of the window of AppKit's for the program's window `id`: its display link, its
+/// elements and native views (which hold the host), its delegate; it is put away, unless the
+/// person closed it, and its views go with it. `last` is the window going as `ui.run` returns,
+/// which goes without animating: on macOS 26 the animation holds the window until its last
+/// frame, which never comes where nothing refreshes the screen (a Mac with no display, as in
+/// CI), and would come after `ui.run` returned anyway.
+fn close_pane(h: shared mut Host, id: i64, last: bool) {
+    use_pane(h, id)
+    if h.pane_id != id {
+        return
+    }
+    unsafe {
+        if const link = h.link {
+            link.invalidate()
+        }
+    }
+    h.link = None
+    h.access_elements.clear()
+    remove_natives(h)
+    h.access.clear()
+    unsafe {
+        if const window = h.window {
+            _ = window.makeFirstResponder(None)
+            window.setDelegate(None)
+            if last {
+                window.setAnimationBehavior(apple.NS_WINDOW_ANIMATION_NONE)
+            }
+            if window.isVisible() {
+                window.orderOut(None)
+            }
+            window.setContentView(apple.NSView.alloc().initWithFrame(apple.rect(0, 0, 0, 0)))
+        }
+    }
+    h.window = None
+    h.view = None
+    h.glass = None
+    h.surface = None
+    const at = pane_at(h, id)
+    if at >= 0 {
+        _ = h.panes.remove(at)
+    }
+    h.pane_id = -1
+}
+
+/// Picks the windows the menu bar and the system's services go to (`Host.menu_win` and the
+/// others): the menus of the window in front, which has the keys; each service of the first
+/// window open, in the order the windows first opened, that gives it; or else the one in front.
+fn pick_services(h: shared mut Host) {
+    const front = front_id(h)
+    var dock = -1
+    var status = -1
+    var keys = -1
+    var notice = -1
+    var urls = -1
+    if h.rt.wins.len > 0 {
+        const open = open_ids(h)
+        for i in 0..h.rt.wins.len {
+            const id = h.rt.wins[i].id
+            if !open.contains(id) {
+                continue
+            }
+            h.rt.use_window(i)
+            if dock < 0 && (h.rt.dock_badge.len > 0 || h.rt.dock_menu.len > 0) {
+                dock = id
+            }
+            if status < 0 && h.rt.status_items.len > 0 {
+                status = id
+            }
+            if keys < 0 && h.rt.global_keys.len > 0 {
+                keys = id
+            }
+            if notice < 0 && h.rt.notice_slot >= 0 {
+                notice = id
+            }
+            if urls < 0 && h.rt.open_slot >= 0 {
+                urls = id
+            }
+        }
+        if h.pane_id >= 0 {
+            use_pane(h, h.pane_id)
+        }
+    }
+    if front != h.menu_win {
+        // The menu bar's items run by their paths in the window they came from.
+        h.menu_built = false
+        h.menu_win = front
+    }
+    const status_win = if status >= 0 { status } else { front }
+    if status_win != h.status_win {
+        h.status_shown = ""
+        h.status_win = status_win
+    }
+    h.dock_win = if dock >= 0 { dock } else { front }
+    h.keys_win = if keys >= 0 { keys } else { front }
+    h.notice_win = if notice >= 0 { notice } else { front }
+    h.open_win = if urls >= 0 { urls } else { front }
+}
+
+/// The menu bar, the Dock's badge, the status items and the global keys, each as the window it
+/// goes to gives them now.
+fn sync_services(h: shared mut Host) {
+    pick_services(h)
+    use_pane(h, h.menu_win)
+    sync_menu_bar(h)
+    use_pane(h, h.dock_win)
+    sync_badge(h)
+    use_pane(h, h.status_win)
+    sync_status_items(h)
+    use_pane(h, h.keys_win)
+    sync_global_keys(h)
+}
 
 /// Runs a window until it is closed: the runtime given its first build, shown at the size
 /// its `Window` asks for. What AppKit autoreleased while the window was made and taken down
@@ -3677,6 +4424,8 @@ fn run_window(own rt: Runtime): Result<void> {
     return done
 }
 
+/// Shows each of the program's windows open, and runs them until the program's last window
+/// closes, or its view's own (an `App` with `stays_open` runs on with none).
 @blocking
 fn show_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
@@ -3687,9 +4436,9 @@ fn show_window(own rt: Runtime): Result<void> {
         rt.scroll_bars = if apple.NSScroller.preferredScrollerStyle() == apple.NS_SCROLLER_STYLE_OVERLAY { WhenScrolling } else { Always }
     }
     const h = shared mut Host { rt: rt, device: shared device }
-    // Of a program's several windows, the view's own is shown, or an `App`'s first.
+    // Of a program's several windows, each is shown, and the one in front is in place.
     if h.rt.wins.len > 0 {
-        h.rt.shown = if h.rt.is_app { h.rt.front() } else { 0 }
+        h.rt.shown = -1
         h.rt.use_shown()
     }
     if (os.env("UNI_UI_STATS") ?? "") == "1" {
@@ -3706,6 +4455,8 @@ fn show_window(own rt: Runtime): Result<void> {
         h.menu_target = UniMenuTarget.new(host: h, menus: MENUS_BAR).as_NSObject()
         h.dock_target = UniMenuTarget.new(host: h, menus: MENUS_DOCK).as_NSObject()
         h.status_target = UniMenuTarget.new(host: h, menus: MENUS_STATUS).as_NSObject()
+        pick_services(h)
+        use_pane(h, h.menu_win)
         sync_menu_bar(h)
         // The arguments the program was started with are its own, in `os.args()`: AppKit is
         // not to open them as files, which would give them to `on_open_urls` too.
@@ -3713,90 +4464,24 @@ fn show_window(own rt: Runtime): Result<void> {
         apple.NSUserDefaults.standardUserDefaults().registerDefaults(no)
         // A click on a notification that started the program comes as it starts: the
         // notification centre's delegate is set before.
+        use_pane(h, h.notice_win)
         if h.rt.notice_slot >= 0 {
             _ = open_notices(h)
         }
+        // The system's settings, as they change, and menus opening and closing, the program's
+        // own and its status items'.
+        const changed_sel = apple.selector("systemChanged:")
+        const colors = apple.NSNotificationCenter.defaultCenter()
+        colors.addObserver_selector_name_object(app_delegate.copy(), changed_sel, apple.ns_string(apple.NS_SYSTEM_COLORS_CHANGED), None)
+        colors.addObserver_selector_name_object(app_delegate.copy(), apple.selector("uniMenuBegan:"), apple.ns_string("NSMenuDidBeginTrackingNotification"), None)
+        colors.addObserver_selector_name_object(app_delegate.copy(), apple.selector("uniMenuEnded:"), apple.ns_string("NSMenuDidEndTrackingNotification"), None)
+        const workspace = apple.NSWorkspace.sharedWorkspace().notificationCenter()
+        workspace.addObserver_selector_name_object(app_delegate.copy(), changed_sel, apple.ns_string(apple.NS_ACCESSIBILITY_DISPLAY_OPTIONS_CHANGED), None)
         app.finishLaunching()
 
         _ = read_system(h)
-        const chrome = h.rt.title_bar != Standard
-        var style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE | apple.NS_WINDOW_RESIZABLE
-        if chrome {
-            style = style | apple.NS_WINDOW_FULL_SIZE_CONTENT_VIEW
-        }
-        const bounds = apple.rect(0, 0, h.rt.width, h.rt.height)
-        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false)
-        window.setReleasedWhenClosed(false)
-        window.setAcceptsMouseMovedEvents(true)
-        window.setContentMinSize(apple.CGSize { width: 120, height: 80 })
-        if chrome {
-            window.setTitlebarAppearsTransparent(true)
-            window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)
-        }
-        // The content: the glass at the back, the view drawn with Metal over it.
-        const content = UniContent.new(host: h).as_NSView()
-        content.setFrame(bounds)
-        const sizable = apple.NS_VIEW_WIDTH_SIZABLE | apple.NS_VIEW_HEIGHT_SIZABLE
-        const glass = apple.NSVisualEffectView.alloc().initWithFrame(bounds)
-        glass.setMaterial(apple.NS_MATERIAL_UNDER_WINDOW_BACKGROUND)
-        glass.setBlendingMode(apple.NS_BLENDING_BEHIND_WINDOW)
-        glass.setState(apple.NS_EFFECT_STATE_ACTIVE)
-        glass.as_NSView().setAutoresizingMask(sizable)
-        glass.as_NSView().setHidden(true)
-        content.addSubview(glass.as_NSView())
-        const view = UniView.new(host: h)
-        const layer = apple.CAMetalLayer.layer()
-        // A layer-hosting view: the layer is given before the view wants one.
-        view.as_NSView().setLayer(layer.as_CALayer())
-        view.as_NSView().setWantsLayer(true)
-        view.as_NSView().setFrame(bounds)
-        view.as_NSView().setAutoresizingMask(sizable)
-        content.addSubview(view.as_NSView())
-        // Files, text, links and pictures dragged from other programs, for `.on_drop`.
-        const dragged = apple.NSMutableArray.arrayWithCapacity(5)
-        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_FILE_URL).as_NSObject())
-        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_STRING).as_NSObject())
-        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_URL).as_NSObject())
-        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_PNG).as_NSObject())
-        dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF).as_NSObject())
-        view.as_NSView().registerForDraggedTypes(dragged.as_NSArray())
-        window.setContentView(content)
-        h.glass = glass.as_NSView()
-        const delegate = UniWindowDelegate.new(host: h)
-        window.setDelegate(delegate.as_NSObject())
-        // The system's settings, as they change.
-        const changed_sel = apple.selector("systemChanged:")
-        const colors = apple.NSNotificationCenter.defaultCenter()
-        colors.addObserver_selector_name_object(delegate.as_NSObject(), changed_sel, apple.ns_string(apple.NS_SYSTEM_COLORS_CHANGED), None)
-        // Menus opening and closing, the program's own and its status items'.
-        colors.addObserver_selector_name_object(delegate.as_NSObject(), apple.selector("uniMenuBegan:"), apple.ns_string("NSMenuDidBeginTrackingNotification"), None)
-        colors.addObserver_selector_name_object(delegate.as_NSObject(), apple.selector("uniMenuEnded:"), apple.ns_string("NSMenuDidEndTrackingNotification"), None)
-        const workspace = apple.NSWorkspace.sharedWorkspace().notificationCenter()
-        workspace.addObserver_selector_name_object(delegate.as_NSObject(), changed_sel, apple.ns_string(apple.NS_ACCESSIBILITY_DISPLAY_OPTIONS_CHANGED), None)
-        _ = window.makeFirstResponder(view.as_NSResponder())
-        h.surface = h.device.surface(layer)?
-        h.window = window.copy()
-        h.view = view.as_NSView()
-        h.rt.sized = true
-        sync_size(h)
-        window.center()
-        // A window with a key comes back where it was last, and is kept there by it.
-        const key = window_key(h.rt)
-        if key.len > 0 {
-            _ = window.setFrameUsingName(apple.ns_string(key))
-            _ = window.setFrameAutosaveName(apple.ns_string(key))
-        }
-        window.makeKeyAndOrderFront(None)
+        sync_panes(h)
         app.activateIgnoringOtherApps(true)
-        // Frames while something moves come at the screen's refresh.
-        if view.as_NSView().respondsToSelector(apple.selector("displayLinkWithTarget:selector:")) {
-            const link = view.as_NSView().displayLinkWithTarget_selector(delegate.as_NSObject(), apple.selector("refresh:"))
-            link.setPaused(true)
-            // The default mode alone, which the loop runs: `NSRunLoopCommonModes` is known by
-            // its address, which a string of the same name does not have.
-            link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE))
-            h.link = link
-        }
 
         const watch = apple.watch_fd(__objc<i64>(c"loop:fd"), wake_window)
         const tracking = apple.observe_run_loop(apple.NS_EVENT_TRACKING_RUN_LOOP_MODE, tracking_entered)
@@ -3808,13 +4493,22 @@ fn show_window(own rt: Runtime): Result<void> {
             if watch != null {
                 apple.enable_fd_callbacks(watch)
             }
-            // Waits for an event, until the next frame, timer or deadline.
-            const moving = animating(h.rt) && h.visible
-            if const link = h.link {
-                if link.isPaused() == moving {
-                    link.setPaused(!moving)
+            // Waits for an event, until the next frame, timer or deadline. Each window's
+            // display link ticks while something in it moves and it can be seen.
+            var ticking = false
+            for id in pane_ids(h) {
+                use_pane(h, id)
+                const moves = animating(h.rt) && h.visible
+                if const link = h.link {
+                    if link.isPaused() == moves {
+                        link.setPaused(!moves)
+                    }
+                } else if moves {
+                    ticking = true
                 }
-            } else if moving {
+            }
+            use_pane(h, front_id(h))
+            if ticking {
                 wait = soonest(wait, FRAME_MS)
             }
             var until = if wait < 0 { apple.NSDate.distantFuture() } else { apple.NSDate.dateWithTimeIntervalSinceNow(math.max(wait, 0.0) / 1000) }
@@ -3828,28 +4522,33 @@ fn show_window(own rt: Runtime): Result<void> {
             app.updateWindows()
             // AppKit lays the title bar out again of its own accord (when the window becomes
             // key, on macOS 26), and the traffic lights go back after it.
-            place_traffic_lights(h)
+            for id in pane_ids(h) {
+                use_pane(h, id)
+                place_traffic_lights(h)
+            }
+            use_pane(h, front_id(h))
             apple.pop_pool(pool)
         }
         if watch != null {
             apple.unwatch_fd(watch)
         }
-        if h.closed_by_person {
-            h.closed_by_person = false
-            h.rt.close_window(h.rt.current)
-        }
         if tracking != null {
             apple.unobserve_run_loop(tracking)
         }
-        if const link = h.link {
-            link.invalidate()
-        }
-        h.link = None
         // AppKit's focus ring holds on to the last first responder of the key window until it
-        // looks again, on a later turn of the run loop: the view gives it up while the window
+        // looks again, on a later turn of the run loop: each view gives it up while its window
         // is still key, and a turn lets AppKit see that. It would otherwise keep the view (and
         // the host with it) after the window is gone.
-        _ = window.makeFirstResponder(None)
+        for id in pane_ids(h) {
+            use_pane(h, id)
+            if const link = h.link {
+                link.invalidate()
+            }
+            h.link = None
+            if const window = h.window {
+                _ = window.makeFirstResponder(None)
+            }
+        }
         apple.run_loop_once(apple.NS_DEFAULT_RUN_LOOP_MODE)
         apple.NSObject.cancelPreviousPerformRequestsWithTarget(app_delegate)
         app.setDelegate(None)
@@ -3870,29 +4569,15 @@ fn show_window(own rt: Runtime): Result<void> {
             free(h.notice_answer)
             h.notice_answer = null
         }
-        // The elements hold the host: let them go with the window, and the native views'
-        // delegates too.
-        h.access_elements.clear()
-        remove_natives(h)
-        h.access.clear()
-        colors.removeObserver(delegate.as_NSObject())
-        workspace.removeObserver(delegate.as_NSObject())
-        // The host holds the window and the view, and they hold it: the window is closed
-        // (it is still open when the application was asked to quit) and told to forget its
-        // delegate, and the host lets go of them, so that all of it is freed. It goes without
-        // animating: on macOS 26 the animation holds the window until its last frame, which
-        // never comes where nothing refreshes the screen (a Mac with no display, as in CI), and
-        // would come after `ui.run` returned anyway.
-        window.setDelegate(None)
-        window.setAnimationBehavior(apple.NS_WINDOW_ANIMATION_NONE)
-        if window.isVisible() {
-            window.orderOut(None)
+        colors.removeObserver(app_delegate.copy())
+        workspace.removeObserver(app_delegate.copy())
+        // The host holds the windows and their views, and they hold it: each window is put
+        // away (it is still open when the application was asked to quit) and told to forget its
+        // delegate, its elements and native views let go, and the host lets go of them, so
+        // that all of it is freed.
+        for id in pane_ids(h) {
+            close_pane(h, id, true)
         }
-        window.setContentView(apple.NSView.alloc().initWithFrame(apple.rect(0, 0, 0, 0)))
-        h.window = None
-        h.view = None
-        h.glass = None
-        h.surface = None
         // The block the sheets called, unless a sheet is still showing, which AppKit would call.
         if h.answer != null && h.sheet == None {
             free(h.answer.descriptor)

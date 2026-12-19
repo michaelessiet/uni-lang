@@ -1,0 +1,130 @@
+// Several windows on macOS (docs/std/ui.md, "Several windows"): each window of the program's
+// is one of AppKit's, shown while it is in the view. A click in the first window opens a
+// second; a click in the second runs its handler; the person closing the second runs its
+// `on_close` and it goes, the first staying; closing the first ends `ui.run`.
+@experimental import ui
+@experimental import apple
+import time
+
+struct Two implements ui.Component {
+    notes: bool = false
+    count: i64 = 0
+
+    fn view(self): ui.View<Two> {
+        return Window("Main", width: 320, height: 200) {
+            Column(padding: 20, gap: 12) {
+                Button("Notes", on_click: (mut me) => me.notes = true)
+                Effect(key: 1, run: () => drive(), then: (mut me, done: bool) => me.finished())
+            }
+            if self.notes {
+                Window("Notes", key: "notes", width: 300, height: 180, on_close: (mut me) => me.closed_notes()) {
+                    Column(padding: 20) {
+                        Button("Count", on_click: (mut me) => me.bump())
+                    }
+                }
+            }
+        }
+    }
+
+    fn bump(mut self) {
+        self.count += 1
+        print("count {self.count}")
+    }
+
+    fn closed_notes(mut self) {
+        self.notes = false
+        print("notes closed")
+    }
+
+    fn finished(mut self) {
+        print("driven")
+    }
+}
+
+/// The application's window titled `title`, or null.
+fn window(title: str): *void {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        const n = __objc<u64>(c"send:count", ws)
+        var i: u64 = 0
+        while i < n {
+            const w = __objc<*void>(c"send:objectAtIndex:", ws, i)
+            const t = __objc<*void>(c"send:title", w)
+            if t != null && apple.text(apple.NSString.from_raw(t)) == title {
+                return w
+            }
+            i += 1
+        }
+        return null
+    }
+}
+
+/// The titles of the windows on screen, in order.
+fn shown(): String {
+    var titles: List<String> = []
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        const n = __objc<u64>(c"send:count", ws)
+        var i: u64 = 0
+        while i < n {
+            const w = __objc<*void>(c"send:objectAtIndex:", ws, i)
+            const t = __objc<*void>(c"send:title", w)
+            if __objc<bool>(c"send:isVisible", w) && t != null {
+                titles.push(apple.text(apple.NSString.from_raw(t)))
+            }
+            i += 1
+        }
+    }
+    titles.sort()
+    return titles.join(", ")
+}
+
+/// A click at a point of the window titled `title`, from the top of its content.
+fn click(title: str, x: f64, y: f64) {
+    unsafe {
+        const w = window(title)
+        if w == null {
+            print("no window \"{title}\"")
+            return
+        }
+        const n = __objc<i64>(c"send:windowNumber", w)
+        const v = __objc<*void>(c"send:contentView", w)
+        const b = __objc<apple.CGRect>(c"send:bounds", v)
+        const cls = __objc<*void>(c"class:NSEvent@AppKit")
+        for kind in [1 as u64, 2 as u64] {
+            const e = __objc<*void>(c"send:mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:", cls, kind, apple.CGPoint { x: x, y: b.size.height - y }, 0 as u64, 0.0, n, null, 0 as i64, 1 as i64, 1.0 as f32)
+            __objc<void>(c"send:postEvent:atStart:", apple.NSApplication.sharedApplication().raw(), e, false)
+        }
+    }
+}
+
+fn close(title: str) {
+    unsafe {
+        const w = window(title)
+        if w != null {
+            __objc<void>(c"send:performClose:", w, null)
+        }
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(500)
+    print("windows: {shown()}")
+    click("Main", 50, 34)
+    await time.sleep(300)
+    print("windows: {shown()}")
+    click("Notes", 50, 34)
+    await time.sleep(200)
+    close("Notes")
+    await time.sleep(300)
+    print("windows: {shown()}")
+    close("Main")
+    return true
+}
+
+fn main() {
+    ui.run(Two {})
+    print("closed")
+}

@@ -221,6 +221,10 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
             if a.label.len == 0 {
                 a.label = parts.join(", ")
             }
+            // One with only a picture in it is called what its tooltip says.
+            if a.label.len == 0 {
+                a.label = n.tooltip.copy()
+            }
             if n.style.selected {
                 a.states.push("selected")
             }
