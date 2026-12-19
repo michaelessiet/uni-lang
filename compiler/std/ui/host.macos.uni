@@ -49,7 +49,7 @@ struct Host {
     /// When the window's loop last turned (`step`), for the time animations move by, and
     /// whether it is turning: a menu tracked from inside a turn (an effect's handler popping
     /// one up) turns the async loop alone, not the window's loop over again.
-    clock: i64 = 0
+    clock: f64 = 0
     stepping: bool = false
     /// The window's: the trackpad's gestures under way, magnify and rotate, which AppKit sends
     /// as two: to `.on_pinch` they are one, from the first that begins to the last that ends.
@@ -3943,9 +3943,19 @@ fn step_once(h: shared mut Host): f64 {
     if sync_global_presses(h) {
         built = true
     }
-    // The clock is the machine's: animations move by the time that passed.
-    const now = time.now_ms()
-    const dt = (now - h.clock) as f64
+    // The clock is the screen's: while the display link ticks, animations move to when the
+    // frame being drawn is shown (its target), so each frame moves them by one refresh. By
+    // whole milliseconds of the machine's clock, a frame at 120 a second moved them 8 ms, then
+    // 9: a judder.
+    var now = apple.media_time() * 1000
+    if const link = h.link {
+        unsafe {
+            if !link.isPaused() {
+                now = math.max(now, link.targetTimestamp() * 1000)
+            }
+        }
+    }
+    const dt = math.max(now - h.clock, 0.0)
     h.clock = now
     if any_animating(h) {
         // After a stall, animations move on 100 ms, so that the rest is seen; after time
@@ -4521,7 +4531,7 @@ fn show_window(own rt: Runtime): Result<void> {
         const watch = apple.watch_fd(__objc<i64>(c"loop:fd"), wake_window)
         const tracking = apple.observe_run_loop(apple.NS_EVENT_TRACKING_RUN_LOOP_MODE, tracking_entered)
         const mode = apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE)
-        h.clock = time.now_ms()
+        h.clock = apple.media_time() * 1000
         while !h.closed {
             const pool = apple.push_pool()
             var wait = step(h)
