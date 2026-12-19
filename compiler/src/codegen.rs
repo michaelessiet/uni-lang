@@ -4885,9 +4885,16 @@ impl<'a> Gen<'a> {
             }
         });
         let is = |e: &ir::Expr, x: usize| matches!(e.kind, K::Local(y) if y == x);
+        let start = self.local(var).decl.lo;
         bases.retain(|b| {
             let K::Local(x) = b.kind else { return false };
             let local = self.local(x);
+            // Only what is there before the loop: the test is worked out at its head. A variable
+            // of the body, such as an inner loop's element (`for row in rows { row[j] }`), is not
+            // yet declared there, and is a different value on each pass besides.
+            if local.decl.lo > start {
+                return false;
+            }
             // A view into a `shared mut` object or a locked value is left to its own checks.
             if matches!(local.kind, LocalKind::Capture(_)) || local.sources.iter().any(|s| matches!(s, ir::ViewSource::SharedMut | ir::ViewSource::Locked)) || self.uses_checked_view(b) {
                 return false;

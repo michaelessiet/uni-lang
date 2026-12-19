@@ -1,0 +1,26 @@
+// A release build tests a loop's range against a list once, before the loop, only for a list
+// that is there before it. Here the list indexed by the outer loop's variable is the inner
+// loop's element, a different row on each pass and not yet declared at the outer loop's head:
+// the release build made C that used it there, and did not compile (the widest cell of each
+// column of a Markdown table, as `std/ui/markdown.uni` measures it).
+// uni: run --release
+
+fn widest(rows: [[String]], columns: i64): List<i64> {
+    var out: List<i64> = []
+    for j in 0..columns {
+        var most = 0
+        for row in rows {
+            const n = row[j].len
+            if n > most {
+                most = n
+            }
+        }
+        out.push(most)
+    }
+    return out
+}
+
+fn main() {
+    const rows: List<List<String>> = [["Item", "Cost"], ["Hotel, 3 nights", "€390"], ["Trains", "€48"]]
+    print(widest(rows, 2))
+}
