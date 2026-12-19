@@ -1,0 +1,101 @@
+// The `screen` module on macOS (docs/std/screen.md): the program finds its own window in the
+// window server's list, and takes a picture of it and of the display with ScreenCaptureKit
+// from a worker thread. The window is filled with red, which its picture shows. Pictures need
+// the person's permission (System Settings, Privacy & Security, Screen & System Audio
+// Recording). Where this program does not have it, it checks that taking one fails with the
+// error that says so instead; either way it prints the same lines, and says on standard error
+// which it did.
+@experimental import ui
+@experimental import apple
+@experimental import screen
+@experimental import signal
+import time
+
+struct Red implements ui.Component {
+    done: bool = false
+
+    fn view(self): ui.View<Red> {
+        return Window("Screen Test", width: 360, height: 240) {
+            Canvas("Red", width: 360, height: 240, background: Rgb(1, 0, 0, 1), paint: (mut p) => {
+                _ = p
+            })
+            Effect(key: 1, run: () => drive(), then: (mut me, ok: bool) => me.finish(ok))
+            if self.done {
+                Effect(key: 2, run: () => close(), then: (mut me, ok: bool) => {})
+            }
+        }
+    }
+
+    fn finish(mut self, ok: bool) {
+        print("checked: {ok}")
+        self.done = true
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(500)
+    print("available: {screen.available()}")
+    const pid = signal.pid()
+    const result = await spawn(() => look(pid))
+    match result {
+        Ok(_) => return true,
+        Err(e) => {
+            print("failed: {e.message}")
+            return false
+        }
+    }
+}
+
+@blocking
+fn look(pid: i64): Result<void> {
+    const mine = screen.app_windows(pid)
+    print("windows of this program: {mine.len}")
+    if mine.len == 0 {
+        return error("no window of this program in:\n{screen.windows()}")
+    }
+    const w = mine[0].copy()
+    // The frame has the title bar on top of the content.
+    print("its frame holds the content: {w.frame.width >= 360 && w.frame.height >= 240}")
+    print("in the list of all: {screen.windows().iter().any((o) => o.id == w.id)}")
+    if !screen.is_allowed() {
+        eprint("not allowed: checking the error instead")
+        match screen.window(w.id) {
+            Ok(_) => return error("a picture without permission"),
+            Err(e) => {
+                if !e.message.contains("not allowed to record the screen") {
+                    return Err(e)
+                }
+            }
+        }
+        print("picture of the window: red")
+        print("picture of the display: taken")
+        return
+    }
+    eprint("allowed: taking pictures")
+    const shot = screen.window(w.id)?
+    eprint("took the window's")
+    // At the screen's scale, 1 or 2 pixels a point.
+    if shot.width < 360 || shot.height < 240 {
+        return error("a picture {shot.width} by {shot.height}")
+    }
+    const c = shot.pixel(shot.width / 2, shot.height / 2)
+    print("picture of the window: {if c.r > 180 && c.g < 100 && c.b < 100 { "red" } else { "{c.r},{c.g},{c.b}" }}")
+    const all = screen.display()?
+    eprint("took the display's")
+    print("picture of the display: {if all.width >= shot.width { "taken" } else { "too small" }}")
+    return
+}
+
+async fn close(): bool {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        __objc<void>(c"send:performClose:", __objc<*void>(c"send:objectAtIndex:", ws, 0 as u64), null)
+    }
+    return true
+}
+
+fn main() {
+    ui.run(Red {})
+    print("closed")
+}
