@@ -1,0 +1,20 @@
+shift-cmd-space
+ctrl-alt-D
+shift-cmd-f12
+
+ok      the keys held, written one way
+pressed: true
+status items: "Listening"
+
+pressed: true, listening false
+pressed: true, shown 1
+pressed one not held: false
+ok      pressing a global key runs its handler
+pressed: true
+shift-cmd-space
+ctrl-alt-D
+
+pressed it again: false
+plain holds none: "", pressed: false
+ok      the keys follow the view
+3 passed, 0 failed
