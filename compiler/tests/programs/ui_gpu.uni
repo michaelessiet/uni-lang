@@ -255,6 +255,46 @@ test "tiles added to an atlas are drawn after an upload" {
     }
 }
 
+// Two windows' atlases, of one size and generation, each with its own letters at the same
+// place: drawn by turns on one device, each window shows its own, not the other's written over
+// them (on a Mac, wrong letters and doubled text in the second window to open).
+/// What a sprite of `tile` draws, at (2, 2), four pixels square.
+@blocking
+fn sprite_at(device: gpu.Device, target: gpu.Target, tile: font.Tile): gpu.Image {
+    var f = gpu.Frame.new(8, 8)
+    f.sprite(rect(2, 2, 4, 4), tile, rgb(1, 1, 1))
+    _ = device.render(mut f, target).ok()!
+    return device.read(target).ok()!
+}
+
+test "each owner's atlas is kept apart from another's on one device" {
+    if const device = gpu.test_device() {
+        var first = font.Atlas.new(16, 16)
+        var second = font.Atlas.new(16, 16)
+        const a = first.insert("x", 4, 4, List<u8>.filled(255, 16))!
+        device.upload(mut first, owner: 1)?
+        const b = second.insert("y", 4, 4, List<u8>.filled(64, 16))!
+        assert a.x == b.x && a.y == b.y
+        device.upload(mut second, owner: 2)?
+        const target = device.target(8, 8)?
+        assert sprite_at(device, target, b).pixel(3, 3) == [64, 64, 64, 64]
+        // The first window again, with nothing new in its atlas.
+        device.upload(mut first, owner: 1)?
+        assert sprite_at(device, target, a).pixel(3, 3) == [255, 255, 255, 255]
+        // A tile added to the second goes over its own copy alone.
+        const c = second.insert("z", 4, 4, List<u8>.filled(32, 16))!
+        device.upload(mut second, owner: 2)?
+        assert sprite_at(device, target, c).pixel(3, 3) == [32, 32, 32, 32]
+        assert sprite_at(device, target, b).pixel(3, 3) == [64, 64, 64, 64]
+        device.upload(mut first, owner: 1)?
+        assert sprite_at(device, target, a).pixel(3, 3) == [255, 255, 255, 255]
+        // A closed window's copy goes; its atlas is sent whole if it is uploaded again.
+        device.release_atlases(2)
+        device.upload(mut second, owner: 2)?
+        assert sprite_at(device, target, c).pixel(3, 3) == [32, 32, 32, 32]
+    }
+}
+
 test "a frame is drawn only into a target of its size" {
     if const device = gpu.test_device() {
         const target = device.target(8, 8)?

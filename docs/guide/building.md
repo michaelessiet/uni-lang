@@ -327,6 +327,10 @@ icon that is not a PNG, or not square, is an error before anything is built.
 both Apple's bundle identifiers and Android's application IDs accept, so that one id will serve
 every platform.
 
+`uni run` and `uni run --watch` start a program on macOS by a link named after its app (the
+`[app]` name, or else the folder's or file's), so that the menu bar, the Dock and
+Activity Monitor show that name rather than the hash the build cache keeps it under.
+
 The Finder and the Dock open an app with no arguments; `args` are what the program gets then,
 in `os.args()` after its name, so no launcher script is needed. Started from a terminal with
 arguments of its own, `Activity.app/Contents/MacOS/Activity --tour`, it gets those instead.

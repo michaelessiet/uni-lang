@@ -3609,10 +3609,12 @@ fn draw_window(h: shared mut Host) {
     const painted = stats_clock(h)
     const device = h.device
     var since = if h.rt.trace { clock_us() } else { 0 }
-    if const e = device.upload(mut h.rt.glyphs.alpha).err() {
+    // Each window has atlases of its own, which the device keeps apart by the window's id:
+    // one window's letters written over another's showed as wrong letters and doubled text.
+    if const e = device.upload(mut h.rt.glyphs.alpha, owner: h.pane_id).err() {
         eprint("ui: {e.message}")
     }
-    if const e = device.upload(mut h.rt.glyphs.color).err() {
+    if const e = device.upload(mut h.rt.glyphs.color, owner: h.pane_id).err() {
         eprint("ui: {e.message}")
     }
     if const e = send_frames(mut h.rt, device, mut scene).err() {
@@ -4332,6 +4334,7 @@ fn close_pane(h: shared mut Host, id: i64, last: bool) {
     h.view = None
     h.glass = None
     h.surface = None
+    h.device.release_atlases(id)
     const at = pane_at(h, id)
     if at >= 0 {
         _ = h.panes.remove(at)
