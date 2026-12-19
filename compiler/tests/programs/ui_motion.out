@@ -40,4 +40,7 @@ ok      an animated view scrolls with its content at once, not on its spring
 resized: laid out at 533.0,16.0 51.0x36.0, drawn quad 533 16 51 36 fill=#366ffbff radius=8, animating false
 its own move after: animating true
 ok      an animated view takes the window's new size at once, not on its spring
-6 passed, 0 failed
+before: 2 turns drawn
+after a new turn: 3 turns drawn
+ok      a view that only stops having a transition stays, and leaves no copy of itself
+7 passed, 0 failed

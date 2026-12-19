@@ -171,9 +171,16 @@ fn sync_anims(mut rt: Runtime) {
             gone.push(p.copy())
         }
     }
+    // A view that is still there, and has only stopped moving under `.animated` or
+    // `.transition` (a list's newest row stops rising in when another comes), stays as it is:
+    // it left a fading copy of itself over itself before.
+    var there = Set<String> {}
+    if gone.len > 0 {
+        collect_paths(rt.tree, mut there)
+    }
     for p in gone {
         const a = rt.anims.remove(p)!
-        if rt.reduce_motion {
+        if rt.reduce_motion || there.contains(p.copy()) {
             continue
         }
         if const old = rt.present.get(p) {
@@ -217,6 +224,13 @@ fn collect_motion(rt: Runtime, n: Node, mut out: Map<String, Node>, mut scrolled
     const inner = if n.kind == Scroll || n.kind == List { scroll + (rt.scroll.get(n.path) ?? 0.0) } else { scroll }
     for c in n.children {
         collect_motion(rt, c, mut out, mut scrolled, inner)
+    }
+}
+
+fn collect_paths(n: Node, mut out: Set<String>) {
+    out.insert(n.path.copy())
+    for c in n.children {
+        collect_paths(c, mut out)
     }
 }
 

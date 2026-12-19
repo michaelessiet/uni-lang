@@ -168,3 +168,44 @@ test "an animated view takes the window's new size at once, not on its spring" {
     app.refresh()
     print("its own move after: animating {app.is_animating()}")
 }
+
+struct Turns implements ui.Component {
+    @state count: i64 = 2
+
+    fn view(self): ui.View<Turns> {
+        return Window("Turns", width: 400, height: 300) {
+            Column(padding: 16, gap: 8) {
+                for i in 0..self.count {
+                    if i == self.count - 1 {
+                        Text("Turn {i}", padding: 6, background: Success, radius: 6, key: 100 + i)
+                            .transition(Rise)
+                    } else {
+                        Text("Turn {i}", padding: 6, background: Success, radius: 6, key: 100 + i)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn quads(scene: str, fill: str): i64 {
+    var n = 0
+    for line in scene.split("\n") {
+        if line.starts_with("quad") && line.contains(fill) {
+            n += 1
+        }
+    }
+    return n
+}
+
+test "a view that only stops having a transition stays, and leaves no copy of itself" {
+    var app = ui.testing.start(Turns {})
+    app.settle()
+    const fill = fill_of(app.scene(), app.frame_of(key: 100).y)
+    print("before: {quads(app.scene(), fill)} turns drawn")
+    // A new turn: the one before stops rising in, but is still there.
+    app.root.count = 3
+    app.refresh()
+    app.advance(50)
+    print("after a new turn: {quads(app.scene(), fill)} turns drawn")
+}
