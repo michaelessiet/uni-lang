@@ -1,0 +1,79 @@
+// A window doesn't open exactly over another of the program's: two windows whose keys kept
+// the same place (or that cascade from the same window) are stepped apart, so that neither
+// hides the other (Pilot's subagent windows opened one on top of the other).
+@experimental import ui
+@experimental import apple
+import time
+
+struct Places implements ui.Component {
+    over: bool = false
+
+    fn view(self): ui.View<Places> {
+        return App(stays_open: false) {
+            if !self.over {
+                Window("Main", width: 320, height: 200) {
+                    Column(padding: 20) {
+                        Effect(key: 1, run: () => drive(), then: (mut me, done: bool) => me.finished())
+                    }
+                }
+                Window("First", key: "place-first", width: 300, height: 180) {
+                    Text("first")
+                }
+                Window("Second", key: "place-second", width: 300, height: 180) {
+                    Text("second")
+                }
+            }
+        }
+    }
+
+    fn finished(mut self) {
+        print("driven")
+        self.over = true
+    }
+}
+
+/// The top left corner of the application's window titled `title`, rounded.
+fn corner(title: str): (i64, i64) {
+    unsafe {
+        const app = apple.NSApplication.sharedApplication()
+        const ws = __objc<*void>(c"send:windows", app.raw())
+        const n = __objc<u64>(c"send:count", ws)
+        var i: u64 = 0
+        while i < n {
+            const w = __objc<*void>(c"send:objectAtIndex:", ws, i)
+            const t = __objc<*void>(c"send:title", w)
+            if t != null && apple.text(apple.NSString.from_raw(t)) == title {
+                const f = __objc<apple.CGRect>(c"send:frame", w)
+                return (f.origin.x as i64, (f.origin.y + f.size.height) as i64)
+            }
+            i += 1
+        }
+    }
+    return (-1, -1)
+}
+
+/// Both windows kept at the same place, as a past run may have left them.
+fn same_place() {
+    unsafe {
+        const d = __objc<*void>(c"send:standardUserDefaults", __objc<*void>(c"class:NSUserDefaults@Foundation"))
+        for k in ["NSWindow Frame place-first", "NSWindow Frame place-second"] {
+            __objc<void>(c"send:setObject:forKey:", d, apple.ns_string("200 300 300 180 0 0 1440 900 ").raw(), apple.ns_string(k).raw())
+        }
+    }
+}
+
+async fn drive(): bool {
+    await time.sleep(500)
+    const a = corner("First")
+    const b = corner("Second")
+    print("apart: {a != b}")
+    // The one made later steps down and to the right of the other.
+    print("one down and right of the other: {(b.0 > a.0 && b.1 < a.1) || (a.0 > b.0 && a.1 < b.1)}")
+    return true
+}
+
+fn main() {
+    same_place()
+    ui.run(Places {})
+    print("closed")
+}

@@ -4260,6 +4260,16 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
                 window.setFrameTopLeftPoint(window.cascadeTopLeftFromPoint(apple.CGPoint { x: f.origin.x, y: f.origin.y + f.size.height }))
             }
         }
+        // Not exactly over another of the program's windows: where its key kept it, or the
+        // cascade from the window in front, may be where another one already is (two windows
+        // opened from the same one cascade to the same place), and it would hide that one. It
+        // steps down and to the right until it is clear.
+        var steps = 0
+        while steps < 12 && over_another(h, id, window.frame()) {
+            const f = window.frame()
+            window.setFrameTopLeftPoint(window.cascadeTopLeftFromPoint(apple.CGPoint { x: f.origin.x, y: f.origin.y + f.size.height }))
+            steps += 1
+        }
         if front {
             window.makeKeyAndOrderFront(None)
             apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
@@ -4295,6 +4305,28 @@ fn front_window(h: shared mut Host, id: i64): apple.NSWindow? {
         }
     }
     return None
+}
+
+/// Whether another of the program's windows that can be seen has its top left corner where
+/// `frame`'s is, within a few points.
+fn over_another(h: shared mut Host, id: i64, frame: apple.CGRect): bool {
+    const top = frame.origin.y + frame.size.height
+    for p in h.panes {
+        if p.id == id || p.id == h.pane_id {
+            continue
+        }
+        if const w = p.window {
+            unsafe {
+                if w.isVisible() {
+                    const f = w.frame()
+                    if math.abs(f.origin.x - frame.origin.x) < 4.0 && math.abs(f.origin.y + f.size.height - top) < 4.0 {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    return false
 }
 
 /// Lets go of the window of AppKit's for the program's window `id`: its display link, its
