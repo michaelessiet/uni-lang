@@ -103,4 +103,5 @@ text 52 194 31 20 #1d1d1fff size=14 "Dark"
 end layer
 
 ok      the scene
-5 passed, 0 failed
+ok      a pressable with only a picture in it is called what its tooltip says
+6 passed, 0 failed
