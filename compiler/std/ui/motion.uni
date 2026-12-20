@@ -255,11 +255,15 @@ fn tick_anims(mut rt: Runtime, dt: f64) {
 
 /// Whether anything is moving.
 fn animating(rt: Runtime): bool {
-    if rt.ghosts.len > 0 || rt.velocity.len > 0 || rt.stretch.len > 0 || bars_fading(rt) {
-        return true
-    }
     // A spinner turns as long as it is shown.
-    if !rt.reduce_motion && has_spinner(rt.tree) {
+    return settling(rt) || (!rt.reduce_motion && has_spinner(rt.tree))
+}
+
+/// Whether something is still settling, moving to come to rest: an animation, a leaving view, a fling, a pull
+/// past an end or a scroll bar fading. A spinner, which turns for as long as it is shown, isn't
+/// counted: a test that settles waits for the rest, not for it.
+fn settling(rt: Runtime): bool {
+    if rt.ghosts.len > 0 || rt.velocity.len > 0 || rt.stretch.len > 0 || bars_fading(rt) {
         return true
     }
     for _, a in rt.anims {

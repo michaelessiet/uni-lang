@@ -283,7 +283,7 @@ test "the kitchen sink: its scene, then drawn" {
         text 144 132 20 20 #1d1d1fff size=14 "On"
         path 181 134 16 15 #1d1d1fff triangles=180
         path 215 135 16 14 #366ffbff triangles=120
-        path 244 135 14 14 #366ffbff triangles=102
+        path 240 131 21 21 #366ffbff triangles=102
         quad 271 126 150 32 fill=#ffffffff border=#366ffbff/2 radius=6
         text 149 132 263 20 #1d1d1fff size=14 "a note longer than the field it is typed in" clip=279 126 134 32
         quad 412 132 1 20 fill=#366ffbff

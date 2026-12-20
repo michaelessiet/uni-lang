@@ -30,6 +30,8 @@ test "a spinner turns while it is shown, and stops asking for frames once it goe
     print("drawn: {drawn(mut app)}, animating while shown: {app.is_animating()}")
     app.advance(200)
     print("still animating 200 ms later: {app.is_animating()}")
+    // Settling waits for what comes to rest, not for the spinner.
+    print("settled in: {app.settle()} ms, still animating: {app.is_animating()}")
     app.click(text: "Done")
     app.advance(16)
     app.advance(16)

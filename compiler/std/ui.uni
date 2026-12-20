@@ -7907,16 +7907,18 @@ pub struct Tester<C> {
         self.frame()
     }
 
-    /// Whether anything is moving: an animation, a transition or a fling.
+    /// Whether anything is moving, so the platform draws another frame: an animation, a
+    /// transition, a fling or a spinner.
     pub fn is_animating(self): bool {
         return animating(self.rt)
     }
 
-    /// Advances the clock until nothing moves, at most `timeout_ms` milliseconds. How long it
-    /// took, in milliseconds, in whole frames of the clock.
+    /// Advances the clock until nothing moves, at most `timeout_ms` milliseconds: a spinner,
+    /// which turns for as long as it is shown, is not waited for. How long it took, in
+    /// milliseconds, in whole frames of the clock.
     pub fn settle(mut self, timeout_ms: i64 = 10000): f64 {
         const start = self.rt.now
-        while animating(self.rt) && self.rt.now - start < timeout_ms as f64 {
+        while settling(self.rt) && self.rt.now - start < timeout_ms as f64 {
             self.rt.advance(FRAME_MS)
         }
         self.events = self.rt.log.entries.copy()
