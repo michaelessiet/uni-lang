@@ -131,6 +131,11 @@ pub struct Edges {
 
 /// How one node is laid out. Every field has a default, so a style names only what differs.
 pub struct Style {
+    /// Whether a column as wide as its content is laid out again at the width it found, so
+    /// that the children that stretch across it are as tall as they are at that width (as a
+    /// web browser has it). Yoga keeps the heights they had at their own widths, and so does
+    /// a layout without it: `std/ui` asks for it.
+    pub restretch: bool = false
     pub direction: Direction = Column
     pub justify: Justify = Start
     pub align_items: Align = Stretch
@@ -779,6 +784,15 @@ pub struct Tree {
             }
         } else {
             self.layout_impl(mut m, n, aw, ah, wmode, hmode, ow, oh, perform)
+            // A column as wide as its content (`Style.restretch`): its children that stretch
+            // were measured at the width each would take alone, and are then stretched to the
+            // column's, where text wraps otherwise. Its height is of the first widths: a table
+            // in a chat's bubble left hundreds of points of nothing under it, or ran out of its
+            // bubble. It is laid out again at the width it found.
+            if wmode != Exact && !self.has_measure(n) && self.restretches(n) {
+                const width = self.nodes[n].layout.measured_w + self.nodes[n].style.margin_for_axis(Row, ow)
+                self.layout_impl(mut m, n, width, ah, Exact, hmode, ow, oh, perform)
+            }
             self.nodes[n].layout.version = self.version
             if hit == -2 {
                 if self.nodes[n].layout.cache_next == CACHE_SIZE {
@@ -816,6 +830,20 @@ pub struct Tree {
         }
         self.nodes[n].layout.generation = gen
         return laid_out
+    }
+
+    /// Whether `n` is a column with a child that stretches across it and wraps or holds
+    /// something that does: one whose height depends on the width it is given.
+    fn restretches(self, n: i64): bool {
+        if !self.nodes[n].style.restretch || is_row(self.nodes[n].style.direction) {
+            return false
+        }
+        for c in self.kids[n] {
+            if self.align_of(n, c) == Stretch && is_undef(self.resolved_dim(c, true, undefined())) {
+                return true
+            }
+        }
+        return false
     }
 
     fn cache_fits(self, wmode: Sizing, aw: f64, hmode: Sizing, ah: f64, c: Cached, mr: f64, mc: f64): bool {

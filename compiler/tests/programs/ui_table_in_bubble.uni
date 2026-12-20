@@ -1,0 +1,46 @@
+// A Markdown table in a bubble as wide as what it holds, as a chat shows a reply: the bubble is
+// as tall as what is in it. It was measured with its table a few points wide, a letter a line,
+// and kept that height, hundreds of points of nothing under the table; a wide table ran out of
+// its bubble. Now the bubble ends just under its last line, and the table's last column is in it.
+@experimental import ui
+@experimental import ui.testing
+@experimental import ui.markdown
+import ui.markdown.{Markdown}
+
+struct App implements ui.Component {
+    text: String = ""
+
+    fn view(self): ui.View<App> {
+        return Column(grow: 1) {
+            ListView(1, row: (me, i) => me.reply(), estimated_height: 120, anchor: Bottom, grow: 1, key: 71)
+        }
+    }
+
+    fn reply(self): ui.View<App> {
+        return Row(justify: Center, padding_x: 24) {
+            Column(max_width: 720, width: 0, grow: 1, padding_y: 6) {
+                Row(gap: 10, align: Start) {
+                    Column(width: 24, height: 24, background: Accent)
+                    Column(align: Start, gap: 6) {
+                        Column(max_width: 600, padding_x: 14, padding_y: 10, radius: 16, background: Subtle, key: 5) {
+                            Markdown(self.text.copy(), actions: true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check(name: str, text: str, last_cell: str) {
+    var t = ui.testing.start(App { text: "{text}\n\nThat is all." }, width: 900, height: 900)
+    const bubble = t.frame_of(key: 5)
+    const end = t.frame_of(text: "That is all.")
+    const cell = t.frame_of(text: last_cell)
+    print("{name}: ends under its last line {bubble.y + bubble.height - (end.y + end.height) == 10}, its last column inside {cell.x + cell.width <= bubble.x + bubble.width}")
+}
+
+fn main() {
+    check("small", "| | Laptop A | Laptop B |\n|---|---|---|\n| Price | €1,299 | €1,549 |\n| Weight | 1.2 kg | 1.4 kg |", "€1,549")
+    check("wide", "| Name | Description of the item in many words | Another long column header here | Third long column | Last |\n|---|---|---|---|---|\n| A | a long description that should wrap onto several lines in the cell | some more words in this cell too | short | x |", "x")
+}

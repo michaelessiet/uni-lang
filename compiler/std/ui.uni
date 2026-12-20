@@ -431,6 +431,9 @@ struct Style {
     max_width: f64? = None
     max_height: f64? = None
     grow: f64 = 0
+    /// How much of a lack of room it gives up, against its siblings' (flexbox's flex-shrink):
+    /// 0, its size kept, unless it is given.
+    shrink: f64 = 0
     background: Color? = None
     border: Color? = None
     radius: f64 = 0
@@ -917,20 +920,22 @@ pub struct View<S> {
     }
 
     /// Children top to bottom, `gap` apart.
-    pub fn Column(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    pub fn Column(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.gap = gap
         style.align = align
         style.justify = justify
+        style.shrink = shrink
         return View<S> { kind: Column, style: style, key: key, keys: on_key, children: children, context: key_context.copy() }
     }
 
     /// Children side by side, `gap` apart.
-    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.gap = gap
         style.align = align
         style.justify = justify
+        style.shrink = shrink
         return View<S> { kind: Row, style: style, key: key, keys: on_key, children: children, context: key_context.copy() }
     }
 
@@ -967,8 +972,9 @@ pub struct View<S> {
     /// at the width of its box. `align` places its lines; `lines` keeps at most that many,
     /// the last ending with an ellipsis when the text is cut short; with `wrap: false` its lines
     /// end only at line breaks in the text, and one too wide for its box is cut short.
-    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        st.shrink = shrink
         st.text_style = style
         st.size = size
         st.weight = weight
@@ -992,8 +998,9 @@ pub struct View<S> {
     ///     Span(" just now", color: Muted)
     /// }
     /// ```
-    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        st.shrink = shrink
         st.text_style = style
         st.size = size
         st.weight = weight
@@ -2901,6 +2908,8 @@ fn box_style(n: Node, stack: Align?): layout.Style {
         justify: justify(s.justify),
         align_items: align_items(s.align),
         grow: s.grow,
+        shrink: s.shrink,
+        restretch: true,
         width: points(s.width),
         height: points(s.height),
         min_width: points(s.min_width),

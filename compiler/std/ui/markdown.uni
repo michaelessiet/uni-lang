@@ -1089,13 +1089,24 @@ pub struct Markdown implements ui.Component {
         const weights = column_weights(b)
         const md = b.table_markdown()
         const csv = b.table_csv()
+        // As wide as its columns' words (their weights, at about 8.5 points a character (bold headings too), and
+        // each cell's padding), or as there is room for. Its cells share that width by weight,
+        // so its columns line up. With no width of its own, a table in a bubble as wide as what
+        // it holds (a chat's reply) took the width of the words beside it, its cells a few
+        // letters wide.
+        var natural = 0.0
+        for w in weights {
+            natural += w * 8.5 + 20
+        }
         return Column(gap: 6) {
-            Column(border: Border, radius: 6) {
-                for i in 0..b.rows.len {
-                    if i > 0 {
-                        Divider()
+            Row(gap: 0) {
+                Column(border: Border, radius: 6, width: natural, shrink: 1) {
+                    for i in 0..b.rows.len {
+                        if i > 0 {
+                            Divider()
+                        }
+                        row_view(b, i, weights)
                     }
-                    row_view(b, i, weights)
                 }
             }
             if self.actions {
