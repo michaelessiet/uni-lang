@@ -626,7 +626,7 @@ one still being written, gets empty ones), and each column's `ColumnAlign` from 
 (`Auto`, `Left`, `Center`, `Right`). `cell_text()` is its cells' plain text,
 `table_markdown()` the table written again as Markdown, and `table_csv()` its text as CSV.
 
-`markdown.Markdown(source, on_task:, on_link:, highlight:, actions:)` is a component that shows
+`markdown.Markdown(source, on_task:, on_link:, highlight:, actions:, selectable:)` is a component that shows
 a document: headings in four sizes, code on a subtle background in the colours of its language,
 tables as a grid of columns that line up from row to row (each as wide as its longest cell
 asks, within limits, long text wrapping), lists with their markers, quotes behind a bar, links
@@ -636,7 +636,10 @@ an editor's (`Span(code:)`); the default, `markdown.known_highlights`, knows Uni
 program with tree-sitter grammars passes its own, built on a `treesitter.Highlighter`
 (`compiler/tests/programs/ui_markdown_chat.uni` highlights JSON that way). It runs each time
 the component is shown. With `actions: true`, a code block shows its language and a Copy
-button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them. A task's box calls `on_task` with where its box is in the
+button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them. With
+`selectable: true`, the text of each block (a paragraph, a heading, a list item, a code block, a
+table's cell) can be selected and copied as a `.selectable()` text's can, one block at a time
+(`compiler/tests/programs/ui_markdown_select.uni`); links in it still follow a click. A task's box calls `on_task` with where its box is in the
 source (`Block.task_at`), so the owner can change the text, and a click on a link calls
 `on_link` with where it goes, for the owner to follow, as
 [`examples/28_notes.uni`](../../examples/28_notes.uni) does: a link to another note's file opens

@@ -1022,13 +1022,16 @@ fn emphasis(mut toks: List<Tok>) {
 /// JSON; a program with tree-sitter grammars gives its own (`treesitter.Highlighter`). It is
 /// called each time the document is shown, so a program that shows long code often keeps
 /// what it worked out. With `actions`, a code block shows its language and a Copy button, and
-/// a table buttons that copy it as Markdown and as CSV.
+/// a table buttons that copy it as Markdown and as CSV. With `selectable`, the text of each
+/// block (a paragraph, a heading, a list item, a code block, a table's cell) can be selected
+/// with the pointer and copied, as `.selectable()` lets a `Text`'s be: one block at a time.
 pub struct Markdown implements ui.Component {
     pub source: String
     pub on_task: ui.Event<i64>
     pub on_link: ui.Event<String>
     pub highlight: fn(str, str): List<editor.Highlight> = known_highlights
     pub actions: bool = false
+    pub selectable: bool = false
     /// What was copied last, and how many times anything was, which keys the copy.
     @state copied: String = ""
     @state copies: i64 = 0
@@ -1052,15 +1055,15 @@ pub struct Markdown implements ui.Component {
 
     fn block_view(self, b: Block): ui.View<Markdown> {
         return match b.kind {
-            Paragraph => rich(b.runs, 15, b.quote > 0)
-            Heading => RichText(size: heading_size(b.level), weight: Bold) {
+            Paragraph => rich(b.runs, 15, b.quote > 0, self.selectable)
+            Heading => selectable(RichText(size: heading_size(b.level), weight: Bold) {
                 for r in b.runs {
                     span(r)
                 }
-            }
+            }, self.selectable)
             Code => self.code_view(b)
             Rule => Divider()
-            Item => item_view(b)
+            Item => item_view(b, self.selectable)
             Table => self.table_view(b)
         }
     }
@@ -1077,11 +1080,11 @@ pub struct Markdown implements ui.Component {
                     Button("Copy", on_click: (mut me) => me.copy(code.copy()), style: Ghost, size: Small)
                 }
             }
-            RichText(style: Code, padding: 10) {
+            selectable(RichText(style: Code, padding: 10) {
                 for p in pieces {
                     Span(b.code[p.start..p.end], code: p.name)
                 }
-            }
+            }, self.selectable)
         }
     }
 
@@ -1105,7 +1108,7 @@ pub struct Markdown implements ui.Component {
                         if i > 0 {
                             Divider()
                         }
-                        row_view(b, i, weights)
+                        row_view(b, i, weights, self.selectable)
                     }
                 }
             }
@@ -1214,27 +1217,27 @@ fn column_weights(b: Block): List<f64> {
     return out
 }
 
-fn row_view(b: Block, i: i64, weights: [f64]): ui.View<Markdown> {
+fn row_view(b: Block, i: i64, weights: [f64], can_select: bool): ui.View<Markdown> {
     const background: ui.Color? = if i == 0 { Some(Subtle) } else { None }
     return Row(background: background) {
         for j in 0..b.rows[i].len {
-            cell_view(b.rows[i][j], i == 0, b.aligns[j], weights[j])
+            cell_view(b.rows[i][j], i == 0, b.aligns[j], weights[j], can_select)
         }
     }
 }
 
-fn cell_view(runs: [Run], header: bool, align: ColumnAlign, weight: f64): ui.View<Markdown> {
+fn cell_view(runs: [Run], header: bool, align: ColumnAlign, weight: f64, can_select: bool): ui.View<Markdown> {
     const weight_of: ui.Weight? = if header { Some(Bold) } else { None }
     const a = match align {
         Center => ui.TextAlign.Center
         Right => ui.TextAlign.End
         _ => ui.TextAlign.Start
     }
-    return RichText(size: 14, weight: weight_of, align: a, width: 0, grow: weight, padding_x: 10, padding_y: 6) {
+    return selectable(RichText(size: 14, weight: weight_of, align: a, width: 0, grow: weight, padding_x: 10, padding_y: 6) {
         for r in runs {
             span(r)
         }
-    }
+    }, can_select)
 }
 
 fn quoted(depth: i64, own v: ui.View<Markdown>): ui.View<Markdown> {
@@ -1256,7 +1259,7 @@ fn heading_size(level: i64): f64 {
     }
 }
 
-fn item_view(b: Block): ui.View<Markdown> {
+fn item_view(b: Block, can_select: bool): ui.View<Markdown> {
     const at = b.task_at
     if b.task {
         return Row(gap: 8, align: Start) {
@@ -1272,16 +1275,21 @@ fn item_view(b: Block): ui.View<Markdown> {
             Column(width: (20 * b.depth - 8) as f64)
         }
         Text(marker, color: Muted, min_width: 14)
-        rich(b.runs, 15, false)
+        rich(b.runs, 15, false, can_select)
     }
 }
 
-fn rich(runs: [Run], size: f64, muted: bool): ui.View<Markdown> {
-    return RichText(size: size, color: if muted { Some(Muted) } else { None }, grow: 1) {
+fn rich(runs: [Run], size: f64, muted: bool, can_select: bool): ui.View<Markdown> {
+    return selectable(RichText(size: size, color: if muted { Some(Muted) } else { None }, grow: 1) {
         for r in runs {
             span(r)
         }
-    }
+    }, can_select)
+}
+
+/// `v`, selectable (`.selectable()`) when `on`.
+fn selectable(own v: ui.View<Markdown>, on: bool): ui.View<Markdown> {
+    return if on { v.selectable() } else { v }
 }
 
 fn span(r: Run): ui.View<Markdown> {
