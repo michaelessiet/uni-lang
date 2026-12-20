@@ -438,6 +438,9 @@ struct Style {
     shrink: f64 = 0
     /// A row that scrolls across when its children are wider than it (`Row(scroll: true)`).
     scroll_x: bool = false
+    /// How far a scroll view's or list's content fades into the window's background at an edge
+    /// past which there is more to scroll to, in points; 0 for none.
+    fade: f64 = 0
     background: Color? = None
     border: Color? = None
     radius: f64 = 0
@@ -965,9 +968,10 @@ pub struct View<S> {
     /// the wheel, by a fling that slows down as it goes, and by keys (arrows, Page Up and Page
     /// Down, Home and End) while the focus is inside it or the pointer over it. The element
     /// with the focus is scrolled into view.
-    pub fn Scroll(gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+    pub fn Scroll(gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, fade: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.gap = gap
+        style.fade = fade
         return View<S> { kind: Scroll, style: style, key: key, children: children }
     }
 
@@ -1359,8 +1363,8 @@ pub struct View<S> {
     /// added or removed above it; `anchor: Bottom` keeps the list at its end while it is there,
     /// as a chat follows its newest message. `scroll_to` keeps a row in view. The wheel, a
     /// fling and keys scroll it, as they do a `Scroll`.
-    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, estimated_height: f64? = None, own row_key: RowKey<S>? = None, anchor: Anchor = Top, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, grow: f64 = 0, key: i64? = None): View<S> {
-        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow, anchor: anchor }
+    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, estimated_height: f64? = None, own row_key: RowKey<S>? = None, anchor: Anchor = Top, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, grow: f64 = 0, fade: f64 = 0, key: i64? = None): View<S> {
+        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow, anchor: anchor, fade: fade }
         st.first_row = scroll_to ?? -1
         st.estimated = estimated_height ?? 0
         return View<S> { kind: List, label: "List", style: st, key: key, rows: Rows<S> { count: count, build: row, key: row_key } }
@@ -6698,6 +6702,9 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         }
     }
     if clips {
+        if n.style.fade > 0 && (n.kind == List || n.kind == Scroll) {
+            fade_edges(rt, n, t, mut scene)
+        }
         scene.commands.push(EndLayer)
         if const thumb = scroll_thumb(rt, n) {
             const shown = bar_opacity(rt, n)
@@ -6726,6 +6733,28 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     }
     if faded {
         scene.commands.push(EndLayer)
+    }
+}
+
+/// A scroll view's or list's content fading into the window's background at its top when it is
+/// scrolled down, and at its foot when there is more below (`fade`), so that what runs under an
+/// edge isn't cut off mid-line.
+fn fade_edges(rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
+    const r = n.frame
+    const h = math.min(n.style.fade, r.height / 3)
+    if h <= 0 {
+        return
+    }
+    const at = rt.scroll.get(n.path) ?? 0.0
+    const most = rt.scroll_max.get(n.path) ?? 0.0
+    const solid = t.background
+    const clear = Rgba { r: solid.r, g: solid.g, b: solid.b, a: 0 }
+    if at > 0.5 {
+        scene.commands.push(Gradient(Rect { x: r.x, y: r.y, width: r.width, height: h }, 0, [solid, clear], [0.0, 1.0], false, r.x, r.y, r.x, r.y + h))
+    }
+    if at < most - 0.5 {
+        const y = r.y + r.height - h
+        scene.commands.push(Gradient(Rect { x: r.x, y: y, width: r.width, height: h }, 0, [clear, solid], [0.0, 1.0], false, r.x, y, r.x, y + h))
     }
 }
 
