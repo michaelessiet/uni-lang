@@ -337,7 +337,9 @@ fonts, so their output is the same everywhere.
 `.selectable()` lets a `Text` or `RichText` be selected, as a label in AppKit or a paragraph in
 a browser can. A drag selects from where it was pressed to the pointer, a double click a word
 and a triple click the paragraph, and a click with Shift moves the selection's end. The
-selection is drawn behind the glyphs in the theme's `selection` colour; the system's Copy
+selection is drawn behind the glyphs in the theme's `selection` colour, or in
+`.selectable(highlight:)`'s, for text on a background where the theme's can't be seen (a
+message in the accent colour, when the selection is a tint of it); the system's Copy
 (Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, Select All (Cmd-A, or Ctrl-A)
 widens it to the whole text, and Escape or a click elsewhere lets it go. One text holds a
 selection at a time, and a selection does not reach from one text into the next. A focused
