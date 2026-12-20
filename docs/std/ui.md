@@ -99,7 +99,7 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 | `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; see "Text" below |
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, box) { Span(...) }` | One paragraph in several styles |
 | `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
-| `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way |
+| `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way, a circle that turns once every 0.9 s while it is shown (still with Reduce Motion) |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
 | `Canvas(label, paint:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text |
 | `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, y_labels:, x_labels:, legend:, readout: true, format:, box)` | Lines or bars of one or more `Series`, the newest at the right, with labelled axes, a legend and a readout under the pointer; `height` 96 unless given |
@@ -1212,7 +1212,8 @@ what they were to what the new layout says, on a spring (`Spring`, `Smooth`, `Sn
 size being the new measured size. `.transition(kind)` brings a view in when it appears and
 takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
 transition ends. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
-`settle()` runs it until nothing moves, and `is_animating()` says whether something does, so
+`settle()` runs it until nothing moves (a `Spinner`, which turns for as long as it is shown, is
+not waited for), and `is_animating()` says whether something does, spinners included, so
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
 
@@ -1562,7 +1563,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
-| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing moves and says how long that took |
+| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |

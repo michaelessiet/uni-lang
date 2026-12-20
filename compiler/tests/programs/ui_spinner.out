@@ -1,0 +1,8 @@
+drawn: true, animating while shown: true
+still animating 200 ms later: true
+settled in: 0.0 ms, still animating: true
+animating once it is gone: false
+ok      a spinner turns while it is shown, and stops asking for frames once it goes
+drawn: true, animating: false
+ok      with Reduce Motion a spinner stands still
+2 passed, 0 failed
