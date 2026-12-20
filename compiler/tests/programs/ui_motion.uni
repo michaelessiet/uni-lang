@@ -159,6 +159,51 @@ test "an animated view scrolls with its content at once, not on its spring" {
     print("scrolled back: laid out at y {math.round(app.frame_of(key: 10).y)}, drawn at y {math.round(drawn_y(app.scene(), fill))}")
 }
 
+test "an animated view moves with its content when it is pulled past its end and springs back" {
+    var app = ui.testing.start(Feed {})
+    const fill = fill_of(app.scene(), app.frame_of(key: 10).y)
+    app.trackpad_scroll(-80, key: 5)
+    print("pulled past the top: laid out at y {math.round(app.frame_of(key: 10).y)}, drawn at y {math.round(drawn_y(app.scene(), fill))}")
+    app.lift()
+    app.advance(48)
+    print("springing back: laid out at y {math.round(app.frame_of(key: 10).y)}, drawn at y {math.round(drawn_y(app.scene(), fill))}")
+    app.settle()
+    print("back: laid out at y {math.round(app.frame_of(key: 10).y)}, drawn at y {math.round(drawn_y(app.scene(), fill))}")
+}
+
+struct Chips implements ui.Component {
+    fn view(self): ui.View<Chips> {
+        return Window("Chips", width: 240, height: 120) {
+            Column(padding: 16) {
+                Row(gap: 8, scroll: true, key: 5) {
+                    for i in 0..12 {
+                        if i == 2 {
+                            Text("Chip {i}", padding: 4, background: Success, radius: 6, key: 10)
+                                .animated(curve: Snappy)
+                        } else {
+                            Text("Chip {i}", padding: 4, key: 100 + i)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The x of the first quad drawn in `fill`.
+fn drawn_x(scene: str, fill: str): f64 {
+    const parts = drawn(scene, fill).split(" ").to_list()
+    return if parts.len > 1 { f64.parse(parts[1]) ?? -1.0 } else { -1.0 }
+}
+
+test "an animated view in a row scrolled across moves with it at once" {
+    var app = ui.testing.start(Chips {})
+    const fill = fill_of(app.scene(), app.frame_of(key: 10).y)
+    const before = drawn_x(app.scene(), fill)
+    app.scroll_across(60, key: 5)
+    print("scrolled across: laid out at x {math.round(app.frame_of(key: 10).x)}, drawn at x {math.round(drawn_x(app.scene(), fill))} (was {math.round(before)}), animating {app.is_animating()}")
+}
+
 test "an animated view takes the window's new size at once, not on its spring" {
     var app = ui.testing.start(Drawer { wide: true })
     app.resize(600, 300)
