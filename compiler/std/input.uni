@@ -148,16 +148,22 @@ pub fn drag_blocking(from_x: f64, from_y: f64, to_x: f64, to_y: f64, steps: i64 
     mouse_up(to_x, to_y, button)
 }
 
-/// Scrolls whatever is under the pointer by lines: positive `dy` scrolls the content up, as
-/// turning the wheel towards you does, and positive `dx` to the left.
+/// Scrolls whatever is under the pointer by lines: positive `dy` towards the top of what it
+/// shows (what is above comes into view), negative towards its end; positive `dx` towards its
+/// left.
 pub fn scroll(dy: i64, dx: i64 = 0) {
-    post_scroll(0, dy, dx)
+    post_scroll(SCROLL_LINES, dy, dx)
 }
 
-/// Scrolls by pixels, as a trackpad does, for finer steps than `scroll`.
+/// Scrolls by pixels, as a trackpad does, for finer steps than `scroll`; the same directions.
 pub fn scroll_pixels(dy: i64, dx: i64 = 0) {
-    post_scroll(1, dy, dx)
+    post_scroll(SCROLL_PIXELS, dy, dx)
 }
+
+/// `kCGScrollEventUnitPixel` and `kCGScrollEventUnitLine`. They were the other way round here:
+/// a scroll of 10 lines moved 10 pixels, and one of 10 pixels 10 lines.
+const SCROLL_PIXELS: u32 = 0
+const SCROLL_LINES: u32 = 1
 
 /// Presses and lets go of a key, by its code (`KEY_RETURN`, `key_code("a")`), with the
 /// modifiers held.
@@ -384,7 +390,7 @@ fn post_mouse(kind: u32, x: f64, y: f64, button: u32, count: i64) {
 fn post_scroll(units: u32, dy: i64, dx: i64) {
     unsafe {
         // CGEventCreateScrollWheelEvent2, which unlike the first takes a fixed number of
-        // arguments; units 0 are lines, 1 pixels.
+        // arguments.
         post(__objc<*void>(c"rt:CGEventCreateScrollWheelEvent2@CoreGraphics", null, units, 2 as u32, dy as i32, dx as i32, 0 as i32))
     }
 }
