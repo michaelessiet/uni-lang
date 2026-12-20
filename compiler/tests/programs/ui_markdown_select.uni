@@ -1,0 +1,68 @@
+// uni: test
+// Markdown whose text can be selected (`Markdown(selectable: true)`): a drag, a double and a
+// triple click, Select All and Copy in a paragraph, a list item, a code block and a table's
+// cell, one block at a time; a link in it still opens; and without `selectable` nothing is.
+@experimental import ui
+@experimental import ui.markdown
+@experimental import ui.testing
+
+const NOTE: str = "The ferry leaves Lisbon at nine, see [times](https://example.com).\n\n- pack the **bakery** list\n\n```\nlisbon -> porto\n```\n\n| Day | Weather |\n|-----|---------|\n| Monday | Sunny |\n"
+
+struct Page implements ui.Component {
+    on: bool = true
+    @state opened: String = ""
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 480, height: 420) {
+            Column(padding: 12) {
+                markdown.Markdown(NOTE.copy(), on_link: (mut me, to) => me.opened = to, selectable: self.on)
+            }
+        }
+    }
+}
+
+test "a paragraph, a list item, code and a cell select and copy, one at a time" {
+    var app = ui.testing.start(Page {})
+    const p = app.frame_of(text: "The ferry leaves Lisbon at nine, see times.")
+    const y = p.y + 9
+    app.drag(p.x + 1, y, p.x + 70, y)
+    print("dragged: \"{app.selected_text()}\"")
+    app.press("cmd-c")
+    print("copied: \"{app.clipboard()}\"")
+    app.press("cmd-a")
+    print("select all: \"{app.selected_text()}\"")
+    app.double_click(text: "pack the bakery list")
+    print("double in the item: \"{app.selected_text()}\"")
+    app.triple_click(text: "lisbon -> porto")
+    print("triple in the code: \"{app.selected_text()}\"")
+    app.press("cmd-c")
+    print("copied: \"{app.clipboard()}\"")
+    app.double_click(text: "Sunny")
+    print("double in a cell: \"{app.selected_text()}\"")
+    print("cursor over the text: {app.cursor_at(p.x + 20, y)}")
+    app.click_at(link_x(mut app, p.x, y), y)
+    print("the link still opens: \"{app.root.opened}\"")
+}
+
+/// Where the link "times" is in the paragraph's first line: the first point, from the left,
+/// whose cursor is the pointing hand.
+fn link_x(mut app: ui.Tester<Page>, x0: f64, y: f64): f64 {
+    var x = x0
+    while x < x0 + 460 {
+        if app.cursor_at(x, y) == ui.Cursor.PointingHand {
+            return x + 4
+        }
+        x += 2
+    }
+    return x0
+}
+
+test "without selectable, nothing selects" {
+    var app = ui.testing.start(Page { on: false })
+    const p = app.frame_of(text: "The ferry leaves Lisbon at nine, see times.")
+    app.drag(p.x + 1, p.y + 9, p.x + 70, p.y + 9)
+    print("dragged: \"{app.selected_text()}\"")
+    print("cursor: {app.cursor_at(p.x + 20, p.y + 9)}")
+    app.click_at(link_x(mut app, p.x, p.y + 9), p.y + 9)
+    print("the link opens: \"{app.root.opened}\"")
+}

@@ -70,3 +70,27 @@ test "shift, select all, escape, cursor, and a focused field" {
     app.press("cmd-c")
     print("field copy: \"{app.clipboard()}\"")
 }
+
+struct Bubble implements ui.Component {
+    fn view(self): ui.View<Bubble> {
+        return Window("Bubble", width: 400, height: 120) {
+            Column(padding: 16) {
+                Text("Words on the accent colour", color: Hex("#ffffff"), background: Accent, padding: 8, key: 1)
+                    .selectable(highlight: Hex("#ffffff59"))
+            }
+        }
+    }
+}
+
+test "a highlight of its own, for text on the accent colour" {
+    var app = ui.testing.start(Bubble {})
+    app.triple_click(key: 1)
+    print("selected: \"{app.selected_text()}\"")
+    var quads: List<String> = []
+    for l in app.scene().split("\n") {
+        if l.starts_with("quad") && l.contains("fill=#ffffff59") {
+            quads.push(l.copy())
+        }
+    }
+    print("drawn in its own colour, not the theme's: {quads.len == 1 && !app.scene().contains("fill=#366ffb40")}")
+}
