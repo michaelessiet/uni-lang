@@ -1,0 +1,44 @@
+// uni: test
+// A `Spinner` turns: frames keep coming while it is shown, and what it draws changes as the
+// clock moves; it stops asking for frames once it is gone, and with Reduce Motion it stands
+// still.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state busy: bool = true
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 200, height: 120) {
+            Column(padding: 16, gap: 8) {
+                if self.busy {
+                    Spinner(size: 16, key: 1)
+                }
+                Button("Done", on_click: (mut me) => me.busy = false)
+            }
+        }
+    }
+}
+
+/// Whether the scene draws the spinner.
+fn drawn(mut app: ui.Tester<Page>): bool {
+    return app.scene().contains("path ")
+}
+
+test "a spinner turns while it is shown, and stops asking for frames once it goes" {
+    var app = ui.testing.start(Page {})
+    print("drawn: {drawn(mut app)}, animating while shown: {app.is_animating()}")
+    app.advance(200)
+    print("still animating 200 ms later: {app.is_animating()}")
+    app.click(text: "Done")
+    app.advance(16)
+    app.advance(16)
+    print("animating once it is gone: {app.is_animating()}")
+}
+
+test "with Reduce Motion a spinner stands still" {
+    var app = ui.testing.start(Page {})
+    app.set_reduce_motion(true)
+    app.advance(16)
+    print("drawn: {drawn(mut app)}, animating: {app.is_animating()}")
+}

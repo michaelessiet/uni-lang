@@ -6704,7 +6704,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 paint_text(mut rt, n, d, snap(end - d.width), snap(r.y + (r.height - d.height) / 2), None, t.muted, mut scene)
             }
         }
-        Spinner => paint_icon(mut rt, LoaderCircle, r, t.accent, 2, mut scene)
+        Spinner => paint_spinner(mut rt, r, t.accent, mut scene)
         Image => {
             if fill != None || border != None {
                 scene.commands.push(Quad(r, fill, border, 1, radius))
@@ -7071,6 +7071,70 @@ fn overlay(t: Theme, n: Node, hovered: bool, pressed: bool, mut scene: Scene) {
 
 /// An icon as a path in `r`, its strokes `weight` units of its 24-unit grid wide: tessellated
 /// once for each size and scale factor, and moved into place.
+/// Whether `n` or anything in it is a `Spinner`, which turns as long as it is shown.
+fn has_spinner(n: Node): bool {
+    if n.kind == Spinner {
+        return true
+    }
+    for c in n.children {
+        if has_spinner(c) {
+            return true
+        }
+    }
+    return false
+}
+
+/// How long a `Spinner` takes to turn once, in milliseconds.
+const SPIN_MS: f64 = 900
+
+/// A `Spinner`: its circle turning with the clock, a turn every `SPIN_MS`, and the frames kept
+/// coming while it is shown. With Reduce Motion it stands still.
+fn paint_spinner(mut rt: Runtime, r: Rect, color: Rgba, mut scene: Scene) {
+    if rt.reduce_motion {
+        paint_icon(mut rt, LoaderCircle, r, color, 2, mut scene)
+        return
+    }
+    const mesh = icon_mesh(mut rt, LoaderCircle, Rect { width: r.width, height: r.height }, 2)
+    const turned = spun(mesh, r.width / 2, r.height / 2, 360.0 * (rt.now % SPIN_MS) / SPIN_MS).translate(r.x, r.y)
+    const b = turned.bounds
+    scene.commands.push(Path(Rect { x: b.x, y: b.y, width: b.width, height: b.height }, color, turned.vertices))
+}
+
+/// `m` turned by `degrees` about (`cx`, `cy`); its bounds, the square that holds it however it
+/// is turned.
+fn spun(m: vector.Mesh, cx: f64, cy: f64, degrees: f64): vector.Mesh {
+    const a = degrees * math.PI / 180
+    const c = math.cos(a)
+    const sn = math.sin(a)
+    var out = vector.Mesh { vertices: List<f32>.with_capacity(m.vertices.len), convex: m.convex }
+    var i = 0
+    while i + 2 < m.vertices.len {
+        const x = m.vertices[i] as f64 - cx
+        const y = m.vertices[i + 1] as f64 - cy
+        out.vertices.push((cx + x * c - y * sn) as f32)
+        out.vertices.push((cy + x * sn + y * c) as f32)
+        out.vertices.push(m.vertices[i + 2])
+        i += 3
+    }
+    const reach = math.max(m.bounds.width, m.bounds.height) * 0.75
+    out.bounds = vector.Rect { x: cx - reach, y: cy - reach, width: reach * 2, height: reach * 2 }
+    return out
+}
+
+/// An icon's mesh at `r`'s size, at the origin, made once for each size and weight.
+fn icon_mesh(mut rt: Runtime, symbol: Symbol, r: Rect, weight: f64): vector.Mesh {
+    const name = symbol_name(symbol)
+    const key = "{name}/{r.width}x{r.height}/{weight}/{rt.texts.scale}"
+    if !rt.icons.contains(key) {
+        const k = math.min(r.width, r.height) / 24
+        const path = vector.parse_svg_path(symbol_path(symbol)) ?? vector.Path {}
+        const style = vector.Stroke { width: weight * k, join: Round, cap: Round }
+        const at = vector.translate((r.width - 24 * k) / 2, (r.height - 24 * k) / 2)
+        rt.icons[key] = vector.stroke(path.transform(vector.scale(k, k).then(at)), style: style, scale: rt.texts.scale)
+    }
+    return rt.icons[key].copy()
+}
+
 fn paint_icon(mut rt: Runtime, symbol: Symbol, r: Rect, color: Rgba, weight: f64, mut scene: Scene) {
     const name = symbol_name(symbol)
     const key = "{name}/{r.width}x{r.height}/{weight}/{rt.texts.scale}"
