@@ -154,7 +154,8 @@ fn paint_text_selection(mut rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
     }
     const (l, ox, oy) = selectable_layout(mut rt, n)
     const s = rt.text_selection.sel
+    const color = if const c = n.style.selection { resolve(t, c) } else { t.selection }
     for r in l.selection_rects(s.start(), s.end()) {
-        scene.commands.push(Quad(Rect { x: ox + r.x, y: oy + r.y, width: r.width, height: r.height }, t.selection, None, 0, 0))
+        scene.commands.push(Quad(Rect { x: ox + r.x, y: oy + r.y, width: r.width, height: r.height }, color, None, 0, 0))
     }
 }

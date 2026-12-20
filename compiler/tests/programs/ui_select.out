@@ -24,4 +24,7 @@ all: "Hello selectable world"
 escape: ""
 field copy: "typed"
 ok      shift, select all, escape, cursor, and a focused field
-2 passed, 0 failed
+selected: "Words on the accent colour"
+drawn in its own colour, not the theme's: true
+ok      a highlight of its own, for text on the accent colour
+3 passed, 0 failed

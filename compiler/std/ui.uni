@@ -525,8 +525,10 @@ struct Style {
     /// whether it goes by that editor's caret rather than the whole element.
     anchored_to: i64? = None
     at_caret: bool = false
-    /// Whether its text can be selected and copied.
+    /// Whether its text can be selected and copied, and the colour behind what is selected in
+    /// it when not the theme's (`Theme.selection`).
     selectable: bool = false
+    selection: Color? = None
     /// A gradient that fills it in place of its background, and its shadows.
     gradient: Gradient? = None
     shadows: List<BoxShadow> = []
@@ -1677,10 +1679,13 @@ pub struct View<S> {
     }
 
     /// Lets the text of this view (a `Text` or a `RichText`) be selected with the pointer, as
-    /// a document's is, and copied with the system's Copy.
-    pub fn selectable(own self): View<S> {
+    /// a document's is, and copied with the system's Copy. `highlight` is the colour behind
+    /// what is selected, in place of the theme's: for text on a background of the theme's own
+    /// selection colour (a message in the accent colour), where the theme's can't be seen.
+    pub fn selectable(own self, highlight: Color? = None): View<S> {
         var v = self
         v.style.selectable = true
+        v.style.selection = highlight
         return v
     }
 
