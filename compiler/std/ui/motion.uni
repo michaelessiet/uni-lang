@@ -63,6 +63,10 @@ struct Anim {
     /// once, not on its spring.
     scroll: f64 = 0
     scroll_x: f64 = 0
+    /// The nearest view around it that moves too (`.animated` or `.transition`), empty for none:
+    /// its frame is kept from that view's corner, so that it moves with that view as it is
+    /// drawn and only its own change of place is on its springs.
+    within: String = ""
 }
 
 fn new_anim(curve: Curve, f: Rect): Anim {
@@ -89,6 +93,11 @@ fn step_anim(mut a: Anim, dt: f64) {
 struct Ghost {
     node: Node
     anim: Anim
+    /// The view around it that moves too, and where that view's corner was laid out when this
+    /// one left: a leaving view goes on moving with it.
+    within: String = ""
+    within_x: f64 = 0
+    within_y: f64 = 0
 }
 
 /// Where a transition starts an entering view (and ends a leaving one): its offset, opacity
@@ -119,14 +128,27 @@ fn sync_anims(mut rt: Runtime) {
     var now: Map<String, Node> = Map<String, Node>.new()
     var scrolled: Map<String, f64> = Map<String, f64>.new()
     var scrolled_x: Map<String, f64> = Map<String, f64>.new()
-    collect_motion(rt, rt.tree, mut now, mut scrolled, mut scrolled_x, 0.0, 0.0)
+    var within: Map<String, String> = Map<String, String>.new()
+    collect_motion(rt, rt.tree, mut now, mut scrolled, mut scrolled_x, mut within, 0.0, 0.0, "", 0.0, 0.0)
     for p, n in now {
         const curve = n.style.animated ?? Spring
-        const f = n.frame
         const scroll = scrolled.get(p) ?? 0.0
         const scroll_x = scrolled_x.get(p) ?? 0.0
+        const around = within.get(p) ?? ""
+        // Kept from the corner of the view around it that moves, if any (`Anim.within`).
+        const f = from_corner(n.frame, now.get(around))
         if const old = rt.anims.get(p) {
             var a = old.copy()
+            if a.within != around {
+                // Now in another moving view, or in none: its frame is counted from another
+                // corner, so it takes it at once.
+                a = new_anim(curve, f)
+                a.scroll = scroll
+                a.scroll_x = scroll_x
+                a.within = around.copy()
+                rt.anims[p.copy()] = a
+                continue
+            }
             // Scrolling moves it with the content it is in, at once: on its spring, a row's
             // parts trailed behind it as a list scrolled, a switch behind its row when the list
             // was pulled past its end and sprang back, and a chip behind a row scrolled across.
@@ -146,6 +168,7 @@ fn sync_anims(mut rt: Runtime) {
                 a = new_anim(curve, f)
                 a.scroll = scroll
                 a.scroll_x = scroll_x
+                a.within = around.copy()
             } else {
                 a.x.target = f.x
                 a.y.target = f.y
@@ -165,6 +188,7 @@ fn sync_anims(mut rt: Runtime) {
         var a = new_anim(curve, f)
         a.scroll = scroll
         a.scroll_x = scroll_x
+        a.within = around.copy()
         if const t = n.style.transition {
             // A view that appears after the first frame enters.
             if rt.frames > 0 && !rt.reduce_motion {
@@ -208,7 +232,13 @@ fn sync_anims(mut rt: Runtime) {
                 leaving.opacity.value = a.opacity.value
                 leaving.opacity.target = o
                 leaving.scale.target = sc
-                rt.ghosts.push(Ghost { node: old.copy(), anim: leaving })
+                leaving.within = a.within.copy()
+                var ghost = Ghost { node: old.copy(), anim: leaving, within: a.within.copy() }
+                if const w = rt.present.get(a.within) {
+                    ghost.within_x = w.frame.x
+                    ghost.within_y = w.frame.y
+                }
+                rt.ghosts.push(ghost)
             }
         }
     }
@@ -227,20 +257,52 @@ fn has_motion(n: Node): bool {
     return false
 }
 
-/// The views that move under `.animated` or `.transition`, by path, and how far the scroll
-/// views each is in are scrolled in all, down (`scroll`, with a trackpad's pull past an end, as
-/// they are placed) and across (`scroll_x`), by those above `n`.
-fn collect_motion(rt: Runtime, n: Node, mut out: Map<String, Node>, mut scrolled: Map<String, f64>, mut scrolled_x: Map<String, f64>, scroll: f64, scroll_x: f64) {
+/// The views that move under `.animated` or `.transition`, by path; how far the scroll views
+/// each is in are scrolled, down (`scroll`, with a trackpad's pull past an end, as they are
+/// placed) and across (`scroll_x`), by those above `n`, counted from the nearest moving view
+/// around it (`around`, scrolled `around_scroll` and `around_scroll_x` in all), which is noted
+/// too.
+fn collect_motion(rt: Runtime, n: Node, mut out: Map<String, Node>, mut scrolled: Map<String, f64>, mut scrolled_x: Map<String, f64>, mut within: Map<String, String>, scroll: f64, scroll_x: f64, around: str, around_scroll: f64, around_scroll_x: f64) {
+    var inside = around.copy()
+    var inside_scroll = around_scroll
+    var inside_scroll_x = around_scroll_x
     if n.style.animated != None || n.style.transition != None {
         out[n.path.copy()] = n.copy()
-        scrolled[n.path.copy()] = scroll
-        scrolled_x[n.path.copy()] = scroll_x
+        scrolled[n.path.copy()] = scroll - around_scroll
+        scrolled_x[n.path.copy()] = scroll_x - around_scroll_x
+        within[n.path.copy()] = around.copy()
+        inside = n.path.copy()
+        inside_scroll = scroll
+        inside_scroll_x = scroll_x
     }
     const inner = if n.kind == Scroll || n.kind == List { scroll + (rt.scroll.get(n.path) ?? 0.0) + (rt.stretch.get(n.path) ?? 0.0) } else { scroll }
     const inner_x = if n.style.scroll_x { scroll_x + (rt.scroll_x.get(n.path) ?? 0.0) } else { scroll_x }
     for c in n.children {
-        collect_motion(rt, c, mut out, mut scrolled, mut scrolled_x, inner, inner_x)
+        collect_motion(rt, c, mut out, mut scrolled, mut scrolled_x, mut within, inner, inner_x, inside, inside_scroll, inside_scroll_x)
     }
+}
+
+/// `f` counted from the corner of `around`, the moving view it is in; as it is, in none.
+fn from_corner(f: Rect, around: Node?): Rect {
+    const a = around ?? return f
+    return Rect { x: f.x - a.frame.x, y: f.y - a.frame.y, width: f.width, height: f.height }
+}
+
+/// How far a moving view is drawn from where it is laid out: its springs short of their
+/// targets, and those of the moving views around it.
+fn drawn_off(rt: Runtime, path: str): (f64, f64) {
+    var dx = 0.0
+    var dy = 0.0
+    var p = path.copy()
+    var depth = 0
+    while p.len > 0 && depth < 64 {
+        const a = rt.anims.get(p) ?? break
+        dx += a.x.value - a.x.target
+        dy += a.y.value - a.y.target
+        p = a.within.copy()
+        depth += 1
+    }
+    return (dx, dy)
 }
 
 fn collect_paths(n: Node, mut out: Set<String>) {
@@ -293,11 +355,13 @@ fn animated_node(rt: Runtime, n: Node): (Node, f64)? {
 }
 
 fn moved_node(n: Node, a: Anim): (Node, f64) {
+    // Where it is drawn: where it is now (with the moving views around it, which have already
+    // moved it), its springs short of their targets from there.
     const f = n.frame
     const w = a.w.value * a.scale.value
     const h = a.h.value * a.scale.value
-    const x = a.x.value + a.dx.value + (a.w.value - w) / 2
-    const y = a.y.value + a.dy.value + (a.h.value - h) / 2
+    const x = f.x + (a.x.value - a.x.target) + a.dx.value + (a.w.value - w) / 2
+    const y = f.y + (a.y.value - a.y.target) + a.dy.value + (a.h.value - h) / 2
     var m = n.copy()
     shift_node(mut m, x - f.x, y - f.y)
     m.frame.width = w
@@ -323,7 +387,16 @@ fn paint_ghosts(mut rt: Runtime, mut scene: Scene) {
     }
     const ghosts = rt.ghosts.copy()
     for g in ghosts {
-        const (m, opacity) = moved_node(g.node, g.anim)
+        var node = g.node.copy()
+        // A view that left from inside one that moves goes on moving with it: by how far that
+        // view has moved since, and how far it is drawn from its place.
+        if g.within.len > 0 {
+            if const w = rt.present.get(g.within) {
+                const (ox, oy) = drawn_off(rt, g.within)
+                shift_node(mut node, w.frame.x - g.within_x + ox, w.frame.y - g.within_y + oy)
+            }
+        }
+        const (m, opacity) = moved_node(node, g.anim)
         if is_layer(m.kind) {
             paint_layer_at(mut rt, m, opacity, mut scene)
             continue

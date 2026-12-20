@@ -1,0 +1,117 @@
+// uni: test
+// A view that moves (`.animated`) inside another that moves draws its own change of place only,
+// from where the one around it is drawn: a send button in a message box that slides across
+// stays in the box, rather than running to its new place on its own spring; and a view that
+// leaves from inside it (`.transition`) slides with the box as it fades.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Composer implements ui.Component {
+    @state left: bool = false
+    @state busy: bool = false
+
+    fn view(self): ui.View<Composer> {
+        return Window("Composer", width: 600, height: 200) {
+            Row(padding: 16) {
+                if !self.left {
+                    Row(width: 200) {}
+                }
+                Row(width: 300, height: 40, gap: 8, background: Subtle, key: 1) {
+                    Row(grow: 1) {}
+                    if self.busy {
+                        Text("Working", padding: 4, background: Accent, key: 3)
+                            .animated()
+                    } else {
+                        Text("Send", padding: 4, background: Success, key: 2)
+                            .transition(Fade)
+                            .animated()
+                    }
+                }
+                    .animated()
+            }
+        }
+    }
+}
+
+/// The x of the first quad drawn in `fill`; -1 when there is none.
+fn quad_x(scene: str, fill: str): f64 {
+    for line in scene.split("\n") {
+        if line.starts_with("quad") && line.contains(fill) {
+            const parts = line.split(" ").to_list()
+            return f64.parse(parts[1]) ?? -1.0
+        }
+    }
+    return -1.0
+}
+
+fn fill_at(scene: str, x: f64, y: f64): String {
+    for line in scene.split("\n") {
+        const parts = line.split(" ").to_list()
+        if line.starts_with("quad") && parts.len > 5 && (f64.parse(parts[1]) ?? -9.0) == math.round(x) && (f64.parse(parts[2]) ?? -9.0) == math.round(y) {
+            for p in parts {
+                if p.starts_with("fill=") {
+                    return p.copy()
+                }
+            }
+        }
+    }
+    return "".copy()
+}
+
+test "a view that moves in one that moves stays in it, and one leaving from it slides with it" {
+    var app = ui.testing.start(Composer {})
+    const box = fill_at(app.scene(), app.frame_of(key: 1).x, app.frame_of(key: 1).y)
+    const send = fill_at(app.scene(), app.frame_of(key: 2).x, app.frame_of(key: 2).y)
+    var other = ui.testing.start(Composer { left: true, busy: true })
+    const working = fill_at(other.scene(), other.frame_of(key: 3).x, other.frame_of(key: 3).y)
+    const gap = quad_x(app.scene(), send) - quad_x(app.scene(), box)
+    // The box slides 200 points left; the button inside it is swapped for another.
+    app.root.left = true
+    app.root.busy = true
+    app.refresh()
+    app.advance(48)
+    const s = app.scene()
+    const box_x = quad_x(s, box)
+    print("box sliding: drawn at x {math.round(box_x)}, laid out at x {math.round(app.frame_of(key: 1).x)}")
+    print("new button inside the box as it slides: {math.round(quad_x(s, working) - box_x)} from its corner (laid out {math.round(app.frame_of(key: 3).x - app.frame_of(key: 1).x)})")
+    print("leaving button inside the box as it slides: {math.round(quad_x(s, send) - box_x)} from its corner (was {math.round(gap)})")
+    app.settle()
+    print("settled: box at x {math.round(quad_x(app.scene(), box))}, new button {math.round(quad_x(app.scene(), working) - quad_x(app.scene(), box))} from its corner")
+}
+
+struct Card implements ui.Component {
+    @state left: bool = false
+
+    fn view(self): ui.View<Card> {
+        return Window("Card", width: 600, height: 200) {
+            Row(padding: 16) {
+                if !self.left {
+                    Row(width: 200) {}
+                }
+                Row(width: 300, height: 40, background: Subtle, key: 1) {
+                    Row(grow: 1) {}
+                    Text("Send", padding: 4, background: Success, key: 2)
+                        .animated(curve: Snappy)
+                }
+                    .animated(curve: Smooth)
+            }
+        }
+    }
+}
+
+test "a view that moves on its own curve stays put in one that slides on another" {
+    var app = ui.testing.start(Card {})
+    const box = fill_at(app.scene(), app.frame_of(key: 1).x, app.frame_of(key: 1).y)
+    const send = fill_at(app.scene(), app.frame_of(key: 2).x, app.frame_of(key: 2).y)
+    const gap = quad_x(app.scene(), send) - quad_x(app.scene(), box)
+    app.root.left = true
+    app.refresh()
+    var most = 0.0
+    for _ in 0..12 {
+        app.advance(16)
+        const s = app.scene()
+        most = math.max(most, math.abs(quad_x(s, send) - quad_x(s, box) - gap))
+    }
+    print("the button strays from its place in the box by at most {math.round(most)} points while the box slides")
+}
