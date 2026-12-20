@@ -1,0 +1,22 @@
+// Text in each of the nine weights: the heavier ones are set wider, by the font's `wght` axis
+// or, in a font with a few weights only (the bundled ones), the nearest it has.
+@experimental import ui
+@experimental import ui.testing
+
+struct App implements ui.Component {
+    fn view(self): ui.View<App> {
+        return Column(align: Start) {
+            Text("Pilot", weight: Thin, key: 1)
+            Text("Pilot", weight: Regular, key: 2)
+            Text("Pilot", weight: Black, key: 3)
+        }
+    }
+}
+
+fn main() {
+    var t = ui.testing.start(App {}, width: 400, height: 200)
+    const thin = t.frame_of(key: 1).width
+    const regular = t.frame_of(key: 2).width
+    const black = t.frame_of(key: 3).width
+    print("Thin no wider than Regular: {thin <= regular}; Black wider than Regular: {black > regular}")
+}

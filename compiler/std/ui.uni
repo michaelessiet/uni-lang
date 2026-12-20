@@ -59,7 +59,9 @@ pub enum Color {
 
 pub enum TextStyle { Title, Heading, Body, Caption, Code }
 
-pub enum Weight { Regular, Medium, Semibold, Bold }
+/// How heavy a text's letters are, as the font's `wght` axis numbers them: Thin 100 to Black
+/// 900, Regular 400. A font without a weight between draws the nearest it has.
+pub enum Weight { Thin, ExtraLight, Light, Regular, Medium, Semibold, Bold, Heavy, Black }
 
 /// Where the lines of a text go across its box: `Start` and `End` follow the direction of the
 /// text, so `Start` is the left of English and the right of Arabic. `Justify` stretches all
@@ -2750,9 +2752,14 @@ fn font_set(own extra: List<font.Font>): text.Fonts {
 
 fn weight_value(w: Weight?): i64 {
     return match w {
+        Some(Thin) => 100
+        Some(ExtraLight) => 200
+        Some(Light) => 300
         Some(Medium) => 500
         Some(Semibold) => 600
         Some(Bold) => 700
+        Some(Heavy) => 800
+        Some(Black) => 900
         _ => 400
     }
 }
