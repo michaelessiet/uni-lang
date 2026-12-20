@@ -485,6 +485,10 @@ struct Style {
     dismissable: bool = true
     /// The lines a text area shows before it scrolls, and the columns a terminal asks for.
     rows: i64 = 0
+    /// A text area that grows from this many lines (`TextArea(min_rows:)`); 0, one of `rows`.
+    min_rows: i64 = 0
+    /// Enter calls a text area's `on_submit`, and Shift-Enter starts a new line.
+    enter_sends: bool = false
     cols: i64 = 0
     /// A list's rows' height before they are measured, and which end of it stays put.
     estimated: f64 = 0
@@ -1252,12 +1256,18 @@ pub struct View<S> {
 
     /// A text field of several lines, `rows` of them tall before it scrolls: Enter starts a new
     /// line and Cmd-Enter (or Ctrl-Enter) calls `on_submit`. It wraps its text at its width.
-    pub fn TextArea(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", rows: i64 = 3, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
+    /// With `min_rows`, it is as tall as its text wrapped at its width, from `min_rows` lines to
+    /// `rows`, as a chat's message box is; with `enter_sends`, Enter calls `on_submit` and
+    /// Shift-Enter starts a new line. `bordered: false` draws no box, as `TextField`'s.
+    pub fn TextArea(value: str, own on_change: fn(mut S, own String), label: str = "", placeholder: str = "", rows: i64 = 3, min_rows: i64 = 0, enter_sends: bool = false, bordered: bool = true, own on_submit: fn(mut S)? = None, own on_blur: fn(mut S)? = None, autofocus: bool = false, focused: bool = false, disabled: bool = false, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64? = None, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x ?? 8, padding_y ?? 6, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius ?? -1, opacity)
         st.autofocus = autofocus
         st.focus_when = focused
         st.disabled = disabled
         st.rows = if rows < 1 { 1 } else { rows }
+        st.min_rows = if min_rows > st.rows { st.rows } else { min_rows }
+        st.enter_sends = enter_sends
+        st.bordered = bordered
         const name = if label.len > 0 { label } else { placeholder }
         return View<S> { kind: TextArea, text: value.copy(), label: name.copy(), detail: placeholder.copy(), style: st, key: key, change: on_change, submit: on_submit, blur: on_blur }
     }
@@ -2787,6 +2797,11 @@ struct TextSpec {
     text: String
     spans: List<text.Span>
     options: text.Options
+    /// A text area that grows (`TextArea(min_rows:)`): its height is its text's, from this many
+    /// lines of `line_height` to `rows_max`; 0 for any other text.
+    rows_min: i64 = 0
+    rows_max: i64 = 0
+    line_height: f64 = 0
 }
 
 fn base_style(n: Node): text.Style {
@@ -2815,6 +2830,18 @@ fn text_spec(n: Node, scale: f64): TextSpec {
     }
     const options = text.Options { align: text_align(n.style.text_align), max_lines: n.style.max_lines, wrap: n.style.wrap, scale: scale }
     return TextSpec { text: n.text.copy(), spans: spans, options: options }
+}
+
+/// A text area that grows, as the text system measures it: its text (a line's worth when it is
+/// empty, and one more after a last line break, where the caret goes) set as the area sets it.
+fn area_spec(n: Node, mut texts: TextSystem): TextSpec {
+    var shown = n.text.copy()
+    if shown.len == 0 || shown.ends_with("\n") {
+        shown.push("Ag")
+    }
+    const style = text.Style { size: 14, weight: 400 }
+    const options = text.Options { wrap: true, scale: texts.scale }
+    return TextSpec { text: shown.copy(), spans: [text.Span { start: 0, end: shown.len, style: style }], options: options, rows_min: n.style.min_rows, rows_max: n.style.rows, line_height: texts.line("Ag", 14, 400).height }
 }
 
 /// The colour of span `span` of a text element.
@@ -2853,6 +2880,18 @@ struct TextSystem implements layout.Measure {
             return layout.Size { width: 0, height: 0 }
         }
         const l = self.set(node, if width_mode == Undefined { None } else { Some(width) })
+        const spec = self.specs[node]
+        if spec.rows_min > 0 {
+            // A text area that grows: as wide as it is given, and as tall as its lines, between
+            // its fewest and its most.
+            const lo = spec.line_height * spec.rows_min as f64
+            const hi = spec.line_height * spec.rows_max as f64
+            // Unless it is given its width, the width a text area has of itself, which it grows
+            // from: neither its text's on one line nor all the room there is, which pushed what
+            // is beside it out of its row.
+            const w = if width_mode == Exactly { width } else if width_mode == AtMost { math.min(144.0, width) } else { 144.0 }
+            return layout.Size { width: w, height: math.min(math.max(l.height, lo), hi) }
+        }
         return layout.Size { width: l.width, height: l.height }
     }
 
@@ -3097,9 +3136,9 @@ struct Boxes {
             bs.padding = layout.Edges { left: Points(s.padding_left + e.left), top: Points(s.padding_top + e.top), right: Points(s.padding_right + e.right), bottom: Points(s.padding_bottom + e.bottom) }
         }
         self.tree.set_style(id, bs)
-        if n.kind == Text || n.kind == RichText {
+        if n.kind == Text || n.kind == RichText || (n.kind == TextArea && n.style.min_rows > 0) {
             // A measured leaf, laid out again when what it shows changes.
-            const spec = text_spec(n, texts.scale)
+            const spec = if n.kind == TextArea { area_spec(n, mut texts) } else { text_spec(n, texts.scale) }
             var changed = true
             if const old = texts.specs.get(id) {
                 changed = old != spec

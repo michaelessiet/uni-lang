@@ -1,0 +1,5 @@
+grows as it wraps: true
+stops at its most: true
+Enter sends it: true, and it is a line tall again: true
+Shift-Enter is a new line: true
+a text area without min_rows keeps its rows: true
