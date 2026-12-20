@@ -1,0 +1,42 @@
+// A message box (`TextArea(min_rows: 1, rows: 5, enter_sends: true)`) is a line tall when
+// empty, grows with its text wrapped at its width up to five lines, then stays five lines tall;
+// Enter sends it, and Shift-Enter starts a new line in it.
+@experimental import ui
+@experimental import ui.testing
+
+struct App implements ui.Component {
+    @state draft: String = ""
+    @state sent: List<String> = []
+    @state notes: String = ""
+
+    fn view(self): ui.View<App> {
+        return Column(padding: 10, gap: 8) {
+            TextArea(self.draft, on_change: (mut me, t) => me.draft = t, label: "Message", rows: 5, min_rows: 1, enter_sends: true, on_submit: (mut me) => me.send(), autofocus: true, key: 1)
+            TextArea(self.notes, on_change: (mut me, t) => me.notes = t, label: "Notes", rows: 3, key: 2)
+        }
+    }
+
+    fn send(mut self) {
+        self.sent.push(self.draft.copy())
+        self.draft = String.new()
+    }
+}
+
+fn main() {
+    var t = ui.testing.start(App {}, width: 320, height: 400)
+    const empty = t.frame_of(key: 1).height
+    t.type_text(key: 1, text: "A longer message than the box is wide, so that it wraps onto a second line at least")
+    const two = t.frame_of(key: 1).height
+    print("grows as it wraps: {two > empty}")
+    t.type_text(key: 1, text: " and then a great deal more, sentence after sentence, word after word, until it is far longer than five lines would hold in a box this narrow, and then more again")
+    const most = t.frame_of(key: 1).height
+    t.type_text(key: 1, text: " and more")
+    print("stops at its most: {most > two && t.frame_of(key: 1).height == most}")
+    t.press("enter")
+    print("Enter sends it: {t.root.sent.len == 1 && t.root.draft.len == 0}, and it is a line tall again: {t.frame_of(key: 1).height == empty}")
+    t.type_text(key: 1, text: "first line")
+    t.press("shift-enter")
+    t.type_text(key: 1, text: "second line")
+    print("Shift-Enter is a new line: {t.root.draft == "first line\nsecond line" && t.root.sent.len == 1}")
+    print("a text area without min_rows keeps its rows: {t.frame_of(key: 2).height > empty}")
+}

@@ -345,6 +345,11 @@ fn element_key(mut rt: Runtime, chord: str): bool {
         Editor => return editor_key(mut rt, f, chord)
         Terminal => return terminal_key(mut rt, f, chord)
         TextArea => {
+            // A message box sends with Enter; Shift-Enter is a new line (`field_key`).
+            if f.style.enter_sends && chord == "enter" && f.submit >= 0 {
+                rt.run_action(f.owner, f.submit)
+                return true
+            }
             if (chord == "cmd-enter" || chord == "ctrl-enter") && f.submit >= 0 {
                 rt.run_action(f.owner, f.submit)
                 return true
