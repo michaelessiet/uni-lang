@@ -1,0 +1,8 @@
+box sliding: drawn at x 167.0, laid out at x 16.0
+new button inside the box as it slides: 236.0 from its corner (laid out 236.0)
+leaving button inside the box as it slides: 259.0 from its corner (was 259.0)
+settled: box at x 16.0, new button 236.0 from its corner
+ok      a view that moves in one that moves stays in it, and one leaving from it slides with it
+the button strays from its place in the box by at most 0.0 points while the box slides
+ok      a view that moves on its own curve stays put in one that slides on another
+2 passed, 0 failed
