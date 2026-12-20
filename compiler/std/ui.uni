@@ -3670,6 +3670,11 @@ struct Runtime {
     /// How far each row that scrolls across (`Row(scroll: true)`) is scrolled, and can be.
     scroll_x: Map<String, f64> = Map<String, f64>.new()
     scroll_x_max: Map<String, f64> = Map<String, f64>.new()
+    /// How far each scroll view or list is pulled past an end by a trackpad (`stretch_by`):
+    /// below 0 past its top, above past its foot; and whether fingers are on the trackpad,
+    /// which holds it there until they lift and it springs back.
+    stretch: Map<String, f64> = Map<String, f64>.new()
+    stretch_held: bool = false
     velocity: Map<String, f64> = Map<String, f64>.new()
     scroll_target: String = ""
     /// How scroll bars show, when each view last scrolled, and the thumb held, if one is.
@@ -4702,12 +4707,12 @@ struct Runtime {
         self.boxes.tree.compute_with(root, mut self.texts, width: self.width, height: self.height)
         const laid = self.tree.copy()
         measure_scrolls(mut self, laid)
-        place_tree(self.boxes, mut self.tree, 0, 0, self.scroll, self.scroll_x)
+        place_tree(self.boxes, mut self.tree, 0, 0, stretched(self), self.scroll_x)
         // Lists measure the rows they built; one whose rows came out other than estimated
         // moves them so that its anchor row stays where it was, and laid out again.
         if settle_lists(mut self) {
             self.boxes.tree.compute_with(root, mut self.texts, width: self.width, height: self.height)
-            place_tree(self.boxes, mut self.tree, 0, 0, self.scroll, self.scroll_x)
+            place_tree(self.boxes, mut self.tree, 0, 0, stretched(self), self.scroll_x)
         }
         for r in roots {
             var trail: List<i64> = []
@@ -4741,7 +4746,7 @@ struct Runtime {
         }
         self.layers = layers
         if reveal_focus(mut self) {
-            place_tree(self.boxes, mut self.tree, 0, 0, self.scroll, self.scroll_x)
+            place_tree(self.boxes, mut self.tree, 0, 0, stretched(self), self.scroll_x)
             for r in roots {
                 var trail: List<i64> = []
                 if find_path(self.tree, r.0, mut trail) {
@@ -7630,6 +7635,24 @@ pub struct Tester<C> {
         const y = f.y + f.height / 2
         self.rt.pointer_move(x, y)
         _ = wheel_x(mut self.rt, x, y, dx)
+        self.frame()
+    }
+
+    /// Scrolls with a trackpad's fingers over an element, by `dy` pixels: at its end, the scroll
+    /// view is pulled past it and held there until `lift`.
+    pub fn trackpad_scroll(mut self, dy: f64, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "trackpad_scroll").frame
+        const x = f.x + f.width / 2
+        const y = f.y + f.height / 2
+        self.rt.pointer_move(x, y)
+        self.rt.stretch_held = true
+        wheel(mut self.rt, x, y, dy, elastic: true)
+        self.frame()
+    }
+
+    /// The trackpad's fingers lift: a scroll view pulled past its end springs back.
+    pub fn lift(mut self) {
+        self.rt.stretch_held = false
         self.frame()
     }
 

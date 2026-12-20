@@ -213,7 +213,8 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
         n.style.height = viewport
     }
     n.style.first_row = first
-    n.style.offset = if count > 0 { offset - first_top } else { 0.0 }
+    // Pulled past an end, its rows move with the pull.
+    n.style.offset = (if count > 0 { offset - first_top } else { 0.0 }) + (rt.stretch.get(path) ?? 0.0)
     for i in first..last {
         unsafe {
             const k = row_key(rows, cx, i)
@@ -521,9 +522,58 @@ fn scroll_thumb_x(rt: Runtime, n: Node): Rect? {
     return Rect { x: x + 2, y: r.y + r.height - 5, width: math.max(0.0, w - 4), height: 3 }
 }
 
+/// How far a trackpad can pull a scroll view past an end, in points, and how quickly it springs
+/// back once let go: the time to come about two thirds of the way, in milliseconds.
+const STRETCH_MOST: f64 = 160
+const STRETCH_BACK_MS: f64 = 90
+
+/// A trackpad's scrolling at a scroll view's end (or back from past it): the view is pulled
+/// past the end, less the further it already is, as AppKit's views are; scrolling back first
+/// undoes the pull. Whether it took the scrolling.
+fn stretch_by(mut rt: Runtime, path: str, dy: f64): bool {
+    const most = rt.scroll_max.get(path) ?? 0.0
+    const at = rt.scroll.get(path) ?? 0.0
+    const s = rt.stretch.get(path) ?? 0.0
+    var next = s
+    if s != 0 && (s < 0) != (dy < 0) {
+        // Back towards the end: undone as it is, and the rest scrolls.
+        next = s + dy
+        if (next < 0) != (s < 0) {
+            rt.stretch.remove(path)
+            _ = scroll_by(mut rt, path, next)
+            return true
+        }
+    } else if (dy < 0 && at <= 0.5) || (dy > 0 && at >= most - 0.5) || s != 0 {
+        next = s + dy * 0.5 * math.max(0.0, 1 - math.abs(s) / STRETCH_MOST)
+    } else {
+        return false
+    }
+    rt.stretch[path.copy()] = next
+    rt.scrolled_at[path.copy()] = rt.now
+    if const n = find(rt.tree, path) {
+        if n.kind == List {
+            rt.dirty.push(n.owner.copy())
+        }
+    }
+    return true
+}
+
+/// The scroll offsets to place elements by: each with how far it is pulled past its end.
+fn stretched(rt: Runtime): Map<String, f64> {
+    var out = rt.scroll.copy()
+    if rt.stretch.len == 0 {
+        return out
+    }
+    for p, s in rt.stretch {
+        out[p.copy()] = (out.get(p) ?? 0.0) + s
+    }
+    return out
+}
+
 /// The wheel turned over a point, by `dy` pixels (down is positive): the innermost scroll view
-/// there that can move takes it, or else the ones around it.
-fn wheel(mut rt: Runtime, x: f64, y: f64, dy: f64) {
+/// there that can move takes it, or else the ones around it. `elastic` (a trackpad's): one at
+/// its end is pulled past it (`stretch_by`), as AppKit's are, rather than passing it on.
+fn wheel(mut rt: Runtime, x: f64, y: f64, dy: f64, elastic: bool = false) {
     if editor_wheel(mut rt, x, y, dy) {
         return
     }
@@ -531,6 +581,13 @@ fn wheel(mut rt: Runtime, x: f64, y: f64, dy: f64) {
         return
     }
     var at = scroll_at_layers(rt, x, y) ?? return
+    if elastic && (rt.scroll_max.get(at) ?? 0.0) > 0 {
+        if (rt.stretch.get(at) ?? 0.0) != 0 || !scroll_by(mut rt, at, dy) {
+            _ = stretch_by(mut rt, at, dy)
+        }
+        rt.velocity.remove(at)
+        return
+    }
     while true {
         if scroll_by(mut rt, at, dy) {
             rt.velocity.remove(at)
@@ -569,6 +626,26 @@ const FLING_TIME_MS: f64 = 325
 /// A frame of the clock: each fling moves on, slower, and stops at its scroll view's end or
 /// when it has nearly stopped.
 fn tick_scrolls(mut rt: Runtime, dt: f64) {
+    // Let go past an end: back to it.
+    if !rt.stretch_held && rt.stretch.len > 0 {
+        var back: List<(String, f64)> = []
+        for p, s in rt.stretch {
+            back.push((p.copy(), s * math.exp(-dt / STRETCH_BACK_MS)))
+        }
+        for b in back {
+            const (p, s) = b.copy()
+            if math.abs(s) < 0.5 {
+                rt.stretch.remove(p)
+            } else {
+                rt.stretch[p.copy()] = s
+            }
+            if const n = find(rt.tree, p) {
+                if n.kind == List {
+                    rt.dirty.push(n.owner.copy())
+                }
+            }
+        }
+    }
     if rt.velocity.len == 0 {
         return
     }

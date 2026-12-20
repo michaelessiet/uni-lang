@@ -1,0 +1,31 @@
+// A trackpad scrolling a list past its end pulls it past, less the further it goes, holds it
+// while the fingers are on, and lets it spring back once they lift, as AppKit's views do. A
+// mouse's wheel (`scroll`) stops at the end as before.
+@experimental import ui
+@experimental import ui.testing
+
+struct App implements ui.Component {
+    fn view(self): ui.View<App> {
+        return Column(grow: 1) {
+            ListView(30, row: (me, i) => Text("Row {i}", padding: 8), row_height: 34, grow: 1, key: 1)
+        }
+    }
+}
+
+fn main() {
+    var t = ui.testing.start(App {}, width: 300, height: 200)
+    const top = t.frame_of(text: "Row 0").y
+    t.scroll(-100, key: 1)
+    print("a wheel stops at the top: {t.frame_of(text: "Row 0").y == top}")
+    t.trackpad_scroll(-100, key: 1)
+    const pulled = t.frame_of(text: "Row 0").y - top
+    print("a swipe pulls it past the top: {pulled > 0}, less than it moved: {pulled < 100}")
+    t.trackpad_scroll(-100, key: 1)
+    const again = t.frame_of(text: "Row 0").y - top
+    print("further, by less again: {again > pulled && again - pulled < pulled}")
+    t.advance(500)
+    print("held while the fingers are on: {t.frame_of(text: "Row 0").y - top == again}")
+    t.lift()
+    t.advance(600)
+    print("lifted, it springs back: {t.frame_of(text: "Row 0").y == top}")
+}
