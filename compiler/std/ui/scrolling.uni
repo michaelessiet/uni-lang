@@ -347,6 +347,29 @@ fn measure_scrolls(mut rt: Runtime, n: Node) {
             }
         }
     }
+    // A row that scrolls across: how far its children reach past its right edge.
+    if n.style.scroll_x {
+        const id = rt.boxes.ids.get(n.path) ?? -1
+        if id >= 0 {
+            const f = rt.boxes.tree.absolute_frame(id)
+            var right = f.x
+            for c in n.children {
+                if is_layer(c.kind) {
+                    continue
+                }
+                if const cid = rt.boxes.ids.get(c.path) {
+                    const cf = rt.boxes.tree.absolute_frame(cid)
+                    right = math.max(right, cf.x + cf.width)
+                }
+            }
+            const most = math.max(0.0, right + n.style.padding_right - (f.x + f.width))
+            rt.scroll_x_max[n.path.copy()] = most
+            const at = rt.scroll_x.get(n.path) ?? 0.0
+            if at > most {
+                rt.scroll_x[n.path.copy()] = most
+            }
+        }
+    }
     for c in n.children {
         if !is_layer(c.kind) {
             measure_scrolls(mut rt, c)
@@ -356,8 +379,8 @@ fn measure_scrolls(mut rt: Runtime, n: Node) {
 
 /// Gives the elements of the window their frames, the content of each scroll view moved up by
 /// how far it is scrolled.
-fn place_tree(boxes: Boxes, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>) {
-    boxes.place(mut n, x, y, scroll)
+fn place_tree(boxes: Boxes, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>) {
+    boxes.place(mut n, x, y, scroll, scroll_x)
 }
 
 /// The innermost scroll view or list under a point, in the topmost layer there.
@@ -438,6 +461,64 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
         }
     }
     return true
+}
+
+/// The innermost row that scrolls across under a point.
+fn scroll_x_at(n: Node, x: f64, y: f64): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const p = scroll_x_at(c, x, y) {
+                return p
+            }
+        }
+        i -= 1
+    }
+    if n.style.scroll_x && n.frame.contains(x, y) {
+        return n.path.copy()
+    }
+    return None
+}
+
+/// Scrolls the row at `path` across by `dx`, inside how far it can scroll. Whether it moved.
+fn scroll_x_by(mut rt: Runtime, path: str, dx: f64): bool {
+    const most = rt.scroll_x_max.get(path) ?? 0.0
+    const at = rt.scroll_x.get(path) ?? 0.0
+    const to = math.max(0.0, math.min(at + dx, most))
+    if to == at {
+        return false
+    }
+    rt.scroll_x[path.copy()] = to
+    rt.scrolled_at[path.copy()] = rt.now
+    return true
+}
+
+/// The wheel turned across over a point, by `dx` pixels (right is positive): the innermost row
+/// there that scrolls across and can move takes it. Whether one did.
+fn wheel_x(mut rt: Runtime, x: f64, y: f64, dx: f64): bool {
+    var at = scroll_x_at(rt.tree, x, y) ?? return false
+    return scroll_x_by(mut rt, at, dx)
+}
+
+/// A thin bar along the foot of a row that scrolls across, where it is; `None` while all of it
+/// shows.
+fn scroll_thumb_x(rt: Runtime, n: Node): Rect? {
+    if !n.style.scroll_x {
+        return None
+    }
+    const most = rt.scroll_x_max.get(n.path) ?? 0.0
+    if most <= 0.5 {
+        return None
+    }
+    const r = n.frame
+    const at = rt.scroll_x.get(n.path) ?? 0.0
+    const w = math.max(24.0, r.width * r.width / (r.width + most))
+    const x = r.x + (r.width - w) * (at / most)
+    return Rect { x: x + 2, y: r.y + r.height - 5, width: math.max(0.0, w - 4), height: 3 }
 }
 
 /// The wheel turned over a point, by `dy` pixels (down is positive): the innermost scroll view

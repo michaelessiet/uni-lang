@@ -436,6 +436,8 @@ struct Style {
     /// How much of a lack of room it gives up, against its siblings' (flexbox's flex-shrink):
     /// 0, its size kept, unless it is given.
     shrink: f64 = 0
+    /// A row that scrolls across when its children are wider than it (`Row(scroll: true)`).
+    scroll_x: bool = false
     background: Color? = None
     border: Color? = None
     radius: f64 = 0
@@ -932,12 +934,13 @@ pub struct View<S> {
     }
 
     /// Children side by side, `gap` apart.
-    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, scroll: bool = false, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.gap = gap
         style.align = align
         style.justify = justify
         style.shrink = shrink
+        style.scroll_x = scroll
         return View<S> { kind: Row, style: style, key: key, keys: on_key, children: children, context: key_context.copy() }
     }
 
@@ -2945,6 +2948,10 @@ fn box_style(n: Node, stack: Align?): layout.Style {
         List => l.overflow = Scroll
         _ => {}
     }
+    // A row that scrolls across keeps its children as wide as they are, past its edge.
+    if s.scroll_x {
+        l.overflow = Scroll
+    }
     // A scroll view or list that grows takes its share of the space, not its content's height;
     // one that does not is as tall as its content, and shrinks where there is not room for it.
     if (n.kind == Scroll || n.kind == List) && s.grow > 0 {
@@ -3196,7 +3203,7 @@ struct Boxes {
     /// Gives `n` and the nodes under it their frames in the window, `x` and `y` being where the
     /// root of their layout tree is.
     /// The content of a scroll view is moved up by how far it is scrolled (`scroll`).
-    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>) {
+    fn place(self, mut n: Node, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>) {
         if const id = self.ids.get(n.path) {
             const f = self.tree.absolute_frame(id)
             n.frame = Rect { x: x + f.x, y: y + f.y, width: f.width, height: f.height }
@@ -3206,9 +3213,10 @@ struct Boxes {
             return
         }
         const dy = if n.kind == Scroll { scroll.get(n.path) ?? 0.0 } else { 0.0 }
+        const dx = if n.style.scroll_x { scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
             if !is_layer(c.kind) {
-                self.place(mut c, x, y - dy, scroll)
+                self.place(mut c, x - dx, y - dy, scroll, scroll_x)
             }
         }
     }
@@ -3655,6 +3663,9 @@ struct Runtime {
     /// How far each scroll view can scroll; flings in progress, in pixels a second; the scroll
     /// view clicked last.
     scroll_max: Map<String, f64> = Map<String, f64>.new()
+    /// How far each row that scrolls across (`Row(scroll: true)`) is scrolled, and can be.
+    scroll_x: Map<String, f64> = Map<String, f64>.new()
+    scroll_x_max: Map<String, f64> = Map<String, f64>.new()
     velocity: Map<String, f64> = Map<String, f64>.new()
     scroll_target: String = ""
     /// How scroll bars show, when each view last scrolled, and the thumb held, if one is.
@@ -4687,12 +4698,12 @@ struct Runtime {
         self.boxes.tree.compute_with(root, mut self.texts, width: self.width, height: self.height)
         const laid = self.tree.copy()
         measure_scrolls(mut self, laid)
-        place_tree(self.boxes, mut self.tree, 0, 0, self.scroll)
+        place_tree(self.boxes, mut self.tree, 0, 0, self.scroll, self.scroll_x)
         // Lists measure the rows they built; one whose rows came out other than estimated
         // moves them so that its anchor row stays where it was, and laid out again.
         if settle_lists(mut self) {
             self.boxes.tree.compute_with(root, mut self.texts, width: self.width, height: self.height)
-            place_tree(self.boxes, mut self.tree, 0, 0, self.scroll)
+            place_tree(self.boxes, mut self.tree, 0, 0, self.scroll, self.scroll_x)
         }
         for r in roots {
             var trail: List<i64> = []
@@ -4714,24 +4725,24 @@ struct Runtime {
             measure_scrolls(mut self, layer.copy())
             const caret = if layer.style.at_caret { layer_caret(mut self, trail) } else { None }
             const at = place_layer(self, layer, trail, f.width, f.height, caret)
-            place_at(self.boxes, mut self.tree, trail, 0, at.0, at.1, self.scroll)
+            place_at(self.boxes, mut self.tree, trail, 0, at.0, at.1, self.scroll, self.scroll_x)
         }
         for j, id in extra_ids {
             self.boxes.tree.compute_with(id, mut self.texts)
             const f = self.boxes.tree.frame(id)
             const at = place_tooltip(self, self.extra[j], f.width, f.height)
             var e = swap_out(mut self.extra[j], Node {})
-            self.boxes.place(mut e, at.0, at.1, self.scroll)
+            self.boxes.place(mut e, at.0, at.1, self.scroll, self.scroll_x)
             self.extra[j] = e
         }
         self.layers = layers
         if reveal_focus(mut self) {
-            place_tree(self.boxes, mut self.tree, 0, 0, self.scroll)
+            place_tree(self.boxes, mut self.tree, 0, 0, self.scroll, self.scroll_x)
             for r in roots {
                 var trail: List<i64> = []
                 if find_path(self.tree, r.0, mut trail) {
                     const f = node_at(self.tree, trail, 0).frame
-                    place_at(self.boxes, mut self.tree, trail, 0, f.x, f.y, self.scroll)
+                    place_at(self.boxes, mut self.tree, trail, 0, f.x, f.y, self.scroll, self.scroll_x)
                 }
             }
         }
@@ -5869,12 +5880,12 @@ fn put(mut n: Node, trail: [i64], at: i64, own with: Node) {
 }
 
 /// Places the popover at `trail`, whose layout tree has its root at `x`, `y` in the window.
-fn place_at(boxes: Boxes, mut n: Node, trail: [i64], at: i64, x: f64, y: f64, scroll: Map<String, f64>) {
+fn place_at(boxes: Boxes, mut n: Node, trail: [i64], at: i64, x: f64, y: f64, scroll: Map<String, f64>, scroll_x: Map<String, f64>) {
     if at >= trail.len {
-        boxes.place(mut n, x, y, scroll)
+        boxes.place(mut n, x, y, scroll, scroll_x)
         return
     }
-    place_at(boxes, mut n.children[trail[at]], trail, at + 1, x, y, scroll)
+    place_at(boxes, mut n.children[trail[at]], trail, at + 1, x, y, scroll, scroll_x)
 }
 
 fn find(n: Node, path: str): Node? {
@@ -6677,7 +6688,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     }
     // A list and a scroll view show their content inside their box, and a thin scroll bar while
     // there is more than they show.
-    const clips = n.kind == List || n.kind == Scroll || (n.kind == Editor && n.children.len > 0)
+    const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0)
     if clips {
         scene.commands.push(Layer(Some(r), radius, 1))
     }
@@ -6699,6 +6710,12 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                     bar.width += 2
                 }
                 scene.commands.push(Quad(bar, mix(t.muted, (if held { 0.8 } else { 0.5 }) * shown), None, 0, bar.width / 2))
+            }
+        }
+        if const thumb = scroll_thumb_x(rt, n) {
+            const shown = bar_opacity(rt, n)
+            if shown > 0 {
+                scene.commands.push(Quad(thumb, mix(t.muted, 0.5 * shown), None, 0, thumb.height / 2))
             }
         }
     }
@@ -7568,6 +7585,17 @@ pub struct Tester<C> {
     pub fn scroll_at(mut self, x: f64, y: f64, dy: f64) {
         self.rt.pointer_move(x, y)
         wheel(mut self.rt, x, y, dy)
+        self.frame()
+    }
+
+    /// Turns the wheel across over an element by `dx` pixels, right when positive: the innermost
+    /// row that scrolls across there (`Row(scroll: true)`) scrolls.
+    pub fn scroll_across(mut self, dx: f64, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        const f = self.find_one(role, label, text, key, "scroll_across").frame
+        const x = f.x + f.width / 2
+        const y = f.y + f.height / 2
+        self.rt.pointer_move(x, y)
+        _ = wheel_x(mut self.rt, x, y, dx)
         self.frame()
     }
 

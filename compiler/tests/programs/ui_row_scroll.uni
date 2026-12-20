@@ -1,0 +1,41 @@
+// A row of chips wider than its window scrolls across (`Row(scroll: true)`): its chips keep
+// their widths past its edge, the wheel moves them by as far as it can and no further, a chip
+// scrolled into view can be pressed, and a row that fits doesn't move.
+@experimental import ui
+@experimental import ui.testing
+
+struct App implements ui.Component {
+    @state pressed: String = ""
+
+    fn view(self): ui.View<App> {
+        return Column(gap: 10) {
+            Row(gap: 8, scroll: true, key: 1) {
+                for i in 0..12 {
+                    const name = "Chip {i}"
+                    Button(name.copy(), on_click: (mut me) => me.pressed = name.copy())
+                }
+            }
+            Row(gap: 8, scroll: true, key: 2) {
+                Button("Alone", on_click: (mut me) => me.pressed = "Alone")
+            }
+        }
+    }
+}
+
+fn main() {
+    var t = ui.testing.start(App {}, width: 300, height: 120)
+    const row = t.frame_of(key: 1)
+    const before = t.frame_of(text: "Chip 11").x
+    print("the last chip starts past the row's edge: {before > row.x + row.width}")
+    t.scroll_across(200, key: 1)
+    const moved = before - t.frame_of(text: "Chip 11").x
+    print("scrolled across by 200: {moved == 200}")
+    t.scroll_across(100000, key: 1)
+    const last = t.frame_of(text: "Chip 11")
+    print("no further than its last chip: {last.x + last.width <= row.x + row.width + 0.5 && last.x + last.width > row.x + row.width - 1}")
+    t.click(text: "Chip 11")
+    print("the chip scrolled into view is pressed: {t.root.pressed == "Chip 11"}")
+    const alone = t.frame_of(text: "Alone").x
+    t.scroll_across(200, key: 2)
+    print("a row that fits doesn't move: {t.frame_of(text: "Alone").x == alone}")
+}
