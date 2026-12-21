@@ -705,6 +705,11 @@ impl<'a> Mc<'a> {
         matches!(l.kind, LocalKind::Owning | LocalKind::Param(ParamMode::Own)) && !l.by_ref
     }
 
+    /// Whether `root` is a parameter this function is lent for the call: read-only or `mut`.
+    fn lent_param(&self, root: usize) -> bool {
+        root < TEMP0 && matches!(self.f.locals[root].kind, LocalKind::Param(ParamMode::Read | ParamMode::Mut))
+    }
+
     /// Whether `id` belongs to the caller, so that what is stored in it outlives this
     /// function: a `mut` parameter, or a variable of the enclosing function that this
     /// borrowed closure uses.
@@ -881,9 +886,31 @@ impl<'a> Mc<'a> {
             return;
         }
         let held = self.held(target);
-        let Some(root) = r.borrows.iter().map(|b| b.root).find(|r| self.dies_on_return(*r) && self.storage_of(*r) & held != 0) else { return };
+        // A closure's parameter is lent to it by whoever calls it, for that call: a variable of
+        // the enclosing function may not keep a view of it. A named function's caller sees a
+        // `mut` argument take a view of another; a closure's caller sees only its type, and the
+        // enclosing function never learns what its variable now points into (it read freed
+        // memory: a `String` the caller made for the call, a list's element cleared after).
+        let lent = self.f.closure.is_some() && matches!(self.f.locals[target].kind, LocalKind::Capture(true));
+        let Some(root) = r.borrows.iter().map(|b| b.root).find(|r| {
+            if self.dies_on_return(*r) {
+                return self.storage_of(*r) & held != 0;
+            }
+            // What the parameter owns, or, itself a view (a `str`), what it points at.
+            lent && self.lent_param(*r) && (self.storage_of(*r) | self.held(*r)) & held != 0
+        }) else {
+            return;
+        };
         let (tname, fname) = (self.name(target), self.fn_label());
         let whose = if self.f.closure.is_some() { "the enclosing function" } else { "the caller" };
+        if !self.dies_on_return(root) {
+            let oname = self.name(root);
+            let d = Diagnostic::new("E0318", format!("`{}` would point into `{}`, which the closure has only while it is called", tname, oname), value, format!("this points into `{}`; `.copy()` makes a value `{}` can keep", oname, tname))
+                .related(self.owner_span(root), format!("`{}` is lent by the closure's caller, for the call", oname))
+                .related(self.f.locals[target].decl, format!("`{}` belongs to {}, and outlives the call", tname, whose));
+            self.diags.push(d);
+            return;
+        }
         let d = if self.temporary(root) {
             Diagnostic::new("E0318", format!("`{}` would point into a value that is freed at the end of this statement", tname), value, "this value is new, and nothing keeps it")
         } else {

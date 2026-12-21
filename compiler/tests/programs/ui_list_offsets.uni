@@ -100,7 +100,9 @@ test "a million rows of their own heights" {
         }
     }
     print("rows one below another: {edge}, list top at {list.y}")
-    // Back up a little: the rows measured on the way keep their heights.
+    // Back up a little: the rows measured on the way keep their heights. The rows scrolled up
+    // to are shorter than the estimate, and the offset takes the difference, so that the rows
+    // in view move by the 50 scrolled and no more.
     app.scroll(-50, key: 2)
     print("up 50: {app.scroll_offset(key: 2)}: {shown(app, "Tall", 499980, 500020)}")
     app.scroll(-100000000, key: 2)

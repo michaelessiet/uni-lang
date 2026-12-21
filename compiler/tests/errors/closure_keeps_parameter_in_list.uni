@@ -1,0 +1,17 @@
+// As `closure_keeps_parameter`, into a list of views of the enclosing function: the list
+// would point into what the closure's caller may free or change after the call.
+fn each(names: [String], f: fn(str)) {
+    for n in names {
+        f(n)
+    }
+}
+
+fn main() {
+    var names: List<String> = ["one".copy(), "two".copy()]
+    var out = List<str>.new()
+    each(names, (s) => {
+        out.push(s)
+    })
+    names.clear()
+    print(out.len)
+}

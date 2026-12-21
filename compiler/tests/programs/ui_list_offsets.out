@@ -7,7 +7,7 @@ can scroll 29999714.0; 10 built, 0 to 9
 Tall 1 is 41.0 below Tall 0, Tall 2 28.0 below Tall 1; extent now 29999714.0
 scrolled 15000000.0: 11 built, 499999 to 500009
 rows one below another: true, list top at 8.0
-up 50: 14999950.0: 12 built, 499997 to 500008
+up 50: 14999946.0: 11 built, 499997 to 500007
 at the top 0.0, Tall 1 still 41.0 below Tall 0
 ok      a million rows of their own heights
 scrolled 500.0: 4 built, 20 to 23, item 20 at 0.0

@@ -1124,7 +1124,10 @@ print(first)                        // E0308 if this line is added
   `best = up` inside a loop that declares `up`, then `print(best)` after it, is
   refused, and so are `v = id(make())` then `print(v)`, a block or `match`
   whose value is a view of a local or temporary of its own, a borrowed closure
-  pointing a variable of the enclosing function at one of its locals, and a
+  pointing a variable of the enclosing function at one of its locals, or at
+  what one of its parameters points into (a parameter is lent to the closure
+  for the call, by a caller the enclosing function does not see: `each(names,
+  (s) => { last = s })` is refused, and `last = s.copy()` is not), and a
   deferred expression using a view of a local declared after the `defer`. <!--§10.3/outlives-owner-->
 - **A stored view is still a view.** Storing a view into a view-bound value,
   as in `names.push(word)`, `names[0] = word`, `counts[word] = 1` for a

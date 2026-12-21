@@ -1,0 +1,9 @@
+// A type by the name it has in another language is answered with its name here (`int` was
+// answered with `random.int`, a function).
+fn half(a: int): i64 {
+    return a / 2
+}
+
+fn main() {
+    print(half(4))
+}

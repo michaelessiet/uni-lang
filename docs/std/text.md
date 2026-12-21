@@ -126,7 +126,9 @@ index, which the runs refer to. `text.Rich` makes a text and its spans a piece a
 
 The `Layout` has the `text`, its `spans`, its `lines`, its `width` (the widest line without
 the spaces at line ends), its `height`, the first line's `baseline` (for aligning by
-baselines), whether it was `truncated`, and the width it was laid out in (`limit`).
+baselines), whether it was `truncated`, the width it was laid out in (`limit`), and the width
+of its longest stretch with no place to break a line (`unbroken`): the least width it wraps in
+without breaking a word.
 
 A `Line` has its bytes `start` to `end` (its line break included), `content_end` (before the
 spaces it ends with), `x` and `width` of its content after alignment, `top`, `height`,

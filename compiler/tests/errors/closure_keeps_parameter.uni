@@ -1,0 +1,15 @@
+// A closure's parameter is lent to it for the call: a variable of the enclosing function
+// cannot keep a view of it. The function called here frees the `String` as it returns, and
+// `v` read freed memory.
+fn with_temp(f: fn(str)) {
+    const t: String = "made for the call".copy()
+    f(t)
+}
+
+fn main() {
+    var v: str = ""
+    with_temp((s) => {
+        v = s
+    })
+    print(v)
+}

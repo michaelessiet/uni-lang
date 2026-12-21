@@ -164,6 +164,12 @@ impl<'a> Parser<'a> {
         // `export` is `pub` to the parser; the message names what was written.
         let sp = self.span();
         let found = if self.at(&Tok::Pub) && self.src.get(sp.lo as usize..sp.hi as usize) == Some("export") { "`export`".to_string() } else { describe(self.peek()) };
+        // A keyword where a name goes: say that it is one, which "expected a name, found `own`"
+        // left to be guessed.
+        if what == "a name" && self.at_keyword_name() && !self.at(&Tok::Pub) {
+            let text = lexer::token_text(self.peek()).to_string();
+            return Diagnostic::new("E0001", format!("expected {}, found the keyword `{}`", what, text), self.span(), format!("`{}` is a keyword, so it cannot be a name", text));
+        }
         Diagnostic::new("E0001", format!("expected {}, found {}", what, found), self.span(), format!("expected {} here", what))
     }
     fn expect(&mut self, t: Tok) -> PResult<Span> {
@@ -621,7 +627,12 @@ impl<'a> Parser<'a> {
         let mut ret = None;
         let mut ret_ref = None;
         let mut ret_mut = false;
-        if self.eat(&Tok::Colon) {
+// `-> T`, as other languages write what a function returns.
+        if self.at(&Tok::Minus) && *self.peek_at(1) == Tok::Gt && self.adjacent(0) {
+            let at = self.span().to(self.toks[(self.pos + 1).min(self.toks.len() - 1)].span);
+            return Err(Diagnostic::new("E0001", "a function's return type is written after `:`, not `->`", at, "write `:` here, as in `fn f(a: i64): i64`").fix("change `->` to `:`", vec![crate::diag::edit(at, ":")]));
+        }
+                if self.eat(&Tok::Colon) {
             if self.at(&Tok::Amp) {
                 let s = self.advance().span;
                 ret_mut = self.eat(&Tok::Mut);

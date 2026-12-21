@@ -1,0 +1,9 @@
+error[E0318]: `v` would point into `s`, which the closure has only while it is called
+   --> compiler/tests/errors/closure_keeps_parameter.uni:12:13
+    |
+ 10 |     var v: str = ""
+    |         - `v` belongs to the enclosing function, and outlives the call
+ 11 |     with_temp((s) => {
+    |                - `s` is lent by the closure's caller, for the call
+ 12 |         v = s
+    |             ^ this points into `s`; `.copy()` makes a value `v` can keep

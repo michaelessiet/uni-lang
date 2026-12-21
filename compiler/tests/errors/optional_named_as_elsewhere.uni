@@ -1,0 +1,5 @@
+// An optional type is written with `?`, not as a generic type.
+fn main() {
+    const maybe: Option<i64> = None
+    print(maybe ?? 0)
+}

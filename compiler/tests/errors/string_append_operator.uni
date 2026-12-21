@@ -1,0 +1,7 @@
+// `+=` on a `String`, and the name appending has in other languages, each say what to write.
+fn main() {
+    var out = "a".copy()
+    out += "b"
+    out.push_str("c")
+    print(out)
+}

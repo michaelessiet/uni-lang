@@ -1,0 +1,5 @@
+// `void` has no value, so there is none to be there or not.
+fn main() {
+    const done: void? = None
+    print(1)
+}

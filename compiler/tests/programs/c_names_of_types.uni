@@ -1,0 +1,35 @@
+// Types named as C's headers name things: each was `typedef struct NAME NAME;` in the generated
+// C, which the C compiler refused (`FILE`, `DIR`), or a macro's name (`NULL`, `EOF`, `TRUE`,
+// `EINVAL`). `Ok(f())` where `f` returns nothing was given a value a `Result<void>` has no
+// field for.
+struct FILE {
+    path: String
+}
+
+struct DIR {
+    files: List<FILE> = []
+}
+
+enum NULL { EOF, TRUE, FALSE }
+
+struct EINVAL {
+    code: i64 = 22
+}
+
+fn nothing() {}
+
+fn run(): Result<void> {
+    return Ok(nothing())
+}
+
+fn main() {
+    var d = DIR {}
+    d.files.push(FILE { path: "a.txt".copy() })
+    const n: NULL = EOF
+    print("{d.files[0].path} {d.files.len} {EINVAL {}.code}")
+    match n {
+        EOF => print("EOF")
+        TRUE | FALSE => print("other")
+    }
+    print(run().is_ok())
+}

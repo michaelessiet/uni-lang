@@ -1,0 +1,72 @@
+// uni: test
+// A text in a row gives up the room its siblings lack: one that wraps takes more lines, and
+// one that does not is cut short with an ellipsis, in what the others leave. Kept at the width
+// of its words (up to the row's), it pushed what came after it past the row's edge: a badge
+// after a long title was drawn over the border of the panel its row was in. A short word is
+// not broken to make room, and a text given a `width` or `shrink: 0` keeps its size.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Rows implements ui.Component {
+    fn view(self): ui.View<Rows> {
+        return Window("Rows", width: 400, height: 500) {
+            Column(gap: 12, padding: 20, width: 280) {
+                // A title cut short, and a badge after it.
+                Row(gap: 8, align: Center, key: 10) {
+                    Text("A connector with quite a long name that does not fit", wrap: false, lines: 1, key: 11)
+                    Row(gap: 4, align: Center, key: 12) {
+                        Text("Trusted", style: Caption, wrap: false)
+                    }
+                }
+                // A text that wraps, and a button after it.
+                Row(gap: 8, align: Center, key: 20) {
+                    Text("Sign in to let the assistant use this connector on your behalf.", key: 21)
+                    Button("Sign In", on_click: (mut me) => {}, key: 22)
+                }
+                // A short word keeps to its line beside something that leaves it too little.
+                Row(gap: 8, key: 30) {
+                    Text("Name", key: 31)
+                    Row(width: 230, height: 20, key: 32) {}
+                }
+                // Told to keep its size, it does.
+                Row(gap: 8, key: 40) {
+                    Text("A title that is kept whole whatever comes after it", wrap: false, shrink: 0, key: 41)
+                    Row(width: 40, height: 20, key: 42) {}
+                }
+                Row(gap: 8, key: 50) {
+                    Text("A text of a given width", width: 220, key: 51)
+                    Row(width: 40, height: 20, key: 52) {}
+                }
+                // A row that scrolls across keeps its texts whole.
+                Row(gap: 8, scroll: true, key: 60) {
+                    Text("A chip in a row that scrolls across, as wide as its words", wrap: false, key: 61)
+                    Row(width: 40, height: 20, key: 62) {}
+                }
+                // Texts that fit are as wide as their words.
+                Row(gap: 8, key: 70) {
+                    Text("Short", key: 71)
+                    Text("texts", key: 72)
+                }
+            }
+        }
+    }
+}
+
+fn right(r: ui.Rect): i64 {
+    return math.round(r.x + r.width) as i64
+}
+
+test "a text in a row leaves room for what is beside it" {
+    var app = ui.testing.start(Rows {})
+    const edge = right(app.frame_of(key: 10))
+    const line = app.frame_of(key: 71).height
+    print("the rows end at {edge}")
+    print("title and badge: the badge ends at {right(app.frame_of(key: 12))}, the title is cut short: {app.scene().contains("…")}")
+    print("wrapping text and button: the button ends at {right(app.frame_of(key: 22))}, the text takes {math.round(app.frame_of(key: 21).height / line) as i64} lines")
+    print("a short word: on {math.round(app.frame_of(key: 31).height / line) as i64} line")
+    print("shrink: 0: what follows ends past the row: {right(app.frame_of(key: 42)) > edge}")
+    print("a width given: {math.round(app.frame_of(key: 51).width) as i64} wide")
+    print("a row that scrolls across: its text is past the row: {right(app.frame_of(key: 61)) > edge}")
+    print("texts that fit: {math.round(app.frame_of(key: 71).width) as i64} and {math.round(app.frame_of(key: 72).width) as i64} wide, the row ends at {right(app.frame_of(key: 72))}")
+}

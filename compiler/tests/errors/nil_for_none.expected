@@ -1,0 +1,6 @@
+error[E0110]: unknown name `nil`
+  --> compiler/tests/errors/nil_for_none.uni:3:26
+   |
+ 3 |     const absent: i64? = nil
+   |                          ^^^ no value is `None`, of an optional type `T?`
+suggestion: change `nil` to `None` on line 3

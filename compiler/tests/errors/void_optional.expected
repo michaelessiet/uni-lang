@@ -1,0 +1,5 @@
+error[E0104]: `void` cannot be optional: it has no value to be there or not
+  --> compiler/tests/errors/void_optional.uni:3:17
+   |
+ 3 |     const done: void? = None
+   |                 ^^^^^ a `bool` says whether something happened

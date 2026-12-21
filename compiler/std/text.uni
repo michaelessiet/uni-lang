@@ -305,6 +305,9 @@ pub struct Layout {
     pub truncated: bool
     /// The width it was laid out in, if any.
     pub limit: f64?
+    /// The width of its widest stretch with no place to end a line in it: its longest word.
+    /// Narrower than this, a word is broken.
+    pub unbroken: f64 = 0
 
     /// The line at `y`: the first above it, the last below it.
     pub fn line_at(self, y: f64): i64 {
@@ -1111,7 +1114,17 @@ fn set_lines(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span]
         place_line(mut line, options.align, box, text, options.width != None)
     }
     const baseline = if lines.len > 0 { lines[0].baseline } else { 0.0 }
-    return Layout { text: text.copy(), spans: spans.copy(), lines: lines, width: widest, height: top, baseline: baseline, truncated: truncated, limit: options.width }
+    // Its longest word: the widest stretch between two places a line may end.
+    var unbroken = 0.0
+    var from = 0
+    for b in breaks {
+        unbroken = math.max(unbroken, before[content_end(text, from, b.offset)] - before[from])
+        from = b.offset
+    }
+    if from < text.len {
+        unbroken = math.max(unbroken, before[content_end(text, from, text.len)] - before[from])
+    }
+    return Layout { text: text.copy(), spans: spans.copy(), lines: lines, width: widest, height: top, baseline: baseline, truncated: truncated, limit: options.width, unbroken: unbroken }
 }
 
 /// The end of the content of bytes `start` to `end`: before the line breaks and spaces at

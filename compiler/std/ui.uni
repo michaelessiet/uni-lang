@@ -436,6 +436,9 @@ struct Style {
     /// How much of a lack of room it gives up, against its siblings' (flexbox's flex-shrink):
     /// 0, its size kept, unless it is given.
     shrink: f64 = 0
+    /// A text given no `shrink` and no `width`: in a row it gives up the room its siblings
+    /// lack, wrapping or cut short in what is left (`Boxes.sync`).
+    yields: bool = false
     /// A row that scrolls across when its children are wider than it (`Row(scroll: true)`).
     scroll_x: bool = false
     /// How far a scroll view's or list's content fades into the window's background at an edge
@@ -987,9 +990,10 @@ pub struct View<S> {
     /// at the width of its box. `align` places its lines; `lines` keeps at most that many,
     /// the last ending with an ellipsis when the text is cut short; with `wrap: false` its lines
     /// end only at line breaks in the text, and one too wide for its box is cut short.
-    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
-        st.shrink = shrink
+        st.shrink = shrink ?? 0.0
+        st.yields = shrink == None && width == None
         st.text_style = style
         st.size = size
         st.weight = weight
@@ -1013,9 +1017,10 @@ pub struct View<S> {
     ///     Span(" just now", color: Muted)
     /// }
     /// ```
-    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
-        st.shrink = shrink
+        st.shrink = shrink ?? 0.0
+        st.yields = shrink == None && width == None
         st.text_style = style
         st.size = size
         st.weight = weight
@@ -2877,6 +2882,9 @@ struct TextSystem implements layout.Measure {
     /// The monospace faces terminals are set in, once there is a terminal.
     mono: List<font.Font> = []
     mono_loaded: bool = false
+    /// The width of each text's longest word, by node: a text that gives up room in a row
+    /// (`Style.yields`) keeps that much, up to `WORD_KEPT`.
+    words: Map<i64, f64> = Map<i64, f64>.new()
 
     fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
         _ = height
@@ -3108,6 +3116,10 @@ fn button_padding(size: ButtonSize): (f64, f64) {
     }
 }
 
+/// How much of its longest word a text that gives up room in a row keeps, in ems: a word up to
+/// this wide is never broken to make room, and a longer one (an address, a path) may be.
+const WORD_KEPT: f64 = 10
+
 /// The layout of a window: the engine's tree, and the node of each element, by identity.
 struct Boxes {
     tree: layout.Tree = layout.Tree {}
@@ -3131,7 +3143,7 @@ struct Boxes {
 
     /// Gives the node of `n` and those under it their styles, contents and children; popovers
     /// are left out, to be laid out as layers of their own, and added to `layers`.
-    fn sync(mut self, n: Node, stack: Align?, mut layers: List<String>, mut texts: TextSystem): i64 {
+    fn sync(mut self, n: Node, stack: Align?, mut layers: List<String>, mut texts: TextSystem, in_row: bool = false): i64 {
         const id = self.id(n.path)
         self.live.insert(n.path.copy())
         var bs = box_style(n, stack)
@@ -3140,7 +3152,12 @@ struct Boxes {
             const e = self.insets
             bs.padding = layout.Edges { left: Points(s.padding_left + e.left), top: Points(s.padding_top + e.top), right: Points(s.padding_right + e.right), bottom: Points(s.padding_bottom + e.bottom) }
         }
-        self.tree.set_style(id, bs)
+        // A view that grows in a row takes the room that is left there and no more, and what is
+        // in it wraps in that: as wide as its content when that is wider, it pushed the row's
+        // other children past the row's edge, unless it was given `width: 0` beside its `grow`.
+        if in_row && n.style.grow > 0 && n.style.shrink == 0 && n.style.width == None && !n.style.scroll_x && (n.kind == Column || n.kind == Row || n.kind == Stack || n.kind == Pressable) {
+            bs.shrink = 1
+        }
         if n.kind == Text || n.kind == RichText || (n.kind == TextArea && n.style.min_rows > 0) {
             // A measured leaf, laid out again when what it shows changes.
             const spec = if n.kind == TextArea { area_spec(n, mut texts) } else { text_spec(n, texts.scale) }
@@ -3148,11 +3165,28 @@ struct Boxes {
             if const old = texts.specs.get(id) {
                 changed = old != spec
             }
+            var baseline: f64? = None
             if changed {
-                const baseline = texts.setter.layout_rich(spec.text, spec.spans, spec.options).baseline
+                const whole = texts.setter.layout_rich(spec.text, spec.spans, spec.options)
+                baseline = Some(whole.baseline)
+                // No wider than the text itself: a text of one word keeps exactly its width.
+                texts.words[id] = math.min(whole.unbroken, whole.width)
                 texts.specs[id] = spec
                 _ = texts.painted.remove(id)
-                self.tree.set_baseline(id, baseline)
+            }
+            // A text in a row gives up the room its siblings lack, as far as its longest word
+            // when it wraps: at its words' whole width, the row's other children were pushed
+            // past the row's edge (a badge after a long title, over the border of its panel).
+            if in_row && n.style.yields {
+                bs.shrink = 1
+                if n.style.wrap && n.style.min_width == None {
+                    const kept = math.min(texts.words.get(id) ?? 0.0, WORD_KEPT * font_size(n))
+                    bs.min_width = Points(kept + n.style.padding_left + n.style.padding_right)
+                }
+            }
+            self.tree.set_style(id, bs)
+            if const b = baseline {
+                self.tree.set_baseline(id, b)
                 self.tree.mark_dirty(id)
             }
             // The element in its place before may have had children: a text has none.
@@ -3167,9 +3201,11 @@ struct Boxes {
             }
             return id
         }
+        self.tree.set_style(id, bs)
         if texts.specs.contains(id) {
             _ = texts.specs.remove(id)
             _ = texts.painted.remove(id)
+            _ = texts.words.remove(id)
             self.tree.set_baseline(id, None)
         }
         self.tree.set_measured(id, false)
@@ -3211,7 +3247,9 @@ struct Boxes {
             }
             // In a stack, the first child takes its place and the others are laid over it.
             const over: Align? = if n.kind == Stack && !first { n.style.align } else { None }
-            var k = self.sync(c, over, mut layers, mut texts)
+            // A row's texts give up room to its other children; one that scrolls across keeps
+            // its children as wide as they are.
+            var k = self.sync(c, over, mut layers, mut texts, n.kind == Row && !n.style.scroll_x)
             if n.kind == List && first {
                 // A list shows its rows from the first one built, moved up by the scroll offset.
                 var st = self.tree.style(k)
@@ -3239,6 +3277,7 @@ struct Boxes {
             if texts.specs.contains(id) {
                 _ = texts.specs.remove(id)
                 _ = texts.painted.remove(id)
+                _ = texts.words.remove(id)
             }
             self.tree.set_children(id, [])
             self.tree.detach(id)
@@ -3627,6 +3666,11 @@ struct Runtime {
     results_given: i64 = 0
     log: shared mut EventLog = shared mut EventLog {}
     frames: i64 = 0
+    /// Whether the layout under way is the last of its frame (`rebuild`), and whether the views
+    /// that move have been matched to a layout yet (`sync_anims`): one that appears after is
+    /// entering.
+    last_round: bool = true
+    motion_synced: bool = false
     /// The window's typesetter and the texts it measures, and the atlases of the glyphs it
     /// draws.
     texts: TextSystem = TextSystem {}
@@ -3739,6 +3783,11 @@ struct Runtime {
     /// have one.
     anims: Map<String, Anim> = Map<String, Anim>.new()
     ghosts: List<Ghost> = []
+    /// The scroll view around each view that moves, as the last frame laid them out, and the
+    /// leaving views a frame being painted has drawn in their scroll views, by their place in
+    /// `ghosts`.
+    present_scrollers: Map<String, Scroller> = Map<String, Scroller>.new()
+    ghosts_drawn: List<i64> = []
     present: Map<String, Node> = Map<String, Node>.new()
     /// The tooltip: the element under the pointer that has one, and since when.
     tip: Tip = Tip {}
@@ -4157,6 +4206,7 @@ struct Runtime {
             if self.trace {
                 since = trace_step("effects", since)
             }
+            self.last_round = rounds + 1 >= 4
             if self.wins.len == 0 {
                 self.autofocus()
                 self.layout()
@@ -4801,7 +4851,14 @@ struct Runtime {
         }
         var resized: List<TerminalResized> = []
         fit_terminals(mut self.texts, self.tree, mut resized)
-        sync_anims(mut self)
+        // Views that move take their frames from a layout that stands. One a list will be built
+        // again after (its rows came out other than it took them to be) places the rows under
+        // them where they will not stay: matched to it, what is `.animated` in a row sprang
+        // there and back each time a row not yet measured was scrolled to.
+        if self.dirty.len == 0 || self.last_round {
+            sync_anims(mut self)
+            self.motion_synced = true
+        }
         sync_natives(mut self)
         self.frames += 1
         self.reveal_caret()
@@ -5759,6 +5816,7 @@ struct Runtime {
     fn paint_once(mut self): Scene {
         var scene = Scene {}
         self.lit.clear()
+        self.ghosts_drawn.clear()
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)
@@ -6756,6 +6814,9 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         }
     }
     if clips {
+        if rt.ghosts.len > 0 {
+            paint_ghosts_in(mut rt, n, mut scene)
+        }
         if n.style.fade > 0 && (n.kind == List || n.kind == Scroll) {
             fade_edges(rt, n, t, mut scene)
         }

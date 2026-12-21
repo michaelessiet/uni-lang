@@ -1,0 +1,5 @@
+error[E0111]: unknown type `Option`
+  --> compiler/tests/errors/optional_named_as_elsewhere.uni:3:18
+   |
+ 3 |     const maybe: Option<i64> = None
+   |                  ^^^^^^ an optional type is the type with `?` after it, as `i64?`

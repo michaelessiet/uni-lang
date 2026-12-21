@@ -8077,6 +8077,11 @@ impl<'a> Gen<'a> {
             Coerce::Ok => {
                 let v = self.expr(x);
                 let ct = self.c_type(to);
+                if x.ty == Ty::Void {
+                    // `Ok(f())` where `f` returns nothing: it is called, and the result holds
+                    // no value (it was given one, in a field a `Result<void>` does not have).
+                    return format!("({{ {}; ({}){{ .is_err = false }}; }})", v, ct);
+                }
                 format!("(({}){{ .is_err = false, .ok = {} }})", ct, v)
             }
             Coerce::Err => {

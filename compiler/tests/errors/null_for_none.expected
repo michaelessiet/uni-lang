@@ -1,0 +1,6 @@
+error[E0101]: expected `i64?`, found `null`
+  --> compiler/tests/errors/null_for_none.uni:3:26
+   |
+ 3 |     const absent: i64? = null
+   |                          ^^^^ `null` is a C pointer; an optional with no value is `None`
+suggestion: change `null` to `None` on line 3

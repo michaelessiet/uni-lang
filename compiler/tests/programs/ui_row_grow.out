@@ -1,0 +1,7 @@
+the rows end at 280
+text beside a button: the button ends at 280, the title takes 3 lines, and ends before the button: true
+two that grow: the second ends at 280, the first is as wide as its word or wider: true
+what fits: the column takes the rest, to 212; the button ends at 280
+a width given: the button is past the row: true
+ok      a view that grows in a row takes the room that is left, and its content wraps
+1 passed, 0 failed

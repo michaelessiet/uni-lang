@@ -1,0 +1,8 @@
+// §8/signatures: what a function returns is written after `:`, not after `->`.
+fn double(a: i64) -> i64 {
+    return a * 2
+}
+
+fn main() {
+    print(double(2))
+}

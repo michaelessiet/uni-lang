@@ -1,0 +1,94 @@
+// uni: test
+// A list of rows of their own heights takes a row to be `estimated_height` tall until it has
+// built and measured it. Scrolled up to a row not yet measured, the list keeps that row's foot
+// where it is as the row turns out taller or shorter, so that the rows in view move by the
+// scroll alone: kept from the row's top, they jumped by the difference at each such row, 210
+// points at once in this list. The list's top is never left empty either.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Chat implements ui.Component {
+    @state n: i64 = 60
+
+    fn row(self, i: i64): ui.View<Chat> {
+        // Heights far from the estimate: 30 to 330.
+        return Row(height: (30 + ((i * 37) % 7) * 50) as f64, key: 1000 + i) {
+            Text("Row {i}")
+                .animated()
+        }
+    }
+
+    fn view(self): ui.View<Chat> {
+        return Window("Chat", width: 300, height: 400) {
+            Column(gap: 0, grow: 1) {
+                ListView(count: self.n, estimated_height: 120, anchor: Bottom, grow: 1, row: Chat.row, key: 1)
+                Row(height: 60, key: 2) {
+                    Text("Message box")
+                }
+            }
+        }
+    }
+}
+
+/// Scrolls up `by` points at a time to the top: how many times a row in view before and after
+/// moved by other than the scroll, the most it was out by, and how many times the list's top
+/// was left empty or something in a row was still moving after the scroll.
+fn scroll_up(by: f64): (i64, f64, i64, i64) {
+    var app = ui.testing.start(Chat {})
+    // A scroll bar that fades after a scroll would count as something moving.
+    app.set_scroll_bars(Always)
+    app.settle()
+    var jumps = 0
+    var worst = 0.0
+    var gaps = 0
+    var trailing = 0
+    var steps = 0
+    while app.scroll_offset(key: 1) > 0.0 && steps < 2000 {
+        steps += 1
+        var seen: List<(i64, f64)> = []
+        for i in 0..60 {
+            if app.exists(key: 1000 + i) {
+                seen.push((i, app.frame_of(key: 1000 + i).y))
+            }
+        }
+        const before = app.scroll_offset(key: 1)
+        app.scroll(-by, key: 1)
+        var first = true
+        for i in 0..60 {
+            if app.exists(key: 1000 + i) {
+                if first && app.frame_of(key: 1000 + i).y > 0.5 {
+                    gaps += 1
+                }
+                first = false
+            }
+        }
+        if app.is_animating() {
+            trailing += 1
+        }
+        // The last row in view before, which is the one least likely to have left.
+        var j = seen.len - 1
+        while j >= 0 {
+            const (i, y) = seen[j]
+            if app.exists(key: 1000 + i) {
+                // At the top, the list scrolls less than it was asked to.
+                const d = app.frame_of(key: 1000 + i).y - y
+                if app.scroll_offset(key: 1) > 0.0 && math.abs(d - by) > 0.5 {
+                    jumps += 1
+                    worst = math.max(worst, math.abs(d - by))
+                }
+                break
+            }
+            j -= 1
+        }
+        _ = before
+    }
+    return (jumps, worst, gaps, trailing)
+}
+
+test "scrolling up to rows not yet measured moves the rows in view by the scroll alone" {
+    for by in [10.0, 45.0, 170.0] {
+        const (jumps, worst, gaps, trailing) = scroll_up(by)
+        print("{by as i64} points at a time: {jumps} jumps (the most {math.round(worst) as i64} points), the top left empty {gaps} times, something still moving {trailing} times")
+    }
+}

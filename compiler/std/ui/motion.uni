@@ -98,6 +98,35 @@ struct Ghost {
     within: String = ""
     within_x: f64 = 0
     within_y: f64 = 0
+    /// The scroll view, list or row that scrolls across it was in, as it was when this one left
+    /// (`Scroller`): a leaving view is drawn inside it, cut at its edges as its content is, and
+    /// goes on moving with its content.
+    scroller: Scroller = Scroller {}
+}
+
+/// The nearest scroll view, list or row that scrolls across around a view that moves: its path
+/// (empty for none), where its corner was laid out, and how far it was scrolled, down (a
+/// trackpad's pull past an end included, and less what a list's offset moved with nothing
+/// moving on screen) and across. `inside` says it is inside the moving view around the view
+/// (or that there is no such view), so that it is what the view moves with.
+struct Scroller {
+    path: String = ""
+    inside: bool = true
+    x: f64 = 0
+    y: f64 = 0
+    scroll: f64 = 0
+    scroll_x: f64 = 0
+}
+
+/// How far the scroll view or list at `path` is scrolled, as what is in it moves: its offset
+/// and a trackpad's pull past an end, less what a list's offset moved with nothing moving on
+/// screen (`ListState.shift`).
+fn scrolled_by(rt: Runtime, path: str): f64 {
+    var by = (rt.scroll.get(path) ?? 0.0) + (rt.stretch.get(path) ?? 0.0)
+    if const ls = rt.lists.get(path) {
+        by -= ls.shift
+    }
+    return by
 }
 
 /// Where a transition starts an entering view (and ends a leaving one): its offset, opacity
@@ -123,13 +152,15 @@ fn sync_anims(mut rt: Runtime) {
     rt.motion_width = rt.width
     rt.motion_height = rt.height
     if rt.anims.len == 0 && rt.present.len == 0 && rt.ghosts.len == 0 && !has_motion(rt.tree) {
+        lists_seen(mut rt)
         return
     }
     var now: Map<String, Node> = Map<String, Node>.new()
     var scrolled: Map<String, f64> = Map<String, f64>.new()
     var scrolled_x: Map<String, f64> = Map<String, f64>.new()
     var within: Map<String, String> = Map<String, String>.new()
-    collect_motion(rt, rt.tree, mut now, mut scrolled, mut scrolled_x, mut within, 0.0, 0.0, "", 0.0, 0.0)
+    var scrollers: Map<String, Scroller> = Map<String, Scroller>.new()
+    collect_motion(rt, rt.tree, mut now, mut scrolled, mut scrolled_x, mut within, mut scrollers, 0.0, 0.0, "", 0.0, 0.0, Scroller {})
     for p, n in now {
         const curve = n.style.animated ?? Spring
         const scroll = scrolled.get(p) ?? 0.0
@@ -190,8 +221,9 @@ fn sync_anims(mut rt: Runtime) {
         a.scroll_x = scroll_x
         a.within = around.copy()
         if const t = n.style.transition {
-            // A view that appears after the first frame enters.
-            if rt.frames > 0 && !rt.reduce_motion {
+            // A view that appears after the first frame enters; a list's row built again as it
+            // is scrolled into view has not appeared, and is drawn as it is.
+            if rt.motion_synced && !rt.reduce_motion && !scrolled_in(rt, p) {
                 const (dx, dy, o, sc) = transition_from(t)
                 a.dx.value = dx
                 a.dy.value = dy
@@ -215,9 +247,24 @@ fn sync_anims(mut rt: Runtime) {
     if gone.len > 0 {
         collect_paths(rt.tree, mut there)
     }
+    // Those that leave: a view with a transition that is gone from the view. A list's row that
+    // is no longer built because it was scrolled out of view has not left (it left a fading
+    // copy of itself where it was, over what is under the list), and a view inside one that
+    // leaves goes with it, as part of it.
+    var leaving_paths: List<String> = []
+    for p in gone {
+        if rt.reduce_motion || there.contains(p.copy()) {
+            continue
+        }
+        if const old = rt.present.get(p) {
+            if old.style.transition != None && !scrolled_out(rt, p, there) {
+                leaving_paths.push(p.copy())
+            }
+        }
+    }
     for p in gone {
         const a = rt.anims.remove(p)!
-        if rt.reduce_motion || there.contains(p.copy()) {
+        if !leaving_paths.contains(p) || leaving_paths.iter().any((q) => q.len < p.len && under(p, q)) {
             continue
         }
         if const old = rt.present.get(p) {
@@ -238,11 +285,120 @@ fn sync_anims(mut rt: Runtime) {
                     ghost.within_x = w.frame.x
                     ghost.within_y = w.frame.y
                 }
+                if const held = rt.present_scrollers.get(p) {
+                    ghost.scroller = held.copy()
+                }
                 rt.ghosts.push(ghost)
             }
         }
     }
     rt.present = now
+    rt.present_scrollers = scrollers
+    lists_seen(mut rt)
+}
+
+/// The row of the list at `list` that the element at `path` is in, by the key in its path
+/// (`lower_list`); `None` when it is not in that list.
+fn list_row_of(path: str, list: str): i64? {
+    if path.len < list.len + 3 || !path.starts_with(list) || path[list.len] != 47 || path[list.len + 1] != 35 {
+        return None
+    }
+    var end = list.len + 2
+    while end < path.len && path[end] != 47 {
+        end += 1
+    }
+    return i64.parse(path[list.len + 2..end]).ok()
+}
+
+/// Whether the element at `path`, which was not in the view at the last frame, is there now
+/// only because a list built its row again as it was scrolled into view: the list was there,
+/// had not built that row, and had it among its rows.
+fn scrolled_in(rt: Runtime, path: str): bool {
+    for lp, ls in rt.lists {
+        const k = list_row_of(path, lp) ?? continue
+        if ls.seen_count < 0 || ls.seen_built.contains(k) {
+            continue
+        }
+        if !ls.keyed {
+            if k < ls.seen_count {
+                return true
+            }
+            continue
+        }
+        if ls.keys_changed {
+            if ls.seen_keys.contains(k) {
+                return true
+            }
+            continue
+        }
+        if ls.keys.len > 0 {
+            // Every row's key is known, and none has changed.
+            return true
+        }
+        // Rows of one height with keys: only the keys of the rows built are known. A row past
+        // those the list had is new; another was there, further up or down.
+        for b in ls.built {
+            if b.1 == k && b.0 < ls.seen_count {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+/// Whether the element at `path`, gone from the view, is gone only because a list no longer
+/// builds its row, scrolled out of view: the list is there (`there` holds the paths of the
+/// view), does not build the row, and still has it among its rows.
+fn scrolled_out(rt: Runtime, path: str, there: Set<String>): bool {
+    for lp, ls in rt.lists {
+        const k = list_row_of(path, lp) ?? continue
+        if !there.contains(lp.copy()) || ls.built.iter().any((b) => b.1 == k) {
+            continue
+        }
+        if !ls.keyed {
+            if k < ls.count {
+                return true
+            }
+            continue
+        }
+        if ls.keys.len > 0 {
+            if ls.keys.contains(k) {
+                return true
+            }
+            continue
+        }
+        // Rows of one height with keys: the row is taken to be there still unless the list
+        // has fewer rows than it had.
+        if ls.count >= ls.seen_count {
+            return true
+        }
+    }
+    return false
+}
+
+/// Each list's rows as they are now, for the next frame to tell the rows that are new, or
+/// gone, from those scrolled into view, or out of it.
+fn lists_seen(mut rt: Runtime) {
+    if rt.lists.len == 0 {
+        return
+    }
+    var paths: List<String> = []
+    for lp, _ in rt.lists {
+        paths.push(lp.copy())
+    }
+    for lp in paths {
+        var ls = rt.lists.remove(lp) ?? continue
+        ls.seen_count = ls.count
+        ls.seen_built.clear()
+        for b in ls.built {
+            ls.seen_built.push(b.1)
+        }
+        if ls.keys_changed {
+            ls.seen_keys = []
+            ls.keys_changed = false
+        }
+        rt.lists[lp.copy()] = ls
+    }
 }
 
 fn has_motion(n: Node): bool {
@@ -258,27 +414,40 @@ fn has_motion(n: Node): bool {
 }
 
 /// The views that move under `.animated` or `.transition`, by path; how far the scroll views
-/// each is in are scrolled, down (`scroll`, with a trackpad's pull past an end, as they are
-/// placed) and across (`scroll_x`), by those above `n`, counted from the nearest moving view
-/// around it (`around`, scrolled `around_scroll` and `around_scroll_x` in all), which is noted
-/// too.
-fn collect_motion(rt: Runtime, n: Node, mut out: Map<String, Node>, mut scrolled: Map<String, f64>, mut scrolled_x: Map<String, f64>, mut within: Map<String, String>, scroll: f64, scroll_x: f64, around: str, around_scroll: f64, around_scroll_x: f64) {
+/// each is in are scrolled, down (`scroll`, as what is in them moves: `scrolled_by`) and across
+/// (`scroll_x`), by those above `n`, counted from the nearest moving view around it (`around`,
+/// scrolled `around_scroll` and `around_scroll_x` in all), which is noted too, with the nearest
+/// scroll view around it (`scroller`).
+fn collect_motion(rt: Runtime, n: Node, mut out: Map<String, Node>, mut scrolled: Map<String, f64>, mut scrolled_x: Map<String, f64>, mut within: Map<String, String>, mut scrollers: Map<String, Scroller>, scroll: f64, scroll_x: f64, around: str, around_scroll: f64, around_scroll_x: f64, scroller: Scroller) {
     var inside = around.copy()
     var inside_scroll = around_scroll
     var inside_scroll_x = around_scroll_x
+    var in_scroller = scroller.copy()
     if n.style.animated != None || n.style.transition != None {
         out[n.path.copy()] = n.copy()
         scrolled[n.path.copy()] = scroll - around_scroll
         scrolled_x[n.path.copy()] = scroll_x - around_scroll_x
         within[n.path.copy()] = around.copy()
+        if scroller.path.len > 0 {
+            scrollers[n.path.copy()] = scroller.copy()
+        }
         inside = n.path.copy()
         inside_scroll = scroll
         inside_scroll_x = scroll_x
+        // The scroll view around it is outside it, for the views in it.
+        in_scroller.inside = false
     }
-    const inner = if n.kind == Scroll || n.kind == List { scroll + (rt.scroll.get(n.path) ?? 0.0) + (rt.stretch.get(n.path) ?? 0.0) } else { scroll }
-    const inner_x = if n.style.scroll_x { scroll_x + (rt.scroll_x.get(n.path) ?? 0.0) } else { scroll_x }
+    var inner = scroll
+    var inner_x = scroll_x
+    if n.kind == Scroll || n.kind == List || n.style.scroll_x {
+        const down = if n.kind == Scroll || n.kind == List { scrolled_by(rt, n.path) } else { 0.0 }
+        const across = if n.style.scroll_x { rt.scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
+        inner += down
+        inner_x += across
+        in_scroller = Scroller { path: n.path.copy(), inside: true, x: n.frame.x, y: n.frame.y, scroll: down, scroll_x: across }
+    }
     for c in n.children {
-        collect_motion(rt, c, mut out, mut scrolled, mut scrolled_x, mut within, inner, inner_x, inside, inside_scroll, inside_scroll_x)
+        collect_motion(rt, c, mut out, mut scrolled, mut scrolled_x, mut within, mut scrollers, inner, inner_x, inside, inside_scroll, inside_scroll_x, in_scroller)
     }
 }
 
@@ -388,32 +557,66 @@ fn shift_node(mut n: Node, dx: f64, dy: f64) {
     }
 }
 
-/// The views leaving, each as its transition draws it.
+/// The views leaving that were in no scroll view, or in one that is gone, each as its
+/// transition draws it, over the window; those in a scroll view are drawn in it
+/// (`paint_ghosts_in`).
 fn paint_ghosts(mut rt: Runtime, mut scene: Scene) {
     if rt.ghosts.len == 0 {
         return
     }
     const ghosts = rt.ghosts.copy()
-    for g in ghosts {
-        var node = g.node.copy()
-        // A view that left from inside one that moves goes on moving with it: by how far that
-        // view has moved since, and how far it is drawn from its place.
-        if g.within.len > 0 {
-            if const w = rt.present.get(g.within) {
-                const (ox, oy) = drawn_off(rt, g.within)
-                shift_node(mut node, w.frame.x - g.within_x + ox, w.frame.y - g.within_y + oy)
-            }
-        }
-        const (m, opacity) = moved_node(node, g.anim)
-        if is_layer(m.kind) {
-            paint_layer_at(mut rt, m, opacity, mut scene)
+    for i, g in ghosts {
+        if rt.ghosts_drawn.contains(i) {
             continue
         }
-        if opacity <= 0.001 {
-            continue
-        }
-        scene.commands.push(Layer(None, 0, math.min(1.0, opacity)))
-        paint_plain(mut rt, m, mut scene)
-        scene.commands.push(EndLayer)
+        paint_ghost(mut rt, g, 0.0, 0.0, mut scene)
     }
+}
+
+/// The views leaving from the scroll view, list or row that scrolls across `n`, inside its
+/// box, where its content is drawn: cut at its edges, and moved with its content as it
+/// scrolls. Drawn over the window they covered what is beside the scroll view: a message box
+/// under a list of messages, as the newest message left.
+fn paint_ghosts_in(mut rt: Runtime, n: Node, mut scene: Scene) {
+    const ghosts = rt.ghosts.copy()
+    for i, g in ghosts {
+        if g.scroller.path != n.path || rt.ghosts_drawn.contains(i) {
+            continue
+        }
+        rt.ghosts_drawn.push(i)
+        if !g.scroller.inside {
+            // It moves with a moving view inside the scroll view, which the scrolling moves.
+            paint_ghost(mut rt, g, 0.0, 0.0, mut scene)
+            continue
+        }
+        const down = if n.kind == Scroll || n.kind == List { scrolled_by(rt, n.path) } else { 0.0 }
+        const across = if n.style.scroll_x { rt.scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
+        paint_ghost(mut rt, g, n.frame.x - g.scroller.x - (across - g.scroller.scroll_x), n.frame.y - g.scroller.y - (down - g.scroller.scroll), mut scene)
+    }
+}
+
+/// A view leaving, as its transition draws it, moved by `dx`, `dy` with the scroll view it
+/// was in.
+fn paint_ghost(mut rt: Runtime, g: Ghost, dx: f64, dy: f64, mut scene: Scene) {
+    var node = g.node.copy()
+    shift_node(mut node, dx, dy)
+    // A view that left from inside one that moves goes on moving with it: by how far that
+    // view has moved since, and how far it is drawn from its place.
+    if g.within.len > 0 && (!g.scroller.inside || g.scroller.path.len == 0) {
+        if const w = rt.present.get(g.within) {
+            const (ox, oy) = drawn_off(rt, g.within)
+            shift_node(mut node, w.frame.x - g.within_x + ox, w.frame.y - g.within_y + oy)
+        }
+    }
+    const (m, opacity) = moved_node(node, g.anim)
+    if is_layer(m.kind) {
+        paint_layer_at(mut rt, m, opacity, mut scene)
+        return
+    }
+    if opacity <= 0.001 {
+        return
+    }
+    scene.commands.push(Layer(None, 0, math.min(1.0, opacity)))
+    paint_plain(mut rt, m, mut scene)
+    scene.commands.push(EndLayer)
 }

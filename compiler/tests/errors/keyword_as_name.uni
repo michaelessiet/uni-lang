@@ -1,0 +1,5 @@
+// A keyword where a name goes is said to be one.
+fn main() {
+    const own = 3
+    print(own)
+}

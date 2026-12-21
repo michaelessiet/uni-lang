@@ -1,0 +1,13 @@
+scrolled down: first row built false (was true), fading false, moving false
+scrolled back: first row built true, fading false, moving false
+further down: row 25 built false, fading false, moving false
+ok      a row scrolled out of view does not leave, and scrolled back does not enter
+a row added: fading false, moving true
+a row removed: built false, still drawn true, fading true, inside the list's box true, 0 from where it was
+scrolled 20 as it leaves: it moved -20
+left: drawn false, moving false
+ok      a row that is new enters, and one that is gone leaves inside the list
+scrolled away and back: fading false, last row built true
+a row added at the end: built true, fading false
+ok      rows of one height: scrolled away and back they stay as they are, and a new one enters
+3 passed, 0 failed

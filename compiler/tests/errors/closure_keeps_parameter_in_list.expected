@@ -1,0 +1,9 @@
+error[E0318]: `out` would point into `s`, which the closure has only while it is called
+   --> compiler/tests/errors/closure_keeps_parameter_in_list.uni:13:18
+    |
+ 11 |     var out = List<str>.new()
+    |         --- `out` belongs to the enclosing function, and outlives the call
+ 12 |     each(names, (s) => {
+    |                  - `s` is lent by the closure's caller, for the call
+ 13 |         out.push(s)
+    |                  ^ this points into `s`; `.copy()` makes a value `out` can keep
