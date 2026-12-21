@@ -1,0 +1,10 @@
+the rows end at 260
+title and badge: the badge ends at 260, the title is cut short: true
+wrapping text and button: the button ends at 260, the text takes 4 lines
+a short word: on 1 line
+shrink: 0: what follows ends past the row: true
+a width given: 220 wide
+a row that scrolls across: its text is past the row: true
+texts that fit: 36 and 33 wide, the row ends at 96
+ok      a text in a row leaves room for what is beside it
+1 passed, 0 failed

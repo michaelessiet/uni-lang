@@ -88,6 +88,13 @@ takes the box arguments `padding`, `padding_x`, `padding_y`, `width`, `height`, 
 `min_height`, `max_width`, `max_height`, `grow`, `background`, `border`, `radius`, `opacity` and
 `key` (the ones listed with "box" below; the others take those that apply).
 
+`grow: 1` takes a share of the room its parent has left. In a `Row`, a `Column`, `Row`, `Stack`
+or `Pressable` that grows takes that room and no more: what is in it wraps there, and the
+row's other children keep their places. With a `width:` or a `shrink:` of its own it keeps
+what it was given. (It was as wide as its content when that was wider than the room, so a
+column of long text pushed a button beside it past the row's edge unless it had `width: 0`
+with its `grow: 1`; that still works, and is no longer needed.)
+
 | Element | Takes |
 |---|---|
 | `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
@@ -323,6 +330,13 @@ fonts, so their output is the same everywhere.
   number of lines), and only then measured again; a colour does not change its layout. Labels
   (buttons, checkboxes, fields) are one line each, sized by their text. A text has the baseline
   of its first line, so `Row(align: Baseline)` lines up texts of different sizes.
+- **Beside other views.** A `Text` or `RichText` in a `Row` gives way when the row is too
+  narrow for everything in it: it wraps or is cut short in the room that is left, and what is
+  beside it (a badge, a button, an icon) stays inside the row. A text that wraps keeps at
+  least its longest word, up to ten ems, so it is never squeezed to a letter a line. `shrink:
+  0` keeps a text at its full width, as a `width:` does, and a row that scrolls across
+  (`scroll: Horizontal`) keeps every text whole. Before, a text kept its full width whatever
+  was beside it, and pushed the views after it out of the row.
 - **Lines on the pixel grid.** The space above and below each baseline is rounded up to whole
   device pixels, so that baselines and line boxes fall on pixels: a 14-pixel line is 20 high
   (15 above the baseline, 5 below).
@@ -1152,6 +1166,14 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   that loads older messages must. The row is looked for where it was first, and among all the
   keys only when it moved. `anchor: Bottom` keeps the list at its end while it is
   there, following new rows, and leaves it where it is once scrolled up.
+- **Scrolling up to rows not yet measured.** A row scrolled to from below is as tall as the
+  estimate until it is built. When it comes out taller or shorter, its foot stays where it is,
+  and the rows in view with it, so they move by the scroll alone however far the estimate is
+  from the rows. A row measured before that changes height (a message that grows) keeps its
+  top instead.
+- **Rows that move.** A row's `.transition` is for a row that is new, or gone: a row scrolled
+  out of view does not leave, and one scrolled back does not enter again. What is `.animated`
+  in a row moves with the list as it scrolls, at once.
 - `scroll_to: row` keeps a row in view, as the palette's selection is.
 - **Scroll bars.** The thumb can be dragged, and a press on the bar above or below it scrolls a
   page. Bars show as a platform's do (`ui.ScrollBars`): `Always` while a view can scroll, as
@@ -1211,7 +1233,9 @@ empty.
 what they were to what the new layout says, on a spring (`Spring`, `Smooth`, `Snappy`), its
 size being the new measured size. `.transition(kind)` brings a view in when it appears and
 takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
-transition ends. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
+transition ends. A view leaving a scroll view or list is drawn inside it, cut at its edges as
+its content is and moving as it scrolls; when a view and views inside it leave together, the
+outermost one's transition is the one played. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
 `settle()` runs it until nothing moves (a `Spinner`, which turns for as long as it is shown, is
 not waited for), and `is_animating()` says whether something does, spinners included, so
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,

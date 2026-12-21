@@ -1,0 +1,65 @@
+// uni: test
+// A view that grows in a row takes the room the row's other children leave, and its content
+// wraps in that. It was as wide as its content when that was wider than the room, so a column
+// of long text beside a button pushed the button past the row's edge, and the text ran on
+// under it, unless the column was given `width: 0` beside its `grow: 1`.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Rows implements ui.Component {
+    @state n: i64 = 0
+
+    fn view(self): ui.View<Rows> {
+        return Window("Rows", width: 300, height: 400) {
+            Column(gap: 12, padding: 20, key: 1) {
+                // A column of text that grows, beside a button.
+                Row(gap: 8, align: Center, key: 10) {
+                    Column(gap: 2, grow: 1, key: 11) {
+                        Text("A title long enough that it cannot fit on a line beside the button", key: 12)
+                        Text("And a caption under it, which is long too and wraps as the title does", style: Caption, key: 13)
+                    }
+                    Button("Open", on_click: (mut me) => me.n += 1, key: 14)
+                }
+                // Two that grow share the room, each no wider than its content needs.
+                Row(gap: 8, key: 20) {
+                    Column(grow: 1, key: 21) {
+                        Text("Short", key: 22)
+                    }
+                    Column(grow: 1, key: 23) {
+                        Text("The other half of the row has a good deal more to say than the first", key: 24)
+                    }
+                }
+                // What fits is as it was: the column takes what the button leaves.
+                Row(gap: 8, key: 30) {
+                    Column(grow: 1, key: 31) {
+                        Text("Fits", key: 32)
+                    }
+                    Button("Open", on_click: (mut me) => me.n += 1, key: 33)
+                }
+                // `shrink:` given, or a width, is kept: here the row's children pass its edge.
+                Row(gap: 8, key: 40) {
+                    Column(grow: 1, width: 400, key: 41) {
+                        Text("A width given", key: 42)
+                    }
+                    Button("Open", on_click: (mut me) => me.n += 1, key: 43)
+                }
+            }
+        }
+    }
+}
+
+fn right(f: ui.Rect): i64 {
+    return math.round(f.x + f.width) as i64
+}
+
+test "a view that grows in a row takes the room that is left, and its content wraps" {
+    var app = ui.testing.start(Rows {})
+    const edge = right(app.frame_of(key: 10))
+    const line = app.frame_of(key: 32).height
+    print("the rows end at {edge}")
+    print("text beside a button: the button ends at {right(app.frame_of(key: 14))}, the title takes {math.round(app.frame_of(key: 12).height / line) as i64} lines, and ends before the button: {right(app.frame_of(key: 12)) <= math.round(app.frame_of(key: 14).x) as i64}")
+    print("two that grow: the second ends at {right(app.frame_of(key: 23))}, the first is as wide as its word or wider: {app.frame_of(key: 21).width >= app.frame_of(key: 22).width}")
+    print("what fits: the column takes the rest, to {right(app.frame_of(key: 31))}; the button ends at {right(app.frame_of(key: 33))}")
+    print("a width given: the button is past the row: {right(app.frame_of(key: 43)) > edge}")
+}

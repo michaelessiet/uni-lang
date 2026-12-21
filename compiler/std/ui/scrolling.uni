@@ -23,6 +23,23 @@ struct ListState {
     sums: RowSums = RowSums {}
     estimate: f64 = 0
     keys: List<i64> = []
+    /// How far its offset has moved, in all, with nothing moving on screen: rows above its
+    /// anchor row were added, removed or measured, so the anchor row is further down its
+    /// content, and the offset with it. What moves with its content (`.animated`, a view
+    /// leaving) is moved by the offset less this.
+    shift: f64 = 0
+    /// How many rows it has, and whether they have keys.
+    count: i64 = 0
+    keyed: bool = false
+    /// As the views that move were last matched to it (`sync_anims`): how many rows it had (-1
+    /// before the first time), the rows it had built, by key, and, of a list of rows of their
+    /// own heights with keys, every row's key where they have changed since (`keys_changed`).
+    /// A row built now that it had then was scrolled into view, and has not entered the view;
+    /// one built then that it still has was scrolled out, and has not left.
+    seen_count: i64 = -1
+    seen_built: List<i64> = []
+    seen_keys: List<i64> = []
+    keys_changed: bool = false
 }
 
 /// The heights of a list's rows, summed a prefix at a time (a Fenwick tree): a row's top, and
@@ -123,6 +140,12 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
             for i in 0..count {
                 const k = row_key(rows, cx, i)
                 if ls.keys[i] != k {
+                    if !ls.keys_changed {
+                        // The keys as they were, for the rows that are new to be told from
+                        // those scrolled into view.
+                        ls.seen_keys = ls.keys.copy()
+                        ls.keys_changed = true
+                    }
                     ls.keys[i] = k
                     fresh = true
                 }
@@ -160,9 +183,15 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     var offset = rt.scroll.get(path) ?? 0.0
     if const a = ls.anchor {
         if const i = anchor_row(ls, a, rows, cx) {
-            offset = row_top(ls, variable, rh, i) + ls.anchor_offset
+            const kept = row_top(ls, variable, rh, i) + ls.anchor_offset
+            // The anchor row is elsewhere in the content, and the offset with it: nothing has
+            // moved on screen.
+            ls.shift += kept - offset
+            offset = kept
         }
     }
+    ls.count = count
+    ls.keyed = keyed
     if n.style.anchor == Bottom && ls.at_end {
         offset = most
     }
@@ -289,6 +318,29 @@ fn settle_lists(mut rt: Runtime): bool {
         }
         ls.viewport = n.frame.height
         if n.style.estimated > 0 {
+            // The rows at the top that have not been measured before, when a row under them
+            // has: they were scrolled up to. Their feet stay where they are, and the rows under
+            // them with them, as they come out taller or shorter than the estimate. Kept from
+            // their tops, the rows in view jumped by the difference each time a row not yet
+            // measured was scrolled to from below. A row measured before keeps its top: its
+            // content has changed, and what is read above the change should not move.
+            var above = 0
+            var known = false
+            for i, c in n.children {
+                if i >= ls.built.len {
+                    break
+                }
+                const (_, k, _) = ls.built[i]
+                if ls.heights.contains(k) {
+                    known = true
+                    break
+                }
+                above = i + 1
+                _ = c
+            }
+            if !known {
+                above = 0
+            }
             for i, c in n.children {
                 if i >= ls.built.len {
                     break
@@ -297,6 +349,9 @@ fn settle_lists(mut rt: Runtime): bool {
                 const h = c.frame.height
                 if math.abs(h - assumed) > 0.5 {
                     changed = true
+                    if i < above && ls.anchor != None {
+                        ls.anchor_offset += h - assumed
+                    }
                 }
                 ls.heights[k] = h
                 ls.sums.set(row, h)
