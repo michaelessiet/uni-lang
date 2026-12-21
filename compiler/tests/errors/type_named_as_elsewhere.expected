@@ -1,0 +1,6 @@
+error[E0111]: unknown type `int`
+  --> compiler/tests/errors/type_named_as_elsewhere.uni:3:12
+   |
+ 3 | fn half(a: int): i64 {
+   |            ^^^ this is `i64` in Uni
+suggestion: change `int` to `i64` on line 3

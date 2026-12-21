@@ -1,5 +1,5 @@
-error[E0001]: expected a name, found `match`
+error[E0001]: expected a name, found the keyword `match`
   --> compiler/tests/conformance/03_keyword_variable.uni:3:11
    |
  3 |     const match = 1
-   |           ^^^^^ expected a name here
+   |           ^^^^^ `match` is a keyword, so it cannot be a name

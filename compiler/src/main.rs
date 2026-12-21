@@ -64,6 +64,23 @@ extern "C" {
 }
 
 fn main() {
+    // The compiler walks a program's expressions and blocks one inside another, a call for
+    // each: on the 8 MiB the system gives the first thread, a sum of 1,800 terms or 3,000
+    // nested `if`s overflowed it, and the compiler died with no message. It runs on a thread
+    // with room for programs far longer than are written, generated ones included. The
+    // memory is taken only as it is used.
+    let run = std::thread::Builder::new().name("main".to_string()).stack_size(1 << 30).spawn(run_main);
+    match run {
+        Ok(t) => {
+            if t.join().is_err() {
+                exit(101);
+            }
+        }
+        Err(_) => run_main(),
+    }
+}
+
+fn run_main() {
     // Output into a pipe that was closed (`uni explain | head`) ends the program quietly,
     // as it does for other command-line tools.
     #[cfg(unix)]

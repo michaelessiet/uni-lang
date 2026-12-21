@@ -1,0 +1,11 @@
+error[E0104]: `+=` cannot be used on `String`
+  --> compiler/tests/errors/string_append_operator.uni:4:9
+   |
+ 4 |     out += "b"
+   |         ^^ `out` is a `String`: add to it with `out.push(...)`
+
+error[E0103]: `String` has no method `push_str`
+  --> compiler/tests/errors/string_append_operator.uni:5:9
+   |
+ 5 |     out.push_str("c")
+   |         ^^^^^^^^ unknown method: a `String` has `push`

@@ -264,7 +264,7 @@ fn space_between(toks: &[Token], src: &str, p: usize, i: usize, pp: Option<&Tok>
         (_, Tok::RParen | Tok::RBracket | Tok::Comma | Tok::Dot | Tok::Colon | Tok::Semi) => return false,
         (Tok::DotDot | Tok::DotDotEq, _) | (_, Tok::DotDot | Tok::DotDotEq) => return false,
         // `x?` and `x!`
-        (_, Tok::Question) if ends_value(a) || matches!(a, Tok::Gt | Tok::RBrace) => return false,
+        (_, Tok::Question) if ends_value(a) || matches!(a, Tok::Gt | Tok::RBrace | Tok::Void) => return false,
         (_, Tok::Bang) if ends_value(a) => return false,
         (Tok::Star, _) if matches!(pp, Some(Tok::Dot)) => return true,
         _ => {}

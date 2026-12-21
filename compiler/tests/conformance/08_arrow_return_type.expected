@@ -1,0 +1,6 @@
+error[E0001]: a function's return type is written after `:`, not `->`
+  --> compiler/tests/conformance/08_arrow_return_type.uni:2:19
+   |
+ 2 | fn double(a: i64) -> i64 {
+   |                   ^^ write `:` here, as in `fn f(a: i64): i64`
+fix: change `->` to `:`

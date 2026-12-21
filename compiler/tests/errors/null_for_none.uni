@@ -1,0 +1,5 @@
+// `null` is C's null pointer; an optional with no value is `None`.
+fn main() {
+    const absent: i64? = null
+    print(absent ?? 0)
+}

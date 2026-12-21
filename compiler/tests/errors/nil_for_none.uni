@@ -1,0 +1,5 @@
+// `nil`, as other languages name no value (it was answered with `uuid.nil`).
+fn main() {
+    const absent: i64? = nil
+    print(absent ?? 0)
+}

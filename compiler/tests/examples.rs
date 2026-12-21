@@ -272,6 +272,26 @@ fn warnings() {
 }
 
 /// "Applying a fix's edits to the file must make it compile."
+/// Generated code is deep where written code is not: a sum of thousands of terms, a chain of
+/// thousands of calls, `if`s nested by the thousand. The compiler walks each by recursion, and
+/// overflowed the 8 MB stack of the main thread on them (it now runs on a thread with room).
+/// They are checked, not built: clang overflows its own stack on C this deep.
+#[test]
+fn deep_programs_check() {
+    let dir = std::env::temp_dir().join(format!("uni-deep-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let sum = format!("fn main() {{\n    const n = {}\n    print(n)\n}}\n", vec!["1"; 3000].join(" + "));
+    let calls = format!("fn f(a: i64): i64 {{\n    return a + 1\n}}\n\nfn main() {{\n    print({}0{})\n}}\n", "f(".repeat(3000), ")".repeat(3000));
+    let ifs = format!("fn main() {{\n    const n = 1\n{}    print(n)\n{}}}\n", "    if n > 0 {\n".repeat(3000), "    }\n".repeat(3000));
+    for (name, src) in [("sum", sum), ("calls", calls), ("ifs", ifs)] {
+        let path = dir.join(format!("{}.uni", name));
+        std::fs::write(&path, src).unwrap();
+        let out = uni(&["check", path.to_str().unwrap()]);
+        assert!(out.status.success(), "{}: {:?}\n{}", name, out.status, String::from_utf8_lossy(&out.stderr).chars().take(2000).collect::<String>());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn error_fixes_compile() {
     let dir = std::env::temp_dir().join(format!("uni-fix-test-{}", std::process::id()));

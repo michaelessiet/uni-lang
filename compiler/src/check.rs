@@ -1219,7 +1219,7 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|s| ir::StructDef {
                 name: s.decl.name.name.clone(),
-                c_name: format!("{}{}", self.prefix_of(s.decl.name.span), s.decl.name.name),
+                c_name: type_c_name(&self.prefix_of(s.decl.name.span), &s.decl.name.name),
                 fields: s.fields.iter().map(|f| ir::Field { name: f.name.clone(), ty: f.ty.clone() }).collect(),
                 template: s.template.clone(),
                 tparams: s.tparams.clone(),
@@ -1234,7 +1234,7 @@ impl<'a> Checker<'a> {
             .enums
             .iter()
             .map(|e| ir::EnumDef {
-                name: format!("{}{}", self.prefix_of(e.span), e.name),
+                name: type_c_name(&self.prefix_of(e.span), &e.name),
                 template: e.template.clone(),
                 tparams: e.tparams.clone(),
                 variants: e
@@ -2946,7 +2946,15 @@ impl<'a> Checker<'a> {
     pub fn resolve_type(&mut self, t: &ast::TypeExpr) -> Ty {
         match t {
             ast::TypeExpr::Void(_) => Ty::Void,
-            ast::TypeExpr::Optional(inner, _) => Ty::Option(Box::new(self.resolve_type(inner))),
+            ast::TypeExpr::Optional(inner, span) => {
+                let t = self.resolve_type(inner);
+                if t == Ty::Void {
+                    // `void?` was a C struct with a `void` field, which the C compiler refused.
+                    self.err(Diagnostic::new("E0104", "`void` cannot be optional: it has no value to be there or not", *span, "a `bool` says whether something happened"));
+                    return Ty::Poison;
+                }
+                Ty::Option(Box::new(t))
+            }
             ast::TypeExpr::Ptr(inner, _) => match &**inner {
                 ast::TypeExpr::Qualified(m, n, a, s) if self.c_aliases.contains_key(&m.name) && a.is_empty() => Ty::Ptr(Box::new(self.c_type_name(m, n, *s, true))),
                 _ => Ty::Ptr(Box::new(self.resolve_type(inner))),
@@ -3204,6 +3212,18 @@ impl<'a> Checker<'a> {
                         Ty::Poison
                     }
                     _ => {
+                        // A type by the name it has in another language: its name here, not a
+                        // standard module's function of that name (`random.int` for `int`).
+                        if let Some(ours) = foreign_type(n) {
+                            let line = self.line_of(name.span);
+                            let label = if ours == "?" { "an optional type is the type with `?` after it, as `i64?`".to_string() } else { format!("this is `{}` in Uni", ours) };
+                            let mut d = Diagnostic::new("E0111", format!("unknown type `{}`", n), name.span, label);
+                            if ours != "?" {
+                                d = d.suggestion(format!("change `{}` to `{}` on line {}", n, ours, line), vec![edit(name.span, ours.to_string())]);
+                            }
+                            self.err(d);
+                            return Ty::Poison;
+                        }
                         let mut d = Diagnostic::new("E0111", format!("unknown type `{}`", n), name.span, "not declared");
                         let mut candidates: Vec<(String, Option<Span>)> =
                             ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "char", "str", "String", "List", "Box", "Result", "Error"]
@@ -4706,12 +4726,15 @@ impl<'a> Checker<'a> {
                 };
                 if !ok && !ty.is_poison() {
                     let shown = self.show(&ty);
-                    self.err(Diagnostic::new(
-                        "E0104",
-                        format!("`{}=` cannot be used on `{}`", op.text(), shown),
-                        op_span,
-                        format!("`{}` is {} `{}`", self.text(target.span), article(&shown), shown),
-                    ));
+                    let target_text = self.text(target.span).to_string();
+                    // A `String` or list is added to with `push`, which `+=` does in the
+                    // languages most people come from.
+                    let label = match (&op, &ty) {
+                        (BinOp::Add, Ty::String) => format!("`{}` is a `String`: add to it with `{}.push(...)`", target_text, target_text),
+                        (BinOp::Add, Ty::List(_)) => format!("`{}` is {} `{}`: add to it with `{}.push(...)` or `{}.extend(...)`", target_text, article(&shown), shown, target_text, target_text),
+                        _ => format!("`{}` is {} `{}`", target_text, article(&shown), shown),
+                    };
+                    self.err(Diagnostic::new("E0104", format!("`{}=` cannot be used on `{}`", op.text(), shown), op_span, label));
                 }
                 v
             }
@@ -5713,7 +5736,11 @@ impl<'a> Checker<'a> {
             }
         }
         let mut d = Diagnostic::new("E0101", format!("expected `{}`, found `{}`", want, found), span, format!("{} `{}` is needed here", article(&want), want));
-        if e.ty.is_numeric() && target.is_numeric() {
+        if matches!(e.kind, K::Null) && matches!(target, Ty::Option(_)) {
+            // `null` is C's null pointer; an optional with no value is `None`.
+            d = Diagnostic::new("E0101", format!("expected `{}`, found `null`", want), span, "`null` is a C pointer; an optional with no value is `None`");
+            d = d.suggestion(format!("change `null` to `None` on line {}", self.line_of(span)), vec![edit(span, "None")]);
+        } else if e.ty.is_numeric() && target.is_numeric() {
             d = d.suggestion(format!("convert the value: add ` as {}` after `{}`", want, text), vec![edit(Span::empty_at(span.hi), format!(" as {}", want))]);
         } else if e.ty == Ty::Str && *target == Ty::String {
             d = d.suggestion(format!("make an owned copy: add `.copy()` after `{}`", text), vec![edit(Span::empty_at(span.hi), ".copy()")]);
@@ -6807,6 +6834,21 @@ impl<'a> Checker<'a> {
                     .fix(format!("add `import {}` at the top of the file", id.name), vec![edit(at, format!("import {}\n", id.name))]),
             );
             return;
+        }
+        // A value by the name it has in another language (`nil` was answered with `uuid.nil`).
+        let ours = match id.name.as_str() {
+            "nil" | "undefined" | "nullptr" | "NULL" | "Nil" | "none" | "Null" => Some(("None", "no value is `None`, of an optional type `T?`")),
+            "True" | "TRUE" => Some(("true", "written `true`")),
+            "False" | "FALSE" => Some(("false", "written `false`")),
+            _ => None,
+        };
+        if let Some((ours, label)) = ours {
+            if self.resolve_local(ours).is_none() && !self.globals.contains_key(ours) {
+                let line = self.line_of(id.span);
+                let d = Diagnostic::new("E0110", format!("unknown name `{}`", id.name), id.span, label).suggestion(format!("change `{}` to `{}` on line {}", id.name, ours, line), vec![edit(id.span, ours.to_string())]);
+                self.err(d);
+                return;
+            }
         }
         let mut candidates: Vec<(String, Option<Span>)> = vec![];
         for scope in &self.cur.scopes {
@@ -12499,7 +12541,18 @@ impl<'a> Checker<'a> {
             return self.mk(K::Iter(Box::new(l)), Ty::Iter(Box::new(elem)), span);
         }
         let shown = self.show(&rty);
-        self.err(Diagnostic::new("E0103", format!("`{}` has no method `{}`", shown, m), name.span, "unknown method"));
+        // The name the method has in other languages, where it has another here.
+        let known_as = match (&rty, &m[..]) {
+            (Ty::String, "push_str" | "append" | "concat" | "add" | "push_string") => Some("push"),
+            (Ty::List(_), "append" | "add" | "push_back") => Some("push"),
+            (Ty::List(_), "push_all" | "append_all" | "add_all" | "extend_from_slice") => Some("extend"),
+            _ => None,
+        };
+        let label = match known_as {
+            Some(k) => format!("unknown method: {} `{}` has `{}`", article(&shown), shown, k),
+            None => "unknown method".to_string(),
+        };
+        self.err(Diagnostic::new("E0103", format!("`{}` has no method `{}`", shown, m), name.span, label));
         for a in args {
             self.expr(&a.value, None);
         }
@@ -14277,4 +14330,43 @@ impl<'a> Checker<'a> {
             self.enter(prev);
         }
     }
+}
+
+/// The C name of a struct or enum: its module's prefix and its name. A name of the program's
+/// own module has no prefix, so one that C's headers may already use is given one: a name with
+/// no lower-case letter, as C's macros and some of its types are written (`FILE`, `DIR`, `NULL`,
+/// `EOF`, `TRUE`, `EINVAL`), or one that does not start with a capital, as its other types and
+/// its functions are (`stat`, `tm`). `struct FILE` was `typedef struct FILE FILE;`, which the C
+/// compiler refused.
+fn type_c_name(prefix: &str, name: &str) -> String {
+    let like_c = !name.chars().any(|c| c.is_ascii_lowercase()) || !name.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+    if prefix.is_empty() && like_c {
+        return format!("uni_T_{}", name);
+    }
+    format!("{}{}", prefix, name)
+}
+
+/// The name in Uni of a type written as another language names it.
+fn foreign_type(n: &str) -> Option<&'static str> {
+    Some(match n {
+        "int" | "long" | "integer" | "Int" | "Integer" | "Long" | "isize" | "int64" | "int64_t" | "Int64" | "ssize_t" => "i64",
+        "int32" | "int32_t" | "Int32" => "i32",
+        "int16" | "int16_t" | "Int16" | "short" => "i16",
+        "int8" | "int8_t" | "Int8" => "i8",
+        "uint" | "usize" | "uint64" | "uint64_t" | "UInt64" | "UInt" | "size_t" => "u64",
+        "uint32" | "uint32_t" | "UInt32" => "u32",
+        "uint16" | "uint16_t" | "UInt16" => "u16",
+        "byte" | "uint8" | "uint8_t" | "UInt8" | "Byte" => "u8",
+        "float" | "double" | "number" | "Float" | "Double" | "Number" | "float64" | "Float64" | "real" => "f64",
+        "float32" | "Float32" => "f32",
+        "boolean" | "Bool" | "Boolean" => "bool",
+        "string" | "Str" | "NSString" => "String",
+        "Vec" | "Array" | "ArrayList" | "list" | "vector" | "Vector" | "Slice" => "List",
+        "HashMap" | "Dict" | "dict" | "map" | "Dictionary" | "BTreeMap" | "Hashtable" | "Object" | "Record" => "Map",
+        "HashSet" | "set" | "BTreeSet" => "Set",
+        "Option" | "Optional" | "Maybe" | "Nullable" => "?",
+        "unit" | "Unit" | "Void" | "None" | "never" | "Never" => "void",
+        "rune" | "Char" | "Character" => "char",
+        _ => return None,
+    })
 }
