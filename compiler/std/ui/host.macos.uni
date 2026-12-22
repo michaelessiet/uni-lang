@@ -4270,7 +4270,7 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false)
         window.setReleasedWhenClosed(false)
         window.setAcceptsMouseMovedEvents(true)
-        window.setContentMinSize(apple.CGSize { width: 120, height: 80 })
+        window.setContentMinSize(apple.CGSize { width: window_least_width(h.rt), height: window_least_height(h.rt) })
         if chrome {
             window.setTitlebarAppearsTransparent(true)
             window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)

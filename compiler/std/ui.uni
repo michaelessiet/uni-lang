@@ -155,6 +155,22 @@ pub struct System {
     pub accent: Rgba? = None
 }
 
+/// The least width of the window being shown, as its `Window` gave it.
+fn window_least_width(rt: Runtime): f64 {
+    if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
+        return rt.tree.children[0].style.window_min_width
+    }
+    return 120.0
+}
+
+/// Its least height.
+fn window_least_height(rt: Runtime): f64 {
+    if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
+        return rt.tree.children[0].style.window_min_height
+    }
+    return 80.0
+}
+
 /// Whether the window is one that is never put on the screen (`Window(shown: false)`).
 fn window_unseen(rt: Runtime): bool {
     return rt.tree.children.len > 0 && rt.tree.children[0].kind == Window && rt.tree.children[0].style.unseen
@@ -581,6 +597,9 @@ struct Style {
     focus_when: bool = false
     /// A window that is never put on the screen (`Window(shown: false)`).
     unseen: bool = false
+    /// A window's least size, which the person can't drag it under.
+    window_min_width: f64 = 120
+    window_min_height: f64 = 80
     /// A canvas painted again at each refresh (`Canvas(animated: true)`).
     ticks: bool = false
     /// The column before a menu item's label, for checks and icons.
@@ -1021,13 +1040,15 @@ pub struct View<S> {
     /// `on_system` is given the system's settings (`System`: dark, Reduce Motion, Reduce
     /// Transparency, Increase Contrast, the accent colour) when the window opens and again
     /// whenever one changes, for a program that draws in colours of its own to follow them.
+    /// `min_width` and `min_height` are the least the person can make the window, for a
+    /// layout that has no room under them; 120 by 80 when not given.
     ///
     /// With `shown: false` the window is never put on the screen: it is there for what it
     /// holds (a menu bar program's `status_items` and `global_keys`, its streams and effects),
     /// has no place in the Dock's or a window manager's list of windows, takes no keys, and
     /// keeps no frame. Its `on_active` is never given true.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown }
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, min_width: f64? = None, min_height: f64? = None, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, window_min_width: min_width ?? 120.0, window_min_height: min_height ?? 80.0 }
         if const t = theme {
             style.selected = t.dark
         }
