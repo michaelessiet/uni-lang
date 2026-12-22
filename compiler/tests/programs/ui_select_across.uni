@@ -138,3 +138,22 @@ test "in a list, a selection reaches the rows it no longer shows, and Copy has t
     const all = app.clipboard()
     print("select all, copied: {all.split("\n").count()} rows, from \"{all[0..9]}\" to \"{all[all.len - 11..all.len]}\"")
 }
+
+struct Code implements ui.Component {
+    fn view(self): ui.View<Code> {
+        return Window("Code", width: 400, height: 120) {
+            Column(padding: 12) {
+                Text("if ready:\n        go()", style: Code).selectable()
+            }
+        }
+    }
+}
+
+test "a double click on an indent selects the indent, not one space of it" {
+    var app = ui.testing.start(Code {})
+    const f = app.frame_of(text: "if ready:\n        go()")
+    app.click_at(f.x + 20, f.y + f.height - 6, count: 2)
+    print("\"{app.selected_text()}\"")
+    app.click_at(f.x + 80, f.y + f.height - 6, count: 2)
+    print("a word, as before: \"{app.selected_text()}\"")
+}

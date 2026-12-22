@@ -28,4 +28,7 @@ copied from where it began: true, true over a hundred rows
 the list is where it was: true, with the rows it shows: true
 select all, copied: 200 rows, from "Message 1" to "Message 200"
 ok      in a list, a selection reaches the rows it no longer shows, and Copy has them all
-5 passed, 0 failed
+"        "
+a word, as before: "("
+ok      a double click on an indent selects the indent, not one space of it
+6 passed, 0 failed
