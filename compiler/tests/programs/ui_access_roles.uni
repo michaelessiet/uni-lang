@@ -1,0 +1,104 @@
+// uni: test
+// What an app says of the controls it draws itself: a `Pressable` told to be a button, a
+// switch or a tab is announced as one, with whether it is on or chosen and what it is set to;
+// a text can be a heading with a level; a row of segments is an element of its own; and a
+// focus group is one stop for Tab, with the arrow keys moving inside it.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state on: bool = false
+    @state view: i64 = 0
+    @state pressed: i64 = 0
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 300) {
+            Column(padding: 16, gap: 8) {
+                Text("Settings", style: Title, heading: 1)
+                Text("Appearance", style: Heading).accessibility(heading: 2)
+                Pressable(on_click: (mut me) => me.pressed += 1) {
+                    Text("A row")
+                }
+                Pressable(on_click: (mut me) => me.pressed += 1, role: Button, label: "Close") {
+                    Icon(Close, "")
+                }
+                Pressable(on_click: (mut me) => me.on = !me.on, role: Switch, checked: self.on, label: "Dark mode", width: 40, height: 22)
+                Pressable(on_click: (mut me) => me.pressed += 1, role: Button, label: "Text size", value: "Large") {
+                    Text("Aa")
+                }
+                Row(gap: 2) {
+                    Pressable(on_click: (mut me) => me.view = 0, selected: self.view == 0, role: Tab, padding: 4) {
+                        Text("Window")
+                    }
+                    Pressable(on_click: (mut me) => me.view = 1, selected: self.view == 1, role: Tab, padding: 4) {
+                        Text("Overlay")
+                    }
+                    Pressable(on_click: (mut me) => me.view = 2, selected: self.view == 2, role: Tab, padding: 4) {
+                        Text("Both")
+                    }
+                }.accessibility(role: TabList, label: "Shows in").focus_group()
+                Row(gap: 4) {
+                    Icon(Check, "").accessibility(hidden: true)
+                    Text("Decorated")
+                }
+                Button("After", on_click: (mut me) => me.pressed += 1)
+            }
+        }
+    }
+}
+
+test "a pressable says what it is, whether it is on, and what it is set to" {
+    var app = ui.testing.start(Page {})
+    print(app.accessibility())
+    assert app.exists(role: Switch, label: "Dark mode")
+    assert app.exists(role: Heading, text: "Settings")
+    assert !app.is_checked(role: Switch, label: "Dark mode")
+    app.perform("press", role: Switch, label: "Dark mode")
+    assert app.is_checked(role: Switch, label: "Dark mode")
+    app.click(role: Button, label: "Close")
+    assert app.root.pressed == 1
+    assert app.count(role: Tab) == 3
+    assert app.count(role: Row) == 1
+}
+
+/// The segment the focus is on, by pressing it.
+fn segment(mut app: ui.Tester<Page>): i64 {
+    app.press("enter")
+    return app.root.view
+}
+
+test "a focus group is one stop for Tab, and the arrow keys move inside it" {
+    var app = ui.testing.start(Page {})
+    // Six stops, the three segments being one, and then round to the first again.
+    const first = app.focused()
+    app.press("tab")
+    const row = app.focused()
+    var stops = 1
+    app.press("tab")
+    while app.focused() != row {
+        stops += 1
+        app.press("tab")
+    }
+    print("tab stops: {stops}, with nothing focused at the start: {first.len == 0}")
+    // Tab comes to the chosen segment; the arrows move between the segments and stay at the
+    // ends.
+    for _ in 0..4 {
+        app.press("tab")
+    }
+    app.press("right")
+    print("right of the first: {segment(mut app)}")
+    app.press("right")
+    app.press("right")
+    app.press("down")
+    print("at the end: {segment(mut app)}")
+    app.press("home")
+    app.press("shift-tab")
+    print("before the group: {app.focused_label()}")
+    // Tab comes back into the group at the segment now chosen, not the first.
+    app.press("tab")
+    print("back in at: {segment(mut app)}")
+    app.press("left")
+    print("left of it: {segment(mut app)}")
+    app.press("tab")
+    print("after the group: {app.focused_label()}")
+}

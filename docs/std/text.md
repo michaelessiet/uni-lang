@@ -57,17 +57,31 @@ the slant first, then the weight, looking heavier first for a weight above 500 a
 first below 400 (600 takes a 700 before a 400). That list is the fallback: each grapheme is
 set in the first face of it that has all its characters (joiners, variation selectors and
 other characters that are not drawn on their own do not count), a space, digit or punctuation
-mark stays in the face before it when that face has it, and a grapheme no face has goes to the
-face before it, or the first, which draws its missing glyph. `font.Font` has `weight` (100 to
+mark stays in the face before it when that face has it (unless that face is an emoji font,
+whose space is as wide as an emoji), and a grapheme no face has goes to the
+face before it, or the first, which draws its missing glyph. A character followed by U+FE0F,
+which asks for it as an emoji, is set in the first face with colour glyphs that has it, where
+there is one, not in an earlier face's plain shape of it. A line is as high as the first face
+of each style on it: a face the text fell back to makes it higher only where its glyphs reach
+further, and adds none of its own space between lines, so a line with an emoji or another
+script is as high as the lines around it (`compiler/tests/programs/ui_text_fallback.uni`). `font.Font` has `weight` (100 to
 900) and `italic` from the face's tables. Italic text set in a face that is not italic, as when a
 family has no italic, is drawn as an oblique: its runs are marked `oblique`, and the renderer
 slants their glyphs.
+
+A style may name a family (`Style.family`): its faces then come first in the list, and the
+others set what it lacks. The name is a family's own or an alias (`fonts.alias`), as CSS's
+generic `monospace` is. A `Typesetter` with `families` set asks it for a family whose name
+its fonts do not know, the first time a style asks: the faces it gives are added after the
+others, and the name is made their alias. A window of `ui` gives the monospaced faces this
+way, so they are read only when code is shown.
 
 | | |
 |---|---|
 | `fonts.add(f)` | Adds a face; its index |
 | `fonts.get(i)`, `fonts.len()` | A face, and how many |
-| `fonts.fallback(weight, italic)` | The faces chosen for a style, as indices |
+| `fonts.fallback(weight, italic, family:)` | The faces chosen for a style, as indices; with `family`, that family's first |
+| `fonts.alias(name, family)`, `fonts.has_family(name)` | Another name for a family, as `"monospace"`; whether a name is known |
 
 ## Styles, spans and options
 
@@ -111,7 +125,8 @@ index, which the runs refer to. `text.Rich` makes a text and its spans a piece a
    the end of a line out of its width (they hang past it). A word wider than the line is cut
    between graphemes, as many as fit and at least one. A mandatory break (a line feed, CR LF,
    form feed, U+2028, U+2029, NEL) ends a line, and a text that ends with one has an empty last
-   line, as an editor shows. A tab takes the room of an em; other control characters, none.
+   line, as an editor shows. A tab takes the room to the next tab stop of its line, the stops
+   four of its font's spaces apart, and draws nothing; other control characters take no room.
 4. **Cut short.** Past `max_lines`, or past `width` when lines do not wrap, the last line kept
    backs off a grapheme at a time until the ellipsis fits after it, and ends with the ellipsis
    in the paragraph's direction: at the right of English, the left of Hebrew.
@@ -237,7 +252,7 @@ The numbers for a window of text elements in `ui` are in [docs/std/ui.md](ui.md)
 
 ## Not yet
 
-- Tab stops (a tab is an em wide), hyphenation, and the soft hyphen shown at a break.
+- Hyphenation, and the soft hyphen shown at a break.
 - Inline boxes for chips and images in a line, and a background per span.
 - Line breaking by a dictionary for Thai, Lao, Khmer and Myanmar, which `unicode` does not have
   yet.

@@ -1,0 +1,24 @@
+window "Page"
+  heading "Settings" level 1
+  heading "Appearance" level 2
+  row "A row" focusable [focus, press]
+  button "Close" focusable [focus, press]
+  switch "Dark mode" focusable unchecked [focus, press]
+  button "Text size" = "Large" focusable [focus, press]
+  tab list "Shows in"
+    tab "Window" focusable selected [focus, press]
+    tab "Overlay" focusable [focus, press]
+    tab "Both" focusable [focus, press]
+  text "Decorated"
+  button "After" focusable [focus, press]
+
+ok      a pressable says what it is, whether it is on, and what it is set to
+tab stops: 6, with nothing focused at the start: true
+right of the first: 1
+at the end: 2
+before the group: Text size
+back in at: 2
+left of it: 1
+after the group: After
+ok      a focus group is one stop for Tab, and the arrow keys move inside it
+2 passed, 0 failed

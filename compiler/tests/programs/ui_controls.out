@@ -41,8 +41,8 @@ Settings 0,0 480x360
     Column 0,0 480x276
       Row 16,16 448x40
         Button "Save" 16,20 77x32
-        Button "Small" 100,23 53x26
-        Button "Large" 160,16 70x40
+        Button "Small" 100,23 48x26
+        Button "Large" 155,16 75x40
         Button "Delete" 237,20 68x32
       Checkbox "Sync files" 16,68 448x20
       Switch "Wi-Fi" 16,100 448x20
@@ -53,19 +53,19 @@ Settings 0,0 480x360
       Slider (Volume) 0.5 16,164 200x20
       Slider (Level) 3 16,196 200x20
       Select "System" (Theme) 16,228 160x32
-        Menu 16,120 180x104
-          MenuItem "System" 20,124 172x32
-          MenuItem "Light" 20,156 172x32
-          MenuItem "Dark" 20,188 172x32
+        Menu 16,120 160x104
+          MenuItem "System" 20,124 152x32
+          MenuItem "Light" 20,156 152x32
+          MenuItem "Dark" 20,188 152x32
 
 quad 0 0 480 360 fill=#ffffffff
 quad 16 20 77 32 fill=#366ffbff radius=6
 path 30 31 13 10 #ffffffff triangles=51
 text 50 26 31 20 #ffffffff size=14 "Save"
-quad 100 23 53 26 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
-text 109 26 36 20 #1d1d1fff size=14 "Small"
-quad 160 16 70 40 border=#d2d2d7ff/1 radius=6
-text 176 26 37 20 #1d1d1fff size=14 "Large"
+quad 100 23 48 26 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 109 28 31 17 #1d1d1fff size=12 "Small"
+quad 155 16 75 40 border=#d2d2d7ff/1 radius=6
+text 171 25 43 23 #1d1d1fff size=16 "Large"
 quad 237 20 68 32 fill=#e5484d80 radius=6
 text 250 26 43 20 #ffffff80 size=14 "Delete"
 quad 16 70 16 16 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=4
@@ -91,11 +91,11 @@ quad 16 228 160 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
 quad 16 228 160 32 fill=#0000000d radius=6
 text 28 234 48 20 #1d1d1fff size=14 "System" clip=16 228 132 32
 path 155 239 7 10 #6e6e73ff triangles=42
-shadow 16 120 180 104 radius=12 blur=24 color=#00000033
-backdrop 16 120 180 104 radius=12 blur=24
-layer clip=16 120 180 104 radius=12
-quad 16 120 180 104 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
-quad 20 124 172 32 fill=#366ffb26 radius=6
+shadow 16 128 160 104 radius=12 blur=24 color=#00000033
+backdrop 16 120 160 104 radius=12 blur=24
+layer clip=16 120 160 104 radius=12
+quad 16 120 160 104 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+quad 20 124 152 32 fill=#366ffb26 radius=6
 path 30 135 13 10 #1d1d1fff triangles=51
 text 52 130 48 20 #1d1d1fff size=14 "System"
 text 52 162 33 20 #1d1d1fff size=14 "Light"

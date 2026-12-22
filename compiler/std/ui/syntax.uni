@@ -73,18 +73,19 @@ pub struct CodeColors {
     pub named: List<CodeStyle> = []
 }
 
-/// The colours of code on a dark theme.
+/// The colours of code on a dark theme: each at least 4.5 to 1 against the lightest surface
+/// code is shown on there (`elevated`, an editor's; a Markdown code block's `subtle` is darker).
 fn dark_code(): CodeColors {
     return CodeColors {
-        keyword: parse_hex("#fc5fa3"),
+        keyword: parse_hex("#fd7bb3"),
         type_name: parse_hex("#5dd8ff"),
         function: parse_hex("#67b7a4"),
-        string: parse_hex("#fc6a5d"),
+        string: parse_hex("#fc8176"),
         escape: parse_hex("#fd8f3f"),
         number: parse_hex("#d0bf69"),
-        comment: parse_hex("#7f8c98"),
-        constant: parse_hex("#a167e6"),
-        attribute: parse_hex("#bf8555"),
+        comment: parse_hex("#9da7b0"),
+        constant: parse_hex("#bc93ed"),
+        attribute: parse_hex("#cb9c74"),
         operator: parse_hex("#dfdfe0"),
     }
 }

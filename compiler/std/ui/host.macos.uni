@@ -1884,6 +1884,7 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
         return match a.role {
             Switch => Some(apple.ns_string("AXSwitch")),
             Dialog => Some(apple.ns_string("AXDialog")),
+            Tab => Some(apple.ns_string("AXTabButton")),
             _ => None,
         }
     }
@@ -1909,11 +1910,15 @@ objc class UniAccessElement: apple.NSAccessibilityElement {
         unsafe {
             match a.role {
                 Checkbox | Radio | Switch => return apple.NSNumber.numberWithBool(a.states.contains("checked")).as_NSObject(),
+                // The chosen tab is the one that is on, as AppKit's tab buttons say.
+                Tab => return apple.NSNumber.numberWithBool(a.states.contains("selected") || a.states.contains("checked")).as_NSObject(),
                 Slider => {
                     const n = find(self.host.rt.tree, self.path) ?? return None
                     return apple.NSNumber.numberWithDouble(n.style.value).as_NSObject()
                 }
                 Text => return apple.ns_string(a.label).as_NSObject(),
+                // A heading's value is its level, and its words its label.
+                Heading => return apple.NSNumber.numberWithDouble(a.level as f64).as_NSObject(),
                 _ => {}
             }
             if a.value.len == 0 && a.role != TextField && a.role != TextArea {
@@ -3301,6 +3306,12 @@ fn ax_role(r: Role): str {
         Window => "AXGroup",
         WebArea => "AXWebArea",
         Video => "AXGroup",
+        Heading => "AXHeading",
+        Link => "AXLink",
+        // A tab is a radio button of the subrole AXTabButton, as AppKit's own are.
+        Tab => "AXRadioButton",
+        TabList => "AXTabGroup",
+        RadioGroup => "AXRadioGroup",
     }
 }
 
@@ -4001,6 +4012,10 @@ fn step_once(h: shared mut Host): f64 {
                 rebuild(h, WHY_TIMER)
                 built = true
             }
+            // A caret showed or hid: the window is drawn again as it is, with nothing built.
+            if tick_caret(mut h.rt) {
+                want_frame(h, WHY_TIMER)
+            }
         }
     }
     // The windows that opened since the last turn are made, and those that closed let go.
@@ -4030,6 +4045,9 @@ fn step_once(h: shared mut Host): f64 {
             wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
         }
         if const w = touch_wait(h.rt) {
+            wait = soonest(wait, w)
+        }
+        if const w = caret_wait(h.rt) {
             wait = soonest(wait, w)
         }
     }
@@ -4200,10 +4218,32 @@ fn sync_panes(h: shared mut Host) {
         return
     }
     use_pane(h, open[0])
+    if window_unseen(h.rt) {
+        return
+    }
     unsafe {
         if const w = h.window {
             w.makeKeyAndOrderFront(None)
             apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
+        }
+    }
+}
+
+/// Brings a window whose kept frame is not on any screen back onto the nearest one
+/// (`kept_on_screen`): a window manager had parked it past a corner, or its screen is gone.
+fn back_on_screen(window: apple.NSWindow) {
+    unsafe {
+        var screens: List<Rect> = []
+        const all = apple.NSScreen.screens()
+        for i in 0..all.count() {
+            const v = apple.NSScreen.from_raw(all.objectAtIndex(i).raw()).visibleFrame()
+            screens.push(Rect { x: v.origin.x, y: v.origin.y, width: v.size.width, height: v.size.height })
+        }
+        const f = window.frame()
+        const was = Rect { x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height }
+        const to = kept_on_screen(was, screens)
+        if to.x != was.x || to.y != was.y || to.width != was.width || to.height != was.height {
+            window.setFrame_display(apple.rect(to.x, to.y, to.width, to.height), false)
         }
     }
 }
@@ -4230,7 +4270,7 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false)
         window.setReleasedWhenClosed(false)
         window.setAcceptsMouseMovedEvents(true)
-        window.setContentMinSize(apple.CGSize { width: 120, height: 80 })
+        window.setContentMinSize(apple.CGSize { width: window_least_width(h.rt), height: window_least_height(h.rt) })
         if chrome {
             window.setTitlebarAppearsTransparent(true)
             window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)
@@ -4277,9 +4317,14 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         sync_size(h)
         window.center()
         const key = window_key(h.rt)
+        // A window that is never shown keeps no frame, and is not put anywhere.
+        const unseen = window_unseen(h.rt)
         var placed = false
-        if key.len > 0 {
+        if key.len > 0 && !unseen {
             placed = window.setFrameUsingName(apple.ns_string(key))
+            if placed {
+                back_on_screen(window)
+            }
             _ = window.setFrameAutosaveName(apple.ns_string(key))
         }
         if !placed {
@@ -4298,7 +4343,14 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             window.setFrameTopLeftPoint(window.cascadeTopLeftFromPoint(apple.CGPoint { x: f.origin.x, y: f.origin.y + f.size.height }))
             steps += 1
         }
-        if front {
+        if unseen {
+            // Never put on the screen: the system and a window manager list the windows that
+            // are, so this one has no place among them, in the Window menu or in a cycle of
+            // windows.
+            window.setExcludedFromWindowsMenu(true)
+            window.setCollectionBehavior(apple.NS_WINDOW_COLLECTION_TRANSIENT | apple.NS_WINDOW_COLLECTION_IGNORES_CYCLE)
+            h.key = false
+        } else if front {
             window.makeKeyAndOrderFront(None)
             apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
         } else {
@@ -4494,6 +4546,9 @@ fn show_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
     device.prepare_window()
     rt.clipboard = Box.new(Pasteboard {})
+    // A caret blinks, as the system's own do, and layers come in and go out.
+    rt.caret_blinks = true
+    rt.layer_motion = true
     // Overlay scroll bars, as the system shows them with a trackpad, or ones always shown.
     unsafe {
         rt.scroll_bars = if apple.NSScroller.preferredScrollerStyle() == apple.NS_SCROLLER_STYLE_OVERLAY { WhenScrolling } else { Always }

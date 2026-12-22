@@ -120,6 +120,15 @@ pub enum Role {
     /// A web view's page, and a video.
     WebArea
     Video
+    /// A title over a part of the window (`Text(heading:)`), which a screen reader steps
+    /// between; a link.
+    Heading
+    Link
+    /// One of a row of tabs or of a segmented control, and the row (`.accessibility(role:)`).
+    Tab
+    TabList
+    /// What holds radio buttons, of which one is chosen.
+    RadioGroup
 }
 
 /// A colour with red, green, blue and alpha from 0 to 1.
@@ -128,6 +137,89 @@ pub struct Rgba {
     pub g: f64 = 0
     pub b: f64 = 0
     pub a: f64 = 1
+}
+
+/// What the person has set for the whole system, as a window's `on_system` is told it: at
+/// first, and again whenever one of them changes. A window with a theme of its own keeps its
+/// colours, and reads the system's here when it wants to follow them.
+pub struct System {
+    /// Whether the system's appearance is dark.
+    pub dark: bool = false
+    /// Reduce Motion: what moves only for show should stay still.
+    pub reduce_motion: bool = false
+    /// Reduce Transparency: nothing should show what is behind it.
+    pub reduce_transparency: bool = false
+    /// Increase Contrast: edges and quiet text should be stronger.
+    pub increase_contrast: bool = false
+    /// The accent colour the person chose, where the platform has one.
+    pub accent: Rgba? = None
+}
+
+/// The least width of the window being shown, as its `Window` gave it.
+fn window_least_width(rt: Runtime): f64 {
+    if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
+        return rt.tree.children[0].style.window_min_width
+    }
+    return 120.0
+}
+
+/// Its least height.
+fn window_least_height(rt: Runtime): f64 {
+    if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
+        return rt.tree.children[0].style.window_min_height
+    }
+    return 80.0
+}
+
+/// Whether the window is one that is never put on the screen (`Window(shown: false)`).
+fn window_unseen(rt: Runtime): bool {
+    return rt.tree.children.len > 0 && rt.tree.children[0].kind == Window && rt.tree.children[0].style.unseen
+}
+
+/// Where a window whose frame was kept comes back: `frame` itself while enough of it to take
+/// hold of (a strip 120 points wide and 40 tall, or all of a smaller window) is on one of
+/// `screens` (each the part of a screen windows may use), and otherwise on the screen nearest
+/// it, no larger than that screen and wholly inside it. A window manager parks windows it has
+/// put away a point inside a corner of the screen, and a screen may have been taken away; a
+/// window kept there would come back where it cannot be seen. With no screens, `frame`.
+pub fn kept_on_screen(frame: Rect, screens: [Rect]): Rect {
+    if screens.len == 0 {
+        return frame
+    }
+    const need_w = math.min(120.0, frame.width)
+    const need_h = math.min(40.0, frame.height)
+    var nearest = 0
+    var least = -1.0
+    for i, s in screens {
+        const w = math.min(frame.x + frame.width, s.x + s.width) - math.max(frame.x, s.x)
+        const h = math.min(frame.y + frame.height, s.y + s.height) - math.max(frame.y, s.y)
+        if w >= need_w && h >= need_h {
+            return frame
+        }
+        const dx = frame.x + frame.width / 2 - (s.x + s.width / 2)
+        const dy = frame.y + frame.height / 2 - (s.y + s.height / 2)
+        const d = dx * dx + dy * dy
+        if least < 0 || d < least {
+            least = d
+            nearest = i
+        }
+    }
+    const s = screens[nearest]
+    const w = math.min(frame.width, s.width)
+    const h = math.min(frame.height, s.height)
+    const x = math.max(s.x, math.min(frame.x, s.x + s.width - w))
+    const y = math.max(s.y, math.min(frame.y, s.y + s.height - h))
+    return Rect { x: x, y: y, width: w, height: h }
+}
+
+fn same_accent(a: Rgba?, b: Rgba?): bool {
+    if const x = a {
+        if const y = b {
+            return x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a
+        }
+        return false
+    }
+    return b == None
 }
 
 /// The values of the tokens, chosen per window (`Window(theme: ...)`) and resolved when the
@@ -441,7 +533,7 @@ struct Style {
     yields: bool = false
     /// A row that scrolls across when its children are wider than it (`Row(scroll: true)`).
     scroll_x: bool = false
-    /// How far a scroll view's or list's content fades into the window's background at an edge
+    /// How far a scroll view's or list's content fades into what is behind it at an edge
     /// past which there is more to scroll to, in points; 0 for none.
     fade: f64 = 0
     background: Color? = None
@@ -457,6 +549,11 @@ struct Style {
     strikethrough: bool = false
     /// A span's code name (`Span(code:)`), whose colour the theme gives.
     code: String = ""
+    /// Set in the monospaced faces (`mono:`), as the `Code` text style is.
+    mono: bool = false
+    /// A column whose rows are a table's (`.table()`): their cells line up in columns as wide
+    /// as what they hold.
+    table: bool = false
     text_align: TextAlign = Start
     max_lines: i64 = 0
     wrap: bool = true
@@ -498,6 +595,13 @@ struct Style {
     anchor: Anchor = Top
     /// Takes the focus when this becomes true (`focused:`), as `autofocus` does when it appears.
     focus_when: bool = false
+    /// A window that is never put on the screen (`Window(shown: false)`).
+    unseen: bool = false
+    /// A window's least size, which the person can't drag it under.
+    window_min_width: f64 = 120
+    window_min_height: f64 = 80
+    /// A canvas painted again at each refresh (`Canvas(animated: true)`).
+    ticks: bool = false
     /// The column before a menu item's label, for checks and icons.
     inset: f64 = 0
     /// Whether a text field draws its box, or leaves the surface around it to show.
@@ -538,6 +642,18 @@ struct Style {
     /// Whether it is padded by the window's safe area: a window's content, unless it says not,
     /// and a view with `.safe_area_padding()`.
     safe_area: bool = false
+    /// What a screen reader is told it is, in place of its kind's role (`role:`,
+    /// `.accessibility`); whether it is on, for one that is a switch, a checkbox or a radio
+    /// button; its value; a heading's level, 0 for a text that is none; and whether it is
+    /// left out of what a screen reader is told.
+    role: Role? = None
+    access_checked: bool? = None
+    access_value: String = ""
+    heading: i64 = 0
+    access_hidden: bool = false
+    /// Tab stops at it once, and the arrow keys move between the controls inside
+    /// (`.focus_group()`).
+    focus_group: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -874,6 +990,7 @@ pub struct View<S> {
     global_keys: List<KeyBinding<S>> = []
     notice_click: fn(mut S, own String)? = None
     open_urls: fn(mut S, own List<String>)? = None
+    system: fn(mut S, own System)? = None
     /// A native view's: what it shows, and a web view's handlers.
     native: NativeSpec? = None
     loaded: fn(mut S, own String)? = None
@@ -920,12 +1037,22 @@ pub struct View<S> {
     /// `on_open_urls` the files (as paths) and URLs the system asks the program to open.
     /// `global_keys` are `Key`s that run while another program is in front, and while the
     /// window is hidden or minimized: a launcher's or a dictation tool's `"cmd-shift-space"`.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused }
+    /// `on_system` is given the system's settings (`System`: dark, Reduce Motion, Reduce
+    /// Transparency, Increase Contrast, the accent colour) when the window opens and again
+    /// whenever one changes, for a program that draws in colours of its own to follow them.
+    /// `min_width` and `min_height` are the least the person can make the window, for a
+    /// layout that has no room under them; 120 by 80 when not given.
+    ///
+    /// With `shown: false` the window is never put on the screen: it is there for what it
+    /// holds (a menu bar program's `status_items` and `global_keys`, its streams and effects),
+    /// has no place in the Dock's or a window manager's list of windows, takes no keys, and
+    /// keeps no frame. Its `on_active` is never given true.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, min_width: f64? = None, min_height: f64? = None, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, window_min_width: min_width ?? 120.0, window_min_height: min_height ?? 80.0 }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys, system: on_system }
     }
 
     /// A program of several windows: its children are its `Window`s, each open while it is in
@@ -986,15 +1113,18 @@ pub struct View<S> {
 
     // ---- Content. Text is copied when the view is built; the program's strings stay its own.
 
-    /// Text in a style of the theme (`Title`, `Heading`, `Body`, `Caption`, `Code`), wrapped
+    /// Text in a style of the theme (`Title`, `Heading`, `Body`, `Caption`, `Code`; `Code` is
+    /// set in the monospaced faces, and so is any text with `mono: true`), wrapped
     /// at the width of its box. `align` places its lines; `lines` keeps at most that many,
     /// the last ending with an ellipsis when the text is cut short; with `wrap: false` its lines
     /// end only at line breaks in the text, and one too wide for its box is cut short.
-    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, heading: i64 = 0, key: i64? = None, mono: bool = false): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         st.shrink = shrink ?? 0.0
         st.yields = shrink == None && width == None
+        st.heading = heading
         st.text_style = style
+        st.mono = mono
         st.size = size
         st.weight = weight
         st.color = color
@@ -1017,11 +1147,12 @@ pub struct View<S> {
     ///     Span(" just now", color: Muted)
     /// }
     /// ```
-    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, mono: bool = false, own children: List<View<S>> = []): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         st.shrink = shrink ?? 0.0
         st.yields = shrink == None && width == None
         st.text_style = style
+        st.mono = mono
         st.size = size
         st.weight = weight
         st.color = color
@@ -1035,8 +1166,8 @@ pub struct View<S> {
     /// `on_click`, a click on its text runs it, as on a link. `code` names what the text is in
     /// code, as a highlighter's capture name (`keyword`, `string.escape`): with no `color`, it
     /// takes the colour the theme gives code of that name (`CodeColors`), as an editor does.
-    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, code: str = "", own on_click: fn(mut S)? = None): View<S> {
-        const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough, code: code.copy() }
+    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, code: str = "", own on_click: fn(mut S)? = None, mono: bool = false): View<S> {
+        const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough, code: code.copy(), mono: mono }
         return View<S> { kind: Span, text: text.copy(), style: st, click: on_click }
     }
 
@@ -1095,6 +1226,13 @@ pub struct View<S> {
     /// a screen reader says of it, as of an image. Without `width` or `height` (or `grow`) it
     /// has no size.
     ///
+    /// With `animated: true` it is painted again at each refresh of the screen for as long as
+    /// it is shown, with nothing built or laid out for it: `paint` reads the window's clock
+    /// from `Painter.time` (milliseconds) and draws what shows then, as a mark that breathes
+    /// or dots that take turns do. Under Reduce Motion it is not painted on the clock, and
+    /// `Painter.moving` is false: `paint` draws it still. A window that cannot be seen is not
+    /// painted at all.
+    ///
     /// ```uni,ignore
     /// const level = self.level
     /// Canvas("Level {level}", width: 40, height: 40, paint: (mut p) => {
@@ -1102,8 +1240,9 @@ pub struct View<S> {
     ///     p.rect(0, 40 - level * 40, 40, level * 40, Accent, radius: 4)
     /// })
     /// ```
-    pub fn Canvas(label: str, own paint: fn(mut Painter), padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
-        const st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+    pub fn Canvas(label: str, own paint: fn(mut Painter), padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, animated: bool = false): View<S> {
+        var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        st.ticks = animated
         return View<S> { kind: Canvas, label: label.copy(), style: st, key: key, canvas: paint }
     }
 
@@ -1234,12 +1373,19 @@ pub struct View<S> {
         return View<S> { kind: StatusItem, text: title.copy(), label: label.copy(), style: st, key: key, click: on_click, children: children }
     }
 
-    /// Any content that can be clicked and shown selected, laid out top to bottom.
-    pub fn Pressable(own on_click: fn(mut S), selected: bool = false, gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+    /// Any content that can be clicked and shown selected, laid out top to bottom. A screen
+    /// reader is told it is a row, named by the texts inside it, unless it is told what it is:
+    /// `role: Button` for a button drawn by hand, `role: Switch, checked: on` for a switch,
+    /// `role: Tab, selected: chosen` for a segment of a segmented control. `label` names it
+    /// in place of its texts, and `value` is what it is set to.
+    pub fn Pressable(own on_click: fn(mut S), selected: bool = false, gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, label: str = "", role: Role? = None, checked: bool? = None, value: str = "", key: i64? = None, own children: List<View<S>> = []): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         st.gap = gap
         st.selected = selected
-        return View<S> { kind: Pressable, style: st, key: key, click: on_click, children: children }
+        st.role = role
+        st.access_checked = checked
+        st.access_value = value.copy()
+        return View<S> { kind: Pressable, label: label.copy(), style: st, key: key, click: on_click, children: children }
     }
 
     /// A text field, controlled: it shows `value`, and each edit calls `on_change` with the new
@@ -1694,6 +1840,49 @@ pub struct View<S> {
         return v
     }
 
+    /// Says what this view is to a screen reader, where its kind does not: `role` in place of
+    /// its kind's (a `Row` of segments is a `TabList`, a drawn switch a `Switch`), `label` its
+    /// name, `value` what it is set to, `checked` whether a switch, checkbox or radio button is
+    /// on, `selected` whether a tab or a row is the chosen one, and `heading` the level of a
+    /// text that is a heading (1 for the page's title). `hidden: true` leaves it, and what is
+    /// inside it, out of what a screen reader is told: decoration, or what another element
+    /// already says. A layout container given a role or a label is an element of its own,
+    /// holding what is inside it.
+    pub fn accessibility(own self, role: Role? = None, label: str = "", value: str = "", checked: bool? = None, selected: bool? = None, heading: i64 = 0, hidden: bool = false): View<S> {
+        var v = self
+        if role != None {
+            v.style.role = role
+        }
+        if label.len > 0 {
+            v.label = label.copy()
+        }
+        if value.len > 0 {
+            v.style.access_value = value.copy()
+        }
+        if checked != None {
+            v.style.access_checked = checked
+        }
+        if const s = selected {
+            v.style.selected = s
+        }
+        if heading > 0 {
+            v.style.heading = heading
+        }
+        v.style.access_hidden = hidden
+        return v
+    }
+
+    /// Makes the controls inside this view one stop for Tab: Tab comes to the one that is
+    /// selected or on (the first, where none is), the arrow keys move between them, Home and
+    /// End go to the first and the last, and Tab goes on to what follows the view. For a
+    /// segmented control, a row of tabs, a toolbar, or the buttons under each message of a
+    /// list.
+    pub fn focus_group(own self): View<S> {
+        var v = self
+        v.style.focus_group = true
+        return v
+    }
+
     /// Shows `text` in a tooltip after the pointer has rested on this view for a moment, or
     /// `content`, any view, on a popover's surface: a preview, a shortcut beside its name. The
     /// text is still what assistive technology reads.
@@ -1821,6 +2010,37 @@ pub struct View<S> {
     pub fn on_long_press(own self, own handler: fn(mut S)): View<S> {
         var v = self
         v.long_press = handler
+        return v
+    }
+
+    /// Lays this column's rows out as a table's: the cells of each `Row` in it line up with
+    /// those of the others, each column as wide as its widest cell's text. With less room than
+    /// that, the columns give up room together, each no further than its longest word, so
+    /// that text wraps between words and no word is broken (one longer than ten ems, an
+    /// address or a path, may be), and a column of short cells (dates, amounts) not at all;
+    /// narrower than that the table does not get, so in a `Row(scroll: true)` it then
+    /// scrolls across. The cells' own `width`, `grow` and `shrink`
+    /// are not used. The column's border is drawn over its rows, which are cut to its
+    /// corners, so a row's background stays inside a rounded outline.
+    ///
+    /// ```uni,ignore
+    /// Row(scroll: true) {
+    ///     Column(border: Border, radius: 6) {
+    ///         Row(background: Subtle) {
+    ///             Text("Vendor", weight: Bold, padding: 6)
+    ///             Text("Amount", weight: Bold, padding: 6, align: End)
+    ///         }
+    ///         Divider()
+    ///         Row() {
+    ///             Text("Northwind Studio", padding: 6)
+    ///             Text("$240.00", padding: 6, align: End)
+    ///         }
+    ///     }.table()
+    /// }
+    /// ```
+    pub fn table(own self): View<S> {
+        var v = self
+        v.style.table = true
         return v
     }
 
@@ -1976,6 +2196,7 @@ interface Instance {
     fn drop_in(self, slot: i64, own d: Dropped)
     fn pan_in(self, slot: i64, own p: Pan)
     fn pinch_in(self, slot: i64, own p: Pinch)
+    fn system_in(self, slot: i64, own s: System)
     fn drain(self): bool
     fn listen(self, log: shared mut EventLog)
     fn effect_size(self, slot: i64): i64
@@ -2001,6 +2222,7 @@ struct Table<C> {
     sizes: List<fn(mut C, own i64, own i64)> = []
     pans: List<fn(mut C, own Pan)> = []
     pinches: List<fn(mut C, own Pinch)> = []
+    systems: List<fn(mut C, own System)> = []
 }
 
 /// The type-hidden handle of a component: `at` is where the component is, in the box the
@@ -2066,6 +2288,7 @@ struct Inst<C> implements Instance {
         self.table.drops.clear()
         self.table.pans.clear()
         self.table.pinches.clear()
+        self.table.systems.clear()
         var inner = Node {}
         unsafe {
             const view = (self.build)(self.at.*)
@@ -2105,6 +2328,15 @@ struct Inst<C> implements Instance {
     fn pinch_in(self, slot: i64, own p: Pinch) {
         unsafe {
             self.table.pinches[slot](mut self.at.*, p)
+        }
+    }
+
+    fn system_in(self, slot: i64, own s: System) {
+        if slot >= self.table.systems.len {
+            return
+        }
+        unsafe {
+            self.table.systems[slot](mut self.at.*, s)
         }
     }
 
@@ -2345,6 +2577,12 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
             rt.menu_bar = rt.app_menus.copy()
         }
         lower_services(v.badge, v.dock, v.status, take(mut v.notice_click), take(mut v.open_urls), swap_out(mut v.global_keys, []), cx, mut rt, path)
+        rt.system_slot = -1
+        if v.system != None {
+            cx.table.systems.push(take(mut v.system)!)
+            rt.system_owner = cx.owner.copy()
+            rt.system_slot = cx.table.systems.len - 1
+        }
         if v.active != None {
             const h = shared take(mut v.active)!
             n.active_slot = cx.table.actions.len
@@ -2645,6 +2883,9 @@ fn hand_over(mut from: Runtime, mut to: Runtime) {
     exchange(mut from.notices, mut to.notices)
     exchange(mut from.now, mut to.now)
     exchange(mut from.reduce_motion, mut to.reduce_motion)
+    exchange(mut from.caret_blinks, mut to.caret_blinks)
+    exchange(mut from.layer_motion, mut to.layer_motion)
+    exchange(mut from.caret_since, mut to.caret_since)
     exchange(mut from.dark, mut to.dark)
     exchange(mut from.accent, mut to.accent)
     exchange(mut from.reduce_transparency, mut to.reduce_transparency)
@@ -2765,6 +3006,20 @@ fn bundled_fonts(from: i64, to: i64): List<font.Font> {
     return out
 }
 
+/// A typesetter with the fonts a window comes with and then `extra`, which finds the
+/// monospaced faces that come with the module when code asks for them.
+fn typesetter(own extra: List<font.Font>): text.Typesetter {
+    return text.Typesetter { fonts: font_set(extra), families: Some(bundled_family) }
+}
+
+/// The faces of a family asked for by name that come with the module: the monospaced ones.
+fn bundled_family(name: str): List<font.Font> {
+    if name == MONOSPACE {
+        return mono_fonts()
+    }
+    return []
+}
+
 fn font_set(own extra: List<font.Font>): text.Fonts {
     var fonts = text.Fonts {}
     for f in default_fonts() {
@@ -2814,8 +3069,13 @@ struct TextSpec {
     line_height: f64 = 0
 }
 
+/// The name text asks for the monospaced faces by (`text.Style.family`): code, in the `Code`
+/// text style or with `mono: true`, is set in them.
+const MONOSPACE: str = "monospace"
+
 fn base_style(n: Node): text.Style {
-    return text.Style { size: font_size(n), weight: weight_value(n.style.weight), italic: n.style.italic, color: 0, underline: n.style.underline, strikethrough: n.style.strikethrough }
+    const family = if n.style.mono || n.style.text_style == Code { MONOSPACE } else { "" }
+    return text.Style { size: font_size(n), weight: weight_value(n.style.weight), italic: n.style.italic, family: family.copy(), color: 0, underline: n.style.underline, strikethrough: n.style.strikethrough }
 }
 
 fn text_spec(n: Node, scale: f64): TextSpec {
@@ -2831,6 +3091,9 @@ fn text_spec(n: Node, scale: f64): TextSpec {
                 st.weight = weight_value(sp.style.weight)
             }
             st.italic = st.italic || sp.style.italic
+            if sp.style.mono {
+                st.family = MONOSPACE.copy()
+            }
             st.underline = sp.style.underline
             st.strikethrough = sp.style.strikethrough
             spans.push(text.Span { start: sp.start, end: sp.end, style: st })
@@ -2872,7 +3135,7 @@ fn span_color(theme: Theme, n: Node, span: i64, otherwise: Rgba): Rgba {
 
 /// The window's typesetter, and the text leaves of its layout tree by node, which it measures.
 struct TextSystem implements layout.Measure {
-    setter: text.Typesetter = text.Typesetter { fonts: font_set([]) }
+    setter: text.Typesetter = typesetter([])
     specs: Map<i64, TextSpec> = Map<i64, TextSpec>.new()
     /// Device pixels per logical pixel: baselines are put on the device's pixels.
     scale: f64 = 1
@@ -2885,6 +3148,9 @@ struct TextSystem implements layout.Measure {
     /// The width of each text's longest word, by node: a text that gives up room in a row
     /// (`Style.yields`) keeps that much, up to `WORD_KEPT`.
     words: Map<i64, f64> = Map<i64, f64>.new()
+    /// The width of each text with all the room it could use, by node: a table's column is
+    /// as wide as the widest of its cells' (`Boxes.table_columns`).
+    naturals: Map<i64, f64> = Map<i64, f64>.new()
 
     fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
         _ = height
@@ -2919,6 +3185,12 @@ struct TextSystem implements layout.Measure {
     /// A line of text, as a label shows it.
     fn line(mut self, s: str, size: f64, weight: i64): shared text.Layout {
         return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { wrap: false, scale: self.scale })
+    }
+
+    /// A line of text as a control with `width` for it shows it: cut short with an ellipsis
+    /// where it is wider, as a select's chosen option is.
+    fn line_in(mut self, s: str, size: f64, weight: i64, width: f64): shared text.Layout {
+        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { width: Some(math.max(1.0, width)), wrap: false, scale: self.scale })
     }
 
     /// The monospace faces, read the first time a terminal asks for them.
@@ -2989,7 +3261,12 @@ fn box_style(n: Node, stack: Align?): layout.Style {
             l.direction = Row
             l.column_gap = Points(s.gap)
         }
-        Column | Pressable | Popover | Window | Dialog | Menu | Tooltip => l.row_gap = Points(s.gap)
+        Column | Pressable | Popover | Window | Dialog | Tooltip => l.row_gap = Points(s.gap)
+        // A menu taller than the window scrolls (`size_layer` gives it its most).
+        Menu => {
+            l.row_gap = Points(s.gap)
+            l.overflow = Scroll
+        }
         Scroll => {
             l.row_gap = Points(s.gap)
             l.overflow = Scroll
@@ -3051,7 +3328,7 @@ fn box_style(n: Node, stack: Align?): layout.Style {
 fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
     return match n.kind {
         Button | MenuButton => {
-            const t = texts.line(n.text, 14, 400)
+            const t = texts.line(n.text, button_label_size(n.style.size_variant), 400)
             var w = t.width
             if n.style.symbol != None {
                 w += if n.text.len > 0 { 22.0 } else { 16.0 }
@@ -3059,7 +3336,9 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
             if n.kind == MenuButton {
                 w += 18
             }
-            layout.Size { width: w, height: math.max(16.0, t.height) }
+            // As high as a line of the medium label whatever its own, so a small button is
+            // as high as it was when its label was the medium's.
+            layout.Size { width: w, height: math.max(16.0, texts.line(n.text, 14, 400).height) }
         }
         TextField => {
             const shown = texts.line(field_shown(n), 14, 400)
@@ -3107,6 +3386,19 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
     }
 }
 
+/// The room at a select's end that its chevron takes, with the space around it.
+const SELECT_CHEVRON: f64 = 28
+
+/// The size of a button's label, by its size: a small button's is smaller and a large one's
+/// larger, where every size had the medium's and differed only in padding.
+fn button_label_size(size: ButtonSize): f64 {
+    return match size {
+        Small => 12.0
+        Medium => 14.0
+        Large => 16.0
+    }
+}
+
 /// How far a button's label is from its edges, by its size.
 fn button_padding(size: ButtonSize): (f64, f64) {
     return match size {
@@ -3119,6 +3411,10 @@ fn button_padding(size: ButtonSize): (f64, f64) {
 /// How much of its longest word a text that gives up room in a row keeps, in ems: a word up to
 /// this wide is never broken to make room, and a longer one (an address, a path) may be.
 const WORD_KEPT: f64 = 10
+
+/// How wide a table's cell may be, in ems, and still never wrap: a column of dates, amounts or
+/// short names keeps each on one line, and the columns of longer text give up the room.
+const CELL_KEPT: f64 = 5
 
 /// The layout of a window: the engine's tree, and the node of each element, by identity.
 struct Boxes {
@@ -3171,6 +3467,7 @@ struct Boxes {
                 baseline = Some(whole.baseline)
                 // No wider than the text itself: a text of one word keeps exactly its width.
                 texts.words[id] = math.min(whole.unbroken, whole.width)
+                texts.naturals[id] = whole.width
                 texts.specs[id] = spec
                 _ = texts.painted.remove(id)
             }
@@ -3206,6 +3503,7 @@ struct Boxes {
             _ = texts.specs.remove(id)
             _ = texts.painted.remove(id)
             _ = texts.words.remove(id)
+            _ = texts.naturals.remove(id)
             self.tree.set_baseline(id, None)
         }
         self.tree.set_measured(id, false)
@@ -3261,7 +3559,89 @@ struct Boxes {
             _ = i
         }
         self.tree.set_children(id, kids)
+        if n.style.table {
+            self.table_columns(n, id, texts)
+        }
         return id
+    }
+
+    /// A table's columns (`.table()`), once its rows' cells are measured: each cell is as wide
+    /// as the widest text of its column, and gives up room, when the table has less than its
+    /// columns ask for, in proportion to what its column can give before its longest word no
+    /// longer fits. Every row is given the same widths to share out, so their cells line up.
+    /// The table itself is as wide as its columns, and no narrower than their longest words.
+    fn table_columns(mut self, n: Node, id: i64, texts: TextSystem) {
+        var most: List<f64> = []
+        var least: List<f64> = []
+        for row in n.children {
+            if row.kind != Row {
+                continue
+            }
+            var j = 0
+            for cell in row.children {
+                if is_layer(cell.kind) {
+                    continue
+                }
+                const k = self.ids.get(cell.path) ?? -1
+                const pad = cell.style.padding_left + cell.style.padding_right
+                var wide = cell.style.width ?? 0.0
+                var word = wide
+                if texts.specs.contains(k) {
+                    const whole = texts.naturals.get(k) ?? 0.0
+                    wide = math.ceil(whole) + pad
+                    word = math.ceil(math.min(texts.words.get(k) ?? 0.0, WORD_KEPT * font_size(cell))) + pad
+                    // A short cell (a date, an amount, a name) stays on its line.
+                    if whole <= CELL_KEPT * font_size(cell) {
+                        word = wide
+                    }
+                }
+                if j >= most.len {
+                    most.push(0.0)
+                    least.push(0.0)
+                }
+                most[j] = math.max(most[j], wide)
+                least[j] = math.max(least[j], word)
+                j += 1
+            }
+        }
+        var widest = 0.0
+        var narrowest = 0.0
+        for j in 0..most.len {
+            widest += most[j]
+            narrowest += least[j]
+        }
+        for row in n.children {
+            if row.kind != Row {
+                continue
+            }
+            var j = 0
+            for cell in row.children {
+                if is_layer(cell.kind) {
+                    continue
+                }
+                if const k = self.ids.get(cell.path) {
+                    var st = self.tree.style(k)
+                    st.width = Points(most[j])
+                    st.min_width = Points(least[j])
+                    st.grow = 0
+                    // Flexbox takes room away in proportion to `shrink` times the width: so
+                    // that it is in proportion to what the column can give.
+                    st.shrink = if most[j] > 0 { (most[j] - least[j]) / most[j] } else { 0.0 }
+                    self.tree.set_style(k, st)
+                }
+                j += 1
+            }
+        }
+        const around = n.style.padding_left + n.style.padding_right
+        var st = self.tree.style(id)
+        if n.style.width == None {
+            st.width = Points(widest + around)
+            st.shrink = 1
+        }
+        if n.style.min_width == None {
+            st.min_width = Points(narrowest + around)
+        }
+        self.tree.set_style(id, st)
     }
 
     /// Removes the nodes of the elements that left, and their texts.
@@ -3278,6 +3658,7 @@ struct Boxes {
                 _ = texts.specs.remove(id)
                 _ = texts.painted.remove(id)
                 _ = texts.words.remove(id)
+                _ = texts.naturals.remove(id)
             }
             self.tree.set_children(id, [])
             self.tree.detach(id)
@@ -3299,7 +3680,7 @@ struct Boxes {
             // Its block goes by its line, once the editor is in place (`place_blocks`).
             return
         }
-        const dy = if n.kind == Scroll { scroll.get(n.path) ?? 0.0 } else { 0.0 }
+        const dy = if n.kind == Scroll || n.kind == Menu { scroll.get(n.path) ?? 0.0 } else { 0.0 }
         const dx = if n.style.scroll_x { scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
             if !is_layer(c.kind) {
@@ -3647,6 +4028,16 @@ struct Runtime {
     /// views around it still have to bring it into view.
     focus_visible: bool = false
     reveal: bool = false
+    /// Whether the last thing done to the window was a key pressed, not the pointer: a dialog
+    /// that a key opens shows the ring on the control it gives the focus.
+    keys_last: bool = false
+    /// While painting: the boxes of the scroll views, lists and rows that scroll across around
+    /// what is being painted, outermost first, and the focus rings waiting to be drawn over
+    /// the outermost of them (`focus_ring`).
+    clips: List<Rect> = []
+    rings: List<RingDue> = []
+    /// While painting: the colour behind the view being painted, outermost first.
+    grounds: List<Rgba> = []
     /// The focus as the last frame left it.
     settled_focus: String = ""
     /// The elements with `autofocus`, or whose `focused` was true, at the last frame.
@@ -3703,6 +4094,17 @@ struct Runtime {
     now: f64 = 0
     /// The platform's Reduce Motion setting: animations arrive at once.
     reduce_motion: bool = false
+    /// Whether the caret of a field or an editor blinks, as a platform with a screen has it
+    /// (`Tester.set_caret_blink` for a test); since when it has been still (a key, a click or
+    /// the focus moving shows it whole again); and whether it showed at the last tick.
+    caret_blinks: bool = false
+    caret_since: f64 = 0
+    caret_was: bool = true
+    /// Whether a dialog, a popover, a menu and a tooltip given no `.transition` come in and
+    /// go out with a short one of their own (`layer_transition`), not all at once: on a
+    /// screen, and in a test that asks (`Tester.set_layer_motion`), whose scenes are otherwise
+    /// whole the moment a layer opens.
+    layer_motion: bool = false
     /// What the window's `keymap`, `theme`, `dark_theme`, `title_bar` and `glass` arguments
     /// gave.
     keymap: Keymap? = None
@@ -3741,6 +4143,15 @@ struct Runtime {
     notice_slot: i64 = -1
     open_owner: String = ""
     open_slot: i64 = -1
+    /// The window's `on_system`, and what it was last told.
+    system_owner: String = ""
+    system_slot: i64 = -1
+    system_told: System? = None
+    /// Whether the view has something that turns for as long as it is shown (a `Spinner`, a
+    /// `Canvas(animated: true)`), as the last layout found.
+    loops: bool = false
+    /// How many times the view was laid out, which a test counts.
+    layouts: i64 = 0
     /// The window's `global_keys`, which the platform registers with the system.
     global_keys: List<GlobalKey> = []
     /// The notifications posted, in order; the platform posts them from its own count on.
@@ -3957,7 +4368,7 @@ struct Runtime {
 
     /// A window's state when it opens: set in the same fonts as this one's.
     fn new_window_state(self): Runtime {
-        var setter = text.Typesetter { fonts: self.texts.setter.fonts.copy() }
+        var setter = text.Typesetter { fonts: self.texts.setter.fonts.copy(), families: Some(bundled_family) }
         // The system's fonts are found as text needs them, as in the first window.
         if self.texts.setter.find != None {
             if const system = system_typesetter() {
@@ -4211,6 +4622,8 @@ struct Runtime {
                 self.autofocus()
                 self.layout()
                 track_layers(mut self)
+                self.tell_system()
+                finish_copy(mut self)
             } else {
                 // Each window lays out its own tree; the one in front is in place after.
                 self.place_windows()
@@ -4219,6 +4632,8 @@ struct Runtime {
                     self.autofocus()
                     self.layout()
                     track_layers(mut self)
+                    self.tell_system()
+                    finish_copy(mut self)
                 }
                 self.use_shown()
             }
@@ -4710,12 +5125,47 @@ struct Runtime {
             if const g = self.glass {
                 t = glazed(t, g)
             }
+        } else {
+            // Nothing the framework draws shows what is behind it, whoever's theme it is: the
+            // window, its surfaces, and the menus, popovers and tooltips over them.
+            t.background.a = 1
+            t.surface.a = 1
+            t.elevated.a = 1
+            t.popover.a = 1
+            t.tooltip.a = 1
         }
         if self.increase_contrast {
+            // Edges are drawn as quiet text was, and quiet text half way to the text's own
+            // colour.
             t.border = t.muted
             t.input_border = t.muted
+            t.muted = Rgba { r: (t.muted.r + t.foreground.r) / 2, g: (t.muted.g + t.foreground.g) / 2, b: (t.muted.b + t.foreground.b) / 2, a: t.muted.a }
         }
         return t
+    }
+
+    /// The system's settings as they are now.
+    fn system(self): System {
+        return System { dark: self.dark, reduce_motion: self.reduce_motion, reduce_transparency: self.reduce_transparency, increase_contrast: self.increase_contrast, accent: self.accent }
+    }
+
+    /// Gives the window's `on_system` the system's settings, the first time and when one has
+    /// changed since it was last told.
+    fn tell_system(mut self) {
+        if self.system_slot < 0 || !self.instances.contains(self.system_owner) {
+            return
+        }
+        const now = self.system()
+        if const told = self.system_told {
+            if told.dark == now.dark && told.reduce_motion == now.reduce_motion && told.reduce_transparency == now.reduce_transparency && told.increase_contrast == now.increase_contrast && same_accent(told.accent, now.accent) {
+                return
+            }
+        }
+        self.system_told = Some(now)
+        const owner = self.system_owner.copy()
+        const inst = self.instances[owner].copy()
+        inst.system_in(self.system_slot, now)
+        self.settle(owner)
     }
 
     /// Whether pressing at a point moves the window: an element there is marked
@@ -4749,6 +5199,8 @@ struct Runtime {
     }
 
     fn layout(mut self) {
+        self.layouts += 1
+        self.loops = has_spinner(self.tree)
         self.theme = self.shown_theme()
         if !self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
             const w = self.tree.children[0].style
@@ -4820,6 +5272,8 @@ struct Runtime {
                 // from.
                 var st = self.boxes.tree.style(r.1)
                 st.min_width = Points(menu_min_width(self, layer))
+                // No taller than the window: it scrolls to the items that do not fit.
+                st.max_height = Points(math.max(0.0, self.height - 8))
                 self.boxes.tree.set_style(r.1, st)
             }
             self.boxes.tree.compute_with(r.1, mut self.texts, width: if auto_width { None } else { Some(self.width) })
@@ -5105,6 +5559,7 @@ struct Runtime {
 
     /// Text typed into the focused field, put in place of what is selected.
     fn insert_text(mut self, f: Node, s: str, kind: EditKind) {
+        self.caret_since = self.now
         const st = self.field_state(f)
         self.apply_edit(f, text.replace(f.text, st.sel, s), kind)
     }
@@ -5208,6 +5663,8 @@ struct Runtime {
         self.drag_press = None
         self.pointer_move(x, y)
         self.focus_visible = false
+        self.keys_last = false
+        self.caret_since = self.now
         hide_tooltip(mut self)
         // A click outside the open menus closes them, and goes no further.
         if self.menus.len > 0 && !in_menus(self, self.hover) {
@@ -5392,6 +5849,7 @@ struct Runtime {
             return
         }
         const was = swap_out(mut self.focus, path.copy())
+        self.caret_since = self.now
         if const f = find(self.tree, path) {
             if f.kind == TextField || f.kind == TextArea {
                 var st = self.field_state(f)
@@ -5421,10 +5879,10 @@ struct Runtime {
         var all: List<String> = []
         if const top = top_modal(self) {
             if const layer = find(self.tree, top) {
-                focusables(layer, mut all)
+                tab_stops(layer, self.focus, true, mut all)
             }
         } else {
-            focusables_outside_layers(self.tree, mut all)
+            tab_stops(self.tree, self.focus, false, mut all)
         }
         if all.len == 0 {
             return
@@ -5444,6 +5902,7 @@ struct Runtime {
     /// Text typed into the focused field, as if it were typed after what it shows. A line
     /// break presses Enter.
     fn type_text(mut self, text: str) {
+        self.caret_since = self.now
         for c in text.chars() {
             if c == '\n' {
                 self.key("enter")
@@ -5770,28 +6229,47 @@ struct Runtime {
             const dt = math.min(left, FRAME_MS)
             self.now += dt
             left -= dt
+            // Where only something that turns for as long as it is shown moves (a spinner,
+            // a canvas on the clock), the window is painted again as it is: nothing is built
+            // or laid out for a frame of it.
+            var changed = false
             if self.wins.len == 0 {
-                self.tick(dt)
+                changed = self.tick_changed(dt)
             } else {
                 // Each window's animations move, and the one in front is in place after.
                 for i in 0..self.wins.len {
                     self.use_window(i)
-                    self.tick(dt)
+                    changed = self.tick_changed(dt) || changed
                 }
                 self.use_shown()
             }
-            self.rebuild()
+            if changed || self.dirty.len > 0 {
+                self.rebuild()
+            }
         }
+    }
+
+    /// Moves the window's clock `dt` on (`tick`); whether anything moved that the layout
+    /// follows: an animation, a fling, a tooltip showing or going, keys waiting for the rest
+    /// of their chord.
+    fn tick_changed(mut self, dt: f64): bool {
+        const before = settling(self)
+        const tip = self.tip.shown
+        const keys = self.pending_keys.len
+        self.tick(dt)
+        return before || settling(self) || self.tip.shown != tip || self.pending_keys.len != keys
     }
 
     /// What moves in the window as the clock moves `dt` on.
     fn tick(mut self, dt: f64) {
         tick_scrolls(mut self, dt)
+        tick_selection(mut self, dt)
         tick_bars(mut self)
         tick_anims(mut self, dt)
         tick_touch(mut self)
         tick_tooltip(mut self)
         tick_sequence(mut self)
+        _ = tick_caret(mut self)
     }
 
     /// The scene of the window as it is now.
@@ -5819,6 +6297,10 @@ struct Runtime {
         var scene = Scene {}
         self.lit.clear()
         self.ghosts_drawn.clear()
+        self.clips.clear()
+        self.rings.clear()
+        self.grounds.clear()
+        note_selection(mut self)
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)
@@ -6259,7 +6741,9 @@ fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
     // What is behind a layer is blurred under it as it fades in or out, by as much as it shows:
     // drawn apart from what is behind it, a layer being faded can't blur it, and its blur
     // came at once when it was all there.
-    if faded && n.style.blur > 0 {
+    // Under Reduce Transparency nothing behind a layer shows through it, and none is blurred.
+    const blurs = n.style.blur > 0 && !rt.reduce_transparency
+    if faded && blurs {
         scene.commands.push(Backdrop(r, radius, n.style.blur * opacity))
     }
     if faded {
@@ -6268,12 +6752,15 @@ fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
     if n.kind == Dialog {
         scene.commands.push(Quad(Rect { x: 0, y: 0, width: rt.width, height: rt.height }, t.scrim, None, 0, 0))
     }
+    // Lit from above: the shadow falls below the layer, a tooltip's 2 points down and a
+    // menu's, popover's or dialog's 8, so that its top edge stays crisp and its foot carries
+    // the depth.
     if n.kind == Tooltip {
-        scene.commands.push(Shadow(r, radius, 8, t.shadow))
+        scene.commands.push(Shadow(Rect { x: r.x, y: r.y + 2, width: r.width, height: r.height }, radius, 8, t.shadow))
     } else {
-        scene.commands.push(Shadow(r, radius, 24, t.shadow))
+        scene.commands.push(Shadow(Rect { x: r.x, y: r.y + 8, width: r.width, height: r.height }, radius, 24, t.shadow))
     }
-    if n.style.blur > 0 && !faded {
+    if blurs && !faded {
         scene.commands.push(Backdrop(r, radius, n.style.blur))
     }
     scene.commands.push(Layer(Some(r), radius, 1))
@@ -6448,9 +6935,53 @@ fn corner(t: Theme, r: f64): f64 {
     return r
 }
 
-/// The ring around the element with the keyboard's focus, outside its edge.
-fn focus_ring(t: Theme, r: Rect, radius: f64, mut scene: Scene) {
-    scene.commands.push(Quad(Rect { x: r.x - 2, y: r.y - 2, width: r.width + 4, height: r.height + 4 }, None, t.ring, 2, radius + 2))
+/// How far outside its element a focus ring's outer edge is: a gap of 1, through which what
+/// is behind shows, and the ring, 2 wide. The gap keeps the ring apart from a control filled
+/// with the ring's own colour (a switch that is on, a primary button).
+const RING_OUT: f64 = 3
+
+/// A focus ring to draw once the scroll views around its element are painted: where, and the
+/// part of the window it may be drawn in.
+struct RingDue {
+    rect: Rect
+    radius: f64
+    clip: Rect
+}
+
+/// The ring around the element with the keyboard's focus, outside its edge. Inside a scroll
+/// view, whose box cuts what it draws, the ring is drawn after the view and may reach a little
+/// past its edges: a row as wide as its list has its ring whole, not only its top and bottom.
+fn focus_ring(mut rt: Runtime, t: Theme, r: Rect, radius: f64, mut scene: Scene) {
+    const ring = Rect { x: r.x - RING_OUT, y: r.y - RING_OUT, width: r.width + RING_OUT * 2, height: r.height + RING_OUT * 2 }
+    if rt.clips.len == 0 {
+        scene.commands.push(Quad(ring, None, t.ring, 2, radius + RING_OUT))
+        return
+    }
+    // Each view around it lets the ring past its edge by the ring's reach and a point more.
+    const reach = RING_OUT + 1
+    var clip = ring
+    for c in rt.clips {
+        clip = clip_rect(clip, Rect { x: c.x - reach, y: c.y - reach, width: c.width + reach * 2, height: c.height + reach * 2 }) ?? return
+    }
+    rt.rings.push(RingDue { rect: ring, radius: radius + RING_OUT, clip: clip })
+}
+
+/// Draws the focus rings that waited for the scroll views around them to be painted.
+fn paint_rings(mut rt: Runtime, t: Theme, mut scene: Scene) {
+    if rt.rings.len == 0 {
+        return
+    }
+    const due = swap_out(mut rt.rings, [])
+    for d in due {
+        const whole = d.clip.x == d.rect.x && d.clip.y == d.rect.y && d.clip.width == d.rect.width && d.clip.height == d.rect.height
+        if !whole {
+            scene.commands.push(Layer(Some(d.clip), 0, 1))
+        }
+        scene.commands.push(Quad(d.rect, None, t.ring, 2, d.radius))
+        if !whole {
+            scene.commands.push(EndLayer)
+        }
+    }
 }
 
 /// A button's fill, label colour and edge, by its style.
@@ -6468,7 +6999,7 @@ fn button_colors(t: Theme, style: ButtonStyle): (Rgba?, Rgba, Rgba?) {
 /// A label, an icon before it, and a chevron after it, centred in a button.
 fn paint_button_content(mut rt: Runtime, n: Node, color: Rgba, chevron: bool, mut scene: Scene) {
     const r = n.frame
-    const l = rt.texts.line(n.text, 14, 400)
+    const l = rt.texts.line(n.text, button_label_size(n.style.size_variant), 400)
     var w = l.width
     const icon = n.style.symbol != None
     if icon {
@@ -6631,7 +7162,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             overlay(t, n, hovered || (n.kind == MenuButton && menu_open(rt, n.path)), pressed, mut scene)
             paint_button_content(mut rt, n, mix(fg, k), n.kind == MenuButton, mut scene)
             if ring {
-                focus_ring(t, r, radius, mut scene)
+                focus_ring(mut rt, t, r, radius, mut scene)
             }
         }
         IconButton => {
@@ -6644,7 +7175,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 paint_icon(mut rt, symbol, s, if n.style.disabled { t.muted } else { t.foreground }, 2, mut scene)
             }
             if ring {
-                focus_ring(t, r, radius, mut scene)
+                focus_ring(mut rt, t, r, radius, mut scene)
             }
         }
         Icon => {
@@ -6670,7 +7201,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 paint_icon(mut rt, Check, Rect { x: b.x + 2, y: b.y + 2, width: 12, height: 12 }, t.on_primary, 3, mut scene)
             }
             if ring {
-                focus_ring(t, b, round, mut scene)
+                focus_ring(mut rt, t, b, round, mut scene)
             }
             const l = rt.texts.line(n.text, 14, 400)
             const color = if n.style.disabled { t.muted } else { t.foreground }
@@ -6691,18 +7222,20 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             scene.commands.push(Quad(thumb, t.elevated, t.input_border, 1, 8))
             overlay(t, Node { frame: thumb, style: Style { radius: 8 } }, hovered || rt.sliding == n.path, pressed, mut scene)
             if ring {
-                focus_ring(t, thumb, 8, mut scene)
+                focus_ring(mut rt, t, thumb, 8, mut scene)
             }
         }
         Select => {
             scene.commands.push(Quad(r, fill ?? t.elevated, border ?? t.input_border, 1, radius))
             overlay(t, n, hovered || menu_open(rt, n.path), pressed, mut scene)
-            const l = rt.texts.line(n.text, 14, 400)
+            // What is chosen, in the room before the chevron: one too long for it ends with an
+            // ellipsis, where it was clipped at whatever letter reached the edge.
+            const l = rt.texts.line_in(n.text, 14, 400, r.width - n.style.padding_left - SELECT_CHEVRON)
             const color = if n.style.disabled || n.style.count < 0 { t.muted } else { t.foreground }
-            paint_text(mut rt, n, l, snap(r.x + n.style.padding_left), snap(r.y + (r.height - l.height) / 2), Some(Rect { x: r.x, y: r.y, width: math.max(0.0, r.width - 28), height: r.height }), color, mut scene)
+            paint_text(mut rt, n, l, snap(r.x + n.style.padding_left), snap(r.y + (r.height - l.height) / 2), Some(Rect { x: r.x, y: r.y, width: math.max(0.0, r.width - SELECT_CHEVRON), height: r.height }), color, mut scene)
             paint_icon(mut rt, ChevronsUpDown, Rect { x: r.x + r.width - n.style.padding_right - 12, y: snap(r.y + (r.height - 12) / 2), width: 12, height: 12 }, t.muted, 2, mut scene)
             if ring {
-                focus_ring(t, r, radius, mut scene)
+                focus_ring(mut rt, t, r, radius, mut scene)
             }
         }
         TextField | TextArea => {
@@ -6736,7 +7269,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
             overlay(t, n, hovered, pressed, mut scene)
             if ring {
-                focus_ring(t, r, radius, mut scene)
+                focus_ring(mut rt, t, r, radius, mut scene)
             }
         }
         MenuItem => {
@@ -6799,28 +7332,60 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         }
         Tooltip => scene.commands.push(Quad(r, fill ?? t.tooltip, t.border, 1, radius))
         _ => {
-            if fill != None || border != None {
+            // A table's outline is drawn over its rows, below.
+            if n.style.table && fill != None {
+                scene.commands.push(Quad(r, fill, None, 0, radius))
+            } else if !n.style.table && (fill != None || border != None) {
                 scene.commands.push(Quad(r, fill, border, 1, radius))
             }
         }
     }
     // A list and a scroll view show their content inside their box, and a thin scroll bar while
-    // there is more than they show.
-    const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0)
-    if clips {
+    // there is more than they show. A table's rows are cut to its corners.
+    const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0) || (n.kind == Menu && (rt.scroll_max.get(n.path) ?? 0.0) > 0.5)
+    const cut = n.style.table && radius > 0
+    if clips || cut {
         scene.commands.push(Layer(Some(r), radius, 1))
+        rt.clips.push(r)
     }
+    // What its children are painted on: its own background over what was behind it.
+    const under = rt.grounds.last() ?? t.background
+    const own_ground: Rgba? = match n.kind {
+        Window => None
+        Popover | Dialog | Menu => Some(own_fill ?? t.popover)
+        _ => own_fill
+    }
+    var behind = under
+    if const g = own_ground {
+        // Laid over what was behind it; a window of glass stays as clear as it was.
+        const a = g.a + under.a * (1 - g.a)
+        if a > 0 {
+            const k = under.a * (1 - g.a)
+            behind = Rgba { r: (g.r * g.a + under.r * k) / a, g: (g.g * g.a + under.g * k) / a, b: (g.b * g.a + under.b * k) / a, a: a }
+        }
+    } else if n.kind == Window {
+        behind = own_fill ?? t.background
+    }
+    rt.grounds.push(behind)
     for c in n.children {
         if !is_layer(c.kind) {
             paint_node(mut rt, c, mut scene)
         }
     }
+    _ = rt.grounds.pop()
+    if cut {
+        scene.commands.push(EndLayer)
+    }
+    if n.style.table && border != None {
+        scene.commands.push(Quad(r, None, border, 1, radius))
+    }
     if clips {
+        _ = rt.clips.pop()
         if rt.ghosts.len > 0 {
             paint_ghosts_in(mut rt, n, mut scene)
         }
         if n.style.fade > 0 && (n.kind == List || n.kind == Scroll) {
-            fade_edges(rt, n, t, mut scene)
+            fade_edges(rt, n, behind, mut scene)
         }
         scene.commands.push(EndLayer)
         if const thumb = scroll_thumb(rt, n) {
@@ -6843,20 +7408,25 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
         }
     }
+    if clips && rt.clips.len == 0 {
+        paint_rings(mut rt, t, mut scene)
+    }
     // Where something dragged would be dropped, over what is inside.
     if rt.drop_target == n.path {
         scene.commands.push(Quad(r, t.selection, None, 0, radius))
-        focus_ring(t, r, radius, mut scene)
+        focus_ring(mut rt, t, r, radius, mut scene)
     }
     if faded {
         scene.commands.push(EndLayer)
     }
 }
 
-/// A scroll view's or list's content fading into the window's background at its top when it is
-/// scrolled down, and at its foot when there is more below (`fade`), so that what runs under an
-/// edge isn't cut off mid-line.
-fn fade_edges(rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
+/// A scroll view's or list's content fading at its top when it is scrolled down, and at its
+/// foot when there is more below (`fade`), so that what runs under an edge isn't cut off
+/// mid-line. It fades into `solid`, what the content is painted on: the scroll view's own
+/// background, or that of the nearest view around it that has one (a sidebar's, a card's, a
+/// popover's), and the window's where none has.
+fn fade_edges(rt: Runtime, n: Node, solid: Rgba, mut scene: Scene) {
     const r = n.frame
     const h = math.min(n.style.fade, r.height / 3)
     if h <= 0 {
@@ -6864,7 +7434,6 @@ fn fade_edges(rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
     }
     const at = rt.scroll.get(n.path) ?? 0.0
     const most = rt.scroll_max.get(n.path) ?? 0.0
-    const solid = t.background
     const clear = Rgba { r: solid.r, g: solid.g, b: solid.b, a: 0 }
     if at > 0.5 {
         scene.commands.push(Gradient(Rect { x: r.x, y: r.y, width: r.width, height: h }, 0, [solid, clear], [0.0, 1.0], false, r.x, r.y, r.x, r.y + h))
@@ -6923,7 +7492,7 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
     // The caret, which is the input method's while it composes: none while it converts a
     // clause.
     const converting = st.composing.len > 0 && !st.composing_sel.is_empty()
-    if focused && st.sel.is_empty() && !s.disabled && !converting {
+    if focused && st.sel.is_empty() && !s.disabled && !converting && caret_shown(rt) {
         const offset = if v.placeholder { 0 } else { caret_offset(n, st) }
         var c = v.layout.caret(offset, st.sel.upstream)
         if v.placeholder {
@@ -6931,11 +7500,63 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
             c.y = 0
         }
         const x = math.max(inner.x, math.min(snap(v.x + c.x), inner.x + inner.width - 1))
-        const caret = Rect { x: x, y: v.y + c.y, width: 1, height: c.height }
-        if const shown = clip_rect(caret, inner) {
+        var caret = Rect { x: x, y: v.y + c.y, width: 1, height: c.height }
+        if v.placeholder && !v.layout.lines[0].rtl {
+            // Before the placeholder, a point clear of its first letter, which it was drawn on.
+            caret.x = inner.x - 1
+            scene.commands.push(Quad(caret, t.accent, None, 0, 0))
+        } else if const shown = clip_rect(caret, inner) {
             scene.commands.push(Quad(if area { shown } else { caret }, t.accent, None, 0, 0))
         }
     }
+}
+
+/// How long a caret that blinks shows, and how long it is then hidden.
+const CARET_BLINK_MS: f64 = 530
+
+/// Whether the caret of the focused field or editor is drawn now: not in a window that is not
+/// in front, and, where carets blink, for the first half of each turn since something was
+/// last typed or clicked or the focus moved.
+fn caret_shown(rt: Runtime): bool {
+    if !rt.active {
+        return false
+    }
+    if !rt.caret_blinks {
+        return true
+    }
+    return (((rt.now - rt.caret_since) / CARET_BLINK_MS) as i64) % 2 == 0
+}
+
+/// Whether a caret that blinks is in the window: the focus is in a field or an editor.
+fn caret_blinking(rt: Runtime): bool {
+    if !rt.caret_blinks || !rt.active || rt.focus.len == 0 {
+        return false
+    }
+    const f = find(rt.tree, rt.focus) ?? return false
+    return (f.kind == TextField || f.kind == TextArea || f.kind == Editor) && !f.style.disabled
+}
+
+/// How long until a caret that blinks shows or hides next, in milliseconds; `None` when none
+/// is in the window. A platform wakes then to draw it, and draws nothing between.
+fn caret_wait(rt: Runtime): f64? {
+    if !caret_blinking(rt) {
+        return None
+    }
+    const since = rt.now - rt.caret_since
+    return CARET_BLINK_MS - (since - math.floor(since / CARET_BLINK_MS) * CARET_BLINK_MS)
+}
+
+/// As the clock moves: whether a caret in the window showed or hid, and is to be drawn again.
+fn tick_caret(mut rt: Runtime): bool {
+    const blinking = caret_blinking(rt)
+    // With no caret in a window in front, the clock alone changes nothing that is drawn: the
+    // half of a turn it is in asks for no frame.
+    const shown = if blinking || !rt.active { caret_shown(rt) } else { true }
+    if shown == rt.caret_was {
+        return false
+    }
+    rt.caret_was = shown
+    return blinking || !shown
 }
 
 /// A text field's text laid out as shown, and where its top left is.
@@ -7134,9 +7755,10 @@ fn overlay(t: Theme, n: Node, hovered: bool, pressed: bool, mut scene: Scene) {
 
 /// An icon as a path in `r`, its strokes `weight` units of its 24-unit grid wide: tessellated
 /// once for each size and scale factor, and moved into place.
-/// Whether `n` or anything in it is a `Spinner`, which turns as long as it is shown.
+/// Whether `n` or anything in it is a `Spinner`, which turns as long as it is shown, or a
+/// canvas painted on the clock (`Canvas(animated: true)`).
 fn has_spinner(n: Node): bool {
-    if n.kind == Spinner {
+    if n.kind == Spinner || (n.kind == Canvas && n.style.ticks) {
         return true
     }
     for c in n.children {
@@ -7281,7 +7903,7 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
         }
     }
     if fonts.len > 0 {
-        rt.texts.setter = text.Typesetter { fonts: font_set(fonts) }
+        rt.texts.setter = typesetter(fonts)
     }
     if rt.trace {
         since = trace_step("fonts", since)
@@ -7970,6 +8592,12 @@ pub struct Tester<C> {
         self.frame()
     }
 
+    /// How many times the view has been laid out: a test asks before and after to learn
+    /// whether a frame cost a layout.
+    pub fn layouts(self): i64 {
+        return self.rt.layouts
+    }
+
     /// Whether anything is moving, so the platform draws another frame: an animation, a
     /// transition, a fling or a spinner.
     pub fn is_animating(self): bool {
@@ -7986,6 +8614,23 @@ pub struct Tester<C> {
         }
         self.events = self.rt.log.entries.copy()
         return self.rt.now - start
+    }
+
+    /// Whether the caret of a field or an editor blinks, as it does on a screen: showing for
+    /// half a second and hidden for the next, from when something was last typed or clicked.
+    /// A test's does not unless it asks, so that a scene is the same whenever it is taken.
+    pub fn set_caret_blink(mut self, on: bool) {
+        self.rt.caret_blinks = on
+        self.rt.caret_since = self.rt.now
+        self.frame()
+    }
+
+    /// Whether a dialog, a popover, a menu and a tooltip come in and go out as they do on a
+    /// screen: fading in over about 180 ms (a dialog rising 8 points as it does) and out over
+    /// about 130. A test's are there whole at once, and gone at once, unless it asks.
+    pub fn set_layer_motion(mut self, on: bool) {
+        self.rt.layer_motion = on
+        self.frame()
     }
 
     /// The platform's Reduce Motion setting: with it on, animations arrive at once.
@@ -8006,13 +8651,15 @@ pub struct Tester<C> {
         self.frame()
     }
 
-    /// The system's Reduce Transparency setting: with it on, a window's glass is opaque.
+    /// The system's Reduce Transparency setting: with it on, a window's glass is opaque, and
+    /// so are its menus, popovers and tooltips, with nothing blurred behind them.
     pub fn set_reduce_transparency(mut self, on: bool) {
         self.rt.reduce_transparency = on
         self.frame()
     }
 
-    /// The system's Increase Contrast setting: with it on, borders are drawn darker.
+    /// The system's Increase Contrast setting: with it on, borders are drawn as quiet text
+    /// was, and quiet text nearer the text's own colour.
     pub fn set_increase_contrast(mut self, on: bool) {
         self.rt.increase_contrast = on
         self.frame()
@@ -8053,6 +8700,29 @@ pub struct Tester<C> {
 
     // ---- Windows (docs/std/ui.md, "Several windows"). What a test does, it does in the window
     // in front: the one a window that opens becomes, and the one `use_window` brings there.
+
+    /// The program's windows that are open but never put on the screen
+    /// (`Window(shown: false)`), each named by its key, or else its title.
+    pub fn unseen_windows(mut self): List<String> {
+        var out: List<String> = []
+        if self.rt.wins.len == 0 {
+            if self.rt.windows_open() > 0 && window_unseen(self.rt) {
+                out.push(self.rt.window_name(0))
+            }
+            return out
+        }
+        const back = self.rt.current
+        for i in 0..self.rt.wins.len {
+            if self.rt.order.contains(self.rt.wins[i].id) {
+                self.rt.use_window(i)
+                if window_unseen(self.rt) {
+                    out.push(self.rt.window_name(i))
+                }
+            }
+        }
+        self.rt.use_window(back)
+        return out
+    }
 
     /// The program's windows that are open, in the order they opened, each named by its key,
     /// or else its title.
@@ -8200,7 +8870,7 @@ pub struct Tester<C> {
     /// Whether a checkbox, switch or radio is checked, or a row selected.
     pub fn is_checked(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): bool {
         const n = self.find_one(role, label, text, key, "is_checked")
-        return n.style.checked || n.style.selected
+        return n.style.checked || n.style.selected || n.style.access_checked == Some(true)
     }
 
     /// Changes the window's size.
@@ -8603,7 +9273,7 @@ pub struct Tester<C> {
 pub fn start_test<C: Component>(own root: C, width: f64? = None, height: f64? = None, own fonts: List<font.Font> = []): Tester<C> {
     var rt = Runtime {}
     if fonts.len > 0 {
-        rt.texts.setter = text.Typesetter { fonts: font_set(fonts) }
+        rt.texts.setter = typesetter(fonts)
     }
     if const w = width {
         rt.width = w
@@ -8667,7 +9337,7 @@ fn matching_all(rt: Runtime, role: Role?, label: str, text: str, key: i64?, mut 
 fn matching(n: Node, role: Role?, label: str, text: str, key: i64?, mut out: List<Node>) {
     var ok = n.kind != Component && n.kind != Effect
     if const r = role {
-        ok = ok && role_of(n.kind) == r
+        ok = ok && node_role(n) == r
     }
     if label.len > 0 {
         ok = ok && n.label == label

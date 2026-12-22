@@ -1,0 +1,111 @@
+// uni: test
+// A select shows what is chosen in the room it has: an option too long for it ends with an
+// ellipsis before the chevron, where it was clipped mid-word. Its menu opens as wide as the
+// select, wider only when an option needs it, where it was never under 180 points.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    model: i64 = 0
+    key: i64 = 1
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 480, height: 300) {
+            Column(padding: 12, gap: 8, align: Start) {
+                Select(self.model, ["mlx-community/Qwen3-8B-4bit · loaded".copy(), "tiny".copy()], "Model", (mut me, own i: i64) => me.model = i, width: 220)
+                Select(self.key, ["⌥Space".copy(), "⌃Space".copy(), "F5".copy()], "Hotkey", (mut me, own i: i64) => me.key = i, width: 150)
+            }
+        }
+    }
+}
+
+/// The lines of a scene that draw `what`.
+fn drawn(scene: str, what: str): String {
+    var out: List<String> = []
+    for l in scene.split("\n") {
+        if l.contains(what) {
+            out.push(l.copy())
+        }
+    }
+    return out.join("\n")
+}
+
+test "an option too long for its select ends with an ellipsis" {
+    var app = ui.testing.start(Page {})
+    print(drawn(app.scene(), "mlx-community"))
+    app.root.model = 1
+    app.refresh()
+    print(drawn(app.scene(), "\"tiny\""))
+}
+
+test "a select's menu is as wide as the select, or as its longest option" {
+    var app = ui.testing.start(Page {})
+    app.click(label: "Hotkey")
+    const s = app.frame_of(label: "Hotkey")
+    const m = app.frame_of(role: Menu)
+    print("select {s.x},{s.width}; its menu {m.x},{m.width}")
+    app.press("escape")
+    app.click(label: "Model")
+    const wide = app.frame_of(role: Menu)
+    print("a menu with a long option is wider than its select: {wide.width > 220}")
+    print(drawn(app.scene(), "mlx-community"))
+}
+
+struct Long implements ui.Component {
+    chosen: i64 = 0
+
+    fn view(self): ui.View<Long> {
+        var options: List<String> = []
+        for i in 0..40 {
+            options.push("Option {i + 1}")
+        }
+        return Window("Long", width: 320, height: 240) {
+            Column(padding: 12, align: Start) {
+                Select(self.chosen, options, "Number", (mut me, own i: i64) => me.chosen = i)
+            }
+        }
+    }
+}
+
+test "a menu taller than the window stays in it and scrolls" {
+    var app = ui.testing.start(Long {})
+    app.click(label: "Number")
+    const m = app.frame_of(role: Menu)
+    print("the menu is in the window: {m.y >= 4 && m.y + m.height <= 236}")
+    print("its last option is past its foot: {app.frame_of(label: "Option 40").y > m.y + m.height}")
+    app.scroll_at(m.x + 20, m.y + 20, 5000)
+    const last = app.frame_of(label: "Option 40")
+    print("scrolled, its last option is in it: {last.y + last.height <= m.y + m.height}")
+    app.press("escape")
+    app.click(label: "Number")
+    for _ in 0..39 {
+        app.press("down")
+    }
+    const by_keys = app.frame_of(label: "Option 40")
+    print("the keys bring the option they highlight into it: {by_keys.y >= m.y && by_keys.y + by_keys.height <= m.y + m.height}")
+    app.press("enter")
+    print("chosen: {app.root.chosen}")
+}
+
+struct Form implements ui.Component {
+    chosen: i64 = 0
+
+    fn view(self): ui.View<Form> {
+        return Window("Form", width: 320, height: 200) {
+            Scroll(grow: 1, padding: 12, gap: 8, key: 9) {
+                Select(self.chosen, ["One".copy(), "Two".copy()], "Number", (mut me, own i: i64) => me.chosen = i)
+                for i in 0..20 {
+                    Text("Line {i + 1}")
+                }
+            }
+        }
+    }
+}
+
+test "the wheel over an open menu does not scroll what is behind it" {
+    var app = ui.testing.start(Form {})
+    app.click(label: "Number")
+    const m = app.frame_of(role: Menu)
+    app.scroll_at(m.x + 20, m.y + 20, 120)
+    print("the page behind: {app.scroll_offset(key: 9)}")
+}

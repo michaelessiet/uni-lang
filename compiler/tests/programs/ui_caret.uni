@@ -1,0 +1,70 @@
+// uni: test
+// A field's caret: before its placeholder and clear of the first letter; blinking where carets
+// blink, whole again when something is typed; and gone while the window is not in front.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state name: String = ""
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 240, height: 80) {
+            Column(padding: 16) {
+                TextField(self.name, on_change: (mut me, t) => me.name = t, label: "Name", placeholder: "Type here")
+            }
+        }
+    }
+}
+
+/// The caret the scene draws: a quad a point wide in the accent colour.
+fn caret(mut app: ui.Tester<Page>): String {
+    const scene = app.scene()
+    for line in scene.split("\n") {
+        if line.starts_with("quad ") && line.ends_with(" fill=#366ffbff") {
+            return line.copy()
+        }
+    }
+    return "none".copy()
+}
+
+test "the caret is before the placeholder, not on its first letter" {
+    var app = ui.testing.start(Page {})
+    app.click(role: TextField)
+    const scene = app.scene()
+    for line in scene.split("\n") {
+        if line.starts_with("text ") {
+            print(line)
+        }
+    }
+    print("caret: {caret(mut app)}")
+    app.type_text(role: TextField, text: "Al")
+    print("after two letters: {caret(mut app)}")
+}
+
+test "a caret that blinks shows and hides, and is whole again after a key" {
+    var app = ui.testing.start(Page {})
+    app.click(role: TextField)
+    // A test's caret is still unless it asks.
+    app.advance(600)
+    print("a test's caret after 600 ms: {caret(mut app)}, animating: {app.is_animating()}")
+    app.set_caret_blink(true)
+    print("blinking, at once: {caret(mut app)}")
+    app.advance(540)
+    print("540 ms on: {caret(mut app)}")
+    app.advance(530)
+    print("530 ms more: {caret(mut app)}")
+    app.advance(540)
+    print("hidden again: {caret(mut app)}")
+    app.type_text(role: TextField, text: "A")
+    print("after a letter: {caret(mut app)}")
+    print("settles while it blinks: {app.settle()} ms")
+}
+
+test "a window that is not in front draws no caret" {
+    var app = ui.testing.start(Page {})
+    app.click(role: TextField)
+    app.set_active(false)
+    print("not in front: {caret(mut app)}")
+    app.set_active(true)
+    print("in front again: {caret(mut app)}")
+}

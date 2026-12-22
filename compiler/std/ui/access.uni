@@ -13,6 +13,8 @@ pub struct AccessNode {
     /// What it can be asked to do: `press`, `focus`, `increment`, `decrement`, `dismiss`.
     pub actions: List<String> = []
     pub children: List<AccessNode> = []
+    /// A heading's level, 0 for what is not one.
+    pub level: i64 = 0
     /// The element it stands for, and where that is in the window: how a platform's
     /// accessibility elements stay the same across frames, and where they say they are.
     path: String = ""
@@ -44,6 +46,11 @@ fn role_name(r: Role): str {
         Window => "window"
         WebArea => "web area"
         Video => "video"
+        Heading => "heading"
+        Link => "link"
+        Tab => "tab"
+        TabList => "tab list"
+        RadioGroup => "radio group"
     }
 }
 
@@ -76,6 +83,18 @@ fn role_of(k: Kind): Role {
     }
 }
 
+/// What an element is to a screen reader: what it was told it is (`role:`,
+/// `.accessibility`), a heading for a text with a level, or its kind's role.
+fn node_role(n: Node): Role {
+    if const r = n.style.role {
+        return r
+    }
+    if n.style.heading > 0 && (n.kind == Text || n.kind == RichText) {
+        return Heading
+    }
+    return role_of(n.kind)
+}
+
 /// A number as a screen reader says it: without a fraction when it has none.
 fn number_text(v: f64): String {
     if v == math.round(v) && math.abs(v) < 1.0e15 {
@@ -99,9 +118,12 @@ fn access_tree(rt: Runtime): List<AccessNode> {
 }
 
 fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
+    if n.style.access_hidden {
+        return
+    }
     match n.kind {
         Component | Column | Row | Stack | Plain | Spacer | Divider | Effect | Slot | Span => {
-            if n.label.len == 0 || n.kind == Component {
+            if (n.label.len == 0 && n.style.role == None) || n.kind == Component {
                 for c in n.children {
                     access_into(rt, c, mut out)
                 }
@@ -122,7 +144,7 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
         }
         _ => {}
     }
-    var a = AccessNode { role: role_of(n.kind), label: n.label.copy(), path: n.path.copy(), frame: n.frame }
+    var a = AccessNode { role: node_role(n), label: n.label.copy(), path: n.path.copy(), frame: n.frame }
     var leaf = false
     const focus = rt.focus == n.path
     if focusable(n) {
@@ -138,7 +160,14 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
     match n.kind {
         Window => a.label = n.text.copy()
         Text | RichText => {
-            a.label = n.text.copy()
+            // Its words, unless it was given a name to be read in their place.
+            if a.label.len == 0 {
+                a.label = n.text.copy()
+            }
+            if a.role == Heading {
+                a.level = if n.style.heading > 0 { n.style.heading } else { 1 }
+                a.states.push("level {a.level}")
+            }
             leaf = true
         }
         Button | IconButton => {
@@ -225,7 +254,17 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
             if a.label.len == 0 {
                 a.label = n.tooltip.copy()
             }
-            if n.style.selected {
+            // One told to be a switch, a checkbox or a radio button says whether it is on
+            // (a radio button shown selected is the one that is on); a tab or a row, whether
+            // it is the chosen one.
+            const toggles = a.role == Switch || a.role == Checkbox || a.role == Radio
+            if toggles {
+                const on = n.style.access_checked ?? n.style.selected
+                a.states.push(if on { "checked" } else { "unchecked" })
+            } else if const on = n.style.access_checked {
+                a.states.push(if on { "checked" } else { "unchecked" })
+            }
+            if n.style.selected && !toggles {
                 a.states.push("selected")
             }
             a.actions.push("press")
@@ -244,6 +283,9 @@ fn access_into(rt: Runtime, n: Node, mut out: List<AccessNode>) {
             leaf = true
         }
         _ => {}
+    }
+    if n.style.access_value.len > 0 {
+        a.value = n.style.access_value.copy()
     }
     // A disabled element can be focused by a screen reader, to be read, and do nothing else.
     if n.style.disabled {

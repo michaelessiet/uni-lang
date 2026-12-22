@@ -30,7 +30,10 @@ struct Pacing implements ui.Component {
         const more = n - self.drawn
         match self.step {
             0 => self.wide = true,
-            1 => print("frames while it moved: {more >= 30}"),
+            // The knob's spring rests once its move can no longer be seen, a little over half a
+            // second on: some 31 frames on a screen that refreshes 60 times a second, and 62
+            // at 120. Two thirds of the fewer, which a timer drawing now and then never reaches.
+            1 => print("frames while it moved: {more >= 20}"),
             2 => print("frames with nothing to draw: {more <= 2}"),
             3 => self.wide = false,
             4 => print("frames while hidden: {more}"),
@@ -61,7 +64,7 @@ async fn drive(step: i64): i64 {
     match step {
         // Settled, then the knob moves to the right.
         0 => await time.sleep(400),
-        // It moves for about a second, a frame at each refresh of the screen.
+        // It moves for a little over half a second, a frame at each refresh of the screen.
         1 => await time.sleep(1500),
         2 => await time.sleep(400),
         // Put away, then the knob moves back while it cannot be seen.

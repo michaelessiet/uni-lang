@@ -1,13 +1,17 @@
 dragged: "The ferry l"
 copied: "The ferry l"
-select all: "The ferry leaves Lisbon at nine, see times."
+select all: "The ferry leaves Lisbon at nine, see times.
+pack the bakery list
+lisbon -> porto
+Day	Weather
+Monday	Sunny"
 double in the item: "list"
 triple in the code: "lisbon -> porto"
 copied: "lisbon -> porto"
 double in a cell: "Sunny"
 cursor over the text: IBeam
 the link still opens: "https://example.com"
-ok      a paragraph, a list item, code and a cell select and copy, one at a time
+ok      a paragraph, a list item, code and a cell select and copy
 dragged: ""
 cursor: Arrow
 the link opens: "https://example.com"

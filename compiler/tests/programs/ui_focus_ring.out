@@ -1,0 +1,15 @@
+row 8.0,0.0 100.0x32.0 in a list 8.0,0.0 100.0x200.0
+its ring: quad 5 -3 106 38 border=#366ffbff/2 radius=3
+switch at 124.0,16.0: quad 121 15 34 22 border=#366ffbff/2 radius=11
+ok      a ring is whole around a row as wide as its list, and clear of its control
+row 6 at 160.0 to 192.0 of 200, scrolled 32.0
+its ring: quad 5 157 106 38 border=#366ffbff/2 radius=3
+the last row at 168.0 to 200.0, scrolled 184.0 of 184.0
+scrolled back a little: layer clip=5 185 106 19; quad 5 185 106 38 border=#366ffbff/2 radius=3
+ok      Tab brings a control into view with room for its ring
+by a key: focus on Cancel, ring: quad 67 99 166 38 border=#366ffbff/2 radius=9
+by a click: focus on Cancel, ring: none
+then Tab: quad 67 99 166 38 border=#366ffbff/2 radius=9
+closed: focus back on Open
+ok      a dialog a key opened shows where the focus went, one a click opened does not
+3 passed, 0 failed

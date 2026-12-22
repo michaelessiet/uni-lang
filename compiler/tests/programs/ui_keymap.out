@@ -1,6 +1,6 @@
 ["One", "Two", "Find", "Code", "Inside the panel", "One"]
 rings after a click: []
-rings after Tab: ["quad 65 6 56 36 border=#366ffbff/2 radius=8"], around Rect { x: 67.0, y: 8.0, width: 52.0, height: 32.0 }
+rings after Tab: ["quad 64 5 58 38 border=#366ffbff/2 radius=9"], around Rect { x: 67.0, y: 8.0, width: 52.0, height: 32.0 }
 wrapped back to the last: true
 window "Editor"
   button "One" focusable [focus, press]
