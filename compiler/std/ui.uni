@@ -7548,12 +7548,15 @@ fn caret_wait(rt: Runtime): f64? {
 
 /// As the clock moves: whether a caret in the window showed or hid, and is to be drawn again.
 fn tick_caret(mut rt: Runtime): bool {
-    const shown = caret_shown(rt)
+    const blinking = caret_blinking(rt)
+    // With no caret in a window in front, the clock alone changes nothing that is drawn: the
+    // half of a turn it is in asks for no frame.
+    const shown = if blinking || !rt.active { caret_shown(rt) } else { true }
     if shown == rt.caret_was {
         return false
     }
     rt.caret_was = shown
-    return caret_blinking(rt) || !shown
+    return blinking || !shown
 }
 
 /// A text field's text laid out as shown, and where its top left is.
