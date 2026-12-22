@@ -103,9 +103,9 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
 | `Scroll(gap:, box)` | A column that scrolls when its content is taller than its box; see [below](#scrolling-and-lists) |
-| `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; see "Text" below |
-| `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, box) { Span(...) }` | One paragraph in several styles |
-| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
+| `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, mono:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; `Code`, and any text with `mono: true`, is set in the monospaced faces (the system's fixed-pitch font on macOS, Noto Sans Mono elsewhere); see "Text" below |
+| `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, mono:, box) { Span(...) }` | One paragraph in several styles |
+| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:, mono:)` | A piece of a `RichText`, in the text's style with what it changes; with `mono: true`, in the monospaced faces, as inline code is; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way, a circle that turns once every 0.9 s while it is shown (still with Reduce Motion) |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
 | `Canvas(label, paint:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text |

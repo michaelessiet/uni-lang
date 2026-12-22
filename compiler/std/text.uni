@@ -41,6 +41,8 @@ pub struct Fonts {
     /// The family of each face, as an index into `families`.
     family_of: List<i64> = []
     families: List<String> = []
+    /// Other names for families (`alias`): the name, and its family's index.
+    aliases: Map<String, i64> = Map<String, i64>.new()
 
     /// Adds a face, of its family or of a new one; its index.
     pub fn add(mut self, own f: font.Font): i64 {
@@ -69,14 +71,63 @@ pub struct Fonts {
         return self.faces.len
     }
 
+    /// Gives family `family` another name that a style can ask for it by (`Style.family`), as
+    /// CSS's generic names are: `fonts.alias("monospace", "Menlo")`. Whether there is such a
+    /// family.
+    pub fn alias(mut self, name: str, family: str): bool {
+        for i, known in self.families {
+            if known == family {
+                self.aliases[name.copy()] = i
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Whether a style can ask for a family by this name: a family's own, or an alias.
+    pub fn has_family(self, name: str): bool {
+        return self.family_index(name) >= 0
+    }
+
+    fn family_index(self, name: str): i64 {
+        if name.len == 0 {
+            return -1
+        }
+        if const i = self.aliases.get(name) {
+            return i
+        }
+        for i, known in self.families {
+            if known == name {
+                return i
+            }
+        }
+        return -1
+    }
+
     /// The faces to set text of a weight and slant in: the nearest of each family, families
-    /// in the order they were added.
-    pub fn fallback(self, weight: i64, italic: bool): List<i64> {
+    /// in the order they were added, after the one a style asks for by name (`family`), if
+    /// there is one.
+    pub fn fallback(self, weight: i64, italic: bool, family: str = ""): List<i64> {
         var out: List<i64> = []
-        for family in 0..self.families.len {
+        const first = self.family_index(family)
+        if first >= 0 {
             var best = -1
             for i in 0..self.faces.len {
-                if self.family_of[i] == family && (best < 0 || closer(self.faces[i], self.faces[best], weight, italic)) {
+                if self.family_of[i] == first && (best < 0 || closer(self.faces[i], self.faces[best], weight, italic)) {
+                    best = i
+                }
+            }
+            if best >= 0 {
+                out.push(best)
+            }
+        }
+        for other in 0..self.families.len {
+            if other == first {
+                continue
+            }
+            var best = -1
+            for i in 0..self.faces.len {
+                if self.family_of[i] == other && (best < 0 || closer(self.faces[i], self.faces[best], weight, italic)) {
                     best = i
                 }
             }
@@ -129,6 +180,10 @@ pub struct Style {
     /// From 100 to 900: 400 regular, 700 bold.
     pub weight: i64 = 400
     pub italic: bool = false
+    /// The family it is set in before the others, by its name or an alias of it
+    /// (`Fonts.alias`), as `"monospace"`; empty for the fonts in their order. Characters the
+    /// family lacks are set in the others.
+    pub family: String = ""
     /// Red, green, blue and alpha, a byte each, as `0x366ffbff`.
     pub color: u32 = 0x000000ff
     pub underline: bool = false
@@ -824,7 +879,7 @@ fn covering(text: str, spans: [Span]): List<Span> {
 
 /// Whether two styles shape alike: everything but colour and lines.
 fn shapes_alike(a: Style, b: Style): bool {
-    return a.size == b.size && a.weight == b.weight && a.italic == b.italic && a.language == b.language && a.features == b.features
+    return a.size == b.size && a.weight == b.weight && a.italic == b.italic && a.family == b.family && a.language == b.language && a.features == b.features
 }
 
 /// The text cut into pieces to shape: where the script, the bidi level, or the style's
@@ -875,7 +930,7 @@ fn itemize(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], 
 /// Shapes bytes `start` to `end`, one item, each grapheme with the first font of the style's
 /// fallback list that has its characters, in stretches of one font.
 fn split_by_font(fonts: Fonts, mut shapes: font.ShapeCache, text: str, start: i64, end: i64, span: i64, level: u8, style: Style, script: str, mut out: List<Piece>) {
-    const list = fonts.fallback(style.weight, style.italic)
+    const list = fonts.fallback(style.weight, style.italic, style.family)
     var cur = -1
     var from = start
     var at = start
@@ -958,16 +1013,53 @@ fn shape_piece(fonts: Fonts, mut shapes: font.ShapeCache, text: str, start: i64,
 }
 
 /// How far a glyph moves the pen on a line: control characters, which fonts draw as missing
-/// glyphs, take no room, and a tab four spaces.
-fn advance_of(text: str, g: font.Glyph, size: f64): f64 {
+/// glyphs, take no room. A tab's room depends on where it is in its line (`tab_stops`): here
+/// it takes none.
+fn advance_of(text: str, g: font.Glyph): f64 {
     const b = text[g.cluster]
-    if b == 9 {
-        return size
-    }
     if b < 32 || b == 127 || is_break_at(text, g.cluster) {
         return 0
     }
     return g.x_advance
+}
+
+/// How many spaces apart tab stops are.
+const TAB_SPACES: f64 = 4
+
+/// How far apart a font's tab stops are at a size: four of its spaces, so that in a
+/// monospaced face a tab reaches the column a tab reaches in an editor.
+fn tab_width(f: font.Font, size: f64): f64 {
+    if const space = f.glyph_for(' ') {
+        const w = f.advance(space, size)
+        if w > 0 {
+            return w * TAB_SPACES
+        }
+    }
+    return size
+}
+
+/// Gives each tab its room: from where it is in its line (a line of the text, from a line
+/// break to the next) to the next tab stop, the stops `tab[i]` apart for the tab at byte `i`.
+/// `advance[i + 1]` is the advance of the character at byte `i`.
+fn tab_stops(text: str, mut advance: List<f64>, tab: Map<i64, f64>) {
+    if tab.len == 0 {
+        return
+    }
+    var x = 0.0
+    for i in 0..text.len {
+        if const stop = tab.get(i) {
+            var room = stop - (x - math.floor(x / stop) * stop)
+            // A tab that starts on a stop, or a hair before one, goes to the next.
+            if room < 0.01 * stop {
+                room += stop
+            }
+            advance[i + 1] = room
+        }
+        x += advance[i + 1]
+        if is_break_at(text, i) {
+            x = 0
+        }
+    }
 }
 
 /// Whether the character at `i` is one a line breaks after and that is not drawn.
@@ -1003,13 +1095,18 @@ struct Found {
 fn set_lines(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options, pieces: [Piece], bidi: unicode.Bidi): Layout {
     // The advance of the text before each byte.
     var before = List<f64>.filled(0, text.len + 1)
+    var tabs = Map<i64, f64>.new()
     for p in pieces {
         for g in p.shaped.glyphs {
             if g.cluster >= 0 && g.cluster < text.len {
-                before[g.cluster + 1] += advance_of(text, g, p.shaped.size)
+                before[g.cluster + 1] += advance_of(text, g)
+                if text[g.cluster] == 9 {
+                    tabs[g.cluster] = tab_width(fonts.get(p.font), p.shaped.size)
+                }
             }
         }
     }
+    tab_stops(text, mut before, tabs)
     for i in 0..text.len {
         before[i + 1] += before[i]
     }
@@ -1098,7 +1195,7 @@ fn set_lines(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span]
             ellipsis.push(run)
             truncated = true
         }
-        const set = set_line(fonts, mut shapes, text, spans, options, pieces, bidi, f.start, if cut_short { ce } else { f.end }, ce, f.hard || i == found.len - 1, top, ellipsis)
+        const set = set_line(fonts, mut shapes, text, spans, options, pieces, bidi, before, f.start, if cut_short { ce } else { f.end }, ce, f.hard || i == found.len - 1, top, ellipsis)
         var line = set
         if cut_short {
             line.end = f.end
@@ -1167,7 +1264,7 @@ fn span_index(spans: [Span], offset: i64): i64 {
 
 /// The ellipsis, shaped in a style, with the first font that has it.
 fn ellipsis_run(fonts: Fonts, mut shapes: font.ShapeCache, ellipsis: str, style: Style, span: i64): GlyphRun {
-    const list = fonts.fallback(style.weight, style.italic)
+    const list = fonts.fallback(style.weight, style.italic, style.family)
     var chosen = if list.len > 0 { list[0] } else { 0 }
     var shown = ellipsis
     var found = false
@@ -1194,7 +1291,7 @@ fn ellipsis_run(fonts: Fonts, mut shapes: font.ShapeCache, ellipsis: str, style:
 
 /// Sets one line: bytes `start` to `end`, showing up to `ce`, at `top`, in visual order from
 /// x 0; `place_line` moves it into place.
-fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options, pieces: [Piece], bidi: unicode.Bidi, start: i64, end: i64, ce: i64, hard: bool, top: f64, own ellipsis: List<GlyphRun>): Line {
+fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span], options: Options, pieces: [Piece], bidi: unicode.Bidi, before: [f64], start: i64, end: i64, ce: i64, hard: bool, top: f64, own ellipsis: List<GlyphRun>): Line {
     const shown_end = ws_end(text, start, end)
     const rtl = bidi.paragraph_level(start) & 1 == 1
     // How high the line is: the most any piece on it reaches above and below the baseline.
@@ -1212,7 +1309,7 @@ fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span],
     if !seen {
         // An empty line is as high as its style's first font.
         const style = spans[span_index(spans, start)].style
-        const list = fonts.fallback(style.weight, style.italic)
+        const list = fonts.fallback(style.weight, style.italic, style.family)
         if list.len > 0 {
             const m = fonts.get(list[0]).line_metrics(style.size)
             const (a, d) = extent(m.ascent, m.descent + m.line_gap, style.size, options.line_height)
@@ -1245,7 +1342,7 @@ fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span],
                 const lo = most(p.start, v.start)
                 const hi = least(p.end, v.end)
                 const glyphs = line_glyphs(fonts, mut shapes, text, p, lo, hi, start, shown_end)
-                add_runs(fonts, text, spans, p, glyphs, lo, hi, ce, baseline, mut x, mut content_w, mut runs)
+                add_runs(fonts, text, spans, p, glyphs, before, lo, hi, ce, baseline, mut x, mut content_w, mut runs)
             }
         }
     }
@@ -1342,13 +1439,19 @@ fn unsafe_at(glyphs: [font.Glyph], offset: i64): bool {
 }
 
 /// Adds the glyphs of a piece on a line as runs, one for each span they fall in, from `x`.
-fn add_runs(fonts: Fonts, text: str, spans: [Span], p: Piece, glyphs: [font.Glyph], lo: i64, hi: i64, ce: i64, baseline: f64, mut x: f64, mut content_w: f64, mut runs: List<GlyphRun>) {
+/// A tab takes the room to its tab stop (`before`, the advance of the text before each byte),
+/// and is drawn as a space is: a font has no glyph for it but the mark of a missing one.
+fn add_runs(fonts: Fonts, text: str, spans: [Span], p: Piece, glyphs: [font.Glyph], before: [f64], lo: i64, hi: i64, ce: i64, baseline: f64, mut x: f64, mut content_w: f64, mut runs: List<GlyphRun>) {
     const face = fonts.get(p.font)
     const rtl = p.level & 1 == 1
     var cur: GlyphRun? = None
     for g in glyphs {
         const s = span_index(spans, g.cluster)
-        const adv = advance_of(text, g, p.shaped.size)
+        const tab = text[g.cluster] == 9
+        const adv = if tab { before[g.cluster + 1] - before[g.cluster] } else { advance_of(text, g) }
+        // Nor has a font a glyph for a control character.
+        const blank = tab || text[g.cluster] < 32 || text[g.cluster] == 127
+        const id = if blank { face.glyph_for(' ') ?? g.id } else { g.id }
         if const c = cur {
             if c.span != s {
                 runs.push(take(mut cur)!)
@@ -1358,7 +1461,7 @@ fn add_runs(fonts: Fonts, text: str, spans: [Span], p: Piece, glyphs: [font.Glyp
             cur = GlyphRun { font: p.font, font_id: face.id, size: p.shaped.size, span: s, start: most(lo, spans[s].start), end: least(hi, spans[s].end), rtl: rtl, x: x, width: 0, glyphs: [], oblique: spans[s].style.italic && !face.italic }
         }
         mut r = cur!
-        r.glyphs.push(Glyph { id: g.id, cluster: g.cluster, x: x + g.x_offset, y: baseline - g.y_offset, pen: x, advance: adv })
+        r.glyphs.push(Glyph { id: id, cluster: g.cluster, x: x + g.x_offset, y: baseline - g.y_offset, pen: x, advance: adv })
         r.width += adv
         x += adv
         if g.cluster < ce {
@@ -1434,6 +1537,11 @@ fn place_line(mut line: Line, align: Align, box: f64, text: str, bounded: bool) 
 /// `None`. The `ui` module's windows on macOS search the system's fonts with one.
 pub type FindFace = fn(u32, i64, bool): font.Font?
 
+/// Where a typesetter finds a family that a style asks for by a name its fonts do not know
+/// (`Style.family`, as `"monospace"`): the family's faces, or none. The `ui` module's windows
+/// give the monospaced faces this way, read the first time text asks for them.
+pub type FindFamily = fn(str): List<font.Font>
+
 /// Lays out paragraphs with a set of fonts, keeping the shaped runs and the layouts it made:
 /// a layout asked for in this frame or the one before is not made again, so text that did
 /// not change costs a lookup. `end_frame` forgets what the frame before did not use.
@@ -1447,6 +1555,10 @@ pub struct Typesetter {
     /// others: for a character no face has, or a weight or slant that no face of the family
     /// that has it is near. Each is asked for once.
     pub find: FindFace? = None
+    /// Where a family that a style names and the fonts lack is found, the first time text
+    /// asks for it: its faces are added after the others, and the name is made an alias of
+    /// their family. Each name is asked for once.
+    pub families: FindFamily? = None
     asked: Set<String> = Set<String>.new()
     /// The layouts by a hash of what they were laid out from, each with those that hash alike.
     current: Map<i64, List<shared LayoutEntry>> = Map<i64, List<shared LayoutEntry>>.new()
@@ -1492,6 +1604,11 @@ pub struct Typesetter {
             }
         }
         self.misses += 1
+        for s in spans {
+            if s.style.family.len > 0 {
+                self.want_family(s.style.family)
+            }
+        }
         if self.find != None {
             // The spans as the layout reads them: in order, inside the text, covering it. A
             // span left past the end of the text by an edit read out of bounds before.
@@ -1526,6 +1643,42 @@ pub struct Typesetter {
             n += b.len
         }
         return n
+    }
+
+    /// Asks `families` for the family a style names, unless the fonts know the name or it was
+    /// asked for before, and adds its faces.
+    fn want_family(mut self, name: str) {
+        if self.fonts.has_family(name) {
+            return
+        }
+        const finder = self.families ?? return
+        const key = "family/{name}"
+        if self.asked.contains(key) {
+            return
+        }
+        self.asked.insert(key.copy())
+        var found = finder(name)
+        found.reverse()
+        var family = String.new()
+        while found.len > 0 {
+            const f = found.pop()!
+            if family.len == 0 {
+                family = f.family.copy()
+            }
+            var have = false
+            for i in 0..self.fonts.len() {
+                const g = self.fonts.get(i)
+                if g.family == f.family && g.style == f.style && g.weight == f.weight && g.italic == f.italic {
+                    have = true
+                }
+            }
+            if !have {
+                _ = self.fonts.add(f)
+            }
+        }
+        if family.len > 0 {
+            _ = self.fonts.alias(name, family)
+        }
     }
 
     /// Asks `find` for a face for character `c` in a weight and slant, unless a face that has
@@ -1618,6 +1771,7 @@ fn layout_hash(text: str, spans: [Span], options: Options): i64 {
         h = mix(h, quantized(st.size))
         h = mix(h, st.weight)
         h = mix(h, if st.italic { 1 } else { 0 })
+        h = mix(h, st.family.len)
         h = mix(h, st.color as i64)
     }
     return with_text(h, text)

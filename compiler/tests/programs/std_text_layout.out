@@ -29,9 +29,9 @@ line breaks: 31.68 x 108.96, baseline 17.10
   [11, 16) x 0.00 w 31.68 top 65.38 h 21.79 base 82.48 hard "four"
     font 0 span 0 ltr x 0.00 w 31.68 4 glyphs "four"
   [16, 16) x 0.00 w 0.00 top 87.17 h 21.79 base 104.27 hard ""
-CR LF and a tab: 34.82 x 43.58, baseline 17.10
-  [0, 5) x 0.00 w 34.82 top 0.00 h 21.79 base 17.10 hard "a\tb"
-    font 0 span 0 ltr x 0.00 w 34.82 3 glyphs "a\tb"
+CR LF and a tab: 26.48 x 43.58, baseline 17.10
+  [0, 5) x 0.00 w 26.48 top 0.00 h 21.79 base 17.10 hard "a\tb"
+    font 0 span 0 ltr x 0.00 w 26.48 3 glyphs "a\tb"
   [5, 6) x 0.00 w 7.68 top 21.79 h 21.79 base 38.90 hard "c"
     font 0 span 0 ltr x 0.00 w 7.68 1 glyphs "c"
 empty: 0.00 x 21.79, baseline 17.10

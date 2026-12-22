@@ -1302,9 +1302,9 @@ fn span(r: Run): ui.View<Markdown> {
     }
     if r.link.len > 0 {
         const to = r.link.copy()
-        return Span(r.text, weight: weight, color: color, italic: r.emphasis, underline: true, strikethrough: r.strike, on_click: (mut me) => me.on_link(to.copy()))
+        return Span(r.text, weight: weight, color: color, italic: r.emphasis, underline: true, strikethrough: r.strike, on_click: (mut me) => me.on_link(to.copy()), mono: r.code)
     }
-    return Span(r.text, weight: weight, color: color, italic: r.emphasis, strikethrough: r.strike)
+    return Span(r.text, weight: weight, color: color, italic: r.emphasis, strikethrough: r.strike, mono: r.code)
 }
 
 // ---- Tests.
