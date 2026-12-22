@@ -1,0 +1,16 @@
+text 24 22 65 20 #6e6e73ff size=14 "Type here"
+caret: quad 23 22 1 20 fill=#366ffbff
+after two letters: quad 37 22 1 20 fill=#366ffbff
+ok      the caret is before the placeholder, not on its first letter
+a test's caret after 600 ms: quad 23 22 1 20 fill=#366ffbff, animating: false
+blinking, at once: quad 23 22 1 20 fill=#366ffbff
+540 ms on: none
+530 ms more: quad 23 22 1 20 fill=#366ffbff
+hidden again: none
+after a letter: quad 33 22 1 20 fill=#366ffbff
+settles while it blinks: 0.0 ms
+ok      a caret that blinks shows and hides, and is whole again after a key
+not in front: none
+in front again: quad 23 22 1 20 fill=#366ffbff
+ok      a window that is not in front draws no caret
+3 passed, 0 failed

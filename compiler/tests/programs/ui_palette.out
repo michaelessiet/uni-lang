@@ -124,7 +124,7 @@ layer clip=112 72 576 384 radius=12
 quad 112 72 576 384 fill=#ffffffe0 border=#e4e4e7ff/1 radius=12
 path 129 85 14 14 #71717bff triangles=108
 text 152 82 279 20 #71717bff size=14 "Search commands, projects, and threads…"
-quad 152 82 1 20 fill=#1b4ed8ff
+quad 151 82 1 20 fill=#1b4ed8ff
 quad 112 112 576 1 fill=#e4e4e7ff
 text 128 123 41 17 #71717bff size=12 "Actions"
 layer clip=116 146 568 272

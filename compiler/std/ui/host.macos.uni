@@ -4012,6 +4012,10 @@ fn step_once(h: shared mut Host): f64 {
                 rebuild(h, WHY_TIMER)
                 built = true
             }
+            // A caret showed or hid: the window is drawn again as it is, with nothing built.
+            if tick_caret(mut h.rt) {
+                want_frame(h, WHY_TIMER)
+            }
         }
     }
     // The windows that opened since the last turn are made, and those that closed let go.
@@ -4041,6 +4045,9 @@ fn step_once(h: shared mut Host): f64 {
             wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
         }
         if const w = touch_wait(h.rt) {
+            wait = soonest(wait, w)
+        }
+        if const w = caret_wait(h.rt) {
             wait = soonest(wait, w)
         }
     }
@@ -4505,6 +4512,8 @@ fn show_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
     device.prepare_window()
     rt.clipboard = Box.new(Pasteboard {})
+    // A caret blinks, as the system's own do.
+    rt.caret_blinks = true
     // Overlay scroll bars, as the system shows them with a trackpad, or ones always shown.
     unsafe {
         rt.scroll_bars = if apple.NSScroller.preferredScrollerStyle() == apple.NS_SCROLLER_STYLE_OVERLAY { WhenScrolling } else { Always }

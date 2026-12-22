@@ -2717,6 +2717,8 @@ fn hand_over(mut from: Runtime, mut to: Runtime) {
     exchange(mut from.notices, mut to.notices)
     exchange(mut from.now, mut to.now)
     exchange(mut from.reduce_motion, mut to.reduce_motion)
+    exchange(mut from.caret_blinks, mut to.caret_blinks)
+    exchange(mut from.caret_since, mut to.caret_since)
     exchange(mut from.dark, mut to.dark)
     exchange(mut from.accent, mut to.accent)
     exchange(mut from.reduce_transparency, mut to.reduce_transparency)
@@ -3783,6 +3785,12 @@ struct Runtime {
     now: f64 = 0
     /// The platform's Reduce Motion setting: animations arrive at once.
     reduce_motion: bool = false
+    /// Whether the caret of a field or an editor blinks, as a platform with a screen has it
+    /// (`Tester.set_caret_blink` for a test); since when it has been still (a key, a click or
+    /// the focus moving shows it whole again); and whether it showed at the last tick.
+    caret_blinks: bool = false
+    caret_since: f64 = 0
+    caret_was: bool = true
     /// What the window's `keymap`, `theme`, `dark_theme`, `title_bar` and `glass` arguments
     /// gave.
     keymap: Keymap? = None
@@ -5185,6 +5193,7 @@ struct Runtime {
 
     /// Text typed into the focused field, put in place of what is selected.
     fn insert_text(mut self, f: Node, s: str, kind: EditKind) {
+        self.caret_since = self.now
         const st = self.field_state(f)
         self.apply_edit(f, text.replace(f.text, st.sel, s), kind)
     }
@@ -5289,6 +5298,7 @@ struct Runtime {
         self.pointer_move(x, y)
         self.focus_visible = false
         self.keys_last = false
+        self.caret_since = self.now
         hide_tooltip(mut self)
         // A click outside the open menus closes them, and goes no further.
         if self.menus.len > 0 && !in_menus(self, self.hover) {
@@ -5473,6 +5483,7 @@ struct Runtime {
             return
         }
         const was = swap_out(mut self.focus, path.copy())
+        self.caret_since = self.now
         if const f = find(self.tree, path) {
             if f.kind == TextField || f.kind == TextArea {
                 var st = self.field_state(f)
@@ -5525,6 +5536,7 @@ struct Runtime {
     /// Text typed into the focused field, as if it were typed after what it shows. A line
     /// break presses Enter.
     fn type_text(mut self, text: str) {
+        self.caret_since = self.now
         for c in text.chars() {
             if c == '\n' {
                 self.key("enter")
@@ -5873,6 +5885,7 @@ struct Runtime {
         tick_touch(mut self)
         tick_tooltip(mut self)
         tick_sequence(mut self)
+        _ = tick_caret(mut self)
     }
 
     /// The scene of the window as it is now.
@@ -7055,7 +7068,7 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
     // The caret, which is the input method's while it composes: none while it converts a
     // clause.
     const converting = st.composing.len > 0 && !st.composing_sel.is_empty()
-    if focused && st.sel.is_empty() && !s.disabled && !converting {
+    if focused && st.sel.is_empty() && !s.disabled && !converting && caret_shown(rt) {
         const offset = if v.placeholder { 0 } else { caret_offset(n, st) }
         var c = v.layout.caret(offset, st.sel.upstream)
         if v.placeholder {
@@ -7063,11 +7076,60 @@ fn paint_field(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
             c.y = 0
         }
         const x = math.max(inner.x, math.min(snap(v.x + c.x), inner.x + inner.width - 1))
-        const caret = Rect { x: x, y: v.y + c.y, width: 1, height: c.height }
-        if const shown = clip_rect(caret, inner) {
+        var caret = Rect { x: x, y: v.y + c.y, width: 1, height: c.height }
+        if v.placeholder && !v.layout.lines[0].rtl {
+            // Before the placeholder, a point clear of its first letter, which it was drawn on.
+            caret.x = inner.x - 1
+            scene.commands.push(Quad(caret, t.accent, None, 0, 0))
+        } else if const shown = clip_rect(caret, inner) {
             scene.commands.push(Quad(if area { shown } else { caret }, t.accent, None, 0, 0))
         }
     }
+}
+
+/// How long a caret that blinks shows, and how long it is then hidden.
+const CARET_BLINK_MS: f64 = 530
+
+/// Whether the caret of the focused field or editor is drawn now: not in a window that is not
+/// in front, and, where carets blink, for the first half of each turn since something was
+/// last typed or clicked or the focus moved.
+fn caret_shown(rt: Runtime): bool {
+    if !rt.active {
+        return false
+    }
+    if !rt.caret_blinks {
+        return true
+    }
+    return (((rt.now - rt.caret_since) / CARET_BLINK_MS) as i64) % 2 == 0
+}
+
+/// Whether a caret that blinks is in the window: the focus is in a field or an editor.
+fn caret_blinking(rt: Runtime): bool {
+    if !rt.caret_blinks || !rt.active || rt.focus.len == 0 {
+        return false
+    }
+    const f = find(rt.tree, rt.focus) ?? return false
+    return (f.kind == TextField || f.kind == TextArea || f.kind == Editor) && !f.style.disabled
+}
+
+/// How long until a caret that blinks shows or hides next, in milliseconds; `None` when none
+/// is in the window. A platform wakes then to draw it, and draws nothing between.
+fn caret_wait(rt: Runtime): f64? {
+    if !caret_blinking(rt) {
+        return None
+    }
+    const since = rt.now - rt.caret_since
+    return CARET_BLINK_MS - (since - math.floor(since / CARET_BLINK_MS) * CARET_BLINK_MS)
+}
+
+/// As the clock moves: whether a caret in the window showed or hid, and is to be drawn again.
+fn tick_caret(mut rt: Runtime): bool {
+    const shown = caret_shown(rt)
+    if shown == rt.caret_was {
+        return false
+    }
+    rt.caret_was = shown
+    return caret_blinking(rt) || !shown
 }
 
 /// A text field's text laid out as shown, and where its top left is.
@@ -8118,6 +8180,15 @@ pub struct Tester<C> {
         }
         self.events = self.rt.log.entries.copy()
         return self.rt.now - start
+    }
+
+    /// Whether the caret of a field or an editor blinks, as it does on a screen: showing for
+    /// half a second and hidden for the next, from when something was last typed or clicked.
+    /// A test's does not unless it asks, so that a scene is the same whenever it is taken.
+    pub fn set_caret_blink(mut self, on: bool) {
+        self.rt.caret_blinks = on
+        self.rt.caret_since = self.rt.now
+        self.frame()
     }
 
     /// The platform's Reduce Motion setting: with it on, animations arrive at once.

@@ -440,6 +440,13 @@ field's identity: the selection with its caret's affinity, how far its text is s
 what an input method is composing. When the program changes the text itself, a rewrite of the
 same length (to capitals, say) keeps the selection, and other text puts the caret at its end.
 
+The caret is a line a point wide in the accent colour. On a screen it blinks, showing for half
+a second and hidden for the next, whole again whenever something is typed or clicked or the
+focus moves; between blinks the window is not drawn. A test's caret is still, so that a scene
+is the same whenever it is taken, unless it asks with `Tester.set_caret_blink(true)`. In an
+empty field it stands before the placeholder, a point clear of its first letter, and a window
+that is not in front draws none.
+
 - **The pointer.** A click places the caret at the grapheme boundary nearest the point,
   Shift-click extends the selection, dragging selects, a double click selects a word
   (`unicode.word_at`) and a triple click everything, or in a text area the paragraph.
@@ -1624,7 +1631,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
-| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
+| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |
