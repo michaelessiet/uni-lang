@@ -1,0 +1,24 @@
+// uni: test
+// A text field narrower than its placeholder: the placeholder ends with an ellipsis, as a text
+// cut short does, rather than being clipped mid-word; what is typed is never cut so.
+@experimental import ui
+@experimental import ui.testing
+
+struct Form implements ui.Component {
+    @state draft: String = ""
+
+    fn view(self): ui.View<Form> {
+        return Row(padding: 10) {
+            TextField(self.draft, on_change: (mut me, t) => me.draft = t, label: "Task", placeholder: "9:00 summarize my inbox · weekdays at 9 · every 30m", width: 180)
+        }
+    }
+}
+
+test "a long placeholder ends with an ellipsis, and typed text doesn't" {
+    var t = ui.testing.start(Form {}, width: 220, height: 60)
+    const empty = t.scene()
+    assert empty.contains("\"9:00 summarize my in…\"")
+    t.type_text(label: "Task", text: "every 30m check the build and tell me")
+    const typed = t.scene()
+    assert !typed.contains("…") && typed.contains("tell me")
+}

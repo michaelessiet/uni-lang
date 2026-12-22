@@ -4903,7 +4903,9 @@ struct Runtime {
             const y = n.frame.y + n.style.padding_top - st.scroll
             return FieldView { layout: l, x: snap(inner_x), y: snap(y), placeholder: empty }
         }
-        const l = self.texts.line(shown, 14, 400)
+        // A placeholder longer than the field ends with an ellipsis rather than being clipped
+        // mid-word; typed text scrolls instead.
+        const l = if empty && inner_w > 1.0 { self.texts.setter.layout(shown, text.Style { size: 14, weight: 400 }, text.Options { width: Some(inner_w), wrap: false, scale: self.texts.scale }) } else { self.texts.line(shown, 14, 400) }
         var x = inner_x - st.scroll
         // Right-to-left text starts at the right.
         if l.lines[0].rtl && l.width < inner_w {
