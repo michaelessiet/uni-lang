@@ -80,12 +80,12 @@ opened again, empty: ""
 open after a click outside: false
 focus: Commands
 ok      no matches, Escape and a click outside
-50.0 ms: ["layer opacity=0.26", "shadow 112 78 576 384 radius=12 blur=24 color=#00000033"]
-100.0 ms: ["layer opacity=0.63", "shadow 112 75 576 384 radius=12 blur=24 color=#00000033"]
-150.0 ms: ["layer opacity=0.87", "shadow 112 73 576 384 radius=12 blur=24 color=#00000033"]
-200.0 ms: ["layer opacity=0.98", "shadow 112 72 576 384 radius=12 blur=24 color=#00000033"]
-still after 217.0 ms more: ["shadow 112 72 576 384 radius=12 blur=24 color=#00000033"]
-going: ["layer opacity=0.74", "shadow 112 74 576 384 radius=12 blur=24 color=#00000033"], in the layout: false
+50.0 ms: ["layer opacity=0.26", "shadow 112 86 576 384 radius=12 blur=24 color=#00000033"]
+100.0 ms: ["layer opacity=0.63", "shadow 112 83 576 384 radius=12 blur=24 color=#00000033"]
+150.0 ms: ["layer opacity=0.87", "shadow 112 81 576 384 radius=12 blur=24 color=#00000033"]
+200.0 ms: ["layer opacity=0.98", "shadow 112 80 576 384 radius=12 blur=24 color=#00000033"]
+still after 217.0 ms more: ["shadow 112 80 576 384 radius=12 blur=24 color=#00000033"]
+going: ["layer opacity=0.74", "shadow 112 82 576 384 radius=12 blur=24 color=#00000033"], in the layout: false
 gone: []
 ok      it rises in on a spring and sinks out
 window "Palette"
@@ -118,7 +118,7 @@ quad 339 571 122 32 border=#d4d4d8ff/1 radius=8
 path 352 580 14 14 #27272aff triangles=108
 text 373 577 75 20 #27272aff size=14 "Commands"
 text 331 615 136 17 #71717bff size=12 "Ctrl+K opens the palette"
-shadow 112 72 576 384 radius=12 blur=24 color=#00000033
+shadow 112 80 576 384 radius=12 blur=24 color=#00000033
 backdrop 112 72 576 384 radius=12 blur=24
 layer clip=112 72 576 384 radius=12
 quad 112 72 576 384 fill=#ffffffe0 border=#e4e4e7ff/1 radius=12

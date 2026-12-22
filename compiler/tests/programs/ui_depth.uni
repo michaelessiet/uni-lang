@@ -1,0 +1,68 @@
+// uni: test
+// Depth: a layer's shadow falls below it, and a scroll view's edge fades into what is behind
+// it (its own background, or the nearest around it), not into the window's.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state open: bool = false
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 300) {
+            Row(grow: 1) {
+                Column(width: 120, background: Surface) {
+                    Scroll(height: 100, fade: 16, key: 1) {
+                        for i in 0..20 {
+                            Text("Row {i}")
+                        }
+                    }
+                }
+                Column(grow: 1, padding: 8, gap: 8) {
+                    Scroll(height: 100, fade: 16, key: 2) {
+                        for i in 0..20 {
+                            Text("Line {i}")
+                        }
+                    }
+                    Button("Open", on_click: (mut me) => me.open = true).tooltip("Opens it")
+                }
+            }
+            if self.open {
+                Dialog("Sure?", on_dismiss: (mut me) => me.open = false, width: 200) {
+                    Scroll(height: 60, fade: 12, key: 3) {
+                        for i in 0..20 {
+                            Text("Item {i}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The lines of the scene that hold `what`.
+fn lines(mut app: ui.Tester<Page>, what: str): String {
+    var out: List<String> = []
+    const scene = app.scene()
+    for l in scene.split("\n") {
+        if l.contains(what) {
+            out.push("  {l}")
+        }
+    }
+    return out.join("\n")
+}
+
+test "a scroll view's edge fades into what is behind it" {
+    var app = ui.testing.start(Page {})
+    print("on a sidebar's surface, and on the window:\n{lines(mut app, "linear")}")
+    app.click(text: "Open")
+    print("with a dialog open, whose list fades into the dialog's:\n{lines(mut app, "linear")}")
+}
+
+test "a layer's shadow falls below it" {
+    var app = ui.testing.start(Page {})
+    app.hover(role: Button, label: "Open")
+    app.advance(700)
+    print("a tooltip, 2 points down:\n{lines(mut app, "shadow")}\n{lines(mut app, "quad 2")}")
+    app.click(text: "Open")
+    print("a dialog, 8 points down:\n{lines(mut app, "shadow")}\n{lines(mut app, "border=#d2d2d7ff/1 radius=12")}")
+}

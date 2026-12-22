@@ -37,7 +37,7 @@ quad 8 204 284 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
 text 16 210 37 20 #1d1d1fff size=14 "•••••••"
 quad 8 244 284 32 fill=#f5f5f780 border=#d2d2d7ff/1 radius=6
 text 121 250 57 20 #1d1d1f80 size=14 "Disabled"
-shadow 90 300 120 36 radius=12 blur=24 color=#00000033
+shadow 90 308 120 36 radius=12 blur=24 color=#00000033
 layer clip=90 300 120 36 radius=12
 quad 90 300 120 36 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
 text 98 308 55 20 #1d1d1fff size=14 "Popover"

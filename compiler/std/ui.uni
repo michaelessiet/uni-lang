@@ -517,7 +517,7 @@ struct Style {
     yields: bool = false
     /// A row that scrolls across when its children are wider than it (`Row(scroll: true)`).
     scroll_x: bool = false
-    /// How far a scroll view's or list's content fades into the window's background at an edge
+    /// How far a scroll view's or list's content fades into what is behind it at an edge
     /// past which there is more to scroll to, in points; 0 for none.
     fade: f64 = 0
     background: Color? = None
@@ -3836,6 +3836,8 @@ struct Runtime {
     /// the outermost of them (`focus_ring`).
     clips: List<Rect> = []
     rings: List<RingDue> = []
+    /// While painting: the colour behind the view being painted, outermost first.
+    grounds: List<Rgba> = []
     /// The focus as the last frame left it.
     settled_focus: String = ""
     /// The elements with `autofocus`, or whose `focused` was true, at the last frame.
@@ -6092,6 +6094,7 @@ struct Runtime {
         self.ghosts_drawn.clear()
         self.clips.clear()
         self.rings.clear()
+        self.grounds.clear()
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)
@@ -6543,10 +6546,13 @@ fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
     if n.kind == Dialog {
         scene.commands.push(Quad(Rect { x: 0, y: 0, width: rt.width, height: rt.height }, t.scrim, None, 0, 0))
     }
+    // Lit from above: the shadow falls below the layer, a tooltip's 2 points down and a
+    // menu's, popover's or dialog's 8, so that its top edge stays crisp and its foot carries
+    // the depth.
     if n.kind == Tooltip {
-        scene.commands.push(Shadow(r, radius, 8, t.shadow))
+        scene.commands.push(Shadow(Rect { x: r.x, y: r.y + 2, width: r.width, height: r.height }, radius, 8, t.shadow))
     } else {
-        scene.commands.push(Shadow(r, radius, 24, t.shadow))
+        scene.commands.push(Shadow(Rect { x: r.x, y: r.y + 8, width: r.width, height: r.height }, radius, 24, t.shadow))
     }
     if blurs && !faded {
         scene.commands.push(Backdrop(r, radius, n.style.blur))
@@ -7130,18 +7136,38 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         scene.commands.push(Layer(Some(r), radius, 1))
         rt.clips.push(r)
     }
+    // What its children are painted on: its own background over what was behind it.
+    const under = rt.grounds.last() ?? t.background
+    const own_ground: Rgba? = match n.kind {
+        Window => None
+        Popover | Dialog | Menu => Some(own_fill ?? t.popover)
+        _ => own_fill
+    }
+    var behind = under
+    if const g = own_ground {
+        // Laid over what was behind it; a window of glass stays as clear as it was.
+        const a = g.a + under.a * (1 - g.a)
+        if a > 0 {
+            const k = under.a * (1 - g.a)
+            behind = Rgba { r: (g.r * g.a + under.r * k) / a, g: (g.g * g.a + under.g * k) / a, b: (g.b * g.a + under.b * k) / a, a: a }
+        }
+    } else if n.kind == Window {
+        behind = own_fill ?? t.background
+    }
+    rt.grounds.push(behind)
     for c in n.children {
         if !is_layer(c.kind) {
             paint_node(mut rt, c, mut scene)
         }
     }
+    _ = rt.grounds.pop()
     if clips {
         _ = rt.clips.pop()
         if rt.ghosts.len > 0 {
             paint_ghosts_in(mut rt, n, mut scene)
         }
         if n.style.fade > 0 && (n.kind == List || n.kind == Scroll) {
-            fade_edges(rt, n, t, mut scene)
+            fade_edges(rt, n, behind, mut scene)
         }
         scene.commands.push(EndLayer)
         if const thumb = scroll_thumb(rt, n) {
@@ -7177,10 +7203,12 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     }
 }
 
-/// A scroll view's or list's content fading into the window's background at its top when it is
-/// scrolled down, and at its foot when there is more below (`fade`), so that what runs under an
-/// edge isn't cut off mid-line.
-fn fade_edges(rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
+/// A scroll view's or list's content fading at its top when it is scrolled down, and at its
+/// foot when there is more below (`fade`), so that what runs under an edge isn't cut off
+/// mid-line. It fades into `solid`, what the content is painted on: the scroll view's own
+/// background, or that of the nearest view around it that has one (a sidebar's, a card's, a
+/// popover's), and the window's where none has.
+fn fade_edges(rt: Runtime, n: Node, solid: Rgba, mut scene: Scene) {
     const r = n.frame
     const h = math.min(n.style.fade, r.height / 3)
     if h <= 0 {
@@ -7188,7 +7216,6 @@ fn fade_edges(rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
     }
     const at = rt.scroll.get(n.path) ?? 0.0
     const most = rt.scroll_max.get(n.path) ?? 0.0
-    const solid = t.background
     const clear = Rgba { r: solid.r, g: solid.g, b: solid.b, a: 0 }
     if at > 0.5 {
         scene.commands.push(Gradient(Rect { x: r.x, y: r.y, width: r.width, height: h }, 0, [solid, clear], [0.0, 1.0], false, r.x, r.y, r.x, r.y + h))
