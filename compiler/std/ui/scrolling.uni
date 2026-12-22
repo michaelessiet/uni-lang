@@ -657,6 +657,10 @@ fn wheel(mut rt: Runtime, x: f64, y: f64, dy: f64, elastic: bool = false) {
             rt.velocity.remove(at)
             return
         }
+        // A menu at its end keeps the wheel: what is behind it stays where it is.
+        if at.ends_with("/menu") {
+            return
+        }
         const parent = last_slash(at) ?? return
         at = scroll_around(rt.tree, at[0..parent]) ?? return
     }

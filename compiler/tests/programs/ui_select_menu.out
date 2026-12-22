@@ -12,4 +12,6 @@ scrolled, its last option is in it: true
 the keys bring the option they highlight into it: true
 chosen: 39
 ok      a menu taller than the window stays in it and scrolls
-3 passed, 0 failed
+the page behind: 0.0
+ok      the wheel over an open menu does not scroll what is behind it
+4 passed, 0 failed

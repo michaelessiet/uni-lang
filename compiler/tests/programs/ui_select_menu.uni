@@ -86,3 +86,26 @@ test "a menu taller than the window stays in it and scrolls" {
     app.press("enter")
     print("chosen: {app.root.chosen}")
 }
+
+struct Form implements ui.Component {
+    chosen: i64 = 0
+
+    fn view(self): ui.View<Form> {
+        return Window("Form", width: 320, height: 200) {
+            Scroll(grow: 1, padding: 12, gap: 8, key: 9) {
+                Select(self.chosen, ["One".copy(), "Two".copy()], "Number", (mut me, own i: i64) => me.chosen = i)
+                for i in 0..20 {
+                    Text("Line {i + 1}")
+                }
+            }
+        }
+    }
+}
+
+test "the wheel over an open menu does not scroll what is behind it" {
+    var app = ui.testing.start(Form {})
+    app.click(label: "Number")
+    const m = app.frame_of(role: Menu)
+    app.scroll_at(m.x + 20, m.y + 20, 120)
+    print("the page behind: {app.scroll_offset(key: 9)}")
+}
