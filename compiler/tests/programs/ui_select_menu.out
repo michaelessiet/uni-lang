@@ -1,0 +1,15 @@
+text 24 18 178 20 #1d1d1fff size=14 "mlx-community/Qwen3-8…" clip=12 12 192 32
+text 24 18 24 20 #1d1d1fff size=14 "tiny" clip=12 12 192 32
+ok      an option too long for its select ends with an ellipsis
+select 12.0,150.0; its menu 12.0,150.0
+a menu with a long option is wider than its select: true
+text 24 18 178 20 #1d1d1fff size=14 "mlx-community/Qwen3-8…" clip=12 12 192 32
+text 48 58 262 20 #1d1d1fff size=14 "mlx-community/Qwen3-8B-4bit · loaded"
+ok      a select's menu is as wide as the select, or as its longest option
+the menu is in the window: true
+its last option is past its foot: true
+scrolled, its last option is in it: true
+the keys bring the option they highlight into it: true
+chosen: 39
+ok      a menu taller than the window stays in it and scrolls
+3 passed, 0 failed

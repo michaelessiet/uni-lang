@@ -116,7 +116,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Checkbox(checked, label:, on_toggle:, disabled:)`, `Switch(on, label:, on_toggle:, disabled:)` | |
 | `Radio(selected, label:, on_select:, disabled:)` | One of a group; the program keeps which |
 | `Slider(value, label:, on_change:, min: 0, max: 1, step: 0, disabled:, width:, grow:)` | Dragged, clicked on its track, or moved by the arrows, Page Up and Down, Home and End; `step` snaps |
-| `Select(selected, options:, label:, on_change:, placeholder:, disabled:, width:, grow:)` | A button that opens a menu of `options`; `on_change` gets the index chosen |
+| `Select(selected, options:, label:, on_change:, placeholder:, disabled:, width:, grow:)` | A button that opens a menu of `options`; `on_change` gets the index chosen. An option too long for the select's width ends with an ellipsis; the menu is as wide as the select, or as its longest option, and one taller than the window scrolls |
 | `MenuButton(label, style:, size:, icon:, disabled:) { MenuItem(...) }` | A button that opens the menu its children are |
 | `MenuItem(label, on_click:, shortcut:, icon:, checked:, disabled:) { ... }` | An item of a menu; with children, a submenu; `Divider()` between groups |
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |

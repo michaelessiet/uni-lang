@@ -2985,6 +2985,12 @@ struct TextSystem implements layout.Measure {
         return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { wrap: false, scale: self.scale })
     }
 
+    /// A line of text as a control with `width` for it shows it: cut short with an ellipsis
+    /// where it is wider, as a select's chosen option is.
+    fn line_in(mut self, s: str, size: f64, weight: i64, width: f64): shared text.Layout {
+        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { width: Some(math.max(1.0, width)), wrap: false, scale: self.scale })
+    }
+
     /// The monospace faces, read the first time a terminal asks for them.
     fn load_mono(mut self) {
         if !self.mono_loaded {
@@ -3053,7 +3059,12 @@ fn box_style(n: Node, stack: Align?): layout.Style {
             l.direction = Row
             l.column_gap = Points(s.gap)
         }
-        Column | Pressable | Popover | Window | Dialog | Menu | Tooltip => l.row_gap = Points(s.gap)
+        Column | Pressable | Popover | Window | Dialog | Tooltip => l.row_gap = Points(s.gap)
+        // A menu taller than the window scrolls (`size_layer` gives it its most).
+        Menu => {
+            l.row_gap = Points(s.gap)
+            l.overflow = Scroll
+        }
         Scroll => {
             l.row_gap = Points(s.gap)
             l.overflow = Scroll
@@ -3170,6 +3181,9 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
         _ => None
     }
 }
+
+/// The room at a select's end that its chevron takes, with the space around it.
+const SELECT_CHEVRON: f64 = 28
 
 /// How far a button's label is from its edges, by its size.
 fn button_padding(size: ButtonSize): (f64, f64) {
@@ -3452,7 +3466,7 @@ struct Boxes {
             // Its block goes by its line, once the editor is in place (`place_blocks`).
             return
         }
-        const dy = if n.kind == Scroll { scroll.get(n.path) ?? 0.0 } else { 0.0 }
+        const dy = if n.kind == Scroll || n.kind == Menu { scroll.get(n.path) ?? 0.0 } else { 0.0 }
         const dx = if n.style.scroll_x { scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
             if !is_layer(c.kind) {
@@ -4973,6 +4987,8 @@ struct Runtime {
                 // from.
                 var st = self.boxes.tree.style(r.1)
                 st.min_width = Points(menu_min_width(self, layer))
+                // No taller than the window: it scrolls to the items that do not fit.
+                st.max_height = Points(math.max(0.0, self.height - 8))
                 self.boxes.tree.set_style(r.1, st)
             }
             self.boxes.tree.compute_with(r.1, mut self.texts, width: if auto_width { None } else { Some(self.width) })
@@ -6850,9 +6866,11 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         Select => {
             scene.commands.push(Quad(r, fill ?? t.elevated, border ?? t.input_border, 1, radius))
             overlay(t, n, hovered || menu_open(rt, n.path), pressed, mut scene)
-            const l = rt.texts.line(n.text, 14, 400)
+            // What is chosen, in the room before the chevron: one too long for it ends with an
+            // ellipsis, where it was clipped at whatever letter reached the edge.
+            const l = rt.texts.line_in(n.text, 14, 400, r.width - n.style.padding_left - SELECT_CHEVRON)
             const color = if n.style.disabled || n.style.count < 0 { t.muted } else { t.foreground }
-            paint_text(mut rt, n, l, snap(r.x + n.style.padding_left), snap(r.y + (r.height - l.height) / 2), Some(Rect { x: r.x, y: r.y, width: math.max(0.0, r.width - 28), height: r.height }), color, mut scene)
+            paint_text(mut rt, n, l, snap(r.x + n.style.padding_left), snap(r.y + (r.height - l.height) / 2), Some(Rect { x: r.x, y: r.y, width: math.max(0.0, r.width - SELECT_CHEVRON), height: r.height }), color, mut scene)
             paint_icon(mut rt, ChevronsUpDown, Rect { x: r.x + r.width - n.style.padding_right - 12, y: snap(r.y + (r.height - 12) / 2), width: 12, height: 12 }, t.muted, 2, mut scene)
             if ring {
                 focus_ring(t, r, radius, mut scene)
@@ -6962,7 +6980,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     }
     // A list and a scroll view show their content inside their box, and a thin scroll bar while
     // there is more than they show. A table's rows are cut to its corners.
-    const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0)
+    const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0) || (n.kind == Menu && (rt.scroll_max.get(n.path) ?? 0.0) > 0.5)
     const cut = n.style.table && radius > 0
     if clips || cut {
         scene.commands.push(Layer(Some(r), radius, 1))

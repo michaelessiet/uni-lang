@@ -53,10 +53,10 @@ Settings 0,0 480x360
       Slider (Volume) 0.5 16,164 200x20
       Slider (Level) 3 16,196 200x20
       Select "System" (Theme) 16,228 160x32
-        Menu 16,120 180x104
-          MenuItem "System" 20,124 172x32
-          MenuItem "Light" 20,156 172x32
-          MenuItem "Dark" 20,188 172x32
+        Menu 16,120 160x104
+          MenuItem "System" 20,124 152x32
+          MenuItem "Light" 20,156 152x32
+          MenuItem "Dark" 20,188 152x32
 
 quad 0 0 480 360 fill=#ffffffff
 quad 16 20 77 32 fill=#366ffbff radius=6
@@ -91,11 +91,11 @@ quad 16 228 160 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
 quad 16 228 160 32 fill=#0000000d radius=6
 text 28 234 48 20 #1d1d1fff size=14 "System" clip=16 228 132 32
 path 155 239 7 10 #6e6e73ff triangles=42
-shadow 16 120 180 104 radius=12 blur=24 color=#00000033
-backdrop 16 120 180 104 radius=12 blur=24
-layer clip=16 120 180 104 radius=12
-quad 16 120 180 104 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
-quad 20 124 172 32 fill=#366ffb26 radius=6
+shadow 16 120 160 104 radius=12 blur=24 color=#00000033
+backdrop 16 120 160 104 radius=12 blur=24
+layer clip=16 120 160 104 radius=12
+quad 16 120 160 104 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+quad 20 124 152 32 fill=#366ffb26 radius=6
 path 30 135 13 10 #1d1d1fff triangles=51
 text 52 130 48 20 #1d1d1fff size=14 "System"
 text 52 162 33 20 #1d1d1fff size=14 "Light"

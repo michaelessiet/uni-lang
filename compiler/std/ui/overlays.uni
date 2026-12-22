@@ -85,6 +85,8 @@ fn inset_items(mut m: Node) {
 /// item (a select's, the option chosen).
 fn open_menu(mut rt: Runtime, n: Node, keyboard: bool) {
     close_menus(mut rt)
+    // A menu that scrolled when it was last open starts from its top.
+    _ = rt.scroll.remove("{n.path}/menu")
     var m = MenuOpen { owner: n.path.copy(), component: n.owner.copy() }
     if n.kind == Select && n.style.count >= 0 {
         m.highlight = n.style.count
@@ -196,6 +198,26 @@ fn hover_menus(mut rt: Runtime) {
     }
 }
 
+/// Scrolls a menu taller than the window so that `item`, highlighted with the keys, is in it.
+fn reveal_item(mut rt: Runtime, level: i64, item: Node) {
+    const path = "{rt.menus[level].owner}/menu"
+    const most = rt.scroll_max.get(path) ?? 0.0
+    if most <= 0 {
+        return
+    }
+    const m = find(rt.tree, path) ?? return
+    const at = rt.scroll.get(path) ?? 0.0
+    var to = at
+    const top = m.frame.y + m.style.padding_top
+    const bottom = m.frame.y + m.frame.height - m.style.padding_bottom
+    if item.frame.y < top {
+        to = at - (top - item.frame.y)
+    } else if item.frame.y + item.frame.height > bottom {
+        to = at + item.frame.y + item.frame.height - bottom
+    }
+    rt.scroll[path.copy()] = math.max(0.0, math.min(to, most))
+}
+
 /// A key while a menu is open: up and down move the highlight, Enter or Space choose, Right
 /// opens a submenu and Left closes it, Escape closes the menu. Whether it took the key.
 fn menu_key(mut rt: Runtime, chord: str): bool {
@@ -216,6 +238,7 @@ fn menu_key(mut rt: Runtime, chord: str): bool {
             tries += 1
         }
         rt.menus[level].highlight = h
+        reveal_item(mut rt, level, items[h])
         return true
     }
     if chord == "enter" || chord == "space" {
@@ -309,12 +332,13 @@ fn size_layer(mut boxes: Boxes, id: i64, layer: Node, width: f64, height: f64) {
     boxes.tree.set_style(id, st)
 }
 
-/// How wide a menu is at least: as wide as the select it opened from.
+/// How wide a menu is at least: a select's, as wide as the select it opened from, so that it
+/// sits under it edge to edge (wider only when an option is); any other, 180.
 fn menu_min_width(rt: Runtime, layer: Node): f64 {
     const owner = layer.path[0..layer.path.len - 5]
     if const n = find(rt.tree, owner) {
         if n.kind == Select {
-            return math.max(180.0, n.frame.width)
+            return n.frame.width
         }
     }
     return 180
