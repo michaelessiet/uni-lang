@@ -111,7 +111,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Canvas(label, paint:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text |
 | `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, y_labels:, x_labels:, legend:, readout: true, format:, box)` | Lines or bars of one or more `Series`, the newest at the right, with labelled axes, a legend and a readout under the pointer; `height` 96 unless given |
 | `Sparkline(values, label:, color: Accent, min: 0, max:, capacity:, fill: true, width: 64, height: 20)` | A small chart of one line, with no grid: a trend beside a number |
-| `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
+| `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`, which set the label's size (12, 14, 16) and the padding around it; `icon` before the label |
 | `IconButton(symbol, label:, on_click:, disabled:, size:)` | `label` is required: a screen reader says it |
 | `Checkbox(checked, label:, on_toggle:, disabled:)`, `Switch(on, label:, on_toggle:, disabled:)` | |
 | `Radio(selected, label:, on_select:, disabled:)` | One of a group; the program keeps which |

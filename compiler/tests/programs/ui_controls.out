@@ -41,8 +41,8 @@ Settings 0,0 480x360
     Column 0,0 480x276
       Row 16,16 448x40
         Button "Save" 16,20 77x32
-        Button "Small" 100,23 53x26
-        Button "Large" 160,16 70x40
+        Button "Small" 100,23 48x26
+        Button "Large" 155,16 75x40
         Button "Delete" 237,20 68x32
       Checkbox "Sync files" 16,68 448x20
       Switch "Wi-Fi" 16,100 448x20
@@ -62,10 +62,10 @@ quad 0 0 480 360 fill=#ffffffff
 quad 16 20 77 32 fill=#366ffbff radius=6
 path 30 31 13 10 #ffffffff triangles=51
 text 50 26 31 20 #ffffffff size=14 "Save"
-quad 100 23 53 26 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
-text 109 26 36 20 #1d1d1fff size=14 "Small"
-quad 160 16 70 40 border=#d2d2d7ff/1 radius=6
-text 176 26 37 20 #1d1d1fff size=14 "Large"
+quad 100 23 48 26 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+text 109 28 31 17 #1d1d1fff size=12 "Small"
+quad 155 16 75 40 border=#d2d2d7ff/1 radius=6
+text 171 25 43 23 #1d1d1fff size=16 "Large"
 quad 237 20 68 32 fill=#e5484d80 radius=6
 text 250 26 43 20 #ffffff80 size=14 "Delete"
 quad 16 70 16 16 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=4

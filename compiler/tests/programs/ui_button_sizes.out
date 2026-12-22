@@ -1,0 +1,8 @@
+Button "Copy" 12,19 45x26
+Button "Copy" key=2 64,16 57x32
+Button "Copy" key=3 128,12 71x40
+MenuButton "More" 206,19 64x26
+text 20 24 28 17 #1d1d1fff size=12 "Copy"
+text 76 22 33 20 #1d1d1fff size=14 "Copy"
+text 145 21 37 23 #1d1d1fff size=16 "Copy"
+text 214 24 30 17 #1d1d1fff size=12 "More"

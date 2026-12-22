@@ -3126,7 +3126,7 @@ fn box_style(n: Node, stack: Align?): layout.Style {
 fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
     return match n.kind {
         Button | MenuButton => {
-            const t = texts.line(n.text, 14, 400)
+            const t = texts.line(n.text, button_label_size(n.style.size_variant), 400)
             var w = t.width
             if n.style.symbol != None {
                 w += if n.text.len > 0 { 22.0 } else { 16.0 }
@@ -3134,7 +3134,9 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
             if n.kind == MenuButton {
                 w += 18
             }
-            layout.Size { width: w, height: math.max(16.0, t.height) }
+            // As high as a line of the medium label whatever its own, so a small button is
+            // as high as it was when its label was the medium's.
+            layout.Size { width: w, height: math.max(16.0, texts.line(n.text, 14, 400).height) }
         }
         TextField => {
             const shown = texts.line(field_shown(n), 14, 400)
@@ -3184,6 +3186,16 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
 
 /// The room at a select's end that its chevron takes, with the space around it.
 const SELECT_CHEVRON: f64 = 28
+
+/// The size of a button's label, by its size: a small button's is smaller and a large one's
+/// larger, where every size had the medium's and differed only in padding.
+fn button_label_size(size: ButtonSize): f64 {
+    return match size {
+        Small => 12.0
+        Medium => 14.0
+        Large => 16.0
+    }
+}
 
 /// How far a button's label is from its edges, by its size.
 fn button_padding(size: ButtonSize): (f64, f64) {
@@ -6641,7 +6653,7 @@ fn button_colors(t: Theme, style: ButtonStyle): (Rgba?, Rgba, Rgba?) {
 /// A label, an icon before it, and a chevron after it, centred in a button.
 fn paint_button_content(mut rt: Runtime, n: Node, color: Rgba, chevron: bool, mut scene: Scene) {
     const r = n.frame
-    const l = rt.texts.line(n.text, 14, 400)
+    const l = rt.texts.line(n.text, button_label_size(n.style.size_variant), 400)
     var w = l.width
     const icon = n.style.symbol != None
     if icon {
