@@ -459,6 +459,9 @@ struct Style {
     code: String = ""
     /// Set in the monospaced faces (`mono:`), as the `Code` text style is.
     mono: bool = false
+    /// A column whose rows are a table's (`.table()`): their cells line up in columns as wide
+    /// as what they hold.
+    table: bool = false
     text_align: TextAlign = Start
     max_lines: i64 = 0
     wrap: bool = true
@@ -1829,6 +1832,37 @@ pub struct View<S> {
         return v
     }
 
+    /// Lays this column's rows out as a table's: the cells of each `Row` in it line up with
+    /// those of the others, each column as wide as its widest cell's text. With less room than
+    /// that, the columns give up room together, each no further than its longest word, so
+    /// that text wraps between words and no word is broken (one longer than ten ems, an
+    /// address or a path, may be), and a column of short cells (dates, amounts) not at all;
+    /// narrower than that the table does not get, so in a `Row(scroll: true)` it then
+    /// scrolls across. The cells' own `width`, `grow` and `shrink`
+    /// are not used. The column's border is drawn over its rows, which are cut to its
+    /// corners, so a row's background stays inside a rounded outline.
+    ///
+    /// ```uni,ignore
+    /// Row(scroll: true) {
+    ///     Column(border: Border, radius: 6) {
+    ///         Row(background: Subtle) {
+    ///             Text("Vendor", weight: Bold, padding: 6)
+    ///             Text("Amount", weight: Bold, padding: 6, align: End)
+    ///         }
+    ///         Divider()
+    ///         Row() {
+    ///             Text("Northwind Studio", padding: 6)
+    ///             Text("$240.00", padding: 6, align: End)
+    ///         }
+    ///     }.table()
+    /// }
+    /// ```
+    pub fn table(own self): View<S> {
+        var v = self
+        v.style.table = true
+        return v
+    }
+
     /// Pads this view by the window's safe area (`Insets`): how far the system covers each of
     /// the window's edges, with a notch, the home indicator or the on-screen keyboard. For the
     /// content of a `Window(safe_area: false)`, whose background reaches the edges.
@@ -2912,6 +2946,9 @@ struct TextSystem implements layout.Measure {
     /// The width of each text's longest word, by node: a text that gives up room in a row
     /// (`Style.yields`) keeps that much, up to `WORD_KEPT`.
     words: Map<i64, f64> = Map<i64, f64>.new()
+    /// The width of each text with all the room it could use, by node: a table's column is
+    /// as wide as the widest of its cells' (`Boxes.table_columns`).
+    naturals: Map<i64, f64> = Map<i64, f64>.new()
 
     fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
         _ = height
@@ -3147,6 +3184,10 @@ fn button_padding(size: ButtonSize): (f64, f64) {
 /// this wide is never broken to make room, and a longer one (an address, a path) may be.
 const WORD_KEPT: f64 = 10
 
+/// How wide a table's cell may be, in ems, and still never wrap: a column of dates, amounts or
+/// short names keeps each on one line, and the columns of longer text give up the room.
+const CELL_KEPT: f64 = 5
+
 /// The layout of a window: the engine's tree, and the node of each element, by identity.
 struct Boxes {
     tree: layout.Tree = layout.Tree {}
@@ -3198,6 +3239,7 @@ struct Boxes {
                 baseline = Some(whole.baseline)
                 // No wider than the text itself: a text of one word keeps exactly its width.
                 texts.words[id] = math.min(whole.unbroken, whole.width)
+                texts.naturals[id] = whole.width
                 texts.specs[id] = spec
                 _ = texts.painted.remove(id)
             }
@@ -3233,6 +3275,7 @@ struct Boxes {
             _ = texts.specs.remove(id)
             _ = texts.painted.remove(id)
             _ = texts.words.remove(id)
+            _ = texts.naturals.remove(id)
             self.tree.set_baseline(id, None)
         }
         self.tree.set_measured(id, false)
@@ -3288,7 +3331,89 @@ struct Boxes {
             _ = i
         }
         self.tree.set_children(id, kids)
+        if n.style.table {
+            self.table_columns(n, id, texts)
+        }
         return id
+    }
+
+    /// A table's columns (`.table()`), once its rows' cells are measured: each cell is as wide
+    /// as the widest text of its column, and gives up room, when the table has less than its
+    /// columns ask for, in proportion to what its column can give before its longest word no
+    /// longer fits. Every row is given the same widths to share out, so their cells line up.
+    /// The table itself is as wide as its columns, and no narrower than their longest words.
+    fn table_columns(mut self, n: Node, id: i64, texts: TextSystem) {
+        var most: List<f64> = []
+        var least: List<f64> = []
+        for row in n.children {
+            if row.kind != Row {
+                continue
+            }
+            var j = 0
+            for cell in row.children {
+                if is_layer(cell.kind) {
+                    continue
+                }
+                const k = self.ids.get(cell.path) ?? -1
+                const pad = cell.style.padding_left + cell.style.padding_right
+                var wide = cell.style.width ?? 0.0
+                var word = wide
+                if texts.specs.contains(k) {
+                    const whole = texts.naturals.get(k) ?? 0.0
+                    wide = math.ceil(whole) + pad
+                    word = math.ceil(math.min(texts.words.get(k) ?? 0.0, WORD_KEPT * font_size(cell))) + pad
+                    // A short cell (a date, an amount, a name) stays on its line.
+                    if whole <= CELL_KEPT * font_size(cell) {
+                        word = wide
+                    }
+                }
+                if j >= most.len {
+                    most.push(0.0)
+                    least.push(0.0)
+                }
+                most[j] = math.max(most[j], wide)
+                least[j] = math.max(least[j], word)
+                j += 1
+            }
+        }
+        var widest = 0.0
+        var narrowest = 0.0
+        for j in 0..most.len {
+            widest += most[j]
+            narrowest += least[j]
+        }
+        for row in n.children {
+            if row.kind != Row {
+                continue
+            }
+            var j = 0
+            for cell in row.children {
+                if is_layer(cell.kind) {
+                    continue
+                }
+                if const k = self.ids.get(cell.path) {
+                    var st = self.tree.style(k)
+                    st.width = Points(most[j])
+                    st.min_width = Points(least[j])
+                    st.grow = 0
+                    // Flexbox takes room away in proportion to `shrink` times the width: so
+                    // that it is in proportion to what the column can give.
+                    st.shrink = if most[j] > 0 { (most[j] - least[j]) / most[j] } else { 0.0 }
+                    self.tree.set_style(k, st)
+                }
+                j += 1
+            }
+        }
+        const around = n.style.padding_left + n.style.padding_right
+        var st = self.tree.style(id)
+        if n.style.width == None {
+            st.width = Points(widest + around)
+            st.shrink = 1
+        }
+        if n.style.min_width == None {
+            st.min_width = Points(narrowest + around)
+        }
+        self.tree.set_style(id, st)
     }
 
     /// Removes the nodes of the elements that left, and their texts.
@@ -3305,6 +3430,7 @@ struct Boxes {
                 _ = texts.specs.remove(id)
                 _ = texts.painted.remove(id)
                 _ = texts.words.remove(id)
+                _ = texts.naturals.remove(id)
             }
             self.tree.set_children(id, [])
             self.tree.detach(id)
@@ -6826,21 +6952,31 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         }
         Tooltip => scene.commands.push(Quad(r, fill ?? t.tooltip, t.border, 1, radius))
         _ => {
-            if fill != None || border != None {
+            // A table's outline is drawn over its rows, below.
+            if n.style.table && fill != None {
+                scene.commands.push(Quad(r, fill, None, 0, radius))
+            } else if !n.style.table && (fill != None || border != None) {
                 scene.commands.push(Quad(r, fill, border, 1, radius))
             }
         }
     }
     // A list and a scroll view show their content inside their box, and a thin scroll bar while
-    // there is more than they show.
+    // there is more than they show. A table's rows are cut to its corners.
     const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0)
-    if clips {
+    const cut = n.style.table && radius > 0
+    if clips || cut {
         scene.commands.push(Layer(Some(r), radius, 1))
     }
     for c in n.children {
         if !is_layer(c.kind) {
             paint_node(mut rt, c, mut scene)
         }
+    }
+    if cut {
+        scene.commands.push(EndLayer)
+    }
+    if n.style.table && border != None {
+        scene.commands.push(Quad(r, None, border, 1, radius))
     }
     if clips {
         if rt.ghosts.len > 0 {

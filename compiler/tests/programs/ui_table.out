@@ -1,0 +1,47 @@
+RichText "Vendor" 12,12 137x32
+RichText "Due" 149,12 65x32
+RichText "Amount" 214,12 84x32
+RichText "Northwind Studio" 12,45 137x32
+RichText "Dec 1" 149,45 65x32
+RichText "$240.00" 214,45 84x32
+RichText "Hosting" 12,78 137x32
+RichText "Dec 12" 149,78 65x32
+RichText "$1,240.00" 214,78 84x32
+ok      columns are as wide as what they hold
+RichText "Vendor" 12,12 127x32
+RichText "Due" 139,12 65x32
+RichText "Amount" 204,12 84x32
+RichText "Northwind Studio" 12,45 127x52
+RichText "Dec 1" 139,45 65x52
+RichText "$240.00" 204,45 84x52
+RichText "Hosting" 12,98 127x32
+RichText "Dec 12" 139,98 65x32
+RichText "$1,240.00" 204,98 84x32
+text 22 18 50 20 #1d1d1fff size=14 "Vendor"
+text 149 18 28 20 #1d1d1fff size=14 "Due"
+text 222 18 56 20 #1d1d1fff size=14 "Amount"
+text 22 51 74 20 #1d1d1fff size=14 "Northwind "
+text 22 71 42 20 #1d1d1fff size=14 "Studio"
+text 149 51 36 20 #1d1d1fff size=14 "Dec 1"
+text 226 51 52 20 #1d1d1fff size=14 "$240.00"
+text 22 104 51 20 #1d1d1fff size=14 "Hosting"
+text 149 104 44 20 #1d1d1fff size=14 "Dec 12"
+text 214 104 64 20 #1d1d1fff size=14 "$1,240.00"
+ok      with less room, text wraps between words and no word is broken
+a cell: 70.0 wide, a line high: 32.0
+the last column starts past the window's edge: true
+every "column" is drawn whole: true
+scrolled across, the last column is in the window: true
+ok      with less room than its longest words take, a table scrolls across
+quad 0 0 520 300 fill=#ffffffff
+layer clip=12 12 496 98
+layer clip=12 12 286 98 radius=6
+quad 12 12 286 32 fill=#ececf0ff
+quad 12 44 286 1 fill=#d2d2d7ff
+quad 12 77 286 1 fill=#d2d2d7ff
+end layer
+quad 12 12 286 98 border=#d2d2d7ff/1 radius=6
+end layer
+
+ok      the outline is drawn over the header's fill, which is cut to its corners
+4 passed, 0 failed

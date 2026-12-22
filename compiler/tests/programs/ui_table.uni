@@ -1,0 +1,77 @@
+// uni: test
+// A table (`.table()` on a column of rows, as Markdown's tables are): its columns are as wide
+// as their widest cells; with less room they give up room together and their text wraps
+// between words, no column narrower than its longest word; with less room than that the table
+// scrolls across in its `Row(scroll: true)` and no word is broken. Its outline is drawn over
+// its rows, which are cut to its corners.
+@experimental import ui
+@experimental import ui.markdown
+@experimental import ui.testing
+
+const INVOICES: str = "| Vendor | Due | Amount |\n|---|---|---:|\n| Northwind Studio | Dec 1 | $240.00 |\n| Hosting | Dec 12 | $1,240.00 |\n"
+
+struct Page implements ui.Component {
+    source: String
+    wide: f64
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: self.wide, height: 300) {
+            Column(padding: 12) {
+                markdown.Markdown(self.source.copy())
+            }
+        }
+    }
+}
+
+/// The table's cells: each line of the layout that shows one.
+fn cells(layout: str): String {
+    var out: List<String> = []
+    for l in layout.split("\n") {
+        if l.contains("RichText") {
+            out.push(l.trim().copy())
+        }
+    }
+    return out.join("\n")
+}
+
+test "columns are as wide as what they hold" {
+    var app = ui.testing.start(Page { source: INVOICES.copy(), wide: 520 })
+    print(cells(app.layout()))
+}
+
+test "with less room, text wraps between words and no word is broken" {
+    var app = ui.testing.start(Page { source: INVOICES.copy(), wide: 300 })
+    print(cells(app.layout()))
+    for l in app.scene().split("\n") {
+        if l.starts_with("text") {
+            print(l)
+        }
+    }
+}
+
+test "with less room than its longest words take, a table scrolls across" {
+    const twelve = "| A | B | C | D | E | F | G | H | I | J | K | L |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n| column | column | column | column | column | column | column | column | column | column | column | column |\n"
+    var app = ui.testing.start(Page { source: twelve.copy(), wide: 300 })
+    const first = app.frame_of(text: "A")
+    const last = app.frame_of(text: "L")
+    print("a cell: {first.width} wide, a line high: {first.height}")
+    print("the last column starts past the window's edge: {last.x > 300}")
+    var whole = 0
+    for l in app.scene().split("\n") {
+        if l.contains("\"column\"") {
+            whole += 1
+        }
+    }
+    print("every \"column\" is drawn whole: {whole == 12}")
+    app.scroll_across(900, text: "A")
+    print("scrolled across, the last column is in the window: {app.frame_of(text: "L").x + last.width <= 300}")
+}
+
+test "the outline is drawn over the header's fill, which is cut to its corners" {
+    var app = ui.testing.start(Page { source: INVOICES.copy(), wide: 520 })
+    for l in app.scene().split("\n") {
+        if !l.starts_with("text") {
+            print(l)
+        }
+    }
+}

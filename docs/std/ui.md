@@ -144,6 +144,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.selectable()` | A `Text` or `RichText` whose text can be selected and copied ([below](#selectable-text)) |
+| `.table()` | A column whose `Row`s are a table's: their cells line up in columns as wide as their widest cell's text; with less room the columns of longer text give up room, wrapping between words, and with less than their longest words take the table keeps that width, so in a `Row(scroll: true)` it scrolls across. Its border is drawn over its rows, which are cut to its corners (`compiler/tests/programs/ui_table.uni`) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
 | `.gradient(ui.linear_gradient([...], angle:, stops:))`, `.gradient(ui.radial_gradient([...], x:, y:, stops:))` | Fills the view with a gradient of up to eight colours in place of its background, inside its corners: linear at an angle in degrees clockwise from upwards (180, the default, top to bottom), or radial from a point (in fractions of the box) to its farthest corner, as CSS's are |
@@ -644,8 +645,9 @@ one still being written, gets empty ones), and each column's `ColumnAlign` from 
 
 `markdown.Markdown(source, on_task:, on_link:, highlight:, actions:, selectable:)` is a component that shows
 a document: headings in four sizes, code on a subtle background in the colours of its language,
-tables as a grid of columns that line up from row to row (each as wide as its longest cell
-asks, within limits, long text wrapping), lists with their markers, quotes behind a bar, links
+tables as a grid of columns that line up from row to row (each as wide as its widest cell,
+long text wrapping between words when there is less room, and the table scrolling across
+rather than break a word: `.table()`), code in the monospaced faces, lists with their markers, quotes behind a bar, links
 in the accent colour, underlined. `highlight(language, code)` gives a code block's highlights,
 `editor.Highlight`s named as tree-sitter names captures, which the theme colours as it does
 an editor's (`Span(code:)`); the default, `markdown.known_highlights`, knows Uni and JSON, and a

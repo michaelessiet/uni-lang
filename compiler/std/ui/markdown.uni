@@ -1089,28 +1089,21 @@ pub struct Markdown implements ui.Component {
     }
 
     fn table_view(self, b: Block): ui.View<Markdown> {
-        const weights = column_weights(b)
         const md = b.table_markdown()
         const csv = b.table_csv()
-        // As wide as its columns' words (their weights, at about 8.5 points a character (bold headings too), and
-        // each cell's padding), or as there is room for. Its cells share that width by weight,
-        // so its columns line up. With no width of its own, a table in a bubble as wide as what
-        // it holds (a chat's reply) took the width of the words beside it, its cells a few
-        // letters wide.
-        var natural = 0.0
-        for w in weights {
-            natural += w * 8.5 + 20
-        }
+        // Each column as wide as its widest cell, or, with less room, as its share of what
+        // there is, its text wrapping between words (`.table()`); with less room than its
+        // columns' longest words take, it scrolls across rather than break them.
         return Column(gap: 6) {
-            Row(gap: 0) {
-                Column(border: Border, radius: 6, width: natural, shrink: 1) {
+            Row(scroll: true) {
+                Column(border: Border, radius: 6) {
                     for i in 0..b.rows.len {
                         if i > 0 {
                             Divider()
                         }
-                        row_view(b, i, weights, self.selectable)
+                        row_view(b, i, self.selectable)
                     }
-                }
+                }.table()
             }
             if self.actions {
                 Row(gap: 6, justify: End) {
@@ -1200,40 +1193,23 @@ fn first_word(s: str): String {
     return s[0..i].copy()
 }
 
-/// How much of a table's width each column takes: as much as its longest cell is long, within
-/// limits, so a column of short cells stays narrow and long text wraps.
-fn column_weights(b: Block): List<f64> {
-    var out: List<f64> = []
-    for j in 0..b.aligns.len {
-        var most = 3
-        for row in b.rows {
-            const n = plain(row[j]).len
-            if n > most {
-                most = n
-            }
-        }
-        out.push((if most > 40 { 40 } else { most }) as f64)
-    }
-    return out
-}
-
-fn row_view(b: Block, i: i64, weights: [f64], can_select: bool): ui.View<Markdown> {
+fn row_view(b: Block, i: i64, can_select: bool): ui.View<Markdown> {
     const background: ui.Color? = if i == 0 { Some(Subtle) } else { None }
     return Row(background: background) {
         for j in 0..b.rows[i].len {
-            cell_view(b.rows[i][j], i == 0, b.aligns[j], weights[j], can_select)
+            cell_view(b.rows[i][j], i == 0, b.aligns[j], can_select)
         }
     }
 }
 
-fn cell_view(runs: [Run], header: bool, align: ColumnAlign, weight: f64, can_select: bool): ui.View<Markdown> {
+fn cell_view(runs: [Run], header: bool, align: ColumnAlign, can_select: bool): ui.View<Markdown> {
     const weight_of: ui.Weight? = if header { Some(Bold) } else { None }
     const a = match align {
         Center => ui.TextAlign.Center
         Right => ui.TextAlign.End
         _ => ui.TextAlign.Start
     }
-    return selectable(RichText(size: 14, weight: weight_of, align: a, width: 0, grow: weight, padding_x: 10, padding_y: 6) {
+    return selectable(RichText(size: 14, weight: weight_of, align: a, padding_x: 10, padding_y: 6) {
         for r in runs {
             span(r)
         }
