@@ -321,7 +321,7 @@ fn select_down(mut rt: Runtime, x: f64, y: f64, shift: bool, count: i64): bool {
     if count >= 3 {
         sel = paragraph_selection(whole, at.offset)
     } else if count == 2 {
-        sel = text.word_selection(whole, at.offset)
+        sel = spaces_selection(whole, text.word_selection(whole, at.offset))
     } else if shift && rt.text_selection.path.len > 0 {
         // Shift moves the selection's end here: in the text it began in, or from it to this one.
         if rt.text_selection.path == p || selectable_index(selectables(rt, rt.text_selection.region), p) >= 0 {
@@ -333,6 +333,23 @@ fn select_down(mut rt: Runtime, x: f64, y: f64, shift: bool, count: i64): bool {
     const region = selection_region(rt, p)
     rt.text_selection = TextSelection { path: p.copy(), sel: sel, dragging: count == 1, region: region.copy(), from_row: list_row(rt, region, p) }
     return true
+}
+
+/// A double click's selection: the word, or, on a space or a tab, the whole run of them (an
+/// indent, where it was one space of it).
+fn spaces_selection(s: str, word: text.Selection): text.Selection {
+    var start = word.start()
+    var end = word.end()
+    if start >= end || start >= s.len || (s[start] != 32 && s[start] != 9) {
+        return word
+    }
+    while start > 0 && (s[start - 1] == 32 || s[start - 1] == 9) {
+        start -= 1
+    }
+    while end < s.len && (s[end] == 32 || s[end] == 9) {
+        end += 1
+    }
+    return text.Selection { anchor: start, focus: end }
 }
 
 /// Moves the selection's end to `offset` in the selectable text at `path`: the one it began

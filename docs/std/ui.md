@@ -644,7 +644,8 @@ style each: strong, emphasis, code, strikethrough, and a link's target. `markdow
 is the text alone. It reads ATX and setext headings, hard and soft line breaks, block quotes,
 nested lists, task lists, fenced code, GitHub's tables, thematic breaks, and inline code,
 emphasis by CommonMark's rules for pairing delimiters, `~~`, links, images (as their text),
-autolinks and escapes; HTML, reference links and indented code are paragraphs.
+autolinks, bare `https://` addresses and escapes, and code indented by four spaces
+(outside lists); HTML and reference links are paragraphs.
 
 A table is a header row, a row of `---` with a `|` in it and as many cells, and the rows under
 it until a blank line or another kind of block; the header may be the last line of a paragraph,
@@ -655,7 +656,8 @@ one still being written, gets empty ones), and each column's `ColumnAlign` from 
 `table_markdown()` the table written again as Markdown, and `table_csv()` its text as CSV.
 
 `markdown.Markdown(source, on_task:, on_link:, highlight:, actions:, selectable:)` is a component that shows
-a document: headings in four sizes, code on a subtle background in the colours of its language,
+a document: headings in six sizes (the sixth muted), code on a subtle background in the colours of its language
+(a line longer than the block scrolls across, not wrapping),
 tables as a grid of columns that line up from row to row (each as wide as its widest cell,
 long text wrapping between words when there is less room, and the table scrolling across
 rather than break a word: `.table()`), code in the monospaced faces, lists with their markers, quotes behind a bar, links
