@@ -1,0 +1,29 @@
+the accent bar, in the window's own colour:
+  quad 16 44 40 10 fill=#ff0080ff
+and in the system's, which the program took:
+  quad 16 44 40 10 fill=#008000ff
+dark=false motion=false transparency=false contrast=false accent=none
+dark=false motion=true transparency=false contrast=false accent=none
+dark=false motion=true transparency=false contrast=true accent=none
+dark=false motion=true transparency=true contrast=true accent=none
+dark=true motion=true transparency=true contrast=true accent=none
+dark=true motion=true transparency=true contrast=true accent=0.0 0.5 0.0
+ok      a window is told the system's settings at first and when one changes
+a menu:
+  backdrop 16 98 180 40 radius=12 blur=24
+  quad 16 98 180 40 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+under Reduce Transparency:
+  quad 16 98 180 40 fill=#ffffffff border=#d2d2d7ff/1 radius=12
+a tooltip of a theme whose tooltips are half clear:
+  quad 120 140 61 25 fill=#000000ff border=#d2d2d7ff/1 radius=6
+ok      Reduce Transparency makes a themed window's menu and tooltip opaque, with no blur
+quiet text, and a button's edge:
+  text 16 16 36 20 #6e6e73ff size=14 "Quiet"
+  quad 16 62 268 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+  quad 16 102 268 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
+under Increase Contrast:
+  text 16 16 36 20 #464649ff size=14 "Quiet"
+  quad 16 62 268 32 fill=#f5f5f7ff border=#6e6e73ff/1 radius=6
+  quad 16 102 268 32 fill=#f5f5f7ff border=#6e6e73ff/1 radius=6
+ok      Increase Contrast makes quiet text stronger as well as edges
+3 passed, 0 failed

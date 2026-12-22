@@ -1,0 +1,16 @@
+on a sidebar's surface, and on the window:
+  linear 0 84 120 16 0,84 0,100 #f5f5f700@0.0 #f5f5f7ff@1.0
+  linear 128 92 264 16 128,92 128,108 #ffffff00@0.0 #ffffffff@1.0
+with a dialog open, whose list fades into the dialog's:
+  linear 0 84 120 16 0,84 0,100 #f5f5f700@0.0 #f5f5f7ff@1.0
+  linear 128 92 264 16 128,92 128,108 #ffffff00@0.0 #ffffffff@1.0
+  linear 120 186 160 12 120,186 120,198 #ffffff00@0.0 #ffffffff@1.0
+ok      a scroll view's edge fades into what is behind it
+a tooltip, 2 points down:
+  shadow 229 156 63 25 radius=6 blur=8 color=#00000033
+  quad 229 154 63 25 fill=#1d1d1fe6 border=#d2d2d7ff/1 radius=6
+a dialog, 8 points down:
+  shadow 100 90 200 136 radius=12 blur=24 color=#00000033
+  quad 100 82 200 136 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
+ok      a layer's shadow falls below it
+2 passed, 0 failed

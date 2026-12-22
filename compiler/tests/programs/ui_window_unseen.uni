@@ -1,0 +1,54 @@
+// uni: test
+// A window that is never put on the screen (`Window(shown: false)`), which a menu bar
+// program keeps for its status item, hotkey and streams; and where a window whose frame was
+// kept comes back when that frame is no longer on any screen.
+@experimental import ui
+@experimental import ui.testing
+
+struct Bar implements ui.Component {
+    @state open: bool = false
+    @state talks: i64 = 0
+
+    fn view(self): ui.View<Bar> {
+        return App(stays_open: true) {
+            Window("Host", key: "host", width: 320, height: 120, shown: false, global_keys: [Key("cmd-shift-space", (mut me) => me.talks += 1)], status_items: [
+                StatusItem("", icon: Bot, label: "Bar") {
+                    MenuItem("Open", on_click: (mut me) => me.open = true)
+                },
+            ]) {
+                Text("never seen")
+            }
+            if self.open {
+                Window("Chat", key: "chat", width: 400, height: 300) {
+                    Text("Hello")
+                }
+            }
+        }
+    }
+}
+
+test "a window that is not shown still holds the status item and the hotkey" {
+    var app = ui.testing.start(Bar {})
+    print("windows: {app.windows()}, never shown: {app.unseen_windows()}")
+    _ = app.press_global_key("cmd-shift-space")
+    print("the hotkey ran: {app.root.talks}")
+    print(app.status_items())
+    _ = app.choose_status_item("Bar > Open")
+    print("windows: {app.windows()}, never shown: {app.unseen_windows()}, in front: {app.window()}")
+}
+
+fn show(what: str, r: ui.Rect) {
+    print("{what}: {r.x} {r.y} {r.width} x {r.height}")
+}
+
+test "a kept frame that is on no screen comes back onto the nearest one" {
+    const screen = ui.Rect { x: 0, y: 0, width: 1800, height: 1130 }
+    const side = ui.Rect { x: 1800, y: 0, width: 1280, height: 800 }
+    show("on the screen, kept", ui.kept_on_screen(ui.Rect { x: 200, y: 100, width: 1240, height: 780 }, [screen]))
+    show("half off its edge, kept", ui.kept_on_screen(ui.Rect { x: 1200, y: 100, width: 1240, height: 780 }, [screen]))
+    show("parked a point inside the corner", ui.kept_on_screen(ui.Rect { x: 1799, y: -1097, width: 1770, height: 1129 }, [screen]))
+    show("on a second screen, kept", ui.kept_on_screen(ui.Rect { x: 1900, y: 50, width: 800, height: 600 }, [screen, side]))
+    show("the second screen gone", ui.kept_on_screen(ui.Rect { x: 1900, y: 50, width: 800, height: 600 }, [screen]))
+    show("larger than the screen left", ui.kept_on_screen(ui.Rect { x: 4000, y: 50, width: 1770, height: 1129 }, [side]))
+    show("no screen known", ui.kept_on_screen(ui.Rect { x: 4000, y: 50, width: 800, height: 600 }, []))
+}

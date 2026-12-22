@@ -16,7 +16,7 @@ reduced: #ffffffff
 no glass: #ffffffff
 too much glass: #ffffffff #ececf0ff
 ok      glass shows the desktop through the window's surfaces
-border #6e6e73ff input #6e6e73ff muted #6e6e73ff
+border #6e6e73ff input #6e6e73ff muted #464649ff
 ok      Increase Contrast darkens the borders
 strip: true
 title: true

@@ -97,7 +97,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
@@ -108,7 +108,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way, a circle that turns once every 0.9 s while it is shown (still with Reduce Motion) |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
-| `Canvas(label, paint:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text |
+| `Canvas(label, paint:, animated:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text. With `animated: true` it is painted again at each refresh while it is shown, `paint` reading the clock from `Painter.time` ([Motion](#motion)) |
 | `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, y_labels:, x_labels:, legend:, readout: true, format:, box)` | Lines or bars of one or more `Series`, the newest at the right, with labelled axes, a legend and a readout under the pointer; `height` 96 unless given |
 | `Sparkline(values, label:, color: Accent, min: 0, max:, capacity:, fill: true, width: 64, height: 20)` | A small chart of one line, with no grid: a trend beside a number |
 | `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
@@ -150,6 +150,8 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.shadow(blur:, x:, y:, spread:, color:, inset:)` | A shadow under the view, as CSS's `box-shadow`: blurred, moved, grown, in the theme's shadow colour unless given; or `inset`, inside it over its background. Several are drawn in the order given |
 | `.on_drop(handler)` | Takes files, text, a link or a picture dragged onto the view ([below](#file-dialogs-and-dragging)) |
 | `.drag_source(files:, text:, url:, picture:)`, `.on_drag_end(handler)` | Lets the view be dragged out of the window, offering what it is given; told whether it was taken ([below](#file-dialogs-and-dragging)) |
+| `.accessibility(role:, label:, value:, checked:, selected:, heading:, hidden:)` | What a screen reader is told the view is, where its kind does not say ([below](#accessibility)) |
+| `.focus_group()` | The controls inside are one stop for Tab, and the arrow keys move between them ([below](#focus-and-keys)) |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
 
@@ -437,6 +439,13 @@ text at its width, is `rows` lines tall, and scrolls to keep its caret in view. 
 field's identity: the selection with its caret's affinity, how far its text is scrolled, and
 what an input method is composing. When the program changes the text itself, a rewrite of the
 same length (to capitals, say) keeps the selection, and other text puts the caret at its end.
+
+The caret is a line a point wide in the accent colour. On a screen it blinks, showing for half
+a second and hidden for the next, whole again whenever something is typed or clicked or the
+focus moves; between blinks the window is not drawn. A test's caret is still, so that a scene
+is the same whenever it is taken, unless it asks with `Tester.set_caret_blink(true)`. In an
+empty field it stands before the placeholder, a point clear of its first letter, and a window
+that is not in front draws none.
 
 - **The pointer.** A click places the caret at the grapheme boundary nearest the point,
   Shift-click extends the selection, dragging selects, a double click selects a word
@@ -823,8 +832,21 @@ A window follows the system's appearance: with no `theme`, it paints with `ui.li
 window a theme of its own for both, and `dark_theme` one for when the system is dark. The light
 and dark themes take the system's accent colour for `Accent`, `Primary`, the focus ring, the
 selected row and the text selection; a window's own theme keeps its colours. With Increase
-Contrast on, borders are drawn in `Muted`. A theme set by a test (`set_theme`) wins over all of
-it.
+Contrast on, borders are drawn in `Muted` and `Muted` text half way to `Foreground`, in any
+theme. With Reduce Transparency on, nothing the framework draws shows what is behind it, in
+any theme: the window, its surfaces, and menus, popovers and tooltips are opaque, and nothing
+is blurred behind them. A theme set by a test (`set_theme`) wins over the choice of theme.
+
+A program that draws in colours of its own is told the system's settings by
+`Window(on_system:)`, which is given a `ui.System` (`dark`, `reduce_motion`,
+`reduce_transparency`, `increase_contrast`, and `accent`, the accent colour the person chose)
+when the window opens and again whenever one of them changes:
+
+```uni
+Window("Notes", theme: mine(self.tint), on_system: (mut me, s) => me.tint = s.accent) {
+    // ...
+}
+```
 
 `title_bar` is how the window's top looks:
 
@@ -961,6 +983,27 @@ struct Docs implements ui.Component {
 }
 ```
 
+A program that lives in the menu bar keeps a window that is never put on the screen, for what
+a window holds: its status item, its hotkey, its streams. `Window(shown: false)` is one. It
+has no place among the windows the system or a window manager lists, takes no keys, keeps no
+frame, and its `on_active` is never given true:
+
+```uni
+App(stays_open: true) {
+    Window("Host", key: "host", shown: false, global_keys: self.keys(), status_items: [self.item()]) {
+        Stream(key: "events", run: (out) => pump(out), each: (mut me, n: Note) => me.got(n))
+    }
+    if self.chat_open {
+        Window("Chat", key: "chat", on_close: (mut me) => me.chat_open = false) { /* ... */ }
+    }
+}
+```
+
+A window with a `key` comes back where it was last. When that place is no longer on any
+screen (less than a strip 120 points wide and 40 tall of it: a window manager had parked it
+past a corner, or its screen was unplugged), it comes back on the nearest screen instead, no
+larger than that screen; `ui.kept_on_screen(frame, screens)` is that rule.
+
 - **Keys.** `Window(key:)` names a window among the program's. It keeps its identity by its
   key as the windows around it come and go (its elements are named after it,
   `root/v/w:notes.txt/...`), and when a window opens again with a key one had, it opens where
@@ -1090,9 +1133,21 @@ for each arrow key, by ten of those for Page Up and Down, and to its ends for Ho
   going round at the ends, and scroll the one focused into view. While a popover or a dialog is
   open, Tab stays inside it. `autofocus` takes the focus when the element appears, and
   `focused: true` when the value becomes true.
+- **A focus group.** `.focus_group()` on a view makes the controls inside it one stop: Tab
+  comes to the one that is selected or on (the first, where none is, or the one the focus
+  last left when it comes back from inside), Left and Up move to the control before, Right
+  and Down to the one after, staying at the ends, Home and End go to the first and last, and
+  Tab goes on to what follows the view. It is for a segmented control, a row of tabs, a
+  toolbar, and the row of small buttons under each item of a list, which would otherwise each
+  be a stop.
 - **The focus ring** is drawn outside the focused control, 2 wide in the theme's `ring`
-  colour, only when the keyboard moved the focus: a click focuses without one, as on the
-  platforms. A text field shows its focus by its border instead.
+  colour and a point clear of the control, so that it shows around one filled with that
+  colour (a switch that is on); only when the keyboard moved the focus: a click focuses
+  without one, as on the platforms. A text field shows its focus by its border instead. A
+  scroll view does not cut the ring of a control at its edge (a row as wide as its list has
+  its ring whole), and Tab scrolls a control into view with room for its ring. A dialog gives
+  the focus to its first control and shows the ring there when a key opened it; when it
+  closes, the focus goes back to the control that had it, if that is still in the view.
 - **The keymap.** `Window(keymap: ...)` binds keys to named actions, in Vitre's and Zed's form:
   `ui.keymap_from_json(source)` reads `[{"context": "Palette", "bindings": {"up":
   "menu::SelectPrevious"}}]`, or `ui.Keymap {}.bind("cmd-k", "palette::Toggle")` builds one in
@@ -1231,15 +1286,47 @@ empty.
 
 `.animated(curve: Spring)` makes changes to a view's frame, opacity and background move from
 what they were to what the new layout says, on a spring (`Spring`, `Smooth`, `Snappy`), its
-size being the new measured size. `.transition(kind)` brings a view in when it appears and
+size being the new measured size. The opacity is the view's `opacity:`, and the background its
+`background:` (a colour that comes or goes fades in or out in its own colour) or, for a
+`Pressable`, the fill it has while `selected`: a segmented control's chosen segment fades
+from one to the next when its segments are `.animated`. `.transition(kind)` brings a view in when it appears and
 takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
 transition ends. A view leaving a scroll view or list is drawn inside it, cut at its edges as
 its content is and moving as it scrolls; when a view and views inside it leave together, the
-outermost one's transition is the one played. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
+outermost one's transition is the one played. A spring stops when what is left of its move is under a third of a point and slow, so the
+window is drawn for about as long as something is seen to move, and no longer. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
 `settle()` runs it until nothing moves (a `Spinner`, which turns for as long as it is shown, is
 not waited for), and `is_animating()` says whether something does, spinners included, so
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
+
+What turns for as long as it is shown is drawn on the window's clock, and costs a paint a
+frame and nothing else: no view is built and nothing laid out for it. A `Spinner` is one. A
+program's own is a `Canvas(animated: true)`, whose `paint` reads the clock in milliseconds
+from `Painter.time` and draws what shows at that moment; no timer of the program's, and no
+state, drives it. Under Reduce Motion it is not painted on the clock and `Painter.moving` is
+false, so `paint` draws it still; a window that cannot be seen is not painted at all.
+
+```uni
+Canvas("Working", width: 34, height: 10, animated: true, paint: (mut p) => {
+    for i in 0..3 {
+        const lit = p.moving && ((p.time / 300) as i64) % 3 == i
+        p.circle(5 + 12.0 * i as f64, 5, 3, if lit { Accent } else { Muted })
+    }
+})
+```
+
+The whole window is still painted for each such frame, and drawn by the GPU: only what is
+built and laid out is spared. `Tester.layouts()` counts the layouts, for a test that a frame
+cost none.
+
+A dialog, a popover, a menu and a tooltip given no `.transition` have a short one of their
+own on a screen: they fade in over about 180 ms (nine tenths there at 80), a dialog rising 8
+points as it does, and out over about 130, quicker than they came; one given a `.transition`
+keeps it. A layer takes keys and clicks from the moment it opens, and none while it leaves.
+In a test the layers are whole the moment they open and gone the moment they close, so that
+a scene taken after a click shows them, unless the test asks with
+`Tester.set_layer_motion(true)`.
 
 ## Effects and streams
 
@@ -1539,7 +1626,9 @@ other assistive apps. Each element is an `NSAccessibilityElement` that stays the
 frame to the next while its element is there, so VoiceOver's cursor stays where it was when
 the view is built again. It answers from the tree as it is now:
 - its role, as AppKit names it (`AXButton`, `AXCheckBox`, a switch's `AXSwitch` subrole,
-  `AXSlider`, `AXTextField`, a text's `AXStaticText` with its words as the value);
+  `AXSlider`, `AXTextField`, a text's `AXStaticText` with its words as the value, a heading's
+  `AXHeading` with its level as the value, a tab's `AXRadioButton` of the subrole
+  `AXTabButton` in an `AXTabGroup`);
 - its label;
 - its value, a number for a checkbox or a slider;
 - where it is on the screen;
@@ -1556,6 +1645,27 @@ focused element and the element at a point. After each frame it announces what c
 - one element's value or state changing, with the elements otherwise the same
   (`AXValueChanged`);
 - anything else (`AXLayoutChanged`).
+
+An app says what the controls it draws itself are. A `Pressable` is a row, named by the texts
+inside it, unless it is told: `Pressable(..., role: Button, label: "Close")` for a button
+drawn by hand, `role: Switch, checked: on` for a switch (`Checkbox` and `Radio` likewise),
+`role: Tab, selected: chosen` for a segment of a segmented control or a tab, and `value:`
+for what it is set to. `Text(..., heading: 2)` is a heading of that level, which a screen
+reader steps between (`AXHeading`, its value the level). `.accessibility(role:, label:,
+value:, checked:, selected:, heading:, hidden:)` says the same of any view: a `Row` of
+segments with `.accessibility(role: TabList, label: "Appearance")` is one element holding its
+tabs (`RadioGroup` for radio buttons), and `hidden: true` leaves decoration out. The roles an
+app can give beside the controls' own are `Button`, `Switch`, `Checkbox`, `Radio`, `Tab`,
+`TabList`, `RadioGroup`, `Heading`, `Link`, `Group`, `Image` and `Row`:
+
+```
+window "Settings"
+  heading "Appearance" level 2
+  switch "Dark mode" focusable checked [focus, press]
+  tab list "Shows in"
+    tab "Window" focusable selected [focus, press]
+    tab "Overlay" focusable [focus, press]
+```
 
 None of it is made until an assistive app asks. Android and Linux will hand the tree to
 AccessibilityNodeInfo and AT-SPI.
@@ -1587,7 +1697,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
-| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
+| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)`, `layouts()` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |
@@ -1608,7 +1718,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)`, `post_web_message(text, label:, key:)`, `set_web_history(back, forward, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page, loading one, sending a message or moving through its history ([above](#native-views)) |
 | `web_asks()`, `take_web_ask()`, `answer_web(answer, key:)` | The web views' asks waiting, the next as the host takes it, and an answer to one ([above](#web-views-commands)) |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
-| `windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
+| `windows()`, `unseen_windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, those never shown (`Window(shown: false)`), the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
 | `move_window(x, y)`, `window_frame()` | Where the window in front is on the screen, and its size |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |

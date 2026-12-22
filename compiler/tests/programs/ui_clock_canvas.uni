@@ -1,0 +1,85 @@
+// uni: test
+// What turns for as long as it is shown costs a paint a frame and nothing else: a spinner, and
+// a canvas painted on the window's clock (`Canvas(animated: true)`), are drawn again at each
+// frame with nothing built or laid out. Under Reduce Motion the canvas is painted still.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state busy: bool = false
+    @state beating: bool = false
+    @state open: bool = false
+    builds: shared Atomic<i64> = shared Atomic<i64>.new(0)
+
+    fn view(self): ui.View<Page> {
+        _ = self.builds.fetch_add(1)
+        return Window("Page", width: 300, height: 200) {
+            Column(padding: 16, gap: 8) {
+                Button("Work", on_click: (mut me) => me.busy = !me.busy)
+                Button("Beat", on_click: (mut me) => me.beating = !me.beating)
+                Button("Open", on_click: (mut me) => me.open = !me.open)
+                if self.busy {
+                    Spinner()
+                }
+                if self.beating {
+                    // A bar that crosses the box once a second, and stands in the middle
+                    // when nothing may move.
+                    Canvas("Working", width: 100, height: 8, animated: true, paint: (mut p) => {
+                        const at = if p.moving { (p.time % 1000) / 1000 * 90 } else { 45.0 }
+                        p.rect(at, 0, 10, 8, Accent)
+                    })
+                }
+                Column(height: if self.open { 40 } else { 0 }, key: 9).animated(Snappy)
+            }
+        }
+    }
+}
+
+/// The first line of the scene that holds `what`, or "none".
+fn line(mut app: ui.Tester<Page>, what: str): String {
+    const scene = app.scene()
+    for l in scene.split("\n") {
+        if l.contains(what) {
+            return l.copy()
+        }
+    }
+    return "none".copy()
+}
+
+test "a spinner's frames build and lay out nothing" {
+    var app = ui.testing.start(Page {})
+    app.click(text: "Work")
+    // The panel below moves down as the spinner comes; then the spinner alone moves.
+    _ = app.settle()
+    const builds = app.root.builds.load()
+    const layouts = app.layouts()
+    for i in 0..30 {
+        app.advance(16)
+    }
+    print("moving: {app.is_animating()}")
+    print("in 30 frames: {app.root.builds.load() - builds} builds, {app.layouts() - layouts} layouts")
+    // What does change the layout is still laid out, frame by frame, beside it.
+    app.click(text: "Open")
+    const during = app.layouts()
+    app.advance(48)
+    print("3 frames of a panel opening beside it: {app.layouts() - during} layouts")
+}
+
+test "a canvas on the clock is painted again each frame, and still under Reduce Motion" {
+    var app = ui.testing.start(Page {})
+    app.click(text: "Beat")
+    _ = app.settle()
+    const builds = app.root.builds.load()
+    const layouts = app.layouts()
+    print("moving: {app.is_animating()}")
+    for i in 0..4 {
+        print("{line(mut app, " 136 10 8")}")
+        app.advance(250)
+    }
+    print("{app.root.builds.load() - builds} builds, {app.layouts() - layouts} layouts")
+    app.set_reduce_motion(true)
+    print("under Reduce Motion, moving: {app.is_animating()}")
+    const still = app.scene()
+    app.advance(250)
+    print("the same 250 ms later: {app.scene() == still}")
+}

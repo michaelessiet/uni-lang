@@ -78,6 +78,6 @@ test "its scene" {
         text 28 62 5 20 #1d1d1fff size=14 "-"
         quad 52 56 33 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
         text 64 62 8 20 #1d1d1fff size=14 "+"
-        quad 50 54 37 36 border=#366ffbff/2 radius=8
+        quad 49 53 39 38 border=#366ffbff/2 radius=9
         """)
 }

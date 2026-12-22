@@ -13,6 +13,11 @@ pub struct Painter {
     /// Where the pointer is in the box, from its top left, while it is over the canvas and
     /// nothing covers it there.
     pub pointer: vector.Point? = None
+    /// The window's clock, in milliseconds, which a canvas painted on it reads
+    /// (`Canvas(animated: true)`); and whether it is painted on the clock now, which under
+    /// Reduce Motion it is not.
+    pub time: f64 = 0
+    pub moving: bool = false
     marks: List<Mark> = []
 
     /// A rectangle filled with `color`, its corners of `radius`.
@@ -153,7 +158,7 @@ fn paint_canvas(mut rt: Runtime, n: Node, radius: f64, mut scene: Scene) {
     if w <= 0 || h <= 0 {
         return
     }
-    var p = Painter { width: w, height: h, scale: rt.texts.scale }
+    var p = Painter { width: w, height: h, scale: rt.texts.scale, time: rt.now, moving: n.style.ticks && !rt.reduce_motion }
     const px = rt.pointer_x - x
     const py = rt.pointer_y - y
     if px >= 0 && px < w && py >= 0 && py < h && (rt.hover.len == 0 || under(n.path, rt.hover)) {

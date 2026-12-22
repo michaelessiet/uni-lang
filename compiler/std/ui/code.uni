@@ -1112,7 +1112,7 @@ fn paint_editor(mut rt: Runtime, n: Node, focused: bool, mut scene: Scene) {
                 }
             }
         }
-        if focused && !n.style.disabled && !(n.style.block_caret && composed_at < 0) {
+        if focused && !n.style.disabled && !(n.style.block_caret && composed_at < 0) && caret_shown(rt) {
             for s in b.selections {
                 if s.head < start || s.head > end {
                     continue

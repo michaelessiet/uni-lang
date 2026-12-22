@@ -1,0 +1,92 @@
+// uni: test
+// The system's settings reach a window that has a theme of its own. Reduce Transparency makes
+// its menus and tooltips opaque with nothing blurred behind them, Increase Contrast makes its
+// quiet text stronger as well as its edges, and `on_system` tells the program each of them,
+// with the accent colour, at first and whenever one changes.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state told: List<String> = []
+    @state tint: ui.Rgba? = None
+
+    fn heard(mut self, s: ui.System) {
+        var accent = "none".copy()
+        if const a = s.accent {
+            accent = "{a.r} {a.g} {a.b}"
+        }
+        self.told.push("dark={s.dark} motion={s.reduce_motion} transparency={s.reduce_transparency} contrast={s.increase_contrast} accent={accent}")
+        self.tint = s.accent
+    }
+
+    fn view(self): ui.View<Page> {
+        var mine = ui.light()
+        mine.accent = ui.Rgba { r: 1, g: 0, b: 0.5 }
+        // A program that follows the system's accent blends it into its own theme.
+        if const a = self.tint {
+            mine.accent = a
+        }
+        return Window("Page", width: 300, height: 200, theme: mine, on_system: (mut me, s) => me.heard(s)) {
+            Column(padding: 16, gap: 8) {
+                Text("Quiet", color: Muted)
+                Column(width: 40, height: 10, background: Accent, key: 3)
+                MenuButton("File") {
+                    MenuItem("New", on_click: (mut me) => me.tint = None)
+                }
+                Button("Help", on_click: (mut me) => me.tint = None).tooltip("About it")
+            }
+        }
+    }
+}
+
+/// The lines of the scene that hold any of `whats`, in order.
+fn lines(mut app: ui.Tester<Page>, whats: [str]): String {
+    var out: List<String> = []
+    const scene = app.scene()
+    for l in scene.split("\n") {
+        for w in whats {
+            if l.contains(w) {
+                out.push("  {l}")
+                break
+            }
+        }
+    }
+    return out.join("\n")
+}
+
+test "a window is told the system's settings at first and when one changes" {
+    var app = ui.testing.start(Page {})
+    app.set_reduce_motion(true)
+    app.set_reduce_motion(true)
+    app.set_increase_contrast(true)
+    app.set_reduce_transparency(true)
+    app.set_appearance(dark: true)
+    print("the accent bar, in the window's own colour:\n{lines(mut app, ["quad 16 44"])}")
+    app.set_accent_color(Some(ui.Rgba { r: 0, g: 0.5, b: 0 }))
+    print("and in the system's, which the program took:\n{lines(mut app, ["quad 16 44"])}")
+    for t in app.root.told {
+        print(t)
+    }
+}
+
+test "Reduce Transparency makes a themed window's menu and tooltip opaque, with no blur" {
+    var app = ui.testing.start(Page {})
+    app.click(role: Button, label: "File")
+    print("a menu:\n{lines(mut app, ["backdrop", "quad 16 98 180"])}")
+    app.set_reduce_transparency(true)
+    print("under Reduce Transparency:\n{lines(mut app, ["backdrop", "quad 16 98 180"])}")
+    app.press("escape")
+    var tip = ui.light()
+    tip.tooltip = ui.Rgba { r: 0, g: 0, b: 0, a: 0.5 }
+    app.set_theme(tip)
+    app.hover(role: Button, label: "Help")
+    app.advance(700)
+    print("a tooltip of a theme whose tooltips are half clear:\n{lines(mut app, ["#00000080", "#000000ff"])}")
+}
+
+test "Increase Contrast makes quiet text stronger as well as edges" {
+    var app = ui.testing.start(Page {})
+    print("quiet text, and a button's edge:\n{lines(mut app, ["Quiet", "border="])}")
+    app.set_increase_contrast(true)
+    print("under Increase Contrast:\n{lines(mut app, ["Quiet", "border="])}")
+}

@@ -306,7 +306,7 @@ test "the kitchen sink: its scene, then drawn" {
         quad 240 273 75 72 fill=#e5484dff
         quad 315 273 74 72 fill=#366ffbff
         quad 389 273 75 72 fill=#1d1d1fff
-        shadow 120 270 240 53 radius=12 blur=24 color=#00000033
+        shadow 120 278 240 53 radius=12 blur=24 color=#00000033
         backdrop 120 270 240 53 radius=12 blur=12
         layer clip=120 270 240 53 radius=12
         quad 120 270 240 53 fill=#ffffff73 border=#d2d2d7ff/1 radius=12

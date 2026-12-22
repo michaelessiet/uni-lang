@@ -1,0 +1,16 @@
+windows: ["host"], never shown: ["host"]
+the hotkey ran: 1
+icon bot, label "Bar"
+  Open
+
+windows: ["host", "chat"], never shown: ["host"], in front: chat
+ok      a window that is not shown still holds the status item and the hotkey
+on the screen, kept: 200.0 100.0 1240.0 x 780.0
+half off its edge, kept: 1200.0 100.0 1240.0 x 780.0
+parked a point inside the corner: 30.0 0.0 1770.0 x 1129.0
+on a second screen, kept: 1900.0 50.0 800.0 x 600.0
+the second screen gone: 1000.0 50.0 800.0 x 600.0
+larger than the screen left: 1800.0 0.0 1280.0 x 800.0
+no screen known: 4000.0 50.0 800.0 x 600.0
+ok      a kept frame that is on no screen comes back onto the nearest one
+2 passed, 0 failed

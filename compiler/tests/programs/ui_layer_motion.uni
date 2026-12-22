@@ -1,0 +1,140 @@
+// uni: test
+// What moves besides a frame: a view's opacity and background under `.animated`, and the
+// layers, which come in and go out with a short transition of their own where a program gave
+// none (on a screen, and in a test that asks): a dialog rises as it fades in, a menu and a
+// tooltip fade, each going quicker than it came; with Reduce Motion they are there at once.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state open: bool = false
+    @state dim: bool = false
+    @state hot: bool = false
+    @state chosen: bool = false
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 300, height: 240) {
+            Column(padding: 16, gap: 8) {
+                Button("Open", on_click: (mut me) => me.open = true).tooltip("Opens it")
+                Button("Dim", on_click: (mut me) => me.dim = !me.dim)
+                Button("Hot", on_click: (mut me) => me.hot = !me.hot)
+                Column(width: 40, height: 20, opacity: if self.dim { 0.2 } else { 1.0 }, background: if self.hot { Danger } else { Accent }, key: 5).animated(Snappy)
+                Pressable(on_click: (mut me) => me.chosen = !me.chosen, selected: self.chosen, width: 40, height: 20, key: 6).animated(Snappy)
+                MenuButton("File") {
+                    MenuItem("New", on_click: (mut me) => me.dim = false)
+                }
+            }
+            if self.open {
+                Dialog("Sure?", on_dismiss: (mut me) => me.open = false, width: 200) {
+                    Button("Cancel", on_click: (mut me) => me.open = false)
+                }
+            }
+        }
+    }
+}
+
+/// The first line of the scene that holds `what`, or "none".
+fn line(mut app: ui.Tester<Page>, what: str): String {
+    const scene = app.scene()
+    for l in scene.split("\n") {
+        if l.contains(what) {
+            return l.copy()
+        }
+    }
+    return "none".copy()
+}
+
+/// Runs the clock a frame at a time until nothing moves: how long that took.
+fn rest(mut app: ui.Tester<Page>): i64 {
+    var t = 0
+    while app.is_animating() && t < 2000 {
+        app.advance(8)
+        t += 8
+    }
+    return t
+}
+
+test "a view's opacity and background move under .animated" {
+    var app = ui.testing.start(Page {})
+    print("at first: {line(mut app, "quad 16 136")}")
+    app.click(text: "Dim")
+    app.advance(48)
+    print("48 ms after it dims: {line(mut app, "layer opacity")}")
+    print("at rest after {rest(mut app)} ms more: {line(mut app, "layer opacity")}")
+    app.click(text: "Hot")
+    app.advance(48)
+    print("48 ms after its colour changes: {line(mut app, "quad 16 136")}")
+    print("at rest after {rest(mut app)} ms more: {line(mut app, "quad 16 136")}")
+    app.click(key: 6)
+    app.move_pointer(200, 230)
+    app.advance(48)
+    print("a pressable 48 ms after it is selected: {line(mut app, "quad 16 164")}")
+    _ = rest(mut app)
+    print("at rest: {line(mut app, "quad 16 164")}")
+}
+
+test "a test's layers are there at once, and gone at once" {
+    var app = ui.testing.start(Page {})
+    app.click(text: "Open")
+    print("dialog: {line(mut app, "Sure")}, moving: {app.is_animating()}")
+    app.press("escape")
+    print("closed: {line(mut app, "Sure")}, moving: {app.is_animating()}")
+}
+
+test "a dialog rises and fades in, and goes quicker than it came" {
+    var app = ui.testing.start(Page {})
+    app.set_layer_motion(true)
+    app.click(text: "Open")
+    print("at the click: {line(mut app, "Sure")}")
+    app.advance(48)
+    print("48 ms: {line(mut app, "layer opacity")}, {line(mut app, "Sure")}")
+    app.advance(48)
+    print("96 ms: {line(mut app, "layer opacity")}, {line(mut app, "Sure")}")
+    const came = 96 + rest(mut app)
+    print("there after {came} ms: {line(mut app, "layer opacity")}, {line(mut app, "Sure")}")
+    // It takes keys and clicks from the moment it opens; leaving, it takes none.
+    app.press("escape")
+    print("open: {app.root.open}")
+    app.advance(48)
+    print("48 ms after Escape: {line(mut app, "layer opacity")}, {line(mut app, "Sure")}")
+    const went = 48 + rest(mut app)
+    print("gone after {went} ms: {line(mut app, "Sure")}")
+    assert came >= 120 && came <= 240
+    assert went < came
+}
+
+test "a menu and a tooltip fade in and out" {
+    var app = ui.testing.start(Page {})
+    app.set_layer_motion(true)
+    app.click(role: Button, label: "File")
+    app.advance(32)
+    print("menu at 32 ms: {line(mut app, "layer opacity")}")
+    print("there after {32 + rest(mut app)} ms: {line(mut app, "layer opacity")}, {line(mut app, "New")}")
+    app.press("escape")
+    app.advance(32)
+    print("32 ms after Escape: {line(mut app, "layer opacity")}")
+    print("gone after {32 + rest(mut app)} ms: {line(mut app, "New")}")
+    app.hover(role: Button, label: "Open")
+    app.advance(520)
+    app.advance(32)
+    print("tooltip 32 ms after it shows: {line(mut app, "layer opacity")}")
+    _ = rest(mut app)
+    print("there: {line(mut app, "Opens it")}")
+    app.move_pointer(200, 230)
+    app.advance(32)
+    print("32 ms after the pointer left: {line(mut app, "layer opacity")}")
+    _ = rest(mut app)
+    print("gone: {line(mut app, "Opens it")}")
+}
+
+test "with Reduce Motion layers and looks arrive at once" {
+    var app = ui.testing.start(Page {})
+    app.set_layer_motion(true)
+    app.set_reduce_motion(true)
+    app.click(text: "Open")
+    print("dialog: {line(mut app, "Sure")}, moving: {app.is_animating()}")
+    app.press("escape")
+    print("closed: {line(mut app, "Sure")}, moving: {app.is_animating()}")
+    app.click(text: "Hot")
+    print("colour: {line(mut app, "quad 16 136")}, moving: {app.is_animating()}")
+}

@@ -42,7 +42,7 @@ path 160 22 14 16 #1d1d1fff triangles=486
 text 24 68 58 20 #1d1d1fff size=14 "notes.txt"
 quad 16 108 608 32 fill=#e5484dff radius=6
 text 299 114 43 20 #ffffffff size=14 "Delete"
-shadow 16 52 180 113 radius=12 blur=24 color=#00000033
+shadow 16 60 180 113 radius=12 blur=24 color=#00000033
 backdrop 16 52 180 113 radius=12 blur=24
 layer clip=16 52 180 113 radius=12
 quad 16 52 180 113 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
@@ -108,7 +108,7 @@ text 24 68 58 20 #1d1d1fff size=14 "notes.txt"
 quad 16 108 608 32 fill=#e5484dff radius=6
 text 299 114 43 20 #ffffffff size=14 "Delete"
 quad 0 0 640 400 fill=#00000033
-shadow 100 130 440 140 radius=12 blur=24 color=#00000033
+shadow 100 138 440 140 radius=12 blur=24 color=#00000033
 backdrop 100 130 440 140 radius=12 blur=24
 layer clip=100 130 440 140 radius=12
 quad 100 130 440 140 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
@@ -116,6 +116,7 @@ text 120 150 134 24 #1d1d1fff size=17 "Delete notes.txt?"
 text 120 186 174 20 #6e6e73ff size=14 "It cannot be brought back."
 quad 354 218 68 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
 text 366 224 44 20 #1d1d1fff size=14 "Cancel"
+quad 351 215 74 38 border=#366ffbff/2 radius=9
 quad 429 218 91 32 fill=#e5484dff radius=6
 text 441 224 66 20 #ffffffff size=14 "Delete file"
 end layer
@@ -150,7 +151,7 @@ quad 8 8 69 32 fill=#0000000d radius=6
 text 20 14 44 20 #1d1d1fff size=14 "Search"
 quad 84 8 57 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
 text 96 14 32 20 #1d1d1fff size=14 "Plain"
-shadow 4 46 92 36 radius=12 blur=8 color=#00000033
+shadow 4 48 92 36 radius=12 blur=8 color=#00000033
 layer clip=4 46 92 36 radius=12
 quad 4 46 92 36 fill=#ffffffeb border=#d2d2d7ff/1 radius=12
 text 12 54 44 20 #1d1d1fff size=14 "Search"
