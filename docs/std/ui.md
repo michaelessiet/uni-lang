@@ -832,8 +832,21 @@ A window follows the system's appearance: with no `theme`, it paints with `ui.li
 window a theme of its own for both, and `dark_theme` one for when the system is dark. The light
 and dark themes take the system's accent colour for `Accent`, `Primary`, the focus ring, the
 selected row and the text selection; a window's own theme keeps its colours. With Increase
-Contrast on, borders are drawn in `Muted`. A theme set by a test (`set_theme`) wins over all of
-it.
+Contrast on, borders are drawn in `Muted` and `Muted` text half way to `Foreground`, in any
+theme. With Reduce Transparency on, nothing the framework draws shows what is behind it, in
+any theme: the window, its surfaces, and menus, popovers and tooltips are opaque, and nothing
+is blurred behind them. A theme set by a test (`set_theme`) wins over the choice of theme.
+
+A program that draws in colours of its own is told the system's settings by
+`Window(on_system:)`, which is given a `ui.System` (`dark`, `reduce_motion`,
+`reduce_transparency`, `increase_contrast`, and `accent`, the accent colour the person chose)
+when the window opens and again whenever one of them changes:
+
+```uni
+Window("Notes", theme: mine(self.tint), on_system: (mut me, s) => me.tint = s.accent) {
+    // ...
+}
+```
 
 `title_bar` is how the window's top looks:
 

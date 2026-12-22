@@ -139,6 +139,32 @@ pub struct Rgba {
     pub a: f64 = 1
 }
 
+/// What the person has set for the whole system, as a window's `on_system` is told it: at
+/// first, and again whenever one of them changes. A window with a theme of its own keeps its
+/// colours, and reads the system's here when it wants to follow them.
+pub struct System {
+    /// Whether the system's appearance is dark.
+    pub dark: bool = false
+    /// Reduce Motion: what moves only for show should stay still.
+    pub reduce_motion: bool = false
+    /// Reduce Transparency: nothing should show what is behind it.
+    pub reduce_transparency: bool = false
+    /// Increase Contrast: edges and quiet text should be stronger.
+    pub increase_contrast: bool = false
+    /// The accent colour the person chose, where the platform has one.
+    pub accent: Rgba? = None
+}
+
+fn same_accent(a: Rgba?, b: Rgba?): bool {
+    if const x = a {
+        if const y = b {
+            return x.r == y.r && x.g == y.g && x.b == y.b && x.a == y.a
+        }
+        return false
+    }
+    return b == None
+}
+
 /// The values of the tokens, chosen per window (`Window(theme: ...)`) and resolved when the
 /// window paints, so a new theme repaints without building anything.
 pub struct Theme {
@@ -895,6 +921,7 @@ pub struct View<S> {
     global_keys: List<KeyBinding<S>> = []
     notice_click: fn(mut S, own String)? = None
     open_urls: fn(mut S, own List<String>)? = None
+    system: fn(mut S, own System)? = None
     /// A native view's: what it shows, and a web view's handlers.
     native: NativeSpec? = None
     loaded: fn(mut S, own String)? = None
@@ -941,12 +968,15 @@ pub struct View<S> {
     /// `on_open_urls` the files (as paths) and URLs the system asks the program to open.
     /// `global_keys` are `Key`s that run while another program is in front, and while the
     /// window is hidden or minimized: a launcher's or a dictation tool's `"cmd-shift-space"`.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    /// `on_system` is given the system's settings (`System`: dark, Reduce Motion, Reduce
+    /// Transparency, Increase Contrast, the accent colour) when the window opens and again
+    /// whenever one changes, for a program that draws in colours of its own to follow them.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, own children: List<View<S>> = []): View<S> {
         var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys, system: on_system }
     }
 
     /// A program of several windows: its children are its `Window`s, each open while it is in
@@ -2048,6 +2078,7 @@ interface Instance {
     fn drop_in(self, slot: i64, own d: Dropped)
     fn pan_in(self, slot: i64, own p: Pan)
     fn pinch_in(self, slot: i64, own p: Pinch)
+    fn system_in(self, slot: i64, own s: System)
     fn drain(self): bool
     fn listen(self, log: shared mut EventLog)
     fn effect_size(self, slot: i64): i64
@@ -2073,6 +2104,7 @@ struct Table<C> {
     sizes: List<fn(mut C, own i64, own i64)> = []
     pans: List<fn(mut C, own Pan)> = []
     pinches: List<fn(mut C, own Pinch)> = []
+    systems: List<fn(mut C, own System)> = []
 }
 
 /// The type-hidden handle of a component: `at` is where the component is, in the box the
@@ -2138,6 +2170,7 @@ struct Inst<C> implements Instance {
         self.table.drops.clear()
         self.table.pans.clear()
         self.table.pinches.clear()
+        self.table.systems.clear()
         var inner = Node {}
         unsafe {
             const view = (self.build)(self.at.*)
@@ -2177,6 +2210,15 @@ struct Inst<C> implements Instance {
     fn pinch_in(self, slot: i64, own p: Pinch) {
         unsafe {
             self.table.pinches[slot](mut self.at.*, p)
+        }
+    }
+
+    fn system_in(self, slot: i64, own s: System) {
+        if slot >= self.table.systems.len {
+            return
+        }
+        unsafe {
+            self.table.systems[slot](mut self.at.*, s)
         }
     }
 
@@ -2417,6 +2459,12 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
             rt.menu_bar = rt.app_menus.copy()
         }
         lower_services(v.badge, v.dock, v.status, take(mut v.notice_click), take(mut v.open_urls), swap_out(mut v.global_keys, []), cx, mut rt, path)
+        rt.system_slot = -1
+        if v.system != None {
+            cx.table.systems.push(take(mut v.system)!)
+            rt.system_owner = cx.owner.copy()
+            rt.system_slot = cx.table.systems.len - 1
+        }
         if v.active != None {
             const h = shared take(mut v.active)!
             n.active_slot = cx.table.actions.len
@@ -3835,6 +3883,10 @@ struct Runtime {
     notice_slot: i64 = -1
     open_owner: String = ""
     open_slot: i64 = -1
+    /// The window's `on_system`, and what it was last told.
+    system_owner: String = ""
+    system_slot: i64 = -1
+    system_told: System? = None
     /// The window's `global_keys`, which the platform registers with the system.
     global_keys: List<GlobalKey> = []
     /// The notifications posted, in order; the platform posts them from its own count on.
@@ -4305,6 +4357,7 @@ struct Runtime {
                 self.autofocus()
                 self.layout()
                 track_layers(mut self)
+                self.tell_system()
             } else {
                 // Each window lays out its own tree; the one in front is in place after.
                 self.place_windows()
@@ -4313,6 +4366,7 @@ struct Runtime {
                     self.autofocus()
                     self.layout()
                     track_layers(mut self)
+                    self.tell_system()
                 }
                 self.use_shown()
             }
@@ -4804,12 +4858,47 @@ struct Runtime {
             if const g = self.glass {
                 t = glazed(t, g)
             }
+        } else {
+            // Nothing the framework draws shows what is behind it, whoever's theme it is: the
+            // window, its surfaces, and the menus, popovers and tooltips over them.
+            t.background.a = 1
+            t.surface.a = 1
+            t.elevated.a = 1
+            t.popover.a = 1
+            t.tooltip.a = 1
         }
         if self.increase_contrast {
+            // Edges are drawn as quiet text was, and quiet text half way to the text's own
+            // colour.
             t.border = t.muted
             t.input_border = t.muted
+            t.muted = Rgba { r: (t.muted.r + t.foreground.r) / 2, g: (t.muted.g + t.foreground.g) / 2, b: (t.muted.b + t.foreground.b) / 2, a: t.muted.a }
         }
         return t
+    }
+
+    /// The system's settings as they are now.
+    fn system(self): System {
+        return System { dark: self.dark, reduce_motion: self.reduce_motion, reduce_transparency: self.reduce_transparency, increase_contrast: self.increase_contrast, accent: self.accent }
+    }
+
+    /// Gives the window's `on_system` the system's settings, the first time and when one has
+    /// changed since it was last told.
+    fn tell_system(mut self) {
+        if self.system_slot < 0 || !self.instances.contains(self.system_owner) {
+            return
+        }
+        const now = self.system()
+        if const told = self.system_told {
+            if told.dark == now.dark && told.reduce_motion == now.reduce_motion && told.reduce_transparency == now.reduce_transparency && told.increase_contrast == now.increase_contrast && same_accent(told.accent, now.accent) {
+                return
+            }
+        }
+        self.system_told = Some(now)
+        const owner = self.system_owner.copy()
+        const inst = self.instances[owner].copy()
+        inst.system_in(self.system_slot, now)
+        self.settle(owner)
     }
 
     /// Whether pressing at a point moves the window: an element there is marked
@@ -6361,7 +6450,9 @@ fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
     // What is behind a layer is blurred under it as it fades in or out, by as much as it shows:
     // drawn apart from what is behind it, a layer being faded can't blur it, and its blur
     // came at once when it was all there.
-    if faded && n.style.blur > 0 {
+    // Under Reduce Transparency nothing behind a layer shows through it, and none is blurred.
+    const blurs = n.style.blur > 0 && !rt.reduce_transparency
+    if faded && blurs {
         scene.commands.push(Backdrop(r, radius, n.style.blur * opacity))
     }
     if faded {
@@ -6375,7 +6466,7 @@ fn paint_layer_at(mut rt: Runtime, n: Node, opacity: f64, mut scene: Scene) {
     } else {
         scene.commands.push(Shadow(r, radius, 24, t.shadow))
     }
-    if n.style.blur > 0 && !faded {
+    if blurs && !faded {
         scene.commands.push(Backdrop(r, radius, n.style.blur))
     }
     scene.commands.push(Layer(Some(r), radius, 1))
@@ -8223,13 +8314,15 @@ pub struct Tester<C> {
         self.frame()
     }
 
-    /// The system's Reduce Transparency setting: with it on, a window's glass is opaque.
+    /// The system's Reduce Transparency setting: with it on, a window's glass is opaque, and
+    /// so are its menus, popovers and tooltips, with nothing blurred behind them.
     pub fn set_reduce_transparency(mut self, on: bool) {
         self.rt.reduce_transparency = on
         self.frame()
     }
 
-    /// The system's Increase Contrast setting: with it on, borders are drawn darker.
+    /// The system's Increase Contrast setting: with it on, borders are drawn as quiet text
+    /// was, and quiet text nearer the text's own colour.
     pub fn set_increase_contrast(mut self, on: bool) {
         self.rt.increase_contrast = on
         self.frame()
