@@ -576,6 +576,8 @@ struct Style {
     focus_when: bool = false
     /// A window that is never put on the screen (`Window(shown: false)`).
     unseen: bool = false
+    /// A canvas painted again at each refresh (`Canvas(animated: true)`).
+    ticks: bool = false
     /// The column before a menu item's label, for checks and icons.
     inset: f64 = 0
     /// Whether a text field draws its box, or leaves the surface around it to show.
@@ -1195,6 +1197,13 @@ pub struct View<S> {
     /// a screen reader says of it, as of an image. Without `width` or `height` (or `grow`) it
     /// has no size.
     ///
+    /// With `animated: true` it is painted again at each refresh of the screen for as long as
+    /// it is shown, with nothing built or laid out for it: `paint` reads the window's clock
+    /// from `Painter.time` (milliseconds) and draws what shows then, as a mark that breathes
+    /// or dots that take turns do. Under Reduce Motion it is not painted on the clock, and
+    /// `Painter.moving` is false: `paint` draws it still. A window that cannot be seen is not
+    /// painted at all.
+    ///
     /// ```uni,ignore
     /// const level = self.level
     /// Canvas("Level {level}", width: 40, height: 40, paint: (mut p) => {
@@ -1202,8 +1211,9 @@ pub struct View<S> {
     ///     p.rect(0, 40 - level * 40, 40, level * 40, Accent, radius: 4)
     /// })
     /// ```
-    pub fn Canvas(label: str, own paint: fn(mut Painter), padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
-        const st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+    pub fn Canvas(label: str, own paint: fn(mut Painter), padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, animated: bool = false): View<S> {
+        var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
+        st.ticks = animated
         return View<S> { kind: Canvas, label: label.copy(), style: st, key: key, canvas: paint }
     }
 
@@ -3935,6 +3945,11 @@ struct Runtime {
     system_owner: String = ""
     system_slot: i64 = -1
     system_told: System? = None
+    /// Whether the view has something that turns for as long as it is shown (a `Spinner`, a
+    /// `Canvas(animated: true)`), as the last layout found.
+    loops: bool = false
+    /// How many times the view was laid out, which a test counts.
+    layouts: i64 = 0
     /// The window's `global_keys`, which the platform registers with the system.
     global_keys: List<GlobalKey> = []
     /// The notifications posted, in order; the platform posts them from its own count on.
@@ -4980,6 +4995,8 @@ struct Runtime {
     }
 
     fn layout(mut self) {
+        self.layouts += 1
+        self.loops = has_spinner(self.tree)
         self.theme = self.shown_theme()
         if !self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
             const w = self.tree.children[0].style
@@ -6006,18 +6023,35 @@ struct Runtime {
             const dt = math.min(left, FRAME_MS)
             self.now += dt
             left -= dt
+            // Where only something that turns for as long as it is shown moves (a spinner,
+            // a canvas on the clock), the window is painted again as it is: nothing is built
+            // or laid out for a frame of it.
+            var changed = false
             if self.wins.len == 0 {
-                self.tick(dt)
+                changed = self.tick_changed(dt)
             } else {
                 // Each window's animations move, and the one in front is in place after.
                 for i in 0..self.wins.len {
                     self.use_window(i)
-                    self.tick(dt)
+                    changed = self.tick_changed(dt) || changed
                 }
                 self.use_shown()
             }
-            self.rebuild()
+            if changed || self.dirty.len > 0 {
+                self.rebuild()
+            }
         }
+    }
+
+    /// Moves the window's clock `dt` on (`tick`); whether anything moved that the layout
+    /// follows: an animation, a fling, a tooltip showing or going, keys waiting for the rest
+    /// of their chord.
+    fn tick_changed(mut self, dt: f64): bool {
+        const before = settling(self)
+        const tip = self.tip.shown
+        const keys = self.pending_keys.len
+        self.tick(dt)
+        return before || settling(self) || self.tip.shown != tip || self.pending_keys.len != keys
     }
 
     /// What moves in the window as the clock moves `dt` on.
@@ -7473,9 +7507,10 @@ fn overlay(t: Theme, n: Node, hovered: bool, pressed: bool, mut scene: Scene) {
 
 /// An icon as a path in `r`, its strokes `weight` units of its 24-unit grid wide: tessellated
 /// once for each size and scale factor, and moved into place.
-/// Whether `n` or anything in it is a `Spinner`, which turns as long as it is shown.
+/// Whether `n` or anything in it is a `Spinner`, which turns as long as it is shown, or a
+/// canvas painted on the clock (`Canvas(animated: true)`).
 fn has_spinner(n: Node): bool {
-    if n.kind == Spinner {
+    if n.kind == Spinner || (n.kind == Canvas && n.style.ticks) {
         return true
     }
     for c in n.children {
@@ -8307,6 +8342,12 @@ pub struct Tester<C> {
     pub fn set_scroll_bars(mut self, bars: ScrollBars) {
         self.rt.scroll_bars = bars
         self.frame()
+    }
+
+    /// How many times the view has been laid out: a test asks before and after to learn
+    /// whether a frame cost a layout.
+    pub fn layouts(self): i64 {
+        return self.rt.layouts
     }
 
     /// Whether anything is moving, so the platform draws another frame: an animation, a

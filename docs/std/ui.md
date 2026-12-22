@@ -108,7 +108,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way, a circle that turns once every 0.9 s while it is shown (still with Reduce Motion) |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
-| `Canvas(label, paint:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text |
+| `Canvas(label, paint:, animated:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text. With `animated: true` it is painted again at each refresh while it is shown, `paint` reading the clock from `Painter.time` ([Motion](#motion)) |
 | `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, y_labels:, x_labels:, legend:, readout: true, format:, box)` | Lines or bars of one or more `Series`, the newest at the right, with labelled axes, a legend and a readout under the pointer; `height` 96 unless given |
 | `Sparkline(values, label:, color: Accent, min: 0, max:, capacity:, fill: true, width: 64, height: 20)` | A small chart of one line, with no grid: a trend beside a number |
 | `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
@@ -1300,6 +1300,26 @@ not waited for), and `is_animating()` says whether something does, spinners incl
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
 
+What turns for as long as it is shown is drawn on the window's clock, and costs a paint a
+frame and nothing else: no view is built and nothing laid out for it. A `Spinner` is one. A
+program's own is a `Canvas(animated: true)`, whose `paint` reads the clock in milliseconds
+from `Painter.time` and draws what shows at that moment; no timer of the program's, and no
+state, drives it. Under Reduce Motion it is not painted on the clock and `Painter.moving` is
+false, so `paint` draws it still; a window that cannot be seen is not painted at all.
+
+```uni
+Canvas("Working", width: 34, height: 10, animated: true, paint: (mut p) => {
+    for i in 0..3 {
+        const lit = p.moving && ((p.time / 300) as i64) % 3 == i
+        p.circle(5 + 12.0 * i as f64, 5, 3, if lit { Accent } else { Muted })
+    }
+})
+```
+
+The whole window is still painted for each such frame, and drawn by the GPU: only what is
+built and laid out is spared. `Tester.layouts()` counts the layouts, for a test that a frame
+cost none.
+
 A dialog, a popover, a menu and a tooltip given no `.transition` have a short one of their
 own on a screen: they fade in over about 180 ms (nine tenths there at 80), a dialog rising 8
 points as it does, and out over about 130, quicker than they came; one given a `.transition`
@@ -1677,7 +1697,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
-| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
+| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)`, `layouts()` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |
