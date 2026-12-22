@@ -460,6 +460,9 @@ fn track_layers(mut rt: Runtime) {
             focusables(n, mut all)
             if all.len > 0 {
                 rt.set_focus(all[0])
+                // Opened with a key, it shows where the focus went; with a click, as a click
+                // on the control would, it does not.
+                rt.focus_visible = rt.keys_last
             }
         }
     }

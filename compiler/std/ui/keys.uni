@@ -250,6 +250,7 @@ fn dispatch_action(mut rt: Runtime, scopes: [Scope], action: str): bool {
 /// moving the focus, scrolling, and Escape dismissing the topmost popover or dialog.
 fn route_key(mut rt: Runtime, chord: str) {
     hide_tooltip(mut rt)
+    rt.keys_last = true
     const scopes = key_scopes(rt)
     // The rest of a key sequence; a key that does not go on with it lets the keys before it
     // run their own action, and then goes where it would have.

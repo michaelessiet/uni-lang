@@ -55,7 +55,7 @@ struct Editor implements ui.Component {
 fn rings(scene: str): List<String> {
     var out: List<String> = []
     for line in scene.split("\n") {
-        if line.contains("border=#366ffbff/2 radius=8") {
+        if line.contains("border=#366ffbff/2 radius=9") {
             out.push(line.copy())
         }
     }

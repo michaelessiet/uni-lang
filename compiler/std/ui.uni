@@ -3719,6 +3719,14 @@ struct Runtime {
     /// views around it still have to bring it into view.
     focus_visible: bool = false
     reveal: bool = false
+    /// Whether the last thing done to the window was a key pressed, not the pointer: a dialog
+    /// that a key opens shows the ring on the control it gives the focus.
+    keys_last: bool = false
+    /// While painting: the boxes of the scroll views, lists and rows that scroll across around
+    /// what is being painted, outermost first, and the focus rings waiting to be drawn over
+    /// the outermost of them (`focus_ring`).
+    clips: List<Rect> = []
+    rings: List<RingDue> = []
     /// The focus as the last frame left it.
     settled_focus: String = ""
     /// The elements with `autofocus`, or whose `focused` was true, at the last frame.
@@ -5280,6 +5288,7 @@ struct Runtime {
         self.drag_press = None
         self.pointer_move(x, y)
         self.focus_visible = false
+        self.keys_last = false
         hide_tooltip(mut self)
         // A click outside the open menus closes them, and goes no further.
         if self.menus.len > 0 && !in_menus(self, self.hover) {
@@ -5891,6 +5900,8 @@ struct Runtime {
         var scene = Scene {}
         self.lit.clear()
         self.ghosts_drawn.clear()
+        self.clips.clear()
+        self.rings.clear()
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)
@@ -6520,9 +6531,53 @@ fn corner(t: Theme, r: f64): f64 {
     return r
 }
 
-/// The ring around the element with the keyboard's focus, outside its edge.
-fn focus_ring(t: Theme, r: Rect, radius: f64, mut scene: Scene) {
-    scene.commands.push(Quad(Rect { x: r.x - 2, y: r.y - 2, width: r.width + 4, height: r.height + 4 }, None, t.ring, 2, radius + 2))
+/// How far outside its element a focus ring's outer edge is: a gap of 1, through which what
+/// is behind shows, and the ring, 2 wide. The gap keeps the ring apart from a control filled
+/// with the ring's own colour (a switch that is on, a primary button).
+const RING_OUT: f64 = 3
+
+/// A focus ring to draw once the scroll views around its element are painted: where, and the
+/// part of the window it may be drawn in.
+struct RingDue {
+    rect: Rect
+    radius: f64
+    clip: Rect
+}
+
+/// The ring around the element with the keyboard's focus, outside its edge. Inside a scroll
+/// view, whose box cuts what it draws, the ring is drawn after the view and may reach a little
+/// past its edges: a row as wide as its list has its ring whole, not only its top and bottom.
+fn focus_ring(mut rt: Runtime, t: Theme, r: Rect, radius: f64, mut scene: Scene) {
+    const ring = Rect { x: r.x - RING_OUT, y: r.y - RING_OUT, width: r.width + RING_OUT * 2, height: r.height + RING_OUT * 2 }
+    if rt.clips.len == 0 {
+        scene.commands.push(Quad(ring, None, t.ring, 2, radius + RING_OUT))
+        return
+    }
+    // Each view around it lets the ring past its edge by the ring's reach and a point more.
+    const reach = RING_OUT + 1
+    var clip = ring
+    for c in rt.clips {
+        clip = clip_rect(clip, Rect { x: c.x - reach, y: c.y - reach, width: c.width + reach * 2, height: c.height + reach * 2 }) ?? return
+    }
+    rt.rings.push(RingDue { rect: ring, radius: radius + RING_OUT, clip: clip })
+}
+
+/// Draws the focus rings that waited for the scroll views around them to be painted.
+fn paint_rings(mut rt: Runtime, t: Theme, mut scene: Scene) {
+    if rt.rings.len == 0 {
+        return
+    }
+    const due = swap_out(mut rt.rings, [])
+    for d in due {
+        const whole = d.clip.x == d.rect.x && d.clip.y == d.rect.y && d.clip.width == d.rect.width && d.clip.height == d.rect.height
+        if !whole {
+            scene.commands.push(Layer(Some(d.clip), 0, 1))
+        }
+        scene.commands.push(Quad(d.rect, None, t.ring, 2, d.radius))
+        if !whole {
+            scene.commands.push(EndLayer)
+        }
+    }
 }
 
 /// A button's fill, label colour and edge, by its style.
@@ -6703,7 +6758,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             overlay(t, n, hovered || (n.kind == MenuButton && menu_open(rt, n.path)), pressed, mut scene)
             paint_button_content(mut rt, n, mix(fg, k), n.kind == MenuButton, mut scene)
             if ring {
-                focus_ring(t, r, radius, mut scene)
+                focus_ring(mut rt, t, r, radius, mut scene)
             }
         }
         IconButton => {
@@ -6716,7 +6771,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 paint_icon(mut rt, symbol, s, if n.style.disabled { t.muted } else { t.foreground }, 2, mut scene)
             }
             if ring {
-                focus_ring(t, r, radius, mut scene)
+                focus_ring(mut rt, t, r, radius, mut scene)
             }
         }
         Icon => {
@@ -6742,7 +6797,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 paint_icon(mut rt, Check, Rect { x: b.x + 2, y: b.y + 2, width: 12, height: 12 }, t.on_primary, 3, mut scene)
             }
             if ring {
-                focus_ring(t, b, round, mut scene)
+                focus_ring(mut rt, t, b, round, mut scene)
             }
             const l = rt.texts.line(n.text, 14, 400)
             const color = if n.style.disabled { t.muted } else { t.foreground }
@@ -6763,7 +6818,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             scene.commands.push(Quad(thumb, t.elevated, t.input_border, 1, 8))
             overlay(t, Node { frame: thumb, style: Style { radius: 8 } }, hovered || rt.sliding == n.path, pressed, mut scene)
             if ring {
-                focus_ring(t, thumb, 8, mut scene)
+                focus_ring(mut rt, t, thumb, 8, mut scene)
             }
         }
         Select => {
@@ -6774,7 +6829,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             paint_text(mut rt, n, l, snap(r.x + n.style.padding_left), snap(r.y + (r.height - l.height) / 2), Some(Rect { x: r.x, y: r.y, width: math.max(0.0, r.width - 28), height: r.height }), color, mut scene)
             paint_icon(mut rt, ChevronsUpDown, Rect { x: r.x + r.width - n.style.padding_right - 12, y: snap(r.y + (r.height - 12) / 2), width: 12, height: 12 }, t.muted, 2, mut scene)
             if ring {
-                focus_ring(t, r, radius, mut scene)
+                focus_ring(mut rt, t, r, radius, mut scene)
             }
         }
         TextField | TextArea => {
@@ -6808,7 +6863,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
             overlay(t, n, hovered, pressed, mut scene)
             if ring {
-                focus_ring(t, r, radius, mut scene)
+                focus_ring(mut rt, t, r, radius, mut scene)
             }
         }
         MenuItem => {
@@ -6881,6 +6936,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0)
     if clips {
         scene.commands.push(Layer(Some(r), radius, 1))
+        rt.clips.push(r)
     }
     for c in n.children {
         if !is_layer(c.kind) {
@@ -6888,6 +6944,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         }
     }
     if clips {
+        _ = rt.clips.pop()
         if rt.ghosts.len > 0 {
             paint_ghosts_in(mut rt, n, mut scene)
         }
@@ -6915,10 +6972,13 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
             }
         }
     }
+    if clips && rt.clips.len == 0 {
+        paint_rings(mut rt, t, mut scene)
+    }
     // Where something dragged would be dropped, over what is inside.
     if rt.drop_target == n.path {
         scene.commands.push(Quad(r, t.selection, None, 0, radius))
-        focus_ring(t, r, radius, mut scene)
+        focus_ring(mut rt, t, r, radius, mut scene)
     }
     if faded {
         scene.commands.push(EndLayer)

@@ -1100,8 +1100,13 @@ for each arrow key, by ten of those for Page Up and Down, and to its ends for Ho
   toolbar, and the row of small buttons under each item of a list, which would otherwise each
   be a stop.
 - **The focus ring** is drawn outside the focused control, 2 wide in the theme's `ring`
-  colour, only when the keyboard moved the focus: a click focuses without one, as on the
-  platforms. A text field shows its focus by its border instead.
+  colour and a point clear of the control, so that it shows around one filled with that
+  colour (a switch that is on); only when the keyboard moved the focus: a click focuses
+  without one, as on the platforms. A text field shows its focus by its border instead. A
+  scroll view does not cut the ring of a control at its edge (a row as wide as its list has
+  its ring whole), and Tab scrolls a control into view with room for its ring. A dialog gives
+  the focus to its first control and shows the ring there when a key opened it; when it
+  closes, the focus goes back to the control that had it, if that is still in the view.
 - **The keymap.** `Window(keymap: ...)` binds keys to named actions, in Vitre's and Zed's form:
   `ui.keymap_from_json(source)` reads `[{"context": "Palette", "bindings": {"up":
   "menu::SelectPrevious"}}]`, or `ui.Keymap {}.bind("cmd-k", "palette::Toggle")` builds one in

@@ -759,8 +759,11 @@ fn scroll_key(mut rt: Runtime, chord: str): bool {
     return true
 }
 
+/// The room kept above and below a control the keyboard brings into view.
+const REVEAL_ROOM: f64 = 8
+
 /// After the focus moved by the keyboard: each scroll view around the focused element scrolls
-/// as little as brings it into view. Whether any did.
+/// as little as brings it into view, with room for its ring. Whether any did.
 fn reveal_focus(mut rt: Runtime): bool {
     if !rt.reveal {
         return false
@@ -776,7 +779,9 @@ fn reveal_focus(mut rt: Runtime): bool {
         _ = around.pop()
     }
     var moved = false
-    var r = f.frame
+    // With room for its focus ring and a little more: flush with the view's edge, its ring was
+    // cut and it looked like the last thing there was.
+    var r = Rect { x: f.frame.x, y: f.frame.y - REVEAL_ROOM, width: f.frame.width, height: f.frame.height + REVEAL_ROOM * 2 }
     var k = around.len - 1
     while k >= 0 {
         const (sp, sf) = around[k]

@@ -1,0 +1,97 @@
+// uni: test
+// The ring of the keyboard's focus: drawn a point clear of its control, whole around a row as
+// wide as the list it is in (the list's box cut its sides), with room kept for it when Tab
+// brings a control into view; shown on the control a dialog gives the focus when a key opened
+// the dialog, and not after a click.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state open: bool = false
+    @state on: bool = true
+    @state row: i64 = 0
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 300, height: 200, on_key: [Key("cmd-k", (mut me) => me.open = true)]) {
+            Row(grow: 1, padding_x: 8) {
+                Scroll(width: 100, height: 200, key: 1) {
+                    for i in 0..12 {
+                        Pressable(on_click: (mut me) => me.row = i, padding: 6, key: 100 + i) {
+                            Text("Row {i}")
+                        }
+                    }
+                }
+                Column(padding: 16, gap: 8, grow: 1) {
+                    Switch(self.on, "Sync", on_toggle: (mut me) => me.on = !me.on)
+                    Button("Open", on_click: (mut me) => me.open = true)
+                }
+            }
+            if self.open {
+                Dialog("Sure?", on_dismiss: (mut me) => me.open = false, width: 200) {
+                    Button("Cancel", on_click: (mut me) => me.open = false)
+                }
+            }
+        }
+    }
+}
+
+/// The focus rings the scene draws, each after the box that cuts it, if one does.
+fn rings(mut app: ui.Tester<Page>): String {
+    var out: List<String> = []
+    const scene = app.scene()
+    const lines = scene.split("\n").to_list()
+    for i, l in lines {
+        if l.contains("border=#366ffbff/2") {
+            if i > 0 && lines[i - 1].starts_with("layer clip") {
+                out.push(lines[i - 1].copy())
+            }
+            out.push(l.copy())
+        }
+    }
+    return if out.len == 0 { "none".copy() } else { out.join("; ") }
+}
+
+test "a ring is whole around a row as wide as its list, and clear of its control" {
+    var app = ui.testing.start(Page {})
+    app.press("tab")
+    const row = app.frame_of(key: 100)
+    const list = app.frame_of(key: 1)
+    print("row {row.x},{row.y} {row.width}x{row.height} in a list {list.x},{list.y} {list.width}x{list.height}")
+    print("its ring: {rings(mut app)}")
+    for _ in 0..12 {
+        app.press("tab")
+    }
+    const switch = app.frame_of(role: Switch)
+    print("switch at {switch.x},{switch.y}: {rings(mut app)}")
+}
+
+test "Tab brings a control into view with room for its ring" {
+    var app = ui.testing.start(Page {})
+    for _ in 0..7 {
+        app.press("tab")
+    }
+    const row = app.frame_of(key: 106)
+    print("row 6 at {row.y} to {row.y + row.height} of 200, scrolled {app.scroll_offset(key: 1)}")
+    print("its ring: {rings(mut app)}")
+    for _ in 0..5 {
+        app.press("tab")
+    }
+    const last = app.frame_of(key: 111)
+    print("the last row at {last.y} to {last.y + last.height}, scrolled {app.scroll_offset(key: 1)} of {app.scroll_extent(key: 1)}")
+    // Half out of view after a wheel step, its ring is cut with it, a little past the list's edge.
+    app.scroll(-20, key: 1)
+    print("scrolled back a little: {rings(mut app)}")
+}
+
+test "a dialog a key opened shows where the focus went, one a click opened does not" {
+    var app = ui.testing.start(Page {})
+    app.press("cmd-k")
+    print("by a key: focus on {app.focused_label()}, ring: {rings(mut app)}")
+    app.press("escape")
+    app.click(text: "Open")
+    print("by a click: focus on {app.focused_label()}, ring: {rings(mut app)}")
+    app.press("tab")
+    print("then Tab: {rings(mut app)}")
+    app.press("escape")
+    print("closed: focus back on {app.focused_label()}")
+}

@@ -116,6 +116,7 @@ text 120 150 134 24 #1d1d1fff size=17 "Delete notes.txt?"
 text 120 186 174 20 #6e6e73ff size=14 "It cannot be brought back."
 quad 354 218 68 32 fill=#f5f5f7ff border=#d2d2d7ff/1 radius=6
 text 366 224 44 20 #1d1d1fff size=14 "Cancel"
+quad 351 215 74 38 border=#366ffbff/2 radius=9
 quad 429 218 91 32 fill=#e5484dff radius=6
 text 441 224 66 20 #ffffffff size=14 "Delete file"
 end layer
