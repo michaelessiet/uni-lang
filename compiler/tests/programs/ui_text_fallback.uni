@@ -1,0 +1,34 @@
+// Text set in a font it fell back to (an emoji, or another script beside Latin) is on a line
+// as high as the lines around it, where a fallback font that asks for more space between
+// lines made its line taller and set the text high in its row; and the space after an emoji
+// is the text's own font's, where it was the emoji font's, as wide as an emoji.
+@experimental import ui
+@experimental import ui.testing
+@experimental import font
+
+const TESTS: str = "compiler/tests/fonts"
+
+struct Page implements ui.Component {
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 300, height: 200) {
+            Column(padding: 12, align: Start) {
+                Text("Latin", size: 16)
+                Text("😀", size: 16)
+                Text("😀 a", size: 16)
+                Text(" a", size: 16)
+                Text("One\n😀 two\nthree", size: 16)
+            }
+        }
+    }
+}
+
+fn main(): Result<void> {
+    var app = ui.testing.start(Page {}, fonts: [font.load("{TESTS}/UniTestColor.ttf")?])
+    const latin = app.frame_of(text: "Latin")
+    const emoji = app.frame_of(text: "😀")
+    const both = app.frame_of(text: "😀 a")
+    const rest = app.frame_of(text: " a")
+    print("a line of Latin {latin.height}, of an emoji {emoji.height}, of both {both.height}")
+    print("three lines, the second with an emoji: {app.frame_of(text: "One\n😀 two\nthree").height == latin.height * 3}")
+    print("the emoji and what follows it are as wide as each alone: {both.width == emoji.width + rest.width}")
+}

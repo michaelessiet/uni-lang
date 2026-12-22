@@ -14,7 +14,7 @@ Gallery 0,0 360x560
       Row 12,358 336x34
         Text "Big" 12,358 37x34
         Text "small" 56,371 31x17
-        Text "😀" 94,369 16x19
+        Text "😀" 94,366 16x23
 
 quad 0 0 360 560 fill=#ffffffff
 text 12 12 116 28 #1d1d1fff size=20 "Text gallery"
@@ -42,7 +42,7 @@ text 154 300 52 20 #1d1d1fff size=14 "Centred"
 text 12 326 86 26 #1d1d1fff size=12 "مرحبا بالعالم مرحبا"
 text 12 358 37 34 #1d1d1fff size=24 "Big"
 text 56 371 30 17 #1d1d1fff size=12 "small"
-text 94 369 16 19 #1d1d1fff size=16 "😀"
+text 94 366 16 23 #1d1d1fff size=16 "😀"
 
 text 12 12 116 28 #1d1d1fff size=20 "Text gallery" baseline=34
   glyph 53 at 12,19 a 0,0 12x15
@@ -86,6 +86,6 @@ text 12 358 37 34 #1d1d1fff size=24 "Big" baseline=384
   glyph 35 at 14,366 a 0,69 13x18
   glyph 74 at 29,366 a 14,69 3x18
   glyph 72 at 35,370 a 0,88 12x20
-text 94 369 16 19 #1d1d1fff size=16 "😀" baseline=384
+text 94 366 16 23 #1d1d1fff size=16 "😀" baseline=384
   glyph 2 at 95,371 c 0,13 14x13
 again: 0 layouts, 0 runs shaped, 0 glyphs rendered

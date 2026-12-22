@@ -89,11 +89,11 @@ arabic wrapped: 77.09 x 67.58, baseline 21.98
     font 2 span 0 rtl x 28.75 w 81.25 16 glyphs "مرحبا بالعالم "
   [26, 51) x 32.91 w 77.09 top 33.79 h 33.79 base 55.78 rtl hard "مرحبا بالعالم"
     font 2 span 0 rtl x 32.91 w 77.09 15 glyphs "مرحبا بالعالم"
-hebrew aligned to start: 73.55 x 21.76, baseline 17.09
-  [0, 17) x 76.45 w 73.55 top 0.00 h 21.76 base 17.09 rtl hard "שלום עולם"
+hebrew aligned to start: 73.55 x 21.79, baseline 17.10
+  [0, 17) x 76.45 w 73.55 top 0.00 h 21.79 base 17.10 rtl hard "שלום עולם"
     font 3 span 0 rtl x 76.45 w 73.55 9 glyphs "שלום עולם"
-hebrew with ellipsis: 86.21 x 21.76, baseline 17.09, truncated
-  [0, 18) x 13.79 w 86.21 top 0.00 h 21.76 base 17.09 rtl hard cut "שלום עולם"
+hebrew with ellipsis: 86.21 x 21.79, baseline 17.10, truncated
+  [0, 18) x 13.79 w 86.21 top 0.00 h 21.79 base 17.10 rtl hard cut "שלום עולם"
     font 0 span 0 rtl x 13.79 w 12.66 1 glyphs ellipsis
     font 3 span 0 rtl x 26.45 w 73.55 9 glyphs "שלום עולם"
 five scripts: 145.76 x 57.04, baseline 21.98

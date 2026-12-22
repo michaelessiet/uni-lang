@@ -57,8 +57,14 @@ the slant first, then the weight, looking heavier first for a weight above 500 a
 first below 400 (600 takes a 700 before a 400). That list is the fallback: each grapheme is
 set in the first face of it that has all its characters (joiners, variation selectors and
 other characters that are not drawn on their own do not count), a space, digit or punctuation
-mark stays in the face before it when that face has it, and a grapheme no face has goes to the
-face before it, or the first, which draws its missing glyph. `font.Font` has `weight` (100 to
+mark stays in the face before it when that face has it (unless that face is an emoji font,
+whose space is as wide as an emoji), and a grapheme no face has goes to the
+face before it, or the first, which draws its missing glyph. A character followed by U+FE0F,
+which asks for it as an emoji, is set in the first face with colour glyphs that has it, where
+there is one, not in an earlier face's plain shape of it. A line is as high as the first face
+of each style on it: a face the text fell back to makes it higher only where its glyphs reach
+further, and adds none of its own space between lines, so a line with an emoji or another
+script is as high as the lines around it (`compiler/tests/programs/ui_text_fallback.uni`). `font.Font` has `weight` (100 to
 900) and `italic` from the face's tables. Italic text set in a face that is not italic, as when a
 family has no italic, is drawn as an oblique: its runs are marked `oblique`, and the renderer
 slants their glyphs.

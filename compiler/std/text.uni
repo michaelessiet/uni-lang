@@ -938,14 +938,14 @@ fn split_by_font(fonts: Fonts, mut shapes: font.ShapeCache, text: str, start: i6
         const next = least(unicode.next_grapheme_boundary(text, at), end)
         const chosen = choose_font(fonts, list, text, at, next, cur)
         if cur >= 0 && chosen != cur {
-            out.push(shape_piece(fonts, mut shapes, text, from, at, cur, span, level, style, script))
+            out.push(shape_piece(fonts, mut shapes, text, from, at, cur, list[0], span, level, style, script))
             from = at
         }
         cur = chosen
         at = next
     }
     if cur >= 0 {
-        out.push(shape_piece(fonts, mut shapes, text, from, end, cur, span, level, style, script))
+        out.push(shape_piece(fonts, mut shapes, text, from, end, cur, list[0], span, level, style, script))
     }
 }
 
@@ -955,7 +955,19 @@ fn split_by_font(fonts: Fonts, mut shapes: font.ShapeCache, text: str, start: i6
 /// the first, which draws its missing glyph.
 fn choose_font(fonts: Fonts, list: [i64], text: str, start: i64, end: i64, cur: i64): i64 {
     const (first, _) = decode(text, start)
-    if cur >= 0 && is_common(first) && covers(fonts.get(cur), text, start, end) {
+    // A character asked for as an emoji (followed by U+FE0F) is drawn by a font with colour
+    // glyphs that has it, where there is one, not by an earlier font's plain shape of it: an
+    // aeroplane or a heart was a flat outline beside emoji in colour.
+    if as_emoji(text, start, end) {
+        for f in list {
+            if fonts.get(f).has_color && covers(fonts.get(f), text, start, end) {
+                return f
+            }
+        }
+    }
+    // A space or a digit after an emoji is not the emoji font's, whose space is as wide as
+    // an emoji.
+    if cur >= 0 && is_common(first) && !fonts.get(cur).has_color && covers(fonts.get(cur), text, start, end) {
         return cur
     }
     for f in list {
@@ -988,6 +1000,19 @@ fn covers(f: font.Font, text: str, start: i64, end: i64): bool {
     return true
 }
 
+/// Whether a grapheme asks to be drawn as an emoji: it holds the variation selector U+FE0F.
+fn as_emoji(text: str, start: i64, end: i64): bool {
+    // U+FE0F is EF B8 8F.
+    var i = start
+    while i + 2 < end {
+        if text[i] == 0xEF && text[i + 1] == 0xB8 && text[i + 2] == 0x8F {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
 fn is_ignorable(c: u32): bool {
     return c < 0x20 || c == 0x7F || c == 0x200B || c == 0x200C || c == 0x200D || c == 0x200E || c == 0x200F || (c >= 0x202A && c <= 0x202E)
         || (c >= 0x2066 && c <= 0x2069) || c == 0x2028 || c == 0x2029 || c == 0x85 || c == 0xAD || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
@@ -1003,12 +1028,23 @@ fn is_common(c: u32): bool {
     return s == unicode.Script.Common || s == unicode.Script.Inherited
 }
 
-fn shape_piece(fonts: Fonts, mut shapes: font.ShapeCache, text: str, start: i64, end: i64, f: i64, span: i64, level: u8, style: Style, script: str): Piece {
+///
+/// A piece is as high as its style's first font (`first`), and higher only where the font it
+/// is set in reaches further: a font the text fell back to (for Japanese beside Latin, or an
+/// emoji) adds none of its own space between lines, so a line with such text is as high as
+/// the lines around it and its text sits where theirs does. (Hiragino asks for half an em
+/// between lines, which made a Japanese name's line 7 points taller at 14 and set it high in
+/// its row.)
+fn shape_piece(fonts: Fonts, mut shapes: font.ShapeCache, text: str, start: i64, end: i64, f: i64, first: i64, span: i64, level: u8, style: Style, script: str): Piece {
     const face = fonts.get(f)
     const direction: font.Direction = if level & 1 == 1 { RightToLeft } else { LeftToRight }
     const run = font.Run { start: start, end: end, script: script.copy(), direction: direction, language: style.language.copy(), features: style.features.copy() }
     const shaped = shapes.shape(face, text, style.size, run)
     const m = face.line_metrics(style.size)
+    if f != first {
+        const base = fonts.get(first).line_metrics(style.size)
+        return Piece { start: start, end: end, font: f, span: span, level: level, shaped: shaped, ascent: math.max(base.ascent, m.ascent), descent: math.max(base.descent + base.line_gap, m.descent) }
+    }
     return Piece { start: start, end: end, font: f, span: span, level: level, shaped: shaped, ascent: m.ascent, descent: m.descent + m.line_gap }
 }
 
@@ -1617,6 +1653,11 @@ pub struct Typesetter {
                 while i < s.end {
                     const (c, n) = decode(text, i)
                     _ = self.cover(c, s.style.weight, s.style.italic)
+                    // A character asked for as an emoji is drawn by the font emoji are in,
+                    // which has it in colour: it is asked for by a character only it has.
+                    if as_emoji(text, i + n, least(i + n + 3, s.end)) {
+                        _ = self.cover(0x1F600, s.style.weight, s.style.italic)
+                    }
                     i += n
                 }
             }
