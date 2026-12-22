@@ -84,7 +84,7 @@ ok      no matches, Escape and a click outside
 100.0 ms: ["layer opacity=0.63", "shadow 112 75 576 384 radius=12 blur=24 color=#00000033"]
 150.0 ms: ["layer opacity=0.87", "shadow 112 73 576 384 radius=12 blur=24 color=#00000033"]
 200.0 ms: ["layer opacity=0.98", "shadow 112 72 576 384 radius=12 blur=24 color=#00000033"]
-still after 317.0 ms more: ["shadow 112 72 576 384 radius=12 blur=24 color=#00000033"]
+still after 217.0 ms more: ["shadow 112 72 576 384 radius=12 blur=24 color=#00000033"]
 going: ["layer opacity=0.74", "shadow 112 74 576 384 radius=12 blur=24 color=#00000033"], in the layout: false
 gone: []
 ok      it rises in on a spring and sinks out

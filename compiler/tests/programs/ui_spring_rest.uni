@@ -1,0 +1,53 @@
+// uni: test
+// A spring stops when what is left of its move is under a third of a point and slow: a panel
+// sliding 337 points is at rest soon after it is last seen to move, and the window is not
+// drawn for long after.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state open: bool = false
+    curve: ui.Curve = Smooth
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 800, height: 200) {
+            Row(grow: 1) {
+                Column(grow: 1) {
+                    Button("Toggle", on_click: (mut me) => me.open = !me.open)
+                }
+                Column(width: if self.open { 337 } else { 0 }, key: 7, background: Surface) {
+                    Text("Panel")
+                }.animated(self.curve)
+            }
+        }
+    }
+}
+
+/// Opens the panel, a frame of 8 ms at a time: when the scene last changed, and when nothing
+/// moved any more.
+fn timed(curve: ui.Curve): (i64, i64) {
+    var app = ui.testing.start(Page { curve: curve })
+    app.click(text: "Toggle")
+    var t = 0
+    var seen = 0
+    var last = app.scene()
+    while app.is_animating() && t < 5000 {
+        app.advance(8)
+        t += 8
+        const s = app.scene()
+        if s != last {
+            seen = t
+            last = s
+        }
+    }
+    assert app.frame_of(key: 7).width == 337
+    return (seen, t)
+}
+
+test "a spring is at rest soon after it is last seen to move" {
+    for (curve, name) in [(ui.Curve.Smooth, "Smooth"), (ui.Curve.Spring, "Spring"), (ui.Curve.Snappy, "Snappy")] {
+        const (seen, rest) = timed(curve)
+        print("{name}: last seen to move at {seen} ms, at rest at {rest} ms")
+        assert rest - seen <= 80
+    }
+}

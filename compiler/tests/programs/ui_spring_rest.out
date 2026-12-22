@@ -1,0 +1,5 @@
+Smooth: last seen to move at 848 ms, at rest at 904 ms
+Spring: last seen to move at 456 ms, at rest at 504 ms
+Snappy: last seen to move at 424 ms, at rest at 456 ms
+ok      a spring is at rest soon after it is last seen to move
+1 passed, 0 failed

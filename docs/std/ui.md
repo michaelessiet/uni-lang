@@ -1256,7 +1256,8 @@ size being the new measured size. `.transition(kind)` brings a view in when it a
 takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
 transition ends. A view leaving a scroll view or list is drawn inside it, cut at its edges as
 its content is and moving as it scrolls; when a view and views inside it leave together, the
-outermost one's transition is the one played. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
+outermost one's transition is the one played. A spring stops when what is left of its move is under a third of a point and slow, so the
+window is drawn for about as long as something is seen to move, and no longer. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
 `settle()` runs it until nothing moves (a `Spinner`, which turns for as long as it is shown, is
 not waited for), and `is_animating()` says whether something does, spinners included, so
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,

@@ -8,13 +8,18 @@ struct Spring {
     velocity: f64 = 0
     stiffness: f64 = 170
     damping: f64 = 26
+    /// How near its target it stops, when it is also slow (under 20 times this a second): for
+    /// a place or a size in points, less than a third of a point, which is under a pixel of
+    /// the screen and cannot be seen to move. Run on to a hundredth of a point, a spring had
+    /// the window drawn for a third as long again as anything was seen to move.
+    rest: f64 = 0.3
 
     fn at_rest(self): bool {
         return self.value == self.target && self.velocity == 0
     }
 
     /// Moves on by `dt` milliseconds, in steps of at most 4, so that it moves the same at any
-    /// frame rate; close enough to its target and slow enough, it stops there.
+    /// frame rate; close enough to its target and slow enough (`rest`), it stops there.
     fn step(mut self, dt: f64) {
         var left = dt / 1000
         while left > 0 && !self.at_rest() {
@@ -23,7 +28,7 @@ struct Spring {
             self.velocity += a * h
             self.value += self.velocity * h
             left -= h
-            if math.abs(self.value - self.target) < 0.01 && math.abs(self.velocity) < 0.1 {
+            if math.abs(self.value - self.target) < self.rest && math.abs(self.velocity) < self.rest * 20 {
                 self.value = self.target
                 self.velocity = 0
             }
@@ -70,7 +75,11 @@ struct Anim {
 }
 
 fn new_anim(curve: Curve, f: Rect): Anim {
-    return Anim { x: spring(curve, f.x), y: spring(curve, f.y), w: spring(curve, f.width), h: spring(curve, f.height), opacity: spring(curve, 1), dx: spring(curve, 0), dy: spring(curve, 0), scale: spring(curve, 1) }
+    var a = Anim { x: spring(curve, f.x), y: spring(curve, f.y), w: spring(curve, f.width), h: spring(curve, f.height), opacity: spring(curve, 1), dx: spring(curve, 0), dy: spring(curve, 0), scale: spring(curve, 1) }
+    // An opacity and a scale are fractions, and come to rest far nearer their targets.
+    a.opacity.rest = 0.005
+    a.scale.rest = 0.001
+    return a
 }
 
 fn anim_at_rest(a: Anim): bool {
