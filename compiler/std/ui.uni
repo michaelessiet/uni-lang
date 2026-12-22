@@ -4378,6 +4378,7 @@ struct Runtime {
                 self.autofocus()
                 self.layout()
                 track_layers(mut self)
+                finish_copy(mut self)
             } else {
                 // Each window lays out its own tree; the one in front is in place after.
                 self.place_windows()
@@ -4386,6 +4387,7 @@ struct Runtime {
                     self.autofocus()
                     self.layout()
                     track_layers(mut self)
+                    finish_copy(mut self)
                 }
                 self.use_shown()
             }
@@ -5956,6 +5958,7 @@ struct Runtime {
     /// What moves in the window as the clock moves `dt` on.
     fn tick(mut self, dt: f64) {
         tick_scrolls(mut self, dt)
+        tick_selection(mut self, dt)
         tick_bars(mut self)
         tick_anims(mut self, dt)
         tick_touch(mut self)
@@ -5988,6 +5991,7 @@ struct Runtime {
         var scene = Scene {}
         self.lit.clear()
         self.ghosts_drawn.clear()
+        note_selection(mut self)
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)

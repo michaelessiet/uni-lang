@@ -1,13 +1,253 @@
 // ---- Text that can be selected (`.selectable()`): the pointer, a double or a triple click,
-// and Shift select in one text element at a time, the selection is drawn behind its glyphs,
-// and the system's Copy puts what it holds on the clipboard.
+// and Shift select in a text element, and a drag or a Shift click goes on from the text it
+// began in through the selectable texts after or before it, as far as the one under the
+// pointer; the selection is drawn behind their glyphs, and the system's Copy puts what it
+// holds on the clipboard, a line for each text.
 
-/// The text selected, in one element: its path, and the selection in bytes of its text.
+/// The text selected. In one element: its path, and the selection in bytes of its text. From
+/// one element to another (`to` is the other's path): `sel` is what is selected of the one it
+/// began in, from its anchor to the end of the text that faces the other; all of each
+/// selectable text between the two is selected; and of the other, what is between `to_offset`
+/// and the end of it that faces the first.
 struct TextSelection {
     path: String = ""
     sel: text.Selection = text.Selection {}
     /// Whether the pointer is down, selecting.
     dragging: bool = false
+    to: String = ""
+    to_offset: i64 = 0
+    /// Whether the other text comes after the one it began in.
+    forward: bool = true
+    /// Every selectable text of the region is selected (Select All).
+    all: bool = false
+    /// In a list, the rows the two texts are in: a list keeps only the rows it shows, so
+    /// either may be gone from the tree while the selection still reaches it.
+    from_row: i64 = -1
+    to_row: i64 = -1
+    /// The rows a list is to build, besides those it shows, for a Copy that is waiting for
+    /// them (`copy_pending`): the rows the selection covers.
+    want: (i64, i64)? = None
+    copy_pending: bool = false
+    /// The scroll view or list around the text it began in, or the layer it is in, or
+    /// nothing, for the window: the selectable texts in it are those a drag goes through and
+    /// Select All selects.
+    region: String = ""
+    /// What is selected of each text, while more than one is, as it was last painted: the
+    /// bytes it starts and ends at, the end -1 for the text's.
+    parts: Map<String, (i64, i64)> = Map<String, (i64, i64)>.new()
+}
+
+/// A selectable text in a region: where it is, and the row it is directly in, if it is in one
+/// (a table's cells).
+struct Selectable {
+    path: String
+    frame: Rect
+    row: String = ""
+}
+
+/// The selectable texts of the region a selection is in, in the order they are read: down the
+/// tree, as they are written.
+fn selectables(rt: Runtime, region: str): List<Selectable> {
+    var out: List<Selectable> = []
+    if region.len == 0 {
+        selectables_in(rt.tree, "", mut out)
+    } else if const n = find(rt.tree, region) {
+        selectables_in(n, "", mut out)
+    }
+    return out
+}
+
+fn selectables_in(n: Node, row: str, mut out: List<Selectable>) {
+    if (n.kind == Text || n.kind == RichText) && n.style.selectable {
+        out.push(Selectable { path: n.path.copy(), frame: n.frame, row: row.copy() })
+        return
+    }
+    const here: String = if n.kind == Row { n.path.copy() } else { "" }
+    for c in n.children {
+        if !is_layer(c.kind) {
+            selectables_in(c, here, mut out)
+        }
+    }
+}
+
+/// The region of the text at `path`: the innermost scroll view or list around it, or the layer
+/// it is in.
+fn selection_region(rt: Runtime, path: str): String {
+    if const around = scroll_around(rt.tree, path) {
+        if around != path {
+            return around
+        }
+    }
+    var i = rt.layers.len - 1
+    while i >= 0 {
+        if under(path, rt.layers[i]) {
+            return rt.layers[i].copy()
+        }
+        i -= 1
+    }
+    return ""
+}
+
+/// The selectable text of a region nearest a point: the one under it, or the one on its line,
+/// or the one nearest above or below.
+fn nearest_selectable(all: [Selectable], x: f64, y: f64): i64 {
+    var best = -1
+    var best_dy = 0.0
+    var best_dx = 0.0
+    for i, s in all {
+        const f = s.frame
+        const dy = if y < f.y { f.y - y } else if y >= f.y + f.height { y - (f.y + f.height) } else { 0.0 }
+        const dx = if x < f.x { f.x - x } else if x >= f.x + f.width { x - (f.x + f.width) } else { 0.0 }
+        if best < 0 || dy < best_dy || (dy == best_dy && dx < best_dx) {
+            best = i
+            best_dy = dy
+            best_dx = dx
+        }
+    }
+    return best
+}
+
+/// The row of the list `region` that the element at `path` is in, or -1: not in a list, or in
+/// a row it does not keep now.
+fn list_row(rt: Runtime, region: str, path: str): i64 {
+    if region.len == 0 {
+        return -1
+    }
+    const n = find(rt.tree, region) ?? return -1
+    if n.kind != List {
+        return -1
+    }
+    for i, c in n.children {
+        if under(path, c.path) {
+            return n.style.first_row + i
+        }
+    }
+    return -1
+}
+
+/// The most rows a list builds for a Copy of a selection that reaches past those it shows.
+const COPY_ROWS_MOST: i64 = 5000
+
+/// The rows of its list a selection covers that the list has not built, if it is in a list
+/// and there are any: a Copy waits for the list to build them.
+fn rows_to_build(rt: Runtime): (i64, i64)? {
+    const ts = rt.text_selection
+    const n = find(rt.tree, ts.region) ?? return None
+    if n.kind != List || ts.region.len == 0 {
+        return None
+    }
+    var lo = if ts.from_row < ts.to_row { ts.from_row } else { ts.to_row }
+    var hi = if ts.from_row < ts.to_row { ts.to_row } else { ts.from_row }
+    if ts.all {
+        lo = 0
+        hi = (if const ls = rt.lists.get(ts.region) { ls.count } else { 0 }) - 1
+    } else if ts.to.len == 0 || ts.to == ts.path || lo < 0 {
+        return None
+    }
+    if hi < lo || hi - lo >= COPY_ROWS_MOST {
+        return None
+    }
+    if n.style.first_row <= lo && n.style.first_row + n.children.len > hi {
+        return None
+    }
+    return Some((lo, hi))
+}
+
+/// Where `path` is among the selectable texts of a region, or -1.
+fn selectable_index(all: [Selectable], path: str): i64 {
+    for i, s in all {
+        if s.path == path {
+            return i
+        }
+    }
+    return -1
+}
+
+/// A part of what is selected: a text, the bytes of it selected (`end` -1 for its end), and
+/// whether it is in the same row as the part before it.
+struct SelectedPart {
+    path: String
+    start: i64
+    end: i64
+    same_row: bool = false
+}
+
+/// What is selected, text by text in the order they are read.
+fn selected_parts(rt: Runtime): List<SelectedPart> {
+    const ts = rt.text_selection
+    var out: List<SelectedPart> = []
+    if ts.path.len == 0 {
+        return out
+    }
+    if ts.all {
+        const every = selectables(rt, ts.region)
+        for i, s in every {
+            out.push(SelectedPart { path: s.path.copy(), start: 0, end: -1, same_row: i > 0 && s.row.len > 0 && s.row == every[i - 1].row })
+        }
+        return out
+    }
+    if ts.to.len == 0 || ts.to == ts.path {
+        out.push(SelectedPart { path: ts.path.copy(), start: ts.sel.start(), end: ts.sel.end() })
+        return out
+    }
+    const all = selectables(rt, ts.region)
+    const from = selectable_index(all, ts.path)
+    const to = selectable_index(all, ts.to)
+    if (from < 0 && to < 0) || all.len == 0 {
+        return out
+    }
+    // An end in a row its list no longer keeps (scrolled far away): as far as the texts the
+    // list has, on that side.
+    var first = if from < to { from } else { to }
+    var last = if from < to { to } else { from }
+    if from < 0 {
+        first = if ts.forward { 0 } else { to }
+        last = if ts.forward { to } else { all.len - 1 }
+    } else if to < 0 {
+        first = if ts.forward { from } else { 0 }
+        last = if ts.forward { all.len - 1 } else { from }
+    }
+    for i in first..last + 1 {
+        var part = SelectedPart { path: all[i].path.copy(), start: 0, end: -1 }
+        if i == from {
+            part.start = ts.sel.start()
+            part.end = ts.sel.end()
+        } else if i == to && ts.forward {
+            part.end = ts.to_offset
+        } else if i == to {
+            part.start = ts.to_offset
+        }
+        part.same_row = i > first && all[i].row.len > 0 && all[i].row == all[i - 1].row
+        out.push(part)
+    }
+    return out
+}
+
+/// After a build and its layout: a Copy that was waiting for its list to build the rows the
+/// selection covers is done, and the list is built again with the rows it shows.
+fn finish_copy(mut rt: Runtime) {
+    if !rt.text_selection.copy_pending {
+        return
+    }
+    rt.text_selection.copy_pending = false
+    rt.text_selection.want = None
+    if const s = selected_text(rt) {
+        rt.clipboard.write_text(s)
+    }
+    if const n = find(rt.tree, rt.text_selection.region) {
+        rt.dirty.push(n.owner.copy())
+    }
+}
+
+/// Before the window is painted: what is selected of each text, when more than one is.
+fn note_selection(mut rt: Runtime) {
+    rt.text_selection.parts.clear()
+    if !rt.text_selection.all && (rt.text_selection.to.len == 0 || rt.text_selection.to == rt.text_selection.path) {
+        return
+    }
+    for part in selected_parts(rt) {
+        rt.text_selection.parts[part.path.copy()] = (part.start, part.end)
+    }
 }
 
 /// The innermost text with `.selectable()` at a point, in the topmost layer that holds it.
@@ -82,60 +322,191 @@ fn select_down(mut rt: Runtime, x: f64, y: f64, shift: bool, count: i64): bool {
         sel = paragraph_selection(whole, at.offset)
     } else if count == 2 {
         sel = text.word_selection(whole, at.offset)
-    } else if shift && rt.text_selection.path == p {
-        sel = text.Selection { anchor: rt.text_selection.sel.anchor, focus: at.offset, upstream: at.upstream }
+    } else if shift && rt.text_selection.path.len > 0 {
+        // Shift moves the selection's end here: in the text it began in, or from it to this one.
+        if rt.text_selection.path == p || selectable_index(selectables(rt, rt.text_selection.region), p) >= 0 {
+            select_to(mut rt, p, at.offset, at.upstream)
+            rt.text_selection.dragging = true
+            return true
+        }
     }
-    rt.text_selection = TextSelection { path: p.copy(), sel: sel, dragging: count == 1 }
+    const region = selection_region(rt, p)
+    rt.text_selection = TextSelection { path: p.copy(), sel: sel, dragging: count == 1, region: region.copy(), from_row: list_row(rt, region, p) }
     return true
 }
 
-/// The pointer moved while selecting: the selection's end follows it, within the same text.
+/// Moves the selection's end to `offset` in the selectable text at `path`: the one it began
+/// in, or another of its region.
+fn select_to(mut rt: Runtime, path: str, offset: i64, upstream: bool) {
+    const anchor = rt.text_selection.sel.anchor
+    rt.text_selection.all = false
+    rt.text_selection.to_row = list_row(rt, rt.text_selection.region, path)
+    if path == rt.text_selection.path {
+        rt.text_selection.sel = text.Selection { anchor: anchor, focus: offset, upstream: upstream }
+        rt.text_selection.to = ""
+        return
+    }
+    const all = selectables(rt, rt.text_selection.region)
+    const from = selectable_index(all, rt.text_selection.path)
+    const to = selectable_index(all, path)
+    if to < 0 {
+        return
+    }
+    if from < 0 {
+        // The text it began in is in a row its list no longer keeps: it goes on the way it
+        // was going.
+        if rt.text_selection.to.len > 0 {
+            rt.text_selection.to = path.copy()
+            rt.text_selection.to_offset = offset
+        }
+        return
+    }
+    // Of the text it began in, from its anchor to the end that faces the other.
+    var end = 0
+    if to > from {
+        if const n = find(rt.tree, rt.text_selection.path) {
+            end = selectable_text(rt, n).len
+        }
+    }
+    rt.text_selection.sel = text.Selection { anchor: anchor, focus: end }
+    rt.text_selection.to = path.copy()
+    rt.text_selection.to_offset = offset
+    rt.text_selection.forward = to > from
+}
+
+/// The pointer moved while selecting: the selection's end follows it, in the text it began
+/// in or, past it, in the selectable text of its region nearest the pointer. A pointer past
+/// the edge of the scroll view around them selects as far as that edge (and the view
+/// scrolls: `tick_selection`).
 fn select_move(mut rt: Runtime, x: f64, y: f64) {
     if !rt.text_selection.dragging {
         return
     }
-    const n = find(rt.tree, rt.text_selection.path) ?? return
+    var px = x
+    var py = y
+    if const r = selection_scroller(rt) {
+        px = math.max(r.frame.x, math.min(px, r.frame.x + r.frame.width - 1))
+        py = math.max(r.frame.y, math.min(py, r.frame.y + r.frame.height - 1))
+    }
+    const all = selectables(rt, rt.text_selection.region)
+    var path = rt.text_selection.path.copy()
+    const i = nearest_selectable(all, px, py)
+    if i >= 0 {
+        // Over the text it began in, or beside it, it stays in it.
+        const from = selectable_index(all, path)
+        const home = from >= 0 && py >= all[from].frame.y && py < all[from].frame.y + all[from].frame.height && all[i].row != all[from].row
+        if !home || all[i].frame.contains(px, py) {
+            path = all[i].path.copy()
+        }
+    }
+    const n = find(rt.tree, path) ?? return
     const (l, ox, oy) = selectable_layout(mut rt, n)
-    const at = l.hit(x - ox, y - oy)
-    rt.text_selection.sel = text.Selection { anchor: rt.text_selection.sel.anchor, focus: at.offset, upstream: at.upstream }
+    const at = l.hit(px - ox, py - oy)
+    select_to(mut rt, path, at.offset, at.upstream)
+}
+
+/// The scroll view or list a selection is in, if it is in one.
+fn selection_scroller(rt: Runtime): Node? {
+    if rt.text_selection.region.len == 0 {
+        return None
+    }
+    const n = find(rt.tree, rt.text_selection.region) ?? return None
+    if n.kind != Scroll && n.kind != List {
+        return None
+    }
+    return n
+}
+
+/// How fast a scroll view moves under a selection dragged past its edge, in points a second
+/// for each point the pointer is past it, and at most.
+const SELECT_SCROLL_RATE: f64 = 12
+const SELECT_SCROLL_MOST: f64 = 1600
+
+/// How fast the scroll view around a selection is to move, the pointer held past its top or
+/// bottom edge while selecting: 0 when it is inside, or there is no further to scroll.
+fn selection_scroll(rt: Runtime): f64 {
+    if !rt.text_selection.dragging {
+        return 0
+    }
+    const r = selection_scroller(rt) ?? return 0
+    const at = rt.scroll.get(r.path) ?? 0.0
+    const most = rt.scroll_max.get(r.path) ?? 0.0
+    const y = rt.pointer_y
+    if y < r.frame.y && at > 0 {
+        return -math.min(SELECT_SCROLL_MOST, math.max(60.0, (r.frame.y - y) * SELECT_SCROLL_RATE))
+    }
+    const bottom = r.frame.y + r.frame.height
+    if y > bottom && at < most {
+        return math.min(SELECT_SCROLL_MOST, math.max(60.0, (y - bottom) * SELECT_SCROLL_RATE))
+    }
+    return 0
+}
+
+/// A frame of the clock: a selection dragged past the edge of its scroll view scrolls it, and
+/// goes on to the text that comes into view.
+fn tick_selection(mut rt: Runtime, dt: f64) {
+    const speed = selection_scroll(rt)
+    if speed == 0 {
+        return
+    }
+    const region = rt.text_selection.region.copy()
+    if scroll_by(mut rt, region, speed * dt / 1000) {
+        select_move(mut rt, rt.pointer_x, rt.pointer_y)
+    }
 }
 
 fn select_up(mut rt: Runtime) {
     rt.text_selection.dragging = false
 }
 
-/// What is selected in a selectable text, if anything is and the text is still shown.
+/// What is selected in selectable text, if anything is and the text is still shown: of more
+/// than one text, a line for each, and a tab between those in one row (a table's cells).
 fn selected_text(rt: Runtime): String? {
-    if rt.text_selection.sel.is_empty() {
-        return None
+    var out: String = ""
+    var some = false
+    for part in selected_parts(rt) {
+        const n = find(rt.tree, part.path) ?? continue
+        const whole = selectable_text(rt, n)
+        const end = if part.end < 0 || part.end > whole.len { whole.len } else { part.end }
+        if part.start >= end {
+            continue
+        }
+        if some {
+            out = "{out}{if part.same_row { "\t" } else { "\n" }}"
+        }
+        out = "{out}{whole[part.start..end]}"
+        some = true
     }
-    const n = find(rt.tree, rt.text_selection.path) ?? return None
-    const whole = selectable_text(rt, n)
-    const s = rt.text_selection.sel
-    const start = s.start()
-    const end = if s.end() < whole.len { s.end() } else { whole.len }
-    if start >= end {
-        return None
-    }
-    return whole[start..end].copy()
+    return if some { Some(out) } else { None }
 }
 
 /// Copy (Cmd-C, or Ctrl-C), when no focused element took it: what is selected in a selectable
 /// text goes on the clipboard. Whether it did.
 ///
-/// Select All (Cmd-A, or Ctrl-A) selects the whole of the text that holds a selection, and
-/// Escape lets the selection go.
+/// Select All (Cmd-A, or Ctrl-A) selects every selectable text of the region the selection is
+/// in (the scroll view or list around it, or the window): the whole of the one text, where
+/// there is only it. Escape lets the selection go.
+///
+/// A list keeps only the rows it shows. A selection that reaches rows it does not keep (one
+/// dragged on as the list scrolled, or Select All) is copied once the list has built them, at
+/// the next frame.
 fn copy_selection(mut rt: Runtime, chord: str): bool {
     if rt.text_selection.path.len == 0 {
         return false
     }
     if chord == "cmd-a" || chord == "ctrl-a" {
-        const n = find(rt.tree, rt.text_selection.path) ?? return false
+        const all = selectables(rt, rt.text_selection.region)
+        const from = if all.len > 0 { all[0].path.copy() } else { rt.text_selection.path.copy() }
+        const n = find(rt.tree, from) ?? return false
         const whole = selectable_text(rt, n)
+        rt.text_selection.path = from
         rt.text_selection.sel = text.Selection { anchor: 0, focus: whole.len }
+        rt.text_selection.to = ""
+        // More than one text, or a list, which may have rows it does not show.
+        rt.text_selection.all = all.len > 1 || list_row(rt, rt.text_selection.region, rt.text_selection.path) >= 0
         return true
     }
-    if chord == "escape" && !rt.text_selection.sel.is_empty() {
+    if chord == "escape" && selected_text(rt) != None {
         rt.text_selection = TextSelection {}
         return true
     }
@@ -143,19 +514,37 @@ fn copy_selection(mut rt: Runtime, chord: str): bool {
         return false
     }
     const s = selected_text(rt) ?? return false
+    if const rows = rows_to_build(rt) {
+        // It reaches rows its list does not keep: the list builds them, and then it is copied
+        // (`finish_copy`).
+        rt.text_selection.want = Some(rows)
+        rt.text_selection.copy_pending = true
+        if const n = find(rt.tree, rt.text_selection.region) {
+            rt.dirty.push(n.owner.copy())
+        }
+        return true
+    }
     rt.clipboard.write_text(s)
     return true
 }
 
 /// The selection behind a selectable text's glyphs, at the point its lines are drawn.
 fn paint_text_selection(mut rt: Runtime, n: Node, t: Theme, mut scene: Scene) {
-    if rt.text_selection.path != n.path || rt.text_selection.sel.is_empty() {
+    var start = rt.text_selection.sel.start()
+    var end = rt.text_selection.sel.end()
+    if rt.text_selection.parts.len > 0 {
+        const part = rt.text_selection.parts.get(n.path) ?? return
+        start = part.0
+        end = if part.1 < 0 { selectable_text(rt, n).len } else { part.1 }
+    } else if rt.text_selection.path != n.path {
+        return
+    }
+    if start >= end {
         return
     }
     const (l, ox, oy) = selectable_layout(mut rt, n)
-    const s = rt.text_selection.sel
     const color = if const c = n.style.selection { resolve(t, c) } else { t.selection }
-    for r in l.selection_rects(s.start(), s.end()) {
+    for r in l.selection_rects(start, end) {
         scene.commands.push(Quad(Rect { x: ox + r.x, y: oy + r.y, width: r.width, height: r.height }, color, None, 0, 0))
     }
 }

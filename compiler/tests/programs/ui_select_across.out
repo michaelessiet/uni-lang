@@ -1,0 +1,31 @@
+down: "aragraph of the reply.
+Second"
+highlights: 2
+copied: "aragraph of the reply.
+Second"
+up: "aragraph of the reply.
+Second"
+in one text, as before: "aragraph"
+clicked elsewhere: ""
+ok      a drag selects from one text into the next, and back
+"Second paragraph.
+Cell one	Cell two"
+ok      shift and a click move its end to another text, and a row's texts are a tab apart
+from the first: true
+to the last: true
+nothing outside it: true
+escape: ""
+outside the scroll view, the window's: true
+ok      select all selects the texts of the scroll view the selection is in
+at the edge, before it scrolls: 0.0, ends in a line shown: true
+scrolling: true
+scrolled to its end: true
+selected to the last line: true
+let go, it stays: true
+ok      a drag held past the scroll view's edge scrolls it and goes on selecting
+scrolled on: true, the row it began in is no longer kept: true
+copied from where it began: true, true over a hundred rows
+the list is where it was: true, with the rows it shows: true
+select all, copied: 200 rows, from "Message 1" to "Message 200"
+ok      in a list, a selection reaches the rows it no longer shows, and Copy has them all
+5 passed, 0 failed

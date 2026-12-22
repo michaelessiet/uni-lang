@@ -1,7 +1,8 @@
 // uni: test
 // Markdown whose text can be selected (`Markdown(selectable: true)`): a drag, a double and a
-// triple click, Select All and Copy in a paragraph, a list item, a code block and a table's
-// cell, one block at a time; a link in it still opens; and without `selectable` nothing is.
+// triple click and Copy in a paragraph, a list item, a code block and a table's cell; Select
+// All selects every block (a drag across blocks is in `ui_select_across.uni`); a link in it
+// still opens; and without `selectable` nothing is.
 @experimental import ui
 @experimental import ui.markdown
 @experimental import ui.testing
@@ -21,7 +22,7 @@ struct Page implements ui.Component {
     }
 }
 
-test "a paragraph, a list item, code and a cell select and copy, one at a time" {
+test "a paragraph, a list item, code and a cell select and copy" {
     var app = ui.testing.start(Page {})
     const p = app.frame_of(text: "The ferry leaves Lisbon at nine, see times.")
     const y = p.y + 9

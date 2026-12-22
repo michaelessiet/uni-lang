@@ -355,9 +355,20 @@ and a triple click the paragraph, and a click with Shift moves the selection's e
 selection is drawn behind the glyphs in the theme's `selection` colour, or in
 `.selectable(highlight:)`'s, for text on a background where the theme's can't be seen (a
 message in the accent colour, when the selection is a tint of it); the system's Copy
-(Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, Select All (Cmd-A, or Ctrl-A)
-widens it to the whole text, and Escape or a click elsewhere lets it go. One text holds a
-selection at a time, and a selection does not reach from one text into the next. A focused
+(Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, and Escape or a click
+elsewhere lets it go.
+
+A selection goes on from the text it began in into the selectable texts after or before it: a
+drag, or a click with Shift, ends in the selectable text under the pointer or nearest it, and
+every selectable text between the two is selected whole, in the order they are written. The
+texts a selection can reach are those of its region: the scroll view or list around the text
+it began in, or else the dialog or window. Select All (Cmd-A, or Ctrl-A) selects every
+selectable text of that region. Copy gives a line for each text, and a tab between texts that
+are directly in one `Row` (a table's cells). A drag held past the top or bottom edge of the
+scroll view scrolls it, faster the further past, and the selection goes on to what comes into
+view. A `ListView` keeps only the rows it shows: a selection that reaches rows it no longer
+keeps (or Select All) is copied once the list has built them, at the next frame, up to 5000
+rows (`compiler/tests/programs/ui_select_across.uni`). A focused
 field takes its own keys first, so its Copy copies from the field. The pointer is an I-beam
 over a selectable text (over a link in it, a pointing hand). Tests read it with
 `Tester.selected_text()`.
@@ -656,7 +667,7 @@ program with tree-sitter grammars passes its own, built on a `treesitter.Highlig
 the component is shown. With `actions: true`, a code block shows its language and a Copy
 button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them. With
 `selectable: true`, the text of each block (a paragraph, a heading, a list item, a code block, a
-table's cell) can be selected and copied as a `.selectable()` text's can, one block at a time
+table's cell) can be selected and copied as a `.selectable()` text's can, a selection going on from one block into the next
 (`compiler/tests/programs/ui_markdown_select.uni`); links in it still follow a click. A task's box calls `on_task` with where its box is in the
 source (`Block.task_at`), so the owner can change the text, and a click on a link calls
 `on_link` with where it goes, for the owner to follow, as
