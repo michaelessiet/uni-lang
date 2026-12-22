@@ -1,0 +1,33 @@
+at first: quad 16 136 40 20 fill=#366ffbff
+48 ms after it dims: layer opacity=0.74
+at rest after 296 ms more: layer opacity=0.20
+48 ms after its colour changes: quad 16 136 40 20 fill=#6f62c2ff
+at rest after 304 ms more: quad 16 136 40 20 fill=#e5484dff
+a pressable 48 ms after it is selected: quad 16 164 40 20 fill=#366ffb0c
+at rest: quad 16 164 40 20 fill=#366ffb26
+ok      a view's opacity and background move under .animated
+dialog: text 70 86 43 24 #1d1d1fff size=17 "Sure?", moving: false
+closed: none, moving: false
+ok      a test's layers are there at once, and gone at once
+at the click: none
+48 ms: layer opacity=0.72, text 70 88 43 24 #1d1d1fff size=17 "Sure?"
+96 ms: layer opacity=0.95, text 70 86 43 24 #1d1d1fff size=17 "Sure?"
+there after 184 ms: none, text 70 86 43 24 #1d1d1fff size=17 "Sure?"
+open: false
+48 ms after Escape: layer opacity=0.14, text 70 93 43 24 #1d1d1fff size=17 "Sure?"
+gone after 144 ms: none
+ok      a dialog rises and fades in, and goes quicker than it came
+menu at 32 ms: layer opacity=0.53
+there after 184 ms: none, text 28 158 29 20 #1d1d1fff size=14 "New"
+32 ms after Escape: layer opacity=0.30
+gone after 144 ms: none
+tooltip 32 ms after it shows: layer opacity=0.57
+there: text 127 58 47 17 #ffffffff size=12 "Opens it"
+32 ms after the pointer left: layer opacity=0.30
+gone: none
+ok      a menu and a tooltip fade in and out
+dialog: text 70 86 43 24 #1d1d1fff size=17 "Sure?", moving: false
+closed: none, moving: false
+colour: quad 16 136 40 20 fill=#e5484dff, moving: false
+ok      with Reduce Motion layers and looks arrive at once
+5 passed, 0 failed

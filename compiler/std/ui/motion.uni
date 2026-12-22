@@ -63,6 +63,14 @@ struct Anim {
     dx: Spring
     dy: Spring
     scale: Spring
+    /// Under `.animated`: its own opacity as it is drawn, moving to what its view gives
+    /// (`fades` says it is followed), and its background, which `tint` takes from `fill_from`
+    /// to `fill_to` as it goes from 0 to 1.
+    alpha: Spring
+    fades: bool = false
+    tint: Spring
+    fill_from: Rgba = Rgba { a: 0 }
+    fill_to: Rgba = Rgba { a: 0 }
     /// How far the scroll views it is in were scrolled, in all, down and across, when its frame
     /// was last taken (a trackpad's pull past an end included): scrolling moves it with them at
     /// once, not on its spring.
@@ -75,15 +83,116 @@ struct Anim {
 }
 
 fn new_anim(curve: Curve, f: Rect): Anim {
-    var a = Anim { x: spring(curve, f.x), y: spring(curve, f.y), w: spring(curve, f.width), h: spring(curve, f.height), opacity: spring(curve, 1), dx: spring(curve, 0), dy: spring(curve, 0), scale: spring(curve, 1) }
+    var a = Anim { x: spring(curve, f.x), y: spring(curve, f.y), w: spring(curve, f.width), h: spring(curve, f.height), opacity: spring(curve, 1), dx: spring(curve, 0), dy: spring(curve, 0), scale: spring(curve, 1), alpha: spring(curve, 1), tint: spring(curve, 1) }
     // An opacity and a scale are fractions, and come to rest far nearer their targets.
     a.opacity.rest = 0.005
     a.scale.rest = 0.001
+    a.alpha.rest = 0.005
+    a.tint.rest = 0.005
     return a
 }
 
+/// The animation of a view as it is laid out and painted now, at rest: its frame, and, under
+/// `.animated`, its opacity and its background.
+fn anim_of(rt: Runtime, curve: Curve, f: Rect, n: Node): Anim {
+    var a = new_anim(curve, f)
+    if n.style.animated != None {
+        a.fades = true
+        a.alpha.snap_to(n.style.opacity)
+        const fill = shown_fill(rt, n) ?? Rgba { a: 0 }
+        a.fill_from = fill
+        a.fill_to = fill
+    }
+    return a
+}
+
+/// The colour a view's background is painted in: its own, and a selected pressable's, which
+/// the theme gives. `None` for a view with none.
+fn shown_fill(rt: Runtime, n: Node): Rgba? {
+    if n.kind == Pressable && n.style.selected {
+        return Some(rt.theme.selected)
+    }
+    if const b = n.style.background {
+        return Some(resolve(rt.theme, b))
+    }
+    return None
+}
+
+fn same_fill(a: Rgba, b: Rgba): bool {
+    return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a
+}
+
+/// A view's background as its animation draws it now, between the colour it had and the one
+/// it is given.
+fn tinted(a: Anim): Rgba {
+    const k = math.max(0.0, math.min(1.0, a.tint.value))
+    const from = a.fill_from
+    const to = a.fill_to
+    return Rgba { r: from.r + (to.r - from.r) * k, g: from.g + (to.g - from.g) * k, b: from.b + (to.b - from.b) * k, a: from.a + (to.a - from.a) * k }
+}
+
+/// Moves a view under `.animated` towards the opacity and background its view gives now.
+fn follow_look(rt: Runtime, mut a: Anim, n: Node) {
+    a.fades = true
+    a.alpha.target = n.style.opacity
+    const given = shown_fill(rt, n)
+    // A background that comes or goes fades in or out in its own colour.
+    const before = tinted(a)
+    const to = given ?? Rgba { r: before.r, g: before.g, b: before.b, a: 0 }
+    if same_fill(to, a.fill_to) {
+        return
+    }
+    a.fill_from = if before.a <= 0 { Rgba { r: to.r, g: to.g, b: to.b, a: 0 } } else { before }
+    a.fill_to = to
+    a.tint.value = 0
+    a.tint.velocity = 0
+    a.tint.target = 1
+}
+
+/// How a layer the program gave no `.transition` comes and goes: a dialog rises a little as
+/// it fades in, and a popover, a menu and a tooltip fade. `None` for what is no layer, and
+/// where layers come at once (`Runtime.layer_motion`).
+fn layer_transition(rt: Runtime, n: Node): Transition? {
+    if !rt.layer_motion {
+        return None
+    }
+    return match n.kind {
+        Dialog => Some(Rise)
+        Popover | Menu | Tooltip => Some(Fade)
+        _ => None
+    }
+}
+
+/// How a view enters and leaves: as its `.transition` says, or as a layer does by itself.
+fn transition_of(rt: Runtime, n: Node): Transition? {
+    if const t = n.style.transition {
+        return Some(t)
+    }
+    return layer_transition(rt, n)
+}
+
+/// Whether a view moves: under `.animated` or `.transition`, or as a layer coming and going.
+fn moves(rt: Runtime, n: Node): bool {
+    return n.style.animated != None || n.style.transition != None || (rt.layer_motion && is_layer(n.kind))
+}
+
+/// The springs of a layer coming or going by itself: quick, and quicker going than coming
+/// (in over about 180 ms, nine tenths there at 80, and out over about 130), without overshooting.
+fn layer_springs(mut a: Anim, entering: bool) {
+    const k = if entering { 2500.0 } else { 4900.0 }
+    const c = if entering { 100.0 } else { 140.0 }
+    a.opacity.stiffness = k
+    a.opacity.damping = c
+    a.dx.stiffness = k
+    a.dx.damping = c
+    a.dy.stiffness = k
+    a.dy.damping = c
+    a.scale.stiffness = k
+    a.scale.damping = c
+}
+
 fn anim_at_rest(a: Anim): bool {
-    return a.x.at_rest() && a.y.at_rest() && a.w.at_rest() && a.h.at_rest() && a.opacity.at_rest() && a.dx.at_rest() && a.dy.at_rest() && a.scale.at_rest()
+    return a.x.at_rest() && a.y.at_rest() && a.w.at_rest() && a.h.at_rest() && a.opacity.at_rest() && a.dx.at_rest() && a.dy.at_rest() && a.scale.at_rest() && a.alpha.at_rest() && a.tint.at_rest()
 }
 
 fn step_anim(mut a: Anim, dt: f64) {
@@ -95,6 +204,8 @@ fn step_anim(mut a: Anim, dt: f64) {
     a.dx.step(dt)
     a.dy.step(dt)
     a.scale.step(dt)
+    a.alpha.step(dt)
+    a.tint.step(dt)
 }
 
 /// A view gone from the view under a transition, drawn as it was, taking no input, until its
@@ -160,7 +271,7 @@ fn sync_anims(mut rt: Runtime) {
     const resized = rt.motion_width >= 0.0 && (rt.width != rt.motion_width || rt.height != rt.motion_height)
     rt.motion_width = rt.width
     rt.motion_height = rt.height
-    if rt.anims.len == 0 && rt.present.len == 0 && rt.ghosts.len == 0 && !has_motion(rt.tree) {
+    if rt.anims.len == 0 && rt.present.len == 0 && rt.ghosts.len == 0 && !has_motion(rt, rt.tree) && !(rt.layer_motion && rt.extra.len > 0) {
         lists_seen(mut rt)
         return
     }
@@ -170,6 +281,10 @@ fn sync_anims(mut rt: Runtime) {
     var within: Map<String, String> = Map<String, String>.new()
     var scrollers: Map<String, Scroller> = Map<String, Scroller>.new()
     collect_motion(rt, rt.tree, mut now, mut scrolled, mut scrolled_x, mut within, mut scrollers, 0.0, 0.0, "", 0.0, 0.0, Scroller {})
+    // The tooltip, which is no part of the view, comes and goes as the layers do.
+    for e in rt.extra {
+        collect_motion(rt, e, mut now, mut scrolled, mut scrolled_x, mut within, mut scrollers, 0.0, 0.0, "", 0.0, 0.0, Scroller {})
+    }
     for p, n in now {
         const curve = n.style.animated ?? Spring
         const scroll = scrolled.get(p) ?? 0.0
@@ -182,7 +297,7 @@ fn sync_anims(mut rt: Runtime) {
             if a.within != around {
                 // Now in another moving view, or in none: its frame is counted from another
                 // corner, so it takes it at once.
-                a = new_anim(curve, f)
+                a = anim_of(rt, curve, f, n)
                 a.scroll = scroll
                 a.scroll_x = scroll_x
                 a.within = around.copy()
@@ -205,7 +320,7 @@ fn sync_anims(mut rt: Runtime) {
             a.scroll = scroll
             a.scroll_x = scroll_x
             if rt.reduce_motion || resized {
-                a = new_anim(curve, f)
+                a = anim_of(rt, curve, f, n)
                 a.scroll = scroll
                 a.scroll_x = scroll_x
                 a.within = around.copy()
@@ -214,6 +329,11 @@ fn sync_anims(mut rt: Runtime) {
                 a.y.target = f.y
                 a.w.target = f.width
                 a.h.target = f.height
+                if n.style.animated != None {
+                    follow_look(rt, mut a, n)
+                } else {
+                    a.fades = false
+                }
                 if n.style.animated == None {
                     // Only a transition: the frame follows the layout at once.
                     a.x.snap_to(f.x)
@@ -225,11 +345,11 @@ fn sync_anims(mut rt: Runtime) {
             rt.anims[p.copy()] = a
             continue
         }
-        var a = new_anim(curve, f)
+        var a = anim_of(rt, curve, f, n)
         a.scroll = scroll
         a.scroll_x = scroll_x
         a.within = around.copy()
-        if const t = n.style.transition {
+        if const t = transition_of(rt, n) {
             // A view that appears after the first frame enters; a list's row built again as it
             // is scrolled into view has not appeared, and is drawn as it is.
             if rt.motion_synced && !rt.reduce_motion && !scrolled_in(rt, p) {
@@ -238,6 +358,9 @@ fn sync_anims(mut rt: Runtime) {
                 a.dy.value = dy
                 a.opacity.value = o
                 a.scale.value = sc
+                if n.style.transition == None {
+                    layer_springs(mut a, true)
+                }
             }
         }
         rt.anims[p.copy()] = a
@@ -266,7 +389,7 @@ fn sync_anims(mut rt: Runtime) {
             continue
         }
         if const old = rt.present.get(p) {
-            if old.style.transition != None && !scrolled_out(rt, p, there) {
+            if transition_of(rt, old) != None && !scrolled_out(rt, p, there) {
                 leaving_paths.push(p.copy())
             }
         }
@@ -277,9 +400,12 @@ fn sync_anims(mut rt: Runtime) {
             continue
         }
         if const old = rt.present.get(p) {
-            if const t = old.style.transition {
+            if const t = transition_of(rt, old) {
                 const curve = old.style.animated ?? Spring
                 var leaving = new_anim(curve, old.frame)
+                if old.style.transition == None {
+                    layer_springs(mut leaving, false)
+                }
                 leaving.x = a.x
                 leaving.y = a.y
                 const (dx, dy, o, sc) = transition_from(t)
@@ -410,12 +536,12 @@ fn lists_seen(mut rt: Runtime) {
     }
 }
 
-fn has_motion(n: Node): bool {
-    if n.style.animated != None || n.style.transition != None {
+fn has_motion(rt: Runtime, n: Node): bool {
+    if moves(rt, n) {
         return true
     }
     for c in n.children {
-        if has_motion(c) {
+        if has_motion(rt, c) {
             return true
         }
     }
@@ -432,7 +558,7 @@ fn collect_motion(rt: Runtime, n: Node, mut out: Map<String, Node>, mut scrolled
     var inside_scroll = around_scroll
     var inside_scroll_x = around_scroll_x
     var in_scroller = scroller.copy()
-    if n.style.animated != None || n.style.transition != None {
+    if moves(rt, n) {
         out[n.path.copy()] = n.copy()
         scrolled[n.path.copy()] = scroll - around_scroll
         scrolled_x[n.path.copy()] = scroll_x - around_scroll_x
@@ -552,6 +678,15 @@ fn moved_node(n: Node, a: Anim): (Node, f64) {
     shift_node(mut m, x - f.x, y - f.y)
     m.frame.width = w
     m.frame.height = h
+    // Under `.animated`, its opacity and background as they are on their way.
+    if a.fades {
+        m.style.opacity = math.max(0.0, math.min(1.0, a.alpha.value))
+        if !a.tint.at_rest() {
+            const c = tinted(a)
+            m.style.background = Some(Color.Rgb(c.r, c.g, c.b, c.a))
+            m.style.selected = false
+        }
+    }
     return (m, a.opacity.value)
 }
 

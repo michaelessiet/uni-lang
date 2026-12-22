@@ -1252,7 +1252,10 @@ empty.
 
 `.animated(curve: Spring)` makes changes to a view's frame, opacity and background move from
 what they were to what the new layout says, on a spring (`Spring`, `Smooth`, `Snappy`), its
-size being the new measured size. `.transition(kind)` brings a view in when it appears and
+size being the new measured size. The opacity is the view's `opacity:`, and the background its
+`background:` (a colour that comes or goes fades in or out in its own colour) or, for a
+`Pressable`, the fill it has while `selected`: a segmented control's chosen segment fades
+from one to the next when its segments are `.animated`. `.transition(kind)` brings a view in when it appears and
 takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
 transition ends. A view leaving a scroll view or list is drawn inside it, cut at its edges as
 its content is and moving as it scrolls; when a view and views inside it leave together, the
@@ -1262,6 +1265,14 @@ window is drawn for about as long as something is seen to move, and no longer. S
 not waited for), and `is_animating()` says whether something does, spinners included, so
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
+
+A dialog, a popover, a menu and a tooltip given no `.transition` have a short one of their
+own on a screen: they fade in over about 180 ms (nine tenths there at 80), a dialog rising 8
+points as it does, and out over about 130, quicker than they came; one given a `.transition`
+keeps it. A layer takes keys and clicks from the moment it opens, and none while it leaves.
+In a test the layers are whole the moment they open and gone the moment they close, so that
+a scene taken after a click shows them, unless the test asks with
+`Tester.set_layer_motion(true)`.
 
 ## Effects and streams
 
@@ -1632,7 +1643,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
-| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
+| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |

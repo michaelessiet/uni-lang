@@ -2718,6 +2718,7 @@ fn hand_over(mut from: Runtime, mut to: Runtime) {
     exchange(mut from.now, mut to.now)
     exchange(mut from.reduce_motion, mut to.reduce_motion)
     exchange(mut from.caret_blinks, mut to.caret_blinks)
+    exchange(mut from.layer_motion, mut to.layer_motion)
     exchange(mut from.caret_since, mut to.caret_since)
     exchange(mut from.dark, mut to.dark)
     exchange(mut from.accent, mut to.accent)
@@ -3791,6 +3792,11 @@ struct Runtime {
     caret_blinks: bool = false
     caret_since: f64 = 0
     caret_was: bool = true
+    /// Whether a dialog, a popover, a menu and a tooltip given no `.transition` come in and
+    /// go out with a short one of their own (`layer_transition`), not all at once: on a
+    /// screen, and in a test that asks (`Tester.set_layer_motion`), whose scenes are otherwise
+    /// whole the moment a layer opens.
+    layer_motion: bool = false
     /// What the window's `keymap`, `theme`, `dark_theme`, `title_bar` and `glass` arguments
     /// gave.
     keymap: Keymap? = None
@@ -8188,6 +8194,14 @@ pub struct Tester<C> {
     pub fn set_caret_blink(mut self, on: bool) {
         self.rt.caret_blinks = on
         self.rt.caret_since = self.rt.now
+        self.frame()
+    }
+
+    /// Whether a dialog, a popover, a menu and a tooltip come in and go out as they do on a
+    /// screen: fading in over about 180 ms (a dialog rising 8 points as it does) and out over
+    /// about 130. A test's are there whole at once, and gone at once, unless it asks.
+    pub fn set_layer_motion(mut self, on: bool) {
+        self.rt.layer_motion = on
         self.frame()
     }
 

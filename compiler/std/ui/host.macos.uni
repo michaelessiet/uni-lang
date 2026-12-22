@@ -4512,8 +4512,9 @@ fn show_window(own rt: Runtime): Result<void> {
     const device = gpu.open()?
     device.prepare_window()
     rt.clipboard = Box.new(Pasteboard {})
-    // A caret blinks, as the system's own do.
+    // A caret blinks, as the system's own do, and layers come in and go out.
     rt.caret_blinks = true
+    rt.layer_motion = true
     // Overlay scroll bars, as the system shows them with a trackpad, or ones always shown.
     unsafe {
         rt.scroll_bars = if apple.NSScroller.preferredScrollerStyle() == apple.NS_SCROLLER_STYLE_OVERLAY { WhenScrolling } else { Always }
