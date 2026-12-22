@@ -120,6 +120,15 @@ pub enum Role {
     /// A web view's page, and a video.
     WebArea
     Video
+    /// A title over a part of the window (`Text(heading:)`), which a screen reader steps
+    /// between; a link.
+    Heading
+    Link
+    /// One of a row of tabs or of a segmented control, and the row (`.accessibility(role:)`).
+    Tab
+    TabList
+    /// What holds radio buttons, of which one is chosen.
+    RadioGroup
 }
 
 /// A colour with red, green, blue and alpha from 0 to 1.
@@ -538,6 +547,18 @@ struct Style {
     /// Whether it is padded by the window's safe area: a window's content, unless it says not,
     /// and a view with `.safe_area_padding()`.
     safe_area: bool = false
+    /// What a screen reader is told it is, in place of its kind's role (`role:`,
+    /// `.accessibility`); whether it is on, for one that is a switch, a checkbox or a radio
+    /// button; its value; a heading's level, 0 for a text that is none; and whether it is
+    /// left out of what a screen reader is told.
+    role: Role? = None
+    access_checked: bool? = None
+    access_value: String = ""
+    heading: i64 = 0
+    access_hidden: bool = false
+    /// Tab stops at it once, and the arrow keys move between the controls inside
+    /// (`.focus_group()`).
+    focus_group: bool = false
 }
 
 /// The size of the icon before a text field's text.
@@ -990,10 +1011,11 @@ pub struct View<S> {
     /// at the width of its box. `align` places its lines; `lines` keeps at most that many,
     /// the last ending with an ellipsis when the text is cut short; with `wrap: false` its lines
     /// end only at line breaks in the text, and one too wide for its box is cut short.
-    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None): View<S> {
+    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, heading: i64 = 0, key: i64? = None): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         st.shrink = shrink ?? 0.0
         st.yields = shrink == None && width == None
+        st.heading = heading
         st.text_style = style
         st.size = size
         st.weight = weight
@@ -1234,12 +1256,19 @@ pub struct View<S> {
         return View<S> { kind: StatusItem, text: title.copy(), label: label.copy(), style: st, key: key, click: on_click, children: children }
     }
 
-    /// Any content that can be clicked and shown selected, laid out top to bottom.
-    pub fn Pressable(own on_click: fn(mut S), selected: bool = false, gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+    /// Any content that can be clicked and shown selected, laid out top to bottom. A screen
+    /// reader is told it is a row, named by the texts inside it, unless it is told what it is:
+    /// `role: Button` for a button drawn by hand, `role: Switch, checked: on` for a switch,
+    /// `role: Tab, selected: chosen` for a segment of a segmented control. `label` names it
+    /// in place of its texts, and `value` is what it is set to.
+    pub fn Pressable(own on_click: fn(mut S), selected: bool = false, gap: f64 = 0, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, label: str = "", role: Role? = None, checked: bool? = None, value: str = "", key: i64? = None, own children: List<View<S>> = []): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         st.gap = gap
         st.selected = selected
-        return View<S> { kind: Pressable, style: st, key: key, click: on_click, children: children }
+        st.role = role
+        st.access_checked = checked
+        st.access_value = value.copy()
+        return View<S> { kind: Pressable, label: label.copy(), style: st, key: key, click: on_click, children: children }
     }
 
     /// A text field, controlled: it shows `value`, and each edit calls `on_change` with the new
@@ -1691,6 +1720,49 @@ pub struct View<S> {
         var v = self
         v.style.selectable = true
         v.style.selection = highlight
+        return v
+    }
+
+    /// Says what this view is to a screen reader, where its kind does not: `role` in place of
+    /// its kind's (a `Row` of segments is a `TabList`, a drawn switch a `Switch`), `label` its
+    /// name, `value` what it is set to, `checked` whether a switch, checkbox or radio button is
+    /// on, `selected` whether a tab or a row is the chosen one, and `heading` the level of a
+    /// text that is a heading (1 for the page's title). `hidden: true` leaves it, and what is
+    /// inside it, out of what a screen reader is told: decoration, or what another element
+    /// already says. A layout container given a role or a label is an element of its own,
+    /// holding what is inside it.
+    pub fn accessibility(own self, role: Role? = None, label: str = "", value: str = "", checked: bool? = None, selected: bool? = None, heading: i64 = 0, hidden: bool = false): View<S> {
+        var v = self
+        if role != None {
+            v.style.role = role
+        }
+        if label.len > 0 {
+            v.label = label.copy()
+        }
+        if value.len > 0 {
+            v.style.access_value = value.copy()
+        }
+        if checked != None {
+            v.style.access_checked = checked
+        }
+        if const s = selected {
+            v.style.selected = s
+        }
+        if heading > 0 {
+            v.style.heading = heading
+        }
+        v.style.access_hidden = hidden
+        return v
+    }
+
+    /// Makes the controls inside this view one stop for Tab: Tab comes to the one that is
+    /// selected or on (the first, where none is), the arrow keys move between them, Home and
+    /// End go to the first and the last, and Tab goes on to what follows the view. For a
+    /// segmented control, a row of tabs, a toolbar, or the buttons under each message of a
+    /// list.
+    pub fn focus_group(own self): View<S> {
+        var v = self
+        v.style.focus_group = true
         return v
     }
 
@@ -5421,10 +5493,10 @@ struct Runtime {
         var all: List<String> = []
         if const top = top_modal(self) {
             if const layer = find(self.tree, top) {
-                focusables(layer, mut all)
+                tab_stops(layer, self.focus, true, mut all)
             }
         } else {
-            focusables_outside_layers(self.tree, mut all)
+            tab_stops(self.tree, self.focus, false, mut all)
         }
         if all.len == 0 {
             return
@@ -8200,7 +8272,7 @@ pub struct Tester<C> {
     /// Whether a checkbox, switch or radio is checked, or a row selected.
     pub fn is_checked(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): bool {
         const n = self.find_one(role, label, text, key, "is_checked")
-        return n.style.checked || n.style.selected
+        return n.style.checked || n.style.selected || n.style.access_checked == Some(true)
     }
 
     /// Changes the window's size.
@@ -8667,7 +8739,7 @@ fn matching_all(rt: Runtime, role: Role?, label: str, text: str, key: i64?, mut 
 fn matching(n: Node, role: Role?, label: str, text: str, key: i64?, mut out: List<Node>) {
     var ok = n.kind != Component && n.kind != Effect
     if const r = role {
-        ok = ok && role_of(n.kind) == r
+        ok = ok && node_role(n) == r
     }
     if label.len > 0 {
         ok = ok && n.label == label

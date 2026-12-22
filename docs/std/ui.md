@@ -150,6 +150,8 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.shadow(blur:, x:, y:, spread:, color:, inset:)` | A shadow under the view, as CSS's `box-shadow`: blurred, moved, grown, in the theme's shadow colour unless given; or `inset`, inside it over its background. Several are drawn in the order given |
 | `.on_drop(handler)` | Takes files, text, a link or a picture dragged onto the view ([below](#file-dialogs-and-dragging)) |
 | `.drag_source(files:, text:, url:, picture:)`, `.on_drag_end(handler)` | Lets the view be dragged out of the window, offering what it is given; told whether it was taken ([below](#file-dialogs-and-dragging)) |
+| `.accessibility(role:, label:, value:, checked:, selected:, heading:, hidden:)` | What a screen reader is told the view is, where its kind does not say ([below](#accessibility)) |
+| `.focus_group()` | The controls inside are one stop for Tab, and the arrow keys move between them ([below](#focus-and-keys)) |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
 
@@ -1090,6 +1092,13 @@ for each arrow key, by ten of those for Page Up and Down, and to its ends for Ho
   going round at the ends, and scroll the one focused into view. While a popover or a dialog is
   open, Tab stays inside it. `autofocus` takes the focus when the element appears, and
   `focused: true` when the value becomes true.
+- **A focus group.** `.focus_group()` on a view makes the controls inside it one stop: Tab
+  comes to the one that is selected or on (the first, where none is, or the one the focus
+  last left when it comes back from inside), Left and Up move to the control before, Right
+  and Down to the one after, staying at the ends, Home and End go to the first and last, and
+  Tab goes on to what follows the view. It is for a segmented control, a row of tabs, a
+  toolbar, and the row of small buttons under each item of a list, which would otherwise each
+  be a stop.
 - **The focus ring** is drawn outside the focused control, 2 wide in the theme's `ring`
   colour, only when the keyboard moved the focus: a click focuses without one, as on the
   platforms. A text field shows its focus by its border instead.
@@ -1539,7 +1548,9 @@ other assistive apps. Each element is an `NSAccessibilityElement` that stays the
 frame to the next while its element is there, so VoiceOver's cursor stays where it was when
 the view is built again. It answers from the tree as it is now:
 - its role, as AppKit names it (`AXButton`, `AXCheckBox`, a switch's `AXSwitch` subrole,
-  `AXSlider`, `AXTextField`, a text's `AXStaticText` with its words as the value);
+  `AXSlider`, `AXTextField`, a text's `AXStaticText` with its words as the value, a heading's
+  `AXHeading` with its level as the value, a tab's `AXRadioButton` of the subrole
+  `AXTabButton` in an `AXTabGroup`);
 - its label;
 - its value, a number for a checkbox or a slider;
 - where it is on the screen;
@@ -1556,6 +1567,27 @@ focused element and the element at a point. After each frame it announces what c
 - one element's value or state changing, with the elements otherwise the same
   (`AXValueChanged`);
 - anything else (`AXLayoutChanged`).
+
+An app says what the controls it draws itself are. A `Pressable` is a row, named by the texts
+inside it, unless it is told: `Pressable(..., role: Button, label: "Close")` for a button
+drawn by hand, `role: Switch, checked: on` for a switch (`Checkbox` and `Radio` likewise),
+`role: Tab, selected: chosen` for a segment of a segmented control or a tab, and `value:`
+for what it is set to. `Text(..., heading: 2)` is a heading of that level, which a screen
+reader steps between (`AXHeading`, its value the level). `.accessibility(role:, label:,
+value:, checked:, selected:, heading:, hidden:)` says the same of any view: a `Row` of
+segments with `.accessibility(role: TabList, label: "Appearance")` is one element holding its
+tabs (`RadioGroup` for radio buttons), and `hidden: true` leaves decoration out. The roles an
+app can give beside the controls' own are `Button`, `Switch`, `Checkbox`, `Radio`, `Tab`,
+`TabList`, `RadioGroup`, `Heading`, `Link`, `Group`, `Image` and `Row`:
+
+```
+window "Settings"
+  heading "Appearance" level 2
+  switch "Dark mode" focusable checked [focus, press]
+  tab list "Shows in"
+    tab "Window" focusable selected [focus, press]
+    tab "Overlay" focusable [focus, press]
+```
 
 None of it is made until an assistive app asks. Android and Linux will hand the tree to
 AccessibilityNodeInfo and AT-SPI.

@@ -302,6 +302,9 @@ fn route_key(mut rt: Runtime, chord: str) {
     if element_key(mut rt, chord) {
         return
     }
+    if group_key(mut rt, chord) {
+        return
+    }
     if copy_selection(mut rt, chord) {
         return
     }

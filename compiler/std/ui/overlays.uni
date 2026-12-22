@@ -487,6 +487,105 @@ fn focusables_outside_layers(n: Node, mut out: List<String>) {
     }
 }
 
+/// The elements Tab stops at under `n`, in order: those that take the focus, and of the
+/// controls of a focus group (`.focus_group()`) one only. `layers` says whether to go into the
+/// layers under `n`, as inside a dialog.
+fn tab_stops(n: Node, focus: str, layers: bool, mut out: List<String>) {
+    if n.style.focus_group {
+        var members: List<String> = []
+        var chosen: List<String> = []
+        group_members(n, mut members, mut chosen)
+        if members.contains(focus.copy()) {
+            out.push(focus.copy())
+        } else if chosen.len > 0 {
+            out.push(chosen[0].copy())
+        } else if members.len > 0 {
+            out.push(members[0].copy())
+        }
+        return
+    }
+    if focusable(n) {
+        out.push(n.path.copy())
+    }
+    for c in n.children {
+        if layers || !is_layer(c.kind) {
+            tab_stops(c, focus, layers, mut out)
+        }
+    }
+}
+
+/// The controls of a focus group, in order, and those of them that are selected or on, where
+/// Tab comes into the group.
+fn group_members(n: Node, mut out: List<String>, mut chosen: List<String>) {
+    if focusable(n) {
+        out.push(n.path.copy())
+        if n.style.selected || n.style.checked || n.style.access_checked == Some(true) {
+            chosen.push(n.path.copy())
+        }
+    }
+    for c in n.children {
+        if !is_layer(c.kind) {
+            group_members(c, mut out, mut chosen)
+        }
+    }
+}
+
+/// An arrow key, Home or End while the focus is in a focus group: the focus moves to the
+/// control before or after, or the first or last, and stays at the ends. Whether it moved.
+fn group_key(mut rt: Runtime, chord: str): bool {
+    const back = chord == "left" || chord == "up"
+    const on = chord == "right" || chord == "down"
+    if !back && !on && chord != "home" && chord != "end" {
+        return false
+    }
+    var trail: List<i64> = []
+    if rt.focus.len == 0 || !find_path(rt.tree, rt.focus, mut trail) {
+        return false
+    }
+    // The nearest group around the focus.
+    var group: Node? = None
+    var cur = rt.tree.copy()
+    if cur.style.focus_group {
+        group = Some(cur.copy())
+    }
+    for i in trail {
+        cur = cur.children[i].copy()
+        if cur.style.focus_group {
+            group = Some(cur.copy())
+        }
+    }
+    const g = group ?? return false
+    var members: List<String> = []
+    var chosen: List<String> = []
+    group_members(g, mut members, mut chosen)
+    var at = -1
+    for i, p in members {
+        if p == rt.focus {
+            at = i
+        }
+    }
+    if at < 0 {
+        return false
+    }
+    var to = at
+    if chord == "home" {
+        to = 0
+    } else if chord == "end" {
+        to = members.len - 1
+    } else if back {
+        to = if at > 0 { at - 1 } else { 0 }
+    } else {
+        to = if at + 1 < members.len { at + 1 } else { at }
+    }
+    if to == at {
+        return false
+    }
+    rt.set_focus(members[to])
+    rt.focus_visible = true
+    rt.reveal = true
+    return true
+}
+
 // ---- Sliders.
 
 /// The track of a slider, which its thumb moves along.
