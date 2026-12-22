@@ -103,20 +103,20 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
 | `Scroll(gap:, box)` | A column that scrolls when its content is taller than its box; see [below](#scrolling-and-lists) |
-| `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; see "Text" below |
-| `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, box) { Span(...) }` | One paragraph in several styles |
-| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:)` | A piece of a `RichText`, in the text's style with what it changes; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
+| `Text(text, style:, size:, weight:, color:, italic:, underline:, strikethrough:, align:, lines:, wrap:, mono:, box)` | Text in a style of the theme: `Title`, `Heading`, `Body`, `Caption`, `Code`; `Code`, and any text with `mono: true`, is set in the monospaced faces (the system's fixed-pitch font on macOS, Noto Sans Mono elsewhere); see "Text" below |
+| `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, mono:, box) { Span(...) }` | One paragraph in several styles |
+| `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:, mono:)` | A piece of a `RichText`, in the text's style with what it changes; with `mono: true`, in the monospaced faces, as inline code is; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way, a circle that turns once every 0.9 s while it is shown (still with Reduce Motion) |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
 | `Canvas(label, paint:, animated:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text. With `animated: true` it is painted again at each refresh while it is shown, `paint` reading the clock from `Painter.time` ([Motion](#motion)) |
 | `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, y_labels:, x_labels:, legend:, readout: true, format:, box)` | Lines or bars of one or more `Series`, the newest at the right, with labelled axes, a legend and a readout under the pointer; `height` 96 unless given |
 | `Sparkline(values, label:, color: Accent, min: 0, max:, capacity:, fill: true, width: 64, height: 20)` | A small chart of one line, with no grid: a trend beside a number |
-| `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`; `icon` before the label |
+| `Button(label, on_click:, style:, size:, icon:, disabled:, focused:, box)` | Styles `Primary`, `Secondary`, `Ghost`, `Outline`, `Danger`; sizes `Small`, `Medium`, `Large`, which set the label's size (12, 14, 16) and the padding around it; `icon` before the label |
 | `IconButton(symbol, label:, on_click:, disabled:, size:)` | `label` is required: a screen reader says it |
 | `Checkbox(checked, label:, on_toggle:, disabled:)`, `Switch(on, label:, on_toggle:, disabled:)` | |
 | `Radio(selected, label:, on_select:, disabled:)` | One of a group; the program keeps which |
 | `Slider(value, label:, on_change:, min: 0, max: 1, step: 0, disabled:, width:, grow:)` | Dragged, clicked on its track, or moved by the arrows, Page Up and Down, Home and End; `step` snaps |
-| `Select(selected, options:, label:, on_change:, placeholder:, disabled:, width:, grow:)` | A button that opens a menu of `options`; `on_change` gets the index chosen |
+| `Select(selected, options:, label:, on_change:, placeholder:, disabled:, width:, grow:)` | A button that opens a menu of `options`; `on_change` gets the index chosen. An option too long for the select's width ends with an ellipsis; the menu is as wide as the select, or as its longest option, and one taller than the window scrolls |
 | `MenuButton(label, style:, size:, icon:, disabled:) { MenuItem(...) }` | A button that opens the menu its children are |
 | `MenuItem(label, on_click:, shortcut:, icon:, checked:, disabled:) { ... }` | An item of a menu; with children, a submenu; `Divider()` between groups |
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
@@ -144,6 +144,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.selectable()` | A `Text` or `RichText` whose text can be selected and copied ([below](#selectable-text)) |
+| `.table()` | A column whose `Row`s are a table's: their cells line up in columns as wide as their widest cell's text; with less room the columns of longer text give up room, wrapping between words, and with less than their longest words take the table keeps that width, so in a `Row(scroll: true)` it scrolls across. Its border is drawn over its rows, which are cut to its corners (`compiler/tests/programs/ui_table.uni`) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
 | `.gradient(ui.linear_gradient([...], angle:, stops:))`, `.gradient(ui.radial_gradient([...], x:, y:, stops:))` | Fills the view with a gradient of up to eight colours in place of its background, inside its corners: linear at an angle in degrees clockwise from upwards (180, the default, top to bottom), or radial from a point (in fractions of the box) to its farthest corner, as CSS's are |
@@ -356,9 +357,20 @@ and a triple click the paragraph, and a click with Shift moves the selection's e
 selection is drawn behind the glyphs in the theme's `selection` colour, or in
 `.selectable(highlight:)`'s, for text on a background where the theme's can't be seen (a
 message in the accent colour, when the selection is a tint of it); the system's Copy
-(Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, Select All (Cmd-A, or Ctrl-A)
-widens it to the whole text, and Escape or a click elsewhere lets it go. One text holds a
-selection at a time, and a selection does not reach from one text into the next. A focused
+(Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, and Escape or a click
+elsewhere lets it go.
+
+A selection goes on from the text it began in into the selectable texts after or before it: a
+drag, or a click with Shift, ends in the selectable text under the pointer or nearest it, and
+every selectable text between the two is selected whole, in the order they are written. The
+texts a selection can reach are those of its region: the scroll view or list around the text
+it began in, or else the dialog or window. Select All (Cmd-A, or Ctrl-A) selects every
+selectable text of that region. Copy gives a line for each text, and a tab between texts that
+are directly in one `Row` (a table's cells). A drag held past the top or bottom edge of the
+scroll view scrolls it, faster the further past, and the selection goes on to what comes into
+view. A `ListView` keeps only the rows it shows: a selection that reaches rows it no longer
+keeps (or Select All) is copied once the list has built them, at the next frame, up to 5000
+rows (`compiler/tests/programs/ui_select_across.uni`). A focused
 field takes its own keys first, so its Copy copies from the field. The pointer is an I-beam
 over a selectable text (over a link in it, a pointing hand). Tests read it with
 `Tester.selected_text()`.
@@ -641,7 +653,8 @@ style each: strong, emphasis, code, strikethrough, and a link's target. `markdow
 is the text alone. It reads ATX and setext headings, hard and soft line breaks, block quotes,
 nested lists, task lists, fenced code, GitHub's tables, thematic breaks, and inline code,
 emphasis by CommonMark's rules for pairing delimiters, `~~`, links, images (as their text),
-autolinks and escapes; HTML, reference links and indented code are paragraphs.
+autolinks, bare `https://` addresses and escapes, and code indented by four spaces
+(outside lists); HTML and reference links are paragraphs.
 
 A table is a header row, a row of `---` with a `|` in it and as many cells, and the rows under
 it until a blank line or another kind of block; the header may be the last line of a paragraph,
@@ -652,9 +665,11 @@ one still being written, gets empty ones), and each column's `ColumnAlign` from 
 `table_markdown()` the table written again as Markdown, and `table_csv()` its text as CSV.
 
 `markdown.Markdown(source, on_task:, on_link:, highlight:, actions:, selectable:)` is a component that shows
-a document: headings in four sizes, code on a subtle background in the colours of its language,
-tables as a grid of columns that line up from row to row (each as wide as its longest cell
-asks, within limits, long text wrapping), lists with their markers, quotes behind a bar, links
+a document: headings in six sizes (the sixth muted), code on a subtle background in the colours of its language
+(a line longer than the block scrolls across, not wrapping),
+tables as a grid of columns that line up from row to row (each as wide as its widest cell,
+long text wrapping between words when there is less room, and the table scrolling across
+rather than break a word: `.table()`), code in the monospaced faces, lists with their markers, quotes behind a bar, links
 in the accent colour, underlined. `highlight(language, code)` gives a code block's highlights,
 `editor.Highlight`s named as tree-sitter names captures, which the theme colours as it does
 an editor's (`Span(code:)`); the default, `markdown.known_highlights`, knows Uni and JSON, and a
@@ -663,7 +678,7 @@ program with tree-sitter grammars passes its own, built on a `treesitter.Highlig
 the component is shown. With `actions: true`, a code block shows its language and a Copy
 button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them. With
 `selectable: true`, the text of each block (a paragraph, a heading, a list item, a code block, a
-table's cell) can be selected and copied as a `.selectable()` text's can, one block at a time
+table's cell) can be selected and copied as a `.selectable()` text's can, a selection going on from one block into the next
 (`compiler/tests/programs/ui_markdown_select.uni`); links in it still follow a click. A task's box calls `on_task` with where its box is in the
 source (`Block.task_at`), so the owner can change the text, and a click on a link calls
 `on_link` with where it goes, for the owner to follow, as

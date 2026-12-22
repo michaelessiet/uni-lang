@@ -17,7 +17,7 @@ ok      Uni and JSON in pieces
 #c41a16ff "    """" clip=40 6 352 108
 #1d1d1fff "}" clip=40 6 352 108
 dark:
-#fc5fa3ff "fn" clip=40 6 352 108
+#fd7bb3ff "fn" clip=40 6 352 108
 #f5f5f7ff " " clip=40 6 352 108
 #67b7a4ff "f" clip=40 6 352 108
 #f5f5f7ff "(" clip=40 6 352 108
@@ -25,11 +25,11 @@ dark:
 #f5f5f7ff " " clip=40 6 352 108
 #f5f5f7ff "{" clip=40 6 352 108
 #f5f5f7ff "    " clip=40 6 352 108
-#fc5fa3ff "return" clip=40 6 352 108
+#fd7bb3ff "return" clip=40 6 352 108
 #f5f5f7ff " " clip=40 6 352 108
-#fc6a5dff """"" clip=40 6 352 108
-#fc6a5dff "    fn not code" clip=40 6 352 108
-#fc6a5dff "    """" clip=40 6 352 108
+#fc8176ff """"" clip=40 6 352 108
+#fc8176ff "    fn not code" clip=40 6 352 108
+#fc8176ff "    """" clip=40 6 352 108
 #f5f5f7ff "}" clip=40 6 352 108
 disabled:
 #6e6e73ff "fn f() {" clip=40 6 352 108
@@ -38,4 +38,7 @@ disabled:
 #6e6e73ff "    """" clip=40 6 352 108
 #6e6e73ff "}" clip=40 6 352 108
 ok      an editor highlights its lines
-2 passed, 0 failed
+light: at least 4.5 to 1: true
+dark: at least 4.5 to 1: true
+ok      code colours can be read on the surfaces code is shown on
+3 passed, 0 failed

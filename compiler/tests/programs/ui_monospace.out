@@ -1,0 +1,53 @@
+quad 0 0 360 300 fill=#ffffffff
+text 12 12 31 18 #1d1d1fff size=13 "iiii"
+text 12 38 31 18 #1d1d1fff size=13 "mmmm"
+text 12 64 34 20 #1d1d1fff size=14 "iiii"
+text 12 92 34 20 #1d1d1fff size=14 "mmmm"
+text 12 120 70 20 #1d1d1fff size=14 "iiii mmmm"
+text 12 148 27 20 #1d1d1fff size=14 "run "
+text 39 148 34 20 #1d1d1fff size=14 "iiii"
+text 72 148 22 20 #1d1d1fff size=14 " or "
+text 94 148 34 20 #1d1d1fff size=14 "mmmm"
+
+ok      the Code style and mono text take the same room for every letter
+quad 0 0 360 200 fill=#ffffffff
+text 12 12 61 20 #1d1d1fff size=14 "	tabbed" baseline=27
+  glyph 85 at 26,17 a 0,0 6x11
+  glyph 66 at 32,19 a 7,0 7x9
+  glyph 67 at 40,16 a 0,12 8x12
+  glyph 67 at 49,16 a 9,12 7x12
+  glyph 70 at 57,19 a 15,0 7x9
+  glyph 69 at 65,16 a 17,12 7x12
+text 12 40 39 18 #1d1d1fff size=13 "a	b" baseline=54
+  glyph 66 at 12,46 a 23,0 7x9
+  glyph 67 at 44,44 a 31,0 7x11
+text 12 58 39 18 #1d1d1fff size=13 "abc	b" baseline=72
+  glyph 66 at 12,64 a 23,0 7x9
+  glyph 67 at 20,62 a 39,0 7x11
+  glyph 68 at 28,64 a 47,0 7x9
+  glyph 67 at 44,62 a 31,0 7x11
+text 12 76 70 18 #1d1d1fff size=13 "		c" baseline=90
+  glyph 68 at 75,82 a 47,0 7x9
+text 12 94 70 18 #1d1d1fff size=13 "abcd	e" baseline=108
+  glyph 66 at 12,100 a 23,0 7x9
+  glyph 67 at 20,98 a 39,0 7x11
+  glyph 68 at 28,100 a 47,0 7x9
+  glyph 69 at 36,98 a 55,0 7x11
+  glyph 70 at 75,100 a 63,0 7x9
+
+ok      a tab moves to the next tab stop and draws no glyph
+quad 0 0 360 200 fill=#ffffffff
+text 12 12 30 22 #1d1d1fff size=15 "Call "
+text 42 12 36 22 #e5484dff size=15 "iiii"
+text 78 12 23 22 #1d1d1fff size=15 " or "
+text 101 12 36 22 #e5484dff size=15 "mmmm"
+text 137 12 4 22 #1d1d1fff size=15 "."
+quad 12 44 336 74 fill=#ececf0ff radius=6
+layer clip=12 44 336 74
+text 22 54 39 18 #1d1d1fff size=13 "iiii|"
+text 22 72 39 18 #1d1d1fff size=13 "mmmm|"
+text 22 90 62 18 #1d1d1fff size=13 "	wide"
+end layer
+
+ok      Markdown sets inline code and code blocks in them
+3 passed, 0 failed

@@ -533,6 +533,11 @@ struct Style {
     strikethrough: bool = false
     /// A span's code name (`Span(code:)`), whose colour the theme gives.
     code: String = ""
+    /// Set in the monospaced faces (`mono:`), as the `Code` text style is.
+    mono: bool = false
+    /// A column whose rows are a table's (`.table()`): their cells line up in columns as wide
+    /// as what they hold.
+    table: bool = false
     text_align: TextAlign = Start
     max_lines: i64 = 0
     wrap: bool = true
@@ -1087,16 +1092,18 @@ pub struct View<S> {
 
     // ---- Content. Text is copied when the view is built; the program's strings stay its own.
 
-    /// Text in a style of the theme (`Title`, `Heading`, `Body`, `Caption`, `Code`), wrapped
+    /// Text in a style of the theme (`Title`, `Heading`, `Body`, `Caption`, `Code`; `Code` is
+    /// set in the monospaced faces, and so is any text with `mono: true`), wrapped
     /// at the width of its box. `align` places its lines; `lines` keeps at most that many,
     /// the last ending with an ellipsis when the text is cut short; with `wrap: false` its lines
     /// end only at line breaks in the text, and one too wide for its box is cut short.
-    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, heading: i64 = 0, key: i64? = None): View<S> {
+    pub fn Text(text: str, style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, heading: i64 = 0, key: i64? = None, mono: bool = false): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         st.shrink = shrink ?? 0.0
         st.yields = shrink == None && width == None
         st.heading = heading
         st.text_style = style
+        st.mono = mono
         st.size = size
         st.weight = weight
         st.color = color
@@ -1119,11 +1126,12 @@ pub struct View<S> {
     ///     Span(" just now", color: Muted)
     /// }
     /// ```
-    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, own children: List<View<S>> = []): View<S> {
+    pub fn RichText(style: TextStyle = Body, size: f64? = None, weight: Weight? = None, color: Color? = None, align: TextAlign = Start, lines: i64 = 0, wrap: bool = true, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64? = None, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, mono: bool = false, own children: List<View<S>> = []): View<S> {
         var st = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         st.shrink = shrink ?? 0.0
         st.yields = shrink == None && width == None
         st.text_style = style
+        st.mono = mono
         st.size = size
         st.weight = weight
         st.color = color
@@ -1137,8 +1145,8 @@ pub struct View<S> {
     /// `on_click`, a click on its text runs it, as on a link. `code` names what the text is in
     /// code, as a highlighter's capture name (`keyword`, `string.escape`): with no `color`, it
     /// takes the colour the theme gives code of that name (`CodeColors`), as an editor does.
-    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, code: str = "", own on_click: fn(mut S)? = None): View<S> {
-        const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough, code: code.copy() }
+    pub fn Span(text: str, size: f64? = None, weight: Weight? = None, color: Color? = None, italic: bool = false, underline: bool = false, strikethrough: bool = false, code: str = "", own on_click: fn(mut S)? = None, mono: bool = false): View<S> {
+        const st = Style { size: size, weight: weight, color: color, italic: italic, underline: underline, strikethrough: strikethrough, code: code.copy(), mono: mono }
         return View<S> { kind: Span, text: text.copy(), style: st, click: on_click }
     }
 
@@ -1981,6 +1989,37 @@ pub struct View<S> {
     pub fn on_long_press(own self, own handler: fn(mut S)): View<S> {
         var v = self
         v.long_press = handler
+        return v
+    }
+
+    /// Lays this column's rows out as a table's: the cells of each `Row` in it line up with
+    /// those of the others, each column as wide as its widest cell's text. With less room than
+    /// that, the columns give up room together, each no further than its longest word, so
+    /// that text wraps between words and no word is broken (one longer than ten ems, an
+    /// address or a path, may be), and a column of short cells (dates, amounts) not at all;
+    /// narrower than that the table does not get, so in a `Row(scroll: true)` it then
+    /// scrolls across. The cells' own `width`, `grow` and `shrink`
+    /// are not used. The column's border is drawn over its rows, which are cut to its
+    /// corners, so a row's background stays inside a rounded outline.
+    ///
+    /// ```uni,ignore
+    /// Row(scroll: true) {
+    ///     Column(border: Border, radius: 6) {
+    ///         Row(background: Subtle) {
+    ///             Text("Vendor", weight: Bold, padding: 6)
+    ///             Text("Amount", weight: Bold, padding: 6, align: End)
+    ///         }
+    ///         Divider()
+    ///         Row() {
+    ///             Text("Northwind Studio", padding: 6)
+    ///             Text("$240.00", padding: 6, align: End)
+    ///         }
+    ///     }.table()
+    /// }
+    /// ```
+    pub fn table(own self): View<S> {
+        var v = self
+        v.style.table = true
         return v
     }
 
@@ -2946,6 +2985,20 @@ fn bundled_fonts(from: i64, to: i64): List<font.Font> {
     return out
 }
 
+/// A typesetter with the fonts a window comes with and then `extra`, which finds the
+/// monospaced faces that come with the module when code asks for them.
+fn typesetter(own extra: List<font.Font>): text.Typesetter {
+    return text.Typesetter { fonts: font_set(extra), families: Some(bundled_family) }
+}
+
+/// The faces of a family asked for by name that come with the module: the monospaced ones.
+fn bundled_family(name: str): List<font.Font> {
+    if name == MONOSPACE {
+        return mono_fonts()
+    }
+    return []
+}
+
 fn font_set(own extra: List<font.Font>): text.Fonts {
     var fonts = text.Fonts {}
     for f in default_fonts() {
@@ -2995,8 +3048,13 @@ struct TextSpec {
     line_height: f64 = 0
 }
 
+/// The name text asks for the monospaced faces by (`text.Style.family`): code, in the `Code`
+/// text style or with `mono: true`, is set in them.
+const MONOSPACE: str = "monospace"
+
 fn base_style(n: Node): text.Style {
-    return text.Style { size: font_size(n), weight: weight_value(n.style.weight), italic: n.style.italic, color: 0, underline: n.style.underline, strikethrough: n.style.strikethrough }
+    const family = if n.style.mono || n.style.text_style == Code { MONOSPACE } else { "" }
+    return text.Style { size: font_size(n), weight: weight_value(n.style.weight), italic: n.style.italic, family: family.copy(), color: 0, underline: n.style.underline, strikethrough: n.style.strikethrough }
 }
 
 fn text_spec(n: Node, scale: f64): TextSpec {
@@ -3012,6 +3070,9 @@ fn text_spec(n: Node, scale: f64): TextSpec {
                 st.weight = weight_value(sp.style.weight)
             }
             st.italic = st.italic || sp.style.italic
+            if sp.style.mono {
+                st.family = MONOSPACE.copy()
+            }
             st.underline = sp.style.underline
             st.strikethrough = sp.style.strikethrough
             spans.push(text.Span { start: sp.start, end: sp.end, style: st })
@@ -3053,7 +3114,7 @@ fn span_color(theme: Theme, n: Node, span: i64, otherwise: Rgba): Rgba {
 
 /// The window's typesetter, and the text leaves of its layout tree by node, which it measures.
 struct TextSystem implements layout.Measure {
-    setter: text.Typesetter = text.Typesetter { fonts: font_set([]) }
+    setter: text.Typesetter = typesetter([])
     specs: Map<i64, TextSpec> = Map<i64, TextSpec>.new()
     /// Device pixels per logical pixel: baselines are put on the device's pixels.
     scale: f64 = 1
@@ -3066,6 +3127,9 @@ struct TextSystem implements layout.Measure {
     /// The width of each text's longest word, by node: a text that gives up room in a row
     /// (`Style.yields`) keeps that much, up to `WORD_KEPT`.
     words: Map<i64, f64> = Map<i64, f64>.new()
+    /// The width of each text with all the room it could use, by node: a table's column is
+    /// as wide as the widest of its cells' (`Boxes.table_columns`).
+    naturals: Map<i64, f64> = Map<i64, f64>.new()
 
     fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
         _ = height
@@ -3100,6 +3164,12 @@ struct TextSystem implements layout.Measure {
     /// A line of text, as a label shows it.
     fn line(mut self, s: str, size: f64, weight: i64): shared text.Layout {
         return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { wrap: false, scale: self.scale })
+    }
+
+    /// A line of text as a control with `width` for it shows it: cut short with an ellipsis
+    /// where it is wider, as a select's chosen option is.
+    fn line_in(mut self, s: str, size: f64, weight: i64, width: f64): shared text.Layout {
+        return self.setter.layout(s, text.Style { size: size, weight: weight }, text.Options { width: Some(math.max(1.0, width)), wrap: false, scale: self.scale })
     }
 
     /// The monospace faces, read the first time a terminal asks for them.
@@ -3170,7 +3240,12 @@ fn box_style(n: Node, stack: Align?): layout.Style {
             l.direction = Row
             l.column_gap = Points(s.gap)
         }
-        Column | Pressable | Popover | Window | Dialog | Menu | Tooltip => l.row_gap = Points(s.gap)
+        Column | Pressable | Popover | Window | Dialog | Tooltip => l.row_gap = Points(s.gap)
+        // A menu taller than the window scrolls (`size_layer` gives it its most).
+        Menu => {
+            l.row_gap = Points(s.gap)
+            l.overflow = Scroll
+        }
         Scroll => {
             l.row_gap = Points(s.gap)
             l.overflow = Scroll
@@ -3232,7 +3307,7 @@ fn box_style(n: Node, stack: Align?): layout.Style {
 fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
     return match n.kind {
         Button | MenuButton => {
-            const t = texts.line(n.text, 14, 400)
+            const t = texts.line(n.text, button_label_size(n.style.size_variant), 400)
             var w = t.width
             if n.style.symbol != None {
                 w += if n.text.len > 0 { 22.0 } else { 16.0 }
@@ -3240,7 +3315,9 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
             if n.kind == MenuButton {
                 w += 18
             }
-            layout.Size { width: w, height: math.max(16.0, t.height) }
+            // As high as a line of the medium label whatever its own, so a small button is
+            // as high as it was when its label was the medium's.
+            layout.Size { width: w, height: math.max(16.0, texts.line(n.text, 14, 400).height) }
         }
         TextField => {
             const shown = texts.line(field_shown(n), 14, 400)
@@ -3288,6 +3365,19 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
     }
 }
 
+/// The room at a select's end that its chevron takes, with the space around it.
+const SELECT_CHEVRON: f64 = 28
+
+/// The size of a button's label, by its size: a small button's is smaller and a large one's
+/// larger, where every size had the medium's and differed only in padding.
+fn button_label_size(size: ButtonSize): f64 {
+    return match size {
+        Small => 12.0
+        Medium => 14.0
+        Large => 16.0
+    }
+}
+
 /// How far a button's label is from its edges, by its size.
 fn button_padding(size: ButtonSize): (f64, f64) {
     return match size {
@@ -3300,6 +3390,10 @@ fn button_padding(size: ButtonSize): (f64, f64) {
 /// How much of its longest word a text that gives up room in a row keeps, in ems: a word up to
 /// this wide is never broken to make room, and a longer one (an address, a path) may be.
 const WORD_KEPT: f64 = 10
+
+/// How wide a table's cell may be, in ems, and still never wrap: a column of dates, amounts or
+/// short names keeps each on one line, and the columns of longer text give up the room.
+const CELL_KEPT: f64 = 5
 
 /// The layout of a window: the engine's tree, and the node of each element, by identity.
 struct Boxes {
@@ -3352,6 +3446,7 @@ struct Boxes {
                 baseline = Some(whole.baseline)
                 // No wider than the text itself: a text of one word keeps exactly its width.
                 texts.words[id] = math.min(whole.unbroken, whole.width)
+                texts.naturals[id] = whole.width
                 texts.specs[id] = spec
                 _ = texts.painted.remove(id)
             }
@@ -3387,6 +3482,7 @@ struct Boxes {
             _ = texts.specs.remove(id)
             _ = texts.painted.remove(id)
             _ = texts.words.remove(id)
+            _ = texts.naturals.remove(id)
             self.tree.set_baseline(id, None)
         }
         self.tree.set_measured(id, false)
@@ -3442,7 +3538,89 @@ struct Boxes {
             _ = i
         }
         self.tree.set_children(id, kids)
+        if n.style.table {
+            self.table_columns(n, id, texts)
+        }
         return id
+    }
+
+    /// A table's columns (`.table()`), once its rows' cells are measured: each cell is as wide
+    /// as the widest text of its column, and gives up room, when the table has less than its
+    /// columns ask for, in proportion to what its column can give before its longest word no
+    /// longer fits. Every row is given the same widths to share out, so their cells line up.
+    /// The table itself is as wide as its columns, and no narrower than their longest words.
+    fn table_columns(mut self, n: Node, id: i64, texts: TextSystem) {
+        var most: List<f64> = []
+        var least: List<f64> = []
+        for row in n.children {
+            if row.kind != Row {
+                continue
+            }
+            var j = 0
+            for cell in row.children {
+                if is_layer(cell.kind) {
+                    continue
+                }
+                const k = self.ids.get(cell.path) ?? -1
+                const pad = cell.style.padding_left + cell.style.padding_right
+                var wide = cell.style.width ?? 0.0
+                var word = wide
+                if texts.specs.contains(k) {
+                    const whole = texts.naturals.get(k) ?? 0.0
+                    wide = math.ceil(whole) + pad
+                    word = math.ceil(math.min(texts.words.get(k) ?? 0.0, WORD_KEPT * font_size(cell))) + pad
+                    // A short cell (a date, an amount, a name) stays on its line.
+                    if whole <= CELL_KEPT * font_size(cell) {
+                        word = wide
+                    }
+                }
+                if j >= most.len {
+                    most.push(0.0)
+                    least.push(0.0)
+                }
+                most[j] = math.max(most[j], wide)
+                least[j] = math.max(least[j], word)
+                j += 1
+            }
+        }
+        var widest = 0.0
+        var narrowest = 0.0
+        for j in 0..most.len {
+            widest += most[j]
+            narrowest += least[j]
+        }
+        for row in n.children {
+            if row.kind != Row {
+                continue
+            }
+            var j = 0
+            for cell in row.children {
+                if is_layer(cell.kind) {
+                    continue
+                }
+                if const k = self.ids.get(cell.path) {
+                    var st = self.tree.style(k)
+                    st.width = Points(most[j])
+                    st.min_width = Points(least[j])
+                    st.grow = 0
+                    // Flexbox takes room away in proportion to `shrink` times the width: so
+                    // that it is in proportion to what the column can give.
+                    st.shrink = if most[j] > 0 { (most[j] - least[j]) / most[j] } else { 0.0 }
+                    self.tree.set_style(k, st)
+                }
+                j += 1
+            }
+        }
+        const around = n.style.padding_left + n.style.padding_right
+        var st = self.tree.style(id)
+        if n.style.width == None {
+            st.width = Points(widest + around)
+            st.shrink = 1
+        }
+        if n.style.min_width == None {
+            st.min_width = Points(narrowest + around)
+        }
+        self.tree.set_style(id, st)
     }
 
     /// Removes the nodes of the elements that left, and their texts.
@@ -3459,6 +3637,7 @@ struct Boxes {
                 _ = texts.specs.remove(id)
                 _ = texts.painted.remove(id)
                 _ = texts.words.remove(id)
+                _ = texts.naturals.remove(id)
             }
             self.tree.set_children(id, [])
             self.tree.detach(id)
@@ -3480,7 +3659,7 @@ struct Boxes {
             // Its block goes by its line, once the editor is in place (`place_blocks`).
             return
         }
-        const dy = if n.kind == Scroll { scroll.get(n.path) ?? 0.0 } else { 0.0 }
+        const dy = if n.kind == Scroll || n.kind == Menu { scroll.get(n.path) ?? 0.0 } else { 0.0 }
         const dx = if n.style.scroll_x { scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
             if !is_layer(c.kind) {
@@ -4168,7 +4347,7 @@ struct Runtime {
 
     /// A window's state when it opens: set in the same fonts as this one's.
     fn new_window_state(self): Runtime {
-        var setter = text.Typesetter { fonts: self.texts.setter.fonts.copy() }
+        var setter = text.Typesetter { fonts: self.texts.setter.fonts.copy(), families: Some(bundled_family) }
         // The system's fonts are found as text needs them, as in the first window.
         if self.texts.setter.find != None {
             if const system = system_typesetter() {
@@ -4423,6 +4602,7 @@ struct Runtime {
                 self.layout()
                 track_layers(mut self)
                 self.tell_system()
+                finish_copy(mut self)
             } else {
                 // Each window lays out its own tree; the one in front is in place after.
                 self.place_windows()
@@ -4432,6 +4612,7 @@ struct Runtime {
                     self.layout()
                     track_layers(mut self)
                     self.tell_system()
+                    finish_copy(mut self)
                 }
                 self.use_shown()
             }
@@ -5070,6 +5251,8 @@ struct Runtime {
                 // from.
                 var st = self.boxes.tree.style(r.1)
                 st.min_width = Points(menu_min_width(self, layer))
+                // No taller than the window: it scrolls to the items that do not fit.
+                st.max_height = Points(math.max(0.0, self.height - 8))
                 self.boxes.tree.set_style(r.1, st)
             }
             self.boxes.tree.compute_with(r.1, mut self.texts, width: if auto_width { None } else { Some(self.width) })
@@ -6059,6 +6242,7 @@ struct Runtime {
     /// What moves in the window as the clock moves `dt` on.
     fn tick(mut self, dt: f64) {
         tick_scrolls(mut self, dt)
+        tick_selection(mut self, dt)
         tick_bars(mut self)
         tick_anims(mut self, dt)
         tick_touch(mut self)
@@ -6095,6 +6279,7 @@ struct Runtime {
         self.clips.clear()
         self.rings.clear()
         self.grounds.clear()
+        note_selection(mut self)
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)
@@ -6793,7 +6978,7 @@ fn button_colors(t: Theme, style: ButtonStyle): (Rgba?, Rgba, Rgba?) {
 /// A label, an icon before it, and a chevron after it, centred in a button.
 fn paint_button_content(mut rt: Runtime, n: Node, color: Rgba, chevron: bool, mut scene: Scene) {
     const r = n.frame
-    const l = rt.texts.line(n.text, 14, 400)
+    const l = rt.texts.line(n.text, button_label_size(n.style.size_variant), 400)
     var w = l.width
     const icon = n.style.symbol != None
     if icon {
@@ -7022,9 +7207,11 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         Select => {
             scene.commands.push(Quad(r, fill ?? t.elevated, border ?? t.input_border, 1, radius))
             overlay(t, n, hovered || menu_open(rt, n.path), pressed, mut scene)
-            const l = rt.texts.line(n.text, 14, 400)
+            // What is chosen, in the room before the chevron: one too long for it ends with an
+            // ellipsis, where it was clipped at whatever letter reached the edge.
+            const l = rt.texts.line_in(n.text, 14, 400, r.width - n.style.padding_left - SELECT_CHEVRON)
             const color = if n.style.disabled || n.style.count < 0 { t.muted } else { t.foreground }
-            paint_text(mut rt, n, l, snap(r.x + n.style.padding_left), snap(r.y + (r.height - l.height) / 2), Some(Rect { x: r.x, y: r.y, width: math.max(0.0, r.width - 28), height: r.height }), color, mut scene)
+            paint_text(mut rt, n, l, snap(r.x + n.style.padding_left), snap(r.y + (r.height - l.height) / 2), Some(Rect { x: r.x, y: r.y, width: math.max(0.0, r.width - SELECT_CHEVRON), height: r.height }), color, mut scene)
             paint_icon(mut rt, ChevronsUpDown, Rect { x: r.x + r.width - n.style.padding_right - 12, y: snap(r.y + (r.height - 12) / 2), width: 12, height: 12 }, t.muted, 2, mut scene)
             if ring {
                 focus_ring(mut rt, t, r, radius, mut scene)
@@ -7124,15 +7311,19 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         }
         Tooltip => scene.commands.push(Quad(r, fill ?? t.tooltip, t.border, 1, radius))
         _ => {
-            if fill != None || border != None {
+            // A table's outline is drawn over its rows, below.
+            if n.style.table && fill != None {
+                scene.commands.push(Quad(r, fill, None, 0, radius))
+            } else if !n.style.table && (fill != None || border != None) {
                 scene.commands.push(Quad(r, fill, border, 1, radius))
             }
         }
     }
     // A list and a scroll view show their content inside their box, and a thin scroll bar while
-    // there is more than they show.
-    const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0)
-    if clips {
+    // there is more than they show. A table's rows are cut to its corners.
+    const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0) || (n.kind == Menu && (rt.scroll_max.get(n.path) ?? 0.0) > 0.5)
+    const cut = n.style.table && radius > 0
+    if clips || cut {
         scene.commands.push(Layer(Some(r), radius, 1))
         rt.clips.push(r)
     }
@@ -7161,6 +7352,12 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         }
     }
     _ = rt.grounds.pop()
+    if cut {
+        scene.commands.push(EndLayer)
+    }
+    if n.style.table && border != None {
+        scene.commands.push(Quad(r, None, border, 1, radius))
+    }
     if clips {
         _ = rt.clips.pop()
         if rt.ghosts.len > 0 {
@@ -7682,7 +7879,7 @@ pub fn run<C: Component>(own app: C, own fonts: List<font.Font> = []) {
         }
     }
     if fonts.len > 0 {
-        rt.texts.setter = text.Typesetter { fonts: font_set(fonts) }
+        rt.texts.setter = typesetter(fonts)
     }
     if rt.trace {
         since = trace_step("fonts", since)
@@ -9052,7 +9249,7 @@ pub struct Tester<C> {
 pub fn start_test<C: Component>(own root: C, width: f64? = None, height: f64? = None, own fonts: List<font.Font> = []): Tester<C> {
     var rt = Runtime {}
     if fonts.len > 0 {
-        rt.texts.setter = text.Typesetter { fonts: font_set(fonts) }
+        rt.texts.setter = typesetter(fonts)
     }
     if const w = width {
         rt.width = w

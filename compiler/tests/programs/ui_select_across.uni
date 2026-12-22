@@ -1,0 +1,159 @@
+// uni: test
+// A selection goes on from the selectable text it began in through those after or before it,
+// as far as the one under the pointer: a drag down a reply selects its paragraphs, and Copy
+// puts them on the clipboard a line each (a tab between a row's). Shift and a click move its
+// end to another text. Select All selects every selectable text of the scroll view the
+// selection is in, and no other. A drag held past the scroll view's edge scrolls it, and the
+// selection goes on to what comes into view.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 300) {
+            Column(padding: 12, gap: 8) {
+                Text("Outside the list").selectable()
+                Scroll(height: 120, gap: 8, key: 7) {
+                    Text("First paragraph of the reply.").selectable()
+                    Text("Not selectable")
+                    Text("Second paragraph.").selectable()
+                    Row(gap: 12) {
+                        Text("Cell one").selectable()
+                        Text("Cell two").selectable()
+                    }
+                    for i in 0..12 {
+                        Text("Line {i + 1}").selectable()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The lines of a scene that draw a selection.
+fn highlights(scene: str): i64 {
+    var n = 0
+    for l in scene.split("\n") {
+        if l.starts_with("quad") && l.contains("#366ffb40") {
+            n += 1
+        }
+    }
+    return n
+}
+
+test "a drag selects from one text into the next, and back" {
+    var app = ui.testing.start(Page {})
+    const first = app.frame_of(text: "First paragraph of the reply.")
+    const second = app.frame_of(text: "Second paragraph.")
+    app.drag(first.x + 38, first.y + 9, second.x + 44, second.y + 9)
+    print("down: \"{app.selected_text()}\"")
+    print("highlights: {highlights(app.scene())}")
+    app.press("cmd-c")
+    print("copied: \"{app.clipboard()}\"")
+    app.drag(second.x + 44, second.y + 9, first.x + 38, first.y + 9)
+    print("up: \"{app.selected_text()}\"")
+    app.drag(first.x + 38, first.y + 9, first.x + 100, first.y + 9)
+    print("in one text, as before: \"{app.selected_text()}\"")
+    app.click(text: "Not selectable")
+    print("clicked elsewhere: \"{app.selected_text()}\"")
+}
+
+test "shift and a click move its end to another text, and a row's texts are a tab apart" {
+    var app = ui.testing.start(Page {})
+    const second = app.frame_of(text: "Second paragraph.")
+    const cell = app.frame_of(text: "Cell two")
+    app.click_at(second.x + 1, second.y + 9)
+    app.click_at(cell.x + cell.width - 1, cell.y + 9, shift: true)
+    print("\"{app.selected_text()}\"")
+}
+
+test "select all selects the texts of the scroll view the selection is in" {
+    var app = ui.testing.start(Page {})
+    const second = app.frame_of(text: "Second paragraph.")
+    app.click_at(second.x + 1, second.y + 9)
+    app.press("cmd-a")
+    const all = app.selected_text()
+    print("from the first: {all.starts_with("First paragraph of the reply.\nSecond paragraph.\nCell one\tCell two\nLine 1\n")}")
+    print("to the last: {all.ends_with("\nLine 12")}")
+    print("nothing outside it: {!all.contains("Outside")}")
+    app.press("escape")
+    print("escape: \"{app.selected_text()}\"")
+    const outside = app.frame_of(text: "Outside the list")
+    app.click_at(outside.x + 1, outside.y + 9)
+    app.press("cmd-a")
+    print("outside the scroll view, the window's: {app.selected_text().starts_with("Outside the list\nFirst")}")
+}
+
+test "a drag held past the scroll view's edge scrolls it and goes on selecting" {
+    var app = ui.testing.start(Page {})
+    const first = app.frame_of(text: "First paragraph of the reply.")
+    const view = app.frame_of(key: 7)
+    app.press_at(first.x + 1, first.y + 9)
+    app.move_pointer(first.x + 40, view.y + view.height + 30)
+    print("at the edge, before it scrolls: {app.scroll_offset(key: 7)}, ends in a line shown: {!app.selected_text().contains("Line 6")}")
+    app.advance(400)
+    const part = app.scroll_offset(key: 7)
+    print("scrolling: {part > 0 && part < app.scroll_extent(key: 7)}")
+    _ = app.settle()
+    print("scrolled to its end: {app.scroll_offset(key: 7) == app.scroll_extent(key: 7)}")
+    app.release_at(first.x + 40, view.y + view.height + 30)
+    const all = app.selected_text()
+    print("selected to the last line: {all.starts_with("First paragraph of the reply.\nSecond paragraph.\n") && all.contains("\nLine 11\nLine 1")}")
+    app.advance(400)
+    print("let go, it stays: {app.scroll_offset(key: 7) == app.scroll_extent(key: 7)}")
+}
+
+struct Chat implements ui.Component {
+    fn view(self): ui.View<Chat> {
+        return Window("Chat", width: 400, height: 300) {
+            Column(padding: 12, grow: 1) {
+                ListView(200, row: (me, i) => me.row(i), estimated_height: 28, grow: 1, key: 7)
+            }
+        }
+    }
+
+    fn row(self, i: i64): ui.View<Chat> {
+        return Column(padding_y: 4) {
+            Text("Message {i + 1}").selectable()
+        }
+    }
+}
+
+test "in a list, a selection reaches the rows it no longer shows, and Copy has them all" {
+    var app = ui.testing.start(Chat {})
+    const second = app.frame_of(text: "Message 2")
+    const view = app.frame_of(key: 7)
+    app.press_at(second.x + 1, second.y + 9)
+    app.move_pointer(second.x + 200, view.y + view.height + 100)
+    app.advance(3000)
+    app.release_at(second.x + 200, view.y + view.height + 100)
+    const at = app.scroll_offset(key: 7)
+    print("scrolled on: {at > 1000}, the row it began in is no longer kept: {!app.exists(text: "Message 2")}")
+    app.press("cmd-c")
+    const dragged = app.clipboard()
+    print("copied from where it began: {dragged.starts_with("Message 2\nMessage 3\nMessage 4\n")}, {dragged.split("\n").count() > 100} over a hundred rows")
+    print("the list is where it was: {app.scroll_offset(key: 7) == at}, with the rows it shows: {app.count(role: Text) < 20}")
+    app.press("cmd-a")
+    app.press("cmd-c")
+    const all = app.clipboard()
+    print("select all, copied: {all.split("\n").count()} rows, from \"{all[0..9]}\" to \"{all[all.len - 11..all.len]}\"")
+}
+
+struct Code implements ui.Component {
+    fn view(self): ui.View<Code> {
+        return Window("Code", width: 400, height: 120) {
+            Column(padding: 12) {
+                Text("if ready:\n        go()", style: Code).selectable()
+            }
+        }
+    }
+}
+
+test "a double click on an indent selects the indent, not one space of it" {
+    var app = ui.testing.start(Code {})
+    const f = app.frame_of(text: "if ready:\n        go()")
+    app.click_at(f.x + 20, f.y + f.height - 6, count: 2)
+    print("\"{app.selected_text()}\"")
+    app.click_at(f.x + 80, f.y + f.height - 6, count: 2)
+    print("a word, as before: \"{app.selected_text()}\"")
+}

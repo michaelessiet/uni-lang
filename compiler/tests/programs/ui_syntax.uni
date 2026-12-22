@@ -6,6 +6,7 @@
 @experimental import ui
 @experimental import ui.editor
 @experimental import ui.testing
+import math
 
 fn source(): String {
     return "@state count: i64 = 0x1F // the count\nfn main() \{\n    const s = \"n = \{count + 1\}\\n\"\n    print(MAX, Some('a'), parse<i64>(s), 2.5e3, true)\n    const t = \"\"\"\n    text \{s\}\n    \"\"\"\n\}"
@@ -81,4 +82,32 @@ test "an editor highlights its lines" {
     app.click(text: "Lock")
     print("disabled:")
     print(glyphs(app.scene()))
+}
+
+/// A colour's relative luminance, as WCAG 2 has it.
+fn luminance(c: ui.Rgba): f64 {
+    var sum = 0.0
+    for (v, k) in [(c.r, 0.2126), (c.g, 0.7152), (c.b, 0.0722)] {
+        sum += k * (if v <= 0.03928 { v / 12.92 } else { math.pow((v + 0.055) / 1.055, 2.4) })
+    }
+    return sum
+}
+
+fn contrast(a: ui.Rgba, b: ui.Rgba): f64 {
+    const la = luminance(a)
+    const lb = luminance(b)
+    return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05)
+}
+
+test "code colours can be read on the surfaces code is shown on" {
+    for t in [ui.light(), ui.dark()] {
+        const c = t.code
+        var least = 21.0
+        for on in [t.subtle, t.elevated] {
+            for ink in [c.keyword, c.type_name, c.function, c.string, c.escape, c.number, c.comment, c.constant, c.attribute, c.operator] {
+                least = math.min(least, contrast(ink, on))
+            }
+        }
+        print("{if t.dark { "dark" } else { "light" }}: at least 4.5 to 1: {least >= 4.5}")
+    }
 }

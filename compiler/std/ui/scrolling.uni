@@ -232,10 +232,19 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
         }
     }
     // The anchor is the row at the top.
-    const first_top = if count > 0 { row_top(ls, variable, rh, first) } else { 0.0 }
+    const top_row_top = if count > 0 { row_top(ls, variable, rh, first) } else { 0.0 }
     ls.anchor = if count > 0 { Some(row_key(rows, cx, first)) } else { None }
     ls.anchor_index = first
-    ls.anchor_offset = if count > 0 { offset - first_top } else { 0.0 }
+    ls.anchor_offset = if count > 0 { offset - top_row_top } else { 0.0 }
+    // A Copy of a selection that reaches rows out of view is waiting for them: they are
+    // built too, this once (`copy_selection`).
+    if rt.text_selection.region == path && count > 0 {
+        if const wanted = rt.text_selection.want {
+            first = least(first, if wanted.0 > 0 { wanted.0 } else { 0 })
+            last = least(count, if wanted.1 + 1 > last { wanted.1 + 1 } else { last })
+        }
+    }
+    const first_top = if count > 0 { row_top(ls, variable, rh, first) } else { 0.0 }
     ls.at_end = offset >= most - 0.5
     ls.built.clear()
     if n.style.grow == 0 || n.style.height != None {
@@ -381,7 +390,7 @@ fn lists_in(n: Node, mut out: List<Node>) {
 /// How far each scroll view can scroll: how far its content reaches below it. Offsets past
 /// that are brought back.
 fn measure_scrolls(mut rt: Runtime, n: Node) {
-    if n.kind == Scroll {
+    if n.kind == Scroll || n.kind == Menu {
         const id = rt.boxes.ids.get(n.path) ?? -1
         if id >= 0 {
             const f = rt.boxes.tree.absolute_frame(id)
@@ -454,7 +463,7 @@ fn scroll_at(n: Node, x: f64, y: f64): String? {
         }
         i -= 1
     }
-    if (n.kind == Scroll || n.kind == List) && n.frame.contains(x, y) {
+    if (n.kind == Scroll || n.kind == List || n.kind == Menu) && n.frame.contains(x, y) {
         return n.path.copy()
     }
     return None
@@ -646,6 +655,10 @@ fn wheel(mut rt: Runtime, x: f64, y: f64, dy: f64, elastic: bool = false) {
     while true {
         if scroll_by(mut rt, at, dy) {
             rt.velocity.remove(at)
+            return
+        }
+        // A menu at its end keeps the wheel: what is behind it stays where it is.
+        if at.ends_with("/menu") {
             return
         }
         const parent = last_slash(at) ?? return

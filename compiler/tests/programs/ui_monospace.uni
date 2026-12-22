@@ -1,0 +1,64 @@
+// uni: test
+// Code is set in the monospaced faces: the `Code` text style, text and spans with `mono: true`,
+// and Markdown's code blocks and inline code, so narrow and wide letters take the same room and
+// columns line up. A tab moves to the next tab stop, four spaces apart, and draws nothing: a
+// font has no glyph for it but the mark of a missing one.
+@experimental import ui
+@experimental import ui.markdown
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 360, height: 300) {
+            Column(padding: 12, gap: 8, align: Start) {
+                Text("iiii", style: Code)
+                Text("mmmm", style: Code)
+                Text("iiii", mono: true)
+                Text("mmmm", mono: true)
+                Text("iiii mmmm")
+                RichText() {
+                    Span("run ")
+                    Span("iiii", mono: true)
+                    Span(" or ")
+                    Span("mmmm", mono: true)
+                }
+            }
+        }
+    }
+}
+
+test "the Code style and mono text take the same room for every letter" {
+    var app = ui.testing.start(Page {})
+    print(app.scene())
+}
+
+struct Tabs implements ui.Component {
+    fn view(self): ui.View<Tabs> {
+        return Window("Tabs", width: 360, height: 200) {
+            Column(padding: 12, gap: 8, align: Start) {
+                Text("\ttabbed")
+                Text("a\tb\nabc\tb\n\t\tc\nabcd\te", style: Code)
+            }
+        }
+    }
+}
+
+test "a tab moves to the next tab stop and draws no glyph" {
+    var app = ui.testing.start(Tabs {})
+    print(app.scene(glyphs: true))
+}
+
+struct Note implements ui.Component {
+    fn view(self): ui.View<Note> {
+        return Window("Note", width: 360, height: 200) {
+            Column(padding: 12) {
+                markdown.Markdown("Call `iiii` or `mmmm`.\n\n```\niiii|\nmmmm|\n\twide\n```\n")
+            }
+        }
+    }
+}
+
+test "Markdown sets inline code and code blocks in them" {
+    var app = ui.testing.start(Note {})
+    print(app.scene())
+}

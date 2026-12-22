@@ -17,11 +17,34 @@
 pub fn system_typesetter(): text.Typesetter? {
     var set = text.Fonts {}
     _ = set.add(system_face(0, 400, false)?)
-    return text.Typesetter { fonts: set, find: Some(system_face) }
+    return text.Typesetter { fonts: set, find: Some(system_face), families: Some(system_family) }
 }
 
-/// `kCTFontUIFontSystem` and the symbolic traits, as CoreText numbers them.
+/// The faces of a family text asks for by name: for `monospace`, the system's fixed-pitch
+/// font (the one Terminal and the system's editors start with), regular, bold and their
+/// italics, or the monospaced faces that come with the module when it cannot be read.
+fn system_family(name: str): List<font.Font> {
+    var out: List<font.Font> = []
+    if name != MONOSPACE {
+        return out
+    }
+    for italic in [false, true] {
+        for weight in [400, 700] {
+            if const f = ui_face(CT_UI_FONT_FIXED, 0, weight, italic) {
+                out.push(f)
+            }
+        }
+    }
+    if out.len == 0 {
+        return mono_fonts()
+    }
+    return out
+}
+
+/// `kCTFontUIFontSystem`, `kCTFontUIFontUserFixedPitch` and the symbolic traits, as CoreText
+/// numbers them.
 const CT_UI_FONT_SYSTEM: u32 = 2
+const CT_UI_FONT_FIXED: u32 = 1
 const CT_ITALIC_TRAIT: u32 = 1
 const CT_BOLD_TRAIT: u32 = 2
 /// The most faces with a character that are tried when CoreText's picks cannot be drawn.
@@ -31,8 +54,14 @@ const MOST_CANDIDATES = 24
 /// one CoreText draws it in when that can be drawn, else another. `None` when no face that
 /// can be drawn has it.
 fn system_face(c: u32, weight: i64, italic: bool): font.Font? {
+    return ui_face(CT_UI_FONT_SYSTEM, c, weight, italic)
+}
+
+/// As `system_face`, for one of the system's fonts by its use (`CT_UI_FONT_SYSTEM`,
+/// `CT_UI_FONT_FIXED`).
+fn ui_face(kind: u32, c: u32, weight: i64, italic: bool): font.Font? {
     unsafe {
-        var base = __objc<*void>(c"rt:CTFontCreateUIFontForLanguage@CoreText", CT_UI_FONT_SYSTEM, 13.0, null)
+        var base = __objc<*void>(c"rt:CTFontCreateUIFontForLanguage@CoreText", kind, 13.0, null)
         if base == null {
             return None
         }

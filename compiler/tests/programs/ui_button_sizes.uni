@@ -1,0 +1,36 @@
+// A button's size sets its label's size as well as its padding: a small button's label is
+// 12 points, a medium's 14 and a large one's 16, where all three were 14. Each is as high as
+// it was.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    taps: i64 = 0
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 120) {
+            Row(padding: 12, gap: 8, align: Center) {
+                Button("Copy", size: Small, on_click: (mut me) => me.taps += 1)
+                Button("Copy", key: 2, on_click: (mut me) => me.taps += 1)
+                Button("Copy", size: Large, key: 3, on_click: (mut me) => me.taps += 1)
+                MenuButton("More", size: Small) {
+                    MenuItem("One", on_click: (mut me) => me.taps += 1)
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    var app = ui.testing.start(Page {})
+    for l in app.layout().split("\n") {
+        if l.contains("Button") {
+            print(l.trim())
+        }
+    }
+    for l in app.scene().split("\n") {
+        if l.starts_with("text") {
+            print(l)
+        }
+    }
+}

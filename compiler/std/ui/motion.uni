@@ -645,7 +645,7 @@ fn animating(rt: Runtime): bool {
 /// past an end or a scroll bar fading. A spinner, which turns for as long as it is shown, isn't
 /// counted: a test that settles waits for the rest, not for it.
 fn settling(rt: Runtime): bool {
-    if rt.ghosts.len > 0 || rt.velocity.len > 0 || rt.stretch.len > 0 || bars_fading(rt) {
+    if rt.ghosts.len > 0 || rt.velocity.len > 0 || rt.stretch.len > 0 || bars_fading(rt) || selection_scroll(rt) != 0 {
         return true
     }
     for _, a in rt.anims {
