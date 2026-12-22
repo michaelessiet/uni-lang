@@ -4218,10 +4218,32 @@ fn sync_panes(h: shared mut Host) {
         return
     }
     use_pane(h, open[0])
+    if window_unseen(h.rt) {
+        return
+    }
     unsafe {
         if const w = h.window {
             w.makeKeyAndOrderFront(None)
             apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
+        }
+    }
+}
+
+/// Brings a window whose kept frame is not on any screen back onto the nearest one
+/// (`kept_on_screen`): a window manager had parked it past a corner, or its screen is gone.
+fn back_on_screen(window: apple.NSWindow) {
+    unsafe {
+        var screens: List<Rect> = []
+        const all = apple.NSScreen.screens()
+        for i in 0..all.count() {
+            const v = apple.NSScreen.from_raw(all.objectAtIndex(i).raw()).visibleFrame()
+            screens.push(Rect { x: v.origin.x, y: v.origin.y, width: v.size.width, height: v.size.height })
+        }
+        const f = window.frame()
+        const was = Rect { x: f.origin.x, y: f.origin.y, width: f.size.width, height: f.size.height }
+        const to = kept_on_screen(was, screens)
+        if to.x != was.x || to.y != was.y || to.width != was.width || to.height != was.height {
+            window.setFrame_display(apple.rect(to.x, to.y, to.width, to.height), false)
         }
     }
 }
@@ -4295,9 +4317,14 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         sync_size(h)
         window.center()
         const key = window_key(h.rt)
+        // A window that is never shown keeps no frame, and is not put anywhere.
+        const unseen = window_unseen(h.rt)
         var placed = false
-        if key.len > 0 {
+        if key.len > 0 && !unseen {
             placed = window.setFrameUsingName(apple.ns_string(key))
+            if placed {
+                back_on_screen(window)
+            }
             _ = window.setFrameAutosaveName(apple.ns_string(key))
         }
         if !placed {
@@ -4316,7 +4343,14 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             window.setFrameTopLeftPoint(window.cascadeTopLeftFromPoint(apple.CGPoint { x: f.origin.x, y: f.origin.y + f.size.height }))
             steps += 1
         }
-        if front {
+        if unseen {
+            // Never put on the screen: the system and a window manager list the windows that
+            // are, so this one has no place among them, in the Window menu or in a cycle of
+            // windows.
+            window.setExcludedFromWindowsMenu(true)
+            window.setCollectionBehavior(apple.NS_WINDOW_COLLECTION_TRANSIENT | apple.NS_WINDOW_COLLECTION_IGNORES_CYCLE)
+            h.key = false
+        } else if front {
             window.makeKeyAndOrderFront(None)
             apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
         } else {

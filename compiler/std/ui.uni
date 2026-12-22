@@ -155,6 +155,47 @@ pub struct System {
     pub accent: Rgba? = None
 }
 
+/// Whether the window is one that is never put on the screen (`Window(shown: false)`).
+fn window_unseen(rt: Runtime): bool {
+    return rt.tree.children.len > 0 && rt.tree.children[0].kind == Window && rt.tree.children[0].style.unseen
+}
+
+/// Where a window whose frame was kept comes back: `frame` itself while enough of it to take
+/// hold of (a strip 120 points wide and 40 tall, or all of a smaller window) is on one of
+/// `screens` (each the part of a screen windows may use), and otherwise on the screen nearest
+/// it, no larger than that screen and wholly inside it. A window manager parks windows it has
+/// put away a point inside a corner of the screen, and a screen may have been taken away; a
+/// window kept there would come back where it cannot be seen. With no screens, `frame`.
+pub fn kept_on_screen(frame: Rect, screens: [Rect]): Rect {
+    if screens.len == 0 {
+        return frame
+    }
+    const need_w = math.min(120.0, frame.width)
+    const need_h = math.min(40.0, frame.height)
+    var nearest = 0
+    var least = -1.0
+    for i, s in screens {
+        const w = math.min(frame.x + frame.width, s.x + s.width) - math.max(frame.x, s.x)
+        const h = math.min(frame.y + frame.height, s.y + s.height) - math.max(frame.y, s.y)
+        if w >= need_w && h >= need_h {
+            return frame
+        }
+        const dx = frame.x + frame.width / 2 - (s.x + s.width / 2)
+        const dy = frame.y + frame.height / 2 - (s.y + s.height / 2)
+        const d = dx * dx + dy * dy
+        if least < 0 || d < least {
+            least = d
+            nearest = i
+        }
+    }
+    const s = screens[nearest]
+    const w = math.min(frame.width, s.width)
+    const h = math.min(frame.height, s.height)
+    const x = math.max(s.x, math.min(frame.x, s.x + s.width - w))
+    const y = math.max(s.y, math.min(frame.y, s.y + s.height - h))
+    return Rect { x: x, y: y, width: w, height: h }
+}
+
 fn same_accent(a: Rgba?, b: Rgba?): bool {
     if const x = a {
         if const y = b {
@@ -533,6 +574,8 @@ struct Style {
     anchor: Anchor = Top
     /// Takes the focus when this becomes true (`focused:`), as `autofocus` does when it appears.
     focus_when: bool = false
+    /// A window that is never put on the screen (`Window(shown: false)`).
+    unseen: bool = false
     /// The column before a menu item's label, for checks and icons.
     inset: f64 = 0
     /// Whether a text field draws its box, or leaves the surface around it to show.
@@ -971,8 +1014,13 @@ pub struct View<S> {
     /// `on_system` is given the system's settings (`System`: dark, Reduce Motion, Reduce
     /// Transparency, Increase Contrast, the accent colour) when the window opens and again
     /// whenever one changes, for a program that draws in colours of its own to follow them.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused }
+    ///
+    /// With `shown: false` the window is never put on the screen: it is there for what it
+    /// holds (a menu bar program's `status_items` and `global_keys`, its streams and effects),
+    /// has no place in the Dock's or a window manager's list of windows, takes no keys, and
+    /// keeps no frame. Its `on_active` is never given true.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown }
         if const t = theme {
             style.selected = t.dark
         }
@@ -8363,6 +8411,29 @@ pub struct Tester<C> {
 
     // ---- Windows (docs/std/ui.md, "Several windows"). What a test does, it does in the window
     // in front: the one a window that opens becomes, and the one `use_window` brings there.
+
+    /// The program's windows that are open but never put on the screen
+    /// (`Window(shown: false)`), each named by its key, or else its title.
+    pub fn unseen_windows(mut self): List<String> {
+        var out: List<String> = []
+        if self.rt.wins.len == 0 {
+            if self.rt.windows_open() > 0 && window_unseen(self.rt) {
+                out.push(self.rt.window_name(0))
+            }
+            return out
+        }
+        const back = self.rt.current
+        for i in 0..self.rt.wins.len {
+            if self.rt.order.contains(self.rt.wins[i].id) {
+                self.rt.use_window(i)
+                if window_unseen(self.rt) {
+                    out.push(self.rt.window_name(i))
+                }
+            }
+        }
+        self.rt.use_window(back)
+        return out
+    }
 
     /// The program's windows that are open, in the order they opened, each named by its key,
     /// or else its title.

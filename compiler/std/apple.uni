@@ -498,11 +498,18 @@ pub const NS_VARIABLE_STATUS_ITEM_LENGTH: f64 = -1
 pub const NS_IMAGE_LEADING: u64 = 7
 pub const NS_IMAGE_ONLY: u64 = 1
 
+/// `NSWindowCollectionBehaviorTransient` and `NSWindowCollectionBehaviorIgnoresCycle`: a
+/// window that is no part of Mission Control's or of the cycle through a program's windows.
+pub const NS_WINDOW_COLLECTION_TRANSIENT: u64 = 8
+pub const NS_WINDOW_COLLECTION_IGNORES_CYCLE: u64 = 64
+
 @framework("AppKit")
 pub extern objc class NSScreen: NSObject {
     fn mainScreen(): NSScreen?
+    fn screens(): NSArray
     fn backingScaleFactor(self): f64
     fn frame(self): CGRect
+    fn visibleFrame(self): CGRect
 }
 
 @framework("AppKit")
@@ -525,6 +532,9 @@ pub extern objc class NSWindow: NSResponder {
     fn makeFirstResponder(self, responder: NSResponder?): bool
     fn setAcceptsMouseMovedEvents(self, flag: bool)
     fn isVisible(self): bool
+    fn setFrame_display(self, frame: CGRect, display: bool)
+    fn setExcludedFromWindowsMenu(self, flag: bool)
+    fn setCollectionBehavior(self, behavior: u64)
     fn isKeyWindow(self): bool
     fn close(self)
     fn windowNumber(self): i64

@@ -97,7 +97,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:)` | The program's window; its children are laid out top to bottom; see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
@@ -983,6 +983,27 @@ struct Docs implements ui.Component {
 }
 ```
 
+A program that lives in the menu bar keeps a window that is never put on the screen, for what
+a window holds: its status item, its hotkey, its streams. `Window(shown: false)` is one. It
+has no place among the windows the system or a window manager lists, takes no keys, keeps no
+frame, and its `on_active` is never given true:
+
+```uni
+App(stays_open: true) {
+    Window("Host", key: "host", shown: false, global_keys: self.keys(), status_items: [self.item()]) {
+        Stream(key: "events", run: (out) => pump(out), each: (mut me, n: Note) => me.got(n))
+    }
+    if self.chat_open {
+        Window("Chat", key: "chat", on_close: (mut me) => me.chat_open = false) { /* ... */ }
+    }
+}
+```
+
+A window with a `key` comes back where it was last. When that place is no longer on any
+screen (less than a strip 120 points wide and 40 tall of it: a window manager had parked it
+past a corner, or its screen was unplugged), it comes back on the nearest screen instead, no
+larger than that screen; `ui.kept_on_screen(frame, screens)` is that rule.
+
 - **Keys.** `Window(key:)` names a window among the program's. It keeps its identity by its
   key as the windows around it come and go (its elements are named after it,
   `root/v/w:notes.txt/...`), and when a window opens again with a key one had, it opens where
@@ -1677,7 +1698,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)`, `post_web_message(text, label:, key:)`, `set_web_history(back, forward, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page, loading one, sending a message or moving through its history ([above](#native-views)) |
 | `web_asks()`, `take_web_ask()`, `answer_web(answer, key:)` | The web views' asks waiting, the next as the host takes it, and an answer to one ([above](#web-views-commands)) |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
-| `windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
+| `windows()`, `unseen_windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, those never shown (`Window(shown: false)`), the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
 | `move_window(x, y)`, `window_frame()` | Where the window in front is on the screen, and its size |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |
