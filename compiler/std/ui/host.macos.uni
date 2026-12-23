@@ -2091,6 +2091,15 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
             return
         }
         unsafe {
+            // A floating window clicked over another app takes the keys, as a click on any other
+            // window would; AppKit leaves a panel of a program that is not active without them.
+            if window_floating(self.host.rt) && window_takes_keys(self.host.rt) {
+                if const w = self.host.window {
+                    if !w.isKeyWindow() {
+                        w.makeKeyWindow()
+                    }
+                }
+            }
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
             if self.host.rt.drags_window_at(p.x, p.y) {
                 if const w = self.host.window {

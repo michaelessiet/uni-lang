@@ -871,6 +871,8 @@ Window("Notes", theme: mine(self.tint), on_system: (mut me, s) => me.tint = s.ac
 - `Inset(x:, y:)` does the same and moves the traffic lights to `x` from the left and `y`
   from the top of a bar as tall as they are with `y` above and below them, as Vitre's title
   bar has them. In full screen they are where AppKit puts them.
+- `Bare` does the same without the traffic lights: the view draws the buttons it wants, as a
+  floating note does its close and expand.
 
 With a title bar of the view's, the view takes every click at the top of the window, and a
 strip marked `.drags_window()` moves the window when pressed where nothing inside it takes the
@@ -889,7 +891,8 @@ Window("Notes", title_bar: Inset(x: 16, y: 18), glass: 0.6) {
 ```
 
 `glass` makes the window see-through to the blurred desktop behind it
-(`NSVisualEffectView`): the background and `Surface` are `glass` opaque, menus and popovers
+(`NSVisualEffectView`; a floating window's is the system's Liquid Glass, `NSGlassEffectView`,
+on macOS 26 and later, and a HUD blur before): the background and `Surface` are `glass` opaque, menus and popovers
 `glass + 0.08`, and `Subtle` is made opaque enough to show on them. With Reduce Transparency
 on, the window is opaque again. Reduce Motion is read from the system too
 ([Motion](#motion)). Tests set all of these with `Tester.set_appearance`,
@@ -1021,7 +1024,8 @@ person was in stays in front (and stays the one the menu bar is for), and the pr
 windows stay behind. A program that works in the app in front, typing or pressing keys there,
 gives the keys back with `takes_keys: false`: the floating window hands them to that app, and
 a click on it does not take them again (its buttons still take clicks) until `takes_keys` is
-true again. Put away and opened again, it comes back where its `key` kept it:
+true again. A floating window clicked over another app takes the keys as a click on any
+window would. Put away and opened again, it comes back where its `key` kept it:
 
 ```uni
 if self.note_open {
