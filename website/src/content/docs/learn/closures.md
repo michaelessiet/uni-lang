@@ -65,6 +65,30 @@ fn main() {
 
 `return` is not allowed inside a trailing block, since the block is part of the call.
 
+## Keeping what a closure is given
+
+A closure passed to a call can set variables of the function around it, as `total` is set
+above. What its parameters hold is only lent to it for the call, so keeping one in such a
+variable needs `.copy()`, and a variable that can hold the copy: a `String` here, not a `str`.
+
+```uni
+fn each(names: [str], visit: fn(str)) {
+    for name in names {
+        visit(name)
+    }
+}
+
+fn main() {
+    const names = ["ada", "grace", "linus"]
+    var last: String = ""
+    each(names, (s) => { last = s.copy() })
+    print(last)
+}
+```
+
+Writing `last = s` instead is a compile error (E0318): `last` would point into `s`, which
+the closure has only while it is called.
+
 ## Iterator chains
 
 `iter()` starts a chain over a list. `map`, `filter` and `enumerate` transform it, and

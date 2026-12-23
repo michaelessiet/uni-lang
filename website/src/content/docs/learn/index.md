@@ -57,4 +57,7 @@ network connections. Their output was recorded from a real run, and the page say
 21. [Calling C](/learn/c/)
 
 When you have finished, the [language reference](/reference/language/) has every rule in
-full, and the [standard library](/std/) covers files, JSON, HTTP, databases and the rest.
+full, and the [standard library](/std/) covers files, JSON, HTTP (with streamed bodies and
+server-sent events), databases, user interfaces and the rest. On macOS it can also read and
+operate other apps' windows, through [`accessibility`](/std/accessibility/),
+[`input`](/std/input/) and [`screen`](/std/screen/).
