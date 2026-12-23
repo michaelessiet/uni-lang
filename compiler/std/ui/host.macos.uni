@@ -4316,17 +4316,22 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             window.setTitlebarAppearsTransparent(true)
             window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)
         }
+        if h.rt.title_bar == Bare {
+            // No traffic lights: the program draws the buttons it wants.
+            for b in [apple.NS_WINDOW_CLOSE_BUTTON, apple.NS_WINDOW_MINIATURIZE_BUTTON, apple.NS_WINDOW_ZOOM_BUTTON] {
+                if const button = window.standardWindowButton(b) {
+                    button.setHidden(true)
+                }
+            }
+        }
         // The content: the glass at the back, the view drawn with Metal over it.
         const content = UniContent.new(host: h, signals: signals).as_NSView()
         content.setFrame(bounds)
         const sizable = apple.NS_VIEW_WIDTH_SIZABLE | apple.NS_VIEW_HEIGHT_SIZABLE
-        const glass = apple.NSVisualEffectView.alloc().initWithFrame(bounds)
-        glass.setMaterial(apple.NS_MATERIAL_UNDER_WINDOW_BACKGROUND)
-        glass.setBlendingMode(apple.NS_BLENDING_BEHIND_WINDOW)
-        glass.setState(apple.NS_EFFECT_STATE_ACTIVE)
-        glass.as_NSView().setAutoresizingMask(sizable)
-        glass.as_NSView().setHidden(true)
-        content.addSubview(glass.as_NSView())
+        const glass = glass_view(bounds, floating)
+        glass.setAutoresizingMask(sizable)
+        glass.setHidden(true)
+        content.addSubview(glass)
         const view = UniView.new(host: h, win: id)
         const layer = apple.CAMetalLayer.layer()
         // A layer-hosting view: the layer is given before the view wants one.
@@ -4344,7 +4349,7 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF).as_NSObject())
         view.as_NSView().registerForDraggedTypes(dragged.as_NSArray())
         window.setContentView(content)
-        h.glass = glass.as_NSView()
+        h.glass = glass
         const delegate = UniWindowDelegate.new(host: h, win: id, signals: signals)
         window.setDelegate(delegate.as_NSObject())
         _ = window.makeFirstResponder(view.as_NSResponder())
@@ -4417,6 +4422,27 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         }
     }
 }
+
+/// What shows the desktop through a window with `glass`: for a floating window on macOS 26 and
+/// later, the system's Liquid Glass, its corners rounded as the window's are; otherwise, and
+/// before, the desktop blurred behind the window.
+fn glass_view(bounds: apple.CGRect, floating: bool): apple.NSView {
+    unsafe {
+        if floating && apple.has_class("NSGlassEffectView") {
+            const g = apple.NSGlassEffectView.alloc().initWithFrame(bounds)
+            g.setCornerRadius(FLOATING_CORNER)
+            return g.as_NSView()
+        }
+        const blur = apple.NSVisualEffectView.alloc().initWithFrame(bounds)
+        blur.setMaterial(if floating { apple.NS_MATERIAL_HUD_WINDOW } else { apple.NS_MATERIAL_UNDER_WINDOW_BACKGROUND })
+        blur.setBlendingMode(apple.NS_BLENDING_BEHIND_WINDOW)
+        blur.setState(apple.NS_EFFECT_STATE_ACTIVE)
+        return blur.as_NSView()
+    }
+}
+
+/// The corners of a floating window's glass, as round as AppKit's window corners.
+const FLOATING_CORNER: f64 = 16
 
 /// The window of AppKit's for a floating window (`Window(floating: true)`): a panel that takes
 /// the keys without making the program the active one, that cannot be minimized, above every

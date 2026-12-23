@@ -281,6 +281,14 @@ pub fn selector(name: str): *void {
     }
 }
 
+/// Whether the Objective-C class `name` is there: one a later macOS added may not be.
+pub fn has_class(name: str): bool {
+    unsafe {
+        const t = name.to_c()
+        return __objc<*void>(c"rt:objc_getClass", t.ptr) != null
+    }
+}
+
 /// The name of a selector, such as `insertNewline:`.
 pub fn selector_name(sel: *void): String {
     unsafe {
@@ -620,6 +628,15 @@ pub extern objc class NSView: NSResponder {
 /// accessibility methods (`accessibilityRole`, `accessibilityPerformPress` ...).
 @framework("AppKit")
 pub extern objc class NSAccessibilityElement: NSObject {
+}
+
+/// The Liquid Glass of macOS 26 and later: what is behind it shows through, bent and blurred
+/// at its edges, with a rim of light. `has_class("NSGlassEffectView")` says whether it is there.
+@framework("AppKit")
+pub extern objc class NSGlassEffectView: NSView {
+    fn alloc(): NSGlassEffectView
+    fn initWithFrame(own self, frame: CGRect): NSGlassEffectView
+    fn setCornerRadius(self, radius: f64)
 }
 
 @framework("AppKit")
@@ -1067,6 +1084,8 @@ pub const NS_VIEW_MIN_Y_MARGIN: u64 = 8
 /// `NSVisualEffectMaterialUnderWindowBackground`, `NSVisualEffectBlendingModeBehindWindow`
 /// and `NSVisualEffectStateActive`.
 pub const NS_MATERIAL_UNDER_WINDOW_BACKGROUND: i64 = 21
+/// `NSVisualEffectMaterialHUDWindow`: a floating panel's, darker and more blurred.
+pub const NS_MATERIAL_HUD_WINDOW: i64 = 13
 pub const NS_BLENDING_BEHIND_WINDOW: i64 = 0
 pub const NS_EFFECT_STATE_ACTIVE: i64 = 1
 /// The notifications of a change to the system's accessibility settings and its colours.

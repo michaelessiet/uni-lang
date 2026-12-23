@@ -293,6 +293,9 @@ pub enum TitleBar {
     /// As `Transparent`, with the traffic lights' top left corner `x` and `y` points from the
     /// window's (Vitre's are at 16 and 18).
     Inset(x: f64, y: f64)
+    /// As `Transparent`, without the traffic lights: the program draws the buttons it wants
+    /// (a floating note's close and expand).
+    Bare
 }
 
 /// The pointer's shape over a view (`.cursor()`). Without one, it is an I-beam over text that
@@ -1066,7 +1069,8 @@ pub struct View<S> {
     /// a note pinned to the screen does: above their windows, on every Space and over an app
     /// in full screen. It takes the keys without bringing the program to the front, so its
     /// other windows stay behind and the app in front stays in front. Its `on_active` says
-    /// whether it has the keys. With `takes_keys: false` (its program at work in the app in
+    /// whether it has the keys. Its `glass` is the system's Liquid Glass on macOS 26 and later
+    /// (`NSGlassEffectView`), and the blur of the desktop before. With `takes_keys: false` (its program at work in the app in
     /// front, typing there) it gives the keys back to that app, and a click on it does not
     /// take them; its buttons still take clicks.
     pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, takes_keys: bool = true, min_width: f64? = None, min_height: f64? = None, own children: List<View<S>> = []): View<S> {
