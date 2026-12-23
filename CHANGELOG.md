@@ -1,0 +1,90 @@
+# Changelog
+
+What changed in each release of Uni, for people who write programs in it. The language, the
+compiler and the standard library share one version number ([docs/stability.md](docs/stability.md)).
+Until 1.0 a minor release may break programs; every such change is listed first, with what to
+do about it. The reasons are in [docs/decisions/](docs/decisions/README.md).
+
+A pull request that a program could notice adds a line under "Unreleased".
+
+## Unreleased
+
+Everything since 0.1.0.
+
+### Breaking changes
+
+**The language**
+
+- A view can no longer outlive what it points into. Code that kept one past its owner is
+  E0318; copy the value (`.copy()`) or keep the owner longer. A generic enum can no longer be
+  given a view type such as `str` (E0302), as a generic struct already could not; use `String`
+  ([0030](docs/decisions/0030-views-outlive-nothing.md)).
+- Calling an `async fn` or `time.sleep` in a closure given to `spawn` is E0704. Call the
+  `_blocking` version, which the error names
+  ([0027](docs/decisions/0027-async-runtime-safety.md)).
+- Release builds stop on division or remainder by zero and on `!` of `None`, with the debug
+  build's message ([0026](docs/decisions/0026-release-traps.md)).
+
+**`json`**
+
+- `json.Value` has an `Int` variant, and whole numbers are read as it. A `match` that lists
+  every variant needs an `Int(n)` arm; `as_int()` and `as_number()` read both kinds
+  ([0028](docs/decisions/0028-network-hardening.md)).
+
+**`net` and `http`**
+
+- `net.connect`, `net.connect_tls` and their `_blocking` versions give up after 30 seconds.
+  Pass `timeout_ms: 0` for no limit
+  ([0027](docs/decisions/0027-async-runtime-safety.md)).
+- The HTTP client no longer sends a `POST` or `PATCH` again after a lost connection. Retry it
+  yourself where doing it twice is safe
+  ([0028](docs/decisions/0028-network-hardening.md)).
+- The HTTP server answers 500 when a handler's header or cookie holds a line break or another
+  character it may not ([0028](docs/decisions/0028-network-hardening.md)).
+- A panic in an HTTP handler fails that request with 500, and the server goes on. It used to
+  end the program ([0035](docs/decisions/0035-a-panic-fails-its-request.md)).
+
+**`postgres`**
+
+- A password is sent in clear or as MD5 only over TLS. For a network you trust, set
+  `password_without_tls=true` ([0029](docs/decisions/0029-postgres-passwords-need-tls.md)).
+
+**Files, text and dates**
+
+- `encoding.base64_decode` refuses text that no encoder writes, such as misplaced `=`
+  ([0028](docs/decisions/0028-network-hardening.md)).
+- `fs.write_text`, `fs.write_bytes` and `file.copy` replace a file through a rename, so a
+  watcher sees it created rather than modified. A path, argument or environment variable with a
+  zero byte is an error ([0031](docs/decisions/0031-system-text-and-output.md)).
+- A program that cannot write its standard output exits with status 1
+  ([0031](docs/decisions/0031-system-text-and-output.md)).
+- `date` takes a second of 60 only as a leap second, and keeps the seconds of old time zone
+  offsets ([0032](docs/decisions/0032-date-offsets-leap-seconds-android.md)).
+
+### Added
+
+- Code for one system: `@target(...)`, files such as `notify.macos.uni`, and `os.TARGET`
+  ([0024](docs/decisions/0024-target.md)). `uni check --all-targets` checks every system.
+- Assets: files in a project's `assets` folder, checked when compiling and built into the
+  program ([0025](docs/decisions/0025-assets.md)).
+- Apps: `uni build --app` makes a macOS app, which `--sign`, `--dmg` and `--notarize` finish,
+  and an Android APK. `uni run:ios` and `uni run:android` run a program on a phone, a simulator
+  or an emulator ([guide](docs/guide/building.md)).
+- Building for Android and iOS with `--target`.
+- Experimental modules: `accessibility`, `assets`, `grpc`, `input`, `jsonschema`, `protobuf`,
+  `screen` and `treesitter`. `image` reads JPEG, GIF, ICO and WebP.
+- `http.stream` and `http.event_stream` take a `gone` channel, which closes when the client
+  leaves. `net` speaks ALPN.
+- A warning, W0005, for an `assert` whose condition changes something. `uni fix` rewrites it.
+
+### Changed
+
+- On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
+- `Map` and `Set` hash their keys with a random key for each process
+  ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- A package's `[native]` flags can no longer run programs on the machine that builds it.
+
+## 0.1.0 (2026-12-08)
+
+The first release: the language of [SPEC.md](SPEC.md), the compiler and its tools, the package
+manager and the standard library, for Linux and macOS on x86_64 and arm64.
