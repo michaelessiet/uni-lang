@@ -1125,6 +1125,31 @@ fn build_cache() {
 
 /// Output for people: colors and symbols when forced on (as on a terminal), none with
 /// `NO_COLOR`, and plain text through a pipe.
+/// `uni check`, `fmt`, `fix` and `clean` refuse an option they do not have, before doing anything.
+#[test]
+fn unknown_options_are_refused() {
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_uni"))
+            .args(args)
+            .current_dir(root())
+            .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+            .output()
+            .unwrap();
+        (o.status.code(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let good = "examples/01_hello.uni";
+    for cmd in ["check", "fmt", "fix", "clean"] {
+        let (code, err) = run(&[cmd, "--no-such-option", good]);
+        assert_eq!(code, Some(2), "uni {}: {}", cmd, err);
+        assert!(err.contains(&format!("`uni {}` has no option `--no-such-option`", cmd)), "{}", err);
+    }
+    // Every option `uni check` does have still works.
+    for args in [&["check", "--json", good][..], &["check", "--target", "macos", good], &["check", "--all-targets", good]] {
+        let (code, err) = run(args);
+        assert_eq!(code, Some(0), "{:?}: {}", args, err);
+    }
+}
+
 #[test]
 fn terminal_output() {
     let run = |args: &[&str], envs: &[(&str, &str)]| {
