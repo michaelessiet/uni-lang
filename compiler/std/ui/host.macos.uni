@@ -4610,7 +4610,7 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         const content = UniContent.new(host: h, signals: signals).as_NSView()
         content.setFrame(bounds)
         const sizable = apple.NS_VIEW_WIDTH_SIZABLE | apple.NS_VIEW_HEIGHT_SIZABLE
-        const glass = glass_view(bounds, floating)
+        const glass = glass_view(bounds, floating && h.glass_ok)
         glass.setAutoresizingMask(sizable)
         glass.setHidden(true)
         content.addSubview(glass)
@@ -4705,9 +4705,9 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
     }
 }
 
-/// What shows the desktop through a window with `glass`: for a floating window on macOS 26 and
-/// later, the system's Liquid Glass, its corners rounded as the window's are; otherwise, and
-/// before, the desktop blurred behind the window.
+/// What shows the desktop through a window with `glass`: for a floating window where the system
+/// has its glass controls (`Host.glass_ok`), the system's Liquid Glass, its corners rounded as
+/// the window's are; otherwise the desktop blurred behind the window.
 fn glass_view(bounds: apple.CGRect, floating: bool): apple.NSView {
     unsafe {
         if floating && apple.has_class("NSGlassEffectView") {
