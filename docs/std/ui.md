@@ -97,7 +97,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, min_width:, min_height:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given); see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, takes_keys:, min_width:, min_height:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given); see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
@@ -1014,6 +1014,23 @@ App(stays_open: true) {
 }
 ```
 
+A window can float over every program's, as a launcher's panel or a note pinned to the
+screen does: `Window(floating: true)` is above their windows, on every Space and over an app
+in full screen. It takes the keys without bringing the program to the front, so the app the
+person was in stays in front (and stays the one the menu bar is for), and the program's other
+windows stay behind. A program that works in the app in front, typing or pressing keys there,
+gives the keys back with `takes_keys: false`: the floating window hands them to that app, and
+a click on it does not take them again (its buttons still take clicks) until `takes_keys` is
+true again. Put away and opened again, it comes back where its `key` kept it:
+
+```uni
+if self.note_open {
+    Window("Note", key: "note", width: 360, height: 240, floating: true, takes_keys: !self.working, on_key: [Key("escape", (mut me) => me.note_open = false)]) {
+        TextArea(self.note, on_change: (mut me, t) => me.note = t, label: "Note", autofocus: true)
+    }
+}
+```
+
 A window with a `key` comes back where it was last. When that place is no longer on any
 screen (less than a strip 120 points wide and 40 tall of it: a window manager had parked it
 past a corner, or its screen was unplugged), it comes back on the nearest screen instead, no
@@ -1733,7 +1750,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `native_views()`, `native_changes()`, `navigate_web(url, label:, key:)`, `finish_web_load(title, label:, key:)`, `post_web_message(text, label:, key:)`, `set_web_history(back, forward, label:, key:)` | The native views as the host would place them, what the host was asked to do since the last call, and a web view going to a page, loading one, sending a message or moving through its history ([above](#native-views)) |
 | `web_asks()`, `take_web_ask()`, `answer_web(answer, key:)` | The web views' asks waiting, the next as the host takes it, and an answer to one ([above](#web-views-commands)) |
 | `refresh()`, `resize(width, height)`, `set_theme(theme)` | Changes made from outside |
-| `windows()`, `unseen_windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, those never shown (`Window(shown: false)`), the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
+| `windows()`, `unseen_windows()`, `floating_windows()`, `window()`, `use_window(name)`, `close_window(name)`, `has_ended()` | The windows open, those never shown (`Window(shown: false)`), those floating over every program's (`Window(floating: true)`), the one in front, bringing one to the front, closing one as the person does, and whether `ui.run` would have returned ([Several windows](#several-windows)) |
 | `move_window(x, y)`, `window_frame()` | Where the window in front is on the screen, and its size |
 | `start(App {}, width:, height:, fonts:)` | Starts a component; `fonts` are added after the default font |
 | `builds(name)`, `frames()` | How many times components of a type were built, and frames laid out |

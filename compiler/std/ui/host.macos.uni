@@ -168,6 +168,9 @@ struct WinSignals {
     close_due: Atomic<bool> = Atomic.new(false)
     size_due: Atomic<bool> = Atomic.new(false)
     chrome: Atomic<bool> = Atomic.new(false)
+    /// For a floating window, whether it takes the keys as last set (`sync_keys`): 1 or 0, and
+    /// -1 before it was.
+    keys_set: Atomic<i64> = Atomic.new(-1)
 }
 
 /// One of the program's windows as the host keeps it while another is in place: the fields of
@@ -3593,6 +3596,34 @@ fn sync_size(h: shared mut Host) {
     rebuild(h, WHY_RESIZE)
 }
 
+/// A floating window takes the keys, or gives them back, as its `takes_keys` says. Given back,
+/// it is put away and shown again, which hands them to the app in front, and a click on it no
+/// longer takes them.
+fn sync_keys(h: shared mut Host) {
+    if !window_floating(h.rt) {
+        return
+    }
+    const at = pane_at(h, h.pane_id)
+    if at < 0 {
+        return
+    }
+    const takes = window_takes_keys(h.rt)
+    const set = if takes { 1 } else { 0 }
+    if h.panes[at].signals.keys_set.swap(set) == set {
+        return
+    }
+    unsafe {
+        if const w = h.window {
+            apple.NSPanel.from_raw(w.raw()).setBecomesKeyOnlyIfNeeded(!takes)
+            if !takes && w.isKeyWindow() {
+                w.orderOut(None)
+                w.orderFrontRegardless()
+                h.key = false
+            }
+        }
+    }
+}
+
 /// Draws the window as it is now in the layer's next drawable.
 /// Whether the window is on screen now: not put away (`orderOut:`).
 fn shown_now(h: shared mut Host): bool {
@@ -3621,6 +3652,7 @@ fn draw_window(h: shared mut Host) {
     if at >= 0 {
         h.panes[at].signals.chrome.store(h.rt.title_bar != Standard)
     }
+    sync_keys(h)
     // Hidden, the window is drawn when it can be seen again. A window put away is not
     // visible at once, before the system says it is covered (which can come late).
     if !h.visible || !shown_now(h) {
@@ -4223,8 +4255,16 @@ fn sync_panes(h: shared mut Host) {
     }
     unsafe {
         if const w = h.window {
-            w.makeKeyAndOrderFront(None)
-            apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
+            // A floating window takes the keys, when it takes them at all, and leaves the app
+            // in front where it is.
+            if !window_floating(h.rt) {
+                w.makeKeyAndOrderFront(None)
+                apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
+            } else if window_takes_keys(h.rt) {
+                w.makeKeyAndOrderFront(None)
+            } else {
+                w.orderFrontRegardless()
+            }
         }
     }
 }
@@ -4267,7 +4307,8 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             style = style | apple.NS_WINDOW_FULL_SIZE_CONTENT_VIEW
         }
         const bounds = apple.rect(0, 0, h.rt.width, h.rt.height)
-        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false)
+        const floating = window_floating(h.rt)
+        const window = if floating { floating_panel(bounds, style) } else { apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false) }
         window.setReleasedWhenClosed(false)
         window.setAcceptsMouseMovedEvents(true)
         window.setContentMinSize(apple.CGSize { width: window_least_width(h.rt), height: window_least_height(h.rt) })
@@ -4350,6 +4391,14 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             window.setExcludedFromWindowsMenu(true)
             window.setCollectionBehavior(apple.NS_WINDOW_COLLECTION_TRANSIENT | apple.NS_WINDOW_COLLECTION_IGNORES_CYCLE)
             h.key = false
+        } else if floating {
+            // Shown whether or not the program is the active one, with the keys when in front.
+            if front && window_takes_keys(h.rt) {
+                window.makeKeyAndOrderFront(None)
+            } else {
+                window.orderFrontRegardless()
+                h.key = false
+            }
         } else if front {
             window.makeKeyAndOrderFront(None)
             apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
@@ -4366,6 +4415,23 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE))
             h.link = link
         }
+    }
+}
+
+/// The window of AppKit's for a floating window (`Window(floating: true)`): a panel that takes
+/// the keys without making the program the active one, that cannot be minimized, above every
+/// program's windows, on every Space and over an app in full screen.
+fn floating_panel(bounds: apple.CGRect, style: u64): apple.NSWindow {
+    unsafe {
+        const panel = apple.NSPanel.alloc().initWithContentRect_styleMask_backing_defer(bounds, (style & ~apple.NS_WINDOW_MINIATURIZABLE) | apple.NS_WINDOW_NONACTIVATING_PANEL, apple.NS_BACKING_BUFFERED, false)
+        panel.setFloatingPanel(true)
+        panel.setBecomesKeyOnlyIfNeeded(false)
+        const window = panel.as_NSWindow()
+        window.setLevel(apple.NS_FLOATING_WINDOW_LEVEL)
+        window.setHidesOnDeactivate(false)
+        window.setExcludedFromWindowsMenu(true)
+        window.setCollectionBehavior(apple.NS_WINDOW_COLLECTION_ALL_SPACES | apple.NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY | apple.NS_WINDOW_COLLECTION_IGNORES_CYCLE)
+        return window
     }
 }
 

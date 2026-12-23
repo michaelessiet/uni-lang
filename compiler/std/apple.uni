@@ -502,6 +502,15 @@ pub const NS_IMAGE_ONLY: u64 = 1
 /// window that is no part of Mission Control's or of the cycle through a program's windows.
 pub const NS_WINDOW_COLLECTION_TRANSIENT: u64 = 8
 pub const NS_WINDOW_COLLECTION_IGNORES_CYCLE: u64 = 64
+/// `NSWindowCollectionBehaviorCanJoinAllSpaces` and `...FullScreenAuxiliary`: a window on
+/// every Space, that can be shown over an app in full screen.
+pub const NS_WINDOW_COLLECTION_ALL_SPACES: u64 = 1
+pub const NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY: u64 = 256
+/// `NSFloatingWindowLevel`: above every program's ordinary windows.
+pub const NS_FLOATING_WINDOW_LEVEL: i64 = 3
+/// `NSWindowStyleMaskNonactivatingPanel`: a panel that takes the keys without making its
+/// program the active one.
+pub const NS_WINDOW_NONACTIVATING_PANEL: u64 = 128
 
 @framework("AppKit")
 pub extern objc class NSScreen: NSObject {
@@ -559,6 +568,17 @@ pub extern objc class NSWindow: NSResponder {
     fn attachedSheet(self): NSWindow?
     fn setFrameUsingName(self, name: NSString): bool
     fn setFrameAutosaveName(self, name: NSString): bool
+    fn setLevel(self, level: i64)
+    fn setHidesOnDeactivate(self, flag: bool)
+    fn orderFrontRegardless(self)
+}
+
+@framework("AppKit")
+pub extern objc class NSPanel: NSWindow {
+    fn alloc(): NSPanel
+    fn initWithContentRect_styleMask_backing_defer(own self, rect: CGRect, style: u64, backing: u64, deferred: bool): NSPanel
+    fn setFloatingPanel(self, flag: bool)
+    fn setBecomesKeyOnlyIfNeeded(self, flag: bool)
 }
 
 @framework("AppKit")

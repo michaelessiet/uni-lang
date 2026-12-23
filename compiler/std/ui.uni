@@ -176,6 +176,16 @@ fn window_unseen(rt: Runtime): bool {
     return rt.tree.children.len > 0 && rt.tree.children[0].kind == Window && rt.tree.children[0].style.unseen
 }
 
+/// Whether the window floats over every program's (`Window(floating: true)`).
+fn window_floating(rt: Runtime): bool {
+    return rt.tree.children.len > 0 && rt.tree.children[0].kind == Window && rt.tree.children[0].style.floating
+}
+
+/// Whether a floating window takes the keys (`Window(takes_keys:)`); every other window does.
+fn window_takes_keys(rt: Runtime): bool {
+    return !(rt.tree.children.len > 0 && rt.tree.children[0].kind == Window && rt.tree.children[0].style.keys_given)
+}
+
 /// Where a window whose frame was kept comes back: `frame` itself while enough of it to take
 /// hold of (a strip 120 points wide and 40 tall, or all of a smaller window) is on one of
 /// `screens` (each the part of a screen windows may use), and otherwise on the screen nearest
@@ -597,6 +607,10 @@ struct Style {
     focus_when: bool = false
     /// A window that is never put on the screen (`Window(shown: false)`).
     unseen: bool = false
+    /// A window that floats over every program's (`Window(floating: true)`).
+    floating: bool = false
+    /// A floating window that gives the keys back to the app in front (`takes_keys: false`).
+    keys_given: bool = false
     /// A window's least size, which the person can't drag it under.
     window_min_width: f64 = 120
     window_min_height: f64 = 80
@@ -1047,8 +1061,16 @@ pub struct View<S> {
     /// holds (a menu bar program's `status_items` and `global_keys`, its streams and effects),
     /// has no place in the Dock's or a window manager's list of windows, takes no keys, and
     /// keeps no frame. Its `on_active` is never given true.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, min_width: f64? = None, min_height: f64? = None, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, window_min_width: min_width ?? 120.0, window_min_height: min_height ?? 80.0 }
+    ///
+    /// With `floating: true` the window floats over every program's, as a launcher's panel or
+    /// a note pinned to the screen does: above their windows, on every Space and over an app
+    /// in full screen. It takes the keys without bringing the program to the front, so its
+    /// other windows stay behind and the app in front stays in front. Its `on_active` says
+    /// whether it has the keys. With `takes_keys: false` (its program at work in the app in
+    /// front, typing there) it gives the keys back to that app, and a click on it does not
+    /// take them; its buttons still take clicks.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, takes_keys: bool = true, min_width: f64? = None, min_height: f64? = None, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, floating: floating, keys_given: floating && !takes_keys, window_min_width: min_width ?? 120.0, window_min_height: min_height ?? 80.0 }
         if const t = theme {
             style.selected = t.dark
         }
@@ -8716,6 +8738,29 @@ pub struct Tester<C> {
             if self.rt.order.contains(self.rt.wins[i].id) {
                 self.rt.use_window(i)
                 if window_unseen(self.rt) {
+                    out.push(self.rt.window_name(i))
+                }
+            }
+        }
+        self.rt.use_window(back)
+        return out
+    }
+
+    /// The program's windows that are open and float over every program's
+    /// (`Window(floating: true)`), each named by its key, or else its title.
+    pub fn floating_windows(mut self): List<String> {
+        var out: List<String> = []
+        if self.rt.wins.len == 0 {
+            if self.rt.windows_open() > 0 && window_floating(self.rt) {
+                out.push(self.rt.window_name(0))
+            }
+            return out
+        }
+        const back = self.rt.current
+        for i in 0..self.rt.wins.len {
+            if self.rt.order.contains(self.rt.wins[i].id) {
+                self.rt.use_window(i)
+                if window_floating(self.rt) {
                     out.push(self.rt.window_name(i))
                 }
             }

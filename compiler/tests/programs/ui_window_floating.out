@@ -1,0 +1,7 @@
+windows: ["host"], floating: []
+windows: ["host", "note"], floating: ["note"], in front: note
+typed: buy milk
+floating while working: ["note"]
+windows: ["host"], floating: [], kept: buy milk
+ok      a floating window opens on a hotkey, takes typing, and goes on Esc
+1 passed, 0 failed
