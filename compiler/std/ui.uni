@@ -365,6 +365,14 @@ pub fn dark(): Theme {
 }
 
 /// The colour a token stands for in `theme`.
+/// How an element marked `.glass` shows as the system's glass button.
+pub struct GlassFace {
+    pub symbol: String = ""
+    pub title: String = ""
+    pub tint: Color? = None
+    pub round: bool = true
+}
+
 pub fn resolve(theme: Theme, color: Color): Rgba {
     return match color {
         Foreground => theme.foreground
@@ -610,6 +618,9 @@ struct Style {
     unseen: bool = false
     /// A window that floats over every program's (`Window(floating: true)`).
     floating: bool = false
+    /// How the element shows as the system's glass button (`.glass`), in a window that has
+    /// them (`Runtime.native_glass`).
+    glass_face: GlassFace? = None
     /// A window's least size, which the person can't drag it under.
     window_min_width: f64 = 120
     window_min_height: f64 = 80
@@ -1364,15 +1375,16 @@ pub struct View<S> {
         return View<S> { kind: Select, text: shown, label: label.copy(), style: st, key: key, pick: on_change, options: copies }
     }
 
-    /// A button that opens a menu of its children (`MenuItem`s and `Divider`s) below it.
-    pub fn MenuButton(label: str, style: ButtonStyle = Secondary, size: ButtonSize = Medium, icon: Symbol? = None, disabled: bool = false, key: i64? = None, own children: List<View<S>> = []): View<S> {
+    /// A button that opens a menu of its children (`MenuItem`s and `Divider`s) below it. One of
+    /// an `icon` alone is named by `name` for assistive technology.
+    pub fn MenuButton(label: str, style: ButtonStyle = Secondary, size: ButtonSize = Medium, icon: Symbol? = None, disabled: bool = false, key: i64? = None, name: str = "", own children: List<View<S>> = []): View<S> {
         const pad = button_padding(size)
         var st = boxed(0, pad.0, pad.1, None, None, None, None, None, None, 0, None, None, -1, 1)
         st.button = style
         st.disabled = disabled
         st.size_variant = size
         st.symbol = icon
-        return View<S> { kind: MenuButton, text: label.copy(), label: label.copy(), style: st, key: key, children: children }
+        return View<S> { kind: MenuButton, text: label.copy(), label: if name.len > 0 { name.copy() } else { label.copy() }, style: st, key: key, children: children }
     }
 
     /// An item of a menu, which runs `on_click` when it is chosen. With children it is a
@@ -1915,6 +1927,18 @@ pub struct View<S> {
         if content != None {
             v.tip = [take(mut content)!]
         }
+        return v
+    }
+
+    /// Shows this element as the system's glass button where the window has them (on macOS 26
+    /// and later, a floating window with `glass`; `Runtime.native_glass`): an SF Symbol
+    /// `symbol`, a `title`, or both, tinted with `tint` (a button that ends something, red; the
+    /// one to press, the accent), `round` for a symbol alone. The element is laid out, takes
+    /// the clicks, the keys and the pointer and is named for assistive technology as before;
+    /// it is not drawn, and the glass button over it shows. Elsewhere it is drawn as it is.
+    pub fn glass(own self, symbol: str = "", title: str = "", tint: Color? = None, round: bool = true): View<S> {
+        var v = self
+        v.style.glass_face = Some(GlassFace { symbol: symbol.copy(), title: title.copy(), tint: tint.copy(), round: round })
         return v
     }
 
@@ -4153,6 +4177,11 @@ struct Runtime {
     /// The menus open, the first opened first: a menu button's, a select's or a context menu's,
     /// then its submenus.
     menus: List<MenuOpen> = []
+    /// Whether this window shows the system's own controls (on macOS 26 and later, a floating
+    /// window with `glass`): the elements marked `.glass` as glass buttons, its menus as the
+    /// system's menus and its tooltips as the system's. The host says so; elsewhere, and where
+    /// `UNI_UI_GLASS=off`, the elements, menus and tooltips are the framework's own.
+    native_glass: bool = false
     /// The window's menus in the menu bar (`Window(menus:)`), built whole: the system shows
     /// them, and their shortcuts work while they are closed.
     menu_bar: List<Node> = []
@@ -6746,6 +6775,10 @@ fn focusables(n: Node, mut out: List<String>) {
 /// A layer: a dialog over a scrim that dims the window, each on a shadow, popovers on a
 /// blurred backdrop, and what each holds inside its rounded corners.
 fn paint_layer(mut rt: Runtime, n: Node, mut scene: Scene) {
+    // The system shows the menus of a window with its own controls (`native_glass`).
+    if rt.native_glass && n.kind == Menu {
+        return
+    }
     // A layer coming in or going out (`.transition`) moves and fades whole: its scrim, shadow
     // and surface with what it holds.
     if rt.anims.len > 0 {
@@ -6930,6 +6963,10 @@ fn clip_rect(a: Rect, to: Rect): Rect? {
 }
 
 fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
+    // Shown by the system's glass button over it (`.glass`).
+    if rt.native_glass && n.style.glass_face != None {
+        return
+    }
     // An element moving under `.animated` or `.transition` is drawn where its springs are.
     if rt.anims.len > 0 {
         if const moved = animated_node(rt, n) {
@@ -8754,6 +8791,16 @@ pub struct Tester<C> {
 
     /// The program's windows that are open and float over every program's
     /// (`Window(floating: true)`), each named by its key, or else its title.
+    /// Whether the window in front shows the system's own controls (`Runtime.native_glass`),
+    /// as the host of a floating window with glass on macOS 26 does; a test sets it to see the
+    /// glass buttons placed, and the menus and tooltips left to the system.
+    pub fn set_native_glass(mut self, on: bool) {
+        self.rt.native_glass = on
+        self.rt.had_natives = true
+        self.rt.rebuild()
+        self.frame()
+    }
+
     pub fn floating_windows(mut self): List<String> {
         var out: List<String> = []
         if self.rt.wins.len == 0 {

@@ -65,3 +65,29 @@ test "a click outside an open menu closes it and lands on what it was on" {
     app.set_active(false)
     print("after going to the back, menu open: {app.exists(text: "Auto")}")
 }
+
+struct Glassy implements ui.Component {
+    @state taps: i64 = 0
+
+    fn view(self): ui.View<Glassy> {
+        return Row(gap: 8, padding: 12) {
+            Button("Send", on_click: (mut me) => me.taps += 1, key: 1)
+                .glass(symbol: "arrow.up", tint: Some(ui.Color.Accent))
+                .tooltip("Send it")
+            Button("Plain", on_click: (mut me) => me.taps += 10, key: 2)
+        }
+    }
+}
+
+test "a glass element is the system's glass button where the window has them, and itself elsewhere" {
+    var app = ui.testing.start(Glassy {})
+    print("without: {app.native_views().len} native views")
+    app.set_native_glass(true)
+    for v in app.native_views() {
+        print("{v.kind == ui.NativeKind.Glass} {v.url.replace("\t", " | ")} at {v.frame.x} {v.frame.y} {v.frame.width} x {v.frame.height}")
+    }
+    app.click(text: "Send")
+    print("taps: {app.root.taps}")
+    app.set_native_glass(false)
+    print("off again: {app.native_views().len} native views")
+}

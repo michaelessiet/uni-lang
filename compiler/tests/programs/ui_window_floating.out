@@ -9,4 +9,9 @@ menu open: false, field focused: true
 typed: hi
 after going to the back, menu open: false
 ok      a click outside an open menu closes it and lands on what it was on
-2 passed, 0 failed
+without: 0 native views
+true arrow.up |  | #366ffbff | round at 12.0 12.0 57.0 x 32.0
+taps: 1
+off again: 0 native views
+ok      a glass element is the system's glass button where the window has them, and itself elsewhere
+3 passed, 0 failed

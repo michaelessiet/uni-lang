@@ -452,6 +452,7 @@ pub extern objc class NSApplication: NSResponder {
     fn nextEventMatchingMask_untilDate_inMode_dequeue(self, mask: u64, date: NSDate, mode: NSString, dequeue: bool): NSEvent?
     fn sendEvent(self, event: NSEvent)
     fn postEvent_atStart(self, event: NSEvent, at_start: bool)
+    fn currentEvent(self): NSEvent?
     fn updateWindows(self)
     fn setMainMenu(self, menu: NSMenu)
     fn mainMenu(self): NSMenu?
@@ -497,6 +498,12 @@ pub extern objc class NSButton: NSView {
     fn setAction(self, action: *void)
     fn setTag(self, tag: i64)
     fn setToolTip(self, tip: NSString?)
+    fn setBezelStyle(self, style: i64)
+    fn setBordered(self, flag: bool)
+    fn setBorderShape(self, shape: i64)
+    fn setControlSize(self, size: u64)
+    fn setBezelColor(self, color: NSColor?)
+    fn setContentTintColor(self, color: NSColor?)
     fn setAccessibilityLabel(self, label: NSString?)
 }
 
@@ -592,6 +599,8 @@ pub extern objc class NSPanel: NSWindow {
 
 @framework("AppKit")
 pub extern objc class NSView: NSResponder {
+    @selector("setToolTip:")
+    fn set_view_tip(self, tip: NSString?)
     fn alloc(): NSView
     fn initWithFrame(own self, frame: CGRect): NSView
     fn setWantsLayer(self, flag: bool)
@@ -640,6 +649,7 @@ pub extern objc class NSGlassEffectView: NSView {
     fn alloc(): NSGlassEffectView
     fn initWithFrame(own self, frame: CGRect): NSGlassEffectView
     fn setCornerRadius(self, radius: f64)
+    fn setTintColor(self, color: NSColor?)
 }
 
 @framework("AppKit")
@@ -710,6 +720,7 @@ pub extern objc class NSImage: NSObject {
     /// the menu bar's icons are.
     fn setTemplate(self, flag: bool)
     fn initWithData(own self, data: NSData): NSImage?
+    fn imageWithSystemSymbolName_accessibilityDescription(name: NSString, description: NSString?): NSImage?
     fn TIFFRepresentation(self): NSData?
     fn size(self): CGSize
     @selector("drawInRect:fromRect:operation:fraction:")
@@ -856,6 +867,7 @@ pub extern objc class NSEvent: NSObject {
     @selector("type")
     fn event_type(self): u64
     fn locationInWindow(self): CGPoint
+    fn window(self): NSWindow?
     fn modifierFlags(self): u64
     fn keyCode(self): u16
     fn characters(self): NSString?
@@ -997,6 +1009,7 @@ pub extern objc class NSMenu: NSObject {
     fn addItem(self, item: NSMenuItem)
     fn addItemWithTitle_action_keyEquivalent(self, title: NSString, action: *void, key: NSString): NSMenuItem
     fn setAutoenablesItems(self, flag: bool)
+    fn popUpMenuPositioningItem_atLocation_inView(self, item: NSMenuItem?, location: CGPoint, view: NSView?): bool
 }
 
 @framework("AppKit")
@@ -1050,6 +1063,9 @@ pub const AE_USER_CANCELED: i32 = -128
 
 /// `NSControlStateValueOn`: a menu item's check mark.
 pub const NS_CONTROL_STATE_ON: i64 = 1
+
+/// `NSEventTypeLeftMouseDown`.
+pub const NS_EVENT_LEFT_MOUSE_DOWN: u64 = 1
 
 /// `NSWindowStyleMask`.
 pub const NS_WINDOW_TITLED: u64 = 1
