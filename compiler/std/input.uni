@@ -166,28 +166,30 @@ const SCROLL_PIXELS: u32 = 0
 const SCROLL_LINES: u32 = 1
 
 /// Presses and lets go of a key, by its code (`KEY_RETURN`, `key_code("a")`), with the
-/// modifiers held.
-pub fn key(code: i64, modifiers: [Modifier] = []) {
-    key_down(code, modifiers)
-    key_up(code, modifiers)
+/// modifiers held. With `to`, a process id, the key goes to that program alone, whichever
+/// window has the keys (a floating panel of another program's may): the keys, the shortcuts
+/// and the text of this module all take it.
+pub fn key(code: i64, modifiers: [Modifier] = [], to: i64 = 0) {
+    key_down(code, modifiers, to: to)
+    key_up(code, modifiers, to: to)
 }
 
 /// Presses a key without letting it go.
-pub fn key_down(code: i64, modifiers: [Modifier] = []) {
-    post_key(code, true, flags(modifiers))
+pub fn key_down(code: i64, modifiers: [Modifier] = [], to: i64 = 0) {
+    post_key(code, true, flags(modifiers), to)
 }
 
 /// Lets a key go.
-pub fn key_up(code: i64, modifiers: [Modifier] = []) {
-    post_key(code, false, flags(modifiers))
+pub fn key_up(code: i64, modifiers: [Modifier] = [], to: i64 = 0) {
+    post_key(code, false, flags(modifiers), to)
 }
 
 /// Presses a shortcut written as keys joined by `+`: modifiers (`cmd`, `shift`, `option` or
 /// `alt`, `ctrl` or `control`, `fn`) and one key, as in `"cmd+shift+t"`, `"return"`, `"esc"`,
 /// `"f5"`, `"left"` or `"cmd+,"`. A name that is not a key is an error.
-pub fn press(shortcut: str): Result<void> {
+pub fn press(shortcut: str, to: i64 = 0): Result<void> {
     const (code, mods) = parse_shortcut(shortcut)?
-    key(code, mods)
+    key(code, mods, to: to)
 }
 
 /// The key and modifiers of a shortcut, as `press` reads it.
@@ -226,14 +228,14 @@ pub fn parse_shortcut(shortcut: str): Result<(i64, List<Modifier>)> {
 /// Types text as if on a keyboard, whatever the keyboard's layout: each piece of up to 20
 /// characters is one key event that carries the characters. Some apps read keys rather than
 /// the characters they carry, as games do; for those, `key` the codes instead.
-pub fn type_text(text: str) {
+pub fn type_text(text: str, to: i64 = 0) {
     var units: List<u16> = []
     for c in text.chars() {
         var n = c as u32
         if n == 10 {
             // A line break is the Return key, which apps that take text treat as one.
-            flush_text(mut units)
-            key(KEY_RETURN)
+            flush_text(mut units, to)
+            key(KEY_RETURN, to: to)
             continue
         }
         if n >= 0x10000 {
@@ -244,10 +246,10 @@ pub fn type_text(text: str) {
             units.push(n as u16)
         }
         if units.len >= 20 {
-            flush_text(mut units)
+            flush_text(mut units, to)
         }
     }
-    flush_text(mut units)
+    flush_text(mut units, to)
 }
 
 /// The code of a key by its name: a letter, digit or punctuation mark as on a US keyboard
@@ -365,6 +367,21 @@ fn release(e: *void) {
     }
 }
 
+/// Posts an event to the process `pid` alone, or at the HID level when it is 0, and releases it.
+fn post_to(e: *void, pid: i64) {
+    if pid <= 0 {
+        post(e)
+        return
+    }
+    if e == null {
+        return
+    }
+    unsafe {
+        __objc<void>(c"rt:CGEventPostToPid@CoreGraphics", pid as i32, e)
+    }
+    release(e)
+}
+
 /// Posts an event at the HID level, where the person's own input enters, and releases it.
 fn post(e: *void) {
     if e == null {
@@ -395,19 +412,19 @@ fn post_scroll(units: u32, dy: i64, dx: i64) {
     }
 }
 
-fn post_key(code: i64, down: bool, flags: u64) {
+fn post_key(code: i64, down: bool, flags: u64, to: i64) {
     unsafe {
         const e = __objc<*void>(c"rt:CGEventCreateKeyboardEvent@CoreGraphics", null, code as u16, down)
         if e == null {
             return
         }
         __objc<void>(c"rt:CGEventSetFlags@CoreGraphics", e, flags)
-        post(e)
+        post_to(e, to)
     }
 }
 
 /// Posts the characters as one key press and release, and empties the list.
-fn flush_text(mut units: List<u16>) {
+fn flush_text(mut units: List<u16>, to: i64) {
     if units.len == 0 {
         return
     }
@@ -424,7 +441,7 @@ fn flush_text(mut units: List<u16>) {
             if e != null {
                 __objc<void>(c"rt:CGEventSetFlags@CoreGraphics", e, 0 as u64)
                 __objc<void>(c"rt:CGEventKeyboardSetUnicodeString@CoreGraphics", e, units.len as u64, p)
-                post(e)
+                post_to(e, to)
             }
         }
     }

@@ -601,6 +601,8 @@ pub extern objc class NSView: NSResponder {
     fn frame(self): CGRect
     fn window(self): NSWindow?
     fn convertPoint_fromView(self, point: CGPoint, view: NSView?): CGPoint
+    fn subviews(self): NSArray
+    fn hitTest(self, point: CGPoint): NSView?
     fn convertPoint_toView(self, point: CGPoint, view: NSView?): CGPoint
     fn convertRect_toView(self, rect: CGRect, view: NSView?): CGRect
     fn inputContext(self): NSTextInputContext?

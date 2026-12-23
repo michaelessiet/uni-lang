@@ -4,4 +4,9 @@ typed: buy milk
 floating while working: ["note"]
 windows: ["host"], floating: [], kept: buy milk
 ok      a floating window opens on a hotkey, takes typing, and goes on Esc
-1 passed, 0 failed
+menu open: true
+menu open: false, field focused: true
+typed: hi
+after going to the back, menu open: false
+ok      a click outside an open menu closes it and lands on what it was on
+2 passed, 0 failed

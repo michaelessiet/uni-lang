@@ -1,9 +1,24 @@
 // uni: test
 // A window that floats over every program's (`Window(floating: true)`), as a launcher's panel
-// or a note pinned to the screen: opened and put away by a hotkey and by Esc, and giving the
-// keys back while its program works in the app in front (`takes_keys: false`).
+// or a note pinned to the screen: opened and put away by a hotkey and by Esc, and asking for
+// the keys again with `focused` after its program typed in the app in front.
 @experimental import ui
 @experimental import ui.testing
+
+struct Mode implements ui.Component {
+    @state mode: String = "Ask"
+    @state text: String = ""
+
+    fn view(self): ui.View<Mode> {
+        return Column(gap: 8, padding: 12) {
+            MenuButton(self.mode.copy(), key: 1) {
+                MenuItem("Ask", on_click: (mut me) => me.mode = "Ask")
+                MenuItem("Auto", on_click: (mut me) => me.mode = "Auto")
+            }
+            TextArea(self.text, on_change: (mut me, t) => me.text = t, label: "Message")
+        }
+    }
+}
 
 struct Notes implements ui.Component {
     @state open: bool = false
@@ -16,7 +31,7 @@ struct Notes implements ui.Component {
                 Text("never seen")
             }
             if self.open {
-                Window("Note", key: "note", width: 360, height: 240, floating: true, takes_keys: !self.working, on_key: [Key("escape", (mut me) => me.open = false)]) {
+                Window("Note", key: "note", width: 360, height: 240, floating: true, focused: !self.working, on_key: [Key("escape", (mut me) => me.open = false)]) {
                     TextArea(self.text, on_change: (mut me, t) => me.text = t, label: "Note", autofocus: true)
                 }
             }
@@ -36,4 +51,17 @@ test "a floating window opens on a hotkey, takes typing, and goes on Esc" {
     print("floating while working: {app.floating_windows()}")
     app.press("escape")
     print("windows: {app.windows()}, floating: {app.floating_windows()}, kept: {app.root.text}")
+}
+
+test "a click outside an open menu closes it and lands on what it was on" {
+    var app = ui.testing.start(Mode {})
+    app.click(text: "Ask")
+    print("menu open: {app.exists(text: "Auto")}")
+    app.click(label: "Message")
+    print("menu open: {app.exists(text: "Auto")}, field focused: {app.focused_label() == "Message"}")
+    app.type_text(label: "Message", text: "hi")
+    print("typed: {app.root.text}")
+    app.click(text: "Ask")
+    app.set_active(false)
+    print("after going to the back, menu open: {app.exists(text: "Auto")}")
 }

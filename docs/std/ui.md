@@ -97,7 +97,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, takes_keys:, min_width:, min_height:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given); see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given); see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
@@ -892,8 +892,9 @@ Window("Notes", title_bar: Inset(x: 16, y: 18), glass: 0.6) {
 
 `glass` makes the window see-through to the blurred desktop behind it
 (`NSVisualEffectView`; a floating window's is the system's Liquid Glass, `NSGlassEffectView`,
-on macOS 26 and later, and a HUD blur before): the background and `Surface` are `glass` opaque, menus and popovers
-`glass + 0.08`, and `Subtle` is made opaque enough to show on them. With Reduce Transparency
+on macOS 26 and later, and a HUD blur before): the background and `Surface` are `glass`
+opaque, `Elevated` `glass + 0.08`, menus and popovers all but opaque (they are read over the
+window's own content), and `Subtle` is made opaque enough to show on them. With Reduce Transparency
 on, the window is opaque again. Reduce Motion is read from the system too
 ([Motion](#motion)). Tests set all of these with `Tester.set_appearance`,
 `set_accent_color`, `set_reduce_transparency`, `set_increase_contrast` and
@@ -1017,19 +1018,20 @@ App(stays_open: true) {
 }
 ```
 
-A window can float over every program's, as a launcher's panel or a note pinned to the
-screen does: `Window(floating: true)` is above their windows, on every Space and over an app
-in full screen. It takes the keys without bringing the program to the front, so the app the
-person was in stays in front (and stays the one the menu bar is for), and the program's other
-windows stay behind. A program that works in the app in front, typing or pressing keys there,
-gives the keys back with `takes_keys: false`: the floating window hands them to that app, and
-a click on it does not take them again (its buttons still take clicks) until `takes_keys` is
-true again. A floating window clicked over another app takes the keys as a click on any
-window would. Put away and opened again, it comes back where its `key` kept it:
+A window can float over every program's, as a launcher's panel or a note pinned to the screen
+does: `Window(floating: true)` is above their windows, on every Space and over an app in full
+screen. It takes the keys without bringing the program to the front, so the app the person was
+in stays in front (and stays the one the menu bar is for), and the program's other windows stay
+behind. A program that types in the app in front while its floating window has the keys sends them
+to that app alone (`input`'s `to:`). While a floating window's `focused` is true it takes the
+keys whenever they went elsewhere (its program clicked in that app, say), without activating
+its program or being put away; the program sets `focused` back to false once `on_active`
+says it has them, so a click elsewhere leaves them there. A floating window clicked over another app takes the keys as a click
+on any window would. Put away and opened again, it comes back where its `key` kept it:
 
 ```uni
 if self.note_open {
-    Window("Note", key: "note", width: 360, height: 240, floating: true, takes_keys: !self.working, on_key: [Key("escape", (mut me) => me.note_open = false)]) {
+    Window("Note", key: "note", width: 360, height: 240, floating: true, focused: !self.working, on_key: [Key("escape", (mut me) => me.note_open = false)]) {
         TextArea(self.note, on_change: (mut me, t) => me.note = t, label: "Note", autofocus: true)
     }
 }
@@ -1219,7 +1221,8 @@ platforms.
   pointer for a `.context_menu`. The pointer highlights an item and opens its submenu; Up and
   Down move the highlight, going round and skipping disabled items, Right opens a submenu and
   Left closes it, Enter or Space chooses, Escape closes the innermost menu, and a click outside
-  or Tab closes them all. An item shows a check (`checked:`), an icon, its
+  or Tab closes them all; the click goes on to what it was on (a field takes the caret), and
+  the window going to the back closes them too. An item shows a check (`checked:`), an icon, its
   `shortcut` and, for a submenu, a chevron.
 - **`Dialog`** is modal: a scrim dims the window and nothing behind takes input. Its first
   control takes the focus when it opens, Tab stays inside it, and the focus goes back where it
@@ -1632,7 +1635,7 @@ Vitre's and gpui-component's take (`{"themes": [{"mode": "dark", "radius": 8, "r
 "colors": {"background": "#000000", "primary.background": "#366ffb", ...}}]}`), tokens it leaves
 out keeping the built-in theme's. Vitre's tokens map to `ui`'s: `primary.background` to `Primary`
 and `Accent`, `accent.background` to the selected row and `Subtle`, `secondary.background` to
-`Surface`, `popover.background` to `Elevated` and, `glass + 0.08` opaque, to the glass of
+`Surface`, `popover.background` to `Elevated` and, all but opaque, to the glass of
 layers, `border`, `input.border`, `ring` and `selection` to theirs. `radius` rounds controls and
 `radius.lg` layers and cards. A window takes its theme with `Window(theme:)` (and
 `dark_theme:` for when the system is dark; [Windows](#windows)), and a test with `set_theme`.

@@ -181,11 +181,6 @@ fn window_floating(rt: Runtime): bool {
     return rt.tree.children.len > 0 && rt.tree.children[0].kind == Window && rt.tree.children[0].style.floating
 }
 
-/// Whether a floating window takes the keys (`Window(takes_keys:)`); every other window does.
-fn window_takes_keys(rt: Runtime): bool {
-    return !(rt.tree.children.len > 0 && rt.tree.children[0].kind == Window && rt.tree.children[0].style.keys_given)
-}
-
 /// Where a window whose frame was kept comes back: `frame` itself while enough of it to take
 /// hold of (a strip 120 points wide and 40 tall, or all of a smaller window) is on one of
 /// `screens` (each the part of a screen windows may use), and otherwise on the screen nearest
@@ -321,7 +316,8 @@ pub enum Cursor {
 
 /// A theme under glass of `opacity` (0 to 1), as Vitre's `glass.rs` makes it: the window's
 /// background and surfaces let that much of their colour show over the blurred desktop,
-/// raised surfaces and popovers a little more, and the fills of controls enough to add a
+/// raised surfaces a little more, menus and popovers almost none (they are read over the
+/// window's own content), and the fills of controls enough to add a
 /// tenth over the surface they are on.
 fn glazed(t: Theme, opacity: f64): Theme {
     const o = math.max(0.0, math.min(1.0, opacity))
@@ -329,7 +325,9 @@ fn glazed(t: Theme, opacity: f64): Theme {
     g.background = with_alpha(t.background, o)
     g.surface = with_alpha(t.surface, o)
     g.elevated = with_alpha(t.elevated, math.min(o + 0.08, 1.0))
-    g.popover = with_alpha(t.popover, math.min(o + 0.08, 1.0))
+    // A menu or a popover is read over whatever the window shows under it, which shows through
+    // glass: they are all but opaque.
+    g.popover = with_alpha(t.popover, math.max(math.min(o + 0.08, 1.0), 0.96))
     // Over a surface of alpha o, an overlay of alpha a gives o + a * (1 - o).
     g.subtle = with_alpha(t.subtle, if o >= 1 { 1.0 } else { math.min(0.10 / (1 - o), 1.0) })
     return g
@@ -612,8 +610,6 @@ struct Style {
     unseen: bool = false
     /// A window that floats over every program's (`Window(floating: true)`).
     floating: bool = false
-    /// A floating window that gives the keys back to the app in front (`takes_keys: false`).
-    keys_given: bool = false
     /// A window's least size, which the person can't drag it under.
     window_min_width: f64 = 120
     window_min_height: f64 = 80
@@ -1070,11 +1066,12 @@ pub struct View<S> {
     /// in full screen. It takes the keys without bringing the program to the front, so its
     /// other windows stay behind and the app in front stays in front. Its `on_active` says
     /// whether it has the keys. Its `glass` is the system's Liquid Glass on macOS 26 and later
-    /// (`NSGlassEffectView`), and the blur of the desktop before. With `takes_keys: false` (its program at work in the app in
-    /// front, typing there) it gives the keys back to that app, and a click on it does not
-    /// take them; its buttons still take clicks.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, takes_keys: bool = true, min_width: f64? = None, min_height: f64? = None, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, floating: floating, keys_given: floating && !takes_keys, window_min_width: min_width ?? 120.0, window_min_height: min_height ?? 80.0 }
+    /// (`NSGlassEffectView`), and the blur of the desktop before.
+    /// A floating window takes the keys whenever they went elsewhere while its `focused` is
+    /// true, still without activating its program: after its program clicked in the app in
+    /// front, say. Its program sets `focused` back to false once `on_active` says it has them.
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, min_width: f64? = None, min_height: f64? = None, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, floating: floating, window_min_width: min_width ?? 120.0, window_min_height: min_height ?? 80.0 }
         if const t = theme {
             style.selected = t.dark
         }
@@ -5692,11 +5689,12 @@ struct Runtime {
         self.keys_last = false
         self.caret_since = self.now
         hide_tooltip(mut self)
-        // A click outside the open menus closes them, and goes no further.
+        // A click outside the open menus closes them, and goes on to what is under it: the
+        // field clicked has the caret at once, as on a web page, rather than after a second
+        // click.
         if self.menus.len > 0 && !in_menus(self, self.hover) {
             close_menus(mut self)
-            self.pressed = ""
-            return
+            self.pointer_move(x, y)
         }
         // A click outside the topmost popover or dialog dismisses it, and goes no further.
         if const top = top_modal(self) {
@@ -6154,6 +6152,10 @@ struct Runtime {
             return
         }
         self.active = on
+        // A window that goes to the back closes its menus, as the system's do.
+        if !on && self.menus.len > 0 {
+            close_menus(mut self)
+        }
         if self.tree.children.len > 0 && self.tree.children[0].kind == Window && self.tree.children[0].active_slot >= 0 {
             const owner = self.tree.children[0].owner.copy()
             const slot = self.tree.children[0].active_slot + if on { 1 } else { 0 }

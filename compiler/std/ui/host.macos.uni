@@ -168,9 +168,8 @@ struct WinSignals {
     close_due: Atomic<bool> = Atomic.new(false)
     size_due: Atomic<bool> = Atomic.new(false)
     chrome: Atomic<bool> = Atomic.new(false)
-    /// For a floating window, whether it takes the keys as last set (`sync_keys`): 1 or 0, and
-    /// -1 before it was.
-    keys_set: Atomic<i64> = Atomic.new(-1)
+    /// The menus and layers open when the window's shadow was last made (`sync_shadow`).
+    layers_shadowed: Atomic<i64> = Atomic.new(0)
 }
 
 /// One of the program's windows as the host keeps it while another is in place: the fields of
@@ -336,6 +335,20 @@ struct HostNative {
 objc class UniNativeBox: apple.NSView {
     fn isFlipped(self): bool {
         return true
+    }
+
+    /// A click goes to the view inside, or, where that view lets it through (a native view
+    /// that only shows), to the window's view under the box: the box itself takes none.
+    fn hitTest(self, point: apple.CGPoint): apple.NSView? {
+        unsafe {
+            const me = self.object().as_NSView()
+            const inside = me.subviews()
+            if inside.count() == 0 {
+                return None
+            }
+            const local = me.convertPoint_fromView(point, me.superview())
+            return apple.NSView.from_raw(inside.objectAtIndex(0).raw()).hitTest(local)
+        }
     }
 }
 
@@ -2093,7 +2106,7 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
         unsafe {
             // A floating window clicked over another app takes the keys, as a click on any other
             // window would; AppKit leaves a panel of a program that is not active without them.
-            if window_floating(self.host.rt) && window_takes_keys(self.host.rt) {
+            if window_floating(self.host.rt) {
                 if const w = self.host.window {
                     if !w.isKeyWindow() {
                         w.makeKeyWindow()
@@ -3605,29 +3618,21 @@ fn sync_size(h: shared mut Host) {
     rebuild(h, WHY_RESIZE)
 }
 
-/// A floating window takes the keys, or gives them back, as its `takes_keys` says. Given back,
-/// it is put away and shown again, which hands them to the app in front, and a click on it no
-/// longer takes them.
-fn sync_keys(h: shared mut Host) {
+/// A floating window that asks with `focused` takes the keys while it does: when it opens,
+/// and again whenever they went elsewhere (its program clicked in the app in front, say),
+/// without activating its program and without being put away and shown again. Its program
+/// stops asking once it has them (`on_active`), so a click elsewhere leaves them there.
+fn sync_focus(h: shared mut Host) {
     if !window_floating(h.rt) {
         return
     }
-    const at = pane_at(h, h.pane_id)
-    if at < 0 {
-        return
-    }
-    const takes = window_takes_keys(h.rt)
-    const set = if takes { 1 } else { 0 }
-    if h.panes[at].signals.keys_set.swap(set) == set {
+    if !(h.rt.tree.children.len > 0 && h.rt.tree.children[0].style.focus_when) {
         return
     }
     unsafe {
         if const w = h.window {
-            apple.NSPanel.from_raw(w.raw()).setBecomesKeyOnlyIfNeeded(!takes)
-            if !takes && w.isKeyWindow() {
-                w.orderOut(None)
-                w.orderFrontRegardless()
-                h.key = false
+            if w.isVisible() && !w.isKeyWindow() {
+                w.makeKeyWindow()
             }
         }
     }
@@ -3661,7 +3666,7 @@ fn draw_window(h: shared mut Host) {
     if at >= 0 {
         h.panes[at].signals.chrome.store(h.rt.title_bar != Standard)
     }
-    sync_keys(h)
+    sync_focus(h)
     // Hidden, the window is drawn when it can be seen again. A window put away is not
     // visible at once, before the system says it is covered (which can come late).
     if !h.visible || !shown_now(h) {
@@ -3706,6 +3711,7 @@ fn draw_window(h: shared mut Host) {
         }
     }
     counted(h, painted - start, stats_clock(h) - painted, scene.commands.len)
+    sync_shadow(h)
     h.drawn += 1
     // `UNI_UI_FIRST_FRAME=1`: the line benchmarks wait for, once the first frame is presented.
     if h.drawn == 1 && (os.env("UNI_UI_FIRST_FRAME") ?? "") == "1" {
@@ -3716,6 +3722,35 @@ fn draw_window(h: shared mut Host) {
         _ = trace_step("first_frame", clock_us())
     }
     announce_access(h)
+}
+
+/// A window of glass has the shadow of what it draws, which AppKit makes from it once: a menu
+/// or popover that opened and closed left its shadow behind the glass, a dark rectangle where
+/// it was. When the menus and layers open change, the shadow is made again from the frame just
+/// presented, once it is on the screen.
+fn sync_shadow(h: shared mut Host) {
+    if !h.glazed {
+        return
+    }
+    const at = pane_at(h, h.pane_id)
+    if at < 0 {
+        return
+    }
+    const open = h.rt.menus.len + h.rt.layers.len
+    if h.panes[at].signals.layers_shadowed.swap(open) == open {
+        return
+    }
+    unsafe {
+        if const w = h.window {
+            const modes = apple.NSMutableArray.arrayWithCapacity(1)
+            modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
+            // Once the frame is on the screen, and again when the window has settled as active or
+            // not (going to the back makes its shadow again, from what it showed then).
+            for delay in [0.05, 0.4] {
+                w.as_NSObject().performSelector_withObject_afterDelay_inModes(apple.selector("invalidateShadow"), None, delay, modes.as_NSArray())
+            }
+        }
+    }
 }
 
 /// The key of the window's `Window`, which its frame is saved by.
@@ -4269,10 +4304,8 @@ fn sync_panes(h: shared mut Host) {
             if !window_floating(h.rt) {
                 w.makeKeyAndOrderFront(None)
                 apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
-            } else if window_takes_keys(h.rt) {
-                w.makeKeyAndOrderFront(None)
             } else {
-                w.orderFrontRegardless()
+                w.makeKeyAndOrderFront(None)
             }
         }
     }
@@ -4407,7 +4440,7 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             h.key = false
         } else if floating {
             // Shown whether or not the program is the active one, with the keys when in front.
-            if front && window_takes_keys(h.rt) {
+            if front {
                 window.makeKeyAndOrderFront(None)
             } else {
                 window.orderFrontRegardless()
