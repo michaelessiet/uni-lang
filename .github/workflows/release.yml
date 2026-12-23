@@ -1,8 +1,9 @@
 name: Release
 
-# Pushing a tag such as `v0.1.0` builds `uni` for every supported platform and publishes a
-# release with the archives. A run started by hand builds the commit it runs on and makes a
-# draft release for the tag it is given, to check before publishing.
+# Pushing a tag such as `v0.1.0` runs the whole of ci.yml on it, builds `uni` for every
+# supported platform and, when all of that passes, publishes a release with the archives. A run
+# started by hand does the same for the commit it runs on, and makes a draft release for the
+# tag it is given, to check before publishing.
 
 on:
   push:
@@ -20,6 +21,11 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # The tests of the compiler, the Android emulator and the editors, on the commit released.
+  test:
+    name: Tests
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -112,7 +118,7 @@ jobs:
 
   release:
     name: Release
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
