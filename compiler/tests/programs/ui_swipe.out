@@ -1,0 +1,37 @@
+at 40: 40.0
+lifted short of it: [], going back true
+back: 0.0, still true
+at 84: 70.0 armed
+ran: ["reply 1"]
+back: 0.0
+flicked: ["reply 1", "reply 2"]
+ok      a view follows the fingers, runs past its mark, and springs back
+brought back: 30.0
+did []
+the other way: 0.0
+ok      brought back, or taken away, it runs nothing
+scrolled true, did []
+did [], moved 0
+ran 1, still there true
+ok      up and down scrolls, and a gesture is one or the other
+left, over a message that takes only right: ["tasks"]
+both ways: ["previous", "next"]
+the row scrolled: did 3
+and back: did 3
+at its start it swipes: row right
+behind a dialog: did 4
+ok      the innermost that takes that way, a row that scrolls across first
+panel there true
+at 120.0 armed
+panel there false, leaving true
+gone, still true
+ok      following the fingers lays out nothing, and what is swiped away goes on
+at 70.0 armed
+["reply 1"], 0.0, still true
+ok      under Reduce Motion it follows the fingers, and is back at once
+at 68.8 armed
+["reply 2"]
+down the list: true, did 1
+taken away: did 1
+ok      a finger swipes as two on a trackpad do
+7 passed, 0 failed

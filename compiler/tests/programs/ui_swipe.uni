@@ -1,0 +1,179 @@
+// uni: test
+// ui: swipes (`.on_swipe`). Two fingers across a trackpad, or one across the screen, move a
+// view, and lifting them past where it says so runs its handler; brought back, or taken away
+// by the system, nothing runs. A gesture that starts up or down scrolls and never swipes, a
+// row that scrolls across goes first, and the innermost view that takes that way has it. It
+// springs back, at once under Reduce Motion, and following the fingers builds and lays out
+// nothing.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Chat implements ui.Component {
+    @state did: List<String> = []
+    @state panel: bool = true
+    @state asked: bool = false
+
+    fn view(self): ui.View<Chat> {
+        return Window("Chat", width: 500, height: 400) {
+            Row(height: 40, key: 1) {
+                Text("Top")
+            }
+                .on_swipe(Right, (mut me) => me.did.push("previous"), icon: ChevronLeft, moves: false)
+                .on_swipe(Left, (mut me) => me.did.push("next"), icon: ChevronRight, moves: false)
+            Row(grow: 1, height: 0) {
+                Scroll(grow: 1, key: 2) {
+                    for i in 0..20 {
+                        Row(height: 40, key: 100 + i) {
+                            Text("Message {i}")
+                        }
+                            .on_swipe(Right, (mut me) => me.did.push("reply {i}"), icon: Undo)
+                    }
+                    Row(scroll: true, height: 40, key: 3) {
+                        Text("A long line that goes on and on, well past the edge of the window, as code in a message does, and on.", wrap: false)
+                    }
+                        .on_swipe(Right, (mut me) => me.did.push("row right"))
+                }
+                    .on_swipe(Left, (mut me) => me.did.push("tasks"), icon: PanelRight, moves: false)
+                if self.panel {
+                    Column(width: 150, key: 4) {
+                        Text("Panel")
+                    }
+                        .on_swipe(Right, (mut me) => me.panel = false)
+                        .transition(SlideLeft)
+                }
+            }
+            if self.asked {
+                Dialog("Sure?", on_dismiss: (mut me) => me.asked = false) {
+                    Text("Yes or no")
+                }
+            }
+        }
+    }
+}
+
+fn at(app: ui.Tester<Chat>, key: i64): String {
+    const s = app.swiped(key: key)
+    return "{math.round(s.0 * 10) / 10}{if s.1 { " armed" } else { "" }}"
+}
+
+test "a view follows the fingers, runs past its mark, and springs back" {
+    var app = ui.testing.start(Chat {})
+    app.trackpad_swipe(40, key: 101, lift: false)
+    print("at 40: {at(app, 101)}")
+    app.trackpad_lift(100, 100)
+    print("lifted short of it: {app.root.did}, going back {app.is_animating()}")
+    app.settle()
+    print("back: {at(app, 101)}, still {!app.is_animating()}")
+    // Past 64 it is armed, and gives way less.
+    app.trackpad_swipe(84, key: 101, lift: false)
+    print("at 84: {at(app, 101)}")
+    app.trackpad_lift(100, 100)
+    print("ran: {app.root.did}")
+    app.settle()
+    print("back: {at(app, 101)}")
+    // Slowly to 50 it is short; flicked there it would have gone on.
+    app.trackpad_swipe(50, key: 102, ms: 600)
+    app.settle()
+    app.trackpad_swipe(50, key: 102, ms: 50)
+    print("flicked: {app.root.did}")
+}
+
+test "brought back, or taken away, it runs nothing" {
+    var app = ui.testing.start(Chat {})
+    app.trackpad_swipe(90, key: 101, lift: false)
+    app.trackpad_swipe_on(-60)
+    print("brought back: {at(app, 101)}")
+    app.trackpad_lift(100, 100)
+    app.settle()
+    app.trackpad_swipe(90, key: 101, lift: false)
+    app.trackpad_lift(100, 100, cancelled: true)
+    print("did {app.root.did}")
+    app.settle()
+    // Pulled the other way than it began, it stays at its place.
+    app.trackpad_swipe(20, key: 101, lift: false)
+    app.trackpad_swipe_on(-60)
+    print("the other way: {at(app, 101)}")
+    app.trackpad_lift(100, 100)
+}
+
+test "up and down scrolls, and a gesture is one or the other" {
+    var app = ui.testing.start(Chat {})
+    app.trackpad_swipe(-20, key: 102, dy: -90)
+    print("scrolled {app.scroll_offset(key: 2) > 50}, did {app.root.did}")
+    // It began as a scroll: sideways after that, it swipes nothing.
+    app.trackpad_swipe_at(100, 200, 0, dy: -30, lift: false)
+    app.trackpad_swipe_on(120)
+    app.trackpad_lift(100, 200)
+    print("did {app.root.did}, moved {app.root.did.len}")
+    // It began as a swipe: up and down after that, it scrolls nothing.
+    const was = app.scroll_offset(key: 2)
+    app.trackpad_swipe_at(100, 200, 80, lift: false)
+    app.trackpad_swipe_on(0, dy: -90)
+    app.trackpad_lift(100, 200)
+    print("ran {app.root.did.len}, still there {app.scroll_offset(key: 2) == was}")
+}
+
+test "the innermost that takes that way, a row that scrolls across first" {
+    var app = ui.testing.start(Chat {})
+    app.trackpad_swipe(-90, key: 101)
+    print("left, over a message that takes only right: {app.root.did}")
+    app.trackpad_swipe(90, key: 1)
+    app.trackpad_swipe(-90, key: 1)
+    print("both ways: {app.root.did[1..3]}")
+    app.scroll(2000, key: 2)
+    // Its text goes on to the right: that scrolls, and swipes nothing.
+    app.trackpad_swipe(-90, key: 3)
+    print("the row scrolled: did {app.root.did.len}")
+    app.trackpad_swipe(90, key: 3)
+    print("and back: did {app.root.did.len}")
+    app.trackpad_swipe(90, key: 3)
+    print("at its start it swipes: {app.root.did[app.root.did.len - 1]}")
+    // Nothing behind a dialog is swiped.
+    app.root.asked = true
+    app.refresh()
+    app.trackpad_swipe(90, key: 1)
+    print("behind a dialog: did {app.root.did.len}")
+}
+
+test "following the fingers lays out nothing, and what is swiped away goes on" {
+    var app = ui.testing.start(Chat {})
+    print("panel there {app.exists(text: "Panel")}")
+    app.trackpad_swipe(120, key: 4, lift: false)
+    // With no icon it goes as far as the fingers do.
+    print("at {at(app, 4)}")
+    app.trackpad_lift(400, 200)
+    print("panel there {app.exists(text: "Panel")}, leaving {app.is_animating()}")
+    app.settle()
+    print("gone, still {!app.is_animating()}")
+}
+
+test "under Reduce Motion it follows the fingers, and is back at once" {
+    var app = ui.testing.start(Chat {})
+    app.set_reduce_motion(true)
+    app.trackpad_swipe(84, key: 101, lift: false)
+    print("at {at(app, 101)}")
+    app.trackpad_lift(100, 100)
+    app.advance(20)
+    print("{app.root.did}, {at(app, 101)}, still {!app.is_animating()}")
+}
+
+test "a finger swipes as two on a trackpad do" {
+    var app = ui.testing.start(Chat {})
+    const f = app.frame_of(key: 102)
+    const y = f.y + f.height / 2
+    app.touch_down(f.x + 40, y)
+    app.touch_move(f.x + 60, y + 2)
+    app.touch_move(f.x + 120, y + 4)
+    print("at {at(app, 102)}")
+    app.touch_up(f.x + 120, y + 4)
+    print("{app.root.did}")
+    app.settle()
+    app.swipe(f.x + 40, y + 100, f.x + 50, y + 20, ms: 200)
+    print("down the list: {app.scroll_offset(key: 2) > 50}, did {app.root.did.len}")
+    app.settle()
+    app.touch_down(f.x + 40, y)
+    app.touch_move(f.x + 140, y)
+    app.touch_cancel()
+    print("taken away: did {app.root.did.len}")
+}

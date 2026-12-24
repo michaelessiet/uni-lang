@@ -2346,12 +2346,26 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
             // pulled past its end stays there; then it springs back.
             const phase = event.phase()
             self.host.rt.stretch_held = phase != 0 && (phase & (apple.NS_EVENT_PHASE_ENDED | apple.NS_EVENT_PHASE_CANCELLED)) == 0
-            // A row that scrolls across takes the sideways part; the rest goes up or down.
-            if dx != 0 && wheel_x(mut self.host.rt, p.x, p.y, -dx) && math.abs(dx) >= math.abs(dy) {
-                dy = 0
-            }
-            if dy != 0 {
-                wheel(mut self.host.rt, p.x, p.y, -dy, elastic: event.hasPreciseScrollingDeltas())
+            const elastic = event.hasPreciseScrollingDeltas()
+            if const to = gesture_phase(phase) {
+                // Fingers on a trackpad: across a view with `.on_swipe`, they swipe it.
+                const ticks = self.host.rt.swipe.ticks
+                const swiped = pad_swipe(mut self.host.rt, p.x, p.y, dx, dy, to)
+                if self.host.rt.swipe.ticks != ticks {
+                    apple.NSHapticFeedbackManager.defaultPerformer().performFeedbackPattern_performanceTime(apple.NS_HAPTIC_ALIGNMENT, apple.NS_HAPTIC_NOW)
+                }
+                if swiped && self.host.rt.dirty.len == 0 {
+                    // Only where the view is drawn moved: it is painted again, as it is.
+                    want_frame(self.host, WHY_INPUT)
+                    return
+                }
+                if !swiped {
+                    scroll_step(mut self.host.rt, p.x, p.y, dx, dy, elastic)
+                }
+            } else if event.momentumPhase() == 0 || !self.host.rt.swipe.coasting {
+                // A mouse's wheel, or what a trackpad scrolls on by after the fingers lift,
+                // which after a swipe is nothing.
+                scroll_step(mut self.host.rt, p.x, p.y, dx, dy, elastic)
             }
         }
         changed(self.host)
@@ -3781,6 +3795,21 @@ fn caret_rect(mut rt: Runtime): Rect {
 /// After input: the view built again, and a frame to draw.
 fn changed(h: shared mut Host) {
     rebuild(h, WHY_INPUT)
+}
+
+/// Where a trackpad's gesture is, by an event's `phase`; `None` for an event of no gesture (a
+/// mouse's wheel, momentum) and for fingers that rest without moving.
+fn gesture_phase(phase: u64): Phase? {
+    if phase == apple.NS_EVENT_PHASE_BEGAN {
+        return Some(Began)
+    }
+    if phase == apple.NS_EVENT_PHASE_CHANGED {
+        return Some(Changed)
+    }
+    if phase == apple.NS_EVENT_PHASE_ENDED {
+        return Some(Ended)
+    }
+    return if phase == apple.NS_EVENT_PHASE_CANCELLED { Some(Cancelled) } else { None }
 }
 
 /// Runs the menu items chosen since the last turn (`UniMenuTarget.choose_item`), in order,

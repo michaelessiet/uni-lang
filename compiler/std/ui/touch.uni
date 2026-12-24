@@ -74,6 +74,8 @@ enum TouchMode {
     Panning,
     /// Two fingers pinching the element with `.on_pinch` between them.
     Pinching,
+    /// Swiping the view with `.on_swipe` under where it went down.
+    Swiping,
     /// Done: it pressed long, or moved where nothing takes it. Nothing more until all are up.
     Over,
 }
@@ -167,7 +169,7 @@ fn touch_down(mut rt: Runtime, id: i64, x: f64, y: f64) {
 /// finger was doing stops. Otherwise it is not followed.
 fn second_finger(mut rt: Runtime, id: i64, x: f64, y: f64) {
     const mode = rt.touch.mode
-    if mode != Pending && mode != Scrolling && mode != Panning {
+    if mode != Pending && mode != Scrolling && mode != Panning && mode != Swiping {
         return
     }
     const first = rt.touch.touches[0].copy()
@@ -177,6 +179,7 @@ fn second_finger(mut rt: Runtime, id: i64, x: f64, y: f64) {
     if mode == Panning {
         touch_pan(mut rt, pan_of(Cancelled, first.x, first.y, first.start_x, first.start_y, first.samples))
     }
+    _ = swipe_over(mut rt, false)
     rt.pressed = ""
     rt.hover = ""
     rt.touch.touches.push(Touch { id: id, x: x, y: y, start_x: x, start_y: y, start_at: rt.now, samples: [(rt.now, x, y)] })
@@ -190,6 +193,7 @@ fn second_finger(mut rt: Runtime, id: i64, x: f64, y: f64) {
 /// A finger moved.
 fn touch_move(mut rt: Runtime, id: i64, x: f64, y: f64) {
     const i = touch_index(rt, id) ?? return
+    const prev_x = rt.touch.touches[i].x
     const prev_y = rt.touch.touches[i].y
     rt.touch.touches[i].x = x
     rt.touch.touches[i].y = y
@@ -217,6 +221,8 @@ fn touch_move(mut rt: Runtime, id: i64, x: f64, y: f64) {
                 rt.touch.mode = Panning
                 rt.touch.path = pan!.copy()
                 touch_pan(mut rt, pan_of(Began, x, y, t.start_x, t.start_y, t.samples))
+            } else if touch_swipes(mut rt, t, x, y) {
+                rt.touch.mode = Swiping
             } else if scroll != None || editor_or_terminal_at(rt, t.start_x, t.start_y) {
                 rt.touch.mode = Scrolling
                 wheel(mut rt, t.start_x, t.start_y, prev_y - y)
@@ -226,6 +232,7 @@ fn touch_move(mut rt: Runtime, id: i64, x: f64, y: f64) {
         }
         Scrolling => wheel(mut rt, t.start_x, t.start_y, prev_y - y),
         Panning => touch_pan(mut rt, pan_of(Changed, x, y, t.start_x, t.start_y, t.samples)),
+        Swiping => swipe_by(mut rt, x - prev_x, y - prev_y),
         Pinching => {
             if rt.touch.touches.len == 2 {
                 touch_pinch(mut rt, Changed)
@@ -256,6 +263,7 @@ fn touch_up(mut rt: Runtime, id: i64, x: f64, y: f64) {
             }
         }
         Panning => touch_pan(mut rt, pan_of(Ended, x, y, t.start_x, t.start_y, t.samples)),
+        Swiping => _ = swipe_over(mut rt, true),
         Pinching => {
             if rt.touch.touches.len == 2 {
                 touch_pinch(mut rt, Ended)
@@ -290,8 +298,23 @@ fn touch_cancel(mut rt: Runtime) {
         }
         _ => {}
     }
+    if rt.touch.mode == Swiping {
+        _ = swipe_over(mut rt, false)
+    }
     rt.touch.touches.clear()
     lifted(mut rt)
+}
+
+/// Whether a finger that has moved from where it went down swipes a view there (`.on_swipe`),
+/// having gone sideways: it does from then on.
+fn touch_swipes(mut rt: Runtime, t: Touch, x: f64, y: f64): bool {
+    const dx = x - t.start_x
+    const dy = y - t.start_y
+    if math.abs(dx) < math.abs(dy) * SWIPE_ACROSS || !swipe_start(mut rt, t.start_x, t.start_y, if dx > 0 { Right } else { Left }) {
+        return false
+    }
+    swipe_by(mut rt, dx, dy)
+    return true
 }
 
 /// The last finger is up: nothing is pressed, and a finger leaves nothing hovered.
@@ -459,7 +482,7 @@ fn pad_pinch(mut rt: Runtime, x: f64, y: f64, scale_by: f64, rotate_by: f64, pha
 
 // ---- Gestures to handlers.
 
-enum GestureKind { Pans, Pinches, LongPresses }
+enum GestureKind { Pans, Pinches, LongPresses, SwipesRight, SwipesLeft }
 
 /// The innermost element with a handler for `kind` at a point, in the topmost layer that holds
 /// it; none behind a dialog.
@@ -499,6 +522,8 @@ fn gesture_in(n: Node, x: f64, y: f64, kind: GestureKind): String? {
         Pans => n.pan,
         Pinches => n.pinch,
         LongPresses => n.long_press,
+        SwipesRight => n.swipe_right,
+        SwipesLeft => n.swipe_left,
     }
     if slot >= 0 && !n.style.disabled && n.frame.contains(x, y) {
         return n.path.copy()

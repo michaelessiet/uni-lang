@@ -414,6 +414,11 @@ fn sync_anims(mut rt: Runtime) {
                 leaving.opacity.value = a.opacity.value
                 leaving.opacity.target = o
                 leaving.scale.target = sc
+                // Swiped away, it goes on from where the fingers left it, the way they went.
+                if const w = rt.swiped.get(p) {
+                    leaving.dx.value = w.at.value
+                    leaving.dx.target = w.at.value + if w.at.value < 0 { -24.0 } else { 24.0 }
+                }
                 leaving.within = a.within.copy()
                 var ghost = Ghost { node: old.copy(), anim: leaving, within: a.within.copy() }
                 if const w = rt.present.get(a.within) {
@@ -645,7 +650,7 @@ fn animating(rt: Runtime): bool {
 /// past an end or a scroll bar fading. A spinner, which turns for as long as it is shown, isn't
 /// counted: a test that settles waits for the rest, not for it.
 fn settling(rt: Runtime): bool {
-    if rt.ghosts.len > 0 || rt.velocity.len > 0 || rt.stretch.len > 0 || bars_fading(rt) || selection_scroll(rt) != 0 {
+    if rt.ghosts.len > 0 || swiped_back(rt) || rt.velocity.len > 0 || rt.stretch.len > 0 || bars_fading(rt) || selection_scroll(rt) != 0 {
         return true
     }
     for _, a in rt.anims {

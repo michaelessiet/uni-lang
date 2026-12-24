@@ -621,6 +621,9 @@ struct Style {
     /// How the element shows as the system's glass button (`.glass`), in a window that has
     /// them (`Runtime.native_glass`).
     glass_face: GlassFace? = None
+    /// How the element shows a swipe each way (`.on_swipe`).
+    swipe_right: SwipeLook? = None
+    swipe_left: SwipeLook? = None
     /// A window's least size, which the person can't drag it under.
     window_min_width: f64 = 120
     window_min_height: f64 = 80
@@ -1028,6 +1031,9 @@ pub struct View<S> {
     pan: fn(mut S, own Pan)? = None
     pinch: fn(mut S, own Pinch)? = None
     long_press: fn(mut S)? = None
+    /// The handlers of `.on_swipe`, by which way.
+    swipe_right: fn(mut S)? = None
+    swipe_left: fn(mut S)? = None
 
     // ---- Windows and layout. Every element also takes the box arguments: `padding`,
     // `padding_x`, `padding_y`, `width`, `height`, `min_width`, `min_height`, `max_width`,
@@ -2060,6 +2066,32 @@ pub struct View<S> {
         return v
     }
 
+    /// Runs `handler` when this view is swiped sideways: two fingers across a trackpad, or one
+    /// across the screen, lifted once they have gone far enough (64 points, or a quick flick).
+    /// The view follows the fingers, with `icon` in a circle in the room it leaves, which takes
+    /// `color` once lifting them would run the handler (and the trackpad taps the fingers), and
+    /// springs back; brought back before they are lifted, nothing runs. With `moves: false` the
+    /// view stays, and the icon comes in from its edge, or with `mark: Below` under its edge, for
+    /// a bar whose ends hold its own buttons. With no `icon` it goes as far as the
+    /// fingers do: a panel pushed off its edge.
+    ///
+    /// Once for each way. The innermost view that takes a swipe that way has it, unless a row
+    /// that scrolls across is there and has further to go. A gesture that starts up or down
+    /// scrolls, and never swipes. A swipe can't be seen until it is made, and not everyone can
+    /// make one: what it does needs a button, a menu item or a key as well.
+    pub fn on_swipe(own self, toward: Toward, own handler: fn(mut S), icon: Symbol? = None, color: Color = Accent, moves: bool = true, mark: Placement = Center): View<S> {
+        var v = self
+        const look = SwipeLook { symbol: icon, color: color, moves: moves, mark: mark }
+        if toward == Right {
+            v.swipe_right = handler
+            v.style.swipe_right = look
+        } else {
+            v.swipe_left = handler
+            v.style.swipe_left = look
+        }
+        return v
+    }
+
     /// Lays this column's rows out as a table's: the cells of each `Row` in it line up with
     /// those of the others, each column as wide as its widest cell's text. With less room than
     /// that, the columns give up room together, each no further than its longest word, so
@@ -2571,6 +2603,9 @@ struct Node {
     pan: i64 = -1
     pinch: i64 = -1
     long_press: i64 = -1
+    /// Its `.on_swipe` handlers.
+    swipe_right: i64 = -1
+    swipe_left: i64 = -1
 }
 
 /// A piece of a `RichText`: the bytes `start` to `end` of its text, what its `Span` gave, and
@@ -2730,6 +2765,14 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
     if v.long_press != None {
         cx.table.actions.push(take(mut v.long_press)!)
         n.long_press = cx.table.actions.len - 1
+    }
+    if v.swipe_right != None {
+        cx.table.actions.push(take(mut v.swipe_right)!)
+        n.swipe_right = cx.table.actions.len - 1
+    }
+    if v.swipe_left != None {
+        cx.table.actions.push(take(mut v.swipe_left)!)
+        n.swipe_left = cx.table.actions.len - 1
     }
     lower_keys(v.keys, cx, mut n)
     match n.kind {
@@ -4238,6 +4281,10 @@ struct Runtime {
     text_selection: TextSelection = TextSelection {}
     /// The fingers on the screen and the gestures in progress.
     touch: TouchState = TouchState {}
+    /// The swipe under the fingers, and the views drawn away from their places by one, or on
+    /// their way back (`.on_swipe`).
+    swipe: SwipeState = SwipeState {}
+    swiped: Map<String, Swiped> = Map<String, Swiped>.new()
     /// How far the system covers each edge of the window (a notch, the home indicator), and
     /// how tall the on-screen keyboard over its bottom is.
     safe_area: Insets = Insets {}
@@ -6323,6 +6370,7 @@ struct Runtime {
         tick_selection(mut self, dt)
         tick_bars(mut self)
         tick_anims(mut self, dt)
+        tick_swiped(mut self, dt)
         tick_touch(mut self)
         tick_tooltip(mut self)
         tick_sequence(mut self)
@@ -6361,6 +6409,7 @@ struct Runtime {
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
         paint_node(mut self, tree, mut scene)
+        paint_swipe_marks(mut self, mut scene)
         const layers = self.layers.copy()
         for p in layers {
             if const n = find(tree, p) {
@@ -6978,14 +7027,14 @@ fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
             if faded {
                 scene.commands.push(Layer(None, 0, opacity))
             }
-            paint_plain(mut rt, m, mut scene)
+            paint_in_place(mut rt, m, mut scene)
             if faded {
                 scene.commands.push(EndLayer)
             }
             return
         }
     }
-    paint_plain(mut rt, n, mut scene)
+    paint_in_place(mut rt, n, mut scene)
 }
 
 /// The corners a radius stands for: -1 is the theme's, for controls, and -2 its large one,
@@ -8610,6 +8659,50 @@ pub struct Tester<C> {
         pad_pinch(mut self.rt, x, y, scale - 1, rotation, Changed)
         pad_pinch(mut self.rt, x, y, 0, 0, Ended)
         self.frame()
+    }
+
+    /// Two fingers on a trackpad swipe an element across by `dx` points, right when positive (and
+    /// by `dy` down), over `ms` milliseconds, and lift, unless `lift` is false: then they stay
+    /// where they are, for `trackpad_lift`.
+    pub fn trackpad_swipe(mut self, dx: f64, role: Role? = None, label: str = "", text: str = "", key: i64? = None, dy: f64 = 0, ms: i64 = 200, lift: bool = true) {
+        const f = self.find_one(role, label, text, key, "trackpad_swipe").frame
+        self.trackpad_swipe_at(f.x + f.width / 2, f.y + f.height / 2, dx, dy: dy, ms: ms, lift: lift)
+    }
+
+    pub fn trackpad_swipe_at(mut self, x: f64, y: f64, dx: f64, dy: f64 = 0, ms: i64 = 200, lift: bool = true) {
+        self.rt.pointer_move(x, y)
+        const steps = math.max(1.0, math.ceil(ms as f64 / FRAME_MS)) as i64
+        for i in 0..steps {
+            self.rt.advance(FRAME_MS)
+            pad_step(mut self.rt, x, y, dx / steps as f64, dy / steps as f64, if i == 0 { Began } else { Changed })
+            self.frame()
+        }
+        if lift {
+            self.trackpad_lift(x, y)
+        }
+    }
+
+    /// The fingers of a `trackpad_swipe` that did not lift go on by `dx` and `dy`.
+    pub fn trackpad_swipe_on(mut self, dx: f64, dy: f64 = 0) {
+        self.rt.advance(FRAME_MS)
+        pad_step(mut self.rt, self.rt.pointer_x, self.rt.pointer_y, dx, dy, Changed)
+        self.frame()
+    }
+
+    /// The trackpad's fingers lift at the end of a swipe; `cancelled` when the system took the
+    /// gesture away instead.
+    pub fn trackpad_lift(mut self, x: f64, y: f64, cancelled: bool = false) {
+        pad_step(mut self.rt, x, y, 0, 0, if cancelled { Cancelled } else { Ended })
+        self.rt.stretch_held = false
+        self.frame()
+    }
+
+    /// How far across an element is drawn from its place by a swipe, right when positive, and
+    /// whether lifting the fingers now would run its handler.
+    pub fn swiped(self, role: Role? = None, label: str = "", text: str = "", key: i64? = None): (f64, bool) {
+        const n = self.find_one(role, label, text, key, "swiped")
+        const v = self.rt.swiped.get(n.path) ?? return (0.0, false)
+        return (v.at.value, v.armed)
     }
 
     /// How far the system covers each edge of the window: a notch, the home indicator.
