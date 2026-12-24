@@ -57,9 +57,17 @@ impl Edition {
     }
 }
 
-/// The version of this compiler.
+/// The version of this compiler. A build made before a release, such as `0.2.0-rc.1` or
+/// `0.2.0-nightly.20270115`, counts as the release it leads to, so that packages written for
+/// that release can be tried with it.
 pub fn compiler_version() -> Version {
-    crate::pkg::parse_version(env!("CARGO_PKG_VERSION")).unwrap_or(Version(0, 0, 0))
+    release_of(env!("CARGO_PKG_VERSION"))
+}
+
+/// The release a compiler's version is, or leads to: `0.2.0` for `0.2.0-rc.1`.
+fn release_of(version: &str) -> Version {
+    let end = version.find(['-', '+']).unwrap_or(version.len());
+    crate::pkg::parse_version(&version[..end]).unwrap_or(Version(0, 0, 0))
 }
 
 /// The `uni = ">=0.1"` that `uni new` writes: this compiler's major and minor version.
@@ -75,7 +83,7 @@ pub fn check_requirement(text: &str) -> Result<(), String> {
     };
     let have = compiler_version();
     if have < min {
-        return Err(format!("this package needs uni {} or newer, and this is uni {}; install a newer uni", text.trim().trim_start_matches(">=").trim(), have));
+        return Err(format!("this package needs uni {} or newer, and this is uni {}; install a newer uni", text.trim().trim_start_matches(">=").trim(), env!("CARGO_PKG_VERSION")));
     }
     Ok(())
 }
@@ -96,5 +104,16 @@ mod tests {
         assert!(check_requirement(">=999.0").unwrap_err().contains("needs uni 999.0 or newer"));
         assert!(check_requirement("0.1").unwrap_err().contains("not a minimum version"));
         assert!(check_requirement("^0.1").is_err());
+    }
+
+    #[test]
+    fn a_pre_release_counts_as_its_release() {
+        assert_eq!(release_of("0.2.0"), Version(0, 2, 0));
+        assert_eq!(release_of("0.2.0-rc.1"), Version(0, 2, 0));
+        assert_eq!(release_of("1.4.2-nightly.20270115"), Version(1, 4, 2));
+        assert_eq!(release_of("0.3.0-dev+d134becd87"), Version(0, 3, 0));
+        assert_eq!(release_of("0.3.0+d134becd87"), Version(0, 3, 0));
+        // Every real version of this compiler is understood.
+        assert!(compiler_version() > Version(0, 0, 0));
     }
 }

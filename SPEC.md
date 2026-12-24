@@ -1635,8 +1635,9 @@ import json_tools.format        // no `pkg`: json_tools/format.uni in this proje
   the next edition, to try them; it may still change, and warns (W0004). <!--§12.1/edition-->
 - `uni` is the oldest compiler that builds the package, written `">=X.Y"` or
   `">=X.Y.Z"`; an older compiler stops with an error naming both versions,
-  before it reads the edition. `uni new` writes `edition` and `uni` for the
-  compiler that runs it. <!--§12.1/uni-version-->
+  before it reads the edition. A compiler made before a release, such as
+  `0.2.0-rc.1`, counts as the release it leads to. `uni new` writes `edition`
+  and `uni` for the compiler that runs it. <!--§12.1/uni-version-->
 - `experimental = true` under `[features]` accepts the experimental parts of
   the standard library for every file of the package (section 14). It is the
   only feature. <!--§12.1/experimental-->
