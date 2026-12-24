@@ -53,7 +53,7 @@ The suites:
 | `tests/databases.rs` | The database modules against real servers, each only when the environment names one (`UNI_TEST_POSTGRES_URL`, `UNI_TEST_MYSQL_URL`, `UNI_TEST_REDIS_URL=redis://127.0.0.1:6379`, `UNI_TEST_MONGODB_URL`, ...; `compiler/tests/databases/postgres_setup.sh` and `mysql_setup.sh` make PostgreSQL and MySQL servers); skipped otherwise |
 | `tests/debug.rs` | `uni build -g` under lldb and gdb, stopping at a `.uni` line and reading locals; skipped where a debugger is missing |
 | `tests/tooling.rs` | Documentation comments through `uni fmt` and the language server, the pages `uni doc` writes, doc tests, `uni test --jobs`, `@serial`, `--timeout`, `--format json` and `junit`, `--list`, `--fail-fast`, `--coverage` (skipped without gcc and gcov), `uni bench`, and the standard library's own doc tests |
-| `tests/std_api.rs` | The standard library's public API, read from the search index `uni doc --std` writes, against the mechanical rules of [docs/std/api-guidelines.md](docs/std/api-guidelines.md): case, `x` and `x_blocking` pairs, `is_` questions, `parse` and `as_` result types, milliseconds, `[u8]` and `str` parameters, `close(own self)`, `is_timeout`, and the database clients made alike |
+| `tests/std_api.rs` | The standard library's public API, read from the search index `uni doc --std` writes, against the mechanical rules of [docs/std/api-guidelines.md](docs/std/api-guidelines.md): case, `x` and `x_blocking` pairs, `is_` questions, `parse` and `as_` result types, milliseconds, `[u8]` and `str` parameters, `close(own self)`, `is_timeout`, and the database clients made alike; and the whole stable API against `tests/std_api/stable.txt`, which `UNI_UPDATE_API=1` writes again when a change is meant |
 | `tests/build.rs` | Builds to ship: `--sanitize` finding a use after free, `--static`, `--target` (its errors, an aarch64 build run under qemu where `aarch64-linux-gnu-gcc` is installed, and Android builds with the NDK, static ones run here, required in CI by `UNI_REQUIRE_ANDROID`), APKs checked with the Android SDK's own tools and, with `UNI_ANDROID_DEVICE=1`, installed and opened on a device or emulator (CI's Android emulator job), reproducible release builds, `--profile` symbols, `--strip` and `[build]` in `uni.toml`; each part skipped where its tools are missing |
 
 `tests/examples.rs` holds most of the tests:
@@ -404,7 +404,9 @@ A reload compiles only the functions that changed
 
 The body, wrapped at about 72 columns, says what was wrong or missing and what the change
 does, with numbers where they matter. Keep one change per commit, with its tests and
-documents. Run `cargo test --release` and `uni fmt --check` on the files you touched before
+documents. A change that someone writing Uni could notice adds a line to
+[CHANGELOG.md](CHANGELOG.md), and one that can break a program says what to do about it. Run
+`cargo test --release` and `uni fmt --check` on the files you touched before
 opening a pull request.
 
 ## Where to start

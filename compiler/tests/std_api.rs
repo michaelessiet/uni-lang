@@ -6,6 +6,9 @@
 //! accident. Deprecated items are left out: they keep the names they had.
 //!
 //! The network database clients are checked against §13/db-clients.
+//!
+//! `tests/std_api/stable.txt` holds the whole stable API, a line for each item, so that a pull
+//! request that changes it shows the change (docs/stability.md).
 
 #[allow(dead_code)]
 #[path = "../src/json.rs"]
@@ -515,6 +518,68 @@ fn database_clients_are_alike() {
 
 /// An allowance for an item that is gone, or that keeps the rule after all, is taken out, so
 /// that the lists stay the exceptions there are.
+/// The names of the experimental modules, from the JSON that `uni doc --std` writes.
+fn experimental_modules() -> Vec<String> {
+    let out = root().join("compiler/target/tmp").join(format!("uni-std-api-json-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    let o = Command::new(env!("CARGO_BIN_EXE_uni"))
+        .args(["doc", "--std", "--format", "json", "-o", out.to_str().unwrap()])
+        .current_dir(root())
+        .env("UNI_CACHE_DIR", root().join("compiler/target/uni-test-cache"))
+        .output()
+        .expect("run uni doc");
+    assert!(o.status.success(), "uni doc --std failed: {}", String::from_utf8_lossy(&o.stderr));
+    let text = std::fs::read_to_string(out.join("docs.json")).expect("read docs.json");
+    let _ = std::fs::remove_dir_all(&out);
+    let docs = json::parse(&text).expect("docs.json is JSON");
+    let names: Vec<String> = docs
+        .get("modules")
+        .items()
+        .iter()
+        .filter(|m| m.get("experimental").text() == "true")
+        .map(|m| m.get("name").str().unwrap().to_string())
+        .collect();
+    assert!(names.iter().any(|n| n == "ui"), "`ui` is experimental: {:?}", names);
+    names
+}
+
+/// The stable API is what `stable.txt` says. After 1.0 a line of it may be added but never
+/// changed or taken away (docs/stability.md); before 1.0 a change is a break to write down.
+/// `UNI_UPDATE_API=1 cargo test --release --test std_api stable_api` writes the file again.
+#[test]
+fn stable_api_is_as_recorded() {
+    let file = root().join("compiler/tests/std_api/stable.txt");
+    let experimental = experimental_modules();
+    let of_experimental = |path: &str| experimental.iter().any(|m| path.strip_prefix(m.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('.')));
+    let mut now: Vec<String> = items()
+        .iter()
+        .filter(|i| !of_experimental(&i.path) && !i.has_attr("experimental"))
+        .map(|i| format!("{} {}: {}", i.kind, i.path, i.sig.split_whitespace().collect::<Vec<_>>().join(" ")).trim_end().trim_end_matches(':').to_string())
+        .collect();
+    now.sort();
+    now.dedup();
+    if std::env::var_os("UNI_UPDATE_API").is_some() {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, now.join("\n") + "\n").unwrap();
+        return;
+    }
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let recorded: Vec<&str> = text.lines().collect();
+    let gone: Vec<&str> = recorded.iter().filter(|l| !now.iter().any(|n| n == *l)).copied().collect();
+    let new: Vec<&String> = now.iter().filter(|n| !recorded.contains(&n.as_str())).collect();
+    assert!(
+        gone.is_empty() && new.is_empty(),
+        "the stable API of the standard library is not what compiler/tests/std_api/stable.txt records.\n\n\
+         Changed or removed ({}), which breaks programs that use it:\n{}\n\nNew ({}):\n{}\n\n\
+         If this is meant, run `UNI_UPDATE_API=1 cargo test --release --test std_api stable_api` and commit\n\
+         the file; a change or removal also needs a decision record (docs/stability.md).",
+        gone.len(),
+        gone.iter().map(|l| format!("- {}", l)).collect::<Vec<_>>().join("\n"),
+        new.len(),
+        new.iter().map(|l| format!("+ {}", l)).collect::<Vec<_>>().join("\n")
+    );
+}
+
 #[test]
 fn allowances_are_still_needed() {
     let mut bad = vec![];
