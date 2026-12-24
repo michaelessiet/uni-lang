@@ -281,6 +281,14 @@ pub fn selector(name: str): *void {
     }
 }
 
+/// Whether the Objective-C class `name` is there: one a later macOS added may not be.
+pub fn has_class(name: str): bool {
+    unsafe {
+        const t = name.to_c()
+        return __objc<*void>(c"rt:objc_getClass", t.ptr) != null
+    }
+}
+
 /// The name of a selector, such as `insertNewline:`.
 pub fn selector_name(sel: *void): String {
     unsafe {
@@ -444,6 +452,7 @@ pub extern objc class NSApplication: NSResponder {
     fn nextEventMatchingMask_untilDate_inMode_dequeue(self, mask: u64, date: NSDate, mode: NSString, dequeue: bool): NSEvent?
     fn sendEvent(self, event: NSEvent)
     fn postEvent_atStart(self, event: NSEvent, at_start: bool)
+    fn currentEvent(self): NSEvent?
     fn updateWindows(self)
     fn setMainMenu(self, menu: NSMenu)
     fn mainMenu(self): NSMenu?
@@ -489,6 +498,12 @@ pub extern objc class NSButton: NSView {
     fn setAction(self, action: *void)
     fn setTag(self, tag: i64)
     fn setToolTip(self, tip: NSString?)
+    fn setBezelStyle(self, style: i64)
+    fn setBordered(self, flag: bool)
+    fn setBorderShape(self, shape: i64)
+    fn setControlSize(self, size: u64)
+    fn setBezelColor(self, color: NSColor?)
+    fn setContentTintColor(self, color: NSColor?)
     fn setAccessibilityLabel(self, label: NSString?)
 }
 
@@ -502,6 +517,15 @@ pub const NS_IMAGE_ONLY: u64 = 1
 /// window that is no part of Mission Control's or of the cycle through a program's windows.
 pub const NS_WINDOW_COLLECTION_TRANSIENT: u64 = 8
 pub const NS_WINDOW_COLLECTION_IGNORES_CYCLE: u64 = 64
+/// `NSWindowCollectionBehaviorCanJoinAllSpaces` and `...FullScreenAuxiliary`: a window on
+/// every Space, that can be shown over an app in full screen.
+pub const NS_WINDOW_COLLECTION_ALL_SPACES: u64 = 1
+pub const NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY: u64 = 256
+/// `NSFloatingWindowLevel`: above every program's ordinary windows.
+pub const NS_FLOATING_WINDOW_LEVEL: i64 = 3
+/// `NSWindowStyleMaskNonactivatingPanel`: a panel that takes the keys without making its
+/// program the active one.
+pub const NS_WINDOW_NONACTIVATING_PANEL: u64 = 128
 
 @framework("AppKit")
 pub extern objc class NSScreen: NSObject {
@@ -519,6 +543,7 @@ pub extern objc class NSWindow: NSResponder {
     fn setTitle(self, title: NSString)
     fn center(self)
     fn makeKeyAndOrderFront(self, sender: NSObject?)
+    fn makeKeyWindow(self)
     fn orderFront(self, sender: NSObject?)
     fn cascadeTopLeftFromPoint(self, point: CGPoint): CGPoint
     fn setFrameTopLeftPoint(self, point: CGPoint)
@@ -559,10 +584,25 @@ pub extern objc class NSWindow: NSResponder {
     fn attachedSheet(self): NSWindow?
     fn setFrameUsingName(self, name: NSString): bool
     fn setFrameAutosaveName(self, name: NSString): bool
+    fn setLevel(self, level: i64)
+    fn setHidesOnDeactivate(self, flag: bool)
+    fn orderFrontRegardless(self)
+}
+
+@framework("AppKit")
+pub extern objc class NSPanel: NSWindow {
+    fn alloc(): NSPanel
+    fn initWithContentRect_styleMask_backing_defer(own self, rect: CGRect, style: u64, backing: u64, deferred: bool): NSPanel
+    fn setFloatingPanel(self, flag: bool)
+    fn setBecomesKeyOnlyIfNeeded(self, flag: bool)
 }
 
 @framework("AppKit")
 pub extern objc class NSView: NSResponder {
+    @selector("setToolTip:")
+    fn set_view_tip(self, tip: NSString?)
+    @selector("setAppearance:")
+    fn set_view_appearance(self, appearance: NSAppearance?)
     fn alloc(): NSView
     fn initWithFrame(own self, frame: CGRect): NSView
     fn setWantsLayer(self, flag: bool)
@@ -572,6 +612,8 @@ pub extern objc class NSView: NSResponder {
     fn frame(self): CGRect
     fn window(self): NSWindow?
     fn convertPoint_fromView(self, point: CGPoint, view: NSView?): CGPoint
+    fn subviews(self): NSArray
+    fn hitTest(self, point: CGPoint): NSView?
     fn convertPoint_toView(self, point: CGPoint, view: NSView?): CGPoint
     fn convertRect_toView(self, rect: CGRect, view: NSView?): CGRect
     fn inputContext(self): NSTextInputContext?
@@ -600,6 +642,16 @@ pub extern objc class NSView: NSResponder {
 /// accessibility methods (`accessibilityRole`, `accessibilityPerformPress` ...).
 @framework("AppKit")
 pub extern objc class NSAccessibilityElement: NSObject {
+}
+
+/// The Liquid Glass of macOS 26 and later: what is behind it shows through, bent and blurred
+/// at its edges, with a rim of light. `has_class("NSGlassEffectView")` says whether it is there.
+@framework("AppKit")
+pub extern objc class NSGlassEffectView: NSView {
+    fn alloc(): NSGlassEffectView
+    fn initWithFrame(own self, frame: CGRect): NSGlassEffectView
+    fn setCornerRadius(self, radius: f64)
+    fn setTintColor(self, color: NSColor?)
 }
 
 @framework("AppKit")
@@ -670,6 +722,7 @@ pub extern objc class NSImage: NSObject {
     /// the menu bar's icons are.
     fn setTemplate(self, flag: bool)
     fn initWithData(own self, data: NSData): NSImage?
+    fn imageWithSystemSymbolName_accessibilityDescription(name: NSString, description: NSString?): NSImage?
     fn TIFFRepresentation(self): NSData?
     fn size(self): CGSize
     @selector("drawInRect:fromRect:operation:fraction:")
@@ -816,6 +869,7 @@ pub extern objc class NSEvent: NSObject {
     @selector("type")
     fn event_type(self): u64
     fn locationInWindow(self): CGPoint
+    fn window(self): NSWindow?
     fn modifierFlags(self): u64
     fn keyCode(self): u16
     fn characters(self): NSString?
@@ -957,6 +1011,7 @@ pub extern objc class NSMenu: NSObject {
     fn addItem(self, item: NSMenuItem)
     fn addItemWithTitle_action_keyEquivalent(self, title: NSString, action: *void, key: NSString): NSMenuItem
     fn setAutoenablesItems(self, flag: bool)
+    fn popUpMenuPositioningItem_atLocation_inView(self, item: NSMenuItem?, location: CGPoint, view: NSView?): bool
 }
 
 @framework("AppKit")
@@ -1011,6 +1066,9 @@ pub const AE_USER_CANCELED: i32 = -128
 /// `NSControlStateValueOn`: a menu item's check mark.
 pub const NS_CONTROL_STATE_ON: i64 = 1
 
+/// `NSEventTypeLeftMouseDown`.
+pub const NS_EVENT_LEFT_MOUSE_DOWN: u64 = 1
+
 /// `NSWindowStyleMask`.
 pub const NS_WINDOW_TITLED: u64 = 1
 pub const NS_WINDOW_CLOSABLE: u64 = 2
@@ -1047,6 +1105,8 @@ pub const NS_VIEW_MIN_Y_MARGIN: u64 = 8
 /// `NSVisualEffectMaterialUnderWindowBackground`, `NSVisualEffectBlendingModeBehindWindow`
 /// and `NSVisualEffectStateActive`.
 pub const NS_MATERIAL_UNDER_WINDOW_BACKGROUND: i64 = 21
+/// `NSVisualEffectMaterialHUDWindow`: a floating panel's, darker and more blurred.
+pub const NS_MATERIAL_HUD_WINDOW: i64 = 13
 pub const NS_BLENDING_BEHIND_WINDOW: i64 = 0
 pub const NS_EFFECT_STATE_ACTIVE: i64 = 1
 /// The notifications of a change to the system's accessibility settings and its colours.

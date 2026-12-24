@@ -7,7 +7,7 @@
 
 /// What a native view is: a web page (`WebView`), a video (`VideoView`), or a view of the
 /// program's own (`NativeView`).
-pub enum NativeKind { Web, Video, Custom }
+pub enum NativeKind { Web, Video, Custom, Glass }
 
 /// A view of the platform's, as a `NativeView`'s `make` makes it: an `NSView` on macOS.
 @target(macos)
@@ -126,6 +126,7 @@ fn native_kind_name(k: NativeKind): str {
         Web => "web"
         Video => "video"
         Custom => "custom"
+        Glass => "glass"
     }
 }
 
@@ -137,7 +138,15 @@ fn empty_at(r: Rect): Rect {
 /// The native elements under `n`, in the order they are drawn, each with the part of it that
 /// shows inside `clip` and the scroll views and lists around it. Layers under `n` are left to
 /// be found on their own.
-fn collect_natives(n: Node, clip: Rect, layer: i64, mut out: List<NativeFound>) {
+fn collect_natives(n: Node, clip: Rect, layer: i64, mut out: List<NativeFound>, glass: Theme? = None) {
+    // An element shown as the system's glass button: its face, in `url` (`glass_face_text`).
+    if const t = glass {
+        if const face = n.style.glass_face {
+            const spec = NativeSpec { kind: Glass, url: glass_face_text(face, t) }
+            out.push(NativeFound { path: n.path.copy(), owner: n.owner.copy(), label: n.label.copy(), spec: spec, frame: n.frame, clip: clip_rect(n.frame, clip) ?? empty_at(n.frame), layer: layer })
+            return
+        }
+    }
     if const spec = n.native {
         out.push(NativeFound { path: n.path.copy(), owner: n.owner.copy(), label: n.label.copy(), spec: spec.copy(), frame: n.frame, clip: clip_rect(n.frame, clip) ?? empty_at(n.frame), layer: layer })
         return
@@ -148,26 +157,44 @@ fn collect_natives(n: Node, clip: Rect, layer: i64, mut out: List<NativeFound>) 
     }
     for c in n.children {
         if !is_layer(c.kind) {
-            collect_natives(c, inner, layer, mut out)
+            collect_natives(c, inner, layer, mut out, glass: glass.copy())
         }
     }
+}
+
+/// A glass button's face as the host reads it: the symbol, the title, the tint as `#rrggbbaa`
+/// (empty for none) and `round`, a tab between each.
+fn glass_face_text(face: GlassFace, t: Theme): String {
+    var tint = String.new()
+    if const c = face.tint {
+        const r = resolve(t, c)
+        tint = "#{hex2(r.r)}{hex2(r.g)}{hex2(r.b)}{hex2(r.a)}"
+    }
+    return "{face.symbol}\t{face.title}\t{tint}\t{if face.round { "round" } else { "capsule" }}"
+}
+
+fn hex2(v: f64): String {
+    const n = math.max(0.0, math.min(255.0, math.round(v * 255.0))) as i64
+    const digits = "0123456789abcdef"
+    return "{digits[n / 16..n / 16 + 1]}{digits[n % 16..n % 16 + 1]}"
 }
 
 /// After a layout: the native views in the window found again, each with its frame, the part
 /// of it that shows, and whether a layer hides it; those that appeared made, those whose
 /// element changed what it shows updated, and those whose element left removed.
 fn sync_natives(mut rt: Runtime) {
-    if !rt.had_natives {
+    if !rt.had_natives && !rt.native_glass {
         return
     }
     const window = Rect { x: 0, y: 0, width: rt.width, height: rt.height }
     var found: List<NativeFound> = []
-    collect_natives(rt.tree, window, 0, mut found)
+    const glass: Theme? = if rt.native_glass { Some(rt.theme.copy()) } else { None }
+    collect_natives(rt.tree, window, 0, mut found, glass: glass.copy())
     // Each layer's, inside it; and what each layer covers.
     var covers: List<(bool, Rect)> = []
     for i, p in rt.layers {
         if const layer = find(rt.tree, p) {
-            collect_natives(layer, clip_rect(layer.frame, window) ?? empty_at(layer.frame), i + 1, mut found)
+            collect_natives(layer, clip_rect(layer.frame, window) ?? empty_at(layer.frame), i + 1, mut found, glass: glass.copy())
             covers.push((layer.kind == Dialog, layer.frame))
         } else {
             covers.push((false, empty_at(window)))

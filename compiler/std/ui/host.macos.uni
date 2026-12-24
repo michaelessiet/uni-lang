@@ -152,6 +152,24 @@ struct Host {
     web_calls: List<WebCall> = []
     webkit: bool = false
     avfoundation: bool = false
+    /// Whether the system has its own glass controls (macOS 26 and later) and the program may
+    /// use them (not with `UNI_UI_GLASS=off`): a floating window with glass then shows its
+    /// glass buttons, menus and tooltips as the system's (`Runtime.native_glass`).
+    glass_ok: bool = false
+    /// A menu of a window shown as the system's (`pop_menu`): its items, each an element's path,
+    /// owner and click, by their tags; the target they send to; the window it is in, -1 while
+    /// none is up; and the menu and where it shows until the run loop shows it.
+    popup_items: List<String> = []
+    popup_target: apple.NSObject? = None
+    popup_win: i64 = -1
+    /// The window of the last menu shown so, whose chosen item runs after it closed; and
+    /// whether it closed, for its framework menu to close too.
+    popup_from: i64 = -1
+    popup_done: Atomic<bool> = Atomic.new(false)
+    popup_menu: apple.NSMenu? = None
+    popup_at: apple.CGPoint = apple.CGPoint { x: 0, y: 0 }
+    /// The window's: the tooltip given to AppKit, for a window that shows the system's.
+    tip_shown: String = ""
 }
 
 /// What AppKit says of one of the program's windows, from its delegate, for the loop to take on
@@ -168,6 +186,8 @@ struct WinSignals {
     close_due: Atomic<bool> = Atomic.new(false)
     size_due: Atomic<bool> = Atomic.new(false)
     chrome: Atomic<bool> = Atomic.new(false)
+    /// The menus and layers open when the window's shadow was last made (`sync_shadow`).
+    layers_shadowed: Atomic<i64> = Atomic.new(0)
 }
 
 /// One of the program's windows as the host keeps it while another is in place: the fields of
@@ -197,6 +217,7 @@ struct HostWin {
     access_posted: String = ""
     natives: Map<String, HostNative> = Map<String, HostNative>.new()
     web_calls: List<WebCall> = []
+    tip_shown: String = ""
 }
 
 /// Exchanges the host's fields that are its window's with `p`'s.
@@ -223,6 +244,7 @@ fn swap_pane(h: shared mut Host, mut p: HostWin) {
     exchange(mut h.access_posted, mut p.access_posted)
     exchange(mut h.natives, mut p.natives)
     exchange(mut h.web_calls, mut p.web_calls)
+    exchange(mut h.tip_shown, mut p.tip_shown)
 }
 
 /// The place in `panes` of the window `id`; -1 when the host has no window for it.
@@ -279,6 +301,7 @@ fn use_pane(h: shared mut Host, id: i64) {
             h.rt.use_window(i)
         }
     }
+    h.rt.native_glass = h.glass_ok && window_floating(h.rt) && h.rt.glass != None
 }
 
 /// A `HostWin` that stands for none, while the one it holds the place of is out.
@@ -333,6 +356,20 @@ struct HostNative {
 objc class UniNativeBox: apple.NSView {
     fn isFlipped(self): bool {
         return true
+    }
+
+    /// A click goes to the view inside, or, where that view lets it through (a native view
+    /// that only shows), to the window's view under the box: the box itself takes none.
+    fn hitTest(self, point: apple.CGPoint): apple.NSView? {
+        unsafe {
+            const me = self.object().as_NSView()
+            const inside = me.subviews()
+            if inside.count() == 0 {
+                return None
+            }
+            const local = me.convertPoint_fromView(point, me.superview())
+            return apple.NSView.from_raw(inside.objectAtIndex(0).raw()).hitTest(local)
+        }
     }
 }
 
@@ -552,6 +589,15 @@ fn make_native(h: shared mut Host, p: NativePlacement): HostNative? {
                 box.addSubview(view.copy())
                 return HostNative { kind: Custom, version: p.version, container: box, view: view }
             }
+            Glass => {
+                const button = UniGlassFace.new()
+                const b = apple.NSButton.from_raw(button.raw())
+                b.setBezelStyle(NS_BEZEL_GLASS)
+                b.setBordered(true)
+                show_glass_face(b, p.url)
+                box.addSubview(b.as_NSView())
+                return HostNative { kind: Glass, version: p.version, url: p.url.copy(), container: box, view: b.as_NSView() }
+            }
         }
     }
 }
@@ -573,6 +619,11 @@ fn update_native(h: shared mut Host, mut v: HostNative, p: NativePlacement, url_
             }
         }
         Video => play_video(h, mut v, p, url_changed)
+        Glass => if url_changed {
+            unsafe {
+                show_glass_face(apple.NSButton.from_raw(v.view.raw()), p.url)
+            }
+        }
         Custom => {
             const at = native_at(h.rt, p.id, Custom)
             if at >= 0 {
@@ -584,6 +635,118 @@ fn update_native(h: shared mut Host, mut v: HostNative, p: NativePlacement, url_
     }
     v.version = p.version
     v.url = p.url.copy()
+}
+
+/// `NSBezelStyleGlass`; `NSControlBorderShape`'s capsule and circle; `NSControlSizeSmall`;
+/// `NSImageTrailing`.
+const NS_BEZEL_GLASS: i64 = 16
+const NS_SHAPE_CAPSULE: i64 = 1
+const NS_SHAPE_CIRCLE: i64 = 3
+const NS_CONTROL_SMALL: u64 = 1
+const NS_IMAGE_TRAILING: u64 = 8
+
+/// Shows a glass button's face (`glass_face_text`): its symbol, title, tint and shape.
+fn show_glass_face(b: apple.NSButton, face: str) {
+    const f = face.split("\t").to_list()
+    const symbol = if f.len > 0 { f[0].copy() } else { String.new() }
+    const title = if f.len > 1 { f[1].copy() } else { String.new() }
+    const tint = if f.len > 2 { f[2].copy() } else { String.new() }
+    const round = f.len < 4 || f[3] == "round"
+    unsafe {
+        b.setBorderShape(if round { NS_SHAPE_CIRCLE } else { NS_SHAPE_CAPSULE })
+        b.setControlSize(NS_CONTROL_SMALL)
+        b.setTitle(apple.ns_string(title))
+        var image: apple.NSImage? = None
+        if symbol.len > 0 {
+            image = apple.NSImage.imageWithSystemSymbolName_accessibilityDescription(apple.ns_string(symbol), None)
+        }
+        b.setImage(image)
+        b.setImagePosition(if title.len == 0 { apple.NS_IMAGE_ONLY } else { NS_IMAGE_TRAILING })
+        if tint.len == 9 {
+            const c = parse_hex(tint)
+            b.setBezelColor(apple.NSColor.colorWithSRGBRed_green_blue_alpha(c.r, c.g, c.b, c.a))
+            b.setContentTintColor(apple.NSColor.colorWithSRGBRed_green_blue_alpha(1, 1, 1, 1))
+        } else {
+            b.setBezelColor(None)
+            b.setContentTintColor(None)
+        }
+    }
+}
+
+/// A glass button that only shows: clicks and the pointer go through it to the element under
+/// it, which takes them (`.glass`).
+objc class UniGlassFace: apple.NSButton {
+    fn hitTest(self, point: apple.CGPoint): apple.NSView? {
+        return None
+    }
+}
+
+/// A menu of a window that shows the system's controls (`native_glass`), opened by the
+/// framework (a menu button, a select, a context menu): shown as the system's menu instead,
+/// below its element or at the pointer. The framework's own closes at once; the items' tags
+/// are their places in `popup_items`, which `run_chosen` runs. AppKit's menu runs its own loop
+/// until it closes, so it is shown from the run loop (`uniPopUp:`), not inside a turn.
+fn pop_menu(h: shared mut Host) {
+    if !h.rt.native_glass || h.rt.menus.len == 0 || h.popup_win >= 0 {
+        return
+    }
+    const owner = h.rt.menus[0].owner.copy()
+    const items = menu_items_whole(h.rt, owner)
+    // Below its element, or where the pointer is for a context menu.
+    var at = apple.CGPoint { x: h.rt.pointer_x, y: h.rt.pointer_y }
+    if const n = find(h.rt.tree, owner) {
+        if n.kind == MenuButton || n.kind == Select {
+            at = apple.CGPoint { x: n.frame.x, y: n.frame.y + n.frame.height + 4 }
+        }
+    }
+    // The framework's menu stays open, not drawn, while the system's is up: its items are
+    // chosen by their elements, which the window's handlers are numbered by now.
+    const target = h.popup_target ?? return
+    h.popup_win = h.pane_id
+    h.popup_from = h.pane_id
+    unsafe {
+        const menu = apple.NSMenu.alloc().initWithTitle(apple.ns_string(""))
+        var actions: List<String> = []
+        add_program_items(menu, items, target, mut actions)
+        h.popup_items = actions
+        h.popup_menu = Some(menu)
+        h.popup_at = at
+        const modes = apple.NSMutableArray.arrayWithCapacity(1)
+        modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
+        target.performSelector_withObject_afterDelay_inModes(apple.selector("uniPopUp:"), None, 0, modes.as_NSArray())
+    }
+}
+
+/// The items of the open menu of the element at `owner`, as the framework built them, with
+/// those of its submenus inside them.
+fn menu_items_whole(rt: Runtime, owner: str): List<Node> {
+    var out: List<Node> = []
+    if const m = find(rt.tree, "{owner}/menu") {
+        for c in m.children {
+            if c.kind == MenuItem || c.kind == Divider {
+                out.push(c.copy())
+            }
+        }
+    }
+    return out
+}
+
+/// The tooltip of the element under the pointer, given to AppKit to show as the system's, in a
+/// window that shows the system's controls.
+fn sync_native_tip(h: shared mut Host) {
+    if !h.rt.native_glass {
+        return
+    }
+    const text = if h.rt.tip.path.len > 0 && !h.rt.tip.hidden { h.rt.tip.text.copy() } else { String.new() }
+    if text == h.tip_shown {
+        return
+    }
+    h.tip_shown = text.copy()
+    unsafe {
+        if const v = h.view {
+            v.set_view_tip(if text.len > 0 { Some(apple.ns_string(text)) } else { None })
+        }
+    }
 }
 
 /// Takes a native element's view out of the window.
@@ -1023,6 +1186,7 @@ fn file_panel(d: FileDialog): apple.NSSavePanel {
 const MENUS_BAR = 0
 const MENUS_DOCK = 1
 const MENUS_STATUS = 2
+const MENUS_POPUP = 3
 
 /// The item of the menus `menus` names at `path`, enabled.
 fn menu_item_at(rt: Runtime, menus: i64, path: str): Node? {
@@ -2088,6 +2252,15 @@ objc class UniView: apple.NSView, NSTextInputClient, NSDraggingSource {
             return
         }
         unsafe {
+            // A floating window clicked over another app takes the keys, as a click on any other
+            // window would; AppKit leaves a panel of a program that is not active without them.
+            if window_floating(self.host.rt) {
+                if const w = self.host.window {
+                    if !w.isKeyWindow() {
+                        w.makeKeyWindow()
+                    }
+                }
+            }
             const p = self.object().as_NSView().convertPoint_fromView(event.locationInWindow(), None)
             if self.host.rt.drags_window_at(p.x, p.y) {
                 if const w = self.host.window {
@@ -2884,6 +3057,11 @@ objc class UniMenuTarget: apple.NSObject {
     fn choose_item(self, sender: apple.NSObject) {
         unsafe {
             const tag = apple.NSMenuItem.from_raw(sender.raw()).tag()
+            if self.menus == MENUS_POPUP {
+                self.host.chosen.send("{MENUS_POPUP}\t{tag}")
+                wake_window(null, 0, null)
+                return
+            }
             const actions = if self.menus == MENUS_DOCK { self.host.dock_actions.copy() } else if self.menus == MENUS_STATUS { self.host.status_actions.copy() } else { self.host.menu_actions.copy() }
             if tag < 0 || tag >= actions.len {
                 return
@@ -2891,6 +3069,67 @@ objc class UniMenuTarget: apple.NSObject {
             // Run on the loop's next turn (`run_chosen`), not here: this may be inside a
             // call that holds the host.
             self.host.chosen.send("{self.menus}\t{actions[tag]}")
+        }
+        wake_window(null, 0, null)
+    }
+
+    /// Shows the menu `pop_menu` made, in its window's view, until it closes. A click outside
+    /// it that closed it, in the window, is sent to the window again: it lands where it was
+    /// meant, as with the framework's own menus, rather than only closing the menu.
+    @selector("uniPopUp:")
+    fn pop_up(self, sender: apple.NSObject?) {
+        const menu = take(mut self.host.popup_menu) ?? return
+        const at = self.host.popup_at
+        const win = self.host.popup_win
+        var view: apple.NSView? = None
+        var window: apple.NSWindow? = None
+        for p in self.host.panes {
+            if p.id == win {
+                view = p.view.copy()
+                window = p.window.copy()
+            }
+        }
+        if win == self.host.pane_id {
+            view = self.host.view.copy()
+            window = self.host.window.copy()
+        }
+        unsafe {
+            var was_key = false
+            if const w = window {
+                was_key = w.isKeyWindow()
+            }
+            const chosen = menu.popUpMenuPositioningItem_atLocation_inView(None, at, view.copy())
+            self.host.popup_win = -1
+            self.host.popup_done.store(true)
+            // The menu took the keys while it was up: they come back to the window that had
+            // them, and its shadow is made again from what it shows now.
+            if const w = window {
+                const modes = apple.NSMutableArray.arrayWithCapacity(1)
+                modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
+                // Once the menu's own window has gone, which hands the keys to the app in front.
+                if was_key {
+                    for delay in [0.05, 0.3] {
+                        w.as_NSObject().performSelector_withObject_afterDelay_inModes(apple.selector("makeKeyWindow"), None, delay, modes.as_NSArray())
+                    }
+                }
+                for delay in [0.1, 0.5] {
+                    w.as_NSObject().performSelector_withObject_afterDelay_inModes(apple.selector("invalidateShadow"), None, delay, modes.as_NSArray())
+                }
+            }
+            if !chosen {
+                const app = apple.NSApplication.sharedApplication()
+                if const e = app.currentEvent() {
+                    if e.event_type() == apple.NS_EVENT_LEFT_MOUSE_DOWN {
+                        if const w = e.window() {
+                            if const mine = window {
+                                if w.windowNumber() == mine.windowNumber() {
+                                    app.postEvent_atStart(e, true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         wake_window(null, 0, null)
     }
@@ -3552,6 +3791,20 @@ fn run_chosen(h: shared mut Host): bool {
         const tab = c.find("\t") ?? continue
         const menus = i64.parse(c[0..tab]) ?? MENUS_BAR
         const action = c[tab + 1..c.len].copy()
+        if menus == MENUS_POPUP {
+            // An item of a window's menu shown as the system's (`pop_menu`).
+            const tag = i64.parse(action) ?? -1
+            if tag >= 0 && tag < h.popup_items.len {
+                const path = h.popup_items[tag].copy()
+                use_pane(h, h.popup_from)
+                if const n = find(h.rt.tree, path) {
+                    choose_item(mut h.rt, n)
+                }
+            }
+            changed(h)
+            ran = true
+            continue
+        }
         use_pane(h, if menus == MENUS_DOCK { h.dock_win } else if menus == MENUS_STATUS { h.status_win } else { h.menu_win })
         if action.starts_with("key:") {
             h.rt.key(action[4..action.len])
@@ -3593,6 +3846,26 @@ fn sync_size(h: shared mut Host) {
     rebuild(h, WHY_RESIZE)
 }
 
+/// A floating window that asks with `focused` takes the keys while it does: when it opens,
+/// and again whenever they went elsewhere (its program clicked in the app in front, say),
+/// without activating its program and without being put away and shown again. Its program
+/// stops asking once it has them (`on_active`), so a click elsewhere leaves them there.
+fn sync_focus(h: shared mut Host) {
+    if !window_floating(h.rt) {
+        return
+    }
+    if !(h.rt.tree.children.len > 0 && h.rt.tree.children[0].style.focus_when) {
+        return
+    }
+    unsafe {
+        if const w = h.window {
+            if w.isVisible() && !w.isKeyWindow() {
+                w.makeKeyWindow()
+            }
+        }
+    }
+}
+
 /// Draws the window as it is now in the layer's next drawable.
 /// Whether the window is on screen now: not put away (`orderOut:`).
 fn shown_now(h: shared mut Host): bool {
@@ -3621,6 +3894,7 @@ fn draw_window(h: shared mut Host) {
     if at >= 0 {
         h.panes[at].signals.chrome.store(h.rt.title_bar != Standard)
     }
+    sync_focus(h)
     // Hidden, the window is drawn when it can be seen again. A window put away is not
     // visible at once, before the system says it is covered (which can come late).
     if !h.visible || !shown_now(h) {
@@ -3665,6 +3939,8 @@ fn draw_window(h: shared mut Host) {
         }
     }
     counted(h, painted - start, stats_clock(h) - painted, scene.commands.len)
+    sync_shadow(h)
+    sync_native_tip(h)
     h.drawn += 1
     // `UNI_UI_FIRST_FRAME=1`: the line benchmarks wait for, once the first frame is presented.
     if h.drawn == 1 && (os.env("UNI_UI_FIRST_FRAME") ?? "") == "1" {
@@ -3675,6 +3951,35 @@ fn draw_window(h: shared mut Host) {
         _ = trace_step("first_frame", clock_us())
     }
     announce_access(h)
+}
+
+/// A window of glass has the shadow of what it draws, which AppKit makes from it once: a menu
+/// or popover that opened and closed left its shadow behind the glass, a dark rectangle where
+/// it was. When the menus and layers open change, the shadow is made again from the frame just
+/// presented, once it is on the screen.
+fn sync_shadow(h: shared mut Host) {
+    if !h.glazed {
+        return
+    }
+    const at = pane_at(h, h.pane_id)
+    if at < 0 {
+        return
+    }
+    const open = h.rt.menus.len + h.rt.layers.len
+    if h.panes[at].signals.layers_shadowed.swap(open) == open {
+        return
+    }
+    unsafe {
+        if const w = h.window {
+            const modes = apple.NSMutableArray.arrayWithCapacity(1)
+            modes.addObject(apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE).as_NSObject())
+            // Once the frame is on the screen, and again when the window has settled as active or
+            // not (going to the back makes its shadow again, from what it showed then).
+            for delay in [0.05, 0.4] {
+                w.as_NSObject().performSelector_withObject_afterDelay_inModes(apple.selector("invalidateShadow"), None, delay, modes.as_NSArray())
+            }
+        }
+    }
 }
 
 /// The key of the window's `Window`, which its frame is saved by.
@@ -3937,6 +4242,15 @@ fn step_once(h: shared mut Host): f64 {
     if run_chosen(h) {
         built = true
     }
+    // A window's menu shown as the system's closed with nothing chosen: its own closes too.
+    if h.popup_done.swap(false) && h.popup_from >= 0 {
+        use_pane(h, h.popup_from)
+        if h.rt.menus.len > 0 {
+            close_menus(mut h.rt)
+            rebuild(h, WHY_INPUT)
+            built = true
+        }
+    }
     if h.system_due.swap(false) {
         built = read_system(h) || built
     }
@@ -3954,11 +4268,13 @@ fn step_once(h: shared mut Host): f64 {
         built = true
     }
     // Each window's web views' asks, then those of effects in no window, which find no web view.
+    // A menu a window opened is shown as the system's where the window shows its controls.
     for id in pane_ids(h) {
         use_pane(h, id)
         if sync_web(h, true) {
             built = true
         }
+        pop_menu(h)
     }
     use_pane(h, front_id(h))
     if sync_web(h, false) {
@@ -4223,8 +4539,14 @@ fn sync_panes(h: shared mut Host) {
     }
     unsafe {
         if const w = h.window {
-            w.makeKeyAndOrderFront(None)
-            apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
+            // A floating window takes the keys, when it takes them at all, and leaves the app
+            // in front where it is.
+            if !window_floating(h.rt) {
+                w.makeKeyAndOrderFront(None)
+                apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
+            } else {
+                w.makeKeyAndOrderFront(None)
+            }
         }
     }
 }
@@ -4267,7 +4589,8 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             style = style | apple.NS_WINDOW_FULL_SIZE_CONTENT_VIEW
         }
         const bounds = apple.rect(0, 0, h.rt.width, h.rt.height)
-        const window = apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false)
+        const floating = window_floating(h.rt)
+        const window = if floating { floating_panel(bounds, style) } else { apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false) }
         window.setReleasedWhenClosed(false)
         window.setAcceptsMouseMovedEvents(true)
         window.setContentMinSize(apple.CGSize { width: window_least_width(h.rt), height: window_least_height(h.rt) })
@@ -4275,17 +4598,22 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             window.setTitlebarAppearsTransparent(true)
             window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)
         }
+        if h.rt.title_bar == Bare {
+            // No traffic lights: the program draws the buttons it wants.
+            for b in [apple.NS_WINDOW_CLOSE_BUTTON, apple.NS_WINDOW_MINIATURIZE_BUTTON, apple.NS_WINDOW_ZOOM_BUTTON] {
+                if const button = window.standardWindowButton(b) {
+                    button.setHidden(true)
+                }
+            }
+        }
         // The content: the glass at the back, the view drawn with Metal over it.
         const content = UniContent.new(host: h, signals: signals).as_NSView()
         content.setFrame(bounds)
         const sizable = apple.NS_VIEW_WIDTH_SIZABLE | apple.NS_VIEW_HEIGHT_SIZABLE
-        const glass = apple.NSVisualEffectView.alloc().initWithFrame(bounds)
-        glass.setMaterial(apple.NS_MATERIAL_UNDER_WINDOW_BACKGROUND)
-        glass.setBlendingMode(apple.NS_BLENDING_BEHIND_WINDOW)
-        glass.setState(apple.NS_EFFECT_STATE_ACTIVE)
-        glass.as_NSView().setAutoresizingMask(sizable)
-        glass.as_NSView().setHidden(true)
-        content.addSubview(glass.as_NSView())
+        const glass = glass_view(bounds, floating && h.glass_ok)
+        glass.setAutoresizingMask(sizable)
+        glass.setHidden(true)
+        content.addSubview(glass)
         const view = UniView.new(host: h, win: id)
         const layer = apple.CAMetalLayer.layer()
         // A layer-hosting view: the layer is given before the view wants one.
@@ -4303,7 +4631,7 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         dragged.addObject(apple.ns_string(apple.NS_PASTEBOARD_TYPE_TIFF).as_NSObject())
         view.as_NSView().registerForDraggedTypes(dragged.as_NSArray())
         window.setContentView(content)
-        h.glass = glass.as_NSView()
+        h.glass = glass
         const delegate = UniWindowDelegate.new(host: h, win: id, signals: signals)
         window.setDelegate(delegate.as_NSObject())
         _ = window.makeFirstResponder(view.as_NSResponder())
@@ -4350,6 +4678,14 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             window.setExcludedFromWindowsMenu(true)
             window.setCollectionBehavior(apple.NS_WINDOW_COLLECTION_TRANSIENT | apple.NS_WINDOW_COLLECTION_IGNORES_CYCLE)
             h.key = false
+        } else if floating {
+            // Shown whether or not the program is the active one, with the keys when in front.
+            if front {
+                window.makeKeyAndOrderFront(None)
+            } else {
+                window.orderFrontRegardless()
+                h.key = false
+            }
         } else if front {
             window.makeKeyAndOrderFront(None)
             apple.NSApplication.sharedApplication().activateIgnoringOtherApps(true)
@@ -4366,6 +4702,44 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
             link.addToRunLoop_forMode(apple.NSRunLoop.currentRunLoop(), apple.ns_string(apple.NS_DEFAULT_RUN_LOOP_MODE))
             h.link = link
         }
+    }
+}
+
+/// What shows the desktop through a window with `glass`: for a floating window where the system
+/// has its glass controls (`Host.glass_ok`), the system's Liquid Glass, its corners rounded as
+/// the window's are; otherwise the desktop blurred behind the window.
+fn glass_view(bounds: apple.CGRect, floating: bool): apple.NSView {
+    unsafe {
+        if floating && apple.has_class("NSGlassEffectView") {
+            const g = apple.NSGlassEffectView.alloc().initWithFrame(bounds)
+            g.setCornerRadius(FLOATING_CORNER)
+            return g.as_NSView()
+        }
+        const blur = apple.NSVisualEffectView.alloc().initWithFrame(bounds)
+        blur.setMaterial(if floating { apple.NS_MATERIAL_HUD_WINDOW } else { apple.NS_MATERIAL_UNDER_WINDOW_BACKGROUND })
+        blur.setBlendingMode(apple.NS_BLENDING_BEHIND_WINDOW)
+        blur.setState(apple.NS_EFFECT_STATE_ACTIVE)
+        return blur.as_NSView()
+    }
+}
+
+/// The corners of a floating window's glass, as round as AppKit's window corners.
+const FLOATING_CORNER: f64 = 16
+
+/// The window of AppKit's for a floating window (`Window(floating: true)`): a panel that takes
+/// the keys without making the program the active one, that cannot be minimized, above every
+/// program's windows, on every Space and over an app in full screen.
+fn floating_panel(bounds: apple.CGRect, style: u64): apple.NSWindow {
+    unsafe {
+        const panel = apple.NSPanel.alloc().initWithContentRect_styleMask_backing_defer(bounds, (style & ~apple.NS_WINDOW_MINIATURIZABLE) | apple.NS_WINDOW_NONACTIVATING_PANEL, apple.NS_BACKING_BUFFERED, false)
+        panel.setFloatingPanel(true)
+        panel.setBecomesKeyOnlyIfNeeded(false)
+        const window = panel.as_NSWindow()
+        window.setLevel(apple.NS_FLOATING_WINDOW_LEVEL)
+        window.setHidesOnDeactivate(false)
+        window.setExcludedFromWindowsMenu(true)
+        window.setCollectionBehavior(apple.NS_WINDOW_COLLECTION_ALL_SPACES | apple.NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY | apple.NS_WINDOW_COLLECTION_IGNORES_CYCLE)
+        return window
     }
 }
 
@@ -4573,6 +4947,10 @@ fn show_window(own rt: Runtime): Result<void> {
         h.menu_target = UniMenuTarget.new(host: h, menus: MENUS_BAR).as_NSObject()
         h.dock_target = UniMenuTarget.new(host: h, menus: MENUS_DOCK).as_NSObject()
         h.status_target = UniMenuTarget.new(host: h, menus: MENUS_STATUS).as_NSObject()
+        h.popup_target = UniMenuTarget.new(host: h, menus: MENUS_POPUP).as_NSObject()
+        // The system's glass controls: on macOS 26 and later, unless the program is told not
+        // to use them.
+        h.glass_ok = apple.has_class("NSGlassEffectView") && (os.env("UNI_UI_GLASS") ?? "") != "off"
         pick_services(h)
         use_pane(h, h.menu_win)
         sync_menu_bar(h)
@@ -4673,6 +5051,7 @@ fn show_window(own rt: Runtime): Result<void> {
         h.menu_target = None
         h.dock_target = None
         h.status_target = None
+        h.popup_target = None
         remove_services(h)
         remove_global_keys(h)
         // The centre's delegate holds the host.

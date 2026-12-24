@@ -1,0 +1,93 @@
+// uni: test
+// A window that floats over every program's (`Window(floating: true)`), as a launcher's panel
+// or a note pinned to the screen: opened and put away by a hotkey and by Esc, and asking for
+// the keys again with `focused` after its program typed in the app in front.
+@experimental import ui
+@experimental import ui.testing
+
+struct Mode implements ui.Component {
+    @state mode: String = "Ask"
+    @state text: String = ""
+
+    fn view(self): ui.View<Mode> {
+        return Column(gap: 8, padding: 12) {
+            MenuButton(self.mode.copy(), key: 1) {
+                MenuItem("Ask", on_click: (mut me) => me.mode = "Ask")
+                MenuItem("Auto", on_click: (mut me) => me.mode = "Auto")
+            }
+            TextArea(self.text, on_change: (mut me, t) => me.text = t, label: "Message")
+        }
+    }
+}
+
+struct Notes implements ui.Component {
+    @state open: bool = false
+    @state working: bool = false
+    @state text: String = ""
+
+    fn view(self): ui.View<Notes> {
+        return App(stays_open: true) {
+            Window("Host", key: "host", shown: false, global_keys: [Key("cmd-shift-space", (mut me) => me.open = !me.open)]) {
+                Text("never seen")
+            }
+            if self.open {
+                Window("Note", key: "note", width: 360, height: 240, floating: true, focused: !self.working, on_key: [Key("escape", (mut me) => me.open = false)]) {
+                    TextArea(self.text, on_change: (mut me, t) => me.text = t, label: "Note", autofocus: true)
+                }
+            }
+        }
+    }
+}
+
+test "a floating window opens on a hotkey, takes typing, and goes on Esc" {
+    var app = ui.testing.start(Notes {})
+    print("windows: {app.windows()}, floating: {app.floating_windows()}")
+    _ = app.press_global_key("cmd-shift-space")
+    print("windows: {app.windows()}, floating: {app.floating_windows()}, in front: {app.window()}")
+    app.type_text(label: "Note", text: "buy milk")
+    print("typed: {app.root.text}")
+    app.root.working = true
+    app.refresh()
+    print("floating while working: {app.floating_windows()}")
+    app.press("escape")
+    print("windows: {app.windows()}, floating: {app.floating_windows()}, kept: {app.root.text}")
+}
+
+test "a click outside an open menu closes it and lands on what it was on" {
+    var app = ui.testing.start(Mode {})
+    app.click(text: "Ask")
+    print("menu open: {app.exists(text: "Auto")}")
+    app.click(label: "Message")
+    print("menu open: {app.exists(text: "Auto")}, field focused: {app.focused_label() == "Message"}")
+    app.type_text(label: "Message", text: "hi")
+    print("typed: {app.root.text}")
+    app.click(text: "Ask")
+    app.set_active(false)
+    print("after going to the back, menu open: {app.exists(text: "Auto")}")
+}
+
+struct Glassy implements ui.Component {
+    @state taps: i64 = 0
+
+    fn view(self): ui.View<Glassy> {
+        return Row(gap: 8, padding: 12) {
+            Button("Send", on_click: (mut me) => me.taps += 1, key: 1)
+                .glass(symbol: "arrow.up", tint: Some(ui.Color.Accent))
+                .tooltip("Send it")
+            Button("Plain", on_click: (mut me) => me.taps += 10, key: 2)
+        }
+    }
+}
+
+test "a glass element is the system's glass button where the window has them, and itself elsewhere" {
+    var app = ui.testing.start(Glassy {})
+    print("without: {app.native_views().len} native views")
+    app.set_native_glass(true)
+    for v in app.native_views() {
+        print("{v.kind == ui.NativeKind.Glass} {v.url.replace("\t", " | ")} at {v.frame.x} {v.frame.y} {v.frame.width} x {v.frame.height}")
+    }
+    app.click(text: "Send")
+    print("taps: {app.root.taps}")
+    app.set_native_glass(false)
+    print("off again: {app.native_views().len} native views")
+}

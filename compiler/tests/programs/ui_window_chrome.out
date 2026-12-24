@@ -11,7 +11,7 @@ selected #ff800026 selection #ff800040
 branded #ff0000ff
 ok      the system's accent colour
 background #ffffff99 surface #f5f5f799
-elevated #ffffffad popover #ffffffad subtle #ececf040
+elevated #ffffffad popover #fffffff5 subtle #ececf040
 reduced: #ffffffff
 no glass: #ffffffff
 too much glass: #ffffffff #ececf0ff

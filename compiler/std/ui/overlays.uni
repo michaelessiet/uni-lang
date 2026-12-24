@@ -711,7 +711,8 @@ fn tick_tooltip(mut rt: Runtime) {
 
 /// The tooltip showing, as a layer of its own.
 fn tooltip_layers(rt: Runtime): List<Node> {
-    if !rt.tip.shown {
+    // The system shows them in a window with its own controls (`native_glass`).
+    if !rt.tip.shown || rt.native_glass {
         return []
     }
     const owner = find(rt.tree, rt.tip.path) ?? return []
