@@ -404,7 +404,9 @@ A reload compiles only the functions that changed
 
 The body, wrapped at about 72 columns, says what was wrong or missing and what the change
 does, with numbers where they matter. Keep one change per commit, with its tests and
-documents. Run `cargo test --release` and `uni fmt --check` on the files you touched before
+documents. A change that someone writing Uni could notice adds a line to
+[CHANGELOG.md](CHANGELOG.md), and one that can break a program says what to do about it. Run
+`cargo test --release` and `uni fmt --check` on the files you touched before
 opening a pull request.
 
 ## Where to start
