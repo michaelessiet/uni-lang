@@ -1,0 +1,1221 @@
+constant compress.MAX_OUTPUT: pub const MAX_OUTPUT: i64 = 268435456
+enum bson.Value: pub enum Value implements Display
+enum date.Weekday: pub enum Weekday implements Display
+enum file.Kind: pub enum Kind implements Display
+enum file.Seek: pub enum Seek
+enum http.Message: pub enum Message implements Display
+enum json.Value: pub enum Value implements Display
+enum log.Level: pub enum Level implements Display
+enum net.TlsMode: pub enum TlsMode implements Display
+enum process.Stdio: pub enum Stdio
+enum redis.Reply: pub enum Reply implements Display
+enum sql.Value: pub enum Value implements Display
+enum toml.Value: pub enum Value implements Display
+field bson.Field.name: pub name: String
+field bson.Field.value: pub value: Value
+field bson.ObjectId.bytes: pub bytes: [u8; 12]
+field csv.Options.comment: pub comment: u8 = 0
+field csv.Options.crlf: pub crlf: bool = false
+field csv.Options.delimiter: pub delimiter: u8 = ','
+field csv.Options.max_record: pub max_record: i64 = 0
+field csv.Options.quote: pub quote: u8 = '"'
+field csv.Options.same_length: pub same_length: bool = false
+field csv.Options.trim_leading_space: pub trim_leading_space: bool = false
+field csv.Table.header: pub header: List<String>
+field csv.Table.rows: pub rows: List<List<String>>
+field date.DateTime.day: pub day: i64
+field date.DateTime.hour: pub hour: i64 = 0
+field date.DateTime.minute: pub minute: i64 = 0
+field date.DateTime.month: pub month: i64
+field date.DateTime.ms: pub ms: i64 = 0
+field date.DateTime.offset_extra_ms: pub offset_extra_ms: i64 = 0
+field date.DateTime.offset_min: pub offset_min: i64 = 0
+field date.DateTime.second: pub second: i64 = 0
+field date.DateTime.year: pub year: i64
+field date.Zone.name: pub name: String
+field file.File.path: pub path: String
+field file.Info.kind: pub kind: Kind
+field file.Info.mode: pub mode: i64
+field file.Info.modified_ms: pub modified_ms: i64
+field file.Info.size: pub size: i64
+field file.Options.append: pub append: bool = false
+field file.Options.create: pub create: bool = false
+field file.Options.create_new: pub create_new: bool = false
+field file.Options.mode: pub mode: i64 = 420
+field file.Options.read: pub read: bool = true
+field file.Options.truncate: pub truncate: bool = false
+field file.Options.write: pub write: bool = false
+field hash.Crc32.castagnoli: pub castagnoli: bool = false
+field http.Client.allow_downgrade: pub allow_downgrade: bool = false
+field http.Client.ca_file: pub ca_file: String = ""
+field http.Client.connect_timeout_ms: pub connect_timeout_ms: i64 = 10000
+field http.Client.headers: pub headers: Map<String, String> = Map<String, String>.new()
+field http.Client.idle_timeout_ms: pub idle_timeout_ms: i64 = 60000
+field http.Client.keep_alive: pub keep_alive: bool = true
+field http.Client.max_body: pub max_body: i64 = 67108864
+field http.Client.max_header: pub max_header: i64 = 65536
+field http.Client.max_idle_per_host: pub max_idle_per_host: i64 = 8
+field http.Client.max_per_host: pub max_per_host: i64 = 64
+field http.Client.max_redirects: pub max_redirects: i64 = 5
+field http.Client.timeout_ms: pub timeout_ms: i64 = 30000
+field http.Client.tls_timeout_ms: pub tls_timeout_ms: i64 = 10000
+field http.Client.total_timeout_ms: pub total_timeout_ms: i64 = 120000
+field http.Client.verify: pub verify: bool = true
+field http.Config.body_timeout_ms: pub body_timeout_ms: i64 = 60000
+field http.Config.handler_timeout_ms: pub handler_timeout_ms: i64 = 0
+field http.Config.header_timeout_ms: pub header_timeout_ms: i64 = 10000
+field http.Config.idle_timeout_ms: pub idle_timeout_ms: i64 = 60000
+field http.Config.log: pub log: bool = false
+field http.Config.max_body: pub max_body: i64 = 10485760
+field http.Config.max_connections: pub max_connections: i64 = 1024
+field http.Config.max_header: pub max_header: i64 = 65536
+field http.Config.max_headers: pub max_headers: i64 = 100
+field http.Config.max_parts: pub max_parts: i64 = 100
+field http.Config.max_request_line: pub max_request_line: i64 = 8192
+field http.Config.shutdown_timeout_ms: pub shutdown_timeout_ms: i64 = 30000
+field http.Config.tls_timeout_ms: pub tls_timeout_ms: i64 = 10000
+field http.Config.write_timeout_ms: pub write_timeout_ms: i64 = 30000
+field http.Config.ws_max_message: pub ws_max_message: i64 = 16777216
+field http.Config.ws_ping_ms: pub ws_ping_ms: i64 = 30000
+field http.Event.data: pub data: String = ""
+field http.Event.id: pub id: String = ""
+field http.Event.name: pub name: String = "message"
+field http.Part.content_type: pub content_type: String
+field http.Part.data: pub data: List<u8>
+field http.Part.filename: pub filename: String?
+field http.Part.headers: pub headers: Map<String, String>
+field http.Part.name: pub name: String
+field http.Request.body: pub body: List<u8> = List<u8>.new()
+field http.Request.headers: pub headers: Map<String, String> = Map<String, String>.new()
+field http.Request.method: pub method: String
+field http.Request.params: pub params: Map<String, String> = Map<String, String>.new()
+field http.Request.target: pub target: String
+field http.Request.version: pub version: String = "HTTP/1.1"
+field http.Response.body: pub body: List<u8> = List<u8>.new()
+field http.Response.cookies: pub cookies: List<String> = List<String>.new()
+field http.Response.headers: pub headers: Map<String, String> = Map<String, String>.new()
+field http.Response.status: pub status: i64
+field http.StreamingResponse.headers: pub headers: Map<String, String> = Map<String, String>.new()
+field http.StreamingResponse.status: pub status: i64
+field http.WebSocket.close_timeout_ms: pub close_timeout_ms: i64 = 5000
+field http.WebSocket.max_message: pub max_message: i64 = 16777216
+field http.WebSocket.ping_ms: pub ping_ms: i64 = 30000
+field mysql.Config.acquire_timeout_ms: pub acquire_timeout_ms: i64 = 30000
+field mysql.Config.ca_file: pub ca_file: String = ""
+field mysql.Config.connect_timeout_ms: pub connect_timeout_ms: i64 = 10000
+field mysql.Config.database: pub database: String = ""
+field mysql.Config.host: pub host: String = "localhost"
+field mysql.Config.idle_timeout_ms: pub idle_timeout_ms: i64 = 600000
+field mysql.Config.max_connections: pub max_connections: i64 = 10
+field mysql.Config.max_lifetime_ms: pub max_lifetime_ms: i64 = 3600000
+field mysql.Config.password: pub password: String = ""
+field mysql.Config.port: pub port: i64 = 3306
+field mysql.Config.query_timeout_ms: pub query_timeout_ms: i64 = 0
+field mysql.Config.timeout_ms: pub timeout_ms: i64 = 0
+field mysql.Config.tls: pub tls: net.TlsMode = net.TlsMode.Prefer
+field mysql.Config.user: pub user: String = "root"
+field net.Conn.timeout_ms: pub timeout_ms: i64 = 0
+field net.Listener.port: pub port: i64
+field path.Entry.depth: pub depth: i64
+field path.Entry.kind: pub kind: file.Kind
+field path.Entry.path: pub path: String
+field postgres.Config.acquire_timeout_ms: pub acquire_timeout_ms: i64 = 30000
+field postgres.Config.app_name: pub app_name: String = ""
+field postgres.Config.ca_file: pub ca_file: String = ""
+field postgres.Config.connect_timeout_ms: pub connect_timeout_ms: i64 = 10000
+field postgres.Config.database: pub database: String = ""
+field postgres.Config.host: pub host: String = "localhost"
+field postgres.Config.idle_timeout_ms: pub idle_timeout_ms: i64 = 600000
+field postgres.Config.max_connections: pub max_connections: i64 = 10
+field postgres.Config.max_lifetime_ms: pub max_lifetime_ms: i64 = 3600000
+field postgres.Config.password: pub password: String = ""
+field postgres.Config.password_without_tls: pub password_without_tls: bool = false
+field postgres.Config.port: pub port: i64 = 5432
+field postgres.Config.query_timeout_ms: pub query_timeout_ms: i64 = 0
+field postgres.Config.settings: pub settings: Map<String, String> = Map<String, String>.new()
+field postgres.Config.timeout_ms: pub timeout_ms: i64 = 0
+field postgres.Config.tls: pub tls: net.TlsMode = net.TlsMode.Prefer
+field postgres.Config.user: pub user: String = "postgres"
+field postgres.Notification.channel: pub channel: String
+field postgres.Notification.payload: pub payload: String
+field postgres.Notification.pid: pub pid: i64
+field process.Child.pid: pub pid: i64
+field process.Child.stderr: pub stderr: Pipe
+field process.Child.stdin: pub stdin: Pipe
+field process.Child.stdout: pub stdout: Pipe
+field process.Output.status: pub status: Status
+field process.Output.stderr: pub stderr: List<u8>
+field process.Output.stdout: pub stdout: List<u8>
+field process.Pipe.timeout_ms: pub timeout_ms: i64 = 0
+field process.Status.code: pub code: i64
+field process.Status.signal: pub signal: i64 = 0
+field redis.Config.acquire_timeout_ms: pub acquire_timeout_ms: i64 = 30000
+field redis.Config.app_name: pub app_name: String = ""
+field redis.Config.ca_file: pub ca_file: String = ""
+field redis.Config.connect_timeout_ms: pub connect_timeout_ms: i64 = 10000
+field redis.Config.db: pub db: i64 = 0
+field redis.Config.host: pub host: String = "127.0.0.1"
+field redis.Config.idle_timeout_ms: pub idle_timeout_ms: i64 = 600000
+field redis.Config.max_connections: pub max_connections: i64 = 10
+field redis.Config.max_lifetime_ms: pub max_lifetime_ms: i64 = 3600000
+field redis.Config.password: pub password: String = ""
+field redis.Config.port: pub port: i64 = 6379
+field redis.Config.protocol: pub protocol: i64 = 2
+field redis.Config.timeout_ms: pub timeout_ms: i64 = 10000
+field redis.Config.tls: pub tls: net.TlsMode = net.TlsMode.Disable
+field redis.Config.user: pub user: String = ""
+field redis.Message.channel: pub channel: String
+field redis.Message.data: pub data: List<u8>
+field redis.Message.pattern: pub pattern: String = ""
+field redis.Page.cursor: pub cursor: String
+field redis.Page.keys: pub keys: List<String>
+field sql.Changes.rowid: pub rowid: i64 = 0
+field sql.Changes.rows: pub rows: i64 = 0
+field url.Query.pairs: pub pairs: List<(String, String)> = List<(String, String)>.new()
+field url.Url.fragment: pub fragment: String = ""
+field url.Url.host: pub host: String = ""
+field url.Url.password: pub password: String? = None
+field url.Url.path: pub path: String = ""
+field url.Url.port: pub port: i64? = None
+field url.Url.query: pub query: String = ""
+field url.Url.scheme: pub scheme: String = ""
+field url.Url.username: pub username: String = ""
+field uuid.Uuid.bytes: pub bytes: [u8; 16]
+function args.parser: pub fn parser(name: str, about: str = ""): Parser
+function bson.array: pub fn array(own items: List<Value>): Value
+function bson.binary: pub fn binary(data: [u8], subtype: u8 = 0): Value
+function bson.boolean: pub fn boolean(b: bool): Value
+function bson.date: pub fn date(d: date.DateTime): Value
+function bson.datetime: pub fn datetime(ms: i64): Value
+function bson.decimal: pub fn decimal(text: str): Result<Value>
+function bson.decode: pub fn decode(data: [u8]): Result<Document>
+function bson.decode_prefix: pub fn decode_prefix(data: [u8]): Result<(Document, i64)>
+function bson.doc: pub fn doc(own fields: List<(String, Value)>): Document
+function bson.document: pub fn document(): Document
+function bson.double: pub fn double(x: f64): Value
+function bson.encode: pub fn encode(d: Document): Result<List<u8>>
+function bson.from_json: pub fn from_json(v: json.Value): Result<Document>
+function bson.id: pub fn id(oid: ObjectId): Value
+function bson.int32: pub fn int32(n: i32): Value
+function bson.int64: pub fn int64(n: i64): Value
+function bson.int: pub fn int(n: i64): Value
+function bson.max_key: pub fn max_key(): Value
+function bson.min_key: pub fn min_key(): Value
+function bson.now: pub fn now(): Value
+function bson.object: pub fn object(own fields: List<(String, Value)>): Value
+function bson.object_id: pub fn object_id(): ObjectId
+function bson.parse_json: pub fn parse_json(text: str): Result<Document>
+function bson.parse_object_id: pub fn parse_object_id(text: str): Result<ObjectId>
+function bson.regex: pub fn regex(pattern: str, options: str = ""): Value
+function bson.text: pub fn text(s: str): Value
+function bson.timestamp: pub fn timestamp(t: u32, i: u32): Value
+function bson.value_from_json: pub fn value_from_json(v: json.Value): Result<Value>
+function compress.decode: pub fn decode(data: [u8], max_output: i64 = MAX_OUTPUT): Result<List<u8>>
+function compress.decoder: pub fn decoder(max_output: i64 = MAX_OUTPUT): Result<Decoder>
+function compress.deflate: pub fn deflate(data: [u8], level: i64 = 6): Result<List<u8>>
+function compress.deflate_decode: pub fn deflate_decode(data: [u8], max_output: i64 = MAX_OUTPUT): Result<List<u8>>
+function compress.deflate_decoder: pub fn deflate_decoder(max_output: i64 = MAX_OUTPUT): Result<Decoder>
+function compress.deflate_encoder: pub fn deflate_encoder(level: i64 = 6): Result<Encoder>
+function compress.gzip: pub fn gzip(data: [u8], level: i64 = 6): Result<List<u8>>
+function compress.gzip_decode: pub fn gzip_decode(data: [u8], max_output: i64 = MAX_OUTPUT): Result<List<u8>>
+function compress.gzip_decoder: pub fn gzip_decoder(max_output: i64 = MAX_OUTPUT): Result<Decoder>
+function compress.gzip_encoder: pub fn gzip_encoder(level: i64 = 6): Result<Encoder>
+function compress.zlib: pub fn zlib(data: [u8], level: i64 = 6): Result<List<u8>>
+function compress.zlib_decode: pub fn zlib_decode(data: [u8], max_output: i64 = MAX_OUTPUT): Result<List<u8>>
+function compress.zlib_decoder: pub fn zlib_decoder(max_output: i64 = MAX_OUTPUT): Result<Decoder>
+function compress.zlib_encoder: pub fn zlib_encoder(level: i64 = 6): Result<Encoder>
+function crypto.equal: pub fn equal(a: [u8], b: [u8]): bool
+function crypto.hmac_sha1: pub fn hmac_sha1(key: [u8], data: [u8]): List<u8>
+function crypto.hmac_sha256: pub fn hmac_sha256(key: [u8], data: [u8]): List<u8>
+function crypto.md5: pub fn md5(data: [u8]): List<u8>
+function crypto.pbkdf2_sha1: pub fn pbkdf2_sha1(password: [u8], salt: [u8], iterations: i64, length: i64 = 20): List<u8>
+function crypto.pbkdf2_sha256: pub fn pbkdf2_sha256(password: [u8], salt: [u8], iterations: i64, length: i64 = 32): List<u8>
+function crypto.random_bytes: pub fn random_bytes(n: i64): List<u8>
+function crypto.sha1: pub fn sha1(data: [u8]): List<u8>
+function crypto.sha256: pub fn sha256(data: [u8]): List<u8>
+function csv.create: @blocking pub fn create(path: str, options: Options = Options {}): Result<Writer>
+function csv.decoder: pub fn decoder(options: Options = Options {}): Decoder
+function csv.format: pub fn format(rows: [List<String>], options: Options = Options {}): String
+function csv.format_row: pub fn format_row(fields: [str], options: Options = Options {}): String
+function csv.open: @blocking pub fn open(path: str, options: Options = Options {}): Result<Reader>
+function csv.parse: pub fn parse(text: str, options: Options = Options {}): Result<List<List<String>>>
+function csv.parse_table: pub fn parse_table(text: str, options: Options = Options {}): Result<Table>
+function csv.reader: pub fn reader(own f: file.File, options: Options = Options {}): Reader
+function date.at_offset: pub fn at_offset(unix_ms: i64, offset_min: i64): DateTime
+function date.days_in_month: pub fn days_in_month(year: i64, month: i64): i64
+function date.fixed_zone: pub fn fixed_zone(name: str, offset_min: i64): Zone
+function date.from_unix_ms: pub fn from_unix_ms(ms: i64): DateTime
+function date.is_leap_year: pub fn is_leap_year(year: i64): bool
+function date.local_zone: @blocking pub fn local_zone(): Result<Zone>
+function date.now: pub fn now(): DateTime
+function date.now_local: pub fn now_local(): DateTime
+function date.parse: pub fn parse(text: str): Result<DateTime>
+function date.parse_format: pub fn parse_format(text: str, pattern: str): Result<DateTime>
+function date.parse_http: pub fn parse_http(text: str): Result<DateTime>
+function date.parse_rfc2822: pub fn parse_rfc2822(text: str): Result<DateTime>
+function date.unix_ms: pub fn unix_ms(): i64
+function date.utc_zone: pub fn utc_zone(): Zone
+function date.ymd: pub fn ymd(year: i64, month: i64, day: i64): Result<DateTime>
+function date.zone: @blocking pub fn zone(name: str): Result<Zone>
+function date.zone_from_posix: pub fn zone_from_posix(name: str, rule: str): Result<Zone>
+function date.zone_from_tzdata: pub fn zone_from_tzdata(name: str, data: [u8]): Result<Zone>
+function date.zone_from_tzif: pub fn zone_from_tzif(name: str, data: [u8]): Result<Zone>
+function encoding.base64: pub fn base64(data: [u8]): String
+function encoding.base64_decode: pub fn base64_decode(text: str): Result<List<u8>>
+function encoding.base64url: pub fn base64url(data: [u8]): String
+function encoding.hex: pub fn hex(data: [u8]): String
+function encoding.hex_decode: pub fn hex_decode(text: str): Result<List<u8>>
+function file.append: @blocking pub fn append(path: str): Result<File>
+function file.copy: @blocking pub fn copy(from: str, to: str): Result<i64>
+function file.create: @blocking pub fn create(path: str): Result<File>
+function file.info: @blocking pub fn info(path: str): Result<Info>
+function file.is_not_found: pub fn is_not_found(e: Error): bool
+function file.is_permission_denied: pub fn is_permission_denied(e: Error): bool
+function file.link_info: @blocking pub fn link_info(path: str): Result<Info>
+function file.open: @blocking pub fn open(path: str): Result<File>
+function file.open_with: @blocking pub fn open_with(path: str, options: Options): Result<File>
+function file.read_link: @blocking pub fn read_link(path: str): Result<String>
+function file.reader: pub fn reader(own f: File, size: i64 = 65536): Reader
+function file.real_path: @blocking pub fn real_path(path: str): Result<String>
+function file.remove_all: @blocking pub fn remove_all(path: str): Result<void>
+function file.set_mode: @blocking pub fn set_mode(path: str, mode: i64): Result<void>
+function file.symlink: @blocking pub fn symlink(target: str, link: str): Result<void>
+function file.temp_dir: @blocking pub fn temp_dir(prefix: str = "uni-"): Result<String>
+function file.temp_file: @blocking pub fn temp_file(prefix: str = "uni-"): Result<String>
+function file.temp_root: pub fn temp_root(): String
+function file.writer: pub fn writer(own f: File, size: i64 = 65536): Writer
+function hash.bucket: pub fn bucket(key: u64, buckets: i64): i64
+function hash.crc32: pub fn crc32(data: [u8]): u32
+function hash.crc32_text: pub fn crc32_text(text: str): u32
+function hash.crc32c: pub fn crc32c(data: [u8]): u32
+function hash.crc32c_text: pub fn crc32c_text(text: str): u32
+function hash.fnv1a_32: pub fn fnv1a_32(data: [u8]): u32
+function hash.fnv1a_32_text: pub fn fnv1a_32_text(text: str): u32
+function hash.fnv1a_64: pub fn fnv1a_64(data: [u8]): u64
+function hash.fnv1a_64_text: pub fn fnv1a_64_text(text: str): u64
+function hash.xxh64: pub fn xxh64(data: [u8], seed: u64 = 0): u64
+function hash.xxh64_text: pub fn xxh64_text(text: str, seed: u64 = 0): u64
+function http.bytes: pub fn bytes(status: i64, data: [u8], content_type: str = "application/octet-stream"): Response
+function http.content_type_for: pub fn content_type_for(name: str): str
+function http.empty: pub fn empty(status: i64): Response
+function http.event: pub fn event(data: str, name: str = "", id: str = ""): String
+function http.event_stream: pub fn event_stream(events: Channel<String>, gone: Channel<bool>? = None): Response
+function http.get: pub async fn get(url: str): Result<Response>
+function http.get_blocking: @blocking pub fn get_blocking(url: str): Result<Response>
+function http.html: pub fn html(status: i64, body: str): Response
+function http.http_date: pub fn http_date(unix_ms: i64): String
+function http.is_timeout: pub fn is_timeout(e: Error): bool
+function http.json: pub fn json(status: i64, value: json.Value): Response
+function http.listen: pub fn listen(port: i64, config: Config = Config {}, host: str = ""): Result<Server>
+function http.listen_tls: pub fn listen_tls(port: i64, cert_file: str, key_file: str, config: Config = Config {}, host: str = ""): Result<Server>
+function http.post: pub async fn post(url: str, body: str, content_type: str = "application/json"): Result<Response>
+function http.post_blocking: @blocking pub fn post_blocking(url: str, body: str, content_type: str = "application/json"): Result<Response>
+function http.reason: pub fn reason(status: i64): str
+function http.redirect: pub fn redirect(location: str, status: i64 = 302): Response
+function http.respond: pub fn respond(status: i64, body: str, content_type: str = "text/plain; charset=utf-8"): Response
+function http.send: pub async fn send(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response>
+function http.send_blocking: @blocking pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response>
+function http.send_streaming: pub async fn send_streaming(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse>
+function http.send_streaming_blocking: @blocking pub fn send_streaming_blocking(method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse>
+function http.stream: pub fn stream(status: i64, content_type: str, chunks: Channel<String>, gone: Channel<bool>? = None): Response
+function http.text: pub fn text(status: i64, body: str): Response
+function http.websocket: pub async fn websocket(url: str, timeout_ms: i64 = 30000): Result<WebSocket>
+function json.array: pub fn array(): Value
+function json.boolean: pub fn boolean(b: bool): Value
+function json.int: pub fn int(n: i64): Value
+function json.number: pub fn number(n: f64): Value
+function json.object: pub fn object(): Value
+function json.parse: pub fn parse(text: str): Result<Value>
+function json.text: pub fn text(s: str): Value
+function log.from_env: pub fn from_env(level: Level = Level.Info, json: bool = false, time: bool = true): Logger
+function log.memory: pub fn memory(level: Level = Level.Debug, json: bool = false, time: bool = false): Logger
+function log.new: pub fn new(level: Level = Level.Info, json: bool = false, time: bool = true): Logger
+function log.parse_level: pub fn parse_level(text: str): Result<Level>
+function mysql.blob: pub fn blob(bytes: [u8]): Value
+function mysql.boolean: pub fn boolean(b: bool): Value
+function mysql.connect: pub async fn connect(url: str): Result<Database>
+function mysql.connect_blocking: @blocking pub fn connect_blocking(url: str): Result<Database>
+function mysql.connect_with: pub async fn connect_with(config: Config): Result<Database>
+function mysql.connect_with_blocking: @blocking pub fn connect_with_blocking(config: Config): Result<Database>
+function mysql.error_code: pub fn error_code(e: Error): i64?
+function mysql.int: pub fn int(n: i64): Value
+function mysql.is_duplicate_key: pub fn is_duplicate_key(e: Error): bool
+function mysql.is_timeout: pub fn is_timeout(e: Error): bool
+function mysql.parse_url: pub fn parse_url(url: str): Result<Config>
+function mysql.real: pub fn real(x: f64): Value
+function mysql.sqlstate: pub fn sqlstate(e: Error): String?
+function mysql.text: pub fn text(s: str): Value
+function net.connect: pub async fn connect(host: str, port: i64, timeout_ms: i64 = 30000): Result<Conn>
+function net.connect_blocking: @blocking pub fn connect_blocking(host: str, port: i64, timeout_ms: i64 = 30000): Result<Conn>
+function net.connect_tls: pub async fn connect_tls(host: str, port: i64, timeout_ms: i64 = 30000): Result<Conn>
+function net.connect_tls_blocking: @blocking pub fn connect_tls_blocking(host: str, port: i64, timeout_ms: i64 = 30000): Result<Conn>
+function net.is_timeout: pub fn is_timeout(e: Error): bool
+function net.listen: pub fn listen(host: str, port: i64): Result<Listener>
+function net.listen_tls: pub fn listen_tls(host: str, port: i64, cert_file: str, key_file: str, alpn: str = ""): Result<Listener>
+function net.start_tls: pub async fn start_tls(own conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = "", alpn: str = ""): Result<Conn>
+function net.start_tls_blocking: @blocking pub fn start_tls_blocking(own conn: Conn, host: str, verify: bool = true, any_host: bool = false, ca_file: str = "", alpn: str = ""): Result<Conn>
+function path.absolute: pub fn absolute(p: str): Result<String>
+function path.base: pub fn base(p: str): str
+function path.dir: pub fn dir(p: str): str
+function path.ext: pub fn ext(p: str): str
+function path.glob: @blocking pub fn glob(pattern: str): Result<List<String>>
+function path.is_absolute: pub fn is_absolute(p: str): bool
+function path.join: pub fn join(a: str, b: str): String
+function path.join_all: pub fn join_all(parts: [str]): String
+function path.matches: pub fn matches(pattern: str, name: str): bool
+function path.normalize: pub fn normalize(p: str): String
+function path.parts: pub fn parts(p: str): List<String>
+function path.relative: pub fn relative(from: str, to: str): Result<String>
+function path.stem: pub fn stem(p: str): str
+function path.walk: @blocking pub fn walk(root: str, max_depth: i64 = -1): Result<List<Entry>>
+function path.with_ext: pub fn with_ext(p: str, new_ext: str): String
+function path.within: pub fn within(root: str, rel: str): Result<String>
+function postgres.blob: pub fn blob(bytes: [u8]): Value
+function postgres.boolean: pub fn boolean(b: bool): Value
+function postgres.connect: pub async fn connect(url: str): Result<Database>
+function postgres.connect_blocking: @blocking pub fn connect_blocking(url: str): Result<Database>
+function postgres.connect_with: pub async fn connect_with(c: Config): Result<Database>
+function postgres.connect_with_blocking: @blocking pub fn connect_with_blocking(c: Config): Result<Database>
+function postgres.int: pub fn int(n: i64): Value
+function postgres.is_duplicate_key: pub fn is_duplicate_key(e: Error): bool
+function postgres.is_timeout: pub fn is_timeout(e: Error): bool
+function postgres.parse_url: pub fn parse_url(text: str): Result<Config>
+function postgres.real: pub fn real(x: f64): Value
+function postgres.sqlstate: pub fn sqlstate(e: Error): String?
+function postgres.text: pub fn text(s: str): Value
+function process.command: pub fn command(program: str, args: [str]): Command
+function process.is_timeout: pub fn is_timeout(e: Error): bool
+function process.output: pub fn output(program: str, args: [str]): Task<Result<String>>
+function process.output_blocking: @blocking pub fn output_blocking(program: str, args: [str]): Result<String>
+function process.run: pub fn run(program: str, args: [str]): Task<Result<i64>>
+function process.run_blocking: @blocking pub fn run_blocking(program: str, args: [str]): Result<i64>
+function random.coin: pub fn coin(): bool
+function random.float: pub fn float(): f64
+function random.int: pub fn int(lo: i64, hi: i64): i64
+function random.new: pub fn new(): Rng
+function random.seeded: pub fn seeded(seed: u64): Rng
+function random.shuffle: pub fn shuffle<T>(mut items: List<T>)
+function redis.command: pub fn command(args: [str]): Command
+function redis.connect: pub async fn connect(url: str): Result<Client>
+function redis.connect_blocking: @blocking pub fn connect_blocking(url: str): Result<Client>
+function redis.connect_with: pub async fn connect_with(config: Config): Result<Client>
+function redis.connect_with_blocking: @blocking pub fn connect_with_blocking(config: Config): Result<Client>
+function redis.decode: pub fn decode(data: [u8]): Result<Reply>
+function redis.encode: pub fn encode(args: [str]): List<u8>
+function redis.is_timeout: pub fn is_timeout(e: Error): bool
+function redis.parse_url: pub fn parse_url(url: str): Result<Config>
+function regex.compile: pub fn compile(pattern: str, ignore_case: bool = false): Result<Regex>
+function regex.escape: pub fn escape(text: str): String
+function sql.blob: pub fn blob(bytes: [u8]): Value
+function sql.boolean: pub fn boolean(b: bool): Value
+function sql.datetime: pub fn datetime(d: date.DateTime): Value
+function sql.int: pub fn int(n: i64): Value
+function sql.json: pub fn json(v: json.Value): Value
+function sql.numbered: pub fn numbered(sql: str): String
+function sql.optional: pub fn optional(v: Value?): Value
+function sql.real: pub fn real(x: f64): Value
+function sql.text: pub fn text(s: str): Value
+function sqlite.blob: pub fn blob(bytes: [u8]): Value
+function sqlite.boolean: pub fn boolean(b: bool): Value
+function sqlite.int: pub fn int(n: i64): Value
+function sqlite.is_duplicate_key: pub fn is_duplicate_key(e: Error): bool
+function sqlite.is_timeout: pub fn is_timeout(e: Error): bool
+function sqlite.open: pub async fn open(path: str): Result<Database>
+function sqlite.open_blocking: @blocking pub fn open_blocking(path: str): Result<Database>
+function sqlite.real: pub fn real(x: f64): Value
+function sqlite.text: pub fn text(s: str): Value
+function toml.encode: pub fn encode(v: Value): Result<String>
+function toml.parse: pub fn parse(text: str): Result<Value>
+function url.decode: pub fn decode(text: str): Result<String>
+function url.decode_form: pub fn decode_form(text: str): Result<String>
+function url.default_port: pub fn default_port(scheme: str): i64
+function url.encode: pub fn encode(text: str): String
+function url.encode_form: pub fn encode_form(text: str): String
+function url.encode_path: pub fn encode_path(text: str): String
+function url.parse: pub fn parse(text: str): Result<Url>
+function url.parse_query: pub fn parse_query(text: str): Result<Query>
+function uuid.from_bytes: pub fn from_bytes(b: [u8]): Result<Uuid>
+function uuid.namespace_dns: pub fn namespace_dns(): Uuid
+function uuid.namespace_url: pub fn namespace_url(): Uuid
+function uuid.nil: pub fn nil(): Uuid
+function uuid.parse: pub fn parse(text: str): Result<Uuid>
+function uuid.v4: pub fn v4(): Uuid
+function uuid.v5: pub fn v5(namespace: Uuid, name: str): Uuid
+function uuid.v7: pub fn v7(): Uuid
+function uuid.v7_at: pub fn v7_at(unix_ms: i64): Uuid
+interface sql.Database: pub interface Database
+interface sql.Executor: pub interface Executor
+method args.Args.all: pub fn all(self, name: str): List<String>
+method args.Args.command: pub fn command(self): String?
+method args.Args.count: pub fn count(self, name: str): i64
+method args.Args.flag: pub fn flag(self, name: str): bool
+method args.Args.get: pub fn get(self, name: str): String?
+method args.Args.help: pub fn help(self): String?
+method args.Args.int: pub fn int(self, name: str): Result<i64?>
+method args.Parser.command: pub fn command(mut self, own sub: Parser)
+method args.Parser.flag: pub fn flag(mut self, name: str, short: str = "", help: str = "")
+method args.Parser.help: pub fn help(self): String
+method args.Parser.option: pub fn option(mut self, name: str, short: str = "", help: str = "", default: str? = None, required: bool = false, many: bool = false, value_name: str = "", choices: [str] = [])
+method args.Parser.parse: pub fn parse(self, argv: [str]): Result<Args>
+method args.Parser.parse_or_exit: pub fn parse_or_exit(self, argv: [str]): Args
+method args.Parser.positional: pub fn positional(mut self, name: str, help: str = "", required: bool = true, many: bool = false, default: str? = None)
+method bson.Document.append: pub fn append(mut self, key: str, own value: Value)
+method bson.Document.array: pub fn array(self, key: str): List<Value>?
+method bson.Document.binary: pub fn binary(self, key: str): List<u8>?
+method bson.Document.bool: pub fn bool(self, key: str): bool?
+method bson.Document.datetime: pub fn datetime(self, key: str): i64?
+method bson.Document.display: pub fn display(self): String
+method bson.Document.doc: pub fn doc(self, key: str): Document?
+method bson.Document.fields: pub fn fields(self): [Field]
+method bson.Document.get: pub fn get(self, key: str): Value?
+method bson.Document.has: pub fn has(self, key: str): bool
+method bson.Document.index: pub fn index(self, key: str): i64?
+method bson.Document.int: pub fn int(self, key: str): i64?
+method bson.Document.is_empty: pub fn is_empty(self): bool
+method bson.Document.is_null: pub fn is_null(self, key: str): bool
+method bson.Document.keys: pub fn keys(self): List<String>
+method bson.Document.len: pub fn len(self): i64
+method bson.Document.number: pub fn number(self, key: str): f64?
+method bson.Document.object_id: pub fn object_id(self, key: str): ObjectId?
+method bson.Document.path: pub fn path(self, dotted: str): Value?
+method bson.Document.prepend: pub fn prepend(mut self, key: str, own value: Value)
+method bson.Document.remove: pub fn remove(mut self, key: str): Value?
+method bson.Document.set: pub fn set(mut self, key: str, own value: Value)
+method bson.Document.text: pub fn text(self, key: str): String?
+method bson.Document.to_bytes: pub fn to_bytes(self): Result<List<u8>>
+method bson.Document.to_ext_json: pub fn to_ext_json(self, canonical: bool = false): String
+method bson.Document.to_json: pub fn to_json(self): json.Value
+method bson.Document.with: pub fn with(own self, key: str, own value: Value): Document
+method bson.ObjectId.display: pub fn display(self): String
+method bson.ObjectId.hex: pub fn hex(self): String
+method bson.ObjectId.seconds: pub fn seconds(self): i64
+method bson.Value.as_array: pub fn as_array(self): List<Value>?
+method bson.Value.as_binary: pub fn as_binary(self): List<u8>?
+method bson.Value.as_bool: pub fn as_bool(self): bool?
+method bson.Value.as_date: pub fn as_date(self): date.DateTime?
+method bson.Value.as_datetime: pub fn as_datetime(self): i64?
+method bson.Value.as_doc: pub fn as_doc(self): Document?
+method bson.Value.as_int: pub fn as_int(self): i64?
+method bson.Value.as_number: pub fn as_number(self): f64?
+method bson.Value.as_object_id: pub fn as_object_id(self): ObjectId?
+method bson.Value.as_text: pub fn as_text(self): String?
+method bson.Value.at: pub fn at(self, index: i64): Value?
+method bson.Value.display: pub fn display(self): String
+method bson.Value.get: pub fn get(self, key: str): Value?
+method bson.Value.is_null: pub fn is_null(self): bool
+method bson.Value.to_ext_json: pub fn to_ext_json(self, canonical: bool = false): String
+method bson.Value.to_json: pub fn to_json(self): json.Value
+method bson.Value.type_code: pub fn type_code(self): u8
+method bson.Value.type_name: pub fn type_name(self): str
+method compress.Decoder.close: pub fn close(own self)
+method compress.Decoder.finish: pub fn finish(own self): Result<List<u8>>
+method compress.Decoder.write: pub fn write(self, data: [u8]): Result<List<u8>>
+method compress.Encoder.close: pub fn close(own self)
+method compress.Encoder.finish: pub fn finish(own self): Result<List<u8>>
+method compress.Encoder.write: pub fn write(self, data: [u8]): Result<List<u8>>
+method csv.Decoder.feed: pub fn feed(mut self, data: [u8]): Result<List<List<String>>>
+method csv.Decoder.feed_text: pub fn feed_text(mut self, text: str): Result<List<List<String>>>
+method csv.Decoder.finish: pub fn finish(mut self): Result<List<List<String>>>
+method csv.Reader.next: @blocking pub fn next(mut self): Result<List<String>?>
+method csv.Table.column: pub fn column(self, name: str): i64?
+method csv.Table.get: pub fn get(self, row: i64, name: str): String?
+method csv.Table.maps: pub fn maps(self): List<Map<String, String>>
+method csv.Writer.close: @blocking pub fn close(own self): Result<void>
+method csv.Writer.flush: @blocking pub fn flush(mut self): Result<void>
+method csv.Writer.write_row: @blocking pub fn write_row(mut self, fields: [str]): Result<void>
+method date.DateTime.add_days: pub fn add_days(self, days: i64): DateTime
+method date.DateTime.add_ms: pub fn add_ms(self, ms: i64): DateTime
+method date.DateTime.date_text: pub fn date_text(self): String
+method date.DateTime.day_of_year: pub fn day_of_year(self): i64
+method date.DateTime.display: pub fn display(self): String
+method date.DateTime.format: pub fn format(self, pattern: str): String
+method date.DateTime.in_zone: pub fn in_zone(self, zone: Zone): DateTime
+method date.DateTime.to_http: pub fn to_http(self): String
+method date.DateTime.to_iso: pub fn to_iso(self): String
+method date.DateTime.to_rfc2822: pub fn to_rfc2822(self): String
+method date.DateTime.to_utc: pub fn to_utc(self): DateTime
+method date.DateTime.unix_ms: pub fn unix_ms(self): i64
+method date.DateTime.weekday: pub fn weekday(self): Weekday
+method date.Weekday.display: pub fn display(self): String
+method date.Zone.abbreviation_at: pub fn abbreviation_at(self, unix_ms: i64): String
+method date.Zone.at: pub fn at(self, unix_ms: i64): DateTime
+method date.Zone.display: pub fn display(self): String
+method date.Zone.is_summer_at: pub fn is_summer_at(self, unix_ms: i64): bool
+method date.Zone.local: pub fn local(self, year: i64, month: i64, day: i64, hour: i64 = 0, minute: i64 = 0, second: i64 = 0, ms: i64 = 0): Result<DateTime>
+method date.Zone.offset_min_at: pub fn offset_min_at(self, unix_ms: i64): i64
+method date.Zone.offset_ms_at: pub fn offset_ms_at(self, unix_ms: i64): i64
+method file.File.close: pub fn close(own self)
+method file.File.info: @blocking pub fn info(self): Result<Info>
+method file.File.lock: @blocking pub fn lock(self, exclusive: bool = true): Result<void>
+method file.File.position: @blocking pub fn position(self): Result<i64>
+method file.File.read: @blocking pub fn read(self, max: i64 = 65536): Result<List<u8>>
+method file.File.read_all: @blocking pub fn read_all(self): Result<List<u8>>
+method file.File.read_text: @blocking pub fn read_text(self): Result<String>
+method file.File.seek: @blocking pub fn seek(self, offset: i64, from: Seek = Seek.Start): Result<i64>
+method file.File.set_len: @blocking pub fn set_len(self, size: i64): Result<void>
+method file.File.sync: @blocking pub fn sync(self): Result<void>
+method file.File.try_lock: @blocking pub fn try_lock(self, exclusive: bool = true): Result<bool>
+method file.File.unlock: @blocking pub fn unlock(self): Result<void>
+method file.File.write: @blocking pub fn write(self, text: str): Result<void>
+method file.File.write_bytes: @blocking pub fn write_bytes(self, data: [u8]): Result<void>
+method file.Info.is_dir: pub fn is_dir(self): bool
+method file.Info.is_file: pub fn is_file(self): bool
+method file.Info.is_symlink: pub fn is_symlink(self): bool
+method file.Kind.display: pub fn display(self): String
+method file.Reader.into_file: pub fn into_file(own self): File
+method file.Reader.read: @blocking pub fn read(mut self, max: i64 = 65536): Result<List<u8>>
+method file.Reader.read_line: @blocking pub fn read_line(mut self): Result<String?>
+method file.Reader.read_line_bytes: @blocking pub fn read_line_bytes(mut self): Result<List<u8>?>
+method file.Reader.read_text: @blocking pub fn read_text(mut self): Result<String>
+method file.Reader.read_until: @blocking pub fn read_until(mut self, stop: u8): Result<List<u8>?>
+method file.Writer.close: @blocking pub fn close(own self): Result<void>
+method file.Writer.flush: @blocking pub fn flush(mut self): Result<void>
+method file.Writer.into_file: @blocking pub fn into_file(own self): Result<File>
+method file.Writer.write: @blocking pub fn write(mut self, text: str): Result<void>
+method file.Writer.write_bytes: @blocking pub fn write_bytes(mut self, data: [u8]): Result<void>
+method file.Writer.write_line: @blocking pub fn write_line(mut self, text: str): Result<void>
+method hash.Crc32.sum: pub fn sum(self): u32
+method hash.Crc32.write: pub fn write(mut self, data: [u8])
+method hash.Crc32.write_text: pub fn write_text(mut self, text: str)
+method hash.Fnv64.sum: pub fn sum(self): u64
+method hash.Fnv64.write: pub fn write(mut self, data: [u8])
+method hash.Fnv64.write_text: pub fn write_text(mut self, text: str)
+method http.Client.close: pub fn close(own self)
+method http.Client.get: pub async fn get(self, url: str): Result<Response>
+method http.Client.get_blocking: @blocking pub fn get_blocking(self, url: str): Result<Response>
+method http.Client.post: pub async fn post(self, url: str, body: str, content_type: str = "application/json"): Result<Response>
+method http.Client.post_blocking: @blocking pub fn post_blocking(self, url: str, body: str, content_type: str = "application/json"): Result<Response>
+method http.Client.send: pub async fn send(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response>
+method http.Client.send_blocking: @blocking pub fn send_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<Response>
+method http.Client.send_streaming: pub async fn send_streaming(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse>
+method http.Client.send_streaming_blocking: @blocking pub fn send_streaming_blocking(self, method: str, url: str, headers: Map<String, String>, body: [u8]): Result<StreamingResponse>
+method http.Event.json: pub fn json(self): Result<json.Value>
+method http.EventDecoder.feed: pub fn feed(mut self, data: [u8])
+method http.EventDecoder.last_id: pub fn last_id(self): String
+method http.EventDecoder.next: pub fn next(mut self): Event?
+method http.EventDecoder.retry_ms: pub fn retry_ms(self): i64
+method http.Message.display: pub fn display(self): String
+method http.Next.run: pub async fn run(self, req: Request): Response
+method http.Part.text: pub fn text(self): String
+method http.Request.cookie: pub fn cookie(self, name: str): String?
+method http.Request.cookies: pub fn cookies(self): Map<String, String>
+method http.Request.form: pub fn form(self): Map<String, String>
+method http.Request.header: pub fn header(self, name: str): String?
+method http.Request.json: pub fn json(self): Result<json.Value>
+method http.Request.keep_alive: pub fn keep_alive(self): bool
+method http.Request.multipart: pub fn multipart(self): Result<List<Part>>
+method http.Request.param: pub fn param(self, name: str): String?
+method http.Request.path: pub fn path(self): str
+method http.Request.queries: pub fn queries(self): Map<String, String>
+method http.Request.query: pub fn query(self, name: str): String?
+method http.Request.text: pub fn text(self): String
+method http.Response.display: pub fn display(self): String
+method http.Response.header: pub fn header(self, name: str): String?
+method http.Response.is_success: pub fn is_success(self): bool
+method http.Response.json: pub fn json(self): Result<json.Value>
+method http.Response.set_cookie: pub fn set_cookie(mut self, name: str, value: str, max_age: i64 = -1, path: str = "/", http_only: bool = true, secure: bool = false, same_site: str = "Lax")
+method http.Response.set_header: pub fn set_header(mut self, name: str, value: str)
+method http.Response.text: pub fn text(self): String
+method http.Router.any: pub fn any(mut self, pattern: str, own handler: Handler)
+method http.Router.cors: pub fn cors(mut self, origin: str)
+method http.Router.delete: pub fn delete(mut self, pattern: str, own handler: Handler)
+method http.Router.get: pub fn get(mut self, pattern: str, own handler: Handler)
+method http.Router.otherwise: pub fn otherwise(mut self, own handler: Handler)
+method http.Router.patch: pub fn patch(mut self, pattern: str, own handler: Handler)
+method http.Router.post: pub fn post(mut self, pattern: str, own handler: Handler)
+method http.Router.put: pub fn put(mut self, pattern: str, own handler: Handler)
+method http.Router.route: pub fn route(mut self, method: str, pattern: str, own handler: Handler)
+method http.Router.static_files: pub fn static_files(mut self, prefix: str, dir: str)
+method http.Router.use: pub fn use(mut self, own m: Middleware)
+method http.Router.websocket: pub fn websocket(mut self, pattern: str, own handler: fn(WebSocket): Task<void>)
+method http.Router.websocket_with_request: pub fn websocket_with_request(mut self, pattern: str, own handler: fn(Request, WebSocket): Task<void>)
+method http.Server.close: pub fn close(own self)
+method http.Server.handle_one: pub async fn handle_one(self, own handler: Handler): Result<void>
+method http.Server.handle_one_blocking: @blocking pub fn handle_one_blocking(self, handler: fn(Request): Response): Result<void>
+method http.Server.port: pub fn port(self): i64
+method http.Server.run: pub async fn run(self, own handler: Handler): Result<void>
+method http.Server.run_blocking: @blocking pub fn run_blocking(self, handler: fn(Request): Response): Result<void>
+method http.Server.serve: pub async fn serve(self, own router: Router): Result<void>
+method http.Server.stop: pub fn stop(self)
+method http.StreamingResponse.close: pub fn close(own self)
+method http.StreamingResponse.collect: pub async fn collect(self): Result<Response>
+method http.StreamingResponse.collect_blocking: @blocking pub fn collect_blocking(self): Result<Response>
+method http.StreamingResponse.header: pub fn header(self, name: str): String?
+method http.StreamingResponse.is_success: pub fn is_success(self): bool
+method http.StreamingResponse.next: pub async fn next(self): Result<List<u8>?>
+method http.StreamingResponse.next_blocking: @blocking pub fn next_blocking(self): Result<List<u8>?>
+method http.StreamingResponse.next_event: pub async fn next_event(self): Result<Event?>
+method http.StreamingResponse.next_event_blocking: @blocking pub fn next_event_blocking(self): Result<Event?>
+method http.WebSocket.close: pub async fn close(own self, code: i64 = 1000): Result<void>
+method http.WebSocket.ping: pub fn ping(self): Task<Result<void>>
+method http.WebSocket.receive: pub async fn receive(self): Result<Message?>
+method http.WebSocket.send: pub fn send(self, text: str): Task<Result<void>>
+method http.WebSocket.send_bytes: pub fn send_bytes(self, data: [u8]): Task<Result<void>>
+method json.Value.as_bool: pub fn as_bool(self): bool?
+method json.Value.as_int: pub fn as_int(self): i64?
+method json.Value.as_number: pub fn as_number(self): f64?
+method json.Value.as_text: pub fn as_text(self): String?
+method json.Value.at: pub fn at(self, index: i64): Value
+method json.Value.display: pub fn display(self): String
+method json.Value.get: pub fn get(self, key: str): Value
+method json.Value.has: pub fn has(self, key: str): bool
+method json.Value.is_null: pub fn is_null(self): bool
+method json.Value.items: pub fn items(self): [Value]
+method json.Value.items_of: pub fn items_of(self, key: str): [Value]
+method json.Value.len: pub fn len(self): i64
+method json.Value.pretty: pub fn pretty(self): String
+method json.Value.push: pub fn push(mut self, own value: Value)
+method json.Value.set: pub fn set(mut self, key: str, own value: Value)
+method json.Value.to_json: pub fn to_json(self): String
+method log.Level.display: pub fn display(self): String
+method log.Logger.debug: pub fn debug(self, message: str, fields: [(str, str)] = [])
+method log.Logger.error: pub fn error(self, message: str, fields: [(str, str)] = [])
+method log.Logger.info: pub fn info(self, message: str, fields: [(str, str)] = [])
+method log.Logger.is_enabled: pub fn is_enabled(self, level: Level): bool
+method log.Logger.level: pub fn level(self): Level
+method log.Logger.lines: pub fn lines(self): List<String>
+method log.Logger.log: pub fn log(self, level: Level, message: str, fields: [(str, str)] = [])
+method log.Logger.set_level: pub fn set_level(mut self, level: Level)
+method log.Logger.warn: pub fn warn(self, message: str, fields: [(str, str)] = [])
+method log.Logger.with: pub fn with(self, fields: [(str, str)]): Logger
+method mysql.Config.display: pub fn display(self): String
+method mysql.Database.close: pub async fn close(own self)
+method mysql.Database.close_blocking: @blocking pub fn close_blocking(own self)
+method mysql.Database.exec: pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+method mysql.Database.exec_blocking: @blocking pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+method mysql.Database.ping: pub async fn ping(self): Result<void>
+method mysql.Database.ping_blocking: @blocking pub fn ping_blocking(self): Result<void>
+method mysql.Database.query: pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+method mysql.Database.query_blocking: @blocking pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+method mysql.Database.server_version: pub fn server_version(self): String
+method mysql.Database.transaction: pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>
+method mysql.Database.transaction_blocking: @blocking pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T>
+method net.Conn.alpn: pub fn alpn(self): String
+method net.Conn.close: pub fn close(own self)
+method net.Conn.finish_writing: pub fn finish_writing(self)
+method net.Conn.is_idle: pub fn is_idle(self): bool
+method net.Conn.read: pub fn read(self, max: i64 = 65536): Task<Result<List<u8>>>
+method net.Conn.read_all: pub async fn read_all(self): Result<List<u8>>
+method net.Conn.read_all_blocking: @blocking pub fn read_all_blocking(self): Result<List<u8>>
+method net.Conn.read_blocking: @blocking pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>>
+method net.Conn.read_text: pub async fn read_text(self): Result<String>
+method net.Conn.read_text_blocking: @blocking pub fn read_text_blocking(self): Result<String>
+method net.Conn.with_timeout: pub fn with_timeout(self, ms: i64): Conn
+method net.Conn.write: pub fn write(self, text: str): Task<Result<void>>
+method net.Conn.write_blocking: @blocking pub fn write_blocking(self, text: str): Result<void>
+method net.Conn.write_bytes: pub fn write_bytes(self, data: [u8]): Task<Result<void>>
+method net.Conn.write_bytes_blocking: @blocking pub fn write_bytes_blocking(self, data: [u8]): Result<void>
+method net.Conn.write_parts: pub fn write_parts(self, head: str, body: [u8]): Task<Result<void>>
+method net.Conn.write_parts_blocking: @blocking pub fn write_parts_blocking(self, head: str, body: [u8]): Result<void>
+method net.Listener.accept: pub async fn accept(self, timeout_ms: i64 = 0, handshake_timeout_ms: i64 = 30000): Result<Conn>
+method net.Listener.accept_blocking: @blocking pub fn accept_blocking(self, timeout_ms: i64 = 0, handshake_timeout_ms: i64 = 30000): Result<Conn>
+method net.Listener.accept_plain: pub async fn accept_plain(self, timeout_ms: i64 = 0): Result<Conn>
+method net.Listener.accept_plain_blocking: @blocking pub fn accept_plain_blocking(self, timeout_ms: i64 = 0): Result<Conn>
+method net.Listener.close: pub fn close(own self)
+method net.Listener.handshake: pub async fn handshake(self, own c: Conn, timeout_ms: i64 = 30000): Result<Conn>
+method net.Listener.handshake_blocking: @blocking pub fn handshake_blocking(self, own c: Conn, timeout_ms: i64 = 30000): Result<Conn>
+method net.TlsMode.display: pub fn display(self): String
+method net.TlsMode.is_verified: pub fn is_verified(self): bool
+method postgres.Config.display: pub fn display(self): String
+method postgres.Database.close: pub async fn close(own self)
+method postgres.Database.close_blocking: @blocking pub fn close_blocking(own self)
+method postgres.Database.config: pub fn config(self): Config
+method postgres.Database.exec: pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+method postgres.Database.exec_blocking: @blocking pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+method postgres.Database.listen: pub async fn listen(self, channel: str): Result<Listener>
+method postgres.Database.listen_blocking: @blocking pub fn listen_blocking(self, channel: str): Result<Listener>
+method postgres.Database.notify: pub async fn notify(self, channel: str, payload: str = ""): Result<void>
+method postgres.Database.notify_blocking: @blocking pub fn notify_blocking(self, channel: str, payload: str = ""): Result<void>
+method postgres.Database.ping: pub async fn ping(self): Result<void>
+method postgres.Database.ping_blocking: @blocking pub fn ping_blocking(self): Result<void>
+method postgres.Database.query: pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+method postgres.Database.query_blocking: @blocking pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+method postgres.Database.transaction: pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>
+method postgres.Database.transaction_blocking: @blocking pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T>
+method postgres.Listener.close: pub fn close(own self)
+method postgres.Listener.listen: pub async fn listen(self, channel: str): Result<void>
+method postgres.Listener.listen_blocking: @blocking pub fn listen_blocking(self, channel: str): Result<void>
+method postgres.Listener.receive: pub async fn receive(self): Result<Notification?>
+method postgres.Listener.receive_blocking: @blocking pub fn receive_blocking(self): Result<Notification?>
+method postgres.Listener.unlisten: pub async fn unlisten(self, channel: str): Result<void>
+method postgres.Listener.unlisten_blocking: @blocking pub fn unlisten_blocking(self, channel: str): Result<void>
+method postgres.Scram.client_final: pub fn client_final(mut self, server_first: str): Result<String>
+method postgres.Scram.client_first: pub fn client_first(mut self): String
+method postgres.Scram.new: pub fn new(user: str, password: str, nonce: str = ""): Scram
+method postgres.Scram.verify: pub fn verify(self, server_final: str): Result<void>
+method process.Child.is_group_alive: pub fn is_group_alive(self): bool
+method process.Child.is_group_leader: pub fn is_group_leader(self): bool
+method process.Child.kill: pub fn kill(self): Result<void>
+method process.Child.kill_group: pub fn kill_group(self): Result<void>
+method process.Child.output: pub async fn output(self): Result<Output>
+method process.Child.output_blocking: @blocking pub fn output_blocking(self): Result<Output>
+method process.Child.signal: pub fn signal(self, number: i64): Result<void>
+method process.Child.signal_group: pub fn signal_group(self, number: i64): Result<void>
+method process.Child.terminate: pub async fn terminate(self, grace_ms: i64 = 2000): Result<Status>
+method process.Child.terminate_blocking: @blocking pub fn terminate_blocking(self, grace_ms: i64 = 2000): Result<Status>
+method process.Child.try_wait: pub fn try_wait(self): Result<Status?>
+method process.Child.wait: pub async fn wait(self): Result<Status>
+method process.Child.wait_blocking: @blocking pub fn wait_blocking(self): Result<Status>
+method process.Command.arg: pub fn arg(own self, a: str): Command
+method process.Command.clear_env: pub fn clear_env(own self): Command
+method process.Command.cwd: pub fn cwd(own self, dir: str): Command
+method process.Command.env: pub fn env(own self, name: str, value: str): Command
+method process.Command.env_remove: pub fn env_remove(own self, name: str): Command
+method process.Command.new_process_group: pub fn new_process_group(own self): Command
+method process.Command.new_session: pub fn new_session(own self): Command
+method process.Command.output: pub async fn output(self): Result<Output>
+method process.Command.output_blocking: @blocking pub fn output_blocking(self): Result<Output>
+method process.Command.spawn: pub fn spawn(self): Result<Child>
+method process.Command.status: pub async fn status(self): Result<Status>
+method process.Command.status_blocking: @blocking pub fn status_blocking(self): Result<Status>
+method process.Command.stderr: pub fn stderr(own self, how: Stdio): Command
+method process.Command.stdin: pub fn stdin(own self, how: Stdio): Command
+method process.Command.stdin_bytes: pub fn stdin_bytes(own self, data: [u8]): Command
+method process.Command.stdin_from: pub fn stdin_from(own self, mut pipe: Pipe): Command
+method process.Command.stdin_text: pub fn stdin_text(own self, text: str): Command
+method process.Command.stdout: pub fn stdout(own self, how: Stdio): Command
+method process.Command.timeout_ms: pub fn timeout_ms(own self, ms: i64): Command
+method process.Output.error_text: pub fn error_text(self): String
+method process.Output.text: pub fn text(self): String
+method process.Pipe.close: pub fn close(mut self)
+method process.Pipe.is_open: pub fn is_open(self): bool
+method process.Pipe.read: pub async fn read(self, max: i64 = 65536): Result<List<u8>>
+method process.Pipe.read_all: pub async fn read_all(self): Result<List<u8>>
+method process.Pipe.read_all_blocking: @blocking pub fn read_all_blocking(self): Result<List<u8>>
+method process.Pipe.read_blocking: @blocking pub fn read_blocking(self, max: i64 = 65536): Result<List<u8>>
+method process.Pipe.read_text: pub async fn read_text(self): Result<String>
+method process.Pipe.read_text_blocking: @blocking pub fn read_text_blocking(self): Result<String>
+method process.Pipe.with_timeout: pub fn with_timeout(self, ms: i64): Pipe
+method process.Pipe.write: pub async fn write(self, text: str): Result<void>
+method process.Pipe.write_blocking: @blocking pub fn write_blocking(self, text: str): Result<void>
+method process.Pipe.write_bytes: pub async fn write_bytes(self, data: [u8]): Result<void>
+method process.Pipe.write_bytes_blocking: @blocking pub fn write_bytes_blocking(self, data: [u8]): Result<void>
+method process.Status.display: pub fn display(self): String
+method process.Status.is_success: pub fn is_success(self): bool
+method random.Rng.coin: pub fn coin(mut self): bool
+method random.Rng.float: pub fn float(mut self): f64
+method random.Rng.int: pub fn int(mut self, lo: i64, hi: i64): i64
+method random.Rng.next_u64: pub fn next_u64(mut self): u64
+method redis.Client.blpop: pub fn blpop(self, keys: [str], timeout_ms: i64): Task<Result<(String, String)?>>
+method redis.Client.blpop_blocking: @blocking pub fn blpop_blocking(self, keys: [str], timeout_ms: i64): Result<(String, String)?>
+method redis.Client.brpop: pub fn brpop(self, keys: [str], timeout_ms: i64): Task<Result<(String, String)?>>
+method redis.Client.brpop_blocking: @blocking pub fn brpop_blocking(self, keys: [str], timeout_ms: i64): Result<(String, String)?>
+method redis.Client.close: pub fn close(own self)
+method redis.Client.cmd: pub fn cmd(self, args: [str]): Task<Result<Reply>>
+method redis.Client.cmd_blocking: @blocking pub fn cmd_blocking(self, args: [str]): Result<Reply>
+method redis.Client.decr: pub async fn decr(self, key: str): Result<i64>
+method redis.Client.decr_blocking: @blocking pub fn decr_blocking(self, key: str): Result<i64>
+method redis.Client.decrby: pub async fn decrby(self, key: str, by: i64): Result<i64>
+method redis.Client.decrby_blocking: @blocking pub fn decrby_blocking(self, key: str, by: i64): Result<i64>
+method redis.Client.del: pub fn del(self, keys: [str]): Task<Result<i64>>
+method redis.Client.del_blocking: @blocking pub fn del_blocking(self, keys: [str]): Result<i64>
+method redis.Client.exists: pub fn exists(self, keys: [str]): Task<Result<i64>>
+method redis.Client.exists_blocking: @blocking pub fn exists_blocking(self, keys: [str]): Result<i64>
+method redis.Client.expire: pub async fn expire(self, key: str, seconds: i64): Result<bool>
+method redis.Client.expire_blocking: @blocking pub fn expire_blocking(self, key: str, seconds: i64): Result<bool>
+method redis.Client.get: pub async fn get(self, key: str): Result<String?>
+method redis.Client.get_blocking: @blocking pub fn get_blocking(self, key: str): Result<String?>
+method redis.Client.get_bytes: pub async fn get_bytes(self, key: str): Result<List<u8>?>
+method redis.Client.get_bytes_blocking: @blocking pub fn get_bytes_blocking(self, key: str): Result<List<u8>?>
+method redis.Client.hdel: pub fn hdel(self, key: str, fields: [str]): Task<Result<i64>>
+method redis.Client.hdel_blocking: @blocking pub fn hdel_blocking(self, key: str, fields: [str]): Result<i64>
+method redis.Client.hget: pub async fn hget(self, key: str, field: str): Result<String?>
+method redis.Client.hget_blocking: @blocking pub fn hget_blocking(self, key: str, field: str): Result<String?>
+method redis.Client.hget_bytes: pub async fn hget_bytes(self, key: str, field: str): Result<List<u8>?>
+method redis.Client.hget_bytes_blocking: @blocking pub fn hget_bytes_blocking(self, key: str, field: str): Result<List<u8>?>
+method redis.Client.hgetall: pub async fn hgetall(self, key: str): Result<Map<String, String>>
+method redis.Client.hgetall_blocking: @blocking pub fn hgetall_blocking(self, key: str): Result<Map<String, String>>
+method redis.Client.hincrby: pub async fn hincrby(self, key: str, field: str, by: i64): Result<i64>
+method redis.Client.hincrby_blocking: @blocking pub fn hincrby_blocking(self, key: str, field: str, by: i64): Result<i64>
+method redis.Client.hset: pub async fn hset(self, key: str, field: str, value: str): Result<bool>
+method redis.Client.hset_blocking: @blocking pub fn hset_blocking(self, key: str, field: str, value: str): Result<bool>
+method redis.Client.hset_bytes: pub async fn hset_bytes(self, key: str, field: str, value: [u8]): Result<bool>
+method redis.Client.hset_bytes_blocking: @blocking pub fn hset_bytes_blocking(self, key: str, field: str, value: [u8]): Result<bool>
+method redis.Client.incr: pub async fn incr(self, key: str): Result<i64>
+method redis.Client.incr_blocking: @blocking pub fn incr_blocking(self, key: str): Result<i64>
+method redis.Client.incrby: pub async fn incrby(self, key: str, by: i64): Result<i64>
+method redis.Client.incrby_blocking: @blocking pub fn incrby_blocking(self, key: str, by: i64): Result<i64>
+method redis.Client.keys: pub async fn keys(self, pattern: str): Result<List<String>>
+method redis.Client.keys_blocking: @blocking pub fn keys_blocking(self, pattern: str): Result<List<String>>
+method redis.Client.llen: pub async fn llen(self, key: str): Result<i64>
+method redis.Client.llen_blocking: @blocking pub fn llen_blocking(self, key: str): Result<i64>
+method redis.Client.lpop: pub async fn lpop(self, key: str): Result<String?>
+method redis.Client.lpop_blocking: @blocking pub fn lpop_blocking(self, key: str): Result<String?>
+method redis.Client.lpush: pub fn lpush(self, key: str, values: [str]): Task<Result<i64>>
+method redis.Client.lpush_blocking: @blocking pub fn lpush_blocking(self, key: str, values: [str]): Result<i64>
+method redis.Client.lrange: pub async fn lrange(self, key: str, start: i64, stop: i64): Result<List<String>>
+method redis.Client.lrange_blocking: @blocking pub fn lrange_blocking(self, key: str, start: i64, stop: i64): Result<List<String>>
+method redis.Client.mget: pub fn mget(self, keys: [str]): Task<Result<List<String?>>>
+method redis.Client.mget_blocking: @blocking pub fn mget_blocking(self, keys: [str]): Result<List<String?>>
+method redis.Client.mset: pub fn mset(self, pairs: [(str, str)]): Task<Result<void>>
+method redis.Client.mset_blocking: @blocking pub fn mset_blocking(self, pairs: [(str, str)]): Result<void>
+method redis.Client.multi: pub async fn multi(self, p: Pipeline): Result<List<Reply>>
+method redis.Client.multi_blocking: @blocking pub fn multi_blocking(self, p: Pipeline): Result<List<Reply>>
+method redis.Client.ping: pub async fn ping(self): Result<void>
+method redis.Client.ping_blocking: @blocking pub fn ping_blocking(self): Result<void>
+method redis.Client.pipeline: pub async fn pipeline(self, p: Pipeline): Result<List<Reply>>
+method redis.Client.pipeline_blocking: @blocking pub fn pipeline_blocking(self, p: Pipeline): Result<List<Reply>>
+method redis.Client.publish: pub async fn publish(self, channel: str, message: str): Result<i64>
+method redis.Client.publish_blocking: @blocking pub fn publish_blocking(self, channel: str, message: str): Result<i64>
+method redis.Client.publish_bytes: pub async fn publish_bytes(self, channel: str, message: [u8]): Result<i64>
+method redis.Client.publish_bytes_blocking: @blocking pub fn publish_bytes_blocking(self, channel: str, message: [u8]): Result<i64>
+method redis.Client.rpop: pub async fn rpop(self, key: str): Result<String?>
+method redis.Client.rpop_blocking: @blocking pub fn rpop_blocking(self, key: str): Result<String?>
+method redis.Client.rpush: pub fn rpush(self, key: str, values: [str]): Task<Result<i64>>
+method redis.Client.rpush_blocking: @blocking pub fn rpush_blocking(self, key: str, values: [str]): Result<i64>
+method redis.Client.run: pub async fn run(self, c: Command): Result<Reply>
+method redis.Client.run_blocking: @blocking pub fn run_blocking(self, c: Command): Result<Reply>
+method redis.Client.sadd: pub fn sadd(self, key: str, members: [str]): Task<Result<i64>>
+method redis.Client.sadd_blocking: @blocking pub fn sadd_blocking(self, key: str, members: [str]): Result<i64>
+method redis.Client.scan: pub async fn scan(self, cursor: str = "0", pattern: str = "*", count: i64 = 0): Result<Page>
+method redis.Client.scan_all: pub async fn scan_all(self, pattern: str = "*"): Result<List<String>>
+method redis.Client.scan_all_blocking: @blocking pub fn scan_all_blocking(self, pattern: str = "*"): Result<List<String>>
+method redis.Client.scan_blocking: @blocking pub fn scan_blocking(self, cursor: str = "0", pattern: str = "*", count: i64 = 0): Result<Page>
+method redis.Client.set: pub async fn set(self, key: str, value: str, ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool>
+method redis.Client.set_blocking: @blocking pub fn set_blocking(self, key: str, value: str, ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool>
+method redis.Client.set_bytes: pub async fn set_bytes(self, key: str, value: [u8], ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool>
+method redis.Client.set_bytes_blocking: @blocking pub fn set_bytes_blocking(self, key: str, value: [u8], ex: i64 = 0, px: i64 = 0, nx: bool = false, xx: bool = false): Result<bool>
+method redis.Client.sismember: pub async fn sismember(self, key: str, member: str): Result<bool>
+method redis.Client.sismember_blocking: @blocking pub fn sismember_blocking(self, key: str, member: str): Result<bool>
+method redis.Client.smembers: pub async fn smembers(self, key: str): Result<List<String>>
+method redis.Client.smembers_blocking: @blocking pub fn smembers_blocking(self, key: str): Result<List<String>>
+method redis.Client.srem: pub fn srem(self, key: str, members: [str]): Task<Result<i64>>
+method redis.Client.srem_blocking: @blocking pub fn srem_blocking(self, key: str, members: [str]): Result<i64>
+method redis.Client.subscriber: pub async fn subscriber(self): Result<Subscriber>
+method redis.Client.subscriber_blocking: @blocking pub fn subscriber_blocking(self): Result<Subscriber>
+method redis.Client.transaction: pub async fn transaction(self, own body: fn(Client): Task<Result<Pipeline>>): Result<List<Reply>?>
+method redis.Client.transaction_blocking: @blocking pub fn transaction_blocking(self, body: fn(Client): Result<Pipeline>): Result<List<Reply>?>
+method redis.Client.ttl: pub async fn ttl(self, key: str): Result<i64>
+method redis.Client.ttl_blocking: @blocking pub fn ttl_blocking(self, key: str): Result<i64>
+method redis.Client.unwatch: pub async fn unwatch(self): Result<void>
+method redis.Client.unwatch_blocking: @blocking pub fn unwatch_blocking(self): Result<void>
+method redis.Client.watch: pub fn watch(self, keys: [str]): Task<Result<void>>
+method redis.Client.watch_blocking: @blocking pub fn watch_blocking(self, keys: [str]): Result<void>
+method redis.Client.zadd: pub async fn zadd(self, key: str, score: f64, member: str): Result<bool>
+method redis.Client.zadd_blocking: @blocking pub fn zadd_blocking(self, key: str, score: f64, member: str): Result<bool>
+method redis.Client.zincrby: pub async fn zincrby(self, key: str, by: f64, member: str): Result<f64>
+method redis.Client.zincrby_blocking: @blocking pub fn zincrby_blocking(self, key: str, by: f64, member: str): Result<f64>
+method redis.Client.zrange: pub async fn zrange(self, key: str, start: i64, stop: i64): Result<List<String>>
+method redis.Client.zrange_blocking: @blocking pub fn zrange_blocking(self, key: str, start: i64, stop: i64): Result<List<String>>
+method redis.Client.zrange_withscores: pub async fn zrange_withscores(self, key: str, start: i64, stop: i64): Result<List<(String, f64)>>
+method redis.Client.zrange_withscores_blocking: @blocking pub fn zrange_withscores_blocking(self, key: str, start: i64, stop: i64): Result<List<(String, f64)>>
+method redis.Client.zrem: pub fn zrem(self, key: str, members: [str]): Task<Result<i64>>
+method redis.Client.zrem_blocking: @blocking pub fn zrem_blocking(self, key: str, members: [str]): Result<i64>
+method redis.Client.zscore: pub async fn zscore(self, key: str, member: str): Result<f64?>
+method redis.Client.zscore_blocking: @blocking pub fn zscore_blocking(self, key: str, member: str): Result<f64?>
+method redis.Command.arg: pub fn arg(own self, text: str): Command
+method redis.Command.arg_bytes: pub fn arg_bytes(own self, data: [u8]): Command
+method redis.Command.arg_float: pub fn arg_float(own self, x: f64): Command
+method redis.Command.arg_int: pub fn arg_int(own self, n: i64): Command
+method redis.Command.encode: pub fn encode(self): List<u8>
+method redis.Decoder.feed: pub fn feed(mut self, data: [u8])
+method redis.Decoder.next: pub fn next(mut self): Result<Reply?>
+method redis.Decoder.pending: pub fn pending(self): i64
+method redis.Message.display: pub fn display(self): String
+method redis.Message.text: pub fn text(self): String
+method redis.Pipeline.add: pub fn add(mut self, c: Command)
+method redis.Pipeline.clear: pub fn clear(mut self)
+method redis.Pipeline.cmd: pub fn cmd(mut self, args: [str])
+method redis.Pipeline.len: pub fn len(self): i64
+method redis.Reply.as_bool: pub fn as_bool(self): bool?
+method redis.Reply.as_bytes: pub fn as_bytes(self): List<u8>?
+method redis.Reply.as_float: pub fn as_float(self): f64?
+method redis.Reply.as_int: pub fn as_int(self): i64?
+method redis.Reply.as_text: pub fn as_text(self): String?
+method redis.Reply.at: pub fn at(self, index: i64): Reply
+method redis.Reply.display: pub fn display(self): String
+method redis.Reply.get: pub fn get(self, key: str): Reply
+method redis.Reply.is_error: pub fn is_error(self): bool
+method redis.Reply.is_nil: pub fn is_nil(self): bool
+method redis.Reply.items: pub fn items(self): List<Reply>
+method redis.Reply.len: pub fn len(self): i64
+method redis.Reply.to_resp: pub fn to_resp(self): List<u8>
+method redis.Subscriber.close: pub fn close(own self)
+method redis.Subscriber.psubscribe: pub fn psubscribe(self, patterns: [str]): Task<Result<void>>
+method redis.Subscriber.psubscribe_blocking: @blocking pub fn psubscribe_blocking(self, patterns: [str]): Result<void>
+method redis.Subscriber.punsubscribe: pub fn punsubscribe(self, patterns: [str]): Task<Result<void>>
+method redis.Subscriber.punsubscribe_blocking: @blocking pub fn punsubscribe_blocking(self, patterns: [str]): Result<void>
+method redis.Subscriber.receive: pub async fn receive(self, timeout_ms: i64 = 0): Result<Message?>
+method redis.Subscriber.receive_blocking: @blocking pub fn receive_blocking(self, timeout_ms: i64 = 0): Result<Message?>
+method redis.Subscriber.subscribe: pub fn subscribe(self, channels: [str]): Task<Result<void>>
+method redis.Subscriber.subscribe_blocking: @blocking pub fn subscribe_blocking(self, channels: [str]): Result<void>
+method redis.Subscriber.unsubscribe: pub fn unsubscribe(self, channels: [str]): Task<Result<void>>
+method redis.Subscriber.unsubscribe_blocking: @blocking pub fn unsubscribe_blocking(self, channels: [str]): Result<void>
+method regex.Match.display: pub fn display(self): String
+method regex.Match.end: pub fn end(self): i64
+method regex.Match.group: pub fn group(self, i: i64): String?
+method regex.Match.len: pub fn len(self): i64
+method regex.Match.named: pub fn named(self, name: str): String?
+method regex.Match.span: pub fn span(self, i: i64): (i64, i64)?
+method regex.Match.start: pub fn start(self): i64
+method regex.Match.text: pub fn text(self): str
+method regex.Regex.count: pub fn count(self, text: str): i64
+method regex.Regex.display: pub fn display(self): String
+method regex.Regex.find: pub fn find(self, text: str): Match?
+method regex.Regex.find_all: pub fn find_all(self, text: str): List<Match>
+method regex.Regex.find_at: pub fn find_at(self, text: str, start: i64): Match?
+method regex.Regex.group_count: pub fn group_count(self): i64
+method regex.Regex.group_index: pub fn group_index(self, name: str): i64?
+method regex.Regex.is_match: pub fn is_match(self, text: str): bool
+method regex.Regex.pattern: pub fn pattern(self): str
+method regex.Regex.replace: pub fn replace(self, text: str, with: str): String
+method regex.Regex.replace_first: pub fn replace_first(self, text: str, with: str): String
+method regex.Regex.replace_with: pub fn replace_with(self, text: str, f: fn(Match): String): String
+method regex.Regex.split: pub fn split(self, text: str): List<String>
+method sql.Changes.count: pub fn count(self): i64
+method sql.Changes.last_insert_id: pub fn last_insert_id(self): i64
+method sql.Database.close: async fn close(own self)
+method sql.Database.close_blocking: @blocking fn close_blocking(own self)
+method sql.Database.exec: async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+method sql.Database.exec_blocking: @blocking fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+method sql.Database.query: async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+method sql.Database.query_blocking: @blocking fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+method sql.Database.transaction: async fn transaction(self, own body: fn(Tx): Task<Result<void>>): Result<void>
+method sql.Database.transaction_blocking: @blocking fn transaction_blocking(self, body: fn(Tx): Result<void>): Result<void>
+method sql.Executor.exec: async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+method sql.Executor.exec_blocking: @blocking fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+method sql.Executor.query: async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+method sql.Executor.query_blocking: @blocking fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+method sql.Row.at: pub fn at(self, index: i64): Value
+method sql.Row.blob: pub fn blob(self, name: str): List<u8>
+method sql.Row.blob_at: pub fn blob_at(self, index: i64): List<u8>
+method sql.Row.bool: pub fn bool(self, name: str): bool
+method sql.Row.bool_at: pub fn bool_at(self, index: i64): bool
+method sql.Row.columns: pub fn columns(self): List<String>
+method sql.Row.datetime: pub fn datetime(self, name: str): Result<date.DateTime>
+method sql.Row.datetime_at: pub fn datetime_at(self, index: i64): Result<date.DateTime>
+method sql.Row.display: pub fn display(self): String
+method sql.Row.get: pub fn get(self, name: str): Value
+method sql.Row.has: pub fn has(self, name: str): bool
+method sql.Row.index: pub fn index(self, name: str): i64
+method sql.Row.int: pub fn int(self, name: str): i64
+method sql.Row.int_at: pub fn int_at(self, index: i64): i64
+method sql.Row.is_null: pub fn is_null(self, name: str): bool
+method sql.Row.is_null_at: pub fn is_null_at(self, index: i64): bool
+method sql.Row.json: pub fn json(self, name: str): Result<json.Value>
+method sql.Row.json_at: pub fn json_at(self, index: i64): Result<json.Value>
+method sql.Row.len: pub fn len(self): i64
+method sql.Row.new: pub fn new(names: shared List<String>, own values: List<Value>): Row
+method sql.Row.real: pub fn real(self, name: str): f64
+method sql.Row.real_at: pub fn real_at(self, index: i64): f64
+method sql.Row.text: pub fn text(self, name: str): String
+method sql.Row.text_at: pub fn text_at(self, index: i64): String
+method sql.Tx.exec: pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+method sql.Tx.exec_blocking: @blocking pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+method sql.Tx.new: pub fn new(own conn: Box<any Executor>): Tx
+method sql.Tx.query: pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+method sql.Tx.query_blocking: @blocking pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+method sql.Value.as_blob: pub fn as_blob(self): List<u8>?
+method sql.Value.as_bool: pub fn as_bool(self): bool?
+method sql.Value.as_int: pub fn as_int(self): i64?
+method sql.Value.as_real: pub fn as_real(self): f64?
+method sql.Value.as_text: pub fn as_text(self): String?
+method sql.Value.display: pub fn display(self): String
+method sql.Value.is_null: pub fn is_null(self): bool
+method sqlite.Database.close: pub async fn close(own self)
+method sqlite.Database.close_blocking: @blocking pub fn close_blocking(own self)
+method sqlite.Database.exec: pub async fn exec(self, sql: str, params: [Value] = []): Result<Changes>
+method sqlite.Database.exec_blocking: @blocking pub fn exec_blocking(self, sql: str, params: [Value] = []): Result<Changes>
+method sqlite.Database.query: pub async fn query(self, sql: str, params: [Value] = []): Result<List<Row>>
+method sqlite.Database.query_blocking: @blocking pub fn query_blocking(self, sql: str, params: [Value] = []): Result<List<Row>>
+method sqlite.Database.transaction: pub async fn transaction<T>(self, own body: fn(Tx): Task<Result<T>>): Result<T>
+method sqlite.Database.transaction_blocking: @blocking pub fn transaction_blocking<T>(self, body: fn(Tx): Result<T>): Result<T>
+method toml.Value.as_array: pub fn as_array(self): List<Value>?
+method toml.Value.as_bool: pub fn as_bool(self): bool?
+method toml.Value.as_float: pub fn as_float(self): f64?
+method toml.Value.as_int: pub fn as_int(self): i64?
+method toml.Value.as_table: pub fn as_table(self): Map<String, Value>?
+method toml.Value.as_text: pub fn as_text(self): String?
+method toml.Value.at: pub fn at(self, index: i64): Value?
+method toml.Value.display: pub fn display(self): String
+method toml.Value.get: pub fn get(self, key: str): Value?
+method toml.Value.get_path: pub fn get_path(self, path: str): Value?
+method toml.Value.keys: pub fn keys(self): List<String>
+method toml.Value.len: pub fn len(self): i64
+method toml.Value.to_date: pub fn to_date(self): Result<date.DateTime>
+method toml.Value.to_json: pub fn to_json(self): json.Value
+method url.Query.add: pub fn add(mut self, name: str, value: str)
+method url.Query.contains: pub fn contains(self, name: str): bool
+method url.Query.display: pub fn display(self): String
+method url.Query.encode: pub fn encode(self): String
+method url.Query.get: pub fn get(self, name: str): String?
+method url.Query.get_all: pub fn get_all(self, name: str): List<String>
+method url.Query.len: pub fn len(self): i64
+method url.Query.new: pub fn new(): Query
+method url.Query.remove: pub fn remove(mut self, name: str)
+method url.Query.set: pub fn set(mut self, name: str, value: str)
+method url.Url.display: pub fn display(self): String
+method url.Url.host_port: pub fn host_port(self): String
+method url.Url.path_segments: pub fn path_segments(self): Result<List<String>>
+method url.Url.port_or_default: pub fn port_or_default(self): i64
+method url.Url.query_params: pub fn query_params(self): Result<Query>
+method url.Url.resolve: pub fn resolve(self, reference: str): Result<Url>
+method url.Url.with_query: pub fn with_query(self, q: Query): Url
+method uuid.Uuid.display: pub fn display(self): String
+method uuid.Uuid.is_nil: pub fn is_nil(self): bool
+method uuid.Uuid.simple: pub fn simple(self): String
+method uuid.Uuid.unix_ms: pub fn unix_ms(self): i64?
+method uuid.Uuid.version: pub fn version(self): i64
+struct args.Args: pub struct Args
+struct args.Parser: pub struct Parser
+struct bson.Document: pub struct Document implements Display
+struct bson.Field: pub struct Field
+struct bson.ObjectId: pub struct ObjectId implements Display
+struct compress.Decoder: pub struct Decoder
+struct compress.Encoder: pub struct Encoder
+struct csv.Decoder: pub struct Decoder
+struct csv.Options: pub struct Options
+struct csv.Reader: pub struct Reader
+struct csv.Table: pub struct Table
+struct csv.Writer: pub struct Writer
+struct date.DateTime: pub struct DateTime implements Display
+struct date.Zone: pub struct Zone implements Display
+struct file.File: pub struct File
+struct file.Info: pub struct Info
+struct file.Options: pub struct Options
+struct file.Reader: pub struct Reader
+struct file.Writer: pub struct Writer
+struct hash.Crc32: pub struct Crc32
+struct hash.Fnv64: pub struct Fnv64
+struct http.Client: pub struct Client
+struct http.Config: pub struct Config
+struct http.Event: pub struct Event
+struct http.EventDecoder: pub struct EventDecoder
+struct http.Next: pub struct Next
+struct http.Part: pub struct Part
+struct http.Request: pub struct Request
+struct http.Response: pub struct Response implements Display
+struct http.Router: pub struct Router
+struct http.Server: pub struct Server
+struct http.StreamingResponse: pub struct StreamingResponse
+struct http.WebSocket: pub struct WebSocket
+struct log.Logger: pub struct Logger
+struct mysql.Config: pub struct Config implements Display
+struct mysql.Database: pub struct Database implements common.Database, common.Executor
+struct net.Conn: pub struct Conn
+struct net.Listener: pub struct Listener
+struct path.Entry: pub struct Entry
+struct postgres.Config: pub struct Config implements Display
+struct postgres.Database: pub struct Database implements common.Database, common.Executor
+struct postgres.Listener: pub struct Listener
+struct postgres.Notification: pub struct Notification
+struct postgres.Scram: pub struct Scram
+struct process.Child: pub struct Child
+struct process.Command: pub struct Command
+struct process.Output: pub struct Output
+struct process.Pipe: pub struct Pipe
+struct process.Status: pub struct Status implements Display
+struct random.Rng: pub struct Rng
+struct redis.Client: pub struct Client
+struct redis.Command: pub struct Command
+struct redis.Config: pub struct Config
+struct redis.Decoder: pub struct Decoder
+struct redis.Message: pub struct Message implements Display
+struct redis.Page: pub struct Page
+struct redis.Pipeline: pub struct Pipeline
+struct redis.Subscriber: pub struct Subscriber
+struct regex.Match: pub struct Match implements Display
+struct regex.Regex: pub struct Regex implements Display
+struct sql.Changes: pub struct Changes
+struct sql.Row: pub struct Row implements Display
+struct sql.Tx: pub struct Tx implements Executor
+struct sqlite.Database: pub struct Database implements common.Database, common.Executor
+struct url.Query: pub struct Query implements Display
+struct url.Url: pub struct Url implements Display
+struct uuid.Uuid: pub struct Uuid implements Display
+type http.Handler: pub type Handler = fn(Request): Task<Response>
+type http.Middleware: pub type Middleware = fn(Request, Next): Task<Response>
+type mysql.Changes: pub type Changes = common.Changes
+type mysql.Row: pub type Row = common.Row
+type mysql.Tx: pub type Tx = common.Tx
+type mysql.Value: pub type Value = common.Value
+type postgres.Changes: pub type Changes = common.Changes
+type postgres.Row: pub type Row = common.Row
+type postgres.Tx: pub type Tx = common.Tx
+type postgres.Value: pub type Value = common.Value
+type sqlite.Changes: pub type Changes = common.Changes
+type sqlite.Row: pub type Row = common.Row
+type sqlite.Tx: pub type Tx = common.Tx
+type sqlite.Value: pub type Value = common.Value
+variant bson.Value.Array: Array(items: List<Value>)
+variant bson.Value.Binary: Binary(subtype: u8, data: List<u8>)
+variant bson.Value.Bool: Bool(value: bool)
+variant bson.Value.DateTime: DateTime(ms: i64)
+variant bson.Value.DbPointer: DbPointer(ns: String, id: ObjectId)
+variant bson.Value.Decimal128: Decimal128(bytes: [u8; 16])
+variant bson.Value.Doc: Doc(value: Document)
+variant bson.Value.Double: Double(value: f64)
+variant bson.Value.Id: Id(value: ObjectId)
+variant bson.Value.Int32: Int32(value: i32)
+variant bson.Value.Int64: Int64(value: i64)
+variant bson.Value.JavaScript: JavaScript(code: String)
+variant bson.Value.JavaScriptWithScope: JavaScriptWithScope(code: String, scope: Document)
+variant bson.Value.MaxKey: MaxKey
+variant bson.Value.MinKey: MinKey
+variant bson.Value.Null: Null
+variant bson.Value.Regex: Regex(pattern: String, options: String)
+variant bson.Value.Symbol: Symbol(value: String)
+variant bson.Value.Text: Text(value: String)
+variant bson.Value.Timestamp: Timestamp(t: u32, i: u32)
+variant bson.Value.Undefined: Undefined
+variant date.Weekday.Friday: Friday
+variant date.Weekday.Monday: Monday
+variant date.Weekday.Saturday: Saturday
+variant date.Weekday.Sunday: Sunday
+variant date.Weekday.Thursday: Thursday
+variant date.Weekday.Tuesday: Tuesday
+variant date.Weekday.Wednesday: Wednesday
+variant file.Kind.Dir: Dir
+variant file.Kind.File: File
+variant file.Kind.Other: Other
+variant file.Kind.Symlink: Symlink
+variant file.Seek.Current: Current
+variant file.Seek.End: End
+variant file.Seek.Start: Start
+variant http.Message.Binary: Binary(data: List<u8>)
+variant http.Message.Text: Text(text: String)
+variant json.Value.Array: Array(items: List<Value>)
+variant json.Value.Bool: Bool(value: bool)
+variant json.Value.Int: Int(value: i64)
+variant json.Value.Null: Null
+variant json.Value.Number: Number(value: f64)
+variant json.Value.Object: Object(fields: Map<String, Value>)
+variant json.Value.Text: Text(value: String)
+variant log.Level.Debug: Debug
+variant log.Level.Error: Error
+variant log.Level.Info: Info
+variant log.Level.Off: Off
+variant log.Level.Warn: Warn
+variant net.TlsMode.Disable: Disable
+variant net.TlsMode.Prefer: Prefer
+variant net.TlsMode.Require: Require
+variant net.TlsMode.VerifyCa: VerifyCa
+variant net.TlsMode.VerifyFull: VerifyFull
+variant process.Stdio.Inherit: Inherit
+variant process.Stdio.Null: Null
+variant process.Stdio.Piped: Piped
+variant redis.Reply.Array: Array(items: List<Reply>)
+variant redis.Reply.Big: Big(digits: String)
+variant redis.Reply.Bool: Bool(value: bool)
+variant redis.Reply.Bulk: Bulk(data: List<u8>)
+variant redis.Reply.Double: Double(value: f64)
+variant redis.Reply.Error: Error(message: String)
+variant redis.Reply.Int: Int(value: i64)
+variant redis.Reply.Map: Map(entries: List<(Reply, Reply)>)
+variant redis.Reply.Nil: Nil
+variant redis.Reply.Push: Push(items: List<Reply>)
+variant redis.Reply.Set: Set(items: List<Reply>)
+variant redis.Reply.Simple: Simple(text: String)
+variant sql.Value.Blob: Blob(bytes: List<u8>)
+variant sql.Value.Bool: Bool(value: bool)
+variant sql.Value.Int: Int(value: i64)
+variant sql.Value.Null: Null
+variant sql.Value.Real: Real(value: f64)
+variant sql.Value.Text: Text(value: String)
+variant toml.Value.Array: Array(items: List<Value>)
+variant toml.Value.Bool: Bool(value: bool)
+variant toml.Value.Date: Date(text: String)
+variant toml.Value.Float: Float(value: f64)
+variant toml.Value.Int: Int(value: i64)
+variant toml.Value.Table: Table(fields: Map<String, Value>)
+variant toml.Value.Text: Text(value: String)
