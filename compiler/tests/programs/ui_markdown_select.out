@@ -16,4 +16,6 @@ dragged: ""
 cursor: Arrow
 the link opens: "https://example.com"
 ok      without selectable, nothing selects
-2 passed, 0 failed
+from the bullet: "pack the"
+ok      a drag from a list item's bullet selects from its words
+3 passed, 0 failed

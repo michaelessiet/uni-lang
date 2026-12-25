@@ -1865,7 +1865,10 @@ pub struct View<S> {
     }
 
     /// Lets the text of this view (a `Text` or a `RichText`) be selected with the pointer, as
-    /// a document's is, and copied with the system's Copy. `highlight` is the colour behind
+    /// a document's is, and copied with the system's Copy. On a view that holds texts (a
+    /// `Column`, a `Row`), a press anywhere in it that isn't on one of its selectable texts
+    /// (a list's bullet, its margin, the room between two paragraphs) starts the selection in
+    /// the one of them nearest the pointer. `highlight` is the colour behind
     /// what is selected, in place of the theme's: for text on a background of the theme's own
     /// selection colour (a message in the accent colour), where the theme's can't be seen.
     pub fn selectable(own self, highlight: Color? = None): View<S> {

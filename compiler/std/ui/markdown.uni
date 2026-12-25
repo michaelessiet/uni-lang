@@ -1120,14 +1120,16 @@ pub struct Markdown implements ui.Component {
 
     fn view(self): ui.View<Markdown> {
         const doc = document(self.source)
-        return Column(gap: 10) {
+        // Selectable as a whole too: a press beside a list's bullet or between two blocks
+        // selects from the block nearest it.
+        return selectable(Column(gap: 10) {
             for b in doc.blocks {
                 quoted(b.quote, self.block_view(b))
             }
             if self.copies > 0 {
                 CopyToClipboard(self.copies, ui.ClipContent { text: Some(self.copied.copy()) })
             }
-        }
+        }, self.selectable)
     }
 
     fn copy(mut self, own text: String) {

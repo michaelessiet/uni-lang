@@ -1,0 +1,55 @@
+// uni: test
+// A view that holds texts, made `.selectable()` (a message's bubble), starts a selection from a
+// press anywhere in it: beside a list's bullet, in its margin, between two paragraphs, in the
+// text nearest the pointer. Outside it, and on a text that isn't selectable outside it, a press
+// starts none, as before; a button in it is still pressed.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state pressed: i64 = 0
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 320) {
+            Column(padding: 12, gap: 12) {
+                Text("Outside the bubble")
+                Column(padding: 14, gap: 10, key: 3) {
+                    Text("First paragraph of the reply.").selectable()
+                    Row(gap: 8) {
+                        Text("•", width: 12)
+                        Text("A bullet's words.").selectable()
+                    }
+                    Row(gap: 8) {
+                        Text("2.", width: 12)
+                        Text("A number's words.").selectable()
+                    }
+                    Button("Press me", on_click: (mut me) => me.pressed += 1)
+                }
+                    .selectable()
+            }
+        }
+    }
+}
+
+test "a press beside the texts of a selectable view selects from the nearest" {
+    var app = ui.testing.start(Page {})
+    const first = app.frame_of(text: "First paragraph of the reply.")
+    const bullet = app.frame_of(text: "A bullet's words.")
+    const number = app.frame_of(text: "A number's words.")
+    // From the bullet, left of the words, to the middle of the next item.
+    app.drag(bullet.x - 14, bullet.y + 9, number.x + 46, number.y + 9)
+    print("from the bullet: \"{app.selected_text()}\"")
+    // From the margin, left of the first paragraph, to its middle.
+    app.drag(first.x - 10, first.y + 9, first.x + 38, first.y + 9)
+    print("from the margin: \"{app.selected_text()}\"")
+    // From the room between two paragraphs, upward.
+    app.drag(bullet.x + 30, bullet.y - 5, first.x + 1, first.y + 9)
+    print("from between: \"{app.selected_text()}\"")
+    // A press outside the bubble starts none, and clears it.
+    const outside = app.frame_of(text: "Outside the bubble")
+    app.drag(outside.x + 4, outside.y + 9, first.x + 38, first.y + 9)
+    print("from outside: \"{app.selected_text()}\"")
+    // A button in the bubble is pressed still.
+    app.click(text: "Press me")
+    print("pressed: {app.root.pressed}")
+}

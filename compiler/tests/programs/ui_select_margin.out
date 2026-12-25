@@ -1,0 +1,8 @@
+from the bullet: "A bullet's words.
+A num"
+from the margin: "First p"
+from between: "First pa"
+from outside: ""
+pressed: 1
+ok      a press beside the texts of a selectable view selects from the nearest
+1 passed, 0 failed
