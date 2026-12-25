@@ -143,7 +143,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
-| `.selectable()` | A `Text` or `RichText` whose text can be selected and copied ([below](#selectable-text)) |
+| `.selectable()` | A `Text` or `RichText` whose text can be selected and copied; on a view that holds texts, a press beside them selects from the nearest ([below](#selectable-text)) |
 | `.table()` | A column whose `Row`s are a table's: their cells line up in columns as wide as their widest cell's text; with less room the columns of longer text give up room, wrapping between words, and with less than their longest words take the table keeps that width, so in a `Row(scroll: true)` it scrolls across. Its border is drawn over its rows, which are cut to its corners (`compiler/tests/programs/ui_table.uni`) |
 | `.cursor(shape)` | The pointer's shape over the view, where nothing inside it has one of its own ([below](#the-pointer)) |
 | `.context_menu([MenuItem(...), ...])` | A menu where the view is right-clicked |
@@ -359,6 +359,12 @@ selection is drawn behind the glyphs in the theme's `selection` colour, or in
 message in the accent colour, when the selection is a tint of it); the system's Copy
 (Cmd-C, or Ctrl-C) puts what it holds on the window's clipboard, and Escape or a click
 elsewhere lets it go.
+
+On a view that holds texts (a `Column` or a `Row`, such as a message's bubble), `.selectable()`
+lets a press anywhere in it that isn't on one of its selectable texts (a list's bullet, its
+margin, the room between two paragraphs) begin the selection in the one of them nearest the
+pointer, as a document's margin does. A button in it is pressed as before. A selectable
+`markdown.Markdown` is selectable this way as a whole.
 
 A selection goes on from the text it began in into the selectable texts after or before it: a
 drag, or a click with Shift, ends in the selectable text under the pointer or nearest it, and

@@ -67,3 +67,10 @@ test "without selectable, nothing selects" {
     app.click_at(link_x(mut app, p.x, p.y + 9), p.y + 9)
     print("the link opens: \"{app.root.opened}\"")
 }
+
+test "a drag from a list item's bullet selects from its words" {
+    var app = ui.testing.start(Page {})
+    const item = app.frame_of(text: "pack the bakery list")
+    app.drag(item.x - 10, item.y + 9, item.x + 60, item.y + 9)
+    print("from the bullet: \"{app.selected_text()}\"")
+}

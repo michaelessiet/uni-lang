@@ -289,6 +289,56 @@ fn selectable_in(n: Node, x: f64, y: f64): String? {
     return None
 }
 
+/// Of the innermost view with `.selectable()` at a point that holds texts rather than being
+/// one (a message's bubble, a Markdown document), its selectable text nearest the point: a
+/// press beside a list's bullet, in the bubble's margin or between two paragraphs starts the
+/// selection there, as in a document, where it started none.
+fn selectable_near(rt: Runtime, x: f64, y: f64): String? {
+    var i = rt.layers.len - 1
+    while i >= 0 {
+        var trail: List<i64> = []
+        if find_path(rt.tree, rt.layers[i], mut trail) {
+            const layer = node_at(rt.tree, trail, 0)
+            if layer.frame.contains(x, y) {
+                return nearest_in(rt, selectable_box_in(layer, x, y), x, y)
+            }
+            if layer.kind == Dialog {
+                return None
+            }
+        }
+        i -= 1
+    }
+    return nearest_in(rt, selectable_box_in(rt.tree, x, y), x, y)
+}
+
+fn selectable_box_in(n: Node, x: f64, y: f64): String? {
+    if !n.frame.contains(x, y) && n.kind != Component {
+        return None
+    }
+    var i = n.children.len - 1
+    while i >= 0 {
+        const c = n.children[i]
+        if !is_layer(c.kind) {
+            if const b = selectable_box_in(c, x, y) {
+                return b
+            }
+        }
+        i -= 1
+    }
+    if n.kind != Text && n.kind != RichText && n.style.selectable && n.frame.contains(x, y) {
+        return n.path.copy()
+    }
+    return None
+}
+
+fn nearest_in(rt: Runtime, box: String?, x: f64, y: f64): String? {
+    const b = find(rt.tree, box ?? return None) ?? return None
+    var all: List<Selectable> = []
+    selectables_in(b, "", mut all)
+    const i = nearest_selectable(all, x, y)
+    return if i >= 0 { Some(all[i].path.copy()) } else { None }
+}
+
 /// A text element's lines as they are drawn, and where they start in the window.
 fn selectable_layout(mut rt: Runtime, n: Node): (shared text.Layout, f64, f64) {
     const spec = text_spec(n, rt.texts.scale)
@@ -307,7 +357,10 @@ fn selectable_text(rt: Runtime, n: Node): String {
 /// (Shift moves only its end), a double click selects a word and a triple click the
 /// paragraph; elsewhere the selection goes. Whether it was pressed in such a text.
 fn select_down(mut rt: Runtime, x: f64, y: f64, shift: bool, count: i64): bool {
-    const found = selectable_at(rt, x, y)
+    var found = selectable_at(rt, x, y)
+    if found == None {
+        found = selectable_near(rt, x, y)
+    }
     if found == None {
         rt.text_selection = TextSelection {}
         return false
