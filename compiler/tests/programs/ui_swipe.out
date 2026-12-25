@@ -34,4 +34,8 @@ at 68.8 armed
 down the list: true, did 1
 taken away: did 1
 ok      a finger swipes as two on a trackpad do
-7 passed, 0 failed
+before: true
+swiping: false
+["previous"]
+ok      a swipe puts away the tooltip of the view it starts on
+8 passed, 0 failed

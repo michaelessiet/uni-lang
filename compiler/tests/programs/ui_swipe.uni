@@ -21,6 +21,7 @@ struct Chat implements ui.Component {
             }
                 .on_swipe(Right, (mut me) => me.did.push("previous"), icon: ChevronLeft, moves: false)
                 .on_swipe(Left, (mut me) => me.did.push("next"), icon: ChevronRight, moves: false)
+                .tooltip("The channel before, or the next")
             Row(grow: 1, height: 0) {
                 Scroll(grow: 1, key: 2) {
                     for i in 0..20 {
@@ -176,4 +177,17 @@ test "a finger swipes as two on a trackpad do" {
     app.touch_move(f.x + 140, y)
     app.touch_cancel()
     print("taken away: did {app.root.did.len}")
+}
+
+test "a swipe puts away the tooltip of the view it starts on" {
+    var app = ui.testing.start(Chat {})
+    app.hover(key: 1)
+    app.advance(600)
+    print("before: {app.exists(role: Tooltip, label: "The channel before, or the next")}")
+    app.trackpad_swipe(84, key: 1, lift: false)
+    app.advance(600)
+    print("swiping: {app.exists(role: Tooltip)}")
+    app.trackpad_lift(100, 100)
+    app.settle()
+    print("{app.root.did}")
 }

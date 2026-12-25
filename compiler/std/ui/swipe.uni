@@ -152,8 +152,10 @@ fn swipe_start(mut rt: Runtime, x: f64, y: f64, toward: Toward): bool {
             return false
         }
     }
-    // What a finger pressed as it went down is no longer pressed: it moves.
+    // What a finger pressed as it went down is no longer pressed: it moves; and a tooltip there
+    // goes, as for a press, rather than stay up over the view swiped.
     rt.pressed = ""
+    hide_tooltip(mut rt)
     rt.swipe.coasting = true
     rt.swipe.on = Swiping { path: path, toward: toward }
     return true
