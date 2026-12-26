@@ -104,9 +104,14 @@ fn run_main() {
         print!("{}", usage(ui::Stream::Out));
         exit(0);
     }
-    // Commands that change files stop at a flag they do not know, rather than ignore it.
-    if matches!(cmd.as_str(), "fmt" | "fix") {
-        let known: &[&str] = if cmd == "fmt" { &["--check"] } else { &[] };
+    // Commands that change files stop at a flag they do not know, rather than ignore it. So does
+    // `uni check`: a mistyped flag in a build script would otherwise pass without a word.
+    if matches!(cmd.as_str(), "fmt" | "fix" | "check" | "clean") {
+        let known: &[&str] = match cmd.as_str() {
+            "fmt" => &["--check"],
+            "check" => &["--json", "--target", "--all-targets"],
+            _ => &[],
+        };
         if let Some(bad) = rest.iter().find(|a| a.starts_with('-') && !known.contains(&a.as_str())) {
             ui::error(&format!("`uni {}` has no option `{}`; `uni help` lists the commands", cmd, bad));
             exit(2);
