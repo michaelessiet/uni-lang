@@ -172,8 +172,9 @@ tessellated for the window's scale factor into a `Path` command, kept per icon, 
 `ui.Symbol` names them:
 
 `Plus`, `Minus`, `Close` (Lucide's `x`), `Check`, `Search`, `Trash`, `Pencil`, `SquarePen`, `Copy`,
-`Undo`, `Redo`, `RefreshCw`, `Play`, `ExternalLink`, `Link`, `Eye`, `Star`, `Settings`, `Menu`,
-`Ellipsis`, `ChevronDown`, `ChevronUp`, `ChevronLeft`, `ChevronRight`, `ChevronsUpDown`, `ArrowUp`,
+`Undo`, `Redo`, `RefreshCw`, `Play`, `ExternalLink`, `Link`, `Eye`, `Star`, `Pin`, `Archive`,
+`Settings`, `Menu`, `Ellipsis`, `ChevronDown`, `ChevronUp`, `ChevronLeft`, `ChevronRight`,
+`ChevronsUpDown`, `ArrowUp`,
 `ArrowDown`, `ArrowLeft`, `ArrowRight`, `Folder`, `FolderOpen`, `FolderPlus`, `File`, `FilePlus`,
 `Terminal`, `SquareTerminal`, `Globe`, `GitBranch`, `Network`, `PanelLeft`, `PanelRight`,
 `MessageSquare`, `Bot`, `Info`, `CircleCheck`, `CircleX`, `CircleAlert`, `TriangleAlert` and
@@ -1315,6 +1316,30 @@ Gestures are handlers on any view:
   (2 is twice as far apart as they began) and `rotation` in radians, clockwise. A second
   finger over a view with `.on_pinch` stops what the first was doing: a pan is cancelled.
 - **`.on_long_press(handler)`**, above.
+- **`.on_swipe(toward, handler, icon:, color:, moves:, mark:)`** runs its handler when the view is
+  swiped `Right` or `Left`: two fingers across a trackpad on macOS, or one across a screen,
+  lifted once they have gone 64 points, or flicked. Once for each way:
+
+  ```uni,ignore
+  Row { ... }
+      .on_swipe(Right, (mut me) => me.reply(i), icon: Undo)
+      .on_swipe(Left, (mut me) => me.archive(i), icon: Folder, color: Warning)
+  ```
+
+  The view follows the fingers, `icon` in a circle in the room it leaves, which takes `color`
+  once lifting them would run the handler (a Force Touch trackpad gives the fingers a tap
+  there), and springs back. Brought back before they lift, or taken away by the system, it
+  runs nothing. With `moves: false` the view stays and the icon comes in from its edge (with
+  `mark: Below`, under its edge, for a bar whose ends hold its own buttons); with
+  no `icon` the view goes as far as the fingers do, as a panel pushed off its edge does, and
+  one with a `.transition` that the handler takes out of the view leaves from there.
+
+  A gesture is a swipe or a scroll for as long as it lasts: one that starts up or down never
+  swipes, and a swipe scrolls nothing. The innermost view that takes a swipe that way has it,
+  a `Row(scroll: true)` with further to go before it. The pointer does not swipe: dragging
+  still selects text. Following the fingers builds and lays out nothing. Under Reduce Motion
+  the view still follows them, and is back at once. A swipe can't be seen until it is made,
+  so what it does needs a button, a menu item or a key as well.
 
 ### The safe area and the keyboard
 
@@ -1740,6 +1765,8 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `tap(...)`, `tap_at(x, y)`, `long_press(...)`, `swipe(from_x, from_y, to_x, to_y, ms:)` | A finger: a tap, one held until it presses long, one moved over `ms` and lifted |
 | `touch_down(x, y, finger:)`, `touch_move(...)`, `touch_up(...)`, `touch_cancel()` | Fingers one event at a time, `finger` telling them apart; the system taking them away |
 | `pinch(x, y, from:, to:, turn:)`, `trackpad_pinch(x, y, scale, rotation:)` | Two fingers moving apart and turning; a trackpad's pinch |
+| `trackpad_swipe(dx, ..., dy:, ms:, lift:)`, `trackpad_swipe_at(x, y, dx, ...)`, `trackpad_swipe_on(dx, dy:)`, `trackpad_lift(x, y, cancelled:)` | Two fingers across a trackpad, which lift unless `lift: false`; the same fingers going on; and lifting |
+| `swiped(...)` | How far a swipe draws an element from its place, and whether lifting the fingers would run its handler |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
 | `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)`, `layouts()` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |

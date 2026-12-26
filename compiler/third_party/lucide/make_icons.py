@@ -47,6 +47,8 @@ ICONS = [
     ("Link", "link"),
     ("Eye", "eye"),
     ("Star", "star"),
+    ("Pin", "pin"),
+    ("Archive", "archive"),
     ("Settings", "settings"),
     ("Menu", "menu"),
     ("Ellipsis", "ellipsis"),

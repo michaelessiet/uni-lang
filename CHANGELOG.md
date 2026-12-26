@@ -73,6 +73,9 @@ Everything since 0.1.0.
 - Building for Android and iOS with `--target`.
 - Experimental modules: `accessibility`, `assets`, `grpc`, `input`, `jsonschema`, `protobuf`,
   `screen` and `treesitter`. `image` reads JPEG, GIF, ICO and WebP.
+- A `ui` view takes swipes: `.on_swipe(Right, handler, icon: Undo)` runs its handler when two
+  fingers go across a trackpad over it, or one across a screen. The view follows them and
+  springs back; scrolling and selecting text stay as they were.
 - A `ui` window can float over other programs' windows (`Window(floating: true)`). With `glass`
   on macOS 26 and later it has the system's own Liquid Glass buttons, menus and tooltips.
 - `input.key`, `press` and `type_text` take `to:`, a process to send the keys to.

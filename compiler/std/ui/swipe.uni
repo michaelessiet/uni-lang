@@ -1,0 +1,329 @@
+// ---- Swipes (`.on_swipe`): two fingers across a trackpad, or one across the screen, over a
+// view. The view follows them, with what the swipe does shown behind it, and its handler runs
+// when they are lifted past where it says so. The runtime moves the view itself: following the
+// fingers, only the window is painted again, nothing is built or laid out.
+
+/// Which way a view is swiped (`.on_swipe`).
+pub enum Toward { Right, Left }
+
+/// How far the fingers go sideways before the gesture is a swipe, and how much further
+/// sideways than up or down: until then, and when it is not one, it scrolls.
+const SWIPE_SLOP: f64 = 8
+const SWIPE_ACROSS: f64 = 1.5
+
+/// How far a view is swiped for its handler to run when the fingers are lifted; and the least,
+/// for a quick flick that would have gone as far.
+const SWIPE_RUNS: f64 = 64
+const SWIPE_FLICK: f64 = 28
+/// How far ahead, in seconds, a flick's speed is counted.
+const SWIPE_AHEAD: f64 = 0.12
+
+/// The mark behind a view being swiped: the circle's width, and its symbol's.
+const SWIPE_MARK: f64 = 28
+const SWIPE_SYMBOL: f64 = 15
+
+/// How a view shows a swipe: the symbol of what it does, in a circle that takes `color` once
+/// lifting the fingers would do it; whether the view moves with the fingers; and, where it
+/// stays, whether the circle comes in over the view (`Center`) or under it (`Below`).
+struct SwipeLook {
+    symbol: Symbol? = None
+    color: Color = Accent
+    moves: bool = true
+    mark: Placement = Center
+}
+
+/// A mark to draw once the view's whole tree is painted, over what is under the view swiped.
+struct MarkDue {
+    rect: Rect
+    at: Swiped
+    look: SwipeLook
+}
+
+/// A swipe under the fingers: the view it moves and which way; how far they have gone; and
+/// whether lifting them now would run its handler.
+struct Swiping {
+    path: String = ""
+    toward: Toward = Right
+    dx: f64 = 0
+    dy: f64 = 0
+    armed: bool = false
+    samples: List<(f64, f64, f64)> = []
+}
+
+/// What a trackpad's fingers are doing sideways: nothing told yet (`watching`), a swipe
+/// (`on`), or, once `over`, nothing a view swipes for. `coasting` says the last gesture was a
+/// swipe, whose momentum scrolls nothing.
+struct SwipeState {
+    on: Swiping? = None
+    watching: bool = false
+    dx: f64 = 0
+    dy: f64 = 0
+    coasting: bool = false
+    /// The marks that wait for the tree to be painted.
+    due: List<MarkDue> = []
+    /// How many times a view was swiped to where its handler would run, or back from it: the
+    /// platform gives the fingers a tap for each.
+    ticks: i64 = 0
+}
+
+/// A view drawn away from its place, following a swipe or springing back from one.
+struct Swiped {
+    at: Spring
+    toward: Toward
+    armed: bool = false
+}
+
+// ---- From the platform: a trackpad's scrolling, a finger, or a test's.
+
+/// A step of a trackpad's scrolling, `dx` and `dy` the way what is under the fingers would go,
+/// with where the gesture is: `Began` as they touch it, `Changed`, and `Ended` as they lift.
+/// Whether a swipe took it, so that it scrolls nothing.
+fn pad_swipe(mut rt: Runtime, x: f64, y: f64, dx: f64, dy: f64, phase: Phase): bool {
+    match phase {
+        Began => {
+            swipe_over(mut rt, false)
+            rt.swipe.watching = true
+            rt.swipe.coasting = false
+            rt.swipe.dx = 0
+            rt.swipe.dy = 0
+        }
+        Ended => {
+            rt.swipe.watching = false
+            return swipe_over(mut rt, true)
+        }
+        Cancelled => {
+            rt.swipe.watching = false
+            return swipe_over(mut rt, false)
+        }
+        _ => {}
+    }
+    if rt.swipe.on != None {
+        swipe_by(mut rt, dx, dy)
+        return true
+    }
+    if !rt.swipe.watching {
+        return false
+    }
+    rt.swipe.dx += dx
+    rt.swipe.dy += dy
+    const across = math.abs(rt.swipe.dx)
+    const along = math.abs(rt.swipe.dy)
+    if math.max(across, along) < SWIPE_SLOP {
+        return false
+    }
+    // Told once a gesture: one that scrolls goes on scrolling whichever way it turns.
+    rt.swipe.watching = false
+    if across < along * SWIPE_ACROSS || !swipe_start(mut rt, x, y, if rt.swipe.dx > 0 { Right } else { Left }) {
+        return false
+    }
+    swipe_by(mut rt, rt.swipe.dx, rt.swipe.dy)
+    return true
+}
+
+/// A step of a trackpad's two fingers over a point, `dx` and `dy` the way what is under them
+/// goes: a swipe takes it, or else a row that scrolls across takes the sideways part, and what
+/// is left scrolls up or down.
+fn pad_step(mut rt: Runtime, x: f64, y: f64, dx: f64, dy: f64, phase: Phase) {
+    if !pad_swipe(mut rt, x, y, dx, dy, phase) {
+        scroll_step(mut rt, x, y, dx, dy, true)
+    }
+}
+
+/// Scrolls what is under a point: a row that scrolls across takes the sideways part, and then,
+/// where the movement is mostly sideways, nothing goes up or down.
+fn scroll_step(mut rt: Runtime, x: f64, y: f64, dx: f64, dy: f64, elastic: bool) {
+    if dx != 0 && wheel_x(mut rt, x, y, -dx) && math.abs(dx) >= math.abs(dy) {
+        return
+    }
+    if dy != 0 {
+        wheel(mut rt, x, y, -dy, elastic: elastic)
+    }
+}
+
+/// Starts swiping the innermost view at a point that takes a swipe that way, unless a row that
+/// scrolls across is there and has further to go: the row scrolls, as a wide table in a
+/// message does. Whether one was there.
+fn swipe_start(mut rt: Runtime, x: f64, y: f64, toward: Toward): bool {
+    const path = gesture_target(rt, x, y, if toward == Right { SwipesRight } else { SwipesLeft }) ?? return false
+    if const row = scroll_x_at(rt.tree, x, y) {
+        const at = rt.scroll_x.get(row) ?? 0.0
+        const most = rt.scroll_x_max.get(row) ?? 0.0
+        if (toward == Right && at > 0.5) || (toward == Left && at < most - 0.5) {
+            return false
+        }
+    }
+    // What a finger pressed as it went down is no longer pressed: it moves; and a tooltip there
+    // goes, as for a press, rather than stay up over the view swiped.
+    rt.pressed = ""
+    hide_tooltip(mut rt)
+    rt.swipe.coasting = true
+    rt.swipe.on = Swiping { path: path, toward: toward }
+    return true
+}
+
+/// The fingers went on by `dx` and `dy`.
+fn swipe_by(mut rt: Runtime, dx: f64, dy: f64) {
+    var s = take(mut rt.swipe.on) ?? return
+    s.dx += dx
+    s.dy += dy
+    add_sample(mut s.samples, rt.now, s.dx, s.dy)
+    const look = swipe_look(rt, s.path, s.toward) ?? return
+    const far = math.max(0.0, if s.toward == Right { s.dx } else { -s.dx })
+    const armed = far >= SWIPE_RUNS
+    if armed != s.armed {
+        s.armed = armed
+        rt.swipe.ticks += 1
+    }
+    // Past where it runs a view with a symbol gives way less and less, so that it says it has
+    // come far enough; one with none (a panel pushed off its edge) goes with the fingers.
+    const shown = if look.symbol == None || far <= SWIPE_RUNS { far } else { SWIPE_RUNS + (far - SWIPE_RUNS) * 0.3 }
+    var at = spring(Snappy, 0)
+    at.snap_to(if s.toward == Right { shown } else { -shown })
+    rt.swiped[s.path.copy()] = Swiped { at: at, toward: s.toward, armed: armed }
+    rt.swipe.on = s
+}
+
+/// The fingers lifted (`lifted`), or were taken away: a view swiped far enough, or flicked,
+/// has its handler run, and it springs back to its place. Whether one was being swiped.
+fn swipe_over(mut rt: Runtime, lifted: bool): bool {
+    const s = take(mut rt.swipe.on) ?? return false
+    const way = if s.toward == Right { 1.0 } else { -1.0 }
+    const far = s.dx * way
+    const speed = velocity(s.samples).0 * way
+    const runs = lifted && (far >= SWIPE_RUNS && speed > -200 || far >= SWIPE_FLICK && far + speed * SWIPE_AHEAD >= SWIPE_RUNS * 1.5)
+    if const was = rt.swiped.get(s.path) {
+        var v = was.copy()
+        v.armed = runs
+        v.at.target = 0
+        if rt.reduce_motion {
+            v.at.snap_to(0)
+        }
+        rt.swiped[s.path.copy()] = v
+    }
+    if runs {
+        if const n = find(rt.tree, s.path) {
+            const slot = if s.toward == Right { n.swipe_right } else { n.swipe_left }
+            if slot >= 0 {
+                const owner = n.owner.copy()
+                rt.run_action(owner, slot)
+            }
+        }
+    }
+    return true
+}
+
+/// How the view at `path` shows a swipe that way; `None` when it takes none any more.
+fn swipe_look(rt: Runtime, path: str, toward: Toward): SwipeLook? {
+    const n = find(rt.tree, path) ?? return None
+    return if toward == Right { n.style.swipe_right.copy() } else { n.style.swipe_left.copy() }
+}
+
+/// A frame of the clock: the views let go of spring back to their places.
+fn tick_swiped(mut rt: Runtime, dt: f64) {
+    if rt.swiped.len == 0 {
+        return
+    }
+    const held = if const s = rt.swipe.on { s.path.copy() } else { String.new() }
+    var back: List<(String, Swiped)> = []
+    for p, v in rt.swiped {
+        if p != held {
+            back.push((p.copy(), v.copy()))
+        }
+    }
+    for b in back {
+        var (p, v) = b.copy()
+        v.at.step(dt)
+        if v.at.at_rest() || !has_node(rt.tree, p) {
+            rt.swiped.remove(p)
+        } else {
+            rt.swiped[p.copy()] = v
+        }
+    }
+}
+
+/// Whether a view let go of is still on its way back.
+fn swiped_back(rt: Runtime): bool {
+    const held = if rt.swipe.on == None { 0 } else { 1 }
+    return rt.swiped.len > held
+}
+
+// ---- Drawing.
+
+/// A view, away from its place when it is swiped.
+fn paint_in_place(mut rt: Runtime, n: Node, mut scene: Scene) {
+    if rt.swiped.len > 0 {
+        if const v = rt.swiped.get(n.path) {
+            const now = v.copy()
+            paint_swiped(mut rt, n, now, mut scene)
+            return
+        }
+    }
+    paint_plain(mut rt, n, mut scene)
+}
+
+/// A view being swiped, or on its way back: the mark of what it does in the room it leaves,
+/// then the view, moved.
+fn paint_swiped(mut rt: Runtime, n: Node, v: Swiped, mut scene: Scene) {
+    const off = v.at.value
+    const look = (if v.toward == Right { n.style.swipe_right.copy() } else { n.style.swipe_left.copy() }) ?? SwipeLook {}
+    if look.moves {
+        paint_swipe_mark(mut rt, n.frame, off, v, look, mut scene)
+        var m = n.copy()
+        shift_node(mut m, off, 0)
+        paint_plain(mut rt, m, mut scene)
+        return
+    }
+    // Over a view that stays, the mark comes in from its edge.
+    paint_plain(mut rt, n, mut scene)
+    if look.mark == Below {
+        rt.swipe.due.push(MarkDue { rect: n.frame, at: v.copy(), look: look })
+        return
+    }
+    paint_swipe_mark(mut rt, n.frame, off, v, look, mut scene)
+}
+
+/// Draws the marks that waited.
+fn paint_swipe_marks(mut rt: Runtime, mut scene: Scene) {
+    if rt.swipe.due.len == 0 {
+        return
+    }
+    const due = swap_out(mut rt.swipe.due, [])
+    for d in due {
+        paint_swipe_mark(mut rt, d.rect, d.at.at.value, d.at, d.look, mut scene)
+    }
+}
+
+fn paint_swipe_mark(mut rt: Runtime, r: Rect, off: f64, v: Swiped, look: SwipeLook, mut scene: Scene) {
+    const symbol = look.symbol ?? return
+    const far = math.abs(off)
+    const share = math.min(1.0, far / SWIPE_RUNS)
+    if share < 0.1 {
+        return
+    }
+    // It grows as it is uncovered, to its whole size where the handler runs, and no taller
+    // than the view it is in.
+    const under = !look.moves && look.mark == Below
+    const size = (if under { SWIPE_MARK } else { math.min(SWIPE_MARK, r.height) }) * (0.5 + 0.5 * share)
+    const x = if v.toward == Right { r.x + far / 2 } else { r.x + r.width - far / 2 }
+    const y = if under { r.y + r.height + 10 + SWIPE_MARK / 2 } else { r.y + r.height / 2 }
+    const t = rt.theme.copy()
+    const color = resolve(t, look.color)
+    const box = Rect { x: x - size / 2, y: y - size / 2, width: size, height: size }
+    if !look.moves {
+        // Over what is shown there: on the window's background, so that it is read, and lifted
+        // off it.
+        scene.commands.push(Shadow(Rect { x: box.x, y: box.y + 2, width: size, height: size }, size / 2, 8, with_alpha(t.shadow, t.shadow.a * share)))
+        scene.commands.push(Quad(box, with_alpha(t.background, share), None, 0, size / 2))
+    }
+    const fill = if v.armed { color } else { t.subtle }
+    scene.commands.push(Quad(box, with_alpha(fill, fill.a * share), None, 0, size / 2))
+    const s = math.round(SWIPE_SYMBOL * size / SWIPE_MARK)
+    const ink = if v.armed { readable_ink(color) } else { t.foreground }
+    paint_icon(mut rt, symbol, Rect { x: x - s / 2, y: y - s / 2, width: s, height: s }, with_alpha(ink, share), 2, mut scene)
+}
+
+/// Black or white, whichever is read better on a colour.
+fn readable_ink(c: Rgba): Rgba {
+    const light = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    return if light > 0.6 { Rgba { r: 0, g: 0, b: 0, a: 1 } } else { Rgba { r: 1, g: 1, b: 1, a: 1 } }
+}

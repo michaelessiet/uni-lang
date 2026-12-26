@@ -864,6 +864,23 @@ pub extern objc class NSCursor: NSObject {
     fn show(self)
 }
 
+/// The taps a trackpad with Force Touch gives the fingers on it; nothing on another.
+@framework("AppKit")
+pub extern objc class NSHapticFeedbackManager: NSObject {
+    fn defaultPerformer(): NSHapticFeedbackPerformer
+}
+
+@framework("AppKit")
+pub extern objc class NSHapticFeedbackPerformer: NSObject {
+    /// `NS_HAPTIC_ALIGNMENT` and the others, at `NS_HAPTIC_NOW`.
+    fn performFeedbackPattern_performanceTime(self, pattern: i64, time: u64)
+}
+
+/// The tap for something being dragged that comes into line, or to where letting go does
+/// something.
+pub const NS_HAPTIC_ALIGNMENT: i64 = 1
+pub const NS_HAPTIC_NOW: u64 = 1
+
 @framework("AppKit")
 pub extern objc class NSEvent: NSObject {
     @selector("type")
