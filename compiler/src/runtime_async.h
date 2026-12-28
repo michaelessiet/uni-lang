@@ -71,7 +71,7 @@ UNI_GLOBAL pthread_cond_t uni_work_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
 UNI_GLOBAL pthread_cond_t uni_done_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
 UNI_GLOBAL uni_task *uni_jobs_head, *uni_jobs_tail, *uni_done_head;
 UNI_GLOBAL int uni_workers;
-/* Workers waiting on another job (a blocking receive, `wait()`), under `uni_mu`. */
+/* Workers waiting on another job (a blocking receive, `wait()`) or for input, under `uni_mu`. */
 UNI_GLOBAL int uni_workers_waiting;
 
 /* The event loop sleeps in `poll()`; a byte written here wakes it from another thread. */
@@ -516,9 +516,10 @@ static bool uni_worker_start(void) {
     return true;
 }
 
-/* A worker is about to wait for something another job does: if every worker is waiting so and
- * jobs are queued, one more worker starts, so that jobs waiting on each other (consumers that
- * receive what queued producers will send) cannot take every thread and wait for ever. */
+/* A worker is about to wait for something another job does, or has waited a while for input: if
+ * every worker is waiting so and jobs are queued, one more worker starts, so that jobs waiting
+ * on each other (consumers that receive what queued producers will send) cannot take every
+ * thread and wait for ever. */
 static void uni_worker_wait_begin(void) {
     if (!uni_is_worker) return;
     pthread_mutex_lock(&uni_mu);
@@ -1027,21 +1028,45 @@ static void uni_io_fail_fd(int fd, const char *why) {
     }
 }
 
-/* The same operation outside the event loop: this thread waits in `poll()`. */
+/* How long a worker waits for input before it counts as waiting. */
+#define UNI_IO_GRACE_MS 100
+
+/* The same operation outside the event loop: this thread waits in `poll()`. A worker that has
+ * waited a while counts as waiting, as in a blocking receive: a job that reads what a child
+ * process or a server sends for as long as that runs would otherwise hold its thread, and once
+ * the others wait too, the jobs queued behind them would never run. Not at once: the pool would
+ * then grow by a thread for each short wait too, and a program that spawns a thousand requests
+ * would send them all together. */
 static void uni_io_block(uni_io *io) {
+    int64_t count_at = 0;
+    bool counted = false;
     while (!io->attempt(io)) {
-        int timeout = -1;
+        int64_t left = 1000000;
+        bool limited = false;
         if (io->deadline) {
-            int64_t left = io->deadline - uni_now_ms();
+            left = io->deadline - uni_now_ms();
             if (left <= 0) {
                 io->expire(io);
-                return;
+                break;
             }
-            timeout = (int)(left > 1000000 ? 1000000 : left);
+            limited = true;
+        }
+        if (uni_is_worker && !counted) {
+            int64_t now = uni_now_ms();
+            if (!count_at) count_at = now + UNI_IO_GRACE_MS;
+            if (now >= count_at) {
+                uni_worker_wait_begin();
+                counted = true;
+            } else if (!limited || left > count_at - now) {
+                left = count_at - now;
+                limited = true;
+            }
         }
         struct pollfd p = {io->fd, io->events, 0};
+        int timeout = !limited ? -1 : (int)(left > 1000000 ? 1000000 : left);
         while (poll(&p, 1, timeout) < 0 && errno == EINTR) {}
     }
+    if (counted) uni_worker_wait_end();
 }
 
 /* The milliseconds until the first operation's deadline, or -1. */
