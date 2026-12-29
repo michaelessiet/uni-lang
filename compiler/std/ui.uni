@@ -155,20 +155,31 @@ pub struct System {
     pub accent: Rgba? = None
 }
 
-/// The least width of the window being shown, as its `Window` gave it.
-fn window_least_width(rt: Runtime): f64 {
-    if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
-        return rt.tree.children[0].style.window_min_width
+/// How small and how large a person can make a window, as its `Window` gave it, and whether
+/// they can at all.
+pub struct WindowLimits {
+    pub min_width: f64 = 120
+    pub min_height: f64 = 80
+    /// None is no limit.
+    pub max_width: f64? = None
+    pub max_height: f64? = None
+    pub resizable: bool = true
+
+    /// `width` by `height`, or what is nearest to it within the limits; the least size wins
+    /// over a largest one that is smaller.
+    pub fn hold(self, width: f64, height: f64): (f64, f64) {
+        const w = math.min(width, self.max_width ?? width)
+        const h = math.min(height, self.max_height ?? height)
+        return (math.max(w, self.min_width), math.max(h, self.min_height))
     }
-    return 120.0
 }
 
-/// Its least height.
-fn window_least_height(rt: Runtime): f64 {
+/// The limits of the window being shown.
+fn window_limits(rt: Runtime): WindowLimits {
     if rt.tree.children.len > 0 && rt.tree.children[0].kind == Window {
-        return rt.tree.children[0].style.window_min_height
+        return rt.tree.children[0].style.limits
     }
-    return 80.0
+    return WindowLimits {}
 }
 
 /// Whether the window is one that is never put on the screen (`Window(shown: false)`).
@@ -624,9 +635,8 @@ struct Style {
     /// How the element shows a swipe each way (`.on_swipe`).
     swipe_right: SwipeLook? = None
     swipe_left: SwipeLook? = None
-    /// A window's least size, which the person can't drag it under.
-    window_min_width: f64 = 120
-    window_min_height: f64 = 80
+    /// How small and how large the person can make a window.
+    limits: WindowLimits = WindowLimits {}
     /// A canvas painted again at each refresh (`Canvas(animated: true)`).
     ticks: bool = false
     /// The column before a menu item's label, for checks and icons.
@@ -969,8 +979,9 @@ pub struct View<S> {
     /// A slider's handler, given the new value; a select's, given the option chosen.
     value_change: fn(mut S, own f64)? = None
     pick: fn(mut S, own i64)? = None
-    /// A window's `on_active`, and its `on_close`.
+    /// A window's `on_active`, its `on_full_screen`, and its `on_close`.
     active: fn(mut S, own bool)? = None
+    full_screen: fn(mut S, own bool)? = None
     close: fn(mut S)? = None
     /// A window's key, which names it among the program's windows.
     window_key: String = ""
@@ -1071,7 +1082,11 @@ pub struct View<S> {
     /// Transparency, Increase Contrast, the accent colour) when the window opens and again
     /// whenever one changes, for a program that draws in colours of its own to follow them.
     /// `min_width` and `min_height` are the least the person can make the window, for a
-    /// layout that has no room under them; 120 by 80 when not given.
+    /// layout that has no room under them; 120 by 80 when not given. `max_width` and
+    /// `max_height` are the most, and with `resizable: false` they can't change its size at
+    /// all. The window follows them as the view changes: one that is too small for them then
+    /// grows, and one too large shrinks. `on_full_screen` is given whether the window fills
+    /// the screen, each time it starts or stops.
     ///
     /// With `shown: false` the window is never put on the screen: it is there for what it
     /// holds (a menu bar program's `status_items` and `global_keys`, its streams and effects),
@@ -1087,12 +1102,12 @@ pub struct View<S> {
     /// A floating window takes the keys whenever they went elsewhere while its `focused` is
     /// true, still without activating its program: after its program clicked in the app in
     /// front, say. Its program sets `focused` back to false once `on_active` says it has them.
-    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, min_width: f64? = None, min_height: f64? = None, own children: List<View<S>> = []): View<S> {
-        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, floating: floating, window_min_width: min_width ?? 120.0, window_min_height: min_height ?? 80.0 }
+    pub fn Window(title: str, width: f64 = 800, height: f64 = 600, theme: Theme? = None, dark_theme: Theme? = None, title_bar: TitleBar = Standard, glass: f64? = None, own menus: List<View<S>> = [], keymap: Keymap? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own on_active: fn(mut S, own bool)? = None, safe_area: bool = true, key: str = "", own on_close: fn(mut S)? = None, focused: bool = false, dock_badge: str = "", own dock_menu: List<View<S>> = [], own status_items: List<View<S>> = [], own on_notification_click: fn(mut S, own String)? = None, own on_open_urls: fn(mut S, own List<String>)? = None, own global_keys: List<KeyBinding<S>> = [], own on_system: fn(mut S, own System)? = None, shown: bool = true, floating: bool = false, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, resizable: bool = true, own on_full_screen: fn(mut S, own bool)? = None, own children: List<View<S>> = []): View<S> {
+        var style = Style { width: width, height: height, safe_area: safe_area, focus_when: focused, unseen: !shown, floating: floating, limits: WindowLimits { min_width: min_width ?? 120.0, min_height: min_height ?? 80.0, max_width: max_width, max_height: max_height, resizable: resizable } }
         if const t = theme {
             style.selected = t.dark
         }
-        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys, system: on_system }
+        return View<S> { kind: Window, text: title.copy(), style: style, keys: on_key, children: children, keymap: keymap.copy(), context: key_context.copy(), theme: theme.copy(), dark_theme: dark_theme.copy(), title_bar: title_bar, glass: glass, bar: menus, active: on_active, close: on_close, window_key: key.copy(), badge: dock_badge.copy(), dock: dock_menu, status: status_items, notice_click: on_notification_click, open_urls: on_open_urls, global_keys: global_keys, system: on_system, full_screen: on_full_screen }
     }
 
     /// A program of several windows: its children are its `Window`s, each open while it is in
@@ -2566,9 +2581,10 @@ struct Node {
     value_slot: i64 = -1
     options: List<String> = []
     option_slot: i64 = -1
-    /// A window's `on_active`: the handler given false, and the one given true after it; and
-    /// its `on_close`.
+    /// A window's `on_active`: the handler given false, and the one given true after it; its
+    /// `on_full_screen`, the same; and its `on_close`.
     active_slot: i64 = -1
+    full_screen_slot: i64 = -1
     close_slot: i64 = -1
     /// A window's key, and, on a window that is not the one at the top of the view, the
     /// program's window it is (`Win.id`): -2 for one closed or shown already, which takes no
@@ -2671,6 +2687,12 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         if v.active != None {
             const h = shared take(mut v.active)!
             n.active_slot = cx.table.actions.len
+            cx.table.actions.push((mut s) => h(mut s, false))
+            cx.table.actions.push((mut s) => h(mut s, true))
+        }
+        if v.full_screen != None {
+            const h = shared take(mut v.full_screen)!
+            n.full_screen_slot = cx.table.actions.len
             cx.table.actions.push((mut s) => h(mut s, false))
             cx.table.actions.push((mut s) => h(mut s, true))
         }
@@ -4215,6 +4237,8 @@ struct Runtime {
     increase_contrast: bool = false
     /// Whether the window is in front and can be seen, as `Window(on_active:)` was last told.
     active: bool = true
+    /// Whether the window fills the screen, as `Window(on_full_screen:)` was last told.
+    full_screen: bool = false
     /// The chords of a key sequence typed so far (`"cmd-k"` of `"cmd-k cmd-s"`), what they are
     /// bound to themselves, and when the last was typed.
     pending_keys: String = ""
@@ -6238,6 +6262,20 @@ struct Runtime {
         if self.tree.children.len > 0 && self.tree.children[0].kind == Window && self.tree.children[0].active_slot >= 0 {
             const owner = self.tree.children[0].owner.copy()
             const slot = self.tree.children[0].active_slot + if on { 1 } else { 0 }
+            self.run_action(owner, slot)
+        }
+    }
+
+    /// The window fills the screen now, or no longer: its `on_full_screen` handler runs, given
+    /// which, when that changed.
+    fn set_full_screen(mut self, on: bool) {
+        if on == self.full_screen {
+            return
+        }
+        self.full_screen = on
+        if self.tree.children.len > 0 && self.tree.children[0].kind == Window && self.tree.children[0].full_screen_slot >= 0 {
+            const owner = self.tree.children[0].owner.copy()
+            const slot = self.tree.children[0].full_screen_slot + if on { 1 } else { 0 }
             self.run_action(owner, slot)
         }
     }
@@ -8831,6 +8869,18 @@ pub struct Tester<C> {
     pub fn set_active(mut self, on: bool) {
         self.rt.set_active(on)
         self.frame()
+    }
+
+    /// The window filling the screen, or back from it: its `on_full_screen` handler runs when
+    /// that changed, and a frame.
+    pub fn set_full_screen(mut self, on: bool) {
+        self.rt.set_full_screen(on)
+        self.frame()
+    }
+
+    /// How small and how large a person can make the window, as the view says now.
+    pub fn window_limits(self): WindowLimits {
+        return window_limits(self.rt)
     }
 
     /// The theme the window paints with now.

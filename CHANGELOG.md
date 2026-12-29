@@ -78,6 +78,9 @@ Everything since 0.1.0.
   springs back; scrolling and selecting text stay as they were.
 - A `ui` window can float over other programs' windows (`Window(floating: true)`). With `glass`
   on macOS 26 and later it has the system's own Liquid Glass buttons, menus and tooltips.
+- A `ui` window has a largest size as well as a least one (`Window(max_width:, max_height:)`),
+  both followed as the view changes; `resizable: false` keeps it the size it is, and
+  `on_full_screen` tells the program when it fills the screen.
 - `input.key`, `press` and `type_text` take `to:`, a process to send the keys to.
 - `http.stream` and `http.event_stream` take a `gone` channel, which closes when the client
   leaves. `net` speaks ALPN.
