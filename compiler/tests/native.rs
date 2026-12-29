@@ -166,6 +166,35 @@ fn native_objects_are_cached() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// §12.1/native-cache: the C written for a program's assets lives in the cache, where a build
+// marks it as used, which is no change to it: an unchanged program is not built again.
+#[test]
+fn a_program_with_assets_is_cached() {
+    let dir = scratch("assets-cache");
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    write(&dir, "uni.toml", "[package]\nname = \"app\"\n");
+    write(&dir, "assets/hello.txt", "hello\n");
+    write(&dir, "main.uni", "@experimental import assets\n\nfn main(): Result<void> {\n    print(assets.text(\"hello.txt\")?.trim())\n}\n");
+    let run = || {
+        let out = uni_with(&dir, &["run", "."], Some(&cache), &[("UNI_BUILD_LOG", "1")]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        out
+    };
+    let kept = || std::fs::read_dir(&cache).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count();
+    let first = run();
+    assert_eq!((text(&first.stdout), compiled(&first).len()), ("hello\n".to_string(), 1), "{:?}", log_lines(&first));
+    let one = kept();
+    for _ in 0..2 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let again = run();
+        assert_eq!(text(&again.stdout), "hello\n");
+        assert!(text(&again.stderr).is_empty(), "{}", text(&again.stderr));
+        assert_eq!(kept(), one, "no second copy of the program is kept");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // §12.1/native-cache: a library file named in `libraries` and the environment variables the C
 // compiler reads are part of the key: a rebuilt library is linked again, and a header found
 // through another `CPATH` compiles the source again.

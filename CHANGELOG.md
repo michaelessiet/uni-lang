@@ -114,6 +114,9 @@ Everything since 0.1.0.
   dead first address used to take the whole limit. The `_blocking` calls stop at the limit during
   the name lookup too, and say `timed out`, as the async ones do.
 - A child process no longer inherits a socket that another thread was opening as it started.
+- An unchanged program with assets, which every program that uses `ui` is, comes from the build
+  cache as others do. It was linked anew at each `uni run`, `build` and `test`, and each time
+  one more copy of it was kept.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
