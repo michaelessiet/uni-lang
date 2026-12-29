@@ -595,6 +595,10 @@ struct Style {
     /// How changes to the element move, and how it enters and leaves.
     animated: Curve? = None
     transition: Transition? = None
+    /// A text whose words fade in as they are added to it (`.arriving()`), and a list whose
+    /// content glides to its end (`ListView(glides: true)`).
+    arriving: bool = false
+    glides: bool = false
     /// A slider's range, step and value.
     min: f64 = 0
     max: f64 = 1
@@ -1565,10 +1569,11 @@ pub struct View<S> {
     /// heights, measured as they appear and estimated until then. `row_key` gives each row an
     /// identity (an id, never the index), which keeps what is on screen in place when rows are
     /// added or removed above it; `anchor: Bottom` keeps the list at its end while it is there,
-    /// as a chat follows its newest message. `scroll_to` keeps a row in view. The wheel, a
-    /// fling and keys scroll it, as they do a `Scroll`.
-    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, estimated_height: f64? = None, own row_key: RowKey<S>? = None, anchor: Anchor = Top, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, grow: f64 = 0, fade: f64 = 0, key: i64? = None): View<S> {
-        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow, anchor: anchor, fade: fade }
+    /// as a chat follows its newest message, and with `glides` what is added there moves it up
+    /// over about a fifth of a second rather than at once. `scroll_to` keeps a row in view. The
+    /// wheel, a fling and keys scroll it, as they do a `Scroll`.
+    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, estimated_height: f64? = None, own row_key: RowKey<S>? = None, anchor: Anchor = Top, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, grow: f64 = 0, fade: f64 = 0, key: i64? = None, glides: bool = false): View<S> {
+        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow, anchor: anchor, fade: fade, glides: glides }
         st.first_row = scroll_to ?? -1
         st.estimated = estimated_height ?? 0
         return View<S> { kind: List, label: "List", style: st, key: key, rows: Rows<S> { count: count, build: row, key: row_key } }
@@ -2007,6 +2012,18 @@ pub struct View<S> {
     pub fn transition(own self, kind: Transition): View<S> {
         var v = self
         v.style.transition = kind
+        return v
+    }
+
+    /// Has the words added to the end of this view's texts (`Text` and `RichText`, it or those
+    /// inside it) fade in one after another, for text that comes in pieces, as a reply being
+    /// written does. The words of a piece are spread over the time until the next is likely to
+    /// come, however large the pieces; a text that appears comes in whole the same way. It is
+    /// laid out, selected and read aloud as if all of it were there. Drawn on the window's
+    /// clock: nothing is built or laid out for it. Under Reduce Motion words are there at once.
+    pub fn arriving(own self): View<S> {
+        var v = self
+        set_arriving(mut v)
         return v
     }
 
@@ -3520,6 +3537,8 @@ struct Boxes {
     /// The editors that show a block under a line, or keep a line in the middle, laid out in
     /// the frame in progress.
     editors: List<String> = []
+    /// How far short of its place each list draws its rows, by path (`ListState.glide`).
+    glides: Map<String, f64> = Map<String, f64> {}
 
     fn id(mut self, path: str): i64 {
         if const id = self.ids.get(path) {
@@ -3773,7 +3792,8 @@ struct Boxes {
             // Its block goes by its line, once the editor is in place (`place_blocks`).
             return
         }
-        const dy = if n.kind == Scroll || n.kind == Menu { scroll.get(n.path) ?? 0.0 } else { 0.0 }
+        // A list's rows are laid out where it is scrolled to, and drawn short of it as it glides.
+        const dy = if n.kind == Scroll || n.kind == Menu { scroll.get(n.path) ?? 0.0 } else if n.kind == List { -(self.glides.get(n.path) ?? 0.0) } else { 0.0 }
         const dx = if n.style.scroll_x { scroll_x.get(n.path) ?? 0.0 } else { 0.0 }
         for mut c in n.children {
             if !is_layer(c.kind) {
@@ -4014,7 +4034,7 @@ pub fn draw(scene: Scene, mut frame: gpu.Frame, scale: f64 = 1) {
                 for g in sprites {
                     const dest = gpu.Rect { x: g.x as f64, y: g.y as f64, width: g.tile.width as f64, height: g.tile.height as f64 }
                     if g.color {
-                        frame.color_sprite(dest, g.tile)
+                        frame.color_sprite(dest, g.tile, opacity: ink.a)
                     } else {
                         frame.sprite(dest, g.tile, ink)
                     }
@@ -4295,6 +4315,11 @@ struct Runtime {
     /// Animations by element, views leaving under a transition, and last frame's elements that
     /// have one.
     anims: Map<String, Anim> = Map<String, Anim>.new()
+    /// The texts under `.arriving()`, by element: their words still coming in; when a piece last
+    /// came, and the time between pieces lately.
+    arrivals: Map<String, Arrival> = Map<String, Arrival>.new()
+    arrived_at: f64 = -1e18
+    arrive_gap: f64 = 0
     ghosts: List<Ghost> = []
     /// The scroll view around each view that moves, as the last frame laid them out, and the
     /// leaving views a frame being painted has drawn in their scroll views, by their place in
@@ -5413,6 +5438,8 @@ struct Runtime {
         // there and back each time a row not yet measured was scrolled to.
         if self.dirty.len == 0 || self.last_round {
             sync_anims(mut self)
+            // Before `motion_synced`: a text there at the first frame is whole.
+            sync_arrivals(mut self)
             self.motion_synced = true
         }
         sync_natives(mut self)
@@ -6373,6 +6400,8 @@ struct Runtime {
         tick_selection(mut self, dt)
         tick_bars(mut self)
         tick_anims(mut self, dt)
+        tick_arrivals(mut self, dt)
+        tick_glides(mut self, dt)
         tick_swiped(mut self, dt)
         tick_touch(mut self)
         tick_tooltip(mut self)
@@ -6930,10 +6959,14 @@ struct Group {
     size: f64
     shown: String
     sprites: List<GlyphSprite>
+    /// The bytes it draws, and for a text under `.arriving()` each sprite's.
+    start: i64 = 0
+    end: i64 = 0
+    at: List<i64> = []
 }
 
 /// The sprites of a laid-out text with its top left at `x`, `y`, grouped by line and span.
-fn set_up_text(mut rt: Runtime, l: text.Layout, x: f64, y: f64): Painted {
+fn set_up_text(mut rt: Runtime, l: text.Layout, x: f64, y: f64, bytes: bool = false): Painted {
     const scale = rt.texts.scale
     const ox = math.floor(x * scale) as i64
     const oy = math.floor(y * scale) as i64
@@ -6947,6 +6980,7 @@ fn set_up_text(mut rt: Runtime, l: text.Layout, x: f64, y: f64): Painted {
             }
             var shown: String = ""
             var sprites: List<GlyphSprite> = []
+            var at: List<i64> = []
             var width = 0.0
             for k in i..j + 1 {
                 const run = line.runs[k]
@@ -6964,12 +6998,15 @@ fn set_up_text(mut rt: Runtime, l: text.Layout, x: f64, y: f64): Painted {
                             const whole = font.subpixel(dx).0
                             const baseline = math.round((y + g.y) * scale) as i64
                             sprites.push(GlyphSprite { font: run.font_id, glyph: g.id, x: whole + sp.left - ox, y: baseline - sp.top - oy, tile: sp.tile, color: sp.color })
+                            if bytes {
+                                at.push(g.cluster)
+                            }
                         }
                     }
                 }
             }
             const first = line.runs[i]
-            out.groups.push(Group { rect: Rect { x: first.x, y: line.top, width: width, height: line.height }, baseline: line.baseline, span: first.span, size: first.size, shown: shown, sprites: sprites })
+            out.groups.push(Group { rect: Rect { x: first.x, y: line.top, width: width, height: line.height }, baseline: line.baseline, span: first.span, size: first.size, shown: shown, sprites: sprites, start: first.start, end: line.runs[j].end, at: at })
             i = j + 1
         }
     }
@@ -7247,12 +7284,17 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 }
                 if fresh {
                     const l = rt.texts.set(id, inner)
-                    var p = set_up_text(mut rt, l, x, y)
+                    var p = set_up_text(mut rt, l, x, y, bytes: n.style.arriving)
                     p.width = inner
                     rt.texts.painted[id] = p
                 }
                 paint_text_selection(mut rt, n, t, mut scene)
-                emit_text(t, n, rt.texts.painted[id], x, y, None, t.foreground, mut scene)
+                const coming = if n.style.arriving { rt.arrivals.get(n.path).copy() } else { None }
+                if coming != None && coming!.words.len > 0 {
+                    emit_arriving(t, n, rt.texts.painted[id], coming!, rt.now, x, y, t.foreground, mut scene)
+                } else {
+                    emit_text(t, n, rt.texts.painted[id], x, y, None, t.foreground, mut scene)
+                }
             } else {
                 // A text no longer laid out, as a view leaving under a transition is: set
                 // again for this frame.
@@ -8211,6 +8253,7 @@ pub struct Tester<C> {
 
     /// Moves the pointer to the middle of an element, presses and releases it there.
     pub fn click(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        land_glides(mut self.rt)
         const f = self.find_one(role, label, text, key, "click").frame
         self.click_at(f.x + f.width / 2, f.y + f.height / 2)
     }
@@ -8226,6 +8269,7 @@ pub struct Tester<C> {
 
     /// Clicks the middle of an element twice, quickly: in a text field, it selects a word.
     pub fn double_click(mut self, role: Role? = None, label: str = "", text: str = "", key: i64? = None) {
+        land_glides(mut self.rt)
         const f = self.find_one(role, label, text, key, "double_click").frame
         self.click_at(f.x + f.width / 2, f.y + f.height / 2)
         self.click_at(f.x + f.width / 2, f.y + f.height / 2, count: 2)
@@ -8770,7 +8814,7 @@ pub struct Tester<C> {
     /// milliseconds, in whole frames of the clock.
     pub fn settle(mut self, timeout_ms: i64 = 10000): f64 {
         const start = self.rt.now
-        while settling(self.rt) && self.rt.now - start < timeout_ms as f64 {
+        while (settling(self.rt) || arriving(self.rt) || gliding(self.rt)) && self.rt.now - start < timeout_ms as f64 {
             self.rt.advance(FRAME_MS)
         }
         self.events = self.rt.log.entries.copy()
