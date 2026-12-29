@@ -1,0 +1,22 @@
+at first: 0 to 9 of 100, start
+nearest: 41 to 50 of 100
+and on by the wheel: 26 to 35 of 100
+built again: 26 to 35 of 100
+another turn: 41 to 50 of 100
+one that shows already: 41 to 50 of 100
+ok      a row is scrolled to once
+50 to 59 of 100
+45 to 55 of 100
+41 to 50 of 100
+the last, as far as it goes: 90 to 99 of 100, end
+ok      where the row is put
+top: 60 to 66 of 100
+bottom: 24 to 30 of 100
+to the end: 93 to 99 of 100, end
+ok      rows of their own heights are measured on the way
+scrolled: 20 to 29 of 100
+fewer: 0 to 9 of 60, start
+ok      rows without keys are other rows when there are more or fewer
+true true
+ok      a list that grows from nothing fills the room it is given
+5 passed, 0 failed

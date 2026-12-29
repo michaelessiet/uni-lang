@@ -85,9 +85,15 @@ Everything since 0.1.0.
 - `.selectable()` on a view that holds texts (a message's bubble): a press anywhere in it, beside
   a list's bullet or between two paragraphs, selects from the text nearest it. A selectable
   `markdown.Markdown` does this for its whole document.
+- `ui`'s `ListView` puts the row it scrolls to where `scroll_align:` says, goes back to it with
+  another `scroll_turn:`, and tells `on_visible:` which rows show and whether it is at an end.
+  With `height: 0, grow: 1` it builds the rows that fill it; it built one.
 
 ### Changed
 
+- `ui`'s `ListView(scroll_to:)` scrolls to a row once, when it becomes another row, and then lets the
+  wheel move the list. It held the row in view at every build. A program that set it back to `None`
+  after a moment no longer needs to.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).

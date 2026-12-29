@@ -1,0 +1,115 @@
+// uni: test
+// ui: `ListView(scroll_to:)` brings a row into view once, where `scroll_align` says, and lets go:
+// the wheel, a fling and new rows then move the list as they would. `on_visible` tells which rows
+// are in view, and whether the list is at its start or its end.
+@experimental import ui
+@experimental import ui.testing
+
+struct Rows implements ui.Component {
+    @state count: i64 = 100
+    @state to: i64? = None
+    @state align: ui.ScrollAlign = Nearest
+    @state turn: i64 = 0
+    @state seen: String = ""
+    own_heights: bool = false
+    keyed: bool = true
+
+    fn view(self): ui.View<Rows> {
+        return Window("Rows", width: 200, height: 200) {
+            ListView(
+                count: self.count,
+                row: Rows.row,
+                row_height: 20,
+                estimated_height: if self.own_heights { Some(20) } else { None },
+                row_key: if self.keyed { Some((me, i) => 1000 + i) } else { None },
+                height: 200,
+                scroll_to: self.to,
+                scroll_align: self.align,
+                scroll_turn: self.turn,
+                on_visible: (mut me, v) => me.seen = "{v.first} to {v.last} of {v.count}{if v.at_start { ", start" } else { "" }}{if v.at_end { ", end" } else { "" }}",
+            )
+        }
+    }
+
+    /// Of their own heights, every third row is 50 tall, where the list takes it to be 20.
+    fn row(self, i: i64): ui.View<Rows> {
+        return Row(height: if self.own_heights && i % 3 == 0 { 50 } else { 20 }) {
+            Text("row {i}")
+        }
+    }
+}
+
+test "a row is scrolled to once" {
+    var app = ui.testing.start(Rows {})
+    print("at first: {app.root.seen}")
+    app.root.to = 50
+    app.refresh()
+    print("nearest: {app.root.seen}")
+    app.scroll(-300)
+    print("and on by the wheel: {app.root.seen}")
+    app.refresh()
+    print("built again: {app.root.seen}")
+    app.root.turn += 1
+    app.refresh()
+    print("another turn: {app.root.seen}")
+    app.root.to = 48
+    app.refresh()
+    print("one that shows already: {app.root.seen}")
+}
+
+test "where the row is put" {
+    var app = ui.testing.start(Rows {})
+    for a in [ui.ScrollAlign.Top, ui.ScrollAlign.Center, ui.ScrollAlign.Bottom] {
+        app.root.to = 50
+        app.root.align = a
+        app.root.turn += 1
+        app.refresh()
+        print(app.root.seen)
+    }
+    app.root.to = 99
+    app.root.align = Top
+    app.refresh()
+    print("the last, as far as it goes: {app.root.seen}")
+}
+
+test "rows of their own heights are measured on the way" {
+    var app = ui.testing.start(Rows { own_heights: true })
+    app.root.to = 60
+    app.root.align = Top
+    app.refresh()
+    print("top: {app.root.seen}")
+    app.root.to = 30
+    app.root.align = Bottom
+    app.refresh()
+    print("bottom: {app.root.seen}")
+    app.root.to = 99
+    app.refresh()
+    print("to the end: {app.root.seen}")
+}
+
+test "rows without keys are other rows when there are more or fewer" {
+    var app = ui.testing.start(Rows { keyed: false, to: Some(0) })
+    app.scroll(400)
+    print("scrolled: {app.root.seen}")
+    app.root.count = 60
+    app.refresh()
+    print("fewer: {app.root.seen}")
+}
+
+struct Filled implements ui.Component {
+    @state built: i64 = 0
+
+    fn view(self): ui.View<Filled> {
+        return Window("Filled", width: 200, height: 400) {
+            Column(grow: 1) {
+                Text("Above", key: 1)
+                ListView(count: 1000, row: (me, i) => Text("row {i}"), row_height: 20, height: 0, grow: 1, on_visible: (mut me, v) => me.built = v.last + 1)
+            }
+        }
+    }
+}
+
+test "a list that grows from nothing fills the room it is given" {
+    var app = ui.testing.start(Filled {})
+    print("{app.root.built > 15} {app.exists(text: "row 15")}")
+}
