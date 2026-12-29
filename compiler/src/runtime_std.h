@@ -2900,7 +2900,7 @@ static char *uni_proc_find(const char *program, const char *path, int *code) {
 /* Starts a child. `env` holds `NAME=value` to set and `NAME` to remove, applied in order to our
  * environment (or to an empty one with `clear_env`). Each stream is -1 to share ours, -2 for a
  * new pipe, -3 for /dev/null, or a descriptor (a pipe from another child), which then moves to
- * the child. `group` is 0 to stay in our process group, 1 for a new process group led by the
+ * the child; the error is -6 to go where the output goes. `group` is 0 to stay in our process group, 1 for a new process group led by the
  * child (setpgid), 2 for a new session (setsid), which also leaves our controlling terminal.
  * Gives the child's number and our ends of its pipes, -1 where there is none. */
 #ifdef UNI_IOS
@@ -3065,6 +3065,11 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
                     failed[0] = 2;
                     failed[1] = errno;
                 }
+            }
+            /* The output is in place, whichever way it was given. */
+            if (!failed[0] && err_mode == -6 && dup2(1, 2) < 0) {
+                failed[0] = 2;
+                failed[1] = errno;
             }
             if (!failed[0] && cdir && chdir(cdir) != 0) {
                 failed[0] = 1;
@@ -3373,12 +3378,14 @@ static uni_task *uni_netop_proc_wait(uni_netop *op, int64_t pid) {
 }
 
 /* What a child writes to its standard output and error, read together until both end while
- * its input is written, so that none of the three waits for another. */
+ * its input is written, so that none of the three waits for another. With `keep`, a time limit that
+ * runs out isn't an error: what came until then is kept, and the lowest bit of the handle, which
+ * is a pointer's, says so. */
 typedef struct uni_collected {
     uni_String out, err;
 } uni_collected;
 
-static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, int64_t err_fd, int64_t timeout_ms, int64_t *out, uni_String *errp) {
+static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, int64_t err_fd, int64_t timeout_ms, bool keep, int64_t *out, uni_String *errp) {
     uni_collected *c = (uni_collected *)uni_alloc_zeroed(1, sizeof *c);
     int fds[3] = {(int)in_fd, (int)out_fd, (int)err_fd};
     int64_t sent = 0;
@@ -3431,20 +3438,21 @@ static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, in
     }
     for (int i = 0; i < 3; i++)
         if (fds[i] >= 0) uni_close(fds[i]);
-    if (code) {
+    int64_t late = keep && code == ETIMEDOUT;
+    if (code && !late) {
         uni_string_drop(&c->out);
         uni_string_drop(&c->err);
         free(c);
         *errp = uni_io_error("read from the process", (uni_str){0}, code);
         return false;
     }
-    *out = (int64_t)(intptr_t)c;
+    *out = (int64_t)(intptr_t)c | late;
     return true;
 }
 
 /* Takes the standard output (1), then the error (2), which frees what was collected. */
 static uni_String uni_sys_proc_take(int64_t h, int64_t which) {
-    uni_collected *c = (uni_collected *)(intptr_t)h;
+    uni_collected *c = (uni_collected *)(intptr_t)(h & ~(int64_t)1);
     if (!c) return (uni_String){0};
     if (which == 1) {
         uni_String s = c->out;
@@ -3488,7 +3496,7 @@ static bool uni_process_output(uni_str program, uni_Slice_str args, uni_String *
     if (!uni_sys_proc_spawn(program, args, (uni_str){0}, (uni_Slice_str){0}, false, -1, -2, -1, 0, &ids, err)) return false;
     int64_t pid = ids.ptr[0], h = 0;
     uni_String read_err = {0};
-    bool collected = uni_sys_proc_collect(-1, (uni_str){0}, ids.ptr[2], -1, 0, &h, &read_err);
+    bool collected = uni_sys_proc_collect(-1, (uni_str){0}, ids.ptr[2], -1, 0, false, &h, &read_err);
     free(ids.ptr);
     uni_String got = uni_sys_proc_take(h, 1), none = uni_sys_proc_take(h, 2);
     uni_string_drop(&none);

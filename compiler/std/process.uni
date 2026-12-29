@@ -87,16 +87,21 @@ pub enum Stdio {
 
 /// How each stream of a child is connected, as `sys.proc_spawn` takes it: -1 inherit, -2 a
 /// pipe, -3 /dev/null, or a descriptor to give the child. -4 is the default of each way to run,
-/// and -5 the pipe a command holds from `stdin_from`.
+/// -5 the pipe a command holds from `stdin_from`, and -6, for the error, where the output goes.
 const INHERIT = -1
 const PIPED = -2
 const NULL = -3
 const UNSET = -4
 const FROM_PIPE = -5
+const TO_STDOUT = -6
 
 /// How long `terminate` waits, after `SIGKILL`, for the members of a group to be gone: they end
 /// at once, but the system takes a moment to remove them.
 const KILL_SETTLE_MS = 250
+
+/// How long a program that was killed when its time ran out may take to end, so that what it had
+/// written is read: something it started may hold its output open for as long as it runs.
+const LAST_OUTPUT_MS = 100
 
 fn mode(how: Stdio): i64 {
     return match how {
@@ -126,6 +131,8 @@ pub struct Command {
     in_pipe: Pipe = Pipe { end: Mutex.new(PipeFd {}) }
     /// How long `output` and `status` may take, in milliseconds; 0 for no limit.
     limit_ms: i64 = 0
+    /// Whether `output` gives what there is when the time runs out.
+    keeps: bool = false
 
     /// One more argument.
     pub fn arg(own self, a: str): Command {
@@ -191,6 +198,13 @@ pub struct Command {
         return self
     }
 
+    /// Sends standard error where standard output goes, as `2>&1` does in a shell, so that the two
+    /// come in the order they were written: `output` gives both as `stdout`, and `stderr` empty.
+    pub fn stderr_to_stdout(own self): Command {
+        self.err_mode = TO_STDOUT
+        return self
+    }
+
     /// Starts the program in a new process group that it leads, so that a signal can reach it
     /// and every program it starts (`child.signal_group`, `child.terminate`). Signals sent to
     /// this program's group, such as Ctrl-C at a terminal, no longer reach it.
@@ -222,8 +236,19 @@ pub struct Command {
     /// milliseconds; 0, the default, for none. A program still running when it runs out is
     /// killed (`SIGKILL`, to its whole group if it leads one) and waited for, and the call
     /// fails with an error that `is_timeout` recognizes.
-    pub fn timeout_ms(own self, ms: i64): Command {
+    ///
+    /// With `keep_output`, `output` gives what the program wrote until then instead of an error,
+    /// with `timed_out` set. `status` fails as before.
+    ///
+    /// ```uni,no_run
+    /// const o = process.command("make", ["test"]).timeout_ms(60000, keep_output: true).output_blocking()?
+    /// if o.timed_out {
+    ///     print("stopped after a minute, having printed:\n{o.text()}")
+    /// }
+    /// ```
+    pub fn timeout_ms(own self, ms: i64, keep_output: bool = false): Command {
         self.limit_ms = if ms > 0 { ms } else { 0 }
+        self.keeps = keep_output
         return self
     }
 
@@ -241,6 +266,9 @@ pub struct Command {
     pub async fn output(self): Result<Output> {
         if self.limit_ms == 0 {
             return await self.run_output()
+        }
+        if self.keeps {
+            return await self.run_kept()
         }
         select {
             const r = await self.run_output() => return r
@@ -264,17 +292,60 @@ pub struct Command {
         return Output { status: status, stdout: out?, stderr: err? }
     }
 
+    /// `run_output` until the time runs out, with what came before it kept.
+    async fn run_kept(self): Result<Output> {
+        const child = self.start(NULL, PIPED, PIPED, false)?
+        defer child.abandon()
+        const out = Mutex.new(List<u8>.new())
+        const err = Mutex.new(List<u8>.new())
+        // Dropped with the call: a program that does not read its input is not waited for.
+        const feeding = feed(child.stdin, self.input)
+        var ended: Status? = None
+        select {
+            const r = await child.drained(out, err) => ended = Some(r?)
+            await time.sleep(self.limit_ms) => {}
+        }
+        const timed_out = ended == None
+        if timed_out {
+            child.stop_signal(9)?
+            select {
+                const r = await child.drained(out, err) => ended = Some(r?)
+                await time.sleep(LAST_OUTPUT_MS) => {}
+            }
+        }
+        const status = if const s = ended { s } else { await child.wait()? }
+        child.stdout.shut()
+        child.stderr.shut()
+        return Output { status: status, stdout: out.lock().copy(), stderr: err.lock().copy(), timed_out: timed_out }
+    }
+
     /// `output` for code that is not async.
     @blocking
     pub fn output_blocking(self): Result<Output> {
         const until = self.deadline()
         const child = self.start(NULL, PIPED, PIPED, false)?
         defer child.abandon()
-        const h = self.in_time(sys.proc_collect(child.stdin.take_fd(), self.input, child.stdout.take_fd(), child.stderr.take_fd(), self.left(until)))?
+        const h = self.in_time(sys.proc_collect(child.stdin.take_fd(), self.input, child.stdout.take_fd(), child.stderr.take_fd(), self.left(until), self.keeps))?
+        // Its lowest bit says that the time ran out.
+        var timed_out = h & 1 == 1
         const out = sys.proc_take(h, 1)
         const err = sys.proc_take(h, 2)
-        const status = self.wait_until(child, until)?
-        return Output { status: status, stdout: out, stderr: err }
+        if !timed_out {
+            match self.wait_until(child, until) {
+                Ok(s) => {
+                    return Output { status: s, stdout: out, stderr: err }
+                }
+                Err(e) => {
+                    if !self.keeps || !is_timeout(e) {
+                        return Err(e.copy())
+                    }
+                    timed_out = true
+                }
+            }
+        }
+        child.stop_signal(9)?
+        const status = child.wait_blocking()?
+        return Output { status: status, stdout: out, stderr: err, timed_out: true }
     }
 
     /// Runs the program to the end with this program's standard input, output and error, or the
@@ -304,7 +375,7 @@ pub struct Command {
         const child = self.start(INHERIT, INHERIT, INHERIT, true)?
         defer child.abandon()
         if child.stdin.is_open() {
-            const h = self.in_time(sys.proc_collect(child.stdin.take_fd(), self.input, -1, -1, self.left(until)))?
+            const h = self.in_time(sys.proc_collect(child.stdin.take_fd(), self.input, -1, -1, self.left(until), false))?
             _ = sys.proc_take(h, 1)
             _ = sys.proc_take(h, 2)
         }
@@ -448,6 +519,11 @@ pub struct Output {
     pub stdout: List<u8>
     /// What it wrote to standard error.
     pub stderr: List<u8>
+    /// Whether it was killed because the time given to `timeout_ms` with `keep_output` ran out, so
+    /// that this is only what it wrote until then. `status` tells how the program itself ended,
+    /// which it may have done before: something it started, and left running, can keep the output
+    /// open.
+    pub timed_out: bool = false
 
     /// Standard output as text, with U+FFFD where it is not UTF-8.
     pub fn text(self): String {
@@ -598,6 +674,16 @@ pub struct Child {
         return status
     }
 
+    /// Adds what comes from standard output and error to `out` and `err` until both end, and waits.
+    /// When it is cancelled they have all that was read.
+    async fn drained(self, out: Mutex<List<u8>>, err: Mutex<List<u8>>): Result<Status> {
+        const err_task = self.stderr.read_into(err)
+        const r = await self.stdout.read_into(out)
+        await err_task?
+        r?
+        return await self.wait()
+    }
+
     /// Kills and waits for the program unless it was waited for: one that nobody will wait for.
     fn abandon(self) {
         sys.proc_abandon(self.pid, self.leader)
@@ -633,7 +719,7 @@ pub struct Child {
     /// `output` for code that is not async.
     @blocking
     pub fn output_blocking(self): Result<Output> {
-        const h = sys.proc_collect(self.stdin.take_fd(), List<u8>.new(), self.stdout.take_fd(), self.stderr.take_fd(), 0)?
+        const h = sys.proc_collect(self.stdin.take_fd(), List<u8>.new(), self.stdout.take_fd(), self.stderr.take_fd(), 0, false)?
         const out = sys.proc_take(h, 1)
         const err = sys.proc_take(h, 2)
         const status = self.wait_blocking()?
@@ -706,6 +792,17 @@ pub struct Pipe {
             all.extend(part)
         }
         return all
+    }
+
+    /// Adds everything to `all` as it comes, until the child closes its end.
+    async fn read_into(self, all: Mutex<List<u8>>): Result<void> {
+        while self.fd() >= 0 {
+            const part = await sys.read_async(self.fd(), 0, 65536, self.timeout_ms)?
+            if part.len == 0 {
+                break
+            }
+            all.lock().extend(part)
+        }
     }
 
     /// Everything until the other end closes, as UTF-8 text.

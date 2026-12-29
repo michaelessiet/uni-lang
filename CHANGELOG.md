@@ -73,6 +73,9 @@ Everything since 0.1.0.
 - Building for Android and iOS with `--target`.
 - Experimental modules: `accessibility`, `assets`, `grpc`, `input`, `jsonschema`, `protobuf`,
   `screen` and `treesitter`. `image` reads JPEG, GIF, ICO and WebP.
+- `process.command(...).timeout_ms(ms, keep_output: true)` gives what the program wrote when its
+  time runs out, with `timed_out` set, in place of an error, and `stderr_to_stdout()` puts both
+  its streams in one.
 - A `ui` view takes swipes: `.on_swipe(Right, handler, icon: Undo)` runs its handler when two
   fingers go across a trackpad over it, or one across a screen. The view follows them and
   springs back; scrolling and selecting text stay as they were.

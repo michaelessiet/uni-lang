@@ -146,6 +146,7 @@ field process.Child.stdout: pub stdout: Pipe
 field process.Output.status: pub status: Status
 field process.Output.stderr: pub stderr: List<u8>
 field process.Output.stdout: pub stdout: List<u8>
+field process.Output.timed_out: pub timed_out: bool = false
 field process.Pipe.timeout_ms: pub timeout_ms: i64 = 0
 field process.Status.code: pub code: i64
 field process.Status.signal: pub signal: i64 = 0
@@ -769,12 +770,13 @@ method process.Command.spawn: pub fn spawn(self): Result<Child>
 method process.Command.status: pub async fn status(self): Result<Status>
 method process.Command.status_blocking: @blocking pub fn status_blocking(self): Result<Status>
 method process.Command.stderr: pub fn stderr(own self, how: Stdio): Command
+method process.Command.stderr_to_stdout: pub fn stderr_to_stdout(own self): Command
 method process.Command.stdin: pub fn stdin(own self, how: Stdio): Command
 method process.Command.stdin_bytes: pub fn stdin_bytes(own self, data: [u8]): Command
 method process.Command.stdin_from: pub fn stdin_from(own self, mut pipe: Pipe): Command
 method process.Command.stdin_text: pub fn stdin_text(own self, text: str): Command
 method process.Command.stdout: pub fn stdout(own self, how: Stdio): Command
-method process.Command.timeout_ms: pub fn timeout_ms(own self, ms: i64): Command
+method process.Command.timeout_ms: pub fn timeout_ms(own self, ms: i64, keep_output: bool = false): Command
 method process.Output.error_text: pub fn error_text(self): String
 method process.Output.text: pub fn text(self): String
 method process.Pipe.close: pub fn close(mut self)
