@@ -220,6 +220,7 @@ static void uni_outside(void) {
     if (!path) return;
     FILE *f = fopen(path, "w");
     if (f) fclose(f);
+    free(path);
 }
 #else
 #define uni_outside() ((void)0)
