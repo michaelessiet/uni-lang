@@ -237,6 +237,29 @@ pub fn absolute(p: str): Result<String> {
     return normalize(join(cwd, p))
 }
 
+/// `p` with a leading `~` replaced by the user's home folder (`os.home`), as a shell does it: `~`
+/// alone, or before a `/`. For paths a person types or writes in a settings file, which no shell
+/// has read. Any other path is given back as it is, `~name` too: whose home that is, only a
+/// shell knows. An error if there is a `~` to replace and no home folder is known.
+///
+/// ```uni
+/// assert path.expand_home("~/notes")?.ends_with("/notes")
+/// assert path.expand_home("/srv/~/a")? == "/srv/~/a"
+/// ```
+pub fn expand_home(p: str): Result<String> {
+    if p == "~" {
+        return os.home()
+    }
+    if p.starts_with("~/") {
+        var at = 2
+        while at < p.len && p[at] == '/' {
+            at += 1
+        }
+        return join(os.home()?, p[at..p.len])
+    }
+    return p.copy()
+}
+
 /// Whether `name` matches the glob `pattern`, which is matched against the whole text:
 ///
 /// - `*` stands for any run of characters other than `/`, `?` for one such character;

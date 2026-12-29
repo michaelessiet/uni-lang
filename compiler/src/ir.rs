@@ -306,6 +306,7 @@ pub enum Builtin {
     AtomicFetchMax,
     AtomicFetchMin,
     NowMs,
+    NowUs,
     /// `dev.keep(value)` and `dev.checkpoint()`: for `uni dev`, and nothing otherwise.
     DevKeep,
     /// `bench.keep(value)`: the value, kept from the optimizer.

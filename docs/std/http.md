@@ -215,6 +215,8 @@ A `Response` has `status`, `headers` and `body`, and the methods
 `res.set_cookie(name, value, max_age = -1, path = "/", http_only = true, secure = false, same_site = "Lax")`
 (a `max_age` of 0 deletes the cookie). Headers and cookies that could break the response
 apart get 500 instead (see [What the server refuses](#what-the-server-refuses)).
+`cookies` holds the value of each `set-cookie` header: on a response the client got, they are
+one by one there, while `headers`, which has one value for each name, joins them with commas.
 
 A streamed body is sent by a task of its own, and a channel never makes its sender wait, so
 that task must be told when to stop. The server closes `gone` once the stream is over for any
@@ -391,7 +393,7 @@ async fn main(): Result<void> {
 | `s.next_event()` | `s.next_event_blocking()` | The next server-sent event of the body, or `None` at its end |
 | `s.collect()` | `s.collect_blocking()` | The rest of the body as a `Response` |
 
-A `StreamingResponse` has `status` and `headers`, `s.header(name)` and `s.is_success()`.
+A `StreamingResponse` has `status`, `headers` and `cookies`, `s.header(name)` and `s.is_success()`.
 `s.close()` stops reading early; the connection is closed, since the rest of the body is still
 on it. One read to the end goes back to the client to be used again, as after `send`.
 

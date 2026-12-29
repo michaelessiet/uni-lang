@@ -36,6 +36,8 @@ invalid hex: an odd number of digits
 | `encoding.base64(data: [u8]): String` | Standard base64 (`+` and `/`), with `=` padding |
 | `encoding.base64url(data: [u8]): String` | The URL-safe alphabet (`-` and `_`), without padding, as JWTs use |
 | `encoding.base64_decode(text: str): Result<List<u8>>` | Reads either alphabet, with or without padding; spaces and line breaks are skipped. Strict (below) |
+| `encoding.html_escape(text: str): String` | `&`, `<`, `>`, `"` and `'` as entities, so that the text shows as it is between tags or in a quoted attribute. Not enough inside `<script>`, or for a link's address, which may be `javascript:` |
+| `encoding.html_unescape(text: str): String` | Entities read back: numbers (`&#39;`, `&#x27;`) and `amp`, `lt`, `gt`, `quot`, `apos`, `nbsp`. Other names, and a lone `&`, stay as written |
 | `encoding.hex(data: [u8]): String` | Lower-case hexadecimal, two digits per byte |
 | `encoding.hex_decode(text: str): Result<List<u8>>` | Reads upper or lower case |
 

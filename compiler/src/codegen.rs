@@ -8970,6 +8970,7 @@ impl<'a> Gen<'a> {
             Builtin::Sleep => format!("uni_sleep({})", arg(self, 0)),
             Builtin::SleepBlocking => format!("uni_sleep_blocking({})", arg(self, 0)),
             Builtin::NowMs => "uni_now_ms()".into(),
+            Builtin::NowUs => "uni_clock_us()".into(),
             // `dev.keep(value)`: after a restart by `uni dev`, the state the last version
             // handed over is put into the value. Otherwise it is the value.
             Builtin::BenchKeep => {
