@@ -103,7 +103,8 @@ passes runs that do not split them.
 
 ### The shaping cache
 
-`ShapeCache` keeps shaped runs by font, size, run and text. `cache.shape(f, text, size, run:)`
+`ShapeCache` keeps shaped runs by font, size, run and the text in and close around it, so a
+run stays shaped when the text far from it changes. `cache.shape(f, text, size, run:)`
 gives a `shared Shaped`, shaped now or found; `cache.end_frame()` keeps what the frame did not
 use one frame more and then forgets it, as GPUI's text system does, so steady frames shape
 nothing and the cache holds only what is on screen. `hits`, `misses` and `len()` say how it
