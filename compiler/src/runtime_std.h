@@ -3147,9 +3147,24 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
 }
 #endif
 
+/* Waits on this thread for the child to end: 1, or -1 on error, as `uni_proc_reap`. That wait
+ * takes no time limit, so a worker looks every millisecond until it counts as waiting, and waits
+ * as other threads do from then on. */
+static int uni_proc_wait_here(int64_t pid, int64_t *status, int *code) {
+    uni_long_wait w = {0};
+    int r = 0;
+    while (r == 0) {
+        bool hang = uni_long_wait_ms(&w, -1) < 0;
+        r = uni_proc_reap(pid, hang, status, code);
+        if (r == 0) uni_nap(1);
+    }
+    uni_long_wait_end(&w);
+    return r;
+}
+
 static bool uni_sys_proc_wait(int64_t pid, int64_t *out, uni_String *err) {
     int code = 0;
-    if (uni_proc_reap(pid, true, out, &code) < 0) {
+    if (uni_proc_wait_here(pid, out, &code) < 0) {
         *err = uni_proc_error("wait for", pid, code);
         return false;
     }
@@ -3383,6 +3398,7 @@ static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, in
     int fds[3] = {(int)in_fd, (int)out_fd, (int)err_fd};
     int64_t sent = 0;
     int code = 0;
+    uni_long_wait w = {0};
     /* With a time limit (0: none), `ETIMEDOUT` once it has passed. */
     int64_t until = timeout_ms > 0 ? uni_clock_us() / 1000 + timeout_ms : 0;
     if (fds[0] >= 0 && data.len == 0) {
@@ -3393,16 +3409,16 @@ static bool uni_sys_proc_collect(int64_t in_fd, uni_str data, int64_t out_fd, in
     while (!code && (fds[0] >= 0 || fds[1] >= 0 || fds[2] >= 0)) {
         struct pollfd p[3];
         for (int i = 0; i < 3; i++) p[i] = (struct pollfd){fds[i], (short)(i == 0 ? POLLOUT : POLLIN), 0};
-        int wait = -1;
+        int64_t wait = -1;
         if (until) {
-            int64_t left = until - uni_clock_us() / 1000;
-            if (left <= 0) {
+            wait = until - uni_clock_us() / 1000;
+            if (wait <= 0) {
                 code = ETIMEDOUT;
                 break;
             }
-            wait = left > 1000000 ? 1000000 : (int)left;
         }
-        int ready = poll(p, 3, wait);
+        wait = uni_long_wait_ms(&w, wait);
+        int ready = poll(p, 3, wait > 1000000 ? 1000000 : (int)wait);
         if (ready <= 0) {
             if (ready < 0 && errno != EINTR) code = errno;
             continue;
@@ -3462,7 +3478,7 @@ static uni_String uni_sys_proc_take(int64_t h, int64_t which) {
 static bool uni_process_wait(int64_t pid, int64_t *status, uni_String *err) {
     int64_t raw;
     int code = 0;
-    bool ok = uni_proc_reap(pid, true, &raw, &code) > 0;
+    bool ok = uni_proc_wait_here(pid, &raw, &code) > 0;
     uni_reaped_note(pid, 0, false);
     if (!ok) {
         *err = uni_proc_error("wait for", pid, code);
@@ -3614,10 +3630,16 @@ static bool uni_sys_file_truncate(int64_t fd, int64_t size, uni_String *err) {
  * while another holds it. */
 static bool uni_sys_file_lock(int64_t fd, int64_t how, bool *out, uni_String *err) {
     int op = (how & 3) == 0 ? LOCK_UN : (how & 3) == 1 ? LOCK_SH : LOCK_EX;
-    if (how & 4) op |= LOCK_NB;
     int r;
-    do r = flock((int)fd, op);
+    do r = flock((int)fd, op | LOCK_NB);
     while (r != 0 && errno == EINTR);
+    if (r != 0 && errno == EWOULDBLOCK && !(how & 4)) {
+        /* Another job may hold it, as with a `Mutex`: a worker that waits is counted. */
+        uni_worker_wait_begin();
+        do r = flock((int)fd, op);
+        while (r != 0 && errno == EINTR);
+        uni_worker_wait_end();
+    }
     if (r != 0 && errno == EWOULDBLOCK && (how & 4)) {
         *out = false;
         return true;

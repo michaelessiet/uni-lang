@@ -71,8 +71,11 @@ UNI_GLOBAL pthread_cond_t uni_work_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
 UNI_GLOBAL pthread_cond_t uni_done_cv UNI_INIT(PTHREAD_COND_INITIALIZER);
 UNI_GLOBAL uni_task *uni_jobs_head, *uni_jobs_tail, *uni_done_head;
 UNI_GLOBAL int uni_workers;
-/* Workers waiting on another job (a blocking receive, `wait()`) or for input, under `uni_mu`. */
+/* Workers waiting on another job (a blocking receive, `wait()`), for input or a child process, or
+ * asleep, under `uni_mu`. */
 UNI_GLOBAL int uni_workers_waiting;
+/* How many workers the pool keeps when they have nothing to do: one per core. Under `uni_mu`. */
+UNI_GLOBAL int uni_workers_kept;
 
 /* The event loop sleeps in `poll()`; a byte written here wakes it from another thread. */
 UNI_GLOBAL int uni_wake_fds[2] UNI_INIT({-1, -1});
@@ -110,7 +113,8 @@ static void uni_loop_only(const char *what) {
     exit(101);
 }
 
-static void uni_sleep_blocking(int64_t ms) {
+/* This thread sleeps. `uni_sleep_blocking`, below, is the one a program calls. */
+static void uni_nap(int64_t ms) {
     if (ms <= 0) return;
 #ifdef UNI_DEV
     /* A sleeping program can take new code: it wakes now and then to look. */
@@ -437,6 +441,10 @@ static uni_task *uni_sleep(int64_t ms) {
 /* ---------- worker threads ---------- */
 
 UNI_GLOBAL _Thread_local bool uni_is_worker;
+/* How long the job on this worker has waited so far without being counted (`uni_long_wait`). */
+UNI_GLOBAL _Thread_local int64_t uni_job_waited;
+/* Room for the locks a thread holds beyond the usual (`runtime_sync.h`), kept until it ends. */
+UNI_GLOBAL _Thread_local struct uni_held_lock *uni_held_more;
 /* The thread running the event loop, while it runs it. */
 UNI_GLOBAL _Thread_local bool uni_is_loop;
 
@@ -456,13 +464,34 @@ static void uni_job_on_release(uni_task *j) {
     }
 }
 
+/* How long a worker the pool grew by stays once there is nothing for it to do. */
+#define UNI_WORKER_IDLE_MS 2000
+
+/* Waits for a job, under `uni_mu`; false when this worker is one too many and has been idle for a
+ * while, and so ends. By the clock on the wall, which `uni_work_cv` uses: one that is set
+ * meanwhile only makes a worker go early or late. */
+static bool uni_worker_next(void) {
+    while (!uni_jobs_head) {
+        if (uni_workers <= uni_workers_kept) {
+            pthread_cond_wait(&uni_work_cv, &uni_mu);
+            continue;
+        }
+        struct timespec until;
+        clock_gettime(CLOCK_REALTIME, &until);
+        until.tv_sec += UNI_WORKER_IDLE_MS / 1000;
+        int r = pthread_cond_timedwait(&uni_work_cv, &uni_mu, &until);
+        if (r == ETIMEDOUT && !uni_jobs_head && uni_workers > uni_workers_kept) return false;
+    }
+    return true;
+}
+
 static void *uni_worker_main(void *arg) {
     (void)arg;
     uni_is_worker = true;
     uni_stack_guard();
     pthread_mutex_lock(&uni_mu);
-    for (;;) {
-        while (!uni_jobs_head) pthread_cond_wait(&uni_work_cv, &uni_mu);
+    while (uni_worker_next()) {
+        uni_job_waited = 0;
         uni_task *j = uni_jobs_head;
         uni_jobs_head = j->next;
         if (!uni_jobs_head) uni_jobs_tail = NULL;
@@ -487,6 +516,12 @@ static void *uni_worker_main(void *arg) {
         else uni_wake_loop();
         pthread_mutex_lock(&uni_mu);
     }
+    uni_workers--;
+    pthread_mutex_unlock(&uni_mu);
+    /* What the thread kept for its next job. */
+    free(uni_held_more);
+    uni_string_drop(&uni_line_spare);
+    uni_stack_unguard();
     return NULL;
 }
 
@@ -516,10 +551,10 @@ static bool uni_worker_start(void) {
     return true;
 }
 
-/* A worker is about to wait for something another job does, or has waited a while for input: if
- * every worker is waiting so and jobs are queued, one more worker starts, so that jobs waiting
- * on each other (consumers that receive what queued producers will send) cannot take every
- * thread and wait for ever. */
+/* A worker is about to wait for something another job does, or has waited a while for something
+ * else (`uni_long_wait`): if every worker is waiting so and jobs are queued, one more worker
+ * starts, so that jobs waiting on each other (consumers that receive what queued producers will
+ * send) cannot take every thread and wait for ever. */
 static void uni_worker_wait_begin(void) {
     if (!uni_is_worker) return;
     pthread_mutex_lock(&uni_mu);
@@ -566,6 +601,7 @@ static void uni_job_submit(uni_task *j) {
     if (uni_workers == 0) {
         long n = sysconf(_SC_NPROCESSORS_ONLN);
         if (n < 1) n = 1;
+        uni_workers_kept = (int)n;
         for (long i = 0; i < n; i++) uni_worker_start();
         if (uni_workers == 0) {
             fputs("panic: cannot start a worker thread\n", stderr);
@@ -1028,45 +1064,73 @@ static void uni_io_fail_fd(int fd, const char *why) {
     }
 }
 
-/* How long a worker waits for input before it counts as waiting. */
-#define UNI_IO_GRACE_MS 100
+/* How long a job may wait for input, a child process or a sleep, all its waits together, before
+ * its worker counts as waiting. */
+#define UNI_WAIT_GRACE_MS 100
 
-/* The same operation outside the event loop: this thread waits in `poll()`. A worker that has
- * waited a while counts as waiting, as in a blocking receive: a job that reads what a child
- * process or a server sends for as long as that runs would otherwise hold its thread, and once
- * the others wait too, the jobs queued behind them would never run. Not at once: the pool would
- * then grow by a thread for each short wait too, and a program that spawns a thousand requests
- * would send them all together. */
+/* A wait that is not for another job: for what a child process or a server sends, for a child to
+ * end, or for time to pass. A job that does little else would otherwise hold its thread for as
+ * long as it runs, and once the others wait too, the jobs queued behind them would never run. So
+ * a worker counts as waiting, as in a blocking receive, once its job has waited a while. Not at
+ * once: the pool would then grow by a thread for each short wait too, and a program that spawns
+ * a thousand requests would send them all together. The job's short waits add up, since one that
+ * sleeps for 10 ms again and again, or reads a stream piece by piece, holds its thread as long.
+ *
+ * Zeroed before the first `uni_long_wait_ms`, and ended with `uni_long_wait_end`. On a thread
+ * that is not a worker both do nothing. */
+typedef struct uni_long_wait {
+    int64_t since; /* when it began, or when its time was last added to the job's */
+    bool counted;
+} uni_long_wait;
+
+/* How long to wait before asking again, of the `left` milliseconds there are (-1: no limit). */
+static int64_t uni_long_wait_ms(uni_long_wait *w, int64_t left) {
+    if (!uni_is_worker || w->counted) return left;
+    int64_t now = uni_now_ms();
+    if (w->since) uni_job_waited += now - w->since;
+    w->since = now;
+    if (uni_job_waited < UNI_WAIT_GRACE_MS) {
+        int64_t grace = UNI_WAIT_GRACE_MS - uni_job_waited;
+        return left >= 0 && left < grace ? left : grace;
+    }
+    uni_worker_wait_begin();
+    w->counted = true;
+    return left;
+}
+
+static void uni_long_wait_end(uni_long_wait *w) {
+    if (w->counted) uni_worker_wait_end();
+    else if (w->since) uni_job_waited += uni_now_ms() - w->since;
+}
+
+/* `time.sleep_blocking(ms)`. */
+static void uni_sleep_blocking(int64_t ms) {
+    uni_long_wait w = {0};
+    while (ms > 0) {
+        int64_t part = uni_long_wait_ms(&w, ms);
+        uni_nap(part);
+        ms -= part;
+    }
+    uni_long_wait_end(&w);
+}
+
+/* The same operation outside the event loop: this thread waits in `poll()`. */
 static void uni_io_block(uni_io *io) {
-    int64_t count_at = 0;
-    bool counted = false;
+    uni_long_wait w = {0};
     while (!io->attempt(io)) {
-        int64_t left = 1000000;
-        bool limited = false;
+        int64_t left = -1;
         if (io->deadline) {
             left = io->deadline - uni_now_ms();
             if (left <= 0) {
                 io->expire(io);
                 break;
             }
-            limited = true;
         }
-        if (uni_is_worker && !counted) {
-            int64_t now = uni_now_ms();
-            if (!count_at) count_at = now + UNI_IO_GRACE_MS;
-            if (now >= count_at) {
-                uni_worker_wait_begin();
-                counted = true;
-            } else if (!limited || left > count_at - now) {
-                left = count_at - now;
-                limited = true;
-            }
-        }
+        left = uni_long_wait_ms(&w, left);
         struct pollfd p = {io->fd, io->events, 0};
-        int timeout = !limited ? -1 : (int)(left > 1000000 ? 1000000 : left);
-        while (poll(&p, 1, timeout) < 0 && errno == EINTR) {}
+        while (poll(&p, 1, left > 1000000 ? 1000000 : (int)left) < 0 && errno == EINTR) {}
     }
-    if (counted) uni_worker_wait_end();
+    uni_long_wait_end(&w);
 }
 
 /* The milliseconds until the first operation's deadline, or -1. */

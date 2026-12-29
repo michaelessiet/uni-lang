@@ -1,0 +1,88 @@
+// Spawned jobs that wait for something other than each other do not take every worker thread for
+// ever either: asleep in `time.sleep_blocking` again and again, waiting for a child process, or
+// for a `Mutex` or an `RwLock` that a waiting job holds. One worker waiting unseen is enough to
+// keep the pool from growing, and the job that ends all their waits, queued last, from running
+// (see spawn_waiting_jobs.uni and spawn_waiting_reads.uni). Nor does the pool keep the threads it
+// grew by once the jobs are done.
+import fs
+import process
+import process.{Stdio}
+import time
+
+/// The threads of this program where the system says so (Linux), or 0.
+@blocking
+fn threads(): i64 {
+    const status = fs.read_text("/proc/self/status") ?? ""
+    for line in status.lines() {
+        if line.starts_with("Threads:") {
+            return i64.parse(line["Threads:".len..line.len].trim()) ?? 0
+        }
+    }
+    return 0
+}
+
+@blocking
+fn hold(mut held: i64, go: Channel<bool>) {
+    _ = go.receive_blocking()
+    held += 1
+}
+
+@blocking
+fn sleeps(over: Atomic<bool>) {
+    while !over.load() {
+        time.sleep_blocking(2)
+    }
+}
+
+fn main(): Result<void> {
+    // The pool starts with its first job.
+    spawn(() => {}).wait()
+    const usual = threads()
+
+    const over = Atomic.new(false)
+    const go = Channel<bool>.new()
+    const m = Mutex.new(0)
+    const l = RwLock.new(0)
+    const child = process.command("cat", []).stdin(Stdio.Piped).spawn()?
+    var jobs: List<Task<void>> = []
+    jobs.push(spawn(() => hold(mut m.lock(), go)))
+    jobs.push(spawn(() => hold(mut l.write(), go)))
+    for i in 0..30 {
+        const c = child.copy()
+        jobs.push(match i % 5 {
+            0 => spawn(() => sleeps(over))
+            1 => spawn(() => {
+                _ = c.wait_blocking()
+            })
+            2 => spawn(() => {
+                m.lock() += 1
+            })
+            3 => spawn(() => {
+                l.write() += 1
+            })
+            _ => spawn(() => {
+                _ = l.read().copy()
+            })
+        })
+    }
+    const input = child.stdin.copy()
+    jobs.push(spawn(() => {
+        over.store(true)
+        go.close()
+        var it = input.copy()
+        it.close()
+    }))
+    const count = jobs.len
+    while const job = jobs.pop() {
+        job.wait()
+    }
+    print("all {count} jobs ended: {m.lock()} had the mutex, {l.read()} wrote behind the lock")
+    _ = child.wait_blocking()
+
+    const until = time.now_ms() + 60000
+    while threads() > usual && time.now_ms() < until {
+        time.sleep_blocking(50)
+    }
+    print("the pool is back to its size: {threads() <= usual}")
+    return
+}
