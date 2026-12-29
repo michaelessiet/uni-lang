@@ -1352,6 +1352,45 @@ static void uni_fmt_str(uni_out *o, uni_str s, bool nested) {
     uni_write(o, "\"", 1);
 }
 
+/* How much of a value a failed `assert` shows. */
+#define UNI_ASSERT_SHOWN 400
+
+/* A line of a failed `assert`: `name`, then what of `s` is from `from` on, as much as is shown. */
+static void uni_assert_side(uni_out *o, const char *name, const uni_String *s, int64_t from) {
+    int64_t to = s->len - from > UNI_ASSERT_SHOWN ? from + UNI_ASSERT_SHOWN : s->len;
+    while (to < s->len && to > from && (s->ptr[to] & 0xC0) == 0x80) to--;
+    uni_write_cstr(o, "\n  ");
+    uni_write_cstr(o, name);
+    if (from > 0) uni_write_cstr(o, "\xE2\x80\xA6");
+    if (from < s->len) uni_write(o, s->ptr + from, to - from);
+    if (to < s->len) uni_write_cstr(o, "\xE2\x80\xA6");
+}
+
+/* An `assert` whose condition, `text`, was false: because of `part` of it when it is several
+ * joined with `&&`, or NULL. When that is a comparison, `l` and `r` are its two sides as text, or
+ * `l` alone when it failed because they were the same. Two long ones are shown from a little
+ * before the first place they differ. */
+static UNI_NORETURN UNI_COLD void uni_assert_failed(int line, int col, const char *text, const char *part, const uni_String *l, const uni_String *r) {
+    uni_String said = {0};
+    uni_out o = uni_out_string(&said);
+    if (part) {
+        uni_write_cstr(&o, "\n  false: ");
+        uni_write_cstr(&o, part);
+    }
+    if (l) {
+        int64_t from = 0;
+        if (r && (l->len > UNI_ASSERT_SHOWN || r->len > UNI_ASSERT_SHOWN)) {
+            int64_t n = l->len < r->len ? l->len : r->len;
+            while (from < n && l->ptr[from] == r->ptr[from]) from++;
+            from = from > 60 && from < (l->len > r->len ? l->len : r->len) ? from - 60 : 0;
+            while (from > 0 && (l->ptr[from] & 0xC0) == 0x80) from--;
+        }
+        uni_assert_side(&o, r ? "left:  " : "both:  ", l, from);
+        if (r) uni_assert_side(&o, "right: ", r, from);
+    }
+    uni_trap(line, col, "assertion failed: %s%.*s", text, (int)said.len, said.ptr ? (const char *)said.ptr : "");
+}
+
 static void uni_write_padded(uni_out *o, uni_String s, int width, bool left, bool zero) {
     int64_t chars = 0;
     for (int64_t i = 0; i < s.len; i++)
