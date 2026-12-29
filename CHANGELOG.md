@@ -119,6 +119,9 @@ Everything since 0.1.0.
   fade in one after another, evenly however large the pieces, and with `ListView(glides: true)`
   a list at its end moves up on a spring as it grows. Both only paint: nothing is built or laid
   out for their frames.
+- More motion in `ui`: curves of a program's own (`Springy(ms, bounce)`, `EaseOut(ms)`,
+  `EaseInOut(ms)`, `Linear(ms)`), a `delay:`, and transitions from any offset or size (`Offset`,
+  `Grow`), at once (`Instant`), or that leave another way than they enter (`leave:`).
 
 ### Changed
 

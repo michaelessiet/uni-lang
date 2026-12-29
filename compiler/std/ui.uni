@@ -88,11 +88,35 @@ pub enum ButtonSize { Small, Medium, Large }
 pub enum Placement { Top, Center, Below, Above, End }
 
 /// How a change moves under `.animated`: a spring that may overshoot a little (`Spring`), one
-/// that settles without overshooting (`Smooth`), or a quick one (`Snappy`).
-pub enum Curve { Spring, Smooth, Snappy }
+/// that settles without overshooting (`Smooth`), or a quick one (`Snappy`). `Springy` is a spring
+/// of the program's own, which feels `ms` long and overshoots by its `bounce`, from 0 (none) to
+/// near 1. The others take exactly `ms` milliseconds: `EaseOut` starts quickly and slows,
+/// `EaseInOut` starts slowly too, `Linear` keeps one speed. A spring that is given another place on
+/// its way carries its speed over; one of these starts again from where it is.
+pub enum Curve {
+    Spring
+    Smooth
+    Snappy
+    Springy(ms: f64, bounce: f64)
+    EaseOut(ms: f64)
+    EaseInOut(ms: f64)
+    Linear(ms: f64)
+}
 
-/// How a view enters and leaves under `.transition`.
-pub enum Transition { Fade, Rise, Scale, SlideLeft, SlideRight }
+/// How a view enters and leaves under `.transition`. Each fades as it moves: `Rise` comes up 8
+/// points, `Scale` grows from 0.95, `SlideLeft` and `SlideRight` move 24 points that way.
+/// `Offset` comes from `x` points to the right of its place and `y` below it, `Grow` from
+/// `scale` times its size, and `Instant` is there, or gone, at once.
+pub enum Transition {
+    Fade
+    Rise
+    Scale
+    SlideLeft
+    SlideRight
+    Offset(x: f64, y: f64)
+    Grow(scale: f64)
+    Instant
+}
 
 /// What an element is, for tests and screen readers.
 pub enum Role {
@@ -599,6 +623,12 @@ struct Style {
     /// content glides to its end (`ListView(glides: true)`).
     arriving: bool = false
     glides: bool = false
+    /// How it leaves, where that is not how it enters; what its transition moves on, where that
+    /// is not `animated`'s; and how long each waits before it starts.
+    leave: Transition? = None
+    transition_curve: Curve? = None
+    animated_delay: f64 = 0
+    transition_delay: f64 = 0
     /// As it is drawn on its way to a larger size: what it holds is cut to its box
     /// (`moved_node`).
     cut: bool = false
@@ -2022,19 +2052,26 @@ pub struct View<S> {
     }
 
     /// Makes changes to this view's position, size, opacity and background move on `curve`
-    /// instead of jumping, from what they were to what the new view says. Under Reduce Motion
-    /// they arrive at once.
-    pub fn animated(own self, curve: Curve = Spring): View<S> {
+    /// instead of jumping, from what they were to what the new view says, `delay` milliseconds
+    /// after they are made. Under Reduce Motion they arrive at once.
+    pub fn animated(own self, curve: Curve = Spring, delay: f64 = 0): View<S> {
         var v = self
         v.style.animated = curve
+        v.style.animated_delay = delay
         return v
     }
 
     /// How this view enters when it appears and leaves when it is gone from the view: a view
-    /// leaving is kept on screen, taking no input, until its transition ends.
-    pub fn transition(own self, kind: Transition): View<S> {
+    /// leaving is kept on screen, taking no input, until its transition ends. `leave` has it
+    /// leave another way than it enters, `curve` moves it on a curve of its own (`.animated`'s, or
+    /// else `Spring`), and `delay` has it enter that many milliseconds late, as each row of a
+    /// list a little after the one before.
+    pub fn transition(own self, kind: Transition, leave: Transition? = None, curve: Curve? = None, delay: f64 = 0): View<S> {
         var v = self
         v.style.transition = kind
+        v.style.leave = leave
+        v.style.transition_curve = curve
+        v.style.transition_delay = delay
         return v
     }
 

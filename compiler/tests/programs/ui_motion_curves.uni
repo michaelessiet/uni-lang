@@ -1,0 +1,117 @@
+// uni: test
+// ui: motion of the program's own: a spring by how long it feels and how much it bounces, curves
+// that take a set time, a delay, a way out that is not the way in, and the offset or size a view
+// comes from.
+@experimental import ui
+@experimental import ui.testing
+import math
+
+struct Page implements ui.Component {
+    @state right: bool = false
+    @state shown: i64 = 0
+    curve: ui.Curve = Spring
+    delay: f64 = 0
+    enter: ui.Transition = Fade
+    leave: ui.Transition? = None
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 200, height: 200) {
+            Row() {
+                Column(width: if self.right { 100 } else { 0 })
+                Column(width: 20, height: 20, background: Accent, key: 1).animated(curve: self.curve, delay: self.delay)
+            }
+            for i in 0..self.shown {
+                Column(width: 20, height: 20, background: Success, key: 10 + i)
+                    .transition(self.enter, leave: self.leave, curve: Linear(100), delay: self.delay * i as f64)
+            }
+        }
+    }
+}
+
+// The lines of the scene for the quads filled with `fill`, with the opacity they are drawn at.
+fn drawn(scene: str, fill: str): String {
+    var out: List<String> = []
+    var opacity: String = ""
+    for line in scene.split("\n") {
+        if line.starts_with("layer") {
+            opacity = " {line[6..line.len]}"
+        } else if line.starts_with("end") {
+            opacity = ""
+        } else if line.contains(fill) {
+            const parts = line.split(" ").to_list()
+            out.push("{parts[1]},{parts[2]} {parts[3]}x{parts[4]}{opacity}")
+        }
+    }
+    return if out.len == 0 { "none" } else { out.join("; ") }
+}
+
+test "a set time, whatever the way" {
+    for (curve, name) in [(ui.Curve.Linear(200), "linear"), (ui.Curve.EaseOut(200), "ease out"), (ui.Curve.EaseInOut(200), "ease in and out")] {
+        var app = ui.testing.start(Page { curve: curve })
+        app.root.right = true
+        app.refresh()
+        var at: List<String> = []
+        for _ in 0..4 {
+            app.advance(50)
+            at.push(drawn(app.scene(), "#366ffb"))
+        }
+        print("{name}: {at.join(" | ")}, animating {app.is_animating()}")
+    }
+}
+
+test "sent back on its way, it starts again from where it is" {
+    var app = ui.testing.start(Page { curve: Linear(200) })
+    app.root.right = true
+    app.refresh()
+    app.advance(100)
+    app.root.right = false
+    app.refresh()
+    app.advance(100)
+    print("half the way back: {drawn(app.scene(), "#366ffb")}")
+    print("{math.round(app.settle())} ms more")
+}
+
+test "a spring of its own" {
+    for bounce in [0.0, 0.4] {
+        var app = ui.testing.start(Page { curve: Springy(300, bounce) })
+        app.root.right = true
+        app.refresh()
+        var most = 0.0
+        while app.is_animating() {
+            app.advance(16)
+            const at = f64.parse(drawn(app.scene(), "#366ffb").split(",").to_list()[0]) ?? 0.0
+            most = math.max(most, at)
+        }
+        print("bounce {bounce}: past its place {most > 100}")
+    }
+}
+
+test "a delay" {
+    var app = ui.testing.start(Page { curve: Linear(100), delay: 100 })
+    app.root.right = true
+    app.root.shown = 3
+    app.refresh()
+    for _ in 0..4 {
+        app.advance(50)
+        print("{drawn(app.scene(), "#366ffb")}; in turn {drawn(app.scene(), "#30a46c")}")
+    }
+    app.settle()
+    print("{drawn(app.scene(), "#30a46c")}")
+}
+
+test "in one way and out another" {
+    var app = ui.testing.start(Page { enter: Offset(-40, 0), leave: Grow(0.5) })
+    app.root.shown = 1
+    app.refresh()
+    app.advance(50)
+    print("in: {drawn(app.scene(), "#30a46c")}")
+    app.settle()
+    app.root.shown = 0
+    app.refresh()
+    app.advance(50)
+    print("out: {drawn(app.scene(), "#30a46c")}")
+    var quick = ui.testing.start(Page { enter: Rise, leave: Instant, shown: 1 })
+    quick.root.shown = 0
+    quick.refresh()
+    print("gone at once: {drawn(quick.scene(), "#30a46c")}, animating {quick.is_animating()}")
+}
