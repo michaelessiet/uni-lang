@@ -91,6 +91,9 @@ Everything since 0.1.0.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- In a `ui` `Scroll` or `ListView`, what is out of view is no longer painted, nor the lines of a
+  long text that don't show. `Tester.scene()` leaves them out, so a golden scene may have fewer
+  lines.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 
 ## 0.1.0 (2026-12-08)

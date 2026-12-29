@@ -1,0 +1,10 @@
+rows painted: 6
+scrolled: 7, from row 100
+a text of over 100 lines, painted: 12
+a focus ring, its button gone: 1
+a text below its short box, its box gone: true
+a shadow, its view gone: 1
+a child below its parent: true
+what is out of view: false
+a view on its way out of view: true
+there: false

@@ -4129,6 +4129,8 @@ struct Runtime {
     /// the outermost of them (`focus_ring`).
     clips: List<Rect> = []
     rings: List<RingDue> = []
+    /// While painting: the elements whose springs are moving, drawn away from their frames.
+    moving: Set<String> = Set<String> {}
     /// While painting: the colour behind the view being painted, outermost first.
     grounds: List<Rgba> = []
     /// The focus as the last frame left it.
@@ -6408,6 +6410,12 @@ struct Runtime {
         self.clips.clear()
         self.rings.clear()
         self.grounds.clear()
+        self.moving.clear()
+        for p, a in self.anims {
+            if !anim_at_rest(a) {
+                self.moving.insert(p.copy())
+            }
+        }
         note_selection(mut self)
         // The tree is set aside while painting, which uses the typesetter and the atlases.
         const tree = swap_out(mut self.tree, Node {})
@@ -6902,7 +6910,7 @@ fn snap(v: f64): f64 {
 /// colours; `color` is the colour of text with none.
 fn paint_text(mut rt: Runtime, n: Node, l: text.Layout, x: f64, y: f64, clip: Rect?, color: Rgba, mut scene: Scene) {
     const p = set_up_text(mut rt, l, x, y)
-    emit_text(rt.theme, n, p, x, y, clip, color, mut scene)
+    emit_text(rt.theme, n, p, x, y, clip, None, color, mut scene)
 }
 
 /// A text ready to draw, where it is drawn: its glyphs' sprites, and the lines through it,
@@ -6979,13 +6987,20 @@ fn set_up_text(mut rt: Runtime, l: text.Layout, x: f64, y: f64): Painted {
     return out
 }
 
-/// The commands of a text set up to draw, with its top left at `x`, `y`.
-fn emit_text(theme: Theme, n: Node, p: Painted, x: f64, y: f64, clip: Rect?, color: Rgba, mut scene: Scene) {
+/// The commands of a text set up to draw, with its top left at `x`, `y`: of its lines, those in
+/// `seen` where it is given (`seen_part`), so that a long text costs a frame what shows of it.
+fn emit_text(theme: Theme, n: Node, p: Painted, x: f64, y: f64, clip: Rect?, seen: Rect?, color: Rgba, mut scene: Scene) {
     // The whole device pixels the sprites move by: the fraction was the same when they were
     // placed.
     const ox = math.floor(x * p.scale) as i64
     const oy = math.floor(y * p.scale) as i64
+    // Letters reach past their line's box, by less than its height.
+    const top = (if const s = seen { s.y } else { -1e18 }) - y
+    const foot = (if const s = seen { s.y + s.height } else { 1e18 }) - y
     for g in p.groups {
+        if g.rect.y - g.rect.height > foot || g.rect.y + g.rect.height * 2 < top {
+            continue
+        }
         var sprites = List<GlyphSprite>.with_capacity(g.sprites.len)
         for sp in g.sprites {
             var moved = sp
@@ -6997,6 +7012,9 @@ fn emit_text(theme: Theme, n: Node, p: Painted, x: f64, y: f64, clip: Rect?, col
         scene.commands.push(Glyphs(rect, y + g.baseline, span_color(theme, n, g.span, color), g.size, g.shown.copy(), sprites, clip))
     }
     for d in p.lines {
+        if d.rect.y > foot || d.rect.y + d.rect.height < top {
+            continue
+        }
         const rect = Rect { x: x + d.rect.x, y: y + d.rect.y, width: d.rect.width, height: d.rect.height }
         scene.commands.push(Underline(rect, span_color(theme, n, d.span, color)))
     }
@@ -7012,6 +7030,58 @@ fn clip_rect(a: Rect, to: Rect): Rect? {
         return None
     }
     return Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+}
+
+/// The part of the window that shows, inside the scroll views around what is being painted;
+/// `None` outside any.
+fn seen_part(rt: Runtime): Rect? {
+    if rt.clips.len == 0 {
+        return None
+    }
+    var seen = rt.clips[0]
+    for c in rt.clips[1..rt.clips.len] {
+        seen = clip_rect(seen, c) ?? Rect { x: c.x, y: c.y, width: 0, height: 0 }
+    }
+    return Some(seen)
+}
+
+/// How far past its box an element may draw: a focus ring, a label in a control shorter than
+/// its line.
+const DRAWN_OUT: f64 = 12
+
+/// Whether anything of `n` or of what is in it can show in `seen`. Its children may lie outside
+/// its frame, so each is looked at, which costs far less than painting them. What moves is drawn
+/// away from its frame, and always counts.
+fn shows_in(mut rt: Runtime, n: Node, seen: Rect): bool {
+    var out = DRAWN_OUT
+    for sh in n.style.shadows {
+        // As far as the renderer draws one: three times its `sigma`, half its blur.
+        out = math.max(out, math.max(math.abs(sh.x), math.abs(sh.y)) + sh.spread + sh.blur * 1.5 + 1)
+    }
+    var f = n.frame
+    const labelled = n.text.len > 0 || n.kind == RichText
+    if (n.kind == Text || n.kind == RichText) && (n.style.height != None || n.style.max_height != None || n.style.shrink > 0) {
+        // A text in a box too short for it is drawn past it, whole.
+        const id = rt.boxes.ids.get(n.path) ?? return true
+        if !rt.texts.specs.contains(id) {
+            return true
+        }
+        const l = rt.texts.set(id, f.width - n.style.padding_left - n.style.padding_right)
+        f.height = math.max(f.height, l.height)
+    }
+    // A label may be wider than its control: only its height says whether it shows.
+    if f.y - out < seen.y + seen.height && f.y + f.height + out > seen.y && (labelled || (f.x - out < seen.x + seen.width && f.x + f.width + out > seen.x)) {
+        return true
+    }
+    if (rt.moving.len > 0 && rt.moving.contains(n.path)) || (rt.swiped.len > 0 && rt.swiped.contains(n.path)) {
+        return true
+    }
+    for c in n.children {
+        if !is_layer(c.kind) && shows_in(mut rt, c, seen) {
+            return true
+        }
+    }
+    return false
 }
 
 fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
@@ -7252,7 +7322,8 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                     rt.texts.painted[id] = p
                 }
                 paint_text_selection(mut rt, n, t, mut scene)
-                emit_text(t, n, rt.texts.painted[id], x, y, None, t.foreground, mut scene)
+                const seen = seen_part(rt)
+                emit_text(t, n, rt.texts.painted[id], x, y, None, seen, t.foreground, mut scene)
             } else {
                 // A text no longer laid out, as a view leaving under a transition is: set
                 // again for this frame.
@@ -7264,7 +7335,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
                 options.width = inner
                 const l = rt.texts.setter.layout_rich(spec.text, spec.spans, options)
                 const p = set_up_text(mut rt, l, x, y)
-                emit_text(t, n, p, x, y, None, t.foreground, mut scene)
+                emit_text(t, n, p, x, y, None, None, t.foreground, mut scene)
             }
         }
         Button | MenuButton => {
@@ -7460,7 +7531,7 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     // A list and a scroll view show their content inside their box, and a thin scroll bar while
     // there is more than they show. A table's rows are cut to its corners.
     const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0) || (n.kind == Menu && (rt.scroll_max.get(n.path) ?? 0.0) > 0.5)
-    const cut = n.style.table && radius > 0
+    const cut = !clips && n.style.table && radius > 0
     if clips || cut {
         scene.commands.push(Layer(Some(r), radius, 1))
         rt.clips.push(r)
@@ -7484,14 +7555,26 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         behind = own_fill ?? t.background
     }
     rt.grounds.push(behind)
+    // Inside a scroll view, only what can be seen is painted.
+    const seen = seen_part(rt)
     for c in n.children {
-        if !is_layer(c.kind) {
-            paint_node(mut rt, c, mut scene)
+        if is_layer(c.kind) {
+            continue
         }
+        if const s = seen {
+            if !shows_in(mut rt, c, s) {
+                continue
+            }
+        }
+        paint_node(mut rt, c, mut scene)
     }
     _ = rt.grounds.pop()
     if cut {
+        _ = rt.clips.pop()
         scene.commands.push(EndLayer)
+        if rt.clips.len == 0 {
+            paint_rings(mut rt, t, mut scene)
+        }
     }
     if n.style.table && border != None {
         scene.commands.push(Quad(r, None, border, 1, radius))
