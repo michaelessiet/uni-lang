@@ -1289,13 +1289,35 @@ fn ws_end(text: str, start: i64, end: i64): i64 {
     return e
 }
 
+/// The span that holds the byte at `offset`: the first to end after it, or the last.
 fn span_index(spans: [Span], offset: i64): i64 {
-    for i, s in spans {
-        if offset < s.end {
-            return i
+    var lo = 0
+    var hi = spans.len - 1
+    while lo < hi {
+        const mid = (lo + hi) / 2
+        if offset < spans[mid].end {
+            hi = mid
+        } else {
+            lo = mid + 1
         }
     }
-    return spans.len - 1
+    return lo
+}
+
+/// The first of `pieces`, which are in the order of the text, to end after the byte at
+/// `offset`; how many there are when none does.
+fn piece_after(pieces: [Piece], offset: i64): i64 {
+    var lo = 0
+    var hi = pieces.len
+    while lo < hi {
+        const mid = (lo + hi) / 2
+        if pieces[mid].end > offset {
+            hi = mid
+        } else {
+            lo = mid + 1
+        }
+    }
+    return lo
 }
 
 /// The ellipsis, shaped in a style, with the first font that has it.
@@ -1334,13 +1356,15 @@ fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span],
     var ascent = 0.0
     var descent = 0.0
     var seen = false
-    for p in pieces {
-        if p.end > start && p.start < most(shown_end, start + 1) {
-            const (a, d) = extent(p.ascent, p.descent, p.shaped.size, options.line_height)
-            ascent = math.max(ascent, a)
-            descent = math.max(descent, d)
-            seen = true
+    for k in piece_after(pieces, start)..pieces.len {
+        const p = pieces[k]
+        if p.start >= most(shown_end, start + 1) {
+            break
         }
+        const (a, d) = extent(p.ascent, p.descent, p.shaped.size, options.line_height)
+        ascent = math.max(ascent, a)
+        descent = math.max(descent, d)
+        seen = true
     }
     if !seen {
         // An empty line is as high as its style's first font.
@@ -1365,10 +1389,11 @@ fn set_line(fonts: Fonts, mut shapes: font.ShapeCache, text: str, spans: [Span],
     if shown_end > start {
         for v in bidi.visual_runs(start, shown_end) {
             var order: List<i64> = []
-            for k, p in pieces {
-                if p.end > v.start && p.start < v.end {
-                    order.push(k)
+            for k in piece_after(pieces, v.start)..pieces.len {
+                if pieces[k].start >= v.end {
+                    break
                 }
+                order.push(k)
             }
             if v.is_rtl() {
                 order.reverse()
@@ -1444,11 +1469,12 @@ fn decorate(fonts: Fonts, mut r: GlyphRun, baseline: f64) {
 /// shaped again with the line's text as its context.
 fn line_glyphs(fonts: Fonts, mut shapes: font.ShapeCache, text: str, p: Piece, lo: i64, hi: i64, line_start: i64, line_end: i64): List<font.Glyph> {
     var out: List<font.Glyph> = []
-    const cut_lo = lo > p.start && unsafe_at(p.shaped.glyphs, lo)
-    const cut_hi = hi < p.end && unsafe_at(p.shaped.glyphs, hi)
+    const back = p.level & 1 == 1
+    const cut_lo = lo > p.start && unsafe_at(p.shaped.glyphs, lo, back)
+    const cut_hi = hi < p.end && unsafe_at(p.shaped.glyphs, hi, back)
     if (cut_lo && lo == line_start) || (cut_hi && hi == line_end) {
         const line = text[line_start..line_end]
-        const direction: font.Direction = if p.level & 1 == 1 { RightToLeft } else { LeftToRight }
+        const direction: font.Direction = if back { RightToLeft } else { LeftToRight }
         const again = shapes.shape(fonts.get(p.font), line, p.shaped.size, font.Run { start: lo - line_start, end: hi - line_start, script: p.shaped.script.copy(), direction: direction })
         for g in again.glyphs {
             var h = g.copy()
@@ -1457,21 +1483,40 @@ fn line_glyphs(fonts: Fonts, mut shapes: font.ShapeCache, text: str, p: Piece, l
         }
         return out
     }
-    for g in p.shaped.glyphs {
-        if g.cluster >= lo && g.cluster < hi {
-            out.push(g.copy())
+    // Its glyphs are in the order they are drawn: their clusters rise from left to right, or
+    // fall where the piece reads right to left.
+    for i in first_glyph(p.shaped.glyphs, if back { hi } else { lo }, back)..p.shaped.glyphs.len {
+        const g = p.shaped.glyphs[i]
+        if (back && g.cluster < lo) || (!back && g.cluster >= hi) {
+            break
         }
+        out.push(g.copy())
     }
     return out
 }
 
-fn unsafe_at(glyphs: [font.Glyph], offset: i64): bool {
-    for g in glyphs {
-        if g.cluster == offset {
-            return g.unsafe_to_break
+/// Where the glyphs of the text from byte `offset` start among a run's: the first whose
+/// cluster is there or after, or, in a run that reads right to left (`rtl`), the first whose
+/// cluster is before it.
+fn first_glyph(glyphs: [font.Glyph], offset: i64, rtl: bool): i64 {
+    var lo = 0
+    var hi = glyphs.len
+    while lo < hi {
+        const mid = (lo + hi) / 2
+        if (glyphs[mid].cluster < offset) == rtl {
+            hi = mid
+        } else {
+            lo = mid + 1
         }
     }
-    return false
+    return lo
+}
+
+/// Whether a run of glyphs cannot be cut at byte `offset`: whether the first glyph of the
+/// cluster there is unsafe to break before.
+fn unsafe_at(glyphs: [font.Glyph], offset: i64, rtl: bool): bool {
+    const i = if rtl { first_glyph(glyphs, offset + 1, true) } else { first_glyph(glyphs, offset, false) }
+    return i < glyphs.len && glyphs[i].cluster == offset && glyphs[i].unsafe_to_break
 }
 
 /// Adds the glyphs of a piece on a line as runs, one for each span they fall in, from `x`.

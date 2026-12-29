@@ -3288,6 +3288,23 @@ fn span_color(theme: Theme, n: Node, span: i64, otherwise: Rgba): Rgba {
     return otherwise
 }
 
+/// What says whether a text's lines would be the same in another width. Lines are as long as
+/// their width lets them be, so those set in one width are the lines of any narrower one that
+/// is no narrower than the widest of them, nor than its longest word: a word broken over two
+/// lines is broken where the width says.
+struct Fitted {
+    /// Whether its lines are where they are whatever the width: they start at its left, none
+    /// reads right to left, and none is cut short.
+    anywhere: bool = false
+    /// Its width with all the room it could use.
+    whole: f64 = 0
+    /// The width of its longest word.
+    word: f64 = 0
+    /// The last width it was laid out in, and how wide its lines came out.
+    width: f64 = -1
+    lines: f64 = 0
+}
+
 /// The window's typesetter, and the text leaves of its layout tree by node, which it measures.
 struct TextSystem implements layout.Measure {
     setter: text.Typesetter = typesetter([])
@@ -3306,6 +3323,8 @@ struct TextSystem implements layout.Measure {
     /// The width of each text with all the room it could use, by node: a table's column is
     /// as wide as the widest of its cells' (`Boxes.table_columns`).
     naturals: Map<i64, f64> = Map<i64, f64>.new()
+    /// The widths each text was last laid out in, by node (`Fitted`).
+    fitted: Map<i64, Fitted> = Map<i64, Fitted>.new()
 
     fn measure(mut self, node: i64, width: f64, width_mode: layout.MeasureMode, height: f64, height_mode: layout.MeasureMode): layout.Size {
         _ = height
@@ -3329,12 +3348,31 @@ struct TextSystem implements layout.Measure {
         return layout.Size { width: l.width, height: l.height }
     }
 
-    /// The text of node `node` laid out in `width`.
+    /// The text of node `node` laid out in `width`. A text whose lines are the same in this
+    /// width as in one it was laid out in before is not laid out again: a new text was, first
+    /// with all the room it could use, then in its box's width, and then, where the box took
+    /// the width of its lines, in that one as it was painted.
     fn set(mut self, node: i64, width: f64?): shared text.Layout {
         const spec = self.specs[node]
         var options = spec.options.copy()
         options.width = width
-        return self.setter.layout_rich(spec.text, spec.spans, options)
+        var kept = self.fitted.get(node) ?? Fitted {}
+        if const w = width {
+            if kept.anywhere && kept.whole <= w {
+                options.width = None
+            } else if kept.anywhere && w <= kept.width && kept.lines <= w && kept.word <= w {
+                options.width = Some(kept.width)
+            }
+        }
+        const l = self.setter.layout_rich(spec.text, spec.spans, options)
+        if const w = options.width {
+            if kept.anywhere && w != kept.width && !l.truncated {
+                kept.width = w
+                kept.lines = l.width
+                self.fitted[node] = kept
+            }
+        }
+        return l
     }
 
     /// A line of text, as a label shows it.
@@ -3625,6 +3663,8 @@ struct Boxes {
                 // No wider than the text itself: a text of one word keeps exactly its width.
                 texts.words[id] = math.min(whole.unbroken, whole.width)
                 texts.naturals[id] = whole.width
+                const left = spec.options.align == Start || spec.options.align == Left
+                texts.fitted[id] = Fitted { anywhere: left && !whole.truncated && !whole.lines.iter().any((line) => line.rtl), whole: whole.width, word: whole.unbroken }
                 texts.specs[id] = spec
                 _ = texts.painted.remove(id)
             }
@@ -3661,6 +3701,7 @@ struct Boxes {
             _ = texts.painted.remove(id)
             _ = texts.words.remove(id)
             _ = texts.naturals.remove(id)
+            _ = texts.fitted.remove(id)
             self.tree.set_baseline(id, None)
         }
         self.tree.set_measured(id, false)
@@ -3816,6 +3857,7 @@ struct Boxes {
                 _ = texts.painted.remove(id)
                 _ = texts.words.remove(id)
                 _ = texts.naturals.remove(id)
+                _ = texts.fitted.remove(id)
             }
             self.tree.set_children(id, [])
             self.tree.detach(id)

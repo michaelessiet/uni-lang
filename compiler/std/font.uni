@@ -623,11 +623,6 @@ fn run_end(text: str, run: Run): i64 {
 fn shape_with(f: Font, text: str, size: f64, run: Run, start: i64, end: i64): Shaped {
     const lo = math.clamp(start, 0, text.len)
     const hi = math.clamp(end, lo, text.len)
-    var features: List<CFeature> = []
-    for feat in run.features {
-        const fend: u32 = if feat.end < 0 { 4294967295 } else { feat.end as u32 }
-        features.push(CFeature { tag: tag_number(feat.tag), value: feat.value, start: feat.start as u32, end: fend })
-    }
     const scale = size / (f.metrics.units_per_em as f64)
     var glyphs: List<Glyph> = []
     var advance = 0.0
@@ -635,20 +630,28 @@ fn shape_with(f: Font, text: str, size: f64, run: Run, start: i64, end: i64): Sh
     var script_out: u32 = 0
     var direction_out: i32 = 0
     if text.len > 0 {
-        const bytes = text.bytes().to_list()
+        // The run and what HarfBuzz reads around it, not the whole text: a long paragraph is
+        // shaped a run at a time.
+        const (from, to) = around(text, lo, hi)
+        const bytes = text[from..to].bytes().to_list()
+        var features: List<CFeature> = []
+        for feat in run.features {
+            const fend: u32 = if feat.end < 0 { 4294967295 } else { most(feat.end - from, 0) as u32 }
+            features.push(CFeature { tag: tag_number(feat.tag), value: feat.value, start: most(feat.start - from, 0) as u32, end: fend })
+        }
         const language = run.language.bytes().to_list()
         unsafe {
             const lang_ptr: *u8 = if language.len > 0 { &language[0] } else { null }
             const feat_ptr: *CFeature = if features.len > 0 { &features[0] } else { null }
             const script = if run.script.is_empty() { 0 as u32 } else { tag_number(run.script) }
-            const out = stdfont_shape(f.face.ptr, &bytes[0], bytes.len, lo, hi - lo, script, direction_code(run.direction), lang_ptr, language.len, feat_ptr, features.len, &count, &script_out, &direction_out)
+            const out = stdfont_shape(f.face.ptr, &bytes[0], bytes.len, lo - from, hi - lo, script, direction_code(run.direction), lang_ptr, language.len, feat_ptr, features.len, &count, &script_out, &direction_out)
             for i in 0..count {
                 const g = out[i]
                 const x_advance = (g.x_advance as f64) * scale
                 advance += x_advance
                 glyphs.push(Glyph {
                     id: g.id,
-                    cluster: g.cluster as i64,
+                    cluster: from + g.cluster as i64,
                     x_advance: x_advance,
                     y_advance: (g.y_advance as f64) * scale,
                     x_offset: (g.x_offset as f64) * scale,
@@ -782,11 +785,16 @@ pub struct ShapeCache {
     /// The shaped run, from the cache or shaped now.
     pub fn shape(mut self, f: Font, text: str, size: f64, run: Run = Run {}): shared Shaped {
         // By a hash of what is shaped, made without making text: a run found under it is the
-        // one asked for when what it was shaped from is the same.
-        const key = shape_hash(f.id, text, size, run)
+        // one asked for when what it was shaped from is the same. That is the run and what is
+        // close around it, so that a paragraph of many runs is not hashed and kept whole for
+        // each, and a run stays shaped when the text far from it changes.
+        const first = clamp(run.start, 0, text.len)
+        const (from, to) = around(text, first, clamp(run_end(text, run), first, text.len))
+        const near = text[from..to]
+        const key = shape_hash(f.id, near, size, run)
         if const bucket = self.current.get(key) {
             for e in bucket {
-                if e.is(f.id, text, size, run) {
+                if e.is(f.id, near, size, run) {
                     self.hits += 1
                     return e.shaped
                 }
@@ -796,7 +804,7 @@ pub struct ShapeCache {
             var found = false
             var rest: List<shared ShapedEntry> = []
             for e in before {
-                if !found && e.is(f.id, text, size, run) {
+                if !found && e.is(f.id, near, size, run) {
                     found = true
                     self.current.get_or_insert(key, []).push(e)
                 } else {
@@ -814,7 +822,7 @@ pub struct ShapeCache {
         }
         self.misses += 1
         const s = shared f.shape(text, size, run)
-        self.current.get_or_insert(key, []).push(shared ShapedEntry { shaped: s, font: f.id, text: text.copy(), size: size, run: run.copy() })
+        self.current.get_or_insert(key, []).push(shared ShapedEntry { shaped: s, font: f.id, text: near.copy(), size: size, run: run.copy() })
         return s
     }
 
@@ -836,7 +844,24 @@ pub struct ShapeCache {
     }
 }
 
-/// A shaped run in the cache, with what it was shaped from.
+/// What of `text` the shape of its bytes `start` to `end` depends on, as bytes: those, and up to
+/// `CONTEXT` more on each side, cut between characters. HarfBuzz reads five characters each way,
+/// of four bytes at most, and whether the text ends there.
+fn around(text: str, start: i64, end: i64): (i64, i64) {
+    var lo = most(start - CONTEXT, 0)
+    while lo < start && text[lo] & 0xC0 == 0x80 {
+        lo += 1
+    }
+    var hi = least(end + CONTEXT, text.len)
+    while hi > end && hi < text.len && text[hi] & 0xC0 == 0x80 {
+        hi -= 1
+    }
+    return (lo, hi)
+}
+
+const CONTEXT = 32
+
+/// A shaped run in the cache, with what it was shaped from: the text around it (`around`).
 struct ShapedEntry {
     shaped: shared Shaped
     font: i64

@@ -168,6 +168,9 @@ Everything since 0.1.0.
   Replacing every run of spaces in a large text takes a fifth of the time.
 - `find`, `contains` and `replace` on long texts take a quarter to a half of the time, and
   `encoding.base64_decode` a fifth.
+- Long texts are laid out in time that grows with their length, in `text` and in `ui`: 100 KB
+  of highlighted code took over eight seconds to show again after an edit, and takes a third
+  of one.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
