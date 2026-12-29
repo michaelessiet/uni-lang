@@ -132,6 +132,12 @@ Everything since 0.1.0.
 - Two rows of a `ui` `ListView` with the same `row_key` no longer end the program. Such rows, and two
   views beside each other with the same `key`, are told apart by their order, and standard error
   says once where they are.
+- A `ui` view that comes back while its `.transition` takes it out turns round from where it is. It
+  came in afresh beside its own fading copy.
+- A `ui` box growing under `.animated` cuts what it holds to its size so far. Its new content was
+  drawn over what is under it until the box caught up.
+- In a `ui` window with a `.table()` that has rounded corners, controls after the table show their
+  focus ring.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `uni check` on a folder checks a file with tests once, with the program that reads it,
   instead of again as a program of its own: a folder of many tests takes a tenth of the time.

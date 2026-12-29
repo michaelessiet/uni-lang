@@ -599,6 +599,9 @@ struct Style {
     /// content glides to its end (`ListView(glides: true)`).
     arriving: bool = false
     glides: bool = false
+    /// As it is drawn on its way to a larger size: what it holds is cut to its box
+    /// (`moved_node`).
+    cut: bool = false
     /// A slider's range, step and value.
     min: f64 = 0
     max: f64 = 1
@@ -7625,9 +7628,10 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
         }
     }
     // A list and a scroll view show their content inside their box, and a thin scroll bar while
-    // there is more than they show. A table's rows are cut to its corners.
+    // there is more than they show. A table's rows are cut to its corners, and a box growing under
+    // `.animated` shows what it has room for so far.
     const clips = n.kind == List || n.kind == Scroll || n.style.scroll_x || (n.kind == Editor && n.children.len > 0) || (n.kind == Menu && (rt.scroll_max.get(n.path) ?? 0.0) > 0.5)
-    const cut = n.style.table && radius > 0
+    const cut = !clips && (n.style.cut || (n.style.table && radius > 0))
     if clips || cut {
         scene.commands.push(Layer(Some(r), radius, 1))
         rt.clips.push(r)
@@ -7658,7 +7662,11 @@ fn paint_plain(mut rt: Runtime, n: Node, mut scene: Scene) {
     }
     _ = rt.grounds.pop()
     if cut {
+        _ = rt.clips.pop()
         scene.commands.push(EndLayer)
+        if rt.clips.len == 0 {
+            paint_rings(mut rt, t, mut scene)
+        }
     }
     if n.style.table && border != None {
         scene.commands.push(Quad(r, None, border, 1, radius))
