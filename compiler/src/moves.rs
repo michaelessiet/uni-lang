@@ -501,6 +501,7 @@ fn shared_objects(e: &ir::Expr, out: &mut Vec<Ty>) {
         }
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(_, b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => shared_objects(b, out),
         K::Builtin(Builtin::MapSlot | Builtin::MapGet | Builtin::ListFirst | Builtin::ListLast, args) => shared_objects(&args[0].expr, out),
+        K::Iter(l) if l.gives_view() => shared_objects(&l.seq, out),
         _ => {}
     }
 }
@@ -1096,6 +1097,7 @@ impl<'a> Mc<'a> {
             K::Coerce(Coerce::SharedDeref, b) => matches!(b.ty, Ty::Shared(_, true)) || self.reaches_shared(b),
             K::Local(id) => self.into_shared[*id],
             K::Builtin(Builtin::MapSlot | Builtin::MapGet | Builtin::ListFirst | Builtin::ListLast, args) => self.reaches_shared(&args[0].expr),
+            K::Iter(l) if l.gives_view() => self.reaches_shared(&l.seq),
             K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(_, b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => self.reaches_shared(b),
             _ => false,
         }
@@ -2245,12 +2247,15 @@ impl<'a> Mc<'a> {
                 }
                 self.expr(&l.seq, st);
                 let going = self.seq_of(&l.seq, st);
+                for n in l.counts() {
+                    self.expr(n, st);
+                }
                 // The steps run once per element.
                 self.looped(st, going, |mc, s| {
                     // What a step makes is freed before the next element.
                     mc.open(Life::Element);
                     let mut from: Vec<&ir::Expr> = vec![&l.seq];
-                    for stage in &l.stages {
+                    for stage in l.stages.iter().filter(|s| !s.kind.counts()) {
                         if let Some(p) = stage.param {
                             mc.declared(p);
                             mc.bind_step(p, &from, s);

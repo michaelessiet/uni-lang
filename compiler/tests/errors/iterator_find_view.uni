@@ -1,0 +1,12 @@
+// A value that `find` or `last` gives is used only while what it points into stays as it is.
+fn main() {
+    var names: List<String> = ["ana", "ben"]
+    const b = names.iter().find((n) => n.starts_with("b"))!
+    names.clear()
+    print(b)
+
+    // Made by a step, it is the program's own.
+    const loud = names.iter().map((n) => n.to_upper()).last()
+    names.clear()
+    print(loud)
+}

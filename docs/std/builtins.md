@@ -108,14 +108,17 @@ of consecutive elements, the form a function takes to accept either.
 | `swap(i, j)`, `reverse()` | Reorder in place |
 | `sort()`, `sort_by(less)` | Sort in place, keeping equal elements in order; `less(a, b)` is `true` when `a` goes first |
 | `retain(keep)` | Remove every element for which `keep` is `false` |
+| `truncate(n)` | Remove the elements after the first `n` |
 | `contains(x)` | `bool` |
+| `index_of(x)` | The place of the first element equal to `x`, as `i64?` |
 | `first()`, `last()` | An optional view of an element |
 | `extend(items)` | Push copies of another list's elements |
 | `clear()` | Remove everything |
 | `iter()` | Start an iterator chain |
 
-A fixed array also has `contains`, `sort`, `sort_by`, `reverse` and `swap`, and arrays and
-slices have `first` and `last`. Elements cannot be moved out by indexing; use `pop`,
+A fixed array also has `sort`, `sort_by`, `reverse` and `swap`, and arrays and slices have
+`contains`, `index_of`, `first` and `last`. A list of `String` is searched with a `str`:
+`names.contains("ana")` allocates nothing. Elements cannot be moved out by indexing; use `pop`,
 `remove` or `swap`.
 
 Indexing and slicing are checked in every build, and so are the positions given to `insert`,
@@ -164,11 +167,49 @@ enums of them. Floats cannot be keys.
 ## Iterator chains
 
 `iter()` on a list, array or slice, `split`, `lines`, `chars` and `bytes` on text, and
-`keys`, `values` and `entries` on a map start a chain. The steps are `map(f)`, `filter(f)`
-and `enumerate()`, and a chain ends with `to_list()`, `sum()`, `count()`, `any(f)` or
-`all(f)`, or is looped over with `for`. A chain compiles to one loop with no allocation of
-its own. `to_list()` copies values that belong to what is iterated, so
-`map.keys().to_list()` is a `List<String>`.
+`keys`, `values` and `entries` on a map start a chain, which ends with a method that gives a
+value or is looped over with `for`. A chain compiles to one loop with no allocation of its own.
+
+| Step | |
+|---|---|
+| `map(f)` | Each value passed through `f` |
+| `filter(f)` | Only the values for which `f` is `true` |
+| `enumerate()` | `(position, value)` tuples |
+| `take(n)`, `skip(n)` | The first `n` values; the ones after them |
+
+| End | |
+|---|---|
+| `to_list()` | A list. Values that belong to what is iterated are copied, so `map.keys().to_list()` is a `List<String>` |
+| `find(f)` | The first value for which `f` is `true`, as an optional |
+| `position(f)` | How many values come before that one, as `i64?` |
+| `first()`, `last()` | The first and the last value, as optionals |
+| `any(f)`, `all(f)` | `bool` |
+| `sum()`, `count()` | |
+
+`find`, `position`, `first`, `any` and `all` stop as soon as they can tell, and `take` once it
+has had its values, so the steps don't run for the rest. What `find`, `first` and `last` give of
+a list of owned values is a view of the element where it is, as `list.first()` gives; `.copy()`
+keeps one. A value that a `map` made is yours.
+
+```uni
+fn main() {
+    const path = "docs/std/builtins.md"
+    print(path.split("/").last() ?? "")
+    const names: List<String> = ["ana", "ben", "cy"]
+    print(names.iter().find((n) => n.starts_with("b")) ?? "nobody")
+    print(names.iter().position((n) => n.len == 2))
+    for line in "one\ntwo\nthree".lines().skip(1).take(1) {
+        print(line)
+    }
+}
+```
+
+```
+builtins.md
+ben
+Some(2)
+two
+```
 
 ## Optionals: `T?`
 

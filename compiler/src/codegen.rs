@@ -1006,6 +1006,7 @@ pub(crate) fn produces_new(p: &Program, e: &ir::Expr) -> bool {
         | K::Coerce(Coerce::BoxDeref | Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, _)
         | K::Coalesce(_, _, true)
         | K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, _) => false,
+        K::Iter(l) if l.gives_view() => false,
         K::Unwrap(b) => produces_new(p, b),
         // A read-only argument evaluated ahead of the call is a copy of a value that is
         // dropped where it was made.
@@ -1095,6 +1096,7 @@ fn computed_handle(e: &ir::Expr) -> bool {
         K::Coerce(Coerce::SharedDeref, h) => !is_simple(h) || computed_handle(h),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => computed_handle(b),
         K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast | Builtin::StrTrim, args) => computed_handle(&args[0].expr),
+        K::Iter(l) if l.gives_view() => computed_handle(&l.seq),
         _ => false,
     }
 }
@@ -3289,9 +3291,22 @@ impl<'a> Gen<'a> {
         };
         let (len, ptr) = first;
         let rt = self.c_type(ty);
-        let acc = if sink == ir::SinkKind::ToList { self.add_temp(ty, true) } else { self.fresh_name("acc") };
+        // What a sink keeps from one element to the next is a temporary of the statement: a `?` or a
+        // panic in a later step drops it.
+        let keeps = match sink {
+            ir::SinkKind::ToList => true,
+            ir::SinkKind::First | ir::SinkKind::Last => !l.gives_view() && self.owned(ty),
+            _ => false,
+        };
+        let acc = if keeps { self.add_temp(ty, true) } else { self.fresh_name("acc") };
         match sink {
-            ir::SinkKind::ToList => {}
+            _ if keeps => {}
+            ir::SinkKind::ToList => unreachable!(),
+            ir::SinkKind::First | ir::SinkKind::Last => {
+                let none = if ty.is_nullable_ptr_option() { "NULL" } else { "{0}" };
+                code.push_str(&format!("{} {} = {}; ", rt, acc, none));
+            }
+            ir::SinkKind::Position => code.push_str(&format!("{} {} = {{0}}; int64_t {}_at = 0; ", rt, acc, acc)),
             ir::SinkKind::Sum => code.push_str(&format!("{} {} = 0; ", rt, acc)),
             ir::SinkKind::Count => code.push_str(&format!("int64_t {} = 0; ", acc)),
             ir::SinkKind::Any => code.push_str(&format!("bool {} = false; ", acc)),
@@ -3302,8 +3317,13 @@ impl<'a> Gen<'a> {
         for (st, n) in l.stages.iter().zip(&counters) {
             if st.kind == ir::StageKind::Enumerate {
                 code.push_str(&format!("int64_t {} = 0; ", n));
+            } else if st.kind.counts() {
+                let v = self.expr(st.body.as_ref().unwrap());
+                code.push_str(&format!("int64_t {} = {}; ", n, v));
             }
         }
+        // A `take` that has had all its values ends the loop before the next one is worked out.
+        let ends: String = l.stages.iter().zip(&counters).filter(|(st, _)| st.kind == ir::StageKind::Take).map(|(_, n)| format!("if ({} <= 0) break; ", n)).collect();
         // Debug builds: a chain over part of a `shared mut` object checks, before each
         // element, that the steps so far left it alone.
         let mut going = String::new();
@@ -3343,11 +3363,11 @@ impl<'a> Gen<'a> {
         let first_value = match head {
             None => {
                 let i = self.fresh_name("i");
-                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ {}", stop, i, i, len, i, going));
+                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ {}{}", stop, i, i, len, i, ends, going));
                 format!("{}[{}]", ptr, i)
             }
             Some(h) => {
-                code.push_str(&format!("bool {} = false; {} {{ {}{} ", stop, h, going, fetch));
+                code.push_str(&format!("bool {} = false; {} {{ {}{}{} ", stop, h, ends, going, fetch));
                 ptr
             }
         };
@@ -3394,6 +3414,8 @@ impl<'a> Gen<'a> {
                     cur = out;
                     cur_fresh = false;
                 }
+                ir::StageKind::Take => body.push_str(&format!("{}--; ", n)),
+                ir::StageKind::Skip => body.push_str(&format!("if ({} > 0) {{ {}--; break; }} ", n, n)),
             }
             cur_ty = stage.ty.clone();
         }
@@ -3421,6 +3443,28 @@ impl<'a> Gen<'a> {
                 body.push_str(&format!("{} = {}; ", acc, add));
             }
             ir::SinkKind::Count => body.push_str(&format!("{}++; ", acc)),
+            ir::SinkKind::First | ir::SinkKind::Last => {
+                if keeps && sink == ir::SinkKind::Last {
+                    body.push_str(&self.drop_stmt(ty, &format!("&{}", acc)));
+                    body.push(' ');
+                }
+                if ty.is_nullable_ptr_option() {
+                    body.push_str(&format!("{} = {}; ", acc, cur));
+                } else {
+                    body.push_str(&format!("{}.has = true; {}.value = {}; ", acc, acc, cur));
+                }
+                if keeps {
+                    let ct = self.c_type(&cur_ty);
+                    body.push_str(&format!("{} = ({}){{0}}; ", cur, ct));
+                }
+                if sink == ir::SinkKind::First {
+                    body.push_str(&format!("{} = true; ", stop));
+                }
+            }
+            ir::SinkKind::Position => {
+                let v = self.expr(l.body.as_ref().unwrap());
+                body.push_str(&format!("if ({}) {{ {}.has = true; {}.value = {}_at; {} = true; }} {}_at++; ", v, acc, acc, acc, stop, acc));
+            }
             ir::SinkKind::Any => {
                 let v = self.expr(l.body.as_ref().unwrap());
                 body.push_str(&format!("if ({}) {{ {} = true; {} = true; }} ", v, acc, stop));
@@ -3448,14 +3492,14 @@ impl<'a> Gen<'a> {
         }
         // A mutex the steps lock is held for one element, not for the rest of the statement,
         // so that the next element can lock it again.
-        let locks = l.stages.iter().filter_map(|s| s.body.as_ref()).chain(l.body.as_ref()).any(expr_locks);
+        let locks = l.stages.iter().filter(|s| !s.kind.counts()).filter_map(|s| s.body.as_ref()).chain(l.body.as_ref()).any(expr_locks);
         if locks {
             let mk = self.fresh_name("mk");
             decls = format!("int {} = uni_lock_mark(); {}", mk, decls);
             drops.push_str(&format!("uni_unlock_to({}); ", mk));
         }
         code.push_str(&format!("{{ {}{}{} }} if ({}) break; }} ", decls, body, drops, stop));
-        if sink == ir::SinkKind::ToList {
+        if keeps {
             let r = self.fresh_name("r");
             code.push_str(&format!("{} {} = {}; {} = ({}){{0}}; {}; ", rt, r, acc, acc, rt, r));
         } else {
@@ -6307,6 +6351,7 @@ impl<'a> Gen<'a> {
             K::Local(id) => self.origins.contains_key(id),
             K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => self.inside_shared(b),
             K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => self.inside_shared(&args[0].expr),
+            K::Iter(l) if l.gives_view() => self.inside_shared(&l.seq),
             _ => false,
         }
     }
@@ -6391,6 +6436,11 @@ impl<'a> Gen<'a> {
             }
             K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => {
                 let mut o = self.shared_origin(&args[0].expr)?;
+                o.deep = true;
+                return Some(o);
+            }
+            K::Iter(l) if l.gives_view() => {
+                let mut o = self.shared_origin(&l.seq)?;
                 o.deep = true;
                 return Some(o);
             }
@@ -8371,6 +8421,12 @@ impl<'a> Gen<'a> {
                     format!("    for (int64_t i = 0; i < l->len; i++) {{ {} }}\n    l->len = 0;\n", d)
                 })
             }
+            "truncate" => {
+                let d = self.drop_stmt(&elem, "&l->ptr[i]");
+                self.helper(&name, format!("static void {}({} *l, int64_t n)", name, lt), move |_| {
+                    format!("    if (n < 0) n = 0;\n    for (int64_t i = n; i < l->len; i++) {{ {} }}\n    if (n < l->len) l->len = n;\n", d)
+                })
+            }
             "reverse" => self.helper(&name, format!("static void {}({} *l)", name, lt), move |_| {
                 format!("    for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) {{ {} t = l->ptr[i]; l->ptr[i] = l->ptr[j]; l->ptr[j] = t; }}\n", et)
             }),
@@ -9055,12 +9111,13 @@ impl<'a> Gen<'a> {
                     format!("{}({}, {})", f, v, n)
                 }
             }
-            Builtin::ListPush | Builtin::ListPop | Builtin::ListClear | Builtin::ListReverse | Builtin::ListSort | Builtin::ListSortBy | Builtin::ListRetain => {
+            Builtin::ListPush | Builtin::ListPop | Builtin::ListClear | Builtin::ListTruncate | Builtin::ListReverse | Builtin::ListSort | Builtin::ListSortBy | Builtin::ListRetain => {
                 let lt = args[0].expr.ty.clone();
                 let op = match b {
                     Builtin::ListPush => "push",
                     Builtin::ListPop => "pop",
                     Builtin::ListClear => "clear",
+                    Builtin::ListTruncate => "truncate",
                     Builtin::ListReverse => "reverse",
                     Builtin::ListSortBy => "sort_by",
                     Builtin::ListRetain => "retain",
@@ -9099,23 +9156,34 @@ impl<'a> Gen<'a> {
                 vals.push(self.loc(span));
                 format!("{}({})", f, vals.join(", "))
             }
-            Builtin::ListContains => {
+            Builtin::ListContains | Builtin::ListIndexOf => {
                 let rt = args[0].expr.ty.clone();
                 let elem = match &rt {
                     Ty::List(e) | Ty::Slice(e) => (**e).clone(),
                     _ => unreachable!(),
                 };
                 let et = self.c_type(&elem);
-                let name = format!("uni_contains_{}", self.mangle(&elem));
-                let eq = self.eq_expr(&elem, "p[i]", "v");
-                self.helper(&name, format!("static bool {}({} *p, int64_t n, {} v)", name, et, et), move |_| {
-                    format!("    for (int64_t i = 0; i < n; i++) if ({}) return true;\n    return false;\n", eq)
+                let name = format!("uni_index_of_{}", self.mangle(&elem));
+                // Text is looked up by a view of it, as in a map.
+                let text = elem == Ty::String;
+                let vt = if text { "uni_str".to_string() } else { et.clone() };
+                let eq = if text { "uni_str_eq(uni_as_str(p[i]), v)".to_string() } else { self.eq_expr(&elem, "p[i]", "v") };
+                self.helper(&name, format!("static int64_t {}({} *p, int64_t n, {} v)", name, et, vt), move |_| {
+                    format!("    for (int64_t i = 0; i < n; i++) if ({}) return i;\n    return -1;\n", eq)
                 });
                 let rct = self.c_type(&rt);
                 let lv = self.lvalue(&args[0].expr);
                 let v = self.borrow(&args[1].expr);
+                // In generic code the value is given as it is kept.
+                let v = if text && args[1].expr.ty == Ty::String { format!("uni_as_str({})", v) } else { v };
                 let c = self.fresh_name("c");
-                format!("({{ {} *{} = &{}; {}({}->ptr, {}->len, {}); }})", rct, c, lv, name, c, c, v)
+                let at = format!("{} *{} = &{}; int64_t {}_at = {}({}->ptr, {}->len, {})", rct, c, lv, c, name, c, c, v);
+                if b == Builtin::ListContains {
+                    format!("({{ {}; {}_at >= 0; }})", at, c)
+                } else {
+                    let ot = self.c_type(ty);
+                    format!("({{ {}; ({}){{ .has = {}_at >= 0, .value = {}_at }}; }})", at, ot, c, c)
+                }
             }
             Builtin::StringNew => "((uni_String){0})".into(),
             Builtin::StringPush => format!("uni_string_push({}, {})", arg(self, 0), arg(self, 1)),

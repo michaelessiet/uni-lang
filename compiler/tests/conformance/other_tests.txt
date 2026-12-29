@@ -197,11 +197,13 @@
 §13/display compiler/tests/programs/display.uni compiler/tests/errors/display_missing_method.uni
 §13/strings examples/10_strings.uni compiler/tests/programs/text.uni compiler/tests/errors/for_over_text.uni
 §13/string-methods compiler/tests/programs/text_methods.uni compiler/tests/programs/text.uni
-§13/lists compiler/tests/programs/collections.uni compiler/tests/programs/array_methods.uni examples/09_collections.uni
+§13/lists compiler/tests/programs/collections.uni compiler/tests/programs/iterator_finds.uni compiler/tests/programs/array_methods.uni examples/09_collections.uni
 §13/maps-sets compiler/tests/programs/collections.uni examples/09_collections.uni compiler/tests/errors/set_with_values.uni
 §13/map-ops compiler/tests/programs/collections.uni compiler/tests/errors/view_map_slot_cleared.uni compiler/tests/examples.rs
 §13/keys compiler/tests/errors/map_float_key.uni
-§13/iterators compiler/tests/programs/enumerate_owned.uni compiler/tests/errors/unfinished_iterator.uni compiler/tests/errors/to_list_of_closures.uni explain:E0135
+§13/iterators compiler/tests/programs/enumerate_owned.uni compiler/tests/programs/iterator_finds.uni compiler/tests/errors/unfinished_iterator.uni explain:E0135
+§13/iterator-finds compiler/tests/programs/iterator_finds.uni compiler/tests/errors/iterator_find.uni compiler/tests/errors/iterator_find_view.uni
+§13/to-list compiler/tests/errors/to_list_of_closures.uni
 §13/split-lines compiler/tests/programs/text_methods.uni compiler/tests/examples.rs
 §13/os-io examples/22_files.uni compiler/tests/errors/fs_needs_blocking.uni compiler/tests/errors/unknown_fs_function.uni
 §13/io compiler/tests/examples.rs

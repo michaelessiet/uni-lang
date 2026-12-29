@@ -1,0 +1,44 @@
+error[E0304]: cannot return a view of `path`, which is freed when `of_a_local` returns
+  --> compiler/tests/errors/iterator_find.uni:5:12
+   |
+ 4 |     const path = "a/b".copy()
+   |           ---- owned by this function
+ 5 |     return path.split("/").last()
+   |            ^^^^^^^^^^^^^^^^^^^^^^ this refers to a local value
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/iterator_find.uni:14:18
+    |
+ 14 |     const last = log.lock().iter().last()
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0303]: `names.iter().first()!` cannot be moved here
+   --> compiler/tests/errors/iterator_find.uni:19:13
+    |
+ 19 |     return [names.iter().first()!]
+    |             ^^^^^^^^^^^^^^^^^^^^^ this is a view of data owned elsewhere
+suggestion: make a copy: change `names.iter().first()!` to `names.iter().first()!.copy()` on line 19
+
+error[E0138]: `(i64, fn(): i64)` cannot be copied because it holds a closure or a task
+   --> compiler/tests/errors/iterator_find.uni:24:62
+    |
+ 24 |     const made = jobs.iter().map((j) => () => 1).enumerate().last()
+    |                                                              ^^^^ `last` copies the values, which still belong to what is iterated
+
+error[E0101]: expected `i64`, found `str`
+   --> compiler/tests/errors/iterator_find.uni:30:30
+    |
+ 30 |     print([1, 2].iter().take("1").count())
+    |                              ^^^ an `i64` is needed here
+
+error[E0101]: expected `bool`, found `i64`
+   --> compiler/tests/errors/iterator_find.uni:31:37
+    |
+ 31 |     print([1, 2].iter().find((x) => x))
+    |                                     ^ a `bool` is needed here
+
+error[E0103]: `iterator of i64` has no field `last`
+   --> compiler/tests/errors/iterator_find.uni:32:25
+    |
+ 32 |     print([1, 2].iter().last)
+    |                         ^^^^ unknown field

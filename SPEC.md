@@ -1924,11 +1924,14 @@ A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`. <!--§1
 `List<T>.filled(value, count)` (copies of `value`), `List.of(items)`, which
 gives the list it takes and so the one a children block after it makes
 (`List.of() { "build" }`, section 8.2), `len`, `list[i]`, `push`, `pop`, `insert`,
-`remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
-`retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
+`remove`, `swap`, `clear`, `truncate`, `contains`, `index_of`, `first`, `last`,
+`sort`, `sort_by`, `retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
 another list's elements. `sort` and `sort_by` keep equal elements in the
 order they were in. `first` and `last` give an optional view of an
-element, and also work on arrays and slices. A fixed array also has `contains`,
+element, and also work on arrays and slices, as do `contains` and `index_of`,
+which gives the place of the first element equal to its argument as an `i64?`.
+Both take a `str` for a list of `String`. `truncate(n)` removes the elements
+after the first `n`. A fixed array also has `contains`,
 and `sort`, `sort_by`, `reverse` and `swap`, which reorder it in place. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
 removes every element for which the closure returns `false`. <!--§13/lists-->
@@ -1958,12 +1961,25 @@ cannot be compared with `==`. The hash of numbers and text is keyed with a
 random key chosen when the program starts, so keys that all collide cannot be
 worked out from outside it to slow a program down. <!--§13/keys-->
 
-**Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
-`all`, `to_list()`. A chain is finished by one of the last five, or looped
-over with `for`. Chains compile to plain loops. `to_list()` makes a list that
+**Iterators.** `iter()` and the methods above start a chain. The steps `map`,
+`filter`, `enumerate`, `take(n)` and `skip(n)` go on with it, and `count`, `sum`,
+`any`, `all`, `position`, `find`, `first`, `last` or `to_list` finish it; or it
+is looped over with `for`. Chains compile to plain loops. A chain goes no further
+than it must: `any`, `all`, `position`, `find` and `first` stop at the value that
+decides, and `take(n)` before the value after its last. The counts of `take` and
+`skip` are worked out once, before the first value; one below 0 is 0.
+<!--§13/iterators-->
+
+`find(test)` gives the first value for which the closure returns `true`, `first`
+and `last` the first and last value, and `position(test)` the number of values
+before the one `find` would give, each as an optional. As `first` of a list does,
+they give a view of a value that is still in what the chain goes through; a value
+that a `map` made is the program's own. <!--§13/iterator-finds-->
+
+`to_list()` makes a list that
 owns its elements: values that still belong to what is iterated are copied, so
 `map.keys().to_list()` is a `List<String>` (E0138 if they cannot be copied);
-views such as the pieces of `text.split(",")` stay views. <!--§13/iterators-->
+views such as the pieces of `text.split(",")` stay views. <!--§13/to-list-->
 
 `split(sep)` gives the pieces between separators, including empty ones
 (`"a,,b"` gives `"a"`, `""`, `"b"`); an empty separator stops the program.

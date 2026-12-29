@@ -100,6 +100,8 @@ Everything since 0.1.0.
   events. A read that takes longer than `timeout_ms` can be made again, and a body that ends too
   soon is an error each time it is read, never an end.
 - A failed `assert` shows both sides of a comparison, and says which part of an `a && b` was false.
+- Iterator chains have `find`, `position`, `first`, `last`, `take(n)` and `skip(n)`. Lists have
+  `index_of` and `truncate`, and `contains` of a list of `String` takes a `str`.
 - A warning, W0005, for an `assert` whose condition changes something. `uni fix` rewrites it.
 - A warning, W0006, for a call to an `async fn`, a `time.sleep` or a `spawn` whose task is dropped at
   once: without `await` or `.detach()` it is cancelled, and used to do nothing in silence.

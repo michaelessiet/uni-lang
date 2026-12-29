@@ -635,8 +635,11 @@ fn double_locks(stmts: &[ir::Stmt], src: &crate::source::Source) -> Vec<Diagnost
                     if let ir::IterSource::Split(sep) = &l.source {
                         self.expr(sep, held);
                     }
+                    for n in l.counts() {
+                        self.expr(n, held);
+                    }
                     let mut h2 = held.clone();
-                    for st in &l.stages {
+                    for st in l.stages.iter().filter(|s| !s.kind.counts()) {
                         if let Some(b) = &st.body {
                             self.expr(b, &mut h2);
                         }
@@ -969,6 +972,21 @@ fn std_names(m: &str) -> &'static str {
         "os" => "`args`, `env`, `exit`, `cwd`, `home`, `caches`, `documents`, `peak_memory` and `TARGET`",
         _ => "",
     }
+}
+
+/// Whether the last step that changes a chain's values makes new ones, which are the chain's own.
+fn makes_new(l: &ir::IterLoop) -> bool {
+    let changes = |s: &&ir::Stage| matches!(s.kind, ir::StageKind::Map | ir::StageKind::Enumerate);
+    l.stages.iter().rev().find(changes).map_or(false, |s| s.kind == ir::StageKind::Map)
+}
+
+/// Whether working `e` out calls anything, so that when it runs could be noticed.
+fn runs_code(e: &ir::Expr) -> bool {
+    let mut found = false;
+    ir::walk_expr(e, &mut |x| {
+        found |= !matches!(x.kind, K::Local(_) | K::Int(_) | K::StrLit(_) | K::StringLit(_) | K::Len(_) | K::Field(..) | K::TupleField(..) | K::Unary(..) | K::Binary(..) | K::Cast(_) | K::Coerce(..))
+    });
+    found
 }
 
 pub fn is_view_type(t: &Ty) -> bool {
@@ -4183,7 +4201,7 @@ impl<'a> Checker<'a> {
     fn unfinished_iter(&mut self, span: Span) {
         self.err(Diagnostic::new(
             "E0135",
-            "an iterator chain must end with `to_list()`, `sum()`, `count()`, `any(...)` or `all(...)`",
+            "an iterator chain must end with a method that gives a value, such as `to_list()`, `count()` or `find(...)`",
             span,
             "this chain produces no value yet",
         ));
@@ -5202,13 +5220,37 @@ impl<'a> Checker<'a> {
                 _ => Ty::Poison,
             },
         };
+        let mut l = l;
         let srcs = self.view_sources(&l.seq);
         let mut pre = vec![];
+        // The counts of `take` and `skip` are worked out before the loop, and after what it goes
+        // through: that gets a variable of its own when running it could be noticed.
+        if l.counts().any(runs_code) && runs_code(&l.seq) {
+            let owned = self.is_owned(&l.seq.ty) && self.category(&l.seq) == Cat::Owned;
+            let kind = if owned || !self.is_owned(&l.seq.ty) { LocalKind::Owning } else { LocalKind::View };
+            let (ty, span) = (l.seq.ty.clone(), l.seq.span);
+            let id = self.hidden_local("seq", ty.clone(), kind, false, span);
+            self.cur.locals[id].sources = srcs.clone();
+            let place = self.mk(K::Local(id), ty, span);
+            let init = std::mem::replace(&mut l.seq, place);
+            let init = if owned { self.consume(init) } else { init };
+            pre.push(ir::Stmt::Let { local: id, init });
+        }
+        let mut left = vec![];
+        for stage in l.stages.iter_mut().filter(|s| s.kind.counts()) {
+            let init = stage.body.take().unwrap();
+            let id = self.hidden_local("left", I64, LocalKind::Owning, true, init.span);
+            pre.push(ir::Stmt::Let { local: id, init });
+            left.push(id);
+        }
+        let mut left = left.into_iter();
         self.push_scope();
         self.cur.loops += 1;
         let kind = self.element_kind(&elem_ty);
         let it = self.hidden_local("it", elem_ty.clone(), kind, false, l.seq.span);
         self.cur.locals[it].sources = srcs.clone();
+        // A `take` that has had all its values ends the loop before the next one is worked out.
+        let mut ends = vec![];
         let mut stmts = vec![];
         let mut cur = (it, elem_ty);
         let n = l.stages.len();
@@ -5261,6 +5303,20 @@ impl<'a> Checker<'a> {
                     stmts.push(ir::Stmt::Assign { place: ce, op: Some(BinOp::Add), value: one, span: l.seq.span });
                     cur = (t, stage.ty);
                 }
+                ir::StageKind::Take | ir::StageKind::Skip => {
+                    let span = l.seq.span;
+                    let count = self.mk(K::Local(left.next().unwrap()), I64, span);
+                    let (zero, one) = (self.mk(K::Int(0), I64, span), self.mk(K::Int(1), I64, span));
+                    let less = ir::Stmt::Assign { place: count.clone(), op: Some(BinOp::Sub), value: one, span };
+                    let take = stage.kind == ir::StageKind::Take;
+                    let test = self.mk(K::Binary(if take { BinOp::Le } else { BinOp::Gt }, Box::new(count), Box::new(zero)), Ty::Bool, span);
+                    if take {
+                        ends.push(ir::Stmt::If { cond: ir::Cond::Bool(test), then: ir::Block { stmts: vec![ir::Stmt::Break] }, els: None });
+                        stmts.push(less);
+                    } else {
+                        stmts.push(ir::Stmt::If { cond: ir::Cond::Bool(test), then: ir::Block { stmts: vec![less, ir::Stmt::Continue] }, els: None });
+                    }
+                }
             }
         }
         if named.is_none() {
@@ -5287,8 +5343,9 @@ impl<'a> Checker<'a> {
         let b = self.block(body);
         self.cur.loops -= 1;
         self.pop_scope();
-        stmts.extend(b.stmts);
-        let body = ir::Block { stmts };
+        ends.extend(stmts);
+        ends.extend(b.stmts);
+        let body = ir::Block { stmts: ends };
         let lp = match l.source {
             ir::IterSource::Seq => ir::Stmt::ForEach { index: None, elem: Some(it), by_ref: false, seq: l.seq, body },
             source => ir::Stmt::ForSource { source, first: Some(it), second: None, seq: l.seq, body },
@@ -5325,6 +5382,7 @@ impl<'a> Checker<'a> {
             },
             // A value still inside the map.
             K::Builtin(Builtin::MapGet | Builtin::ListFirst | Builtin::ListLast, _) if self.is_owned(&e.ty) => Cat::View,
+            K::Iter(l) if l.gives_view() && self.is_owned(&e.ty) => Cat::View,
             _ => Cat::Owned,
         }
     }
@@ -10710,6 +10768,33 @@ impl<'a> Checker<'a> {
                 l.stages.push(ir::Stage { kind: ir::StageKind::Enumerate, param: None, body: None, ty: ty.clone() });
                 self.mk(K::Iter(l), Ty::Iter(Box::new(ty)), span)
             }
+            "take" | "skip" => {
+                if !want(self, 1) {
+                    return ir::Expr::poison(span);
+                }
+                self.no_named(&args[0]);
+                let n = self.expr_as(&args[0].value, &I64);
+                let kind = if m == "take" { ir::StageKind::Take } else { ir::StageKind::Skip };
+                l.stages.push(ir::Stage { kind, param: None, body: Some(n), ty: cur.clone() });
+                self.mk(K::Iter(l), Ty::Iter(Box::new(cur)), span)
+            }
+            "find" | "first" | "last" => {
+                if !want(self, (m == "find") as usize) {
+                    return ir::Expr::poison(span);
+                }
+                if m == "find" {
+                    let (param, body) = self.inline_closure(&args[0].value, &cur, Some(&Ty::Bool), m);
+                    l.stages.push(ir::Stage { kind: ir::StageKind::Filter, param, body: Some(body), ty: cur.clone() });
+                }
+                // A value of what is iterated stays there, and the chain gives a view of it, as
+                // `first` of a list does. One made by a step is taken out of the loop, but not
+                // from inside the pair `enumerate` puts it in, which only refers to it.
+                if self.is_owned(&cur) && !makes_new(&l) && l.stages.iter().any(|s| s.kind == ir::StageKind::Map) && !self.copy_stage(&mut l, &cur, name, span) {
+                    return ir::Expr::poison(span);
+                }
+                l.sink = Some(if m == "last" { ir::SinkKind::Last } else { ir::SinkKind::First });
+                self.mk(K::Iter(l), Ty::Option(Box::new(cur)), span)
+            }
             "to_list" | "sum" | "count" => {
                 if !want(self, 0) {
                     return ir::Expr::poison(span);
@@ -10717,22 +10802,8 @@ impl<'a> Checker<'a> {
                 let (sink, ty) = match m {
                     "to_list" => {
                         // Values that point into the list being iterated cannot become a new list's owned elements.
-                        let fresh = l.stages.iter().rev().find(|s| s.kind != ir::StageKind::Filter).map(|s| s.kind == ir::StageKind::Map).unwrap_or(false);
-                        if self.is_owned(&cur) && !fresh {
-                            if self.uncopyable(&cur) {
-                                let d = self.no_copy_error(&cur, name.span, "`to_list` copies the values, which still belong to what is iterated");
-                                self.err(d);
-                                return ir::Expr::poison(span);
-                            }
-                            // The values still belong to what is iterated: the new list gets copies.
-                            self.push_scope();
-                            let id = self.hidden_local("item", cur.clone(), LocalKind::View, false, span);
-                            let srcs = self.view_sources(&l.seq);
-                            self.cur.locals[id].sources = srcs;
-                            self.pop_scope();
-                            let item = self.mk(K::Local(id), cur.clone(), span);
-                            let copy = self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: item, mode: ParamMode::Read }]), cur.clone(), span);
-                            l.stages.push(ir::Stage { kind: ir::StageKind::Map, param: Some(id), body: Some(copy), ty: cur.clone() });
+                        if self.is_owned(&cur) && !makes_new(&l) && !self.copy_stage(&mut l, &cur, name, span) {
+                            return ir::Expr::poison(span);
                         }
                         (ir::SinkKind::ToList, Ty::List(Box::new(cur)))
                     }
@@ -10749,28 +10820,52 @@ impl<'a> Checker<'a> {
                 l.sink = Some(sink);
                 self.mk(K::Iter(l), ty, span)
             }
-            "any" | "all" => {
+            "any" | "all" | "position" => {
                 if !want(self, 1) {
                     return ir::Expr::poison(span);
                 }
                 let (param, body) = self.inline_closure(&args[0].value, &cur, Some(&Ty::Bool), m);
-                l.sink = Some(if m == "any" { ir::SinkKind::Any } else { ir::SinkKind::All });
+                let (sink, ty) = match m {
+                    "any" => (ir::SinkKind::Any, Ty::Bool),
+                    "all" => (ir::SinkKind::All, Ty::Bool),
+                    _ => (ir::SinkKind::Position, Ty::Option(Box::new(I64))),
+                };
+                l.sink = Some(sink);
                 l.param = param;
                 l.body = Some(body);
-                self.mk(K::Iter(l), Ty::Bool, span)
+                self.mk(K::Iter(l), ty, span)
             }
             _ => {
                 let d = Diagnostic::new(
                     "E0103",
                     format!("iterators have no method `{}`", m),
                     name.span,
-                    "iterators support `map`, `filter`, `enumerate`, `to_list`, `sum`, `count`, `any` and `all`",
+                    "iterators support `map`, `filter`, `enumerate`, `take`, `skip`, `to_list`, `find`, `position`, `first`, `last`, `sum`, `count`, `any` and `all`",
                 );
                 let d = self.say_meant(d, &Ty::Iter(Box::new(Ty::Poison)), Span::empty_at(name.span.lo), name, Some((span, args.len())), true);
                 self.err(d);
                 ir::Expr::poison(span)
             }
         }
+    }
+
+    /// Adds a step that copies the values of a chain, which belong to what it iterates or to an
+    /// earlier step. False, with the error said, when they cannot be copied.
+    fn copy_stage(&mut self, l: &mut ir::IterLoop, cur: &Ty, name: &ast::Ident, span: Span) -> bool {
+        if self.uncopyable(cur) {
+            let d = self.no_copy_error(cur, name.span, format!("`{}` copies the values, which still belong to what is iterated", name.name));
+            self.err(d);
+            return false;
+        }
+        self.push_scope();
+        let id = self.hidden_local("item", cur.clone(), LocalKind::View, false, span);
+        let srcs = self.view_sources(&l.seq);
+        self.cur.locals[id].sources = srcs;
+        self.pop_scope();
+        let item = self.mk(K::Local(id), cur.clone(), span);
+        let copy = self.mk(K::Builtin(Builtin::Copy, vec![ir::Arg { expr: item, mode: ParamMode::Read }]), cur.clone(), span);
+        l.stages.push(ir::Stage { kind: ir::StageKind::Map, param: Some(id), body: Some(copy), ty: cur.clone() });
+        true
     }
 
     /// A one-parameter closure for an iterator step, checked in place so it can be inlined.
@@ -12562,6 +12657,7 @@ impl<'a> Checker<'a> {
                     "push" => Some((Builtin::ListPush, vec![(elem.clone(), ParamMode::Own)], Ty::Void, true)),
                     "pop" => Some((Builtin::ListPop, vec![], Ty::Option(Box::new(elem.clone())), true)),
                     "clear" => Some((Builtin::ListClear, vec![], Ty::Void, true)),
+                    "truncate" => Some((Builtin::ListTruncate, vec![(I64, ParamMode::Read)], Ty::Void, true)),
                     "reverse" => Some((Builtin::ListReverse, vec![], Ty::Void, true)),
                     "swap" => Some((Builtin::ListSwap, vec![(I64, ParamMode::Read), (I64, ParamMode::Read)], Ty::Void, true)),
                     "insert" => Some((Builtin::ListInsert, vec![(I64, ParamMode::Read), (elem.clone(), ParamMode::Own)], Ty::Void, true)),
@@ -12569,7 +12665,8 @@ impl<'a> Checker<'a> {
                     "sort" => Some((Builtin::ListSort, vec![], Ty::Void, true)),
                     "first" => Some((Builtin::ListFirst, vec![], Ty::Option(Box::new(elem.clone())), false)),
                     "last" => Some((Builtin::ListLast, vec![], Ty::Option(Box::new(elem.clone())), false)),
-                    "contains" => Some((Builtin::ListContains, vec![(elem.clone(), ParamMode::Read)], Ty::Bool, false)),
+                    "contains" => Some((Builtin::ListContains, vec![(Self::lookup_ty(&elem), ParamMode::Read)], Ty::Bool, false)),
+                    "index_of" => Some((Builtin::ListIndexOf, vec![(Self::lookup_ty(&elem), ParamMode::Read)], Ty::Option(Box::new(I64)), false)),
                     "sort_by" => Some((Builtin::ListSortBy, vec![(Ty::Fn(vec![elem.clone(), elem.clone()], Box::new(Ty::Bool), Modes::READ), ParamMode::Read)], Ty::Void, true)),
                     "retain" => Some((Builtin::ListRetain, vec![(Ty::Fn(vec![elem.clone()], Box::new(Ty::Bool), Modes::READ), ParamMode::Read)], Ty::Void, true)),
                     _ => None,
@@ -12580,9 +12677,9 @@ impl<'a> Checker<'a> {
                         self.err(Diagnostic::new("E0104", format!("`{}` values cannot be ordered", shown), name.span, "`sort` needs values that support `<`"));
                         return ir::Expr::poison(span);
                     }
-                    if b == Builtin::ListContains && !self.comparable(&elem) {
+                    if matches!(b, Builtin::ListContains | Builtin::ListIndexOf) && !self.comparable(&elem) {
                         let shown = self.show(&elem);
-                        self.err(Diagnostic::new("E0104", format!("`{}` values cannot be compared", shown), name.span, "`contains` needs `==`"));
+                        self.err(Diagnostic::new("E0104", format!("`{}` values cannot be compared", shown), name.span, format!("`{}` needs `==`", m)));
                         return ir::Expr::poison(span);
                     }
                     if mutating && !self.mutable_receiver(&recv, base.span, m) {
@@ -12619,11 +12716,14 @@ impl<'a> Checker<'a> {
                 let b = if m == "first" { Builtin::ListFirst } else { Builtin::ListLast };
                 return self.mk(K::Builtin(b, vec![read(r)]), Ty::Option(Box::new(elem)), span);
             }
-            Ty::Slice(elem) | Ty::Array(elem, _) if m == "contains" => {
+            Ty::Slice(elem) | Ty::Array(elem, _) if m == "contains" || m == "index_of" => {
                 let elem = (**elem).clone();
                 let Some(a) = self.single_arg(args, m, span) else { return ir::Expr::poison(span) };
                 let r = if let Ty::Array(..) = rty { self.coerce(recv, &Ty::Slice(Box::new(elem.clone()))) } else { recv };
-                let x = self.expr_as(&a.value, &elem);
+                let x = self.expr_as(&a.value, &Self::lookup_ty(&elem));
+                if m == "index_of" {
+                    return self.mk(K::Builtin(Builtin::ListIndexOf, vec![read(r), read(x)]), Ty::Option(Box::new(I64)), span);
+                }
                 return self.mk(K::Builtin(Builtin::ListContains, vec![read(r), read(x)]), Ty::Bool, span);
             }
             // `r.ok()` and `r.err()`: one side of a `Result` as an optional (a copy).
@@ -13721,8 +13821,18 @@ impl<'a> Checker<'a> {
                 return self.lift_result(dest, ty, span);
             }
             K::Iter(mut l) => {
-                let seq = std::mem::replace(&mut l.seq, ir::Expr::poison(span));
-                l.seq = self.lift_expr(seq, out);
+                let read = |expr| ir::Arg { expr, mode: ParamMode::Read };
+                let mut parts = vec![read(std::mem::replace(&mut l.seq, ir::Expr::poison(span)))];
+                parts.extend(l.stages.iter_mut().filter(|s| s.kind.counts()).map(|s| read(s.body.take().unwrap())));
+                if parts.len() == 1 {
+                    l.seq = self.lift_expr(parts.remove(0).expr, out);
+                } else {
+                    let mut parts = self.lift_args(parts, &[], out).into_iter().map(|a| a.expr);
+                    l.seq = parts.next().unwrap();
+                    for (s, n) in l.stages.iter_mut().filter(|s| s.kind.counts()).zip(parts) {
+                        s.body = Some(n);
+                    }
+                }
                 K::Iter(l)
             }
             K::Field(b, i) => K::Field(Box::new(self.lift_expr(*b, out)), i),
@@ -13787,7 +13897,9 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("remove", "fn remove(index: i64): T"),
             ("swap", "fn swap(a: i64, b: i64)"),
             ("clear", "fn clear()"),
+            ("truncate", "fn truncate(len: i64)"),
             ("contains", "fn contains(value: T): bool"),
+            ("index_of", "fn index_of(value: T): i64?"),
             ("first", "fn first(): T?"),
             ("last", "fn last(): T?"),
             ("sort", "fn sort()"),
@@ -13803,6 +13915,7 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
         Ty::Slice(_) | Ty::Array(..) => &[
             ("len", "len: i64"),
             ("contains", "fn contains(value: T): bool"),
+            ("index_of", "fn index_of(value: T): i64?"),
             ("first", "fn first(): T?"),
             ("last", "fn last(): T?"),
             ("iter", "fn iter(): iterator of T"),
@@ -13838,7 +13951,13 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("map", "fn map(f: fn(T): U): iterator of U"),
             ("filter", "fn filter(keep: fn(T): bool): iterator of T"),
             ("enumerate", "fn enumerate(): iterator of (i64, T)"),
+            ("take", "fn take(count: i64): iterator of T"),
+            ("skip", "fn skip(count: i64): iterator of T"),
             ("to_list", "fn to_list(): List<T>"),
+            ("find", "fn find(test: fn(T): bool): T?"),
+            ("position", "fn position(test: fn(T): bool): i64?"),
+            ("first", "fn first(): T?"),
+            ("last", "fn last(): T?"),
             ("sum", "fn sum(): T"),
             ("count", "fn count(): i64"),
             ("any", "fn any(test: fn(T): bool): bool"),
