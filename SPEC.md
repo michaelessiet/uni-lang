@@ -3561,12 +3561,16 @@ copy refers to the same value, so closures on any thread may capture it.
 `m.lock()` waits until no other thread holds the mutex and gives the value as
 a place that may be read and changed, as in `hits.lock() += 1` or
 `log.lock().push(line)`. The mutex is held until the statement that locks it
-ends (or, in the head of an `if`, loop or `match`, until that expression has
-its value, and in a `defer`, until the deferred expression has run),
-including when the statement leaves early through `?`, `return` or `break`.
+ends, including when the statement leaves early through `?`, `return` or
+`break`. It is given back sooner in the head of an `if`, loop or `match`,
+whether a statement or a value, in the guard of an arm and in what an `await`
+waits for: there, once that expression has its value, so the branch, body or
+arm can lock it again, and other tasks can while this one waits. In a `defer`
+it is held until the deferred expression has run.
 So nothing can keep a view into the locked value (E0713): take a number or a
-`.copy()` instead. `lock()` needs a mutex in a variable or field
-(E0712). Locking the same mutex twice in one statement, as in
+`.copy()` instead. A `for` through an iterator chain counts as keeping what the
+chain goes through; end the chain with `.to_list()`. `lock()` needs a mutex in
+a variable or field (E0712). Locking the same mutex twice in one statement, as in
 `m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
 in a statement of its own. In an iterator chain each element locks and
 releases on its own: `items.iter().map((x) => x * rate.lock()).sum()`.

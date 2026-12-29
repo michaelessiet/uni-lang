@@ -4,5 +4,16 @@ fn main() {
     for line in log.lock() {
         print(line)
     }
+    // The body runs between the steps of a chain, whatever the steps make.
+    for size in log.lock().iter().map((line) => line.len) {
+        print(size)
+    }
+    const mark = Mutex.new(",".copy())
+    for part in "a,b".split(mark.lock()) {
+        print(part)
+    }
+    for c in mark.lock().chars() {
+        print(c)
+    }
     print(items.len)
 }

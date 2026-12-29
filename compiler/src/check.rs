@@ -541,8 +541,9 @@ fn parse_int_literal(text: &str) -> Option<u128> {
 }
 
 /// A mutex locked twice in one statement: the first `lock()` holds it until the statement
-/// ends, so the second would wait for it forever (E0158). Only the head of an `if`, loop or
-/// `match` is part of its statement; the branches of an `if` or `match` value never both run.
+/// ends, so the second would wait for it forever (E0158). The head of an `if`, loop or `match`,
+/// a statement or a value, and of a guard gives its locks back once it has its value, before
+/// what follows runs; the branches of an `if` or `match` value never both run.
 fn double_locks(stmts: &[ir::Stmt], src: &crate::source::Source) -> Vec<Diagnostic> {
     fn key(e: &ir::Expr) -> Option<String> {
         match &e.kind {
@@ -558,6 +559,11 @@ fn double_locks(stmts: &[ir::Stmt], src: &crate::source::Source) -> Vec<Diagnost
         out: Vec<Diagnostic>,
     }
     impl Walk<'_> {
+        /// The head of an `if` or `match`, or a guard, run while the statement holds `held`.
+        fn head(&mut self, e: &ir::Expr, held: &[(String, Span)]) {
+            self.expr(e, &mut held.to_vec());
+        }
+
         /// `held` is what the statement has locked before `e` runs.
         fn expr(&mut self, e: &ir::Expr, held: &mut Vec<(String, Span)>) {
             match &e.kind {
@@ -577,7 +583,7 @@ fn double_locks(stmts: &[ir::Stmt], src: &crate::source::Source) -> Vec<Diagnost
                     }
                 }
                 K::If(c, a, b) => {
-                    self.expr(c, held);
+                    self.head(c, held);
                     let mut h2 = held.clone();
                     self.expr(a, held);
                     self.expr(b, &mut h2);
@@ -588,12 +594,12 @@ fn double_locks(stmts: &[ir::Stmt], src: &crate::source::Source) -> Vec<Diagnost
                     }
                 }
                 K::Match(m) => {
-                    self.expr(&m.scrut, held);
+                    self.head(&m.scrut, held);
                     let before = held.clone();
                     for arm in &m.arms {
                         let mut h2 = before.clone();
                         if let Some(g) = &arm.guard {
-                            self.expr(g, &mut h2);
+                            self.head(g, &h2);
                         }
                         if let ir::ArmBody::Expr(x) = &arm.body {
                             self.expr(x, &mut h2);
@@ -4875,7 +4881,14 @@ impl<'a> Checker<'a> {
         let seq = self.expr(iter, None);
         let mut seq_ty = seq.ty.clone();
         let mut seq = seq;
-        if self.is_owned(&seq_ty) || matches!(seq_ty, Ty::Iter(_)) {
+        // The body runs between the steps of an unfinished chain, once the lock is released, so what the
+        // chain goes through counts, whatever its steps make of it.
+        if let (Ty::Iter(_), K::Iter(l)) = (&seq_ty, &seq.kind) {
+            let kept = self.no_locked_view(&l.seq);
+            if let (true, ir::IterSource::Split(sep)) = (kept, &l.source) {
+                self.no_locked_view(sep);
+            }
+        } else if self.is_owned(&seq_ty) {
             self.no_locked_view(&seq);
         }
         while let Ty::Boxed(inner) | Ty::Shared(inner, _) = &seq_ty {
