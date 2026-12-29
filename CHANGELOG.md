@@ -91,6 +91,8 @@ Everything since 0.1.0.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- Printing an `f64` or an `f32` is about 40 times faster, and so is encoding JSON that holds
+  many. The text is the same.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 
 ## 0.1.0 (2026-12-08)
