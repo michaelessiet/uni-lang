@@ -1,0 +1,17 @@
+a slow server
+  event: first
+  timed out
+  timed out
+  event: second
+  the end
+  the end
+a connection that ends inside the body
+  event: first
+  timed out
+  timed out
+  event: second
+  error: the response ended before its body did
+  error: the response ended before its body did
+collect
+  timed out: true
+  and again: true

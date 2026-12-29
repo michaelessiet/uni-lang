@@ -395,6 +395,12 @@ A `StreamingResponse` has `status` and `headers`, `s.header(name)` and `s.is_suc
 `s.close()` stops reading early; the connection is closed, since the rest of the body is still
 on it. One read to the end goes back to the client to be used again, as after `send`.
 
+A body that ends before its end, or that cannot be read further for another reason, gives the
+error each time it is read, never `None`: `None` always means that the whole body came. A read
+that waits longer than `timeout_ms` gives an error that `http.is_timeout` recognizes and ends
+nothing, so a loop can use a short limit to look at something else, such as a Stop button, and
+then read on. `collect` is the exception: after any error the connection is closed.
+
 The client's limits apply as they do to `send`, with two differences: `total_timeout_ms` limits
 only the wait for the headers, since a stream may rightly last longer than any limit, and
 `timeout_ms` limits each wait for the next piece. `max_body` limits the bytes read in all. The
@@ -489,12 +495,6 @@ does not control; most programs need not change them. What to look at:
 - **Streams** (`http.stream`, `http.event_stream`) need their `gone` channel, so that the
   task sending the pieces stops when the client leaves; otherwise it sends for ever to a
   channel that nobody reads, and its memory grows.
-- **A panic in a handler ends the whole process**, with every connection it has open: an
-  index past the end of a list, a `!` on `None`, a failed `assert` or a `panic(...)` in any
-  handler (SPEC.md section 7). A client that finds a request which causes one can send it
-  again after each restart. In handlers, check indexes against `len`, and use `?` and `??`
-  rather than `!` on what a client sent; run the server under a process manager that
-  restarts it.
 
 ## Errors
 
