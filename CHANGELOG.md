@@ -88,6 +88,9 @@ Everything since 0.1.0.
 
 ### Changed
 
+- Two rows of a `ui` `ListView` with the same `row_key` no longer end the program. Such rows, and two
+  views beside each other with the same `key`, are told apart by their order, and standard error
+  says once where they are.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).

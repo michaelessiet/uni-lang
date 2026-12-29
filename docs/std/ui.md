@@ -1262,7 +1262,9 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   measured height each take a few steps whatever the count: a chat of a million messages
   scrolls as one of ten thousand does (0.15 ms a frame). With `row_key:` the list reads each
   row's key when it is built again, to keep each measured height with its row.
-- **Anchoring**: `row_key:` gives each row an identity (an id, not its index). When rows are
+- **Anchoring**: `row_key:` gives each row an identity (an id, not its index), its own: two rows,
+  or two views beside each other, of one key are told apart by their order, which a program is told
+  of once on standard error. When rows are
   added or removed above, the row at the top of the view keeps its place on screen, as a chat
   that loads older messages must. The row is looked for where it was first, and among all the
   keys only when it moved. `anchor: Bottom` keeps the list at its end while it is

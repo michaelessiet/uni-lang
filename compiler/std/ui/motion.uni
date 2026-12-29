@@ -444,7 +444,8 @@ fn list_row_of(path: str, list: str): i64? {
         return None
     }
     var end = list.len + 2
-    while end < path.len && path[end] != 47 {
+    // Rows of one key are told apart by a `~` after it.
+    while end < path.len && path[end] != 47 && path[end] != 126 {
         end += 1
     }
     return i64.parse(path[list.len + 2..end]).ok()

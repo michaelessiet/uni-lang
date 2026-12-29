@@ -2900,6 +2900,11 @@ fn lower_children<S>(own views: List<View<S>>, cx: Lower<S>, mut rt: Runtime, pa
         const seg = if v.kind == Window && v.window_key.len > 0 { "w:{v.window_key.replace("%", "%25").replace("/", "%2F")}" } else if const k = v.key { "#{k}" } else { "{i}" }
         i += 1
         var p = "{path}/{seg}"
+        if const k = v.key {
+            if out.iter().any((o) => o.path == p) {
+                rt.warn_same_key("two views beside each other", k, path)
+            }
+        }
         while out.iter().any((o) => o.path == p) {
             p = "{p}~"
         }
@@ -4138,6 +4143,8 @@ struct Runtime {
     scroll: Map<String, f64> = Map<String, f64> {}
     /// The effects in the view, and those whose results were given: (path, key).
     effects_seen: List<EffectRef> = []
+    /// Where two views of one key were found and it was said (`warn_same_key`).
+    same_keys: Set<String> = Set<String> {}
     /// The effects of the last build, for the views of components kept as they were, and the
     /// components being built because they changed.
     effects_before: List<EffectRef> = []
@@ -4906,6 +4913,15 @@ struct Runtime {
             self.running.push(r)
         }
         self.effects_seen = seen
+    }
+
+    /// Says on standard error, once for each place, that `what` at `path` have the same key: they
+    /// are told apart by their order, so what is kept for one, its state or its height, goes to
+    /// the other when one of them comes, goes or moves.
+    fn warn_same_key(mut self, what: str, key: i64, path: str) {
+        if self.same_keys.insert(path.copy()) {
+            eprint("ui: {what} have the same key, {key} (in {path}); give each its own")
+        }
     }
 
     /// The effect in the view at `path` with `key`, if it is still there.
