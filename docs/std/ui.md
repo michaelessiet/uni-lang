@@ -673,7 +673,7 @@ one still being written, gets empty ones), and each column's `ColumnAlign` from 
 (`Auto`, `Left`, `Center`, `Right`). `cell_text()` is its cells' plain text,
 `table_markdown()` the table written again as Markdown, and `table_csv()` its text as CSV.
 
-`markdown.Markdown(source, on_task:, on_link:, highlight:, actions:, selectable:)` is a component that shows
+`markdown.Markdown(source, on_task:, on_link:, highlight:, actions:, selectable:, style:, read_only:)` is a component that shows
 a document: headings in six sizes (the sixth muted), code on a subtle background in the colours of its language
 (a line longer than the block scrolls across, not wrapping),
 tables as a grid of columns that line up from row to row (each as wide as its widest cell,
@@ -687,7 +687,8 @@ program with tree-sitter grammars passes its own, built on a `treesitter.Highlig
 (`compiler/tests/programs/ui_markdown_chat.uni` highlights JSON that way). It runs each time
 the component is built: a document whose source and options are what they were is not, so give a
 function, or a closure that uses no variable from around it. With `actions: true`, a code block shows its language and a Copy
-button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them. With
+button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them; the one
+pressed says "Copied" for a moment. With
 `selectable: true`, the text of each block (a paragraph, a heading, a list item, a code block, a
 table's cell) can be selected and copied as a `.selectable()` text's can, a selection going on from one block into the next
 (`compiler/tests/programs/ui_markdown_select.uni`); links in it still follow a click. A task's box calls `on_task` with where its box is in the
@@ -696,6 +697,23 @@ source (`Block.task_at`), so the owner can change the text, and a click on a lin
 [`examples/28_notes.uni`](../../examples/28_notes.uni) does: a link to another note's file opens
 that note, and the system opens the others. Links are followed with the pointer; they do not
 take the focus, so the keyboard does not reach them yet.
+
+`style:` is a `markdown.Style`, whose fields say what is drawn another way than it comes:
+
+```uni
+markdown.Markdown(reply.text, style: markdown.Style { scale: 1.2, item_gap: Some(4), gap_above_heading: Some(18) })
+```
+
+| Field | |
+|---|---|
+| `scale` (1) | How large every text is beside its usual size, the room between blocks with it |
+| `gap` (10) | The room between two blocks |
+| `item_gap`, `gap_above_heading`, `gap_below_heading` | The room between two items of a list, over a heading and under it, where it is another |
+| `line_color`, `link_color`, `code_color` | Rules, a table's grid and a quote's bar; links; code in a line of text |
+| `code_background`, `code_border` | The box of a code block, which has no edge unless given one |
+
+`read_only: true` is for a message, which is read and not edited: a task's box shows whether it
+is ticked and is not pressed (`compiler/tests/programs/ui_markdown_style.uni`).
 
 ## Terminals
 
