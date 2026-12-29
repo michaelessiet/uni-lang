@@ -76,6 +76,9 @@ Everything since 0.1.0.
 - A `ui` view takes swipes: `.on_swipe(Right, handler, icon: Undo)` runs its handler when two
   fingers go across a trackpad over it, or one across a screen. The view follows them and
   springs back; scrolling and selecting text stay as they were.
+- A `ui` view can be told when the pointer comes and goes (`.on_hover`), and what is only wanted
+  under the pointer, a row's buttons, is drawn there with `.shown_on_hover()`, without a build
+  for each row crossed.
 - A `ui` window can float over other programs' windows (`Window(floating: true)`). With `glass`
   on macOS 26 and later it has the system's own Liquid Glass buttons, menus and tooltips.
 - `input.key`, `press` and `type_text` take `to:`, a process to send the keys to.

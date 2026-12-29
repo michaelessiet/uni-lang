@@ -669,6 +669,83 @@ fn tooltip_at(n: Node, x: f64, y: f64): Node? {
     return None
 }
 
+/// Finds the elements under a point with `.on_hover`, with what runs the handler, and those with
+/// `.shown_on_hover()` whose group it is over. `group` is whether it is over the nearest group
+/// around `n`; an element outside one shows with the element it is in.
+fn over_in(n: Node, x: f64, y: f64, group: bool?, mut over: List<(String, String, i64)>, mut revealed: List<String>) {
+    const inside = n.frame.contains(x, y)
+    if n.over >= 0 && inside {
+        over.push((n.path.copy(), n.owner.copy(), n.over))
+    }
+    const g = if n.style.hover_group { Some(inside) } else { group }
+    if !inside && n.kind != Component && !(g ?? false) {
+        return
+    }
+    for c in n.children {
+        if is_layer(c.kind) {
+            continue
+        }
+        if c.style.hover_only && (g ?? inside) {
+            revealed.push(c.path.copy())
+        }
+        over_in(c, x, y, g, mut over, mut revealed)
+    }
+}
+
+/// Works out what the pointer is over again, as it moves and as a layout moves what is under it,
+/// and tells the views with `.on_hover` it came to or left.
+fn hover_views(mut rt: Runtime) {
+    var over: List<(String, String, i64)> = []
+    var revealed: List<String> = []
+    if !rt.fingers && rt.drag_out == None && rt.pointer_x >= 0 {
+        const (x, y) = (rt.pointer_x, rt.pointer_y)
+        // In the topmost layer there, or the window under them all; behind a dialog nothing.
+        var trail: List<i64> = []
+        var i = rt.layers.len - 1
+        while i >= 0 {
+            var t: List<i64> = []
+            if find_path(rt.tree, rt.layers[i], mut t) {
+                const layer = node_at(rt.tree, t, 0)
+                if layer.kind == Dialog || (layer.kind != Tooltip && layer.frame.contains(x, y)) {
+                    trail = t
+                    break
+                }
+            }
+            i -= 1
+        }
+        if trail.len > 0 {
+            over_in(node_at(rt.tree, trail, 0), x, y, None, mut over, mut revealed)
+        } else {
+            over_in(rt.tree, x, y, None, mut over, mut revealed)
+        }
+    }
+    rt.revealed = revealed
+    if over.len == 0 && rt.over.len == 0 {
+        return
+    }
+    const was = swap_out(mut rt.over, [])
+    for o in over {
+        rt.over.push(o.0.copy())
+    }
+    for p in was {
+        if !rt.over.contains(p) {
+            if const n = find(rt.tree, p) {
+                rt.run_value(n.owner, n.over, 0)
+            }
+        }
+    }
+    for o in over {
+        if !was.contains(o.0) {
+            rt.run_value(o.1, o.2, 1)
+        }
+    }
+}
+
+/// Whether `n`, which is `.shown_on_hover()`, is drawn now.
+fn hover_shows(rt: Runtime, n: Node): bool {
+    return rt.fingers || rt.revealed.contains(n.path) || (rt.focus_visible && under(rt.focus, n.path)) || rt.layers.iter().any((l) => l != n.path && under(l, n.path))
+}
+
 /// The pointer moved: the tooltip of the element now under it waits out its delay.
 fn hover_tooltip(mut rt: Runtime) {
     var found: Node? = None
