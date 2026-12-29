@@ -91,6 +91,11 @@ Everything since 0.1.0.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- Connecting (`net.connect`, and the clients of `http` and the databases) gives an address that
+  does not answer only its share of the time limit, and tries IPv6 and IPv4 addresses in turns. A
+  dead first address used to take the whole limit. The `_blocking` calls stop at the limit during
+  the name lookup too, and say `timed out`, as the async ones do.
+- A child process no longer inherits a socket that another thread was opening as it started.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 
 ## 0.1.0 (2026-12-08)
