@@ -75,5 +75,5 @@ async fn main(): Result<void> {
     print("waited at least 200 ms: {time.now_ms() - started >= 200}")
 
     // Dropping a task that was never awaited cancels it too.
-    const unused = ticker("unused", 5, 10)
+    _ = ticker("unused", 5, 10)
 }
