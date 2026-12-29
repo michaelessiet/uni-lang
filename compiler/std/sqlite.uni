@@ -327,11 +327,7 @@ fn shown(sql: str): String {
     if s.len <= 60 {
         return s.copy()
     }
-    var end = 57
-    while end > 0 && (s[end] & 192) == 128 {
-        end -= 1
-    }
-    return "{s[0..end]}..."
+    return "{s[0..s.floor_char_boundary(57)]}..."
 }
 
 fn failed(sql: str, e: Error): Error {

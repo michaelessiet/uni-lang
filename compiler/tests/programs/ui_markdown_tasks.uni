@@ -1,0 +1,62 @@
+// uni: test
+// A Markdown document (docs/std/ui.md, "Markdown") beside what changes: it is not parsed and
+// built again when its parent is and its source is the same, with highlights of the program's
+// own too. And its task lists: an item's text wraps in the room beside its box and keeps its
+// bold, its code and its links, and the box is ticked by where it is in the source.
+@experimental import ui
+@experimental import ui.editor
+@experimental import ui.markdown
+@experimental import ui.testing
+
+const TASKS = "- [ ] Write down **every** place the words are cut, with the `code` that cuts them\n- [x] Read [the page](https://example.com) again\n  - [ ] and what is under it\n"
+
+fn none(language: str, code: str): List<editor.Highlight> {
+    _ = language
+    _ = code
+    return []
+}
+
+struct Page implements ui.Component {
+    @state ticks: i64 = 0
+    @state source: String = TASKS.copy()
+    @state last: String = "nothing"
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 280, height: 400) {
+            Button("Tick {self.ticks}", on_click: (mut me) => me.ticks += 1)
+            markdown.Markdown(self.source.copy(), on_task: (mut me, own at) => me.toggle(at), on_link: (mut me, own to) => me.last = to)
+            markdown.Markdown("```sql\nselect 1\n```", highlight: none)
+            Text("last: {self.last}")
+        }
+    }
+
+    fn toggle(mut self, at: i64) {
+        const now = if self.source[at] == ' ' as u8 { "x" } else { " " }
+        self.source = "{self.source[0..at]}{now}{self.source[at + 1..self.source.len]}"
+        self.last = "box at {at}"
+    }
+}
+
+test "a document whose parent changes" {
+    var app = ui.testing.start(Page {})
+    const first = app.builds("markdown.Markdown")
+    for _ in 0..5 {
+        app.click(role: Button)
+    }
+    print("first {first}, after five builds of its parent {app.builds("markdown.Markdown")}")
+}
+
+test "task items" {
+    var app = ui.testing.start(Page {})
+    for line in app.layout().split("\n") {
+        if line.contains("Checkbox") || (line.contains("RichText") && !line.contains("select")) {
+            print(line.trim())
+        }
+    }
+    app.click(role: Checkbox, label: "and what is under it")
+    print("ticked: {app.root.source.contains("- [x] and what")}, {app.root.last}")
+    const f = app.frame_of(text: "Read the page again")
+    app.click_at(f.x + 50, f.y + 10)
+    print("followed: {app.root.last}")
+    print(app.accessibility())
+}

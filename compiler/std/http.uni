@@ -187,7 +187,8 @@ pub struct Response implements Display {
     pub headers: Map<String, String> = Map<String, String>.new()
     /// The body; `text` and `json` read it.
     pub body: List<u8> = List<u8>.new()
-    /// `set-cookie` lines; there may be several.
+    /// The value of each `set-cookie` header, in order: those `set_cookie` adds, or those the
+    /// client got.
     pub cookies: List<String> = List<String>.new()
     /// When set, the server sends the body as these pieces arrive, until the channel closes.
     stream: Channel<String>? = None
@@ -1776,6 +1777,10 @@ fn bodiless(status: i64): bool {
 fn response_head(r: Response, head_only: bool, keep: bool, now: str): String {
     var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\n"
     for name, value in r.headers {
+        // The cookies of a response from the client, sent on: they follow one by one.
+        if name == "set-cookie" && r.cookies.len > 0 && value == r.cookies.join(", ") {
+            continue
+        }
         if name != "content-length" && name != "connection" && name != "transfer-encoding" && name != "date" {
             out.push("{name}: {value}\r\n")
         }
@@ -3041,7 +3046,7 @@ pub struct Client {
             eof: inc.ended,
             reusable: self.keep_alive && !inc.conflict && !asks_close(head),
         }
-        return StreamingResponse { status: inc.status, headers: inc.headers.copy(), state: Mutex.new(s) }
+        return StreamingResponse { status: inc.status, headers: inc.headers.copy(), cookies: inc.cookies.copy(), state: Mutex.new(s) }
     }
 
     /// Closes the connections kept for later requests, for every copy of the client. Those
@@ -3104,6 +3109,8 @@ struct Incoming {
     has_head: bool = false
     status: i64 = 0
     headers: Map<String, String> = Map<String, String>.new()
+    /// The value of each `set-cookie` header.
+    cookies: List<String> = List<String>.new()
     body_at: i64 = 0
     /// How the body's end is known: the number of bytes, -1 for chunked, -2 for when the
     /// connection ends, -3 for no body.
@@ -3155,7 +3162,8 @@ struct Incoming {
                 return error("the server's response headers are larger than {max_header} bytes")
             }
             var headers = Map<String, String>.new()
-            const line = parse_head(String.from_utf8_lossy(self.w.buf[self.at..end]), mut headers)?
+            const head = String.from_utf8_lossy(self.w.buf[self.at..end])
+            const line = parse_head(head, mut headers)?
             const parts = line.split(" ").to_list()
             const status = if parts.len >= 2 && parts[0].starts_with("HTTP/1.") && parts[1].len == 3 { i64.parse(parts[1]) ?? -1 } else { -1 }
             if status < 100 || status > 999 {
@@ -3196,6 +3204,9 @@ struct Incoming {
                 self.want = n
             } else {
                 self.want = -2
+            }
+            if headers.get("set-cookie") != None {
+                self.cookies = cookie_lines(head)
             }
             self.headers = headers
         }
@@ -3263,7 +3274,7 @@ struct Incoming {
             _ = headers.remove("content-encoding")
             _ = headers.remove("content-length")
         }
-        return Response { status: self.status, headers: headers, body: body }
+        return Response { status: self.status, headers: headers, body: body, cookies: self.cookies.copy() }
     }
 }
 
@@ -3277,6 +3288,8 @@ pub struct StreamingResponse {
     pub status: i64
     /// Headers by name, in lower case.
     pub headers: Map<String, String> = Map<String, String>.new()
+    /// The value of each `set-cookie` header, in order.
+    pub cookies: List<String> = List<String>.new()
     state: Mutex<Streaming>
 
     /// A header by name, in any case.
@@ -3291,8 +3304,9 @@ pub struct StreamingResponse {
 
     /// The next piece of the body, as much as has arrived (a chunked body's pieces without
     /// their framing), or `None` once the body is over. An error for a body that ends too
-    /// soon, breaks HTTP's framing, is larger than `max_body`, or waits longer than
-    /// `timeout_ms` for more; the connection closes then.
+    /// soon, breaks HTTP's framing or is larger than `max_body`: the connection closes, and every
+    /// later call gives the same error. A wait for more that takes longer than `timeout_ms` is an
+    /// error that `http.is_timeout` recognizes, which ends nothing: the next call waits again.
     pub async fn next(self): Result<List<u8>?> {
         while true {
             match self.state.lock().step() {
@@ -3314,7 +3328,9 @@ pub struct StreamingResponse {
                     self.state.lock().arrived(part)
                 }
                 Err(e) => {
-                    self.state.lock().finish(false)
+                    if !net.is_timeout(e) {
+                        self.state.lock().fail(e)
+                    }
                     return Err(e.copy())
                 }
             }
@@ -3345,7 +3361,9 @@ pub struct StreamingResponse {
                     self.state.lock().arrived(part)
                 }
                 Err(e) => {
-                    self.state.lock().finish(false)
+                    if !net.is_timeout(e) {
+                        self.state.lock().fail(e)
+                    }
                     return Err(e.copy())
                 }
             }
@@ -3393,23 +3411,46 @@ pub struct StreamingResponse {
     }
 
     /// Reads the rest of the body, or all of it, and gives it with the status and headers as a
-    /// `Response`, as `send` would have.
+    /// `Response`, as `send` would have. Any error closes the connection, a time limit's too,
+    /// since what was read before it is gone.
     pub async fn collect(self): Result<Response> {
         var body = List<u8>.new()
-        while const data = await self.next()? {
-            body.extend(data)
+        while true {
+            match await self.next() {
+                Ok(Some(data)) => {
+                    body.extend(data)
+                }
+                Ok(None) => {
+                    break
+                }
+                Err(e) => {
+                    self.state.lock().fail(e)
+                    return Err(e.copy())
+                }
+            }
         }
-        return Response { status: self.status, headers: self.headers.copy(), body: body }
+        return Response { status: self.status, headers: self.headers.copy(), body: body, cookies: self.cookies.copy() }
     }
 
     /// `collect` for code that is not async.
     @blocking
     pub fn collect_blocking(self): Result<Response> {
         var body = List<u8>.new()
-        while const data = self.next_blocking()? {
-            body.extend(data)
+        while true {
+            match self.next_blocking() {
+                Ok(Some(data)) => {
+                    body.extend(data)
+                }
+                Ok(None) => {
+                    break
+                }
+                Err(e) => {
+                    self.state.lock().fail(e)
+                    return Err(e.copy())
+                }
+            }
         }
-        return Response { status: self.status, headers: self.headers.copy(), body: body }
+        return Response { status: self.status, headers: self.headers.copy(), body: body, cookies: self.cookies.copy() }
     }
 
     /// Stops reading: the connection closes, for every copy, unless the body was over and it
@@ -3452,6 +3493,8 @@ struct Streaming {
     over: bool = false
     /// The connection has been kept or closed.
     done: bool = false
+    /// Why the body cannot be read to its end.
+    failed: Error? = None
     /// Whether the connection may carry another request once the body is over.
     reusable: bool
     events: EventDecoder = EventDecoder {}
@@ -3465,8 +3508,19 @@ struct Streaming {
         }
     }
 
+    /// The body cannot be read further: the connection closes, and each later read says why.
+    fn fail(mut self, e: Error) {
+        self.finish(false)
+        if self.failed == None {
+            self.failed = Some(e.copy())
+        }
+    }
+
     /// The next thing to do. An error closes the connection.
     fn step(mut self): Result<Step> {
+        if const e = self.failed {
+            return Err(e.copy())
+        }
         if self.done {
             return Step.End
         }
@@ -3477,7 +3531,7 @@ struct Streaming {
                 }
             }
             Err(e) => {
-                self.finish(false)
+                self.fail(e)
                 return Err(e.copy())
             }
         }
@@ -3486,8 +3540,9 @@ struct Streaming {
             return Step.End
         }
         if self.eof {
-            self.finish(false)
-            return error("the response ended before its body did")
+            const e: Error = error("the response ended before its body did")
+            self.fail(e)
+            return Err(e)
         }
         return Step.More
     }
@@ -3830,8 +3885,7 @@ pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: 
 ///         if e.data == "[DONE]" {
 ///             break
 ///         }
-///         const token = e.json()?.get("choices").at(0).get("delta").get("content").as_text() ?? ""
-///         io.write(token)
+///         io.write(e.json()?.text_at("choices.0.delta.content") ?? "")
 ///     }
 /// }
 /// ```
@@ -4336,6 +4390,20 @@ fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
         }
     }
     return text[0..nl].copy()
+}
+
+/// The value of each `set-cookie` header of `text`, a head `parse_head` has read. They are kept
+/// apart since a cookie may hold a comma (`Expires=Sat, 09 Mar`), so that the one value
+/// `parse_head` joins them into cannot be split again.
+fn cookie_lines(text: str): List<String> {
+    var out = List<String>.new()
+    for line in text.split("\r\n") {
+        const colon = line.find(":") ?? 0
+        if line[0..colon].trim().to_lower() == "set-cookie" {
+            out.push(line[colon + 1..line.len].trim().copy())
+        }
+    }
+    return out
 }
 
 fn hex(c: u8): i64 {

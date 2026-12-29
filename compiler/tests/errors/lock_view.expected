@@ -9,3 +9,21 @@ error[E0713]: a view of a locked value cannot outlive the statement that locks i
    |
  4 |     for line in log.lock() {
    |                 ^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+  --> compiler/tests/errors/lock_view.uni:8:17
+   |
+ 8 |     for size in log.lock().iter().map((line) => line.len) {
+   |                 ^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view.uni:12:29
+    |
+ 12 |     for part in "a,b".split(mark.lock()) {
+    |                             ^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view.uni:15:14
+    |
+ 15 |     for c in mark.lock().chars() {
+    |              ^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`

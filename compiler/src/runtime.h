@@ -531,6 +531,19 @@ static void uni_stack_guard(void) {
 #endif
 }
 
+/* A thread that ends gives back what `uni_stack_guard` took. */
+static void uni_stack_unguard(void) {
+#ifndef UNI_NO_STACK_HANDLER
+    if (!uni_altstack) return;
+    stack_t off;
+    memset(&off, 0, sizeof off);
+    off.ss_flags = SS_DISABLE;
+    sigaltstack(&off, NULL);
+    free(uni_altstack);
+    uni_altstack = NULL;
+#endif
+}
+
 static inline void *uni_alloc(size_t size) {
     void *p = malloc(size);
     if (__builtin_expect(p == NULL && size != 0, 0)) uni_oom();
@@ -754,9 +767,18 @@ UNI_CHECKED(u64, uint64_t, "%llu", unsigned long long)
         if (b != b) return a;                                                                      \
         if (a == b) return signbit(a) ? b : a;                                                     \
         return a > b ? a : b;                                                                      \
-    }
+    }                                                                                              \
+    static inline T uni_clamp##SUF(T x, T lo, T hi) { return uni_max##SUF(lo, uni_min##SUF(x, hi)); }
 UNI_MINMAX(double, )
 UNI_MINMAX(float, f)
+
+/* The same of integers, signed and unsigned: every type of them fits in 64 bits. */
+#define UNI_MINMAX_INT(T, SUF)                                                                     \
+    static inline T uni_min##SUF(T a, T b) { return a < b ? a : b; }                               \
+    static inline T uni_max##SUF(T a, T b) { return a > b ? a : b; }                               \
+    static inline T uni_clamp##SUF(T x, T lo, T hi) { return uni_max##SUF(lo, uni_min##SUF(x, hi)); }
+UNI_MINMAX_INT(int64_t, i)
+UNI_MINMAX_INT(uint64_t, u)
 
 /* ---------- text ---------- */
 
@@ -905,12 +927,56 @@ static inline bool uni_str_ends_with(uni_str a, uni_str b) {
     return b.len <= a.len && (b.len == 0 || memcmp(a.ptr + a.len - b.len, b.ptr, (size_t)b.len) == 0);
 }
 
-static int64_t uni_str_find(uni_str a, uni_str b) {
-    if (b.len == 0) return 0;
-    for (int64_t i = 0; i + b.len <= a.len; i++) {
-        if (a.ptr[i] == b.ptr[0] && memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) return i;
+/* Where `b` first is in `a` at `from` or later, or -1. `memchr` goes to the next place that
+ * starts as `b` does, many bytes at a time. */
+static int64_t uni_str_find_from(uni_str a, uni_str b, int64_t from) {
+    if (b.len == 0) return from;
+    int64_t last = a.len - b.len;
+    for (int64_t i = from; i <= last; i++) {
+        if (a.ptr[i] != b.ptr[0]) {
+            const uint8_t *p = (const uint8_t *)memchr(a.ptr + i, b.ptr[0], (size_t)(last - i + 1));
+            if (!p) return -1;
+            i = p - a.ptr;
+        }
+        if (memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) return i;
     }
     return -1;
+}
+
+static int64_t uni_str_find(uni_str a, uni_str b) {
+    return uni_str_find_from(a, b, 0);
+}
+
+static int64_t uni_str_rfind(uni_str a, uni_str b) {
+    for (int64_t i = a.len - b.len; i >= 0; i--) {
+        if (b.len == 0 || (a.ptr[i] == b.ptr[0] && memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0)) return i;
+    }
+    return -1;
+}
+
+/* Whether `i` is where a character of `a` begins, or its end. */
+static inline bool uni_str_is_char_boundary(uni_str a, int64_t i) {
+    return i == 0 || i == a.len || (i > 0 && i < a.len && (a.ptr[i] & 0xC0) != 0x80);
+}
+
+/* The last such offset at or before `i`, and the first at or after it. */
+static int64_t uni_str_floor_char_boundary(uni_str a, int64_t i) {
+    if (i >= a.len) return a.len;
+    while (i > 0 && (a.ptr[i] & 0xC0) == 0x80) i--;
+    return i > 0 ? i : 0;
+}
+
+static int64_t uni_str_ceil_char_boundary(uni_str a, int64_t i) {
+    if (i <= 0) return 0;
+    while (i < a.len && (a.ptr[i] & 0xC0) == 0x80) i++;
+    return i < a.len ? i : a.len;
+}
+
+/* The first `n` characters of `a`, or all of it. */
+static uni_str uni_str_take_chars(uni_str a, int64_t n) {
+    int64_t i = 0;
+    for (; n > 0 && i < a.len; n--) i = uni_str_ceil_char_boundary(a, i + 1);
+    return (uni_str){a.ptr, i};
 }
 
 static inline bool uni_str_contains(uni_str a, uni_str b) {
@@ -943,16 +1009,10 @@ static uni_String uni_str_replace(uni_str a, uni_str from, uni_str to) {
         uni_string_push(&s, a);
         return s;
     }
-    int64_t i = 0, start = 0;
-    while (i + from.len <= a.len) {
-        if (memcmp(a.ptr + i, from.ptr, (size_t)from.len) == 0) {
-            uni_string_push(&s, (uni_str){a.ptr + start, i - start});
-            uni_string_push(&s, to);
-            i += from.len;
-            start = i;
-        } else {
-            i++;
-        }
+    int64_t start = 0;
+    for (int64_t i; (i = uni_str_find_from(a, from, start)) >= 0; start = i + from.len) {
+        uni_string_push(&s, (uni_str){a.ptr + start, i - start});
+        uni_string_push(&s, to);
     }
     uni_string_push(&s, (uni_str){UNI_PADD(a.ptr, start), a.len - start});
     return s;
@@ -975,6 +1035,15 @@ static uni_String uni_str_repeat(uni_str a, int64_t n) {
         have += more;
     }
     s.len = total;
+    return s;
+}
+
+/* At most `n` characters: `a`, or as much of it as leaves room for an ellipsis. */
+static uni_String uni_str_shorten(uni_str a, int64_t n) {
+    if (n <= 0) return (uni_String){0};
+    if (uni_str_take_chars(a, n).len == a.len) return uni_str_to_string(a);
+    uni_String s = uni_str_to_string(uni_str_take_chars(a, n - 1));
+    uni_string_push_bytes(&s, "\xE2\x80\xA6", 3);
     return s;
 }
 
@@ -1242,30 +1311,24 @@ static void uni_fmt_fixed(uni_out *o, double v, int prec) {
     if (buf != small) free(buf);
 }
 
-/* Writes the digits of `%.*e` output as Uni prints floats: shortest round trip, always a decimal point. */
-static void uni_fmt_float_digits(uni_out *o, const char *e) {
+/* Writes a float from its digits, `nd` of them with no zeros at the end, the first worth
+ * 10^exp: always with a decimal point, and with an exponent where the zeros would be many. */
+static void uni_fmt_float_digits(uni_out *o, bool neg, const char *digits, int nd, int exp) {
     char out[64];
     int n = 0;
-    const char *p = e;
-    if (*p == '-') {
-        out[n++] = '-';
-        p++;
-    }
-    char digits[32];
-    int nd = 0;
-    while (*p && *p != 'e') {
-        if (*p != '.') digits[nd++] = *p;
-        p++;
-    }
-    int exp = atoi(p + 1);
-    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    if (neg) out[n++] = '-';
     if (exp < -5 || exp >= 16) {
         out[n++] = digits[0];
         if (nd > 1) {
             out[n++] = '.';
             for (int i = 1; i < nd; i++) out[n++] = digits[i];
         }
-        n += snprintf(out + n, sizeof out - (size_t)n, "e%d", exp);
+        out[n++] = 'e';
+        if (exp < 0) out[n++] = '-';
+        int x = exp < 0 ? -exp : exp;
+        if (x >= 100) out[n++] = (char)('0' + x / 100);
+        if (x >= 10) out[n++] = (char)('0' + x / 10 % 10);
+        out[n++] = (char)('0' + x % 10);
     } else if (exp < 0) {
         out[n++] = '0';
         out[n++] = '.';
@@ -1282,50 +1345,145 @@ static void uni_fmt_float_digits(uni_out *o, const char *e) {
     uni_write(o, out, n);
 }
 
-static void uni_fmt_f64(uni_out *o, double v) {
+/* 5^(28 j) for j from -11 to 12: its first 128 bits, the highest one set. */
+static const uint64_t uni_pow5_28[24][2] = {
+    {0xe61acf033d1a45dfULL, 0x6fb92487298e33bdULL}, {0xe858ad248f5c22c9ULL, 0xd1b3400f8f9cff68ULL}, {0xea9c227723ee8bcbULL, 0x465e15a979c1cadcULL},
+    {0xece53cec4a314ebdULL, 0xa4f8bf5635246428ULL}, {0xef340a98172aace4ULL, 0x86fb897116c87c34ULL}, {0xf18899b1bc3f8ca1ULL, 0xdc44e6c3cb279ac1ULL},
+    {0xf3e2f893dec3f126ULL, 0x5a89dba3c3efccfaULL}, {0xf64335bcf065d37dULL, 0x4d4617b5ff4a16d5ULL}, {0xf8a95fcf88747d94ULL, 0x75a44c6397ce912aULL},
+    {0xfb158592be068d2eULL, 0xeed6e2f0f0d56712ULL}, {0xfd87b5f28300ca0dULL, 0x8bca9d6e188853fcULL}, {0x8000000000000000ULL, 0x0000000000000000ULL},
+    {0x813f3978f8940984ULL, 0x4000000000000000ULL}, {0x82818f1281ed449fULL, 0xbff8f10e7a8921a4ULL}, {0x83c7088e1aab65dbULL, 0x792667c6da79e0faULL},
+    {0x850fadc09923329eULL, 0x03e2cf6bc604ddb0ULL}, {0x865b86925b9bc5c2ULL, 0x0b8a2392ba45a9b2ULL}, {0x87aa9aff79042286ULL, 0x90fb44d2f05d0842ULL},
+    {0x88fcf317f22241e2ULL, 0x441fece3bdf81f03ULL}, {0x8a5296ffe33cc92fULL, 0x82bd6b70d99aaa6fULL}, {0x8bab8eefb6409c1aULL, 0x1ad089b6c2f7548eULL},
+    {0x8d07e33455637eb2ULL, 0xdb0b487b6423e1e8ULL}, {0x8e679c2f5e44ff8fULL, 0x570f09eaa7ea7648ULL}, {0x8fcac257558ee4e6ULL, 0x213a4f0aa5e8a7b1ULL},
+};
+
+/* 5^r for r below 28, exactly. */
+static const uint64_t uni_pow5[28] = {
+    1ULL, 5ULL, 25ULL, 125ULL, 625ULL, 3125ULL, 15625ULL,
+    78125ULL, 390625ULL, 1953125ULL, 9765625ULL, 48828125ULL, 244140625ULL, 1220703125ULL,
+    6103515625ULL, 30517578125ULL, 152587890625ULL, 762939453125ULL, 3814697265625ULL, 19073486328125ULL, 95367431640625ULL,
+    476837158203125ULL, 2384185791015625ULL, 11920928955078125ULL, 59604644775390625ULL, 298023223876953125ULL, 1490116119384765625ULL, 7450580596923828125ULL,
+};
+
+/* The nearest number to the value m * 2^e of the fewest digits with which it reads back, found
+ * in integers. `count` is how many digits always are enough, 17 for an `f64` and 9 for an `f32`;
+ * `below` says that the float under this one is half as far as the one over it, as it is at a
+ * power of two. Gives the digits as a number with no zeros at its end, and the power of ten the
+ * first of them is worth. False if the value is too near a limit for the arithmetic to tell
+ * which side it is on: about one float in a thousand, and one in fifty of whole numbers past 2^53.
+ *
+ * The value is scaled to `count` digits before the point, by a power of ten good to 126 bits,
+ * and kept with 64 bits after it. Half the distance to the next float, scaled the same way, is
+ * how far the digits may stray and still read back. It is under 12 of the last digit for an
+ * `f64` and under 60 for an `f32`, so at most one multiple of 100 (or 1000) is that near, and
+ * if one is, it is the answer once its zeros are dropped; if not, ten times finer is tried. A
+ * subnormal's distance may be anything, so there the coarsest is tried first. */
+static bool uni_float_shortest(uint64_t m, int e, int count, bool below, bool subnormal, uint64_t *digits, int *exp) {
+    static const uint64_t pow10[18] = {1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL, 100000000ULL, 1000000000ULL,
+                                       10000000000ULL, 100000000000ULL, 1000000000000ULL, 10000000000000ULL, 100000000000000ULL,
+                                       1000000000000000ULL, 10000000000000000ULL, 100000000000000000ULL};
+    /* The power of ten of the highest bit; the value's own is this one or the next. */
+    int top = e + 63 - __builtin_clzll(m);
+    int x = (top * 78913) >> 18;
+    unsigned __int128 v, half;
+    for (;;) {
+        /* 10^q = 2^q * 5^q, and 5^q is `p` * 2^(b - 127) with the highest bit of `p` set. */
+        int q = count - 1 - x, j = (q + 28 * 11) / 28 - 11, r = q - 28 * j;
+        int b = (q * 1217359) >> 19;
+        uint64_t f = uni_pow5[r] << __builtin_clzll(uni_pow5[r]);
+        unsigned __int128 low = (unsigned __int128)f * uni_pow5_28[j + 11][1];
+        unsigned __int128 p = (unsigned __int128)f * uni_pow5_28[j + 11][0] + (uint64_t)(low >> 64);
+        if (!(p >> 127)) p = (p << 1) | ((uint64_t)low >> 63);
+        /* m * p, 192 bits of it, down to 64 bits after the point. */
+        int shift = 63 - (e + q + b);
+        low = (unsigned __int128)m * (uint64_t)p;
+        v = (((unsigned __int128)m * (uint64_t)(p >> 64) + (uint64_t)(low >> 64)) << (64 - shift)) | ((uint64_t)low >> shift);
+        half = p >> (shift + 1);
+        if ((uint64_t)(v >> 64) < pow10[count]) break;
+        x++;
+    }
+    /* More than all the roundings above come to. */
+    const unsigned __int128 slack = 8;
+    for (int k = subnormal ? count - 1 : count == 17 ? 2 : 3; k >= 0; k--) {
+        uint64_t whole = (uint64_t)(v >> 64), unit = pow10[k];
+        uint64_t down = whole - whole % unit;
+        /* From the multiple of `unit` under the value to it, and to the one over it. */
+        unsigned __int128 under = v - ((unsigned __int128)down << 64), over = ((unsigned __int128)unit << 64) - under;
+        bool up = over < under;
+        unsigned __int128 away = up ? over : under, reach = !up && !below ? half : up ? half : half >> 1;
+        if (k > 0 && away > reach + slack) continue;
+        if ((up ? under - over : over - under) <= slack || (k > 0 && away + slack >= reach)) return false;
+        uint64_t d = up ? down + unit : down;
+        if (d == pow10[count]) {
+            d = 1;
+            x++;
+        }
+        while (d % 10 == 0) d /= 10;
+        *digits = d;
+        *exp = x;
+        return true;
+    }
+    return false;
+}
+
+/* The digits of `v`, which is finite and not 0, by trying: `%e` with more and more of them until
+ * they read back. For the values `uni_float_shortest` leaves. */
+static void uni_fmt_float_tried(uni_out *o, double v, bool single) {
+    char buf[64], digits[32];
+    int nd = 0, count = single ? 9 : 17;
+    locale_t old = uni_numeric_begin();
+    for (int prec = 1; prec <= count; prec++) {
+        snprintf(buf, sizeof buf, "%.*e", prec - 1, v);
+        if (single ? strtof(buf, NULL) == (float)v : strtod(buf, NULL) == v) break;
+    }
+    uni_numeric_end(old);
+    const char *p = buf + (buf[0] == '-');
+    for (; *p && *p != 'e'; p++)
+        if (*p != '.') digits[nd++] = *p;
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    uni_fmt_float_digits(o, buf[0] == '-', digits, nd, atoi(p + 1));
+}
+
+/* A float of `mbits` bits after the first and a lowest exponent of `emin`, from its bits: the
+ * shortest text that reads back as it. */
+static void uni_fmt_float(uni_out *o, double v, bool neg, uint64_t frac, int bexp, int mbits, int emin) {
     if (isnan(v)) {
         uni_write_cstr(o, "nan");
         return;
     }
     if (isinf(v)) {
-        uni_write_cstr(o, v < 0 ? "-inf" : "inf");
+        uni_write_cstr(o, neg ? "-inf" : "inf");
         return;
     }
     if (v == 0) {
-        uni_write_cstr(o, signbit(v) ? "-0.0" : "0.0");
+        uni_write_cstr(o, neg ? "-0.0" : "0.0");
         return;
     }
-    char buf[64];
-    locale_t old = uni_numeric_begin();
-    for (int prec = 1; prec <= 17; prec++) {
-        snprintf(buf, sizeof buf, "%.*e", prec - 1, v);
-        if (strtod(buf, NULL) == v) break;
+    uint64_t m = bexp ? frac | (UINT64_C(1) << mbits) : frac, d;
+    int exp;
+    if (!uni_float_shortest(m, bexp ? emin + bexp - 1 : emin, mbits == 52 ? 17 : 9, bexp > 1 && frac == 0, bexp == 0, &d, &exp)) {
+        uni_fmt_float_tried(o, v, mbits != 52);
+        return;
     }
-    uni_numeric_end(old);
-    uni_fmt_float_digits(o, buf);
+    char digits[20];
+    int at = 20;
+    do {
+        digits[--at] = (char)('0' + d % 10);
+        d /= 10;
+    } while (d);
+    uni_fmt_float_digits(o, neg, digits + at, 20 - at, exp);
+}
+
+static void uni_fmt_f64(uni_out *o, double v) {
+    uint64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    uni_fmt_float(o, v, bits >> 63, bits & ((UINT64_C(1) << 52) - 1), (int)((bits >> 52) & 0x7FF), 52, -1074);
 }
 
 static void uni_fmt_f32(uni_out *o, float v) {
-    if (isnan(v)) {
-        uni_write_cstr(o, "nan");
-        return;
-    }
-    if (isinf(v)) {
-        uni_write_cstr(o, v < 0 ? "-inf" : "inf");
-        return;
-    }
-    if (v == 0) {
-        uni_write_cstr(o, signbit(v) ? "-0.0" : "0.0");
-        return;
-    }
-    char buf[64];
-    locale_t old = uni_numeric_begin();
-    for (int prec = 1; prec <= 9; prec++) {
-        snprintf(buf, sizeof buf, "%.*e", prec - 1, (double)v);
-        if (strtof(buf, NULL) == v) break;
-    }
-    uni_numeric_end(old);
-    uni_fmt_float_digits(o, buf);
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    uni_fmt_float(o, (double)v, bits >> 31, bits & ((1u << 23) - 1), (int)((bits >> 23) & 0xFF), 23, -149);
 }
 
 static inline void uni_fmt_bool(uni_out *o, bool v) {
@@ -1375,6 +1533,45 @@ static void uni_fmt_str(uni_out *o, uni_str s, bool nested) {
     uni_write(o, "\"", 1);
     uni_write_escaped(o, s.ptr, s.len, '"');
     uni_write(o, "\"", 1);
+}
+
+/* How much of a value a failed `assert` shows. */
+#define UNI_ASSERT_SHOWN 400
+
+/* A line of a failed `assert`: `name`, then what of `s` is from `from` on, as much as is shown. */
+static void uni_assert_side(uni_out *o, const char *name, const uni_String *s, int64_t from) {
+    int64_t to = s->len - from > UNI_ASSERT_SHOWN ? from + UNI_ASSERT_SHOWN : s->len;
+    while (to < s->len && to > from && (s->ptr[to] & 0xC0) == 0x80) to--;
+    uni_write_cstr(o, "\n  ");
+    uni_write_cstr(o, name);
+    if (from > 0) uni_write_cstr(o, "\xE2\x80\xA6");
+    if (from < s->len) uni_write(o, s->ptr + from, to - from);
+    if (to < s->len) uni_write_cstr(o, "\xE2\x80\xA6");
+}
+
+/* An `assert` whose condition, `text`, was false: because of `part` of it when it is several
+ * joined with `&&`, or NULL. When that is a comparison, `l` and `r` are its two sides as text, or
+ * `l` alone when it failed because they were the same. Two long ones are shown from a little
+ * before the first place they differ. */
+static UNI_NORETURN UNI_COLD void uni_assert_failed(int line, int col, const char *text, const char *part, const uni_String *l, const uni_String *r) {
+    uni_String said = {0};
+    uni_out o = uni_out_string(&said);
+    if (part) {
+        uni_write_cstr(&o, "\n  false: ");
+        uni_write_cstr(&o, part);
+    }
+    if (l) {
+        int64_t from = 0;
+        if (r && (l->len > UNI_ASSERT_SHOWN || r->len > UNI_ASSERT_SHOWN)) {
+            int64_t n = l->len < r->len ? l->len : r->len;
+            while (from < n && l->ptr[from] == r->ptr[from]) from++;
+            from = from > 60 && from < (l->len > r->len ? l->len : r->len) ? from - 60 : 0;
+            while (from > 0 && (l->ptr[from] & 0xC0) == 0x80) from--;
+        }
+        uni_assert_side(&o, r ? "left:  " : "both:  ", l, from);
+        if (r) uni_assert_side(&o, "right: ", r, from);
+    }
+    uni_trap(line, col, "assertion failed: %s%.*s", text, (int)said.len, said.ptr ? (const char *)said.ptr : "");
 }
 
 static void uni_write_padded(uni_out *o, uni_String s, int width, bool left, bool zero) {

@@ -215,6 +215,8 @@ A `Response` has `status`, `headers` and `body`, and the methods
 `res.set_cookie(name, value, max_age = -1, path = "/", http_only = true, secure = false, same_site = "Lax")`
 (a `max_age` of 0 deletes the cookie). Headers and cookies that could break the response
 apart get 500 instead (see [What the server refuses](#what-the-server-refuses)).
+`cookies` holds the value of each `set-cookie` header: on a response the client got, they are
+one by one there, while `headers`, which has one value for each name, joins them with commas.
 
 A streamed body is sent by a task of its own, and a channel never makes its sender wait, so
 that task must be told when to stop. The server closes `gone` once the stream is over for any
@@ -378,7 +380,7 @@ async fn main(): Result<void> {
         if e.data == "[DONE]" {
             break
         }
-        io.write(e.json()?.get("choices").at(0).get("delta").get("content").as_text() ?? "")
+        io.write(e.json()?.text_at("choices.0.delta.content") ?? "")
     }
     print("")
 }
@@ -391,9 +393,15 @@ async fn main(): Result<void> {
 | `s.next_event()` | `s.next_event_blocking()` | The next server-sent event of the body, or `None` at its end |
 | `s.collect()` | `s.collect_blocking()` | The rest of the body as a `Response` |
 
-A `StreamingResponse` has `status` and `headers`, `s.header(name)` and `s.is_success()`.
+A `StreamingResponse` has `status`, `headers` and `cookies`, `s.header(name)` and `s.is_success()`.
 `s.close()` stops reading early; the connection is closed, since the rest of the body is still
 on it. One read to the end goes back to the client to be used again, as after `send`.
+
+A body that ends before its end, or that cannot be read further for another reason, gives the
+error each time it is read, never `None`: `None` always means that the whole body came. A read
+that waits longer than `timeout_ms` gives an error that `http.is_timeout` recognizes and ends
+nothing, so a loop can use a short limit to look at something else, such as a Stop button, and
+then read on. `collect` is the exception: after any error the connection is closed.
 
 The client's limits apply as they do to `send`, with two differences: `total_timeout_ms` limits
 only the wait for the headers, since a stream may rightly last longer than any limit, and
@@ -489,12 +497,6 @@ does not control; most programs need not change them. What to look at:
 - **Streams** (`http.stream`, `http.event_stream`) need their `gone` channel, so that the
   task sending the pieces stops when the client leaves; otherwise it sends for ever to a
   channel that nobody reads, and its memory grows.
-- **A panic in a handler ends the whole process**, with every connection it has open: an
-  index past the end of a list, a `!` on `None`, a failed `assert` or a `panic(...)` in any
-  handler (SPEC.md section 7). A client that finds a request which causes one can send it
-  again after each restart. In handlers, check indexes against `len`, and use `?` and `??`
-  rather than `!` on what a client sent; run the server under a process manager that
-  restarts it.
 
 ## Errors
 

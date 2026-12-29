@@ -876,7 +876,8 @@ fn deps_of(rule: &str) -> Vec<PathBuf> {
 }
 
 /// Compiles one source to `object`, and with a cache writes the list of headers it read to
-/// `deps`.
+/// `deps`. The source itself isn't listed: its text is part of the object's key, and the time of
+/// one that is kept in the cache, as the C for a program's assets is, says when it was last used.
 fn compile(j: &Job, object: &Path, deps: Option<&Path>) -> Result<(), String> {
     let mut cmd = Command::new(&j.compiler.program);
     cmd.args(&j.compiler.args).args(&j.flags);
@@ -897,6 +898,9 @@ fn compile(j: &Job, object: &Path, deps: Option<&Path>) -> Result<(), String> {
         let mut listed = String::new();
         for d in deps_of(&text) {
             let d = if d.is_absolute() { d } else { cwd.join(d) };
+            if d == j.source {
+                continue;
+            }
             listed.push_str(&format!("{}\t{}\n", d.display(), cache::identity(&d)));
         }
         let tmp = deps.with_extension(format!("d.tmp{}", std::process::id()));

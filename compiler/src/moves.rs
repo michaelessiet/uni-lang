@@ -285,6 +285,9 @@ struct Mc<'a> {
     /// The temporary values met so far, by the expression that makes them: each one's place
     /// and type. A temporary's borrows have root `TEMP0` plus its number.
     temps: std::cell::RefCell<(Vec<(Span, Ty)>, HashMap<(usize, bool), usize>)>,
+    /// The roots among them that stand for what a `lock()` gives: a value that others may
+    /// change or free once the lock is given back.
+    locked: std::cell::RefCell<Vec<usize>>,
     /// The locals and temporaries whose scope has ended, with where it ended; a declaration
     /// (or a temporary made again, in a loop) takes it out.
     freed: HashMap<usize, Life>,
@@ -336,6 +339,7 @@ fn analyze(p: &Program, src: &Source, fid: FnId, shared: &mut Shared, quiet: boo
         scopes: vec![],
         loop_defers: vec![],
         temps: Default::default(),
+        locked: Default::default(),
         freed: HashMap::new(),
         repointed: vec![],
         reported_freed: vec![],
@@ -396,6 +400,11 @@ pub fn check_fns(p: &Program, src: &Source, fids: &[FnId]) -> Vec<Diagnostic> {
         }
     }
     out
+}
+
+/// A view into what a `lock()` gives, kept past the statement that locks it.
+pub fn locked_view(at: Span) -> Diagnostic {
+    Diagnostic::new("E0713", "a view of a locked value cannot outlive the statement that locks it", at, "the lock is released when this statement ends; copy what you need with `.copy()`")
 }
 
 fn union<T: Clone + PartialEq>(a: &[T], b: &[T]) -> Vec<T> {
@@ -467,7 +476,7 @@ fn place_of(e: &ir::Expr) -> Option<Borrow> {
         }
         // The same data, seen as a view.
         K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, b) => return place_of(b),
-        K::Builtin(Builtin::StrTrim, args) => return place_of(&args[0].expr),
+        K::Builtin(b, args) if b.is_text_part() => return place_of(&args[0].expr),
         _ => return None,
     };
     let mut p = place_of(base)?;
@@ -492,6 +501,7 @@ fn shared_objects(e: &ir::Expr, out: &mut Vec<Ty>) {
         }
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(_, b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => shared_objects(b, out),
         K::Builtin(Builtin::MapSlot | Builtin::MapGet | Builtin::ListFirst | Builtin::ListLast, args) => shared_objects(&args[0].expr, out),
+        K::Iter(l) if l.gives_view() => shared_objects(&l.seq, out),
         _ => {}
     }
 }
@@ -859,6 +869,9 @@ impl<'a> Mc<'a> {
         }
         let held = if self.f.ret_ref { ALL } else { self.value_held(e) };
         let r = self.refs_of(&[e], st, false);
+        if self.keeps_locked(&r, held, e.span) {
+            return;
+        }
         let Some(root) = r.borrows.iter().map(|b| b.root).find(|r| self.dies_on_return(*r) && self.storage_of(*r) & held != 0) else { return };
         let fname = self.fn_label();
         let d = if self.temporary(root) {
@@ -868,6 +881,20 @@ impl<'a> Mc<'a> {
             Diagnostic::new("E0304", format!("cannot return a view of `{}`, which is freed when {} returns", l.name, fname), e.span, "this refers to a local value").related(l.decl, "owned by this function")
         };
         self.diags.push(d);
+    }
+
+    /// What is kept past the statement points into a locked value, which others may change or
+    /// free once the lock is given back (E0713). `held` is what the keeper may point at.
+    fn keeps_locked(&mut self, r: &Refs, held: u8, value: Span) -> bool {
+        let locked = self.locked.borrow();
+        if !r.borrows.iter().any(|b| locked.contains(&b.root) && self.storage_of(b.root) & held != 0) {
+            return false;
+        }
+        drop(locked);
+        if !self.diags.iter().any(|d| d.code == "E0713" && d.span == value) {
+            self.diags.push(locked_view(value));
+        }
+        true
     }
 
     /// The function, as a message names it.
@@ -928,6 +955,9 @@ impl<'a> Mc<'a> {
             return;
         }
         let Some(p) = place_of(place) else { return };
+        if self.keeps_locked(r, self.held(p.root), value) {
+            return;
+        }
         let targets: Vec<LocalId> = if self.f.locals[p.root].kind == LocalKind::View || self.exclusive(p.root) {
             st.borrows[p.root].iter().map(|b| b.root).filter(|r| *r < TEMP0).collect()
         } else {
@@ -995,14 +1025,15 @@ impl<'a> Mc<'a> {
             }
         }
         let moved_text = self.src.slice(m.at).to_string();
+        let copied = self.src.with_suffix(m.at, ".copy()").0;
         if m.into_fn.as_deref() == Some(CLOSURE) || !m.copyable {
             // Copying inside the closure would still move the original into it.
             self.diags.push(d);
             return;
         }
         d = d.suggestion(
-            format!("keep both: change `{}` to `{}.copy()` on line {}", moved_text, moved_text, self.line(m.at)),
-            vec![edit(m.at, format!("{}.copy()", moved_text))],
+            format!("keep both: change `{}` to `{}` on line {}", moved_text, copied, self.line(m.at)),
+            vec![edit(m.at, copied)],
         );
         self.diags.push(d);
     }
@@ -1066,6 +1097,7 @@ impl<'a> Mc<'a> {
             K::Coerce(Coerce::SharedDeref, b) => matches!(b.ty, Ty::Shared(_, true)) || self.reaches_shared(b),
             K::Local(id) => self.into_shared[*id],
             K::Builtin(Builtin::MapSlot | Builtin::MapGet | Builtin::ListFirst | Builtin::ListLast, args) => self.reaches_shared(&args[0].expr),
+            K::Iter(l) if l.gives_view() => self.reaches_shared(&l.seq),
             K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Coerce(_, b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) => self.reaches_shared(b),
             _ => false,
         }
@@ -1186,8 +1218,16 @@ impl<'a> Mc<'a> {
                     }
                 }
             }
+            K::Builtin(b, _) if b.is_lock() => {
+                let at = self.temp_borrow(e, false);
+                let mut locked = self.locked.borrow_mut();
+                if !locked.contains(&at.root) {
+                    locked.push(at.root);
+                }
+                out.borrows.push(at);
+            }
             K::Builtin(b, args) => {
-                if matches!(b, Builtin::MapGet | Builtin::MapSlot | Builtin::StrTrim | Builtin::ListFirst | Builtin::ListLast) {
+                if b.is_text_part() || matches!(b, Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast) {
                     self.refs_into(&args[0].expr, st, out);
                 } else if is_view_type(&e.ty) {
                     args_of(args, out);
@@ -1260,6 +1300,32 @@ impl<'a> Mc<'a> {
     /// As `bind`, for a local that gets one part of the value: the part at `path`, or an
     /// element of it (`element`).
     fn bind_part(&mut self, local: LocalId, from: &[&ir::Expr], path: &[u32], element: bool, st: &mut State) {
+        self.bind_from(local, from, path, element, from.first().map(|e| e.span), st)
+    }
+
+    /// The parameter of a step in an iterator chain over `from`: what the chain goes through,
+    /// and what the steps before made of it. A lock taken for the first is held until the
+    /// chain's statement ends, and one taken in a step only until the step has its value.
+    fn bind_step(&mut self, local: LocalId, from: &[&ir::Expr], st: &mut State) {
+        if !st.dead && from.len() > 1 && self.points(local) {
+            let through = self.refs_of(&from[..1], st, true);
+            for step in &from[1..] {
+                let mut r = self.refs_of(&[*step], st, true);
+                r.borrows.retain(|b| !through.borrows.iter().any(|t| t.root == b.root));
+                self.keeps_locked(&r, self.held(local), step.span);
+            }
+        }
+        self.bind_from(local, from, &[], true, None, st)
+    }
+
+    /// Whether a local is a view, or holds views.
+    fn points(&self, local: LocalId) -> bool {
+        let l = &self.f.locals[local];
+        l.by_ref || ((l.kind == LocalKind::View || is_view_type(&l.ty)) && self.holds_pointer(&l.ty, &mut vec![]))
+    }
+
+    /// `kept` is where the value is, for a local that outlives the locks taken in it.
+    fn bind_from(&mut self, local: LocalId, from: &[&ir::Expr], path: &[u32], element: bool, kept: Option<Span>, st: &mut State) {
         if st.dead {
             return;
         }
@@ -1267,7 +1333,7 @@ impl<'a> Mc<'a> {
         st.stale.set(local, None);
         st.moved.set(local, vec![]);
         let l = &self.f.locals[local];
-        let points = l.by_ref || ((l.kind == LocalKind::View || is_view_type(&l.ty)) && self.holds_pointer(&l.ty, &mut vec![]));
+        let points = self.points(local);
         let mut r = if points { self.refs_of(from, st, true) } else { Refs::default() };
         // A view of a value that nothing owns, such as the element of a list being made for
         // the loop, or a binding into a `match` on a call, points into that temporary.
@@ -1284,8 +1350,11 @@ impl<'a> Mc<'a> {
                 b.deep = element;
             }
         }
-        // A value made from something already freed points at nothing.
         let held = self.held(local);
+        if let Some(at) = kept {
+            self.keeps_locked(&r, held, at);
+        }
+        // A value made from something already freed points at nothing.
         if let Some((root, life)) = r.borrows.iter().find_map(|b| self.freed.get(&b.root).map(|l| (b.root, *l))).filter(|(root, _)| *root != local && !self.reported_freed.contains(root) && self.storage_of(*root) & held != 0) {
             st.stale[local] = Some(Stale { at: self.owner_span(root), owner: root, moved: false, why: Why::Freed(life) });
         }
@@ -1341,8 +1410,8 @@ impl<'a> Mc<'a> {
             if (l.kind == LocalKind::View || matches!(l.ty, Ty::Str | Ty::Slice(_))) && !uncopyable(self.p, &l.ty, &mut vec![]) {
                 let text = self.src.slice(init).to_string();
                 d = d.suggestion(
-                    format!("keep a copy: change `{}` to `{}.copy()` on line {}", text, text, self.line(init)),
-                    vec![edit(Span::empty_at(init.hi), ".copy()")],
+                    format!("keep a copy: change `{}` to `{}` on line {}", text, self.src.with_suffix(init, ".copy()").0, self.line(init)),
+                    self.src.with_suffix(init, ".copy()").1,
                 );
             }
         }
@@ -2072,7 +2141,9 @@ impl<'a> Mc<'a> {
             self.open_bindings();
             for (b, path) in binds {
                 self.declared(b);
-                self.bind_part(b, &[&m.scrut], &path, false, &mut s);
+                // The rest of a chain runs while the locks its start took are held.
+                let kept = if m.chain { None } else { Some(m.scrut.span) };
+                self.bind_from(b, &[&m.scrut], &path, false, kept, &mut s);
             }
             if let Some(g) = &arm.guard {
                 // The guard's temporaries are freed before the arm runs.
@@ -2178,15 +2249,18 @@ impl<'a> Mc<'a> {
                 }
                 self.expr(&l.seq, st);
                 let going = self.seq_of(&l.seq, st);
+                for n in l.counts() {
+                    self.expr(n, st);
+                }
                 // The steps run once per element.
                 self.looped(st, going, |mc, s| {
                     // What a step makes is freed before the next element.
                     mc.open(Life::Element);
                     let mut from: Vec<&ir::Expr> = vec![&l.seq];
-                    for stage in &l.stages {
+                    for stage in l.stages.iter().filter(|s| !s.kind.counts()) {
                         if let Some(p) = stage.param {
                             mc.declared(p);
-                            mc.bind_part(p, &from, &[], true, s);
+                            mc.bind_step(p, &from, s);
                         }
                         if let Some(b) = &stage.body {
                             mc.consumed(b, s, None, None);
@@ -2197,7 +2271,7 @@ impl<'a> Mc<'a> {
                     }
                     if let Some(p) = l.param {
                         mc.declared(p);
-                        mc.bind_part(p, &from, &[], true, s);
+                        mc.bind_step(p, &from, s);
                     }
                     if let Some(b) = &l.body {
                         mc.expr(b, s);

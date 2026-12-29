@@ -1,0 +1,6 @@
+error[E0101]: expected `Error`, found `str`
+  --> compiler/tests/errors/err_of_text.uni:3:20
+   |
+ 3 |         return Err("too much")
+   |                    ^^^^^^^^^^ an `Error` is needed here; `error(...)` makes a failed `Result` of a text
+suggestion: change `Err` to `error` on line 3

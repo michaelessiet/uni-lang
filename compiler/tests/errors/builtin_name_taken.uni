@@ -1,0 +1,7 @@
+fn free(n: i64) {
+    print(n)
+}
+
+fn main() {
+    free(1)
+}

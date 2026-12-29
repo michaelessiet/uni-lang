@@ -1,0 +1,7 @@
+error[E0104]: `+` needs two values of the same type, found `i32` and `i64`
+  --> compiler/tests/errors/int_types_mixed.uni:4:17
+   |
+ 4 |     print(few + many)
+   |                 ^^^^ this is an `i64`
+   |           --- this is an `i32`
+suggestion: convert the left side: add ` as i64` after `few`

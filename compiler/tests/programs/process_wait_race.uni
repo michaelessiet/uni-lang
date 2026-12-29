@@ -8,7 +8,9 @@ import process
 async fn main(): Result<void> {
     var killed = 0
     for i in 0..40 {
-        var cmd = process.command("sh", ["-c", "trap '' TERM; echo ready; sleep 5"])
+        // `exec`, for one process in the group: a shell that outlived its `sleep` by a moment would
+        // see it killed and exit with 137 before its own `SIGKILL` came.
+        var cmd = process.command("sh", ["-c", "trap '' TERM; echo ready; exec sleep 5"])
         const child = cmd.stdout(process.Stdio.Piped).new_process_group().spawn()?
         // Once it has said so, it ignores `SIGTERM`.
         _ = await child.stdout.read()?

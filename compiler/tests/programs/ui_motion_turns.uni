@@ -1,0 +1,85 @@
+// uni: test
+// ui: a view put back while its transition takes it out turns round where it is, and is not
+// drawn beside a copy of itself; a box growing under `.animated` shows what it has room for so
+// far, rather than drawing what it holds over what is under it.
+@experimental import ui
+@experimental import ui.testing
+
+struct Turning implements ui.Component {
+    @state shown: bool = true
+    @state lines: i64 = 1
+
+    fn view(self): ui.View<Turning> {
+        return Window("Turning", width: 400, height: 300) {
+            Column(gap: 8, padding: 10) {
+                if self.shown {
+                    Column(background: Success, padding: 8, key: 3) {
+                        Text("Saved")
+                        Text("Undo", background: Warning, key: 4).transition(Fade)
+                    }
+                        .transition(Rise)
+                }
+                Column(background: Surface, radius: 6, key: 5) {
+                    for i in 0..self.lines {
+                        Text("Line {i}")
+                    }
+                }
+                    .animated()
+            }
+        }
+    }
+}
+
+// How many times a view filled with `fill` is drawn.
+fn drawn(scene: str, fill: str): i64 {
+    return scene.split("\n").filter((l) => l.contains(fill)).count()
+}
+
+test "back while it leaves, it turns round" {
+    var app = ui.testing.start(Turning {})
+    app.settle()
+    app.root.shown = false
+    app.refresh()
+    app.advance(66)
+    print("leaving:")
+    print(app.scene())
+    app.root.shown = true
+    app.refresh()
+    print("back at once: {drawn(app.scene(), "#30a46c")} of it, {drawn(app.scene(), "#f5a524")} of what is in it")
+    print(app.scene())
+    app.advance(33)
+    print("on its way in: {drawn(app.scene(), "#30a46c")}")
+    app.settle()
+    print("in: {drawn(app.scene(), "#30a46c")}, animating {app.is_animating()}")
+}
+
+test "a growing box holds what it has room for" {
+    var app = ui.testing.start(Turning {})
+    app.root.lines = 4
+    app.refresh()
+    app.advance(66)
+    print(app.scene())
+    app.settle()
+    print("clipped at rest: {app.scene().contains("layer")}")
+}
+
+struct Under implements ui.Component {
+    fn view(self): ui.View<Under> {
+        return Window("Under", width: 200, height: 200) {
+            Column(border: Border, radius: 8) {
+                Row() {
+                    Text("a cell")
+                }
+            }
+                .table()
+            Button("Under it", on_click: (mut me) => _ = me)
+        }
+    }
+}
+
+test "a table cuts its own rows and nothing after it" {
+    var app = ui.testing.start(Under {})
+    const before = app.scene().split("\n").count()
+    app.press("tab")
+    print("a ring around the button: {app.scene().split("\n").count() > before}")
+}

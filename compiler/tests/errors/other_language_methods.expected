@@ -1,0 +1,170 @@
+error[E0103]: `List<i64>` has no method `is_empty`
+   --> compiler/tests/errors/other_language_methods.uni:11:14
+    |
+ 11 |     print(xs.is_empty())
+    |              ^^^^^^^^ write `xs.len == 0`
+
+error[E0103]: `List<i64>` has no method `size`
+   --> compiler/tests/errors/other_language_methods.uni:12:14
+    |
+ 12 |     print(xs.size())
+    |              ^^^^ a `List<i64>` has `len`
+suggestion: change `size()` to `len` on line 12
+
+error[E0103]: `List<i64>` has no method `len`
+   --> compiler/tests/errors/other_language_methods.uni:13:14
+    |
+ 13 |     print(xs.len())
+    |              ^^^ `len` is a field, so it is written without `()`
+suggestion: change `len()` to `len` on line 13
+
+error[E0103]: `List<i64>` has no field `length`
+   --> compiler/tests/errors/other_language_methods.uni:14:14
+    |
+ 14 |     print(xs.length)
+    |              ^^^^^^ a `List<i64>` has `len`
+suggestion: change `length` to `len` on line 14
+
+error[E0103]: `contains` is a method, so it must be called
+   --> compiler/tests/errors/other_language_methods.uni:15:14
+    |
+ 15 |     print(xs.contains)
+    |              ^^^^^^^^ add `()`
+
+error[E0103]: `List<i64>` has no method `add`
+   --> compiler/tests/errors/other_language_methods.uni:16:8
+    |
+ 16 |     xs.add(3)
+    |        ^^^ a `List<i64>` has `push`
+suggestion: change `add` to `push` on line 16
+
+error[E0103]: `List<i64>` has no method `map`
+   --> compiler/tests/errors/other_language_methods.uni:17:19
+    |
+ 17 |     const ys = xs.map((x) => x + 1)
+    |                   ^^^ `map` is a step of an iterator
+suggestion: write `xs.iter().map(...)`
+
+error[E0103]: `List<i64>` has no method `join`
+   --> compiler/tests/errors/other_language_methods.uni:18:14
+    |
+ 18 |     print(xs.join(","))
+    |              ^^^^ `join` is for lists of text: `xs.iter().map((x) => "{x}").to_list().join(...)`
+
+error[E0103]: `List<i64>` has no method `reduce`
+   --> compiler/tests/errors/other_language_methods.uni:19:14
+    |
+ 19 |     print(xs.reduce(1))
+    |              ^^^^^^ a `List<i64>` has `len`, `push`, `pop`, `insert`, `remove`, `swap`, `clear`, `truncate`, `contains`, `index_of`, `first`, `last`, `sort`, `sort_by`, `retain`, `reverse`, `extend`, `iter`, `join` and `copy`
+
+error[E0103]: `str` has no method `substring`
+   --> compiler/tests/errors/other_language_methods.uni:21:13
+    |
+ 21 |     print(s.substring(0, 2))
+    |             ^^^^^^^^^ a part of a text is `s[from..to]`
+
+error[E0103]: `str` has no method `toUpperCase`
+   --> compiler/tests/errors/other_language_methods.uni:22:13
+    |
+ 22 |     print(s.toUpperCase())
+    |             ^^^^^^^^^^^ a `str` has `to_upper`
+suggestion: change `toUpperCase` to `to_upper` on line 22
+
+error[E0103]: `str` has no method `startswith`
+   --> compiler/tests/errors/other_language_methods.uni:23:13
+    |
+ 23 |     print(s.startswith("h"))
+    |             ^^^^^^^^^^ unknown method
+suggestion: change `startswith` to `starts_with` on line 23
+
+error[E0103]: `str` has no method `frob`
+   --> compiler/tests/errors/other_language_methods.uni:24:13
+    |
+ 24 |     print(s.frob())
+    |             ^^^^ a `str` has `len`, `is_empty`, `starts_with`, `ends_with`, `contains`, `contains_char`, `find`, `rfind`, `trim`, `strip_prefix`, `strip_suffix`, `split_once`, `take_chars`, `shorten`, `is_char_boundary`, `floor_char_boundary`, `ceil_char_boundary`, `to_upper`, `to_lower`, `replace`, `repeat`, `split`, `lines`, `chars`, `bytes`, `copy` and `to_c`
+
+error[E0103]: `Map<String, i64>` has no method `insert`
+   --> compiler/tests/errors/other_language_methods.uni:26:7
+    |
+ 26 |     m.insert("a", 1)
+    |       ^^^^^^ write `m[key] = value`
+
+error[E0103]: `Map<String, i64>` has no method `containsKey`
+   --> compiler/tests/errors/other_language_methods.uni:27:13
+    |
+ 27 |     print(m.containsKey("a"))
+    |             ^^^^^^^^^^^ a `Map<String, i64>` has `contains`
+suggestion: change `containsKey` to `contains` on line 27
+
+error[E0103]: `Map<String, i64>` has no method `size`
+   --> compiler/tests/errors/other_language_methods.uni:28:13
+    |
+ 28 |     print(m.size())
+    |             ^^^^ a `Map<String, i64>` has `len`
+suggestion: change `size()` to `len` on line 28
+
+error[E0103]: `String?` has no field `len`
+   --> compiler/tests/errors/other_language_methods.uni:30:13
+    |
+ 30 |     print(a.len)
+    |             ^^^ this may be `None`; `if const x = a { ... }` runs with the `String` when there is one
+suggestion: go on only when there is a value: change `a.len` to `a?.len` on line 30
+
+error[E0103]: `String?` has no method `trim`
+   --> compiler/tests/errors/other_language_methods.uni:31:13
+    |
+ 31 |     print(a.trim())
+    |             ^^^^ this may be `None`; `if const x = a { ... }` runs with the `String` when there is one
+suggestion: go on only when there is a value: change `a.trim` to `a?.trim` on line 31
+
+error[E0103]: `String?` has no method `unwrap`
+   --> compiler/tests/errors/other_language_methods.uni:32:13
+    |
+ 32 |     print(a.unwrap())
+    |             ^^^^^^ write `a!`, which stops the program on `None`, or `a ?? other`
+
+error[E0103]: `Result<String>` has no method `trim`
+   --> compiler/tests/errors/other_language_methods.uni:33:18
+    |
+ 33 |     print(load().trim())
+    |                  ^^^^ this may be an error, and then there is no `String`
+suggestion: use a fallback value: change `load()` to `(load() ?? "")`
+
+error[E0101]: expected `bool`, found `String?`
+   --> compiler/tests/errors/other_language_methods.uni:34:8
+    |
+ 34 |     if a {
+    |        ^ a `bool` is needed here; `if const x = a { ... }` runs with the value when there is one
+suggestion: ask whether there is a value: add `.is_some()` after `a`
+
+error[E0101]: expected `bool`, found `i64`
+   --> compiler/tests/errors/other_language_methods.uni:37:8
+    |
+ 37 |     if xs.len {
+    |        ^^^^^^ a `bool` is needed here; a number is compared, as in `n != 0`
+
+error[E0101]: expected `bool`, found `Result<String>`
+   --> compiler/tests/errors/other_language_methods.uni:40:8
+    |
+ 40 |     if load() {
+    |        ^^^^^^ a `bool` is needed here
+suggestion: ask whether it went well: add `.is_ok()` after `load()`
+
+error[E0110]: `i64` is a type, not a value
+   --> compiler/tests/errors/other_language_methods.uni:43:15
+    |
+ 43 |     const n = i64("12")
+    |               ^^^ a number is converted with `n as i64`, and a text is read with `i64.parse(text)`
+
+error[E0103]: `List<?>` has no function `from`
+   --> compiler/tests/errors/other_language_methods.uni:44:20
+    |
+ 44 |     const l = List.from(xs)
+    |                    ^^^^ a list is written with its items, as in `[1, 2]`, and another copied with `.copy()`
+
+error[E0103]: iterators have no method `collect`
+   --> compiler/tests/errors/other_language_methods.uni:49:39
+    |
+ 49 |     print(xs.iter().map((x) => x + 1).collect().len)
+    |                                       ^^^^^^^ an iterator has `to_list`
+suggestion: change `collect` to `to_list` on line 49

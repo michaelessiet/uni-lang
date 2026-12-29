@@ -95,6 +95,7 @@ field http.Response.body: pub body: List<u8> = List<u8>.new()
 field http.Response.cookies: pub cookies: List<String> = List<String>.new()
 field http.Response.headers: pub headers: Map<String, String> = Map<String, String>.new()
 field http.Response.status: pub status: i64
+field http.StreamingResponse.cookies: pub cookies: List<String> = List<String>.new()
 field http.StreamingResponse.headers: pub headers: Map<String, String> = Map<String, String>.new()
 field http.StreamingResponse.status: pub status: i64
 field http.WebSocket.close_timeout_ms: pub close_timeout_ms: i64 = 5000
@@ -146,6 +147,7 @@ field process.Child.stdout: pub stdout: Pipe
 field process.Output.status: pub status: Status
 field process.Output.stderr: pub stderr: List<u8>
 field process.Output.stdout: pub stdout: List<u8>
+field process.Output.timed_out: pub timed_out: bool = false
 field process.Pipe.timeout_ms: pub timeout_ms: i64 = 0
 field process.Status.code: pub code: i64
 field process.Status.signal: pub signal: i64 = 0
@@ -265,6 +267,9 @@ function encoding.base64_decode: pub fn base64_decode(text: str): Result<List<u8
 function encoding.base64url: pub fn base64url(data: [u8]): String
 function encoding.hex: pub fn hex(data: [u8]): String
 function encoding.hex_decode: pub fn hex_decode(text: str): Result<List<u8>>
+function encoding.html_escape: pub fn html_escape(text: str): String
+function encoding.html_unescape: pub fn html_unescape(text: str): String
+function encoding.utf8_decoder: pub fn utf8_decoder(): Utf8Decoder
 function file.append: @blocking pub fn append(path: str): Result<File>
 function file.copy: @blocking pub fn copy(from: str, to: str): Result<i64>
 function file.create: @blocking pub fn create(path: str): Result<File>
@@ -283,6 +288,8 @@ function file.symlink: @blocking pub fn symlink(target: str, link: str): Result<
 function file.temp_dir: @blocking pub fn temp_dir(prefix: str = "uni-"): Result<String>
 function file.temp_file: @blocking pub fn temp_file(prefix: str = "uni-"): Result<String>
 function file.temp_root: pub fn temp_root(): String
+function file.write_bytes: @blocking pub fn write_bytes(path: str, data: [u8], mode: i64): Result<void>
+function file.write_text: @blocking pub fn write_text(path: str, text: str, mode: i64): Result<void>
 function file.writer: pub fn writer(own f: File, size: i64 = 65536): Writer
 function hash.bucket: pub fn bucket(key: u64, buckets: i64): i64
 function hash.crc32: pub fn crc32(data: [u8]): u32
@@ -357,6 +364,7 @@ function net.start_tls_blocking: @blocking pub fn start_tls_blocking(own conn: C
 function path.absolute: pub fn absolute(p: str): Result<String>
 function path.base: pub fn base(p: str): str
 function path.dir: pub fn dir(p: str): str
+function path.expand_home: pub fn expand_home(p: str): Result<String>
 function path.ext: pub fn ext(p: str): str
 function path.glob: @blocking pub fn glob(pattern: str): Result<List<String>>
 function path.is_absolute: pub fn is_absolute(p: str): bool
@@ -544,6 +552,8 @@ method date.Zone.is_summer_at: pub fn is_summer_at(self, unix_ms: i64): bool
 method date.Zone.local: pub fn local(self, year: i64, month: i64, day: i64, hour: i64 = 0, minute: i64 = 0, second: i64 = 0, ms: i64 = 0): Result<DateTime>
 method date.Zone.offset_min_at: pub fn offset_min_at(self, unix_ms: i64): i64
 method date.Zone.offset_ms_at: pub fn offset_ms_at(self, unix_ms: i64): i64
+method encoding.Utf8Decoder.feed: pub fn feed(mut self, data: [u8]): String
+method encoding.Utf8Decoder.finish: pub fn finish(mut self): String
 method file.File.close: pub fn close(own self)
 method file.File.info: @blocking pub fn info(self): Result<Info>
 method file.File.lock: @blocking pub fn lock(self, exclusive: bool = true): Result<void>
@@ -658,14 +668,17 @@ method json.Value.as_text: pub fn as_text(self): String?
 method json.Value.at: pub fn at(self, index: i64): Value
 method json.Value.display: pub fn display(self): String
 method json.Value.get: pub fn get(self, key: str): Value
+method json.Value.get_path: pub fn get_path(self, path: str): Value
 method json.Value.has: pub fn has(self, key: str): bool
 method json.Value.is_null: pub fn is_null(self): bool
 method json.Value.items: pub fn items(self): [Value]
+method json.Value.items_at: pub fn items_at(self, path: str): [Value]
 method json.Value.items_of: pub fn items_of(self, key: str): [Value]
 method json.Value.len: pub fn len(self): i64
 method json.Value.pretty: pub fn pretty(self): String
 method json.Value.push: pub fn push(mut self, own value: Value)
 method json.Value.set: pub fn set(mut self, key: str, own value: Value)
+method json.Value.text_at: pub fn text_at(self, path: str): str?
 method json.Value.to_json: pub fn to_json(self): String
 method log.Level.display: pub fn display(self): String
 method log.Logger.debug: pub fn debug(self, message: str, fields: [(str, str)] = [])
@@ -769,16 +782,20 @@ method process.Command.spawn: pub fn spawn(self): Result<Child>
 method process.Command.status: pub async fn status(self): Result<Status>
 method process.Command.status_blocking: @blocking pub fn status_blocking(self): Result<Status>
 method process.Command.stderr: pub fn stderr(own self, how: Stdio): Command
+method process.Command.stderr_to_stdout: pub fn stderr_to_stdout(own self): Command
 method process.Command.stdin: pub fn stdin(own self, how: Stdio): Command
 method process.Command.stdin_bytes: pub fn stdin_bytes(own self, data: [u8]): Command
 method process.Command.stdin_from: pub fn stdin_from(own self, mut pipe: Pipe): Command
 method process.Command.stdin_text: pub fn stdin_text(own self, text: str): Command
 method process.Command.stdout: pub fn stdout(own self, how: Stdio): Command
-method process.Command.timeout_ms: pub fn timeout_ms(own self, ms: i64): Command
+method process.Command.timeout_ms: pub fn timeout_ms(own self, ms: i64, keep_output: bool = false): Command
+method process.Lines.next: pub async fn next(self): Result<String?>
+method process.Lines.next_blocking: @blocking pub fn next_blocking(self): Result<String?>
 method process.Output.error_text: pub fn error_text(self): String
 method process.Output.text: pub fn text(self): String
 method process.Pipe.close: pub fn close(mut self)
 method process.Pipe.is_open: pub fn is_open(self): bool
+method process.Pipe.lines: pub fn lines(self): Lines
 method process.Pipe.read: pub async fn read(self, max: i64 = 65536): Result<List<u8>>
 method process.Pipe.read_all: pub async fn read_all(self): Result<List<u8>>
 method process.Pipe.read_all_blocking: @blocking pub fn read_all_blocking(self): Result<List<u8>>
@@ -1070,6 +1087,7 @@ struct csv.Table: pub struct Table
 struct csv.Writer: pub struct Writer
 struct date.DateTime: pub struct DateTime implements Display
 struct date.Zone: pub struct Zone implements Display
+struct encoding.Utf8Decoder: pub struct Utf8Decoder
 struct file.File: pub struct File
 struct file.Info: pub struct Info
 struct file.Options: pub struct Options
@@ -1102,6 +1120,7 @@ struct postgres.Notification: pub struct Notification
 struct postgres.Scram: pub struct Scram
 struct process.Child: pub struct Child
 struct process.Command: pub struct Command
+struct process.Lines: pub struct Lines
 struct process.Output: pub struct Output
 struct process.Pipe: pub struct Pipe
 struct process.Status: pub struct Status implements Display

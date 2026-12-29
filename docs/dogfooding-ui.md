@@ -55,8 +55,8 @@ keep the GPU busy, so the window would hold the extra 180 MB for as long as one 
 - Found on the way: an element is known by its place among its siblings, so an `Effect`
   after an `if` whose elements come and go moves when they do, and starts again. The orb's
   bench first had its driving effect after the orb's stream, and stopping the stream restarted
-  it. Documented under "Effects and streams"; effects keyed by their `key` alone would remove
-  the trap.
+  it. Done: an effect is known by its `key` and
+  where in the program it is written, whatever comes and goes before it.
 - Later: a software path for static frames (the CPU rasteriser the headless tests already use)
   would avoid the driver pool for windows that change rarely. It is a measurement first, not a
   plan.

@@ -1,0 +1,6 @@
+error[E0501]: cannot find module `tme`
+  --> compiler/tests/errors/import_misspelt.uni:1:1
+   |
+ 1 | import tme
+   | ^^^^^^^^^^ expected the file compiler/tests/errors/tme.uni; imports start in the entry file's folder, or in the folder above it that holds a `uni.toml`
+suggestion: change `tme` to `time`

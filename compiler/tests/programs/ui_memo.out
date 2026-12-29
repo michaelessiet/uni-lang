@@ -4,4 +4,8 @@ count: Page 3, Badge 3, Always 3, shown true
 tap b: Page 4, Badge 4, Always 4, true, true
 tap b again: true
 ok      a component with the same props keeps its view
-1 passed, 0 failed
+first: Shown 4
+tick: Shown 5, true
+another function: Shown 7, true, true
+ok      a function as a prop
+2 passed, 0 failed

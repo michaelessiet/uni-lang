@@ -1,0 +1,6 @@
+error[E0101]: expected `String`, found `str`
+  --> compiler/tests/errors/copy_of_fallback.uni:3:12
+   |
+ 3 |     return name ?? "none"
+   |            ^^^^^^^^^^^^^^ a `String` is needed here
+suggestion: make an owned copy: change `name ?? "none"` to `(name ?? "none").copy()`

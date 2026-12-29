@@ -135,11 +135,13 @@ pub struct DateTime implements Display {
     /// | `%z` `%:z` `%Z` | the offset as `+0100`, `+01:00`, and `UTC` or `+01:00`; with its seconds when it has some, as `+000921` |
     /// | `%s` | seconds since 1970-01-01T00:00:00Z |
     /// | `%F` `%T` `%R` `%%` | `%Y-%m-%d`, `%H:%M:%S`, `%H:%M`, `%` |
+    /// | `%-d` `%-m` `%-H` `%-I` `%-M` `%-S` `%-j` | the same numbers without padding (`9`) |
     ///
     /// ```uni
     /// const d = date.parse("2024-03-09T14:05:07+01:00")?
     /// assert d.format("%a %e %b %Y, %I:%M %p (%:z)") == "Sat  9 Mar 2024, 02:05 PM (+01:00)"
     /// assert d.format("%F %T") == "2024-03-09 14:05:07"
+    /// assert d.format("%-d %B, %-I:%M %p") == "9 March, 2:05 PM"
     /// ```
     pub fn format(self, pattern: str): String {
         var out = String.new()
@@ -152,6 +154,14 @@ pub struct DateTime implements Display {
             }
             out.push(pattern[from..i])
             var c = pattern[i + 1]
+            if c == '-' && i + 2 < pattern.len {
+                if const n = self.number(pattern[i + 2]) {
+                    out.push("{n}")
+                    i += 3
+                    from = i
+                    continue
+                }
+            }
             var colon = false
             if c == ':' && i + 2 < pattern.len && pattern[i + 2] == 'z' {
                 colon = true
@@ -216,6 +226,21 @@ pub struct DateTime implements Display {
         }
         out.push(pattern[from..pattern.len])
         return out
+    }
+
+    /// The number that the directive `c` writes padded, or `None` for one that has no such
+    /// number.
+    fn number(self, c: u8): i64? {
+        return match c {
+            'd' => Some(self.day),
+            'm' => Some(self.month),
+            'H' => Some(self.hour),
+            'I' => Some(if self.hour % 12 == 0 { 12 } else { self.hour % 12 }),
+            'M' => Some(self.minute),
+            'S' => Some(self.second),
+            'j' => Some(self.day_of_year()),
+            _ => None,
+        }
     }
 
     /// RFC 2822, as email headers write dates: `Sat, 09 Mar 2024 14:05:00 +0100`.
@@ -523,7 +548,8 @@ struct Fields {
 /// the pattern stands for any run of spaces, even none; `%b` and `%B` take a month's name or its
 /// first three letters, and `%a` and `%A` a day's, in any case; `%z` takes `Z`, `+0100`,
 /// `+01:00`, `+01`, or the names `UTC`, `GMT`, `UT` and the North American zones of RFC 2822;
-/// `%f` takes any number of digits of a fraction of a second. Fields not in the pattern are
+/// `%f` takes any number of digits of a fraction of a second; a number may be written with its
+/// padding or without, whether the pattern says `%d` or `%-d`. Fields not in the pattern are
 /// those of 1970-01-01T00:00:00Z.
 ///
 /// ```uni
@@ -558,6 +584,10 @@ pub fn parse_format(text: str, pattern: str): Result<DateTime> {
         pi += 2
         if c == ':' && pi < pattern.len && pattern[pi] == 'z' {
             c = 'z'
+            pi += 1
+        }
+        if c == '-' && pi < pattern.len && "dmHIMSj".contains_char(pattern[pi] as char) {
+            c = pattern[pi]
             pi += 1
         }
         if c == 'F' || c == 'T' || c == 'R' {

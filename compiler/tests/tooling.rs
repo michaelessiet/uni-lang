@@ -419,6 +419,144 @@ fn standard_library_doc_tests() {
     assert!(stdout.contains("ok      doc module (line 3)") && stdout.contains("<std>/json.uni"), "{}", stdout);
 }
 
+/// A failed `assert` says which part of an `&&` was false and shows both sides of a comparison,
+/// each worked out once and in order.
+#[test]
+fn failed_asserts_show_values() {
+    let src = r#"struct P {
+    x: i64
+    name: String
+}
+
+enum Shape implements Display {
+    Dot
+    Line(n: i64)
+
+    fn display(self): String {
+        return match self {
+            Dot => "a dot".copy()
+            Line(n) => "a line of {n}"
+        }
+    }
+}
+
+fn count(mut n: i64): i64 {
+    n += 1
+    print("counted {n}")
+    return n
+}
+
+test "number" {
+    const a = 3
+    assert a == 5
+}
+
+test "part" {
+    const a = 3
+    assert a == 3 && a > 5 && a < 1
+}
+
+test "call" {
+    const s = "abc"
+    assert s.len == 3 && s.contains("z")
+}
+
+test "text" {
+    const s = "a\nb".copy()
+    assert s == "a"
+}
+
+test "the same" {
+    assert "x".copy() != "x"
+}
+
+test "values" {
+    const m = Map<String, i64> {}
+    assert m.get("x") == Some(3)
+}
+
+test "struct" {
+    assert P { x: 1, name: "a" } == P { x: 2, name: "a" }
+}
+
+test "display" {
+    assert Shape.Line(3) == Shape.Dot
+}
+
+test "list" {
+    assert [1, 2, 3].iter().map((x) => x * 2).to_list() == [2, 4, 7]
+}
+
+test "once" {
+    var n = 0
+    assert count(mut n) >= count(mut n)
+}
+
+test "either" {
+    const a = 1
+    assert a == 2 || a == 3
+}
+
+test "locked" {
+    const m = Mutex.new([1])
+    assert m.lock().len == 2
+}
+
+test "long" {
+    var a = "".copy()
+    for i in 0..2000 {
+        a.push("é{i},")
+    }
+    const b = "{a}end"
+    assert a == b
+}
+"#;
+    let s = Scratch::new("assertvalues", &[("t.uni", src)]);
+    let out = s.uni(&["test", "t.uni", "--jobs", "1"], &[]);
+    let err = text(&out.stderr);
+    let shown: Vec<&str> = err.lines().filter(|l| !l.starts_with("  -->")).collect();
+    assert_eq!(
+        shown.join("\n"),
+        r#"panic: assertion failed: a == 5
+  left:  3
+  right: 5
+panic: assertion failed: a == 3 && a > 5 && a < 1
+  false: a > 5
+  left:  3
+  right: 5
+panic: assertion failed: s.len == 3 && s.contains("z")
+  false: s.contains("z")
+panic: assertion failed: s == "a"
+  left:  "a\nb"
+  right: "a"
+panic: assertion failed: "x".copy() != "x"
+  both:  "x"
+panic: assertion failed: m.get("x") == Some(3)
+  left:  None
+  right: Some(3)
+panic: assertion failed: P { x: 1, name: "a" } == P { x: 2, name: "a" }
+  left:  P { x: 1, name: "a" }
+  right: P { x: 2, name: "a" }
+panic: assertion failed: Shape.Line(3) == Shape.Dot
+  left:  a line of 3
+  right: a dot
+panic: assertion failed: [1, 2, 3].iter().map((x) => x * 2).to_list() == [2, 4, 7]
+  left:  [2, 4, 6]
+  right: [2, 4, 7]
+panic: assertion failed: count(mut n) >= count(mut n)
+  left:  1
+  right: 2
+panic: assertion failed: a == 2 || a == 3
+panic: assertion failed: m.lock().len == 2
+  left:  1
+  right: 2
+panic: assertion failed: a == b
+  left:  …991,é1992,é1993,é1994,é1995,é1996,é1997,é1998,é1999,"
+  right: …991,é1992,é1993,é1994,é1995,é1996,é1997,é1998,é1999,end""#
+    );
+    assert!(text(&out.stdout).contains("counted 1\ncounted 2\nFAILED  once"), "{}", text(&out.stdout));
+}
+
 // ---------- the test runner ----------
 
 const SLOW: &str = r#"import time
@@ -734,6 +872,49 @@ test "sums" {
     assert!(text(&out.stderr).contains("error[E0006]: `@bench` is for a function with no parameters that returns nothing"), "{}", text(&out.stderr));
 }
 
+/// `uni check` on a folder checks the tests of every file, also of files a program read
+/// before, and says what is wrong once, in the order of the files. A mistake in one file's
+/// tests hides nothing of the others.
+#[test]
+fn check_a_folder_with_tests() {
+    let good = "test \"adds\" {\n    assert add(1, 2) == 3\n}\n";
+    let s = Scratch::new(
+        "check-folder",
+        &[
+            ("main.uni", "import a\nimport z\n\nfn main() {\n    print(\"{a.add(1, 2)} {z.twice(2)}\")\n}\n"),
+            ("a.uni", &format!("pub fn add(x: i64, y: i64): i64 {{\n    return x + y\n}}\n\n{}", good)),
+            ("z.uni", "import a\n\npub fn twice(x: i64): i64 {\n    return a.add(x, x)\n}\n\ntest \"twice\" {\n    assert twice(2) == 4\n}\n"),
+            ("lonely.uni", "import a\n\ntest \"lonely\" {\n    assert a.add(1, 1) == 2\n}\n"),
+        ],
+    );
+    let check = || {
+        let out = s.uni(&["check", ".", "--json"], &[]);
+        let found: Vec<(String, String)> = text(&out.stdout)
+            .lines()
+            .map(|l| {
+                let d = json::parse(l).unwrap();
+                (d.get("file").str().unwrap().trim_start_matches("./").to_string(), d.get("message").str().unwrap().to_string())
+            })
+            .collect();
+        (out.status.success(), found)
+    };
+    assert_eq!(check(), (true, vec![]));
+    // Mistakes in the tests of two files the program reads, and in one it does not.
+    let add = |file: &str, more: &str| std::fs::write(s.path(file), s.read(file) + more).unwrap();
+    add("z.uni", "\ntest \"wrong\" {\n    assert twice(\"z\") == 4\n}\n");
+    add("a.uni", "\ntest \"wrong\" {\n    assert add(1, \"a\") == 4\n}\n");
+    add("lonely.uni", "\ntest \"wrong\" {\n    assert a.add(1, true) == 4\n}\n");
+    let (ok, found) = check();
+    assert!(!ok);
+    let files: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(files, ["a.uni", "lonely.uni", "z.uni"], "{:?}", found);
+    // One outside the tests is said once, though three programs read the file.
+    add("a.uni", "\npub fn half(x: i64): i64 {\n    return \"x\"\n}\n");
+    let (_, found) = check();
+    let files: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(files, ["a.uni", "a.uni", "lonely.uni", "z.uni"], "{:?}", found);
+}
+
 /// `uni check --target SYSTEM` checks a program as it is for another system, and
 /// `--all-targets` for every system, saying each error once, under the first system it is
 /// found for. §12.2/target-system
@@ -982,4 +1163,25 @@ fn asset_names() {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
     let _ = std::fs::remove_dir_all(&s.0);
+}
+
+/// Another build may remove an object file of this one from the shared cache before it links:
+/// the object is made again. The C compiler here removes one itself, the first time it links.
+#[cfg(unix)]
+#[test]
+fn an_object_removed_before_linking_is_made_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("lost-object", &[("main.uni", "import two\n\nfn main() {\n    print(two.two())\n}\n"), ("two.uni", "pub fn two(): i64 {\n    return 2\n}\n")]);
+    let cc = s.path("cc.sh");
+    let real = std::env::var("UNI_CC").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "cc".to_string());
+    let script = format!(
+        "#!/bin/sh\nif [ ! -e {0}/removed ]; then\n  for a in \"$@\"; do\n    case \"$a\" in\n      */cache/objects/*.o) rm \"$a\"; touch {0}/removed; break;;\n    esac\n  done\nfi\nexec {1} \"$@\"\n",
+        s.0.display(),
+        real
+    );
+    std::fs::write(&cc, script).unwrap();
+    std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = s.uni(&["run", "main.uni"], &[("UNI_CC", cc.to_str().unwrap()), ("UNI_CACHE_DIR", s.path("cache").to_str().unwrap())]);
+    assert!(s.path("removed").exists(), "nothing was linked from the cache: {}", text(&out.stderr));
+    assert_eq!((text(&out.stdout), out.status.success()), ("2\n".to_string(), true), "{}", text(&out.stderr));
 }

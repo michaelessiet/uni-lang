@@ -1,6 +1,6 @@
 # `encoding`
 
-Bytes as text and back: base64 and hexadecimal. Written in Uni
+Bytes as text and back: base64, hexadecimal, and UTF-8 that arrives in pieces. Written in Uni
 ([`compiler/std/encoding.uni`](../../compiler/std/encoding.uni)).
 
 ```uni
@@ -36,8 +36,11 @@ invalid hex: an odd number of digits
 | `encoding.base64(data: [u8]): String` | Standard base64 (`+` and `/`), with `=` padding |
 | `encoding.base64url(data: [u8]): String` | The URL-safe alphabet (`-` and `_`), without padding, as JWTs use |
 | `encoding.base64_decode(text: str): Result<List<u8>>` | Reads either alphabet, with or without padding; spaces and line breaks are skipped. Strict (below) |
+| `encoding.html_escape(text: str): String` | `&`, `<`, `>`, `"` and `'` as entities, so that the text shows as it is between tags or in a quoted attribute. Not enough inside `<script>`, or for a link's address, which may be `javascript:` |
+| `encoding.html_unescape(text: str): String` | Entities read back: numbers (`&#39;`, `&#x27;`) and `amp`, `lt`, `gt`, `quot`, `apos`, `nbsp`. Other names, and a lone `&`, stay as written |
 | `encoding.hex(data: [u8]): String` | Lower-case hexadecimal, two digits per byte |
 | `encoding.hex_decode(text: str): Result<List<u8>>` | Reads upper or lower case |
+| `encoding.utf8_decoder(): Utf8Decoder` | Text from bytes that arrive in pieces (below) |
 
 To go between text and bytes: `text.bytes().to_list()` gives a `List<u8>`, and
 `String.from_utf8(bytes)` or `String.from_utf8_lossy(bytes)` gives the text back.
@@ -46,6 +49,34 @@ To go between text and bytes: `text.bytes().to_list()` gives a `List<u8>`, and
 means one thing: the two alphabets mixed (`+` or `/` with `-` or `_`), `=` anywhere but at the
 end, more `=` than the length needs, a length one past a multiple of four, and a last
 character whose unused bits are not zero (`QUJ=` for `QUI=`) are errors.
+
+## Text in pieces
+
+A read of a pipe or a connection may end inside a character, and `String.from_utf8_lossy` of
+such a piece gives U+FFFD in its place. A `Utf8Decoder` keeps the start of the character until the
+rest comes:
+
+```uni,no_run
+import encoding
+import http
+
+async fn main(): Result<void> {
+    const reply = await http.send_streaming("GET", "http://127.0.0.1:8000/story", Map<String, String>.new(), [])?
+    var d = encoding.utf8_decoder()
+    while const piece = await reply.next()? {
+        print(d.feed(piece))
+    }
+    print(d.finish())
+}
+```
+
+| Method | Gives |
+|---|---|
+| `d.feed(data: [u8]): String` | The characters that end in `data`, the first perhaps begun in what came before |
+| `d.finish(): String` | U+FFFD for each byte of a character that was cut short, so nothing for text that ended well. The decoder can then read another text |
+
+The texts one after another are what `String.from_utf8_lossy` gives for all the bytes. For the
+lines a child process writes, [`pipe.lines()`](process.md) does this.
 
 ## Errors
 

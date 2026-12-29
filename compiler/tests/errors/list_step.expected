@@ -1,0 +1,6 @@
+error[E0103]: `[i64; 2]` has no method `map`
+  --> compiler/tests/errors/list_step.uni:3:14
+   |
+ 3 |     print(xs.map((x) => x + 1).to_list().len)
+   |              ^^^ `map` is a step of an iterator
+suggestion: write `xs.iter().map(...)`

@@ -1,0 +1,8 @@
+fn parse(text: str): i64? {
+    const n = i64.parse(text)?
+    return Some(n + 1)
+}
+
+fn main() {
+    print(parse("1") ?? 0)
+}

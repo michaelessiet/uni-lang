@@ -1,0 +1,82 @@
+// The parts of a text: from the end, without a prefix or a suffix, on each side of a
+// separator, and by characters rather than bytes; and `min`, `max` and `clamp` of integers.
+
+import math
+
+fn last_part(path: str): str {
+    return path[(path.rfind("/") ?? -1) + 1..path.len]
+}
+
+fn header(line: str): (str, str)? {
+    const (name, value) = line.split_once(":")?
+    return (name.trim(), value.trim())
+}
+
+fn main() {
+    print("a/b/c".rfind("/"))
+    print("a/b/c".rfind("a/b/c"))
+    print("abab".rfind("ab"))
+    print("abc".rfind(""))
+    print("abc".rfind("abcd"))
+    print("aé/é".rfind("é"))
+    print(last_part("/tmp/notes.txt"))
+    print(last_part("notes.txt"))
+
+    print("--name".strip_prefix("--"))
+    print("name".strip_prefix("--"))
+    print("name".strip_prefix(""))
+    print("notes.txt".strip_suffix(".txt"))
+    print("notes.txt".strip_suffix("notes.txt.txt"))
+    print("".strip_suffix(""))
+    const owned = "https://uni".copy()
+    if const rest = owned.strip_prefix("https://") {
+        print("{rest} {rest.len}")
+    }
+    print("v1.2".strip_prefix("v") ?? "none")
+
+    print("key=a=b".split_once("="))
+    print("key".split_once("="))
+    print("=".split_once("="))
+    print("a -> b".split_once(" -> "))
+    print(header("Accept : text/html"))
+    print(header("nothing"))
+    const (user, host) = "ana@example.com".split_once("@") ?? ("", "")
+    print("{user} at {host}")
+
+    const text = "héllo 👋🏽 שלום"
+    for i in 0..5 {
+        print("{i} {text.is_char_boundary(i)} {text.floor_char_boundary(i)} {text.ceil_char_boundary(i)}")
+    }
+    print("{text.is_char_boundary(-1)} {text.is_char_boundary(text.len)} {text.is_char_boundary(text.len + 1)}")
+    print("{text.floor_char_boundary(-5)} {text.ceil_char_boundary(-5)}")
+    print("{text.floor_char_boundary(1000) == text.len} {text.ceil_char_boundary(1000) == text.len}")
+    for n in 0..=text.len {
+        const head = text[0..text.floor_char_boundary(n)]
+        const tail = text[text.ceil_char_boundary(n)..text.len]
+        assert head.len <= n && text.starts_with(head) && text.ends_with(tail)
+        assert String.from_utf8(head.bytes().to_list()).is_ok() && String.from_utf8(tail.bytes().to_list()).is_ok()
+    }
+
+    print("[{text.take_chars(2)}] [{text.take_chars(0)}] [{text.take_chars(-3)}] [{text.take_chars(99)}]")
+    print("[{text.shorten(3)}] [{text.shorten(1)}] [{text.shorten(0)}] [{text.shorten(99)}]")
+    print("[{"four".shorten(4)}] [{"four".shorten(3)}] [{"".shorten(3)}]")
+
+    const n: i64 = 7
+    const small: u8 = 250
+    const least: i64 = -9223372036854775808
+    print("{math.min(n, 3)} {math.max(n, 3)} {math.max(0, n - 9)} {math.min(least, 1)}")
+    print("{math.clamp(n, 0, 5)} {math.clamp(n, 8, 9)} {math.clamp(n, 0, 9)} {math.clamp(n, 5, 2)}")
+    print("{math.max(small, 7)}")
+    const big: u64 = 18446744073709551615
+    print("{math.max(big, 1)} {math.min(big, 1)}")
+    print("{math.min(3, 4)} {math.clamp(1.5, 0.0, 1.0)} {math.clamp(-0.5, 0.0, 1.0)}")
+    const single: f32 = 2.5
+    print("{math.min(3, single)} {math.clamp(single, 0.0, 1.0)}")
+    var list = [4, 9, 2]
+    var most = list[0]
+    for x in list {
+        most = math.max(most, x)
+    }
+    list[0] = math.clamp(most, 0, 8)
+    print("{most} {list}")
+}

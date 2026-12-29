@@ -1,0 +1,7 @@
+// §6/assignment: inside an expression, `n += 1` would not be Uni either, so no fix writes it.
+fn main() {
+    var n = 1
+    print(n++)
+    const m = n++
+    print(m)
+}

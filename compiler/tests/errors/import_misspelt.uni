@@ -1,0 +1,5 @@
+import tme
+
+fn main() {
+    print(1)
+}

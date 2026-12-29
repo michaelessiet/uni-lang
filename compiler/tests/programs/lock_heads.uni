@@ -1,0 +1,186 @@
+// The head of an `if`, loop or `match`, a statement or a value, and an `await` hold a mutex only
+// until they have their value (SPEC.md section 21), so what follows can lock it again: a lock
+// still held would stop the program here, for this thread holds it already.
+import time
+
+struct State {
+    names: List<String>
+    counts: Map<String, i64>
+    seen: Set<i64>
+    text: String
+    n: i64 = 2
+    on: bool = true
+}
+
+fn state(): Mutex<State> {
+    return Mutex.new(State {
+        names: ["a", "b"],
+        counts: Map<String, i64> { "x": 1, "y": 2 },
+        seen: Set<i64> { 3, 4 },
+        text: "one two\nthree",
+    })
+}
+
+// What a head's body does: lock it once more.
+fn count(m: Mutex<State>): i64 {
+    m.lock().n += 1
+    return m.lock().n
+}
+
+fn loops() {
+    const m = state()
+    for name in m.lock().names.copy() {
+        print("{name} {count(m)}")
+    }
+    for i, name in m.lock().names.copy() {
+        print("{i} {name} {count(m)}")
+    }
+    for size in m.lock().names.iter().map((s) => s.len).to_list() {
+        print("{size} {count(m)}")
+    }
+    for key, value in m.lock().counts.copy() {
+        print("{key} {value} {count(m)}")
+    }
+    for key in m.lock().counts.copy().keys() {
+        print("{key} {count(m)}")
+    }
+    for x in m.lock().seen.copy() {
+        print("{x} {count(m)}")
+    }
+    for line in m.lock().text.copy().lines() {
+        print("{line} {count(m)}")
+    }
+    for word in m.lock().text.copy().split(" ") {
+        print("{word.len} {count(m)}")
+    }
+    for c in m.lock().names[0].copy().chars() {
+        print("{c} {count(m)}")
+    }
+    const by = Mutex.new(",".copy())
+    for part in "p,q".split(by.lock().copy()) {
+        by.lock().push(part)
+    }
+    print(by.lock())
+    for i in (0..m.lock().names.len * 4).step(m.lock().names.len * 2) {
+        print("{i} {count(m)}")
+    }
+    var left = 2
+    while m.lock().n > 0 && left > 0 {
+        left -= 1
+        _ = count(m)
+    }
+    while const name = m.lock().names.pop() {
+        print("{name} {count(m)}")
+    }
+    print(m.lock().n)
+}
+
+fn first(m: Mutex<State>): String {
+    for name in m.lock().names.copy() {
+        return name.copy()
+    }
+    return ""
+}
+
+fn parsed(m: Mutex<State>): Result<i64> {
+    var total = 0
+    for word in m.lock().text.copy().split(" ") {
+        total += i64.parse(word)?
+    }
+    return total
+}
+
+fn leaving() {
+    const m = state()
+    for name in m.lock().names.copy() {
+        if name == "a" {
+            break
+        }
+    }
+    print("after break {count(m)}")
+    print("after return {first(m)} {count(m)}")
+    print("after ? {parsed(m).ok() == None} {count(m)}")
+}
+
+fn values() {
+    const m = state()
+    const a = if m.lock().on { count(m) } else { 0 }
+    const b = if !m.lock().on { 0 } else if m.lock().n == 3 { count(m) } else { 1 }
+    const c = match m.lock().names.pop() {
+        Some(name) => name.len + m.lock().n
+        None => 0
+    }
+    const d = if const name = m.lock().names.pop() { name.len + count(m) } else { 0 }
+    const e = match m.lock().n {
+        n if m.lock().on && n > 100 => 0
+        n if n > 0 && m.lock().on => n + count(m)
+        _ => 0
+    }
+    print("{a} {b} {c} {d} {e}")
+}
+
+fn read_write() {
+    const lines = RwLock.new("a b".copy())
+    for word in lines.read().copy().split(" ") {
+        lines.write().push(word)
+    }
+    print(lines.read())
+}
+
+async fn later(n: i64): i64 {
+    await time.sleep(1)
+    return n
+}
+
+async fn fails(n: i64): Result<i64> {
+    await time.sleep(1)
+    return Err(error("no {n}"))
+}
+
+async fn returned(m: Mutex<State>): i64 {
+    return await later(m.lock().n)
+}
+
+async fn failed(m: Mutex<State>): Result<i64> {
+    return await fails(m.lock().n)? + 1
+}
+
+async fn awaits() {
+    const m = state()
+    await later(m.lock().n)
+    print(count(m))
+    const a = await later(m.lock().n) + 1
+    print("{a} {count(m)}")
+    if await later(m.lock().n) == 4 {
+        print(count(m))
+    }
+    match await later(m.lock().n) {
+        5 => print(count(m))
+        _ => print("?")
+    }
+    print("{await returned(m)} {count(m)}")
+    const said = match await failed(m) {
+        Ok(n) => "{n}"
+        Err(e) => e.message
+    }
+    print("{said} {count(m)}")
+    // Held by no one while a loop's body waits, so another task can take it.
+    const other = async () => {
+        await time.sleep(1)
+        return count(m)
+    }
+    const t = other()
+    for name in m.lock().names.copy() {
+        await time.sleep(5)
+        print("{name} {m.lock().n}")
+    }
+    print(await t)
+}
+
+async fn main() {
+    loops()
+    leaving()
+    values()
+    read_write()
+    await awaits()
+}

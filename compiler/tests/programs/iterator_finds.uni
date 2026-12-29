@@ -1,0 +1,173 @@
+// The chain methods that end early or keep a part: `take`, `skip`, `find`, `position`, `first`
+// and `last`, on lists of plain and owned values, text, maps and sets; and `index_of`,
+// `truncate` and `contains` with a `str` on lists.
+
+struct Job {
+    id: i64
+    name: String
+    tags: List<String> = []
+}
+
+struct Shelf {
+    jobs: List<Job>
+}
+
+fn jobs(): List<Job> {
+    return [Job { id: 1, name: "wash" }, Job { id: 2, name: "dry", tags: ["warm"] }, Job { id: 3, name: "fold" }]
+}
+
+/// Says that it runs, so that the order and the number of runs show.
+fn said(what: str, n: i64): i64 {
+    print("  {what} {n}")
+    return n
+}
+
+fn plain() {
+    const xs = [4, 7, 1, 9, 6]
+    const none: List<i64> = []
+    print("{xs.iter().find((x) => x > 4)} {xs.iter().find((x) => x > 9)}")
+    print("{xs.iter().position((x) => x == 9)} {xs.iter().position((x) => x == 5)}")
+    print("{xs.iter().first()} {xs.iter().last()} {none.iter().first()} {none.iter().last()}")
+    print("{xs.iter().take(2).to_list()} {xs.iter().skip(3).to_list()} {xs.iter().skip(1).take(3).to_list()}")
+    print("{xs.iter().take(0).count()} {xs.iter().take(-1).count()} {xs.iter().take(99).count()} {xs.iter().skip(99).count()} {xs.iter().skip(-1).count()}")
+    print("{xs.iter().map((x) => x * 10).find((x) => x < 20)} {xs.iter().filter((x) => x % 2 == 1).last()}")
+    print("{xs.iter().skip(1).position((x) => x == 9)} {xs.iter().enumerate().find((p) => p.1 == 1)}")
+    print("{xs.iter().filter((x) => x > 4).take(2).sum()} {xs.iter().take(4).filter((x) => x > 4).skip(1).to_list()}")
+}
+
+fn owned() {
+    const all = jobs()
+    // Views of the elements, as `all.first()` gives.
+    if const j = all.iter().find((j) => j.name == "dry") {
+        print("{j.id} {j.tags}")
+    }
+    print(all.iter().find((j) => j.id == 9) == None)
+    print(all.iter().last()!.name)
+    const kept = all.iter().skip(1).first()!.copy()
+    print("{kept.name} {kept.tags}")
+    // Made by a step: the chain's own.
+    const loud = all.iter().map((j) => j.name.to_upper()).find((n) => n.starts_with("F"))
+    print(loud)
+    print(all.iter().map((j) => "{j.name}!").last())
+    print(all.iter().map((j) => "{j.name}?").enumerate().last())
+    print(all.iter().map((j) => j.name.copy()).first() ?? "none")
+    const shelf = Shelf { jobs: jobs() }
+    print(shelf.jobs.iter().find((j) => j.tags.len > 0)!.name)
+}
+
+fn text() {
+    const t = "GET /index.html HTTP/1.1"
+    print(t.split(" ").skip(1).first())
+    print("a/b/c.txt".split("/").last() ?? "")
+    print(t.chars().position((c) => c == '/'))
+    print(t.bytes().find((b) => b > 100))
+    print("one\ntwo\nthree".lines().take(2).to_list())
+    print("  x \n y".lines().map((l) => l.trim()).last())
+    const ages = Map<String, i64> { "ana": 31, "ben": 27, "cy": 45 }
+    print(ages.entries().find((e) => e.1 > 40))
+    print(ages.keys().first())
+    print(ages.values().skip(1).to_list())
+    print(Set<i64> { 5, 8 }.iter().last())
+}
+
+fn loops() {
+    const xs = [1, 2, 3, 4, 5]
+    for x in xs.iter().skip(1).take(2) {
+        print("loop {x}")
+    }
+    for (i, w) in "a b c d".split(" ").enumerate().skip(2) {
+        print("{i} {w}")
+    }
+    for j in jobs().iter().take(1) {
+        print(j.name)
+    }
+    for x in xs.iter().take(0) {
+        print("never {x}")
+    }
+    for x in xs.iter().take(4) {
+        if x == 2 {
+            continue
+        }
+        print(x)
+    }
+}
+
+/// What runs, and in which order: the counts once, after what is gone through, and nothing for
+/// the values a `take` leaves.
+fn order() {
+    print("chain")
+    print([said("a", 1), said("b", 2), said("c", 3)].iter().take(said("take", 2)).map((x) => said("map", x)).sum())
+    print("loop")
+    for x in [said("a", 1), said("b", 2), said("c", 3)].iter().take(said("take", 2)).map((x) => said("map", x)) {
+        print("  got {x}")
+    }
+    print("find")
+    print([1, 2, 3].iter().map((x) => said("map", x)).find((x) => x == 2))
+}
+
+fn lists() {
+    var names: List<String> = ["ana", "ben", "cy", "ben"]
+    const want = "ben cy"
+    print("{names.contains(want[0..3])} {names.contains("dee")} {names.contains(names[0])}")
+    print("{names.index_of(want[0..3])} {names.index_of("dee")} {[3, 1, 2].index_of(2)}")
+    print(where_is(names, "cy".copy()))
+    print(where_is(List<f64>.filled(2.5, 2), 2.5))
+    names.truncate(9)
+    print(names)
+    names.truncate(2)
+    print(names)
+    names.truncate(-1)
+    print(names)
+}
+
+fn where_is<T: Eq>(xs: List<T>, x: T): i64? {
+    if !xs.contains(x) {
+        return None
+    }
+    return xs.index_of(x)
+}
+
+/// A generic function finds in whatever it is given.
+fn after<T>(xs: List<T>, n: i64): T? {
+    return xs.iter().skip(n).first().copy()
+}
+
+/// A `last` over values made on the way drops the ones it does not keep.
+fn first_number(words: [String]): Result<i64> {
+    const last = words.iter().map((w) => w.copy()).last()!
+    print("last {last}")
+    return Ok(words.iter().position((w) => w.starts_with("4")) ?? -1)
+}
+
+async fn later(n: i64): i64 {
+    await time.sleep(1)
+    return n
+}
+
+async fn waiting() {
+    print([1, 2, 3].iter().take(await later(2)).to_list())
+    for x in [4, 5, 6].iter().skip(await later(1)) {
+        print("{x} {await later(x * 2)}")
+    }
+}
+
+import time
+
+async fn main() {
+    plain()
+    owned()
+    text()
+    loops()
+    order()
+    lists()
+    const names: List<String> = ["a", "b"]
+    const numbers = [1, 2, 3].iter().to_list()
+    print("{after(names, 1)} {after(numbers, 5)}")
+    print(first_number(["x", "42"]))
+    const m = Mutex.new(jobs())
+    const id = m.lock().iter().find((j) => j.name == "fold")!.id
+    const name = m.lock().iter().map((j) => j.name.copy()).last()
+    m.lock().truncate(1)
+    print("{id} {name} {m.lock().len}")
+    await waiting()
+}

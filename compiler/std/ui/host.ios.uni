@@ -333,6 +333,7 @@ fn open_window(h: shared mut Host, scene: *void) {
         // The first frame: built once and presented at once, the only frame drawn outside the
         // display link, so that the app's first sight of it is its content.
         h.rt.sized = true
+        h.rt.fingers = true
         h.opened = true
         h.rt.rebuild()
         h.clock = media_ms()
@@ -609,6 +610,9 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
         wait = soonest(wait, SEQUENCE_MS - (h.rt.now - h.rt.pending_since))
     }
     if const w = touch_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
+    if const w = bars_wait(h.rt) {
         wait = soonest(wait, w)
     }
     h.stepping = false

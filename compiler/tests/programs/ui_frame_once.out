@@ -1,0 +1,18 @@
+drawn at x 42, 118, 192, 250: 0 layouts
+laid out at 320.0, its popover at 320.0
+pressed where it is going: 1
+at rest: drawn at 320, moving false
+leaving: drawn true, then false, 0 layouts
+ok      springs and leaving views only paint
+a fling, 100 ms late: 1 layout, moved true
+then 17 ms: 2 in all
+ok      a late frame is laid out once
+held: frames due false
+fading: frames due true
+faded: frames due false, 0 layouts
+ok      a scroll bar held, then fading
+out of view: false
+scrolled to: true
+and away: false
+ok      a spinner out of view asks for no frames
+4 passed, 0 failed

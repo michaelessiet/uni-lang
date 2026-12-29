@@ -1,0 +1,9 @@
+["load started", "ticks started"], running 2
+ok      views that come and go before an effect leave it running
+["load started", "ticks started", "load ended"], true, count kept true
+ok      an effect that comes or goes leaves what is after it as it was
+waiting: ["a/b", "a/b", "ticks"]
+ok      two effects of one key are two, by their order
+["left 2", "right 3"]
+ok      effects written in two places are never taken for each other
+4 passed, 0 failed

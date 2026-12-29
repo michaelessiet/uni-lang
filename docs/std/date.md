@@ -104,11 +104,11 @@ characters stand for themselves.
 | `%j` | day of the year, `069` | `%Z` | `UTC`, or the offset as `+01:00` |
 | `%u` | day of the week, 1 for Monday | `%s` | seconds since 1970-01-01T00:00:00Z |
 | `%F` | `%Y-%m-%d` | `%T`, `%R` | `%H:%M:%S`, `%H:%M` |
-| `%%` | `%` | | |
+| `%%` | `%` | `%-d`, `%-m`, `%-H`, `%-I`, `%-M`, `%-S`, `%-j` | the number without padding: `9`, `3` |
 
 ```uni
 const d = date.parse_format("09/Mar/2024:14:05:00 +0100", "%d/%b/%Y:%H:%M:%S %z")?
-print(d.format("%A %e %B %Y at %I:%M %p"))     // Saturday  9 March 2024 at 02:05 PM
+print(d.format("%A %-d %B %Y at %-I:%M %p"))     // Saturday 9 March 2024 at 2:05 PM
 ```
 
 When reading, a space in the pattern takes any run of spaces, even none; names of months and

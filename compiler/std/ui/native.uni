@@ -454,6 +454,7 @@ pub struct WebAnswer {
 
 /// The effect of a web view's ask, whose result, of type `T`, the platform gives.
 fn web_slot<S, T>(own ask: WebAsk, own then: fn(mut S, own T)): EffectSlot<S> {
+    const site = code_of(then)
     const cell = shared mut Pending<T> {}
     const into = cell
     const t = shared then
@@ -475,6 +476,7 @@ fn web_slot<S, T>(own ask: WebAsk, own then: fn(mut S, own T)): EffectSlot<S> {
         },
         start: () => ask_web(shown),
         size: size_of<T>(),
+        site: site,
     }
 }
 

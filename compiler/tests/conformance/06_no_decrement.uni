@@ -1,0 +1,14 @@
+// §6/assignment: there is no `--` either.
+struct Counter {
+    hits: List<i64>
+}
+
+fn take(mut c: Counter, i: i64) {
+    c.hits[i + 1]--
+}
+
+fn main() {
+    var c = Counter { hits: [1, 2] }
+    take(mut c, 0)
+    print(c.hits[1])
+}

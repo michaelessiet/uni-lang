@@ -1,0 +1,8 @@
+// ` as i32` after the sum would convert the 1 alone.
+fn next(n: i64): i32 {
+    return n + 1
+}
+
+fn main() {
+    print(next(1))
+}

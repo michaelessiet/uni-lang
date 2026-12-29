@@ -1,0 +1,31 @@
+// §21/dropped-task: a task that is dropped before it has run warns, unless that is said with `_ =`.
+import time
+
+async fn save(own name: String): Result<void> {
+    await time.sleep(1)
+    print("saved {name}")
+}
+
+async fn beat(times: i64) {
+    for _ in 0..times {
+        await time.sleep(5)
+    }
+}
+
+async fn quiet() {
+    save("one")
+}
+
+async fn main(): Result<void> {
+    save("two")
+    time.sleep(50)
+    spawn(() => 2 + 2)
+    save("three").detach()
+    _ = beat(1)
+    const running = beat(100)
+    if true {
+        const never = beat(2)
+    }
+    await quiet()
+    const last = beat(3)
+}

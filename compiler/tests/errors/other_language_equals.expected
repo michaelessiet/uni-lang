@@ -1,0 +1,6 @@
+error[E0001]: Uni has no `===`
+  --> compiler/tests/errors/other_language_equals.uni:3:10
+   |
+ 3 |     if a === 1 {
+   |          ^^^ write `==`
+suggestion: change `===` to `==`

@@ -1,0 +1,64 @@
+// uni: test
+// A text whose box changes width is drawn as one first laid out in that width: the runtime
+// lays a text out again only where its lines may differ (`Fitted` in std/ui.uni). Texts that
+// start at the left, that do not, that read right to left, that are cut short and whose words
+// are broken, in a column that gets narrower and wider.
+@experimental import font
+@experimental import ui
+@experimental import ui.testing
+
+const LONG = "The quick brown fox jumps over the lazy dog, twice.\n\tIndented, and supercalifragilistic."
+
+struct Texts implements ui.Component {
+    width: f64 = 300
+
+    fn view(self): ui.View<Texts> {
+        return Window("Texts", width: 420, height: 900) {
+            Column(width: self.width, gap: 4) {
+                Text(LONG)
+                Text(LONG, align: Center)
+                Text(LONG, align: End)
+                Text(LONG, lines: 2)
+                Text(LONG, wrap: false)
+                Text("مرحبا بالعالم שלום עולם, hello")
+                Row(gap: 4) {
+                    Text(LONG)
+                    Text("beside")
+                }
+                Column(align: Start) {
+                    Text(LONG)
+                    Text("as wide as its words")
+                }
+            }
+        }
+    }
+}
+
+@blocking
+fn faces(): List<font.Font> {
+    var out: List<font.Font> = []
+    for name in ["NotoSansArabic", "NotoSansHebrew"] {
+        if const f = font.load("compiler/tests/fonts/{name}-Subset.ttf").ok() {
+            out.push(f)
+        }
+    }
+    return out
+}
+
+test "a text in a box of changing width" {
+    var app = ui.testing.start(Texts {}, fonts: faces())
+    _ = app.scene()
+    var differ = 0
+    var tried = 0
+    for w in [299.0, 260, 200, 150, 90, 40, 95, 170, 205, 290, 420, 415, 60, 420] {
+        app.root.width = w
+        app.refresh()
+        var fresh = ui.testing.start(Texts { width: w }, fonts: faces())
+        tried += 1
+        if app.scene() != fresh.scene() {
+            differ += 1
+            print("differs at {w}")
+        }
+    }
+    print("{tried} widths, {differ} drawn otherwise than a window that opened so")
+}

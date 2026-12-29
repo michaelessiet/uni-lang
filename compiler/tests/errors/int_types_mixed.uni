@@ -1,0 +1,5 @@
+fn main() {
+    const few: i32 = 3
+    const many = 5_000_000_000
+    print(few + many)
+}
