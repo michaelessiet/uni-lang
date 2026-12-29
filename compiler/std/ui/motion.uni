@@ -285,6 +285,8 @@ fn sync_anims(mut rt: Runtime) {
     for e in rt.extra {
         collect_motion(rt, e, mut now, mut scrolled, mut scrolled_x, mut within, mut scrollers, 0.0, 0.0, "", 0.0, 0.0, Scroller {})
     }
+    // The views back in the view while they were still leaving.
+    var back: List<String> = []
     for p, n in now {
         const curve = n.style.animated ?? Spring
         const scroll = scrolled.get(p) ?? 0.0
@@ -349,7 +351,26 @@ fn sync_anims(mut rt: Runtime) {
         a.scroll = scroll
         a.scroll_x = scroll_x
         a.within = around.copy()
-        if const t = transition_of(rt, n) {
+        if const g = leaving_at(rt, p, n) {
+            // Back while it was still leaving: it turns round where it is, rather than come in
+            // afresh beside a copy of itself on its way out. What is in it was drawn with it, and
+            // does not come in again by itself.
+            const was = rt.ghosts.remove(g).anim
+            a.opacity.value = was.opacity.value
+            a.opacity.velocity = was.opacity.velocity
+            a.dx.value = was.dx.value
+            a.dx.velocity = was.dx.velocity
+            a.dy.value = was.dy.value
+            a.dy.velocity = was.dy.velocity
+            a.scale.value = was.scale.value
+            a.scale.velocity = was.scale.velocity
+            if n.style.transition == None {
+                layer_springs(mut a, true)
+            }
+            back.push(p.copy())
+        } else if back.iter().any((q) => under(p, q)) {
+            // As it was in the view around it.
+        } else if const t = transition_of(rt, n) {
             // A view that appears after the first frame enters; a list's row built again as it
             // is scrolled into view has not appeared, and is drawn as it is.
             if rt.motion_synced && !rt.reduce_motion && !scrolled_in(rt, p) {
@@ -409,10 +430,14 @@ fn sync_anims(mut rt: Runtime) {
                 leaving.x = a.x
                 leaving.y = a.y
                 const (dx, dy, o, sc) = transition_from(t)
+                // From where it is, which is not its place when it was still coming in.
+                leaving.dx.value = a.dx.value
                 leaving.dx.target = dx
+                leaving.dy.value = a.dy.value
                 leaving.dy.target = dy
                 leaving.opacity.value = a.opacity.value
                 leaving.opacity.target = o
+                leaving.scale.value = a.scale.value
                 leaving.scale.target = sc
                 // Swiped away, it goes on from where the fingers left it, the way they went.
                 if const w = rt.swiped.get(p) {
@@ -435,6 +460,17 @@ fn sync_anims(mut rt: Runtime) {
     rt.present = now
     rt.present_scrollers = scrollers
     lists_seen(mut rt)
+}
+
+/// The place in `ghosts` of the view at `path` while it is still leaving; `None` when it is not,
+/// or was a view of another kind.
+fn leaving_at(rt: Runtime, path: str, n: Node): i64? {
+    for i, g in rt.ghosts {
+        if g.node.path == path && g.node.kind == n.kind {
+            return i
+        }
+    }
+    return None
 }
 
 /// The row of the list at `list` that the element at `path` is in, by the key in its path
@@ -685,6 +721,11 @@ fn moved_node(n: Node, a: Anim): (Node, f64) {
     m.frame.height = h
     // Under `.animated`, its opacity and background as they are on their way.
     if a.fades {
+        // On its way to a larger size, a box that is seen holds more than it has room for yet:
+        // drawn whole, it lay over what is beside the box.
+        if (n.style.background != None || n.style.border != None) && (a.w.target - a.w.value > 0.5 || a.h.target - a.h.value > 0.5) {
+            m.style.cut = true
+        }
         m.style.opacity = math.max(0.0, math.min(1.0, a.alpha.value))
         if !a.tint.at_rest() {
             const c = tinted(a)

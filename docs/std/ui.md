@@ -1361,7 +1361,9 @@ size being the new measured size. The opacity is the view's `opacity:`, and the 
 `Pressable`, the fill it has while `selected`: a segmented control's chosen segment fades
 from one to the next when its segments are `.animated`. `.transition(kind)` brings a view in when it appears and
 takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
-transition ends. A view leaving a scroll view or list is drawn inside it, cut at its edges as
+transition ends. One that comes back before then turns round from where it is. A box with a
+background or a border that grows under `.animated` cuts what it holds to its size so far, so
+that its new content does not lie over what is beside it. A view leaving a scroll view or list is drawn inside it, cut at its edges as
 its content is and moving as it scrolls; when a view and views inside it leave together, the
 outermost one's transition is the one played. A spring stops when what is left of its move is under a third of a point and slow, so the
 window is drawn for about as long as something is seen to move, and no longer. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,

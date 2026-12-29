@@ -1,0 +1,43 @@
+leaving:
+quad 0 0 400 300 fill=#ffffffff
+quad 10 49 380 20 fill=#f5f5f7ff radius=6
+text 10 49 39 20 #1d1d1fff size=14 "Line 0"
+layer opacity=0.61
+quad 10 13 380 56 fill=#30a46cff
+text 18 21 39 20 #1d1d1fff size=14 "Saved"
+quad 18 41 364 20 fill=#f5a524ff
+text 18 41 36 20 #1d1d1fff size=14 "Undo"
+end layer
+
+back at once: 1 of it, 1 of what is in it
+quad 0 0 400 300 fill=#ffffffff
+layer opacity=0.61
+quad 10 13 380 56 fill=#30a46cff
+text 18 21 39 20 #1d1d1fff size=14 "Saved"
+quad 18 41 364 20 fill=#f5a524ff
+text 18 41 36 20 #1d1d1fff size=14 "Undo"
+end layer
+quad 10 49 380 20 fill=#f5f5f7ff radius=6
+text 10 49 39 20 #1d1d1fff size=14 "Line 0"
+
+on its way in: 1
+in: 1, animating false
+ok      back while it leaves, it turns round
+quad 0 0 400 300 fill=#ffffffff
+quad 10 10 380 56 fill=#30a46cff
+text 18 18 39 20 #1d1d1fff size=14 "Saved"
+quad 18 38 364 20 fill=#f5a524ff
+text 18 38 36 20 #1d1d1fff size=14 "Undo"
+quad 10 74 380 43 fill=#f5f5f7ff radius=6
+layer clip=10 74 380 43 radius=6
+text 10 74 39 20 #1d1d1fff size=14 "Line 0"
+text 10 94 39 20 #1d1d1fff size=14 "Line 1"
+text 10 114 39 20 #1d1d1fff size=14 "Line 2"
+text 10 134 39 20 #1d1d1fff size=14 "Line 3"
+end layer
+
+clipped at rest: false
+ok      a growing box holds what it has room for
+a ring around the button: true
+ok      a table cuts its own rows and nothing after it
+3 passed, 0 failed

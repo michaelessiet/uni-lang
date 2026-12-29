@@ -88,6 +88,12 @@ Everything since 0.1.0.
 
 ### Changed
 
+- A `ui` view that comes back while its `.transition` takes it out turns round from where it is. It
+  came in afresh beside its own fading copy.
+- A `ui` box growing under `.animated` cuts what it holds to its size so far. Its new content was
+  drawn over what is under it until the box caught up.
+- In a `ui` window with a `.table()` that has rounded corners, controls after the table show their
+  focus ring.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
