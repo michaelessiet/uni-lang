@@ -366,7 +366,7 @@ perf report --no-children --sort sym
 ## Still open
 
 - The allocator's share of a request (above): smaller async frames, or a free list for them.
-- The worker pool does not see every wait: a job blocked on a slow file system, in a host name
-  lookup or in a C function that waits still holds its thread uncounted.
+- The worker pool does not see every wait: a job blocked on a slow file system or in a C function
+  that waits still holds its thread uncounted.
 - macOS still waits with `poll()`; `kqueue` would do there what `epoll` does on Linux.
 - The MariaDB driver reaches a tenth of `mariadb-slap`'s rate on `select 1`: worth profiling.

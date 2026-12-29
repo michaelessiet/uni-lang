@@ -55,7 +55,7 @@ error[E0103]: `List<i64>` has no method `reduce`
    --> compiler/tests/errors/other_language_methods.uni:19:14
     |
  19 |     print(xs.reduce(1))
-    |              ^^^^^^ a `List<i64>` has `len`, `push`, `pop`, `insert`, `remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`, `retain`, `reverse`, `extend`, `iter`, `join` and `copy`
+    |              ^^^^^^ a `List<i64>` has `len`, `push`, `pop`, `insert`, `remove`, `swap`, `clear`, `truncate`, `contains`, `index_of`, `first`, `last`, `sort`, `sort_by`, `retain`, `reverse`, `extend`, `iter`, `join` and `copy`
 
 error[E0103]: `str` has no method `substring`
    --> compiler/tests/errors/other_language_methods.uni:21:13
@@ -81,7 +81,7 @@ error[E0103]: `str` has no method `frob`
    --> compiler/tests/errors/other_language_methods.uni:24:13
     |
  24 |     print(s.frob())
-    |             ^^^^ a `str` has `len`, `is_empty`, `starts_with`, `ends_with`, `contains`, `contains_char`, `find`, `trim`, `to_upper`, `to_lower`, `replace`, `repeat`, `split`, `lines`, `chars`, `bytes`, `copy` and `to_c`
+    |             ^^^^ a `str` has `len`, `is_empty`, `starts_with`, `ends_with`, `contains`, `contains_char`, `find`, `rfind`, `trim`, `strip_prefix`, `strip_suffix`, `split_once`, `take_chars`, `shorten`, `is_char_boundary`, `floor_char_boundary`, `ceil_char_boundary`, `to_upper`, `to_lower`, `replace`, `repeat`, `split`, `lines`, `chars`, `bytes`, `copy` and `to_c`
 
 error[E0103]: `Map<String, i64>` has no method `insert`
    --> compiler/tests/errors/other_language_methods.uni:26:7
