@@ -3291,8 +3291,9 @@ pub struct StreamingResponse {
 
     /// The next piece of the body, as much as has arrived (a chunked body's pieces without
     /// their framing), or `None` once the body is over. An error for a body that ends too
-    /// soon, breaks HTTP's framing, is larger than `max_body`, or waits longer than
-    /// `timeout_ms` for more; the connection closes then.
+    /// soon, breaks HTTP's framing or is larger than `max_body`: the connection closes, and every
+    /// later call gives the same error. A wait for more that takes longer than `timeout_ms` is an
+    /// error that `http.is_timeout` recognizes, which ends nothing: the next call waits again.
     pub async fn next(self): Result<List<u8>?> {
         while true {
             match self.state.lock().step() {
@@ -3314,7 +3315,9 @@ pub struct StreamingResponse {
                     self.state.lock().arrived(part)
                 }
                 Err(e) => {
-                    self.state.lock().finish(false)
+                    if !net.is_timeout(e) {
+                        self.state.lock().fail(e)
+                    }
                     return Err(e.copy())
                 }
             }
@@ -3345,7 +3348,9 @@ pub struct StreamingResponse {
                     self.state.lock().arrived(part)
                 }
                 Err(e) => {
-                    self.state.lock().finish(false)
+                    if !net.is_timeout(e) {
+                        self.state.lock().fail(e)
+                    }
                     return Err(e.copy())
                 }
             }
@@ -3393,11 +3398,23 @@ pub struct StreamingResponse {
     }
 
     /// Reads the rest of the body, or all of it, and gives it with the status and headers as a
-    /// `Response`, as `send` would have.
+    /// `Response`, as `send` would have. Any error closes the connection, a time limit's too,
+    /// since what was read before it is gone.
     pub async fn collect(self): Result<Response> {
         var body = List<u8>.new()
-        while const data = await self.next()? {
-            body.extend(data)
+        while true {
+            match await self.next() {
+                Ok(Some(data)) => {
+                    body.extend(data)
+                }
+                Ok(None) => {
+                    break
+                }
+                Err(e) => {
+                    self.state.lock().fail(e)
+                    return Err(e.copy())
+                }
+            }
         }
         return Response { status: self.status, headers: self.headers.copy(), body: body }
     }
@@ -3406,8 +3423,19 @@ pub struct StreamingResponse {
     @blocking
     pub fn collect_blocking(self): Result<Response> {
         var body = List<u8>.new()
-        while const data = self.next_blocking()? {
-            body.extend(data)
+        while true {
+            match self.next_blocking() {
+                Ok(Some(data)) => {
+                    body.extend(data)
+                }
+                Ok(None) => {
+                    break
+                }
+                Err(e) => {
+                    self.state.lock().fail(e)
+                    return Err(e.copy())
+                }
+            }
         }
         return Response { status: self.status, headers: self.headers.copy(), body: body }
     }
@@ -3452,6 +3480,8 @@ struct Streaming {
     over: bool = false
     /// The connection has been kept or closed.
     done: bool = false
+    /// Why the body cannot be read to its end.
+    failed: Error? = None
     /// Whether the connection may carry another request once the body is over.
     reusable: bool
     events: EventDecoder = EventDecoder {}
@@ -3465,8 +3495,19 @@ struct Streaming {
         }
     }
 
+    /// The body cannot be read further: the connection closes, and each later read says why.
+    fn fail(mut self, e: Error) {
+        self.finish(false)
+        if self.failed == None {
+            self.failed = Some(e.copy())
+        }
+    }
+
     /// The next thing to do. An error closes the connection.
     fn step(mut self): Result<Step> {
+        if const e = self.failed {
+            return Err(e.copy())
+        }
         if self.done {
             return Step.End
         }
@@ -3477,7 +3518,7 @@ struct Streaming {
                 }
             }
             Err(e) => {
-                self.finish(false)
+                self.fail(e)
                 return Err(e.copy())
             }
         }
@@ -3486,8 +3527,9 @@ struct Streaming {
             return Step.End
         }
         if self.eof {
-            self.finish(false)
-            return error("the response ended before its body did")
+            const e: Error = error("the response ended before its body did")
+            self.fail(e)
+            return Err(e)
         }
         return Step.More
     }
