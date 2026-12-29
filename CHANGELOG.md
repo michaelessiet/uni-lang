@@ -91,6 +91,8 @@ Everything since 0.1.0.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- `find`, `contains` and `replace` on long texts take a quarter to a half of the time, and
+  `encoding.base64_decode` a fifth.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 
 ## 0.1.0 (2026-12-08)
