@@ -82,6 +82,9 @@ Everything since 0.1.0.
 - A `ui` window can float over other programs' windows (`Window(floating: true)`). With `glass`
   on macOS 26 and later it has the system's own Liquid Glass buttons, menus and tooltips.
 - `input.key`, `press` and `type_text` take `to:`, a process to send the keys to.
+- `json.Value` is read by path, as `v.text_at("choices.0.delta.content")`, without copying what
+  is on the way: `get_path`, `text_at` and `items_at`. `toml.Value.get_path` no longer copies
+  the whole document first.
 - `http.stream` and `http.event_stream` take a `gone` channel, which closes when the client
   leaves. `net` speaks ALPN.
 - `http.send_streaming` gives a response's body as it arrives, by the piece or as server-sent

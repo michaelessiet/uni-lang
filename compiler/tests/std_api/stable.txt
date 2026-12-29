@@ -658,14 +658,17 @@ method json.Value.as_text: pub fn as_text(self): String?
 method json.Value.at: pub fn at(self, index: i64): Value
 method json.Value.display: pub fn display(self): String
 method json.Value.get: pub fn get(self, key: str): Value
+method json.Value.get_path: pub fn get_path(self, path: str): Value
 method json.Value.has: pub fn has(self, key: str): bool
 method json.Value.is_null: pub fn is_null(self): bool
 method json.Value.items: pub fn items(self): [Value]
+method json.Value.items_at: pub fn items_at(self, path: str): [Value]
 method json.Value.items_of: pub fn items_of(self, key: str): [Value]
 method json.Value.len: pub fn len(self): i64
 method json.Value.pretty: pub fn pretty(self): String
 method json.Value.push: pub fn push(mut self, own value: Value)
 method json.Value.set: pub fn set(mut self, key: str, own value: Value)
+method json.Value.text_at: pub fn text_at(self, path: str): str?
 method json.Value.to_json: pub fn to_json(self): String
 method log.Level.display: pub fn display(self): String
 method log.Logger.debug: pub fn debug(self, message: str, fields: [(str, str)] = [])

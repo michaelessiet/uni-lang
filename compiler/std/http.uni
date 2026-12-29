@@ -3872,8 +3872,7 @@ pub fn send_blocking(method: str, url: str, headers: Map<String, String>, body: 
 ///         if e.data == "[DONE]" {
 ///             break
 ///         }
-///         const token = e.json()?.get("choices").at(0).get("delta").get("content").as_text() ?? ""
-///         io.write(token)
+///         io.write(e.json()?.text_at("choices.0.delta.content") ?? "")
 ///     }
 /// }
 /// ```
