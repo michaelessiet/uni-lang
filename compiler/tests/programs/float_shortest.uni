@@ -1,0 +1,149 @@
+// A float prints as the nearest number to it of the fewest digits that reads back as it: at
+// the ends of the range, at powers of two, where the float below is half as far as the one
+// above, at whole numbers past 2^53, and for many made at random.
+
+import math
+
+/// `x` times 2 to the power `e`.
+fn scaled(x: f64, e: i64): f64 {
+    var y = x
+    var left = e
+    while left <= -64 {
+        y /= 18446744073709551616.0
+        left += 64
+    }
+    while left >= 64 {
+        y *= 18446744073709551616.0
+        left -= 64
+    }
+    while left < 0 {
+        y /= 2.0
+        left += 1
+    }
+    while left > 0 {
+        y *= 2.0
+        left -= 1
+    }
+    return y
+}
+
+/// `text` with the last digit before its exponent taken away, and the digit before that one
+/// more if `up`: the two numbers a digit shorter on each side of it. `None` for one digit.
+fn shorter(text: str, up: bool): String? {
+    const at = text.find("e") ?? text.len
+    var digits: List<u8> = []
+    var point = 0
+    for c in text[0..at].bytes() {
+        if c == 46 {
+            point = digits.len
+        } else if c != 45 {
+            digits.push(c - 48)
+        }
+    }
+    while digits.len > 1 && digits[digits.len - 1] == 0 {
+        _ = digits.pop()
+    }
+    const last = digits.len - 1
+    digits[last] = 0
+    var i = last - 1
+    if i < 0 {
+        return None
+    }
+    if up {
+        while i >= 0 && digits[i] == 9 {
+            digits[i] = 0
+            i -= 1
+        }
+        if i < 0 {
+            digits.insert(0, 1)
+            point += 1
+        } else {
+            digits[i] += 1
+        }
+    }
+    var out = if text.starts_with("-") { "-" } else { "" }.copy()
+    for k in 0..digits.len {
+        out.push("{digits[k]}")
+    }
+    const exp = if at < text.len { i64.parse(text[at + 1..text.len]) ?? 0 } else { 0 }
+    return "{out}e{exp + point - digits.len}"
+}
+
+/// Whether `x` is 2 to some power. The float under one is half as far as the one over it, so a
+/// number a digit shorter may read back as it from above while the nearest such, below, does
+/// not. The nearest is what is tried, and one more digit printed.
+fn power_of_two(x: f64): bool {
+    var y = math.abs(x)
+    while y >= 2.0 {
+        y /= 2.0
+    }
+    while y < 1.0 {
+        y *= 2.0
+    }
+    return y == 1.0
+}
+
+fn main() {
+    for x in [0.1, 0.1 + 0.2, 1.0 / 3.0, 100.0, 1e15, 1e16, 1e22, 1e23, 123456789012345680.0, 0.00001, 0.000001, -2.5e-7] {
+        print(x)
+    }
+    print("the ends")
+    for e in [-1074, -1073, -1023, -1022, 1023] {
+        print(scaled(1.0, e))
+    }
+    print(scaled(9007199254740991.0, 971))
+    print("powers of two")
+    for e in [-44, -24, -1, 53, 54, 60, 63, 64, 89, 122, 976] {
+        print(scaled(1.0, e))
+    }
+    print("whole numbers")
+    for x in [9007199254740991.0, 9007199254740994.0, 18014398509481988.0, 36028797018963976.0, 9223372036854774784.0] {
+        print(x)
+    }
+    print("f32")
+    for x in [0.1, 16777216.0, 8388609.0, 33554432.0, 3.4028234663852886e38, 1.1754943508222875e-38, 1.401298464324817e-45, 9.8607613152626476e-32] {
+        const y = x as f32
+        print(y)
+    }
+
+    // Not random enough for anything but this: every run checks the same numbers.
+    var seed: u64 = 1
+    var wrong = 0
+    for i in 0..60000 {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407
+        const m = (seed >> (11 + (seed >> 3) % 53)) as f64
+        seed = seed *% 6364136223846793005 +% 1442695040888963407
+        const e = if i % 3 == 0 { (seed >> 32) % 160 } else { (seed >> 32) % 2040 }
+        const x = scaled(m, e as i64 - if i % 3 == 0 { 100 } else { 1074 })
+        const y = x as f32
+        if x == 0.0 || x - x != 0.0 {
+            continue
+        }
+        const text = "{x}"
+        if (f64.parse(text) ?? 0.0) != x {
+            wrong += 1
+        }
+        for up in [false, true] {
+            if const s = shorter(text, up) {
+                if (f64.parse(s) ?? 0.0) == x && !power_of_two(x) {
+                    wrong += 1
+                }
+            }
+        }
+        if y == 0.0 || y - y != 0.0 {
+            continue
+        }
+        const single = "{y}"
+        if (f32.parse(single) ?? 0.0) != y {
+            wrong += 1
+        }
+        for up in [false, true] {
+            if const s = shorter(single, up) {
+                if (f32.parse(s) ?? 0.0) == y && !power_of_two(y as f64) {
+                    wrong += 1
+                }
+            }
+        }
+    }
+    print("{wrong} wrong")
+}

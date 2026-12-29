@@ -416,6 +416,17 @@ impl<'a> Lexer<'a> {
                         Some(c) => c as u32,
                     };
                     if self.peek() != Some('\'') {
+                        // `'abc'`: text in the quotes of another language.
+                        let rest: String = self.src[self.pos..].chars().take_while(|c| *c != '\n').collect();
+                        if let Some(n) = rest.find('\'').filter(|_| !rest.starts_with(' ')) {
+                            let hi = self.pos + n + 1;
+                            let d = self.err(lo, hi, "a character literal holds one character", "text goes in double quotes");
+                            let inner = &self.src[lo + 1..hi - 1];
+                            if inner.contains(['"', '{', '}']) {
+                                return Err(d);
+                            }
+                            return Err(d.suggestion("change the quotes to `\"`", vec![crate::diag::edit(Span::new(lo, hi), format!("\"{}\"", inner))]));
+                        }
                         return Err(self.err(lo, self.pos, "unterminated character literal", "expected `'` here"));
                     }
                     self.bump();
@@ -579,7 +590,12 @@ impl<'a> Lexer<'a> {
                 return Err(self.err(lo, self.pos, &format!("unexpected character `{}`", other), "names are made of ASCII letters, digits and `_`"));
             }
             other => {
-                return Err(self.err(lo, self.pos, &format!("unexpected character `{}`", other), "not part of Uni's syntax"));
+                let label = match other {
+                    '#' => "not part of Uni's syntax; a comment starts with `//`",
+                    '`' => "not part of Uni's syntax; text goes in double quotes, with `{name}` for a value",
+                    _ => "not part of Uni's syntax",
+                };
+                return Err(self.err(lo, self.pos, &format!("unexpected character `{}`", other), label));
             }
         };
         self.push(tok, lo);

@@ -1,0 +1,8 @@
+fn double(n: i64): i64 {
+    const m = n * 2
+    m
+}
+
+fn main() {
+    print(double(2))
+}

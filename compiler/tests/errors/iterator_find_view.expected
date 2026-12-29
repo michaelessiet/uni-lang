@@ -1,0 +1,10 @@
+error[E0308]: `b` is used after `names` was changed
+  --> compiler/tests/errors/iterator_find_view.uni:6:11
+   |
+ 4 |     const b = names.iter().find((n) => n.starts_with("b"))!
+   |           - `b` is a view of `names`, not a copy
+ 5 |     names.clear()
+   |     ------------- `names` is changed here
+ 6 |     print(b)
+   |           ^ `b` points into `names` as it was before
+suggestion: keep a copy: change `names.iter().find((n) => n.starts_with("b"))!` to `names.iter().find((n) => n.starts_with("b"))!.copy()` on line 4

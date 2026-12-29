@@ -1,0 +1,129 @@
+// A map or a set from which entries are removed keeps its order and finds what is left, whatever
+// is squeezed together on the way, and costs what it holds now and not what it once held: a
+// queue emptied from the front, and entries coming and going in a map that was large.
+
+import time
+
+struct Pair {
+    key: String
+    value: String
+}
+
+/// The next of a fixed run of numbers, below `n`.
+fn next(mut seed: u64, n: i64): i64 {
+    seed = seed *% 6364136223846793005 +% 1442695040888963407
+    return ((seed >> 33) as i64) % n
+}
+
+/// Whether `m` holds exactly `model`, in its order.
+fn matches(m: Map<String, String>, s: Set<String>, model: List<Pair>): bool {
+    if m.len != model.len || s.len != model.len {
+        return false
+    }
+    var i = 0
+    for k, v in m {
+        if k != model[i].key || v != model[i].value {
+            return false
+        }
+        i += 1
+    }
+    i = 0
+    for k in s {
+        if k != model[i].key {
+            return false
+        }
+        i += 1
+    }
+    for p in model {
+        if m[p.key] != p.value || !s.contains(p.key) {
+            return false
+        }
+    }
+    return !m.contains("nothing")
+}
+
+fn main() {
+    var seed: u64 = 7
+    var m = Map<String, String>.new()
+    var s = Set<String>.new()
+    var model: List<Pair> = []
+    var wrong = 0
+    // The map fills and empties by turns, removing from the front, the end and anywhere.
+    for turn in 0..12 {
+        const most = [40, 3, 300, 0, 90, 1000, 10, 60, 0, 33, 500, 0][turn]
+        while model.len < most {
+            const key = "key {next(mut seed, 5000)}"
+            const value = "value {model.len}"
+            if s.insert(key.copy()) {
+                m[key.copy()] = value.copy()
+                model.push(Pair { key: key, value: value })
+            }
+        }
+        while model.len > most {
+            const at = if turn % 3 == 0 { 0 } else if turn % 3 == 1 { model.len - 1 } else { next(mut seed, model.len) }
+            const p = model.remove(at)
+            if m.remove(p.key) != Some(p.value.copy()) || !s.remove(p.key) || m.contains(p.key) {
+                wrong += 1
+            }
+            if model.len % 16 == 0 && !matches(m, s, model) {
+                wrong += 1
+            }
+        }
+        const again = m.copy()
+        if !matches(m, s, model) || !matches(again, s, model) {
+            wrong += 1
+        }
+    }
+    print("{wrong} wrong, {m.len} left")
+
+    // Entries that come and go while a few stay, in a map that never empties.
+    var few = Map<i64, i64>.new()
+    for i in 0..100000 {
+        few[i] = i
+        if i >= 5 {
+            _ = few.remove(i - 5)
+        }
+    }
+    print(few)
+
+    // Each of these took over 15 seconds when a removal or a loop walked what was once there.
+    const begun = time.now_ms()
+    var queue = Map<i64, i64>.new()
+    for i in 0..300000 {
+        queue[i] = i
+    }
+    var sum = 0
+    while queue.len > 0 {
+        var front = 0
+        for k, _ in queue {
+            front = k
+            break
+        }
+        sum += queue.remove(front)!
+    }
+    print("emptied from the front: {sum}")
+
+    var large = Set<i64>.new()
+    for i in 0..1000000 {
+        _ = large.insert(i)
+    }
+    large.clear()
+    for i in 0..20000 {
+        _ = large.insert(i)
+        _ = large.remove(i)
+    }
+    for i in 0..1000000 {
+        _ = large.insert(i)
+    }
+    for i in 0..999990 {
+        _ = large.remove(i)
+    }
+    sum = 0
+    for _ in 0..20000 {
+        for i in large {
+            sum += i
+        }
+    }
+    print("a few left of a million: {large.len} {sum}")
+    print("quick: {time.now_ms() - begun < 10000}")
+}

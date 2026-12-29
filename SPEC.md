@@ -451,7 +451,10 @@ defer file.close()              // runs when the enclosing block exits
   `defer` is E0301. <!--§7/defer-->
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds,
-  condition and all. Outside a `test` function, a condition that calls
+  condition and all. What it writes names the part that was false when the
+  condition is several joined with `&&`, and shows both sides of a comparison,
+  strings in quotes and long values from where they differ. Each side is
+  worked out once. Outside a `test` function, a condition that calls
   something given a place as `mut` (a mutating method such as `pop`
   included), or that awaits, warns (W0005), since the two builds would then
   do different things; the fix works the condition out in a `const` first. <!--§7/assert-->
@@ -1461,8 +1464,10 @@ SearchBox(placeholder: "Find a book", on_search: Library.show_results)
 - When its parent's view is built again and gives a component props equal to
   the ones it has (each compared with `==`, events left out), and no handler
   of the component or of one inside it ran, the component keeps the view it
-  built last: its `view` is not called. A prop that cannot be compared, or
-  that holds a `shared` handle or children, is never equal. `@memo(false)`
+  built last: its `view` is not called. A prop that is a function is equal to
+  the same function, or the same closure when it uses no variable from around
+  it. Any other prop that cannot be compared, or that holds a `shared` handle
+  or children, is never equal. `@memo(false)`
   before a component type makes it build whenever its parent does; `@memo`
   takes only `false` (E0006). <!--§11.1/memo-->
 - Where a `ui.View<P>` is expected, a component type may be called like a
@@ -1907,7 +1912,11 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 |---|---|
 | `len`, `is_empty()` | |
 | `lines()`, `split(sep)`, `chars()`, `bytes()` | Iterators of views, characters or bytes |
-| `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)` | |
+| `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)`, `rfind(s)` | |
+| `strip_prefix(s)`, `strip_suffix(s)` | `str?`: a view of the rest, or `None` |
+| `split_once(sep)` | `(str, str)?`: views of both sides of the first `sep` |
+| `take_chars(n)`, `shorten(n)` | A view of the first `n` characters; a new `String` of at most `n`, the last `…` if there were more |
+| `is_char_boundary(i)`, `floor_char_boundary(i)`, `ceil_char_boundary(i)` | Whether a slice may start or end at byte `i` without cutting a character, and the nearest offsets where it may |
 | `to_upper()`, `to_lower()`, `copy()` | Return a new `String`; the case of ASCII letters changes, other characters stay |
 | `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
@@ -1921,11 +1930,14 @@ A list, array or slice of text has `join(sep)`: `["a", "b"].join(", ")`. <!--§1
 `List<T>.filled(value, count)` (copies of `value`), `List.of(items)`, which
 gives the list it takes and so the one a children block after it makes
 (`List.of() { "build" }`, section 8.2), `len`, `list[i]`, `push`, `pop`, `insert`,
-`remove`, `swap`, `clear`, `contains`, `first`, `last`, `sort`, `sort_by`,
-`retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
+`remove`, `swap`, `clear`, `truncate`, `contains`, `index_of`, `first`, `last`,
+`sort`, `sort_by`, `retain`, `reverse`, `iter`, and `extend(items)`, which pushes copies of
 another list's elements. `sort` and `sort_by` keep equal elements in the
 order they were in. `first` and `last` give an optional view of an
-element, and also work on arrays and slices. A fixed array also has `contains`,
+element, and also work on arrays and slices, as do `contains` and `index_of`,
+which gives the place of the first element equal to its argument as an `i64?`.
+Both take a `str` for a list of `String`. `truncate(n)` removes the elements
+after the first `n`. A fixed array also has `contains`,
 and `sort`, `sort_by`, `reverse` and `swap`, which reorder it in place. `sort_by(less)` takes a closure that returns
 `true` when its first argument must come before its second; `retain(keep)`
 removes every element for which the closure returns `false`. <!--§13/lists-->
@@ -1955,12 +1967,25 @@ cannot be compared with `==`. The hash of numbers and text is keyed with a
 random key chosen when the program starts, so keys that all collide cannot be
 worked out from outside it to slow a program down. <!--§13/keys-->
 
-**Iterators.** `iter()`, `map`, `filter`, `enumerate`, `count`, `sum`, `any`,
-`all`, `to_list()`. A chain is finished by one of the last five, or looped
-over with `for`. Chains compile to plain loops. `to_list()` makes a list that
+**Iterators.** `iter()` and the methods above start a chain. The steps `map`,
+`filter`, `enumerate`, `take(n)` and `skip(n)` go on with it, and `count`, `sum`,
+`any`, `all`, `position`, `find`, `first`, `last` or `to_list` finish it; or it
+is looped over with `for`. Chains compile to plain loops. A chain goes no further
+than it must: `any`, `all`, `position`, `find` and `first` stop at the value that
+decides, and `take(n)` before the value after its last. The counts of `take` and
+`skip` are worked out once, before the first value; one below 0 is 0.
+<!--§13/iterators-->
+
+`find(test)` gives the first value for which the closure returns `true`, `first`
+and `last` the first and last value, and `position(test)` the number of values
+before the one `find` would give, each as an optional. As `first` of a list does,
+they give a view of a value that is still in what the chain goes through; a value
+that a `map` made is the program's own. <!--§13/iterator-finds-->
+
+`to_list()` makes a list that
 owns its elements: values that still belong to what is iterated are copied, so
 `map.keys().to_list()` is a `List<String>` (E0138 if they cannot be copied);
-views such as the pieces of `text.split(",")` stay views. <!--§13/iterators-->
+views such as the pieces of `text.split(",")` stay views. <!--§13/to-list-->
 
 `split(sep)` gives the pieces between separators, including empty ones
 (`"a,,b"` gives `"a"`, `""`, `"b"`); an empty separator stops the program.
@@ -3054,6 +3079,8 @@ Warnings in the standard library are not shown. <!--§18/warnings-->
 | `W0002` | A use of an item marked `@deprecated`, with its message and declaration (section 14) | Safe, when the attribute names a `replace`: the other name |
 | `W0003` | A use of an item marked `@experimental`, or an import of an experimental standard library module, not accepted by the package or the import (section 14) | Suggestion: `@experimental import` |
 | `W0004` | A package in edition `next` (section 12.1) | None |
+| `W0005` | An `assert` whose condition changes the program (section 7) | Safe: work it out in a `const` first |
+| `W0006` | A task that is dropped before it has run (section 21) | Suggestions: `await` it, or `.detach()` it |
 
 The first codes, each with a worked example in `examples/errors/`: <!--§18/first-codes-intro-->
 
@@ -3442,6 +3469,11 @@ current task waits. `await task` waits for it and gives its value. `spawn(()
 it. `task.is_done()` tells whether it has finished. `task.cancel()` consumes it
 and cancels it, and dropping a task that was never awaited cancels it too. <!--§21/task-handle-->
 
+So a call to an `async fn` that is a statement of its own does nothing, and
+neither does a `time.sleep(ms)`: the task is dropped before it has run. Either
+warns (W0006), as does a variable that holds a task, is never used, and whose
+block never waits after it. `_ = task` drops one on purpose. <!--§21/dropped-task-->
+
 **Scheduler.** No hidden threads: every `async fn` compiles to a state machine
 (a frame holding its locals, and a function that resumes it), and all of them
 run on one thread, taking turns at each `await` that has to wait. Tasks run in
@@ -3561,12 +3593,19 @@ copy refers to the same value, so closures on any thread may capture it.
 `m.lock()` waits until no other thread holds the mutex and gives the value as
 a place that may be read and changed, as in `hits.lock() += 1` or
 `log.lock().push(line)`. The mutex is held until the statement that locks it
-ends (or, in the head of an `if`, loop or `match`, until that expression has
-its value, and in a `defer`, until the deferred expression has run),
-including when the statement leaves early through `?`, `return` or `break`.
-So nothing can keep a view into the locked value (E0713): take a number or a
-`.copy()` instead. `lock()` needs a mutex in a variable or field
-(E0712). Locking the same mutex twice in one statement, as in
+ends, including when the statement leaves early through `?`, `return` or
+`break`. It is given back sooner in the head of an `if`, loop or `match`,
+whether a statement or a value, in the guard of an arm and in what an `await`
+waits for: there, once that expression has its value, so the branch, body or
+arm can lock it again, and other tasks can while this one waits. In a `defer`
+it is held until the deferred expression has run.
+So nothing can keep a view into the locked value (E0713), be it the value, a
+slice or `trim()` of a text in it, or a list or an optional of such views: take
+a number or a `.copy()` instead. What follows `?` on an optional, as in
+`m.lock().names.get(id)?.copy()`, runs with the lock still held. A `for` through
+an iterator chain counts as keeping what the
+chain goes through; end the chain with `.to_list()`. `lock()` needs a mutex in
+a variable or field (E0712). Locking the same mutex twice in one statement, as in
 `m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
 in a statement of its own. In an iterator chain each element locks and
 releases on its own: `items.iter().map((x) => x * rate.lock()).sum()`.
@@ -3717,6 +3756,7 @@ Blocking functions cannot be called where waiting is forbidden. <!--§21/blockin
 | `time.sleep(ms: i64): Task<void>` | Waits without blocking; async functions only |
 | `time.sleep_blocking(ms: i64)` | Stops the current thread; `@blocking` |
 | `time.now_ms(): i64` | Milliseconds on a monotonic clock |
+| `time.now_us(): i64` | Microseconds on the same clock |
 
 ## 22. User interfaces
 

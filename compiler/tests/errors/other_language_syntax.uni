@@ -1,0 +1,60 @@
+enum Event {
+    Click(i64)
+}
+
+struct Dot: Shape {
+    x: i64
+}
+
+function late() {
+    print(1)
+}
+
+fn show(i64 x) {
+    print(x)
+}
+
+impl Shape for Dot {
+}
+
+fn main() {
+    const a = 1
+    const b = a > 0 ? 1 : 2
+    if not a {
+        print(a)
+    }
+    switch a {
+    }
+    throw "x"
+    try {
+        print(a)
+    }
+    const c = new Dot()
+    const d = Event::Click
+    var m: Map<String, i64> = {}
+    const g = |x| x + 1
+    for (var i = 0; i < 3; i += 1) {
+        print(i)
+    }
+    for x of [1, 2] {
+        print(x)
+    }
+    if a in [1, 2] {
+        print(a)
+    }
+    if a is None {
+        print(a)
+    } elif a == 1 {
+        print(a)
+    }
+    int e = 5
+    f := 5
+    const h = a !== 1 or a <> 2
+    const k = fn(x: i64) { print(x) }
+    const l = lambda x: x
+    print(a if a > 1 else 2)
+    fn inner() {
+        print(1)
+    }
+    print(1)
+}

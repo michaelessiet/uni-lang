@@ -1,0 +1,7 @@
+error[E0104]: `*` needs two values of the same type, found `i64` and `f64`
+  --> compiler/tests/errors/number_types_mixed.uni:5:25
+   |
+ 5 |     print((count + 1) * share)
+   |                         ^^^^^ this is an `f64`
+   |           ----------- this is an `i64`
+suggestion: convert the left side: add ` as f64` after `(count + 1)`

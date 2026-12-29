@@ -1,0 +1,17 @@
+error[E0103]: `Point` has no field `z`
+  --> compiler/tests/errors/short_names.uni:8:29
+   |
+ 8 |     const p = Point { x: 1, z: 2 }
+   |                             ^ unknown field
+
+error[E0103]: `Point` has no field `w`
+  --> compiler/tests/errors/short_names.uni:9:13
+   |
+ 9 |     print(p.w + e)
+   |             ^ unknown field
+
+error[E0110]: unknown name `e`
+  --> compiler/tests/errors/short_names.uni:9:17
+   |
+ 9 |     print(p.w + e)
+   |                 ^ not declared in this scope

@@ -11,6 +11,7 @@
 //! `sql.Database`. (`sql` is imported as `common` because statements are called `sql` here.)
 import crypto
 import encoding
+import math
 import net
 import sql as common
 import time
@@ -148,7 +149,7 @@ fn read_url(text: str): Result<Config> {
             c.database = decode(before[slash + 1..before.len])?
         }
         var hostport = authority
-        if const at = last_index(authority, "@") {
+        if const at = authority.rfind("@") {
             const login = authority[0..at]
             hostport = authority[at + 1..authority.len]
             if const colon = login.find(":") {
@@ -333,16 +334,6 @@ fn words(t: str): Result<List<(String, String)>> {
         out.push((key, value))
     }
     return out
-}
-
-fn last_index(s: str, what: str): i64? {
-    var found: i64? = None
-    var from = 0
-    while const at = s[from..s.len].find(what) {
-        found = Some(from + at)
-        from = from + at + 1
-    }
-    return found
 }
 
 /// `%xx` escapes, as URLs write them.
@@ -1505,8 +1496,8 @@ struct Outcome {
                     } else {
                         const oid = if i < self.types.len { self.types[i] } else { 25 }
                         // A length past the end of the message gives what is there.
-                        const from = min(b.pos, b.data.len)
-                        values.push(decode_text(oid, b.data[from..min(from + len, b.data.len)]))
+                        const from = math.min(b.pos, b.data.len)
+                        values.push(decode_text(oid, b.data[from..math.min(from + len, b.data.len)]))
                         b.skip(len)
                     }
                 }
@@ -1552,10 +1543,6 @@ struct Outcome {
     }
 }
 
-fn min(a: i64, b: i64): i64 {
-    return if a < b { a } else { b }
-}
-
 /// How many rows a command tag says changed: `INSERT 0 5`, `UPDATE 3`, `DELETE 1`.
 fn changed(tag: str): i64 {
     const verb = tag[0..(tag.find(" ") ?? tag.len)]
@@ -1575,11 +1562,7 @@ fn shown(sql: str): String {
     if s.len <= 60 {
         return s.copy()
     }
-    var end = 57
-    while end > 0 && (s[end] & 192) == 128 {
-        end -= 1
-    }
-    return "{s[0..end]}..."
+    return "{s[0..s.floor_char_boundary(57)]}..."
 }
 
 /// An `ErrorResponse`: `relation "nobody" does not exist (SQLSTATE 42P01, at character 15)`,

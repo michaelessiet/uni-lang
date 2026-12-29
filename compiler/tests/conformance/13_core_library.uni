@@ -14,8 +14,10 @@
 // §13/maps-sets: maps and sets keep insertion order.
 // §13/map-ops: the operations on maps and sets.
 // §13/keys: lookups take the borrowed form of the key; keys need `==` and a hash.
-// §13/iterators: `iter`, `map`, `filter`, `enumerate` and the finishers `count`, `sum`, `any`,
-// `all`, `to_list`; `to_list` copies values that belong to what is iterated.
+// §13/iterators: `iter`, `map`, `filter`, `enumerate`, `take`, `skip` and the finishers `count`,
+// `sum`, `any`, `all`, `to_list`.
+// §13/iterator-finds: `find`, `position`, `first` and `last`.
+// §13/to-list: `to_list` copies values that belong to what is iterated.
 // §13/split-lines: `split` keeps empty pieces, `lines` drops a `\r` and gives no last empty line,
 // `chars` decodes UTF-8.
 // §13/result-coalesce: `result ?? fallback` on a `Result<void>` runs the fallback on an error.
@@ -135,6 +137,8 @@ fn main() {
     const nums = [1, 2, 3, 4]
     print(nums.iter().map((n) => n * 2).filter((n) => n > 2).to_list())
     print("{nums.iter().count()} {nums.iter().sum()} {nums.iter().any((n) => n > 3)} {nums.iter().all((n) => n > 3)}")
+    print("{nums.iter().find((n) => n > 1)} {nums.iter().position((n) => n > 1)} {nums.iter().first()} {nums.iter().last()}")
+    print("{nums.iter().take(2).to_list()} {nums.iter().skip(2).to_list()}")
     for (i, n) in nums.iter().enumerate() {
         if i == 3 {
             print("{i}: {n}")

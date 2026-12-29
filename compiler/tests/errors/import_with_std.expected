@@ -1,0 +1,6 @@
+error[E0501]: cannot find module `std.time`
+  --> compiler/tests/errors/import_with_std.uni:1:1
+   |
+ 1 | import std.time
+   | ^^^^^^^^^^^^^^^ the standard library's modules are imported by their own names: `import time`
+suggestion: change `std.time` to `time`

@@ -65,3 +65,39 @@ test "elements that stay keep theirs while others come and go" {
     app.press("cmd-z")
     print("title undone: \"{app.root.title}\", still scrolled {app.scroll_offset(key: 1)}")
 }
+
+struct Code implements ui.Component {
+    @state open: bool = true
+    list: bool = false
+
+    fn view(self): ui.View<Code> {
+        return Window("Code", width: 200, height: 200) {
+            Column() {
+                Button("toggle", on_click: (mut me) => me.open = !me.open)
+                if self.list {
+                    ListView(count: 100, estimated_height: 40, height: 100, key: 9, row: (me, i) => {
+                        return Row(scroll: true, key: 1000 + i) { Text("a line of code wider than its window, {i}", wrap: false) }
+                    })
+                } else if self.open {
+                    Row(scroll: true, key: 1000) { Text("a line of code wider than its window, 0", wrap: false) }
+                }
+            }
+        }
+    }
+}
+
+test "a row scrolled across forgets it when it leaves, and not when its list scrolls it away" {
+    var app = ui.testing.start(Code {})
+    const start = app.frame_of(text: "a line of code wider than its window, 0").x
+    app.scroll_across(30, key: 1000)
+    print("across by {start - app.frame_of(text: "a line of code wider than its window, 0").x}")
+    app.click(text: "toggle")
+    app.click(text: "toggle")
+    print("back at {start - app.frame_of(text: "a line of code wider than its window, 0").x}")
+    var listed = ui.testing.start(Code { list: true })
+    listed.scroll_across(30, key: 1000)
+    listed.scroll(2000, key: 9)
+    print("out of view: {!listed.exists(text: "a line of code wider than its window, 0")}")
+    listed.scroll(-2000, key: 9)
+    print("in its list again, across by {start - listed.frame_of(text: "a line of code wider than its window, 0").x}")
+}

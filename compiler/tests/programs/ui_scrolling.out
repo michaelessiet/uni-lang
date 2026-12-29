@@ -70,20 +70,6 @@ text 16 128 81 20 #1d1d1fff size=14 "Paragraph 4"
 text 16 156 81 20 #1d1d1fff size=14 "Paragraph 5"
 text 16 184 81 20 #1d1d1fff size=14 "Paragraph 6"
 text 16 212 81 20 #1d1d1fff size=14 "Paragraph 7"
-text 16 240 81 20 #1d1d1fff size=14 "Paragraph 8"
-text 16 268 81 20 #1d1d1fff size=14 "Paragraph 9"
-text 16 296 89 20 #1d1d1fff size=14 "Paragraph 10"
-text 16 324 89 20 #1d1d1fff size=14 "Paragraph 11"
-text 16 352 89 20 #1d1d1fff size=14 "Paragraph 12"
-text 16 380 89 20 #1d1d1fff size=14 "Paragraph 13"
-text 16 408 89 20 #1d1d1fff size=14 "Paragraph 14"
-text 16 436 89 20 #1d1d1fff size=14 "Paragraph 15"
-text 16 464 89 20 #1d1d1fff size=14 "Paragraph 16"
-text 16 492 89 20 #1d1d1fff size=14 "Paragraph 17"
-text 16 520 89 20 #1d1d1fff size=14 "Paragraph 18"
-text 16 548 89 20 #1d1d1fff size=14 "Paragraph 19"
-quad 16 576 134 32 fill=#ffffffff border=#d2d2d7ff/1 radius=6
-text 24 582 68 20 #6e6e73ff size=14 "At the end"
 end layer
 quad 152 10 4 62 fill=#6e6e7380 radius=2
 layer clip=166 8 149 200

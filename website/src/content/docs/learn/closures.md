@@ -91,8 +91,9 @@ the closure has only while it is called.
 
 ## Iterator chains
 
-`iter()` starts a chain over a list. `map`, `filter` and `enumerate` transform it, and
-`to_list`, `sum`, `count`, `any` and `all` finish it. A chain compiles to a single loop.
+`iter()` starts a chain over a list. `map`, `filter`, `enumerate`, `take` and `skip` transform
+it, and `to_list`, `find`, `position`, `first`, `last`, `sum`, `count`, `any` and `all` finish it.
+A chain compiles to a single loop, which stops as soon as the answer is known.
 
 ```uni
 fn main() {
@@ -103,6 +104,8 @@ fn main() {
     print(numbers.iter().filter((n) => n > 3).count())
     print(numbers.iter().any((n) => n > 5))
     print(numbers.iter().all((n) => n > 0))
+    print(numbers.iter().find((n) => n * n > 10) ?? 0)
+    print(numbers.iter().skip(1).take(2).to_list())
 }
 ```
 

@@ -1,0 +1,21 @@
+first 2, after five builds of its parent 2
+ok      a document whose parent changes
+Checkbox "Write down every place the words are cut, with the code that cuts them" 0,32 16x20
+RichText "Write down every place the words are cut, with the code that cuts them" 24,32 256x66
+Checkbox "Read the page again" 0,108 16x20
+RichText "Read the page again" 24,108 256x22
+Checkbox "and what is under it" 20,140 16x20
+RichText "and what is under it" 44,140 236x22
+ticked: true, box at 137
+followed: https://example.com
+window "Page"
+  button "Tick 0" focusable [focus, press]
+  checkbox "Write down every place the words are cut, with the code that cuts them" focusable unchecked [focus, press]
+  checkbox "Read the page again" focusable checked [focus, press]
+  text "Read the page again"
+  checkbox "and what is under it" focusable checked [focus, press]
+  text "select 1"
+  text "last: https://example.com"
+
+ok      task items
+2 passed, 0 failed

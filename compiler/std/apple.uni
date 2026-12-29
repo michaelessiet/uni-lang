@@ -564,12 +564,14 @@ pub extern objc class NSWindow: NSResponder {
     fn close(self)
     fn windowNumber(self): i64
     fn setContentMinSize(self, size: CGSize)
+    fn setContentMaxSize(self, size: CGSize)
     fn performClose(self, sender: NSObject?)
     fn convertRectToScreen(self, rect: CGRect): CGRect
     fn convertRectFromScreen(self, rect: CGRect): CGRect
     fn frame(self): CGRect
     fn contentLayoutRect(self): CGRect
     fn styleMask(self): u64
+    fn setStyleMask(self, style: u64)
     fn setTitlebarAppearsTransparent(self, flag: bool)
     fn setTitleVisibility(self, visibility: i64)
     fn standardWindowButton(self, button: u64): NSView?

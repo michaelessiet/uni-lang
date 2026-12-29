@@ -1,0 +1,89 @@
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:13:15
+    |
+ 13 |     into.push(m.lock().text.trim())
+    |               ^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:22:15
+    |
+ 22 |     const a = m.lock().text.trim()
+    |               ^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:23:15
+    |
+ 23 |     const b = m.lock().text[2..5]
+    |               ^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:24:15
+    |
+ 24 |     const c = Some(m.lock().text.trim())
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:25:15
+    |
+ 25 |     const d = (1, m.lock().names[0].trim())
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:26:15
+    |
+ 26 |     const e = m.lock().text.lines().to_list()
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:28:9
+    |
+ 28 |     f = m.lock().text.trim()
+    |         ^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:30:12
+    |
+ 30 |     g.push(m.lock().text.trim())
+    |            ^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:31:15
+    |
+ 31 |     const h = part(m.lock().text)
+    |               ^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:32:20
+    |
+ 32 |     const (i, j) = (m.lock().text.trim(), 2)
+    |                    ^^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:33:15
+    |
+ 33 |     const k = if a.len > 2 { m.lock().text.trim() } else { "no" }
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:34:15
+    |
+ 34 |     const l = ["1", "2"].iter().map((x) => m.lock().text.trim()).to_list()
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:35:15
+    |
+ 35 |     const o = m.lock().names.iter().map((x) => x.trim()).to_list()
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:37:15
+    |
+ 37 |     const p = w.read().text.trim()
+    |               ^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`
+
+error[E0713]: a view of a locked value cannot outlive the statement that locks it
+   --> compiler/tests/errors/lock_view_kept.uni:38:15
+    |
+ 38 |     const q = m.lock().names.first()?.trim()
+    |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the lock is released when this statement ends; copy what you need with `.copy()`

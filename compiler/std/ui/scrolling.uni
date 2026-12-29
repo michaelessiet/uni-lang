@@ -1,6 +1,9 @@
 // ---- Scrolling (section 2.5): scroll views and lists, how far each is scrolled and can scroll,
 // the wheel, flings and keys, and lists that build only the rows they show.
 
+/// How many heights of rows it no longer has a list may keep, besides twice its rows.
+const MOST_GONE: i64 = 4096
+
 /// What a list keeps between frames.
 struct ListState {
     /// Each row's height as last measured, by its key.
@@ -28,6 +31,14 @@ struct ListState {
     /// content, and the offset with it. What moves with its content (`.animated`, a view
     /// leaving) is moved by the offset less this.
     shift: f64 = 0
+    /// The row it was last asked to scroll to (`scroll_to`; -1 for none) and at what turn, and
+    /// whether it is on its way there: until its rows come out as high as it took them to be, or
+    /// it is scrolled by hand.
+    asked: i64 = -1
+    asked_turn: i64 = 0
+    asking: bool = false
+    /// What its `on_visible` was last given.
+    told: VisibleRows? = None
     /// How many rows it has, and whether they have keys.
     count: i64 = 0
     keyed: bool = false
@@ -140,6 +151,10 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     const rh = n.style.row_height
     const keyed = rows.key != None
     var ls = rt.lists.remove(path) ?? ListState {}
+    if rows.visible != None {
+        cx.table.visible.push(take(mut rows.visible)!)
+        n.visible = cx.table.visible.len - 1
+    }
     if variable {
         var fresh = ls.sums.len() != count || ls.estimate != n.style.estimated
         if keyed {
@@ -169,6 +184,18 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
             }
             ls.sums.reset(heights)
             ls.estimate = n.style.estimated
+            // The heights of rows it no longer has, which may come back (a list filtered as one
+            // types), go once there are far more of them than rows.
+            if ls.heights.len > 2 * count + MOST_GONE {
+                var kept = Map<i64, f64>.new()
+                for i in 0..count {
+                    const k = if keyed { ls.keys[i] } else { i }
+                    if const h = ls.heights.get(k) {
+                        kept[k] = h
+                    }
+                }
+                ls.heights = kept
+            }
         }
     } else if ls.sums.len() > 0 || ls.keys.len > 0 {
         ls.sums = RowSums {}
@@ -176,10 +203,13 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     }
     const total = row_top(ls, variable, rh, count)
     var viewport = total
-    if const h = n.style.height {
-        viewport = h
-    } else if n.style.grow > 0 && ls.viewport > 0 {
+    // One that grows may be taller than its `height`, where that is where it grows from: it is as
+    // tall as it was laid out.
+    const given = n.style.height ?? 0
+    if n.style.grow > 0 && ls.viewport > 0 {
         viewport = ls.viewport
+    } else if given > 0 || (n.style.height != None && n.style.grow == 0) {
+        viewport = given
     } else if n.style.grow > 0 {
         // Before its first layout a list that grows is no taller than the window: it builds
         // the rows that could show, not all of them, and is built again once it is measured.
@@ -203,20 +233,32 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
             stays = kept
         }
     }
+    const want = n.style.first_row
+    if want != ls.asked || n.style.scroll_turn != ls.asked_turn || (!keyed && count != ls.count) {
+        ls.asking = want >= 0
+    }
+    ls.asked = want
+    ls.asked_turn = n.style.scroll_turn
     ls.count = count
     ls.keyed = keyed
     if n.style.anchor == Bottom && ls.at_end {
         offset = most
     }
-    const want = n.style.first_row
-    if want >= 0 && want < count {
+    if ls.asking && want < count {
         const t = row_top(ls, variable, rh, want)
         const bottom = t + row_height(ls, variable, rh, want)
-        if t < offset {
-            offset = t
-        }
-        if bottom > offset + viewport {
-            offset = bottom - viewport
+        match n.style.scroll_align {
+            Nearest => {
+                if t < offset {
+                    offset = t
+                }
+                if bottom > offset + viewport {
+                    offset = bottom - viewport
+                }
+            }
+            Top => offset = t
+            Center => offset = (t + bottom - viewport) / 2
+            Bottom => offset = bottom - viewport
         }
     }
     offset = math.max(0.0, math.min(offset, most))
@@ -286,7 +328,7 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     const first_top = if count > 0 { row_top(ls, variable, rh, first) } else { 0.0 }
     ls.at_end = offset >= most - 0.5
     ls.built.clear()
-    if n.style.grow == 0 || n.style.height != None {
+    if n.style.grow == 0 {
         n.style.height = viewport
     }
     n.style.first_row = first
@@ -297,7 +339,14 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
             const k = row_key(rows, cx, i)
             const row = (rows.build)(cx.at.*, i)
             const seg = if keyed || variable { "#{k}" } else { "#{i}" }
-            var r = lower(row, cx, mut rt, "{path}/{seg}")
+            var at = "{path}/{seg}"
+            if keyed && ls.built.iter().any((b) => b.1 == k) {
+                rt.warn_same_key("two rows of a list", k, path)
+                while n.children.iter().any((c) => c.path == at) {
+                    at = "{at}~"
+                }
+            }
+            var r = lower(row, cx, mut rt, at)
             if !variable {
                 r.style.height = rh
             }
@@ -365,7 +414,7 @@ fn settle_lists(mut rt: Runtime): bool {
     for n in lists {
         var ls = rt.lists.remove(n.path) ?? continue
         var changed = false
-        if n.style.grow > 0 && n.style.height == None && ls.viewport != n.frame.height {
+        if n.style.grow > 0 && ls.viewport != n.frame.height {
             changed = true
         }
         ls.viewport = n.frame.height
@@ -421,6 +470,10 @@ fn settle_lists(mut rt: Runtime): bool {
         } else if !changed {
             ls.settled = true
         }
+        if !changed {
+            // Where it was asked to scroll to is where it is.
+            ls.asking = false
+        }
         rt.lists[n.path.copy()] = ls
         if changed {
             rt.dirty.push(n.owner.copy())
@@ -429,6 +482,56 @@ fn settle_lists(mut rt: Runtime): bool {
     }
     _ = again
     return false
+}
+
+/// After a layout that stands: each list with an `on_visible` is given the rows in view, where
+/// they are others than it was last given.
+fn tell_visible(mut rt: Runtime) {
+    if rt.lists.len == 0 {
+        return
+    }
+    var lists: List<Node> = []
+    lists_in(rt.tree, mut lists)
+    for n in lists {
+        if n.visible < 0 || !rt.instances.contains(n.owner) {
+            continue
+        }
+        var ls = rt.lists.remove(n.path) ?? continue
+        const now = visible_rows(ls, n, rt.scroll.get(n.path) ?? 0.0)
+        var same = false
+        if const t = ls.told {
+            same = t.first == now.first && t.last == now.last && t.count == now.count && t.at_start == now.at_start && t.at_end == now.at_end
+        }
+        ls.told = Some(now.copy())
+        rt.lists[n.path.copy()] = ls
+        if !same {
+            const inst = rt.instances[n.owner].copy()
+            inst.rows_visible(n.visible, now)
+            rt.settle(n.owner)
+        }
+    }
+}
+
+/// The rows of the list `n`, scrolled to `offset`, any part of which is in view.
+fn visible_rows(ls: ListState, n: Node, offset: f64): VisibleRows {
+    if ls.count == 0 {
+        return VisibleRows {}
+    }
+    const variable = n.style.estimated > 0
+    const rh = n.style.row_height
+    // Less than half a point of a row is not in view: offsets are not whole.
+    const from = offset + 0.5
+    const to = math.max(from, offset + ls.viewport - 0.5)
+    var first = 0
+    var last = ls.count - 1
+    if variable {
+        first = ls.sums.row_at(from)
+        last = ls.sums.row_at(to)
+    } else if rh > 0 {
+        first = most(0, least(math.floor(from / rh) as i64, last))
+        last = most(first, least(math.floor(to / rh) as i64, last))
+    }
+    return VisibleRows { first: first, last: last, count: ls.count, at_start: offset <= 0.5, at_end: ls.at_end }
 }
 
 fn lists_in(n: Node, mut out: List<Node>) {
@@ -574,6 +677,7 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
     }
     rt.scroll[path.copy()] = to
     rt.scrolled_at[path.copy()] = rt.now
+    scrolled_under(mut rt)
     if const n = find(rt.tree, path) {
         if n.kind == List {
             // The list is built again from the new offset, its anchor the row now at its top.
@@ -585,12 +689,22 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
                     ls.gliding = false
                     ls.glide = Spring {}
                 }
+                ls.asking = false
                 rt.lists[path.copy()] = ls
             }
             rt.dirty.push(n.owner.copy())
         }
     }
     return true
+}
+
+/// Something scrolled: what is under the pointer is looked for again once it is laid out, and a
+/// tooltip shown goes, as for a press, rather than stay over what moved from under it.
+fn scrolled_under(mut rt: Runtime) {
+    rt.scrolled_under = true
+    if rt.tip.shown {
+        hide_tooltip(mut rt)
+    }
 }
 
 /// The innermost row that scrolls across under a point.
@@ -623,6 +737,7 @@ fn scroll_x_by(mut rt: Runtime, path: str, dx: f64): bool {
         return false
     }
     rt.scroll_x[path.copy()] = to
+    scrolled_under(mut rt)
     rt.scrolled_at[path.copy()] = rt.now
     return true
 }
@@ -930,8 +1045,8 @@ fn bar_opacity(rt: Runtime, n: Node): f64 {
     return math.max(0.0, 1 - (since - BAR_SHOW_MS) / BAR_FADE_MS)
 }
 
-/// Whether a `WhenScrolling` bar is still showing or fading, which keeps frames coming.
-fn bars_fading(rt: Runtime): bool {
+/// Whether a `WhenScrolling` bar still shows, held as it is or fading.
+fn bars_shown(rt: Runtime): bool {
     if rt.scroll_bars == Always {
         return false
     }
@@ -941,6 +1056,36 @@ fn bars_fading(rt: Runtime): bool {
         }
     }
     return false
+}
+
+/// Whether a `WhenScrolling` bar is fading, which keeps frames coming. Before it fades it is
+/// drawn once and stays: a platform waits for `bars_wait`.
+fn bars_fading(rt: Runtime): bool {
+    if rt.scroll_bars == Always {
+        return false
+    }
+    for _, at in rt.scrolled_at {
+        if rt.now - at >= BAR_SHOW_MS && rt.now - at < BAR_SHOW_MS + BAR_FADE_MS {
+            return true
+        }
+    }
+    return false
+}
+
+/// How long until a `WhenScrolling` bar starts to fade, in milliseconds; `None` when none is
+/// held. A platform wakes then to draw it.
+fn bars_wait(rt: Runtime): f64? {
+    if rt.scroll_bars == Always {
+        return None
+    }
+    var wait: f64? = None
+    for _, at in rt.scrolled_at {
+        const left = BAR_SHOW_MS - (rt.now - at)
+        if left > 0 {
+            wait = Some(math.min(wait ?? left, left))
+        }
+    }
+    return wait
 }
 
 /// A frame of the clock: bars that have faded are forgotten.

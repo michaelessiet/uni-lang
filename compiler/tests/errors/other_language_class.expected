@@ -1,0 +1,6 @@
+error[E0001]: Uni has no `class`: a type with fields and methods is a `struct`
+  --> compiler/tests/errors/other_language_class.uni:1:1
+   |
+ 1 | class Point {
+   | ^^^^^ write `struct` here
+suggestion: change `class` to `struct`

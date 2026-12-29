@@ -38,6 +38,21 @@ async fn main(): Result<void> {
 }
 ```
 
+What a program writes while it runs, a line at a time:
+
+```uni,no_run
+import process
+
+async fn main(): Result<void> {
+    const build = process.command("make", []).stdout(process.Stdio.Piped).spawn()?
+    const lines = build.stdout.lines()
+    while const line = await lines.next()? {
+        print("make: {line}")
+    }
+    print(await build.wait()?)
+}
+```
+
 Stopping a program with everything it started, such as a build that runs compilers, or `git`
 running `ssh`: the program leads a process group of its own, and `terminate` stops the group.
 
@@ -76,8 +91,9 @@ pipe goes to the first program run, and running the command again is an error.
 | `cmd.clear_env()` | Starts from an empty environment; later `env` calls add to it |
 | `cmd.stdin_text(text)`, `cmd.stdin_bytes(data)` | Input for `output` and `status`. It is written while the program runs, then standard input is closed |
 | `cmd.stdin(how)`, `cmd.stdout(how)`, `cmd.stderr(how)` | Where each stream goes: a `Stdio` |
+| `cmd.stderr_to_stdout()` | Standard error goes where standard output does, as `2>&1` in a shell: `output` gives both as `stdout`, in the order they were written, and `stderr` empty |
 | `cmd.stdin_from(mut pipe)` | Standard input from another child's pipe, such as its `stdout`. The pipe moves to the command, then to its program when it starts, and `pipe` is left closed. A pipe that is not open gives empty input. A command dropped without running closes the pipe |
-| `cmd.timeout_ms(ms)` | A time limit for `output` and `status` and their `_blocking` versions; 0, the default, for none. A program still running when it runs out is killed, with its group if it leads one, and waited for; the call fails with `cannot run "<program>": timed out`, which `process.is_timeout` recognizes |
+| `cmd.timeout_ms(ms, keep_output = false)` | A time limit for `output` and `status` and their `_blocking` versions; 0, the default, for none. A program still running when it runs out is killed, with its group if it leads one, and waited for; the call fails with `cannot run "<program>": timed out`, which `process.is_timeout` recognizes. With `keep_output`, `output` gives what the program wrote until then instead, with `timed_out` set; `status` still fails |
 | `cmd.new_process_group()` | Starts the program in a new process group that it leads (`setpgid`). A signal to the group reaches the program and every program it starts, unless one of them makes a group of its own. Signals to this program's group, such as Ctrl-C at a terminal, no longer reach it |
 | `cmd.new_session()` | Starts the program in a new session that it leads (`setsid`): a new process group with no controlling terminal, for programs that must outlive this program's terminal and for terminals of their own |
 | `cmd.output(): Task<Result<Output>>`, `cmd.output_blocking(): Result<Output>` | Runs to the end. Standard output and error are collected apart and read together, so neither fills up and stops the program. Standard input is empty unless given |
@@ -98,7 +114,7 @@ A program started with `spawn` is the caller's: it runs until it ends or is stop
 | Type | |
 |---|---|
 | `enum Stdio { Inherit, Piped, Null }` | Shared with this program; a pipe to this program; `/dev/null` |
-| `Output { status, stdout, stderr }` | What a program that ran to the end wrote, as `List<u8>` |
+| `Output { status, stdout, stderr, timed_out }` | What a program that ran to the end wrote, as `List<u8>`. With `timeout_ms(ms, keep_output: true)`, `timed_out` says that the time ran out and this is what it wrote until then. `status` is how the program itself ended: `killed by signal 9`, or its own exit status when it had ended and only something it left running held its output open |
 | `o.text()`, `o.error_text()` | Standard output or error as text, with U+FFFD where it is not UTF-8 |
 | `Status { code, signal }` | How a program ended. `code` is the exit status, or 128 plus the signal number. `signal` is 0 unless a signal stopped it. Prints as `exit status 3` or `killed by signal 9` |
 | `s.is_success()` | Whether it exited with status 0 |
@@ -115,10 +131,16 @@ A program started with `spawn` is the caller's: it runs until it ends or is stop
 | `Pipe` | This program's end of a pipe to a child. Copies refer to the same pipe, which is closed when the last copy is dropped |
 | `p.read(max): Task<Result<List<u8>>>`, `p.read_blocking(max)` | Up to `max` bytes (64 KB if left out) as they arrive; an empty list once the child has closed its end |
 | `p.read_all()`, `p.read_text()` and their `_blocking` versions | Everything until the child closes its end, usually when it exits |
+| `p.lines(): Lines` | The lines that come from the pipe, one at a time as they arrive. It reads ahead, so read the pipe through it alone from then on |
+| `lines.next(): Task<Result<String?>>`, `lines.next_blocking()` | The next line, without its `\n` or `\r\n`, once all of it has come; `None` once the child has closed its end. A last line without a line break counts. U+FFFD where it is not UTF-8. A time limit that ran out loses nothing: the next call goes on waiting for the same line |
 | `p.write(text)`, `p.write_bytes(data)` and their `_blocking` versions | Writes to the child's standard input |
 | `p.close()` | Closes this end now, for every copy. Closing `stdin` tells the child its input has ended. Unlike other `close` methods it takes `mut self`, not `own self`: a pipe is a field of its `Child`, which stays usable. Needs the child in a `var` |
 | `p.is_open()` | Whether the pipe is there and not closed |
 | `p.timeout_ms`, `p.with_timeout(ms)` | How long each read or write may wait; 0, the default, for no limit |
+
+`read` gives bytes, which may end inside a character: `String.from_utf8_lossy` of each piece
+would break it in two. For text without lines, such as a progress bar's, give the pieces to an
+[`encoding.utf8_decoder()`](encoding.md#text-in-pieces).
 
 Wait for every child that was spawned, or it stays in the system's process table until this
 program ends. A child's pipes are closed when the last copy of each is dropped, or by `close`;

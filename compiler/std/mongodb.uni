@@ -140,7 +140,7 @@ pub fn parse_url(url: str): Result<Config> {
         }
     }
     var hosts = authority
-    if const at = last_index(authority, 64) {
+    if const at = authority.rfind("@") {
         const info = authority[0..at]
         hosts = authority[at + 1..authority.len]
         if info.contains("@") {
@@ -286,17 +286,6 @@ fn count(key: str, v: str): Result<i64> {
     return n
 }
 
-fn last_index(s: str, c: u8): i64? {
-    var i = s.len - 1
-    while i >= 0 {
-        if s[i] == c {
-            return i
-        }
-        i -= 1
-    }
-    return None
-}
-
 fn parse_host(part: str): Result<Host> {
     if part.len == 0 {
         return error("invalid MongoDB URL: an empty host")
@@ -320,7 +309,7 @@ fn parse_host(part: str): Result<Host> {
             port_text = after[1..after.len]
         }
     } else {
-        if const colon = last_index(part, 58) {
+        if const colon = part.rfind(":") {
             if part[0..colon].contains(":") {
                 return error("invalid MongoDB URL: an IPv6 address must be written in brackets, as in [::1]:27017")
             }

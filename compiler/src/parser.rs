@@ -5,6 +5,8 @@ use crate::diag::Diagnostic;
 use crate::lexer::{self, describe, RawPart, Tok, Token};
 use crate::source::Span;
 
+mod foreign;
+
 type PResult<T> = Result<T, Diagnostic>;
 
 pub struct Parser<'a> {
@@ -70,6 +72,25 @@ pub fn parse_recovering(src: &str, lo: usize, hi: usize) -> (Program, Vec<Diagno
     crate::diag::normalize(&mut errors);
     crate::timings::add("parse", parse_started.elapsed());
     (program, errors)
+}
+
+/// Whether `suffix` (`.copy()`, `?` or ` as i64`) written after the expression `text` would go
+/// to the last part of it rather than to all of it, as in `a ?? b.copy()`, so that a suggestion
+/// has to put `text` in parentheses first. An `if`, a `match` and a closure get them too, for
+/// people reading: what follows a closing brace looks like a part of the last branch.
+pub fn needs_parens(text: &str, suffix: &str) -> bool {
+    let Ok(toks) = lexer::lex_range(text, 0, text.len(), true) else { return false };
+    let mut p = Parser { src: text, lo: 0, toks, pos: 0, no_struct: false, member_fn: false, recover: false, errors: vec![], arm_arrow: None, c_modules: vec![] };
+    match p.expr() {
+        Ok(e) => match e.kind {
+            ExprKind::Binary(..) | ExprKind::Range { .. } | ExprKind::If(_) | ExprKind::Match(_) | ExprKind::Closure { .. } | ExprKind::AsyncClosure(_) | ExprKind::Handle { .. } | ExprKind::Jump(_) => true,
+            ExprKind::As(..) | ExprKind::Unary(..) | ExprKind::AddrOf(_) => !suffix.starts_with(" as "),
+            // `await x?` is `(await x)?`, but `await x.copy()` awaits the copy.
+            ExprKind::Await(_) => suffix.starts_with('.'),
+            _ => false,
+        },
+        Err(_) => false,
+    }
 }
 
 /// The text of a documentation line: `/// text` or `//! text` without the marker and the
@@ -161,6 +182,9 @@ impl<'a> Parser<'a> {
     }
 
     fn error_expected(&self, what: &str) -> Diagnostic {
+        if let Some(d) = self.from_another_language(what) {
+            return d;
+        }
         // `export` is `pub` to the parser; the message names what was written.
         let sp = self.span();
         let found = if self.at(&Tok::Pub) && self.src.get(sp.lo as usize..sp.hi as usize) == Some("export") { "`export`".to_string() } else { describe(self.peek()) };
@@ -225,6 +249,7 @@ impl<'a> Parser<'a> {
                 Ok(())
             }
             Tok::RBrace | Tok::Eof => Ok(()),
+            _ if self.unclosed_here() => Ok(()),
             Tok::Semi => Err(Diagnostic::new(
                 "E0001",
                 "Uni statements end at a newline, not `;`",
@@ -316,7 +341,8 @@ impl<'a> Parser<'a> {
     /// After an error in a statement that began at `start`: on to the next line of the
     /// same block, or to the brace that closes it.
     fn skip_to_statement(&mut self, start: usize) {
-        let mut depth = 0i32;
+        // An error inside the parentheses of `for (var i = 0; ...) {`, which end before the body.
+        let mut depth = (self.toks[start].tok == Tok::For && self.toks.get(start + 1).is_some_and(|t| t.tok == Tok::LParen) && self.pos > start + 1) as i32;
         let mut moved = self.pos > start;
         loop {
             match self.peek() {
@@ -1009,8 +1035,16 @@ impl<'a> Parser<'a> {
             if self.at(&Tok::RBrace) {
                 break;
             }
-            if self.at(&Tok::Eof) {
-                return Err(self.error_expected("`}`"));
+            if let Some(d) = self.unclosed(lo) {
+                if !self.recover {
+                    return Err(d);
+                }
+                // Said once, for the innermost block; the ones around it end here too.
+                if !self.unclosed_here() {
+                    self.errors.push(d);
+                }
+                self.no_struct = saved;
+                return Ok(Block { stmts, span: lo.to(self.prev_span()) });
             }
             let start = self.pos;
             match self.stmt().and_then(|s| self.end_of_statement().map(|_| s)) {
@@ -1573,6 +1607,8 @@ impl<'a> Parser<'a> {
     fn unary(&mut self) -> PResult<Expr> {
         let lo = self.span();
         let op = match self.peek() {
+            // `a--b` subtracts `-b`; with nothing after them, the signs are another language's.
+            Tok::Minus if self.at_second_sign() && (self.line_ends_here() || matches!(self.peek_at(1), Tok::RParen | Tok::RBracket | Tok::Comma)) => return Err(self.no_steps()),
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
             Tok::Tilde => UnOp::BitNot,
@@ -1972,16 +2008,54 @@ impl<'a> Parser<'a> {
                 let m = self.match_expr()?;
                 ExprKind::Match(Box::new(m))
             }
-            // `x++` and `x--` from other languages (SPEC.md section 6: there is no `++`).
-            Tok::Plus | Tok::Minus if self.pos > 0 && self.toks[self.pos - 1].tok == *self.peek() && self.toks[self.pos - 1].span.hi == self.span().lo => {
-                let op = if self.at(&Tok::Plus) { "+" } else { "-" };
-                let both = self.toks[self.pos - 1].span.to(self.span());
-                return Err(Diagnostic::new("E0001", format!("Uni has no `{}{}`", op, op), both, format!("write ` {}= 1`", op))
-                    .fix(format!("write ` {}= 1`", op), vec![crate::diag::edit(both, format!(" {}= 1", op))]));
-            }
+            Tok::Plus if self.at_second_sign() => return Err(self.no_steps()),
             _ => return Err(self.error_expected("an expression")),
         };
         Ok(Expr { kind, span: lo.to(self.prev_span()) })
+    }
+
+    /// Whether the next token is the second sign of `++` or `--`.
+    fn at_second_sign(&self) -> bool {
+        self.pos > 0 && self.toks[self.pos - 1].tok == *self.peek() && self.toks[self.pos - 1].span.hi == self.span().lo
+    }
+
+    /// Whether nothing comes after the next token, an operator, on its line. The line break is
+    /// no token, since a line that ends with an operator goes on.
+    fn line_ends_here(&self) -> bool {
+        let next = &self.toks[(self.pos + 1).min(self.toks.len() - 1)];
+        matches!(next.tok, Tok::RBrace | Tok::Eof) || self.src[self.span().hi as usize..next.span.lo as usize].contains('\n')
+    }
+
+    /// The error for `x++` and `x--` from other languages (SPEC.md section 6: there is no `++`).
+    fn no_steps(&self) -> Diagnostic {
+        let op = if self.at(&Tok::Plus) { "+" } else { "-" };
+        let both = self.toks[self.pos - 1].span.to(self.span());
+        let what = format!("Uni has no `{}{}`", op, op);
+        // Inside an expression, as in `print(n++)`, an assignment would be no better.
+        if !self.steps_alone() {
+            return Diagnostic::new("E0001", what, both, format!("change the variable in a statement of its own, with `{}= 1`", op));
+        }
+        Diagnostic::new("E0001", what, both, format!("write ` {}= 1`", op)).fix(format!("write ` {}= 1`", op), vec![crate::diag::edit(both, format!(" {}= 1", op))])
+    }
+
+    /// Whether the `++` or `--` whose second sign is the next token comes after a variable, a
+    /// field or an element, with nothing else in its statement: `n++` on a line of its own.
+    fn steps_alone(&self) -> bool {
+        if !self.line_ends_here() {
+            return false;
+        }
+        let mut depth = 0;
+        for t in self.toks[..self.pos - 1].iter().rev() {
+            match t.tok {
+                Tok::RBracket => depth += 1,
+                Tok::LBracket if depth > 0 => depth -= 1,
+                _ if depth > 0 => {}
+                Tok::Ident(_) | Tok::Dot | Tok::Int(_) => {}
+                Tok::Newline | Tok::LBrace => return true,
+                _ => return false,
+            }
+        }
+        false
     }
 
     fn struct_lit(&mut self, ty: Expr) -> PResult<Expr> {

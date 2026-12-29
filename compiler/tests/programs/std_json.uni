@@ -25,4 +25,18 @@ fn main(): Result<void> {
     print(json.parse("1e400"))
     print(json.parse("-0.5e-3"))
     print(json.parse("\"tab\there\""))
+    paths()?
+}
+
+/// Lookups by path: what they find, and what a path that leads nowhere gives.
+fn paths(): Result<void> {
+    const v = json.parse("\{\"a\": \{\"b\": [\"hey\", [1, 2]], \"0\": 5\}, \"\": 7\}")?
+    print("{v.get_path("a.b.0")} {v.get_path("a.b")} {v.get_path("a.0")} {v.get_path("a.b.1.1")} {v.get_path("")}")
+    print("{v.get_path("a.b.2")} {v.get_path("a.b.-1")} {v.get_path("a.b.")} {v.get_path("a.b.0.x")} {v.get_path("no.b")}")
+    print("{v.get_path("a.b.99999999999999999999")} {v.get_path("a..b")} {json.int(1).get_path("a")}")
+    print("{v.text_at("a.b.0")} {v.text_at("a.b")} {v.text_at("a.b.1.0")} {v.text_at("no")}")
+    print("{v.items_at("a.b.1").len} {v.items_at("a.b").len} {v.items_at("a.b.0").len} {v.items_at("a.b.1.0").len}")
+    for i in 0..2 {
+        print(v.get_path("a.b.{i}"))
+    }
 }

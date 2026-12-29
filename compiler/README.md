@@ -497,7 +497,10 @@ Generated code follows the rules that make C parity possible:
 - A map keeps its entries in arrays in insertion order, with an open-addressing
   index of twice their capacity holding entry numbers. Removing leaves a hole
   that iteration skips; holes are squeezed out instead of growing when at
-  least half the entries are gone.
+  least half the entries are gone, and by the removal that leaves three of
+  four, which gives back the memory too. Iteration starts at the first entry
+  there is, so taking the oldest entry again and again is not a walk over the
+  ones already taken.
 
 ## Tests
 

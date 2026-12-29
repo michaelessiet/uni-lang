@@ -11,6 +11,7 @@
 //! (outside lists). HTML and reference links are not read yet: their lines are paragraphs.
 @experimental import ui
 @experimental import ui.editor
+import time
 
 // ---- The document.
 
@@ -1091,6 +1092,44 @@ fn emphasis(mut toks: List<Tok>) {
 
 // ---- Showing a document.
 
+/// How `Markdown` draws a document, where it is not as it comes.
+pub struct Style {
+    /// How large the text is beside its usual size, the room between blocks with it: 1.2 is a
+    /// fifth larger.
+    pub scale: f64 = 1
+    /// The room between two blocks. The others are `None` where they are the same: between two
+    /// items of a list, over a heading, and between a heading and what it heads.
+    pub gap: f64 = 10
+    pub item_gap: f64? = None
+    pub gap_above_heading: f64? = None
+    pub gap_below_heading: f64? = None
+    /// The hairlines: a rule, a table's grid and a quote's bar.
+    pub line_color: ui.Color = Border
+    pub link_color: ui.Color = Accent
+    /// Code in a line of text, and the box of a code block, which has no edge unless given one.
+    pub code_color: ui.Color = Danger
+    pub code_background: ui.Color = Subtle
+    pub code_border: ui.Color? = None
+
+    /// The room between any two blocks where it is the same for all; 0 where it is not.
+    fn even(self): f64 {
+        return if self.item_gap == None && self.gap_above_heading == None && self.gap_below_heading == None { self.gap * self.scale } else { 0 }
+    }
+
+    /// The room between two blocks, one after the other.
+    fn between(self, before: Block, b: Block): f64 {
+        var g: f64? = None
+        if b.kind == Heading {
+            g = self.gap_above_heading
+        } else if before.kind == Heading {
+            g = self.gap_below_heading
+        } else if before.kind == Item && b.kind == Item {
+            g = self.item_gap
+        }
+        return (g ?? self.gap) * self.scale
+    }
+}
+
 /// A document shown as elements: paragraphs and headings as rich text, list items with their
 /// bullets, numbers or checkboxes, quotes with a bar beside them, code blocks on a tinted box
 /// in the colours of their language, tables as a grid, and rules as dividers. Links are
@@ -1102,11 +1141,15 @@ fn emphasis(mut toks: List<Tok>) {
 /// fence) and its text, as `editor.Highlight`s named as tree-sitter names its captures; the
 /// theme colours them as it does an editor's. `known_highlights`, the default, knows Uni and
 /// JSON; a program with tree-sitter grammars gives its own (`treesitter.Highlighter`). It is
-/// called each time the document is shown, so a program that shows long code often keeps
-/// what it worked out. With `actions`, a code block shows its language and a Copy button, and
-/// a table buttons that copy it as Markdown and as CSV. With `selectable`, the text of each
+/// called each time the document is built, which it is not when its parent is and its source and
+/// options are the same: give a function, or a closure that uses no variable from around it. With `actions`, a code block shows its language and a Copy button, and
+/// a table buttons that copy it as Markdown and as CSV; the one pressed says "Copied" for a
+/// moment. With `selectable`, the text of each
 /// block (a paragraph, a heading, a list item, a code block, a table's cell) can be selected
 /// with the pointer and copied, as `.selectable()` lets a `Text`'s be, from one block into the next.
+///
+/// `style` sets the text's size, the room between blocks and the colours. With `read_only`, a
+/// task's box shows whether it is ticked and is not pressed, as in a message.
 pub struct Markdown implements ui.Component {
     pub source: String
     pub on_task: ui.Event<i64>
@@ -1114,40 +1157,82 @@ pub struct Markdown implements ui.Component {
     pub highlight: fn(str, str): List<editor.Highlight> = known_highlights
     pub actions: bool = false
     pub selectable: bool = false
+    pub style: Style = Style {}
+    pub read_only: bool = false
     /// What was copied last, and how many times anything was, which keys the copy.
     @state copied: String = ""
     @state copies: i64 = 0
+    /// The button that says "Copied": where its block is in the source, and its label.
+    @state said: (i64, String)? = None
 
     fn view(self): ui.View<Markdown> {
         const doc = document(self.source)
         // Selectable as a whole too: a press beside a list's bullet or between two blocks
         // selects from the block nearest it.
-        return selectable(Column(gap: 10) {
-            for b in doc.blocks {
-                quoted(b.quote, self.block_view(b))
-            }
-            if self.copies > 0 {
-                CopyToClipboard(self.copies, ui.ClipContent { text: Some(self.copied.copy()) })
-            }
-        }, self.selectable)
+        var views = self.block_views(doc.blocks, 0, doc.blocks.len, 0)
+        if self.copies > 0 {
+            views.push(CopyToClipboard(self.copies, ui.ClipContent { text: Some(self.copied.copy()) }))
+            views.push(Effect(self.copies, run: () => a_moment(), then: (mut me, _: bool) => me.said = None))
+        }
+        return selectable(Column(gap: self.style.even(), children: views), self.selectable)
     }
 
-    fn copy(mut self, own text: String) {
+    /// Blocks `from` to `to`, which are in `depth` quotes. Those in one more are a quote, with one
+    /// bar down the whole of it.
+    fn block_views(self, blocks: [Block], from: i64, to: i64, depth: i64): List<ui.View<Markdown>> {
+        var out: List<ui.View<Markdown>> = []
+        var i = from
+        while i < to {
+            if i > from && self.style.even() == 0 {
+                out.push(Row(height: self.style.between(blocks[i - 1], blocks[i])))
+            }
+            const start = i
+            while i < to && blocks[i].quote > depth {
+                i += 1
+            }
+            if i == start {
+                out.push(self.block_view(blocks[i]))
+                i += 1
+                continue
+            }
+            var inside = self.block_views(blocks, start, i, depth + 1)
+            out.push(Row(gap: 10) {
+                Column(width: 3, background: self.style.line_color, radius: 1.5)
+                if inside.len == 1 {
+                    inside.pop()!
+                } else {
+                    Column(gap: self.style.even(), grow: 1, children: inside)
+                }
+            })
+        }
+        return out
+    }
+
+    /// Copies `text`, for the button `label` of the block at `at`.
+    fn copy(mut self, own text: String, at: i64, own label: String) {
         self.copied = text
         self.copies += 1
+        self.said = Some((at, label))
+    }
+
+    fn copy_button(self, label: str, own text: String, at: i64): ui.View<Markdown> {
+        const name = label.copy()
+        const on = if const s = self.said { s.0 == at && s.1 == label } else { false }
+        return Button(if on { "Copied" } else { label }, on_click: (mut me) => me.copy(text.copy(), at, name.copy()), style: Ghost, size: Small, icon: if on { Some(Check) } else { None })
     }
 
     fn block_view(self, b: Block): ui.View<Markdown> {
+        const st = self.style
         return match b.kind {
-            Paragraph => rich(b.runs, 15, b.quote > 0, self.selectable)
-            Heading => selectable(RichText(size: heading_size(b.level), weight: Bold, color: if b.level >= 6 { Some(Muted) } else { None }) {
+            Paragraph => rich(b.runs, 15, b.quote > 0, self.selectable, st)
+            Heading => selectable(RichText(size: heading_size(b.level) * st.scale, weight: Bold, color: if b.level >= 6 { Some(Muted) } else { None }) {
                 for r in b.runs {
-                    span(r)
+                    span(r, st)
                 }
-            }, self.selectable)
+            }, self.selectable).accessibility(heading: b.level)
             Code => self.code_view(b)
-            Rule => Divider()
-            Item => item_view(b, self.selectable)
+            Rule => Divider(color: st.line_color)
+            Item => item_view(b, self.selectable, self.read_only, st)
             Table => self.table_view(b)
         }
     }
@@ -1155,20 +1240,19 @@ pub struct Markdown implements ui.Component {
     fn code_view(self, b: Block): ui.View<Markdown> {
         const language = first_word(b.info)
         const pieces = code_pieces(b.code, self.highlight(language, b.code))
-        const code = b.code.copy()
         // The language the fence names, and nothing for a block that names none (it was
         // labelled "text", a language nobody wrote).
-        return Column(background: Subtle, radius: 6) {
+        return Column(background: self.style.code_background, border: self.style.code_border, radius: 6) {
             if self.actions {
                 Row(align: Center, padding_x: 10, padding_y: 2) {
-                    Text(language, style: Caption, color: Muted, grow: 1)
-                    Button("Copy", on_click: (mut me) => me.copy(code.copy()), style: Ghost, size: Small)
+                    Text(language, style: Caption, size: 12 * self.style.scale, color: Muted, grow: 1)
+                    self.copy_button("Copy", b.code.copy(), b.start)
                 }
             }
             // A line of code is one line: one longer than the block scrolls across, where it
             // wrapped to the block's edge and read as a new line of code.
             Row(scroll: true) {
-                selectable(RichText(style: Code, wrap: false, padding: 10) {
+                selectable(RichText(style: Code, size: 13 * self.style.scale, wrap: false, padding: 10) {
                     for p in pieces {
                         Span(b.code[p.start..p.end], code: p.name)
                     }
@@ -1178,30 +1262,34 @@ pub struct Markdown implements ui.Component {
     }
 
     fn table_view(self, b: Block): ui.View<Markdown> {
-        const md = b.table_markdown()
-        const csv = b.table_csv()
         // Each column as wide as its widest cell, or, with less room, as its share of what
         // there is, its text wrapping between words (`.table()`); with less room than its
         // columns' longest words take, it scrolls across rather than break them.
         return Column(gap: 6) {
             Row(scroll: true) {
-                Column(border: Border, radius: 6) {
+                Column(border: self.style.line_color, radius: 6) {
                     for i in 0..b.rows.len {
                         if i > 0 {
-                            Divider()
+                            Divider(color: self.style.line_color)
                         }
-                        row_view(b, i, self.selectable)
+                        row_view(b, i, self.selectable, self.style)
                     }
                 }.table()
             }
             if self.actions {
                 Row(gap: 6, justify: End) {
-                    Button("Copy Markdown", on_click: (mut me) => me.copy(md.copy()), style: Ghost, size: Small)
-                    Button("Copy CSV", on_click: (mut me) => me.copy(csv.copy()), style: Ghost, size: Small)
+                    self.copy_button("Copy Markdown", b.table_markdown(), b.start)
+                    self.copy_button("Copy CSV", b.table_csv(), b.start)
                 }
             }
         }
     }
+}
+
+/// How long a button says "Copied".
+async fn a_moment(): bool {
+    await time.sleep(1600)
+    return true
 }
 
 /// The highlights of code in `language` that uni knows (`ui.Language`): Uni and JSON. Code in
@@ -1282,37 +1370,27 @@ fn first_word(s: str): String {
     return s[0..i].copy()
 }
 
-fn row_view(b: Block, i: i64, can_select: bool): ui.View<Markdown> {
+fn row_view(b: Block, i: i64, can_select: bool, st: Style): ui.View<Markdown> {
     const background: ui.Color? = if i == 0 { Some(Subtle) } else { None }
     return Row(background: background) {
         for j in 0..b.rows[i].len {
-            cell_view(b.rows[i][j], i == 0, b.aligns[j], can_select)
+            cell_view(b.rows[i][j], i == 0, b.aligns[j], can_select, st)
         }
     }
 }
 
-fn cell_view(runs: [Run], header: bool, align: ColumnAlign, can_select: bool): ui.View<Markdown> {
+fn cell_view(runs: [Run], header: bool, align: ColumnAlign, can_select: bool, st: Style): ui.View<Markdown> {
     const weight_of: ui.Weight? = if header { Some(Bold) } else { None }
     const a = match align {
         Center => ui.TextAlign.Center
         Right => ui.TextAlign.End
         _ => ui.TextAlign.Start
     }
-    return selectable(RichText(size: 14, weight: weight_of, align: a, padding_x: 10, padding_y: 6) {
+    return selectable(RichText(size: 14 * st.scale, weight: weight_of, align: a, padding_x: 10, padding_y: 6) {
         for r in runs {
-            span(r)
+            span(r, st)
         }
     }, can_select)
-}
-
-fn quoted(depth: i64, own v: ui.View<Markdown>): ui.View<Markdown> {
-    if depth <= 0 {
-        return v
-    }
-    return Row(gap: 10) {
-        Column(width: 3, background: Border, radius: 1.5)
-        quoted(depth - 1, v)
-    }
 }
 
 /// A heading's size by its level: each level its own, the fifth the body's size in bold, and
@@ -1328,36 +1406,40 @@ fn heading_size(level: i64): f64 {
     }
 }
 
-fn item_view(b: Block, can_select: bool): ui.View<Markdown> {
+fn item_view(b: Block, can_select: bool, read_only: bool, st: Style): ui.View<Markdown> {
+    const indent = (20 * b.depth - 8) as f64 * st.scale
     const at = b.task_at
     if b.task {
+        // The box alone, and the text beside it as any item's: it wraps, and keeps its bold
+        // and its links. A screen reader has the text as the box's name, and once more only
+        // where there is a link in it to follow.
         return Row(gap: 8, align: Start) {
             if b.depth > 0 {
-                Column(width: (20 * b.depth - 8) as f64)
+                Column(width: indent)
             }
-            Checkbox(b.checked, label: plain(b.runs), on_toggle: (mut me) => me.on_task(at))
+            Checkbox(b.checked, label: "", on_toggle: (mut me) => me.on_task(at), disabled: read_only).accessibility(label: plain(b.runs))
+            rich(b.runs, 15, false, can_select, st).accessibility(hidden: !b.runs.iter().any((r) => r.link.len > 0))
         }
     }
-    const marker = if b.number.len > 0 { b.number.copy() } else { "•".copy() }
     return Row(gap: 8, align: Start) {
         if b.depth > 0 {
-            Column(width: (20 * b.depth - 8) as f64)
+            Column(width: indent)
         }
         // A number ends at the same place whatever its digits, up to 99, so the full stops
         // and the items' text line up from 9 to 10.
         if b.number.len > 0 {
-            Text(marker, color: Muted, min_width: 24, align: End)
+            Text(b.number, size: 14 * st.scale, color: Muted, min_width: 24 * st.scale, align: End)
         } else {
-            Text(marker, color: Muted, min_width: 14)
+            Text("•", size: 14 * st.scale, color: Muted, min_width: 14 * st.scale)
         }
-        rich(b.runs, 15, false, can_select)
+        rich(b.runs, 15, false, can_select, st)
     }
 }
 
-fn rich(runs: [Run], size: f64, muted: bool, can_select: bool): ui.View<Markdown> {
-    return selectable(RichText(size: size, color: if muted { Some(Muted) } else { None }, grow: 1) {
+fn rich(runs: [Run], size: f64, muted: bool, can_select: bool, st: Style): ui.View<Markdown> {
+    return selectable(RichText(size: size * st.scale, color: if muted { Some(Muted) } else { None }, grow: 1) {
         for r in runs {
-            span(r)
+            span(r, st)
         }
     }, can_select)
 }
@@ -1367,13 +1449,13 @@ fn selectable(own v: ui.View<Markdown>, on: bool): ui.View<Markdown> {
     return if on { v.selectable() } else { v }
 }
 
-fn span(r: Run): ui.View<Markdown> {
+fn span(r: Run, st: Style): ui.View<Markdown> {
     const weight: ui.Weight? = if r.strong { Some(Bold) } else { None }
     var color: ui.Color? = None
     if r.link.len > 0 {
-        color = Some(Accent)
+        color = Some(st.link_color)
     } else if r.code {
-        color = Some(Danger)
+        color = Some(st.code_color)
     }
     if r.link.len > 0 {
         const to = r.link.copy()
@@ -1511,7 +1593,7 @@ struct Page implements ui.Component {
 test "a document shown, and a task ticked through it" {
     var t = ui.start_test(Page {})
     const l = t.layout()
-    assert l.contains("RichText \"Notes\"") && l.contains("Checkbox \"milk\"") && l.contains("RichText \"eggs\"") && l.contains("RichText \"a quote\"")
+    assert l.contains("RichText \"Notes\"") && l.contains("Checkbox \"milk\"") && l.contains("RichText \"milk\"") && l.contains("RichText \"eggs\"") && l.contains("RichText \"a quote\"")
     t.click(role: Checkbox, label: "milk")
     assert t.root.text.contains("- [x] milk")
     // A click on a link's text calls `on_link`; one on the text before it does not.

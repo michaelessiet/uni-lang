@@ -1,0 +1,91 @@
+// Inside a scroll view only what can be seen is painted: of many rows those in view, and of a
+// long text its lines in view. What is drawn past its own box is still drawn where it shows: a
+// shadow, a child outside its parent, a text in a box too short for it, a focus ring, a view
+// moving on a spring. The view around it, a table's too, is painted as before.
+
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    long: bool = false
+    @state low: bool = false
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 300, height: 200) {
+            Scroll(height: 200, key: 1) {
+                if self.long {
+                    Text("line of a long text ".repeat(400), key: 2)
+                } else {
+                    for i in 0..500 {
+                        Row(height: 40) {
+                            Text("Row {i}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Edges implements ui.Component {
+    @state low: bool = false
+
+    fn view(self): ui.View<Edges> {
+        return Window("Edges", width: 300, height: 200) {
+            Scroll(height: 200, key: 1) {
+                Column(height: 60, shrink: 0) {
+                    Button("Focused", on_click: (mut me) => { me.low = !me.low }, height: 20)
+                    Text("one two three four five six seven eight nine ten", width: 80, height: 20, key: 5)
+                }
+                Column(height: 30, width: 100, background: Surface, shrink: 0).shadow(y: 30, blur: 10)
+                Column(height: 10, shrink: 0) {
+                    Column(height: 90, shrink: 0) {
+                        Spacer()
+                        Text("Below its parent")
+                    }
+                }
+                if self.low {
+                    Column(height: 600, shrink: 0)
+                }
+                Text("Moves", key: 9).animated()
+                Column(height: 600, shrink: 0)
+                Text("Last")
+            }
+        }
+    }
+}
+
+fn count(scene: str, part: str): i64 {
+    return scene.split(part).count() - 1
+}
+
+fn main() {
+    var rows = ui.testing.start(Page {})
+    print("rows painted: {count(rows.scene(), "\"Row ")}")
+    rows.scroll(4000, key: 1)
+    print("scrolled: {count(rows.scene(), "\"Row ")}, from {if rows.scene().contains("\"Row 100\"") { "row 100" } else { "another" }}")
+
+    var long = ui.testing.start(Page { long: true })
+    const lines = long.frame_of(key: 2).height / 20
+    print("a text of {if lines > 100 { "over 100" } else { "few" }} lines, painted: {count(long.scene(), "\ntext ")}")
+
+    // Each thing scrolled until its own box has left at the top and what it draws has not.
+    var e = ui.testing.start(Edges {})
+    e.press("tab")
+    e.scroll_at(150, 100, 21)
+    print("a focus ring, its button gone: {count(e.scene(), "quad -3 -24 306 26")}")
+    e.scroll_at(150, 100, 43)
+    print("a text below its short box, its box gone: {e.scene().contains("seven")}")
+    e.scroll_at(150, 100, 34)
+    print("a shadow, its view gone: {count(e.scene(), "shadow ")}")
+    e.scroll_at(150, 100, 60)
+    print("a child below its parent: {e.scene().contains("Below its parent")}")
+    print("what is out of view: {e.scene().contains("\"Last\"")}")
+    // Moved out of view by 600 points, it is seen on its way there.
+    e.root.low = true
+    e.refresh()
+    e.advance(30)
+    print("a view on its way out of view: {e.scene().contains("Moves")}")
+    e.settle()
+    print("there: {e.scene().contains("Moves")}")
+}

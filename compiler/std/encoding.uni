@@ -1,4 +1,5 @@
-//! Bytes as text: base64 (RFC 4648), its URL-safe form, and hexadecimal.
+//! Bytes as text: base64 (RFC 4648), its URL-safe form, and hexadecimal; and UTF-8 that arrives
+//! in pieces.
 //!
 //! ```uni
 //! const text = encoding.base64("hello".bytes().to_list())
@@ -9,6 +10,18 @@
 
 const ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 const URL_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/// The value of each ASCII character in either alphabet, -1 for one in neither.
+const VALUES64: [i8; 128] = [
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 62, -1, 62, -1, 63,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, -1, -1, -1, -1, -1, -1,
+    -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, -1, -1, -1, -1, 63,
+    -1, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, -1, -1, -1, -1, -1,
+]
 
 /// Standard base64, with `=` padding.
 pub fn base64(data: [u8]): String {
@@ -32,15 +45,35 @@ pub fn base64url(data: [u8]): String {
 /// assert encoding.base64_decode("a+b_").is_error()
 /// ```
 pub fn base64_decode(text: str): Result<List<u8>> {
-    var out = List<u8>.new()
+    var out = List<u8>.with_capacity(text.len / 4 * 3 + 3)
     var acc = 0
     var bits = 0
     var chars = 0
     var pad = 0
+    var i = 0
     // `+` and `/` say the standard alphabet; `-` and `_` the URL-safe one.
     var standard = false
     var url_safe = false
-    for c in text.bytes() {
+    while i < text.len {
+        // Four letters or digits are three bytes; everything else is read one at a time.
+        while bits == 0 && pad == 0 && i + 4 <= text.len {
+            const (v0, v1, v2, v3) = (value64(text[i]), value64(text[i + 1]), value64(text[i + 2]), value64(text[i + 3]))
+            if (v0 | v1 | v2 | v3) < 0 || v0 > 61 || v1 > 61 || v2 > 61 || v3 > 61 {
+                break
+            }
+            const n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3
+            out.push((n >> 16) as u8)
+            out.push(((n >> 8) & 255) as u8)
+            out.push((n & 255) as u8)
+            chars += 4
+            acc = 0
+            i += 4
+        }
+        if i >= text.len {
+            break
+        }
+        const c = text[i]
+        i += 1
         if c == 32 || c == 10 || c == 13 || c == 9 {
             continue
         }
@@ -116,6 +149,65 @@ pub fn hex_decode(text: str): Result<List<u8>> {
     return out
 }
 
+/// Reads UTF-8 text that arrives in pieces, as from a pipe or a network connection, where a piece
+/// may end inside a character: `feed` gives the characters that are whole and keeps the start of
+/// the last one until the rest of it comes. What isn't UTF-8 is U+FFFD, as in
+/// `String.from_utf8_lossy`, and the texts one after another are what that gives for all the bytes.
+///
+/// ```uni
+/// const cafe = "café".bytes().to_list()
+/// var d = encoding.utf8_decoder()
+/// assert d.feed(cafe[0..4]) == "caf"
+/// assert d.feed(cafe[4..5]) == "é"
+/// assert d.finish() == ""
+/// ```
+pub fn utf8_decoder(): Utf8Decoder {
+    return Utf8Decoder {}
+}
+
+/// Text from bytes that arrive in pieces; `utf8_decoder` makes one.
+pub struct Utf8Decoder {
+    /// The bytes of a character whose end has not come: three at most.
+    held: List<u8> = []
+
+    /// The text `data` brings: every character that ends in it.
+    pub fn feed(mut self, data: [u8]): String {
+        if self.held.len > 0 {
+            self.held.extend(data)
+            const whole = whole_utf8(self.held)
+            const text = String.from_utf8_lossy(self.held[0..whole])
+            self.held = self.held[whole..self.held.len].copy()
+            return text
+        }
+        const whole = whole_utf8(data)
+        self.held.extend(data[whole..data.len])
+        return String.from_utf8_lossy(data[0..whole])
+    }
+
+    /// The end of the text: U+FFFD for each byte of a character that was cut short, which is
+    /// nothing for text that ended well. The decoder can then be used for another text.
+    pub fn finish(mut self): String {
+        const text = String.from_utf8_lossy(self.held)
+        self.held.clear()
+        return text
+    }
+}
+
+/// How many bytes of `data` come before a character at its end that more bytes may complete.
+fn whole_utf8(data: [u8]): i64 {
+    var at = data.len
+    while at > 0 && data.len - at < 3 {
+        at -= 1
+        const b = data[at]
+        if b & 192 == 128 {
+            continue
+        }
+        const len = if b >= 240 && b <= 244 { 4 } else if b >= 224 && b < 240 { 3 } else if b >= 194 && b < 224 { 2 } else { 1 }
+        return if data.len - at < len { at } else { data.len }
+    }
+    return data.len
+}
+
 fn encode64(data: [u8], alphabet: str, pad: bool): String {
     var out = String.new()
     var i = 0
@@ -147,26 +239,97 @@ fn push4(mut out: String, alphabet: str, n: i64, count: i64) {
 }
 
 fn value64(c: u8): i64 {
-    const v = c as i64
-    if v >= 65 && v <= 90 {
-        return v - 65
-    }
-    if v >= 97 && v <= 122 {
-        return v - 71
-    }
-    if v >= 48 && v <= 57 {
-        return v + 4
-    }
-    if v == 43 || v == 45 {
-        return 62
-    }
-    if v == 47 || v == 95 {
-        return 63
-    }
-    return -1
+    return if c < 128 { VALUES64[c as i64] as i64 } else { -1 }
 }
 
 fn hex_digit(c: u8): i64 {
     const d = c as i64
     return if d >= 48 && d <= 57 { d - 48 } else if d >= 97 && d <= 102 { d - 87 } else if d >= 65 && d <= 70 { d - 55 } else { -1 }
+}
+
+/// `text` with the characters HTML gives a meaning (`&`, `<`, `>`, `"` and `'`) written as
+/// entities, so that a browser shows it as it is, between tags or in a quoted attribute. This
+/// does not make a text safe inside a `<script>`, a style, or an attribute without quotes, nor
+/// a link safe to follow: `javascript:` has nothing to escape.
+///
+/// ```uni
+/// assert encoding.html_escape("<b> & 'c'") == "&lt;b&gt; &amp; &#39;c&#39;"
+/// ```
+pub fn html_escape(text: str): String {
+    var out = String.new()
+    var from = 0
+    for i in 0..text.len {
+        const b = text[i]
+        const name = if b == '&' { "&amp;" } else if b == '<' { "&lt;" } else if b == '>' { "&gt;" } else if b == '"' { "&quot;" } else if b == '\'' { "&#39;" } else { "" }
+        if name.len > 0 {
+            out.push(text[from..i])
+            out.push(name)
+            from = i + 1
+        }
+    }
+    out.push(text[from..text.len])
+    return out
+}
+
+/// `text` with HTML's entities read back: numbers, as `&#39;` and `&#x27;`, and the names `amp`,
+/// `lt`, `gt`, `quot`, `apos` and `nbsp`. Any other name, and an `&` that starts no entity, stays
+/// as it is written. Tags stay too: this is not a way to get the text out of a page.
+///
+/// ```uni
+/// assert encoding.html_unescape("Fish &amp; chips &#8212; &pound;9") == "Fish & chips \u{2014} &pound;9"
+/// ```
+pub fn html_unescape(text: str): String {
+    var out = String.new()
+    var from = 0
+    var i = 0
+    while i < text.len {
+        if text[i] == '&' {
+            var end = i + 1
+            while end < text.len && end - i <= 9 && text[end] != ';' && text[end] != '&' {
+                end += 1
+            }
+            if end < text.len && text[end] == ';' {
+                if const c = entity(text[i + 1..end]) {
+                    out.push(text[from..i])
+                    out.push_char(c)
+                    from = end + 1
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    out.push(text[from..text.len])
+    return out
+}
+
+/// The character an entity stands for, `name` being what is between `&` and `;`.
+fn entity(name: str): char? {
+    if name.starts_with("#") {
+        const hex = name.starts_with("#x") || name.starts_with("#X")
+        const digits = name[if hex { 2 } else { 1 }..name.len]
+        var code = 0
+        for b in digits.bytes() {
+            const d = hex_digit(b)
+            if d < 0 || (!hex && d > 9) {
+                return None
+            }
+            code = code * (if hex { 16 } else { 10 }) + d
+        }
+        // Not NUL, which HTML does not allow, nor half of a surrogate pair.
+        if code == 0 || code > 1114111 || (code >= 55296 && code <= 57343) {
+            return None
+        }
+        return code as u32 as char
+    }
+    return match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some('\u{a0}'),
+        _ => None,
+    }
 }

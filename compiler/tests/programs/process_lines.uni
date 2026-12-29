@@ -1,0 +1,86 @@
+// Text a child writes, read while it runs: lines whole however the pieces fall, with a character
+// that arrives in two of them, and `encoding.utf8_decoder` for text without lines.
+import encoding
+import process
+
+@blocking
+fn child(script: str): Result<process.Child> {
+    return process.command("sh", ["-c", script]).stdout(process.Stdio.Piped).stderr(process.Stdio.Piped).spawn()
+}
+
+@blocking
+fn blocking_part(): Result<void> {
+    // "caf\303" and "\251" are two writes, and so two reads.
+    const c = child("printf 'caf\\303'; sleep 0.05; printf '\\251 ok\\r\\n\\nnext'; sleep 0.05; printf ' line\\nlast\\377'")?
+    const lines = c.stdout.lines()
+    while const line = lines.next_blocking()? {
+        print("[{line}]")
+    }
+    print(lines.next_blocking()?)
+    print(c.wait_blocking()?)
+
+    // A line that takes longer than the time limit is not lost, nor is its start.
+    const slow = child("printf 'one\\nhal'; exec sleep 30")?
+    const patient = slow.stdout.with_timeout(50).lines()
+    print(patient.next_blocking()?)
+    print(process.is_timeout(patient.next_blocking().err()!))
+    _ = slow.kill()
+    _ = slow.wait_blocking()?
+    print(patient.next_blocking()?)
+
+    // A line of many reads, and many lines in one.
+    const big = child("head -c 300000 /dev/zero | tr '\\0' x; echo; seq 1 20000")?
+    const all = big.stdout.lines()
+    print((all.next_blocking()? ?? "").len)
+    var n = 0
+    var sum = 0
+    while const line = all.next_blocking()? {
+        n += 1
+        sum += i64.parse(line)?
+    }
+    print("{n} {sum}")
+    _ = big.wait_blocking()?
+
+    // No pipe.
+    print(process.command("true", []).spawn()?.stdout.lines().next_blocking())
+}
+
+fn decoder_part() {
+    // Every way to cut a text in two or three gives the text.
+    const text = "aé€😀\u{FFFD}z"
+    const bytes = text.bytes().to_list()
+    var wrong = 0
+    for i in 0..bytes.len + 1 {
+        for j in i..bytes.len + 1 {
+            var d = encoding.utf8_decoder()
+            const got = "{d.feed(bytes[0..i])}{d.feed(bytes[i..j])}{d.feed(bytes[j..bytes.len])}{d.finish()}"
+            if got != text {
+                wrong += 1
+            }
+        }
+    }
+    // Bytes that are not UTF-8 come out as they do from the whole.
+    const broken: List<u8> = [0xC3, 0x28, 0xE2, 0x82, 0x41, 0x80, 0xF0, 0x9F, 0x98, 0xC3, 0xA9, 0xC0, 0xF5, 0xED, 0xA0, 0x80, 0xE2, 0x82]
+    const whole = String.from_utf8_lossy(broken)
+    for i in 0..broken.len + 1 {
+        for j in i..broken.len + 1 {
+            var d = encoding.utf8_decoder()
+            if "{d.feed(broken[0..i])}{d.feed(broken[i..j])}{d.feed(broken[j..broken.len])}{d.finish()}" != whole {
+                wrong += 1
+            }
+        }
+    }
+    print("wrong: {wrong}")
+}
+
+async fn main(): Result<void> {
+    decoder_part()
+    await spawn(() => blocking_part())?
+
+    const c = process.command("sh", ["-c", "printf 'a\\303'; sleep 0.05; printf '\\251\\nb'"]).stdout(process.Stdio.Piped).spawn()?
+    const lines = c.stdout.lines()
+    while const line = await lines.next()? {
+        print("async [{line}]")
+    }
+    print(await c.wait()?)
+}

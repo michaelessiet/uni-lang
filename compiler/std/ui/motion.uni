@@ -1,7 +1,11 @@
 // ---- Motion (section 2.11): springs that move what `.animated` changes and what
 // `.transition` brings in and takes out, stepped by the window's clock.
 
-/// A value moving towards its target as a damped spring does, its mass 1.
+/// How a value moves over a set time: at one speed, slowing, or quickening and then slowing.
+enum Ease { Even, Out, InOut }
+
+/// A value moving towards its target as a damped spring does, its mass 1; or, with `over`, in
+/// that many milliseconds, along `ease`.
 struct Spring {
     value: f64 = 0
     target: f64 = 0
@@ -13,6 +17,14 @@ struct Spring {
     /// the screen and cannot be seen to move. Run on to a hundredth of a point, a spring had
     /// the window drawn for a third as long again as anything was seen to move.
     rest: f64 = 0.3
+    /// Milliseconds to wait before it moves.
+    wait: f64 = 0
+    over: f64 = 0
+    ease: Ease = Even
+    /// Under `over`: where it started from towards `aim`, and how long ago (-1 when it has not).
+    from: f64 = 0
+    aim: f64 = 0
+    since: f64 = -1
 
     fn at_rest(self): bool {
         return self.value == self.target && self.velocity == 0
@@ -21,7 +33,16 @@ struct Spring {
     /// Moves on by `dt` milliseconds, in steps of at most 4, so that it moves the same at any
     /// frame rate; close enough to its target and slow enough (`rest`), it stops there.
     fn step(mut self, dt: f64) {
-        var left = dt / 1000
+        if self.at_rest() {
+            return
+        }
+        const waited = math.min(self.wait, dt)
+        self.wait -= waited
+        if self.over > 0 {
+            self.step_timed(dt - waited)
+            return
+        }
+        var left = (dt - waited) / 1000
         while left > 0 && !self.at_rest() {
             const h = math.min(left, 0.004)
             const a = -self.stiffness * (self.value - self.target) - self.damping * self.velocity
@@ -35,10 +56,55 @@ struct Spring {
         }
     }
 
+    /// Moves on by `dt` milliseconds of the time it has, starting again from where it is when its
+    /// target is another than it was on its way to.
+    fn step_timed(mut self, dt: f64) {
+        if dt <= 0 {
+            return
+        }
+        if self.since < 0 || self.aim != self.target {
+            self.from = self.value
+            self.aim = self.target
+            self.since = 0
+        }
+        self.since += dt
+        const k = self.since / self.over
+        if k >= 1 {
+            self.snap_to(self.target)
+            return
+        }
+        const eased = match self.ease {
+            Even => k
+            Out => 1 - (1 - k) * (1 - k) * (1 - k)
+            InOut => k * k * (3 - 2 * k)
+        }
+        self.value = self.from + (self.target - self.from) * eased
+        // Not at rest, wherever it is.
+        self.velocity = (self.target - self.from) / self.over * 1000
+    }
+
+    /// Everything about it moved by `by`, as what it is in moved.
+    fn shift(mut self, by: f64) {
+        self.value += by
+        self.target += by
+        self.from += by
+        self.aim += by
+    }
+
+    /// Sends it towards `to`, `delay` milliseconds from now if it was at rest.
+    fn go_to(mut self, to: f64, delay: f64) {
+        if self.at_rest() && to != self.target {
+            self.wait = delay
+        }
+        self.target = to
+    }
+
     fn snap_to(mut self, to: f64) {
         self.value = to
         self.target = to
         self.velocity = 0
+        self.wait = 0
+        self.since = -1
     }
 }
 
@@ -48,6 +114,15 @@ fn spring(curve: Curve, at: f64): Spring {
         Spring => Spring { value: at, target: at, stiffness: 300, damping: 26 }
         Smooth => Spring { value: at, target: at, stiffness: 120, damping: 22 }
         Snappy => Spring { value: at, target: at, stiffness: 520, damping: 46 }
+        Springy(ms, bounce) => {
+            // The spring whose undamped swing takes `ms`, damped to overshoot by its bounce.
+            const w = 2 * math.PI / (math.max(ms, 1.0) / 1000)
+            const left = 1 - math.max(0.0, math.min(bounce, 0.95))
+            Spring { value: at, target: at, stiffness: w * w, damping: 2 * w * left }
+        }
+        EaseOut(ms) => Spring { value: at, target: at, over: math.max(ms, 1.0), ease: Out }
+        EaseInOut(ms) => Spring { value: at, target: at, over: math.max(ms, 1.0), ease: InOut }
+        Linear(ms) => Spring { value: at, target: at, over: math.max(ms, 1.0) }
     }
 }
 
@@ -133,8 +208,9 @@ fn tinted(a: Anim): Rgba {
 
 /// Moves a view under `.animated` towards the opacity and background its view gives now.
 fn follow_look(rt: Runtime, mut a: Anim, n: Node) {
+    const delay = n.style.animated_delay
     a.fades = true
-    a.alpha.target = n.style.opacity
+    a.alpha.go_to(n.style.opacity, delay)
     const given = shown_fill(rt, n)
     // A background that comes or goes fades in or out in its own colour.
     const before = tinted(a)
@@ -144,8 +220,9 @@ fn follow_look(rt: Runtime, mut a: Anim, n: Node) {
     }
     a.fill_from = if before.a <= 0 { Rgba { r: to.r, g: to.g, b: to.b, a: 0 } } else { before }
     a.fill_to = to
-    a.tint.value = 0
-    a.tint.velocity = 0
+    const waiting = if a.tint.at_rest() { delay } else { a.tint.wait }
+    a.tint.snap_to(0)
+    a.tint.wait = waiting
     a.tint.target = 1
 }
 
@@ -163,12 +240,31 @@ fn layer_transition(rt: Runtime, n: Node): Transition? {
     }
 }
 
-/// How a view enters and leaves: as its `.transition` says, or as a layer does by itself.
+/// How a view enters: as its `.transition` says, or as a layer does by itself.
 fn transition_of(rt: Runtime, n: Node): Transition? {
     if const t = n.style.transition {
         return Some(t)
     }
     return layer_transition(rt, n)
+}
+
+/// How a view leaves: the way it enters, unless its `.transition` says another.
+fn leave_of(rt: Runtime, n: Node): Transition? {
+    if const t = n.style.leave {
+        return Some(t)
+    }
+    return transition_of(rt, n)
+}
+
+/// Has the springs a transition moves go on the curve given it, if one was.
+fn transition_springs(mut a: Anim, n: Node) {
+    const curve = n.style.transition_curve ?? return
+    a.opacity = spring(curve, a.opacity.value)
+    a.dx = spring(curve, a.dx.value)
+    a.dy = spring(curve, a.dy.value)
+    a.scale = spring(curve, a.scale.value)
+    a.opacity.rest = 0.005
+    a.scale.rest = 0.001
 }
 
 /// Whether a view moves: under `.animated` or `.transition`, or as a layer coming and going.
@@ -258,6 +354,9 @@ fn transition_from(t: Transition): (f64, f64, f64, f64) {
         Scale => (0.0, 0.0, 0.0, 0.95)
         SlideLeft => (24.0, 0.0, 0.0, 1.0)
         SlideRight => (-24.0, 0.0, 0.0, 1.0)
+        Offset(x, y) => (x, y, 0.0, 1.0)
+        Grow(scale) => (0.0, 0.0, 0.0, math.max(scale, 0.0))
+        Instant => (0.0, 0.0, 1.0, 1.0)
     }
 }
 
@@ -285,6 +384,8 @@ fn sync_anims(mut rt: Runtime) {
     for e in rt.extra {
         collect_motion(rt, e, mut now, mut scrolled, mut scrolled_x, mut within, mut scrollers, 0.0, 0.0, "", 0.0, 0.0, Scroller {})
     }
+    // The views back in the view while they were still leaving.
+    var back: List<String> = []
     for p, n in now {
         const curve = n.style.animated ?? Spring
         const scroll = scrolled.get(p) ?? 0.0
@@ -309,13 +410,11 @@ fn sync_anims(mut rt: Runtime) {
             // was pulled past its end and sprang back, and a chip behind a row scrolled across.
             const by = scroll - a.scroll
             if by != 0.0 {
-                a.y.value -= by
-                a.y.target -= by
+                a.y.shift(-by)
             }
             const by_x = scroll_x - a.scroll_x
             if by_x != 0.0 {
-                a.x.value -= by_x
-                a.x.target -= by_x
+                a.x.shift(-by_x)
             }
             a.scroll = scroll
             a.scroll_x = scroll_x
@@ -325,10 +424,11 @@ fn sync_anims(mut rt: Runtime) {
                 a.scroll_x = scroll_x
                 a.within = around.copy()
             } else {
-                a.x.target = f.x
-                a.y.target = f.y
-                a.w.target = f.width
-                a.h.target = f.height
+                const delay = n.style.animated_delay
+                a.x.go_to(f.x, delay)
+                a.y.go_to(f.y, delay)
+                a.w.go_to(f.width, delay)
+                a.h.go_to(f.height, delay)
                 if n.style.animated != None {
                     follow_look(rt, mut a, n)
                 } else {
@@ -349,15 +449,41 @@ fn sync_anims(mut rt: Runtime) {
         a.scroll = scroll
         a.scroll_x = scroll_x
         a.within = around.copy()
-        if const t = transition_of(rt, n) {
+        if const g = leaving_at(rt, p, n) {
+            // Back while it was still leaving: it turns round where it is, rather than come in
+            // afresh beside a copy of itself on its way out. What is in it was drawn with it, and
+            // does not come in again by itself.
+            const was = rt.ghosts.remove(g).anim
+            transition_springs(mut a, n)
+            a.opacity.value = was.opacity.value
+            a.opacity.velocity = was.opacity.velocity
+            a.dx.value = was.dx.value
+            a.dx.velocity = was.dx.velocity
+            a.dy.value = was.dy.value
+            a.dy.velocity = was.dy.velocity
+            a.scale.value = was.scale.value
+            a.scale.velocity = was.scale.velocity
+            if n.style.transition == None {
+                layer_springs(mut a, true)
+            }
+            back.push(p.copy())
+        } else if back.iter().any((q) => under(p, q)) {
+            // As it was in the view around it.
+        } else if const t = transition_of(rt, n) {
             // A view that appears after the first frame enters; a list's row built again as it
             // is scrolled into view has not appeared, and is drawn as it is.
             if rt.motion_synced && !rt.reduce_motion && !scrolled_in(rt, p) {
                 const (dx, dy, o, sc) = transition_from(t)
+                transition_springs(mut a, n)
                 a.dx.value = dx
                 a.dy.value = dy
                 a.opacity.value = o
                 a.scale.value = sc
+                const delay = n.style.transition_delay
+                a.dx.wait = delay
+                a.dy.wait = delay
+                a.opacity.wait = delay
+                a.scale.wait = delay
                 if n.style.transition == None {
                     layer_springs(mut a, true)
                 }
@@ -400,19 +526,28 @@ fn sync_anims(mut rt: Runtime) {
             continue
         }
         if const old = rt.present.get(p) {
-            if const t = transition_of(rt, old) {
+            if const t = leave_of(rt, old) {
+                if t == Instant {
+                    continue
+                }
                 const curve = old.style.animated ?? Spring
                 var leaving = new_anim(curve, old.frame)
                 if old.style.transition == None {
                     layer_springs(mut leaving, false)
+                } else {
+                    transition_springs(mut leaving, old)
                 }
                 leaving.x = a.x
                 leaving.y = a.y
                 const (dx, dy, o, sc) = transition_from(t)
+                // From where it is, which is not its place when it was still coming in.
+                leaving.dx.value = a.dx.value
                 leaving.dx.target = dx
+                leaving.dy.value = a.dy.value
                 leaving.dy.target = dy
                 leaving.opacity.value = a.opacity.value
                 leaving.opacity.target = o
+                leaving.scale.value = a.scale.value
                 leaving.scale.target = sc
                 // Swiped away, it goes on from where the fingers left it, the way they went.
                 if const w = rt.swiped.get(p) {
@@ -437,6 +572,17 @@ fn sync_anims(mut rt: Runtime) {
     lists_seen(mut rt)
 }
 
+/// The place in `ghosts` of the view at `path` while it is still leaving; `None` when it is not,
+/// or was a view of another kind.
+fn leaving_at(rt: Runtime, path: str, n: Node): i64? {
+    for i, g in rt.ghosts {
+        if g.node.path == path && g.node.kind == n.kind {
+            return i
+        }
+    }
+    return None
+}
+
 /// The row of the list at `list` that the element at `path` is in, by the key in its path
 /// (`lower_list`); `None` when it is not in that list.
 fn list_row_of(path: str, list: str): i64? {
@@ -444,7 +590,8 @@ fn list_row_of(path: str, list: str): i64? {
         return None
     }
     var end = list.len + 2
-    while end < path.len && path[end] != 47 {
+    // Rows of one key are told apart by a `~` after it.
+    while end < path.len && path[end] != 47 && path[end] != 126 {
         end += 1
     }
     return i64.parse(path[list.len + 2..end]).ok()
@@ -640,17 +787,23 @@ fn tick_anims(mut rt: Runtime, dt: f64) {
     rt.ghosts.retain((g) => !anim_at_rest(g.anim))
 }
 
-/// Whether anything is moving.
+/// Whether anything is moving, so that a frame is due at the screen's next refresh.
 fn animating(rt: Runtime): bool {
     // A spinner turns as long as it is shown.
-    return settling(rt) || arriving(rt) || gliding(rt) || (!rt.reduce_motion && rt.loops)
+    return in_motion(rt) || bars_fading(rt) || arriving(rt) || gliding(rt) || (!rt.reduce_motion && rt.loops)
 }
 
-/// Whether something is still settling, moving to come to rest: an animation, a leaving view, a fling, a pull
-/// past an end or a scroll bar fading. A spinner, which turns for as long as it is shown, isn't
-/// counted: a test that settles waits for the rest, not for it.
+/// Whether something is still settling: moving to come to rest, or a scroll bar shown that will
+/// fade. A spinner, which turns for as long as it is shown, isn't counted: a test that settles
+/// waits for the rest, not for it.
 fn settling(rt: Runtime): bool {
-    if rt.ghosts.len > 0 || swiped_back(rt) || rt.velocity.len > 0 || rt.stretch.len > 0 || bars_fading(rt) || selection_scroll(rt) != 0 {
+    return in_motion(rt) || bars_shown(rt)
+}
+
+/// Whether something is moving to come to rest: an animation, a leaving view, a fling, a pull past
+/// an end or a selection dragged past an edge.
+fn in_motion(rt: Runtime): bool {
+    if rt.ghosts.len > 0 || swiped_back(rt) || rt.velocity.len > 0 || rt.stretch.len > 0 || selection_scroll(rt) != 0 {
         return true
     }
     for _, a in rt.anims {
@@ -685,6 +838,11 @@ fn moved_node(n: Node, a: Anim): (Node, f64) {
     m.frame.height = h
     // Under `.animated`, its opacity and background as they are on their way.
     if a.fades {
+        // On its way to a larger size, a box that is seen holds more than it has room for yet:
+        // drawn whole, it lay over what is beside the box.
+        if (n.style.background != None || n.style.border != None) && (a.w.target - a.w.value > 0.5 || a.h.target - a.h.value > 0.5) {
+            m.style.cut = true
+        }
         m.style.opacity = math.max(0.0, math.min(1.0, a.alpha.value))
         if !a.tint.at_rest() {
             const c = tinted(a)

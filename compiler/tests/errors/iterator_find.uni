@@ -1,0 +1,33 @@
+// What `find`, `first` and `last` give of a list of owned values is a view of the value where it
+// is, as `first` of a list gives, and the pieces of a text are views of the text.
+fn of_a_local(): str? {
+    const path = "a/b".copy()
+    return path.split("/").last()
+}
+
+// The text a parameter views is its caller's: this is fine.
+fn file_of(path: str): str? {
+    return path.split("/").last()
+}
+
+fn kept_lock(log: Mutex<List<String>>) {
+    const last = log.lock().iter().last()
+    print(last)
+}
+
+fn moved(names: List<String>): List<String> {
+    return [names.iter().first()!]
+}
+
+fn closures(jobs: List<fn(): i64>) {
+    print(jobs.iter().enumerate().last()!.0)
+    const made = jobs.iter().map((j) => () => 1).enumerate().last()
+    print(made == None)
+}
+
+fn main() {
+    print("{of_a_local()} {file_of("a/b")}")
+    print([1, 2].iter().take("1").count())
+    print([1, 2].iter().find((x) => x))
+    print([1, 2].iter().last)
+}

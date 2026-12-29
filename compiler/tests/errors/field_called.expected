@@ -1,0 +1,6 @@
+error[E0103]: `str` has no method `len`
+  --> compiler/tests/errors/field_called.uni:2:17
+   |
+ 2 |     print("abc".len())
+   |                 ^^^ `len` is a field, so it is written without `()`
+suggestion: change `len()` to `len` on line 2

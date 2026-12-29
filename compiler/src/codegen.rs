@@ -1006,6 +1006,7 @@ pub(crate) fn produces_new(p: &Program, e: &ir::Expr) -> bool {
         | K::Coerce(Coerce::BoxDeref | Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, _)
         | K::Coalesce(_, _, true)
         | K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, _) => false,
+        K::Iter(l) if l.gives_view() => false,
         K::Unwrap(b) => produces_new(p, b),
         // A read-only argument evaluated ahead of the call is a copy of a value that is
         // dropped where it was made.
@@ -1094,7 +1095,9 @@ fn computed_handle(e: &ir::Expr) -> bool {
     match &e.kind {
         K::Coerce(Coerce::SharedDeref, h) => !is_simple(h) || computed_handle(h),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => computed_handle(b),
-        K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast | Builtin::StrTrim, args) => computed_handle(&args[0].expr),
+        K::Iter(l) if l.gives_view() => computed_handle(&l.seq),
+        K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => computed_handle(&args[0].expr),
+        K::Builtin(b, args) if b.is_text_part() => computed_handle(&args[0].expr),
         _ => false,
     }
 }
@@ -2516,8 +2519,8 @@ impl<'a> Gen<'a> {
             }
             F::SysSignalSet => format!("uni_sys_signal_set({}, {})", a[0], a[1]),
             F::SysSignalSend => result(None, false, format!("uni_sys_signal_send({}, {}, {})", a[0], a[1], er)),
-            F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, false, {}, {}, {})", a[0], a[1], a[2], vr, er)),
-            F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, true, 0, {}, {})", a[0], a[1], vr, er)),
+            F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_listen({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysTcpAccept => result(Some("int64_t"), false, format!("uni_sys_tcp_accept({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysLocalPort => format!("uni_sys_local_port({})", a[0]),
             F::SysRead => result(Some("uni_String"), true, format!("uni_sys_read({}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], vr, er)),
@@ -2554,7 +2557,7 @@ impl<'a> Gen<'a> {
                 let (st, finish, rdrop) = self.net_task(ty);
                 let op = "&_t->op";
                 let start = match f {
-                    F::SysConnectAsync => format!("uni_netop_connect({}, {}, {}, {})", op, a[0], a[1], a[2]),
+                    F::SysConnectAsync => format!("uni_netop_connect_async({}, {}, {}, {})", op, a[0], a[1], a[2]),
                     F::SysAcceptAsync => format!("(uni_netop_accept({}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], op),
                     F::SysReadAsync => format!("(uni_netop_read({}, {}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], a[3], op),
                     F::SysWriteAsync => format!("(uni_netop_write({}, {}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], a[3], op),
@@ -2625,7 +2628,7 @@ impl<'a> Gen<'a> {
             }
             F::SysProcCollect => {
                 let b = self.fresh_name("b");
-                let call = result(Some("int64_t"), false, format!("uni_sys_proc_collect({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {}, {}, {}, {})", a[0], b, b, a[2], a[3], a[4], vr, er));
+                let call = result(Some("int64_t"), false, format!("uni_sys_proc_collect({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {}, {}, {}, {}, {})", a[0], b, b, a[2], a[3], a[4], a[5], vr, er));
                 format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
             }
             F::SysProcAbandon => format!("uni_sys_proc_abandon({}, {})", a[0], a[1]),
@@ -2865,6 +2868,7 @@ impl<'a> Gen<'a> {
             return self.select_await(dest, args);
         }
         let tv = self.expr(task);
+        let tv = self.lock_scope(task, tv);
         // Other tasks run while this one waits.
         self.note(|r| r.any = true);
         let aw = self.fresh_name("wait");
@@ -3278,7 +3282,7 @@ impl<'a> Gen<'a> {
             };
             (format!("{} {} = {}; ", st, s, sv), None, String::new(), (len, ptr), elem)
         } else {
-            let sl = self.source_loop(&l.source, &l.seq);
+            let sl = self.source_loop(&l.source, &l.seq, false);
             let mut code = String::new();
             for x in &sl.setup {
                 code.push_str(x);
@@ -3288,9 +3292,22 @@ impl<'a> Gen<'a> {
         };
         let (len, ptr) = first;
         let rt = self.c_type(ty);
-        let acc = if sink == ir::SinkKind::ToList { self.add_temp(ty, true) } else { self.fresh_name("acc") };
+        // What a sink keeps from one element to the next is a temporary of the statement: a `?` or a
+        // panic in a later step drops it.
+        let keeps = match sink {
+            ir::SinkKind::ToList => true,
+            ir::SinkKind::First | ir::SinkKind::Last => !l.gives_view() && self.owned(ty),
+            _ => false,
+        };
+        let acc = if keeps { self.add_temp(ty, true) } else { self.fresh_name("acc") };
         match sink {
-            ir::SinkKind::ToList => {}
+            _ if keeps => {}
+            ir::SinkKind::ToList => unreachable!(),
+            ir::SinkKind::First | ir::SinkKind::Last => {
+                let none = if ty.is_nullable_ptr_option() { "NULL" } else { "{0}" };
+                code.push_str(&format!("{} {} = {}; ", rt, acc, none));
+            }
+            ir::SinkKind::Position => code.push_str(&format!("{} {} = {{0}}; int64_t {}_at = 0; ", rt, acc, acc)),
             ir::SinkKind::Sum => code.push_str(&format!("{} {} = 0; ", rt, acc)),
             ir::SinkKind::Count => code.push_str(&format!("int64_t {} = 0; ", acc)),
             ir::SinkKind::Any => code.push_str(&format!("bool {} = false; ", acc)),
@@ -3301,8 +3318,13 @@ impl<'a> Gen<'a> {
         for (st, n) in l.stages.iter().zip(&counters) {
             if st.kind == ir::StageKind::Enumerate {
                 code.push_str(&format!("int64_t {} = 0; ", n));
+            } else if st.kind.counts() {
+                let v = self.expr(st.body.as_ref().unwrap());
+                code.push_str(&format!("int64_t {} = {}; ", n, v));
             }
         }
+        // A `take` that has had all its values ends the loop before the next one is worked out.
+        let ends: String = l.stages.iter().zip(&counters).filter(|(st, _)| st.kind == ir::StageKind::Take).map(|(_, n)| format!("if ({} <= 0) break; ", n)).collect();
         // Debug builds: a chain over part of a `shared mut` object checks, before each
         // element, that the steps so far left it alone.
         let mut going = String::new();
@@ -3342,11 +3364,11 @@ impl<'a> Gen<'a> {
         let first_value = match head {
             None => {
                 let i = self.fresh_name("i");
-                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ {}", stop, i, i, len, i, going));
+                code.push_str(&format!("bool {} = false; for (int64_t {} = 0; {} < {}; {}++) {{ {}{}", stop, i, i, len, i, ends, going));
                 format!("{}[{}]", ptr, i)
             }
             Some(h) => {
-                code.push_str(&format!("bool {} = false; {} {{ {}{} ", stop, h, going, fetch));
+                code.push_str(&format!("bool {} = false; {} {{ {}{}{} ", stop, h, ends, going, fetch));
                 ptr
             }
         };
@@ -3393,6 +3415,8 @@ impl<'a> Gen<'a> {
                     cur = out;
                     cur_fresh = false;
                 }
+                ir::StageKind::Take => body.push_str(&format!("{}--; ", n)),
+                ir::StageKind::Skip => body.push_str(&format!("if ({} > 0) {{ {}--; break; }} ", n, n)),
             }
             cur_ty = stage.ty.clone();
         }
@@ -3420,6 +3444,28 @@ impl<'a> Gen<'a> {
                 body.push_str(&format!("{} = {}; ", acc, add));
             }
             ir::SinkKind::Count => body.push_str(&format!("{}++; ", acc)),
+            ir::SinkKind::First | ir::SinkKind::Last => {
+                if keeps && sink == ir::SinkKind::Last {
+                    body.push_str(&self.drop_stmt(ty, &format!("&{}", acc)));
+                    body.push(' ');
+                }
+                if ty.is_nullable_ptr_option() {
+                    body.push_str(&format!("{} = {}; ", acc, cur));
+                } else {
+                    body.push_str(&format!("{}.has = true; {}.value = {}; ", acc, acc, cur));
+                }
+                if keeps {
+                    let ct = self.c_type(&cur_ty);
+                    body.push_str(&format!("{} = ({}){{0}}; ", cur, ct));
+                }
+                if sink == ir::SinkKind::First {
+                    body.push_str(&format!("{} = true; ", stop));
+                }
+            }
+            ir::SinkKind::Position => {
+                let v = self.expr(l.body.as_ref().unwrap());
+                body.push_str(&format!("if ({}) {{ {}.has = true; {}.value = {}_at; {} = true; }} {}_at++; ", v, acc, acc, acc, stop, acc));
+            }
             ir::SinkKind::Any => {
                 let v = self.expr(l.body.as_ref().unwrap());
                 body.push_str(&format!("if ({}) {{ {} = true; {} = true; }} ", v, acc, stop));
@@ -3447,14 +3493,14 @@ impl<'a> Gen<'a> {
         }
         // A mutex the steps lock is held for one element, not for the rest of the statement,
         // so that the next element can lock it again.
-        let locks = l.stages.iter().filter_map(|s| s.body.as_ref()).chain(l.body.as_ref()).any(expr_locks);
+        let locks = l.stages.iter().filter(|s| !s.kind.counts()).filter_map(|s| s.body.as_ref()).chain(l.body.as_ref()).any(expr_locks);
         if locks {
             let mk = self.fresh_name("mk");
             decls = format!("int {} = uni_lock_mark(); {}", mk, decls);
             drops.push_str(&format!("uni_unlock_to({}); ", mk));
         }
         code.push_str(&format!("{{ {}{}{} }} if ({}) break; }} ", decls, body, drops, stop));
-        if sink == ir::SinkKind::ToList {
+        if keeps {
             let r = self.fresh_name("r");
             code.push_str(&format!("{} {} = {}; {} = ({}){{0}}; {}; ", rt, r, acc, acc, rt, r));
         } else {
@@ -3463,8 +3509,10 @@ impl<'a> Gen<'a> {
         format!("({{ {}}})", code)
     }
 
-    /// The state, loop header and per-step code of a loop over text, a map or a set.
-    fn source_loop(&mut self, source: &ir::IterSource, seq: &ir::Expr) -> SourceLoop {
+    /// The state, loop header and per-step code of a loop over text, a map or a set. In the
+    /// head of a `for` (`head`) a mutex is released once what it goes through has its value;
+    /// an iterator chain may go through the locked value itself, so its statement holds it.
+    fn source_loop(&mut self, source: &ir::IterSource, seq: &ir::Expr, head: bool) -> SourceLoop {
         let mut setup = vec![];
         let pos0 = self.fresh_name("pos");
         let is_coll = matches!(source, ir::IterSource::MapKeys | ir::IterSource::MapValues | ir::IterSource::MapEntries | ir::IterSource::SetItems);
@@ -3472,11 +3520,13 @@ impl<'a> Gen<'a> {
         let s0 = self.fresh_name("seq");
         let s = if is_coll {
             // A pointer, so the loop sees the collection as it is.
-            let lv = self.lvalue(seq);
-            setup.push(self.decl(&format!("{} *", st), &s0, &format!("&{}", lv)));
+            let v = format!("&{}", self.lvalue(seq));
+            let v = if head { self.lock_scope(seq, v) } else { v };
+            setup.push(self.decl(&format!("{} *", st), &s0, &v));
             format!("(*{})", self.lname(&s0))
         } else {
             let v = self.borrow(seq);
+            let v = if head { self.lock_scope(seq, v) } else { v };
             setup.push(self.decl(&st, &s0, &v));
             self.lname(&s0)
         };
@@ -3487,6 +3537,7 @@ impl<'a> Gen<'a> {
             ir::IterSource::Seq => unreachable!("lists are indexed directly"),
             ir::IterSource::Split(sep) => {
                 let sv = self.borrow(sep);
+                let sv = if head { self.lock_scope(sep, sv) } else { sv };
                 let (q0, n0) = (self.fresh_name("sep"), self.fresh_name("next"));
                 setup.push(self.decl("uni_str", &q0, &sv));
                 setup.push(self.decl("int64_t", &n0, "0"));
@@ -3520,7 +3571,7 @@ impl<'a> Gen<'a> {
             ir::IterSource::Bytes => (format!("for ({p} = 0; {p} < {s}.len; {p}++)"), String::new(), format!("{s}.ptr[{p}]"), Ty::Int(IntKind::U8)),
             _ => {
                 let (k, v) = map_parts(&seq.ty);
-                let head = format!("for ({p} = 0; {p} < {s}.c.used; {p}++)");
+                let head = format!("for ({p} = {s}.c.first; {p} < {s}.c.used; {p}++)");
                 let fetch = format!("if (!{s}.c.hashes[{p}]) continue;");
                 match source {
                     ir::IterSource::MapValues => (head, fetch, format!("{s}.vals[{p}]"), v.unwrap()),
@@ -3698,13 +3749,13 @@ impl<'a> Gen<'a> {
                 let dk = self.drop_stmt(&k, "&m->keys[e]");
                 self.helper(&name, format!("static {} {}({} *m, {} k)", oc, name, ct, lkt), move |_| {
                     let (none, some) = if ptr { ("NULL".to_string(), "m->vals[e]".to_string()) } else { (format!("({}){{0}}", oc), format!("({}){{ .has = true, .value = m->vals[e] }}", oc)) };
-                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return {};\n    {} r = {};\n    {}\n    uni_map_unlink(&m->c, e);\n    return r;\n", find, hk, none, oc, some, dk)
+                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return {};\n    {} r = {};\n    {}\n    uni_map_unlink(&m->c, (void **)&m->keys, sizeof *m->keys, (void **)&m->vals, sizeof *m->vals, e);\n    return r;\n", find, hk, none, oc, some, dk)
                 })
             }
             "remove_item" => {
                 let dk = self.drop_stmt(&k, "&m->keys[e]");
                 self.helper(&name, format!("static bool {}({} *m, {} k)", name, ct, lkt), move |_| {
-                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return false;\n    {}\n    uni_map_unlink(&m->c, e);\n    return true;\n", find, hk, dk)
+                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return false;\n    {}\n    uni_map_unlink(&m->c, (void **)&m->keys, sizeof *m->keys, (void **)&m->vals, 0, e);\n    return true;\n", find, hk, dk)
                 })
             }
             "insert" => {
@@ -4950,8 +5001,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// The C for an expression in the head of an `if`, loop or `match`: a mutex it locks is
-    /// released as soon as the expression has its value.
+    /// The C for an expression in the head of an `if`, loop or `match`, or for the task an
+    /// `await` waits for: a mutex it locks is released as soon as the expression has its value.
     fn lock_scope(&mut self, e: &ir::Expr, code: String) -> String {
         if !expr_locks(e) {
             return code;
@@ -5323,6 +5374,7 @@ impl<'a> Gen<'a> {
                 let step_v = match step {
                     Some(s) => {
                         let sv = self.expr(s);
+                        let sv = self.lock_scope(s, sv);
                         Some(if self.debug() { format!("({})uni_check_step((int64_t)({}), {})", ct, sv, self.loc(*span)) } else { sv })
                     }
                     None => None,
@@ -5418,16 +5470,19 @@ impl<'a> Gen<'a> {
                 let going;
                 if self.async_mode {
                     let v = if *by_ref { format!("&{}", self.lvalue(seq)) } else { self.borrow(seq) };
+                    let v = self.lock_scope(seq, v);
                     self.line(&format!("{{ {} = {};", s, v));
                     self.ind += 1;
                     going = self.loop_guard(seq);
                     self.line(&format!("for ({} = 0; {} < {}; {}++) {{", i, i, len, i));
                 } else {
                     if *by_ref {
-                        let pl = self.lvalue(seq);
-                        self.line(&format!("{{ {} *{} = &{};", st, s, pl));
+                        let v = format!("&{}", self.lvalue(seq));
+                        let v = self.lock_scope(seq, v);
+                        self.line(&format!("{{ {} *{} = {};", st, s, v));
                     } else {
                         let v = self.borrow(seq);
+                        let v = self.lock_scope(seq, v);
                         self.line(&format!("{{ {} {} = {};", st, s, v));
                     }
                     self.ind += 1;
@@ -5497,7 +5552,7 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             Stmt::ForSource { source, first, second, seq, body } => {
-                let sl = self.source_loop(source, seq);
+                let sl = self.source_loop(source, seq, true);
                 self.line("{");
                 self.ind += 1;
                 for l in &sl.setup {
@@ -5594,12 +5649,54 @@ impl<'a> Gen<'a> {
             }
             Stmt::Assert(c, span) => {
                 if self.debug() || self.opts.test {
-                    let v = self.expr(c);
-                    let text = self.src.slice(c.span).to_string();
-                    self.line(&format!("if (!({})) uni_trap({}, \"assertion failed: %s\", {});", v, self.loc(*span), c_string(text.as_bytes())));
+                    self.assert_part(c, c, *span);
                 }
             }
         }
+    }
+
+    /// The check of `c`, all of what an `assert` at `span` says (`whole`) or a part of its `&&`s:
+    /// each part is a check of its own, so that a failure names the one that was false, and that
+    /// of a comparison shows its two sides, which are worked out once, in order, as ever.
+    fn assert_part(&mut self, c: &ir::Expr, whole: &ir::Expr, span: Span) {
+        if let K::Binary(BinOp::And, a, b) = &c.kind {
+            self.assert_part(a, whole, span);
+            self.assert_part(b, whole, span);
+            return;
+        }
+        let quoted = |g: &Self, e: &ir::Expr| c_string(g.src.slice(e.span).as_bytes());
+        let part = if c.span == whole.span { "NULL".to_string() } else { quoted(self, c) };
+        let said = format!("{}, {}, {}", self.loc(span), quoted(self, whole), part);
+        let v = match &c.kind {
+            K::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) if !matches!(a.ty, Ty::Void | Ty::Never) && !matches!(b.ty, Ty::Void | Ty::Never) => {
+                let op = *op;
+                self.in_order(&[a, b], &c.ty, c.span, |g| {
+                    let (pre, v) = g.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
+                    let (l, r) = (g.fresh_name("l"), g.fresh_name("r"));
+                    let (lt, rt) = (g.c_type(&a.ty), g.c_type(&b.ty));
+                    let holds = g.compare(op, &a.ty, &l, &r);
+                    let shown = g.assert_fn(&a.ty, &b.ty);
+                    format!("({{ {}{} {} = {}; {} {} = {}; if (__builtin_expect(!{}, 0)) {}({}, {}, {}, {}); true; }})", pre, lt, l, v[0], rt, r, v[1], holds, shown, said, op == BinOp::Ne, l, r)
+                })
+            }
+            _ => self.expr(c),
+        };
+        self.line(&format!("if (!({})) uni_assert_failed({}, NULL, NULL);", v, said));
+    }
+
+    /// The function that ends a failed comparison of an `a` and a `b`, saying what each was.
+    fn assert_fn(&mut self, a: &Ty, b: &Ty) -> String {
+        let name = format!("uni_assert_{}_{}", self.mangle(a), self.mangle(b));
+        let (at, bt) = (self.c_type(a), self.c_type(b));
+        let (a, b) = (a.clone(), b.clone());
+        let proto = format!("static void {}(int line, int col, const char *text, const char *part, bool same, {} l, {} r)", name, at, bt);
+        self.helper(&name, proto, move |g| {
+            let (l, r) = (g.fmt_stmt(&a, "&o", "l", "true"), g.fmt_stmt(&b, "&o", "r", "true"));
+            format!(
+                "    uni_String ls = {{0}}, rs = {{0}};\n    uni_out o = uni_out_string(&ls);\n    {}\n    if (!same) {{\n        o = uni_out_string(&rs);\n        {}\n    }}\n    uni_assert_failed(line, col, text, part, &ls, same ? NULL : &rs);\n",
+                l, r
+            )
+        })
     }
 
     fn simple_place(e: &ir::Expr) -> bool {
@@ -5837,7 +5934,7 @@ impl<'a> Gen<'a> {
             s = format!("(*{})", self.lname(&s0));
         } else {
             let v = self.borrow(&m.scrut);
-            let v = self.lock_scope(&m.scrut, v);
+            let v = if m.chain { v } else { self.lock_scope(&m.scrut, v) };
             s = self.lname(&s0);
             let d = self.decl(&st, &s0, &v);
             self.line(&format!("{{ {}", d));
@@ -6255,6 +6352,7 @@ impl<'a> Gen<'a> {
             K::Local(id) => self.origins.contains_key(id),
             K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => self.inside_shared(b),
             K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => self.inside_shared(&args[0].expr),
+            K::Iter(l) if l.gives_view() => self.inside_shared(&l.seq),
             _ => false,
         }
     }
@@ -6342,8 +6440,13 @@ impl<'a> Gen<'a> {
                 o.deep = true;
                 return Some(o);
             }
+            K::Iter(l) if l.gives_view() => {
+                let mut o = self.shared_origin(&l.seq)?;
+                o.deep = true;
+                return Some(o);
+            }
             K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, b) => return self.shared_origin(b),
-            K::Builtin(Builtin::StrTrim, args) => return self.shared_origin(&args[0].expr),
+            K::Builtin(b, args) if b.is_text_part() => return self.shared_origin(&args[0].expr),
             // A returned view points into what the function was given.
             K::Call(f, _, args, _) if crate::check::is_view_type(&e.ty) || self.p.fns[*f].ret_ref => {
                 for a in args {
@@ -7514,6 +7617,7 @@ impl<'a> Gen<'a> {
             }
             K::If(c, a, b) => {
                 let cv = self.expr(c);
+                let cv = self.lock_scope(c, cv);
                 let saved = std::mem::take(&mut self.out);
                 let saved_ind = self.ind;
                 self.ind = 0;
@@ -7540,11 +7644,18 @@ impl<'a> Gen<'a> {
                 self.match_code(m, if has_value { Some(&target) } else { None });
                 let code = std::mem::replace(&mut self.out, saved);
                 self.ind = saved_ind;
-                if has_value {
+                let code = if has_value {
                     let rt = self.c_type(&e.ty);
                     format!("({{ {} {}; {} {}; }})", rt, target, self.one_line(&code), target)
                 } else {
                     format!("({{ {} }})", self.one_line(&code))
+                };
+                // A chain gives back what its start locked once it has its value, or, where
+                // that is a view of what is locked, with the statement.
+                if m.chain && !crate::check::is_view_type(&e.ty) {
+                    self.lock_scope(&m.scrut, code)
+                } else {
+                    code
                 }
             }
             K::Block(..) => {
@@ -7961,27 +8072,28 @@ impl<'a> Gen<'a> {
                 let y = self.expr(b);
                 format!("({} {} {})", x, op.text(), y)
             }
-            BinOp::Eq | BinOp::Ne => {
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let (pre, v) = self.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
-                let eq = self.eq_expr(&a.ty, &v[0], &v[1]);
-                wrap(pre, if op == BinOp::Eq { eq } else { format!("(!{})", eq) })
-            }
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let (pre, v) = self.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
-                let r = match &a.ty {
-                    Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Char | Ty::Bool => format!("({} {} {})", v[0], op.text(), v[1]),
-                    Ty::Enum(id) if self.is_plain_enum(*id) => format!("({} {} {})", v[0], op.text(), v[1]),
-                    t => {
-                        let c = self.cmp_expr(&t.clone(), &v[0], &v[1]);
-                        format!("({} {} 0)", c, op.text())
-                    }
-                };
-                wrap(pre, r)
+                wrap(pre, self.compare(op, &a.ty, &v[0], &v[1]))
             }
             _ => {
                 let (pre, v) = self.operands(&[(a, Pass::Value), (b, Pass::Value)]);
                 let r = self.arith(op, &a.ty, &v[0], &v[1], span);
                 wrap(pre, r)
+            }
+        }
+    }
+
+    /// Whether `a op b`, for two values of type `t`.
+    fn compare(&mut self, op: BinOp, t: &Ty, a: &str, b: &str) -> String {
+        match (op, t) {
+            (BinOp::Eq, _) => self.eq_expr(t, a, b),
+            (BinOp::Ne, _) => format!("(!{})", self.eq_expr(t, a, b)),
+            (_, Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Char | Ty::Bool) => format!("({} {} {})", a, op.text(), b),
+            (_, Ty::Enum(id)) if self.is_plain_enum(*id) => format!("({} {} {})", a, op.text(), b),
+            _ => {
+                let c = self.cmp_expr(t, a, b);
+                format!("({} {} 0)", c, op.text())
             }
         }
     }
@@ -8317,6 +8429,12 @@ impl<'a> Gen<'a> {
                     format!("    for (int64_t i = 0; i < l->len; i++) {{ {} }}\n    l->len = 0;\n", d)
                 })
             }
+            "truncate" => {
+                let d = self.drop_stmt(&elem, "&l->ptr[i]");
+                self.helper(&name, format!("static void {}({} *l, int64_t n)", name, lt), move |_| {
+                    format!("    if (n < 0) n = 0;\n    for (int64_t i = n; i < l->len; i++) {{ {} }}\n    if (n < l->len) l->len = n;\n", d)
+                })
+            }
             "reverse" => self.helper(&name, format!("static void {}({} *l)", name, lt), move |_| {
                 format!("    for (int64_t i = 0, j = l->len - 1; i < j; i++, j--) {{ {} t = l->ptr[i]; l->ptr[i] = l->ptr[j]; l->ptr[j] = t; }}\n", et)
             }),
@@ -8619,7 +8737,8 @@ impl<'a> Gen<'a> {
             | Builtin::MathLn
             | Builtin::MathPow
             | Builtin::MathMin
-            | Builtin::MathMax => {
+            | Builtin::MathMax
+            | Builtin::MathClamp => {
                 let base = match b {
                     Builtin::MathSqrt => "sqrt",
                     Builtin::MathAbs => "fabs",
@@ -8634,11 +8753,16 @@ impl<'a> Gen<'a> {
                     Builtin::MathLn => "log",
                     Builtin::MathPow => "pow",
                     Builtin::MathMin => "uni_min",
-                    _ => "uni_max",
+                    Builtin::MathMax => "uni_max",
+                    _ => "uni_clamp",
                 };
-                let suffix = if *ty == Ty::F32 { "f" } else { "" };
                 let vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
-                format!("{}{}({})", base, suffix, vals.join(", "))
+                match ty {
+                    // Of integers only `min`, `max` and `clamp`, in 64 bits.
+                    Ty::Int(k) => format!("(({}){}{}({}))", self.c_type(ty), base, if k.signed() { "i" } else { "u" }, vals.join(", ")),
+                    Ty::F32 => format!("{}f({})", base, vals.join(", ")),
+                    _ => format!("{}({})", base, vals.join(", ")),
+                }
             }
             Builtin::OsArgs => "uni_args".into(),
             Builtin::WeakGet => {
@@ -8916,6 +9040,7 @@ impl<'a> Gen<'a> {
             Builtin::Sleep => format!("uni_sleep({})", arg(self, 0)),
             Builtin::SleepBlocking => format!("uni_sleep_blocking({})", arg(self, 0)),
             Builtin::NowMs => "uni_now_ms()".into(),
+            Builtin::NowUs => "uni_clock_us()".into(),
             // `dev.keep(value)`: after a restart by `uni dev`, the state the last version
             // handed over is put into the value. Otherwise it is the value.
             Builtin::BenchKeep => {
@@ -8964,6 +9089,12 @@ impl<'a> Gen<'a> {
                     format!("({{ uni_task *_t = {}; uni_task_wait(_t, {}); {} _r = *({} *)_t->result; uni_task_wait_done(_t); _r; }})", t, loc, rt, rt)
                 }
             }
+            // Of two props of a component (`__same_props`): one function, which holds nothing.
+            Builtin::Same if matches!(args[0].expr.ty, Ty::Fn(..)) => {
+                let (a, b) = (arg(self, 0), arg(self, 1));
+                let (x, y) = (self.fresh_name("p"), self.fresh_name("p"));
+                format!("({{ __typeof__({a}) {x} = {a}; __typeof__({b}) {y} = {b}; !{x}.env && !{y}.env && {x}.call == {y}.call; }})")
+            }
             Builtin::Same => format!("({} == {})", arg(self, 0), arg(self, 1)),
             Builtin::BoxNew => {
                 let Ty::Boxed(inner) = ty else { unreachable!() };
@@ -9000,12 +9131,13 @@ impl<'a> Gen<'a> {
                     format!("{}({}, {})", f, v, n)
                 }
             }
-            Builtin::ListPush | Builtin::ListPop | Builtin::ListClear | Builtin::ListReverse | Builtin::ListSort | Builtin::ListSortBy | Builtin::ListRetain => {
+            Builtin::ListPush | Builtin::ListPop | Builtin::ListClear | Builtin::ListTruncate | Builtin::ListReverse | Builtin::ListSort | Builtin::ListSortBy | Builtin::ListRetain => {
                 let lt = args[0].expr.ty.clone();
                 let op = match b {
                     Builtin::ListPush => "push",
                     Builtin::ListPop => "pop",
                     Builtin::ListClear => "clear",
+                    Builtin::ListTruncate => "truncate",
                     Builtin::ListReverse => "reverse",
                     Builtin::ListSortBy => "sort_by",
                     Builtin::ListRetain => "retain",
@@ -9044,23 +9176,34 @@ impl<'a> Gen<'a> {
                 vals.push(self.loc(span));
                 format!("{}({})", f, vals.join(", "))
             }
-            Builtin::ListContains => {
+            Builtin::ListContains | Builtin::ListIndexOf => {
                 let rt = args[0].expr.ty.clone();
                 let elem = match &rt {
                     Ty::List(e) | Ty::Slice(e) => (**e).clone(),
                     _ => unreachable!(),
                 };
                 let et = self.c_type(&elem);
-                let name = format!("uni_contains_{}", self.mangle(&elem));
-                let eq = self.eq_expr(&elem, "p[i]", "v");
-                self.helper(&name, format!("static bool {}({} *p, int64_t n, {} v)", name, et, et), move |_| {
-                    format!("    for (int64_t i = 0; i < n; i++) if ({}) return true;\n    return false;\n", eq)
+                let name = format!("uni_index_of_{}", self.mangle(&elem));
+                // Text is looked up by a view of it, as in a map.
+                let text = elem == Ty::String;
+                let vt = if text { "uni_str".to_string() } else { et.clone() };
+                let eq = if text { "uni_str_eq(uni_as_str(p[i]), v)".to_string() } else { self.eq_expr(&elem, "p[i]", "v") };
+                self.helper(&name, format!("static int64_t {}({} *p, int64_t n, {} v)", name, et, vt), move |_| {
+                    format!("    for (int64_t i = 0; i < n; i++) if ({}) return i;\n    return -1;\n", eq)
                 });
                 let rct = self.c_type(&rt);
                 let lv = self.lvalue(&args[0].expr);
                 let v = self.borrow(&args[1].expr);
+                // In generic code the value is given as it is kept.
+                let v = if text && args[1].expr.ty == Ty::String { format!("uni_as_str({})", v) } else { v };
                 let c = self.fresh_name("c");
-                format!("({{ {} *{} = &{}; {}({}->ptr, {}->len, {}); }})", rct, c, lv, name, c, c, v)
+                let at = format!("{} *{} = &{}; int64_t {}_at = {}({}->ptr, {}->len, {})", rct, c, lv, c, name, c, c, v);
+                if b == Builtin::ListContains {
+                    format!("({{ {}; {}_at >= 0; }})", at, c)
+                } else {
+                    let ot = self.c_type(ty);
+                    format!("({{ {}; ({}){{ .has = {}_at >= 0, .value = {}_at }}; }})", at, ot, c, c)
+                }
             }
             Builtin::StringNew => "((uni_String){0})".into(),
             Builtin::StringPush => format!("uni_string_push({}, {})", arg(self, 0), arg(self, 1)),
@@ -9071,13 +9214,39 @@ impl<'a> Gen<'a> {
             Builtin::StrEndsWith => format!("uni_str_ends_with({}, {})", arg(self, 0), arg(self, 1)),
             Builtin::StrContains => format!("uni_str_contains({}, {})", arg(self, 0), arg(self, 1)),
             Builtin::StrContainsChar => format!("uni_str_contains_char({}, {})", arg(self, 0), arg(self, 1)),
-            Builtin::StrFind => {
+            Builtin::StrFind | Builtin::StrRfind => {
                 let ot = self.c_type(ty);
                 let a = arg(self, 0);
                 let b2 = arg(self, 1);
                 let f = self.fresh_name("f");
-                format!("({{ int64_t {} = uni_str_find({}, {}); ({}){{ .has = {} >= 0, .value = {} }}; }})", f, a, b2, ot, f, f)
+                let find = if b == Builtin::StrFind { "uni_str_find" } else { "uni_str_rfind" };
+                format!("({{ int64_t {} = {}({}, {}); ({}){{ .has = {} >= 0, .value = {} }}; }})", f, find, a, b2, ot, f, f)
             }
+            Builtin::StrStripPrefix | Builtin::StrStripSuffix => {
+                let ot = self.c_type(ty);
+                let (s, part) = (self.fresh_name("s"), self.fresh_name("part"));
+                let (has, at) = if b == Builtin::StrStripPrefix { ("starts", format!("{}.len", part)) } else { ("ends", "0".to_string()) };
+                format!(
+                    "({{ uni_str {s} = {}, {part} = {}; uni_str_{has}_with({s}, {part}) ? ({ot}){{ .has = true, .value = {{ UNI_PADD({s}.ptr, {at}), {s}.len - {part}.len }} }} : ({ot}){{0}}; }})",
+                    arg(self, 0),
+                    arg(self, 1)
+                )
+            }
+            Builtin::StrSplitOnce => {
+                let Ty::Option(pair) = ty else { unreachable!() };
+                let (ot, pt) = (self.c_type(ty), self.c_type(pair));
+                let (s, sep, at) = (self.fresh_name("s"), self.fresh_name("sep"), self.fresh_name("at"));
+                format!(
+                    "({{ uni_str {s} = {}, {sep} = {}; int64_t {at} = uni_str_find({s}, {sep}); {at} >= 0 ? ({ot}){{ .has = true, .value = ({pt}){{ {{ {s}.ptr, {at} }}, {{ UNI_PADD({s}.ptr, {at} + {sep}.len), {s}.len - {at} - {sep}.len }} }} }} : ({ot}){{0}}; }})",
+                    arg(self, 0),
+                    arg(self, 1)
+                )
+            }
+            Builtin::StrTakeChars => format!("uni_str_take_chars({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrShorten => format!("uni_str_shorten({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrIsCharBoundary => format!("uni_str_is_char_boundary({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrFloorCharBoundary => format!("uni_str_floor_char_boundary({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrCeilCharBoundary => format!("uni_str_ceil_char_boundary({}, {})", arg(self, 0), arg(self, 1)),
             Builtin::StrTrim => format!("uni_str_trim({})", arg(self, 0)),
             Builtin::StrToUpper => format!("uni_str_to_upper({})", arg(self, 0)),
             Builtin::StrReplace => format!("uni_str_replace({}, {}, {})", arg(self, 0), arg(self, 1), arg(self, 2)),

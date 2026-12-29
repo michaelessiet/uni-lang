@@ -1,0 +1,11 @@
+least 300.0 by 80.0, most None by Some(600.0), resizable false; 300 by 900 is held to 300.0 by 600.0
+least 500.0 by 80.0, most None by Some(600.0), resizable true; 300 by 900 is held to 500.0 by 600.0
+ok      the limits are the view's, and follow it
+least 120.0 by 80.0, most None by None, resizable true; 300 by 900 is held to 300.0 by 900.0
+ok      a window that says nothing has the least size alone
+(400.0, 100.0)
+ok      the least size wins over a smaller largest one
+full true, the button is there: false
+full false, the button is there: true
+ok      told of full screen as it starts and stops
+4 passed, 0 failed

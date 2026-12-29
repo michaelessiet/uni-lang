@@ -1,0 +1,6 @@
+error[E0001]: a character literal holds one character
+  --> compiler/tests/errors/quotes.uni:2:15
+   |
+ 2 |     const s = 'abc'
+   |               ^^^^^ text goes in double quotes
+suggestion: change the quotes to `"`

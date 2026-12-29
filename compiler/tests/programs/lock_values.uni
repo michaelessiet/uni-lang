@@ -1,0 +1,58 @@
+// What a statement does with a locked value while it holds the lock, and what it takes from it to
+// keep: a number, a copy, or what a function made of it.
+
+struct Page {
+    text: String = ""
+    names: List<String> = []
+    n: i64 = 0
+}
+
+fn part(s: str): str {
+    return s.trim()
+}
+
+fn note(s: str, mut out: List<i64>) {
+    out.push(s.len)
+}
+
+fn main() {
+    const m = Mutex.new(Page { text: "  hello there  ".copy(), names: ["ann".copy(), " bo ".copy()], n: 4 })
+    print(m.lock().text.trim().len)
+    const b = m.lock().text[2..5].copy()
+    const c = m.lock().names.iter().map((x) => x.trim().copy()).to_list()
+    const d = part(m.lock().text).to_upper()
+    var out: List<i64> = []
+    note(m.lock().text.trim(), mut out)
+    // A step of a chain sees the elements while the statement holds the lock.
+    const e = m.lock().names.iter().map((x) => x.trim()).map((x) => x.len).to_list()
+    const f = m.lock().text.trim() == "hello there"
+    const g = if m.lock().n > 3 { m.lock().text.trim().copy() } else { "none".copy() }
+    const h = match m.lock().names.pop() {
+        Some(x) => x,
+        None => "none".copy(),
+    }
+    const all = m.lock().copy()
+    const lines = all.text.trim()
+    m.lock().text = "gone".copy()
+    print("{b} {c} {d} {out} {e} {f} {g} {h} {all.names.len} {lines}")
+    rest_of_a_chain()
+}
+
+struct Found {
+    by_name: Map<String, String> = Map<String, String> {}
+    last: Result<String> = "fine"
+}
+
+/// What comes after `?` runs with the lock still held, and gives it back with its value.
+fn rest_of_a_chain() {
+    const m = Mutex.new(Found {})
+    m.lock().by_name["ann"] = "  a long enough text to have memory of its own  "
+    const a = m.lock().by_name.get("ann")?.copy() ?? "none"
+    const b = m.lock().by_name.get("bo")?.copy() ?? "none"
+    const lens = "{m.lock().by_name.get("ann")?.len ?? 0} {m.lock().by_name.get("ann")?.trim().len ?? 0}"
+    if const x = m.lock().by_name.get("ann")?.trim().copy() {
+        m.lock().by_name["bo"] = x
+    }
+    const last = m.lock().last.ok() ?? "none"
+    print("{a.trim()}, {b}, {lens}, {m.lock().by_name.get("bo")?.copy() ?? "none"}, {last}")
+}

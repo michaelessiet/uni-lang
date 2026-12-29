@@ -947,17 +947,18 @@ fn copy_dir(from: &Path, to: &Path) {
 /// Every program in the repository is in the canonical format, so formatting changes nothing.
 #[test]
 fn formatting_is_canonical() {
-    // The conformance suite's syntax errors are not programs the formatter could keep the
-    // meaning of; every other file of it is checked.
+    // The syntax errors of the conformance suite and of `errors` are not programs the formatter
+    // could keep the meaning of; every other file of them is checked.
     let mut paths: Vec<String> = ["examples", "bench"].iter().map(|s| s.to_string()).collect();
     for entry in std::fs::read_dir(root().join("compiler/tests")).unwrap() {
         let p = entry.unwrap().path();
         let rel = p.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
-        if p.is_dir() && !rel.ends_with("/conformance") {
+        if p.is_dir() && !rel.ends_with("/conformance") && !rel.ends_with("/errors") {
             paths.push(rel);
         }
     }
-    for entry in std::fs::read_dir(root().join("compiler/tests/conformance")).unwrap() {
+    let files = ["conformance", "errors"].into_iter().flat_map(|dir| std::fs::read_dir(root().join("compiler/tests").join(dir)).unwrap());
+    for entry in files {
         let p = entry.unwrap().path();
         let syntax_error = std::fs::read_to_string(p.with_extension("expected")).map(|e| e.contains("error[E0001]")).unwrap_or(false);
         if (p.is_dir() || p.extension().is_some_and(|e| e == "uni")) && !syntax_error {
@@ -1070,6 +1071,25 @@ fn folders() {
     assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
     let e = uni(&["check", "compiler/tests/errors"]);
     assert!(!e.status.success());
+    // An error in a file that others import, and that is checked on its own too, is told once.
+    let dir = std::env::temp_dir().join(format!("uni-folders-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    std::fs::write(dir.join("uni.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(dir.join("main.uni"), "import shapes.square\n\nfn main() {\n    square.draw()\n}\n").unwrap();
+    std::fs::write(dir.join("shapes/square.uni"), "import shapes.line\n\npub fn draw() {\n    line.draw()\n}\n\nfn side(): i64 {\n    return 1\n}\n").unwrap();
+    std::fs::write(dir.join("shapes/line.uni"), "import shapes.square\n\npub fn draw() {\n    print(square.side())\n}\n").unwrap();
+    let e = uni(&["check", dir.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&e.stderr).to_string();
+    assert_eq!(err.matches("error[").count(), 1, "{}", err);
+    assert!(err.contains("`side` is private to module `shapes.square`"), "{}", err);
+    // The same where the folder is reached through a link, as macOS's temporary folder is.
+    let link = std::env::temp_dir().join(format!("uni-folders-link-{}", std::process::id()));
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let e = uni(&["check", link.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&e.stderr).to_string();
+    let _ = std::fs::remove_file(&link);
+    assert_eq!(err.matches("error[").count(), 1, "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The CSV benchmark at a small size: the same results as `examples/25_csv_benchmark.out`, in

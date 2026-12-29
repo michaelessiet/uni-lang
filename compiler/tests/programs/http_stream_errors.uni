@@ -1,0 +1,76 @@
+// A streamed response whose server is slow, or goes away. A read that runs out of time ends
+// nothing: the next one goes on where it was. A body that ended too soon gives its error each time
+// it is read, never the end that a whole one has. `collect` gives up on both.
+import http
+import http.{Event, StreamingResponse}
+import net
+
+/// Answers one client: an event at once and one when `go` says so, then the end of the body, or
+/// the connection's when `cut`.
+async fn serve(l: net.Listener, go: Channel<bool>, cut: bool): Result<void> {
+    const conn = (await l.accept(30000)?).with_timeout(30000)
+    _ = await conn.read()?
+    await conn.write("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")?
+    await conn.write("d\r\ndata: first\n\n\r\n")?
+    _ = await go.receive()
+    await conn.write("e\r\ndata: second\n\n\r\n")?
+    if cut {
+        return
+    }
+    await conn.write("0\r\n\r\n")?
+    _ = await conn.read()
+}
+
+fn show(next: Result<Event?>) {
+    match next {
+        Ok(Some(event)) => print("  event: {event.data}")
+        Ok(None) => print("  the end")
+        Err(e) => print(if http.is_timeout(e) { "  timed out".copy() } else { "  error: {e.message}" })
+    }
+}
+
+/// The next event, however long it takes on a busy machine.
+async fn read_on(res: StreamingResponse): Result<Event?> {
+    while true {
+        const next = await res.next_event()
+        if !next.is_error() || !http.is_timeout(next.err()!) {
+            return next
+        }
+    }
+    return Ok(None)
+}
+
+async fn open(l: net.Listener, ms: i64): Result<StreamingResponse> {
+    const c = http.Client { timeout_ms: ms }
+    return await c.send_streaming("GET", "http://127.0.0.1:{l.port}/", Map<String, String>.new(), List<u8>.new())
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    for cut in [false, true] {
+        print(if cut { "a connection that ends inside the body" } else { "a slow server" })
+        const go = Channel<bool>.new()
+        const server = serve(l, go, cut)
+        const res = await open(l, 500)?
+        show(await read_on(res))
+        // Nothing comes until `go`, however often it is asked for.
+        show(await res.next_event())
+        show(await res.next_event())
+        go.send(true)
+        show(await read_on(res))
+        show(await read_on(res))
+        show(await res.next_event())
+        await server?
+    }
+
+    print("collect")
+    const go = Channel<bool>.new()
+    const server = serve(l, go, false)
+    const res = await open(l, 500)?
+    const all = await res.collect()
+    print("  timed out: {all.is_error() && http.is_timeout(all.err()!)}")
+    go.send(true)
+    const again = await res.next()
+    print("  and again: {again.is_error() && http.is_timeout(again.err()!)}")
+    _ = await server
+}

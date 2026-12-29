@@ -37,6 +37,7 @@ The two tasks wait at the same time, so the whole program takes about 50 ms.
 | `time.sleep(ms: i64): Task<void>` | A task that finishes after `ms` milliseconds; other tasks run meanwhile. Async code only |
 | `time.sleep_blocking(ms: i64)` | Stops the current thread for `ms` milliseconds. `@blocking` |
 | `time.now_ms(): i64` | Milliseconds on a monotonic clock: only differences mean anything |
+| `time.now_us(): i64` | Microseconds on the same clock, for what takes less than a few milliseconds |
 
 ## Async and blocking
 

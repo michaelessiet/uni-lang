@@ -1,0 +1,19 @@
+error[E0308]: `pair` is used after `line` was changed
+  --> compiler/tests/errors/text_part_after_change.uni:8:13
+   |
+ 5 |     const pair = line.split_once("=") ?? ("", "")
+   |           ---- `pair` is a view of `line`, not a copy
+ 7 |     line.push("!")
+   |     -------------- `line` is changed here
+ 8 |     print("{pair.1} {head}")
+   |             ^^^^^^ `pair` points into `line` as it was before
+
+error[E0308]: `head` is used after `line` was changed
+  --> compiler/tests/errors/text_part_after_change.uni:8:22
+   |
+ 6 |     const head = line.take_chars(3)
+   |           ---- `head` is a view of `line`, not a copy
+ 7 |     line.push("!")
+   |     -------------- `line` is changed here
+ 8 |     print("{pair.1} {head}")
+   |                      ^^^^ `head` points into `line` as it was before

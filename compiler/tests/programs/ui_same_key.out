@@ -1,0 +1,8 @@
+row 0 at 0.0, tall 0 at 100.0
+row 1 at 20.0, tall 1 at 124.0
+row 2 at 40.0, tall 2 at 148.0
+row 3 at 60.0, tall 3 at 172.0
+picked 2
+five: true
+ok      views and rows of one key
+1 passed, 0 failed

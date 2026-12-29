@@ -1,0 +1,7 @@
+error[E0402]: `double` does not return a value on every path
+  --> compiler/tests/errors/last_value_not_returned.uni:1:4
+   |
+ 1 | fn double(n: i64): i64 {
+   |    ^^^^^^ `double` must return an `i64`
+   |                    --- declared return type
+suggestion: give back the last value: add `return` before `m` on line 3

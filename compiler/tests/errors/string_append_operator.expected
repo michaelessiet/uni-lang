@@ -8,4 +8,5 @@ error[E0103]: `String` has no method `push_str`
   --> compiler/tests/errors/string_append_operator.uni:5:9
    |
  5 |     out.push_str("c")
-   |         ^^^^^^^^ unknown method: a `String` has `push`
+   |         ^^^^^^^^ a `String` has `push`
+suggestion: change `push_str` to `push` on line 5

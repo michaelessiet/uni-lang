@@ -75,8 +75,10 @@ is expected forwards it: `Checkbox(self.done, label: self.title, on_toggle: self
 A component keeps the view it built when its parent is built again with the same props and no
 handler ran in it: its `view` is not called, so a list of a thousand rows built as components
 builds only the ones whose props changed. Props are compared with `==`; events do not count,
-and the kept component is given the parent's newest ones. A prop that cannot be compared (a
-function), that holds a `shared` handle (whose object may have changed while the handle stayed
+and the kept component is given the parent's newest ones. A prop that is a function is the
+same when it is the one given before and uses no variable from around it: a function's name, or
+a closure over nothing. A closure over a variable, a prop that holds a `shared` handle (whose
+object may have changed while the handle stayed
 the same) or `children` makes it build every time, as does `@memo(false)` before the struct,
 for a view that reads something other than its props and state. `ui.testing`'s
 `builds(name)` counts the builds.
@@ -97,9 +99,9 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given); see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:, max_width:, max_height:, resizable: true, on_full_screen:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given) and no larger than `max_width` by `max_height`; see [below](#windows) for its size, the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
-| `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side |
+| `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side. In a `Row(wrap: true)`, those that have no room left go on in a line under it, `gap` below (`compiler/tests/programs/ui_row_wrap.uni`) |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
 | `Spacer()`, `Divider(color:)` | The space left in a row or column; a thin line |
 | `Scroll(gap:, box)` | A column that scrolls when its content is taller than its box; see [below](#scrolling-and-lists) |
@@ -107,6 +109,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, mono:, box) { Span(...) }` | One paragraph in several styles |
 | `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:, mono:)` | A piece of a `RichText`, in the text's style with what it changes; with `mono: true`, in the monospaced faces, as inline code is; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way, a circle that turns once every 0.9 s while it is shown (still with Reduce Motion) |
+| `Progress(value, label:, height: 6, color: Accent, width:, grow:)` | A bar as full as `value` says, from 0 to 1; a screen reader is told it as a percentage |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
 | `Canvas(label, paint:, animated:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text. With `animated: true` it is painted again at each refresh while it is shown, `paint` reading the clock from `Painter.time` ([Motion](#motion)) |
 | `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, y_labels:, x_labels:, legend:, readout: true, format:, box)` | Lines or bars of one or more `Series`, the newest at the right, with labelled axes, a legend and a readout under the pointer; `height` 96 unless given |
@@ -117,13 +120,14 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Radio(selected, label:, on_select:, disabled:)` | One of a group; the program keeps which |
 | `Slider(value, label:, on_change:, min: 0, max: 1, step: 0, disabled:, width:, grow:)` | Dragged, clicked on its track, or moved by the arrows, Page Up and Down, Home and End; `step` snaps |
 | `Select(selected, options:, label:, on_change:, placeholder:, disabled:, width:, grow:)` | A button that opens a menu of `options`; `on_change` gets the index chosen. An option too long for the select's width ends with an ellipsis; the menu is as wide as the select, or as its longest option, and one taller than the window scrolls |
+| `Segmented(selected, options:, label:, on_change:, size:, width:, grow:)` | One of a few `options`, all in sight side by side; `on_change` gets the index pressed. They share a `width` or a `grow` evenly |
 | `MenuButton(label, style:, size:, icon:, disabled:) { MenuItem(...) }` | A button that opens the menu its children are |
 | `MenuItem(label, on_click:, shortcut:, icon:, checked:, disabled:) { ... }` | An item of a menu; with children, a submenu; `Divider()` between groups |
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
 | `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, language:, highlighter:, marks:, gutter_marks:, on_gutter_click:, on_hover:, block_line:, block:, center_line:, block_caret:, folding:, folds:, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
-| `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:, glides:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
+| `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, scroll_align:, scroll_turn:, on_visible:, grow:, glides:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
 | `Popover(on_dismiss:, width:, top:, placement:, anchor:, at_caret:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
 | `Slot(children)` | Where a component places the children its parent gave it |
@@ -142,6 +146,8 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_key(chord, handler)` | Runs `handler` when `chord` is pressed while focus is inside the view |
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
+| `.on_hover(handler)` | Runs the handler with `true` as the pointer comes over the view and `false` as it leaves; see [below](#hover) |
+| `.shown_on_hover()`, `.hover_group()` | Draws the view only while the pointer is over the view it is in, or over the group around it |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.selectable()` | A `Text` or `RichText` whose text can be selected and copied; on a view that holds texts, a press beside them selects from the nearest ([below](#selectable-text)) |
 | `.table()` | A column whose `Row`s are a table's: their cells line up in columns as wide as their widest cell's text; with less room the columns of longer text give up room, wrapping between words, and with less than their longest words take the table keeps that width, so in a `Row(scroll: true)` it scrolls across. Its border is drawn over its rows, which are cut to its corners (`compiler/tests/programs/ui_table.uni`) |
@@ -153,9 +159,9 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.drag_source(files:, text:, url:, picture:)`, `.on_drag_end(handler)` | Lets the view be dragged out of the window, offering what it is given; told whether it was taken ([below](#file-dialogs-and-dragging)) |
 | `.accessibility(role:, label:, value:, checked:, selected:, heading:, hidden:)` | What a screen reader is told the view is, where its kind does not say ([below](#accessibility)) |
 | `.focus_group()` | The controls inside are one stop for Tab, and the arrow keys move between them ([below](#focus-and-keys)) |
-| `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
-| `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
 | `.arriving()` | Words added to the end of the view's texts fade in one after another ([below](#motion)) |
+| `.animated(curve: Spring, delay: 0)` | Changes of position, size, opacity and background move instead of jumping |
+| `.transition(kind, leave:, curve:, delay: 0)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight`, `Offset(x, y)`, `Grow(scale)`, `Instant` |
 
 `on_key:` takes a list of bindings, `on_key: [Key("up", (mut me) => me.move_by(-1))]`, which run
 while focus is inside the element, as `.on_key` does around any view. The native views' `size`
@@ -672,19 +678,22 @@ one still being written, gets empty ones), and each column's `ColumnAlign` from 
 (`Auto`, `Left`, `Center`, `Right`). `cell_text()` is its cells' plain text,
 `table_markdown()` the table written again as Markdown, and `table_csv()` its text as CSV.
 
-`markdown.Markdown(source, on_task:, on_link:, highlight:, actions:, selectable:)` is a component that shows
+`markdown.Markdown(source, on_task:, on_link:, highlight:, actions:, selectable:, style:, read_only:)` is a component that shows
 a document: headings in six sizes (the sixth muted), code on a subtle background in the colours of its language
 (a line longer than the block scrolls across, not wrapping),
 tables as a grid of columns that line up from row to row (each as wide as its widest cell,
 long text wrapping between words when there is less room, and the table scrolling across
-rather than break a word: `.table()`), code in the monospaced faces, lists with their markers, quotes behind a bar, links
+rather than break a word: `.table()`), code in the monospaced faces, lists with their markers
+or their boxes, quotes behind a bar, links
 in the accent colour, underlined. `highlight(language, code)` gives a code block's highlights,
 `editor.Highlight`s named as tree-sitter names captures, which the theme colours as it does
 an editor's (`Span(code:)`); the default, `markdown.known_highlights`, knows Uni and JSON, and a
 program with tree-sitter grammars passes its own, built on a `treesitter.Highlighter`
 (`compiler/tests/programs/ui_markdown_chat.uni` highlights JSON that way). It runs each time
-the component is shown. With `actions: true`, a code block shows its language and a Copy
-button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them. With
+the component is built: a document whose source and options are what they were is not, so give a
+function, or a closure that uses no variable from around it. With `actions: true`, a code block shows its language and a Copy
+button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them; the one
+pressed says "Copied" for a moment. With
 `selectable: true`, the text of each block (a paragraph, a heading, a list item, a code block, a
 table's cell) can be selected and copied as a `.selectable()` text's can, a selection going on from one block into the next
 (`compiler/tests/programs/ui_markdown_select.uni`); links in it still follow a click. A task's box calls `on_task` with where its box is in the
@@ -693,6 +702,23 @@ source (`Block.task_at`), so the owner can change the text, and a click on a lin
 [`examples/28_notes.uni`](../../examples/28_notes.uni) does: a link to another note's file opens
 that note, and the system opens the others. Links are followed with the pointer; they do not
 take the focus, so the keyboard does not reach them yet.
+
+`style:` is a `markdown.Style`, whose fields say what is drawn another way than it comes:
+
+```uni
+markdown.Markdown(reply.text, style: markdown.Style { scale: 1.2, item_gap: Some(4), gap_above_heading: Some(18) })
+```
+
+| Field | |
+|---|---|
+| `scale` (1) | How large every text is beside its usual size, the room between blocks with it |
+| `gap` (10) | The room between two blocks |
+| `item_gap`, `gap_above_heading`, `gap_below_heading` | The room between two items of a list, over a heading and under it, where it is another |
+| `line_color`, `link_color`, `code_color` | Rules, a table's grid and a quote's bar; links; code in a line of text |
+| `code_background`, `code_border` | The box of a code block, which has no edge unless given one |
+
+`read_only: true` is for a message, which is read and not edited: a task's box shows whether it
+is ticked and is not pressed (`compiler/tests/programs/ui_markdown_style.uni`).
 
 ## Terminals
 
@@ -927,6 +953,17 @@ Window("Chat", on_active: (mut me, on) => me.in_front = on) {
     // ...
 }
 ```
+
+`min_width`, `min_height`, `max_width` and `max_height` are followed as the view changes: a
+sidebar that opens can ask for more room, and a window that is too small for it then grows, its
+top left corner staying where it is. With `resizable: false` the person can't change the
+window's size, zoom it or put it in full screen; the program still can, by giving a least and a
+largest size that are the same.
+
+`on_full_screen` is given `true` once the window fills the screen and `false` once it is back:
+in between it has no title bar, so there is no room to leave for its buttons, and a player may
+put its controls away. Tests say so with `Tester.set_full_screen(on)`, and read the limits with
+`Tester.window_limits()` (`compiler/tests/programs/ui_window_limits.uni`).
 
 ### The pointer
 
@@ -1253,7 +1290,11 @@ window, too). The wheel scrolls the view under the pointer, stopping at
 the ends; a fling (`Tester.fling(velocity)`) keeps moving as the clock advances, slowing as
 iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the arrows scroll
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
+What comes under a pointer that stays where it is is hovered, and a tooltip shown goes.
 
+- **What is out of view** in a scroll view or a list is not painted: neither its elements nor
+  the lines of a long text that don't show (a shadow or a focus ring that reaches into view is).
+  A `Scroll` still builds and lays out all it holds, which a `ListView` doesn't.
 - **Uniform rows**: `ListView(count:, row_height:, row:)` builds only the rows in view, from
   their offset, which places them by multiplying: a million rows cost what the 20 on screen do
   (0.10 ms a frame scrolling either, `bench/ui/trace/scroll.uni` with `ROWS=1000000`).
@@ -1263,7 +1304,9 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   measured height each take a few steps whatever the count: a chat of a million messages
   scrolls as one of ten thousand does (0.15 ms a frame). With `row_key:` the list reads each
   row's key when it is built again, to keep each measured height with its row.
-- **Anchoring**: `row_key:` gives each row an identity (an id, not its index). When rows are
+- **Anchoring**: `row_key:` gives each row an identity (an id, not its index), its own: two rows,
+  or two views beside each other, of one key are told apart by their order, which a program is told
+  of once on standard error. When rows are
   added or removed above, the row at the top of the view keeps its place on screen, as a chat
   that loads older messages must. The row is looked for where it was first, and among all the
   keys only when it moved. `anchor: Bottom` keeps the list at its end while it is
@@ -1280,7 +1323,19 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
 - **Rows that move.** A row's `.transition` is for a row that is new, or gone: a row scrolled
   out of view does not leave, and one scrolled back does not enter again. What is `.animated`
   in a row moves with the list as it scrolls, at once.
-- `scroll_to: row` keeps a row in view, as the palette's selection is.
+- **Scrolling to a row.** `scroll_to: row` brings a row into view, as a palette does its
+  selection: when the list appears with it and when it becomes another row, not at every build,
+  so the wheel is free after. `scroll_align:` says where the row goes: `Nearest`, the least that
+  shows it, `Top`, `Center` or `Bottom`. Another `scroll_turn:` brings the same row back, for a
+  button that goes to the newest message each time it is pressed. Rows of their own heights are
+  measured on the way, and the row ends where it was asked for. In a list without `row_key:`, where
+  a row is only its place, the row is brought back when the number of rows changes.
+- **What shows.** `on_visible: (mut me, v) => ...` is given a `ui.VisibleRows` after layout: the
+  `first` and `last` rows in view, their `count`, and whether the list is `at_start` and `at_end`.
+  It is called when any of these change: for a button back to the end, for loading older messages
+  at the start, or for marking what was read.
+- **Filling the room there is.** `grow: 1` takes the height left, and `height: 0, grow: 1` counts
+  nothing of its own first, as in a `Column`; either way the rows that fit are built.
 - **Scroll bars.** The thumb can be dragged, and a press on the bar above or below it scrolls a
   page. Bars show as a platform's do (`ui.ScrollBars`): `Always` while a view can scroll, as
   macOS shows them with a mouse, or `WhenScrolling`, shown while the view scrolls, while the
@@ -1288,6 +1343,31 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   shows them with a trackpad and iOS always does. A window on macOS follows the system's
   setting (`NSScroller.preferredScrollerStyle`); tests choose with
   `Tester.set_scroll_bars(bars)`, `Always` otherwise.
+
+## Hover
+
+`.shown_on_hover()` is for what would be clutter under every message or row: its buttons. The
+view is drawn while the pointer is over the view it is in, or, when it is deeper, over the nearest
+one around it with `.hover_group()`:
+
+```uni
+Column() {
+    Text(message.text)
+    Row(gap: 4) {
+        Button("Copy", on_click: (mut me) => me.copy(i), size: Small)
+        Button("Reply", on_click: (mut me) => me.reply(i), size: Small)
+    }.shown_on_hover()
+}
+```
+
+It keeps its room, so nothing moves as it shows, and going from row to row builds no view. It
+shows too while the keys have moved the focus into it, while a menu or a popover of its own is
+open, and always where there are only fingers; Tab and a screen reader find it either way.
+
+`.on_hover((mut me, over) => ...)` is for the rest: it tells the program when the pointer comes
+over a view, what is inside it included, and when it leaves, also when it is the view that moves,
+in a list that scrolls. Under a dialog, or a popover in front, nothing is hovered. A view that
+leaves the window while the pointer is over it is not told (`compiler/tests/programs/ui_hover.uni`).
 
 ## Touch and gestures
 
@@ -1366,13 +1446,18 @@ size being the new measured size. The opacity is the view's `opacity:`, and the 
 `Pressable`, the fill it has while `selected`: a segmented control's chosen segment fades
 from one to the next when its segments are `.animated`. `.transition(kind)` brings a view in when it appears and
 takes it out when it is gone, the view leaving drawn where it was, taking no input, until the
-transition ends. A view leaving a scroll view or list is drawn inside it, cut at its edges as
+transition ends. One that comes back before then turns round from where it is. A box with a
+background or a border that grows under `.animated` cuts what it holds to its size so far, so
+that its new content does not lie over what is beside it. A view leaving a scroll view or list is drawn inside it, cut at its edges as
 its content is and moving as it scrolls; when a view and views inside it leave together, the
 outermost one's transition is the one played. A spring stops when what is left of its move is under a third of a point and slow, so the
 window is drawn for about as long as something is seen to move, and no longer. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
 `settle()` runs it until nothing moves (a `Spinner`, which turns for as long as it is shown, is
 not waited for), and `is_animating()` says whether something does, spinners included, so
-animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
+animation snapshots are the same each run. A frame in which only springs moved, or a view that
+is leaving, is painted and nothing else: nothing is built or laid out for it, however much the
+window holds, and what is clicked, focused or hung on a moving view is where it was laid out. A
+frame that comes late moves everything as far as it is late, and lays the window out once. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
 
 `.arriving()` is for text that comes in pieces, as a model's reply does: the words added to the
@@ -1392,11 +1477,29 @@ fn message(self, i: i64): ui.View<Chat> {
 }
 ```
 
+Curves and ways in and out of the program's own:
+
+- **Curves.** `Springy(ms, bounce)` is a spring that feels `ms` long and overshoots by `bounce`,
+  from 0 (not at all) to near 1. `EaseOut(ms)`, `EaseInOut(ms)` and `Linear(ms)` take exactly that
+  long. A spring sent somewhere else on its way carries its speed over, so it suits what follows
+  a person's hand; a timed curve starts again from where it is.
+- **Ways in and out.** `Offset(x, y)` comes from that many points off its place, `Grow(scale)` from
+  that share of its size, and `Instant` is there, or gone, at once. `.transition(Rise, leave: Fade)`
+  leaves another way than it enters, and `curve:` moves the transition on a curve of its own.
+- **One after another.** `delay:` has a view enter, or a change of an `.animated` one start, that
+  many milliseconds late; `delay: 30 * i as f64` brings rows in one after another.
+
+```uni
+for i, r in self.results {
+    Text(r.name, key: r.id).transition(Offset(0, 12), leave: Fade, curve: EaseOut(180), delay: 30 * i as f64)
+}
+```
+
 What turns for as long as it is shown is drawn on the window's clock, and costs a paint a
 frame and nothing else: no view is built and nothing laid out for it. A `Spinner` is one. A
 program's own is a `Canvas(animated: true)`, whose `paint` reads the clock in milliseconds
 from `Painter.time` and draws what shows at that moment; no timer of the program's, and no
-state, drives it. Under Reduce Motion it is not painted on the clock and `Painter.moving` is
+state, drives it. Scrolled out of view, neither asks for frames until it is scrolled back. Under Reduce Motion it is not painted on the clock and `Painter.moving` is
 false, so `paint` draws it still; a window that cannot be seen is not painted at all.
 
 ```uni
@@ -1425,9 +1528,10 @@ a scene taken after a click shows them, unless the test asks with
 - **`Effect(key:, run:, then:)`** starts `run`'s task when the element first appears with that
   `key`, on the main thread, and gives its result to `then` as a handler. A new key cancels
   the old task and starts another; the element leaving the view cancels it. A task's `defer`
-  runs when it is cancelled. An element is known by its place among its siblings, so an effect
-  after an `if` whose elements come and go moves when they do, and starts again: put it before
-  them.
+  runs when it is cancelled. An effect is known by its key and where in the program it is
+  written, not by its place among its siblings: elements before it come and go without starting
+  it again, and it comes and goes without the elements after it losing their state. Two of one
+  key from the same line, as a loop may give, are told apart by their order.
 - **`Stream(key:, run:, each:)`** gives its task a `ui.Outlet<T>`; each value the task sends
   with `out.send(value)` reaches `each`, in order, values sent together applied together before
   the view is built again. The stream ends when the task does, and is cancelled when the
@@ -1542,8 +1646,8 @@ if self.pasting > 0 {
   forms, in place of what it held.
 - **`PasteFromClipboard(key:, then:)`** gives `then` what the clipboard holds, as an effect
   gives its result; `is_empty()` when it holds nothing, and `forms()` names the forms it is in.
-- An effect is known by its place among its siblings and its key, so two clipboard elements
-  that come and go after the same `if` take keys of their own (`"copy 1"`, `"paste 1"`).
+- Each is known as an effect is, by its key. A `CopyToClipboard` has no function to tell where
+  it is written, so two in one place in the view take keys of their own (`"copy 1"`, `"copy 2"`).
 
 On macOS the clipboard is `NSPasteboard`'s general pasteboard: text is
 `public.utf8-plain-text`, HTML `public.html`, a link `public.url`, a picture `public.png`
@@ -1791,7 +1895,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `swiped(...)` | How far a swipe draws an element from its place, and whether lifting the fingers would run its handler |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
-| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)`, `layouts()` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
+| `advance(ms, late:)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)`, `layouts()` | The window's clock, stepped in frames, or in one with `late`; `settle` runs it until nothing but a spinner moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |
@@ -1823,7 +1927,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 
 Roles are `Button` (also menu buttons), `IconButton`, `Text`, `TextField`, `TextArea`,
 `Checkbox`, `Radio`, `Switch`, `Slider`, `Select`, `Menu`, `MenuItem`, `Dialog`, `Tooltip`,
-`List`, `Row` (a pressable row), `ScrollView`, `Image` (icons, images, canvases and charts), `Progress` (spinners), `Group`
+`List`, `Row` (a pressable row), `ScrollView`, `Image` (icons, images, canvases and charts), `Progress` (also spinners), `Group`
 (and a `NativeView`), `Window`, `WebArea` (a `WebView`) and `Video` (a `VideoView`).
 
 ## The GPU renderer (`ui.gpu`)

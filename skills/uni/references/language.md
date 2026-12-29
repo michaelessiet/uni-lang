@@ -36,6 +36,8 @@ fn main() {
     print(s.split(", ").to_list())
     print("  padded  ".trim())
     print(s[0..5])                      // a slice by byte range
+    print(s.strip_prefix("Hello") ?? s) // also strip_suffix, rfind, split_once
+    print(s.shorten(6))                 // at most 6 characters: Hello…
     for line in "a\nb".lines() {
         print(line)
     }
@@ -52,6 +54,9 @@ fn main() {
     print(xs)
     print(xs.contains(2))
     print(xs.pop() ?? -1)
+    print(xs.index_of(2) ?? -1)         // a list of String takes a str here, as contains does
+    print(xs.iter().find((x) => x > 1) ?? 0)     // also position, first, last, any, all, count, sum
+    print(xs.iter().skip(1).take(2).to_list())   // steps: map, filter, enumerate, take, skip
 
     var ages = Map<String, i64> { "ada": 36 }
     ages["alan"] = 41

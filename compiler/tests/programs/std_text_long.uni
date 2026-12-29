@@ -1,0 +1,111 @@
+// std text: long texts (docs/std/text.md). A paragraph in thousands of spans, as highlighted
+// code is, is laid out in time that grows with its length: finding a byte's span, a line's
+// pieces and a piece's glyphs went through all of them for every glyph or line, so that 100 KB
+// of code took seconds. And what each finds is right, in text read either way: every byte of a
+// line is in one run, the runs' spans are the bytes' own, and the glyphs stay in their runs.
+@experimental import font
+@experimental import text
+import time
+
+const UI = "compiler/third_party/fonts"
+const TESTS = "compiler/tests/fonts"
+
+@blocking
+fn fonts(): Result<text.Fonts> {
+    var f = text.Fonts {}
+    _ = f.add(font.load("{UI}/NotoSansUI-Regular.ttf")?)
+    _ = f.add(font.load("{UI}/NotoSansUI-Bold.ttf")?)
+    _ = f.add(font.load("{TESTS}/NotoSansArabic-Subset.ttf")?)
+    _ = f.add(font.load("{TESTS}/NotoSansHebrew-Subset.ttf")?)
+    return f
+}
+
+/// `s` cut in spans of about `per` bytes, some bold, between characters.
+fn cut(s: str, per: i64): List<text.Span> {
+    var out: List<text.Span> = []
+    var at = 0
+    while at < s.len {
+        var end = if at + per < s.len { at + per } else { s.len }
+        while end < s.len && s[end] & 0xC0 == 0x80 {
+            end += 1
+        }
+        out.push(text.Span { start: at, end: end, style: text.Style { size: 13, weight: if out.len % 3 == 0 { 700 } else { 400 } } })
+        at = end
+    }
+    return out
+}
+
+fn check(name: str, l: text.Layout, spans: [text.Span]) {
+    var wrong = 0
+    var runs = 0
+    for line in l.lines {
+        var covered = List<i64>.filled(0, line.end - line.start)
+        for r in line.runs {
+            runs += 1
+            for i in r.start..r.end {
+                covered[i - line.start] += 1
+                if i < spans[r.span].start || i >= spans[r.span].end {
+                    wrong += 1
+                }
+            }
+            for k, g in r.glyphs {
+                if g.cluster < r.start || g.cluster >= r.end {
+                    wrong += 1
+                }
+                if k > 0 && (g.cluster < r.glyphs[k - 1].cluster) != r.rtl && g.cluster != r.glyphs[k - 1].cluster {
+                    wrong += 1
+                }
+            }
+        }
+        for i in line.start..line.end {
+            const shown = l.text[i] != 10
+            if covered[i - line.start] != (if shown { 1 } else { 0 }) {
+                wrong += 1
+            }
+        }
+    }
+    print("{name}: {l.lines.len} lines, {runs} runs, {wrong} wrong")
+}
+
+fn repeated(line: str, times: i64): String {
+    var out: String = ""
+    for _ in 0..times {
+        out.push(line)
+    }
+    return out
+}
+
+/// How long `s` takes to lay out for the first time, in milliseconds.
+fn took(faces: text.Fonts, s: str): i64 {
+    const spans = cut(s, 6)
+    var setter = text.Typesetter { fonts: faces.copy() }
+    const t = time.now_ms()
+    _ = setter.layout_rich(s, spans, text.Options { width: 400 })
+    return time.now_ms() - t
+}
+
+fn main(): Result<void> {
+    var setter = text.Typesetter { fonts: fonts()? }
+    const code = "\{\"line\": 12, \"value\": \"some text here\", \"ok\": true\},\n"
+    const both = "Hello مرحبا بالعالم world, שלום עולם office affine\n"
+    for per in [3, 11] {
+        for s in [repeated(code, 12), repeated(both, 12), repeated("مرحبا بالعالم ", 20)] {
+            const spans = cut(s, per)
+            check("wrapped, spans of {per}", setter.layout_rich(s, spans, text.Options { width: 90 }), spans)
+            check("on its own lines", setter.layout_rich(s, spans, text.Options { wrap: false }), spans)
+        }
+    }
+    // Eight times the text took fifty times as long; the machine may be busy, so any of a few
+    // tries will do.
+    var grew = false
+    for _ in 0..5 {
+        const short = took(setter.fonts, repeated(code, 100))
+        const long = took(setter.fonts, repeated(code, 800))
+        if long <= 24 * (short + 1) {
+            grew = true
+            break
+        }
+    }
+    print("eight times the text in {if grew { "about eight times" } else { "far more than eight times" }} the time")
+    return
+}

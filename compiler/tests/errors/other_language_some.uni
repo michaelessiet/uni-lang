@@ -1,0 +1,6 @@
+fn main() {
+    const xs = [1, 2]
+    if const Some(x) = xs.first() {
+        print(x)
+    }
+}

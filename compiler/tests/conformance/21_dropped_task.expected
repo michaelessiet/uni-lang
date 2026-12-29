@@ -1,0 +1,47 @@
+warning[W0006]: this task is never awaited, so it is cancelled
+   --> compiler/tests/conformance/21_dropped_task.uni:16:5
+    |
+ 16 |     save("one")
+    |     ^^^^^^^^^^^ its task is dropped here, before it has run
+suggestions (choose one):
+  1. wait for it, and discard its error on purpose: write `_ = await save("one")`
+  2. let it run on its own to its end: add `.detach()`
+
+warning[W0006]: this task is never awaited, so it is cancelled
+   --> compiler/tests/conformance/21_dropped_task.uni:20:5
+    |
+ 20 |     save("two")
+    |     ^^^^^^^^^^^ its task is dropped here, before it has run
+suggestions (choose one):
+  1. wait for it, and pass its error on: write `await save("two")?`
+  2. let it run on its own to its end: add `.detach()`
+
+warning[W0006]: this task is never awaited, so it is cancelled
+   --> compiler/tests/conformance/21_dropped_task.uni:21:5
+    |
+ 21 |     time.sleep(50)
+    |     ^^^^^^^^^^^^^^ its task is dropped here, before it has run
+suggestions (choose one):
+  1. wait for it: write `await time.sleep(50)`
+  2. let it run on its own to its end: add `.detach()`
+
+warning[W0006]: nothing waits for this job, so it may never run
+   --> compiler/tests/conformance/21_dropped_task.uni:22:5
+    |
+ 22 |     spawn(() => 2 + 2)
+    |     ^^^^^^^^^^^^^^^^^^ its task is dropped here, which cancels a job that has not started
+suggestions (choose one):
+  1. wait for it: write `await spawn(() => 2 + 2)`
+  2. let it run on its own to its end: add `.detach()`
+
+warning[W0006]: this task is never awaited, so it is cancelled
+   --> compiler/tests/conformance/21_dropped_task.uni:27:15
+    |
+ 27 |         const never = beat(2)
+    |               ^^^^^ `never` is dropped at the end of its block, before its task has run; `await never` waits for it
+
+warning[W0006]: this task is never awaited, so it is cancelled
+   --> compiler/tests/conformance/21_dropped_task.uni:30:11
+    |
+ 30 |     const last = beat(3)
+    |           ^^^^ `last` is dropped at the end of its block, before its task has run; `await last` waits for it

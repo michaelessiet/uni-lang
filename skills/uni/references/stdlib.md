@@ -32,7 +32,7 @@ Full documentation for a module: `docs/std/NAME.md` in the uni-lang repository, 
 | `vector` | Paths, transforms and SVG path data, tessellated into antialiased triangles for the GPU or drawn into images (experimental) |
 | `ui`, `ui.testing`, `ui.gpu`, `ui.editor`, `ui.markdown`, `ui.term` | User interfaces as components, with real text, drawn with the GPU, headless or in a window on macOS, and their tests; a code editor over a rope, Markdown, and a terminal (experimental) |
 | `apple` | Apple's frameworks as Objective-C classes: Foundation, AppKit, QuartzCore and Metal (experimental) |
-| `math` | Square roots, powers, trigonometry, rounding and constants |
+| `math` | Square roots, powers, trigonometry, rounding, min, max, clamp and constants |
 | `time` | Sleeping and a monotonic clock |
 | `random` | Random numbers, from the operating system or from a seed |
 | `date` | Calendar dates and times: ISO 8601, `strftime` patterns, RFC 2822 and HTTP dates, IANA time zones |
