@@ -144,6 +144,8 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.on_key(chord, handler)` | Runs `handler` when `chord` is pressed while focus is inside the view |
 | `.on_action(name, handler)` | Handles the named action the keymap turns a key into; see [below](#focus-and-keys) |
 | `.tooltip(text)` | A tooltip after the pointer rests on the view |
+| `.on_hover(handler)` | Runs the handler with `true` as the pointer comes over the view and `false` as it leaves; see [below](#hover) |
+| `.shown_on_hover()`, `.hover_group()` | Draws the view only while the pointer is over the view it is in, or over the group around it |
 | `.drags_window()` | Pressing on the view, where no control inside it takes the press, moves the window; a double click zooms it as the system says ([below](#windows)) |
 | `.selectable()` | A `Text` or `RichText` whose text can be selected and copied; on a view that holds texts, a press beside them selects from the nearest ([below](#selectable-text)) |
 | `.table()` | A column whose `Row`s are a table's: their cells line up in columns as wide as their widest cell's text; with less room the columns of longer text give up room, wrapping between words, and with less than their longest words take the table keeps that width, so in a `Row(scroll: true)` it scrolls across. Its border is drawn over its rows, which are cut to its corners (`compiler/tests/programs/ui_table.uni`) |
@@ -1328,6 +1330,31 @@ What comes under a pointer that stays where it is is hovered, and a tooltip show
   shows them with a trackpad and iOS always does. A window on macOS follows the system's
   setting (`NSScroller.preferredScrollerStyle`); tests choose with
   `Tester.set_scroll_bars(bars)`, `Always` otherwise.
+
+## Hover
+
+`.shown_on_hover()` is for what would be clutter under every message or row: its buttons. The
+view is drawn while the pointer is over the view it is in, or, when it is deeper, over the nearest
+one around it with `.hover_group()`:
+
+```uni
+Column() {
+    Text(message.text)
+    Row(gap: 4) {
+        Button("Copy", on_click: (mut me) => me.copy(i), size: Small)
+        Button("Reply", on_click: (mut me) => me.reply(i), size: Small)
+    }.shown_on_hover()
+}
+```
+
+It keeps its room, so nothing moves as it shows, and going from row to row builds no view. It
+shows too while the keys have moved the focus into it, while a menu or a popover of its own is
+open, and always where there are only fingers; Tab and a screen reader find it either way.
+
+`.on_hover((mut me, over) => ...)` is for the rest: it tells the program when the pointer comes
+over a view, what is inside it included, and when it leaves, also when it is the view that moves,
+in a list that scrolls. Under a dialog, or a popover in front, nothing is hovered. A view that
+leaves the window while the pointer is over it is not told (`compiler/tests/programs/ui_hover.uni`).
 
 ## Touch and gestures
 

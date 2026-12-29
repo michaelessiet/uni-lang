@@ -733,6 +733,9 @@ struct Style {
     access_value: String = ""
     heading: i64 = 0
     access_hidden: bool = false
+    /// Whether what is in it with `hover_only` shows while the pointer is over it.
+    hover_group: bool = false
+    hover_only: bool = false
     /// Tab stops at it once, and the arrow keys move between the controls inside
     /// (`.focus_group()`).
     focus_group: bool = false
@@ -1096,6 +1099,8 @@ pub struct View<S> {
     /// What `.drag_source` offers, and the handler of `.on_drag_end`.
     drag: DragOffer? = None
     drag_end: fn(mut S, own bool)? = None
+    /// The handler of `.on_hover`.
+    over: fn(mut S, bool)? = None
     /// The handlers of `.on_pan`, `.on_pinch` and `.on_long_press`.
     pan: fn(mut S, own Pan)? = None
     pinch: fn(mut S, own Pinch)? = None
@@ -2156,6 +2161,35 @@ pub struct View<S> {
         return v
     }
 
+    /// Runs `handler` with true when the pointer comes over this view, what is inside it
+    /// included, and with false when it leaves. A finger hovers over nothing, and where a menu,
+    /// a popover or a dialog lies over the view the pointer is over that. For what only shows
+    /// under the pointer `.shown_on_hover()` does without a handler.
+    pub fn on_hover(own self, own handler: fn(mut S, bool)): View<S> {
+        var v = self
+        v.over = handler
+        return v
+    }
+
+    /// Draws this view only while the pointer is over the view it is in, or over the nearest one
+    /// around it with `.hover_group()`: the buttons of a message or a row, which would be
+    /// clutter under each. It keeps its room, so nothing moves, and no view is built as the
+    /// pointer goes from one row to the next. It shows too while the focus is in it and was
+    /// moved there with the keys, while a menu or a popover of its own is open, and where there
+    /// are only fingers; Tab and a screen reader find it as ever.
+    pub fn shown_on_hover(own self): View<S> {
+        var v = self
+        v.style.hover_only = true
+        return v
+    }
+
+    /// The view the pointer is over for the `.shown_on_hover()` views inside it.
+    pub fn hover_group(own self): View<S> {
+        var v = self
+        v.style.hover_group = true
+        return v
+    }
+
     /// Runs `handler` as two fingers pinch or turn over this view, or as a trackpad does.
     pub fn on_pinch(own self, own handler: fn(mut S, own Pinch)): View<S> {
         var v = self
@@ -2715,6 +2749,8 @@ struct Node {
     /// the one given true after it.
     drag: DragOffer? = None
     drag_end: i64 = -1
+    /// Its `.on_hover` handler.
+    over: i64 = -1
     /// Its `.on_pan`, `.on_pinch` and `.on_long_press` handlers.
     pan: i64 = -1
     pinch: i64 = -1
@@ -2869,6 +2905,11 @@ fn lower<S>(own v: View<S>, cx: Lower<S>, mut rt: Runtime, path: str): Node {
         n.drag_end = cx.table.actions.len
         cx.table.actions.push((mut s) => h(mut s, false))
         cx.table.actions.push((mut s) => h(mut s, true))
+    }
+    if v.over != None {
+        const h = shared take(mut v.over)!
+        cx.table.values.push((mut s, on) => h(mut s, on != 0))
+        n.over = cx.table.values.len - 1
     }
     if v.pan != None {
         cx.table.pans.push(take(mut v.pan)!)
@@ -4304,6 +4345,11 @@ struct Runtime {
     dirty: List<String> = []
     layers: List<String> = []
     boxes: Boxes = Boxes {}
+    /// The elements with `.on_hover` the pointer is over, and those with `.shown_on_hover()` it
+    /// shows (`hover_views`); and whether what moved last was a finger, which hovers over nothing.
+    over: List<String> = []
+    revealed: List<String> = []
+    fingers: bool = false
     pointer_x: f64 = -1
     /// Whether the pointer rests there, rather than a finger having been lifted; and whether
     /// something scrolled under it since what is hovered was last looked for.
@@ -5682,6 +5728,10 @@ struct Runtime {
         for r in resized {
             self.run_size(r.owner, r.slot, r.rows, r.cols)
         }
+        // The views may have moved under a pointer that is still.
+        if self.dirty.len == 0 || self.last_round {
+            hover_views(mut self)
+        }
     }
 
     // ---- Text fields: the editing state the framework keeps for each, by identity.
@@ -5955,8 +6005,9 @@ struct Runtime {
         const menus = menu_marks(self)
         const dirty = self.dirty.len
         const bar = self.bar_hover.copy()
+        const revealed = self.revealed.copy()
         self.pointer_move(x, y)
-        return self.bar_hover != bar || self.dragging.len > 0 || self.sliding.len > 0 || self.drag_out != None || self.thumb.path.len > 0 || self.hover != hover || self.tip.path != tip || self.tip.shown != shown || menu_marks(self) != menus || self.dirty.len != dirty
+        return self.revealed != revealed || self.bar_hover != bar || self.dragging.len > 0 || self.sliding.len > 0 || self.drag_out != None || self.thumb.path.len > 0 || self.hover != hover || self.tip.path != tip || self.tip.shown != shown || menu_marks(self) != menus || self.dirty.len != dirty
     }
 
     /// After a scroll, a fling's too: what came under a pointer that stays where it is is
@@ -5979,6 +6030,8 @@ struct Runtime {
     fn pointer_move(mut self, x: f64, y: f64) {
         self.pointer_x = x
         self.pointer_y = y
+        self.fingers = self.touch.touches.len > 0
+        hover_views(mut self)
         // Pressed on an element with `.drag_source`, a move far enough starts a drag out of it;
         // while it goes on, what is under the pointer would take a drop, not a click.
         if const p = self.drag_press {
@@ -7383,6 +7436,9 @@ fn shows_in(mut rt: Runtime, n: Node, seen: Rect): bool {
 fn paint_node(mut rt: Runtime, n: Node, mut scene: Scene) {
     // Shown by the system's glass button over it (`.glass`).
     if rt.native_glass && n.style.glass_face != None {
+        return
+    }
+    if n.style.hover_only && !hover_shows(rt, n) {
         return
     }
     // An element moving under `.animated` or `.transition` is drawn where its springs are.

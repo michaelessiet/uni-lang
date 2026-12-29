@@ -1,0 +1,108 @@
+// uni: test
+// What the pointer is over (docs/std/ui.md, "Hover"): `.on_hover` is told as it comes and goes,
+// in a list that scrolls under it too; and `.shown_on_hover()` draws the buttons of the row the
+// pointer is over, without building a view as it goes from row to row.
+@experimental import ui
+@experimental import ui.testing
+
+struct Rows implements ui.Component {
+    @state over: String = "none"
+    @state open: bool = false
+    @state replies: i64 = 0
+
+    fn view(self): ui.View<Rows> {
+        return Window("Rows", width: 300, height: 400) {
+            Row(height: 40) {
+                Text("over: {self.over}")
+            }.on_hover((mut me, on) => me.over = if on { "the title" } else { "none" })
+            ListView(20, row: (_, i) => row(i), row_height: 40, height: 200)
+            Button("Ask", on_click: (mut me) => me.open = true)
+            if self.open {
+                Dialog("Sure?", on_dismiss: (mut me) => me.open = false) {
+                    Text("Nothing under this is hovered.")
+                }
+            }
+        }
+    }
+}
+
+fn row(i: i64): ui.View<Rows> {
+    return Row(gap: 8) {
+        Text("row {i}", grow: 1)
+        // Two views in, so the row says that it is the one hovered.
+        Row() {
+            Button("Reply {i}", on_click: (mut me) => me.replies += 1).shown_on_hover()
+        }
+    }.hover_group().on_hover((mut me, on) => me.over = if on { "row {i}" } else { "none" })
+}
+
+/// The buttons of the rows that are drawn.
+fn drawn(mut app: ui.Tester<Rows>): String {
+    const scene = app.scene()
+    var out: List<String> = []
+    for i in 0..20 {
+        if scene.contains("\"Reply {i}\"") {
+            out.push("Reply {i}")
+        }
+    }
+    return out.join(", ")
+}
+
+test "told as the pointer comes and goes" {
+    var app = ui.testing.start(Rows {})
+    print("{app.root.over}: [{drawn(mut app)}]")
+    app.move_pointer(20, 20)
+    print("{app.root.over}: [{drawn(mut app)}]")
+    app.move_pointer(20, 60)
+    print("{app.root.over}: [{drawn(mut app)}]")
+    app.move_pointer(200, 100)
+    print("{app.root.over}: [{drawn(mut app)}]")
+    // The list goes under a pointer that stays.
+    app.scroll(120, text: "row 1")
+    print("{app.root.over}: [{drawn(mut app)}]")
+    app.move_pointer(-1, -1)
+    print("{app.root.over}: [{drawn(mut app)}]")
+}
+
+test "a dialog is over what is under it" {
+    var app = ui.testing.start(Rows {})
+    app.move_pointer(20, 60)
+    app.click(label: "Ask")
+    app.move_pointer(20, 60)
+    print("{app.root.over}: [{drawn(mut app)}]")
+}
+
+struct Plain implements ui.Component {
+    @state clicks: i64 = 0
+
+    fn view(self): ui.View<Plain> {
+        return Window("Plain", width: 300, height: 200) {
+            for i in 0..3 {
+                Row(height: 40) {
+                    Text("line {i}", grow: 1)
+                    Button("Copy {i}", on_click: (mut me) => me.clicks += 1).shown_on_hover()
+                }
+            }
+        }
+    }
+}
+
+test "shown without a build, and to the keys and fingers" {
+    var app = ui.testing.start(Plain {})
+    const (layouts, builds) = (app.layouts(), app.builds("Plain"))
+    app.move_pointer(20, 20)
+    print("{app.scene().contains("Copy 0")}, {app.scene().contains("Copy 1")}")
+    app.move_pointer(20, 60)
+    print("{app.scene().contains("Copy 0")}, {app.scene().contains("Copy 1")}")
+    print("{app.layouts() - layouts} layouts, {app.builds("Plain") - builds} builds")
+    app.click(label: "Copy 1")
+    print("clicked {app.root.clicks}")
+    app.move_pointer(-1, -1)
+    print("{app.scene().contains("Copy")}")
+    // The focus went to the button clicked; Tab takes it to the next, which shows.
+    app.press("tab")
+    print("{app.scene().contains("Copy 1")}, {app.scene().contains("Copy 2")}")
+    assert app.accessibility().contains("Copy 0")
+    app.tap(text: "line 0")
+    print("{app.scene().contains("Copy 0")}, {app.scene().contains("Copy 1")}")
+}

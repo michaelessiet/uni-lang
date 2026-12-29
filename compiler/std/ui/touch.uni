@@ -162,6 +162,8 @@ fn touch_down(mut rt: Runtime, id: i64, x: f64, y: f64) {
     rt.pointer_x = x
     rt.pointer_y = y
     rt.pointing = false
+    rt.fingers = true
+    hover_views(mut rt)
     rt.hover = under.copy()
     rt.pressed = under
 }
