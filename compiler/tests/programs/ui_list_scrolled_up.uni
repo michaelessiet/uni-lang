@@ -1,0 +1,70 @@
+// A list scrolled up after its window was made narrower: what is read moves by what was
+// scrolled and no more. The rows out of view had the heights they were measured at when they
+// were wider, and as the first of them was scrolled to, all that was read jumped by the lines
+// it had gained.
+@experimental import ui
+@experimental import ui.testing
+
+struct Chat implements ui.Component {
+    @state rows: i64 = 24
+
+    fn view(self): ui.View<Chat> {
+        return Window("Chat", width: 300, height: 400) {
+            ListView(self.rows, row: (me, i) => me.row(i), estimated_height: 120, anchor: Bottom, grow: 1, key: 1)
+        }
+    }
+
+    fn row(self, i: i64): ui.View<Chat> {
+        return Column(padding: 5, key: 100 + i) {
+            Text("row {i}")
+            Text("some words that wrap ".repeat(5 + i * 7 % 6 * 4))
+        }
+    }
+}
+
+/// How far the rows seen in both frames moved, each different way once.
+fn moved(before: List<(String, f64)>, after: List<(String, f64)>): List<f64> {
+    var out: List<f64> = []
+    for a in before {
+        for b in after {
+            const by = b.1 - a.1
+            if a.0 == b.0 && !out.contains(by) {
+                out.push(by)
+            }
+        }
+    }
+    return out
+}
+
+fn seen(t: ui.Tester<Chat>): List<(String, f64)> {
+    var out: List<(String, f64)> = []
+    for i in 0..24 {
+        if t.exists(text: "row {i}") {
+            out.push(("row {i}", t.frame_of(text: "row {i}").y))
+        }
+    }
+    return out
+}
+
+fn main() {
+    var t = ui.testing.start(Chat {})
+    t.settle()
+    t.scroll(-600, key: 1)
+    t.scroll(9000, key: 1)
+    t.settle()
+    t.resize(220, 400)
+    t.settle()
+    print("at the end: {t.scroll_offset(key: 1) == t.scroll_extent(key: 1)}")
+    var odd = 0
+    for k in 0..60 {
+        const before = seen(t)
+        t.scroll(-40, key: 1)
+        t.advance(16)
+        const by = moved(before, seen(t))
+        if by.len != 1 || by[0] != 40 {
+            print("scroll {k}: moved {by}")
+            odd += 1
+        }
+    }
+    print("scrolls that moved a row by other than what was scrolled: {odd}")
+}

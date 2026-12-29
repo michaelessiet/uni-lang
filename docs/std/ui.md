@@ -1271,7 +1271,8 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   estimate until it is built. When it comes out taller or shorter, its foot stays where it is,
   and the rows in view with it, so they move by the scroll alone however far the estimate is
   from the rows. A row measured before that changes height (a message that grows) keeps its
-  top instead.
+  top instead. A list made wider or narrower counts the rows out of view as not measured: their
+  text wraps anew.
 - **Rows that move.** A row's `.transition` is for a row that is new, or gone: a row scrolled
   out of view does not leave, and one scrolled back does not enter again. What is `.animated`
   in a row moves with the list as it scrolls, at once.
