@@ -85,6 +85,9 @@ Everything since 0.1.0.
 - `.selectable()` on a view that holds texts (a message's bubble): a press anywhere in it, beside
   a list's bullet or between two paragraphs, selects from the text nearest it. A selectable
   `markdown.Markdown` does this for its whole document.
+- More motion in `ui`: curves of a program's own (`Springy(ms, bounce)`, `EaseOut(ms)`,
+  `EaseInOut(ms)`, `Linear(ms)`), a `delay:`, and transitions from any offset or size (`Offset`,
+  `Grow`), at once (`Instant`), or that leave another way than they enter (`leave:`).
 
 ### Changed
 

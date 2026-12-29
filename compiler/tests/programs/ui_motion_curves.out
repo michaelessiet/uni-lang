@@ -1,0 +1,21 @@
+linear: 25,0 20x20 | 50,0 20x20 | 75,0 20x20 | 100,0 20x20, animating true
+ease out: 58,0 20x20 | 88,0 20x20 | 98,0 20x20 | 100,0 20x20, animating true
+ease in and out: 16,0 20x20 | 50,0 20x20 | 84,0 20x20 | 100,0 20x20, animating true
+ok      a set time, whatever the way
+half the way back: 25,0 20x20
+117.0 ms more
+ok      sent back on its way, it starts again from where it is
+bounce 0.0: past its place false
+bounce 0.4: past its place true
+ok      a spring of its own
+0,0 20x20; in turn 0,20 20x20 opacity=0.50
+0,0 20x20; in turn 0,20 20x20
+50,0 20x20; in turn 0,20 20x20; 0,40 20x20 opacity=0.50
+100,0 20x20; in turn 0,20 20x20; 0,40 20x20
+0,20 20x20; 0,40 20x20; 0,60 20x20
+ok      a delay
+in: -20,20 20x20 opacity=0.50
+out: 3,23 15x15 opacity=0.50
+gone at once: none, animating false
+ok      in one way and out another
+5 passed, 0 failed

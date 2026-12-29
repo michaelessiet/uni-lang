@@ -153,8 +153,8 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.drag_source(files:, text:, url:, picture:)`, `.on_drag_end(handler)` | Lets the view be dragged out of the window, offering what it is given; told whether it was taken ([below](#file-dialogs-and-dragging)) |
 | `.accessibility(role:, label:, value:, checked:, selected:, heading:, hidden:)` | What a screen reader is told the view is, where its kind does not say ([below](#accessibility)) |
 | `.focus_group()` | The controls inside are one stop for Tab, and the arrow keys move between them ([below](#focus-and-keys)) |
-| `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
-| `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
+| `.animated(curve: Spring, delay: 0)` | Changes of position, size, opacity and background move instead of jumping |
+| `.transition(kind, leave:, curve:, delay: 0)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight`, `Offset(x, y)`, `Grow(scale)`, `Instant` |
 
 `on_key:` takes a list of bindings, `on_key: [Key("up", (mut me) => me.move_by(-1))]`, which run
 while focus is inside the element, as `.on_key` does around any view. The native views' `size`
@@ -1371,6 +1371,24 @@ window is drawn for about as long as something is seen to move, and no longer. S
 not waited for), and `is_animating()` says whether something does, spinners included, so
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
+
+Curves and ways in and out of the program's own:
+
+- **Curves.** `Springy(ms, bounce)` is a spring that feels `ms` long and overshoots by `bounce`,
+  from 0 (not at all) to near 1. `EaseOut(ms)`, `EaseInOut(ms)` and `Linear(ms)` take exactly that
+  long. A spring sent somewhere else on its way carries its speed over, so it suits what follows
+  a person's hand; a timed curve starts again from where it is.
+- **Ways in and out.** `Offset(x, y)` comes from that many points off its place, `Grow(scale)` from
+  that share of its size, and `Instant` is there, or gone, at once. `.transition(Rise, leave: Fade)`
+  leaves another way than it enters, and `curve:` moves the transition on a curve of its own.
+- **One after another.** `delay:` has a view enter, or a change of an `.animated` one start, that
+  many milliseconds late; `delay: 30 * i as f64` brings rows in one after another.
+
+```uni
+for i, r in self.results {
+    Text(r.name, key: r.id).transition(Offset(0, 12), leave: Fade, curve: EaseOut(180), delay: 30 * i as f64)
+}
+```
 
 What turns for as long as it is shown is drawn on the window's clock, and costs a paint a
 frame and nothing else: no view is built and nothing laid out for it. A `Spinner` is one. A
