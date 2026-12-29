@@ -171,6 +171,9 @@ Everything since 0.1.0.
 - Long texts are laid out in time that grows with their length, in `text` and in `ui`: 100 KB
   of highlighted code took over eight seconds to show again after an edit, and takes a third
   of one.
+- A `ui` window is laid out at most once a frame, and not at all for one in which only springs,
+  leaving views or fading scroll bars moved. A spinner scrolled out of view, and a scroll bar
+  waiting to fade, no longer keep a window drawing.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a

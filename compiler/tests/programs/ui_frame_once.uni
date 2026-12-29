@@ -1,0 +1,116 @@
+// uni: test
+// What a frame costs (docs/std/ui.md, "Motion"): one whose springs, leaving views or fading
+// scroll bars moved is painted over the layout that stands; a fling's is laid out once, however
+// late the frame is; a scroll bar held before it fades asks for none, and neither does what
+// turns out of view. What the layout follows (hits, the focus ring, a popover's anchor, native
+// views) is where it was laid out all the while, and what is drawn where the springs are.
+@experimental import ui
+@experimental import ui.testing
+
+struct Page implements ui.Component {
+    @state wide: bool = false
+    @state shown: bool = true
+    @state open: bool = false
+    @state clicks: i64 = 0
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 300) {
+            Row() {
+                if self.wide {
+                    Spacer()
+                }
+                Column(background: Accent, key: 1) {
+                    Button("Press", on_click: (mut me) => me.clicks += 1, width: 80, key: 2)
+                }.animated()
+            }
+            if self.shown {
+                Text("leaves", key: 3).transition(Rise)
+            }
+            if self.open {
+                Popover(on_dismiss: (mut me) => me.open = false, anchor: 2, placement: Below, width: 60, key: 4) {
+                    Text("hung", key: 5)
+                }
+            }
+            VideoView("https://example.com/a.mp4", width: 100, height: 40)
+            Scroll(height: 120, width: 200, key: 6) {
+                for i in 0..40 {
+                    Text("Line {i}", height: 20)
+                }
+                Spinner(key: 7)
+            }
+        }
+    }
+}
+
+fn drawn(scene: str, with: str): String {
+    for line in scene.split("\n") {
+        if line.contains(with) {
+            const words = line.split(" ").to_list()
+            return "{words[1]}"
+        }
+    }
+    return "none"
+}
+
+test "springs and leaving views only paint" {
+    var app = ui.testing.start(Page {})
+    app.press("tab")
+    app.root.wide = true
+    app.refresh()
+    app.root.open = true
+    app.refresh()
+    const before = app.layouts()
+    var xs: List<String> = []
+    for _ in 0..4 {
+        app.advance(32)
+        xs.push(drawn(app.scene(), "fill=#366ffbff"))
+    }
+    print("drawn at x {xs.join(", ")}: {app.layouts() - before} layouts")
+    print("laid out at {app.frame_of(key: 1).x}, its popover at {app.frame_of(key: 4).x}")
+    const at = app.frame_of(key: 2)
+    app.root.open = false
+    app.refresh()
+    app.click_at(at.x + 40, at.y + 10)
+    print("pressed where it is going: {app.root.clicks}")
+    app.settle()
+    print("at rest: drawn at {drawn(app.scene(), "fill=#366ffbff")}, moving {app.is_animating()}")
+    app.root.shown = false
+    app.refresh()
+    const then = app.layouts()
+    app.advance(50)
+    const going = app.scene().contains("leaves")
+    app.settle()
+    print("leaving: drawn {going}, then {app.scene().contains("leaves")}, {app.layouts() - then} layouts")
+}
+
+test "a late frame is laid out once" {
+    var app = ui.testing.start(Page {})
+    app.fling(1200, key: 6)
+    const start = app.layouts()
+    const from = app.scroll_offset(key: 6)
+    app.advance(100, late: true)
+    print("a fling, 100 ms late: {app.layouts() - start} layout, moved {app.scroll_offset(key: 6) > from + 50}")
+    app.advance(17, late: true)
+    print("then 17 ms: {app.layouts() - start} in all")
+}
+
+test "a scroll bar held, then fading" {
+    var app = ui.testing.start(Page {})
+    app.set_scroll_bars(ui.ScrollBars.WhenScrolling)
+    app.scroll(40, key: 6)
+    const start = app.layouts()
+    print("held: frames due {app.is_animating()}")
+    app.advance(900)
+    print("fading: frames due {app.is_animating()}")
+    app.advance(300)
+    print("faded: frames due {app.is_animating()}, {app.layouts() - start} layouts")
+}
+
+test "a spinner out of view asks for no frames" {
+    var app = ui.testing.start(Page {})
+    print("out of view: {app.is_animating()}")
+    app.scroll(10000, key: 6)
+    print("scrolled to: {app.is_animating()}")
+    app.scroll(-10000, key: 6)
+    print("and away: {app.is_animating()}")
+}

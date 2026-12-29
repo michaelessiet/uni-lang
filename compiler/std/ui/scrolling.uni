@@ -937,8 +937,8 @@ fn bar_opacity(rt: Runtime, n: Node): f64 {
     return math.max(0.0, 1 - (since - BAR_SHOW_MS) / BAR_FADE_MS)
 }
 
-/// Whether a `WhenScrolling` bar is still showing or fading, which keeps frames coming.
-fn bars_fading(rt: Runtime): bool {
+/// Whether a `WhenScrolling` bar still shows, held as it is or fading.
+fn bars_shown(rt: Runtime): bool {
     if rt.scroll_bars == Always {
         return false
     }
@@ -948,6 +948,36 @@ fn bars_fading(rt: Runtime): bool {
         }
     }
     return false
+}
+
+/// Whether a `WhenScrolling` bar is fading, which keeps frames coming. Before it fades it is
+/// drawn once and stays: a platform waits for `bars_wait`.
+fn bars_fading(rt: Runtime): bool {
+    if rt.scroll_bars == Always {
+        return false
+    }
+    for _, at in rt.scrolled_at {
+        if rt.now - at >= BAR_SHOW_MS && rt.now - at < BAR_SHOW_MS + BAR_FADE_MS {
+            return true
+        }
+    }
+    return false
+}
+
+/// How long until a `WhenScrolling` bar starts to fade, in milliseconds; `None` when none is
+/// held. A platform wakes then to draw it.
+fn bars_wait(rt: Runtime): f64? {
+    if rt.scroll_bars == Always {
+        return None
+    }
+    var wait: f64? = None
+    for _, at in rt.scrolled_at {
+        const left = BAR_SHOW_MS - (rt.now - at)
+        if left > 0 {
+            wait = Some(math.min(wait ?? left, left))
+        }
+    }
+    return wait
 }
 
 /// A frame of the clock: bars that have faded are forgotten.

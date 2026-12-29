@@ -611,6 +611,9 @@ fn turn(h: shared mut Host, to: f64, frame: bool) {
     if const w = touch_wait(h.rt) {
         wait = soonest(wait, w)
     }
+    if const w = bars_wait(h.rt) {
+        wait = soonest(wait, w)
+    }
     h.stepping = false
     // A timer for what is due next, replacing the one asked for before.
     if wait >= 0 && !moving {

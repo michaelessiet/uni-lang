@@ -1374,7 +1374,10 @@ outermost one's transition is the one played. A spring stops when what is left o
 window is drawn for about as long as something is seen to move, and no longer. Springs are stepped by the window's clock: `Tester.advance(ms)` moves it,
 `settle()` runs it until nothing moves (a `Spinner`, which turns for as long as it is shown, is
 not waited for), and `is_animating()` says whether something does, spinners included, so
-animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
+animation snapshots are the same each run. A frame in which only springs moved, or a view that
+is leaving, is painted and nothing else: nothing is built or laid out for it, however much the
+window holds, and what is clicked, focused or hung on a moving view is where it was laid out. A
+frame that comes late moves everything as far as it is late, and lays the window out once. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
 
 `.arriving()` is for text that comes in pieces, as a model's reply does: the words added to the
@@ -1398,7 +1401,7 @@ What turns for as long as it is shown is drawn on the window's clock, and costs 
 frame and nothing else: no view is built and nothing laid out for it. A `Spinner` is one. A
 program's own is a `Canvas(animated: true)`, whose `paint` reads the clock in milliseconds
 from `Painter.time` and draws what shows at that moment; no timer of the program's, and no
-state, drives it. Under Reduce Motion it is not painted on the clock and `Painter.moving` is
+state, drives it. Scrolled out of view, neither asks for frames until it is scrolled back. Under Reduce Motion it is not painted on the clock and `Painter.moving` is
 false, so `paint` draws it still; a window that cannot be seen is not painted at all.
 
 ```uni
@@ -1794,7 +1797,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 | `swiped(...)` | How far a swipe draws an element from its place, and whether lifting the fingers would run its handler |
 | `set_safe_area(insets)`, `set_keyboard(height)` | The edges the system covers, and the on-screen keyboard |
 | `scroll_offset(...)`, `scroll_extent(...)` | How far a scroll view or list is scrolled, and how far it can be |
-| `advance(ms)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)`, `layouts()` | The window's clock, stepped in frames; `settle` runs it until nothing but a spinner moves and says how long that took |
+| `advance(ms, late:)`, `now()`, `settle(timeout_ms:)`, `is_animating()`, `set_reduce_motion(on)`, `set_caret_blink(on)`, `set_layer_motion(on)`, `layouts()` | The window's clock, stepped in frames, or in one with `late`; `settle` runs it until nothing but a spinner moves and says how long that took |
 | `dispatch(name)` | Asks for a named action from the focus out; whether a view handled it |
 | `choose_menu(titles)`, `menu_bar()` | Chooses an item of the menu bar, `"File > Export > PDF"`; the menu bar as text |
 | `dock_badge()`, `dock_menu()`, `choose_dock_menu(titles)` | The Dock's badge, and its menu as text and chosen from |

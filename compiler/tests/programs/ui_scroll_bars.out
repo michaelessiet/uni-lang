@@ -6,7 +6,7 @@ a press in the view: 604.0
 ok      a thumb dragged, and a page
 at rest: ""
 scrolled: quad 152 22 4 37 fill=#6e6e7380 radius=2
-animating: true
+animating: false
 fading: quad 152 22 4 37 fill=#6e6e7355 radius=2
 faded: "", animating: false
 the pointer over the bar: quad 152 22 4 37 fill=#6e6e7380 radius=2

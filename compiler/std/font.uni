@@ -788,8 +788,8 @@ pub struct ShapeCache {
         // one asked for when what it was shaped from is the same. That is the run and what is
         // close around it, so that a paragraph of many runs is not hashed and kept whole for
         // each, and a run stays shaped when the text far from it changes.
-        const first = clamp(run.start, 0, text.len)
-        const (from, to) = around(text, first, clamp(run_end(text, run), first, text.len))
+        const first = math.clamp(run.start, 0, text.len)
+        const (from, to) = around(text, first, math.clamp(run_end(text, run), first, text.len))
         const near = text[from..to]
         const key = shape_hash(f.id, near, size, run)
         if const bucket = self.current.get(key) {

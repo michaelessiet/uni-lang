@@ -4335,12 +4335,21 @@ fn step_once(h: shared mut Host): f64 {
         // After a stall, animations move on 100 ms, so that the rest is seen; after time
         // hidden, a second, so that they are over. Each window's move (`Runtime.advance`),
         // and each that moves is drawn.
+        var moved: List<i64> = []
+        for id in pane_ids(h) {
+            use_pane(h, id)
+            if animating(h.rt) {
+                moved.push(id)
+            }
+        }
         const start = stats_clock(h)
         h.rt.advance(math.min(dt, if was_hidden { 1000.0 } else { 100.0 }))
         count_build(h, start)
         for id in pane_ids(h) {
             use_pane(h, id)
-            if animating(h.rt) {
+            // One that came to rest is drawn there: it was left a hair off its place, and a
+            // leaving view or a scroll bar at the last of its fade.
+            if moved.contains(id) || animating(h.rt) {
                 want_frame(h, WHY_ANIMATION)
             }
         }
@@ -4393,6 +4402,9 @@ fn step_once(h: shared mut Host): f64 {
             wait = soonest(wait, w)
         }
         if const w = caret_wait(h.rt) {
+            wait = soonest(wait, w)
+        }
+        if const w = bars_wait(h.rt) {
             wait = soonest(wait, w)
         }
     }
