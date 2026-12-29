@@ -101,6 +101,10 @@ Everything since 0.1.0.
 
 ### Changed
 
+- Error messages know more of what was meant: names that other languages give a method
+  (`length()`, `substring`, `unwrap`), syntax of theirs (`===`, `and`, `switch`, `x ? a : b`),
+  `import std.fs`, a value on the last line without `return`, and what to do with an optional
+  where its value is wanted. A `{` that is never closed is pointed at.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `uni check` on a folder checks a file with tests once, with the program that reads it,
   instead of again as a program of its own: a folder of many tests takes a tenth of the time.

@@ -1,0 +1,8 @@
+error[E0404]: `?` on a `Result` needs a function that returns a `Result`
+  --> compiler/tests/errors/try_result_in_optional.uni:2:15
+   |
+ 1 | fn parse(text: str): i64? {
+   |                      ---- declared return type
+ 2 |     const n = i64.parse(text)?
+   |               ^^^^^^^^^^^^^^^^ `parse` does not return a `Result`
+suggestion: return `None` when it fails: add `.ok()` before the `?` on line 2

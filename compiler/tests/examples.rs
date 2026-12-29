@@ -947,17 +947,18 @@ fn copy_dir(from: &Path, to: &Path) {
 /// Every program in the repository is in the canonical format, so formatting changes nothing.
 #[test]
 fn formatting_is_canonical() {
-    // The conformance suite's syntax errors are not programs the formatter could keep the
-    // meaning of; every other file of it is checked.
+    // The syntax errors of the conformance suite and of `errors` are not programs the formatter
+    // could keep the meaning of; every other file of them is checked.
     let mut paths: Vec<String> = ["examples", "bench"].iter().map(|s| s.to_string()).collect();
     for entry in std::fs::read_dir(root().join("compiler/tests")).unwrap() {
         let p = entry.unwrap().path();
         let rel = p.strip_prefix(root()).unwrap().to_str().unwrap().to_string();
-        if p.is_dir() && !rel.ends_with("/conformance") {
+        if p.is_dir() && !rel.ends_with("/conformance") && !rel.ends_with("/errors") {
             paths.push(rel);
         }
     }
-    for entry in std::fs::read_dir(root().join("compiler/tests/conformance")).unwrap() {
+    let files = ["conformance", "errors"].into_iter().flat_map(|dir| std::fs::read_dir(root().join("compiler/tests").join(dir)).unwrap());
+    for entry in files {
         let p = entry.unwrap().path();
         let syntax_error = std::fs::read_to_string(p.with_extension("expected")).map(|e| e.contains("error[E0001]")).unwrap_or(false);
         if (p.is_dir() || p.extension().is_some_and(|e| e == "uni")) && !syntax_error {

@@ -1,0 +1,6 @@
+error[E0001]: `if const` and `while const` take the value out of an optional by themselves
+  --> compiler/tests/errors/other_language_some.uni:3:14
+   |
+ 3 |     if const Some(x) = xs.first() {
+   |              ^^^^ write the name alone, as in `if const x = value`
+suggestion: change `Some(x)` to `x`

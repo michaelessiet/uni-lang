@@ -1,0 +1,142 @@
+error[E0001]: a type here needs a name before it
+  --> compiler/tests/errors/other_language_syntax.uni:2:11
+   |
+ 2 |     Click(i64)
+   |           ^^^ write a name and the type, as in `value: i64`
+
+error[E0001]: a type lists its interfaces after `implements`
+  --> compiler/tests/errors/other_language_syntax.uni:5:11
+   |
+ 5 | struct Dot: Shape {
+   |           ^ write ` implements` here
+suggestion: change `:` to ` implements`
+
+error[E0001]: the name goes before the type
+   --> compiler/tests/errors/other_language_syntax.uni:13:9
+    |
+ 13 | fn show(i64 x) {
+    |         ^^^^^ write `x: i64`
+suggestion: change it to `x: i64`
+
+error[E0001]: Uni has no `c ? a : b`
+   --> compiler/tests/errors/other_language_syntax.uni:22:21
+    |
+ 22 |     const b = a > 0 ? 1 : 2
+    |                     ^ write `if c { a } else { b }`, which has a value
+
+error[E0001]: Uni has no `not`
+   --> compiler/tests/errors/other_language_syntax.uni:23:8
+    |
+ 23 |     if not a {
+    |        ^^^ write `!` before the condition, with parentheses around a comparison: `!(a == b)`
+
+error[E0001]: Uni has no `switch`
+   --> compiler/tests/errors/other_language_syntax.uni:26:5
+    |
+ 26 |     switch a {
+    |     ^^^^^^ write `match value { ... }`, with a `Pattern => ...` for each case
+
+error[E0001]: Uni has no `throw`: a function that can fail returns a `Result`
+   --> compiler/tests/errors/other_language_syntax.uni:28:5
+    |
+ 28 |     throw "x"
+    |     ^^^^^ write `return error("...")`
+
+error[E0001]: Uni has no `try`: a function that can fail returns a `Result`
+   --> compiler/tests/errors/other_language_syntax.uni:29:5
+    |
+ 29 |     try {
+    |     ^^^ write `?` after a call to pass its error on, or `match` on what it returns
+
+error[E0001]: Uni has no `new`
+   --> compiler/tests/errors/other_language_syntax.uni:32:15
+    |
+ 32 |     const c = new Dot()
+    |               ^^^ a value is made with `Type { field: value }`, or with a function of the type, as in `Type.new()`
+
+error[E0001]: Uni has no `::`
+   --> compiler/tests/errors/other_language_syntax.uni:33:20
+    |
+ 33 |     const d = Event::Click
+    |                    ^^ write `.`
+suggestion: change `::` to `.`
+
+error[E0001]: a value cannot start with `{`
+   --> compiler/tests/errors/other_language_syntax.uni:34:31
+    |
+ 34 |     var m: Map<String, i64> = {}
+    |                               ^ a map is made with `.new()`, as in `Map<String, i64>.new()`, and filled with `map[key] = value`; a struct's value starts with its type
+
+error[E0001]: a closure's parameters go in parentheses
+   --> compiler/tests/errors/other_language_syntax.uni:35:15
+    |
+ 35 |     const g = |x| x + 1
+    |               ^ write `(x) => value`, or `(x) => { ... }`
+
+error[E0001]: a `for` loop goes over a range or the items of a value
+   --> compiler/tests/errors/other_language_syntax.uni:36:10
+    |
+ 36 |     for (var i = 0; i < 3; i += 1) {
+    |          ^^^ write `for i in 0..n { ... }`, or `for x in items { ... }`
+
+error[E0001]: a `for` loop is written with `in`
+   --> compiler/tests/errors/other_language_syntax.uni:39:11
+    |
+ 39 |     for x of [1, 2] {
+    |           ^^ write `in` here
+suggestion: change `of` to `in`
+
+error[E0001]: `in` is only for `for` loops
+   --> compiler/tests/errors/other_language_syntax.uni:42:10
+    |
+ 42 |     if a in [1, 2] {
+    |          ^^ a list, a map or a text says whether it holds a value with `.contains(value)`
+
+error[E0001]: Uni has no `is`
+   --> compiler/tests/errors/other_language_syntax.uni:45:10
+    |
+ 45 |     if a is None {
+    |          ^^ compare with `==`, as in `x == None`; `match` looks inside a value
+
+error[E0001]: a binding starts with `const`, or with `var` when it changes, not with `int`
+   --> compiler/tests/errors/other_language_syntax.uni:50:5
+    |
+ 50 |     int e = 5
+    |     ^^^ write `const e = ...`; a type goes after the name, as in `const n: i64 = 1`
+
+error[E0001]: Uni has no `:=`
+   --> compiler/tests/errors/other_language_syntax.uni:51:7
+    |
+ 51 |     f := 5
+    |       ^^ write `const f = ...`, or `var` when it changes; `f = ...` gives a variable a new value
+
+error[E0001]: Uni has no `!==`
+   --> compiler/tests/errors/other_language_syntax.uni:52:17
+    |
+ 52 |     const h = a !== 1 or a <> 2
+    |                 ^^^ write `!=`
+suggestion: change `!==` to `!=`
+
+error[E0001]: a function without a name is a closure
+   --> compiler/tests/errors/other_language_syntax.uni:53:15
+    |
+ 53 |     const k = fn(x: i64) { print(x) }
+    |               ^^ write `(x) => value`, or `(x) => { ... }`
+
+error[E0001]: Uni has no `lambda`
+   --> compiler/tests/errors/other_language_syntax.uni:54:15
+    |
+ 54 |     const l = lambda x: x
+    |               ^^^^^^ a closure is written `(x) => value`, or `(x) => { ... }`
+
+error[E0001]: an `if` starts with its condition
+   --> compiler/tests/errors/other_language_syntax.uni:55:13
+    |
+ 55 |     print(a if a > 1 else 2)
+    |             ^^ write `if c { a } else { b }`, which has a value
+
+error[E0001]: a function cannot be declared inside another
+   --> compiler/tests/errors/other_language_syntax.uni:56:5
+    |
+ 56 |     fn inner() {
+    |     ^^ move it out, or write a closure: `const name = (x) => value`

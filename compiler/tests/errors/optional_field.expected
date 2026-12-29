@@ -1,0 +1,6 @@
+error[E0103]: `String?` has no field `len`
+  --> compiler/tests/errors/optional_field.uni:7:17
+   |
+ 7 |     const n = a.len
+   |                 ^^^ this may be `None`; `if const x = a { ... }` runs with the `String` when there is one
+suggestion: go on only when there is a value: change `a.len` to `a?.len` on line 7
