@@ -592,6 +592,8 @@ struct Style {
     yields: bool = false
     /// A row that scrolls across when its children are wider than it (`Row(scroll: true)`).
     scroll_x: bool = false
+    /// A row that goes on in a line under it when its children are wider than it (`Row(wrap: true)`).
+    lines_wrap: bool = false
     /// How far a scroll view's or list's content fades into what is behind it at an edge
     /// past which there is more to scroll to, in points; 0 for none.
     fade: f64 = 0
@@ -1186,14 +1188,16 @@ pub struct View<S> {
         return View<S> { kind: Column, style: style, key: key, keys: on_key, children: children, context: key_context.copy() }
     }
 
-    /// Children side by side, `gap` apart.
-    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, scroll: bool = false, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
+    /// Children side by side, `gap` apart. With `wrap`, those that have no room left go on in a
+    /// line under it, `gap` below, as a message's chips or a photo's tags do.
+    pub fn Row(gap: f64 = 0, align: Align = Stretch, justify: Justify = Start, padding: f64 = 0, padding_x: f64? = None, padding_y: f64? = None, width: f64? = None, height: f64? = None, min_width: f64? = None, min_height: f64? = None, max_width: f64? = None, max_height: f64? = None, grow: f64 = 0, shrink: f64 = 0, scroll: bool = false, wrap: bool = false, background: Color? = None, border: Color? = None, radius: f64 = 0, opacity: f64 = 1, key: i64? = None, key_context: str = "", own on_key: List<KeyBinding<S>> = [], own children: List<View<S>> = []): View<S> {
         var style = boxed(padding, padding_x, padding_y, width, height, min_width, min_height, max_width, max_height, grow, background, border, radius, opacity)
         style.gap = gap
         style.align = align
         style.justify = justify
         style.shrink = shrink
         style.scroll_x = scroll
+        style.lines_wrap = wrap && !scroll
         return View<S> { kind: Row, style: style, key: key, keys: on_key, children: children, context: key_context.copy() }
     }
 
@@ -3575,6 +3579,10 @@ fn box_style(n: Node, stack: Align?): layout.Style {
         Row => {
             l.direction = Row
             l.column_gap = Points(s.gap)
+            if s.lines_wrap {
+                l.wrap = Wrap
+                l.row_gap = Points(s.gap)
+            }
         }
         Column | Pressable | Popover | Window | Dialog | Tooltip => l.row_gap = Points(s.gap)
         // A menu taller than the window scrolls (`size_layer` gives it its most).

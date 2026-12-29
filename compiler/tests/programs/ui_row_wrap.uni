@@ -1,0 +1,64 @@
+// uni: test
+// `Row(wrap: true)` (docs/std/ui.md): children that have no room left go on in a line under it.
+@experimental import ui
+@experimental import ui.testing
+
+struct Tags implements ui.Component {
+    width: f64 = 300
+    align: ui.Align = Stretch
+
+    fn view(self): ui.View<Tags> {
+        return Window("Tags", width: self.width, height: 300) {
+            Row(gap: 8, wrap: true, align: self.align) {
+                for w in [80.0, 120, 60, 100, 200] {
+                    Column(width: w, height: 24, background: Subtle, key: w as i64)
+                }
+                Text("a text as wide as its words", key: 1)
+                Column(grow: 1, height: 40, background: Subtle, key: 2)
+            }
+            Text("below", key: 3)
+        }
+    }
+}
+
+fn places(app: ui.Tester<Tags>): String {
+    var out = String.new()
+    for k in [80, 120, 60, 100, 200, 1, 2, 3] {
+        const f = app.frame_of(key: k)
+        out.push("{k}: {f.x:.0},{f.y:.0} {f.width:.0}x{f.height:.0}\n")
+    }
+    return out
+}
+
+test "lines of what fits" {
+    for width in [300.0, 200, 1000] {
+        const app = ui.testing.start(Tags { width: width })
+        print("in {width:.0}")
+        print(places(app))
+    }
+}
+
+struct Long implements ui.Component {
+    fn view(self): ui.View<Long> {
+        return Window("Long", width: 200, height: 300) {
+            Row(gap: 8, wrap: true) {
+                Text("short", key: 1)
+                Text("a text longer than the row it is in, which wraps in a line of its own", key: 2)
+                Text("after", key: 3)
+            }
+        }
+    }
+}
+
+test "a text longer than the row" {
+    const app = ui.testing.start(Long {})
+    for k in 1..4 {
+        const f = app.frame_of(key: k)
+        print("{k}: {f.x:.0},{f.y:.0} {f.width:.0}x{f.height:.0}")
+    }
+}
+
+test "each line as tall as its tallest, its children where `align` says" {
+    const app = ui.testing.start(Tags { align: Center })
+    print(places(app))
+}
