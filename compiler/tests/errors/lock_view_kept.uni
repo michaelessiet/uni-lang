@@ -1,0 +1,39 @@
+struct Page {
+    text: String = ""
+    names: List<String> = []
+    n: i64 = 0
+}
+
+struct Site {
+    page: Mutex<Page>
+    lock: RwLock<Page>
+}
+
+fn keep(m: Mutex<Page>, mut into: List<str>) {
+    into.push(m.lock().text.trim())
+}
+
+fn part(s: str): str {
+    return s.trim()
+}
+
+fn main() {
+    const m = Mutex.new(Page { text: "  hello there  ".copy(), names: ["a".copy()] })
+    const a = m.lock().text.trim()
+    const b = m.lock().text[2..5]
+    const c = Some(m.lock().text.trim())
+    const d = (1, m.lock().names[0].trim())
+    const e = m.lock().text.lines().to_list()
+    var f = "x"
+    f = m.lock().text.trim()
+    var g: List<str> = []
+    g.push(m.lock().text.trim())
+    const h = part(m.lock().text)
+    const (i, j) = (m.lock().text.trim(), 2)
+    const k = if a.len > 2 { m.lock().text.trim() } else { "no" }
+    const l = ["1", "2"].iter().map((x) => m.lock().text.trim()).to_list()
+    const o = m.lock().names.iter().map((x) => x.trim()).to_list()
+    const w = RwLock.new(Page {})
+    const p = w.read().text.trim()
+    print("{a}{b}{c!}{d.1}{e.len}{f}{g.len}{h}{i}{j}{k}{l.len}{o.len}{p}")
+}
