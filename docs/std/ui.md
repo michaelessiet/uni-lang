@@ -107,6 +107,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `RichText(style:, size:, weight:, color:, align:, lines:, wrap:, mono:, box) { Span(...) }` | One paragraph in several styles |
 | `Span(text, size:, weight:, color:, italic:, underline:, strikethrough:, code:, on_click:, mono:)` | A piece of a `RichText`, in the text's style with what it changes; with `mono: true`, in the monospaced faces, as inline code is; with `on_click`, a click on its text runs it, as on a link; with `code:`, a capture name such as `keyword`, it takes the colour the theme gives that name in code, as an editor's text does |
 | `Icon(symbol, label:, color:, size:)`, `Spinner(size:)` | An icon ([below](#icons)), decoration when `label` is empty; something on its way, a circle that turns once every 0.9 s while it is shown (still with Reduce Motion) |
+| `Progress(value, label:, height: 6, color: Accent, width:, grow:)` | A bar as full as `value` says, from 0 to 1; a screen reader is told it as a percentage |
 | `Image(picture, label:, fit: Contain, grayscale:, box)` | A `ui.Picture`, at its own size unless the box gives another; decoration when `label` is empty; see [below](#images-canvases-and-charts) |
 | `Canvas(label, paint:, animated:, box)` | A box `paint` draws in with a `Painter`: rectangles, lines, shapes, paths and text. With `animated: true` it is painted again at each refresh while it is shown, `paint` reading the clock from `Painter.time` ([Motion](#motion)) |
 | `Chart(series, label:, min: 0, max:, capacity:, style: Lines, stacked:, grid: 3, y_labels:, x_labels:, legend:, readout: true, format:, box)` | Lines or bars of one or more `Series`, the newest at the right, with labelled axes, a legend and a readout under the pointer; `height` 96 unless given |
@@ -117,6 +118,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `Radio(selected, label:, on_select:, disabled:)` | One of a group; the program keeps which |
 | `Slider(value, label:, on_change:, min: 0, max: 1, step: 0, disabled:, width:, grow:)` | Dragged, clicked on its track, or moved by the arrows, Page Up and Down, Home and End; `step` snaps |
 | `Select(selected, options:, label:, on_change:, placeholder:, disabled:, width:, grow:)` | A button that opens a menu of `options`; `on_change` gets the index chosen. An option too long for the select's width ends with an ellipsis; the menu is as wide as the select, or as its longest option, and one taller than the window scrolls |
+| `Segmented(selected, options:, label:, on_change:, size:, width:, grow:)` | One of a few `options`, all in sight side by side; `on_change` gets the index pressed. They share a `width` or a `grow` evenly |
 | `MenuButton(label, style:, size:, icon:, disabled:) { MenuItem(...) }` | A button that opens the menu its children are |
 | `MenuItem(label, on_click:, shortcut:, icon:, checked:, disabled:) { ... }` | An item of a menu; with children, a submenu; `Divider()` between groups |
 | `Pressable(on_click:, selected:, gap:, box)` | Any content that can be clicked and shown selected |
@@ -1801,7 +1803,7 @@ component alone in a window of its own and gives a `ui.Tester`:
 
 Roles are `Button` (also menu buttons), `IconButton`, `Text`, `TextField`, `TextArea`,
 `Checkbox`, `Radio`, `Switch`, `Slider`, `Select`, `Menu`, `MenuItem`, `Dialog`, `Tooltip`,
-`List`, `Row` (a pressable row), `ScrollView`, `Image` (icons, images, canvases and charts), `Progress` (spinners), `Group`
+`List`, `Row` (a pressable row), `ScrollView`, `Image` (icons, images, canvases and charts), `Progress` (also spinners), `Group`
 (and a `NativeView`), `Window`, `WebArea` (a `WebView`) and `Video` (a `VideoView`).
 
 ## The GPU renderer (`ui.gpu`)

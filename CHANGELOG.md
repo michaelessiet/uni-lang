@@ -71,6 +71,8 @@ Everything since 0.1.0.
   and an Android APK. `uni run:ios` and `uni run:android` run a program on a phone, a simulator
   or an emulator ([guide](docs/guide/building.md)).
 - Building for Android and iOS with `--target`.
+- `ui` has `Progress`, a bar as full as something has come, and `Segmented`, one of a few
+  options all in sight.
 - Experimental modules: `accessibility`, `assets`, `grpc`, `input`, `jsonschema`, `protobuf`,
   `screen` and `treesitter`. `image` reads JPEG, GIF, ICO and WebP.
 - A `ui` view takes swipes: `.on_swipe(Right, handler, icon: Undo)` runs its handler when two

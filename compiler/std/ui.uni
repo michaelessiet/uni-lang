@@ -1222,6 +1222,19 @@ pub struct View<S> {
         return View<S> { kind: Spinner, label: "Loading", style: Style { width: size, height: size }, key: key }
     }
 
+    /// How far something has come, as a bar filled from the start: `value` from 0 to 1, and
+    /// what is outside is taken as the nearer end. `label` says what, to a screen reader, which
+    /// reads the value as a percentage. For what can't say how far it is, a `Spinner`.
+    pub fn Progress(value: f64, label: str, height: f64 = 6, color: Color = Accent, width: f64? = None, grow: f64 = 0, key: i64? = None): View<S> {
+        const done = if value > 0 { math.min(value, 1.0) } else { 0.0 }
+        const least = if width == None && grow == 0 { Some(160.0) } else { None }
+        const bar = View<S>.Row(width: width, min_width: least, height: height, grow: grow, background: Subtle, radius: height / 2, key: key, children: [
+            View<S>.Column(grow: done, background: color, radius: height / 2),
+            View<S>.Column(grow: 1 - done),
+        ])
+        return bar.accessibility(role: Progress, label: label, value: "{math.round(done * 100) as i64}%")
+    }
+
     /// A picture (`ui.picture`); `label` is what a screen reader says, and with an empty one
     /// it is decoration. Its size is the picture's, in logical pixels, unless `width` or
     /// `height` gives another; given one of them, the other keeps the picture's shape. `fit`
@@ -1379,6 +1392,30 @@ pub struct View<S> {
         st.count = selected
         st.disabled = disabled
         return View<S> { kind: Select, text: shown, label: label.copy(), style: st, key: key, pick: on_change, options: copies }
+    }
+
+    /// One of a few `options`, all in sight side by side, with the chosen one raised: what a
+    /// `Select` is for when there are more. `on_change` is given the index of the option
+    /// pressed, and `selected` is the index chosen, or -1 for none. It is one stop for Tab, and
+    /// the arrows move between the options. They share a `width` or a `grow` evenly, and are as
+    /// wide as their texts without one.
+    pub fn Segmented(selected: i64, options: [String], label: str, own on_change: fn(mut S, own i64), size: ButtonSize = Medium, width: f64? = None, grow: f64 = 0, key: i64? = None): View<S> {
+        const change = shared on_change
+        const share = if width != None || grow > 0 { 1.0 } else { 0.0 }
+        const (across, down, points) = match size {
+            Small => (8.0, 2.0, 12.0),
+            Medium => (12.0, 4.0, 14.0),
+            Large => (16.0, 6.0, 14.0),
+        }
+        var each: List<View<S>> = []
+        for i in 0..options.len {
+            const on = i == selected
+            each.push(View<S>.Pressable((mut s) => change(mut s, i), grow: share, padding_x: across, padding_y: down, radius: 6, background: if on { Some(Elevated) } else { None }, border: if on { Some(Border) } else { None }, label: options[i], role: Radio, checked: on, key: i, children: [
+                View<S>.Text(options[i], size: points, color: if on { Foreground } else { Muted }, align: Center, lines: 1),
+            ]))
+        }
+        const row = View<S>.Row(gap: 2, padding: 2, width: width, grow: grow, background: Subtle, radius: 8, key: key, children: each)
+        return row.accessibility(role: RadioGroup, label: label).focus_group()
     }
 
     /// A button that opens a menu of its children (`MenuItem`s and `Divider`s) below it. One of
