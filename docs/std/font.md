@@ -143,7 +143,8 @@ as its outline's coverage, when it has one.
 An `Atlas` packs small images, a byte or four a pixel, on shelves: rows as tall as their
 tallest image, filled left to right, with a pixel between images. When an image does not fit
 it grows, doubling a side at a time up to `max_size`; at that size, what the last two frames
-did not use is taken out and the rest packed again, tallest first.
+did not use is taken out and the rest packed again, tallest first. One of more than 4,194,304
+pixels that images used in the last 300 frames fill no more than a quarter of halves a side.
 
 | | |
 |---|---|
@@ -152,7 +153,7 @@ did not use is taken out and the rest packed again, tallest first.
 | `atlas.get(key)` | The tile of an image put in before, marked as used this frame |
 | `atlas.end_frame()` | Ends a frame, for eviction by use |
 | `atlas.take_dirty()` | The tiles written since the last call, to upload |
-| `atlas.pixels`, `width`, `height`, `generation`, `len()` | The texture; `generation` changes when the atlas grew or was packed again, and the renderer uploads all of it |
+| `atlas.pixels`, `width`, `height`, `generation`, `len()` | The texture; `generation` changes when the atlas grew, shrank or was packed again, and the renderer uploads all of it |
 
 `GlyphCache` puts the two together for a renderer: `cache.sprite(f, glyph, size, scale, x,
 oblique: false)` renders a glyph once for each font, device size, subpixel step and slant, packs it into the coverage

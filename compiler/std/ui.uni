@@ -4852,7 +4852,7 @@ struct Runtime {
         // What the framework keeps for elements goes with them too, or a program that shows
         // documents one after another would keep each one's text field undo steps, editor and
         // terminal state and scroll offsets for good. One that comes back starts afresh.
-        if self.fields.len + self.editors.len + self.terminals.len + self.scroll.len + self.scroll_max.len + self.velocity.len + self.lists.len > 0 {
+        if self.fields.len + self.editors.len + self.terminals.len + self.scroll.len + self.scroll_max.len + self.velocity.len + self.lists.len + self.scroll_x.len + self.scroll_x_max.len + self.stretch.len > 0 {
             var here: Set<String> = Set<String> {}
             element_paths(self.tree, mut here)
             forget_gone(mut self.fields, here, path)
@@ -4863,6 +4863,17 @@ struct Runtime {
             forget_gone(mut self.scroll_max, here, path)
             forget_gone(mut self.velocity, here, path)
             forget_gone(mut self.lists, here, path)
+            forget_gone(mut self.scroll_x_max, here, path)
+            forget_gone(mut self.stretch, here, path)
+            // A row of a list keeps how far it was scrolled across while it is out of view.
+            for list in self.lists.keys() {
+                for p in self.scroll_x.keys() {
+                    if under(p, list) {
+                        here.insert(p.copy())
+                    }
+                }
+            }
+            forget_gone(mut self.scroll_x, here, path)
         }
         if self.focus.len > 0 && !has_node(self.tree, self.focus) {
             self.focus = ""
@@ -7923,30 +7934,35 @@ fn spun(m: vector.Mesh, cx: f64, cy: f64, degrees: f64): vector.Mesh {
     return out
 }
 
-/// An icon's mesh at `r`'s size, at the origin, made once for each size and weight.
-fn icon_mesh(mut rt: Runtime, symbol: Symbol, r: Rect, weight: f64): vector.Mesh {
+/// How many icons' meshes a window keeps before it makes those it shows again.
+const MOST_ICONS: i64 = 512
+
+/// Makes an icon's mesh at `r`'s size, at the origin, once for each size and weight, and gives
+/// its key in `Runtime.icons`.
+fn icon_key(mut rt: Runtime, symbol: Symbol, r: Rect, weight: f64): String {
     const name = symbol_name(symbol)
     const key = "{name}/{r.width}x{r.height}/{weight}/{rt.texts.scale}"
     if !rt.icons.contains(key) {
+        // One whose size moves is another at every frame.
+        if rt.icons.len >= MOST_ICONS {
+            rt.icons.clear()
+        }
         const k = math.min(r.width, r.height) / 24
         const path = vector.parse_svg_path(symbol_path(symbol)) ?? vector.Path {}
         const style = vector.Stroke { width: weight * k, join: Round, cap: Round }
         const at = vector.translate((r.width - 24 * k) / 2, (r.height - 24 * k) / 2)
         rt.icons[key] = vector.stroke(path.transform(vector.scale(k, k).then(at)), style: style, scale: rt.texts.scale)
     }
+    return key
+}
+
+fn icon_mesh(mut rt: Runtime, symbol: Symbol, r: Rect, weight: f64): vector.Mesh {
+    const key = icon_key(mut rt, symbol, r, weight)
     return rt.icons[key].copy()
 }
 
 fn paint_icon(mut rt: Runtime, symbol: Symbol, r: Rect, color: Rgba, weight: f64, mut scene: Scene) {
-    const name = symbol_name(symbol)
-    const key = "{name}/{r.width}x{r.height}/{weight}/{rt.texts.scale}"
-    if !rt.icons.contains(key) {
-        const k = math.min(r.width, r.height) / 24
-        const path = vector.parse_svg_path(symbol_path(symbol)) ?? vector.Path {}
-        const style = vector.Stroke { width: weight * k, join: Round, cap: Round }
-        const at = vector.translate((r.width - 24 * k) / 2, (r.height - 24 * k) / 2)
-        rt.icons[key] = vector.stroke(path.transform(vector.scale(k, k).then(at)), style: style, scale: rt.texts.scale)
-    }
+    const key = icon_key(mut rt, symbol, r, weight)
     const mesh = rt.icons[key].translate(r.x, r.y)
     const b = mesh.bounds
     scene.commands.push(Path(Rect { x: b.x, y: b.y, width: b.width, height: b.height }, color, mesh.vertices))

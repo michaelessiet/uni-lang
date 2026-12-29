@@ -4,4 +4,9 @@ ok      an element that leaves the view loses what the framework kept for it
 the open document: ""
 title undone: "", still scrolled 100.0
 ok      elements that stay keep theirs while others come and go
-2 passed, 0 failed
+across by 30.0
+back at 0.0
+out of view: true
+in its list again, across by 30.0
+ok      a row scrolled across forgets it when it leaves, and not when its list scrolls it away
+3 passed, 0 failed

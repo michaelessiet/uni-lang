@@ -42,6 +42,20 @@ fn main(): Result<void> {
     print(tile(full.insert("new", 15, 7, image(15, 7, 9))))
     print("old {tile(full.get("old"))}, kept {tile(full.get("kept"))}, generation {full.generation}, pixel {full.pixels[0]}")
 
+    // One that grew for images no longer used gives the room back, half at a time, once it has
+    // had it to spare for some hundreds of frames, and what is used stays.
+    var sizes = font.Atlas.new(256, 256)
+    for i in 0..5 {
+        _ = sizes.insert("many {i}", 2000, 900, image(2000, 900, i as u8 + 2))
+    }
+    print("five large ones: {sizes.width}x{sizes.height}")
+    for i in 0..900 {
+        const t = sizes.get("many 3") ?? sizes.insert("many 3", 2000, 900, image(2000, 900, 5))!
+        assert sizes.pixels[t.y * sizes.width + t.x] == 5
+        sizes.end_frame()
+    }
+    print("one of them: {sizes.width}x{sizes.height}, {sizes.len()} image")
+
     // The glyph cache: each glyph, size and subpixel step rendered once.
     const latin = font.load("{DIR}/NotoSans-Subset.ttf")?
     var glyphs = font.GlyphCache {}

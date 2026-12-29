@@ -974,11 +974,19 @@ struct Entry {
     used: i64
 }
 
+/// An atlas of more pixels than this, 16 MB of colour, is made smaller, down to this, once it
+/// has room to spare: one that grew for a picture at each size its window was resized to.
+const LARGE_ATLAS: i64 = 4194304
+
+/// How often, in frames, an atlas looks whether it has room to spare.
+const SHRINK_FRAMES: i64 = 300
+
 /// A texture's worth of small images, such as glyphs, packed on shelves: rows as tall as
 /// their tallest image, filled left to right. When an image does not fit, the atlas grows,
 /// doubling up to `max_size`; at that size, what the last two frames did not use is taken
-/// out and the rest packed again. A renderer uploads the `dirty` tiles, or everything after
-/// `generation` changes (the atlas grew or was packed again, so tiles moved).
+/// out and the rest packed again. One left with room to spare shrinks (`end_frame`). A renderer
+/// uploads the `dirty` tiles, or everything after `generation` changes (the atlas grew, shrank
+/// or was packed again, so tiles moved).
 pub struct Atlas {
     pub width: i64
     pub height: i64
@@ -1069,7 +1077,7 @@ pub struct Atlas {
             place = self.find(width, height)
         }
         if place == None {
-            self.repack()
+            self.repack(1)
             place = self.find(width, height)
         }
         const tile = place?
@@ -1083,9 +1091,36 @@ pub struct Atlas {
         return self.entries.len + self.glyphs.len
     }
 
-    /// Ends a frame, for eviction by use.
+    /// Ends a frame, for eviction by use. An atlas that grew for images that have not been
+    /// used for some hundreds of frames gives half of its room back at a time.
     pub fn end_frame(mut self) {
         self.frame += 1
+        if self.frame % SHRINK_FRAMES == 0 && self.width * self.height > LARGE_ATLAS && self.in_use(SHRINK_FRAMES) * 4 <= self.width * self.height {
+            const wide = self.width > self.height
+            const side = if wide { self.width / 2 } else { self.height / 2 }
+            for _, e in self.entries {
+                const across = if wide { e.tile.width } else { e.tile.height }
+                if e.used >= self.frame - SHRINK_FRAMES && across >= side {
+                    return
+                }
+            }
+            self.repack(SHRINK_FRAMES, width: if wide { side } else { self.width }, height: if wide { self.height } else { side })
+        }
+    }
+
+    /// The pixels of the images used within the last `frames` frames, and of every glyph: a
+    /// text set before is drawn again without asking for its glyphs.
+    fn in_use(self, frames: i64): i64 {
+        var out = 0
+        for _, e in self.entries {
+            if e.used >= self.frame - frames {
+                out += (e.tile.width + 1) * (e.tile.height + 1)
+            }
+        }
+        for _, e in self.glyphs {
+            out += (e.tile.width + 1) * (e.tile.height + 1)
+        }
+        return out
     }
 
     /// The tiles written since the last call, to upload.
@@ -1158,9 +1193,7 @@ pub struct Atlas {
         var out = List<u8>.with_capacity(row * tile.height)
         for y in 0..tile.height {
             const from = ((tile.y + y) * self.width + tile.x) * bpp
-            for i in 0..row {
-                out.push(self.pixels[from + i])
-            }
+            out.extend(self.pixels[from..from + row])
         }
         return out
     }
@@ -1186,18 +1219,18 @@ pub struct Atlas {
         return true
     }
 
-    /// Takes out what this frame and the one before did not use, and packs the rest again,
-    /// tallest first.
-    fn repack(mut self) {
+    /// Takes out what this frame and the `frames` before it did not use, and packs the rest
+    /// again, tallest first, in an atlas of `width` by `height` when given.
+    fn repack(mut self, frames: i64, width: i64 = 0, height: i64 = 0) {
         // An image's name, or a glyph's key, its tile, pixels and last use.
         var kept: List<(String?, GlyphKey, Tile, List<u8>, i64)> = []
         for key, e in self.entries {
-            if e.used >= self.frame - 1 {
+            if e.used >= self.frame - frames {
                 kept.push((Some(key.copy()), GlyphKey {}, e.tile, self.read(e.tile), e.used))
             }
         }
         for key, e in self.glyphs {
-            if e.used >= self.frame - 1 {
+            if e.used >= self.frame - frames {
                 kept.push((None, key.copy(), e.tile, self.read(e.tile), e.used))
             }
         }
@@ -1206,8 +1239,11 @@ pub struct Atlas {
         self.glyphs.clear()
         self.shelves.clear()
         self.dirty.clear()
-        const size = self.pixels.len
-        self.pixels = List<u8>.filled(0, size)
+        if width > 0 && height > 0 {
+            self.width = width
+            self.height = height
+        }
+        self.pixels = List<u8>.filled(0, self.width * self.height * self.bytes_per_pixel)
         self.generation += 1
         for k in kept {
             if const t = self.find(k.2.width, k.2.height) {
