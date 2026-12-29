@@ -880,12 +880,24 @@ static inline bool uni_str_ends_with(uni_str a, uni_str b) {
     return b.len <= a.len && (b.len == 0 || memcmp(a.ptr + a.len - b.len, b.ptr, (size_t)b.len) == 0);
 }
 
-static int64_t uni_str_find(uni_str a, uni_str b) {
-    if (b.len == 0) return 0;
-    for (int64_t i = 0; i + b.len <= a.len; i++) {
-        if (a.ptr[i] == b.ptr[0] && memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) return i;
+/* Where `b` first is in `a` at `from` or later, or -1. `memchr` goes to the next place that
+ * starts as `b` does, many bytes at a time. */
+static int64_t uni_str_find_from(uni_str a, uni_str b, int64_t from) {
+    if (b.len == 0) return from;
+    int64_t last = a.len - b.len;
+    for (int64_t i = from; i <= last; i++) {
+        if (a.ptr[i] != b.ptr[0]) {
+            const uint8_t *p = (const uint8_t *)memchr(a.ptr + i, b.ptr[0], (size_t)(last - i + 1));
+            if (!p) return -1;
+            i = p - a.ptr;
+        }
+        if (memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0) return i;
     }
     return -1;
+}
+
+static int64_t uni_str_find(uni_str a, uni_str b) {
+    return uni_str_find_from(a, b, 0);
 }
 
 static inline bool uni_str_contains(uni_str a, uni_str b) {
@@ -918,16 +930,10 @@ static uni_String uni_str_replace(uni_str a, uni_str from, uni_str to) {
         uni_string_push(&s, a);
         return s;
     }
-    int64_t i = 0, start = 0;
-    while (i + from.len <= a.len) {
-        if (memcmp(a.ptr + i, from.ptr, (size_t)from.len) == 0) {
-            uni_string_push(&s, (uni_str){a.ptr + start, i - start});
-            uni_string_push(&s, to);
-            i += from.len;
-            start = i;
-        } else {
-            i++;
-        }
+    int64_t start = 0;
+    for (int64_t i; (i = uni_str_find_from(a, from, start)) >= 0; start = i + from.len) {
+        uni_string_push(&s, (uni_str){a.ptr + start, i - start});
+        uni_string_push(&s, to);
     }
     uni_string_push(&s, (uni_str){UNI_PADD(a.ptr, start), a.len - start});
     return s;

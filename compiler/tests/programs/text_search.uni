@@ -1,0 +1,80 @@
+// `find`, `contains` and `replace` against the same written out one place at a time, on short
+// texts where the first byte of what is looked for comes often; and base64 of every length, with
+// line breaks and characters that do not belong at every place.
+import encoding
+import random
+
+fn slow_find(a: str, b: str): i64? {
+    var i = 0
+    while i + b.len <= a.len {
+        if a[i..i + b.len] == b {
+            return i
+        }
+        i += 1
+    }
+    return None
+}
+
+fn slow_replace(a: str, from: str, to: str): String {
+    var out = String.new()
+    var rest = a
+    while from.len > 0 {
+        const i = slow_find(rest, from) ?? break
+        out.push(rest[0..i])
+        out.push(to)
+        rest = rest[i + from.len..rest.len]
+    }
+    out.push(rest)
+    return out
+}
+
+fn some(mut r: random.Rng, most: i64): String {
+    const parts = ["a", "b", "ab", "aa", "é", " "]
+    var s = String.new()
+    for _ in 0..r.int(0, most) {
+        s.push(parts[r.int(0, parts.len)])
+    }
+    return s
+}
+
+fn main(): Result<void> {
+    var r = random.seeded(3)
+    var found = 0
+    for _ in 0..20000 {
+        const text = some(mut r, 14)
+        const part = some(mut r, 4)
+        const at = slow_find(text, part)
+        if text.find(part) != at || text.contains(part) != (at != None) {
+            print("`{part}` in `{text}`: {text.find(part)}, not {at}")
+        }
+        const want = slow_replace(text, part, "<>")
+        if text.replace(part, "<>") != want {
+            print("`{part}` in `{text}` replaced: {text.replace(part, "<>")}, not {want}")
+        }
+        if at != None {
+            found += 1
+        }
+    }
+    print("found in {found > 5000 && found < 15000}")
+
+    for n in 0..20 {
+        var data = List<u8>.new()
+        for i in 0..n {
+            data.push(((i * 91 + 251) % 256) as u8)
+        }
+        for text in [encoding.base64(data), encoding.base64url(data)] {
+            for i in 0..=text.len {
+                const broken = "{text[0..i]}\n{text[i..text.len]}"
+                if encoding.base64_decode(broken)? != data {
+                    print("{n} bytes with a line break at {i}: {encoding.base64_decode(broken)}")
+                }
+                if encoding.base64_decode("{text[0..i]}é{text[i..text.len]}").is_ok() {
+                    print("{n} bytes with an `é` at {i} were read")
+                }
+            }
+        }
+    }
+    for text in ["", "aGk", "aGk=", "aGk==", "aGkaG", "aGl", "aGkh\{", "aaaaaGk=aaaa", "aaaa+a_a", "////", "____"] {
+        print("{text}: {encoding.base64_decode(text)}")
+    }
+}

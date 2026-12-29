@@ -142,6 +142,8 @@ Everything since 0.1.0.
 - `regex` allocates its working space once for a text instead of once for each match, passes
   quickly over text no match can start in, and `replace_first` stops at the first match.
   Replacing every run of spaces in a large text takes a fifth of the time.
+- `find`, `contains` and `replace` on long texts take a quarter to a half of the time, and
+  `encoding.base64_decode` a fifth.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
