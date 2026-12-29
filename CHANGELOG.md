@@ -89,6 +89,8 @@ Everything since 0.1.0.
   soon is an error each time it is read, never an end.
 - A failed `assert` shows both sides of a comparison, and says which part of an `a && b` was false.
 - A warning, W0005, for an `assert` whose condition changes something. `uni fix` rewrites it.
+- A warning, W0006, for a call to an `async fn`, a `time.sleep` or a `spawn` whose task is dropped at
+  once: without `await` or `.detach()` it is cancelled, and used to do nothing in silence.
 - `.selectable()` on a view that holds texts (a message's bubble): a press anywhere in it, beside
   a list's bullet or between two paragraphs, selects from the text nearest it. A selectable
   `markdown.Markdown` does this for its whole document.

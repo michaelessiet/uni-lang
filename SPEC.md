@@ -3057,6 +3057,8 @@ Warnings in the standard library are not shown. <!--§18/warnings-->
 | `W0002` | A use of an item marked `@deprecated`, with its message and declaration (section 14) | Safe, when the attribute names a `replace`: the other name |
 | `W0003` | A use of an item marked `@experimental`, or an import of an experimental standard library module, not accepted by the package or the import (section 14) | Suggestion: `@experimental import` |
 | `W0004` | A package in edition `next` (section 12.1) | None |
+| `W0005` | An `assert` whose condition changes the program (section 7) | Safe: work it out in a `const` first |
+| `W0006` | A task that is dropped before it has run (section 21) | Suggestions: `await` it, or `.detach()` it |
 
 The first codes, each with a worked example in `examples/errors/`: <!--§18/first-codes-intro-->
 
@@ -3444,6 +3446,11 @@ current task waits. `await task` waits for it and gives its value. `spawn(()
 `Task<T>` is an owned handle. It moves and cannot be copied; `await` consumes
 it. `task.is_done()` tells whether it has finished. `task.cancel()` consumes it
 and cancels it, and dropping a task that was never awaited cancels it too. <!--§21/task-handle-->
+
+So a call to an `async fn` that is a statement of its own does nothing, and
+neither does a `time.sleep(ms)`: the task is dropped before it has run. Either
+warns (W0006), as does a variable that holds a task, is never used, and whose
+block never waits after it. `_ = task` drops one on purpose. <!--§21/dropped-task-->
 
 **Scheduler.** No hidden threads: every `async fn` compiles to a state machine
 (a frame holding its locals, and a function that resumes it), and all of them

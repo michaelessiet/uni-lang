@@ -215,6 +215,10 @@ struct Ctx {
     in_drop: Vec<Ty>,
     drop_parts: Vec<(usize, Ty)>,
     is_async: bool,
+    /// How many `await`s and `select`s are written so far, and how many there were when each
+    /// local that holds a task was declared: whether a task can have run before its block ends.
+    awaits: u32,
+    task_locals: Vec<(usize, u32)>,
     blocking: Blocking,
     /// Inside a closure given to `spawn`, or a closure written in one: code that runs on a
     /// worker thread, where no async task, timer or wait on a socket may start (E0704).
@@ -295,6 +299,8 @@ impl Ctx {
             in_drop: vec![],
             drop_parts: vec![],
             is_async: false,
+            awaits: 0,
+            task_locals: vec![],
             blocking: Blocking::Allowed,
             on_worker: false,
             unsafe_ok: false,
@@ -3609,6 +3615,7 @@ impl<'a> Checker<'a> {
                 if let Some(ids) = self.cur.by_name.get_mut(&self.cur.locals[id].name) {
                     ids.retain(|&(_, x)| x != id);
                 }
+                self.unused_task_local(id);
             }
         }
     }
@@ -4168,6 +4175,49 @@ impl<'a> Checker<'a> {
             d = d.suggestion(format!("discard it on purpose: write `_ = {}`", text), vec![edit(Span::empty_at(span.lo), "_ = ")]);
             self.err(d);
         }
+        if let Ty::Task(_) = x.ty {
+            let (title, label) = if matches!(x.kind, K::Builtin(Builtin::Spawn, _)) {
+                ("nothing waits for this job, so it may never run", "its task is dropped here, which cancels a job that has not started")
+            } else {
+                ("this task is never awaited, so it is cancelled", "its task is dropped here, before it has run")
+            };
+            let d = Diagnostic::warning("W0006", title, span, label);
+            let d = self.task_fixes(d, &x.ty, span);
+            self.warn(d);
+        }
+    }
+
+    /// A `const` or `var` that holds an async function's task nothing uses, in a block that never
+    /// waits after it: the task ends with the block, before it has run. One that lives in a block
+    /// that waits runs meanwhile, which may be all it is for, as a server's does.
+    fn unused_task_local(&mut self, id: usize) {
+        let Some(&(_, awaits)) = self.cur.task_locals.iter().find(|(x, _)| *x == id) else { return };
+        if !self.cur.is_async || awaits != self.cur.awaits || !self.cur.local_refs[id].is_empty() {
+            return;
+        }
+        let l = &self.cur.locals[id];
+        let (name, at) = (l.name.clone(), l.decl);
+        let d = Diagnostic::warning("W0006", "this task is never awaited, so it is cancelled", at, format!("`{}` is dropped at the end of its block, before its task has run; `await {}` waits for it", name, name));
+        self.warn(d);
+    }
+
+    /// The ways to have a task that is dropped at `span` run: `await` in async code, and `detach`.
+    fn task_fixes(&self, mut d: Diagnostic, ty: &Ty, span: Span) -> Diagnostic {
+        let Ty::Task(inner) = ty else { return d };
+        if self.cur.is_async && self.cur.inline_closures == 0 {
+            let text = self.text(span);
+            d = if !matches!(**inner, Ty::Result(..)) {
+                d.suggestion(format!("wait for it: write `await {}`", text), vec![edit(Span::empty_at(span.lo), "await ")])
+            } else if self.can_propagate(inner) {
+                d.suggestion(
+                    format!("wait for it, and pass its error on: write `await {}?`", text),
+                    vec![edit(Span::empty_at(span.lo), "await "), edit(Span::empty_at(span.hi), "?")],
+                )
+            } else {
+                d.suggestion(format!("wait for it, and discard its error on purpose: write `_ = await {}`", text), vec![edit(Span::empty_at(span.lo), "_ = await ")])
+            };
+        }
+        d.suggestion("let it run on its own to its end: add `.detach()`", vec![edit(Span::empty_at(span.hi), ".detach()")])
     }
 
     fn can_propagate(&self, t: &Ty) -> bool {
@@ -4231,6 +4281,9 @@ impl<'a> Checker<'a> {
                 }
                 if !annotated {
                     self.cur.inferred.push(id);
+                }
+                if let Ty::Task(_) = self.cur.locals[id].ty {
+                    self.cur.task_locals.push((id, self.cur.awaits));
                 }
                 self.cur.locals[id].sources = sources;
                 out.push(ir::Stmt::Let { local: id, init });
@@ -4394,6 +4447,7 @@ impl<'a> Checker<'a> {
                     targs.push(ir::Arg { expr: self.mk(K::Local(*id), t, span), mode: ParamMode::Read });
                 }
             }
+            self.cur.awaits += 1;
             let first = self.mk(K::Builtin(Builtin::SelectFirst, targs), Ty::Task(Box::new(crate::types::I64)), span);
             self.mk(K::Await(Box::new(first)), crate::types::I64, span)
         } else {
@@ -10296,6 +10350,7 @@ impl<'a> Checker<'a> {
         match v.ty.clone() {
             Ty::Task(t) => {
                 let v = self.consume(v);
+                self.cur.awaits += 1;
                 self.mk(K::Await(Box::new(v)), *t, span)
             }
             Ty::Poison => ir::Expr::poison(span),
