@@ -33,7 +33,6 @@ layer clip=10 74 380 43 radius=6
 text 10 74 39 20 #1d1d1fff size=14 "Line 0"
 text 10 94 39 20 #1d1d1fff size=14 "Line 1"
 text 10 114 39 20 #1d1d1fff size=14 "Line 2"
-text 10 134 39 20 #1d1d1fff size=14 "Line 3"
 end layer
 
 clipped at rest: false
