@@ -1403,9 +1403,10 @@ a scene taken after a click shows them, unless the test asks with
 - **`Effect(key:, run:, then:)`** starts `run`'s task when the element first appears with that
   `key`, on the main thread, and gives its result to `then` as a handler. A new key cancels
   the old task and starts another; the element leaving the view cancels it. A task's `defer`
-  runs when it is cancelled. An element is known by its place among its siblings, so an effect
-  after an `if` whose elements come and go moves when they do, and starts again: put it before
-  them.
+  runs when it is cancelled. An effect is known by its key and where in the program it is
+  written, not by its place among its siblings: elements before it come and go without starting
+  it again, and it comes and goes without the elements after it losing their state. Two of one
+  key from the same line, as a loop may give, are told apart by their order.
 - **`Stream(key:, run:, each:)`** gives its task a `ui.Outlet<T>`; each value the task sends
   with `out.send(value)` reaches `each`, in order, values sent together applied together before
   the view is built again. The stream ends when the task does, and is cancelled when the
@@ -1520,8 +1521,8 @@ if self.pasting > 0 {
   forms, in place of what it held.
 - **`PasteFromClipboard(key:, then:)`** gives `then` what the clipboard holds, as an effect
   gives its result; `is_empty()` when it holds nothing, and `forms()` names the forms it is in.
-- An effect is known by its place among its siblings and its key, so two clipboard elements
-  that come and go after the same `if` take keys of their own (`"copy 1"`, `"paste 1"`).
+- Each is known as an effect is, by its key. A `CopyToClipboard` has no function to tell where
+  it is written, so two in one place in the view take keys of their own (`"copy 1"`, `"copy 2"`).
 
 On macOS the clipboard is `NSPasteboard`'s general pasteboard: text is
 `public.utf8-plain-text`, HTML `public.html`, a link `public.url`, a picture `public.png`

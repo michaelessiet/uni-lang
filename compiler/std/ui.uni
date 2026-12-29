@@ -729,7 +729,7 @@ struct Rows<S> {
 
 /// The effect of a file dialog: its result, the paths chosen, comes from the platform
 /// (`answer_dialog`) rather than a task.
-fn dialog_slot<S>(own d: FileDialog, own then: fn(mut S, own List<String>)): EffectSlot<S> {
+fn dialog_slot<S>(own d: FileDialog, site: i64, own then: fn(mut S, own List<String>)): EffectSlot<S> {
     const cell = shared mut Pending<List<String>> {}
     const into = cell
     const t = shared then
@@ -751,6 +751,7 @@ fn dialog_slot<S>(own d: FileDialog, own then: fn(mut S, own List<String>)): Eff
         },
         start: () => start_dialog(shown),
         size: size_of<List<String>>(),
+        site: site,
     }
 }
 
@@ -776,7 +777,7 @@ fn copy_slot<S>(own content: ClipContent): EffectSlot<S> {
 
 /// The effect of a `PasteFromClipboard`: its result, what the clipboard holds, comes from the
 /// window as it appears.
-fn paste_slot<S>(own then: fn(mut S, own ClipContent)): EffectSlot<S> {
+fn paste_slot<S>(site: i64, own then: fn(mut S, own ClipContent)): EffectSlot<S> {
     const cell = shared mut Pending<ClipContent> {}
     const into = cell
     const t = shared then
@@ -797,6 +798,7 @@ fn paste_slot<S>(own then: fn(mut S, own ClipContent)): EffectSlot<S> {
         },
         start: () => ask_paste(),
         size: size_of<ClipContent>(),
+        site: site,
     }
 }
 
@@ -815,6 +817,17 @@ struct EffectSlot<S> {
     start: fn(): Running
     size: i64
     stream: bool = false
+    /// Where in the program it is written, by its function's code (`code_of`): two effects of one
+    /// key written in two places are two. 0 for one that is given no function.
+    site: i64 = 0
+}
+
+/// The address of a function value's code, the first word of the value: the same for every
+/// closure made at one place in the program.
+fn code_of<F>(f: F): i64 {
+    unsafe {
+        return (&f as *void as *i64).*
+    }
 }
 
 struct Pending<T> {
@@ -1618,6 +1631,7 @@ pub struct View<S> {
     /// Starts `run`'s task when it first appears with this `key`, and gives its result to
     /// `then`, on the main thread, as a handler.
     pub fn Effect<K: Hash, T>(key: K, own run: fn(): Task<T>, own then: fn(mut S, own T)): View<S> {
+        const site = code_of(run)
         const cell = shared mut Pending<T> {}
         const t = shared then
         const into = cell
@@ -1639,6 +1653,7 @@ pub struct View<S> {
             },
             start: () => start_task(r()),
             size: size_of<T>(),
+            site: site,
         }
         return View<S> { kind: Effect, text: "{key}", effect: slot }
     }
@@ -1647,6 +1662,7 @@ pub struct View<S> {
     /// values on; each value sent is given to `each`, in order, on the main thread. Values sent
     /// together are applied together, before the view is built again.
     pub fn Stream<K: Hash, T>(key: K, own run: fn(Outlet<T>): Task<void>, own each: fn(mut S, own T)): View<S> {
+        const site = code_of(run)
         const e = shared each
         const r = shared run
         const slot = EffectSlot<S> {
@@ -1669,6 +1685,7 @@ pub struct View<S> {
             start: () => start_stream(r),
             size: 0,
             stream: true,
+            site: site,
         }
         return View<S> { kind: Effect, text: "{key}", effect: slot }
     }
@@ -1689,11 +1706,12 @@ pub struct View<S> {
         for t in types {
             d.types.push(t.copy())
         }
+        const site = code_of(then)
         const t = shared then
         return View<S> {
             kind: Effect,
             text: "{key}",
-            effect: dialog_slot<S>(d, (mut s, paths) => t(mut s, paths)),
+            effect: dialog_slot<S>(d, site, (mut s, paths) => t(mut s, paths)),
         }
     }
 
@@ -1707,11 +1725,12 @@ pub struct View<S> {
         for t in types {
             d.types.push(t.copy())
         }
+        const site = code_of(then)
         const t = shared then
         return View<S> {
             kind: Effect,
             text: "{key}",
-            effect: dialog_slot<S>(d, (mut s, paths) => {
+            effect: dialog_slot<S>(d, site, (mut s, paths) => {
                 var p = paths
                 t(mut s, if p.len > 0 { Some(p.remove(0)) } else { None })
             }),
@@ -1801,11 +1820,12 @@ pub struct View<S> {
     /// it holds, in all the forms it is in (`is_empty()` when it holds nothing), as an effect
     /// gives its result. Another key reads it again.
     pub fn PasteFromClipboard<K: Hash>(key: K, own then: fn(mut S, own ClipContent)): View<S> {
+        const site = code_of(then)
         const t = shared then
         return View<S> {
             kind: Effect,
             text: "{key}",
-            effect: paste_slot<S>((mut s, c) => t(mut s, c)),
+            effect: paste_slot<S>(site, (mut s, c) => t(mut s, c)),
         }
     }
 
@@ -2882,9 +2902,12 @@ fn lower_keys<S>(own keys: List<KeyBinding<S>>, cx: Lower<S>, mut n: Node) {
 }
 
 /// The nodes of `views`, children of the node at `path`: each named by its key, or else by
-/// its place. A `Slot` adds the nodes its component's parent gave; an `Effect` adds none.
+/// its place. A `Slot` adds the nodes its component's parent gave; an `Effect` adds none, and
+/// takes no place: it is named by its key and where in the program it is written, so that it
+/// goes on as views before it come and go, and the views after it stay who they are as it does.
 fn lower_children<S>(own views: List<View<S>>, cx: Lower<S>, mut rt: Runtime, path: str): List<Node> {
     var out: List<Node> = []
+    var effects = Set<String> {}
     var i = 0
     views.reverse()
     while views.len > 0 {
@@ -2896,8 +2919,19 @@ fn lower_children<S>(own views: List<View<S>>, cx: Lower<S>, mut rt: Runtime, pa
             }
             continue
         }
+        if v.kind == Effect {
+            // Those of one key written in one place, a loop's, are told apart by their order.
+            const site = rt.effect_site(if const e = v.effect { e.site } else { 0 })
+            var p = "{path}/e{site}:{path_part(v.text)}"
+            while effects.contains(p) {
+                p = "{p}~"
+            }
+            effects.insert(p.copy())
+            _ = lower(v, cx, mut rt, p)
+            continue
+        }
         // A window is named by its key, which keeps its identity as others come and go.
-        const seg = if v.kind == Window && v.window_key.len > 0 { "w:{v.window_key.replace("%", "%25").replace("/", "%2F")}" } else if const k = v.key { "#{k}" } else { "{i}" }
+        const seg = if v.kind == Window && v.window_key.len > 0 { "w:{path_part(v.window_key)}" } else if const k = v.key { "#{k}" } else { "{i}" }
         i += 1
         var p = "{path}/{seg}"
         while out.iter().any((o) => o.path == p) {
@@ -2909,11 +2943,16 @@ fn lower_children<S>(own views: List<View<S>>, cx: Lower<S>, mut rt: Runtime, pa
         const w = window_of(n)
         if w >= 0 {
             rt.window_trees.push(n)
-        } else if n.kind != Effect && w != -2 {
+        } else if w != -2 {
             out.push(n)
         }
     }
     return out
+}
+
+/// A key given as text, as a part of a path: without the `/` between the parts.
+fn path_part(key: str): String {
+    return key.replace("%", "%25").replace("/", "%2F")
 }
 
 /// The program's window a node lowered is the top of: a window inside the view, or a component
@@ -2966,6 +3005,7 @@ fn hand_over(mut from: Runtime, mut to: Runtime) {
     exchange(mut from.frame_views, mut to.frame_views)
     exchange(mut from.dirty, mut to.dirty)
     exchange(mut from.effects_seen, mut to.effects_seen)
+    exchange(mut from.effect_sites, mut to.effect_sites)
     exchange(mut from.effects_before, mut to.effects_before)
     exchange(mut from.building, mut to.building)
     exchange(mut from.finished, mut to.finished)
@@ -4138,6 +4178,8 @@ struct Runtime {
     scroll: Map<String, f64> = Map<String, f64> {}
     /// The effects in the view, and those whose results were given: (path, key).
     effects_seen: List<EffectRef> = []
+    /// The places in the program the effects met were written at (`effect_site`).
+    effect_sites: List<i64> = []
     /// The effects of the last build, for the views of components kept as they were, and the
     /// components being built because they changed.
     effects_before: List<EffectRef> = []
@@ -4906,6 +4948,17 @@ struct Runtime {
             self.running.push(r)
         }
         self.effects_seen = seen
+    }
+
+    /// The number of a place effects are written at (`EffectSlot.site`), in the order met.
+    fn effect_site(mut self, site: i64): i64 {
+        for i, s in self.effect_sites {
+            if s == site {
+                return i
+            }
+        }
+        self.effect_sites.push(site)
+        return self.effect_sites.len - 1
     }
 
     /// The effect in the view at `path` with `key`, if it is still there.

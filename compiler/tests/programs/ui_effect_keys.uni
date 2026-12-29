@@ -1,0 +1,117 @@
+// uni: test
+// ui: an effect or a stream is known by its key among those beside it, not by its place: views
+// before it come and go without starting it again, and it comes and goes without the views after
+// it being taken for others.
+@experimental import ui
+@experimental import ui.testing
+import time
+
+async fn counted(log: shared mut List<String>, what: str): String {
+    log.push("{what} started")
+    defer log.push("{what} ended")
+    await time.sleep(60000)
+    return "done"
+}
+
+async fn ticks(out: ui.Outlet<i64>, log: shared mut List<String>) {
+    log.push("ticks started")
+    defer log.push("ticks ended")
+    var n = 0
+    while true {
+        out.send(n)
+        n += 1
+        await time.sleep(1)
+    }
+}
+
+struct Beside implements ui.Component {
+    @state banner: bool = false
+    @state loading: bool = true
+    @state twice: bool = false
+    @state ticked: i64 = 0
+    log: shared mut List<String> = shared mut []
+
+    fn view(self): ui.View<Beside> {
+        const log = self.log
+        return Window("Beside", width: 320, height: 300) {
+            Column(gap: 8) {
+                if self.banner {
+                    Text("Something to say")
+                    Text("in two lines")
+                }
+                if self.loading {
+                    Effect(key: "a/b", run: () => counted(log, "load"), then: (mut me, t: String) => me.log.push("load {t}"))
+                }
+                if self.twice {
+                    // Of the key before it: a second, by its order.
+                    Effect(key: "a/b", run: () => counted(log, "again"), then: (mut me, t: String) => me.log.push("again {t}"))
+                }
+                Stream(key: "ticks", run: (out) => ticks(out, log), each: (mut me, n: i64) => me.ticked = n)
+                Counter()
+            }
+        }
+    }
+}
+
+struct Counter implements ui.Component {
+    @state count: i64 = 0
+
+    fn view(self): ui.View<Counter> {
+        return Button("Count {self.count}", on_click: (mut me) => me.count += 1)
+    }
+}
+
+test "views that come and go before an effect leave it running" {
+    var app = ui.testing.start(Beside {})
+    app.step_effects()
+    app.root.banner = true
+    app.refresh()
+    app.step_effects()
+    app.root.banner = false
+    app.refresh()
+    app.step_effects()
+    print("{app.root.log}, running {app.running()}")
+}
+
+test "an effect that comes or goes leaves what is after it as it was" {
+    var app = ui.testing.start(Beside {})
+    app.step_effects()
+    app.click(text: "Count 0")
+    app.root.loading = false
+    app.refresh()
+    print("{app.root.log}, {app.root.ticked >= 0}, count kept {app.exists(text: "Count 1")}")
+}
+
+test "two effects of one key are two, by their order" {
+    var app = ui.testing.start(Beside { twice: true })
+    print("waiting: {app.effects()}")
+}
+
+struct Pages implements ui.Component {
+    @state left: i64 = 1
+    @state right: i64 = 2
+    @state given: List<String> = []
+
+    fn view(self): ui.View<Pages> {
+        return Window("Pages", width: 320, height: 300) {
+            Effect(key: self.left, run: () => page("left", self.left), then: (mut me, t: String) => me.given.push(t))
+            Effect(key: self.right, run: () => page("right", self.right), then: (mut me, t: String) => me.given.push(t))
+        }
+    }
+}
+
+async fn page(side: str, n: i64): String {
+    await time.sleep(20)
+    return "{side} {n}"
+}
+
+test "effects written in two places are never taken for each other" {
+    var app = ui.testing.start(Pages {})
+    app.step_effects()
+    // The left one takes the key the right one had, and does not take its task.
+    app.root.left = 2
+    app.root.right = 3
+    app.refresh()
+    app.run_effects()
+    print("{app.root.given}")
+}

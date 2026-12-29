@@ -88,6 +88,9 @@ Everything since 0.1.0.
 
 ### Changed
 
+- A `ui` `Effect`, `Stream`, file dialog, notification or clipboard element is known by its key and
+  where in the program it is written, not by its place among its siblings. Elements that come and go
+  before it no longer cancel it and start it again. One that counted on that takes a new key.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
