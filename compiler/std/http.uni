@@ -187,7 +187,8 @@ pub struct Response implements Display {
     pub headers: Map<String, String> = Map<String, String>.new()
     /// The body; `text` and `json` read it.
     pub body: List<u8> = List<u8>.new()
-    /// `set-cookie` lines; there may be several.
+    /// The value of each `set-cookie` header, in order: those `set_cookie` adds, or those the
+    /// client got.
     pub cookies: List<String> = List<String>.new()
     /// When set, the server sends the body as these pieces arrive, until the channel closes.
     stream: Channel<String>? = None
@@ -1776,6 +1777,10 @@ fn bodiless(status: i64): bool {
 fn response_head(r: Response, head_only: bool, keep: bool, now: str): String {
     var out = "HTTP/1.1 {r.status} {reason(r.status)}\r\n"
     for name, value in r.headers {
+        // The cookies of a response from the client, sent on: they follow one by one.
+        if name == "set-cookie" && r.cookies.len > 0 && value == r.cookies.join(", ") {
+            continue
+        }
         if name != "content-length" && name != "connection" && name != "transfer-encoding" && name != "date" {
             out.push("{name}: {value}\r\n")
         }
@@ -3041,7 +3046,7 @@ pub struct Client {
             eof: inc.ended,
             reusable: self.keep_alive && !inc.conflict && !asks_close(head),
         }
-        return StreamingResponse { status: inc.status, headers: inc.headers.copy(), state: Mutex.new(s) }
+        return StreamingResponse { status: inc.status, headers: inc.headers.copy(), cookies: inc.cookies.copy(), state: Mutex.new(s) }
     }
 
     /// Closes the connections kept for later requests, for every copy of the client. Those
@@ -3104,6 +3109,8 @@ struct Incoming {
     has_head: bool = false
     status: i64 = 0
     headers: Map<String, String> = Map<String, String>.new()
+    /// The value of each `set-cookie` header.
+    cookies: List<String> = List<String>.new()
     body_at: i64 = 0
     /// How the body's end is known: the number of bytes, -1 for chunked, -2 for when the
     /// connection ends, -3 for no body.
@@ -3155,7 +3162,8 @@ struct Incoming {
                 return error("the server's response headers are larger than {max_header} bytes")
             }
             var headers = Map<String, String>.new()
-            const line = parse_head(String.from_utf8_lossy(self.w.buf[self.at..end]), mut headers)?
+            const head = String.from_utf8_lossy(self.w.buf[self.at..end])
+            const line = parse_head(head, mut headers)?
             const parts = line.split(" ").to_list()
             const status = if parts.len >= 2 && parts[0].starts_with("HTTP/1.") && parts[1].len == 3 { i64.parse(parts[1]) ?? -1 } else { -1 }
             if status < 100 || status > 999 {
@@ -3196,6 +3204,9 @@ struct Incoming {
                 self.want = n
             } else {
                 self.want = -2
+            }
+            if headers.get("set-cookie") != None {
+                self.cookies = cookie_lines(head)
             }
             self.headers = headers
         }
@@ -3263,7 +3274,7 @@ struct Incoming {
             _ = headers.remove("content-encoding")
             _ = headers.remove("content-length")
         }
-        return Response { status: self.status, headers: headers, body: body }
+        return Response { status: self.status, headers: headers, body: body, cookies: self.cookies.copy() }
     }
 }
 
@@ -3277,6 +3288,8 @@ pub struct StreamingResponse {
     pub status: i64
     /// Headers by name, in lower case.
     pub headers: Map<String, String> = Map<String, String>.new()
+    /// The value of each `set-cookie` header, in order.
+    pub cookies: List<String> = List<String>.new()
     state: Mutex<Streaming>
 
     /// A header by name, in any case.
@@ -3399,7 +3412,7 @@ pub struct StreamingResponse {
         while const data = await self.next()? {
             body.extend(data)
         }
-        return Response { status: self.status, headers: self.headers.copy(), body: body }
+        return Response { status: self.status, headers: self.headers.copy(), body: body, cookies: self.cookies.copy() }
     }
 
     /// `collect` for code that is not async.
@@ -3409,7 +3422,7 @@ pub struct StreamingResponse {
         while const data = self.next_blocking()? {
             body.extend(data)
         }
-        return Response { status: self.status, headers: self.headers.copy(), body: body }
+        return Response { status: self.status, headers: self.headers.copy(), body: body, cookies: self.cookies.copy() }
     }
 
     /// Stops reading: the connection closes, for every copy, unless the body was over and it
@@ -4336,6 +4349,20 @@ fn parse_head(text: str, mut headers: Map<String, String>): Result<String> {
         }
     }
     return text[0..nl].copy()
+}
+
+/// The value of each `set-cookie` header of `text`, a head `parse_head` has read. They are kept
+/// apart since a cookie may hold a comma (`Expires=Sat, 09 Mar`), so that the one value
+/// `parse_head` joins them into cannot be split again.
+fn cookie_lines(text: str): List<String> {
+    var out = List<String>.new()
+    for line in text.split("\r\n") {
+        const colon = line.find(":") ?? 0
+        if line[0..colon].trim().to_lower() == "set-cookie" {
+            out.push(line[colon + 1..line.len].trim().copy())
+        }
+    }
+    return out
 }
 
 fn hex(c: u8): i64 {

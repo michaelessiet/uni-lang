@@ -24,6 +24,7 @@
 //! assert lines == ["first", "second"]
 //! assert file.info(path)?.size == 13
 //! ```
+import fs
 import os
 import sys
 
@@ -570,6 +571,55 @@ pub fn temp_dir(prefix: str = "uni-"): Result<String> {
 pub fn temp_file(prefix: str = "uni-"): Result<String> {
     check_prefix(prefix)?
     return sys.temp_make("{temp_root()}/{prefix}", false)
+}
+
+/// Writes `text` as the whole of the file `path`, as `fs.write_text` does, with `mode` as its
+/// permission bits: 384 is `0600`, a file only this user can read. The text is written beside
+/// `path`, in a file only this user can read, and renamed over it once complete. So nobody sees
+/// half of it, or any of it with other permissions, as they could between `fs.write_text` and
+/// `set_mode`. A link at `path` is followed.
+///
+/// ```uni
+/// const dir = file.temp_dir()?
+/// defer file.remove_all(dir) ?? print("not removed")
+/// file.write_text("{dir}/token", "s3cret", mode: 384)?
+/// assert file.info("{dir}/token")?.mode == 384
+/// ```
+@blocking
+pub fn write_text(path: str, text: str, mode: i64): Result<void> {
+    return write_with_mode(path, text.bytes().to_list(), mode)
+}
+
+/// `write_text` for bytes.
+@blocking
+pub fn write_bytes(path: str, data: [u8], mode: i64): Result<void> {
+    return write_with_mode(path, data, mode)
+}
+
+@blocking
+fn write_with_mode(path: str, data: [u8], mode: i64): Result<void> {
+    // A link is written through; one that leads nowhere is an error.
+    const is_link = match link_info(path) {
+        Ok(i) => i.is_symlink(),
+        Err(_) => false,
+    }
+    const target = if is_link { real_path(path)? } else { path.copy() }
+    const beside = sys.temp_make("{target}.", false)?
+    const done = fill(beside, data, mode, target)
+    if done.is_error() {
+        _ = fs.remove(beside)
+    }
+    return done
+}
+
+/// Writes `data` to the new file `beside`, and makes it `target`.
+@blocking
+fn fill(beside: str, data: [u8], mode: i64, target: str): Result<void> {
+    var f = open_with(beside, Options { read: false, write: true })?
+    f.write_bytes(data)?
+    f.finish()?
+    set_mode(beside, mode)?
+    fs.rename(beside, target)?
 }
 
 /// Copies a file's contents and permission bits to `to`, replacing it, and gives the number of

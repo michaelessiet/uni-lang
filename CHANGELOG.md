@@ -71,6 +71,12 @@ Everything since 0.1.0.
   and an Android APK. `uni run:ios` and `uni run:android` run a program on a phone, a simulator
   or an emulator ([guide](docs/guide/building.md)).
 - Building for Android and iOS with `--target`.
+- `path.expand_home` replaces a leading `~`, `file.write_text` and `file.write_bytes` write a file
+  with its permission bits from the start, `encoding.html_escape` and `html_unescape` write and
+  read HTML's entities, `time.now_us` counts microseconds, and `%-d`, `%-I` and the like in a
+  date's pattern leave out the padding.
+- A response the HTTP client got has its `set-cookie` headers one by one in `cookies`. The one
+  header they are joined into cannot be split, since a cookie's date holds a comma.
 - Experimental modules: `accessibility`, `assets`, `grpc`, `input`, `jsonschema`, `protobuf`,
   `screen` and `treesitter`. `image` reads JPEG, GIF, ICO and WebP.
 - A `ui` view takes swipes: `.on_swipe(Right, handler, icon: Undo)` runs its handler when two

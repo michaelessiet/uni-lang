@@ -643,6 +643,8 @@ module os {
 module time {
     /// Milliseconds on a monotonic clock: only differences mean anything.
     fn now_ms(): i64
+    /// Microseconds on the clock of `now_ms`, for what takes less than a few milliseconds.
+    fn now_us(): i64
     /// A task that finishes after `ms` milliseconds; other tasks run meanwhile. Async code only.
     fn sleep(ms: i64): Task<void>
     /// Stops the current thread for `ms` milliseconds. `@blocking`.

@@ -170,3 +170,90 @@ fn hex_digit(c: u8): i64 {
     const d = c as i64
     return if d >= 48 && d <= 57 { d - 48 } else if d >= 97 && d <= 102 { d - 87 } else if d >= 65 && d <= 70 { d - 55 } else { -1 }
 }
+
+/// `text` with the characters HTML gives a meaning (`&`, `<`, `>`, `"` and `'`) written as
+/// entities, so that a browser shows it as it is, between tags or in a quoted attribute. This
+/// does not make a text safe inside a `<script>`, a style, or an attribute without quotes, nor
+/// a link safe to follow: `javascript:` has nothing to escape.
+///
+/// ```uni
+/// assert encoding.html_escape("<b> & 'c'") == "&lt;b&gt; &amp; &#39;c&#39;"
+/// ```
+pub fn html_escape(text: str): String {
+    var out = String.new()
+    var from = 0
+    for i in 0..text.len {
+        const b = text[i]
+        const name = if b == '&' { "&amp;" } else if b == '<' { "&lt;" } else if b == '>' { "&gt;" } else if b == '"' { "&quot;" } else if b == '\'' { "&#39;" } else { "" }
+        if name.len > 0 {
+            out.push(text[from..i])
+            out.push(name)
+            from = i + 1
+        }
+    }
+    out.push(text[from..text.len])
+    return out
+}
+
+/// `text` with HTML's entities read back: numbers, as `&#39;` and `&#x27;`, and the names `amp`,
+/// `lt`, `gt`, `quot`, `apos` and `nbsp`. Any other name, and an `&` that starts no entity, stays
+/// as it is written. Tags stay too: this is not a way to get the text out of a page.
+///
+/// ```uni
+/// assert encoding.html_unescape("Fish &amp; chips &#8212; &pound;9") == "Fish & chips \u{2014} &pound;9"
+/// ```
+pub fn html_unescape(text: str): String {
+    var out = String.new()
+    var from = 0
+    var i = 0
+    while i < text.len {
+        if text[i] == '&' {
+            var end = i + 1
+            while end < text.len && end - i <= 9 && text[end] != ';' && text[end] != '&' {
+                end += 1
+            }
+            if end < text.len && text[end] == ';' {
+                if const c = entity(text[i + 1..end]) {
+                    out.push(text[from..i])
+                    out.push_char(c)
+                    from = end + 1
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    out.push(text[from..text.len])
+    return out
+}
+
+/// The character an entity stands for, `name` being what is between `&` and `;`.
+fn entity(name: str): char? {
+    if name.starts_with("#") {
+        const hex = name.starts_with("#x") || name.starts_with("#X")
+        const digits = name[if hex { 2 } else { 1 }..name.len]
+        var code = 0
+        for b in digits.bytes() {
+            const d = hex_digit(b)
+            if d < 0 || (!hex && d > 9) {
+                return None
+            }
+            code = code * (if hex { 16 } else { 10 }) + d
+        }
+        // Not NUL, which HTML does not allow, nor half of a surrogate pair.
+        if code == 0 || code > 1114111 || (code >= 55296 && code <= 57343) {
+            return None
+        }
+        return code as u32 as char
+    }
+    return match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some('\u{a0}'),
+        _ => None,
+    }
+}

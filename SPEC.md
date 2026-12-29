@@ -3717,6 +3717,7 @@ Blocking functions cannot be called where waiting is forbidden. <!--§21/blockin
 | `time.sleep(ms: i64): Task<void>` | Waits without blocking; async functions only |
 | `time.sleep_blocking(ms: i64)` | Stops the current thread; `@blocking` |
 | `time.now_ms(): i64` | Milliseconds on a monotonic clock |
+| `time.now_us(): i64` | Microseconds on the same clock |
 
 ## 22. User interfaces
 

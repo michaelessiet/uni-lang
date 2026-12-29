@@ -11354,8 +11354,9 @@ impl<'a> Checker<'a> {
                 "sleep" => (Builtin::Sleep, 1, Ty::Task(Box::new(Ty::Void))),
                 "sleep_blocking" => (Builtin::SleepBlocking, 1, Ty::Void),
                 "now_ms" => (Builtin::NowMs, 0, I64),
+                "now_us" => (Builtin::NowUs, 0, I64),
                 _ => {
-                    self.err(Diagnostic::new("E0505", format!("module `time` has no function `{}`", name.name), name.span, "it has `sleep`, `sleep_blocking` and `now_ms`"));
+                    self.err(Diagnostic::new("E0505", format!("module `time` has no function `{}`", name.name), name.span, "it has `sleep`, `sleep_blocking`, `now_ms` and `now_us`"));
                     return ir::Expr::poison(span);
                 }
             };
@@ -13754,7 +13755,7 @@ fn std_module_members(m: &str) -> &'static [&'static str] {
         "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
         "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
         "os" => &["args", "env", "exit", "cwd", "home", "caches", "documents", "peak_memory", "TARGET"],
-        "time" => &["now_ms", "sleep", "sleep_blocking"],
+        "time" => &["now_ms", "now_us", "sleep", "sleep_blocking"],
         "dev" => &["keep", "checkpoint"],
         "bench" => &["keep"],
         _ => &[],

@@ -95,6 +95,7 @@ field http.Response.body: pub body: List<u8> = List<u8>.new()
 field http.Response.cookies: pub cookies: List<String> = List<String>.new()
 field http.Response.headers: pub headers: Map<String, String> = Map<String, String>.new()
 field http.Response.status: pub status: i64
+field http.StreamingResponse.cookies: pub cookies: List<String> = List<String>.new()
 field http.StreamingResponse.headers: pub headers: Map<String, String> = Map<String, String>.new()
 field http.StreamingResponse.status: pub status: i64
 field http.WebSocket.close_timeout_ms: pub close_timeout_ms: i64 = 5000
@@ -265,6 +266,8 @@ function encoding.base64_decode: pub fn base64_decode(text: str): Result<List<u8
 function encoding.base64url: pub fn base64url(data: [u8]): String
 function encoding.hex: pub fn hex(data: [u8]): String
 function encoding.hex_decode: pub fn hex_decode(text: str): Result<List<u8>>
+function encoding.html_escape: pub fn html_escape(text: str): String
+function encoding.html_unescape: pub fn html_unescape(text: str): String
 function file.append: @blocking pub fn append(path: str): Result<File>
 function file.copy: @blocking pub fn copy(from: str, to: str): Result<i64>
 function file.create: @blocking pub fn create(path: str): Result<File>
@@ -283,6 +286,8 @@ function file.symlink: @blocking pub fn symlink(target: str, link: str): Result<
 function file.temp_dir: @blocking pub fn temp_dir(prefix: str = "uni-"): Result<String>
 function file.temp_file: @blocking pub fn temp_file(prefix: str = "uni-"): Result<String>
 function file.temp_root: pub fn temp_root(): String
+function file.write_bytes: @blocking pub fn write_bytes(path: str, data: [u8], mode: i64): Result<void>
+function file.write_text: @blocking pub fn write_text(path: str, text: str, mode: i64): Result<void>
 function file.writer: pub fn writer(own f: File, size: i64 = 65536): Writer
 function hash.bucket: pub fn bucket(key: u64, buckets: i64): i64
 function hash.crc32: pub fn crc32(data: [u8]): u32
@@ -357,6 +362,7 @@ function net.start_tls_blocking: @blocking pub fn start_tls_blocking(own conn: C
 function path.absolute: pub fn absolute(p: str): Result<String>
 function path.base: pub fn base(p: str): str
 function path.dir: pub fn dir(p: str): str
+function path.expand_home: pub fn expand_home(p: str): Result<String>
 function path.ext: pub fn ext(p: str): str
 function path.glob: @blocking pub fn glob(pattern: str): Result<List<String>>
 function path.is_absolute: pub fn is_absolute(p: str): bool
