@@ -66,6 +66,7 @@ ok      parse_port rejects bad input
 
 | Option | What it does |
 |---|---|
+| `--changed` | Leave out the tests whose code has passed before |
 | `--fail-fast` | Stop at the first failure |
 | `--timeout SECS` | Fail any test that runs longer |
 | `--list` | List the tests without running them |
@@ -95,6 +96,21 @@ test "an hour goes by" {
 It takes no time, and `time` and `date` show the hour. Async code works too: timers and time
 limits come in the order they would have. Such a test can't use another program, a thread
 or a socket, since those wouldn't follow its clock. It fails with a message that says so.
+
+## Only what changed
+
+`uni test --changed` runs a test unless exactly the same code has already passed on your computer.
+It follows what each test can reach, in every file, so an edit to one function runs the tests that
+lead to it and no others:
+
+```
+ok      parse_port rejects bad input
+1 passed, 0 failed, 2 unchanged
+```
+
+It can't see a change in a file the test reads, the date or another program. The last line says
+how many of the tests left out use one of those. Before you share your work, run `uni test` with
+no option: every test runs.
 
 ## Examples in doc comments are tests
 

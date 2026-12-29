@@ -23,6 +23,8 @@
 //! declared with `UNI_GLOBAL` (see the top of `runtime.h`), so that it too is defined once,
 //! in the runtime's object file.
 
+pub mod reach;
+
 use std::collections::{HashMap, HashSet};
 
 use crate::codegen::{self, Parts};
@@ -61,6 +63,9 @@ pub fn split_runtime() -> Runtime {
     let mut header = format!("/* The Uni runtime, shared by every C file of a program built in parts. */\n{}", DEFINES);
     header.push_str(&decls);
     header.push_str(codegen::UNI_SYM_MACROS);
+    // The program's own reads of the clock are noted, for `uni test`; those of the runtime, whose
+    // event loop looks at it all the time, aren't.
+    header.push_str("#define uni_now_ms() uni_time_now_ms()\n");
     let object = format!("/* The Uni runtime's functions and state, for a program built in parts. */\n{}#define UNI_RUNTIME_TU 1\n{}", DEFINES, defs);
     Runtime { header, object }
 }
@@ -254,6 +259,11 @@ fn declared(item: &str) -> Item<'_> {
         return Item { text: item, uses: idents(item).into_iter().collect(), declares, always: false };
     }
     Item { text: item, uses: idents(item).into_iter().collect(), declares, always: true }
+}
+
+/// The type declarations of a piece of C, each with the names it declares.
+fn declared_items(text: &str) -> Vec<(Vec<&str>, &str)> {
+    type_items(text).into_iter().map(|i| (if i.always { vec![] } else { i.declares }, i.text)).collect()
 }
 
 /// The name a declaration line declares: the identifier before its parameter list, or the

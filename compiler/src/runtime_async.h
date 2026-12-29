@@ -92,6 +92,12 @@ static int64_t uni_now_ms(void) {
     return uni_skipped_to((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, 1);
 }
 
+/* `time.now_ms()` in a build in parts (`units.rs`). */
+static int64_t uni_time_now_ms(void) {
+    uni_outside();
+    return uni_now_ms();
+}
+
 /* The time `ms` milliseconds after `now`, on the monotonic clock: a wait of `i64.max` is a wait
  * with no end, not one that wraps around into the past. */
 static int64_t uni_deadline_after(int64_t now, int64_t ms) {

@@ -229,7 +229,15 @@ pub struct Options {
     /// `uni build --app --target android`: the program is a library that Android's
     /// NativeActivity loads, which `src/android_app.c`, written after `main`, starts.
     pub android_app: bool,
+    /// Puts each check's line and column between `PLACE_START` and `PLACE_END`, for code that
+    /// compares two versions of a function (`units::reach`); `Parts::without_marks` takes the
+    /// marks out before the C is compiled.
+    pub mark_places: bool,
 }
+
+/// Neither is in the C otherwise: strings are written with escapes.
+pub const PLACE_START: char = '\u{2}';
+pub const PLACE_END: char = '\u{3}';
 
 /// What `uni dev` compares between two versions of a program to decide how the new one can
 /// take over from the old.
@@ -654,6 +662,13 @@ pub struct Parts {
 }
 
 impl Parts {
+    /// The C as it is without `Options::mark_places`.
+    pub fn without_marks(mut self) -> Parts {
+        let marked = |t: &mut String| t.retain(|c| c != PLACE_START && c != PLACE_END);
+        [&mut self.helpers, &mut self.tail, &mut self.main].into_iter().chain(self.fns.iter_mut().map(|f| &mut f.1)).for_each(marked);
+        self
+    }
+
     /// The whole program as one C file.
     pub fn single(&self) -> String {
         format!("{}{}", self.runtime, self.program())
@@ -4859,6 +4874,9 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+        }
+        if self.opts.mark_places {
+            return format!("{}{}, {}{}", PLACE_START, f * 1000000 + l, c, PLACE_END);
         }
         format!("{}, {}", f * 1000000 + l, c)
     }

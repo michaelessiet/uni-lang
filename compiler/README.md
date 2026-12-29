@@ -34,7 +34,7 @@ python3 bench/run.py           # finds compiler/target/release/uni and applies t
 | `uni build DIR --app [--sign ID] [--dmg] [--notarize]` | The bundle signed with a Developer ID, in a disk image, notarized ([guide](../docs/guide/building.md#signing-disk-images-and-notarizing)) |
 | `uni check [PATHS] [--json]` | Report errors without building (SPEC.md section 18) |
 | `uni check [PATHS] --target SYSTEM`, `--all-targets` | Check for another system, or for all five, with their `@target` declarations and files named for them, as `notify.macos.uni` (SPEC.md section 12.2) |
-| `uni test [PATHS] [--filter TEXT] [--jobs N] [--timeout SECS] [--format json\|junit] [--list] [--fail-fast] [--coverage]` | Build the `test` blocks and doc tests in debug mode and run each test in a process of its own, several at a time (`testrun.rs`, SPEC.md section 20) |
+| `uni test [PATHS] [--filter TEXT] [--jobs N] [--timeout SECS] [--format json\|junit] [--list] [--fail-fast] [--changed] [--coverage]` | Build the `test` blocks and doc tests in debug mode and run each test in a process of its own, several at a time (`testrun.rs`, SPEC.md section 20) |
 | `uni bench [PATHS]` | Build the `@bench` functions in release mode and time them (`testrun.rs`) |
 | `uni doc [PATH] [-o DIR] [--std] [--format html\|json]` | Write documentation from `///` and `//!` comments, as HTML or as one JSON file (`doc.rs`) |
 | `uni fmt [PATHS] [--check]` | Rewrite files in the canonical format (`fmt.rs`) |
@@ -365,6 +365,7 @@ A debug-build check that fails prints `panic: <what happened>` and the
 | `mono.rs` | Copies every generic function and struct once per set of type arguments, resolves interface calls on type parameters, and records method tables |
 | `codegen.rs` | C following section 17; `runtime.h` is included at the top of every program |
 | `units.rs` | A debug build's C as several C files (below) |
+| `units/reach.rs` | What each test can reach in that C, as a hash, for `uni test --changed` |
 | `objects.rs`, `cache.rs` | Compiling those in parallel, the object files and executables kept in the build cache, linking |
 | `diag.rs` | The error format: text and JSON |
 

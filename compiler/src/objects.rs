@@ -113,6 +113,15 @@ pub fn precompiled(cc: &str, flags: &[String], text: &str) -> Option<PathBuf> {
     Some(pch).filter(|p| p.is_file())
 }
 
+/// A hash of the runtime a split build uses.
+pub fn runtime_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| {
+        let r = units::split_runtime();
+        cache::hash(&[&r.header, &r.object])
+    })
+}
+
 /// The runtime for this compiler and flags, compiled the first time it is needed.
 fn runtime(cc: &str, cc_id: &str, flags: &[String]) -> Result<Runtime, String> {
     let units::Runtime { header: text, object: object_text } = units::split_runtime();

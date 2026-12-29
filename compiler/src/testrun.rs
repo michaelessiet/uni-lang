@@ -35,6 +35,8 @@ struct Options {
     format: Format,
     list: bool,
     fail_fast: bool,
+    /// Leave out the tests whose code has passed before.
+    changed: bool,
     coverage: bool,
     coverage_out: Option<String>,
     std: bool,
@@ -47,7 +49,7 @@ struct Options {
 impl Options {
     fn parse(args: &[String], cmd: &str) -> Result<Options, String> {
         let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        let mut o = Options { filter: None, jobs, timeout: None, format: Format::Text, list: false, fail_fast: false, coverage: false, coverage_out: None, std: false, bench: cmd == "bench", paths: vec![], build: BuildOptions::default() };
+        let mut o = Options { filter: None, jobs, timeout: None, format: Format::Text, list: false, fail_fast: false, changed: false, coverage: false, coverage_out: None, std: false, bench: cmd == "bench", paths: vec![], build: BuildOptions::default() };
         let mut i = 0;
         while i < args.len() {
             let a = args[i].as_str();
@@ -76,6 +78,7 @@ impl Options {
                 }
                 "--list" if cmd == "test" => o.list = true,
                 "--fail-fast" if cmd == "test" => o.fail_fast = true,
+                "--changed" if cmd == "test" => o.changed = true,
                 "--coverage" if cmd == "test" => o.coverage = true,
                 "--coverage-out" if cmd == "test" => {
                     o.coverage_out = Some(value()?);
@@ -94,6 +97,16 @@ impl Options {
         }
         if o.bench {
             o.build.release = true;
+        }
+        if o.changed {
+            for (with, name) in [(o.coverage, "--coverage"), (o.list, "--list"), (o.bench, "--bench")] {
+                if with {
+                    return Err(format!("`--changed` leaves tests out, so it does not go with `{}`", name));
+                }
+            }
+            if !crate::cache::enabled() {
+                return Err("`--changed` needs the build cache, which `UNI_NO_CACHE` turns off".into());
+            }
         }
         crate::test_build_options(&mut o.build)?;
         Ok(o)
@@ -320,6 +333,8 @@ struct Task {
     timeout: Option<Duration>,
     /// False for a doc test marked `no_run`: building it was the test.
     run: bool,
+    /// Its key among the tests that passed (`cache::passed`), where there is one.
+    key: Option<String>,
     color: bool,
 }
 
@@ -331,6 +346,9 @@ enum Status {
     Ignored,
     /// Not run: `--fail-fast` stopped the run first.
     Skipped,
+    /// Not run: with `--changed`, the same code has passed. Then it used files, the clock or
+    /// another program, or not.
+    Unchanged { outside: bool },
 }
 
 struct Outcome {
@@ -356,6 +374,13 @@ struct Queue {
     serial: RwLock<()>,
     stop: AtomicBool,
     dir: PathBuf,
+}
+
+impl Queue {
+    /// The file the runtime makes when a test uses something outside it (`uni_outside`).
+    fn outside_note(&self, id: usize) -> PathBuf {
+        self.dir.join(format!("{}.outside", id))
+    }
 }
 
 fn worker(q: Arc<Queue>, results: mpsc::Sender<(usize, Outcome)>) {
@@ -384,6 +409,12 @@ fn worker(q: Arc<Queue>, results: mpsc::Sender<(usize, Outcome)>) {
             let _shared = q.serial.read().unwrap_or_else(|e| e.into_inner());
             execute(&task, &q, id)
         };
+        if let (Some(key), Status::Passed | Status::Failed | Status::TimedOut) = (&task.key, outcome.status) {
+            let note = q.outside_note(id);
+            let outside = note.is_file();
+            let _ = std::fs::remove_file(&note);
+            crate::cache::note_test(key, outcome.status == Status::Passed, outside);
+        }
         let _ = results.send((id, outcome));
     }
 }
@@ -403,6 +434,9 @@ fn execute(task: &Task, q: &Queue, id: usize) -> Outcome {
     cmd.stdin(Stdio::null()).stdout(out_file).stderr(err_file);
     if let Some(n) = task.only {
         cmd.env("UNI_TEST_ONLY", n.to_string());
+    }
+    if task.key.is_some() {
+        cmd.env("UNI_TEST_OUTSIDE", q.outside_note(id));
     }
     if task.color {
         cmd.env("FORCE_COLOR", "1");
@@ -527,9 +561,15 @@ struct Printer {
     rx: mpsc::Receiver<(usize, Outcome)>,
     /// The files whose results were printed.
     files: usize,
+    /// A file's name, until there is something to print under it: a test left out by
+    /// `--changed` is only counted.
+    heading: Option<String>,
     passed: usize,
     failed: usize,
     ignored: usize,
+    unchanged: usize,
+    /// Those of them that used files, the clock or another program when they passed.
+    unchanged_outside: usize,
     /// The files with a program that did not build.
     broken_files: Vec<String>,
     stopped: bool,
@@ -556,11 +596,19 @@ impl Printer {
 
     fn print(&mut self, at: usize) {
         let p = ui::Paint::of(ui::Stream::Out);
+        let silent = match self.events[at] {
+            Event::File(_) => true,
+            Event::Broken(..) => false,
+            Event::Task(id) => matches!(self.results[id].as_ref().unwrap().status, Status::Skipped | Status::Unchanged { .. }),
+        };
+        if let Some(f) = self.heading.take_if(|_| !silent) {
+            println!("{}", if self.pretty { p.bold(&f) } else { f });
+        }
         match &self.events[at] {
             Event::File(f) => {
                 self.files += 1;
                 if self.format == Format::Text && !self.single {
-                    println!("{}", if self.pretty { p.bold(f) } else { f.clone() });
+                    self.heading = Some(f.clone());
                 }
             }
             Event::Broken(file, what) => {
@@ -586,6 +634,13 @@ impl Printer {
                     Status::Failed | Status::TimedOut => self.failed += 1,
                     Status::Ignored => self.ignored += 1,
                     Status::Skipped => return,
+                    Status::Unchanged { outside } => {
+                        self.unchanged += 1;
+                        self.unchanged_outside += outside as usize;
+                        if self.format == Format::Text {
+                            return;
+                        }
+                    }
                 }
                 let mut err = String::from_utf8_lossy(&o.err).to_string();
                 if let Some(n) = &o.note {
@@ -631,6 +686,7 @@ impl Printer {
                             Status::Passed => "ok",
                             Status::Ignored => "ignored",
                             Status::TimedOut => "timeout",
+                            Status::Unchanged { .. } => "unchanged",
                             _ => "failed",
                         };
                         let j = obj([
@@ -685,7 +741,7 @@ fn junit(records: &[Record], took: Duration) -> String {
     for f in files {
         let rs: Vec<&Record> = records.iter().filter(|r| r.file == f).collect();
         let time: f64 = rs.iter().map(|r| r.took.as_secs_f64()).sum();
-        let skipped = rs.iter().filter(|r| r.status == Status::Ignored).count();
+        let skipped = rs.iter().filter(|r| matches!(r.status, Status::Ignored | Status::Unchanged { .. })).count();
         s.push_str(&format!("  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" skipped=\"{}\" time=\"{:.3}\">\n", xml(f), rs.len(), failures(&rs), skipped, time));
         for r in rs {
             s.push_str(&format!("    <testcase name=\"{}\" classname=\"{}\" time=\"{:.3}\"", xml(&r.name), xml(f), r.took.as_secs_f64()));
@@ -693,6 +749,7 @@ fn junit(records: &[Record], took: Duration) -> String {
                 Status::Failed => format!("      <failure message=\"failed\">{}</failure>\n", xml(&r.err)),
                 Status::TimedOut => format!("      <failure message=\"timed out\">{}</failure>\n", xml(&r.err)),
                 Status::Ignored => "      <skipped/>\n".to_string(),
+                Status::Unchanged { .. } => "      <skipped message=\"unchanged\"/>\n".to_string(),
                 _ => String::new(),
             };
             let mut inner = body;
@@ -769,7 +826,7 @@ fn run_tests(o: &Options) -> i32 {
             .collect()
     };
     drop(tx);
-    let mut pr = Printer { format: o.format, pretty, single, fail_fast: o.fail_fast, events: vec![], next: 0, tasks: vec![], results: vec![], rx, files: 0, passed: 0, failed: 0, ignored: 0, broken_files: vec![], stopped: false, records: vec![] };
+    let mut pr = Printer { format: o.format, pretty, single, fail_fast: o.fail_fast, events: vec![], next: 0, tasks: vec![], results: vec![], rx, files: 0, heading: None, passed: 0, failed: 0, ignored: 0, unchanged: 0, unchanged_outside: 0, broken_files: vec![], stopped: false, records: vec![] };
     // Built programs stay until their tests are done.
     let mut keep: Vec<crate::Artifact> = vec![];
     let mut count = 0;
@@ -803,10 +860,17 @@ fn run_tests(o: &Options) -> i32 {
             continue;
         }
         pr.events.push(Event::File(f.path.clone()));
-        let add = |pr: &mut Printer, exe: &Path, only: Option<usize>, name: &str, serial: bool, timeout: Option<Duration>, run: bool| {
+        let add = |pr: &mut Printer, exe: &Path, only: Option<usize>, name: &str, serial: bool, timeout: Option<Duration>, run: bool, key: Option<String>| {
             let id = pr.tasks.len();
-            let task = Arc::new(Task { file: f.path.clone(), name: name.to_string(), exe: exe.to_path_buf(), only, serial, timeout, run, color });
+            let task = Arc::new(Task { file: f.path.clone(), name: name.to_string(), exe: exe.to_path_buf(), only, serial, timeout, run, color, key });
             pr.tasks.push(task.clone());
+            // With no executable every one had passed, whatever another run has noted since.
+            let passed = task.key.as_deref().filter(|_| o.changed).and_then(crate::cache::passed).or(exe.as_os_str().is_empty().then_some(false));
+            if let Some(outside) = passed {
+                pr.results.push(Some(Outcome::of(Status::Unchanged { outside })));
+                pr.events.push(Event::Task(id));
+                return;
+            }
             pr.results.push(None);
             pr.events.push(Event::Task(id));
             queue.items.lock().unwrap().0.push_back((id, task));
@@ -814,12 +878,13 @@ fn run_tests(o: &Options) -> i32 {
         };
         if !tests.is_empty() {
             let l = if f.std_module.is_some() { load_virtual(&f.path, f.text.clone(), None) } else { crate::load_in(&f.path, f.root.as_deref()) };
-            match build_for(&l, &opts, coverage.as_mut()) {
-                Some((exe, artifact)) => {
-                    for (n, t) in &tests {
+            let keyed: Vec<(usize, String)> = tests.iter().map(|(n, t)| (*n, attributes(t))).collect();
+            match build_for(&l, &opts, coverage.as_mut(), o.changed, &keyed) {
+                Some((exe, artifact, keys)) => {
+                    for ((n, t), key) in tests.iter().zip(keys) {
                         let serial = t.attrs.iter().any(|a| a.name == "serial");
                         let timeout = t.attrs.iter().find(|a| a.name == "timeout").and_then(|a| a.arg.as_deref()?.parse::<f64>().ok()).map(Duration::from_secs_f64).or(o.timeout);
-                        add(&mut pr, &exe, Some(*n), &t.name, serial, timeout, true);
+                        add(&mut pr, &exe, Some(*n), &t.name, serial, timeout, true, key);
                     }
                     keep.extend(artifact);
                 }
@@ -835,20 +900,21 @@ fn run_tests(o: &Options) -> i32 {
             let path = if f.std_module.is_some() { f.path.clone() } else { crate::entry_path(&f.path) };
             // The blocks without a `main` are one program; each with a `main` is its own.
             let shared: Vec<&DocTest> = docs.iter().filter(|d| !d.ignore && !d.has_main).collect();
-            let mut shared_exe: Option<Option<PathBuf>> = None;
+            let keyed: Vec<(usize, String)> = (0..shared.len()).map(|n| (n, String::new())).collect();
+            let mut shared_exe: Option<Option<(PathBuf, Vec<Option<String>>)>> = None;
             for d in &docs {
                 if d.ignore {
                     let id = pr.tasks.len();
-                    pr.tasks.push(Arc::new(Task { file: f.path.clone(), name: d.name.clone(), exe: PathBuf::new(), only: None, serial: false, timeout: None, run: false, color }));
+                    pr.tasks.push(Arc::new(Task { file: f.path.clone(), name: d.name.clone(), exe: PathBuf::new(), only: None, serial: false, timeout: None, run: false, color, key: None }));
                     pr.results.push(Some(Outcome::of(Status::Ignored)));
                     pr.events.push(Event::Task(id));
                     continue;
                 }
                 if d.has_main {
                     let l = load_virtual(&path, doc_program(n_lines, &[d], module.as_deref()), f.root.as_deref());
-                    match build_for(&l, &BuildOptions { test: false, ..o.build.clone() }, coverage.as_mut()) {
-                        Some((exe, artifact)) => {
-                            add(&mut pr, &exe, None, &d.name, false, o.timeout, !d.no_run);
+                    match build_for(&l, &BuildOptions { test: false, ..o.build.clone() }, coverage.as_mut(), o.changed, &[(0, String::new())]) {
+                        Some((exe, artifact, mut keys)) => {
+                            add(&mut pr, &exe, None, &d.name, false, o.timeout, !d.no_run, keys.remove(0));
                             keep.extend(artifact);
                         }
                         None => pr.events.push(Event::Broken(f.path.clone(), d.name.clone())),
@@ -857,10 +923,10 @@ fn run_tests(o: &Options) -> i32 {
                 }
                 if shared_exe.is_none() {
                     let l = load_virtual(&path, doc_program(n_lines, &shared, module.as_deref()), f.root.as_deref());
-                    shared_exe = Some(match build_for(&l, &opts, coverage.as_mut()) {
-                        Some((exe, artifact)) => {
+                    shared_exe = Some(match build_for(&l, &opts, coverage.as_mut(), o.changed, &keyed) {
+                        Some((exe, artifact, keys)) => {
                             keep.extend(artifact);
-                            Some(exe)
+                            Some((exe, keys))
                         }
                         None => {
                             pr.events.push(Event::Broken(f.path.clone(), "the doc tests".into()));
@@ -868,9 +934,9 @@ fn run_tests(o: &Options) -> i32 {
                         }
                     });
                 }
-                if let Some(Some(exe)) = &shared_exe {
+                if let Some(Some((exe, keys))) = &shared_exe {
                     let n = shared.iter().position(|s| std::ptr::eq(*s, d)).unwrap_or(0);
-                    add(&mut pr, exe, Some(n), &d.name, false, o.timeout, !d.no_run);
+                    add(&mut pr, exe, Some(n), &d.name, false, o.timeout, !d.no_run, keys[n].clone());
                 }
             }
         }
@@ -897,9 +963,16 @@ fn run_tests(o: &Options) -> i32 {
         let _ = w.join();
     }
     drop(keep);
+    if pr.tasks.iter().any(|t| t.key.is_some()) {
+        crate::cache::prune_tests();
+    }
     let (passed, failed, ignored, broken) = (pr.passed, pr.failed, pr.ignored, pr.broken_files.len());
     let count = if single { count } else { pr.files };
     let files = ui::plural(count, "file");
+    let unchanged = match pr.unchanged_outside {
+        0 => format!("{} unchanged", pr.unchanged),
+        n => format!("{} unchanged ({} of them use files, the clock or other programs)", pr.unchanged, n),
+    };
     match o.format {
         Format::Text if pretty => {
             let p = ui::Paint::of(ui::Stream::Out);
@@ -907,6 +980,9 @@ fn run_tests(o: &Options) -> i32 {
             parts.push(if failed > 0 { p.bold_red(&format!("{} failed", failed)) } else { p.dim("0 failed") });
             if ignored > 0 {
                 parts.push(p.bold_yellow(&format!("{} ignored", ignored)));
+            }
+            if o.changed {
+                parts.push(p.dim(&unchanged));
             }
             if broken > 0 {
                 parts.push(p.bold_red(&format!("{} did not build", ui::plural(broken, "file"))));
@@ -921,6 +997,9 @@ fn run_tests(o: &Options) -> i32 {
             if ignored > 0 {
                 line.push_str(&format!(", {} ignored", ignored));
             }
+            if o.changed {
+                line.push_str(&format!(", {}", unchanged));
+            }
             if broken > 0 {
                 line.push_str(&format!(", {} did not build", ui::plural(broken, "file")));
             }
@@ -930,16 +1009,12 @@ fn run_tests(o: &Options) -> i32 {
             println!("{}", line);
         }
         Format::Json => {
-            let j = obj([
-                ("type", "summary".into()),
-                ("passed", passed.into()),
-                ("failed", failed.into()),
-                ("ignored", ignored.into()),
-                ("did_not_build", broken.into()),
-                ("files", count.into()),
-                ("duration_ms", Json::Num((started.elapsed().as_secs_f64() * 1e6).round() / 1e3)),
-            ]);
-            println!("{}", j.text());
+            let mut j = vec![("type", "summary".into()), ("passed", passed.into()), ("failed", failed.into()), ("ignored", ignored.into())];
+            if o.changed {
+                j.extend([("unchanged", pr.unchanged.into()), ("unchanged_outside", pr.unchanged_outside.into())]);
+            }
+            j.extend([("did_not_build", broken.into()), ("files", count.into()), ("duration_ms", Json::Num((started.elapsed().as_secs_f64() * 1e6).round() / 1e3))]);
+            println!("{}", obj(j).text());
         }
         Format::Junit => print!("{}", junit(&pr.records, started.elapsed())),
     }
@@ -955,12 +1030,27 @@ fn run_tests(o: &Options) -> i32 {
     }
 }
 
-/// Builds a program: through the build cache, or for coverage in the coverage folder.
-fn build_for(l: &Loaded, opts: &BuildOptions, coverage: Option<&mut Coverage>) -> Option<(PathBuf, Option<crate::Artifact>)> {
-    match coverage {
-        Some(c) => c.build(l, opts).map(|exe| (exe, None)),
-        None => crate::build(l, opts).map(|a| (a.exe.clone(), Some(a))),
+/// The attributes that say how a test runs, as part of its key: with a shorter `@timeout` it
+/// may fail. (`@skip_waits` is in the key already.)
+fn attributes(t: &ast::TestDecl) -> String {
+    t.attrs.iter().map(|a| format!("@{}({}) ", a.name, a.arg.as_deref().unwrap_or_default())).collect()
+}
+
+/// Builds a program: through the build cache, or for coverage in the coverage folder. `tests` are
+/// those of its tests to run, each by its number with its attributes; given back is the key of
+/// each, where it has one. With `changed` a program whose tests have all passed isn't built, and
+/// the path is empty.
+#[allow(clippy::type_complexity)]
+fn build_for(l: &Loaded, opts: &BuildOptions, coverage: Option<&mut Coverage>, changed: bool, tests: &[(usize, String)]) -> Option<(PathBuf, Option<crate::Artifact>, Vec<Option<String>>)> {
+    if let Some(c) = coverage {
+        return c.build(l, opts).map(|exe| (exe, None, vec![None; tests.len()]));
     }
+    let keys = |of: &[String]| -> Vec<Option<String>> { tests.iter().map(|(n, attributes)| of.get(*n).map(|k| crate::cache::hash(&[k, attributes]))).collect() };
+    let needed = |of: &[String]| !changed || keys(of).iter().any(|k| k.as_deref().and_then(crate::cache::passed).is_none());
+    let mut asked = crate::TestKeys { keys: vec![], needed: &needed, always: changed };
+    let artifact = crate::build_tests(l, opts, Some(&mut asked))?;
+    let keys = keys(&asked.keys);
+    Some((artifact.as_ref().map(|a| a.exe.clone()).unwrap_or_default(), artifact, keys))
 }
 
 // ---------- coverage ----------
@@ -998,7 +1088,7 @@ impl Coverage {
     fn build(&mut self, l: &Loaded, opts: &BuildOptions) -> Option<PathBuf> {
         let test = opts.test;
         let program = crate::front_end(l, test, false)?;
-        let copts = crate::codegen::Options { release: false, test, lines: true, dev: false, android_app: false };
+        let copts = crate::codegen::Options { release: false, test, lines: true, dev: false, android_app: false, mark_places: false };
         let c = crate::codegen::generate(&program, &l.src, &copts);
         // After each function the C's own lines are named again, so the code between
         // functions is not counted as the Uni lines after the last statement. A function's

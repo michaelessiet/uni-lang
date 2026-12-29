@@ -190,7 +190,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 
 fn dev_options() -> codegen::Options {
-    codegen::Options { release: false, test: false, lines: false, dev: true, android_app: false }
+    codegen::Options { release: false, test: false, lines: false, dev: true, android_app: false, mark_places: false }
 }
 
 /// The `-I` that finds the program's C headers, which are read from its folder.
