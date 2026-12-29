@@ -303,6 +303,12 @@ threads in.
   spawned after them never ran. A worker that waits on another job (a blocking receive, or
   `wait()`) is now counted, and when every worker waits so while jobs are queued, the pool
   starts one more thread (compiler/tests/programs/spawn_waiting_jobs.uni).
+  A job reading a pipe or a socket was missed: one that read a child's output for as long as the
+  child ran held its thread uncounted, and once the other workers waited on channels nothing
+  spawned after it ran. Such a wait now counts once it has lasted 100 ms
+  (spawn_waiting_reads.uni). Short waits don't, so the pool stays at one thread per core for
+  them: on 4 cores, 400 requests of 50 ms from as many jobs still went 4 at a time, while 200 of
+  300 ms reached 18 at once and took 5.5 s instead of 15.1 s.
 - **A send to a waiting receiver on the event loop's own thread** took the global lock and
   wrote a byte to the wake pipe, as a send from another thread must. It now goes on a list of
   the loop's own: two tasks handing 2,000,000 values back and forth took 0.38 s instead of 1.19 s, measured in turns.
@@ -352,7 +358,8 @@ perf report --no-children --sort sym
 ## Still open
 
 - The allocator's share of a request (above): smaller async frames, or a free list for them.
-- The worker pool grows only for waits on other jobs; a job blocked on a slow file system
-  still holds its thread.
+- The worker pool grows only for waits on other jobs, pipes and sockets; a job blocked on a slow
+  file system, asleep in `time.sleep_blocking` or in `child.wait_blocking()` still holds its
+  thread.
 - macOS still waits with `poll()`; `kqueue` would do there what `epoll` does on Linux.
 - The MariaDB driver reaches a tenth of `mariadb-slap`'s rate on `select 1`: worth profiling.

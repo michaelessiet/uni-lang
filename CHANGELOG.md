@@ -92,6 +92,10 @@ Everything since 0.1.0.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
+- A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
+  keeps the jobs queued behind it from running. When every worker thread waits so, after a
+  tenth of a second, or waits on another job, one more starts: slow requests sent from many
+  jobs may now overlap more than one per core.
 
 ## 0.1.0 (2026-12-08)
 

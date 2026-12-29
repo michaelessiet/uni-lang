@@ -1,0 +1,37 @@
+// Spawned jobs that wait for input do not take every worker thread for ever. A job that reads a
+// pipe or a socket with the `_blocking` functions used to hold its thread without counting as
+// waiting, so once every thread was taken a job queued behind them never ran, here the one that
+// ends the input they all wait for (see spawn_waiting_jobs.uni for waits on other jobs).
+import process
+import process.{Pipe, Stdio}
+
+/// How many of 40 readers see the end of the output of a `cat` whose input a later job closes.
+async fn readers(timeout_ms: i64): Result<i64> {
+    const child = process.command("cat", []).stdin(Stdio.Piped).stdout(Stdio.Piped).spawn()?
+    const ended = Atomic.new(0)
+    var waiting: List<Task<void>> = []
+    for i in 0..40 {
+        const out = child.stdout.with_timeout(timeout_ms)
+        waiting.push(spawn(() => {
+            const part = out.read_blocking() ?? [1]
+            if part.len == 0 {
+                _ = ended.fetch_add(1)
+            }
+        }))
+    }
+    const input = child.stdin.copy()
+    await spawn(() => {
+        var it = input.copy()
+        it.close()
+    })
+    while const t = waiting.pop() {
+        await t
+    }
+    _ = await child.wait()?
+    return ended.load()
+}
+
+async fn main() {
+    print("no time limit: {await readers(0) ?? -1} readers saw the end")
+    print("with a time limit: {await readers(600000) ?? -1} readers saw the end")
+}
