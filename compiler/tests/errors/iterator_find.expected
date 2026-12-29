@@ -35,10 +35,10 @@ error[E0101]: expected `bool`, found `i64`
    --> compiler/tests/errors/iterator_find.uni:31:37
     |
  31 |     print([1, 2].iter().find((x) => x))
-    |                                     ^ a `bool` is needed here
+    |                                     ^ a `bool` is needed here; a number is compared, as in `n != 0`
 
-error[E0103]: `iterator of i64` has no field `last`
+error[E0103]: `last` is a method, so it must be called
    --> compiler/tests/errors/iterator_find.uni:32:25
     |
  32 |     print([1, 2].iter().last)
-    |                         ^^^^ unknown field
+    |                         ^^^^ add `()`
