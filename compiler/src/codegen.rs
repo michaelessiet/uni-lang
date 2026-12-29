@@ -2865,6 +2865,7 @@ impl<'a> Gen<'a> {
             return self.select_await(dest, args);
         }
         let tv = self.expr(task);
+        let tv = self.lock_scope(task, tv);
         // Other tasks run while this one waits.
         self.note(|r| r.any = true);
         let aw = self.fresh_name("wait");
@@ -3278,7 +3279,7 @@ impl<'a> Gen<'a> {
             };
             (format!("{} {} = {}; ", st, s, sv), None, String::new(), (len, ptr), elem)
         } else {
-            let sl = self.source_loop(&l.source, &l.seq);
+            let sl = self.source_loop(&l.source, &l.seq, false);
             let mut code = String::new();
             for x in &sl.setup {
                 code.push_str(x);
@@ -3463,8 +3464,10 @@ impl<'a> Gen<'a> {
         format!("({{ {}}})", code)
     }
 
-    /// The state, loop header and per-step code of a loop over text, a map or a set.
-    fn source_loop(&mut self, source: &ir::IterSource, seq: &ir::Expr) -> SourceLoop {
+    /// The state, loop header and per-step code of a loop over text, a map or a set. In the
+    /// head of a `for` (`head`) a mutex is released once what it goes through has its value;
+    /// an iterator chain may go through the locked value itself, so its statement holds it.
+    fn source_loop(&mut self, source: &ir::IterSource, seq: &ir::Expr, head: bool) -> SourceLoop {
         let mut setup = vec![];
         let pos0 = self.fresh_name("pos");
         let is_coll = matches!(source, ir::IterSource::MapKeys | ir::IterSource::MapValues | ir::IterSource::MapEntries | ir::IterSource::SetItems);
@@ -3472,11 +3475,13 @@ impl<'a> Gen<'a> {
         let s0 = self.fresh_name("seq");
         let s = if is_coll {
             // A pointer, so the loop sees the collection as it is.
-            let lv = self.lvalue(seq);
-            setup.push(self.decl(&format!("{} *", st), &s0, &format!("&{}", lv)));
+            let v = format!("&{}", self.lvalue(seq));
+            let v = if head { self.lock_scope(seq, v) } else { v };
+            setup.push(self.decl(&format!("{} *", st), &s0, &v));
             format!("(*{})", self.lname(&s0))
         } else {
             let v = self.borrow(seq);
+            let v = if head { self.lock_scope(seq, v) } else { v };
             setup.push(self.decl(&st, &s0, &v));
             self.lname(&s0)
         };
@@ -3487,6 +3492,7 @@ impl<'a> Gen<'a> {
             ir::IterSource::Seq => unreachable!("lists are indexed directly"),
             ir::IterSource::Split(sep) => {
                 let sv = self.borrow(sep);
+                let sv = if head { self.lock_scope(sep, sv) } else { sv };
                 let (q0, n0) = (self.fresh_name("sep"), self.fresh_name("next"));
                 setup.push(self.decl("uni_str", &q0, &sv));
                 setup.push(self.decl("int64_t", &n0, "0"));
@@ -4950,8 +4956,8 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// The C for an expression in the head of an `if`, loop or `match`: a mutex it locks is
-    /// released as soon as the expression has its value.
+    /// The C for an expression in the head of an `if`, loop or `match`, or for the task an
+    /// `await` waits for: a mutex it locks is released as soon as the expression has its value.
     fn lock_scope(&mut self, e: &ir::Expr, code: String) -> String {
         if !expr_locks(e) {
             return code;
@@ -5323,6 +5329,7 @@ impl<'a> Gen<'a> {
                 let step_v = match step {
                     Some(s) => {
                         let sv = self.expr(s);
+                        let sv = self.lock_scope(s, sv);
                         Some(if self.debug() { format!("({})uni_check_step((int64_t)({}), {})", ct, sv, self.loc(*span)) } else { sv })
                     }
                     None => None,
@@ -5418,16 +5425,19 @@ impl<'a> Gen<'a> {
                 let going;
                 if self.async_mode {
                     let v = if *by_ref { format!("&{}", self.lvalue(seq)) } else { self.borrow(seq) };
+                    let v = self.lock_scope(seq, v);
                     self.line(&format!("{{ {} = {};", s, v));
                     self.ind += 1;
                     going = self.loop_guard(seq);
                     self.line(&format!("for ({} = 0; {} < {}; {}++) {{", i, i, len, i));
                 } else {
                     if *by_ref {
-                        let pl = self.lvalue(seq);
-                        self.line(&format!("{{ {} *{} = &{};", st, s, pl));
+                        let v = format!("&{}", self.lvalue(seq));
+                        let v = self.lock_scope(seq, v);
+                        self.line(&format!("{{ {} *{} = {};", st, s, v));
                     } else {
                         let v = self.borrow(seq);
+                        let v = self.lock_scope(seq, v);
                         self.line(&format!("{{ {} {} = {};", st, s, v));
                     }
                     self.ind += 1;
@@ -5497,7 +5507,7 @@ impl<'a> Gen<'a> {
                 self.line("}");
             }
             Stmt::ForSource { source, first, second, seq, body } => {
-                let sl = self.source_loop(source, seq);
+                let sl = self.source_loop(source, seq, true);
                 self.line("{");
                 self.ind += 1;
                 for l in &sl.setup {
@@ -7514,6 +7524,7 @@ impl<'a> Gen<'a> {
             }
             K::If(c, a, b) => {
                 let cv = self.expr(c);
+                let cv = self.lock_scope(c, cv);
                 let saved = std::mem::take(&mut self.out);
                 let saved_ind = self.ind;
                 self.ind = 0;

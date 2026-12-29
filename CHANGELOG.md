@@ -97,6 +97,12 @@ Everything since 0.1.0.
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
 - A `ui.ListView` made wider or narrower no longer jumps at the next scroll up: the heights of
   the rows out of view, which wrap anew, count as estimates again.
+- `m.lock()` in the head of a `for`, or in what an `await` waits for, is given back once the
+  head has its value, as SPEC.md says. It was never given back: the next `lock()` of it
+  stopped the program or waited forever. The head of an `if` used as a value gives it back
+  too, and a branch or arm that locks it again is no longer E0158. A `for` through an
+  unfinished iterator chain on a locked value (`for n in m.lock().iter().map(...)`) is E0713,
+  as one through the value itself is; end the chain with `.to_list()`.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
