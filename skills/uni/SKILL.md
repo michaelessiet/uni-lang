@@ -134,7 +134,7 @@ In order of preference:
 | `uni build FILE --release` | Optimized executable; `--emit-c -o out.c` writes the C |
 | `uni check [PATHS] --json` | Errors as JSON lines, without building |
 | `uni fix [PATHS]` | Apply every safe fix |
-| `uni test [PATHS]` | Run `test` blocks and doc examples; `--format json`, `--filter TEXT` |
+| `uni test [PATHS]` | Run `test` blocks and doc examples; `--format json`, `--filter TEXT`; `--changed` leaves out tests whose code has passed |
 | `uni fmt [PATHS]` | Format; `--check` to only report |
 | `uni explain [CODE]` | Explain an error code, or list them all |
 | `uni doc [PATH] --format json` | API docs from `///` comments as JSON |

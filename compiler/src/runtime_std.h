@@ -49,6 +49,7 @@ typedef struct uni_Strings {
 } uni_Strings;
 
 static char *uni_cpath(uni_str s) {
+    uni_outside();
     char *p = (char *)uni_alloc((size_t)s.len + 1);
     if (s.len) memcpy(p, s.ptr, (size_t)s.len);
     p[s.len] = 0;
@@ -453,6 +454,7 @@ static bool uni_os_env(uni_str name, uni_String *out) {
 }
 
 static bool uni_os_cwd(uni_String *out, uni_String *err) {
+    uni_outside();
     char buf[4096];
     if (!getcwd(buf, sizeof buf)) {
         *err = uni_io_error("read the current directory", (uni_str){0}, errno);
@@ -465,6 +467,7 @@ static bool uni_os_cwd(uni_String *out, uni_String *err) {
 /* `os.home` (0), `os.caches` (1) and `os.documents` (2): from `HOME`, which in an iOS app is
  * its container, and on Linux the XDG variables first. The folders are named, not made. */
 static bool uni_os_folder(int64_t which, uni_String *out, uni_String *err) {
+    uni_outside();
     static const char *what[] = {"the home folder", "the caches folder", "the documents folder"};
 #if !defined(__APPLE__)
     const char *xdg = which == 1 ? getenv("XDG_CACHE_HOME") : which == 2 ? getenv("XDG_DOCUMENTS_DIR") : NULL;
@@ -723,6 +726,7 @@ static uni_str uni_sys_os_type(void) {
 }
 
 static int64_t uni_sys_unix_ms(void) {
+    uni_outside();
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return uni_skipped_to((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, 1);

@@ -727,6 +727,266 @@ test "an hour" {
     assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
 }
 
+/// The program `changed_reruns_what_an_edit_reaches` edits: a test for each way code can be
+/// reached.
+const REACHED: &str = r#"import parts
+
+@skip_waits
+test "a constant" {
+    assert parts.limit() == 10
+}
+
+test "a default argument" {
+    assert parts.greet("ada") == "hello ada"
+}
+
+test "a drop" {
+    const seen = Channel<i64>.new()
+    parts.use_guard(seen)
+    assert seen.try_receive() == Some(1)
+}
+
+test "a closure" {
+    assert parts.each([1, 2, 3]) == 12
+}
+
+test "a generic" {
+    assert parts.largest([3, 9, 4]) == 9
+    assert parts.largest(["b", "c", "a"]) == "c"
+}
+
+test "an interface method" {
+    const shapes: List<Box<any parts.Shape>> = [Box.new(parts.Square { side: 3 }), Box.new(parts.Strip { long: 5 })]
+    assert parts.total(shapes) == 14
+}
+
+test "a field's type" {
+    assert parts.wrapped(200) == 200
+}
+
+test "an async function" {
+    const start = () => parts.later(4)
+    assert start().wait() == 5
+}
+
+test "an enum's order" {
+    assert parts.Level.Low < parts.Level.High
+}
+
+test "nothing of parts" {
+    const two = () => 1 + 1
+    assert two() == 2
+}
+"#;
+
+const PARTS: &str = r#"import time
+
+const LIMIT = 10
+
+pub fn limit(): i64 {
+    return LIMIT
+}
+
+pub fn greet(name: str, word: str = "hello"): String {
+    return "{word} {name}"
+}
+
+struct Guard {
+    seen: Channel<i64>
+
+    fn drop(mut self) {
+        self.seen.send(1)
+    }
+}
+
+pub fn use_guard(seen: Channel<i64>) {
+    const g = Guard { seen: seen }
+    _ = g.seen
+}
+
+pub fn each(xs: [i64]): i64 {
+    return xs.iter().map((x) => x * 2).sum()
+}
+
+pub fn largest<T: Ord>(xs: [T]): &T {
+    var best = 0
+    for i in 1..xs.len {
+        if xs[i] > xs[best] { best = i }
+    }
+    return xs[best]
+}
+
+pub interface Shape {
+    fn area(self): i64
+}
+
+pub struct Square implements Shape {
+    pub side: i64
+
+    fn area(self): i64 { return self.side * self.side }
+}
+
+pub struct Strip implements Shape {
+    pub long: i64
+
+    fn area(self): i64 { return self.long }
+}
+
+pub fn total(shapes: [Box<any Shape>]): i64 {
+    var sum = 0
+    for s in shapes { sum += s.area() }
+    return sum
+}
+
+struct Small {
+    n: u8
+}
+
+pub fn wrapped(n: i64): i64 {
+    const s = Small { n: n as u8 }
+    return s.n as i64
+}
+
+pub async fn later(n: i64): i64 {
+    await time.sleep(1)
+    return n + 1
+}
+
+pub enum Level implements Ord {
+    Low
+    High
+}
+"#;
+
+/// `uni test --changed`: a bug planted in each kind of code runs the test that reaches it, which
+/// fails, and no other; an edit that changes no code runs none.
+#[test]
+fn changed_reruns_what_an_edit_reaches() {
+    let s = Scratch::new("changed", &[("main.uni", REACHED), ("parts.uni", PARTS)]);
+    // A cache of its own: the one the other tests share remembers what passed in an earlier run.
+    let cache = s.path("cache").display().to_string();
+    let run = |args: &[&str]| {
+        let out = s.uni(&[&["test", "main.uni"], args].concat(), &[("UNI_CACHE_DIR", &cache)]);
+        (text(&out.stdout), text(&out.stderr))
+    };
+    let n = REACHED.matches("\ntest \"").count();
+    let (out, err) = run(&["--changed"]);
+    assert!(out.ends_with(&format!("{} passed, 0 failed, 0 unchanged\n", n)), "{}{}", out, err);
+    let none = format!("0 passed, 0 failed, {} unchanged\n", n);
+    assert_eq!(run(&["--changed"]).0, none);
+
+    // No code changes: comments, lines that move, other names for locals of a function.
+    std::fs::write(s.path("parts.uni"), format!("// Parts.\n\n{}", PARTS.replace("    var best = 0\n", "    // The first, so far.\n    var best = 0\n"))).unwrap();
+    std::fs::write(s.path("main.uni"), format!("//! Tests.\n\n{}", REACHED)).unwrap();
+    assert_eq!(run(&["--changed"]).0, none);
+    std::fs::write(s.path("main.uni"), REACHED).unwrap();
+
+    for (test, from, to) in [
+        ("a constant", "LIMIT = 10", "LIMIT = 11"),
+        ("a default argument", "word: str = \"hello\"", "word: str = \"hallo\""),
+        ("a drop", "self.seen.send(1)", "self.seen.send(2)"),
+        ("a closure", "(x) => x * 2", "(x) => x * 3"),
+        ("a generic", "xs[i] > xs[best]", "xs[i] < xs[best]"),
+        ("an interface method", "return self.long }", "return self.long + 1 }"),
+        ("a field's type", "    n: u8\n}\n\npub fn wrapped(n: i64): i64 {\n    const s = Small { n: n as u8 }", "    n: i8\n}\n\npub fn wrapped(n: i64): i64 {\n    const s = Small { n: n as i8 }"),
+        ("an async function", "return n + 1", "return n + 2"),
+        ("an enum's order", "    Low\n    High\n", "    High\n    Low\n"),
+    ] {
+        assert_eq!(PARTS.matches(from).count(), 1, "{}", test);
+        std::fs::write(s.path("parts.uni"), PARTS.replace(from, to)).unwrap();
+        let want = format!("FAILED  {}\n0 passed, 1 failed, {} unchanged\n", test, n - 1);
+        // A failure is never kept, so it runs again though nothing changed since.
+        for _ in 0..2 {
+            let (out, err) = run(&["--changed"]);
+            assert_eq!(out, want, "{}: {}", test, err);
+        }
+        // All of them, for the same answer.
+        let (out, _) = run(&[]);
+        assert!(out.contains(&format!("FAILED  {}\n", test)) && out.ends_with(&format!("{} passed, 1 failed\n", n - 1)), "{}: {}", test, out);
+        std::fs::write(s.path("parts.uni"), PARTS).unwrap();
+        assert_eq!(run(&["--changed"]).0, none, "{}: as it was", test);
+    }
+
+    // The tests themselves: one that changed, one put before the others, and how one is run.
+    let (out, _) = {
+        let first = REACHED.replacen("@skip_waits\n", "test \"new\" {\n    assert true\n}\n\n@skip_waits\n", 1);
+        std::fs::write(s.path("main.uni"), first.replace("assert two() == 2", "assert two() == 3")).unwrap();
+        run(&["--changed"])
+    };
+    assert_eq!(out, format!("ok      new\nFAILED  nothing of parts\n1 passed, 1 failed, {} unchanged\n", n - 1));
+    std::fs::write(s.path("main.uni"), REACHED.replace("@skip_waits\n", "@timeout(9)\n")).unwrap();
+    assert_eq!(run(&["--changed"]).0, format!("ok      a constant\n1 passed, 0 failed, {} unchanged\n", n - 1));
+}
+
+/// What `--changed` says of tests that use more than their code, what a run without it keeps, and
+/// what it doesn't go with.
+#[test]
+fn changed_and_the_world_outside() {
+    let src = r#"import date
+import fs
+import os
+import process
+import time
+
+test "pure" {
+    time.sleep_blocking(1)
+    assert 1 + 1 == 2
+}
+
+test "a file" {
+    assert fs.read_text("answer")? == "42"
+}
+
+test "the clock" {
+    assert date.unix_ms() > 0
+}
+
+test "a variable" {
+    assert os.env("NO_SUCH_VARIABLE") == None
+}
+
+test "a program" {
+    assert process.run_blocking("true", [])? == 0
+}
+"#;
+    let s = Scratch::new("outside", &[("a.uni", src), ("b.uni", "/// ```uni\n/// assert b.two() == 2\n/// ```\npub fn two(): i64 {\n    return 2\n}\n"), ("answer", "42")]);
+    let cache = s.path("cache").display().to_string();
+    let uni = |args: &[&str], env: &[(&str, &str)]| s.uni(&[&["test"], args].concat(), &[&[("UNI_CACHE_DIR", cache.as_str())], env].concat());
+    let last = |args: &[&str]| {
+        let out = text(&uni(args, &[]).stdout);
+        out.lines().last().unwrap_or_default().to_string()
+    };
+    // A run without the option keeps what passed too.
+    assert_eq!(last(&["."]), "6 passed, 0 failed (in 2 files)");
+    assert_eq!(last(&[".", "--changed"]), "0 passed, 0 failed, 6 unchanged (4 of them use files, the clock or other programs) (in 2 files)");
+    assert_eq!(last(&["b.uni", "--changed"]), "0 passed, 0 failed, 1 unchanged");
+    // What it can't see: a file that changed. A run of everything does, and takes the pass back.
+    std::fs::write(s.path("answer"), "41").unwrap();
+    assert_eq!(last(&["a.uni", "--changed"]), "0 passed, 0 failed, 5 unchanged (4 of them use files, the clock or other programs)");
+    assert_eq!(last(&["a.uni"]), "4 passed, 1 failed");
+    assert_eq!(last(&["a.uni", "--changed"]), "0 passed, 1 failed, 4 unchanged (3 of them use files, the clock or other programs)");
+    std::fs::write(s.path("answer"), "42").unwrap();
+    // Only what is printed has its file's name over it.
+    let out = uni(&[".", "--changed"], &[]);
+    assert_eq!(text(&out.stdout), "a.uni\nok      a file\n1 passed, 0 failed, 5 unchanged (3 of them use files, the clock or other programs) (in 2 files)\n");
+
+    let out = text(&uni(&["a.uni", "--changed", "--filter", "pure", "--format", "json"], &[]).stdout);
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].contains("\"name\":\"pure\",\"result\":\"unchanged\""), "{}", out);
+    assert!(lines[1].contains("\"passed\":0,\"failed\":0,\"ignored\":0,\"unchanged\":1,\"unchanged_outside\":0"), "{}", out);
+    assert!(text(&uni(&["a.uni", "--changed", "--format", "junit"], &[]).stdout).contains("skipped=\"5\""));
+
+    for (args, env, why) in [
+        (&["--coverage"][..], &[][..], "does not go with `--coverage`"),
+        (&["--list"], &[], "does not go with `--list`"),
+        (&[], &[("UNI_NO_CACHE", "1")], "needs the build cache"),
+    ] {
+        let out = uni(&[&["a.uni", "--changed"], args].concat(), env);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(text(&out.stderr).contains(why), "{}", text(&out.stderr));
+    }
+}
+
 const MIXED: &str = r#"test "adds" {
     assert 1 + 1 == 2
 }

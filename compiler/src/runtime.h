@@ -206,8 +206,29 @@ static void uni_skip_refuse(const char *what) {
 #define uni_skip_refuse(what) ((void)0)
 #endif
 
+/* ---------- what a test uses that isn't its code ---------- */
+
+/* `uni test --changed` runs a test again when its code changed. The runtime notes here that one
+ * used something else that may change, a file, the clock or another program, so that `uni test`
+ * can say so. In the runtime that debug builds share, as its tests are built. */
+#ifdef UNI_SPLIT
+/* The file to make then, from `UNI_TEST_OUTSIDE`; NULL when nobody asked, or it is made. */
+UNI_GLOBAL char *uni_outside_note;
+
+static void uni_outside(void) {
+    char *path = __atomic_exchange_n(&uni_outside_note, NULL, __ATOMIC_ACQ_REL);
+    if (!path) return;
+    FILE *f = fopen(path, "w");
+    if (f) fclose(f);
+    free(path);
+}
+#else
+#define uni_outside() ((void)0)
+#endif
+
 /* The time programs see, unlike `uni_clock_ns`, which times tests and benchmarks. */
 static int64_t uni_clock_us(void) {
+    uni_outside();
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return uni_skipped_to((int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, 1000);
@@ -1741,6 +1762,10 @@ static void uni_init(int argc, char **argv, const char *path) {
     uni_hash_seed();
     uni_stack_guard();
     uni_source_path = path;
+#ifdef UNI_SPLIT
+    const char *note = getenv("UNI_TEST_OUTSIDE");
+    if (note && *note) uni_outside_note = strdup(note);
+#endif
 #ifndef __wasi__
     struct sigaction sa;
     if (sigaction(SIGPIPE, NULL, &sa) == 0 && sa.sa_handler == SIG_DFL) {

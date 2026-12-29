@@ -337,6 +337,10 @@
 §20/running compiler/tests/tooling.rs
 §20/timeout compiler/tests/tooling.rs
 §20/skip-waits-outside compiler/tests/tooling.rs
+§20/changed compiler/tests/tooling.rs
+§20/changed-code compiler/tests/tooling.rs
+§20/changed-kept compiler/tests/tooling.rs
+§20/changed-outside compiler/tests/tooling.rs
 §20/list-format compiler/tests/tooling.rs
 §20/doc-tests compiler/tests/tooling.rs
 §20/coverage compiler/tests/tooling.rs

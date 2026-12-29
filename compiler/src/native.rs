@@ -829,6 +829,26 @@ impl Built {
     pub fn link_args(&self) -> Vec<String> {
         self.objects.iter().map(|o| o.display().to_string()).chain(self.link.iter().cloned()).collect()
     }
+
+    /// A hash of the machine code itself, whenever it was made and wherever it's kept.
+    pub fn contents(&self) -> String {
+        static KNOWN: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(vec![]);
+        let mut parts = self.link.clone();
+        parts.extend(self.link.iter().filter(|l| l.contains('/') && !l.starts_with('-')).map(|l| cache::identity(Path::new(l))));
+        let mut known = KNOWN.lock().unwrap();
+        for o in &self.objects {
+            // Its name in the cache is a hash of what it's made of, so it's read once.
+            let hash = known.iter().find(|(p, _)| p == o).map(|(_, h)| h.clone()).unwrap_or_else(|| {
+                let mut h = crate::sha256::Sha256::new();
+                h.update(&std::fs::read(o).unwrap_or_default());
+                let h = h.hex();
+                known.push((o.clone(), h.clone()));
+                h
+            });
+            parts.push(hash);
+        }
+        cache::hash(&parts.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+    }
 }
 
 impl Drop for Built {

@@ -3106,7 +3106,7 @@ The first codes, each with a worked example in `examples/errors/`: <!--§18/firs
 | `uni build file.uni [--profile] [--strip] [--static] [--target triple] [--sanitize=list]` | Build to ship or to examine (below): `--profile` (`-p`) a release build for profilers, `--strip` without symbols, `--static` with no shared libraries, `--target` for another machine, `--sanitize` with the C compiler's sanitizers |
 | `uni build file.uni --emit-c [-o path]` | Write the generated C (`-o -` prints it) instead of building |
 | `uni check [paths] [--json]` | Report errors and warnings without building |
-| `uni test [paths] [options]` | Run `test` blocks and doc tests (section 20): `--filter TEXT`, `--jobs N`, `--timeout SECS`, `--format text\|json\|junit`, `--list`, `--fail-fast`, `--coverage`, `--coverage-out FILE`, `--std`, `--sanitize=LIST` |
+| `uni test [paths] [options]` | Run `test` blocks and doc tests (section 20): `--filter TEXT`, `--jobs N`, `--timeout SECS`, `--format text\|json\|junit`, `--list`, `--fail-fast`, `--changed`, `--coverage`, `--coverage-out FILE`, `--std`, `--sanitize=LIST` |
 | `uni bench [paths] [--filter text] [--format json]` | Time the `@bench` functions in a release build (section 20) |
 | `uni doc [path] [-o dir] [--std]` | Write HTML documentation for the public items of a file or folder, or of the standard library |
 | `uni fmt [paths] [--check]` | Rewrite files in the one canonical format; `--check` only lists them |
@@ -3414,10 +3414,37 @@ would follow when the clock jumps ahead. It stops there and fails with a
 message that says so, and so does a wait with no end. C code that reads the
 system's clock or starts threads by itself isn't seen. <!--§20/skip-waits-outside-->
 
+**Only what changed.** `uni test --changed` runs a test unless exactly the same
+code has passed on this machine, and says how many it left out: <!--§20/changed-->
+
+```
+$ uni test --changed
+ok      a plan with two steps reads both
+1 passed, 0 failed, 616 unchanged (289 of them use files, the clock or other programs)
+```
+
+A test's code is all it can reach: its own, every function, constant and type
+that leads to, whatever file it is in, with the runtime, the C compiler and its
+flags, and the project's native code. Comments, lines that move, and code
+the test doesn't reach don't count. Its attributes do. Doc tests are
+left out the same way. <!--§20/changed-code-->
+
+Every run of `uni test` keeps which tests passed, in the build cache. A failure
+is never kept and takes an earlier pass back, so a test that failed runs again.
+Without the option every test runs. <!--§20/changed-kept-->
+
+It can't see a change outside the code: in a file or an asset a test reads, an
+environment variable, the date or another program. So the last line says how many
+of the tests left out used one of those when they passed, as far as Uni's own
+library knows; what native code uses isn't counted. A file that imports a C
+header is always run whole. `--changed` doesn't go with `--coverage`
+or `--list`, and needs the build cache. <!--§20/changed-outside-->
+
 `--list` prints the tests, `FILE: NAME` for several files, without building
 anything. `--format json` prints one JSON object per line for each test
 (`type`, `file`, `name`, `result` of `ok`, `failed`, `timeout` or `ignored`,
-`duration_ms`, `stdout`, `stderr`) and a last one of `type` `summary`.
+`duration_ms`, `stdout`, `stderr`) and a last one of `type` `summary`. With
+`--changed` a test left out has the `result` `unchanged`.
 `--format junit` prints JUnit XML, a `testsuite` per file, for CI systems. <!--§20/list-format-->
 
 **Doc tests.** Each ```` ```uni ```` block in a documentation comment

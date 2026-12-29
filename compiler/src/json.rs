@@ -102,7 +102,7 @@ fn quote(s: &str, out: &mut String) {
 }
 
 /// `obj([("a", 1.into()), ...])`
-pub fn obj<const N: usize>(items: [(&str, Json); N]) -> Json {
+pub fn obj<'a>(items: impl IntoIterator<Item = (&'a str, Json)>) -> Json {
     Json::Obj(items.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
 }
 

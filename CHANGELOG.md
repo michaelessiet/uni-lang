@@ -76,6 +76,8 @@ Everything since 0.1.0.
 - A test marked `@skip_waits` ends its sleeps at once and moves its clocks ahead by as much, so
   code that retries or times out is tested in milliseconds
   ([0036](docs/decisions/0036-skip-waits.md)).
+- `uni test --changed` leaves out the tests whose code, all they can reach, has passed on this
+  machine ([0037](docs/decisions/0037-test-changed.md)).
 - Apps: `uni build --app` makes a macOS app, which `--sign`, `--dmg` and `--notarize` finish,
   and an Android APK. `uni run:ios` and `uni run:android` run a program on a phone, a simulator
   or an emulator ([guide](docs/guide/building.md)).

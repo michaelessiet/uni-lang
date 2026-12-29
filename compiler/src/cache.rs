@@ -250,6 +250,70 @@ pub fn prune(d: &Path, keep: usize, bytes: u64) {
     }
 }
 
+// ---------- tests that passed ----------
+
+/// How many of each are kept: a large project has a few thousand tests, each kept once for
+/// every version of its code that passed.
+const MAX_PASSED: usize = 20_000;
+const MAX_TEST_PROGRAMS: usize = 4000;
+
+/// Where `uni test` keeps the keys of the tests that passed (`TestKeys`), each an empty file: a
+/// key with `-outside` after it is of a test that used files, the clock or another program.
+fn passed_dir() -> PathBuf {
+    dir().join("tests").join("passed")
+}
+
+/// Where the keys of a program's tests are kept, by the key of its executable.
+fn test_programs_dir() -> PathBuf {
+    dir().join("tests").join("programs")
+}
+
+/// Whether a test with this key has passed, and then whether it used something outside.
+pub fn passed(key: &str) -> Option<bool> {
+    [(key.to_string(), false), (format!("{}-outside", key), true)].into_iter().find_map(|(name, outside)| {
+        let path = passed_dir().join(name);
+        path.is_file().then(|| {
+            mark_used(&path);
+            outside
+        })
+    })
+}
+
+/// Notes how a test with this key ended: a failure is never kept, and takes away an earlier pass.
+pub fn note_test(key: &str, passed: bool, outside: bool) {
+    let d = passed_dir();
+    let (plain, noted) = (d.join(key), d.join(format!("{}-outside", key)));
+    let (keep, gone) = if outside { (&noted, &plain) } else { (&plain, &noted) };
+    let _ = std::fs::remove_file(gone);
+    if !passed {
+        let _ = std::fs::remove_file(keep);
+    } else if std::fs::create_dir_all(&d).is_ok() {
+        let _ = std::fs::File::create(keep);
+    }
+}
+
+/// The keys of the tests of the program whose executable has this key, if they're known.
+pub fn test_keys(key: &str) -> Option<Vec<String>> {
+    let path = test_programs_dir().join(key);
+    let text = std::fs::read_to_string(&path).ok()?;
+    mark_used(&path);
+    Some(text.lines().map(|l| l.to_string()).collect())
+}
+
+pub fn store_test_keys(key: &str, tests: &[String]) {
+    let d = test_programs_dir();
+    let tmp = d.join(format!("{}.tmp{}", key, std::process::id()));
+    if std::fs::create_dir_all(&d).is_ok() && std::fs::write(&tmp, tests.join("\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, d.join(key));
+    }
+}
+
+/// Removes the oldest beyond the limits; done after a run that noted some.
+pub fn prune_tests() {
+    prune(&passed_dir(), MAX_PASSED, u64::MAX);
+    prune(&test_programs_dir(), MAX_TEST_PROGRAMS, u64::MAX);
+}
+
 // ---------- object files ----------
 
 /// How many object files are kept, a program being a few dozen, and how many bytes of them.
@@ -350,6 +414,7 @@ pub fn clear() -> (usize, u64) {
     walk(&objects_dir(), true, &mut parts, &mut bytes);
     walk(&runtime_dir(), true, &mut parts, &mut bytes);
     walk(&native_dir(), true, &mut parts, &mut bytes);
+    walk(&dir().join("tests"), true, &mut parts, &mut bytes);
     (n, bytes)
 }
 

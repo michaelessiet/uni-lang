@@ -1037,6 +1037,23 @@ fn native_link(l: &Loaded, opts: &BuildOptions) -> Option<native::Built> {
 /// Builds a program, or finds it in the build cache. `None` when it has errors, which have
 /// been printed.
 fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
+    build_tests(l, opts, None).map(|a| a.expect("asked for by nobody but `uni test`"))
+}
+
+/// What `uni test` asks of a build besides the executable: a key for each test of the program
+/// (for a program that is one test, one key), which is the same as long as nothing the test can
+/// reach has changed, nor what it's built with.
+struct TestKeys<'a> {
+    /// Empty when nobody can say: the program imports C headers, or isn't built in parts.
+    keys: Vec<String>,
+    /// Whether the executable is needed, once the keys are known.
+    needed: &'a dyn Fn(&[String]) -> bool,
+    /// Work the keys out even where the executable is in the cache.
+    always: bool,
+}
+
+/// `build`, with `tests` for `uni test`: then `Some(None)` when it found that no test has to run.
+fn build_tests(l: &Loaded, opts: &BuildOptions, mut tests: Option<&mut TestKeys>) -> Option<Option<Artifact>> {
     let src = &l.src;
     // A C header's contents are not part of the key, so programs that import C are always built.
     let imports_c = l.mods.iter().any(|m| m.ast.items.iter().any(|i| matches!(i, ast::Item::Import(imp) if imp.c_header.is_some())));
@@ -1068,10 +1085,21 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
             }
         }
     }
+    if let Some(t) = tests.as_deref_mut() {
+        if let Some(keys) = key.as_deref().and_then(cache::test_keys) {
+            t.keys = keys;
+            t.always = false;
+            if !(t.needed)(&t.keys) {
+                return Some(None);
+            }
+        }
+    }
     let started = std::time::Instant::now();
-    if let Some(exe) = key.as_deref().and_then(cache::lookup) {
-        static_warning(l, opts);
-        return Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() });
+    if !tests.as_ref().is_some_and(|t| t.always) {
+        if let Some(exe) = key.as_deref().and_then(cache::lookup) {
+            static_warning(l, opts);
+            return Some(Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() }));
+        }
     }
     let program = Freed::new(front_end(l, opts.test, false)?);
     static_warning(l, opts);
@@ -1095,10 +1123,24 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
         key = settings(&natives).ok().map(|s| cache::key(src, &s, &cc_of(opts)));
     }
     let native_link: Vec<String> = built.as_ref().map(|b| b.link_args()).unwrap_or_default();
-    let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false, android_app: opts.android_app.is_some() };
+    let copts = codegen::Options { release: opts.release && !opts.checked, test: opts.test, lines: opts.debug_info, dev: false, android_app: opts.android_app.is_some(), mark_places: false };
     if objects::wanted(&program, opts) {
         // A debug build: a C file per Uni file, each compiled only when its C changed.
-        let parts = timings::time("codegen", || codegen::generate_parts(&program, src, &copts));
+        let copts = codegen::Options { mark_places: tests.is_some(), ..copts };
+        let mut parts = timings::time("codegen", || codegen::generate_parts(&program, src, &copts));
+        if let Some(t) = tests {
+            t.keys = timings::time("test keys", || test_keys(&parts, &program, opts, built.as_ref()));
+            if let Some(key) = key.as_deref().filter(|_| !t.keys.is_empty()) {
+                cache::store_test_keys(key, &t.keys);
+            }
+            if !(t.needed)(&t.keys) {
+                return Some(None);
+            }
+            if let Some(exe) = key.as_deref().and_then(cache::lookup) {
+                return Some(Some(Artifact { exe, fresh: true, scratch: None, took: started.elapsed() }));
+            }
+            parts = parts.without_marks();
+        }
         let build = |out: &Path| objects::build(&parts, &program, src, out, opts, &native_link);
         if let Some((key, staged)) = key.as_deref().and_then(|k| Some((k, cache::staging(k)?))) {
             if !build(&staged) {
@@ -1106,7 +1148,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
                 return None;
             }
             if let Some(exe) = cache::store(&staged, key) {
-                return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
+                return Some(Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() }));
             }
             cache::discard(&staged);
         }
@@ -1114,7 +1156,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
         let exe = dir.join("program");
         let ok = build(&exe);
         let artifact = Artifact { exe, fresh: false, scratch: Some(dir), took: started.elapsed() };
-        return if ok { Some(artifact) } else { None };
+        return if ok { Some(Some(artifact)) } else { None };
     }
     let c = timings::time("codegen", || codegen::generate(&program, src, &copts));
     // `import c` headers are found beside the source file; `link` libraries come last.
@@ -1134,7 +1176,7 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
             return None;
         }
         if let Some(exe) = cache::store(&staged, key) {
-            return Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() });
+            return Some(Some(Artifact { exe, fresh: false, scratch: None, took: started.elapsed() }));
         }
         cache::discard(&staged);
     }
@@ -1143,10 +1185,31 @@ fn build(l: &Loaded, opts: &BuildOptions) -> Option<Artifact> {
     let ok = compile_c(&c, &exe, opts, &extra);
     let artifact = Artifact { exe, fresh: false, scratch: Some(dir), took: started.elapsed() };
     if ok {
-        Some(artifact)
+        Some(Some(artifact))
     } else {
         None
     }
+}
+
+/// `TestKeys::keys` for a program: what each test reaches (`units::reach`) and whether it skips its
+/// waits, with all that goes into its executable besides: the runtime, the C compiler and its
+/// flags, and native code.
+fn test_keys(parts: &codegen::Parts, p: &ir::Program, opts: &BuildOptions, native: Option<&native::Built>) -> Vec<String> {
+    let fns: Vec<&str> = parts.fns.iter().map(|f| p.fns[f.0].c_name.as_str()).collect();
+    let tests: Vec<Option<usize>> = if opts.test { p.tests.iter().copied().map(Some).collect() } else { vec![None] };
+    let roots: Vec<Option<&str>> = tests.iter().map(|t| t.map(|t| p.fns[t].c_name.as_str())).collect();
+    let native = native.map(|n| n.contents()).unwrap_or_default();
+    let with = cache::hash(&["uni-test-1", &cache::tool_identity(&cc_of(opts)), &opts.settings(), objects::runtime_hash(), &parts.prelude, &native]);
+    // A test nobody can say it of gets a key that comes once: it runs again whenever anything in
+    // its program changes.
+    let once = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let reached = units::reach::hashes(parts, &fns, &roots).into_iter().enumerate();
+    reached
+        .map(|(i, r)| {
+            let skips = if tests[i].is_some_and(|t| p.skip_waits.contains(&t)) { "skips waits" } else { "" };
+            cache::hash(&[&with, skips, &r.unwrap_or_else(|| format!("{} {}", once, i))])
+        })
+        .collect()
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -1536,7 +1599,7 @@ fn cmd_build(args: &[String]) -> i32 {
     let stem = stem_of(&file);
     if emit_c {
         let Some(program) = front_end(&src, opts.test, false) else { return 1 };
-        let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: opts.test, lines: debug_info, dev: false, android_app: false }));
+        let c = timings::time("codegen", || codegen::generate(&program, &src.src, &codegen::Options { release: release && !checked, test: opts.test, lines: debug_info, dev: false, android_app: false, mark_places: false }));
         let path = out.unwrap_or_else(|| format!("{}.c", stem));
         if path == "-" {
             print!("{}", c);

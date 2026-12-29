@@ -229,7 +229,7 @@ pub fn help(version: &str, s: Stream) -> String {
                 ("dev:ios, dev:android [FILE]", "The same, built and opened again whenever a file changes", "--device NAME  --release"),
                 ("devices", "List phones, simulators and emulators", "--ios  --android"),
                 ("build FILE", "Build an executable", "--release  --checked  --cpu native  -g  -o PATH  --emit-c  --test\n--profile  --strip  --static  --target TRIPLE  --sanitize=LIST\n--app  --sign ID  --dmg  --notarize"),
-                ("test [PATHS...]", "Run the `test` blocks and doc tests of files and folders", "--filter TEXT  --jobs N  --timeout SECS  --format text|json|junit\n--list  --fail-fast  --coverage  --coverage-out FILE  --std  --sanitize=LIST"),
+                ("test [PATHS...]", "Run the `test` blocks and doc tests of files and folders", "--filter TEXT  --jobs N  --timeout SECS  --format text|json|junit\n--list  --changed  --fail-fast  --coverage  --coverage-out FILE  --std\n--sanitize=LIST"),
                 ("bench [PATHS...]", "Time the `@bench` functions in a release build", "--filter TEXT  --format json"),
                 ("check [PATHS...]", "Report errors without building (default: this folder)", "--json  --target SYSTEM  --all-targets"),
             ],
