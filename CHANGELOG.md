@@ -206,6 +206,8 @@ Everything since 0.1.0.
 - In a `ui` `Scroll` or `ListView`, what is out of view is no longer painted, nor the lines of a
   long text that don't show. `Tester.scene()` leaves them out, so a golden scene may have fewer
   lines.
+- In `ui`, what is hovered follows a scroll: the row that comes under a pointer that stays where
+  it is, rather than the one that was there. A tooltip shown goes as its view scrolls.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a

@@ -1275,6 +1275,7 @@ window, too). The wheel scrolls the view under the pointer, stopping at
 the ends; a fling (`Tester.fling(velocity)`) keeps moving as the clock advances, slowing as
 iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the arrows scroll
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
+What comes under a pointer that stays where it is is hovered, and a tooltip shown goes.
 
 - **What is out of view** in a scroll view or a list is not painted: neither its elements nor
   the lines of a long text that don't show (a shadow or a focus ring that reaches into view is).

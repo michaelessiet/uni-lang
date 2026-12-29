@@ -662,6 +662,7 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
     }
     rt.scroll[path.copy()] = to
     rt.scrolled_at[path.copy()] = rt.now
+    scrolled_under(mut rt)
     if const n = find(rt.tree, path) {
         if n.kind == List {
             // The list is built again from the new offset, its anchor the row now at its top.
@@ -680,6 +681,15 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
         }
     }
     return true
+}
+
+/// Something scrolled: what is under the pointer is looked for again once it is laid out, and a
+/// tooltip shown goes, as for a press, rather than stay over what moved from under it.
+fn scrolled_under(mut rt: Runtime) {
+    rt.scrolled_under = true
+    if rt.tip.shown {
+        hide_tooltip(mut rt)
+    }
 }
 
 /// The innermost row that scrolls across under a point.
@@ -712,6 +722,7 @@ fn scroll_x_by(mut rt: Runtime, path: str, dx: f64): bool {
         return false
     }
     rt.scroll_x[path.copy()] = to
+    scrolled_under(mut rt)
     rt.scrolled_at[path.copy()] = rt.now
     return true
 }

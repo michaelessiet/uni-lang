@@ -161,6 +161,7 @@ fn touch_down(mut rt: Runtime, id: i64, x: f64, y: f64) {
     // Shown pressed while it is down, as the pointer pressed on it is.
     rt.pointer_x = x
     rt.pointer_y = y
+    rt.pointing = false
     rt.hover = under.copy()
     rt.pressed = under
 }
@@ -322,6 +323,7 @@ fn lifted(mut rt: Runtime) {
     rt.touch.mode = Idle
     rt.pressed = ""
     rt.hover = ""
+    rt.pointing = false
     rt.tip = Tip {}
 }
 

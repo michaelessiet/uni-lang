@@ -1,0 +1,75 @@
+// What scrolls under a pointer that stays where it is: the row now under it is hovered, not the
+// one that was, after the wheel, over a fling and in a list. A tooltip shown goes with its
+// element, a press holds on to what it started on, and a finger leaves nothing hovered.
+
+import math
+@experimental import ui
+@experimental import ui.testing
+
+struct Rows implements ui.Component {
+    list: bool = false
+    @state pressed: i64 = 0
+
+    fn row(self, i: i64): ui.View<Rows> {
+        return Button("Row {i}", on_click: (mut me) => { me.pressed += 1 }, height: 40, key: 100 + i).tooltip("About {i}")
+    }
+
+    fn view(self): ui.View<Rows> {
+        return Window("Rows", width: 300, height: 200) {
+            if self.list {
+                ListView(40, row: (me, i) => me.row(i), row_height: 40, height: 200, key: 1)
+            } else {
+                Scroll(height: 200, key: 1) {
+                    for i in 0..40 {
+                        self.row(i)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The rows hovered.
+fn hovered(t: ui.Tester<Rows>): String {
+    var out: List<String> = []
+    for i in 0..40 {
+        if t.exists(key: 100 + i) && t.hovered(key: 100 + i) {
+            out.push("{i}")
+        }
+    }
+    return if out.len == 0 { "none" } else { out.join(" ") }
+}
+
+fn run(list: bool) {
+    print(if list { "in a list" } else { "in a scroll view" })
+    var t = ui.testing.start(Rows { list: list })
+    t.move_pointer(100, 60)
+    print("at rest: {hovered(t)}")
+    t.advance(1000)
+    print("its tooltip: {t.exists(Tooltip)}")
+    t.scroll_at(100, 60, 80)
+    print("wheel by two rows: {hovered(t)}, a tooltip: {t.exists(Tooltip)}")
+    t.advance(1000)
+    print("a second later, a tooltip: {t.exists(Tooltip)}")
+    t.fling(600, key: 1)
+    t.settle()
+    const row = (60.0 + t.scroll_offset(key: 1)) / 40.0
+    print("after a fling: {hovered(t) == "{math.floor(row) as i64}"}")
+    // A press holds on to the row, which no longer is under it.
+    t.press_at(100, 60)
+    const held = hovered(t)
+    t.fling(150, key: 1)
+    t.settle()
+    print("pressed as it scrolls: {hovered(t) == held}")
+    t.release_at(100, 60)
+    // A finger.
+    t.tap_at(100, 100)
+    t.fling(300, key: 1)
+    t.settle()
+    print("after a finger: {hovered(t)}")
+}
+
+fn main() {
+    run(false)
+    run(true)
+}
