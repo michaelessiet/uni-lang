@@ -425,6 +425,8 @@ pub struct Checker<'a> {
     experimental_imports: HashSet<(usize, usize)>,
     /// The files of methods written for component types (`components.rs`).
     generated_files: Vec<usize>,
+    /// The modules whose tests are checked besides the entry file's.
+    tests_of: Vec<usize>,
     /// `ui.Component`, once the standard library's `ui` is loaded: the interface, and the module.
     ui_component: Option<(usize, usize)>,
     /// Component types placed by a component call somewhere in the program (F5): their plain
@@ -1037,6 +1039,7 @@ impl<'a> Checker<'a> {
             module_settings: vec![],
             experimental_imports: HashSet::new(),
             generated_files: vec![],
+            tests_of: vec![],
             ui_component: None,
             placed: HashSet::new(),
             prop_writes: vec![],
@@ -1106,6 +1109,13 @@ impl<'a> Checker<'a> {
 
     // ---------- declarations ----------
 
+    /// Checks the tests of these modules (by their place in the program) with those of the
+    /// entry file.
+    pub fn with_tests_of(mut self, modules: Vec<usize>) -> Self {
+        self.tests_of = modules;
+        self
+    }
+
     /// Checks a program of one or more files; the first is the entry file.
     pub fn run_modules(mut self, mods: &'a [crate::modules::Module], test_mode: bool) -> (Option<ir::Program>, Vec<Diagnostic>) {
         self.run_keep(mods, test_mode).0
@@ -1144,7 +1154,7 @@ impl<'a> Checker<'a> {
         self.stability_imports(mods);
         for (m, p) in progs.iter().enumerate() {
             self.enter(m);
-            self.collect(p, m == 0);
+            self.collect(p, m);
         }
         for (m, p) in progs.iter().enumerate() {
             self.enter(m);
@@ -2187,7 +2197,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn collect(&mut self, prog: &'a ast::Program, is_entry: bool) {
+    fn collect(&mut self, prog: &'a ast::Program, module: usize) {
         let mut test_count = 0;
         for (index, item) in prog.items.iter().enumerate() {
             self.next_public = prog.public.get(index).copied().unwrap_or(false);
@@ -2243,7 +2253,8 @@ impl<'a> Checker<'a> {
                     self.declare(&c.name, Sym::Const(id));
                 }
                 // Only the entry file's tests run; another file's tests run when it is the entry.
-                ast::Item::Test(_) if !is_entry => {}
+                // `uni check` on a folder checks them here (`tests_of`).
+                ast::Item::Test(_) if module != 0 && !self.tests_of.contains(&module) => {}
                 ast::Item::Test(t) => {
                     for a in &t.attrs {
                         let ok = match (a.name.as_str(), &a.arg) {
@@ -2267,7 +2278,7 @@ impl<'a> Checker<'a> {
                         owner: None,
                         decl: None,
                         body: Some(&t.body),
-                        c_name: format!("uni_test_{}", test_count),
+                        c_name: if module == 0 { format!("uni_test_{}", test_count) } else { format!("uni_test_{}_{}", module, test_count) },
                         test_name: Some(t.name.clone()),
                         tparams: vec![],
                         ret_ref: false,

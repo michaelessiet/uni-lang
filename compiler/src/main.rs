@@ -257,12 +257,17 @@ fn load_in(path: &str, root: Option<&Path>) -> Loaded {
 /// Checks a program: the monomorphized program unless there are errors, and the errors and
 /// warnings found.
 fn checked(l: &Loaded, test_mode: bool) -> (Option<ir::Program>, Vec<diag::Diagnostic>) {
+    checked_with(l, test_mode, vec![])
+}
+
+/// `checked`, with the tests of the modules `tests_of` besides the entry file's.
+fn checked_with(l: &Loaded, test_mode: bool, tests_of: Vec<usize>) -> (Option<ir::Program>, Vec<diag::Diagnostic>) {
     if !l.diags.is_empty() {
         let mut d = l.diags.clone();
         diag::normalize(&mut d);
         return (None, d);
     }
-    let (p, diags) = check::Checker::new(&l.src).run_modules(&l.mods, test_mode);
+    let (p, diags) = check::Checker::new(&l.src).with_tests_of(tests_of).run_modules(&l.mods, test_mode);
     (p.map(|p| timings::time("mono", || mono::monomorphize(p))), diags)
 }
 
@@ -406,11 +411,11 @@ fn cmd_check(args: &[String]) -> i32 {
     }
     // Every file, each as the start of a program; an error in a shared file is shown once.
     // A file that a program checked earlier, without errors, has nothing more to show as the
-    // start of a program of its own, unless it has tests or a `main` (checked only in the
-    // entry file): it is skipped. Checking every file again with everything it imports made
-    // `uni check` on a folder quadratic in the number of files. So that programs come first,
-    // `main.uni` files are checked before the others; what is found is shown in the order of
-    // the files.
+    // start of a program of its own, unless it has a `main` (checked only in the entry file):
+    // it is skipped, its tests having been checked with that program. Checking every file
+    // again with everything it imports made `uni check` on a folder quadratic in the number of
+    // files. So that programs come first, `main.uni` files are checked before the others; what
+    // is found is shown in the order of the files.
     let paint = ui::Paint::of(ui::Stream::Err);
     let mut seen = std::collections::HashSet::new();
     let systems: Vec<&'static str> = if all { targets::SYSTEMS.to_vec() } else { vec![targets::current()] };
@@ -455,47 +460,75 @@ fn check_files(paths: &[String], json: bool, seen: &mut Seen) -> (Vec<(String, b
     let mut order: Vec<usize> = (0..files.len()).collect();
     order.sort_by_key(|&i| Path::new(&files[i].0).file_name().map_or(true, |n| n != "main.uni"));
     let mut found: Vec<Vec<(String, bool)>> = vec![vec![]; files.len()];
-    // Files checked as part of a program without errors, with the folder their imports start in.
-    let mut covered: std::collections::HashMap<PathBuf, PathBuf> = std::collections::HashMap::new();
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    // Each file's place in `files`, by its path and the folder its imports start in. A program
+    // that reads a file with another root (a dependency's) says nothing for it.
+    let place: std::collections::HashMap<(PathBuf, PathBuf), usize> =
+        files.iter().enumerate().map(|(i, (f, root))| ((canon(Path::new(f)), canon(&modules::project_root(Path::new(f), root.as_deref()))), i)).collect();
+    // Files checked as part of a program without errors.
+    let mut covered = vec![false; files.len()];
     for i in order {
-        let (file, root) = &files[i];
-        let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-        if let Some(r) = covered.get(&canon(Path::new(file))) {
-            if *r == canon(&modules::project_root(Path::new(file), root.as_deref())) {
-                continue;
-            }
+        if covered[i] {
+            continue;
         }
+        let (file, root) = &files[i];
         let l = Freed::new(load_in(file, root.as_deref()));
-        let (program, diags) = checked(&l, true);
-        let program = program.map(Freed::new);
+        // The program's other files that are to be checked too, by module.
+        let parts: Vec<(usize, usize, String)> = l
+            .mods
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(m, module)| {
+                let path = l.src.path_of(check::item_span(module.ast.items.first()?).lo);
+                if path.starts_with('<') {
+                    return None;
+                }
+                place.get(&(canon(Path::new(path)), canon(&module.root))).map(|&f| (m, f, path.to_string()))
+            })
+            .collect();
+        let mut with_tests: Vec<usize> = parts.iter().filter(|(m, f, _)| !covered[*f] && l.mods[*m].ast.items.iter().any(|it| matches!(it, ast::Item::Test(_)))).map(|p| p.0).collect();
+        // The tests of a file that has mistakes in them are left to a program of its own, so
+        // that they do not keep the rest from being covered.
+        let (program, diags) = loop {
+            let (program, diags) = checked_with(&l, true, with_tests.clone());
+            let errors: Vec<Option<usize>> = diags.iter().filter(|d| !d.warning).map(|d| with_tests.iter().copied().find(|&m| in_a_test(&l.mods[m].ast, d.span))).collect();
+            if errors.is_empty() || errors.contains(&None) {
+                break (program.map(Freed::new), diags);
+            }
+            with_tests.retain(|m| !errors.contains(&Some(*m)));
+        };
         for d in &diags {
-            if d.warning && l.src.path_of(d.span.lo).starts_with("<std>") {
+            let path = l.src.path_of(d.span.lo);
+            if d.warning && path.starts_with("<std>") {
                 continue;
             }
+            let base = l.src.files[l.src.file_index(d.span.lo)].base as u32;
             // One file may be reached by two paths, through a link.
-            let path = canon(Path::new(l.src.path_of(d.span.lo))).display().to_string();
-            let key = (path, d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
+            let key = (canon(Path::new(path)).display().to_string(), d.span.lo - base, d.code, d.message.clone());
             if seen.insert(key) {
-                found[i].push((if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) }, d.warning));
+                // Shown at the place of the file it is in.
+                let at = parts.iter().find(|p| p.2 == path).map_or(i, |p| p.1);
+                found[at].push((if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) }, d.warning));
             }
         }
         if program.is_some() {
-            for m in l.mods.iter().skip(1) {
-                let entry_only = m.ast.items.iter().any(|it| match it {
-                    ast::Item::Test(_) => true,
+            for (m, f, _) in parts {
+                let left = l.mods[m].ast.items.iter().any(|it| match it {
+                    ast::Item::Test(_) => !with_tests.contains(&m),
                     ast::Item::Fn(f) => f.name.name == "main",
                     _ => false,
                 });
-                let Some(first) = m.ast.items.first() else { continue };
-                let path = l.src.path_of(check::item_span(first).lo);
-                if entry_only || path.starts_with('<') {
-                    continue;
-                }
-                covered.insert(canon(Path::new(path)), canon(&m.root));
+                covered[f] |= !left;
             }
         }
     }
     (found.into_iter().flatten().collect(), files.len())
+}
+
+/// Whether `at` is in one of the file's tests.
+fn in_a_test(file: &ast::Program, at: source::Span) -> bool {
+    file.items.iter().any(|it| matches!(it, ast::Item::Test(t) if t.attrs.first().map_or(t.span.lo, |a| a.span.lo) <= at.lo && at.lo < t.span.hi))
 }
 
 fn cmd_fmt(args: &[String]) -> i32 {
