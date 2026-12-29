@@ -111,6 +111,11 @@ Everything since 0.1.0.
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
   tenth of a second, or waits on another job, one more starts: slow requests sent from many
   jobs may now overlap more than one per core.
+- So does a `spawn`ed job that sleeps in `time.sleep_blocking`, waits for a child process, or
+  waits for a `Mutex`, an `RwLock` or a file's lock that another job holds: a few jobs that poll
+  can no longer keep every other from starting. A job's waits for input, children and sleeps are
+  added up, so many short ones count as one long one does. The threads the pool grew by end
+  after two seconds with nothing to do.
 
 ## 0.1.0 (2026-12-08)
 

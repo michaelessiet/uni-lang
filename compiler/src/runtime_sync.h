@@ -58,9 +58,9 @@ typedef struct uni_held_lock {
 
 #define UNI_HELD_INLINE 16
 UNI_GLOBAL _Thread_local uni_held_lock uni_held_inline[UNI_HELD_INLINE];
-UNI_GLOBAL _Thread_local uni_held_lock *uni_held_more;
 UNI_GLOBAL _Thread_local int64_t uni_held_more_cap;
-/* How many: `uni_nheld`, in the async runtime, whose event loop notes it. */
+/* How many: `uni_nheld`, in the async runtime, whose event loop notes it; and `uni_held_more`,
+ * the room on the heap, which a worker that ends frees. */
 
 static uni_held_lock *uni_held_at(int i) {
     return i < UNI_HELD_INLINE ? &uni_held_inline[i] : &uni_held_more[i - UNI_HELD_INLINE];
@@ -135,7 +135,15 @@ static void uni_mutex_unlock(void *m) {
  * statement ends. */
 static void *uni_mutex_lock(uni_mutex *m, int line, int col) {
     uni_lock_enter(m, "mutex", line, col);
-    pthread_mutex_lock(&m->mu);
+    if (!uni_is_worker) {
+        pthread_mutex_lock(&m->mu);
+    } else if (pthread_mutex_trylock(&m->mu) != 0) {
+        /* Another job may hold it for as long as it waits for one that is still queued: a worker
+         * is counted, as in a blocking receive (see `uni_worker_wait_begin`). */
+        uni_worker_wait_begin();
+        pthread_mutex_lock(&m->mu);
+        uni_worker_wait_end();
+    }
     uni_lock_held(m, uni_mutex_unlock);
     return m->value;
 }
@@ -212,14 +220,20 @@ static void uni_rwlock_write_unlock(void *p) {
 static void *uni_rwlock_read(uni_rwlock *l, int line, int col) {
     uni_lock_enter(l, "read-write lock", line, col);
     pthread_mutex_lock(&l->mu);
+    bool counted = false;
     while (l->writing || (l->writers_waiting > 0 && l->read_passes == 0)) {
         l->readers_waiting++;
+        if (uni_is_worker && !counted) {
+            uni_worker_wait_begin();
+            counted = true;
+        }
         pthread_cond_wait(&l->readers_cv, &l->mu);
         l->readers_waiting--;
     }
     if (l->writers_waiting > 0) l->read_passes--;
     l->readers++;
     pthread_mutex_unlock(&l->mu);
+    if (counted) uni_worker_wait_end();
     uni_lock_held(l, uni_rwlock_read_unlock);
     return l->value;
 }
@@ -229,10 +243,18 @@ static void *uni_rwlock_write(uni_rwlock *l, int line, int col) {
     uni_lock_enter(l, "read-write lock", line, col);
     pthread_mutex_lock(&l->mu);
     l->writers_waiting++;
-    while (l->writing || l->readers > 0 || l->read_passes > 0) pthread_cond_wait(&l->writers_cv, &l->mu);
+    bool counted = false;
+    while (l->writing || l->readers > 0 || l->read_passes > 0) {
+        if (uni_is_worker && !counted) {
+            uni_worker_wait_begin();
+            counted = true;
+        }
+        pthread_cond_wait(&l->writers_cv, &l->mu);
+    }
     l->writers_waiting--;
     l->writing = true;
     pthread_mutex_unlock(&l->mu);
+    if (counted) uni_worker_wait_end();
     uni_lock_held(l, uni_rwlock_write_unlock);
     return l->value;
 }

@@ -493,6 +493,19 @@ static void uni_stack_guard(void) {
 #endif
 }
 
+/* A thread that ends gives back what `uni_stack_guard` took. */
+static void uni_stack_unguard(void) {
+#ifndef UNI_NO_STACK_HANDLER
+    if (!uni_altstack) return;
+    stack_t off;
+    memset(&off, 0, sizeof off);
+    off.ss_flags = SS_DISABLE;
+    sigaltstack(&off, NULL);
+    free(uni_altstack);
+    uni_altstack = NULL;
+#endif
+}
+
 static inline void *uni_alloc(size_t size) {
     void *p = malloc(size);
     if (__builtin_expect(p == NULL && size != 0, 0)) uni_oom();

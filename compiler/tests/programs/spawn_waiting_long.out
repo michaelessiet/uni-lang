@@ -1,0 +1,2 @@
+all 33 jobs ended: 7 had the mutex, 7 wrote behind the lock
+the pool is back to its size: true
