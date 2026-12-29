@@ -13,4 +13,4 @@ jobs:
       - run: cc probe.c -o /tmp/probe && /tmp/probe
       - run: cd compiler && cargo build --release
       - run: for i in 1 2 3; do compiler/target/release/uni run compiler/tests/programs/net_not_inherited.uni; done
-      - run: git stash list; git checkout HEAD~3 -- compiler/src/runtime_std.h && cd compiler && cargo build --release && cd .. && compiler/target/release/uni run compiler/tests/programs/net_not_inherited.uni
+      - run: git stash list; git checkout 7de7f9c -- compiler/src/runtime_std.h && cd compiler && cargo build --release && cd .. && compiler/target/release/uni run compiler/tests/programs/net_not_inherited.uni
