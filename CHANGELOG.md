@@ -91,6 +91,9 @@ Everything since 0.1.0.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- `regex` allocates its working space once for a text instead of once for each match, passes
+  quickly over text no match can start in, and `replace_first` stops at the first match.
+  Replacing every run of spaces in a large text takes a fifth of the time.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 
 ## 0.1.0 (2026-12-08)

@@ -153,5 +153,6 @@ positions in all (instructions times twice the groups), so its memory stays smal
 - When a repeated group can match empty text, as in `(a*)*`, which pass of the group its
   capture reports can differ from a backtracking engine. Where the whole match is, can too,
   for nested repetitions of groups that match empty text.
-- Each match costs a few small allocations for its groups. `is_match` makes none per
-  position.
+- A search allocates its working space once, however many matches it finds, and each `Match`
+  costs two small allocations. `count`, `split`, `replace` and `replace_first` make no `Match`
+  at all, and work out groups only for a replacement with a `$` in it.
