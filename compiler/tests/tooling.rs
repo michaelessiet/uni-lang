@@ -1091,3 +1091,24 @@ fn asset_names() {
     }
     let _ = std::fs::remove_dir_all(&s.0);
 }
+
+/// Another build may remove an object file of this one from the shared cache before it links:
+/// the object is made again. The C compiler here removes one itself, the first time it links.
+#[cfg(unix)]
+#[test]
+fn an_object_removed_before_linking_is_made_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Scratch::new("lost-object", &[("main.uni", "import two\n\nfn main() {\n    print(two.two())\n}\n"), ("two.uni", "pub fn two(): i64 {\n    return 2\n}\n")]);
+    let cc = s.path("cc.sh");
+    let real = std::env::var("UNI_CC").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "cc".to_string());
+    let script = format!(
+        "#!/bin/sh\nif [ ! -e {0}/removed ]; then\n  for a in \"$@\"; do\n    case \"$a\" in\n      */cache/objects/*.o) rm \"$a\"; touch {0}/removed; break;;\n    esac\n  done\nfi\nexec {1} \"$@\"\n",
+        s.0.display(),
+        real
+    );
+    std::fs::write(&cc, script).unwrap();
+    std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = s.uni(&["run", "main.uni"], &[("UNI_CC", cc.to_str().unwrap()), ("UNI_CACHE_DIR", s.path("cache").to_str().unwrap())]);
+    assert!(s.path("removed").exists(), "nothing was linked from the cache: {}", text(&out.stderr));
+    assert_eq!((text(&out.stdout), out.status.success()), ("2\n".to_string(), true), "{}", text(&out.stderr));
+}

@@ -141,6 +141,8 @@ Everything since 0.1.0.
   can no longer keep every other from starting. A job's waits for input, children and sleeps are
   added up, so many short ones count as one long one does. The threads the pool grew by end
   after two seconds with nothing to do.
+- A long build no longer ends with "This is a compiler bug" when another build
+  has removed object files it needs from the shared cache: it makes them again.
 
 ## 0.1.0 (2026-12-08)
 
