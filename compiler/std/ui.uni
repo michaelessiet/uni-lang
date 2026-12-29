@@ -79,6 +79,22 @@ pub enum FieldKind { Plain, Email, Password, Number, Search }
 /// Which end of a list stays put: `Bottom` keeps a chat at its newest row while rows are added.
 pub enum Anchor { Top, Bottom }
 
+/// Where `ListView(scroll_to:)` puts the row it scrolls to: `Nearest` moves the list the least
+/// that shows all of it, and not at all when it shows already; `Top`, `Center` and `Bottom` put
+/// it there, as far as the list can scroll.
+pub enum ScrollAlign { Nearest, Top, Center, Bottom }
+
+/// What a `ListView` shows, given to its `on_visible`: the first and the last row any part of
+/// which is in view (0 and -1 for an empty list), of `count`, and whether it is scrolled to its
+/// start and to its end.
+pub struct VisibleRows {
+    pub first: i64 = 0
+    pub last: i64 = -1
+    pub count: i64 = 0
+    pub at_start: bool = true
+    pub at_end: bool = true
+}
+
 /// How large a button is: its padding and its text size.
 pub enum ButtonSize { Small, Medium, Large }
 
@@ -612,6 +628,8 @@ struct Style {
     row_height: f64 = 0
     count: i64 = 0
     first_row: i64 = 0
+    scroll_align: ScrollAlign = Nearest
+    scroll_turn: i64 = 0
     offset: f64 = 0
     /// A button's size; where a layer goes.
     size_variant: ButtonSize = Medium
@@ -762,6 +780,7 @@ struct Rows<S> {
     count: i64
     build: fn(S, i64): View<S>
     key: RowKey<S>? = None
+    visible: fn(mut S, own VisibleRows)? = None
 }
 
 /// The effect of a file dialog: its result, the paths chosen, comes from the platform
@@ -1616,13 +1635,19 @@ pub struct View<S> {
     /// identity (an id, never the index), which keeps what is on screen in place when rows are
     /// added or removed above it; `anchor: Bottom` keeps the list at its end while it is there,
     /// as a chat follows its newest message, and with `glides` what is added there moves it up
-    /// over about a fifth of a second rather than at once. `scroll_to` keeps a row in view. The
-    /// wheel, a fling and keys scroll it, as they do a `Scroll`.
-    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, estimated_height: f64? = None, own row_key: RowKey<S>? = None, anchor: Anchor = Top, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, grow: f64 = 0, fade: f64 = 0, key: i64? = None, glides: bool = false): View<S> {
-        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow, anchor: anchor, fade: fade, glides: glides }
+    /// over about a fifth of a second rather than at once. The wheel, a fling and keys scroll it,
+    /// as they do a `Scroll`.
+    ///
+    /// `scroll_to` brings a row into view, where `scroll_align` says, when the list appears with
+    /// it, when it becomes another row, and, in a list without `row_key`, when the number of rows
+    /// changes; after that the list scrolls as it will. Another `scroll_turn` brings the same
+    /// row back. `on_visible` is given the rows in view, after layout, whenever they change or the
+    /// list comes to an end or leaves it.
+    pub fn ListView(count: i64, own row: fn(S, i64): View<S>, row_height: f64 = 28, estimated_height: f64? = None, own row_key: RowKey<S>? = None, anchor: Anchor = Top, max_height: f64? = None, height: f64? = None, scroll_to: i64? = None, scroll_align: ScrollAlign = Nearest, scroll_turn: i64 = 0, own on_visible: fn(mut S, own VisibleRows)? = None, grow: f64 = 0, fade: f64 = 0, key: i64? = None, glides: bool = false): View<S> {
+        var st = Style { row_height: row_height, count: count, max_height: max_height, height: height, grow: grow, anchor: anchor, fade: fade, glides: glides, scroll_align: scroll_align, scroll_turn: scroll_turn }
         st.first_row = scroll_to ?? -1
         st.estimated = estimated_height ?? 0
-        return View<S> { kind: List, label: "List", style: st, key: key, rows: Rows<S> { count: count, build: row, key: row_key } }
+        return View<S> { kind: List, label: "List", style: st, key: key, rows: Rows<S> { count: count, build: row, key: row_key, visible: on_visible } }
     }
 
     // ---- Layers.
@@ -2363,6 +2388,7 @@ interface Instance {
     fn apply_effect(self, slot: i64)
     fn set_value(self, slot: i64, value: f64)
     fn set_size(self, slot: i64, rows: i64, cols: i64)
+    fn rows_visible(self, slot: i64, own rows: VisibleRows)
     fn start_effect(self, slot: i64): Running
     fn deliver(self, slot: i64, at: *void)
 }
@@ -2379,6 +2405,7 @@ struct Table<C> {
     values: List<fn(mut C, own f64)> = []
     drops: List<fn(mut C, own Dropped)> = []
     sizes: List<fn(mut C, own i64, own i64)> = []
+    visible: List<fn(mut C, own VisibleRows)> = []
     pans: List<fn(mut C, own Pan)> = []
     pinches: List<fn(mut C, own Pinch)> = []
     systems: List<fn(mut C, own System)> = []
@@ -2444,6 +2471,7 @@ struct Inst<C> implements Instance {
         self.table.effects.clear()
         self.table.values.clear()
         self.table.sizes.clear()
+        self.table.visible.clear()
         self.table.drops.clear()
         self.table.pans.clear()
         self.table.pinches.clear()
@@ -2545,6 +2573,12 @@ struct Inst<C> implements Instance {
     fn set_size(self, slot: i64, rows: i64, cols: i64) {
         unsafe {
             self.table.sizes[slot](mut self.at.*, rows, cols)
+        }
+    }
+
+    fn rows_visible(self, slot: i64, own rows: VisibleRows) {
+        unsafe {
+            self.table.visible[slot](mut self.at.*, rows)
         }
     }
 
@@ -2668,6 +2702,8 @@ struct Node {
     /// A terminal element's terminal, and its `on_resize`.
     terminal: shared mut term.Terminal? = None
     resized: i64 = -1
+    /// A list's `on_visible`.
+    visible: i64 = -1
     /// An image element's picture, and what paints a canvas.
     picture: Picture? = None
     paint: shared fn(mut Painter)? = None
@@ -5592,6 +5628,7 @@ struct Runtime {
             // Before `motion_synced`: a text there at the first frame is whole.
             sync_arrivals(mut self)
             self.motion_synced = true
+            tell_visible(mut self)
         }
         sync_natives(mut self)
         const window = Rect { x: 0, y: 0, width: self.width, height: self.height }

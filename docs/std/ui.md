@@ -125,7 +125,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
 | `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, language:, highlighter:, marks:, gutter_marks:, on_gutter_click:, on_hover:, block_line:, block:, center_line:, block_caret:, folding:, folds:, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
-| `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:, glides:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
+| `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, scroll_align:, scroll_turn:, on_visible:, grow:, glides:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
 | `Popover(on_dismiss:, width:, top:, placement:, anchor:, at_caret:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
 | `Slot(children)` | Where a component places the children its parent gave it |
@@ -1304,7 +1304,19 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
 - **Rows that move.** A row's `.transition` is for a row that is new, or gone: a row scrolled
   out of view does not leave, and one scrolled back does not enter again. What is `.animated`
   in a row moves with the list as it scrolls, at once.
-- `scroll_to: row` keeps a row in view, as the palette's selection is.
+- **Scrolling to a row.** `scroll_to: row` brings a row into view, as a palette does its
+  selection: when the list appears with it and when it becomes another row, not at every build,
+  so the wheel is free after. `scroll_align:` says where the row goes: `Nearest`, the least that
+  shows it, `Top`, `Center` or `Bottom`. Another `scroll_turn:` brings the same row back, for a
+  button that goes to the newest message each time it is pressed. Rows of their own heights are
+  measured on the way, and the row ends where it was asked for. In a list without `row_key:`, where
+  a row is only its place, the row is brought back when the number of rows changes.
+- **What shows.** `on_visible: (mut me, v) => ...` is given a `ui.VisibleRows` after layout: the
+  `first` and `last` rows in view, their `count`, and whether the list is `at_start` and `at_end`.
+  It is called when any of these change: for a button back to the end, for loading older messages
+  at the start, or for marking what was read.
+- **Filling the room there is.** `grow: 1` takes the height left, and `height: 0, grow: 1` counts
+  nothing of its own first, as in a `Column`; either way the rows that fit are built.
 - **Scroll bars.** The thumb can be dragged, and a press on the bar above or below it scrolls a
   page. Bars show as a platform's do (`ui.ScrollBars`): `Always` while a view can scroll, as
   macOS shows them with a mouse, or `WhenScrolling`, shown while the view scrolls, while the

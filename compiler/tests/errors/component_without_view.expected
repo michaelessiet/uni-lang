@@ -15,4 +15,7 @@ error[E0137]: `Hello` implements `ui.Component` but has no `view`
      --> <std>/ui.uni:2191:15
       |
  2191 | pub interface Component {
+     --> <std>/ui.uni:2176:15
+      |
+ 2176 | pub interface Component {
       |               --------- `Component` is declared here

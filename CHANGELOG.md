@@ -145,6 +145,15 @@ Everything since 0.1.0.
   drawn over what is under it until the box caught up.
 - In a `ui` window with a `.table()` that has rounded corners, controls after the table show their
   focus ring.
+- `ui`'s `ListView` puts the row it scrolls to where `scroll_align:` says, goes back to it with
+  another `scroll_turn:`, and tells `on_visible:` which rows show and whether it is at an end.
+  With `height: 0, grow: 1` it builds the rows that fill it; it built one.
+
+### Changed
+
+- `ui`'s `ListView(scroll_to:)` scrolls to a row once, when it becomes another row, and then lets the
+  wheel move the list. It held the row in view at every build. A program that set it back to `None`
+  after a moment no longer needs to.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `uni check` on a folder checks a file with tests once, with the program that reads it,
   instead of again as a program of its own: a folder of many tests takes a tenth of the time.
