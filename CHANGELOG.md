@@ -92,6 +92,8 @@ Everything since 0.1.0.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
+- A long build no longer ends with "This is a compiler bug" when another build
+  has removed object files it needs from the shared cache: it makes them again.
 
 ## 0.1.0 (2026-12-08)
 
