@@ -234,8 +234,12 @@ type List<T> {
     fn swap(a: i64, b: i64)
     /// Removes every element, keeping the memory.
     fn clear()
-    /// Whether an element equals `value`.
+    /// Removes the elements after the first `len`; a list no longer than that stays as it is.
+    fn truncate(len: i64)
+    /// Whether an element equals `value`; a list of `String` takes a `str`.
     fn contains(value: T): bool
+    /// The place of the first element equal to `value`, or `None`.
+    fn index_of(value: T): i64?
     /// An optional view of the first element.
     fn first(): T?
     /// An optional view of the last element.
@@ -279,8 +283,10 @@ type List<T> {
 type slice<T> {
     /// The number of elements.
     len: i64
-    /// Whether an element equals `value`.
+    /// Whether an element equals `value`; elements of `String` take a `str`.
     fn contains(value: T): bool
+    /// The place of the first element equal to `value`, or `None`.
+    fn index_of(value: T): i64?
     /// An optional view of the first element.
     fn first(): T?
     /// An optional view of the last element.
@@ -353,8 +359,8 @@ type Set<T> {
 }
 
 /// A chain of steps over a list, text or map, compiled to one loop with no allocation of its
-/// own. `map`, `filter` and `enumerate` add steps; `to_list`, `sum`, `count`, `any` and `all`
-/// finish it, or `for` loops over it.
+/// own. `map`, `filter`, `enumerate`, `take` and `skip` add steps; `to_list`, `find`, `position`,
+/// `first`, `last`, `sum`, `count`, `any` and `all` finish it, or `for` loops over it.
 type iterator<T> {
     /// Each element passed through `f`.
     fn map(f: fn(T): U): iterator of U
@@ -362,8 +368,23 @@ type iterator<T> {
     fn filter(keep: fn(T): bool): iterator of T
     /// Each element with its position: `for (i, x) in xs.iter().enumerate()`.
     fn enumerate(): iterator of (i64, T)
+    /// The first `count` elements. The steps before it do not run for the rest.
+    fn take(count: i64): iterator of T
+    /// The elements after the first `count`.
+    fn skip(count: i64): iterator of T
     /// A list of the elements. Values that still belong to what is iterated are copied.
     fn to_list(): List<T>
+    /// The first element for which `test` gives `true`: a view of it, when it belongs to what is
+    /// iterated.
+    ///
+    /// `people.iter().find((p) => p.id == id)`
+    fn find(test: fn(T): bool): T?
+    /// How many elements come before the first for which `test` gives `true`.
+    fn position(test: fn(T): bool): i64?
+    /// The first element: `text.split(" ").first()`.
+    fn first(): T?
+    /// The last element: `path.split("/").last()`.
+    fn last(): T?
     /// The sum of the elements.
     fn sum(): T
     /// The number of elements.

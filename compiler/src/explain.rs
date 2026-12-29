@@ -137,7 +137,7 @@ pub const ENTRIES: &[Entry] = &[
       Some("interface Shape {\n    fn make(): f64\n}\n\nfn main() {\n    print(1)\n}\n"),
       Some("interface Shape {\n    fn area(self): f64\n}\n\nfn main() {\n    print(1)\n}\n")),
     e("E0135", "an unfinished iterator chain",
-      "A chain such as `items.iter().map(f)` produces nothing until it is finished with `to_list()`, `sum()`, `count()`, `any()` or `all()`, or looped over with `for`.",
+      "A chain such as `items.iter().map(f)` produces nothing until it is finished with a method that gives a value, such as `to_list()`, `sum()`, `count()`, `any()` or `find()`, or looped over with `for`.",
       Some("fn main() {\n    const items = [1, 2]\n    const doubled = items.iter().map((x) => x * 2)\n    print(1)\n}\n"),
       Some("fn main() {\n    const items = [1, 2]\n    const doubled = items.iter().map((x) => x * 2).to_list()\n    print(doubled)\n}\n")),
     e("E0136", "a closure with the wrong number of parameters",

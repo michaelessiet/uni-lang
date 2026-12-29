@@ -248,6 +248,8 @@ pub enum Builtin {
     ListPop,
     ListClear,
     ListContains,
+    ListIndexOf,
+    ListTruncate,
     ListReverse,
     ListSwap,
     ListInsert,
@@ -524,6 +526,10 @@ pub enum StageKind {
     Map,
     Filter,
     Enumerate,
+    /// The first `n` values, and what is left after them. `body` is `n`, worked out once,
+    /// after what the chain iterates and before its first value.
+    Take,
+    Skip,
 }
 
 #[derive(Clone, Debug)]
@@ -543,6 +549,11 @@ pub enum SinkKind {
     Count,
     Any,
     All,
+    /// The first value, as an optional; `find` is a `Filter` and this.
+    First,
+    Last,
+    /// How many values came before the first for which `body` holds.
+    Position,
 }
 
 /// Where an iterator's values come from.
@@ -570,6 +581,25 @@ pub struct IterLoop {
     pub sink: Option<SinkKind>,
     pub param: Option<LocalId>,
     pub body: Option<Expr>,
+}
+
+impl IterLoop {
+    /// Whether the chain gives one of the values it iterates, still where it is, rather than a
+    /// new one: `names.iter().find(...)`, as `names.first()` does.
+    pub fn gives_view(&self) -> bool {
+        matches!(self.sink, Some(SinkKind::First | SinkKind::Last)) && self.stages.iter().all(|s| s.kind != StageKind::Map)
+    }
+
+    /// The counts of `take` and `skip`, which are worked out before the loop.
+    pub fn counts(&self) -> impl Iterator<Item = &Expr> {
+        self.stages.iter().filter(|s| s.kind.counts()).filter_map(|s| s.body.as_ref())
+    }
+}
+
+impl StageKind {
+    pub fn counts(self) -> bool {
+        matches!(self, StageKind::Take | StageKind::Skip)
+    }
 }
 
 #[derive(Clone, Debug)]
