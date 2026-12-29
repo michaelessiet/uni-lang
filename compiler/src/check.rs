@@ -5459,7 +5459,7 @@ impl<'a> Checker<'a> {
     }
 
     fn locked_view_error(&mut self, span: Span) {
-        self.err(Diagnostic::new("E0713", "a view of a locked value cannot outlive the statement that locks it", span, "the lock is released when this statement ends; copy what you need with `.copy()`"));
+        self.err(crate::moves::locked_view(span));
     }
 
     /// A binding, loop or `match` that keeps a view must not keep one into a locked value.

@@ -19,6 +19,9 @@ Everything since 0.1.0.
   E0318; copy the value (`.copy()`) or keep the owner longer. A generic enum can no longer be
   given a view type such as `str` (E0302), as a generic struct already could not; use `String`
   ([0030](docs/decisions/0030-views-outlive-nothing.md)).
+- A view into a locked value can no longer be kept past the statement that locks it in any form:
+  `const t = m.lock().text.trim()`, a slice, or a list or an optional of views is E0713, as
+  `const p = m.lock()` was. It read memory that others may have freed. Add `.copy()`.
 - Calling an `async fn` or `time.sleep` in a closure given to `spawn` is E0704. Call the
   `_blocking` version, which the error names
   ([0027](docs/decisions/0027-async-runtime-safety.md)).

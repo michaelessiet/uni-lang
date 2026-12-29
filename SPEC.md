@@ -3567,8 +3567,9 @@ whether a statement or a value, in the guard of an arm and in what an `await`
 waits for: there, once that expression has its value, so the branch, body or
 arm can lock it again, and other tasks can while this one waits. In a `defer`
 it is held until the deferred expression has run.
-So nothing can keep a view into the locked value (E0713): take a number or a
-`.copy()` instead. A `for` through an iterator chain counts as keeping what the
+So nothing can keep a view into the locked value (E0713), be it the value, a
+slice or `trim()` of a text in it, or a list or an optional of such views: take
+a number or a `.copy()` instead. A `for` through an iterator chain counts as keeping what the
 chain goes through; end the chain with `.to_list()`. `lock()` needs a mutex in
 a variable or field (E0712). Locking the same mutex twice in one statement, as in
 `m.lock() = m.lock() * 2`, is E0158; write `m.lock() *= 2`, or take the value
