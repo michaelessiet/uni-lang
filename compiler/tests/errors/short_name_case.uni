@@ -1,0 +1,4 @@
+fn main() {
+    const n = 1
+    print(N)
+}

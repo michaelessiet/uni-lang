@@ -117,6 +117,11 @@ Everything since 0.1.0.
 - An unchanged program with assets, which every program that uses `ui` is, comes from the build
   cache as others do. It was linked anew at each `uni run`, `build` and `test`, and each time
   one more copy of it was kept.
+- Suggestions that `uni check` gives put an expression in parentheses where what they add would
+  go to its last part alone: `(name ?? "none").copy()`, `(a + 1) as i32`. For two number types
+  they convert the side that holds less, so `count * 2.5` keeps its fraction. `uni fix` rewrites
+  `n++` only where it is a statement, and a name of one or two letters is no longer taken for
+  another one.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a

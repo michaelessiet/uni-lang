@@ -472,7 +472,9 @@ fn check_files(paths: &[String], json: bool, seen: &mut Seen) -> (Vec<(String, b
             if d.warning && l.src.path_of(d.span.lo).starts_with("<std>") {
                 continue;
             }
-            let key = (l.src.path_of(d.span.lo).to_string(), d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
+            // One file may be reached by two paths, through a link.
+            let path = canon(Path::new(l.src.path_of(d.span.lo))).display().to_string();
+            let key = (path, d.span.lo - l.src.files[l.src.file_index(d.span.lo)].base as u32, d.code, d.message.clone());
             if seen.insert(key) {
                 found[i].push((if json { diag::render_json(&l.src, d) } else { diag::render(&l.src, d, &paint) }, d.warning));
             }

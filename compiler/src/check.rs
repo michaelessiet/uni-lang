@@ -1058,6 +1058,16 @@ impl<'a> Checker<'a> {
         self.src.slice(span).to_string()
     }
 
+    /// How a suggestion says to write `suffix` after the expression at `span`.
+    fn add_after(&self, span: Span, suffix: &str) -> String {
+        let text = self.text(span);
+        let (whole, edits) = self.src.with_suffix(span, suffix);
+        if edits.len() > 1 {
+            return format!("change `{}` to `{}`", text, whole);
+        }
+        format!("add `{}` after `{}`", suffix, text)
+    }
+
     fn line_of(&self, span: Span) -> usize {
         self.src.line_col(span.lo).0
     }
@@ -1465,7 +1475,7 @@ impl<'a> Checker<'a> {
         match self.own_items[m].get(&name.name).copied() {
             Some((sym, true, _)) => Some(sym),
             Some((_, false, at)) => {
-                let mname = self.module_names[m].clone();
+                let mname = self.module_label(at);
                 let sym = self.own_items[m][&name.name].0;
                 let start = self.item_start(sym, at);
                 let mut d = Diagnostic::new("E0506", format!("`{}` is private to module `{}`", name.name, mname), name.span, "used here").related(at, "declared here without `pub`");
@@ -1559,7 +1569,16 @@ impl<'a> Checker<'a> {
     fn module_label(&self, decl: Span) -> String {
         match self.module_names.get(self.module_at(decl)) {
             Some(n) if !n.is_empty() => n.clone(),
-            _ => self.src.path_of(decl.lo).to_string(),
+            // The file the check started at has no name: the one another file would import it by.
+            _ => {
+                let path = self.src.path_of(decl.lo);
+                let canon = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+                let file = canon(std::path::Path::new(path)).with_extension("");
+                match self.module_roots.first().and_then(|r| file.strip_prefix(canon(r)).ok()) {
+                    Some(p) => p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("."),
+                    None => path.to_string(),
+                }
+            }
         }
     }
 
@@ -4063,8 +4082,7 @@ impl<'a> Checker<'a> {
                 )
                 .related(at, format!("`{}` is a list of `{}`", param, want));
                 if matches!(&v.ty, Ty::Result(inner, _) if self.can_coerce(inner, &t)) && self.can_propagate(&v.ty) {
-                    let text = self.text(e.span);
-                    d = d.suggestion(format!("pass the error to the caller: add `?` after `{}`", text), vec![edit(Span::empty_at(e.span.hi), "?")]);
+                    d = d.suggestion(format!("pass the error to the caller: {}", self.add_after(e.span, "?")), self.src.with_suffix(e.span, "?").1);
                 }
                 self.err(d);
                 out.push(ir::Stmt::Expr(ir::Expr::poison(e.span)));
@@ -4145,7 +4163,7 @@ impl<'a> Checker<'a> {
             let text = self.text(span);
             let mut d = Diagnostic::new("E0117", "this `Result` is not used", span, "an error here would be silently lost");
             if self.can_propagate(&x.ty) {
-                d = d.suggestion(format!("pass the error to the caller: add `?` after `{}`", text), vec![edit(Span::empty_at(span.hi), "?")]);
+                d = d.suggestion(format!("pass the error to the caller: {}", self.add_after(span, "?")), self.src.with_suffix(span, "?").1);
             }
             d = d.suggestion(format!("discard it on purpose: write `_ = {}`", text), vec![edit(Span::empty_at(span.lo), "_ = ")]);
             self.err(d);
@@ -5276,7 +5294,7 @@ impl<'a> Checker<'a> {
                     );
                     if !self.uncopyable(&e.ty) {
                         let line = self.line_of(e.span);
-                        d = d.suggestion(format!("move a copy: change `{}` to `{}.copy()` on line {}", text, text, line), vec![edit(Span::empty_at(e.span.hi), ".copy()")]);
+                        d = d.suggestion(format!("move a copy: change `{}` to `{}` on line {}", text, self.src.with_suffix(e.span, ".copy()").0, line), self.src.with_suffix(e.span, ".copy()").1);
                     }
                     self.err(d);
                     return e;
@@ -5302,7 +5320,7 @@ impl<'a> Checker<'a> {
                     let line = self.line_of(e.span);
                     let mut d = Diagnostic::new("E0303", format!("`{}` cannot be moved here", text), e.span, why);
                     if !self.uncopyable(&e.ty) {
-                        d = d.suggestion(format!("make a copy: change `{}` to `{}.copy()` on line {}", text, text, line), vec![edit(Span::empty_at(e.span.hi), ".copy()")]);
+                        d = d.suggestion(format!("make a copy: change `{}` to `{}` on line {}", text, self.src.with_suffix(e.span, ".copy()").0, line), self.src.with_suffix(e.span, ".copy()").1);
                     }
                     self.err(d);
                     e
@@ -5313,7 +5331,7 @@ impl<'a> Checker<'a> {
                 let line = self.line_of(e.span);
                 let mut d = Diagnostic::new("E0303", format!("`{}` cannot be moved here", text), e.span, "this is a view of data owned elsewhere");
                 if !self.uncopyable(&e.ty) {
-                    d = d.suggestion(format!("make a copy: change `{}` to `{}.copy()` on line {}", text, text, line), vec![edit(Span::empty_at(e.span.hi), ".copy()")]);
+                    d = d.suggestion(format!("make a copy: change `{}` to `{}` on line {}", text, self.src.with_suffix(e.span, ".copy()").0, line), self.src.with_suffix(e.span, ".copy()").1);
                 }
                 self.err(d);
                 e
@@ -5726,7 +5744,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if self.can_propagate(&e.ty) {
-                    d = d.suggestion(format!("pass the error to the caller: add `?` after `{}`", text), vec![edit(Span::empty_at(span.hi), "?")]);
+                    d = d.suggestion(format!("pass the error to the caller: {}", self.add_after(span, "?")), self.src.with_suffix(span, "?").1);
                 }
                 if let Some(fb) = fallback_literal(target) {
                     d = d.suggestion(format!("use a fallback value: add ` ?? {}` after `{}`", fb, text), vec![edit(Span::empty_at(span.hi), format!(" ?? {}", fb))]);
@@ -5742,7 +5760,7 @@ impl<'a> Checker<'a> {
                     d = d.suggestion(format!("use a fallback value: add ` ?? {}` after `{}`", fb, text), vec![edit(Span::empty_at(span.hi), format!(" ?? {}", fb))]);
                 }
                 if self.can_propagate(&e.ty) {
-                    d = d.suggestion(format!("return `None` early: add `?` after `{}`", text), vec![edit(Span::empty_at(span.hi), "?")]);
+                    d = d.suggestion(format!("return `None` early: {}", self.add_after(span, "?")), self.src.with_suffix(span, "?").1);
                 }
                 self.err(d);
                 return ir::Expr::poison(span);
@@ -5754,9 +5772,10 @@ impl<'a> Checker<'a> {
             d = Diagnostic::new("E0101", format!("expected `{}`, found `null`", want), span, "`null` is a C pointer; an optional with no value is `None`");
             d = d.suggestion(format!("change `null` to `None` on line {}", self.line_of(span)), vec![edit(span, "None")]);
         } else if e.ty.is_numeric() && target.is_numeric() {
-            d = d.suggestion(format!("convert the value: add ` as {}` after `{}`", want, text), vec![edit(Span::empty_at(span.hi), format!(" as {}", want))]);
+            let to = format!(" as {}", want);
+            d = d.suggestion(format!("convert the value: {}", self.add_after(span, &to)), self.src.with_suffix(span, &to).1);
         } else if e.ty == Ty::Str && *target == Ty::String {
-            d = d.suggestion(format!("make an owned copy: add `.copy()` after `{}`", text), vec![edit(Span::empty_at(span.hi), ".copy()")]);
+            d = d.suggestion(format!("make an owned copy: {}", self.add_after(span, ".copy()")), self.src.with_suffix(span, ".copy()").1);
         }
         if let Some(h) = self.box_copy_hint(&e) {
             d = d.related(span, format!("this is {} `{}`: {}", article(&found), found, h));
@@ -7429,8 +7448,10 @@ impl<'a> Checker<'a> {
                     let mut d = Diagnostic::new("E0104", format!("`{}` needs two values of the same type, found `{}` and `{}`", op.text(), lt, rt), r.span, side(self, &b, &rt))
                         .related(l.span, side(self, &a, &lt));
                     if a.ty.is_numeric() && b.ty.is_numeric() {
-                        let text = self.text(r.span);
-                        d = d.suggestion(format!("convert the right side: add ` as {}` after `{}`", lt, text), vec![edit(Span::empty_at(r.span.hi), format!(" as {}", lt))]);
+                        // To the type that holds more: a conversion the other way loses a part.
+                        let (side, at, to) = if holds_more(&b.ty, &a.ty) { ("left", l.span, rt) } else { ("right", r.span, lt) };
+                        let to = format!(" as {}", to);
+                        d = d.suggestion(format!("convert the {} side: {}", side, self.add_after(at, &to)), self.src.with_suffix(at, &to).1);
                     }
                     self.err(d);
                     return ir::Expr::poison(span);
@@ -8653,7 +8674,7 @@ impl<'a> Checker<'a> {
             let line = self.line_of(at);
             let mut d = Diagnostic::new("E0140", format!("a `match` guard cannot move `{}`", text), at, "moved here; when the guard is false, the next arms still need it");
             if !self.uncopyable(&ty) {
-                d = d.suggestion(format!("make a copy: change `{}` to `{}.copy()` on line {}", text, text, line), vec![edit(Span::empty_at(at.hi), ".copy()")]);
+                d = d.suggestion(format!("make a copy: change `{}` to `{}` on line {}", text, self.src.with_suffix(at, ".copy()").0, line), self.src.with_suffix(at, ".copy()").1);
             }
             self.err(d);
         }
@@ -12712,7 +12733,22 @@ fn join_or(items: &[String]) -> String {
     }
 }
 
+/// Whether values of the number type `a` hold more than those of `b`: a fraction, or more bits.
+fn holds_more(a: &Ty, b: &Ty) -> bool {
+    let size = |t: &Ty| match t {
+        Ty::F64 => (1, 64),
+        Ty::F32 => (1, 32),
+        Ty::Int(k) => (0, k.bits()),
+        _ => (0, 0),
+    };
+    size(a) > size(b)
+}
+
 fn closest(name: &str, candidates: &[(String, Option<Span>)]) -> Option<(String, Option<Span>)> {
+    // One letter for another in a name of one or two says nothing about which was meant.
+    if name.chars().count() < 3 {
+        return candidates.iter().find(|c| c.0 != name && c.0.eq_ignore_ascii_case(name)).cloned();
+    }
     let limit = (name.chars().count() / 3).max(1);
     let mut best: Option<(usize, &(String, Option<Span>))> = None;
     for c in candidates {

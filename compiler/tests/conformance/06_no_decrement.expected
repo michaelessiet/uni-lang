@@ -1,0 +1,6 @@
+error[E0001]: Uni has no `--`
+  --> compiler/tests/conformance/06_no_decrement.uni:7:18
+   |
+ 7 |     c.hits[i + 1]--
+   |                  ^^ write ` -= 1`
+fix: write ` -= 1`

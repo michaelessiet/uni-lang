@@ -1024,14 +1024,15 @@ impl<'a> Mc<'a> {
             }
         }
         let moved_text = self.src.slice(m.at).to_string();
+        let copied = self.src.with_suffix(m.at, ".copy()").0;
         if m.into_fn.as_deref() == Some(CLOSURE) || !m.copyable {
             // Copying inside the closure would still move the original into it.
             self.diags.push(d);
             return;
         }
         d = d.suggestion(
-            format!("keep both: change `{}` to `{}.copy()` on line {}", moved_text, moved_text, self.line(m.at)),
-            vec![edit(m.at, format!("{}.copy()", moved_text))],
+            format!("keep both: change `{}` to `{}` on line {}", moved_text, copied, self.line(m.at)),
+            vec![edit(m.at, copied)],
         );
         self.diags.push(d);
     }
@@ -1407,8 +1408,8 @@ impl<'a> Mc<'a> {
             if (l.kind == LocalKind::View || matches!(l.ty, Ty::Str | Ty::Slice(_))) && !uncopyable(self.p, &l.ty, &mut vec![]) {
                 let text = self.src.slice(init).to_string();
                 d = d.suggestion(
-                    format!("keep a copy: change `{}` to `{}.copy()` on line {}", text, text, self.line(init)),
-                    vec![edit(Span::empty_at(init.hi), ".copy()")],
+                    format!("keep a copy: change `{}` to `{}` on line {}", text, self.src.with_suffix(init, ".copy()").0, self.line(init)),
+                    self.src.with_suffix(init, ".copy()").1,
                 );
             }
         }

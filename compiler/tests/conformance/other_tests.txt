@@ -284,7 +284,7 @@
 §18/one-problem compiler/tests/examples.rs
 §18/plain-words compiler/tests/examples.rs
 §18/related examples/errors/const_assign.uni examples/errors/use_after_move.uni
-§18/exact-fix compiler/tests/examples.rs compiler/tests/conformance.rs
+§18/exact-fix compiler/tests/examples.rs compiler/tests/conformance.rs compiler/tests/errors/copy_of_fallback.uni compiler/tests/errors/cast_of_sum.uni compiler/tests/errors/number_types_mixed.uni
 §18/stable-codes compiler/tests/examples.rs explain:E0201
 §18/ranges compiler/tests/examples.rs
 §18/warnings compiler/tests/warnings/number_interpolation.uni compiler/tests/examples.rs compiler/tests/stability.rs

@@ -1,0 +1,6 @@
+error[E0101]: expected `i32`, found `i64`
+  --> compiler/tests/errors/cast_of_sum.uni:3:12
+   |
+ 3 |     return n + 1
+   |            ^^^^^ an `i32` is needed here
+suggestion: convert the value: change `n + 1` to `(n + 1) as i32`

@@ -205,4 +205,15 @@ impl Source {
     pub fn slice(&self, span: Span) -> &str {
         &self.text[span.lo as usize..span.hi as usize]
     }
+
+    /// The expression at `span` with `suffix` written after it, and the edits that write it: in
+    /// parentheses where the suffix would else go to the last part of the expression alone.
+    pub fn with_suffix(&self, span: Span, suffix: &str) -> (String, Vec<crate::diag::Edit>) {
+        let text = self.slice(span);
+        let end = Span::empty_at(span.hi);
+        if crate::parser::needs_parens(text, suffix) {
+            return (format!("({}){}", text, suffix), vec![crate::diag::edit(Span::empty_at(span.lo), "("), crate::diag::edit(end, format!("){}", suffix))]);
+        }
+        (format!("{}{}", text, suffix), vec![crate::diag::edit(end, suffix)])
+    }
 }
