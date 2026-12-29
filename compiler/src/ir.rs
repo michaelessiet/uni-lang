@@ -863,6 +863,8 @@ pub struct Program {
     pub enums: Vec<EnumDef>,
     pub fns: Vec<Function>,
     pub tests: Vec<FnId>,
+    /// Those of the tests marked `@skip_waits`.
+    pub skip_waits: Vec<FnId>,
     /// `@bench` functions of the entry file, run by `uni bench`.
     pub benches: Vec<FnId>,
     pub main: Option<FnId>,

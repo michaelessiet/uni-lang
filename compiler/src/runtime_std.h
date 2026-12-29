@@ -725,7 +725,7 @@ static uni_str uni_sys_os_type(void) {
 static int64_t uni_sys_unix_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    return uni_skipped_to((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, 1);
 }
 
 /* Minutes east of UTC for local time at `unix_ms`. */
@@ -2022,6 +2022,7 @@ static void uni_netop_closed(uni_io *io, const char *why) {
 
 /* `timeout_ms` of 0 or less means no limit. */
 static void uni_netop_init(uni_netop *op, int kind, int64_t fd, int64_t tls, int64_t timeout_ms) {
+    if (kind == UNI_OP_CONNECT) uni_skip_refuse("open a socket");
     op->kind = kind;
     op->io.fd = (int)fd;
     op->io.attempt = uni_netop_attempt;
@@ -2260,6 +2261,7 @@ static bool uni_sys_tcp_listen(uni_str host, int64_t port, int64_t *out, uni_Str
     char *h = uni_cpath(host);
     char p[16];
     snprintf(p, sizeof p, "%lld", (long long)port);
+    uni_skip_refuse("open a socket");
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
@@ -2998,6 +3000,7 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
 #else
 static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir, uni_Slice_str env, bool clear_env, int64_t in_mode, int64_t out_mode,
                                int64_t err_mode, int64_t group, uni_I64s *out, uni_String *err) {
+    uni_skip_refuse("start another program");
     /* A zero byte would cut a name, an argument or a variable short. */
     const char *nul = uni_has_nul(program) ? "its name" : uni_has_nul(dir) ? "the folder" : NULL;
     for (int64_t i = 0; i < args.len && !nul; i++)
@@ -5162,6 +5165,7 @@ static uni_str uni_sys_watch_backend(void) {
 
 /* A watcher of the folder or file `path`; a folder's subfolders too when `recursive`. */
 static bool uni_sys_watch_open(uni_str path, bool recursive, int64_t *out, uni_String *err) {
+    uni_skip_refuse("watch files");
     char *p = uni_cpath(path);
     struct stat st;
     if (path.len == 0 || stat(p, &st) != 0) {

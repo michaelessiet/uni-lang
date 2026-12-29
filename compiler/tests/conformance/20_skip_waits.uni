@@ -1,0 +1,124 @@
+// §20/skip-waits: in a `@skip_waits` test a sleep ends at once and the clocks go ahead by as
+// much, so what waits ends in the order and at the time it would have.
+// §20/skip-waits-order: async code goes to its next timer when nothing else can run.
+@experimental import signal
+import date
+import time
+
+/// About how many seconds a wait took, by the program's clock: the test's own work adds a little.
+fn seconds(from: i64, to: i64): i64 {
+    return (to - from) / 1000
+}
+
+@blocking
+fn fetch_with_retries(fetch: fn(): Result<i64>): Result<i64> {
+    var wait = 500
+    for _ in 0..5 {
+        const got = fetch()
+        if !got.is_error() { return got }
+        time.sleep_blocking(wait)
+        wait *= 2
+    }
+    return error("gave up")
+}
+
+@skip_waits
+test "it gives up after five tries" {
+    var asked = 0
+    const started = time.now_ms()
+    const day = date.unix_ms()
+    const got = fetch_with_retries(() => {
+        asked += 1
+        return error("busy")
+    })
+    assert got.is_error()
+    assert asked == 5
+    assert seconds(started, time.now_ms()) == 15
+    assert seconds(day, date.unix_ms()) == 15
+}
+
+async fn say(name: str, ms: i64): i64 {
+    await time.sleep(ms)
+    print("{name} after {ms / 1000} s")
+    return ms
+}
+
+async fn three(): i64 {
+    const slow = say("slow", 90_000)
+    const quick = say("quick", 10_000)
+    // Starts five seconds in, and so ends a second after `quick`.
+    await time.sleep(5_000)
+    const late = say("late", 6_000)
+    return await slow + await quick + await late
+}
+
+@skip_waits
+test "tasks finish in the order of their times" {
+    const started = time.now_ms()
+    const start = () => three()
+    assert start().wait() == 106_000
+    assert seconds(started, time.now_ms()) == 90
+}
+
+async fn answer(ms: i64, limit_ms: i64): String {
+    const work = Channel<i64>.new()
+    const send = async () => {
+        await time.sleep(ms)
+        work.send(42)
+    }
+    send().detach()
+    select {
+        const n = await work.receive() => return "{n ?? 0}"
+        await time.sleep(limit_ms) => return "timed out"
+    }
+}
+
+@skip_waits
+test "a time limit is kept" {
+    const started = time.now_ms()
+    const quick = () => answer(3_000, 60_000)
+    assert quick().wait() == "42"
+    assert seconds(started, time.now_ms()) == 3
+    const slow = () => answer(60_000, 3_000)
+    assert slow().wait() == "timed out"
+    assert seconds(started, time.now_ms()) == 6
+}
+
+@skip_waits
+test "blocking receives give up on time" {
+    const started = time.now_ms()
+    const ch = Channel<i64>.new()
+    assert ch.receive_timeout_blocking(20_000).is_error()
+    assert seconds(started, time.now_ms()) == 20
+    select {
+        ch.receive_blocking() => print("a value")
+        time.sleep_blocking(40_000) => print("the limit passed")
+    }
+    assert seconds(started, time.now_ms()) == 60
+}
+
+async fn next_signal(l: signal.Listener, limit_ms: i64): String {
+    select {
+        const s = await l.receive() => return match s { Ok(got) => "{got}", Err(_) => "closed" }
+        await time.sleep(limit_ms) => return "none"
+    }
+}
+
+@skip_waits
+test "a signal that has come is seen before the clock moves" {
+    const started = time.now_ms()
+    const l = signal.listen([signal.Signal.User1])?
+    signal.raise(signal.Signal.User1)?
+    const now = () => next_signal(l, 60_000)
+    print(now().wait())
+    assert seconds(started, time.now_ms()) == 0
+    print(now().wait())
+    assert seconds(started, time.now_ms()) == 60
+}
+
+test "other tests wait" {
+    const started = date.unix_ms()
+    time.sleep_blocking(20)
+    const took = date.unix_ms() - started
+    assert took >= 20 && took < 10_000
+}

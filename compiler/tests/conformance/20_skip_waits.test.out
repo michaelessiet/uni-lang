@@ -1,0 +1,13 @@
+ok      it gives up after five tries
+quick after 10 s
+late after 6 s
+slow after 90 s
+ok      tasks finish in the order of their times
+ok      a time limit is kept
+the limit passed
+ok      blocking receives give up on time
+SIGUSR1
+none
+ok      a signal that has come is seen before the clock moves
+ok      other tests wait
+6 passed, 0 failed

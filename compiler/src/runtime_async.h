@@ -92,7 +92,7 @@ static void uni_wake_loop(void) {
 static int64_t uni_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    return uni_skipped_to((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, 1);
 }
 
 /* The time `ms` milliseconds after `now`, on the monotonic clock: a wait of `i64.max` is a wait
@@ -101,6 +101,15 @@ static int64_t uni_deadline_after(int64_t now, int64_t ms) {
     if (ms <= 0) return now;
     return ms > INT64_MAX - now ? INT64_MAX : now + ms;
 }
+
+#ifdef UNI_SKIP_WAITS
+/* A `@skip_waits` test would wait until `deadline`: its clocks go there at once. */
+static void uni_skip_until(int64_t deadline) {
+    if (deadline == INT64_MAX) uni_skip_failed("skip to the end of a wait that has none", "");
+    int64_t left = deadline - uni_now_ms();
+    if (left > 0) __atomic_add_fetch(&uni_skipped_ms, left, __ATOMIC_RELAXED);
+}
+#endif
 
 /* Async tasks, timers and waits on sockets belong to the event loop, which runs on the thread
  * that started the program. Code on a worker thread, or on a thread C started, that tried to
@@ -127,6 +136,12 @@ static void uni_nap(int64_t ms) {
         ms -= part;
     }
     return;
+#endif
+#ifdef UNI_SKIP_WAITS
+    if (uni_skip_waits) {
+        uni_skip_until(uni_deadline_after(uni_now_ms(), ms));
+        return;
+    }
 #endif
     /* In pieces of at most a day, which any `time_t` holds. */
     while (ms > 0) {
@@ -578,6 +593,7 @@ static void uni_worker_wait_end(void) {
 /* WASI has no threads, so the job runs at once on this thread, and is then handed over as a
  * worker hands over a job it finished. The results are the same; only nothing runs at once. */
 static void uni_job_submit(uni_task *j) {
+    uni_skip_refuse("start a thread (`spawn`)");
     j->on_release = uni_job_on_release;
     __atomic_add_fetch(&uni_jobs_pending, 1, __ATOMIC_ACQ_REL);
     j->run_job(j);
@@ -596,6 +612,7 @@ static void uni_job_submit(uni_task *j) {
 }
 #else
 static void uni_job_submit(uni_task *j) {
+    uni_skip_refuse("start a thread (`spawn`)");
     j->on_release = uni_job_on_release;
     pthread_mutex_lock(&uni_mu);
     if (uni_workers == 0) {
@@ -1399,6 +1416,21 @@ static void uni_run_loop(uni_task *until, bool top) {
             int64_t wait = uni_timers[0]->deadline - uni_now_ms();
             timeout = wait > 0 ? (int)(wait > 1000000 ? 1000000 : wait) : 0;
         }
+#ifdef UNI_SKIP_WAITS
+        /* Nothing can run before the next timer, or the time limit of a wait on a descriptor (a
+         * signal's; those on a socket or a process are refused), unless what it waits for is
+         * there already. */
+        if (uni_skip_waits && (uni_timer_count || uni_io_dl_count)) {
+            if (uni_io_count) uni_io_wait(0);
+            if (uni_ready_head || uni_completions_due()) continue;
+            int64_t next = uni_timer_count ? uni_timers[0]->deadline : INT64_MAX;
+            if (uni_io_dl_count && uni_io_deadlines[0]->deadline < next) next = uni_io_deadlines[0]->deadline;
+            if (next != INT64_MAX || !uni_io_count) {
+                uni_skip_until(next);
+                continue;
+            }
+        }
+#endif
 #ifdef UNI_DEV
         /* Nothing is running: a safe point to take new code. */
         uni_dev_poll(NULL, 0, NULL, 0);

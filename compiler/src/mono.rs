@@ -148,6 +148,7 @@ fn empty_program() -> Program {
         enums: vec![],
         fns: vec![],
         tests: vec![],
+        skip_waits: vec![],
         benches: vec![],
         main: None,
         interfaces: vec![],

@@ -654,6 +654,79 @@ fn timeouts() {
     assert_eq!(bad.status.code(), Some(2));
 }
 
+/// What a `@skip_waits` test can't do: its own time is all it can skip. Each stops there with a
+/// message, and the test after it runs; a test without the mark may do all of it.
+#[test]
+fn skip_waits_stops_at_what_is_outside() {
+    let body = r#"@experimental import watch
+import net
+import process
+import time
+
+@skip_waits
+test "a thread" {
+    const h = spawn(() => 1)
+    print(h.wait())
+}
+
+@skip_waits
+test "a program" {
+    print(process.run_blocking("true", [])?)
+}
+
+@skip_waits
+test "a listener" {
+    const l = net.listen("127.0.0.1", 0)?
+    print(l.port > 0)
+}
+
+@skip_waits
+test "a connection" {
+    const dial = () => net.connect("127.0.0.1", 9)
+    print(dial().wait().is_error())
+}
+
+@skip_waits
+test "a watch" {
+    const w = watch.open(".")?
+    w.close()
+}
+
+@skip_waits
+test "for ever" {
+    time.sleep_blocking(9_223_372_036_854_775_807)
+}
+
+@skip_waits
+@timeout(20)
+test "for ever, async" {
+    const start = () => time.sleep(9_223_372_036_854_775_807)
+    start().wait()
+}
+
+@skip_waits
+test "an hour" {
+    time.sleep_blocking(3_600_000)
+}
+"#;
+    let s = Scratch::new("skip_waits", &[("marked.uni", body), ("plain.uni", &body.split("@skip_waits\ntest \"for ever\"").next().unwrap().replace("@skip_waits\n", ""))]);
+    let started = Instant::now();
+    let out = s.uni(&["test", "marked.uni"], &[]);
+    let err = text(&out.stderr);
+    assert_eq!(
+        text(&out.stdout),
+        "FAILED  a thread\nFAILED  a program\nFAILED  a listener\nFAILED  a connection\nFAILED  a watch\nFAILED  for ever\nFAILED  for ever, async\nok      an hour\n1 passed, 7 failed\n",
+        "{}",
+        err
+    );
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let why = ": its clock jumps ahead, and nothing outside the test would follow. Take `@skip_waits` off this test";
+    let lines: Vec<String> = ["start a thread (`spawn`)", "start another program", "open a socket", "open a socket", "watch files"].iter().map(|w| format!("panic: a `@skip_waits` test can't {}{}", w, why)).chain((0..2).map(|_| "panic: a `@skip_waits` test can't skip to the end of a wait that has none".to_string())).collect();
+    assert_eq!(err.lines().collect::<Vec<_>>(), lines);
+    let out = s.uni(&["test", "plain.uni"], &[]);
+    assert!(out.status.success(), "{}{}", text(&out.stdout), text(&out.stderr));
+}
+
 const MIXED: &str = r#"test "adds" {
     assert 1 + 1 == 2
 }

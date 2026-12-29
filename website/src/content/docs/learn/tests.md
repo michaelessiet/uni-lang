@@ -77,6 +77,26 @@ ok      parse_port rejects bad input
 `@serial` above a test runs it with no other test running, and `@timeout(5)` gives one test a
 limit.
 
+## Tests that wait
+
+Code that retries, or gives up after a time, makes slow tests. Above such a test, `@skip_waits`
+ends each sleep at once and moves the clock ahead by as much:
+
+```uni norun
+import time
+
+@skip_waits
+test "an hour goes by" {
+    const started = time.now_ms()
+    time.sleep_blocking(3_600_000)
+    assert time.now_ms() - started >= 3_600_000
+}
+```
+
+It takes no time, and `time` and `date` show the hour. Async code works too: timers and time
+limits come in the order they would have. Such a test can't use another program, a thread
+or a socket, since those wouldn't follow its clock. It fails with a message that says so.
+
 ## Examples in doc comments are tests
 
 A ` ```uni ` block in a `///` comment runs as a test too, so documented examples cannot go

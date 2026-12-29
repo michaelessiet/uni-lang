@@ -43,6 +43,7 @@ replaces.
 | [0032](0032-date-offsets-leap-seconds-android.md) | `date` keeps the seconds of offsets (`offset_extra_ms`), reads a second of 60 only as a leap second and as the moment after it, and reads Android's zone setting and one-file database | 2026-12-10 |
 | [0034](0034-keyed-map-hash.md) | Map and Set keys are hashed under a random per-process key with a fast folded-multiply hash (as Go's runtime and foldhash do), not SipHash | 2026-12-11 |
 | [0035](0035-a-panic-fails-its-request.md) | A panic in an HTTP server's handler fails that request with 500 and the server goes on; panics elsewhere still end the program | 2026-12-11 |
+| [0036](0036-skip-waits.md) | A test marked `@skip_waits` ends its sleeps at once and moves its clocks ahead by as much; it stops at another program, thread, socket or file watch | 2026-12-29 |
 
 ## Writing one
 

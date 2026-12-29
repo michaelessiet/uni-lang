@@ -4528,7 +4528,7 @@ impl Gen {
     }
 
     /// `test` blocks after `main`: each calls the functions as `main` does, and asserts on the
-    /// trace. Some are `@serial`, some have a `@timeout`.
+    /// trace. Some are `@serial` or `@skip_waits`, some have a `@timeout`.
     fn gen_tests(&mut self) {
         let n = self.rng.range(1, 3);
         for k in 0..n {
@@ -4541,6 +4541,10 @@ impl Gen {
             }
             if self.rng.pct(40) {
                 self.out.push_str("@timeout(60)\n");
+            }
+            // Such a test may not start a thread, whichever function does it.
+            if !self.out.contains("spawn(") && self.rng.pct(40) {
+                self.out.push_str("@skip_waits\n");
             }
             let _ = writeln!(self.out, "test \"generated test {}\" {{", k);
             self.ind = 1;

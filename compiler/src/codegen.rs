@@ -4174,6 +4174,9 @@ impl<'a> Gen<'a> {
         if self.c_callbacks {
             runtime.push_str("#define UNI_C_CALLBACKS 1\n");
         }
+        if self.opts.test && !self.p.skip_waits.is_empty() {
+            runtime.push_str("#define UNI_SKIP_WAITS 1\n");
+        }
         runtime.push_str(RUNTIME);
         if all || self.p.uses_async || self.uses_sync || self.uses_std {
             runtime.push_str(RUNTIME_ASYNC);
@@ -4656,8 +4659,9 @@ impl<'a> Gen<'a> {
                 let name = c_string(f.is_test.clone().unwrap_or_default().as_bytes());
                 s.push_str(&format!("    if (uni_only >= 0 ? uni_only == {} : (!uni_filter || strstr({}, uni_filter)))\n", n, name));
                 let rt = self.c_type(&f.ret);
+                let (skip, waits) = if self.p.skip_waits.contains(&t) { ("    uni_skip_waits = true;\n", "    uni_skip_waits = false;\n") } else { ("", "") };
                 s.push_str(&format!(
-                    "    {{\n    int64_t started = uni_clock_us();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n    }}\n",
+                    "    {{\n{skip}    int64_t started = uni_clock_ns();\n    uni_test_active = 1;\n    if (setjmp(uni_test_jmp) == 0) {{\n        {} r = {}();\n        uni_test_active = 0;\n        if (r.is_err) {{\n            uni_test_line(false, {}, started); failed++;\n            uni_error_prefix(); uni_write_locked(&uni_stderr_v, uni_as_str(r.err.message)); fputc('\\n', stderr);\n            uni_string_drop(&r.err.message);\n        }} else {{\n            uni_test_line(true, {}, started); passed++;\n        }}\n    }} else {{\n        uni_test_active = 0;\n        uni_test_line(false, {}, started); failed++;\n    }}\n{waits}    }}\n",
                     rt, f.c_name, name, name, name
                 ));
             }
