@@ -1,0 +1,41 @@
+Some(3)
+Some(0)
+Some(2)
+Some(3)
+None
+Some(4)
+notes.txt
+notes.txt
+Some("name")
+None
+Some("name")
+Some("notes")
+None
+Some("")
+uni 3
+1.2
+Some(("key", "a=b"))
+None
+Some(("", ""))
+Some(("a", "b"))
+Some(("Accept", "text/html"))
+None
+ana at example.com
+0 true 0 0
+1 true 1 1
+2 false 1 3
+3 true 3 3
+4 true 4 4
+false true false
+0 0
+true true
+[hé] [] [] [héllo 👋🏽 שלום]
+[hé…] […] [] [héllo 👋🏽 שלום]
+[four] [fo…] []
+3 7 0 -9223372036854775808
+5 8 7 5
+250
+18446744073709551615 1
+3.0 1.0 0.0
+2.5 1.0
+9 [8, 9, 2]

@@ -1095,8 +1095,9 @@ fn computed_handle(e: &ir::Expr) -> bool {
     match &e.kind {
         K::Coerce(Coerce::SharedDeref, h) => !is_simple(h) || computed_handle(h),
         K::Field(b, _) | K::TupleField(b, _) | K::ErrorMessage(b) | K::Unwrap(b) | K::Index(b, _) | K::SliceRange(b, _, _, _) | K::Coerce(_, b) => computed_handle(b),
-        K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast | Builtin::StrTrim, args) => computed_handle(&args[0].expr),
         K::Iter(l) if l.gives_view() => computed_handle(&l.seq),
+        K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => computed_handle(&args[0].expr),
+        K::Builtin(b, args) if b.is_text_part() => computed_handle(&args[0].expr),
         _ => false,
     }
 }
@@ -6445,7 +6446,7 @@ impl<'a> Gen<'a> {
                 return Some(o);
             }
             K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, b) => return self.shared_origin(b),
-            K::Builtin(Builtin::StrTrim, args) => return self.shared_origin(&args[0].expr),
+            K::Builtin(b, args) if b.is_text_part() => return self.shared_origin(&args[0].expr),
             // A returned view points into what the function was given.
             K::Call(f, _, args, _) if crate::check::is_view_type(&e.ty) || self.p.fns[*f].ret_ref => {
                 for a in args {
@@ -8729,7 +8730,8 @@ impl<'a> Gen<'a> {
             | Builtin::MathLn
             | Builtin::MathPow
             | Builtin::MathMin
-            | Builtin::MathMax => {
+            | Builtin::MathMax
+            | Builtin::MathClamp => {
                 let base = match b {
                     Builtin::MathSqrt => "sqrt",
                     Builtin::MathAbs => "fabs",
@@ -8744,11 +8746,16 @@ impl<'a> Gen<'a> {
                     Builtin::MathLn => "log",
                     Builtin::MathPow => "pow",
                     Builtin::MathMin => "uni_min",
-                    _ => "uni_max",
+                    Builtin::MathMax => "uni_max",
+                    _ => "uni_clamp",
                 };
-                let suffix = if *ty == Ty::F32 { "f" } else { "" };
                 let vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
-                format!("{}{}({})", base, suffix, vals.join(", "))
+                match ty {
+                    // Of integers only `min`, `max` and `clamp`, in 64 bits.
+                    Ty::Int(k) => format!("(({}){}{}({}))", self.c_type(ty), base, if k.signed() { "i" } else { "u" }, vals.join(", ")),
+                    Ty::F32 => format!("{}f({})", base, vals.join(", ")),
+                    _ => format!("{}({})", base, vals.join(", ")),
+                }
             }
             Builtin::OsArgs => "uni_args".into(),
             Builtin::WeakGet => {
@@ -9194,13 +9201,39 @@ impl<'a> Gen<'a> {
             Builtin::StrEndsWith => format!("uni_str_ends_with({}, {})", arg(self, 0), arg(self, 1)),
             Builtin::StrContains => format!("uni_str_contains({}, {})", arg(self, 0), arg(self, 1)),
             Builtin::StrContainsChar => format!("uni_str_contains_char({}, {})", arg(self, 0), arg(self, 1)),
-            Builtin::StrFind => {
+            Builtin::StrFind | Builtin::StrRfind => {
                 let ot = self.c_type(ty);
                 let a = arg(self, 0);
                 let b2 = arg(self, 1);
                 let f = self.fresh_name("f");
-                format!("({{ int64_t {} = uni_str_find({}, {}); ({}){{ .has = {} >= 0, .value = {} }}; }})", f, a, b2, ot, f, f)
+                let find = if b == Builtin::StrFind { "uni_str_find" } else { "uni_str_rfind" };
+                format!("({{ int64_t {} = {}({}, {}); ({}){{ .has = {} >= 0, .value = {} }}; }})", f, find, a, b2, ot, f, f)
             }
+            Builtin::StrStripPrefix | Builtin::StrStripSuffix => {
+                let ot = self.c_type(ty);
+                let (s, part) = (self.fresh_name("s"), self.fresh_name("part"));
+                let (has, at) = if b == Builtin::StrStripPrefix { ("starts", format!("{}.len", part)) } else { ("ends", "0".to_string()) };
+                format!(
+                    "({{ uni_str {s} = {}, {part} = {}; uni_str_{has}_with({s}, {part}) ? ({ot}){{ .has = true, .value = {{ UNI_PADD({s}.ptr, {at}), {s}.len - {part}.len }} }} : ({ot}){{0}}; }})",
+                    arg(self, 0),
+                    arg(self, 1)
+                )
+            }
+            Builtin::StrSplitOnce => {
+                let Ty::Option(pair) = ty else { unreachable!() };
+                let (ot, pt) = (self.c_type(ty), self.c_type(pair));
+                let (s, sep, at) = (self.fresh_name("s"), self.fresh_name("sep"), self.fresh_name("at"));
+                format!(
+                    "({{ uni_str {s} = {}, {sep} = {}; int64_t {at} = uni_str_find({s}, {sep}); {at} >= 0 ? ({ot}){{ .has = true, .value = ({pt}){{ {{ {s}.ptr, {at} }}, {{ UNI_PADD({s}.ptr, {at} + {sep}.len), {s}.len - {at} - {sep}.len }} }} }} : ({ot}){{0}}; }})",
+                    arg(self, 0),
+                    arg(self, 1)
+                )
+            }
+            Builtin::StrTakeChars => format!("uni_str_take_chars({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrShorten => format!("uni_str_shorten({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrIsCharBoundary => format!("uni_str_is_char_boundary({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrFloorCharBoundary => format!("uni_str_floor_char_boundary({}, {})", arg(self, 0), arg(self, 1)),
+            Builtin::StrCeilCharBoundary => format!("uni_str_ceil_char_boundary({}, {})", arg(self, 0), arg(self, 1)),
             Builtin::StrTrim => format!("uni_str_trim({})", arg(self, 0)),
             Builtin::StrToUpper => format!("uni_str_to_upper({})", arg(self, 0)),
             Builtin::StrReplace => format!("uni_str_replace({}, {}, {})", arg(self, 0), arg(self, 1), arg(self, 2)),

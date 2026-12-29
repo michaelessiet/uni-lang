@@ -1910,7 +1910,11 @@ offsets, and `text[i]` is the byte (`u8`) at offset `i`. <!--§13/strings-->
 |---|---|
 | `len`, `is_empty()` | |
 | `lines()`, `split(sep)`, `chars()`, `bytes()` | Iterators of views, characters or bytes |
-| `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)` | |
+| `trim()`, `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)`, `find(s)`, `rfind(s)` | |
+| `strip_prefix(s)`, `strip_suffix(s)` | `str?`: a view of the rest, or `None` |
+| `split_once(sep)` | `(str, str)?`: views of both sides of the first `sep` |
+| `take_chars(n)`, `shorten(n)` | A view of the first `n` characters; a new `String` of at most `n`, the last `…` if there were more |
+| `is_char_boundary(i)`, `floor_char_boundary(i)`, `ceil_char_boundary(i)` | Whether a slice may start or end at byte `i` without cutting a character, and the nearest offsets where it may |
 | `to_upper()`, `to_lower()`, `copy()` | Return a new `String`; the case of ASCII letters changes, other characters stay |
 | `replace(from, to)`, `repeat(n)` | Return a new `String` |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |

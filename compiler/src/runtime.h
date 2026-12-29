@@ -729,9 +729,18 @@ UNI_CHECKED(u64, uint64_t, "%llu", unsigned long long)
         if (b != b) return a;                                                                      \
         if (a == b) return signbit(a) ? b : a;                                                     \
         return a > b ? a : b;                                                                      \
-    }
+    }                                                                                              \
+    static inline T uni_clamp##SUF(T x, T lo, T hi) { return uni_max##SUF(lo, uni_min##SUF(x, hi)); }
 UNI_MINMAX(double, )
 UNI_MINMAX(float, f)
+
+/* The same of integers, signed and unsigned: every type of them fits in 64 bits. */
+#define UNI_MINMAX_INT(T, SUF)                                                                     \
+    static inline T uni_min##SUF(T a, T b) { return a < b ? a : b; }                               \
+    static inline T uni_max##SUF(T a, T b) { return a > b ? a : b; }                               \
+    static inline T uni_clamp##SUF(T x, T lo, T hi) { return uni_max##SUF(lo, uni_min##SUF(x, hi)); }
+UNI_MINMAX_INT(int64_t, i)
+UNI_MINMAX_INT(uint64_t, u)
 
 /* ---------- text ---------- */
 
@@ -900,6 +909,38 @@ static int64_t uni_str_find(uni_str a, uni_str b) {
     return uni_str_find_from(a, b, 0);
 }
 
+static int64_t uni_str_rfind(uni_str a, uni_str b) {
+    for (int64_t i = a.len - b.len; i >= 0; i--) {
+        if (b.len == 0 || (a.ptr[i] == b.ptr[0] && memcmp(a.ptr + i, b.ptr, (size_t)b.len) == 0)) return i;
+    }
+    return -1;
+}
+
+/* Whether `i` is where a character of `a` begins, or its end. */
+static inline bool uni_str_is_char_boundary(uni_str a, int64_t i) {
+    return i == 0 || i == a.len || (i > 0 && i < a.len && (a.ptr[i] & 0xC0) != 0x80);
+}
+
+/* The last such offset at or before `i`, and the first at or after it. */
+static int64_t uni_str_floor_char_boundary(uni_str a, int64_t i) {
+    if (i >= a.len) return a.len;
+    while (i > 0 && (a.ptr[i] & 0xC0) == 0x80) i--;
+    return i > 0 ? i : 0;
+}
+
+static int64_t uni_str_ceil_char_boundary(uni_str a, int64_t i) {
+    if (i <= 0) return 0;
+    while (i < a.len && (a.ptr[i] & 0xC0) == 0x80) i++;
+    return i < a.len ? i : a.len;
+}
+
+/* The first `n` characters of `a`, or all of it. */
+static uni_str uni_str_take_chars(uni_str a, int64_t n) {
+    int64_t i = 0;
+    for (; n > 0 && i < a.len; n--) i = uni_str_ceil_char_boundary(a, i + 1);
+    return (uni_str){a.ptr, i};
+}
+
 static inline bool uni_str_contains(uni_str a, uni_str b) {
     return uni_str_find(a, b) >= 0;
 }
@@ -956,6 +997,15 @@ static uni_String uni_str_repeat(uni_str a, int64_t n) {
         have += more;
     }
     s.len = total;
+    return s;
+}
+
+/* At most `n` characters: `a`, or as much of it as leaves room for an ellipsis. */
+static uni_String uni_str_shorten(uni_str a, int64_t n) {
+    if (n <= 0) return (uni_String){0};
+    if (uni_str_take_chars(a, n).len == a.len) return uni_str_to_string(a);
+    uni_String s = uni_str_to_string(uni_str_take_chars(a, n - 1));
+    uni_string_push_bytes(&s, "\xE2\x80\xA6", 3);
     return s;
 }
 

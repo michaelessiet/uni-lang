@@ -510,7 +510,7 @@ fn from_parts(p: Parts): Result<Url> {
     var u = Url { scheme: p.scheme.copy() }
     if p.has_authority {
         var a = p.authority[0..p.authority.len]
-        if const at = last_index(a, '@') {
+        if const at = a.rfind("@") {
             const info = a[0..at]
             a = a[at + 1..a.len]
             match info.find(":") {
@@ -535,7 +535,7 @@ fn from_parts(p: Parts): Result<Url> {
             }
             u.host = host.to_lower()
         } else {
-            if const c = last_index(a, ':') {
+            if const c = a.rfind(":") {
                 host = a[0..c]
                 u.port = parse_port(a[c + 1..a.len])?
             }
@@ -614,17 +614,6 @@ fn check_ipv6(host: str): Result<void> {
     }
 }
 
-fn last_index(s: str, c: u8): i64? {
-    var i = s.len
-    while i > 0 {
-        i -= 1
-        if s[i] == c {
-            return i
-        }
-    }
-    return None
-}
-
 fn first_segment_has_colon(p: str): bool {
     const end = p.find("/") ?? p.len
     return p[0..end].contains(":")
@@ -635,7 +624,7 @@ fn merge(base: Url, rel: str): String {
     if base.has_authority() && base.path.len == 0 {
         return "/{rel}"
     }
-    const cut = match last_index(base.path, '/') {
+    const cut = match base.path.rfind("/") {
         Some(i) => base.path[0..i + 1],
         None => "",
     }

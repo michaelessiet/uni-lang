@@ -476,7 +476,7 @@ fn place_of(e: &ir::Expr) -> Option<Borrow> {
         }
         // The same data, seen as a view.
         K::SliceRange(b, _, _, _) | K::Coerce(Coerce::StrView | Coerce::ListSlice | Coerce::ArraySlice | Coerce::Views, b) => return place_of(b),
-        K::Builtin(Builtin::StrTrim, args) => return place_of(&args[0].expr),
+        K::Builtin(b, args) if b.is_text_part() => return place_of(&args[0].expr),
         _ => return None,
     };
     let mut p = place_of(base)?;
@@ -1227,7 +1227,7 @@ impl<'a> Mc<'a> {
                 out.borrows.push(at);
             }
             K::Builtin(b, args) => {
-                if matches!(b, Builtin::MapGet | Builtin::MapSlot | Builtin::StrTrim | Builtin::ListFirst | Builtin::ListLast) {
+                if b.is_text_part() || matches!(b, Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast) {
                     self.refs_into(&args[0].expr, st, out);
                 } else if is_view_type(&e.ty) {
                     args_of(args, out);

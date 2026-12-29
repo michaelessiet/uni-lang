@@ -155,6 +155,32 @@ type str {
     ///
     /// `const at = line.find("=") ?? return`
     fn find(part: str): i64?
+    /// The byte offset of the last place `part` appears, or `None`.
+    ///
+    /// `const name = path[(path.rfind("/") ?? -1) + 1..path.len]`
+    fn rfind(part: str): i64?
+    /// The text after `prefix`, as a view, or `None` if it doesn't start with it.
+    ///
+    /// `if const name = line.strip_prefix("name: ") { … }`
+    fn strip_prefix(prefix: str): str?
+    /// The text before `suffix`, as a view, or `None` if it doesn't end with it.
+    fn strip_suffix(suffix: str): str?
+    /// What is before and after the first `separator`, as views, or `None` if it isn't there.
+    ///
+    /// `const (key, value) = line.split_once("=") ?? return`
+    fn split_once(separator: str): (str, str)?
+    /// The first `count` characters, as a view, or the whole text if it has no more.
+    fn take_chars(count: i64): str
+    /// The text in at most `count` characters: a copy, or its beginning and `…` if it has more.
+    fn shorten(count: i64): String
+    /// Whether a character begins at this byte offset, or the text ends there. A slice from or
+    /// to any other offset cuts a character in two.
+    fn is_char_boundary(offset: i64): bool
+    /// The last character boundary at or before this offset: `text[0..text.floor_char_boundary(80)]`
+    /// is at most 80 bytes of whole characters.
+    fn floor_char_boundary(offset: i64): i64
+    /// The first character boundary at or after this offset.
+    fn ceil_char_boundary(offset: i64): i64
     /// A view without spaces, tabs and line breaks at either end. Nothing is copied.
     fn trim(): str
     /// A new `String` with ASCII letters in upper case; other characters stay.
@@ -554,7 +580,8 @@ type Channel<T> {
 // ---------- modules built into the compiler ----------
 
 /// Floating-point functions and constants from C's `<math.h>`. Each works on `f64`, or on
-/// `f32` when its first argument is an `f32`; integers are not converted for you.
+/// `f32` when its first argument is an `f32`; integers are not converted for you. `min`, `max`
+/// and `clamp` work on integers too.
 module math {
     /// The square root. `math.sqrt(-1.0)` is NaN.
     fn sqrt(x: f64): f64
@@ -580,10 +607,13 @@ module math {
     fn exp(x: f64): f64
     /// The natural logarithm.
     fn ln(x: f64): f64
-    /// The smaller of two floats; -0.0 is smaller than 0.0, and a NaN gives the other value.
+    /// The smaller of two numbers of one type. Of floats, -0.0 is smaller than 0.0, and a NaN gives the other value.
     fn min(a: f64, b: f64): f64
-    /// The larger of two floats; a NaN gives the other value.
+    /// The larger of two numbers of one type; a NaN gives the other value.
     fn max(a: f64, b: f64): f64
+    /// `x`, or `low` if it is under that, or `high` if it is over that. Where `low` is over
+    /// `high`, `low`.
+    fn clamp(x: f64, low: f64, high: f64): f64
     /// π.
     const PI: f64
     /// e, the base of the natural logarithm.
