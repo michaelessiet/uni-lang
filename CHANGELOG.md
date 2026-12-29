@@ -126,6 +126,9 @@ Everything since 0.1.0.
   (`length()`, `substring`, `unwrap`), syntax of theirs (`===`, `and`, `switch`, `x ? a : b`),
   `import std.fs`, a value on the last line without `return`, and what to do with an optional
   where its value is wanted. A `{` that is never closed is pointed at.
+- A `ui` `Effect`, `Stream`, file dialog, notification or clipboard element is known by its key and
+  where in the program it is written, not by its place among its siblings. Elements that come and go
+  before it no longer cancel it and start it again. One that counted on that takes a new key.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `uni check` on a folder checks a file with tests once, with the program that reads it,
   instead of again as a program of its own: a folder of many tests takes a tenth of the time.
