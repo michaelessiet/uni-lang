@@ -3241,6 +3241,9 @@ struct TextSystem implements layout.Measure {
     /// The width of each text's longest word, by node: a text that gives up room in a row
     /// (`Style.yields`) keeps that much, up to `WORD_KEPT`.
     words: Map<i64, f64> = Map<i64, f64>.new()
+    /// The width each text is never narrower than, inside its padding, by node, where it has one:
+    /// it is measured no narrower either, so that its height is of the lines it has.
+    least: Map<i64, f64> = Map<i64, f64>.new()
     /// The width of each text with all the room it could use, by node: a table's column is
     /// as wide as the widest of its cells' (`Boxes.table_columns`).
     naturals: Map<i64, f64> = Map<i64, f64>.new()
@@ -3251,7 +3254,9 @@ struct TextSystem implements layout.Measure {
         if !self.specs.contains(node) {
             return layout.Size { width: 0, height: 0 }
         }
-        const l = self.set(node, if width_mode == Undefined { None } else { Some(width) })
+        // In less than its least width it is laid out at that width all the same: measured in
+        // what there was, it was as tall as the lines it would have had there.
+        const l = self.set(node, if width_mode == Undefined { None } else { Some(math.max(width, self.least.get(node) ?? 0.0)) })
         const spec = self.specs[node]
         if spec.rows_min > 0 {
             // A text area that grows: as wide as it is given, and as tall as its lines, between
@@ -3567,12 +3572,25 @@ struct Boxes {
             // A text in a row gives up the room its siblings lack, as far as its longest word
             // when it wraps: at its words' whole width, the row's other children were pushed
             // past the row's edge (a badge after a long title, over the border of its panel).
+            var kept: f64? = None
             if in_row && n.style.yields {
                 bs.shrink = 1
                 if n.style.wrap && n.style.min_width == None {
-                    const kept = math.min(texts.words.get(id) ?? 0.0, WORD_KEPT * font_size(n))
-                    bs.min_width = Points(kept + n.style.padding_left + n.style.padding_right)
+                    const word = math.min(texts.words.get(id) ?? 0.0, WORD_KEPT * font_size(n))
+                    kept = Some(word)
+                    bs.min_width = Points(word + n.style.padding_left + n.style.padding_right)
                 }
+            }
+            var least = 0.0
+            if const w = n.style.min_width {
+                least = w - n.style.padding_left - n.style.padding_right
+            } else if const w = kept {
+                least = w
+            }
+            if least > 0 {
+                texts.least[id] = least
+            } else {
+                _ = texts.least.remove(id)
             }
             self.tree.set_style(id, bs)
             if const b = baseline {
@@ -3596,6 +3614,7 @@ struct Boxes {
             _ = texts.specs.remove(id)
             _ = texts.painted.remove(id)
             _ = texts.words.remove(id)
+            _ = texts.least.remove(id)
             _ = texts.naturals.remove(id)
             self.tree.set_baseline(id, None)
         }
@@ -3751,6 +3770,7 @@ struct Boxes {
                 _ = texts.specs.remove(id)
                 _ = texts.painted.remove(id)
                 _ = texts.words.remove(id)
+                _ = texts.least.remove(id)
                 _ = texts.naturals.remove(id)
             }
             self.tree.set_children(id, [])

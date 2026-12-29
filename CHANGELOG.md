@@ -89,6 +89,8 @@ Everything since 0.1.0.
 ### Changed
 
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
+- In `ui`, a wrapping text in a `Row` narrower than its longest word, or than its `min_width`, is
+  as tall as the lines it has. It was as tall as a narrower text, and could stay so.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
