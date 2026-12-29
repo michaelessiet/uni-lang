@@ -103,6 +103,9 @@ Everything since 0.1.0.
   for each row crossed.
 - A `ui` window can float over other programs' windows (`Window(floating: true)`). With `glass`
   on macOS 26 and later it has the system's own Liquid Glass buttons, menus and tooltips.
+- A `ui` window has a largest size as well as a least one (`Window(max_width:, max_height:)`),
+  both followed as the view changes; `resizable: false` keeps it the size it is, and
+  `on_full_screen` tells the program when it fills the screen.
 - `input.key`, `press` and `type_text` take `to:`, a process to send the keys to.
 - `json.Value` is read by path, as `v.text_at("choices.0.delta.content")`, without copying what
   is on the way: `get_path`, `text_at` and `items_at`. `toml.Value.get_path` no longer copies

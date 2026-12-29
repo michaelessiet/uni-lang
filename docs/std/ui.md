@@ -99,7 +99,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 
 | Element | Takes |
 |---|---|
-| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given); see [below](#windows) for the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
+| `Window(title, width: 800, height: 600, theme:, dark_theme:, title_bar:, glass:, menus:, keymap:, key_context:, on_key:, on_active:, key:, on_close:, focused:, on_system:, shown:, floating:, min_width:, min_height:, max_width:, max_height:, resizable: true, on_full_screen:)` | The program's window; its children are laid out top to bottom, and the person can make it no smaller than `min_width` by `min_height` (120 by 80 when not given) and no larger than `max_width` by `max_height`; see [below](#windows) for its size, the title bar, glass and menu bar. One inside the view is another window ([Several windows](#several-windows)) |
 | `App(stays_open:, menus:) { Window(...) ... }` | A program of several windows, each open while it is in the view |
 | `Column(gap:, align:, justify:, on_key:, box)`, `Row(...)` | Children top to bottom, or side by side. In a `Row(wrap: true)`, those that have no room left go on in a line under it, `gap` below (`compiler/tests/programs/ui_row_wrap.uni`) |
 | `Stack(align:, on_key:, box)` | The first child takes its place; the others are laid over it, placed by `align` |
@@ -953,6 +953,17 @@ Window("Chat", on_active: (mut me, on) => me.in_front = on) {
     // ...
 }
 ```
+
+`min_width`, `min_height`, `max_width` and `max_height` are followed as the view changes: a
+sidebar that opens can ask for more room, and a window that is too small for it then grows, its
+top left corner staying where it is. With `resizable: false` the person can't change the
+window's size, zoom it or put it in full screen; the program still can, by giving a least and a
+largest size that are the same.
+
+`on_full_screen` is given `true` once the window fills the screen and `false` once it is back:
+in between it has no title bar, so there is no room to leave for its buttons, and a player may
+put its controls away. Tests say so with `Tester.set_full_screen(on)`, and read the limits with
+`Tester.window_limits()` (`compiler/tests/programs/ui_window_limits.uni`).
 
 ### The pointer
 
