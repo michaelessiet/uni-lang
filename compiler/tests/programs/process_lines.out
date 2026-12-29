@@ -1,0 +1,16 @@
+wrong: 0
+[café ok]
+[]
+[next line]
+[last�]
+None
+exit status 0
+Some("one")
+true
+Some("hal")
+300000
+20000 200010000
+Err(Error { message: "the child's standard output is not a pipe here; ask for one with `Stdio.Piped`" })
+async [aé]
+async [b]
+exit status 0

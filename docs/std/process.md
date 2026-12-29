@@ -38,6 +38,21 @@ async fn main(): Result<void> {
 }
 ```
 
+What a program writes while it runs, a line at a time:
+
+```uni,no_run
+import process
+
+async fn main(): Result<void> {
+    const build = process.command("make", []).stdout(process.Stdio.Piped).spawn()?
+    const lines = build.stdout.lines()
+    while const line = await lines.next()? {
+        print("make: {line}")
+    }
+    print(await build.wait()?)
+}
+```
+
 Stopping a program with everything it started, such as a build that runs compilers, or `git`
 running `ssh`: the program leads a process group of its own, and `terminate` stops the group.
 
@@ -115,10 +130,16 @@ A program started with `spawn` is the caller's: it runs until it ends or is stop
 | `Pipe` | This program's end of a pipe to a child. Copies refer to the same pipe, which is closed when the last copy is dropped |
 | `p.read(max): Task<Result<List<u8>>>`, `p.read_blocking(max)` | Up to `max` bytes (64 KB if left out) as they arrive; an empty list once the child has closed its end |
 | `p.read_all()`, `p.read_text()` and their `_blocking` versions | Everything until the child closes its end, usually when it exits |
+| `p.lines(): Lines` | The lines that come from the pipe, one at a time as they arrive. It reads ahead, so read the pipe through it alone from then on |
+| `lines.next(): Task<Result<String?>>`, `lines.next_blocking()` | The next line, without its `\n` or `\r\n`, once all of it has come; `None` once the child has closed its end. A last line without a line break counts. U+FFFD where it is not UTF-8. A time limit that ran out loses nothing: the next call goes on waiting for the same line |
 | `p.write(text)`, `p.write_bytes(data)` and their `_blocking` versions | Writes to the child's standard input |
 | `p.close()` | Closes this end now, for every copy. Closing `stdin` tells the child its input has ended. Unlike other `close` methods it takes `mut self`, not `own self`: a pipe is a field of its `Child`, which stays usable. Needs the child in a `var` |
 | `p.is_open()` | Whether the pipe is there and not closed |
 | `p.timeout_ms`, `p.with_timeout(ms)` | How long each read or write may wait; 0, the default, for no limit |
+
+`read` gives bytes, which may end inside a character: `String.from_utf8_lossy` of each piece
+would break it in two. For text without lines, such as a progress bar's, give the pieces to an
+[`encoding.utf8_decoder()`](encoding.md#text-in-pieces).
 
 Wait for every child that was spawned, or it stays in the system's process table until this
 program ends. A child's pipes are closed when the last copy of each is dropped, or by `close`;

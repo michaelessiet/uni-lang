@@ -265,6 +265,7 @@ function encoding.base64_decode: pub fn base64_decode(text: str): Result<List<u8
 function encoding.base64url: pub fn base64url(data: [u8]): String
 function encoding.hex: pub fn hex(data: [u8]): String
 function encoding.hex_decode: pub fn hex_decode(text: str): Result<List<u8>>
+function encoding.utf8_decoder: pub fn utf8_decoder(): Utf8Decoder
 function file.append: @blocking pub fn append(path: str): Result<File>
 function file.copy: @blocking pub fn copy(from: str, to: str): Result<i64>
 function file.create: @blocking pub fn create(path: str): Result<File>
@@ -544,6 +545,8 @@ method date.Zone.is_summer_at: pub fn is_summer_at(self, unix_ms: i64): bool
 method date.Zone.local: pub fn local(self, year: i64, month: i64, day: i64, hour: i64 = 0, minute: i64 = 0, second: i64 = 0, ms: i64 = 0): Result<DateTime>
 method date.Zone.offset_min_at: pub fn offset_min_at(self, unix_ms: i64): i64
 method date.Zone.offset_ms_at: pub fn offset_ms_at(self, unix_ms: i64): i64
+method encoding.Utf8Decoder.feed: pub fn feed(mut self, data: [u8]): String
+method encoding.Utf8Decoder.finish: pub fn finish(mut self): String
 method file.File.close: pub fn close(own self)
 method file.File.info: @blocking pub fn info(self): Result<Info>
 method file.File.lock: @blocking pub fn lock(self, exclusive: bool = true): Result<void>
@@ -775,10 +778,13 @@ method process.Command.stdin_from: pub fn stdin_from(own self, mut pipe: Pipe): 
 method process.Command.stdin_text: pub fn stdin_text(own self, text: str): Command
 method process.Command.stdout: pub fn stdout(own self, how: Stdio): Command
 method process.Command.timeout_ms: pub fn timeout_ms(own self, ms: i64): Command
+method process.Lines.next: pub async fn next(self): Result<String?>
+method process.Lines.next_blocking: @blocking pub fn next_blocking(self): Result<String?>
 method process.Output.error_text: pub fn error_text(self): String
 method process.Output.text: pub fn text(self): String
 method process.Pipe.close: pub fn close(mut self)
 method process.Pipe.is_open: pub fn is_open(self): bool
+method process.Pipe.lines: pub fn lines(self): Lines
 method process.Pipe.read: pub async fn read(self, max: i64 = 65536): Result<List<u8>>
 method process.Pipe.read_all: pub async fn read_all(self): Result<List<u8>>
 method process.Pipe.read_all_blocking: @blocking pub fn read_all_blocking(self): Result<List<u8>>
@@ -1070,6 +1076,7 @@ struct csv.Table: pub struct Table
 struct csv.Writer: pub struct Writer
 struct date.DateTime: pub struct DateTime implements Display
 struct date.Zone: pub struct Zone implements Display
+struct encoding.Utf8Decoder: pub struct Utf8Decoder
 struct file.File: pub struct File
 struct file.Info: pub struct Info
 struct file.Options: pub struct Options
@@ -1102,6 +1109,7 @@ struct postgres.Notification: pub struct Notification
 struct postgres.Scram: pub struct Scram
 struct process.Child: pub struct Child
 struct process.Command: pub struct Command
+struct process.Lines: pub struct Lines
 struct process.Output: pub struct Output
 struct process.Pipe: pub struct Pipe
 struct process.Status: pub struct Status implements Display

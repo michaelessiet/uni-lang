@@ -1,4 +1,5 @@
-//! Bytes as text: base64 (RFC 4648), its URL-safe form, and hexadecimal.
+//! Bytes as text: base64 (RFC 4648), its URL-safe form, and hexadecimal; and UTF-8 that arrives
+//! in pieces.
 //!
 //! ```uni
 //! const text = encoding.base64("hello".bytes().to_list())
@@ -114,6 +115,65 @@ pub fn hex_decode(text: str): Result<List<u8>> {
         i += 2
     }
     return out
+}
+
+/// Reads UTF-8 text that arrives in pieces, as from a pipe or a network connection, where a piece
+/// may end inside a character: `feed` gives the characters that are whole and keeps the start of
+/// the last one until the rest of it comes. What isn't UTF-8 is U+FFFD, as in
+/// `String.from_utf8_lossy`, and the texts one after another are what that gives for all the bytes.
+///
+/// ```uni
+/// const cafe = "café".bytes().to_list()
+/// var d = encoding.utf8_decoder()
+/// assert d.feed(cafe[0..4]) == "caf"
+/// assert d.feed(cafe[4..5]) == "é"
+/// assert d.finish() == ""
+/// ```
+pub fn utf8_decoder(): Utf8Decoder {
+    return Utf8Decoder {}
+}
+
+/// Text from bytes that arrive in pieces; `utf8_decoder` makes one.
+pub struct Utf8Decoder {
+    /// The bytes of a character whose end has not come: three at most.
+    held: List<u8> = []
+
+    /// The text `data` brings: every character that ends in it.
+    pub fn feed(mut self, data: [u8]): String {
+        if self.held.len > 0 {
+            self.held.extend(data)
+            const whole = whole_utf8(self.held)
+            const text = String.from_utf8_lossy(self.held[0..whole])
+            self.held = self.held[whole..self.held.len].copy()
+            return text
+        }
+        const whole = whole_utf8(data)
+        self.held.extend(data[whole..data.len])
+        return String.from_utf8_lossy(data[0..whole])
+    }
+
+    /// The end of the text: U+FFFD for each byte of a character that was cut short, which is
+    /// nothing for text that ended well. The decoder can then be used for another text.
+    pub fn finish(mut self): String {
+        const text = String.from_utf8_lossy(self.held)
+        self.held.clear()
+        return text
+    }
+}
+
+/// How many bytes of `data` come before a character at its end that more bytes may complete.
+fn whole_utf8(data: [u8]): i64 {
+    var at = data.len
+    while at > 0 && data.len - at < 3 {
+        at -= 1
+        const b = data[at]
+        if b & 192 == 128 {
+            continue
+        }
+        const len = if b >= 240 && b <= 244 { 4 } else if b >= 224 && b < 240 { 3 } else if b >= 194 && b < 224 { 2 } else { 1 }
+        return if data.len - at < len { at } else { data.len }
+    }
+    return data.len
 }
 
 fn encode64(data: [u8], alphabet: str, pad: bool): String {
