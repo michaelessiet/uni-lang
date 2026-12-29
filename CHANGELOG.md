@@ -201,6 +201,9 @@ Everything since 0.1.0.
   because its `highlight` is a function.
 - A task in a `markdown.Markdown` is laid out as any other item: its text wraps beside the box
   and keeps its bold, code and links. A click on the text no longer ticks the box.
+- In a `ui` `Scroll` or `ListView`, what is out of view is no longer painted, nor the lines of a
+  long text that don't show. `Tester.scene()` leaves them out, so a golden scene may have fewer
+  lines.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a

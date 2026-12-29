@@ -1276,6 +1276,9 @@ the ends; a fling (`Tester.fling(velocity)`) keeps moving as the clock advances,
 iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the arrows scroll
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
 
+- **What is out of view** in a scroll view or a list is not painted: neither its elements nor
+  the lines of a long text that don't show (a shadow or a focus ring that reaches into view is).
+  A `Scroll` still builds and lays out all it holds, which a `ListView` doesn't.
 - **Uniform rows**: `ListView(count:, row_height:, row:)` builds only the rows in view, from
   their offset, which places them by multiplying: a million rows cost what the 20 on screen do
   (0.10 ms a frame scrolling either, `bench/ui/trace/scroll.uni` with `ROWS=1000000`).
