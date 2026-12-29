@@ -1252,6 +1252,7 @@ window, too). The wheel scrolls the view under the pointer, stopping at
 the ends; a fling (`Tester.fling(velocity)`) keeps moving as the clock advances, slowing as
 iOS's does (exponential decay, 325 ms); Page Up and Down, Home and End, and the arrows scroll
 the view under the pointer or around the focus. Tab scrolls the control it focuses into view.
+What comes under a pointer that stays where it is is hovered, and a tooltip shown goes.
 
 - **Uniform rows**: `ListView(count:, row_height:, row:)` builds only the rows in view, from
   their offset, which places them by multiplying: a million rows cost what the 20 on screen do

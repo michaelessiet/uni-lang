@@ -4101,6 +4101,10 @@ struct Runtime {
     layers: List<String> = []
     boxes: Boxes = Boxes {}
     pointer_x: f64 = -1
+    /// Whether the pointer rests there, rather than a finger having been lifted; and whether
+    /// something scrolled under it since what is hovered was last looked for.
+    pointing: bool = false
+    scrolled_under: bool = false
     pointer_y: f64 = -1
     hover: String = ""
     /// The editor with `on_hover` the pointer is over, and the offset it was last given.
@@ -5419,6 +5423,9 @@ struct Runtime {
         self.frames += 1
         self.reveal_caret()
         place_blocks(mut self)
+        if self.dirty.len == 0 || self.last_round {
+            self.hover_scrolled()
+        }
         self.texts.setter.end_frame()
         self.glyphs.end_frame()
         // Terminals told their new size, which builds their owners again.
@@ -5702,6 +5709,23 @@ struct Runtime {
         return self.bar_hover != bar || self.dragging.len > 0 || self.sliding.len > 0 || self.drag_out != None || self.thumb.path.len > 0 || self.hover != hover || self.tip.path != tip || self.tip.shown != shown || menu_marks(self) != menus || self.dirty.len != dirty
     }
 
+    /// After a scroll, a fling's too: what came under a pointer that stays where it is is
+    /// hovered, and what went from under it no longer. A press or a drag holds on to what it
+    /// started on.
+    fn hover_scrolled(mut self) {
+        if !self.scrolled_under || !self.pointing {
+            return
+        }
+        self.scrolled_under = false
+        const held = self.pressed.len > 0 || self.dragging.len > 0 || self.sliding.len > 0 || self.thumb.path.len > 0 || self.drag_out != None
+        if !held {
+            self.hover = self.hit(self.pointer_x, self.pointer_y)
+            // The tooltip of what came under it waits out its delay, however lately another showed.
+            hover_tooltip(mut self)
+            self.tip.shown = false
+        }
+    }
+
     fn pointer_move(mut self, x: f64, y: f64) {
         self.pointer_x = x
         self.pointer_y = y
@@ -5717,6 +5741,8 @@ struct Runtime {
             self.drop_target = if self.inside(x, y) { self.drop_target_at(x, y) } else { "" }
             return
         }
+        self.pointing = true
+        self.scrolled_under = false
         self.hover = self.hit(x, y)
         self.bar_hover = bar_under(self, x, y)
         if self.thumb.path.len > 0 {
