@@ -85,6 +85,10 @@ Everything since 0.1.0.
 - `.selectable()` on a view that holds texts (a message's bubble): a press anywhere in it, beside
   a list's bullet or between two paragraphs, selects from the text nearest it. A selectable
   `markdown.Markdown` does this for its whole document.
+- `ui` text that comes in pieces, as a model's reply does: under `.arriving()` the words added
+  fade in one after another, evenly however large the pieces, and with `ListView(glides: true)`
+  a list at its end moves up on a spring as it grows. Both only paint: nothing is built or laid
+  out for their frames.
 
 ### Changed
 

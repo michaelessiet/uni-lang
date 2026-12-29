@@ -44,6 +44,12 @@ struct ListState {
     /// heights of others are estimates, from another width or from `estimated_height`.
     width: f64 = 0
     measured: Set<i64> = Set<i64> {}
+    /// Under `glides`: how far short of its place its content is drawn, on its way there. It
+    /// glides once it is `settled`: its rows came out as high as it had them. A list just opened,
+    /// or made wider or narrower so that its rows wrap anew, takes its place at once.
+    glide: Spring = Spring {}
+    gliding: bool = false
+    settled: bool = false
 }
 
 /// The heights of a list's rows, summed a prefix at a time (a Fenwick tree): a row's top, and
@@ -185,6 +191,8 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     const most = math.max(0.0, total - viewport)
     // Where it was scrolled, kept to its anchor row wherever that row is now.
     var offset = rt.scroll.get(path) ?? 0.0
+    // Where what is on screen would stay.
+    var stays: f64? = None
     if const a = ls.anchor {
         if const i = anchor_row(ls, a, rows, cx) {
             const kept = row_top(ls, variable, rh, i) + ls.anchor_offset
@@ -192,6 +200,7 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
             // moved on screen.
             ls.shift += kept - offset
             offset = kept
+            stays = kept
         }
     }
     ls.count = count
@@ -211,6 +220,19 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
         }
     }
     offset = math.max(0.0, math.min(offset, most))
+    if const at = stays {
+        // The window's own change of size moves nothing on a spring.
+        const resized = rt.width != rt.motion_width || rt.height != rt.motion_height
+        if n.style.glides && !rt.reduce_motion && !resized && ls.settled && ls.viewport > 0 && math.abs(offset - at) > 0.5 {
+            glide_by(rt, mut ls, offset - at)
+        }
+    }
+    if ls.gliding && (!n.style.glides || rt.reduce_motion || !ls.settled) {
+        ls.gliding = false
+        ls.glide = Spring {}
+    }
+    const glide = glide_of(rt, ls)
+    rt.boxes.glides[path.copy()] = glide
     rt.scroll[path.copy()] = offset
     rt.scroll_max[path.copy()] = most
     // The rows in view: the one at the offset, to the first whose top is at the bottom.
@@ -240,6 +262,19 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
     ls.anchor = if count > 0 { Some(row_key(rows, cx, first)) } else { None }
     ls.anchor_index = first
     ls.anchor_offset = if count > 0 { offset - top_row_top } else { 0.0 }
+    // Drawn short of its place, it shows rows past those there: they are built too, for as long
+    // as it glides.
+    if glide != 0 && count > 0 {
+        const top = math.max(0.0, offset - math.max(glide, 0.0))
+        const foot = math.min(total, offset + viewport - math.min(glide, 0.0))
+        if variable {
+            first = least(first, ls.sums.row_at(top))
+            last = least(count, most_of(last, ls.sums.row_at(foot) + 1))
+        } else if rh > 0 {
+            first = least(first, math.floor(top / rh) as i64)
+            last = least(count, most_of(last, math.ceil(foot / rh) as i64))
+        }
+    }
     // A Copy of a selection that reaches rows out of view is waiting for them: they are
     // built too, this once (`copy_selection`).
     if rt.text_selection.region == path && count > 0 {
@@ -271,6 +306,10 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
         }
     }
     rt.lists[path.copy()] = ls
+}
+
+fn most_of(a: i64, b: i64): i64 {
+    return if a > b { a } else { b }
 }
 
 fn least(a: i64, b: i64): i64 {
@@ -330,7 +369,8 @@ fn settle_lists(mut rt: Runtime): bool {
             changed = true
         }
         ls.viewport = n.frame.height
-        if ls.width != n.frame.width {
+        const wrapped = ls.width != n.frame.width
+        if wrapped {
             // Its rows wrap anew: those out of view are no longer as high as they were.
             ls.width = n.frame.width
             ls.measured.clear()
@@ -367,7 +407,7 @@ fn settle_lists(mut rt: Runtime): bool {
                 const h = c.frame.height
                 if math.abs(h - assumed) > 0.5 {
                     changed = true
-                    if i < above && ls.anchor != None {
+                    if i < above && row >= ls.anchor_index && ls.anchor != None {
                         ls.anchor_offset += h - assumed
                     }
                 }
@@ -375,6 +415,11 @@ fn settle_lists(mut rt: Runtime): bool {
                 _ = ls.measured.insert(k)
                 ls.sums.set(row, h)
             }
+        }
+        if wrapped {
+            ls.settled = false
+        } else if !changed {
+            ls.settled = true
         }
         rt.lists[n.path.copy()] = ls
         if changed {
@@ -516,7 +561,13 @@ fn scrolls_to(n: Node, path: str, views_only: bool, mut found: List<(String, Rec
 /// moved.
 fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
     const most = rt.scroll_max.get(path) ?? 0.0
-    const at = rt.scroll.get(path) ?? 0.0
+    var at = rt.scroll.get(path) ?? 0.0
+    // Taken hold of as it glides, it goes on from where it is seen.
+    if const ls = rt.lists.get(path) {
+        if ls.gliding && dy < 0 {
+            at -= glide_of(rt, ls)
+        }
+    }
     const to = math.max(0.0, math.min(at + dy, most))
     if to == at {
         return false
@@ -530,6 +581,10 @@ fn scroll_by(mut rt: Runtime, path: str, dy: f64): bool {
                 var ls = was
                 ls.anchor = None
                 ls.at_end = to >= most - 0.5
+                if dy < 0 {
+                    ls.gliding = false
+                    ls.glide = Spring {}
+                }
                 rt.lists[path.copy()] = ls
             }
             rt.dirty.push(n.owner.copy())
