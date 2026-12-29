@@ -1,8 +1,10 @@
 // uni: test
 // Rebuilding less (docs/std/ui.md, "Components"): a component whose props are equal to the last
 // build's, and inside which no handler ran, keeps its view when its parent is built again.
-// Events do not count, and are still the parent's latest; a prop that is a `shared` handle or
-// a function, children given in a block, and `@memo(false)` always build again. §11.1/memo
+// Events do not count, and are still the parent's latest; a prop that is a function keeps it
+// too when it is the same one and uses nothing from around it; a prop that is a `shared` handle
+// or a closure over a variable, children given in a block, and `@memo(false)` always build
+// again. §11.1/memo
 @experimental import ui
 @experimental import ui.testing
 
@@ -26,6 +28,41 @@ struct Always implements ui.Component {
 
     fn view(self): ui.View<Always> {
         return Text(self.label)
+    }
+}
+
+struct Shown implements ui.Component {
+    count: i64
+    text_of: fn(i64): String = plain_number
+
+    fn view(self): ui.View<Shown> {
+        return Text(self.text_of(self.count))
+    }
+}
+
+fn plain_number(n: i64): String {
+    return "{n}"
+}
+
+fn in_words(n: i64): String {
+    return if n == 0 { "none" } else { "some" }
+}
+
+struct Numbers implements ui.Component {
+    @state ticks: i64 = 0
+    @state words: bool = false
+
+    fn view(self): ui.View<Numbers> {
+        const ticks = self.ticks
+        return Window("Numbers", width: 400, height: 300) {
+            Button("Tick", on_click: (mut me) => me.ticks += 1)
+            Button("Words", on_click: (mut me) => me.words = true)
+            Shown(count: 7)
+            Shown(count: 0, text_of: if self.words { in_words } else { plain_number })
+            Shown(count: 1, text_of: (n) => "<{n}>")
+            // Over a variable, which may have changed.
+            Shown(count: 2, text_of: (n) => "{n} after {ticks}")
+        }
     }
 }
 
@@ -65,4 +102,13 @@ test "a component with the same props keeps its view" {
     app.click(text: "Tick")
     app.click(text: "b 0 (1)")
     print("tap b again: {app.exists(text: "ticks 2, last b at 2")}")
+}
+
+test "a function as a prop" {
+    var app = ui.testing.start(Numbers {})
+    print("first: Shown {app.builds("Shown")}")
+    app.click(text: "Tick")
+    print("tick: Shown {app.builds("Shown")}, {app.exists(text: "2 after 1")}")
+    app.click(text: "Words")
+    print("another function: Shown {app.builds("Shown")}, {app.exists(text: "none")}, {app.exists(text: "<1>")}")
 }

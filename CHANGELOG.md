@@ -174,6 +174,11 @@ Everything since 0.1.0.
 - A `ui` window is laid out at most once a frame, and not at all for one in which only springs,
   leaving views or fading scroll bars moved. A spinner scrolled out of view, and a scroll bar
   waiting to fade, no longer keep a window drawing.
+- A component keeps its view when a prop that is a function is the same one and uses no
+  variable from around it. A `markdown.Markdown` was built again with every build of its parent,
+  because its `highlight` is a function.
+- A task in a `markdown.Markdown` is laid out as any other item: its text wraps beside the box
+  and keeps its bold, code and links. A click on the text no longer ticks the box.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a

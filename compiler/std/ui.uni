@@ -3548,7 +3548,8 @@ fn content_size(n: Node, mut texts: TextSystem): layout.Size? {
         Checkbox | Switch | Radio => {
             const t = texts.line(n.text, 14, 400)
             const box_w = if n.kind == Switch { 28.0 } else { 16.0 }
-            layout.Size { width: box_w + 8 + t.width, height: math.max(18.0, t.height) }
+            // With no label it is its box alone, its name given with `.accessibility(label:)`.
+            layout.Size { width: if n.text.len == 0 { box_w } else { box_w + 8 + t.width }, height: math.max(18.0, t.height) }
         }
         Select => {
             var w = 0.0
@@ -8130,7 +8131,12 @@ fn layout_text(n: Node, depth: i64, mut out: String) {
     var what = kind_name(n.kind).copy()
     match n.kind {
         Component => what = n.label.copy()
-        Text | RichText | Button | Checkbox | Switch | Radio | Window | MenuButton | MenuItem | Tooltip => what = "{what} \"{n.text}\""
+        // One with no label drawn is told by the name it has for a screen reader.
+        Checkbox | Switch | Radio => {
+            const name: str = if n.text.len > 0 { n.text } else { n.label }
+            what = "{what} \"{name}\""
+        }
+        Text | RichText | Button | Window | MenuButton | MenuItem | Tooltip => what = "{what} \"{n.text}\""
         TextField | TextArea | Select => what = "{what} \"{n.text.replace("\n", "\\n")}\" ({n.label})"
         IconButton | Icon | Image | Canvas => what = "{what} ({n.label})"
         Slider => what = "{what} ({n.label}) {number_text(n.style.value)}"
