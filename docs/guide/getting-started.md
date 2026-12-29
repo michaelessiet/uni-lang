@@ -833,7 +833,9 @@ tests whose names contain `clamp`.
 
 Each test runs in a process of its own, several at a time, and the results come in the
 order the tests are written. A test that must not run beside others is `@serial`; one that
-may hang gets `@timeout(5)`, or every test a limit with `--timeout 5`. `--format junit` is
+may hang gets `@timeout(5)`, or every test a limit with `--timeout 5`. One that mostly sleeps
+is `@skip_waits`: its sleeps end at once and its clock goes ahead by as much, as long as it uses
+no other program, thread or socket. `--format junit` is
 for CI, `--coverage` shows which lines the tests ran, and `--list` and `--fail-fast` do
 what they say.
 

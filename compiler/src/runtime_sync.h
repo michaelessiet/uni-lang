@@ -26,6 +26,13 @@ static void uni_cond_init(pthread_cond_t *cv) {
 static bool uni_cond_wait_until(pthread_cond_t *cv, pthread_mutex_t *mu, int64_t deadline) {
     int64_t left = deadline - uni_now_ms();
     if (left <= 0) return false;
+#ifdef UNI_SKIP_WAITS
+    /* No other thread is there to signal it: the wait lasts until its deadline. */
+    if (uni_skip_waits) {
+        uni_skip_until(deadline);
+        return false;
+    }
+#endif
     /* A wait with no end in sight wakes now and then, which the callers' loops allow for: a
      * 32-bit `time_t` holds no deadline further away than 2038. */
     if (left > 1000000000) left = 1000000000;

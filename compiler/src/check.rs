@@ -405,6 +405,8 @@ pub struct Checker<'a> {
     c_aliases: HashMap<String, Span>,
     c_items: Option<crate::cimport::Probed>,
     uses_async: bool,
+    /// The tests marked `@skip_waits`.
+    skip_waits: Vec<ir::FnId>,
     /// A generic method that implements an interface's method: its own type arguments that
     /// make it match, as `transaction<void>` for `sql.Database.transaction`.
     method_targs: HashMap<usize, Vec<Ty>>,
@@ -1019,6 +1021,7 @@ impl<'a> Checker<'a> {
             c_aliases: HashMap::new(),
             c_items: None,
             uses_async: false,
+            skip_waits: vec![],
             method_targs: HashMap::new(),
             closure_count: 0,
             closure_home: (String::from("top"), 0),
@@ -1311,6 +1314,7 @@ impl<'a> Checker<'a> {
             enums,
             fns,
             tests,
+            skip_waits: std::mem::take(&mut self.skip_waits),
             benches,
             main,
             interfaces,
@@ -2216,17 +2220,20 @@ impl<'a> Checker<'a> {
                 ast::Item::Test(t) => {
                     for a in &t.attrs {
                         let ok = match (a.name.as_str(), &a.arg) {
-                            ("serial", None) => true,
+                            ("serial" | "skip_waits", None) => true,
                             ("timeout", Some(n)) => n.parse::<f64>().map(|n| n > 0.0).unwrap_or(false),
                             _ => false,
                         };
                         if !ok {
                             let msg = if a.name == "timeout" { "`@timeout` takes a number of seconds, as in `@timeout(10)`".to_string() } else { format!("unknown attribute `@{}` on a test", a.name) };
-                            self.err(Diagnostic::new("E0006", msg, a.span, "a test may be `@serial` and `@timeout(SECONDS)`"));
+                            self.err(Diagnostic::new("E0006", msg, a.span, "a test may be `@serial`, `@skip_waits` and `@timeout(SECONDS)`"));
                         }
                     }
                     test_count += 1;
                     let id = self.fns.len();
+                    if t.attrs.iter().any(|a| a.name == "skip_waits") {
+                        self.skip_waits.push(id);
+                    }
                     self.fns.push(FnInfo {
                         name: format!("test \"{}\"", t.name),
                         span: t.span,
@@ -2247,7 +2254,6 @@ impl<'a> Checker<'a> {
                         export: None,
                         public: false,
                     });
-                    let _ = id;
                 }
                 ast::Item::Import(imp) => {
                     if let Some(h) = &imp.c_header {

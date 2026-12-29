@@ -2755,8 +2755,8 @@ objc class Clicker: NSView {
 | `@state` | On a field of a component type: the component's own state, kept between builds (section 11.1) |
 | `@memo(false)` | On a component type: its view is built whenever its parent's is, even with the same props (section 11.1) |
 
-A `test` block may be `@serial` and `@timeout(SECONDS)` (section 20). Any
-other attribute, or one with the wrong arguments, is E0006. Arguments are
+A `test` block may be `@serial`, `@skip_waits` and `@timeout(SECONDS)`
+(section 20). Any other attribute, or one with the wrong arguments, is E0006. Arguments are
 numbers and fixed strings, a named one written `name: value` as in a call. <!--§14/attribute-args-->
 
 **What may change.** An experimental part of the standard library warns
@@ -3360,6 +3360,32 @@ test "answers quickly" { ... }
 `--timeout SECS` gives every test without `@timeout` a limit; a test that
 reaches its limit is stopped and reported as failed, with its name. With no
 limit a test may run for ever. <!--§20/timeout-->
+
+**Skipping waits.** In a test marked `@skip_waits`, a sleep ends at once and
+the program's clocks go ahead by as much, so code that waits is tested in no
+time and still sees the time it asked for: <!--§20/skip-waits-->
+
+```uni
+@skip_waits
+test "it gives up after five tries" {
+    const started = time.now_ms()
+    assert fetch_with_retries().is_error()              // sleeps for 15.5 seconds
+    assert time.now_ms() - started >= 15_500            // which took none
+}
+```
+
+`time.now_ms` and the times `date` gives both follow, and go on running as
+usual between waits. Async code goes ahead to the next timer only when nothing
+else can run, so tasks finish in the order they would have, and a `select`, a
+`receive_timeout` or a blocking `select` keeps its time limit. A signal that
+has come is taken before the clock moves. `--timeout` and `@timeout` still
+count real time. <!--§20/skip-waits-order-->
+
+The clock is the test's own, so a marked test can't start another program or
+a thread (`spawn`), open a socket or watch files: nothing outside the test
+would follow when the clock jumps ahead. It stops there and fails with a
+message that says so, and so does a wait with no end. C code that reads the
+system's clock or starts threads by itself isn't seen. <!--§20/skip-waits-outside-->
 
 `--list` prints the tests, `FILE: NAME` for several files, without building
 anything. `--format json` prints one JSON object per line for each test

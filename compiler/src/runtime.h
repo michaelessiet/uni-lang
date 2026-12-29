@@ -169,10 +169,54 @@ static void uni_error_prefix(void) {
     fputs(uni_color_err() ? "\x1b[1;31merror:\x1b[0m " : "error: ", stderr);
 }
 
+/* ---------- `@skip_waits` tests ---------- */
+
+/* A test marked `@skip_waits` (SPEC.md section 20) doesn't wait: where the program would sleep,
+ * its clocks go ahead by as much instead. Only test programs have this: `UNI_SKIP_WAITS` is
+ * defined for one with such a test, and in the runtime that debug builds share, which `uni test`
+ * uses too. */
+#ifdef UNI_SKIP_WAITS
+/* Set by `main` around each marked test. */
+UNI_GLOBAL bool uni_skip_waits;
+/* How far ahead of the system's clocks the program's are, in milliseconds; atomic. */
+UNI_GLOBAL int64_t uni_skipped_ms;
+
+/* The system's time `t`, in units of which a millisecond has `per_ms`, as the program sees it. */
+static int64_t uni_skipped_to(int64_t t, int64_t per_ms) {
+    int64_t by, seen;
+    bool far = __builtin_mul_overflow(__atomic_load_n(&uni_skipped_ms, __ATOMIC_RELAXED), per_ms, &by);
+    return far || __builtin_add_overflow(t, by, &seen) ? INT64_MAX : seen;
+}
+
+/* The end of a marked test that cannot go on. */
+static UNI_NORETURN void uni_skip_failed(const char *what, const char *why) {
+    fflush(stdout);
+    fputs(uni_color_err() ? "\x1b[1;31mpanic:\x1b[0m " : "panic: ", stderr);
+    fprintf(stderr, "a `@skip_waits` test can't %s%s\n", what, why);
+    if (uni_test_active && uni_is_main) longjmp(uni_test_jmp, 1);
+    exit(101);
+}
+
+/* The program is about to do `what`, whose time isn't its own to skip. */
+static void uni_skip_refuse(const char *what) {
+    if (uni_skip_waits) uni_skip_failed(what, ": its clock jumps ahead, and nothing outside the test would follow. Take `@skip_waits` off this test");
+}
+#else
+#define uni_skipped_to(t, per_ms) (t)
+#define uni_skip_refuse(what) ((void)0)
+#endif
+
+/* The time programs see, unlike `uni_clock_ns`, which times tests and benchmarks. */
 static int64_t uni_clock_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+    return uni_skipped_to((int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000, 1000);
+}
+
+static int64_t uni_clock_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
 /* One line per test: `ok      name` or `FAILED  name`, with its time in microseconds after a
@@ -181,15 +225,9 @@ static void uni_test_line(bool ok, const char *name, int64_t started) {
     if (uni_test_quiet) return;
     fputs(ok ? "ok      " : "FAILED  ", stdout);
     fputs(name, stdout);
-    if (getenv("UNI_TEST_TIMES")) printf("\t%lld", (long long)(uni_clock_us() - started));
+    if (getenv("UNI_TEST_TIMES")) printf("\t%lld", (long long)((uni_clock_ns() - started) / 1000));
     fputc('\n', stdout);
     fflush(stdout);
-}
-
-static int64_t uni_clock_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
 static int uni_bench_cmp(const void *a, const void *b) {

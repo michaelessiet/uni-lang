@@ -75,7 +75,7 @@ function uni(hljs) {
   const ATTRIBUTE = {
     scope: "meta",
     variants: [
-      {relevance: 4, match: /@(?:blocking|experimental|deprecated|reorder|noinline|inline|export|bench|serial|timeout)\b/},
+      {relevance: 4, match: /@(?:blocking|experimental|deprecated|reorder|noinline|inline|export|bench|serial|skip_waits|timeout)\b/},
       {match: /@[A-Za-z_]\w*/}
     ]
   }

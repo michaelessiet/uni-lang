@@ -67,6 +67,9 @@ Everything since 0.1.0.
   ([0024](docs/decisions/0024-target.md)). `uni check --all-targets` checks every system.
 - Assets: files in a project's `assets` folder, checked when compiling and built into the
   program ([0025](docs/decisions/0025-assets.md)).
+- A test marked `@skip_waits` ends its sleeps at once and moves its clocks ahead by as much, so
+  code that retries or times out is tested in milliseconds
+  ([0036](docs/decisions/0036-skip-waits.md)).
 - Apps: `uni build --app` makes a macOS app, which `--sign`, `--dmg` and `--notarize` finish,
   and an Android APK. `uni run:ios` and `uni run:android` run a program on a phone, a simulator
   or an emulator ([guide](docs/guide/building.md)).
