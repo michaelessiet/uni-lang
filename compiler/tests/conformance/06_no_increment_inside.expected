@@ -1,0 +1,11 @@
+error[E0001]: Uni has no `++`
+  --> compiler/tests/conformance/06_no_increment_inside.uni:4:12
+   |
+ 4 |     print(n++)
+   |            ^^ change the variable in a statement of its own, with `+= 1`
+
+error[E0001]: Uni has no `++`
+  --> compiler/tests/conformance/06_no_increment_inside.uni:5:16
+   |
+ 5 |     const m = n++
+   |                ^^ change the variable in a statement of its own, with `+= 1`

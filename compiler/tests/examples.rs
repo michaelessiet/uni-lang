@@ -1070,6 +1070,18 @@ fn folders() {
     assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
     let e = uni(&["check", "compiler/tests/errors"]);
     assert!(!e.status.success());
+    // An error in a file that others import, and that is checked on its own too, is told once.
+    let dir = std::env::temp_dir().join(format!("uni-folders-test-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    std::fs::write(dir.join("uni.toml"), "[package]\nname = \"app\"\n").unwrap();
+    std::fs::write(dir.join("main.uni"), "import shapes.square\n\nfn main() {\n    square.draw()\n}\n").unwrap();
+    std::fs::write(dir.join("shapes/square.uni"), "import shapes.line\n\npub fn draw() {\n    line.draw()\n}\n\nfn side(): i64 {\n    return 1\n}\n").unwrap();
+    std::fs::write(dir.join("shapes/line.uni"), "import shapes.square\n\npub fn draw() {\n    print(square.side())\n}\n").unwrap();
+    let e = uni(&["check", dir.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&e.stderr).to_string();
+    assert_eq!(err.matches("error[").count(), 1, "{}", err);
+    assert!(err.contains("`side` is private to module `shapes.square`"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The CSV benchmark at a small size: the same results as `examples/25_csv_benchmark.out`, in

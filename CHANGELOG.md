@@ -91,6 +91,11 @@ Everything since 0.1.0.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- Suggestions that `uni check` gives put an expression in parentheses where what they add would
+  go to its last part alone: `(name ?? "none").copy()`, `(a + 1) as i32`. For two number types
+  they convert the side that holds less, so `count * 2.5` keeps its fraction. `uni fix` rewrites
+  `n++` only where it is a statement, and a name of one or two letters is no longer taken for
+  another one.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 
 ## 0.1.0 (2026-12-08)

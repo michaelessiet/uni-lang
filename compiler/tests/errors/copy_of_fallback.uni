@@ -1,0 +1,8 @@
+// `.copy()` after `??` would copy the fallback alone, and be suggested again.
+fn title(name: str?): String {
+    return name ?? "none"
+}
+
+fn main() {
+    print(title(None))
+}
