@@ -22,6 +22,9 @@ Everything since 0.1.0.
 - A view into a locked value can no longer be kept past the statement that locks it in any form:
   `const t = m.lock().text.trim()`, a slice, or a list or an optional of views is E0713, as
   `const p = m.lock()` was. It read memory that others may have freed. Add `.copy()`.
+- `m.lock().names.get(id)?.copy()` copies while it holds the lock. It gave the lock back before the
+  part after `?`, or before the copy `.ok()` and `.err()` make, so another thread could free the
+  value while it was read.
 - Calling an `async fn` or `time.sleep` in a closure given to `spawn` is E0704. Call the
   `_blocking` version, which the error names
   ([0027](docs/decisions/0027-async-runtime-safety.md)).

@@ -604,6 +604,20 @@ fn double_locks(stmts: &[ir::Stmt], src: &crate::source::Source) -> Vec<Diagnost
                         }
                     }
                 }
+                // The rest of a chain runs with what its start locked still held, and gives the
+                // locks back with its value, unless that is a view.
+                K::Match(m) if m.chain => {
+                    let mut within = held.clone();
+                    self.expr(&m.scrut, &mut within);
+                    for arm in &m.arms {
+                        if let ir::ArmBody::Expr(x) = &arm.body {
+                            self.expr(x, &mut within.clone());
+                        }
+                    }
+                    if is_view_type(&m.ty) {
+                        *held = within;
+                    }
+                }
                 K::Match(m) => {
                     self.head(&m.scrut, held);
                     let before = held.clone();
@@ -4584,7 +4598,7 @@ impl<'a> Checker<'a> {
             ir_arms.push(ir::Arm { pats: vec![pat], guard: None, body: ir::ArmBody::Block(ir::Block { stmts: body }) });
         }
         let scrut = self.mk(K::Local(idx), crate::types::I64, span);
-        stmts.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms: ir_arms, ty: Ty::Void, by_ref: false })));
+        stmts.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms: ir_arms, ty: Ty::Void, by_ref: false, chain: false })));
         self.pop_scope();
         out.push(ir::Stmt::Block(ir::Block { stmts }));
     }
@@ -8261,6 +8275,8 @@ impl<'a> Checker<'a> {
                 (self.consume(b), ot)
             }
         };
+        // No lock is held across an `await`.
+        let chain = !has_await(&body);
         let none = if ty == Ty::Void { ir::ArmBody::Block(ir::Block { stmts: vec![] }) } else { ir::ArmBody::Expr(self.mk(K::NoneLit, ty.clone(), span)) };
         let some = if ty == Ty::Void { ir::ArmBody::Block(ir::Block { stmts: vec![ir::Stmt::Expr(body)] }) } else { ir::ArmBody::Expr(body) };
         let m = ir::Match {
@@ -8268,6 +8284,7 @@ impl<'a> Checker<'a> {
             arms: vec![ir::Arm { pats: vec![ir::Pat::Some(Box::new(ir::Pat::Bind(id)))], guard: None, body: some }, ir::Arm { pats: vec![ir::Pat::Wild], guard: None, body: none }],
             ty: ty.clone(),
             by_ref: false,
+            chain,
         };
         self.mk(K::Match(Box::new(m)), ty, span)
     }
@@ -8818,7 +8835,7 @@ impl<'a> Checker<'a> {
         if !sty.is_poison() {
             self.check_exhaustive(&arms, &sty, m.head, span);
         }
-        (ir::Match { scrut, arms, ty, by_ref }, keep)
+        (ir::Match { scrut, arms, ty, by_ref, chain: false }, keep)
     }
 
     /// `if cond` after an arm's patterns. It reads the bindings and moves nothing: when it is
@@ -12790,6 +12807,7 @@ impl<'a> Checker<'a> {
                     arms: vec![ir::Arm { pats: vec![pat], guard: None, body: ir::ArmBody::Expr(some) }, ir::Arm { pats: vec![ir::Pat::Wild], guard: None, body: ir::ArmBody::Expr(none) }],
                     ty: ot.clone(),
                     by_ref: false,
+                    chain: true,
                 };
                 return self.mk(K::Match(Box::new(mt)), ot, span);
             }
@@ -13599,7 +13617,7 @@ impl<'a> Checker<'a> {
                 out.push(ir::Stmt::Block(b));
             }
             ir::Stmt::Match(m) => {
-                let ir::Match { scrut, arms, ty, by_ref } = *m;
+                let ir::Match { scrut, arms, ty, by_ref, chain } = *m;
                 let scrut = self.lift_expr(scrut, out);
                 let mut new_arms = vec![];
                 for arm in arms {
@@ -13611,7 +13629,7 @@ impl<'a> Checker<'a> {
                     };
                     new_arms.push(ir::Arm { pats: arm.pats, guard, body });
                 }
-                out.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms: new_arms, ty, by_ref })));
+                out.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms: new_arms, ty, by_ref, chain })));
             }
             ir::Stmt::Return(Some(e)) => {
                 let e = self.lift_expr(e, out);
@@ -13814,7 +13832,7 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Match(m) => {
-                let ir::Match { scrut, arms, ty: mty, by_ref } = *m;
+                let ir::Match { scrut, arms, ty: mty, by_ref, chain } = *m;
                 let waits = arms.iter().any(|a| {
                     a.guard.as_ref().map(has_await).unwrap_or(false)
                         || match &a.body {
@@ -13828,7 +13846,7 @@ impl<'a> Checker<'a> {
                 });
                 let scrut = self.lift_expr(scrut, out);
                 if !waits {
-                    K::Match(Box::new(ir::Match { scrut, arms, ty: mty, by_ref }))
+                    K::Match(Box::new(ir::Match { scrut, arms, ty: mty, by_ref, chain }))
                 } else {
                     let dest = self.lift_dest(&ty, span, out);
                     let arms = arms
@@ -13842,7 +13860,7 @@ impl<'a> Checker<'a> {
                             ir::Arm { pats: arm.pats, guard, body: ir::ArmBody::Block(body) }
                         })
                         .collect();
-                    out.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms, ty: Ty::Void, by_ref })));
+                    out.push(ir::Stmt::Match(Box::new(ir::Match { scrut, arms, ty: Ty::Void, by_ref, chain })));
                     return self.lift_result(dest, ty, span);
                 }
             }

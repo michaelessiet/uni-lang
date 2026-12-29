@@ -5934,7 +5934,7 @@ impl<'a> Gen<'a> {
             s = format!("(*{})", self.lname(&s0));
         } else {
             let v = self.borrow(&m.scrut);
-            let v = self.lock_scope(&m.scrut, v);
+            let v = if m.chain { v } else { self.lock_scope(&m.scrut, v) };
             s = self.lname(&s0);
             let d = self.decl(&st, &s0, &v);
             self.line(&format!("{{ {}", d));
@@ -7644,11 +7644,18 @@ impl<'a> Gen<'a> {
                 self.match_code(m, if has_value { Some(&target) } else { None });
                 let code = std::mem::replace(&mut self.out, saved);
                 self.ind = saved_ind;
-                if has_value {
+                let code = if has_value {
                     let rt = self.c_type(&e.ty);
                     format!("({{ {} {}; {} {}; }})", rt, target, self.one_line(&code), target)
                 } else {
                     format!("({{ {} }})", self.one_line(&code))
+                };
+                // A chain gives back what its start locked once it has its value, or, where
+                // that is a view of what is locked, with the statement.
+                if m.chain && !crate::check::is_view_type(&e.ty) {
+                    self.lock_scope(&m.scrut, code)
+                } else {
+                    code
                 }
             }
             K::Block(..) => {

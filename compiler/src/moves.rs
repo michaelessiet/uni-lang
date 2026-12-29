@@ -2141,7 +2141,9 @@ impl<'a> Mc<'a> {
             self.open_bindings();
             for (b, path) in binds {
                 self.declared(b);
-                self.bind_part(b, &[&m.scrut], &path, false, &mut s);
+                // The rest of a chain runs while the locks its start took are held.
+                let kept = if m.chain { None } else { Some(m.scrut.span) };
+                self.bind_from(b, &[&m.scrut], &path, false, kept, &mut s);
             }
             if let Some(g) = &arm.guard {
                 // The guard's temporaries are freed before the arm runs.
