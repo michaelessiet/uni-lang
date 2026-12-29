@@ -1,0 +1,68 @@
+// uni: test
+// `Progress`, a bar filled as far as something has come, and `Segmented`, one of a few options
+// all in sight (docs/std/ui.md, the table of elements).
+@experimental import ui
+@experimental import ui.testing
+
+struct Copying implements ui.Component {
+    @state done: f64 = 0.4
+    @state shown: i64 = 1
+
+    fn view(self): ui.View<Copying> {
+        return Window("Copying", width: 400, height: 300) {
+            Column(gap: 12, padding: 10, align: Start) {
+                Progress(self.done, label: "Copying files", width: 200, key: 1)
+                Progress(self.done, label: "The whole", key: 2)
+                Segmented(self.shown, options: ["Day", "Week", "Month"], label: "Show", on_change: (mut me, i) => me.choose(i), key: 3)
+                Segmented(self.shown, options: ["On", "Off"], label: "Even", on_change: (mut me, i) => me.choose(i), size: Small, width: 206, key: 4)
+                Button("More", on_click: (mut me) => me.more())
+            }
+        }
+    }
+
+    fn choose(mut self, i: i64) {
+        self.shown = i
+    }
+
+    fn more(mut self) {
+        self.done = self.done + 0.35
+    }
+}
+
+fn bars(app: ui.Tester<Copying>) {
+    for k in 1..3 {
+        const f = app.frame_of(key: k)
+        print("{k}: {f.width:.0}x{f.height:.0}")
+    }
+}
+
+test "a bar as full as it says" {
+    var app = ui.testing.start(Copying {})
+    bars(app)
+    for i in 0..3 {
+        for line in app.accessibility().split("\n") {
+            if line.contains("progress") {
+                print(line.trim())
+            }
+        }
+        app.click(text: "More")
+    }
+    // More than done is done.
+    assert app.accessibility().contains("100%")
+}
+
+test "one of a few" {
+    var app = ui.testing.start(Copying {})
+    print(app.accessibility())
+    app.click(text: "Month")
+    assert app.root.shown == 2
+    // The arrows move between them, and Space chooses.
+    app.press("left")
+    app.press("space")
+    assert app.root.shown == 1
+    // Shared out evenly in a width of its own.
+    const on = app.frame_of(label: "On")
+    const off = app.frame_of(label: "Off")
+    assert on.width == off.width
+    print("{on.width:.1}")
+}

@@ -84,6 +84,8 @@ Everything since 0.1.0.
   date's pattern leave out the padding.
 - A response the HTTP client got has its `set-cookie` headers one by one in `cookies`. The one
   header they are joined into cannot be split, since a cookie's date holds a comma.
+- `ui` has `Progress`, a bar as full as something has come, and `Segmented`, one of a few
+  options all in sight.
 - Experimental modules: `accessibility`, `assets`, `grpc`, `input`, `jsonschema`, `protobuf`,
   `screen` and `treesitter`. `image` reads JPEG, GIF, ICO and WebP.
 - `process.command(...).timeout_ms(ms, keep_output: true)` gives what the program wrote when its
