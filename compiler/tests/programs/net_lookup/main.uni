@@ -1,0 +1,53 @@
+// A time limit covers the whole of connecting, in blocking calls as in async ones: a name lookup
+// that takes longer is left behind (a blocking connect used to wait for it), and an address that
+// never answers takes only its share, so that the next one is tried (it used to take all).
+import c "names.h"
+import net
+import net.{Conn}
+import time
+
+fn said(r: Result<Conn>): String {
+    match r {
+        Ok(_) => return "connected"
+        Err(e) => return if net.is_timeout(e) { "timed out" } else { e.message.copy() }
+    }
+}
+
+@blocking
+fn blocking(port: i64) {
+    const start = time.now_ms()
+    print("  slow.test: {said(net.connect_blocking("slow.test", port, timeout_ms: 300))}, before the name was found: {time.now_ms() - start < 15000}")
+    print("  two.test: {said(net.connect_blocking("two.test", port, timeout_ms: 3000))}")
+    print("  127.0.0.2: {said(net.connect_blocking("127.0.0.2", port, timeout_ms: 300))}")
+    print("  no.test: {net.connect_blocking("no.test", 80, timeout_ms: 300).is_error()}")
+}
+
+async fn main(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const port = l.port
+    var ready = 0
+    unsafe { ready = c.dead_port(port) }
+    if ready == 0 {
+        return error("no port where nothing answers")
+    }
+    print("async")
+    const start = time.now_ms()
+    print("  slow.test: {said(await net.connect("slow.test", port, timeout_ms: 300))}, before the name was found: {time.now_ms() - start < 15000}")
+    print("  two.test: {said(await net.connect("two.test", port, timeout_ms: 3000))}")
+    // Several at once: each has a time limit of its own, which moves on with its addresses.
+    var many: List<Task<Result<Conn>>> = []
+    for i in 0..20 {
+        many.push(net.connect("two.test", port, timeout_ms: 2000 + i * 50))
+    }
+    var connected = 0
+    while const one = many.pop() {
+        if !(await one).is_error() {
+            connected += 1
+        }
+    }
+    print("  20 at once: {connected} connected")
+    print("  127.0.0.2: {said(await net.connect("127.0.0.2", port, timeout_ms: 300))}")
+    print("  no.test: {(await net.connect("no.test", 80, timeout_ms: 300)).is_error()}")
+    print("blocking")
+    await spawn(() => blocking(port))
+}

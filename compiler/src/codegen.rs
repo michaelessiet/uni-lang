@@ -2516,8 +2516,8 @@ impl<'a> Gen<'a> {
             }
             F::SysSignalSet => format!("uni_sys_signal_set({}, {})", a[0], a[1]),
             F::SysSignalSend => result(None, false, format!("uni_sys_signal_send({}, {}, {})", a[0], a[1], er)),
-            F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, false, {}, {}, {})", a[0], a[1], a[2], vr, er)),
-            F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_open({}, {}, true, 0, {}, {})", a[0], a[1], vr, er)),
+            F::SysTcpConnect => result(Some("int64_t"), false, format!("uni_sys_tcp_connect({}, {}, {}, {}, {})", a[0], a[1], a[2], vr, er)),
+            F::SysTcpListen => result(Some("int64_t"), false, format!("uni_sys_tcp_listen({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysTcpAccept => result(Some("int64_t"), false, format!("uni_sys_tcp_accept({}, {}, {}, {})", a[0], a[1], vr, er)),
             F::SysLocalPort => format!("uni_sys_local_port({})", a[0]),
             F::SysRead => result(Some("uni_String"), true, format!("uni_sys_read({}, {}, {}, {}, {}, {})", a[0], a[1], a[2], a[3], vr, er)),
@@ -2554,7 +2554,7 @@ impl<'a> Gen<'a> {
                 let (st, finish, rdrop) = self.net_task(ty);
                 let op = "&_t->op";
                 let start = match f {
-                    F::SysConnectAsync => format!("uni_netop_connect({}, {}, {}, {})", op, a[0], a[1], a[2]),
+                    F::SysConnectAsync => format!("uni_netop_connect_async({}, {}, {}, {})", op, a[0], a[1], a[2]),
                     F::SysAcceptAsync => format!("(uni_netop_accept({}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], op),
                     F::SysReadAsync => format!("(uni_netop_read({}, {}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], a[3], op),
                     F::SysWriteAsync => format!("(uni_netop_write({}, {}, {}, {}, {}), uni_netop_start({}, true))", op, a[0], a[1], a[2], a[3], op),

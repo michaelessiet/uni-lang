@@ -1,0 +1,42 @@
+// A child process inherits no socket and no pipe of its parent's, whatever the parent's other
+// threads do as it starts: here they connect and look up names all the while. A socket was
+// made first and closed on exec after, and a child started in between kept it open as long as it
+// ran, so that the other side of a connection never saw it close.
+import net
+import process
+import process.{Stdio}
+
+/// How many descriptors a new child has.
+@blocking
+fn inherited(): Result<i64> {
+    const child = process.command("sh", ["-c", "set -- /dev/fd/*; echo $#"]).stdin(Stdio.Null)
+    return i64.parse(child.output_blocking()?.text().trim())
+}
+
+fn main(): Result<void> {
+    const usual = inherited()?
+    // A port that refuses at once: each connection made would keep a port of its own for a minute.
+    const l = net.listen("127.0.0.1", 0)?
+    const port = l.port
+    l.close()
+    const over = Atomic.new(false)
+    var busy: List<Task<void>> = []
+    for i in 0..3 {
+        busy.push(spawn(() => {
+            while !over.load() {
+                _ = net.connect_blocking(if i == 0 { "localhost" } else { "127.0.0.1" }, port, timeout_ms: 1000)
+            }
+        }))
+    }
+    var more = 0
+    for i in 0..400 {
+        if inherited()? > usual {
+            more += 1
+        }
+    }
+    over.store(true)
+    while const b = busy.pop() {
+        b.wait()
+    }
+    print("children of 400 with a descriptor that was not theirs: {more}")
+}

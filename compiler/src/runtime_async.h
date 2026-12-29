@@ -800,6 +800,7 @@ struct uni_io {
     int (*attempt)(uni_io *);
     void (*cleanup)(uni_io *);     /* frees what a cancelled operation holds */
     void (*expire)(uni_io *);      /* finishes it with a timeout error */
+    bool (*late)(uni_io *);        /* or NULL: its deadline passed; whether it goes on, with a later one */
     void (*fail)(uni_io *, const char *why); /* finishes it with an error: its descriptor was closed */
     int64_t deadline;              /* on the monotonic clock in milliseconds; 0 for none */
     int64_t slot;                  /* index in `uni_io_waiting`, or -1 */
@@ -852,6 +853,15 @@ static void uni_io_dl_remove(uni_io *io) {
     uni_io_dl_set(i, last);
     if (i > 0 && last->deadline < uni_io_deadlines[(i - 1) / 2]->deadline) uni_io_dl_up(i);
     else uni_io_dl_down(i);
+}
+
+/* A deadline that changes while the operation waits, as a connection's does with each address. */
+static void uni_io_set_deadline(uni_io *io, int64_t deadline) {
+    int64_t was = io->deadline;
+    io->deadline = deadline;
+    if (io->dl_at < 0) return;
+    if (deadline < was) uni_io_dl_up(io->dl_at);
+    else uni_io_dl_down(io->dl_at);
 }
 
 /* What the loop knows of each descriptor it waits on, by number: the operations waiting on it,
@@ -1122,6 +1132,7 @@ static void uni_io_block(uni_io *io) {
         if (io->deadline) {
             left = io->deadline - uni_now_ms();
             if (left <= 0) {
+                if (io->late && io->late(io)) continue;
                 io->expire(io);
                 break;
             }
@@ -1140,14 +1151,19 @@ static int uni_io_next_deadline(void) {
     return left <= 0 ? 0 : (int)(left > 1000000 ? 1000000 : left);
 }
 
-/* Operations whose deadline has passed fail with a timeout. */
+/* Operations whose deadline has passed fail with a timeout, or go on another way. */
 static void uni_io_expire_due(void) {
     if (!uni_io_dl_count) return;
     int64_t now = uni_now_ms();
     while (uni_io_dl_count && uni_io_deadlines[0]->deadline <= now) {
         uni_io *io = uni_io_deadlines[0];
-        uni_io_unlist(io);
-        io->expire(io);
+        if (io->late && io->late(io)) {
+            if (!io->attempt(io)) continue;
+            uni_io_unlist(io);
+        } else {
+            uni_io_unlist(io);
+            io->expire(io);
+        }
         uni_task_finish(&io->hdr);
     }
 }

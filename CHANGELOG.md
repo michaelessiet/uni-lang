@@ -106,6 +106,11 @@ Everything since 0.1.0.
   too, and a branch or arm that locks it again is no longer E0158. A `for` through an
   unfinished iterator chain on a locked value (`for n in m.lock().iter().map(...)`) is E0713,
   as one through the value itself is; end the chain with `.to_list()`.
+- Connecting (`net.connect`, and the clients of `http` and the databases) gives an address that
+  does not answer only its share of the time limit, and tries IPv6 and IPv4 addresses in turns. A
+  dead first address used to take the whole limit. The `_blocking` calls stop at the limit during
+  the name lookup too, and say `timed out`, as the async ones do.
+- A child process no longer inherits a socket that another thread was opening as it started.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
