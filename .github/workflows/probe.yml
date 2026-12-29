@@ -8,9 +8,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 5 }
       - uses: dtolnay/rust-toolchain@stable
-      - run: cc probe.c -o /tmp/probe && /tmp/probe
       - run: cd compiler && cargo build --release
-      - run: for i in 1 2 3; do compiler/target/release/uni run compiler/tests/programs/net_not_inherited.uni; done
-      - run: git stash list; git checkout 7de7f9c -- compiler/src/runtime_std.h && cd compiler && cargo build --release && cd .. && compiler/target/release/uni run compiler/tests/programs/net_not_inherited.uni
+      - run: for i in 1 2 3; do compiler/target/release/uni run compiler/tests/programs/net_not_inherited.uni; compiler/target/release/uni run compiler/tests/programs/process_wait_race.uni; done
