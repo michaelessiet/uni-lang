@@ -73,6 +73,10 @@ Everything since 0.1.0.
 - Apps: `uni build --app` makes a macOS app, which `--sign`, `--dmg` and `--notarize` finish,
   and an Android APK. `uni run:ios` and `uni run:android` run a program on a phone, a simulator
   or an emulator ([guide](docs/guide/building.md)).
+- `markdown.Markdown` takes a `style:`: how large its text is, the room between blocks of each
+  kind, and its colours. With `read_only: true` its tasks are read and not ticked. A button that
+  copied says "Copied" for a moment, a quote of several blocks has one bar down it, and a screen
+  reader hears a heading's level.
 - Building for Android and iOS with `--target`.
 - `path.expand_home` replaces a leading `~`, `file.write_text` and `file.write_bytes` write a file
   with its permission bits from the start, `encoding.html_escape` and `html_unescape` write and
