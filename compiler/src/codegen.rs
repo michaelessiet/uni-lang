@@ -3526,7 +3526,7 @@ impl<'a> Gen<'a> {
             ir::IterSource::Bytes => (format!("for ({p} = 0; {p} < {s}.len; {p}++)"), String::new(), format!("{s}.ptr[{p}]"), Ty::Int(IntKind::U8)),
             _ => {
                 let (k, v) = map_parts(&seq.ty);
-                let head = format!("for ({p} = 0; {p} < {s}.c.used; {p}++)");
+                let head = format!("for ({p} = {s}.c.first; {p} < {s}.c.used; {p}++)");
                 let fetch = format!("if (!{s}.c.hashes[{p}]) continue;");
                 match source {
                     ir::IterSource::MapValues => (head, fetch, format!("{s}.vals[{p}]"), v.unwrap()),
@@ -3704,13 +3704,13 @@ impl<'a> Gen<'a> {
                 let dk = self.drop_stmt(&k, "&m->keys[e]");
                 self.helper(&name, format!("static {} {}({} *m, {} k)", oc, name, ct, lkt), move |_| {
                     let (none, some) = if ptr { ("NULL".to_string(), "m->vals[e]".to_string()) } else { (format!("({}){{0}}", oc), format!("({}){{ .has = true, .value = m->vals[e] }}", oc)) };
-                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return {};\n    {} r = {};\n    {}\n    uni_map_unlink(&m->c, e);\n    return r;\n", find, hk, none, oc, some, dk)
+                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return {};\n    {} r = {};\n    {}\n    uni_map_unlink(&m->c, (void **)&m->keys, sizeof *m->keys, (void **)&m->vals, sizeof *m->vals, e);\n    return r;\n", find, hk, none, oc, some, dk)
                 })
             }
             "remove_item" => {
                 let dk = self.drop_stmt(&k, "&m->keys[e]");
                 self.helper(&name, format!("static bool {}({} *m, {} k)", name, ct, lkt), move |_| {
-                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return false;\n    {}\n    uni_map_unlink(&m->c, e);\n    return true;\n", find, hk, dk)
+                    format!("    int64_t e = {}(m, k, uni_hash_final({}));\n    if (e < 0) return false;\n    {}\n    uni_map_unlink(&m->c, (void **)&m->keys, sizeof *m->keys, (void **)&m->vals, 0, e);\n    return true;\n", find, hk, dk)
                 })
             }
             "insert" => {

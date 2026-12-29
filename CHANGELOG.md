@@ -133,6 +133,9 @@ Everything since 0.1.0.
   another one.
 - Printing an `f64` or an `f32` is about 40 times faster, and so is encoding JSON that holds
   many. The text is the same.
+- Removing from a `Map` or a `Set`, and going through one, costs what it holds now, not what it
+  once held: a queue emptied from the front was quadratic. A map that shrinks to a quarter gives
+  its memory back.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
