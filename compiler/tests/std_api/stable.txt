@@ -789,7 +789,6 @@ method process.Command.stdin_from: pub fn stdin_from(own self, mut pipe: Pipe): 
 method process.Command.stdin_text: pub fn stdin_text(own self, text: str): Command
 method process.Command.stdout: pub fn stdout(own self, how: Stdio): Command
 method process.Command.timeout_ms: pub fn timeout_ms(own self, ms: i64, keep_output: bool = false): Command
-method process.Command.timeout_ms: pub fn timeout_ms(own self, ms: i64): Command
 method process.Lines.next: pub async fn next(self): Result<String?>
 method process.Lines.next_blocking: @blocking pub fn next_blocking(self): Result<String?>
 method process.Output.error_text: pub fn error_text(self): String

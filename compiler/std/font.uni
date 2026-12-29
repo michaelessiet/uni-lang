@@ -636,8 +636,8 @@ fn shape_with(f: Font, text: str, size: f64, run: Run, start: i64, end: i64): Sh
         const bytes = text[from..to].bytes().to_list()
         var features: List<CFeature> = []
         for feat in run.features {
-            const fend: u32 = if feat.end < 0 { 4294967295 } else { most(feat.end - from, 0) as u32 }
-            features.push(CFeature { tag: tag_number(feat.tag), value: feat.value, start: most(feat.start - from, 0) as u32, end: fend })
+            const fend: u32 = if feat.end < 0 { 4294967295 } else { math.max(feat.end - from, 0) as u32 }
+            features.push(CFeature { tag: tag_number(feat.tag), value: feat.value, start: math.max(feat.start - from, 0) as u32, end: fend })
         }
         const language = run.language.bytes().to_list()
         unsafe {
@@ -848,11 +848,11 @@ pub struct ShapeCache {
 /// `CONTEXT` more on each side, cut between characters. HarfBuzz reads five characters each way,
 /// of four bytes at most, and whether the text ends there.
 fn around(text: str, start: i64, end: i64): (i64, i64) {
-    var lo = most(start - CONTEXT, 0)
+    var lo = math.max(start - CONTEXT, 0)
     while lo < start && text[lo] & 0xC0 == 0x80 {
         lo += 1
     }
-    var hi = least(end + CONTEXT, text.len)
+    var hi = math.min(end + CONTEXT, text.len)
     while hi > end && hi < text.len && text[hi] & 0xC0 == 0x80 {
         hi -= 1
     }
