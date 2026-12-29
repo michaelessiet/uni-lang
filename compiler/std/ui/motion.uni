@@ -244,7 +244,7 @@ struct Scroller {
 fn scrolled_by(rt: Runtime, path: str): f64 {
     var by = (rt.scroll.get(path) ?? 0.0) + (rt.stretch.get(path) ?? 0.0)
     if const ls = rt.lists.get(path) {
-        by -= ls.shift
+        by -= ls.shift + glide_of(rt, ls)
     }
     return by
 }
@@ -643,7 +643,7 @@ fn tick_anims(mut rt: Runtime, dt: f64) {
 /// Whether anything is moving.
 fn animating(rt: Runtime): bool {
     // A spinner turns as long as it is shown.
-    return settling(rt) || (!rt.reduce_motion && rt.loops)
+    return settling(rt) || arriving(rt) || gliding(rt) || (!rt.reduce_motion && rt.loops)
 }
 
 /// Whether something is still settling, moving to come to rest: an animation, a leaving view, a fling, a pull

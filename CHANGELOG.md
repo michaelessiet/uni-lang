@@ -85,12 +85,18 @@ Everything since 0.1.0.
 - `.selectable()` on a view that holds texts (a message's bubble): a press anywhere in it, beside
   a list's bullet or between two paragraphs, selects from the text nearest it. A selectable
   `markdown.Markdown` does this for its whole document.
+- `ui` text that comes in pieces, as a model's reply does: under `.arriving()` the words added
+  fade in one after another, evenly however large the pieces, and with `ListView(glides: true)`
+  a list at its end moves up on a spring as it grows. Both only paint: nothing is built or laid
+  out for their frames.
 
 ### Changed
 
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- A `ui.ListView` made wider or narrower no longer jumps at the next scroll up: the heights of
+  the rows out of view, which wrap anew, count as estimates again.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a

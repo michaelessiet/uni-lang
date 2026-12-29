@@ -123,7 +123,7 @@ with its `grow: 1`; that still works, and is no longer needed.)
 | `TextField(value, on_change:, label:, placeholder:, kind:, icon:, bordered:, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Controlled: shows `value`; each edit calls `on_change` with the new text; `icon` before the text, `bordered: false` for a field on a surface of its own |
 | `TextArea(value, on_change:, label:, placeholder:, rows: 3, on_submit:, on_blur:, autofocus:, focused:, disabled:, box)` | Several lines, wrapped, `rows` tall before it scrolls; Cmd-Enter calls `on_submit` |
 | `Editor(buffer, on_change:, label:, line_numbers: true, wrap: false, language:, highlighter:, marks:, gutter_marks:, on_gutter_click:, on_hover:, block_line:, block:, center_line:, block_caret:, folding:, folds:, rows: 10, autofocus:, focused:, disabled:, box)` | A code editor over a `shared mut editor.Buffer`, which any handle may change; `on_change` runs after each edit made in it; `wrap` wraps long lines, for prose; see [below](#editors) |
-| `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
+| `ListView(count, row:, row_height: 28, estimated_height:, row_key:, anchor:, max_height:, height:, scroll_to:, grow:, glides:)` | Builds only the rows it shows, calling `row` with the component; see [below](#scrolling-and-lists) |
 | `Popover(on_dismiss:, width:, top:, placement:, anchor:, at_caret:, blur:, gap:, padding:, key_context:, on_key:)` | A layer over the window; see [below](#layers) |
 | `Dialog(title, on_dismiss:, width: 440, gap:, padding:, blur: 24, dismissable:, key_context:, on_key:)` | A modal layer over a scrim |
 | `Slot(children)` | Where a component places the children its parent gave it |
@@ -155,6 +155,7 @@ Modifiers wrap any view, including one a function or a component returned:
 | `.focus_group()` | The controls inside are one stop for Tab, and the arrow keys move between them ([below](#focus-and-keys)) |
 | `.animated(curve: Spring)` | Changes of position, size, opacity and background move instead of jumping |
 | `.transition(kind)` | How the view enters and leaves: `Fade`, `Rise`, `Scale`, `SlideLeft`, `SlideRight` |
+| `.arriving()` | Words added to the end of the view's texts fade in one after another ([below](#motion)) |
 
 `on_key:` takes a list of bindings, `on_key: [Key("up", (mut me) => me.move_by(-1))]`, which run
 while focus is inside the element, as `.on_key` does around any view. The native views' `size`
@@ -1266,12 +1267,16 @@ the view under the pointer or around the focus. Tab scrolls the control it focus
   added or removed above, the row at the top of the view keeps its place on screen, as a chat
   that loads older messages must. The row is looked for where it was first, and among all the
   keys only when it moved. `anchor: Bottom` keeps the list at its end while it is
-  there, following new rows, and leaves it where it is once scrolled up.
+  there, following new rows, and leaves it where it is once scrolled up. With `glides: true`
+  what is added at its end moves the rows up on a spring rather than at once: nothing is built
+  or laid out for its frames, and a scroll takes hold of it from where it is seen. A list just
+  opened, or made wider or narrower, is in its place at once.
 - **Scrolling up to rows not yet measured.** A row scrolled to from below is as tall as the
   estimate until it is built. When it comes out taller or shorter, its foot stays where it is,
   and the rows in view with it, so they move by the scroll alone however far the estimate is
   from the rows. A row measured before that changes height (a message that grows) keeps its
-  top instead.
+  top instead. A list made wider or narrower counts the rows out of view as not measured: their
+  text wraps anew.
 - **Rows that move.** A row's `.transition` is for a row that is new, or gone: a row scrolled
   out of view does not leave, and one scrolled back does not enter again. What is `.animated`
   in a row moves with the list as it scrolls, at once.
@@ -1369,6 +1374,23 @@ window is drawn for about as long as something is seen to move, and no longer. S
 not waited for), and `is_animating()` says whether something does, spinners included, so
 animation snapshots are the same each run. Under Reduce Motion (`Tester.set_reduce_motion`,
 the platform's setting later) everything arrives at once.
+
+`.arriving()` is for text that comes in pieces, as a model's reply does: the words added to the
+end of a `Text` or a `RichText`, or of those inside the view (a whole `markdown.Markdown`), fade
+in one after another over 0.22 s each. A piece's words are spread over the time until the next
+piece is likely to come, 0.42 s at most, so that text sent in lumps reads as evenly as text
+sent a word at a time. All of it is there to be laid out, selected, found and read aloud from
+the start, and the fading is only painted. A text on screen at the window's first frame, or
+scrolled to, is whole, and under Reduce Motion words are whole as they come. In a scene
+(`Tester.scene()`) a word coming in is a `text` of its own, in its ink so far.
+
+```uni
+ListView(self.messages.len, row: (me, i) => me.message(i), estimated_height: 80, anchor: Bottom, glides: true, grow: 1)
+
+fn message(self, i: i64): ui.View<Chat> {
+    return Text(self.messages[i], wrap: true).arriving()
+}
+```
 
 What turns for as long as it is shown is drawn on the window's clock, and costs a paint a
 frame and nothing else: no view is built and nothing laid out for it. A `Spinner` is one. A

@@ -1,0 +1,366 @@
+// ---- Text that arrives in pieces (`.arriving()`), and a list that glides to its end
+// (`ListView(glides: true)`): both drawn on the window's clock, with nothing built or laid out
+// for a frame of them.
+
+/// How long a word takes to fade in, in milliseconds.
+const ARRIVE_FADE_MS: f64 = 220
+/// The words of a piece come one after another over about the time between pieces: at least
+/// and at most this long, and this long for the first.
+const ARRIVE_LEAST_MS: f64 = 40
+const ARRIVE_MOST_MS: f64 = 420
+const ARRIVE_FIRST_MS: f64 = 140
+
+/// A text under `.arriving()`: what it showed at the last layout, and its words that are still
+/// coming in, each by its first byte and when it starts to. What is before the first is whole.
+struct Arrival {
+    text: String = ""
+    words: List<(i64, f64)> = []
+
+    /// How much of the word at byte `at` shows at `now`, from 0 to 1.
+    fn shows(self, at: i64, now: f64): f64 {
+        return word_shows(self.words, self.word_of(at), now)
+    }
+
+    /// The word that holds byte `at`; -1 for one that is whole.
+    fn word_of(self, at: i64): i64 {
+        // The last that starts at or before it.
+        var lo = 0
+        var hi = self.words.len
+        while lo < hi {
+            const mid = (lo + hi) / 2
+            if self.words[mid].0 <= at {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo - 1
+    }
+}
+
+fn word_shows(words: [(i64, f64)], word: i64, now: f64): f64 {
+    if word < 0 {
+        return 1
+    }
+    const k = math.max(0.0, math.min(1.0, (now - words[word].1) / ARRIVE_FADE_MS))
+    // Quick to be seen, and easing into its full strength.
+    return 1.0 - (1.0 - k) * (1.0 - k)
+}
+
+/// After layout: the texts under `.arriving()`, in the order they are read. What was added to
+/// one at its end, or a text that appeared, comes in word by word; a text shown at the window's
+/// first frame, or scrolled into view, is whole. The words of a piece are spread over the time
+/// until the next is likely to come, so that text sent in lumps reads as evenly as text sent a
+/// word at a time; what a longer piece still had to show is hurried along.
+fn sync_arrivals(mut rt: Runtime) {
+    var texts: List<Node> = []
+    arriving_texts(rt.tree, mut texts)
+    if texts.len == 0 {
+        if rt.arrivals.len > 0 {
+            rt.arrivals.clear()
+        }
+        return
+    }
+    var now: Map<String, Arrival> = Map<String, Arrival>.new()
+    var order: List<String> = []
+    var added = false
+    for n in texts {
+        order.push(n.path.copy())
+        const had = rt.arrivals.remove(n.path)
+        var a = Arrival {}
+        var from = 0
+        if const old = had {
+            a = old.copy()
+            if a.text == n.text {
+                now[n.path.copy()] = a
+                continue
+            }
+            from = same_start(a.text, n.text)
+            while a.words.len > 0 && a.words[a.words.len - 1].0 >= from {
+                _ = a.words.pop()
+            }
+        } else if !rt.motion_synced || scrolled_in(rt, n.path) {
+            from = n.text.len
+        }
+        a.text = n.text.copy()
+        if rt.reduce_motion {
+            a.words.clear()
+        } else {
+            const before = a.words.len
+            // Not yet given their time: after every word that has one.
+            word_starts(n.text, from, mut a.words)
+            added = added || a.words.len > before
+        }
+        now[n.path.copy()] = a
+    }
+    rt.arrivals = now
+    if !added {
+        return
+    }
+    // The time between pieces, as it has been lately.
+    const since = rt.now - rt.arrived_at
+    rt.arrive_gap = if since > 1500 { ARRIVE_FIRST_MS } else { rt.arrive_gap * 0.6 + since * 0.4 }
+    rt.arrived_at = rt.now
+    const over = math.max(ARRIVE_LEAST_MS, math.min(ARRIVE_MOST_MS, rt.arrive_gap * 1.15))
+    var waiting = 0
+    for p in order {
+        for w in rt.arrivals[p].words {
+            if w.1 > rt.now {
+                waiting += 1
+            }
+        }
+    }
+    var k = 0
+    for p in order {
+        var a = rt.arrivals.remove(p) ?? continue
+        for i in 0..a.words.len {
+            if a.words[i].1 > rt.now {
+                a.words[i].1 = rt.now + over * (k as f64) / (waiting as f64)
+                k += 1
+            }
+        }
+        rt.arrivals[p.copy()] = a
+    }
+}
+
+/// The time of a word that has none yet: later than any.
+const ARRIVE_LATER: f64 = 1e18
+
+/// Adds the words of `s` from byte `from` on, each by its first byte: what is left of the word
+/// that byte is in is one of its own.
+fn word_starts(s: str, from: i64, mut out: List<(i64, f64)>) {
+    var fresh = true
+    var i = from
+    while i < s.len {
+        const space = s[i] == 32 || s[i] == 10 || s[i] == 9
+        if !space && fresh {
+            out.push((i, ARRIVE_LATER))
+        }
+        fresh = space
+        i += 1
+    }
+}
+
+/// How far two texts are the same from their start, in bytes, to a whole character.
+fn same_start(a: str, b: str): i64 {
+    const n = least(a.len, b.len)
+    var i = 0
+    while i < n && a[i] == b[i] {
+        i += 1
+    }
+    while i > 0 && i < b.len && (b[i] & 0xC0) == 0x80 {
+        i -= 1
+    }
+    return i
+}
+
+/// Marks the texts in a view (`.arriving()`).
+fn set_arriving<S>(mut v: View<S>) {
+    if v.kind == Text || v.kind == RichText {
+        v.style.arriving = true
+    }
+    for mut c in v.children {
+        set_arriving(mut c)
+    }
+}
+
+/// The texts under `.arriving()` in `n`, in order.
+fn arriving_texts(n: Node, mut out: List<Node>) {
+    if n.style.arriving && (n.kind == Text || n.kind == RichText) {
+        out.push(Node { path: n.path.copy(), kind: n.kind, text: n.text.copy() })
+        return
+    }
+    for c in n.children {
+        arriving_texts(c, mut out)
+    }
+}
+
+/// Whether a word is still coming in.
+fn arriving(rt: Runtime): bool {
+    for _, a in rt.arrivals {
+        if a.words.len > 0 {
+            return true
+        }
+    }
+    return false
+}
+
+/// A frame of the clock: words that were whole at the frame before this one are done with. (A
+/// frame later than they are whole, so that they are drawn whole.)
+fn tick_arrivals(mut rt: Runtime, dt: f64) {
+    if !arriving(rt) {
+        return
+    }
+    const by = rt.now - dt - ARRIVE_FADE_MS
+    var paths: List<String> = []
+    for p, a in rt.arrivals {
+        if a.words.len > 0 && a.words[0].1 <= by {
+            paths.push(p.copy())
+        }
+    }
+    for p in paths {
+        var a = rt.arrivals.remove(p) ?? continue
+        var done = 0
+        while done < a.words.len && a.words[done].1 <= by {
+            done += 1
+        }
+        a.words = a.words[done..a.words.len].copy()
+        rt.arrivals[p.copy()] = a
+    }
+}
+
+/// The commands of a text coming in, as `emit_text` gives them: each word at its own strength.
+fn emit_arriving(theme: Theme, n: Node, p: Painted, a: Arrival, now: f64, x: f64, y: f64, color: Rgba, mut scene: Scene) {
+    const ox = math.floor(x * p.scale) as i64
+    const oy = math.floor(y * p.scale) as i64
+    for g in p.groups {
+        const ink = span_color(theme, n, g.span, color)
+        var i = 0
+        while i < g.sprites.len {
+            const word = a.word_of(if i < g.at.len { g.at[i] } else { 0 })
+            var j = i
+            var sprites: List<GlyphSprite> = []
+            while j < g.sprites.len && (j == i || a.word_of(if j < g.at.len { g.at[j] } else { 0 }) == word) {
+                var moved = g.sprites[j]
+                moved.x += ox
+                moved.y += oy
+                sprites.push(moved)
+                j += 1
+            }
+            const k = word_shows(a.words, word, now)
+            if k > 0.004 && sprites.len > 0 {
+                // The part of the line these glyphs cover, and what they show.
+                const whole = i == 0 && j == g.sprites.len
+                const left = if i == 0 { g.rect.x } else { (sprites[0].x - ox) as f64 / p.scale }
+                const right = if j == g.sprites.len { g.rect.x + g.rect.width } else { (g.sprites[j].x) as f64 / p.scale }
+                const start = if i == 0 { g.start } else { g.at[i] }
+                const end = if j == g.sprites.len { g.end } else { g.at[j] }
+                const shown = if whole || end <= start || end > n.text.len { g.shown.copy() } else { n.text[start..end].copy() }
+                const rect = Rect { x: x + left, y: y + g.rect.y, width: math.max(0.0, right - left), height: g.rect.height }
+                scene.commands.push(Glyphs(rect, y + g.baseline, faded_ink(ink, k), g.size, shown, sprites, None))
+            }
+            i = j
+        }
+    }
+    for d in p.lines {
+        // A line under a link or through struck text comes with the first of its words.
+        var k = 1.0
+        for g in p.groups {
+            if g.span == d.span && g.rect.x <= d.rect.x + 0.5 && g.rect.x + g.rect.width >= d.rect.x && g.rect.y <= d.rect.y && g.rect.y + g.rect.height >= d.rect.y {
+                k = a.shows(g.start, now)
+            }
+        }
+        if k > 0.004 {
+            const rect = Rect { x: x + d.rect.x, y: y + d.rect.y, width: d.rect.width, height: d.rect.height }
+            scene.commands.push(Underline(rect, faded_ink(span_color(theme, n, d.span, color), k)))
+        }
+    }
+}
+
+fn faded_ink(c: Rgba, k: f64): Rgba {
+    return if k >= 1 { c } else { Rgba { r: c.r, g: c.g, b: c.b, a: c.a * k } }
+}
+
+// ---- Gliding.
+
+/// The spring a list's content goes up on: nine tenths of the way in about a sixth of a
+/// second, without overshooting, and at the speed it already has when more is added.
+const GLIDE_STIFFNESS: f64 = 420
+const GLIDE_DAMPING: f64 = 41
+
+/// How far short of its place a list's content is drawn, to a device pixel, so that the glyphs
+/// fall on the pixels they were set on.
+fn glide_of(rt: Runtime, ls: ListState): f64 {
+    if !ls.gliding {
+        return 0
+    }
+    const s = if rt.texts.scale > 0 { rt.texts.scale } else { 1.0 }
+    return math.round(ls.glide.value * s) / s
+}
+
+/// What a list anchored at its end moves by as its content grows (or shrinks) by `by`: drawn
+/// that much short of its place, from where it glides there.
+fn glide_by(rt: Runtime, mut ls: ListState, by: f64) {
+    if !ls.gliding {
+        ls.glide = Spring { stiffness: GLIDE_STIFFNESS, damping: GLIDE_DAMPING }
+        ls.gliding = true
+    }
+    // From further than it can show, it comes the last of the way.
+    const most = ls.viewport * 0.8
+    ls.glide.value = math.max(-most, math.min(most, ls.glide.value + by))
+    _ = rt
+}
+
+/// A frame of the clock: lists that glide move on, their rows shifted where they are.
+fn tick_glides(mut rt: Runtime, dt: f64) {
+    var paths: List<String> = []
+    for p, ls in rt.lists {
+        if ls.gliding {
+            paths.push(p.copy())
+        }
+    }
+    for p in paths {
+        var ls = rt.lists.remove(p) ?? continue
+        const was = glide_of(rt, ls)
+        if ls.glide.at_rest() {
+            // Drawn in its place by the last frame.
+            ls.gliding = false
+        } else {
+            ls.glide.step(dt)
+        }
+        const by = glide_of(rt, ls) - was
+        rt.boxes.glides[p.copy()] = glide_of(rt, ls)
+        rt.lists[p.copy()] = ls
+        if by != 0 {
+            _ = shift_rows(mut rt.tree, p, by)
+        }
+    }
+    if paths.len > 0 {
+        sync_natives(mut rt)
+    }
+}
+
+/// Has what glides arrive now: a test's click is where a view comes to rest, as a person's is.
+fn land_glides(mut rt: Runtime) {
+    var paths: List<String> = []
+    for p, ls in rt.lists {
+        if ls.gliding {
+            paths.push(p.copy())
+        }
+    }
+    for p in paths {
+        var ls = rt.lists.remove(p) ?? continue
+        const was = glide_of(rt, ls)
+        ls.gliding = false
+        ls.glide = Spring {}
+        rt.boxes.glides[p.copy()] = 0.0
+        rt.lists[p.copy()] = ls
+        _ = shift_rows(mut rt.tree, p, -was)
+    }
+}
+
+/// Moves what the list at `path` shows down by `dy`; whether the list is in `n`.
+fn shift_rows(mut n: Node, path: str, dy: f64): bool {
+    if n.path == path {
+        for mut c in n.children {
+            shift_node(mut c, 0, dy)
+        }
+        return true
+    }
+    for mut c in n.children {
+        if shift_rows(mut c, path, dy) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Whether a list glides.
+fn gliding(rt: Runtime): bool {
+    for _, ls in rt.lists {
+        if ls.gliding {
+            return true
+        }
+    }
+    return false
+}
