@@ -58,7 +58,7 @@ test "a spinner's frames build and lay out nothing" {
     }
     print("moving: {app.is_animating()}")
     print("in 30 frames: {app.root.builds.load() - builds} builds, {app.layouts() - layouts} layouts")
-    // What does change the layout is still laid out, frame by frame, beside it.
+    // A panel opening beside it on a spring is laid out as it opens, and then only painted too.
     app.click(text: "Open")
     const during = app.layouts()
     app.advance(48)

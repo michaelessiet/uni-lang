@@ -5302,7 +5302,6 @@ struct Runtime {
 
     fn layout(mut self) {
         self.layouts += 1
-        self.loops = has_spinner(self.tree)
         self.theme = self.shown_theme()
         if !self.sized && self.tree.children.len > 0 && self.tree.children[0].kind == Window {
             const w = self.tree.children[0].style
@@ -5416,6 +5415,8 @@ struct Runtime {
             self.motion_synced = true
         }
         sync_natives(mut self)
+        const window = Rect { x: 0, y: 0, width: self.width, height: self.height }
+        self.loops = turns_in(self.tree, window, window)
         self.frames += 1
         self.reveal_caret()
         place_blocks(mut self)
@@ -6328,43 +6329,55 @@ struct Runtime {
         self.settle(e.owner)
     }
 
-    /// Moves the clock on by `ms`, a frame at a time: flings slow down, animations move,
-    /// tooltips wait out their delay, and each frame is laid out.
+    /// Moves the clock on by `ms`, in steps of a frame at most: flings slow down, animations
+    /// move, tooltips wait out their delay. The window is built and laid out once, after them,
+    /// and only where one of them moved something the layout follows. A late frame laid it out
+    /// for each step in it, which made the next one later still, and at 60 frames a second so
+    /// did every frame a hair longer than a step.
     fn advance(mut self, ms: f64) {
         var left = ms
+        var laid = false
         while left > 0 {
             const dt = math.min(left, FRAME_MS)
             self.now += dt
             left -= dt
-            // Where only something that turns for as long as it is shown moves (a spinner,
-            // a canvas on the clock), the window is painted again as it is: nothing is built
-            // or laid out for a frame of it.
-            var changed = false
             if self.wins.len == 0 {
-                changed = self.tick_changed(dt)
+                laid = self.tick_laid(dt) || laid
             } else {
                 // Each window's animations move, and the one in front is in place after.
                 for i in 0..self.wins.len {
                     self.use_window(i)
-                    changed = self.tick_changed(dt) || changed
+                    laid = self.tick_laid(dt) || laid
                 }
                 self.use_shown()
             }
-            if changed || self.dirty.len > 0 {
-                self.rebuild()
-            }
+        }
+        if laid || self.dirty.len > 0 {
+            self.rebuild()
         }
     }
 
     /// Moves the window's clock `dt` on (`tick`); whether anything moved that the layout
-    /// follows: an animation, a fling, a tooltip showing or going, keys waiting for the rest
-    /// of their chord.
-    fn tick_changed(mut self, dt: f64): bool {
-        const before = settling(self)
+    /// follows: a fling, a pull past an end, a selection dragged past an edge, a tooltip
+    /// showing or going, keys waiting for the rest of their chord. The rest is only painted
+    /// where it is now, over a layout that stands: springs, views leaving, scroll bars and what
+    /// turns for as long as it is shown.
+    fn tick_laid(mut self, dt: f64): bool {
+        const scrolls = self.velocity.len > 0 || self.stretch.len > 0 || selection_scroll(self) != 0
+        const moves = in_motion(self)
         const tip = self.tip.shown
         const keys = self.pending_keys.len
         self.tick(dt)
-        return before || settling(self) || self.tip.shown != tip || self.pending_keys.len != keys
+        if scrolls || self.tip.shown != tip || self.pending_keys.len != keys {
+            return true
+        }
+        if moves {
+            // The layouts and the pictures of a size a view moved through are let go, as a
+            // layout lets them go.
+            self.texts.setter.end_frame()
+            self.glyphs.end_frame()
+        }
+        return false
     }
 
     /// What moves in the window as the clock moves `dt` on.
@@ -7872,14 +7885,20 @@ fn overlay(t: Theme, n: Node, hovered: bool, pressed: bool, mut scene: Scene) {
 
 /// An icon as a path in `r`, its strokes `weight` units of its 24-unit grid wide: tessellated
 /// once for each size and scale factor, and moved into place.
-/// Whether `n` or anything in it is a `Spinner`, which turns as long as it is shown, or a
-/// canvas painted on the clock (`Canvas(animated: true)`).
-fn has_spinner(n: Node): bool {
+/// Whether what turns for as long as it is shown can be seen in `n`, of which `clip` shows: a
+/// `Spinner`, or a canvas painted on the clock (`Canvas(animated: true)`). One scrolled out of
+/// view asks for no frames: scrolling back to it lays the window out, which looks again.
+fn turns_in(n: Node, clip: Rect, window: Rect): bool {
     if n.kind == Spinner || (n.kind == Canvas && n.style.ticks) {
-        return true
+        return clip_rect(n.frame, clip) != None
+    }
+    // A layer is over the window, whatever it is declared in.
+    var inside = if is_layer(n.kind) { window } else { clip }
+    if n.kind == Scroll || n.kind == List || n.kind == Menu || n.style.scroll_x {
+        inside = clip_rect(n.frame, inside) ?? empty_at(n.frame)
     }
     for c in n.children {
-        if has_spinner(c) {
+        if turns_in(c, inside, window) {
             return true
         }
     }
@@ -8735,9 +8754,15 @@ pub struct Tester<C> {
     // ---- The clock, and motion.
 
     /// Moves the test's clock on by `ms` milliseconds, a frame at a time: animations and
-    /// flings move, tooltips wait out their delays.
-    pub fn advance(mut self, ms: i64) {
-        self.rt.advance(ms as f64)
+    /// flings move, tooltips wait out their delays. With `late`, all in one frame, as a
+    /// platform's is that was kept waiting.
+    pub fn advance(mut self, ms: i64, late: bool = false) {
+        var left = ms as f64
+        while left > 0 {
+            const dt = if late { left } else { math.min(left, FRAME_MS) }
+            self.rt.advance(dt)
+            left -= dt
+        }
         self.events = self.rt.log.entries.copy()
     }
 
