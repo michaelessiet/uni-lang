@@ -1081,6 +1081,13 @@ fn folders() {
     let err = String::from_utf8_lossy(&e.stderr).to_string();
     assert_eq!(err.matches("error[").count(), 1, "{}", err);
     assert!(err.contains("`side` is private to module `shapes.square`"), "{}", err);
+    // The same where the folder is reached through a link, as macOS's temporary folder is.
+    let link = std::env::temp_dir().join(format!("uni-folders-link-{}", std::process::id()));
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    let e = uni(&["check", link.to_str().unwrap()]);
+    let err = String::from_utf8_lossy(&e.stderr).to_string();
+    let _ = std::fs::remove_file(&link);
+    assert_eq!(err.matches("error[").count(), 1, "{}", err);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
