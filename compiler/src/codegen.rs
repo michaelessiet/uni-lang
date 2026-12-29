@@ -2625,7 +2625,7 @@ impl<'a> Gen<'a> {
             }
             F::SysProcCollect => {
                 let b = self.fresh_name("b");
-                let call = result(Some("int64_t"), false, format!("uni_sys_proc_collect({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {}, {}, {}, {})", a[0], b, b, a[2], a[3], a[4], vr, er));
+                let call = result(Some("int64_t"), false, format!("uni_sys_proc_collect({}, (uni_str){{ (const uint8_t *){}.ptr, {}.len }}, {}, {}, {}, {}, {}, {})", a[0], b, b, a[2], a[3], a[4], a[5], vr, er));
                 format!("({{ __typeof__({}) {} = {}; {}; }})", a[1], b, a[1], call)
             }
             F::SysProcAbandon => format!("uni_sys_proc_abandon({}, {})", a[0], a[1]),
