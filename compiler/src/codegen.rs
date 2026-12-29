@@ -8964,6 +8964,12 @@ impl<'a> Gen<'a> {
                     format!("({{ uni_task *_t = {}; uni_task_wait(_t, {}); {} _r = *({} *)_t->result; uni_task_wait_done(_t); _r; }})", t, loc, rt, rt)
                 }
             }
+            // Of two props of a component (`__same_props`): one function, which holds nothing.
+            Builtin::Same if matches!(args[0].expr.ty, Ty::Fn(..)) => {
+                let (a, b) = (arg(self, 0), arg(self, 1));
+                let (x, y) = (self.fresh_name("p"), self.fresh_name("p"));
+                format!("({{ __typeof__({a}) {x} = {a}; __typeof__({b}) {y} = {b}; !{x}.env && !{y}.env && {x}.call == {y}.call; }})")
+            }
             Builtin::Same => format!("({} == {})", arg(self, 0), arg(self, 1)),
             Builtin::BoxNew => {
                 let Ty::Boxed(inner) = ty else { unreachable!() };

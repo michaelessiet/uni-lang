@@ -91,6 +91,11 @@ Everything since 0.1.0.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
+- A component keeps its view when a prop that is a function is the same one and uses no
+  variable from around it. A `markdown.Markdown` was built again with every build of its parent,
+  because its `highlight` is a function.
+- A task in a `markdown.Markdown` is laid out as any other item: its text wraps beside the box
+  and keeps its bold, code and links. A click on the text no longer ticks the box.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 
 ## 0.1.0 (2026-12-08)

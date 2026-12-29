@@ -75,8 +75,10 @@ is expected forwards it: `Checkbox(self.done, label: self.title, on_toggle: self
 A component keeps the view it built when its parent is built again with the same props and no
 handler ran in it: its `view` is not called, so a list of a thousand rows built as components
 builds only the ones whose props changed. Props are compared with `==`; events do not count,
-and the kept component is given the parent's newest ones. A prop that cannot be compared (a
-function), that holds a `shared` handle (whose object may have changed while the handle stayed
+and the kept component is given the parent's newest ones. A prop that is a function is the
+same when it is the one given before and uses no variable from around it: a function's name, or
+a closure over nothing. A closure over a variable, a prop that holds a `shared` handle (whose
+object may have changed while the handle stayed
 the same) or `children` makes it build every time, as does `@memo(false)` before the struct,
 for a view that reads something other than its props and state. `ui.testing`'s
 `builds(name)` counts the builds.
@@ -676,13 +678,15 @@ a document: headings in six sizes (the sixth muted), code on a subtle background
 (a line longer than the block scrolls across, not wrapping),
 tables as a grid of columns that line up from row to row (each as wide as its widest cell,
 long text wrapping between words when there is less room, and the table scrolling across
-rather than break a word: `.table()`), code in the monospaced faces, lists with their markers, quotes behind a bar, links
+rather than break a word: `.table()`), code in the monospaced faces, lists with their markers
+or their boxes, quotes behind a bar, links
 in the accent colour, underlined. `highlight(language, code)` gives a code block's highlights,
 `editor.Highlight`s named as tree-sitter names captures, which the theme colours as it does
 an editor's (`Span(code:)`); the default, `markdown.known_highlights`, knows Uni and JSON, and a
 program with tree-sitter grammars passes its own, built on a `treesitter.Highlighter`
 (`compiler/tests/programs/ui_markdown_chat.uni` highlights JSON that way). It runs each time
-the component is shown. With `actions: true`, a code block shows its language and a Copy
+the component is built: a document whose source and options are what they were is not, so give a
+function, or a closure that uses no variable from around it. With `actions: true`, a code block shows its language and a Copy
 button, and a table buttons that copy it as Markdown and as CSV, as a chat shows them. With
 `selectable: true`, the text of each block (a paragraph, a heading, a list item, a code block, a
 table's cell) can be selected and copied as a `.selectable()` text's can, a selection going on from one block into the next

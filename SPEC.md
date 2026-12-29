@@ -1461,8 +1461,10 @@ SearchBox(placeholder: "Find a book", on_search: Library.show_results)
 - When its parent's view is built again and gives a component props equal to
   the ones it has (each compared with `==`, events left out), and no handler
   of the component or of one inside it ran, the component keeps the view it
-  built last: its `view` is not called. A prop that cannot be compared, or
-  that holds a `shared` handle or children, is never equal. `@memo(false)`
+  built last: its `view` is not called. A prop that is a function is equal to
+  the same function, or the same closure when it uses no variable from around
+  it. Any other prop that cannot be compared, or that holds a `shared` handle
+  or children, is never equal. `@memo(false)`
   before a component type makes it build whenever its parent does; `@memo`
   takes only `false` (E0006). <!--§11.1/memo-->
 - Where a `ui.View<P>` is expected, a component type may be called like a

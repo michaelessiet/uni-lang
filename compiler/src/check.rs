@@ -9184,7 +9184,9 @@ impl<'a> Checker<'a> {
                     // `__same_props(a, b)`, which the methods written for a component use
                     // (components.rs): `a == b` where `==` tells whether a prop changed, and
                     // `false` where it cannot: a type without `==`, or one that holds a
-                    // `shared` handle, whose object can change while the handle stays.
+                    // `shared` handle, whose object can change while the handle stays. Two
+                    // functions are the same when they are one that uses no variable from
+                    // around it, as a function's name and a closure over nothing are.
                     "__same_props" if !self.globals.contains_key(&n.name) => {
                         if args.len() != 2 {
                             self.arity_error("`__same_props`", 2, args.len(), span);
@@ -9199,6 +9201,9 @@ impl<'a> Checker<'a> {
                         }
                         if self.comparable(&a.ty) && self.free_of_shared(&a.ty) {
                             return self.mk(K::Binary(BinOp::Eq, Box::new(a), Box::new(b)), Ty::Bool, span);
+                        }
+                        if matches!(a.ty, Ty::Fn(..)) {
+                            return self.mk(K::Builtin(Builtin::Same, vec![ir::Arg { expr: a, mode: ParamMode::Read }, ir::Arg { expr: b, mode: ParamMode::Read }]), Ty::Bool, span);
                         }
                         return self.mk(K::Bool(false), Ty::Bool, span);
                     }

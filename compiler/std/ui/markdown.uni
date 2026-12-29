@@ -1102,8 +1102,8 @@ fn emphasis(mut toks: List<Tok>) {
 /// fence) and its text, as `editor.Highlight`s named as tree-sitter names its captures; the
 /// theme colours them as it does an editor's. `known_highlights`, the default, knows Uni and
 /// JSON; a program with tree-sitter grammars gives its own (`treesitter.Highlighter`). It is
-/// called each time the document is shown, so a program that shows long code often keeps
-/// what it worked out. With `actions`, a code block shows its language and a Copy button, and
+/// called each time the document is built, which it is not when its parent is and its source and
+/// options are the same: give a function, or a closure that uses no variable from around it. With `actions`, a code block shows its language and a Copy button, and
 /// a table buttons that copy it as Markdown and as CSV. With `selectable`, the text of each
 /// block (a paragraph, a heading, a list item, a code block, a table's cell) can be selected
 /// with the pointer and copied, as `.selectable()` lets a `Text`'s be, from one block into the next.
@@ -1335,7 +1335,11 @@ fn item_view(b: Block, can_select: bool): ui.View<Markdown> {
             if b.depth > 0 {
                 Column(width: (20 * b.depth - 8) as f64)
             }
-            Checkbox(b.checked, label: plain(b.runs), on_toggle: (mut me) => me.on_task(at))
+            // The box alone, and the text beside it as any item's: it wraps, and keeps its bold
+            // and its links. A screen reader has the text as the box's name, and once more only
+            // where there is a link in it to follow.
+            Checkbox(b.checked, label: "", on_toggle: (mut me) => me.on_task(at)).accessibility(label: plain(b.runs))
+            rich(b.runs, 15, false, can_select).accessibility(hidden: !b.runs.iter().any((r) => r.link.len > 0))
         }
     }
     const marker = if b.number.len > 0 { b.number.copy() } else { "•".copy() }
@@ -1511,7 +1515,7 @@ struct Page implements ui.Component {
 test "a document shown, and a task ticked through it" {
     var t = ui.start_test(Page {})
     const l = t.layout()
-    assert l.contains("RichText \"Notes\"") && l.contains("Checkbox \"milk\"") && l.contains("RichText \"eggs\"") && l.contains("RichText \"a quote\"")
+    assert l.contains("RichText \"Notes\"") && l.contains("Checkbox \"milk\"") && l.contains("RichText \"milk\"") && l.contains("RichText \"eggs\"") && l.contains("RichText \"a quote\"")
     t.click(role: Checkbox, label: "milk")
     assert t.root.text.contains("- [x] milk")
     // A click on a link's text calls `on_link`; one on the text before it does not.
