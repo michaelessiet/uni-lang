@@ -1,0 +1,100 @@
+// uni: test
+// How a `markdown.Markdown` is drawn (docs/std/ui.md, "Markdown"): its text and the room between
+// its blocks at another size, the room by what the blocks are, its colours, tasks that are only
+// read, a quote of two blocks with one bar down it, and the button that says "Copied".
+@experimental import ui
+@experimental import ui.markdown
+@experimental import ui.testing
+
+const TEXT = "# Plan\n\nRead [the page](https://example.com) and `run` it.\n\n- one\n- two\n\n1. first\n\n- [x] done\n- [ ] not done\n\n> quoted\n>\n> again\n\n---\n\n```uni\nconst x = 1\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"
+
+struct Page implements ui.Component {
+    style: markdown.Style = markdown.Style {}
+    read_only: bool = false
+    @state ticked: i64 = 0
+
+    fn view(self): ui.View<Page> {
+        return Window("Page", width: 400, height: 900) {
+            markdown.Markdown(TEXT.copy(), on_task: (mut me, _) => me.ticked += 1, style: self.style, read_only: self.read_only, actions: true)
+        }
+    }
+}
+
+/// Where the texts of the document are, from the top, and how tall.
+fn places(app: ui.Tester<Page>): String {
+    var out = String.new()
+    for text in ["Plan", "Read the page and run it.", "one", "two", "first", "done", "quoted", "again", "const x = 1", "1"] {
+        const f = app.frame_of(text: text)
+        out.push("{text}: {f.y:.1} {f.height:.1}\n")
+    }
+    return out
+}
+
+test "as it comes, and a half larger" {
+    var app = ui.testing.start(Page {})
+    print(places(app))
+    var large = ui.testing.start(Page { style: markdown.Style { scale: 1.5 } })
+    print(places(large))
+    assert large.frame_of(text: "one").height > app.frame_of(text: "one").height * 1.4
+}
+
+test "room by what the blocks are" {
+    var app = ui.testing.start(Page { style: markdown.Style { item_gap: Some(4), gap_above_heading: Some(20), gap_below_heading: Some(6) } })
+    const heading = app.frame_of(text: "Plan")
+    const under = app.frame_of(text: "Read the page and run it.")
+    const one = app.frame_of(text: "one")
+    const two = app.frame_of(text: "two")
+    const first = app.frame_of(text: "first")
+    print("{under.y - heading.y - heading.height:.0}, {one.y - under.y - under.height:.0}, {two.y - one.y - one.height:.0}, {first.y - two.y - two.height:.0}")
+}
+
+test "its colours" {
+    var app = ui.testing.start(Page { style: markdown.Style { line_color: Hex("#112233"), link_color: Hex("#223344"), code_color: Hex("#334455"), code_background: Hex("#445566"), code_border: Some(Hex("#556677")) } })
+    const scene = app.scene()
+    for c in ["112233", "223344", "334455", "445566", "556677"] {
+        var n = 0
+        for line in scene.split("\n") {
+            if line.contains(c) {
+                n += 1
+            }
+        }
+        print("{c}: {n}")
+    }
+}
+
+test "a quote of two blocks has one bar" {
+    var app = ui.testing.start(Page { style: markdown.Style { line_color: Hex("#112233") } })
+    const a = app.frame_of(text: "quoted")
+    const b = app.frame_of(text: "again")
+    for line in app.scene().split("\n") {
+        if line.contains("112233") && line.contains("quad") {
+            print(line)
+        }
+    }
+    print("{a.y:.1} to {b.y + b.height:.1}")
+}
+
+test "tasks that are read" {
+    var app = ui.testing.start(Page {})
+    app.click(role: Checkbox, label: "done")
+    var read = ui.testing.start(Page { read_only: true })
+    const f = read.frame_of(role: Checkbox, label: "done")
+    read.click_at(f.x + 8, f.y + 8)
+    print("{app.root.ticked}, {read.root.ticked}")
+    for line in read.accessibility().split("\n") {
+        if line.contains("done") || line.contains("Plan") {
+            print(line.trim())
+        }
+    }
+}
+
+test "the button pressed says so" {
+    var app = ui.testing.start(Page {})
+    app.click(role: Button, label: "Copy CSV")
+    print(app.clipboard())
+    print("{app.exists(role: Button, label: "Copied")}, {app.exists(role: Button, label: "Copy CSV")}, {app.exists(role: Button, label: "Copy Markdown")}")
+    app.click(role: Button, label: "Copy")
+    print("{app.clipboard()}, {app.exists(role: Button, label: "Copy CSV")}")
+    app.run_effects()
+    print("{app.exists(role: Button, label: "Copied")}")
+}

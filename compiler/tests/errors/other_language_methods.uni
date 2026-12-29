@@ -1,0 +1,50 @@
+fn load(): Result<String> {
+    return error("x")
+}
+
+fn find(): String? {
+    return None
+}
+
+fn main() {
+    var xs: List<i64> = [1, 2]
+    print(xs.is_empty())
+    print(xs.size())
+    print(xs.len())
+    print(xs.length)
+    print(xs.contains)
+    xs.add(3)
+    const ys = xs.map((x) => x + 1)
+    print(xs.join(","))
+    print(xs.reduce(1))
+    const s = "héllo"
+    print(s.substring(0, 2))
+    print(s.toUpperCase())
+    print(s.startswith("h"))
+    print(s.frob())
+    var m = Map<String, i64>.new()
+    m.insert("a", 1)
+    print(m.containsKey("a"))
+    print(m.size())
+    const a = find()
+    print(a.len)
+    print(a.trim())
+    print(a.unwrap())
+    print(load().trim())
+    if a {
+        print("a")
+    }
+    if xs.len {
+        print("b")
+    }
+    if load() {
+        print("c")
+    }
+    const n = i64("12")
+    const l = List.from(xs)
+}
+
+fn steps() {
+    const xs = [1, 2]
+    print(xs.iter().map((x) => x + 1).collect().len)
+}

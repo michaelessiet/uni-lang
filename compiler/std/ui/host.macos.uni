@@ -57,6 +57,8 @@ struct Host {
     /// The window's: its background as AppKit was last told it, and whether it showed the glass.
     background: Rgba = Rgba { a: -1 }
     glazed: bool = false
+    /// The window's: the least and the largest size AppKit was last told.
+    limits: WindowLimits = WindowLimits {}
     /// The system's settings changed: the loop reads them at its next turn, not while AppKit
     /// tells of it, which may be in the middle of a task or a frame.
     system_due: Atomic<bool> = Atomic.new(false)
@@ -174,17 +176,19 @@ struct Host {
 
 /// What AppKit says of one of the program's windows, from its delegate, for the loop to take on
 /// its next turn (`sync_signals`): that it was covered or seen again (read from the window
-/// then), that it took the keys (`key_due` 1) or gave them up (2), that the person closed it,
-/// that its size or scale changed while the loop was in a step. Atomics, kept apart from the
-/// host: AppKit tells of these from inside the calls that cause them, which may be a handler of
-/// the program's that runs while the loop holds the host, so writing the host's fields there
-/// would change it under that call. `chrome` is whether the window draws its own title bar,
-/// for its content view to answer AppKit at any time.
+/// then), that it took the keys (`key_due` 1) or gave them up (2), that it fills the screen
+/// (`full_screen_due` 1) or no longer does (2), that the person closed it, that its size or
+/// scale changed while the loop was in a step. Atomics, kept apart from the host: AppKit tells
+/// of these from inside the calls that cause them, which may be a handler of the program's that
+/// runs while the loop holds the host, so writing the host's fields there would change it under
+/// that call. `chrome` is whether the window draws its own title bar, for its content view to
+/// answer AppKit at any time.
 struct WinSignals {
     occlusion_due: Atomic<bool> = Atomic.new(false)
     key_due: Atomic<i64> = Atomic.new(0)
     close_due: Atomic<bool> = Atomic.new(false)
     size_due: Atomic<bool> = Atomic.new(false)
+    full_screen_due: Atomic<i64> = Atomic.new(0)
     chrome: Atomic<bool> = Atomic.new(false)
     /// The menus and layers open when the window's shadow was last made (`sync_shadow`).
     layers_shadowed: Atomic<i64> = Atomic.new(0)
@@ -205,6 +209,7 @@ struct HostWin {
     pad_gestures: i64 = 0
     background: Rgba = Rgba { a: -1 }
     glazed: bool = false
+    limits: WindowLimits = WindowLimits {}
     link: apple.CADisplayLink? = None
     visible: bool = true
     key: bool = true
@@ -232,6 +237,7 @@ fn swap_pane(h: shared mut Host, mut p: HostWin) {
     exchange(mut h.pad_gestures, mut p.pad_gestures)
     exchange(mut h.background, mut p.background)
     exchange(mut h.glazed, mut p.glazed)
+    exchange(mut h.limits, mut p.limits)
     exchange(mut h.link, mut p.link)
     exchange(mut h.visible, mut p.visible)
     exchange(mut h.key, mut p.key)
@@ -2829,6 +2835,17 @@ objc class UniWindowDelegate: apple.NSObject, NSWindowDelegate {
         wake_window(null, 0, null)
     }
 
+    /// The window fills the screen, or came back from it.
+    fn windowDidEnterFullScreen(self, note: apple.NSObject) {
+        self.signals.full_screen_due.store(1)
+        wake_window(null, 0, null)
+    }
+
+    fn windowDidExitFullScreen(self, note: apple.NSObject) {
+        self.signals.full_screen_due.store(2)
+        wake_window(null, 0, null)
+    }
+
     /// The display link's tick: the screen is about to refresh, so the loop draws a frame.
     @selector("refresh:")
     fn refresh(self, link: apple.NSObject) {
@@ -3907,6 +3924,7 @@ fn shown_now(h: shared mut Host): bool {
 }
 
 fn draw_window(h: shared mut Host) {
+    sync_limits(h)
     place_traffic_lights(h)
     place_natives(h)
     sync_background(h)
@@ -4335,12 +4353,21 @@ fn step_once(h: shared mut Host): f64 {
         // After a stall, animations move on 100 ms, so that the rest is seen; after time
         // hidden, a second, so that they are over. Each window's move (`Runtime.advance`),
         // and each that moves is drawn.
+        var moved: List<i64> = []
+        for id in pane_ids(h) {
+            use_pane(h, id)
+            if animating(h.rt) {
+                moved.push(id)
+            }
+        }
         const start = stats_clock(h)
         h.rt.advance(math.min(dt, if was_hidden { 1000.0 } else { 100.0 }))
         count_build(h, start)
         for id in pane_ids(h) {
             use_pane(h, id)
-            if animating(h.rt) {
+            // One that came to rest is drawn there: it was left a hair off its place, and a
+            // leaving view or a scroll bar at the last of its fade.
+            if moved.contains(id) || animating(h.rt) {
                 want_frame(h, WHY_ANIMATION)
             }
         }
@@ -4393,6 +4420,9 @@ fn step_once(h: shared mut Host): f64 {
             wait = soonest(wait, w)
         }
         if const w = caret_wait(h.rt) {
+            wait = soonest(wait, w)
+        }
+        if const w = bars_wait(h.rt) {
             wait = soonest(wait, w)
         }
     }
@@ -4485,6 +4515,7 @@ fn sync_signals(h: shared mut Host): bool {
         const occluded = h.panes[at].signals.occlusion_due.swap(false)
         const key_due = h.panes[at].signals.key_due.swap(0)
         const resized = h.panes[at].signals.size_due.swap(false)
+        const full_screen_due = h.panes[at].signals.full_screen_due.swap(0)
         use_pane(h, id)
         if h.pane_id != id {
             continue
@@ -4520,6 +4551,11 @@ fn sync_signals(h: shared mut Host): bool {
         }
         if resized {
             sync_size(h)
+            built = true
+        }
+        if full_screen_due != 0 {
+            h.rt.set_full_screen(full_screen_due == 1)
+            rebuild(h, WHY_SYSTEM)
             built = true
         }
         use_pane(h, id)
@@ -4599,6 +4635,49 @@ fn back_on_screen(window: apple.NSWindow) {
     }
 }
 
+/// Gives AppKit the least and the largest size the person can drag a window to.
+fn limit_window(window: apple.NSWindow, limits: WindowLimits) {
+    unsafe {
+        window.setContentMinSize(apple.CGSize { width: limits.min_width, height: limits.min_height })
+        window.setContentMaxSize(apple.CGSize { width: math.max(limits.max_width ?? NO_LIMIT, limits.min_width), height: math.max(limits.max_height ?? NO_LIMIT, limits.min_height) })
+    }
+}
+
+/// Larger than any screen: a window's largest size when it has none.
+const NO_LIMIT: f64 = 1000000
+
+/// Follows the limits the view gives its window when they changed, and brings the window's
+/// size within them, its top left corner staying where it is: AppKit holds a drag to them, but
+/// leaves a window that is already outside as it is. In full screen they wait until the window
+/// is back.
+fn sync_limits(h: shared mut Host) {
+    const limits = window_limits(h.rt)
+    if limits == h.limits {
+        return
+    }
+    unsafe {
+        const window = h.window ?? return
+        const style = window.styleMask()
+        if (style & apple.NS_WINDOW_FULL_SCREEN) != 0 {
+            return
+        }
+        // Before the window is resized, which lays out and draws from inside the call.
+        const resizable = h.limits.resizable
+        h.limits = limits
+        if limits.resizable != resizable {
+            window.setStyleMask(if limits.resizable { style | apple.NS_WINDOW_RESIZABLE } else { style & ~apple.NS_WINDOW_RESIZABLE })
+        }
+        limit_window(window, limits)
+        const width = h.rt.width
+        const height = h.rt.height
+        const (w, t) = limits.hold(width, height)
+        if w != width || t != height {
+            const f = window.frame()
+            window.setFrame_display(apple.rect(f.origin.x, f.origin.y + height - t, f.size.width + w - width, f.size.height + t - height), true)
+        }
+    }
+}
+
 /// Makes the window of AppKit's for the program's window `id`, at the size its `Window` asks
 /// for, and shows it: in front and with the keys when `front`, behind the one in front
 /// otherwise. A window with a key comes back where it was last, and is kept there by it; one
@@ -4613,7 +4692,11 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
     unsafe {
         const chrome = h.rt.title_bar != Standard
         signals.chrome.store(chrome)
-        var style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE | apple.NS_WINDOW_RESIZABLE
+        const limits = window_limits(h.rt)
+        var style = apple.NS_WINDOW_TITLED | apple.NS_WINDOW_CLOSABLE | apple.NS_WINDOW_MINIATURIZABLE
+        if limits.resizable {
+            style = style | apple.NS_WINDOW_RESIZABLE
+        }
         if chrome {
             style = style | apple.NS_WINDOW_FULL_SIZE_CONTENT_VIEW
         }
@@ -4622,7 +4705,8 @@ fn make_pane(h: shared mut Host, id: i64, front: bool) {
         const window = if floating { floating_panel(bounds, style) } else { apple.NSWindow.alloc().initWithContentRect_styleMask_backing_defer(bounds, style, apple.NS_BACKING_BUFFERED, false) }
         window.setReleasedWhenClosed(false)
         window.setAcceptsMouseMovedEvents(true)
-        window.setContentMinSize(apple.CGSize { width: window_least_width(h.rt), height: window_least_height(h.rt) })
+        limit_window(window, limits)
+        h.limits = limits
         if chrome {
             window.setTitlebarAppearsTransparent(true)
             window.setTitleVisibility(apple.NS_WINDOW_TITLE_HIDDEN)

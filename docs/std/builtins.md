@@ -59,15 +59,45 @@ or slice out of bounds stops the program in every build; `get_unchecked(i)` and
 | `text[a..b]` | A view of bytes `a` up to `b` |
 | `trim()` | A view without spaces, tabs and line breaks at either end |
 | `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)` | `bool` |
-| `find(s)` | The byte offset of the first match, as `i64?` |
+| `find(s)`, `rfind(s)` | The byte offset of the first match, or of the last, as `i64?` |
+| `strip_prefix(s)`, `strip_suffix(s)` | A view of the rest, as `str?`: `None` if the text doesn't start, or end, with `s` |
+| `split_once(sep)` | Views of what is before and after the first `sep`, as `(str, str)?` |
 | `split(sep)` | An iterator of the pieces between separators, empty ones included; an empty `sep` stops the program |
 | `lines()` | An iterator of lines without `\n` or `\r\n`; no last empty line |
 | `chars()` | An iterator of `char`, decoded from UTF-8 |
 | `bytes()` | An iterator of `u8` |
+| `take_chars(n)` | A view of the first `n` characters, or of the whole text if it has no more |
+| `shorten(n)` | A new `String` of at most `n` characters: the text, or its beginning and `…` |
+| `is_char_boundary(i)` | Whether a character begins at byte `i`, or the text ends there |
+| `floor_char_boundary(i)`, `ceil_char_boundary(i)` | The nearest such offset at or before `i`, and at or after it, within the text |
 | `to_upper()`, `to_lower()` | A new `String` |
 | `replace(from, to)`, `repeat(n)` | A new `String` |
 | `copy()` | An owned `String` with the same text |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
+
+A slice takes any byte offsets, and one inside a character cuts it in two, which leaves text that
+is not UTF-8. The offsets that `find`, `rfind` and `len` give are never inside one; for a number of
+your own, `text[0..text.floor_char_boundary(80)]` is at most 80 bytes of whole characters. A
+character here is a `char`, one code point. What a reader takes for one may be several (an accent
+of its own, an emoji with a skin tone): [`unicode`](unicode.md) finds those.
+
+```uni
+fn main() {
+    const (name, value) = "accept: text/html".split_once(":") ?? ("", "")
+    print("[{name}] [{value.trim()}]")
+    print("{"v1.2".strip_prefix("v") ?? "no version"} {"notes.txt".strip_suffix(".md")}")
+    const path = "/tmp/notes.txt"
+    print(path[(path.rfind("/") ?? -1) + 1..path.len])
+    print("The first words of a long message".shorten(16))
+}
+```
+
+```
+[accept] [text/html]
+1.2 None
+notes.txt
+The first words…
+```
 
 `String` adds:
 
@@ -108,14 +138,17 @@ of consecutive elements, the form a function takes to accept either.
 | `swap(i, j)`, `reverse()` | Reorder in place |
 | `sort()`, `sort_by(less)` | Sort in place, keeping equal elements in order; `less(a, b)` is `true` when `a` goes first |
 | `retain(keep)` | Remove every element for which `keep` is `false` |
+| `truncate(n)` | Remove the elements after the first `n` |
 | `contains(x)` | `bool` |
+| `index_of(x)` | The place of the first element equal to `x`, as `i64?` |
 | `first()`, `last()` | An optional view of an element |
 | `extend(items)` | Push copies of another list's elements |
 | `clear()` | Remove everything |
 | `iter()` | Start an iterator chain |
 
-A fixed array also has `contains`, `sort`, `sort_by`, `reverse` and `swap`, and arrays and
-slices have `first` and `last`. Elements cannot be moved out by indexing; use `pop`,
+A fixed array also has `sort`, `sort_by`, `reverse` and `swap`, and arrays and slices have
+`contains`, `index_of`, `first` and `last`. A list of `String` is searched with a `str`:
+`names.contains("ana")` allocates nothing. Elements cannot be moved out by indexing; use `pop`,
 `remove` or `swap`.
 
 Indexing and slicing are checked in every build, and so are the positions given to `insert`,
@@ -164,11 +197,49 @@ enums of them. Floats cannot be keys.
 ## Iterator chains
 
 `iter()` on a list, array or slice, `split`, `lines`, `chars` and `bytes` on text, and
-`keys`, `values` and `entries` on a map start a chain. The steps are `map(f)`, `filter(f)`
-and `enumerate()`, and a chain ends with `to_list()`, `sum()`, `count()`, `any(f)` or
-`all(f)`, or is looped over with `for`. A chain compiles to one loop with no allocation of
-its own. `to_list()` copies values that belong to what is iterated, so
-`map.keys().to_list()` is a `List<String>`.
+`keys`, `values` and `entries` on a map start a chain, which ends with a method that gives a
+value or is looped over with `for`. A chain compiles to one loop with no allocation of its own.
+
+| Step | |
+|---|---|
+| `map(f)` | Each value passed through `f` |
+| `filter(f)` | Only the values for which `f` is `true` |
+| `enumerate()` | `(position, value)` tuples |
+| `take(n)`, `skip(n)` | The first `n` values; the ones after them |
+
+| End | |
+|---|---|
+| `to_list()` | A list. Values that belong to what is iterated are copied, so `map.keys().to_list()` is a `List<String>` |
+| `find(f)` | The first value for which `f` is `true`, as an optional |
+| `position(f)` | How many values come before that one, as `i64?` |
+| `first()`, `last()` | The first and the last value, as optionals |
+| `any(f)`, `all(f)` | `bool` |
+| `sum()`, `count()` | |
+
+`find`, `position`, `first`, `any` and `all` stop as soon as they can tell, and `take` once it
+has had its values, so the steps don't run for the rest. What `find`, `first` and `last` give of
+a list of owned values is a view of the element where it is, as `list.first()` gives; `.copy()`
+keeps one. A value that a `map` made is yours.
+
+```uni
+fn main() {
+    const path = "docs/std/builtins.md"
+    print(path.split("/").last() ?? "")
+    const names: List<String> = ["ana", "ben", "cy"]
+    print(names.iter().find((n) => n.starts_with("b")) ?? "nobody")
+    print(names.iter().position((n) => n.len == 2))
+    for line in "one\ntwo\nthree".lines().skip(1).take(1) {
+        print(line)
+    }
+}
+```
+
+```
+builtins.md
+ben
+Some(2)
+two
+```
 
 ## Optionals: `T?`
 

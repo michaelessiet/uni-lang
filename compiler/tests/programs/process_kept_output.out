@@ -1,0 +1,20 @@
+partial / warned / killed by signal 9 / true
+closed /  / killed by signal 9 / true
+hi /  / exit status 0 / true
+true
+done /  / exit status 0 / false
+Err(Error { message: "cannot run \"sh\": timed out" })
+Err(Error { message: "cannot run \"sh\": timed out" })
+1
+2
+3 /  / exit status 0 / false
+["a", "b"]
+false
+x / y / exit status 0 / false
+partial / warned / killed by signal 9 / true
+hi /  / exit status 0 / true
+deaf /  / killed by signal 9 / true
+true
+fed
+2 /  / exit status 0 / false
+Err(Error { message: "cannot run \"sh\": timed out" })

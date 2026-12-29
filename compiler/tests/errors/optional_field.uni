@@ -1,0 +1,9 @@
+fn find(): String? {
+    return Some("a")
+}
+
+fn main() {
+    const a = find()
+    const n = a.len
+    print(n ?? 0)
+}

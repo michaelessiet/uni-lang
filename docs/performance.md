@@ -303,6 +303,20 @@ threads in.
   spawned after them never ran. A worker that waits on another job (a blocking receive, or
   `wait()`) is now counted, and when every worker waits so while jobs are queued, the pool
   starts one more thread (compiler/tests/programs/spawn_waiting_jobs.uni).
+  A job reading a pipe or a socket was missed: one that read a child's output for as long as the
+  child ran held its thread uncounted, and once the other workers waited on channels nothing
+  spawned after it ran. Such a wait now counts once it has lasted 100 ms
+  (spawn_waiting_reads.uni). Short waits don't, so the pool stays at one thread per core for
+  them: on 4 cores, 400 requests of 50 ms from as many jobs still went 4 at a time, while 200 of
+  300 ms reached 18 at once and took 5.5 s instead of 15.1 s.
+  So were sleeps, waits for a child process and waits for a lock (spawn_waiting_long.uni): on 4
+  cores a job behind eight that slept for 1.5 s started after 3 s, and now after 0.5 s; and a job
+  that held a `Mutex` while it waited for one still queued, with others waiting for the `Mutex`,
+  hung the program. A lock counts at once, since another job must give it back. For the rest the
+  100 ms are the job's in all, not each wait's: a job that sleeps for 10 ms again and again, or
+  reads a stream piece by piece, holds its thread as long as one that waits once.
+- **Threads the pool grew by were kept** until the program ended: 200 jobs that waited at once
+  left 201 threads. Beyond one per core, a thread now ends after 2 seconds without a job.
 - **A send to a waiting receiver on the event loop's own thread** took the global lock and
   wrote a byte to the wake pipe, as a send from another thread must. It now goes on a list of
   the loop's own: two tasks handing 2,000,000 values back and forth took 0.38 s instead of 1.19 s, measured in turns.
@@ -352,7 +366,7 @@ perf report --no-children --sort sym
 ## Still open
 
 - The allocator's share of a request (above): smaller async frames, or a free list for them.
-- The worker pool grows only for waits on other jobs; a job blocked on a slow file system
-  still holds its thread.
+- The worker pool does not see every wait: a job blocked on a slow file system or in a C function
+  that waits still holds its thread uncounted.
 - macOS still waits with `poll()`; `kqueue` would do there what `epoll` does on Linux.
 - The MariaDB driver reaches a tenth of `mariadb-slap`'s rate on `select 1`: worth profiling.

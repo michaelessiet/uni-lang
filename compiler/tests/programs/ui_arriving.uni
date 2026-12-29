@@ -1,0 +1,146 @@
+// Text that arrives in pieces (`.arriving()`): its words fade in one after another, with
+// nothing built or laid out for it, and a list that glides to its end.
+@experimental import ui
+@experimental import ui.testing
+
+struct Reply implements ui.Component {
+    @state said: String = "Hello there."
+    @state more: String = ""
+    @state rows: i64 = 3
+
+    fn view(self): ui.View<Reply> {
+        return Window("Reply", width: 300, height: 200) {
+            Text(self.said, key: 1).arriving()
+            if self.more.len > 0 {
+                RichText(key: 2) {
+                    Span("so ")
+                    Span(self.more, weight: Bold)
+                }
+                    .arriving()
+            }
+        }
+    }
+}
+
+/// The texts of a scene, each with the strength of its ink.
+fn inks(scene: str): String {
+    var out: List<String> = []
+    for line in scene.split("\n") {
+        if line.starts_with("text ") {
+            const at = line.find("#") ?? continue
+            const quote = line.find("\"") ?? continue
+            out.push("{line[quote..line.len]} {line[at + 7..at + 9]}")
+        }
+    }
+    return if out.len == 0 { "nothing" } else { out.join("  ") }
+}
+
+struct Chat implements ui.Component {
+    @state heights: List<f64> = [60, 60, 60, 60]
+
+    fn view(self): ui.View<Chat> {
+        return Window("Chat", width: 300, height: 200) {
+            ListView(self.heights.len, row: (me, i) => me.message(i), estimated_height: 40, anchor: Bottom, glides: true, grow: 1, key: 1)
+        }
+    }
+
+    fn message(self, i: i64): ui.View<Chat> {
+        return Column(height: self.heights[i], key: 10 + i) {
+            Text("row {i}")
+        }
+    }
+}
+
+fn main() {
+    var t = ui.testing.start(Reply {})
+    // There at the first frame: whole.
+    print("first frame: {inks(t.scene())}, moving {t.is_animating()}")
+    t.root.said = "Hello there. The words come in.".copy()
+    t.refresh()
+    const layouts = t.layouts()
+    print("a piece: {inks(t.scene())}, moving {t.is_animating()}")
+    for _ in 0..3 {
+        t.advance(48)
+        print("  {inks(t.scene())}")
+    }
+    const took = t.settle()
+    print("then: {inks(t.scene())}, moving {t.is_animating()}, within half a second {took < 500}, layouts for it {t.layouts() - layouts}")
+
+    // A text that appears comes in too, after what the one before it still has to show, and in
+    // each span's own style.
+    t.root.said = "Hello there. The words come in. One more.".copy()
+    t.root.more = "is this".copy()
+    t.refresh()
+    print("two texts: {inks(t.scene())}")
+    t.advance(64)
+    print("  {inks(t.scene())}")
+    t.settle()
+    print("  {inks(t.scene())}")
+
+    // What changed in the middle comes in from there; a text cut short is as it is.
+    t.root.said = "Hello you. The words come in. One more.".copy()
+    t.refresh()
+    print("changed: {inks(t.scene())}")
+    t.settle()
+    t.root.said = "Hello".copy()
+    t.refresh()
+    print("cut short: {inks(t.scene())}, moving {t.is_animating()}")
+
+    // Under Reduce Motion everything is there at once.
+    t.set_reduce_motion(true)
+    t.root.said = "Hello again".copy()
+    t.refresh()
+    print("Reduce Motion: {inks(t.scene())}, moving {t.is_animating()}")
+
+    // A list at its end: a row that grows moves the rows up on a spring.
+    var c = ui.testing.start(Chat {})
+    c.settle()
+    print("row 3 at {c.frame_of(text: "row 3").y}, offset {c.scroll_offset(key: 1)}")
+    c.root.heights[3] = 100
+    c.refresh()
+    print("grown: row 3 at {c.frame_of(text: "row 3").y}, offset {c.scroll_offset(key: 1)}, moving {c.is_animating()}")
+    const before = c.layouts()
+    var last = c.frame_of(text: "row 3").y
+    var most = 0.0
+    var frames = 0
+    var back = false
+    while c.is_animating() {
+        c.advance(8)
+        const y = c.frame_of(text: "row 3").y
+        most = if last - y > most { last - y } else { most }
+        back = back || y > last
+        last = y
+        frames += 1
+    }
+    print("glided to {last} with no step over 5: {most <= 5}, never back: {!back}, within half a second: {frames * 8 < 500}, layouts for it {c.layouts() - before}")
+
+    // A new row, while it still glides from the one before.
+    c.root.heights.push(50)
+    c.refresh()
+    c.advance(48)
+    c.root.heights.push(50)
+    c.refresh()
+    print("the rows a glide passes over are built: {c.exists(text: "row 2")} {c.exists(text: "row 5")}")
+    c.settle()
+    print("two rows more: row 5 at {c.frame_of(text: "row 5").y}")
+
+    // Scrolled up, it stays where it was put, and what comes moves nothing.
+    c.root.heights.push(80)
+    c.refresh()
+    c.advance(24)
+    const held = c.frame_of(text: "row 4").y
+    c.scroll_at(150, 100, -10)
+    print("taken hold of as it glides: moved by {c.frame_of(text: "row 4").y - held}, moving {c.is_animating()}")
+    const kept = c.frame_of(text: "row 4").y
+    c.root.heights.push(80)
+    c.refresh()
+    c.settle()
+    print("scrolled up, a row more moves it by {c.frame_of(text: "row 4").y - kept}")
+
+    // A list just opened, whose rows are not as high as estimated, takes its place at once; and
+    // so does one that is made narrower.
+    var o = ui.testing.start(Chat { heights: [90, 70, 110, 90] })
+    print("opened: {o.frame_of(text: "row 3").y}, moving {o.is_animating()}")
+    o.resize(260, 200)
+    print("narrower: {o.frame_of(text: "row 3").y}, moving {o.is_animating()}")
+}

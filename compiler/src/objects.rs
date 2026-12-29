@@ -193,6 +193,20 @@ fn compile_unit(cc: &str, flags: &[String], rt: &Runtime, c: &Path, out: &Path) 
 /// Builds the executable `out` from a program's parts. Errors have been printed when it
 /// returns false.
 pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildOptions, native: &[String]) -> bool {
+    build_once(parts, p, src, out, opts, native).unwrap_or_else(|| {
+        // The objects that are gone are compiled again; the others are in the cache.
+        log("another build removed object files of this one from the cache; making them again");
+        build_once(parts, p, src, out, opts, native).unwrap_or_else(|| {
+            ui::error("the build cache's object files keep being removed; `UNI_CACHE_DIR` gives this build a cache of its own");
+            false
+        })
+    })
+}
+
+/// `build`, or None when it could not link because an object file was gone: the cache is
+/// shared, and another build, or `uni clean`, may remove what a long build made or found
+/// there before it links.
+fn build_once(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildOptions, native: &[String]) -> Option<bool> {
     let cc = crate::cc_of(opts);
     let cc_id = cache::tool_identity(&cc);
     let flags = crate::c_flags(opts);
@@ -200,7 +214,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
         Ok(rt) => rt,
         Err(e) => {
             ui::error(&e);
-            return false;
+            return Some(false);
         }
     };
     let split_started = Instant::now();
@@ -275,7 +289,7 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
             eprintln!("the generated C was kept at {}", kept.display());
         }
         let _ = std::fs::remove_dir_all(&scratch);
-        return false;
+        return Some(false);
     }
     let _ = std::fs::remove_dir_all(&scratch);
     for (i, o) in done.into_inner().unwrap() {
@@ -300,19 +314,20 @@ pub fn build(parts: &Parts, p: &Program, src: &Source, out: &Path, opts: &BuildO
     cmd.args(crate::toolchain::system_libraries(crate::toolchain::target_os(opts)));
     match crate::timings::time("link", || cmd.output()) {
         Ok(o) if o.status.success() => {}
+        Ok(_) if objects.iter().flatten().any(|o| !o.is_file()) => return None,
         Ok(o) => {
             ui::error("internal error: the program's object files did not link. This is a compiler bug.");
             eprintln!("{}", String::from_utf8_lossy(&o.stderr));
-            return false;
+            return Some(false);
         }
         Err(e) => {
             ui::error(&format!("cannot run the C compiler `{}`: {} (set UNI_CC to choose one)", cc, e));
-            return false;
+            return Some(false);
         }
     }
     crate::gather_debug_info(out, opts);
     log(&format!("linked {} of {} C files compiled, in {}", todo.len(), units.len(), ui::duration(started.elapsed())));
-    true
+    Some(true)
 }
 
 /// A unit's name as part of a file name.

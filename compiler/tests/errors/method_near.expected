@@ -1,0 +1,6 @@
+error[E0103]: `str` has no method `startswith`
+  --> compiler/tests/errors/method_near.uni:2:19
+   |
+ 2 |     print("héllo".startswith("h"))
+   |                   ^^^^^^^^^^ unknown method
+suggestion: change `startswith` to `starts_with` on line 2

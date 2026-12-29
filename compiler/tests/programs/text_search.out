@@ -1,0 +1,12 @@
+found in true
+: Ok([])
+aGk: Ok([104, 105])
+aGk=: Ok([104, 105])
+aGk==: Err(Error { message: "invalid base64: the `=` padding does not fit the length" })
+aGkaG: Err(Error { message: "invalid base64: the length is not one an encoder gives" })
+aGl: Err(Error { message: "invalid base64: the last character has bits left over" })
+aGkh{: Err(Error { message: "invalid base64: unexpected {" })
+aaaaaGk=aaaa: Err(Error { message: "invalid base64: text after the `=` padding" })
+aaaa+a_a: Err(Error { message: "invalid base64: the standard and URL-safe alphabets mixed" })
+////: Ok([255, 255, 255])
+____: Ok([255, 255, 255])

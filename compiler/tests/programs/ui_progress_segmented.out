@@ -1,0 +1,24 @@
+1: 200x6
+2: 160x6
+progress "Copying files" = "40%"
+progress "The whole" = "40%"
+progress "Copying files" = "75%"
+progress "The whole" = "75%"
+progress "Copying files" = "100%"
+progress "The whole" = "100%"
+ok      a bar as full as it says
+window "Copying"
+  progress "Copying files" = "40%"
+  progress "The whole" = "40%"
+  radio group "Show"
+    radio "Day" focusable unchecked [focus, press]
+    radio "Week" focusable checked [focus, press]
+    radio "Month" focusable unchecked [focus, press]
+  radio group "Even"
+    radio "On" focusable unchecked [focus, press]
+    radio "Off" focusable checked [focus, press]
+  button "More" focusable [focus, press]
+
+100.0
+ok      one of a few
+2 passed, 0 failed

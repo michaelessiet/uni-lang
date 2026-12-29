@@ -71,7 +71,7 @@ uni test tests.uni --format json
 
 ```json
 {"type":"test","file":"tests.uni","name":"adds","result":"ok","duration_ms":1.744,"stdout":"","stderr":""}
-{"type":"test","file":"tests.uni","name":"fails","result":"failed","duration_ms":2.077,"stdout":"","stderr":"panic: assertion failed: 2 * 2 == 5\n  --> tests.uni:6:5\n"}
+{"type":"test","file":"tests.uni","name":"fails","result":"failed","duration_ms":2.077,"stdout":"","stderr":"panic: assertion failed: 2 * 2 == 5\n  left:  4\n  right: 5\n  --> tests.uni:6:5\n"}
 {"type":"summary","passed":1,"failed":1,"ignored":0,"did_not_build":0,"files":1,"duration_ms":101.441}
 ```
 

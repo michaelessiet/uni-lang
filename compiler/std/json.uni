@@ -30,8 +30,9 @@ pub enum Value implements Display {
     Object(fields: Map<String, Value>)
 
     /// A copy of an object's field; `Null` when there is none, so lookups chain:
-    /// `v.get("user").get("name").as_text()`. The copy is of the whole field, so to go through
-    /// a large array, take it once or use `items`, not `get` or `at` for each element.
+    /// `v.get("user").get("name").as_text()`. The copy is of the whole field, so to read
+    /// something deep in a large value use `get_path` or `text_at`, and to go through a large
+    /// array use `items`, not `get` or `at` for each element.
     pub fn get(self, key: str): Value {
         return match self {
             Object(fields) => match fields.get(key) {
@@ -47,6 +48,61 @@ pub enum Value implements Display {
         return match self {
             Array(items) => if index >= 0 && index < items.len { items[index].copy() } else { Value.Null },
             _ => Value.Null,
+        }
+    }
+
+    /// A copy of the value at a path of keys and array indexes with dots between them; `Null`
+    /// when there is none. Only the value found is copied, not what is on the way to it, as
+    /// with a chain of `get` and `at`. A key with a dot in it needs `get`.
+    ///
+    /// ```uni
+    /// const v = json.parse("\{\"users\": [\{\"name\": \"Ada\", \"age\": 36\}]\}")?
+    /// assert v.get_path("users.0.age").as_int() == Some(36)
+    /// assert v.get_path("users.1.age").is_null()
+    /// ```
+    pub fn get_path(self, path: str): Value {
+        const end = path.find(".") ?? path.len
+        const key = path[0..end]
+        return match self {
+            Object(fields) => match fields.get(key) {
+                Some(v) => if end == path.len { v.copy() } else { v.get_path(path[end + 1..path.len]) },
+                None => Value.Null,
+            },
+            Array(items) => match element(items, key) {
+                Some(i) => if end == path.len { items[i].copy() } else { items[i].get_path(path[end + 1..path.len]) },
+                None => Value.Null,
+            },
+            _ => Value.Null,
+        }
+    }
+
+    /// The text of the string at a path, as `get_path` takes it, without copying anything;
+    /// `None` when there is no string there.
+    ///
+    /// ```uni
+    /// const v = json.parse("\{\"choices\": [\{\"delta\": \{\"content\": \"Hi\"\}\}]\}")?
+    /// assert v.text_at("choices.0.delta.content") == Some("Hi")
+    /// ```
+    pub fn text_at(self, path: str): str? {
+        const end = path.find(".") ?? path.len
+        const key = path[0..end]
+        return match self {
+            Object(fields) => match fields.get(key) {
+                Some(v) => if end == path.len { v.text_view() } else { v.text_at(path[end + 1..path.len]) },
+                None => None,
+            },
+            Array(items) => match element(items, key) {
+                Some(i) => if end == path.len { items[i].text_view() } else { items[i].text_at(path[end + 1..path.len]) },
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn text_view(self): str? {
+        return match self {
+            Text(s) => Some(s),
+            _ => None,
         }
     }
 
@@ -73,6 +129,24 @@ pub enum Value implements Display {
         return match self {
             Object(fields) => match fields.get(key) {
                 Some(v) => v.items(),
+                None => [],
+            },
+            _ => [],
+        }
+    }
+
+    /// The elements of the array at a path, as `get_path` takes it, without copying them;
+    /// empty when there is no array there.
+    pub fn items_at(self, path: str): [Value] {
+        const end = path.find(".") ?? path.len
+        const key = path[0..end]
+        return match self {
+            Object(fields) => match fields.get(key) {
+                Some(v) => if end == path.len { v.items() } else { v.items_at(path[end + 1..path.len]) },
+                None => [],
+            },
+            Array(items) => match element(items, key) {
+                Some(i) => if end == path.len { items[i].items() } else { items[i].items_at(path[end + 1..path.len]) },
                 None => [],
             },
             _ => [],
@@ -176,6 +250,17 @@ pub enum Value implements Display {
     pub fn display(self): String {
         return self.to_json()
     }
+}
+
+/// The index that a part of a path names in an array, when the array has it.
+fn element(items: [Value], key: str): i64? {
+    for i in 0..key.len {
+        if key[i] < 48 || key[i] > 57 {
+            return None
+        }
+    }
+    const i = i64.parse(key).ok()?
+    return if i < items.len { Some(i) } else { None }
 }
 
 /// An empty object, to fill with `set`.

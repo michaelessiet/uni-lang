@@ -1,0 +1,4 @@
+fn main() {
+    const s = 'abc'
+    print(s)
+}

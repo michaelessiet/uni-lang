@@ -98,6 +98,9 @@ pub struct Match {
     pub ty: Ty,
     /// A pattern binds with `mut`, so the scrutinee is matched in place.
     pub by_ref: bool,
+    /// The rest of a chain after `a?`, as in `m.lock().names.get(k)?.copy()`: what the scrutinee
+    /// locks is held until the chain has its value, not only until the scrutinee has.
+    pub chain: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +213,12 @@ impl Builtin {
     pub fn is_lock(self) -> bool {
         matches!(self, Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite)
     }
+
+    /// `text.trim()` and the others that give a part of the text they are called on, as a view
+    /// of it: the text cannot change while the part is used.
+    pub fn is_text_part(self) -> bool {
+        matches!(self, Builtin::StrTrim | Builtin::StrStripPrefix | Builtin::StrStripSuffix | Builtin::StrSplitOnce | Builtin::StrTakeChars)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +248,7 @@ pub enum Builtin {
     MathLn,
     MathMin,
     MathMax,
+    MathClamp,
     OsArgs,
     BoxNew,
     ListNew,
@@ -248,6 +258,8 @@ pub enum Builtin {
     ListPop,
     ListClear,
     ListContains,
+    ListIndexOf,
+    ListTruncate,
     ListReverse,
     ListSwap,
     ListInsert,
@@ -306,6 +318,7 @@ pub enum Builtin {
     AtomicFetchMax,
     AtomicFetchMin,
     NowMs,
+    NowUs,
     /// `dev.keep(value)` and `dev.checkpoint()`: for `uni dev`, and nothing otherwise.
     DevKeep,
     /// `bench.keep(value)`: the value, kept from the optimizer.
@@ -323,7 +336,16 @@ pub enum Builtin {
     StrContains,
     StrContainsChar,
     StrFind,
+    StrRfind,
     StrTrim,
+    StrStripPrefix,
+    StrStripSuffix,
+    StrSplitOnce,
+    StrTakeChars,
+    StrShorten,
+    StrIsCharBoundary,
+    StrFloorCharBoundary,
+    StrCeilCharBoundary,
     StrToUpper,
     StrReplace,
     StrRepeat,
@@ -524,6 +546,10 @@ pub enum StageKind {
     Map,
     Filter,
     Enumerate,
+    /// The first `n` values, and what is left after them. `body` is `n`, worked out once,
+    /// after what the chain iterates and before its first value.
+    Take,
+    Skip,
 }
 
 #[derive(Clone, Debug)]
@@ -543,6 +569,11 @@ pub enum SinkKind {
     Count,
     Any,
     All,
+    /// The first value, as an optional; `find` is a `Filter` and this.
+    First,
+    Last,
+    /// How many values came before the first for which `body` holds.
+    Position,
 }
 
 /// Where an iterator's values come from.
@@ -570,6 +601,25 @@ pub struct IterLoop {
     pub sink: Option<SinkKind>,
     pub param: Option<LocalId>,
     pub body: Option<Expr>,
+}
+
+impl IterLoop {
+    /// Whether the chain gives one of the values it iterates, still where it is, rather than a
+    /// new one: `names.iter().find(...)`, as `names.first()` does.
+    pub fn gives_view(&self) -> bool {
+        matches!(self.sink, Some(SinkKind::First | SinkKind::Last)) && self.stages.iter().all(|s| s.kind != StageKind::Map)
+    }
+
+    /// The counts of `take` and `skip`, which are worked out before the loop.
+    pub fn counts(&self) -> impl Iterator<Item = &Expr> {
+        self.stages.iter().filter(|s| s.kind.counts()).filter_map(|s| s.body.as_ref())
+    }
+}
+
+impl StageKind {
+    pub fn counts(self) -> bool {
+        matches!(self, StageKind::Take | StageKind::Skip)
+    }
 }
 
 #[derive(Clone, Debug)]

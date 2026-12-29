@@ -1,0 +1,6 @@
+// The side that holds less is converted: the other way, 2.5 would become 2.
+fn main() {
+    const count = 3
+    const share = 2.5
+    print((count + 1) * share)
+}

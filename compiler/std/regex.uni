@@ -84,16 +84,19 @@ pub struct Regex implements Display {
     /// Character classes as sorted ranges of code points that do not overlap.
     classes: List<List<(u32, u32)>>
     /// The name of each group, "" when it has none; group 0 is the whole match.
-    names: List<String>
+    names: shared List<String>
     /// Text every match starts with, used to skip ahead.
     prefix: String
     /// Whether every match must start where the search starts.
     anchored: bool
+    /// For each byte below 128, whether a match can start with it; empty when a match can be
+    /// empty. Bytes no match starts with are passed over quickly.
+    first: List<bool>
 
     /// Whether the pattern matches anywhere in `text`.
     pub fn is_match(self, text: str): bool {
-        var caps = List<i64>.new()
-        return self.search(text, 0, 0, mut caps)
+        var run = self.runner(0)
+        return self.search(text, 0, mut run)
     }
 
     /// The first match in `text`, if there is one.
@@ -107,50 +110,32 @@ pub struct Regex implements Display {
         if start < 0 || start > text.len {
             return None
         }
-        var caps = List<i64>.filled(-1, self.names.len * 2)
-        if !self.locate(text, start, mut caps) {
+        var run = self.runner(self.names.len * 2)
+        if !self.locate(text, start, mut run) {
             return None
         }
-        return self.make_match(text, caps)
+        return self.make_match(text, run.caps)
     }
 
     /// Every match, from left to right, that does not overlap the one before. An empty match
     /// right where the previous one ended is skipped.
     pub fn find_all(self, text: str): List<Match> {
         var out = List<Match>.new()
-        var pos = 0
-        var last_end = -1
-        var caps = List<i64>.filled(-1, self.names.len * 2)
-        while pos <= text.len {
-            if !self.locate(text, pos, mut caps) {
-                break
-            }
-            const s = caps[0]
-            const e = caps[1]
-            if s == e && e == last_end {
-                if pos >= text.len {
-                    break
-                }
-                pos += char_width(text, pos)
-                continue
-            }
-            out.push(self.make_match(text, caps))
-            last_end = e
-            if s == e {
-                if e >= text.len {
-                    break
-                }
-                pos = e + char_width(text, e)
-            } else {
-                pos = e
-            }
+        var run = self.runner(self.names.len * 2)
+        while self.next_match(text, mut run) {
+            out.push(self.make_match(text, run.caps))
         }
         return out
     }
 
     /// The number of matches `find_all` gives.
     pub fn count(self, text: str): i64 {
-        return self.find_all(text).len
+        var n = 0
+        var run = self.runner(2)
+        while self.next_match(text, mut run) {
+            n += 1
+        }
+        return n
     }
 
     /// `text` with every match replaced by `with`, as `str.replace` replaces every
@@ -169,10 +154,11 @@ pub struct Regex implements Display {
     pub fn replace_with(self, text: str, f: fn(Match): String): String {
         var out = String.new()
         var last = 0
-        for m in self.find_all(text) {
-            out.push(text[last..m.start()])
-            out.push(f(m))
-            last = m.end()
+        var run = self.runner(self.names.len * 2)
+        while self.next_match(text, mut run) {
+            out.push(text[last..run.caps[0]])
+            out.push(f(self.make_match(text, run.caps)))
+            last = run.caps[1]
         }
         out.push(text[last..text.len])
         return out
@@ -182,9 +168,10 @@ pub struct Regex implements Display {
     pub fn split(self, text: str): List<String> {
         var out = List<String>.new()
         var last = 0
-        for m in self.find_all(text) {
-            out.push(text[last..m.start()].copy())
-            last = m.end()
+        var run = self.runner(2)
+        while self.next_match(text, mut run) {
+            out.push(text[last..run.caps[0]].copy())
+            last = run.caps[1]
         }
         out.push(text[last..text.len].copy())
         return out
@@ -202,12 +189,7 @@ pub struct Regex implements Display {
 
     /// The number of the group with this name.
     pub fn group_index(self, name: str): i64? {
-        for i, n in self.names {
-            if i > 0 && n == name {
-                return i
-            }
-        }
-        return None
+        return named_group(self.names, name)
     }
 
     /// The pattern it was compiled from.
@@ -219,13 +201,17 @@ pub struct Regex implements Display {
         var out = String.new()
         var last = 0
         var done = 0
-        for m in self.find_all(text) {
-            if limit >= 0 && done >= limit {
-                break
+        // The groups are worked out only for a replacement that can name one.
+        const plain = !with.contains("$")
+        var run = self.runner(if plain { 2 } else { self.names.len * 2 })
+        while (limit < 0 || done < limit) && self.next_match(text, mut run) {
+            out.push(text[last..run.caps[0]])
+            if plain {
+                out.push(with)
+            } else {
+                expand(text, run.caps, self.names, with, mut out)
             }
-            out.push(text[last..m.start()])
-            expand(m, with, mut out)
-            last = m.end()
+            last = run.caps[1]
             done += 1
         }
         out.push(text[last..text.len])
@@ -233,79 +219,108 @@ pub struct Regex implements Display {
     }
 
     fn make_match(self, text: str, caps: [i64]): Match {
-        var groups = List<String?>.new()
-        var spans = List<i64>.new()
-        for g in 0..self.names.len {
+        var spans = List<i64>.with_capacity(caps.len)
+        for g in 0..caps.len / 2 {
             const s = caps[g * 2]
             const e = caps[g * 2 + 1]
-            if s >= 0 && e >= s {
-                groups.push(Some(text[s..e].copy()))
-                spans.push(s)
-                spans.push(e)
-            } else {
-                groups.push(None)
-                spans.push(-1)
-                spans.push(-1)
-            }
+            const took_part = s >= 0 && e >= s
+            spans.push(if took_part { s } else { -1 })
+            spans.push(if took_part { e } else { -1 })
         }
-        var by_name = Map<String, i64>.new()
-        for i, n in self.names {
-            if !n.is_empty() {
-                by_name[n] = i
-            }
-        }
-        return Match { groups: groups, spans: spans, by_name: by_name }
+        return Match { whole: text[caps[0]..caps[1]].copy(), spans: spans, names: self.names }
     }
 
-    /// The leftmost-first match from `start`, with every group's positions in `caps`. It runs
-    /// twice: once keeping only where each thread started, which finds the match, and then, if
-    /// the pattern has groups, once more from the match's start to its end, keeping the groups.
-    /// So positions are worked out only over the match, not over all the text searched.
-    fn locate(self, text: str, start: i64, mut caps: List<i64>): bool {
-        if !self.search(text, start, 2, mut caps) {
+    /// Room for searches that keep `slots` capture positions: 0 to see only whether there is a
+    /// match, 2 for where it is, and two for each group to have the groups too.
+    fn runner(self, slots: i64): Runner {
+        const n = self.prog.len
+        return Runner {
+            caps: List<i64>.filled(-1, slots),
+            threads: [Threads {}, Threads {}],
+            seen: List<i64>.filled(0, n),
+        }
+    }
+
+    /// The next match of a walk over `text` from its start, with its positions in `run.caps`.
+    fn next_match(self, text: str, mut run: Runner): bool {
+        while run.pos <= text.len {
+            if !self.locate(text, run.pos, mut run) {
+                break
+            }
+            const s = run.caps[0]
+            const e = run.caps[1]
+            const again = s == e && e == run.last_end
+            if s != e {
+                run.pos = e
+            } else if e >= text.len {
+                run.pos = text.len + 1
+            } else {
+                run.pos = e + char_width(text, e)
+            }
+            if again {
+                continue
+            }
+            run.last_end = e
+            return true
+        }
+        run.pos = text.len + 1
+        return false
+    }
+
+    /// The leftmost-first match from `start`, with the positions `run` has room for in
+    /// `run.caps`. It runs twice: once keeping only where each thread started, which finds the
+    /// match, and then, for a pattern with groups, once more from the match's start to its end,
+    /// keeping the groups. So positions are worked out only over the match, not over all the
+    /// text searched.
+    fn locate(self, text: str, start: i64, mut run: Runner): bool {
+        run.store.reset(2)
+        if !self.search(text, start, mut run) {
             return false
         }
-        if caps.len > 2 {
-            const s = caps[0]
-            const e = caps[1]
-            return self.search(text, s, caps.len, mut caps, e)
+        if run.caps.len > 2 {
+            run.store.reset(run.caps.len)
+            return self.search(text, run.caps[0], mut run, run.caps[1])
         }
         return true
     }
 
-    /// Runs the program from `start`. With `ncap` slots, fills `caps` with the leftmost-first
-    /// match's positions; with none, stops at the first match found. With `until` 0 or more, the
+    /// Runs the program from `start`. When `run.store` keeps positions, fills `run.caps` with the
+    /// leftmost-first match's; when it keeps none, stops at the first match found. With `until` 0 or more, the
     /// match is known to start at `start` and end at `until`, so only threads that start at
     /// `start` run, and the search stops once a match ends there.
-    fn search(self, text: str, start: i64, ncap: i64, mut caps: List<i64>, until: i64 = -1): bool {
-        const n = self.prog.len
-        var cur = List<i64>.with_capacity(n)
-        var cur_caps = List<i64>.with_capacity(n)
-        var next = List<i64>.with_capacity(n)
-        var next_caps = List<i64>.with_capacity(n)
-        var seen = List<i64>.filled(0, n)
-        var stack = List<i64>.new()
-        var store = Captures { width: ncap }
-        var gen = 1
+    fn search(self, text: str, start: i64, mut run: Runner, until: i64 = -1): bool {
+        run.threads[0].clear()
+        run.gen += 1
         var matched = false
         var pos = start
         while true {
             if !matched && (!(self.anchored || until >= 0) || pos == start) {
-                if cur.len == 0 && self.prefix.len > 0 {
-                    match text[pos..text.len].find(self.prefix) {
-                        Some(i) => pos += i
-                        None => break
+                if run.threads[0].pcs.len == 0 && !self.anchored && until < 0 {
+                    if self.prefix.len > 0 {
+                        match text[pos..text.len].find(self.prefix) {
+                            Some(i) => pos += i
+                            None => break
+                        }
+                    } else if self.first.len > 0 {
+                        while pos < text.len && text[pos] < 128 && !self.first[text[pos] as i64] {
+                            pos += 1
+                        }
+                        if pos >= text.len {
+                            break
+                        }
+                        // What was reached at the place skipped from says nothing of this one.
+                        run.gen += 1
                     }
                 }
-                const fresh = store.blank()
-                add(self.prog, text, mut cur, mut cur_caps, mut seen, gen, mut stack, mut store, fresh, 0, pos)
+                const fresh = run.store.blank()
+                add(self.prog, text, mut run.threads[0], mut run.seen, run.gen, mut run.stack, mut run.store, fresh, 0, pos)
             }
-            if cur.len == 0 {
+            if run.threads[0].pcs.len == 0 {
                 if matched || self.anchored || until >= 0 || pos >= text.len {
                     break
                 }
                 pos += char_width(text, pos)
-                gen += 1
+                run.gen += 1
                 continue
             }
             var c: u32 = 0
@@ -315,13 +330,12 @@ pub struct Regex implements Display {
                 c = code
                 w = width
             }
-            gen += 1
-            next.clear()
-            next_caps.clear()
+            run.gen += 1
+            run.threads[1].clear()
             var i = 0
-            while i < cur.len {
-                const pc = cur[i]
-                const set = cur_caps[i]
+            while i < run.threads[0].pcs.len {
+                const pc = run.threads[0].pcs[i]
+                const set = run.threads[0].sets[i]
                 i += 1
                 const ok = match self.prog[pc] {
                     Char(want) => w > 0 && c == want,
@@ -331,34 +345,28 @@ pub struct Regex implements Display {
                 }
                 if ok {
                     // The thread's captures go on with it, without a copy.
-                    add(self.prog, text, mut next, mut next_caps, mut seen, gen, mut stack, mut store, set, pc + 1, pos + w)
+                    add(self.prog, text, mut run.threads[1], mut run.seen, run.gen, mut run.stack, mut run.store, set, pc + 1, pos + w)
                 } else if self.prog[pc] == Inst.Match {
                     matched = true
-                    store.read(set, mut caps)
-                    store.release(set)
-                    if ncap == 0 {
+                    run.store.read(set, mut run.caps)
+                    run.store.release(set)
+                    if run.store.width == 0 {
                         return true
                     }
                     // Threads after this one have lower priority: they are dropped.
-                    while i < cur.len {
-                        store.release(cur_caps[i])
+                    while i < run.threads[0].pcs.len {
+                        run.store.release(run.threads[0].sets[i])
                         i += 1
                     }
                 } else {
-                    store.release(set)
+                    run.store.release(set)
                 }
             }
             if matched && until >= 0 && pos >= until {
                 return true
             }
-            cur.clear()
-            cur_caps.clear()
-            const t = cur
-            cur = next
-            next = t
-            const tc = cur_caps
-            cur_caps = next_caps
-            next_caps = tc
+            run.threads[0].clear()
+            run.threads.swap(0, 1)
             if pos >= text.len {
                 break
             }
@@ -366,6 +374,36 @@ pub struct Regex implements Display {
         }
         return matched
     }
+}
+
+/// The threads at one character, the preferred ones first: the instruction each is at and the
+/// capture set it holds.
+struct Threads {
+    pcs: List<i64> = List<i64>.new()
+    sets: List<i64> = List<i64>.new()
+
+    fn clear(mut self) {
+        self.pcs.clear()
+        self.sets.clear()
+    }
+}
+
+/// What a search needs room for, kept from one search to the next: finding every match of a
+/// text allocates once, not once for each match.
+struct Runner {
+    /// The positions of the last match found.
+    caps: List<i64>
+    /// The threads at this character, and at the next.
+    threads: List<Threads>
+    /// The step at which each instruction was last reached; steps are numbered by `gen`, which
+    /// goes on from search to search.
+    seen: List<i64>
+    gen: i64 = 0
+    stack: List<i64> = List<i64>.new()
+    store: Captures = Captures { width: 0 }
+    /// Where `next_match` goes on from, and where the match before ended.
+    pos: i64 = 0
+    last_end: i64 = -1
 }
 
 /// The capture positions of the threads of a search, shared between threads until one of them
@@ -380,6 +418,14 @@ struct Captures {
     refs: List<i64> = List<i64>.new()
     /// Sets no one holds, to be used again.
     free: List<i64> = List<i64>.new()
+
+    /// Lets go of every set, for a search that keeps `width` positions.
+    fn reset(mut self, width: i64) {
+        self.width = width
+        self.slots.clear()
+        self.refs.clear()
+        self.free.clear()
+    }
 
     /// A new set with every position -1, held once.
     fn blank(mut self): i64 {
@@ -451,11 +497,13 @@ struct Captures {
 
 /// A match: where it is in the text, and what each group matched.
 pub struct Match implements Display {
-    /// The text of each group; group 0 is the whole match.
-    groups: List<String?>
-    /// The start and end of each group, -1 for a group that did not take part.
+    /// The matched text. The groups are parts of it.
+    whole: String
+    /// The start and end of each group, -1 for a group that did not take part; group 0 is the
+    /// whole match.
     spans: List<i64>
-    by_name: Map<String, i64>
+    /// The pattern's group names.
+    names: shared List<String>
 
     /// The byte offset where the match starts.
     pub fn start(self): i64 {
@@ -469,32 +517,25 @@ pub struct Match implements Display {
 
     /// The matched text.
     pub fn text(self): str {
-        return match self.groups[0] {
-            Some(t) => t,
-            None => "",
-        }
+        return self.whole
     }
 
     /// What group `i` matched; group 0 is the whole match. `None` for a group that did not
     /// take part, or that the pattern does not have.
     pub fn group(self, i: i64): String? {
-        if i < 0 || i >= self.groups.len {
-            return None
-        }
-        return self.groups[i].copy()
+        const (s, e) = self.span(i)?
+        const from = self.start()
+        return Some(self.whole[s - from..e - from].copy())
     }
 
     /// What the group with this name matched.
     pub fn named(self, name: str): String? {
-        return match self.by_name.get(name) {
-            Some(i) => self.group(i),
-            None => None,
-        }
+        return self.group(named_group(self.names, name)?)
     }
 
     /// Where group `i` starts and ends.
     pub fn span(self, i: i64): (i64, i64)? {
-        if i < 0 || i >= self.groups.len || self.spans[i * 2] < 0 {
+        if i < 0 || i >= self.len() || self.spans[i * 2] < 0 {
             return None
         }
         return (self.spans[i * 2], self.spans[i * 2 + 1])
@@ -502,7 +543,7 @@ pub struct Match implements Display {
 
     /// The number of groups, counting the whole match as group 0.
     pub fn len(self): i64 {
-        return self.groups.len
+        return self.spans.len / 2
     }
 
     /// `Match(4..11, "2024-03")`: where the match is and its text.
@@ -559,7 +600,54 @@ pub fn compile(pattern: str, ignore_case: bool = false): Result<Regex> {
             }
         }
     }
-    return Regex { source: pattern.copy(), prog: prog, classes: p.classes, names: p.names, prefix: prefix, anchored: anchored }
+    const first = first_bytes(prog, p.classes)
+    return Regex { source: pattern.copy(), prog: prog, classes: p.classes, names: shared p.names, prefix: prefix, anchored: anchored, first: first }
+}
+
+/// For each byte below 128, whether a match of `prog` can start with it. Empty when a match can
+/// be empty, since it can then start anywhere.
+fn first_bytes(prog: [Inst], classes: [List<(u32, u32)>]): List<bool> {
+    var first = List<bool>.filled(false, 128)
+    var seen = List<bool>.filled(false, prog.len)
+    var stack: List<i64> = [0]
+    while const pc = stack.pop() {
+        if seen[pc] {
+            continue
+        }
+        seen[pc] = true
+        match prog[pc] {
+            Char(c) => {
+                if c < 128 {
+                    first[c as i64] = true
+                }
+            }
+            Class(k) => {
+                for (from, to) in classes[k] {
+                    if from < 128 {
+                        for c in from as i64..=(if to < 127 { to } else { 127 }) as i64 {
+                            first[c] = true
+                        }
+                    }
+                }
+            }
+            Any(newline) => {
+                for c in 0..128 {
+                    if newline || c != 10 {
+                        first[c] = true
+                    }
+                }
+            }
+            Split(a, b) => {
+                stack.push(a)
+                stack.push(b)
+            }
+            Jump(to) => stack.push(to)
+            // An assertion may hold, so what comes after it can start a match.
+            Save(_) | Assert(_) => stack.push(pc + 1)
+            Match => return []
+        }
+    }
+    return first
 }
 
 /// `text` with every character that means something in a pattern escaped, so that it matches
@@ -1170,11 +1258,11 @@ fn emit(nodes: [Node], sizes: [i64], mut prog: List<Inst>, i: i64) {
 
 // ---------- matching ----------
 
-/// Adds the thread at `pc` to a list, following jumps, splits, saves and assertions to the
+/// Adds the thread at `pc` to `threads`, following jumps, splits, saves and assertions to the
 /// instructions that read a character. `seen` keeps a thread from being added twice in one
 /// step, which also ends loops that match nothing. `set` is the thread's capture set, which
 /// this takes: a thread that ends here lets it go, and one added to the list keeps it.
-fn add(prog: [Inst], text: str, mut pcs: List<i64>, mut sets: List<i64>, mut seen: List<i64>, gen: i64, mut stack: List<i64>, mut store: Captures, set: i64, pc0: i64, at: i64) {
+fn add(prog: [Inst], text: str, mut threads: Threads, mut seen: List<i64>, gen: i64, mut stack: List<i64>, mut store: Captures, set: i64, pc0: i64, at: i64) {
     // Entries are pairs: an instruction to explore, and the capture set it holds.
     stack.clear()
     stack.push(pc0)
@@ -1207,8 +1295,8 @@ fn add(prog: [Inst], text: str, mut pcs: List<i64>, mut sets: List<i64>, mut see
                     }
                 }
                 _ => {
-                    pcs.push(pc)
-                    sets.push(k)
+                    threads.pcs.push(pc)
+                    threads.sets.push(k)
                     k = -2
                     alive = false
                 }
@@ -1257,8 +1345,27 @@ fn in_class(ranges: [(u32, u32)], c: u32): bool {
 
 // ---------- replacing ----------
 
-/// Writes `with` for match `m`, putting in the groups it refers to.
-fn expand(m: Match, with: str, mut out: String) {
+/// The number of the group with this name.
+fn named_group(names: [String], name: str): i64? {
+    for i, n in names {
+        if i > 0 && n == name {
+            return Some(i)
+        }
+    }
+    return None
+}
+
+/// The text of group `i` of a match of `text` at the positions `caps`, "" when it took no part.
+fn group_text(text: str, caps: [i64], i: i64): str {
+    if i < 0 || i >= caps.len / 2 || caps[i * 2] < 0 || caps[i * 2 + 1] < caps[i * 2] {
+        return ""
+    }
+    return text[caps[i * 2]..caps[i * 2 + 1]]
+}
+
+/// Writes `with` for the match of `text` at the positions `caps`, putting in the groups it
+/// refers to.
+fn expand(text: str, caps: [i64], names: [String], with: str, mut out: String) {
     var i = 0
     var run = 0
     while i < with.len {
@@ -1278,7 +1385,7 @@ fn expand(m: Match, with: str, mut out: String) {
                 n = n * 10 + (with[j] - '0') as i64
                 j += 1
             }
-            out.push(m.group(n) ?? "".copy())
+            out.push(group_text(text, caps, n))
             i = j
         } else if c == '{' {
             const close = with[i + 2..with.len].find("\}") ?? -1
@@ -1287,11 +1394,8 @@ fn expand(m: Match, with: str, mut out: String) {
                 i += 1
             } else {
                 const name = with[i + 2..i + 2 + close]
-                const value = match i64.parse(name) {
-                    Ok(n) => m.group(n),
-                    Err(_) => m.named(name),
-                }
-                out.push(value ?? "".copy())
+                const group = i64.parse(name).ok() ?? named_group(names, name) ?? -1
+                out.push(group_text(text, caps, group))
                 i = i + 3 + close
             }
         } else {

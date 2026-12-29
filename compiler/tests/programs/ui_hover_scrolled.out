@@ -1,0 +1,16 @@
+in a scroll view
+at rest: 1
+its tooltip: true
+wheel by two rows: 3, a tooltip: false
+a second later, a tooltip: true
+after a fling: true
+pressed as it scrolls: true
+after a finger: none
+in a list
+at rest: 1
+its tooltip: true
+wheel by two rows: 3, a tooltip: false
+a second later, a tooltip: true
+after a fling: true
+pressed as it scrolls: true
+after a finger: none

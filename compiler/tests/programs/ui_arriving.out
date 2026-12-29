@@ -1,0 +1,21 @@
+first frame: "Hello there." ff, moving false
+a piece: "Hello there. " ff, moving true
+  "Hello there. " ff  "The " 63  "words " 12
+  "Hello there. " ff  "The " ae  "words " 71  "come " 23
+  "Hello there. " ff  "The " e1  "words " b8  "come " 7e  "in." 33
+then: "Hello there. The words come in." ff, moving false, within half a second true, layouts for it 0
+two texts: "Hello there. The words come in. " ff
+  "Hello there. The words come in. " ff  "One " 7f  "more." 1a
+  "Hello there. The words come in. One more." ff  "so " ff  "is this" ff
+changed: "Hello " ff  "so " ff  "is this" ff
+cut short: "Hello" ff  "so " ff  "is this" ff, moving false
+Reduce Motion: "Hello again" ff  "so " ff  "is this" ff, moving false
+row 3 at 140.0, offset 40.0
+grown: row 3 at 140.0, offset 80.0, moving true
+glided to 100.0 with no step over 5: true, never back: true, within half a second: true, layouts for it 0
+the rows a glide passes over are built: true true
+two rows more: row 5 at 150.0
+taken hold of as it glides: moved by 10.0, moving false
+scrolled up, a row more moves it by 0.0
+opened: 110.0, moving false
+narrower: 110.0, moving false

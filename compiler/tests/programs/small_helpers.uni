@@ -1,0 +1,125 @@
+// Small helpers of the standard library: a home folder in a path, a file written with its
+// permissions, dates without padding, microseconds, HTML entities, and cookies kept apart.
+import date
+import encoding
+import file
+import fs
+import http
+import net
+import os
+import path
+import time
+
+fn home_paths(): Result<void> {
+    const home = os.home()?
+    assert path.expand_home("~")? == home
+    assert path.expand_home("~/")? == home || path.expand_home("~/")? == "{home}/"
+    assert path.expand_home("~/a/b")? == "{home}/a/b"
+    assert path.expand_home("~//a/../b/")? == "{home}/a/../b/"
+    for same in ["", "a/~/b", "~name/a", "/~", "./~"] {
+        assert path.expand_home(same)? == same
+    }
+}
+
+@blocking
+fn private_files(): Result<void> {
+    const dir = file.temp_dir()?
+    defer file.remove_all(dir) ?? print("not removed")
+    const token = "{dir}/token"
+    file.write_text(token, "one", mode: 384)?
+    assert file.info(token)?.mode == 384
+    fs.write_text("{dir}/open", "x")?
+    file.write_bytes("{dir}/open", "two".bytes().to_list(), mode: 256)?
+    assert file.info("{dir}/open")?.mode == 256
+    // Over a file nobody may write, and through a link.
+    file.write_text("{dir}/open", "three", mode: 420)?
+    assert fs.read_text("{dir}/open")? == "three"
+    file.symlink(token, "{dir}/link")?
+    file.write_text("{dir}/link", "four", mode: 384)?
+    assert file.link_info("{dir}/link")?.is_symlink()
+    assert fs.read_text(token)? == "four"
+    // Nothing is left beside the file, after a failure either.
+    fs.create_dir("{dir}/folder")?
+    assert file.write_text("{dir}/folder", "x", mode: 384).is_error()
+    assert file.write_text("{dir}/missing/a", "x", mode: 384).is_error()
+    var names = fs.list_dir(dir)?
+    names.sort()
+    print(names.join(" "))
+}
+
+fn dates(): Result<void> {
+    const d = date.parse("2024-03-09T00:05:07Z")?
+    print(d.format("%-d/%-m, %-I:%M %p, %-H:%-M:%-S, day %-j"))
+    print(date.parse("2024-12-19T14:35:47Z")?.format("%-d/%-m, %-I:%M %p, %-H:%-M:%-S, day %-j"))
+    // Not directives, so as written.
+    print(d.format("%-Y %-b %- %-"))
+    assert date.parse_format("9.3.2024", "%-d.%-m.%Y")?.date_text() == "2024-03-09"
+    assert date.parse_format("19.12.2024", "%-d.%-m.%Y")?.date_text() == "2024-12-19"
+    assert date.parse_format("9", "%-Y").is_error()
+}
+
+fn html() {
+    const text = "<a href=\"x\">Tom & 'Jo' é</a>"
+    print(encoding.html_escape(text))
+    assert encoding.html_unescape(encoding.html_escape(text)) == text
+    assert encoding.html_escape("") == ""
+    print(encoding.html_unescape("&#x41;&#65;&#X1f600; &lt;&nbsp;&gt; &copy; & &; &#; &#x; &#0; &#xD800; &#12a; &amp;lt; &amp"))
+    assert encoding.html_unescape("a && b &&amp;") == "a && b &&"
+}
+
+fn clock() {
+    const ms = time.now_ms()
+    const us = time.now_us()
+    const after = time.now_ms()
+    assert us / 1000 >= ms && us / 1000 <= after
+    var later = time.now_us()
+    while later == us {
+        later = time.now_us()
+    }
+    assert later > us
+}
+
+const ANSWER = "HTTP/1.1 200 OK\r\nSet-Cookie: a=1; Expires=Sat, 09 Mar 2024 14:05:00 GMT\r\ncontent-length: 2\r\nset-cookie:  b=2; Path=/\r\n\r\nhi"
+
+/// Answers `n` requests with two cookies each.
+async fn answer(l: net.Listener, n: i64): Result<void> {
+    for _ in 0..n {
+        const c = await l.accept()?
+        _ = await c.read()?
+        await c.write(ANSWER)?
+        c.close()
+    }
+}
+
+/// The client gives a response's cookies one by one, and a server that sends it on, too.
+async fn cookies_apart(): Result<void> {
+    const l = net.listen("127.0.0.1", 0)?
+    const url = "http://127.0.0.1:{l.port}/"
+    const answering = answer(l, 3)
+    const res = await http.get(url)?
+    for c in res.cookies {
+        print(c)
+    }
+    print(res.header("set-cookie")!)
+    const s = await http.send_streaming("GET", url, Map<String, String>.new(), [])?
+    assert s.cookies == res.cookies
+    const whole = await s.collect()?
+    assert whole.cookies == res.cookies
+    // Sent on by a server, each is there once, on its own line.
+    const server = http.listen(0)?
+    const running = server.run(async (req) => (await http.get(url)) ?? http.text(500, "no"))
+    const again = await http.get("http://127.0.0.1:{server.port()}/")?
+    assert again.cookies == res.cookies
+    server.close()
+    running.cancel()
+    await answering?
+}
+
+async fn main(): Result<void> {
+    home_paths()?
+    await spawn(() => private_files())?
+    dates()?
+    html()
+    clock()
+    await cookies_apart()?
+}

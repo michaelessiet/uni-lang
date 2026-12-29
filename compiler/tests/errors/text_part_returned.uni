@@ -1,0 +1,10 @@
+// What `strip_prefix` gives is a view of the text it is called on, which ends with the function.
+
+fn scheme(url: str): str? {
+    const lower = url.to_lower()
+    return lower.strip_prefix("https://")
+}
+
+fn main() {
+    print(scheme("HTTPS://uni"))
+}

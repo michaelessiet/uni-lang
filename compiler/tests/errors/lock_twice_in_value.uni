@@ -1,0 +1,21 @@
+// A head gives its lock back, but what the rest of the statement holds is still held.
+fn add(a: i64, b: i64): i64 {
+    return a + b
+}
+
+fn main() {
+    const m = Mutex<List<i64>>.new([1, 2])
+    const a = add(m.lock().len, if m.lock().len > 1 { 1 } else { 0 })
+    const b = m.lock().len + (match m.lock().pop() {
+        Some(n) => n
+        None => 0
+    })
+    const c = if m.lock().len > m.lock().len { 1 } else { 0 }
+    const d = add(if a > 0 { m.lock().len } else { 0 }, m.lock().len)
+    // Not twice: the head is over when the arm runs.
+    const e = match m.lock().pop() {
+        Some(n) => n + m.lock().len
+        None => m.lock().len
+    }
+    print(a + b + c + d + e)
+}

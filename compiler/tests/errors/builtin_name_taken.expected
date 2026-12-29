@@ -1,0 +1,5 @@
+error[E0112]: `free` is a built-in name and cannot be declared again
+  --> compiler/tests/errors/builtin_name_taken.uni:1:4
+   |
+ 1 | fn free(n: i64) {
+   |    ^^^^ choose another name

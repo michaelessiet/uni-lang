@@ -102,6 +102,7 @@ A `Writer` that is dropped without `flush` or `close` loses what its buffer hold
 | `file.info(path): Result<Info>` | The details, following symbolic links |
 | `file.link_info(path): Result<Info>` | The details of a link itself |
 | `file.set_mode(path, mode)` | Changes the permission bits |
+| `file.write_text(path, text, mode)`, `file.write_bytes(path, data, mode)` | The whole file, replaced as [`fs.write_text`](fs.md#replacing-a-file) does, with `mode` as its permission bits from the start: 384 (`0600`) for a token or a key |
 | `file.symlink(target, link)`, `file.read_link(path): Result<String>` | Makes or reads a symbolic link. A target that is not UTF-8 is read with U+FFFD in place of what is not |
 | `file.real_path(path): Result<String>` | The absolute path with every symbolic link, `.` and `..` resolved (`realpath`); an error if it or a directory on the way is missing |
 | `file.copy(from, to): Result<i64>` | Copies contents and permission bits; gives the bytes copied. The copy replaces `to` as [`fs.write_bytes`](fs.md#replacing-a-file) does, so `to` is never seen half copied. An error, with nothing changed, when `to` is `from` itself or a link to it |

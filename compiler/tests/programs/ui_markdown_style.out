@@ -1,0 +1,49 @@
+Plan: 0.0 36.0
+Read the page and run it.: 46.0 22.0
+one: 78.0 22.0
+two: 110.0 22.0
+first: 142.0 22.0
+done: 174.0 22.0
+quoted: 238.0 22.0
+again: 270.0 22.0
+const x = 1: 343.0 38.0
+1: 424.0 32.0
+
+Plan: 0.0 54.0
+Read the page and run it.: 69.0 32.0
+one: 116.0 32.0
+two: 163.0 32.0
+first: 210.0 32.0
+done: 257.0 32.0
+quoted: 351.0 32.0
+again: 398.0 32.0
+const x = 1: 491.0 47.0
+1: 596.0 42.0
+
+ok      as it comes, and a half larger
+6, 10, 4, 4
+ok      room by what the blocks are
+112233: 4
+223344: 2
+334455: 1
+445566: 1
+556677: 1
+ok      its colours
+quad 0 238 3 54 fill=#112233ff radius=2
+quad 0 302 400 1 fill=#112233ff
+quad 0 423 58 1 fill=#112233ff
+quad 0 391 58 65 border=#112233ff/1 radius=6
+238.0 to 292.0
+ok      a quote of two blocks has one bar
+1, 0
+heading "Plan" level 1
+checkbox "done" disabled checked
+checkbox "not done" disabled unchecked
+ok      tasks that are read
+a,b
+1,2
+true, false, true
+const x = 1, true
+false
+ok      the button pressed says so
+6 passed, 0 failed

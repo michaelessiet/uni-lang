@@ -1,0 +1,8 @@
+error[E0110]: unknown name `N`
+  --> compiler/tests/errors/short_name_case.uni:3:11
+   |
+ 2 |     const n = 1
+   |           - a similar name is declared here
+ 3 |     print(N)
+   |           ^ not declared in this scope
+suggestion: change `N` to `n` on line 3

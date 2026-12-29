@@ -50,6 +50,7 @@ true
 | `path.parts(p): List<String>` | The parts, with `/` first for an absolute path |
 | `path.relative(from, to): Result<String>` | The path from the directory `from` to `to` |
 | `path.absolute(p): Result<String>` | From the root, normalized, a relative path taken from the current directory |
+| `path.expand_home(p): Result<String>` | `p` with a leading `~` or `~/` replaced by the user's home folder, for a path a person typed; any other path as it is, `~name` too |
 | `path.matches(pattern, name): bool` | Whether a glob matches the whole of `name` |
 | `path.glob(pattern): Result<List<String>>` | The paths that match, sorted. `@blocking` |
 | `path.walk(root, max_depth = -1): Result<List<Entry>>` | Everything below a directory, depth first and sorted. `@blocking` |

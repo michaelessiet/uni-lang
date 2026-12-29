@@ -1,0 +1,50 @@
+// A command whose time runs out keeps what it had written with `timeout_ms(ms, keep_output: true)`,
+// and `stderr_to_stdout` puts both streams in one, in the order they were written.
+import process
+import time
+
+const TALKS = "echo partial; echo warned >&2; exec sleep 30"
+
+fn show(o: process.Output) {
+    print("{o.text().trim()} / {o.error_text().trim()} / {o.status} / {o.timed_out}")
+}
+
+fn cmd(script: str): process.Command {
+    return process.command("sh", ["-c", script])
+}
+
+@blocking
+fn blocking_part(): Result<void> {
+    const started = time.now_ms()
+    show(cmd(TALKS).timeout_ms(500, keep_output: true).output_blocking()?)
+    // Its own output ends first, so the wait for it is what runs out.
+    show(cmd("echo closed; exec sleep 30 >&- 2>&-").timeout_ms(500, keep_output: true).output_blocking()?)
+    // What it started and left behind holds the output open; the group goes with it.
+    show(cmd("sleep 30 & echo hi").new_process_group().timeout_ms(500, keep_output: true).output_blocking()?)
+    print(time.now_ms() - started < 15000)
+    show(cmd("echo done").timeout_ms(20000, keep_output: true).output_blocking()?)
+    print(cmd(TALKS).timeout_ms(200).output_blocking())
+    print(cmd("exec sleep 30").timeout_ms(200, keep_output: true).status_blocking())
+
+    // One stream, in order, however standard output is given.
+    show(cmd("echo 1; echo 2 >&2; echo 3").stderr_to_stdout().output_blocking()?)
+    const both = cmd("echo a; echo b >&2").stdout(process.Stdio.Piped).stderr_to_stdout().spawn()?
+    print(both.stdout.read_text_blocking()?.trim().split("\n").to_list())
+    print(both.stderr.is_open())
+    _ = both.wait_blocking()?
+    // The last word on standard error is the one that counts.
+    show(cmd("echo x; echo y >&2").stderr_to_stdout().stderr(process.Stdio.Piped).output_blocking()?)
+}
+
+async fn main(): Result<void> {
+    await spawn(() => blocking_part())?
+
+    const started = time.now_ms()
+    show(await cmd(TALKS).timeout_ms(500, keep_output: true).output()?)
+    show(await cmd("sleep 30 & echo hi").new_process_group().timeout_ms(500, keep_output: true).output()?)
+    // One that never reads its input.
+    show(await cmd("echo deaf; exec sleep 30").stdin_text("x".repeat(1000000)).timeout_ms(500, keep_output: true).output()?)
+    print(time.now_ms() - started < 15000)
+    show(await cmd("cat; echo 2 >&2").stdin_text("fed\n").stderr_to_stdout().timeout_ms(20000, keep_output: true).output()?)
+    print(await cmd(TALKS).timeout_ms(200).output())
+}

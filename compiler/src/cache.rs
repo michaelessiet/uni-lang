@@ -239,6 +239,10 @@ pub fn prune(d: &Path, keep: usize, bytes: u64) {
         if count <= 1 || (count <= keep && total <= bytes) || now.duration_since(*t).map_or(true, |age| age < RECENT) {
             break;
         }
+        // Another build may have begun to use it since the folder was read.
+        if std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|now| now != *t) {
+            continue;
+        }
         if std::fs::remove_file(p).is_ok() {
             count -= 1;
             total -= len;

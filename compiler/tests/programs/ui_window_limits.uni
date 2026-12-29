@@ -1,0 +1,57 @@
+// uni: test
+// How small and how large a window can be made (docs/std/ui.md, "Windows"), as the view says
+// at each build, and a program told when its window fills the screen (`on_full_screen`).
+@experimental import ui
+@experimental import ui.testing
+
+struct Player implements ui.Component {
+    @state list: bool = false
+    @state full: bool = false
+
+    fn view(self): ui.View<Player> {
+        return Window("Player", width: 300, height: 200, min_width: if self.list { 500.0 } else { 300.0 }, max_height: 600, resizable: self.list, on_full_screen: (mut me, on) => me.full = on) {
+            if !self.full {
+                Button("List", on_click: (mut me) => me.list = !me.list)
+            }
+            Text("The picture")
+        }
+    }
+}
+
+struct Plain implements ui.Component {
+    fn view(self): ui.View<Plain> {
+        return Window("Plain") {
+            Text("as ever")
+        }
+    }
+}
+
+fn shown(l: ui.WindowLimits): String {
+    const (w, h) = l.hold(300, 900)
+    return "least {l.min_width} by {l.min_height}, most {l.max_width} by {l.max_height}, resizable {l.resizable}; 300 by 900 is held to {w} by {h}"
+}
+
+test "the limits are the view's, and follow it" {
+    var app = ui.testing.start(Player {})
+    print(shown(app.window_limits()))
+    app.click(text: "List")
+    print(shown(app.window_limits()))
+}
+
+test "a window that says nothing has the least size alone" {
+    print(shown(ui.testing.start(Plain {}).window_limits()))
+}
+
+test "the least size wins over a smaller largest one" {
+    const l = ui.WindowLimits { min_width: 400, max_width: Some(300.0) }
+    print("{l.hold(350, 100)}")
+}
+
+test "told of full screen as it starts and stops" {
+    var app = ui.testing.start(Player {})
+    app.set_full_screen(true)
+    print("full {app.root.full}, the button is there: {app.exists(text: "List")}")
+    app.set_full_screen(true)
+    app.set_full_screen(false)
+    print("full {app.root.full}, the button is there: {app.exists(text: "List")}")
+}

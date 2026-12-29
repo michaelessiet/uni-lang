@@ -1,0 +1,27 @@
+error[E0158]: `m` is locked twice in one statement
+  --> compiler/tests/errors/lock_twice_in_value.uni:8:36
+   |
+ 8 |     const a = add(m.lock().len, if m.lock().len > 1 { 1 } else { 0 })
+   |                                    ^^^^^^^^ locked again here, so this would wait for the lock to its left
+   |                   -------- locked here, and held until the statement ends
+
+error[E0158]: `m` is locked twice in one statement
+  --> compiler/tests/errors/lock_twice_in_value.uni:9:37
+   |
+ 9 |     const b = m.lock().len + (match m.lock().pop() {
+   |                                     ^^^^^^^^ locked again here, so this would wait for the lock to its left
+   |               -------- locked here, and held until the statement ends
+
+error[E0158]: `m` is locked twice in one statement
+   --> compiler/tests/errors/lock_twice_in_value.uni:13:33
+    |
+ 13 |     const c = if m.lock().len > m.lock().len { 1 } else { 0 }
+    |                                 ^^^^^^^^ locked again here, so this would wait for the lock to its left
+    |                  -------- locked here, and held until the statement ends
+
+error[E0158]: `m` is locked twice in one statement
+   --> compiler/tests/errors/lock_twice_in_value.uni:14:57
+    |
+ 14 |     const d = add(if a > 0 { m.lock().len } else { 0 }, m.lock().len)
+    |                                                         ^^^^^^^^ locked again here, so this would wait for the lock to its left
+    |                              -------- locked here, and held until the statement ends
