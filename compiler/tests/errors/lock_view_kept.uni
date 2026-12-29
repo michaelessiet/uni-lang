@@ -35,5 +35,6 @@ fn main() {
     const o = m.lock().names.iter().map((x) => x.trim()).to_list()
     const w = RwLock.new(Page {})
     const p = w.read().text.trim()
-    print("{a}{b}{c!}{d.1}{e.len}{f}{g.len}{h}{i}{j}{k}{l.len}{o.len}{p}")
+    const q = m.lock().names.first()?.trim()
+    print("{a}{b}{c!}{d.1}{e.len}{f}{g.len}{h}{i}{j}{k}{l.len}{o.len}{p}{q ?? ""}")
 }

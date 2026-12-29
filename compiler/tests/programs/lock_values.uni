@@ -35,4 +35,24 @@ fn main() {
     const lines = all.text.trim()
     m.lock().text = "gone".copy()
     print("{b} {c} {d} {out} {e} {f} {g} {h} {all.names.len} {lines}")
+    rest_of_a_chain()
+}
+
+struct Found {
+    by_name: Map<String, String> = Map<String, String> {}
+    last: Result<String> = "fine"
+}
+
+/// What comes after `?` runs with the lock still held, and gives it back with its value.
+fn rest_of_a_chain() {
+    const m = Mutex.new(Found {})
+    m.lock().by_name["ann"] = "  a long enough text to have memory of its own  "
+    const a = m.lock().by_name.get("ann")?.copy() ?? "none"
+    const b = m.lock().by_name.get("bo")?.copy() ?? "none"
+    const lens = "{m.lock().by_name.get("ann")?.len ?? 0} {m.lock().by_name.get("ann")?.trim().len ?? 0}"
+    if const x = m.lock().by_name.get("ann")?.trim().copy() {
+        m.lock().by_name["bo"] = x
+    }
+    const last = m.lock().last.ok() ?? "none"
+    print("{a.trim()}, {b}, {lens}, {m.lock().by_name.get("bo")?.copy() ?? "none"}, {last}")
 }

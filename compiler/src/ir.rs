@@ -98,6 +98,9 @@ pub struct Match {
     pub ty: Ty,
     /// A pattern binds with `mut`, so the scrutinee is matched in place.
     pub by_ref: bool,
+    /// The rest of a chain after `a?`, as in `m.lock().names.get(k)?.copy()`: what the scrutinee
+    /// locks is held until the chain has its value, not only until the scrutinee has.
+    pub chain: bool,
 }
 
 #[derive(Clone, Debug)]
