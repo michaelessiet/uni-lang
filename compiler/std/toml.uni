@@ -56,11 +56,14 @@ pub enum Value implements Display {
     /// A value found through tables by keys joined with `.`, as `server.port`. Keys with a `.`
     /// in them cannot be reached this way; use `get`.
     pub fn get_path(self, path: str): Value? {
-        var cur = self.copy()
-        for key in path.split(".") {
-            cur = cur.get(key)?
+        const end = path.find(".") ?? path.len
+        return match self {
+            Table(fields) => match fields.get(path[0..end]) {
+                Some(v) => if end == path.len { Some(v.copy()) } else { v.get_path(path[end + 1..path.len]) },
+                None => None,
+            },
+            _ => None,
         }
-        return cur
     }
 
     /// A copy of an array's element.

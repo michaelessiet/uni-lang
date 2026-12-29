@@ -378,7 +378,7 @@ async fn main(): Result<void> {
         if e.data == "[DONE]" {
             break
         }
-        io.write(e.json()?.get("choices").at(0).get("delta").get("content").as_text() ?? "")
+        io.write(e.json()?.text_at("choices.0.delta.content") ?? "")
     }
     print("")
 }

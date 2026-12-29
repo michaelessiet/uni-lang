@@ -84,9 +84,38 @@ exponent too: `json.number(1e15)` writes `1000000000000000`. NaN and the infinit
 written as `null`.
 
 `get` and `at` give a copy of the field or element, so that lookups chain. The copy is of
-everything in it: to go through a large array, use `items` or `items_of`, which give the
-elements as a slice without copying, or take the array once with `get`. A loop that calls
-`v.get("items").at(i)` for each element copies the whole array each time.
+everything in it, so in a large value each step of `v.get("users").at(0).get("name")` copies
+more than the next one needs, and a loop that calls `v.get("items").at(i)` for each element
+copies the whole array each time. Two ways around it:
+
+- To go through an array, use `items`, `items_of` or `items_at`, which give the elements as a
+  slice without copying.
+- To read something deep in a value, use a path: keys and array indexes with dots between
+  them. `get_path` copies only the value it finds, and `text_at` and `items_at` copy nothing.
+  A key with a dot in it needs `get`.
+
+```uni
+import json
+
+fn main(): Result<void> {
+    // One event of a chat model's streamed answer.
+    const e = json.parse("\{\"choices\": [\{\"delta\": \{\"content\": \"Hi\", \"tools\": [1, 2]\}\}], \"usage\": \{\"total\": 12\}\}")?
+    print(e.text_at("choices.0.delta.content") ?? "")
+    print(e.get_path("usage.total").as_int() ?? 0)
+    for t in e.items_at("choices.0.delta.tools") {
+        print(t)
+    }
+    print(e.get_path("choices.1.delta").is_null())
+}
+```
+
+```
+Hi
+12
+1
+2
+true
+```
 
 The methods:
 
@@ -96,6 +125,9 @@ The methods:
 | `v.at(index: i64): Value` | A copy of an array's element; `Null` when there is none |
 | `v.items(): [Value]` | The elements of an array, without copying them; empty for other values |
 | `v.items_of(key: str): [Value]` | The elements of the array in an object's field `key`, without copying them; empty when there is none |
+| `v.get_path(path: str): Value` | A copy of the value at a path such as `"users.0.name"`, and of nothing on the way to it; `Null` when there is none |
+| `v.text_at(path: str): str?` | The text of the string at a path, without copying it; `None` when there is no string there |
+| `v.items_at(path: str): [Value]` | The elements of the array at a path, without copying them; empty when there is none |
 | `v.has(key: str): bool` | Whether an object has the field |
 | `v.as_text(): String?` | The text of a `Text` value |
 | `v.as_number(): f64?` | The number of an `Int` or `Number`, as a float; an `Int` past 2^53 is rounded |
