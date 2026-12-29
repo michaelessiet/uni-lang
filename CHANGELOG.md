@@ -129,6 +129,9 @@ Everything since 0.1.0.
 - A `ui` `Effect`, `Stream`, file dialog, notification or clipboard element is known by its key and
   where in the program it is written, not by its place among its siblings. Elements that come and go
   before it no longer cancel it and start it again. One that counted on that takes a new key.
+- Two rows of a `ui` `ListView` with the same `row_key` no longer end the program. Such rows, and two
+  views beside each other with the same `key`, are told apart by their order, and standard error
+  says once where they are.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `uni check` on a folder checks a file with tests once, with the program that reads it,
   instead of again as a program of its own: a folder of many tests takes a tenth of the time.

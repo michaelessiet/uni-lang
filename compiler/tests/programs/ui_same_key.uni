@@ -1,0 +1,33 @@
+// uni: test
+// ui: two views beside each other, or two rows of a list, with the same key are told apart by
+// their order, and it is said once on standard error. Two such rows ended the program.
+@experimental import ui
+@experimental import ui.testing
+
+struct Doubled implements ui.Component {
+    @state count: i64 = 4
+    @state picked: i64 = -1
+
+    fn view(self): ui.View<Doubled> {
+        return Window("Doubled", width: 200, height: 240) {
+            ListView(count: self.count, row_height: 20, height: 100, row_key: (me, i) => i / 2, row: (me, i) => Text("row {i}"))
+            ListView(count: self.count, estimated_height: 30, height: 100, row_key: (me, i) => i / 2, row: (me, i) => Text("tall {i}", padding: 2))
+            Row() {
+                Button("one", key: 7, on_click: (mut me) => me.picked = 1)
+                Button("two", key: 7, on_click: (mut me) => me.picked = 2)
+            }
+        }
+    }
+}
+
+test "views and rows of one key" {
+    var app = ui.testing.start(Doubled {})
+    for i in 0..4 {
+        print("row {i} at {app.frame_of(text: "row {i}").y}, tall {i} at {app.frame_of(text: "tall {i}").y}")
+    }
+    app.click(text: "two")
+    print("picked {app.root.picked}")
+    app.root.count = 5
+    app.refresh()
+    print("five: {app.exists(text: "row 4")}")
+}
