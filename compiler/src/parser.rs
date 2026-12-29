@@ -5,6 +5,8 @@ use crate::diag::Diagnostic;
 use crate::lexer::{self, describe, RawPart, Tok, Token};
 use crate::source::Span;
 
+mod foreign;
+
 type PResult<T> = Result<T, Diagnostic>;
 
 pub struct Parser<'a> {
@@ -161,6 +163,9 @@ impl<'a> Parser<'a> {
     }
 
     fn error_expected(&self, what: &str) -> Diagnostic {
+        if let Some(d) = self.from_another_language(what) {
+            return d;
+        }
         // `export` is `pub` to the parser; the message names what was written.
         let sp = self.span();
         let found = if self.at(&Tok::Pub) && self.src.get(sp.lo as usize..sp.hi as usize) == Some("export") { "`export`".to_string() } else { describe(self.peek()) };
@@ -225,6 +230,7 @@ impl<'a> Parser<'a> {
                 Ok(())
             }
             Tok::RBrace | Tok::Eof => Ok(()),
+            _ if self.unclosed_here() => Ok(()),
             Tok::Semi => Err(Diagnostic::new(
                 "E0001",
                 "Uni statements end at a newline, not `;`",
@@ -316,7 +322,8 @@ impl<'a> Parser<'a> {
     /// After an error in a statement that began at `start`: on to the next line of the
     /// same block, or to the brace that closes it.
     fn skip_to_statement(&mut self, start: usize) {
-        let mut depth = 0i32;
+        // An error inside the parentheses of `for (var i = 0; ...) {`, which end before the body.
+        let mut depth = (self.toks[start].tok == Tok::For && self.toks.get(start + 1).is_some_and(|t| t.tok == Tok::LParen) && self.pos > start + 1) as i32;
         let mut moved = self.pos > start;
         loop {
             match self.peek() {
@@ -1009,8 +1016,16 @@ impl<'a> Parser<'a> {
             if self.at(&Tok::RBrace) {
                 break;
             }
-            if self.at(&Tok::Eof) {
-                return Err(self.error_expected("`}`"));
+            if let Some(d) = self.unclosed(lo) {
+                if !self.recover {
+                    return Err(d);
+                }
+                // Said once, for the innermost block; the ones around it end here too.
+                if !self.unclosed_here() {
+                    self.errors.push(d);
+                }
+                self.no_struct = saved;
+                return Ok(Block { stmts, span: lo.to(self.prev_span()) });
             }
             let start = self.pos;
             match self.stmt().and_then(|s| self.end_of_statement().map(|_| s)) {

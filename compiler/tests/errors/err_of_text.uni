@@ -1,0 +1,10 @@
+fn check(n: i64): Result<i64> {
+    if n > 1 {
+        return Err("too much")
+    }
+    return n
+}
+
+fn main() {
+    print(check(1) ?? 0)
+}

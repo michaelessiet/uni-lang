@@ -1,0 +1,15 @@
+error[E0001]: expected `}`, found `fn`
+   --> compiler/tests/errors/unclosed_brace.uni:12:5
+    |
+  6 |             if i > 1 {
+    |                      - this `{` is not closed
+ 12 |     fn two(self): i64 {
+    |     ^^ expected `}` before this
+
+error[E0001]: expected `}`, found `fn`
+   --> compiler/tests/errors/unclosed_brace.uni:22:1
+    |
+ 18 |     if true {
+    |             - this `{` is not closed
+ 22 | fn main() {
+    | ^^ expected `}` before this

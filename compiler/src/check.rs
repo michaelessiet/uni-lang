@@ -11,6 +11,7 @@ use crate::types::{fn_ty, mode_prefix, show, IntKind, Modes, Ty, TypeNames, I64}
 
 mod components;
 pub mod hot;
+mod meant;
 mod stability;
 
 // ---------- tables ----------
@@ -329,6 +330,8 @@ pub struct Checker<'a> {
     /// The names W0005's fixes give, by the `assert` they are for: one checked again (a body
     /// checked twice, or an editor's second look) keeps its name.
     assert_names: Vec<(u32, String)>,
+    /// Built-in names the program declares again (an error): what calls them means its own.
+    taken_names: HashSet<String>,
     structs: Vec<StructInfo<'a>>,
     enums: Vec<EnumInfo<'a>>,
     fns: Vec<FnInfo<'a>>,
@@ -974,6 +977,7 @@ impl<'a> Checker<'a> {
             index_static_members: HashMap::new(),
             index_iface_refs: vec![],
             index_builtin_refs: vec![],
+            taken_names: HashSet::new(),
             src,
             diags: vec![],
             warnings: vec![],
@@ -1347,6 +1351,7 @@ impl<'a> Checker<'a> {
                 name.span,
                 "choose another name",
             ));
+            self.taken_names.insert(name.name.clone());
             return;
         }
         // A function may have the name of an imported module, which is only written before a dot.
@@ -3704,6 +3709,18 @@ impl<'a> Checker<'a> {
             if let Some(rs) = ret_span {
                 d = d.related(rs, "declared return type");
             }
+            // `n + 1` on the last line, which other languages return.
+            if let (Some(ast::Stmt::Expr(last)), Some(ir::Stmt::Expr(x))) = (body.stmts.last(), block.stmts.last()) {
+                let value = |t: &Ty| matches!(t, Ty::Result(v, _) | Ty::Option(v) if self.can_coerce(&x.ty, v));
+                if !matches!(x.ty, Ty::Void | Ty::Never | Ty::Poison) && !matches!(last.kind, ast::ExprKind::If(_) | ast::ExprKind::Match(_)) {
+                    if self.can_coerce(&x.ty, &ret) || value(&ret) {
+                        let line = self.line_of(last.span);
+                        d = d.suggestion(format!("give back the last value: add `return` before `{}` on line {}", self.text(last.span), line), vec![edit(Span::empty_at(last.span.lo), "return ")]);
+                    } else {
+                        d = d.related(last.span, "a value is given back with `return`");
+                    }
+                }
+            }
             self.err(d);
         }
         // Local naming.
@@ -5611,7 +5628,9 @@ impl<'a> Checker<'a> {
                     }
                     let tn = self.show(a);
                     let iname = self.ifaces[i].name.clone();
-                    self.err(Diagnostic::new("E0130", format!("`{}` does not implement `{}`", tn, iname), span, format!("`Box<any {}>` needs a type that lists `implements {}`", iname, iname)));
+                    let d = Diagnostic::new("E0130", format!("`{}` does not implement `{}`", tn, iname), span, format!("`Box<any {}>` needs a type that lists `implements {}`", iname, iname));
+                    let d = self.say_implements(d, a, i);
+                    self.err(d);
                     return ir::Expr::poison(span);
                 }
             }
@@ -5744,6 +5763,9 @@ impl<'a> Checker<'a> {
             d = d.suggestion(format!("convert the value: add ` as {}` after `{}`", want, text), vec![edit(Span::empty_at(span.hi), format!(" as {}", want))]);
         } else if e.ty == Ty::Str && *target == Ty::String {
             d = d.suggestion(format!("make an owned copy: add `.copy()` after `{}`", text), vec![edit(Span::empty_at(span.hi), ".copy()")]);
+        }
+        if *target == Ty::Bool {
+            d = self.say_condition(d, &e.ty, span);
         }
         if let Some(h) = self.box_copy_hint(&e) {
             d = d.related(span, format!("this is {} `{}`: {}", article(&found), found, h));
@@ -6877,6 +6899,10 @@ impl<'a> Checker<'a> {
             }
             owners.sort();
         }
+        if let Some(label) = Self::type_called(&id.name) {
+            self.err(Diagnostic::new("E0110", format!("`{}` is a type, not a value", id.name), id.span, label));
+            return;
+        }
         let label = if owners.is_empty() { "not declared in this scope" } else { "a variant or constructor is written with its type where no type is expected" };
         let mut d = Diagnostic::new("E0110", format!("unknown name `{}`", id.name), id.span, label);
         for o in owners.iter().take(3) {
@@ -7197,7 +7223,9 @@ impl<'a> Checker<'a> {
                 } else {
                     "unknown field".to_string()
                 };
-                self.err(Diagnostic::new("E0103", format!("`{}` has no field `{}`", shown, name.name), name.span, hint));
+                let d = Diagnostic::new("E0103", format!("`{}` has no field `{}`", shown, name.name), name.span, hint);
+                let d = self.say_meant(d, other, base.span, name, None, true);
+                self.err(d);
                 ir::Expr::poison(span)
             }
         }
@@ -8121,6 +8149,9 @@ impl<'a> Checker<'a> {
                 );
                 if let Some(rs) = self.cur.ret_span {
                     d = d.related(rs, "declared return type");
+                }
+                if matches!((&v.ty, &self.cur.ret), (Ty::Result(..), Ty::Option(_))) {
+                    d = d.suggestion(format!("return `None` when it fails: add `.ok()` before the `?` on line {}", self.line_of(span)), vec![edit(Span::empty_at(v.span.hi), ".ok()")]);
                 }
                 self.err(d);
                 return ir::Expr::poison(span);
@@ -9177,6 +9208,10 @@ impl<'a> Checker<'a> {
                         return ir::Expr::poison(span);
                     }
                 }
+                if self.taken_names.contains(&n.name) {
+                    self.args_of_unknown(args);
+                    return ir::Expr::poison(span);
+                }
                 if matches!(n.name.as_str(), "spawn" | "print" | "eprint" | "panic" | "error" | "ref_count" | "same" | "size_of" | "alloc" | "free" | "Some" | "Ok" | "Err") && !self.globals.contains_key(&n.name) {
                     self.index_builtin(n.name.clone(), n.span);
                 }
@@ -9259,6 +9294,11 @@ impl<'a> Checker<'a> {
                         };
                         let (inner, co) = if n.name == "Ok" { ((**v).clone(), Coerce::Ok) } else { ((**e).clone(), Coerce::Err) };
                         let rt = Ty::Result(v.clone(), e.clone());
+                        if n.name == "Err" && inner == Ty::Error && matches!(&a.value.kind, ast::ExprKind::Str(_)) {
+                            let d = Diagnostic::new("E0101", "expected `Error`, found `str`", a.value.span, "an `Error` is needed here; `error(...)` makes a failed `Result` of a text");
+                            self.err(d.suggestion(format!("change `Err` to `error` on line {}", self.line_of(n.span)), vec![edit(n.span, "error")]));
+                            return ir::Expr::poison(span);
+                        }
                         let x = self.expr_as(&a.value, &inner);
                         let x = self.consume(x);
                         return self.mk(K::Coerce(co, Box::new(x)), rt, span);
@@ -10142,10 +10182,11 @@ impl<'a> Checker<'a> {
                     } else {
                         format!("`{}` values cannot be compared", tn)
                     };
-                    self.err(
-                        Diagnostic::new("E0130", format!("`{}` does not implement `{}`, which `{}` requires", tn, bn, fname), span, hint)
-                            .related(pspan, format!("`{}` must implement `{}`", pname, bn)),
-                    );
+                    let mut d = Diagnostic::new("E0130", format!("`{}` does not implement `{}`, which `{}` requires", tn, bn, fname), span, hint).related(pspan, format!("`{}` must implement `{}`", pname, bn));
+                    if let Bound::Iface(i) = b {
+                        d = self.say_implements(d, t, i);
+                    }
+                    self.err(d);
                     return ir::Expr::poison(span);
                 }
             }
@@ -10619,12 +10660,14 @@ impl<'a> Checker<'a> {
                 self.mk(K::Iter(l), Ty::Bool, span)
             }
             _ => {
-                self.err(Diagnostic::new(
+                let d = Diagnostic::new(
                     "E0103",
                     format!("iterators have no method `{}`", m),
                     name.span,
                     "iterators support `map`, `filter`, `enumerate`, `to_list`, `sum`, `count`, `any` and `all`",
-                ));
+                );
+                let d = self.say_meant(d, &Ty::Iter(Box::new(Ty::Poison)), Span::empty_at(name.span.lo), name, Some((span, args.len())), true);
+                self.err(d);
                 ir::Expr::poison(span)
             }
         }
@@ -11864,7 +11907,12 @@ impl<'a> Checker<'a> {
             _ => {}
         }
         let _ = ty_span;
-        self.err(Diagnostic::new("E0103", format!("`{}` has no function `{}`", shown, name.name), name.span, "unknown function"));
+        let label = match (shown.split('<').next(), &name.name[..]) {
+            (Some("List"), "from" | "of") => "a list is written with its items, as in `[1, 2]`, and another copied with `.copy()`",
+            (Some("String"), "from") => "a `String` of a text is made with `.copy()`, as in `\"a\".copy()`",
+            _ => "unknown function",
+        };
+        self.err(Diagnostic::new("E0103", format!("`{}` has no function `{}`", shown, name.name), name.span, label));
         ir::Expr::poison(span)
     }
 
@@ -12541,21 +12589,10 @@ impl<'a> Checker<'a> {
             return self.mk(K::Iter(Box::new(l)), Ty::Iter(Box::new(elem)), span);
         }
         let shown = self.show(&rty);
-        // The name the method has in other languages, where it has another here.
-        let known_as = match (&rty, &m[..]) {
-            (Ty::String, "push_str" | "append" | "concat" | "add" | "push_string") => Some("push"),
-            (Ty::List(_), "append" | "add" | "push_back") => Some("push"),
-            (Ty::List(_), "push_all" | "append_all" | "add_all" | "extend_from_slice") => Some("extend"),
-            _ => None,
-        };
-        let label = match known_as {
-            Some(k) => format!("unknown method: {} `{}` has `{}`", article(&shown), shown, k),
-            None => "unknown method".to_string(),
-        };
-        self.err(Diagnostic::new("E0103", format!("`{}` has no method `{}`", shown, m), name.span, label));
-        for a in args {
-            self.expr(&a.value, None);
-        }
+        let d = Diagnostic::new("E0103", format!("`{}` has no method `{}`", shown, m), name.span, "unknown method");
+        let d = self.say_meant(d, &rty, base.span, name, Some((span, args.len())), false);
+        self.err(d);
+        self.args_of_unknown(args);
         ir::Expr::poison(span)
     }
 
@@ -12602,10 +12639,10 @@ impl<'a> Checker<'a> {
             } else {
                 "sets have `insert`, `contains`, `remove`, `clear`, `iter` and `len`"
             };
-            self.err(Diagnostic::new("E0103", format!("`{}` has no method `{}`", shown, m), name.span, have));
-            for a in args {
-                self.expr(&a.value, None);
-            }
+            let d = Diagnostic::new("E0103", format!("`{}` has no method `{}`", shown, m), name.span, have);
+            let d = self.say_meant(d, rty, base.span, name, Some((span, args.len())), true);
+            self.err(d);
+            self.args_of_unknown(args);
             return ir::Expr::poison(span);
         };
         if mutating && !self.mutable_receiver(&recv, base.span, m) {

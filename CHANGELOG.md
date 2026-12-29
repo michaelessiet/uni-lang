@@ -88,6 +88,10 @@ Everything since 0.1.0.
 
 ### Changed
 
+- Error messages know more of what was meant: names that other languages give a method
+  (`length()`, `substring`, `unwrap`), syntax of theirs (`===`, `and`, `switch`, `x ? a : b`),
+  `import std.fs`, a value on the last line without `return`, and what to do with an optional
+  where its value is wanted. A `{` that is never closed is pointed at.
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).

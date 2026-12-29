@@ -1,0 +1,6 @@
+error[E0101]: expected `bool`, found `i64?`
+  --> compiler/tests/errors/optional_condition.uni:3:8
+   |
+ 3 |     if xs.first() {
+   |        ^^^^^^^^^^ a `bool` is needed here; `if const x = xs.first() { ... }` runs with the value when there is one
+suggestion: ask whether there is a value: add `.is_some()` after `xs.first()`

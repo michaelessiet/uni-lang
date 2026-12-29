@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::ast;
 use crate::diag::Diagnostic;
 use crate::pkg::{Packages, Settings};
-use crate::source::Source;
+use crate::source::{Source, Span};
 
 /// Modules of the standard library, which no file can replace.
 pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "sys", "dev", "bench"];
@@ -522,7 +522,8 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
                     } else {
                         format!("expected the file {}", display_path(&file))
                     };
-                    diags.push(Diagnostic::new("E0501", format!("cannot find module `{}`", dotted), span, label));
+                    let d = Diagnostic::new("E0501", format!("cannot find module `{}`", dotted), span, label);
+                    diags.push(if package { d } else { say_module(d, &name, &src, span, &here) });
                     mods.push(empty(display, mod_root, c_prefix));
                     continue;
                 }
@@ -539,4 +540,41 @@ pub fn load_with(entry: &str, text: String, fallback_root: Option<&Path>, packag
     crate::objc::write_classes(&mut src, &mut mods, &mut diags);
     crate::components::write_methods(&mut src, &mut mods, &mut diags);
     (src, mods, diags)
+}
+
+/// Adds to `d`, the error for `import name` that names no file, the module that was meant:
+/// one of the standard library written `std.fs`, or one with nearly this name.
+fn say_module(mut d: Diagnostic, name: &[String], src: &Source, at: Span, here: &Path) -> Diagnostic {
+    let known = |n: &str| STD_MODULES.contains(&n) || STD_SOURCES.iter().any(|(m, _)| *m == n);
+    let text = src.slice(at).to_string();
+    let place = |part: &str| text.find(part).map(|i| Span { lo: at.lo + i as u32, hi: at.lo + (i + part.len()) as u32 });
+    if name[0] == "std" && name.len() > 1 && known(&name[1..].join(".")) {
+        let ours = name[1..].join(".");
+        d.label = format!("the standard library's modules are imported by their own names: `import {}`", ours);
+        return match place("std.") {
+            Some(p) => d.suggestion(format!("change `std.{}` to `{}`", ours, ours), vec![crate::diag::edit(p, "")]),
+            None => d,
+        };
+    }
+    let dotted = name.join(".");
+    let chars = dotted.chars().count();
+    if chars < 3 {
+        return d;
+    }
+    let near = |n: &str| crate::diag::edit_distance(&dotted, n) <= if chars < 6 { 1 } else { 2 };
+    let mut found: Vec<String> = STD_MODULES.iter().chain(STD_SOURCES.iter().map(|(m, _)| m)).filter(|m| **m != "sys" && near(m)).map(|m| m.to_string()).collect();
+    if name.len() == 1 {
+        for e in std::fs::read_dir(if here.as_os_str().is_empty() { Path::new(".") } else { here }).into_iter().flatten().flatten() {
+            let file = e.file_name().to_string_lossy().into_owned();
+            if let Some(stem) = file.strip_suffix(".uni").filter(|s| near(s)) {
+                found.push(stem.to_string());
+            }
+        }
+    }
+    found.sort_by_key(|n| (crate::diag::edit_distance(&dotted, n), n.clone()));
+    found.dedup();
+    if let (Some(n), Some(p)) = (found.first(), place(&dotted)) {
+        d = d.suggestion(format!("change `{}` to `{}`", dotted, n), vec![crate::diag::edit(p, n.clone())]);
+    }
+    d
 }

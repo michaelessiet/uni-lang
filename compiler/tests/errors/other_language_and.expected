@@ -1,0 +1,6 @@
+error[E0001]: Uni has no `and`
+  --> compiler/tests/errors/other_language_and.uni:3:14
+   |
+ 3 |     if a > 0 and a < 3 {
+   |              ^^^ write `&&` here
+suggestion: change `and` to `&&`
