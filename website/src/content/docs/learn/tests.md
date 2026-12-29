@@ -57,7 +57,8 @@ ok      parse_port rejects bad input
 3 passed, 0 failed
 ```
 
-- `assert` fails the test when its condition is false, and shows the values on each side.
+- `assert` fails the test when its condition is false. It shows the two sides of a comparison, and
+  which part of an `a && b` was false.
 - A test may use `?`: an error fails the test.
 - Each test runs in a process of its own, so one that crashes or hangs fails alone.
 - `uni test` exits with status 1 if any test failed, so it fits straight into CI.

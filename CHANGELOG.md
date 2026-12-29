@@ -81,6 +81,7 @@ Everything since 0.1.0.
 - `input.key`, `press` and `type_text` take `to:`, a process to send the keys to.
 - `http.stream` and `http.event_stream` take a `gone` channel, which closes when the client
   leaves. `net` speaks ALPN.
+- A failed `assert` shows both sides of a comparison, and says which part of an `a && b` was false.
 - A warning, W0005, for an `assert` whose condition changes something. `uni fix` rewrites it.
 - `.selectable()` on a view that holds texts (a message's bubble): a press anywhere in it, beside
   a list's bullet or between two paragraphs, selects from the text nearest it. A selectable

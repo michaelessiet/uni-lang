@@ -1,2 +1,4 @@
 panic: assertion failed: n > 5
+  left:  2
+  right: 5
   --> compiler/tests/conformance/07_assert.uni:7:5

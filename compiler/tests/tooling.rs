@@ -419,6 +419,144 @@ fn standard_library_doc_tests() {
     assert!(stdout.contains("ok      doc module (line 3)") && stdout.contains("<std>/json.uni"), "{}", stdout);
 }
 
+/// A failed `assert` says which part of an `&&` was false and shows both sides of a comparison,
+/// each worked out once and in order.
+#[test]
+fn failed_asserts_show_values() {
+    let src = r#"struct P {
+    x: i64
+    name: String
+}
+
+enum Shape implements Display {
+    Dot
+    Line(n: i64)
+
+    fn display(self): String {
+        return match self {
+            Dot => "a dot".copy()
+            Line(n) => "a line of {n}"
+        }
+    }
+}
+
+fn count(mut n: i64): i64 {
+    n += 1
+    print("counted {n}")
+    return n
+}
+
+test "number" {
+    const a = 3
+    assert a == 5
+}
+
+test "part" {
+    const a = 3
+    assert a == 3 && a > 5 && a < 1
+}
+
+test "call" {
+    const s = "abc"
+    assert s.len == 3 && s.contains("z")
+}
+
+test "text" {
+    const s = "a\nb".copy()
+    assert s == "a"
+}
+
+test "the same" {
+    assert "x".copy() != "x"
+}
+
+test "values" {
+    const m = Map<String, i64> {}
+    assert m.get("x") == Some(3)
+}
+
+test "struct" {
+    assert P { x: 1, name: "a" } == P { x: 2, name: "a" }
+}
+
+test "display" {
+    assert Shape.Line(3) == Shape.Dot
+}
+
+test "list" {
+    assert [1, 2, 3].iter().map((x) => x * 2).to_list() == [2, 4, 7]
+}
+
+test "once" {
+    var n = 0
+    assert count(mut n) >= count(mut n)
+}
+
+test "either" {
+    const a = 1
+    assert a == 2 || a == 3
+}
+
+test "locked" {
+    const m = Mutex.new([1])
+    assert m.lock().len == 2
+}
+
+test "long" {
+    var a = "".copy()
+    for i in 0..2000 {
+        a.push("é{i},")
+    }
+    const b = "{a}end"
+    assert a == b
+}
+"#;
+    let s = Scratch::new("assertvalues", &[("t.uni", src)]);
+    let out = s.uni(&["test", "t.uni", "--jobs", "1"], &[]);
+    let err = text(&out.stderr);
+    let shown: Vec<&str> = err.lines().filter(|l| !l.starts_with("  -->")).collect();
+    assert_eq!(
+        shown.join("\n"),
+        r#"panic: assertion failed: a == 5
+  left:  3
+  right: 5
+panic: assertion failed: a == 3 && a > 5 && a < 1
+  false: a > 5
+  left:  3
+  right: 5
+panic: assertion failed: s.len == 3 && s.contains("z")
+  false: s.contains("z")
+panic: assertion failed: s == "a"
+  left:  "a\nb"
+  right: "a"
+panic: assertion failed: "x".copy() != "x"
+  both:  "x"
+panic: assertion failed: m.get("x") == Some(3)
+  left:  None
+  right: Some(3)
+panic: assertion failed: P { x: 1, name: "a" } == P { x: 2, name: "a" }
+  left:  P { x: 1, name: "a" }
+  right: P { x: 2, name: "a" }
+panic: assertion failed: Shape.Line(3) == Shape.Dot
+  left:  a line of 3
+  right: a dot
+panic: assertion failed: [1, 2, 3].iter().map((x) => x * 2).to_list() == [2, 4, 7]
+  left:  [2, 4, 6]
+  right: [2, 4, 7]
+panic: assertion failed: count(mut n) >= count(mut n)
+  left:  1
+  right: 2
+panic: assertion failed: a == 2 || a == 3
+panic: assertion failed: m.lock().len == 2
+  left:  1
+  right: 2
+panic: assertion failed: a == b
+  left:  …991,é1992,é1993,é1994,é1995,é1996,é1997,é1998,é1999,"
+  right: …991,é1992,é1993,é1994,é1995,é1996,é1997,é1998,é1999,end""#
+    );
+    assert!(text(&out.stdout).contains("counted 1\ncounted 2\nFAILED  once"), "{}", text(&out.stdout));
+}
+
 // ---------- the test runner ----------
 
 const SLOW: &str = r#"import time

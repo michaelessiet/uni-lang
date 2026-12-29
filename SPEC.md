@@ -451,7 +451,10 @@ defer file.close()              // runs when the enclosing block exits
   `defer` is E0301. <!--§7/defer-->
 - `assert condition` stops the program if the condition is false. It is
   checked in debug builds and in tests, and removed in release builds,
-  condition and all. Outside a `test` function, a condition that calls
+  condition and all. What it writes names the part that was false when the
+  condition is several joined with `&&`, and shows both sides of a comparison,
+  strings in quotes and long values from where they differ. Each side is
+  worked out once. Outside a `test` function, a condition that calls
   something given a place as `mut` (a mutating method such as `pop`
   included), or that awaits, warns (W0005), since the two builds would then
   do different things; the fix works the condition out in a `const` first. <!--§7/assert-->

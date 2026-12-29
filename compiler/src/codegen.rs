@@ -5594,12 +5594,54 @@ impl<'a> Gen<'a> {
             }
             Stmt::Assert(c, span) => {
                 if self.debug() || self.opts.test {
-                    let v = self.expr(c);
-                    let text = self.src.slice(c.span).to_string();
-                    self.line(&format!("if (!({})) uni_trap({}, \"assertion failed: %s\", {});", v, self.loc(*span), c_string(text.as_bytes())));
+                    self.assert_part(c, c, *span);
                 }
             }
         }
+    }
+
+    /// The check of `c`, all of what an `assert` at `span` says (`whole`) or a part of its `&&`s:
+    /// each part is a check of its own, so that a failure names the one that was false, and that
+    /// of a comparison shows its two sides, which are worked out once, in order, as ever.
+    fn assert_part(&mut self, c: &ir::Expr, whole: &ir::Expr, span: Span) {
+        if let K::Binary(BinOp::And, a, b) = &c.kind {
+            self.assert_part(a, whole, span);
+            self.assert_part(b, whole, span);
+            return;
+        }
+        let quoted = |g: &Self, e: &ir::Expr| c_string(g.src.slice(e.span).as_bytes());
+        let part = if c.span == whole.span { "NULL".to_string() } else { quoted(self, c) };
+        let said = format!("{}, {}, {}", self.loc(span), quoted(self, whole), part);
+        let v = match &c.kind {
+            K::Binary(op @ (BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge), a, b) if !matches!(a.ty, Ty::Void | Ty::Never) && !matches!(b.ty, Ty::Void | Ty::Never) => {
+                let op = *op;
+                self.in_order(&[a, b], &c.ty, c.span, |g| {
+                    let (pre, v) = g.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
+                    let (l, r) = (g.fresh_name("l"), g.fresh_name("r"));
+                    let (lt, rt) = (g.c_type(&a.ty), g.c_type(&b.ty));
+                    let holds = g.compare(op, &a.ty, &l, &r);
+                    let shown = g.assert_fn(&a.ty, &b.ty);
+                    format!("({{ {}{} {} = {}; {} {} = {}; if (__builtin_expect(!{}, 0)) {}({}, {}, {}, {}); true; }})", pre, lt, l, v[0], rt, r, v[1], holds, shown, said, op == BinOp::Ne, l, r)
+                })
+            }
+            _ => self.expr(c),
+        };
+        self.line(&format!("if (!({})) uni_assert_failed({}, NULL, NULL);", v, said));
+    }
+
+    /// The function that ends a failed comparison of an `a` and a `b`, saying what each was.
+    fn assert_fn(&mut self, a: &Ty, b: &Ty) -> String {
+        let name = format!("uni_assert_{}_{}", self.mangle(a), self.mangle(b));
+        let (at, bt) = (self.c_type(a), self.c_type(b));
+        let (a, b) = (a.clone(), b.clone());
+        let proto = format!("static void {}(int line, int col, const char *text, const char *part, bool same, {} l, {} r)", name, at, bt);
+        self.helper(&name, proto, move |g| {
+            let (l, r) = (g.fmt_stmt(&a, "&o", "l", "true"), g.fmt_stmt(&b, "&o", "r", "true"));
+            format!(
+                "    uni_String ls = {{0}}, rs = {{0}};\n    uni_out o = uni_out_string(&ls);\n    {}\n    if (!same) {{\n        o = uni_out_string(&rs);\n        {}\n    }}\n    uni_assert_failed(line, col, text, part, &ls, same ? NULL : &rs);\n",
+                l, r
+            )
+        })
     }
 
     fn simple_place(e: &ir::Expr) -> bool {
@@ -7961,27 +8003,28 @@ impl<'a> Gen<'a> {
                 let y = self.expr(b);
                 format!("({} {} {})", x, op.text(), y)
             }
-            BinOp::Eq | BinOp::Ne => {
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let (pre, v) = self.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
-                let eq = self.eq_expr(&a.ty, &v[0], &v[1]);
-                wrap(pre, if op == BinOp::Eq { eq } else { format!("(!{})", eq) })
-            }
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                let (pre, v) = self.operands(&[(a, Pass::Borrow), (b, Pass::Borrow)]);
-                let r = match &a.ty {
-                    Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Char | Ty::Bool => format!("({} {} {})", v[0], op.text(), v[1]),
-                    Ty::Enum(id) if self.is_plain_enum(*id) => format!("({} {} {})", v[0], op.text(), v[1]),
-                    t => {
-                        let c = self.cmp_expr(&t.clone(), &v[0], &v[1]);
-                        format!("({} {} 0)", c, op.text())
-                    }
-                };
-                wrap(pre, r)
+                wrap(pre, self.compare(op, &a.ty, &v[0], &v[1]))
             }
             _ => {
                 let (pre, v) = self.operands(&[(a, Pass::Value), (b, Pass::Value)]);
                 let r = self.arith(op, &a.ty, &v[0], &v[1], span);
                 wrap(pre, r)
+            }
+        }
+    }
+
+    /// Whether `a op b`, for two values of type `t`.
+    fn compare(&mut self, op: BinOp, t: &Ty, a: &str, b: &str) -> String {
+        match (op, t) {
+            (BinOp::Eq, _) => self.eq_expr(t, a, b),
+            (BinOp::Ne, _) => format!("(!{})", self.eq_expr(t, a, b)),
+            (_, Ty::Int(_) | Ty::F32 | Ty::F64 | Ty::Char | Ty::Bool) => format!("({} {} {})", a, op.text(), b),
+            (_, Ty::Enum(id)) if self.is_plain_enum(*id) => format!("({} {} {})", a, op.text(), b),
+            _ => {
+                let c = self.cmp_expr(t, a, b);
+                format!("({} {} 0)", c, op.text())
             }
         }
     }
