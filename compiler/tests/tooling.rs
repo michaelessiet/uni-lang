@@ -661,6 +661,49 @@ test "sums" {
     assert!(text(&out.stderr).contains("error[E0006]: `@bench` is for a function with no parameters that returns nothing"), "{}", text(&out.stderr));
 }
 
+/// `uni check` on a folder checks the tests of every file, also of files a program read
+/// before, and says what is wrong once, in the order of the files. A mistake in one file's
+/// tests hides nothing of the others.
+#[test]
+fn check_a_folder_with_tests() {
+    let good = "test \"adds\" {\n    assert add(1, 2) == 3\n}\n";
+    let s = Scratch::new(
+        "check-folder",
+        &[
+            ("main.uni", "import a\nimport z\n\nfn main() {\n    print(\"{a.add(1, 2)} {z.twice(2)}\")\n}\n"),
+            ("a.uni", &format!("pub fn add(x: i64, y: i64): i64 {{\n    return x + y\n}}\n\n{}", good)),
+            ("z.uni", "import a\n\npub fn twice(x: i64): i64 {\n    return a.add(x, x)\n}\n\ntest \"twice\" {\n    assert twice(2) == 4\n}\n"),
+            ("lonely.uni", "import a\n\ntest \"lonely\" {\n    assert a.add(1, 1) == 2\n}\n"),
+        ],
+    );
+    let check = || {
+        let out = s.uni(&["check", ".", "--json"], &[]);
+        let found: Vec<(String, String)> = text(&out.stdout)
+            .lines()
+            .map(|l| {
+                let d = json::parse(l).unwrap();
+                (d.get("file").str().unwrap().trim_start_matches("./").to_string(), d.get("message").str().unwrap().to_string())
+            })
+            .collect();
+        (out.status.success(), found)
+    };
+    assert_eq!(check(), (true, vec![]));
+    // Mistakes in the tests of two files the program reads, and in one it does not.
+    let add = |file: &str, more: &str| std::fs::write(s.path(file), s.read(file) + more).unwrap();
+    add("z.uni", "\ntest \"wrong\" {\n    assert twice(\"z\") == 4\n}\n");
+    add("a.uni", "\ntest \"wrong\" {\n    assert add(1, \"a\") == 4\n}\n");
+    add("lonely.uni", "\ntest \"wrong\" {\n    assert a.add(1, true) == 4\n}\n");
+    let (ok, found) = check();
+    assert!(!ok);
+    let files: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(files, ["a.uni", "lonely.uni", "z.uni"], "{:?}", found);
+    // One outside the tests is said once, though three programs read the file.
+    add("a.uni", "\npub fn half(x: i64): i64 {\n    return \"x\"\n}\n");
+    let (_, found) = check();
+    let files: Vec<&str> = found.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(files, ["a.uni", "a.uni", "lonely.uni", "z.uni"], "{:?}", found);
+}
+
 /// `uni check --target SYSTEM` checks a program as it is for another system, and
 /// `--all-targets` for every system, saying each error once, under the first system it is
 /// found for. §12.2/target-system

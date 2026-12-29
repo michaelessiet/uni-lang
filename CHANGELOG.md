@@ -89,6 +89,8 @@ Everything since 0.1.0.
 ### Changed
 
 - On macOS and iOS, TLS clients use Apple's Network.framework instead of OpenSSL.
+- `uni check` on a folder checks a file with tests once, with the program that reads it,
+  instead of again as a program of its own: a folder of many tests takes a tenth of the time.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
