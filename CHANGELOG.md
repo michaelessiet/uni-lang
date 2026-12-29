@@ -131,6 +131,8 @@ Everything since 0.1.0.
   they convert the side that holds less, so `count * 2.5` keeps its fraction. `uni fix` rewrites
   `n++` only where it is a statement, and a name of one or two letters is no longer taken for
   another one.
+- Printing an `f64` or an `f32` is about 40 times faster, and so is encoding JSON that holds
+  many. The text is the same.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
