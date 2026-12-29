@@ -159,6 +159,8 @@ Everything since 0.1.0.
   instead of again as a program of its own: a folder of many tests takes a tenth of the time.
 - In `ui`, a wrapping text in a `Row` narrower than its longest word, or than its `min_width`, is
   as tall as the lines it has. It was as tall as a narrower text, and could stay so.
+- A `ui` window gives back the memory of pictures it no longer shows, or shows at another size,
+  and forgets how far across a row was scrolled when the row leaves, as it does a scroll view's.
 - `Map` and `Set` hash their keys with a random key for each process
   ([0034](docs/decisions/0034-keyed-map-hash.md)).
 - A `ui.ListView` made wider or narrower no longer jumps at the next scroll up: the heights of

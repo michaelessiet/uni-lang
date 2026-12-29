@@ -1,6 +1,9 @@
 // ---- Scrolling (section 2.5): scroll views and lists, how far each is scrolled and can scroll,
 // the wheel, flings and keys, and lists that build only the rows they show.
 
+/// How many heights of rows it no longer has a list may keep, besides twice its rows.
+const MOST_GONE: i64 = 4096
+
 /// What a list keeps between frames.
 struct ListState {
     /// Each row's height as last measured, by its key.
@@ -181,6 +184,18 @@ fn lower_list<S>(own rows: Rows<S>, cx: Lower<S>, mut rt: Runtime, mut n: Node) 
             }
             ls.sums.reset(heights)
             ls.estimate = n.style.estimated
+            // The heights of rows it no longer has, which may come back (a list filtered as one
+            // types), go once there are far more of them than rows.
+            if ls.heights.len > 2 * count + MOST_GONE {
+                var kept = Map<i64, f64>.new()
+                for i in 0..count {
+                    const k = if keyed { ls.keys[i] } else { i }
+                    if const h = ls.heights.get(k) {
+                        kept[k] = h
+                    }
+                }
+                ls.heights = kept
+            }
         }
     } else if ls.sums.len() > 0 || ls.keys.len > 0 {
         ls.sums = RowSums {}
