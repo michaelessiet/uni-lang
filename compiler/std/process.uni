@@ -14,6 +14,9 @@
 //! cancelled (by a `select` that took another arm) or its `timeout_ms` ran out, is killed
 //! (`SIGKILL`, to its whole group if it leads one) and waited for: nothing of it is left running.
 //!
+//! What a program writes while it runs is read from its pipes: `child.stdout.lines()` gives its
+//! lines as they come.
+//!
 //! ```uni,no_run
 //! const text = process.output_blocking("echo", ["hello"])?
 //! assert text == "hello\n"
@@ -811,6 +814,20 @@ pub struct Pipe {
         return String.from_utf8(all)
     }
 
+    /// The lines of what comes from the pipe, one at a time as they arrive; see `Lines`.
+    ///
+    /// ```uni
+    /// const child = process.command("printf", ["one\\ntwo"]).stdout(process.Stdio.Piped).spawn()?
+    /// const lines = child.stdout.lines()
+    /// assert lines.next_blocking()? == Some("one")
+    /// assert lines.next_blocking()? == Some("two")
+    /// assert lines.next_blocking()? == None
+    /// _ = child.wait_blocking()?
+    /// ```
+    pub fn lines(self): Lines {
+        return Lines { pipe: self.copy(), state: Mutex.new(LineState {}) }
+    }
+
     /// Writes all of `text`.
     pub async fn write(self, text: str): Result<void> {
         self.check()?
@@ -896,6 +913,94 @@ pub struct Pipe {
             const name = if self.which == 0 { "input" } else if self.which == 1 { "output" } else { "error" }
             return error("the child's standard {name} is not a pipe here; ask for one with `Stdio.Piped`")
         }
+    }
+}
+
+/// The lines a child writes, as text, read one at a time as they arrive; `pipe.lines()` makes one.
+/// A line ends in `\n` or `\r\n`, which isn't part of it, and is given once all of it has come, so
+/// a character that arrives in two pieces is whole. What isn't UTF-8 is U+FFFD. It reads ahead:
+/// what it has read, the pipe no longer gives. Copies share where they are.
+pub struct Lines {
+    pipe: Pipe
+    state: Mutex<LineState>
+
+    /// The next line, or `None` once the child has closed its end; a last line without a line
+    /// break counts. An error, as `pipe.read` gives one, loses nothing: after a time limit that
+    /// ran out (`is_timeout`) the next call goes on waiting for the same line.
+    pub async fn next(self): Result<String?> {
+        while true {
+            if const line = self.state.lock().next_line() {
+                return Some(line.copy())
+            }
+            if self.state.lock().ended {
+                break
+            }
+            const part = await self.pipe.read()?
+            self.state.lock().arrived(part)
+        }
+        return Ok(None)
+    }
+
+    /// `next` for code that is not async.
+    @blocking
+    pub fn next_blocking(self): Result<String?> {
+        while true {
+            if const line = self.state.lock().next_line() {
+                return Some(line.copy())
+            }
+            if self.state.lock().ended {
+                break
+            }
+            const part = self.pipe.read_blocking()?
+            self.state.lock().arrived(part)
+        }
+        return Ok(None)
+    }
+}
+
+/// What `Lines` has read and not given yet.
+struct LineState {
+    /// The bytes read: those before `from` were given, and no line ends in those before `seen`.
+    bytes: List<u8> = []
+    from: i64 = 0
+    seen: i64 = 0
+    ended: bool = false
+
+    /// The bytes of one read; none at the end.
+    fn arrived(mut self, part: [u8]) {
+        if part.len == 0 {
+            self.ended = true
+            return
+        }
+        if self.from > 0 {
+            self.bytes = self.bytes[self.from..self.bytes.len].copy()
+            self.seen -= self.from
+            self.from = 0
+        }
+        self.bytes.extend(part)
+    }
+
+    /// The first whole line of what was read, or, at the end, what is left.
+    fn next_line(mut self): String? {
+        while self.seen < self.bytes.len {
+            const at = self.seen
+            self.seen += 1
+            if self.bytes[at] == '\n' {
+                const end = if at > self.from && self.bytes[at - 1] == '\r' { at - 1 } else { at }
+                return Some(self.taken(end, at + 1))
+            }
+        }
+        if self.ended && self.from < self.bytes.len {
+            return Some(self.taken(self.bytes.len, self.bytes.len))
+        }
+        return None
+    }
+
+    /// The text up to `end`; the next line starts at `next`.
+    fn taken(mut self, end: i64, next: i64): String {
+        const text = String.from_utf8_lossy(self.bytes[self.from..end])
+        self.from = next
+        return text
     }
 }
 

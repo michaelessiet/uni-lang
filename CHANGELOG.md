@@ -106,6 +106,9 @@ Everything since 0.1.0.
 - A failed `assert` shows both sides of a comparison, and says which part of an `a && b` was false.
 - Iterator chains have `find`, `position`, `first`, `last`, `take(n)` and `skip(n)`. Lists have
   `index_of` and `truncate`, and `contains` of a list of `String` takes a `str`.
+- `child.stdout.lines()` reads what a child process writes a line at a time, as it arrives, and
+  `encoding.utf8_decoder()` makes text of bytes that come in pieces. Neither breaks a character
+  that arrives in two of them.
 - A warning, W0005, for an `assert` whose condition changes something. `uni fix` rewrites it.
 - A warning, W0006, for a call to an `async fn`, a `time.sleep` or a `spawn` whose task is dropped at
   once: without `await` or `.detach()` it is cancelled, and used to do nothing in silence.
