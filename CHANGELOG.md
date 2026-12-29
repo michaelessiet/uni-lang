@@ -139,6 +139,9 @@ Everything since 0.1.0.
 - Removing from a `Map` or a `Set`, and going through one, costs what it holds now, not what it
   once held: a queue emptied from the front was quadratic. A map that shrinks to a quarter gives
   its memory back.
+- `regex` allocates its working space once for a text instead of once for each match, passes
+  quickly over text no match can start in, and `replace_first` stops at the first match.
+  Replacing every run of spaces in a large text takes a fifth of the time.
 - A package's `[native]` flags can no longer run programs on the machine that builds it.
 - A `spawn`ed job that waits for a pipe or a socket with the `_blocking` functions no longer
   keeps the jobs queued behind it from running. When every worker thread waits so, after a
