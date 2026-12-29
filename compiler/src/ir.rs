@@ -210,6 +210,12 @@ impl Builtin {
     pub fn is_lock(self) -> bool {
         matches!(self, Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite)
     }
+
+    /// `text.trim()` and the others that give a part of the text they are called on, as a view
+    /// of it: the text cannot change while the part is used.
+    pub fn is_text_part(self) -> bool {
+        matches!(self, Builtin::StrTrim | Builtin::StrStripPrefix | Builtin::StrStripSuffix | Builtin::StrSplitOnce | Builtin::StrTakeChars)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +245,7 @@ pub enum Builtin {
     MathLn,
     MathMin,
     MathMax,
+    MathClamp,
     OsArgs,
     BoxNew,
     ListNew,
@@ -323,7 +330,16 @@ pub enum Builtin {
     StrContains,
     StrContainsChar,
     StrFind,
+    StrRfind,
     StrTrim,
+    StrStripPrefix,
+    StrStripSuffix,
+    StrSplitOnce,
+    StrTakeChars,
+    StrShorten,
+    StrIsCharBoundary,
+    StrFloorCharBoundary,
+    StrCeilCharBoundary,
     StrToUpper,
     StrReplace,
     StrRepeat,

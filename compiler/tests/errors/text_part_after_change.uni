@@ -1,0 +1,9 @@
+// The parts of a text are views of it, so it cannot change while one is used.
+
+fn main() {
+    var line = "key=value".copy()
+    const pair = line.split_once("=") ?? ("", "")
+    const head = line.take_chars(3)
+    line.push("!")
+    print("{pair.1} {head}")
+}

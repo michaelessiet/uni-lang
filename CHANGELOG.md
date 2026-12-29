@@ -73,6 +73,10 @@ Everything since 0.1.0.
 - Building for Android and iOS with `--target`.
 - Experimental modules: `accessibility`, `assets`, `grpc`, `input`, `jsonschema`, `protobuf`,
   `screen` and `treesitter`. `image` reads JPEG, GIF, ICO and WebP.
+- Text has `rfind`, `strip_prefix`, `strip_suffix` and `split_once`; `take_chars` and `shorten`,
+  by characters; and `is_char_boundary`, `floor_char_boundary` and `ceil_char_boundary`, for
+  slices that cut no character in two.
+- `math.min` and `math.max` take integers too, and `math.clamp` keeps a number within limits.
 - A `ui` view takes swipes: `.on_swipe(Right, handler, icon: Undo)` runs its handler when two
   fingers go across a trackpad over it, or one across a screen. The view follows them and
   springs back; scrolling and selecting text stay as they were.

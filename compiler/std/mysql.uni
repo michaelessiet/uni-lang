@@ -140,7 +140,7 @@ fn read_url(url: str): Result<Config> {
     const query = if q < url.len { url[q + 1..url.len] } else { "" }
     var c = Config {}
     var hostpart = rest
-    if const at = last_index(rest, 64) {
+    if const at = rest.rfind("@") {
         const userinfo = rest[0..at]
         hostpart = rest[at + 1..rest.len]
         if const colon = userinfo.find(":") {
@@ -246,17 +246,6 @@ fn number_param(key: str, value: str): Result<i64> {
         return error("{key} must be a whole number, not `{value}`")
     }
     return n
-}
-
-fn last_index(text: str, byte: u8): i64? {
-    var i = text.len - 1
-    while i >= 0 {
-        if text[i] == byte {
-            return i
-        }
-        i -= 1
-    }
-    return None
 }
 
 /// `%XX` back to the byte it stands for.
@@ -758,7 +747,7 @@ pub fn error_code(e: Error): i64? {
     if !m.ends_with(")") {
         return None
     }
-    const at = rfind(m, " (error ")?
+    const at = m.rfind(" (error ")?
     var end = at + 8
     while end < m.len && m[end] >= 48 && m[end] <= 57 {
         end += 1
@@ -772,7 +761,7 @@ pub fn sqlstate(e: Error): String? {
     if !m.ends_with(")") || error_code(e) == None {
         return None
     }
-    const at = rfind(m, ", SQLSTATE ")?
+    const at = m.rfind(", SQLSTATE ")?
     return m[at + 11..m.len - 1].copy()
 }
 
@@ -781,17 +770,6 @@ pub fn sqlstate(e: Error): String? {
 pub fn is_duplicate_key(e: Error): bool {
     const code = error_code(e)
     return code == Some(1062) || code == Some(1586)
-}
-
-fn rfind(text: str, part: str): i64? {
-    var i = text.len - part.len
-    while i >= 0 {
-        if text[i..i + part.len] == part {
-            return i
-        }
-        i -= 1
-    }
-    return None
 }
 
 // ---------- one connection ----------
@@ -1161,11 +1139,7 @@ fn shown(sql: str): String {
     if s.len <= 60 {
         return s.copy()
     }
-    var end = 57
-    while end > 0 && (s[end] & 192) == 128 {
-        end -= 1
-    }
-    return "{s[0..end]}..."
+    return "{s[0..s.floor_char_boundary(57)]}..."
 }
 
 fn failed(sql: str, e: Error): Error {

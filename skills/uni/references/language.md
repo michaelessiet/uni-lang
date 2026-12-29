@@ -36,6 +36,8 @@ fn main() {
     print(s.split(", ").to_list())
     print("  padded  ".trim())
     print(s[0..5])                      // a slice by byte range
+    print(s.strip_prefix("Hello") ?? s) // also strip_suffix, rfind, split_once
+    print(s.shorten(6))                 // at most 6 characters: Hello…
     for line in "a\nb".lines() {
         print(line)
     }

@@ -954,6 +954,15 @@ fn std_names(m: &str) -> &'static str {
     }
 }
 
+/// A number as it is written, with a minus sign and parentheses if it likes.
+fn is_number_literal(e: &ast::Expr) -> bool {
+    match &e.kind {
+        ast::ExprKind::Int(_) | ast::ExprKind::Float(_) => true,
+        ast::ExprKind::Unary(ast::UnOp::Neg, x) | ast::ExprKind::Paren(x) => is_number_literal(x),
+        _ => false,
+    }
+}
+
 pub fn is_view_type(t: &Ty) -> bool {
     match t {
         Ty::Str | Ty::Slice(_) => true,
@@ -5393,7 +5402,8 @@ impl<'a> Checker<'a> {
                 }
             }
             K::Block(_, Some(tail)) => self.collect_sources(tail, out),
-            K::Builtin(Builtin::StrTrim | Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => self.collect_sources(&args[0].expr, out),
+            K::Builtin(Builtin::MapGet | Builtin::MapSlot | Builtin::ListFirst | Builtin::ListLast, args) => self.collect_sources(&args[0].expr, out),
+            K::Builtin(b, args) if b.is_text_part() => self.collect_sources(&args[0].expr, out),
             K::Builtin(Builtin::MutexLock | Builtin::RwLockRead | Builtin::RwLockWrite, _) => out.push(ViewSource::Locked),
             // The values of a chain come from what it iterates, unless a step made new ones.
             K::Iter(l) => {
@@ -11444,6 +11454,7 @@ impl<'a> Checker<'a> {
             "pow" => (Builtin::MathPow, 2),
             "min" => (Builtin::MathMin, 2),
             "max" => (Builtin::MathMax, 2),
+            "clamp" => (Builtin::MathClamp, 3),
             _ => {
                 self.err(Diagnostic::new("E0505", format!("module `math` has no function `{}`", name.name), name.span, "not provided"));
                 return ir::Expr::poison(span);
@@ -11454,14 +11465,24 @@ impl<'a> Checker<'a> {
             return ir::Expr::poison(span);
         }
         // f64 by default; f32 when the first argument is f32. A literal is an `f64`, an
-        // integer one too (`math.sqrt(2)`).
-        let first = self.expr(&args[0].value, Some(&Ty::F64));
-        let t = if first.ty == Ty::F32 { Ty::F32 } else { Ty::F64 };
-        let first = self.coerce(first, &t);
-        let mut out = vec![ir::Arg { expr: first, mode: ParamMode::Read }];
-        for a in &args[1..] {
+        // integer one too (`math.sqrt(2)`). The smaller, the larger and the nearest within
+        // limits are for integers as well: there the first argument that is not a literal
+        // says the type, so `math.max(0, n)` is of `n`'s.
+        let ordered = matches!(b, Builtin::MathMin | Builtin::MathMax | Builtin::MathClamp);
+        let lead = if ordered { args.iter().position(|a| !is_number_literal(&a.value)).unwrap_or(0) } else { 0 };
+        for a in args {
             self.no_named(a);
-            let x = self.expr_as(&a.value, &t);
+        }
+        let first = self.expr(&args[lead].value, Some(&Ty::F64));
+        let t = match &first.ty {
+            Ty::Int(_) if ordered => first.ty.clone(),
+            Ty::F32 => Ty::F32,
+            _ => Ty::F64,
+        };
+        let mut first = Some(self.coerce(first, &t));
+        let mut out = vec![];
+        for (i, a) in args.iter().enumerate() {
+            let x = if i == lead { first.take().unwrap() } else { self.expr_as(&a.value, &t) };
             out.push(ir::Arg { expr: x, mode: ParamMode::Read });
         }
         self.mk(K::Builtin(b, out), t, span)
@@ -12298,7 +12319,16 @@ impl<'a> Checker<'a> {
                 "contains" => Some((Builtin::StrContains, Some(Ty::Str), Ty::Bool)),
                 "contains_char" => Some((Builtin::StrContainsChar, Some(Ty::Char), Ty::Bool)),
                 "find" => Some((Builtin::StrFind, Some(Ty::Str), Ty::Option(Box::new(I64)))),
+                "rfind" => Some((Builtin::StrRfind, Some(Ty::Str), Ty::Option(Box::new(I64)))),
                 "trim" => Some((Builtin::StrTrim, None, Ty::Str)),
+                "strip_prefix" => Some((Builtin::StrStripPrefix, Some(Ty::Str), Ty::Option(Box::new(Ty::Str)))),
+                "strip_suffix" => Some((Builtin::StrStripSuffix, Some(Ty::Str), Ty::Option(Box::new(Ty::Str)))),
+                "split_once" => Some((Builtin::StrSplitOnce, Some(Ty::Str), Ty::Option(Box::new(Ty::Tuple(vec![Ty::Str, Ty::Str]))))),
+                "take_chars" => Some((Builtin::StrTakeChars, Some(I64), Ty::Str)),
+                "shorten" => Some((Builtin::StrShorten, Some(I64), Ty::String)),
+                "is_char_boundary" => Some((Builtin::StrIsCharBoundary, Some(I64), Ty::Bool)),
+                "floor_char_boundary" => Some((Builtin::StrFloorCharBoundary, Some(I64), I64)),
+                "ceil_char_boundary" => Some((Builtin::StrCeilCharBoundary, Some(I64), I64)),
                 "to_upper" => Some((Builtin::StrToUpper, None, Ty::String)),
                 "repeat" => Some((Builtin::StrRepeat, Some(I64), Ty::String)),
                 "to_c" => Some((Builtin::ToC, None, Ty::CString)),
@@ -13610,7 +13640,16 @@ fn builtin_members(t: &Ty) -> &'static [(&'static str, &'static str)] {
             ("contains", "fn contains(part: str): bool"),
             ("contains_char", "fn contains_char(c: char): bool"),
             ("find", "fn find(part: str): i64?"),
+            ("rfind", "fn rfind(part: str): i64?"),
             ("trim", "fn trim(): str"),
+            ("strip_prefix", "fn strip_prefix(prefix: str): str?"),
+            ("strip_suffix", "fn strip_suffix(suffix: str): str?"),
+            ("split_once", "fn split_once(separator: str): (str, str)?"),
+            ("take_chars", "fn take_chars(count: i64): str"),
+            ("shorten", "fn shorten(count: i64): String"),
+            ("is_char_boundary", "fn is_char_boundary(offset: i64): bool"),
+            ("floor_char_boundary", "fn floor_char_boundary(offset: i64): i64"),
+            ("ceil_char_boundary", "fn ceil_char_boundary(offset: i64): i64"),
             ("to_upper", "fn to_upper(): String"),
             ("to_lower", "fn to_lower(): String"),
             ("replace", "fn replace(from: str, to: str): String"),
@@ -13750,7 +13789,7 @@ fn std_exporters(name: &str) -> Vec<&'static str> {
 /// The built-in modules' members worth offering after `math.`, `fs.` and the like.
 fn std_module_members(m: &str) -> &'static [&'static str] {
     match m {
-        "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "atan2", "exp", "ln", "min", "max", "PI", "E", "TAU", "INF"],
+        "math" => &["sqrt", "abs", "floor", "ceil", "round", "pow", "sin", "cos", "tan", "atan2", "exp", "ln", "min", "max", "clamp", "PI", "E", "TAU", "INF"],
         "io" => &["read_line", "read_all", "write", "ewrite", "flush"],
         "fs" => &["read_text", "read_bytes", "write_text", "write_bytes", "append_text", "exists", "is_dir", "list_dir", "create_dir", "remove", "rename"],
         "os" => &["args", "env", "exit", "cwd", "home", "caches", "documents", "peak_memory", "TARGET"],

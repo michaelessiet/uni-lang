@@ -59,15 +59,45 @@ or slice out of bounds stops the program in every build; `get_unchecked(i)` and
 | `text[a..b]` | A view of bytes `a` up to `b` |
 | `trim()` | A view without spaces, tabs and line breaks at either end |
 | `starts_with(s)`, `ends_with(s)`, `contains(s)`, `contains_char(c)` | `bool` |
-| `find(s)` | The byte offset of the first match, as `i64?` |
+| `find(s)`, `rfind(s)` | The byte offset of the first match, or of the last, as `i64?` |
+| `strip_prefix(s)`, `strip_suffix(s)` | A view of the rest, as `str?`: `None` if the text doesn't start, or end, with `s` |
+| `split_once(sep)` | Views of what is before and after the first `sep`, as `(str, str)?` |
 | `split(sep)` | An iterator of the pieces between separators, empty ones included; an empty `sep` stops the program |
 | `lines()` | An iterator of lines without `\n` or `\r\n`; no last empty line |
 | `chars()` | An iterator of `char`, decoded from UTF-8 |
 | `bytes()` | An iterator of `u8` |
+| `take_chars(n)` | A view of the first `n` characters, or of the whole text if it has no more |
+| `shorten(n)` | A new `String` of at most `n` characters: the text, or its beginning and `…` |
+| `is_char_boundary(i)` | Whether a character begins at byte `i`, or the text ends there |
+| `floor_char_boundary(i)`, `ceil_char_boundary(i)` | The nearest such offset at or before `i`, and at or after it, within the text |
 | `to_upper()`, `to_lower()` | A new `String` |
 | `replace(from, to)`, `repeat(n)` | A new `String` |
 | `copy()` | An owned `String` with the same text |
 | `to_c()` | A NUL-terminated copy for C, with `.ptr` |
+
+A slice takes any byte offsets, and one inside a character cuts it in two, which leaves text that
+is not UTF-8. The offsets that `find`, `rfind` and `len` give are never inside one; for a number of
+your own, `text[0..text.floor_char_boundary(80)]` is at most 80 bytes of whole characters. A
+character here is a `char`, one code point. What a reader takes for one may be several (an accent
+of its own, an emoji with a skin tone): [`unicode`](unicode.md) finds those.
+
+```uni
+fn main() {
+    const (name, value) = "accept: text/html".split_once(":") ?? ("", "")
+    print("[{name}] [{value.trim()}]")
+    print("{"v1.2".strip_prefix("v") ?? "no version"} {"notes.txt".strip_suffix(".md")}")
+    const path = "/tmp/notes.txt"
+    print(path[(path.rfind("/") ?? -1) + 1..path.len])
+    print("The first words of a long message".shorten(16))
+}
+```
+
+```
+[accept] [text/html]
+1.2 None
+notes.txt
+The first words…
+```
 
 `String` adds:
 

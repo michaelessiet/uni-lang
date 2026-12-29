@@ -621,8 +621,8 @@ fn run_end(text: str, run: Run): i64 {
 }
 
 fn shape_with(f: Font, text: str, size: f64, run: Run, start: i64, end: i64): Shaped {
-    const lo = clamp(start, 0, text.len)
-    const hi = clamp(end, lo, text.len)
+    const lo = math.clamp(start, 0, text.len)
+    const hi = math.clamp(end, lo, text.len)
     var features: List<CFeature> = []
     for feat in run.features {
         const fend: u32 = if feat.end < 0 { 4294967295 } else { feat.end as u32 }
@@ -710,7 +710,7 @@ pub fn shape_fallback(fonts: [Font], text: str, size: f64, run: Run = Run {}): L
     if fonts.len == 0 {
         return out
     }
-    const lo = clamp(run.start, 0, text.len)
+    const lo = math.clamp(run.start, 0, text.len)
     const hi = run_end(text, run)
     // Which font each character goes to, as stretches of bytes.
     var cur = -1
@@ -763,18 +763,6 @@ fn utf8_len(c: u32): i64 {
         return 3
     }
     return 4
-}
-
-fn clamp(x: i64, lo: i64, hi: i64): i64 {
-    return if x < lo { lo } else if x > hi { hi } else { x }
-}
-
-fn least(a: i64, b: i64): i64 {
-    return if a < b { a } else { b }
-}
-
-fn most(a: i64, b: i64): i64 {
-    return if a > b { a } else { b }
 }
 
 // ---- The shaping cache
@@ -996,7 +984,7 @@ pub struct Atlas {
 
     /// An empty atlas of `width` by `height` pixels.
     pub fn new(width: i64, height: i64, bytes_per_pixel: i64 = 1, max_size: i64 = 4096): Atlas {
-        return Atlas { width: width, height: height, bytes_per_pixel: bytes_per_pixel, max_size: most(max_size, most(width, height)), pixels: List<u8>.filled(0, width * height * bytes_per_pixel) }
+        return Atlas { width: width, height: height, bytes_per_pixel: bytes_per_pixel, max_size: math.max(max_size, math.max(width, height)), pixels: List<u8>.filled(0, width * height * bytes_per_pixel) }
     }
 
     /// The tile of an image put in under `key`, marked as used in this frame.
@@ -1171,8 +1159,8 @@ pub struct Atlas {
             return false
         }
         const bpp = self.bytes_per_pixel
-        const new_width = if self.width <= self.height && self.width < self.max_size { least(self.width * 2, self.max_size) } else { self.width }
-        const new_height = if new_width == self.width { least(self.height * 2, self.max_size) } else { self.height }
+        const new_width = if self.width <= self.height && self.width < self.max_size { math.min(self.width * 2, self.max_size) } else { self.width }
+        const new_height = if new_width == self.width { math.min(self.height * 2, self.max_size) } else { self.height }
         var pixels = List<u8>.filled(0, new_width * new_height * bpp)
         for y in 0..self.height {
             for i in 0..self.width * bpp {
