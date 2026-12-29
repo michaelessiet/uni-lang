@@ -571,6 +571,27 @@ static int uni_sock_accept(int fd) {
 #endif
 }
 
+#if defined(__APPLE__)
+#include <libproc.h>
+#include <sys/un.h>
+
+/* Called in a child between `fork` and `execve`, with room for `cap` bytes of descriptors. The
+ * system's own name lookup keeps a connection to `mDNSResponder` open for the whole program and
+ * does not close it on exec, so every child would have it: it is closed on exec here. Only calls
+ * that are safe there: each is one system call. */
+static void uni_child_drop_resolver(struct proc_fdinfo *fds, int cap) {
+    int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, cap);
+    for (int i = 0; i < got / (int)sizeof *fds; i++) {
+        if (fds[i].proc_fdtype != PROX_FDTYPE_SOCKET || fds[i].proc_fd < 3) continue;
+        struct sockaddr_un peer;
+        memset(&peer, 0, sizeof peer);
+        socklen_t len = sizeof peer - 1;
+        if (getpeername(fds[i].proc_fd, (struct sockaddr *)&peer, &len) != 0 || peer.sun_family != AF_UNIX) continue;
+        if (strstr(peer.sun_path, "/var/run/mDNSResponder")) fcntl(fds[i].proc_fd, F_SETFD, FD_CLOEXEC);
+    }
+}
+#endif
+
 /* No `SIGPIPE` when the other side has closed, and a call that would wait gives `EAGAIN`. */
 static void uni_sock_setup(int fd) {
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
@@ -3098,10 +3119,18 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
         sigfillset(&all);
         pthread_rwlock_wrlock(&uni_fork_lock);
         pthread_sigmask(SIG_BLOCK, &all, &old);
+#if defined(__APPLE__)
+        /* With room for those that other threads open meanwhile. */
+        int fds_cap = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0) + 64 * (int)sizeof(struct proc_fdinfo);
+        struct proc_fdinfo *fds = (struct proc_fdinfo *)uni_alloc((size_t)fds_cap);
+#endif
         pid = fork();
         if (pid != 0) {
             pthread_sigmask(SIG_SETMASK, &old, NULL);
             pthread_rwlock_unlock(&uni_fork_lock);
+#if defined(__APPLE__)
+            free(fds);
+#endif
         }
         if (pid == 0) {
             /* The child: only calls that are safe after `fork` in a program with threads. */
@@ -3148,6 +3177,9 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
                 failed[0] = 1;
                 failed[1] = errno;
             }
+#if defined(__APPLE__)
+            uni_child_drop_resolver(fds, fds_cap);
+#endif
             if (!failed[0]) {
                 execve(file, argv, envp);
                 failed[0] = 3;
