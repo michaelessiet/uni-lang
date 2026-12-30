@@ -441,12 +441,15 @@ For the maintainer. [docs/stability.md](docs/stability.md) says what each kind o
    the changelog's "Unreleased" part after the release: `## 0.2.0`. For a new minor version, also
    change SPEC.md, README.md, `website/src/content/docs/start/introduction.md`, `.claude-plugin/`
    and the packages in `editors/`.
-2. Tag the merge commit and push the tag: `v0.2.0-rc.1` for a candidate, `v0.2.0` for the release.
-   `.github/workflows/release.yml` runs every test on it, builds the archives and publishes them
+2. If the workflow or the build has changed since the last release, rehearse it: run
+   `.github/workflows/release.yml` by hand on that branch with `rehearse`, which tests and builds
+   everything and releases nothing.
+3. Tag the merge commit and push the tag: `v0.2.0-rc.1` for a candidate, `v0.2.0` for the release.
+   The same workflow runs every test on it, builds the archives and publishes them
    with that part of CHANGELOG.md as the notes; `python3 .github/scripts/release_notes.py v0.2.0`
    prints them beforehand. A version with a `-` is a pre-release, which `install.sh` gives only
    when asked for it: `UNI_VERSION=0.2.0-rc.1`.
-3. After a release, set the next version with `-dev` (`0.3.0-dev`) and start a new "Unreleased".
+4. After a release, set the next version with `-dev` (`0.3.0-dev`) and start a new "Unreleased".
 
 A tag is never moved or deleted. When a release turns out bad, mark the one before it as the latest
 on GitHub, which is what `install.sh` reads, and release a patch.

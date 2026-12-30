@@ -3,7 +3,7 @@ name: Release
 # Pushing a tag such as `v0.1.0` runs the whole of ci.yml on it, builds `uni` for every
 # supported platform and, when all of that passes, publishes a release with the archives. A run
 # started by hand does the same for the commit it runs on, and makes a draft release for the
-# tag it is given, to check before publishing. The notes are the version's section of
+# tag it is given, to check before publishing, or, as a rehearsal, no release at all. The notes are the version's section of
 # CHANGELOG.md (.github/scripts/release_notes.py).
 
 on:
@@ -14,6 +14,10 @@ on:
       tag:
         description: "Release tag, such as v0.1.0 (a draft release is made)"
         required: true
+      rehearse:
+        description: "Only test and build: make no release, not even a draft"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -122,6 +126,7 @@ jobs:
   release:
     name: Release
     needs: [test, build]
+    if: ${{ !inputs.rehearse }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
