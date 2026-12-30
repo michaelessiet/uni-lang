@@ -158,6 +158,9 @@ Everything since 0.1.0.
 - What the system says went wrong is worded the same everywhere: a connection that takes too long is
   "Connection timed out" on macOS too, where it was "Operation timed out", and in programs built with
   `--static` or for Android. The words are those of Linux's C library.
+- `file.temp_dir` and `file.temp_file` give a path without symbolic links. On macOS the folder is
+  behind one (`/var` is `/private/var`), so the path was another than the one `os.cwd`, `watch` or
+  another program gave for the same folder. On Linux it was the same already.
 - Error messages know more of what was meant: names that other languages give a method
   (`length()`, `substring`, `unwrap`), syntax of theirs (`===`, `and`, `switch`, `x ? a : b`),
   `import std.fs`, a value on the last line without `return`, and what to do with an optional
