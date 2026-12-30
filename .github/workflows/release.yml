@@ -3,7 +3,8 @@ name: Release
 # Pushing a tag such as `v0.1.0` runs the whole of ci.yml on it, builds `uni` for every
 # supported platform and, when all of that passes, publishes a release with the archives. A run
 # started by hand does the same for the commit it runs on, and makes a draft release for the
-# tag it is given, to check before publishing.
+# tag it is given, to check before publishing. The notes are the version's section of
+# CHANGELOG.md (.github/scripts/release_notes.py).
 
 on:
   push:
@@ -61,6 +62,8 @@ jobs:
             echo "::error::tag $TAG does not match version $crate in compiler/Cargo.toml"
             exit 1
           fi
+          # A release whose changes CHANGELOG.md does not list stops here.
+          python3 .github/scripts/release_notes.py "$TAG" > /dev/null
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "NAME=uni-$version-${{ matrix.target }}" >> "$GITHUB_ENV"
 
@@ -135,19 +138,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${TAG#v}"
-          cat > notes.md <<EOF
-          Uni $version. Uni is experimental: expect breaking changes.
-
-          Install on Linux or macOS:
-
-          \`\`\`
-          curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/install.sh | sh
-          \`\`\`
-
-          Or download the archive for your platform below, check it against its \`.sha256\`
-          file, and put \`uni\` on your \`PATH\`. Uni needs a C compiler at run time
-          (clang, cc or gcc). See the README for details.
-          EOF
+          python3 .github/scripts/release_notes.py "$TAG" > notes.md
           flags=""
           if [ "${{ github.event_name }}" = workflow_dispatch ]; then
             flags="--draft --target $GITHUB_SHA"
