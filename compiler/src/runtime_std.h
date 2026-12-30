@@ -93,7 +93,7 @@ static UNI_COLD uni_String uni_io_error(const char *what, uni_str path, int code
         uni_string_push(&e, (uni_str){(const uint8_t *)"\"", 1});
     }
     if (code) {
-        const char *r = strerror(code);
+        const char *r = uni_errno_text(code);
         uni_string_push(&e, (uni_str){(const uint8_t *)": ", 2});
         uni_string_push(&e, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
     }
@@ -686,7 +686,7 @@ static uni_String uni_sys_secure_random(int64_t n) {
     b.ptr = (uint8_t *)uni_alloc((size_t)n);
     b.len = b.cap = n;
     if (!uni_os_random(b.ptr, (size_t)n)) {
-        fprintf(stderr, "panic: the operating system gave no random bytes: %s\n", strerror(errno));
+        fprintf(stderr, "panic: the operating system gave no random bytes: %s\n", uni_errno_text(errno));
         exit(101);
     }
     return b;
@@ -1491,7 +1491,7 @@ static bool uni_atls_trust(uni_atls *s, uni_nw_obj trust) {
 static uni_cf uni_atls_load_anchors(const char *path, const char **why) {
     FILE *f = fopen(path, "rb");
     if (!f) {
-        *why = strerror(errno);
+        *why = uni_errno_text(errno);
         return NULL;
     }
     uni_cf pem = uni_nw.CFDataCreateMutable(NULL, 0);
@@ -1575,7 +1575,7 @@ static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str
     if (piped) fcntl(s->notify[1], F_SETFD, FD_CLOEXEC);
     s->notify[0] = uni_fd_made(piped ? s->notify[0] : -1);
     if (!piped) {
-        *err = uni_net_error("start TLS with", host, -1, strerror(errno));
+        *err = uni_net_error("start TLS with", host, -1, uni_errno_text(errno));
         free(s->host);
         free(s);
         return NULL;
@@ -1622,7 +1622,7 @@ static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str
         uni_fd_made(paired ? pair[0] : -1);
     }
     if (!paired) {
-        *err = uni_net_error("start TLS with", host, -1, made ? strerror(errno) : "no folder for the TLS relay's socket");
+        *err = uni_net_error("start TLS with", host, -1, made ? uni_errno_text(errno) : "no folder for the TLS relay's socket");
         if (made) rmdir(tmpl);
         uni_atls_unref(s);
         return NULL;
@@ -1637,7 +1637,7 @@ static uni_atls *uni_atls_start(int64_t fd, uni_str host, int64_t check, uni_str
     s->raw = fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
     s->listener = uni_sock_open(AF_UNIX, SOCK_STREAM, 0);
     if (s->raw < 0 || s->listener < 0 || bind(s->listener, (struct sockaddr *)&addr, (socklen_t)SUN_LEN(&addr)) != 0 || listen(s->listener, 4) != 0) {
-        *err = uni_net_error("start TLS with", host, -1, strerror(errno));
+        *err = uni_net_error("start TLS with", host, -1, uni_errno_text(errno));
         if (s->raw >= 0) close(s->raw);
         close(s->app);
         close(s->net);
@@ -1874,7 +1874,7 @@ static int uni_netop_attempt(uni_io *io) {
             if (uni_ssl_wants(op, n)) return 0;
             int e = uni_ssl.SSL_get_error(op->ssl, n);
             if (e == 6 /* ZERO_RETURN */ || (e == 5 /* SYSCALL */ && errno == 0)) return uni_netop_done(op, true);
-            return uni_netop_fail(op, "read from the connection", e == 5 ? strerror(errno) : uni_ssl_reason(NULL, buf, sizeof buf));
+            return uni_netop_fail(op, "read from the connection", e == 5 ? uni_errno_text(errno) : uni_ssl_reason(NULL, buf, sizeof buf));
         }
         ssize_t n = op->pipe ? read(op->io.fd, buf_in, (size_t)max) : recv(op->io.fd, buf_in, (size_t)max, 0);
         if (n < 0 && errno == ENOTSOCK) {
@@ -1889,7 +1889,7 @@ static int uni_netop_attempt(uni_io *io) {
             op->io.events = POLLIN;
             return 0;
         }
-        return uni_netop_fail(op, op->pipe ? "read from the process" : "read from the connection", strerror(errno));
+        return uni_netop_fail(op, op->pipe ? "read from the process" : "read from the connection", uni_errno_text(errno));
     }
     case UNI_OP_WRITE:
         while (op->sent < op->data.len) {
@@ -1918,7 +1918,7 @@ static int uni_netop_attempt(uni_io *io) {
                 op->io.events = POLLOUT;
                 return 0;
             }
-            return uni_netop_fail(op, op->pipe ? "write to the process" : "write to the connection", strerror(errno));
+            return uni_netop_fail(op, op->pipe ? "write to the process" : "write to the connection", uni_errno_text(errno));
         }
         return uni_netop_done(op, true);
     case UNI_OP_ACCEPT: {
@@ -1935,7 +1935,7 @@ static int uni_netop_attempt(uni_io *io) {
             op->io.events = POLLIN;
             return 0;
         }
-        return uni_netop_fail(op, "accept a connection", strerror(errno));
+        return uni_netop_fail(op, "accept a connection", uni_errno_text(errno));
     }
     case UNI_OP_TLS_CONNECT:
     case UNI_OP_TLS_ACCEPT: {
@@ -2255,6 +2255,24 @@ static bool uni_sys_tls_accept(int64_t ctx, int64_t fd, int64_t timeout_ms, int6
     return uni_netop_run(&op, out, NULL, err);
 }
 
+/* Why a name was not found, in words, as `uni_errno_text`: `gai_strerror`'s differ too. A name
+ * without an address is an error of its own on some systems only, so it has the same words. */
+static const char *uni_lookup_text(int rc) {
+    switch (rc) {
+    case EAI_AGAIN: return "Temporary failure in name resolution";
+    case EAI_FAIL: return "Non-recoverable failure in name resolution";
+    case EAI_FAMILY: return "Address family not supported";
+    case EAI_MEMORY: return "Cannot allocate memory";
+    case EAI_NONAME: return "Name or service not known";
+    case EAI_SERVICE: return "Service not supported for this kind of socket";
+#if defined(EAI_NODATA) && EAI_NODATA != EAI_NONAME
+    case EAI_NODATA: return "Name or service not known";
+#endif
+    case EAI_SYSTEM: return "System error";
+    default: return gai_strerror(rc);
+    }
+}
+
 /* Resolves `host`, binds and listens on the first of its addresses that can; the socket does not
  * block. */
 static bool uni_sys_tcp_listen(uni_str host, int64_t port, int64_t *out, uni_String *err) {
@@ -2273,7 +2291,7 @@ static bool uni_sys_tcp_listen(uni_str host, int64_t port, int64_t *out, uni_Str
     int rc = getaddrinfo(host.len ? h : NULL, p, &hints, &res);
     free(h);
     if (rc != 0) {
-        *err = uni_net_error("listen on", host, port, gai_strerror(rc));
+        *err = uni_net_error("listen on", host, port, uni_lookup_text(rc));
         return false;
     }
     int fd = -1, code = 0;
@@ -2295,7 +2313,7 @@ static bool uni_sys_tcp_listen(uni_str host, int64_t port, int64_t *out, uni_Str
     }
     freeaddrinfo(res);
     if (fd < 0) {
-        *err = uni_net_error("listen on", host, port, strerror(code ? code : EADDRNOTAVAIL));
+        *err = uni_net_error("listen on", host, port, uni_errno_text(code ? code : EADDRNOTAVAIL));
         return false;
     }
     *out = fd;
@@ -2512,7 +2530,7 @@ static int uni_connect_attempt(uni_io *io) {
         int rfd = io->fd;
         uni_io_set_fd(io, -1);
         uni_close(rfd);
-        if (rc != 0) return uni_connect_fail(op, gai_strerror(rc));
+        if (rc != 0) return uni_connect_fail(op, uni_lookup_text(rc));
         uni_connect_order(op);
     } else if (io->fd >= 0) {
         /* The socket can be written to, or has failed: whether it connected. */
@@ -2551,7 +2569,7 @@ static int uni_connect_attempt(uni_io *io) {
         op->code = errno;
         uni_close(fd);
     }
-    return uni_connect_fail(op, strerror(op->code ? op->code : ECONNREFUSED));
+    return uni_connect_fail(op, uni_errno_text(op->code ? op->code : ECONNREFUSED));
 }
 
 static void uni_connect_expire(uni_io *io) {
@@ -2924,7 +2942,7 @@ static int uni_proc_reap(int64_t pid, bool hang, int64_t *status, int *code) {
 
 static UNI_COLD uni_String uni_proc_error(const char *what, int64_t pid, int code) {
     char buf[128];
-    snprintf(buf, sizeof buf, "cannot %s process %lld: %s", what, (long long)pid, strerror(code));
+    snprintf(buf, sizeof buf, "cannot %s process %lld: %s", what, (long long)pid, uni_errno_text(code));
     return uni_str_to_string((uni_str){(const uint8_t *)buf, (int64_t)strlen(buf)});
 }
 
@@ -3207,14 +3225,14 @@ static bool uni_sys_proc_spawn(uni_str program, uni_Slice_str args, uni_str dir,
             *err = uni_io_error("run", program, 0);
             const char *where = group == 2 ? " in a new session: " : " in a new process group: ";
             uni_string_push(err, (uni_str){(const uint8_t *)where, (int64_t)strlen(where)});
-            const char *r = strerror(code);
+            const char *r = uni_errno_text(code);
             uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
         } else if (stage[0] == 1) {
             *err = uni_io_error("run", program, 0);
             uni_string_push(err, (uni_str){(const uint8_t *)" in \"", 5});
             uni_string_push(err, dir);
             uni_string_push(err, (uni_str){(const uint8_t *)"\": ", 3});
-            const char *r = strerror(code);
+            const char *r = uni_errno_text(code);
             uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
         } else {
             *err = uni_io_error("run", program, code ? code : ENOENT);
@@ -3962,7 +3980,7 @@ static bool uni_sys_file_copy(uni_str from, uni_str to, int64_t *out, uni_String
         uni_string_push(err, (uni_str){(const uint8_t *)" to \"", 5});
         uni_string_push(err, to);
         uni_string_push(err, (uni_str){(const uint8_t *)"\": ", 3});
-        const char *r = strerror(code);
+        const char *r = uni_errno_text(code);
         uni_string_push(err, (uni_str){(const uint8_t *)r, (int64_t)strlen(r)});
         return false;
     }

@@ -257,7 +257,8 @@ two
 ## `Result<T>` and `Result<T, E>`
 
 `Result<T>` is `Result<T, Error>`, where `Error` is a struct with a `message: String`;
-`error("...")` makes one. `Result<T, E>` uses your own error type.
+`error("...")` makes one. `Result<T, E>` uses your own error type. What the system said went wrong is worded
+the same on every system, so a test of a message holds on all of them.
 
 | | |
 |---|---|

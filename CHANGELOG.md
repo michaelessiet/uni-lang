@@ -146,6 +146,9 @@ Everything since 0.1.0.
 
 ### Changed
 
+- What the system says went wrong is worded the same everywhere: a connection that takes too long is
+  "Connection timed out" on macOS too, where it was "Operation timed out", and in programs built with
+  `--static` or for Android. The words are those of Linux's C library.
 - Error messages know more of what was meant: names that other languages give a method
   (`length()`, `substring`, `unwrap`), syntax of theirs (`===`, `and`, `switch`, `x ? a : b`),
   `import std.fs`, a value on the last line without `return`, and what to do with an optional
