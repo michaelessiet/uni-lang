@@ -17,6 +17,7 @@ fn usage() -> ! {
   uni-fuzz gen SEED [--with F] [--without F]     print the program for SEED
   uni-fuzz run [--seeds A..B] [--time SECS] [--jobs N] [--quick] [--front] [--out DIR]
                                                  generate, check, build and run; report failures
+  uni-fuzz run --check-only [--seeds A..B]       only generate and check, hundreds a second
   uni-fuzz one SEED [--quick]                    run the harness on one seed and show each step
   uni-fuzz front [--seeds A..B] [--time SECS]    only the front-end fuzzing (broken source)
   uni-fuzz reduce FILE [--kind KIND] [-o OUT]    shrink a failing program, keeping its failure
@@ -41,6 +42,7 @@ pub struct Args {
     pub time: Option<Duration>,
     pub jobs: usize,
     pub quick: bool,
+    pub check_only: bool,
     pub front: bool,
     pub sanitize: bool,
     pub out: PathBuf,
@@ -61,6 +63,7 @@ impl Args {
             time: None,
             jobs: 1,
             quick: false,
+            check_only: false,
             front: false,
             sanitize: true,
             out: PathBuf::new(),
@@ -92,6 +95,7 @@ fn parse_args() -> (String, Args) {
         time: None,
         jobs: 2,
         quick: false,
+        check_only: false,
         front: false,
         sanitize: true,
         out: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("work"),
@@ -113,6 +117,7 @@ fn parse_args() -> (String, Args) {
             "--time" => a.time = Some(Duration::from_secs(val().parse().unwrap_or_else(|_| usage()))),
             "--jobs" | "-j" => a.jobs = val().parse().unwrap_or_else(|_| usage()),
             "--quick" => a.quick = true,
+            "--check-only" => a.check_only = true,
             "--front" => a.front = true,
             "--no-sanitize" => a.sanitize = false,
             "--out" => a.out = PathBuf::from(val()),

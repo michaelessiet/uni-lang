@@ -755,6 +755,10 @@ pub fn one_seed(ctx: &Ctx, seed: u64, args: &Args, verbose: bool) -> (bool, Vec<
                 if verbose {
                     eprintln!("check: ok");
                 }
+                if args.check_only {
+                    let _ = std::fs::remove_file(&file);
+                    return (true, vec![]);
+                }
                 let bs = builds(args.quick, args.sanitize);
                 for f in differential(ctx, &file, &bs) {
                     fails.push((f, src.clone()));
@@ -803,6 +807,7 @@ pub fn run(args: &Args, start: Instant) -> i32 {
             time: args.time,
             jobs: args.jobs,
             quick: args.quick,
+            check_only: args.check_only,
             front: args.front,
             sanitize: args.sanitize,
             out: args.out.clone(),
@@ -849,7 +854,7 @@ pub fn run(args: &Args, start: Instant) -> i32 {
                         eprintln!("new: {}  (seed {}, {})", sig, seed, p.display());
                     }
                 }
-                if r.programs % 50 == 0 {
+                if r.programs % (if args2.check_only { 1000 } else { 50 }) == 0 {
                     eprintln!("{} programs, {} accepted, {} kinds of failure, {:.0}s", r.programs, r.accepted, r.sigs.len(), start.elapsed().as_secs_f64());
                 }
             }
@@ -896,6 +901,7 @@ pub fn front_only(args: &Args, start: Instant) -> i32 {
         time: args.time,
         jobs: args.jobs,
         quick: true,
+        check_only: false,
         front: true,
         sanitize: false,
         out: args.out.clone(),

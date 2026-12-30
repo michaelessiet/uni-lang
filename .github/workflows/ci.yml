@@ -172,6 +172,12 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: compiler/fuzz
         run: cargo build --release && ./target/release/uni-fuzz run --seeds 0..120 --jobs 2 --quick --front
+      # Many more programs, only checked: a program the generator thinks valid and `uni check`
+      # refuses is a fault in one of the two, and about one in a thousand used to be.
+      - name: Generated programs check (Linux)
+        if: runner.os == 'Linux'
+        working-directory: compiler/fuzz
+        run: ./target/release/uni-fuzz run --seeds 1000..6000 --jobs 2 --check-only
       # The standard library's parsers of untrusted input (CONTRIBUTING.md, "Fuzzing"): every
       # input in compiler/fuzz/corpus, the regressions among them, then a minute of mutated
       # ones, through each target in compiler/fuzz/targets built with ASan and UBSan, in debug

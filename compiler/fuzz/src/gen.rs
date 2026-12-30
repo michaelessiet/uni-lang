@@ -113,6 +113,11 @@ pub enum Ty {
     Func(Box<Ty>, Box<Ty>),
 }
 
+/// Whether the text is a variable or a field of one, and not a value made on the spot.
+fn is_place(e: &str) -> bool {
+    e.starts_with(|c: char| c.is_ascii_lowercase()) && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
+}
+
 fn i64t() -> Ty {
     Ty::Int(IntK::I64)
 }
@@ -220,6 +225,9 @@ struct Fctx {
     no_methods: bool,
     /// Variables the expressions generated since the last `take_touched` read.
     touched: Vec<(usize, usize)>,
+    /// Variables an earlier part of the statement may still point into: read in place, not
+    /// copied. A later part may not move them, as in `v == (if c { v } else { w })` (E0208).
+    lent: Vec<(usize, usize)>,
     /// Freeze what the next `flush_pending` finds touched: the scrutinee of a `match` or
     /// `if const`, whose bindings may view into it.
     auto_freeze: bool,
@@ -739,6 +747,7 @@ impl Gen {
             && v.loop_depth == self.f.loops
             && self.barrier_for(at.0).is_none()
             && v.name != "t"
+            && !self.f.lent.contains(&at)
     }
 
     /// Variables whose value may be changed, with the given type.
@@ -804,6 +813,9 @@ impl Gen {
         let (text, at, bare) = self.rng.pick(&ps).clone();
         self.f.touched.push(at);
         if !own || self.is_plain(ty) || matches!(ty, Ty::Shared(_)) {
+            if !self.is_plain(ty) {
+                self.f.lent.push(at);
+            }
             return Some(text);
         }
         if matches!(ty, Ty::Func(..)) {
@@ -1542,6 +1554,7 @@ impl Gen {
         }
         let (n, at) = self.rng.pick(&cands).clone();
         self.f.touched.push(at);
+        self.f.lent.push(at);
         self.need("idx");
         let i = self.bx(&i64t(), d);
         let dflt = self.lit(elem);
@@ -2027,6 +2040,9 @@ impl Gen {
     fn match_expr(&mut self, ty: &Ty, d: u32, _own: bool) -> Option<String> {
         let ei = self.rng.below(self.enums.len() as u64) as usize;
         let scrut = self.bx(&Ty::Enum(ei), d);
+        // A value made here is freed when the `match` ends, so an arm that gives a view may not
+        // give one into what it binds (E0318). A variable, or a field of one, lives on.
+        let view_of_temporary = matches!(ty, Ty::Str | Ty::Slice(_)) && !is_place(&scrut);
         let e = self.enums[ei].clone();
         let mut arms = vec![];
         let mut covered_all = true;
@@ -2058,6 +2074,11 @@ impl Gen {
             } else {
                 String::new()
             };
+            if view_of_temporary {
+                for v in self.f.scopes.last_mut().unwrap() {
+                    v.excluded = true;
+                }
+            }
             self.f.no_hoist += 1;
             let body = self.gen(ty, d, true);
             self.f.no_hoist -= 1;
@@ -2200,7 +2221,14 @@ impl Gen {
                 }
                 let a = match p.mode {
                     Mode::Own => self.ex(&p.ty, d),
-                    _ => self.bx(&p.ty, d),
+                    _ => {
+                        // Made last but not always written last: a branch of it that moved a
+                        // variable would take it from an owned argument after it.
+                        let saved = std::mem::replace(&mut self.f.may_move, 0);
+                        let a = self.bx(&p.ty, d);
+                        self.f.may_move = saved;
+                        a
+                    }
                 };
                 args[pi] = Some(a);
             }
@@ -2259,6 +2287,7 @@ impl Gen {
     /// One statement. Returns whether it always leaves the block (nothing may follow it).
     fn stmt(&mut self, d: u32) -> bool {
         self.f.touched.clear();
+        self.f.lent.clear();
         let f = self.feat.clone();
         let in_loop = self.f.loops > 0;
         let w = [
@@ -2632,6 +2661,8 @@ impl Gen {
                     let name = self.fresh("v");
                     let lit = self.enum_lit(ei, 1);
                     self.flush_pending();
+                    // That was for the declaration: the scrutinee is still to come.
+                    self.f.auto_freeze = true;
                     self.line(&format!("var {}: {} = {}", name, e.name, lit));
                     self.declare(&name, Ty::Enum(ei), VK::Var);
                     vars = vec![self.find_var(&name).unwrap()];

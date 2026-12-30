@@ -138,6 +138,8 @@ into a trace that `main` prints, so a wrong value anywhere shows. `--front` also
 `uni check`, `uni fmt` and `uni lsp` broken versions of each program: they must not panic
 or hang, `uni fmt` must be idempotent, and broken source that `uni check` accepts must
 build. `--quick` builds only in debug, release and ASan; `--no-sanitize` skips ASan.
+`--check-only` stops after `uni check`, so thousands of programs take a minute: run it after a
+change to the generator or to the checker, whose faults show as `rejected`.
 
 A failure is reported once per kind, with the first seed that showed it, and kept in
 `compiler/fuzz/work/failures/KIND/` as the program and a `.txt` with what went wrong:
@@ -169,7 +171,8 @@ keeps a known bug out of a long run; `--with FEATURE` turns a feature on in ever
 When the language gains something, teach `compiler/fuzz/src/gen.rs` to write it. Everything
 it writes must be valid: it tracks each variable's type and whether it is moved or frozen by
 a view, copies owned values unless it moves a variable it will not use again, and guards
-every operation that can trap. CI runs a short fixed range of seeds on Linux.
+every operation that can trap. CI runs a short fixed range of seeds on Linux, and checks
+several thousand more.
 
 #### The standard library's parsers
 
