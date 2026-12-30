@@ -28,8 +28,8 @@ with gdb.
 ```
 cd editors/vscode
 npm install
-npm run package          # makes uni-lang-0.1.0.vsix
-code --install-extension uni-lang-0.1.0.vsix
+npm run package          # makes uni-lang-0.2.0.vsix
+code --install-extension uni-lang-0.2.0.vsix
 ```
 
 To try it without installing, open this folder in VS Code and press F5 (or run

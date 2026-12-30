@@ -198,7 +198,7 @@ function syncSpec() {
 	pages.set('SPEC.md', '/reference/language/');
 	addPage(null, '/reference/language/', 'reference/language/index.md', {
 		title: 'Language reference',
-		description: 'The Uni language specification, version 0.1 draft, one page per section.',
+		description: 'The Uni language specification, version 0.2 draft, one page per section.',
 		sidebar: { order: 0, label: 'Overview' },
 	}, introBody.trim() + '\n\n## Sections\n\n' + sections.map((s) => `${s.num}. [${s.title}](${s.url})${s.tag ? ` (${s.tag})` : ''}`).join('\n') + '\n\nThe whole specification is also one file: [SPEC.md](' + BLOB + '/SPEC.md).\n');
 	for (const s of sections) {

@@ -49,7 +49,7 @@ Press **Run** to build and run it in your browser. **Edit** lets you change it f
 
 ## Status
 
-Uni is experimental (version 0.1). The language, the standard library and the commands may
+Uni is experimental (version 0.2). The language, the standard library and the commands may
 all change before 1.0; [stability](/project/stability/) says what 1.0 will promise.
 
 It runs on **Linux and macOS**, on x86_64 and arm64. Windows is not supported yet; use WSL.

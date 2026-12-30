@@ -1,6 +1,6 @@
 {
   "name": "codemirror-lang-uni",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Uni language support for CodeMirror 6 (Lezer grammar, highlighting, indentation, folding, completion)",
   "type": "module",
   "main": "dist/index.cjs",

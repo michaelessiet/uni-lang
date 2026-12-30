@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - `Run test` and `Debug test` above each test, and `Run` and `Debug` above `fn main`, from
   the language server's code lenses.

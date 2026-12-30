@@ -2,7 +2,7 @@
   "name": "uni",
   "displayName": "Uni",
   "description": "Uni syntax highlighting, as a TextMate bundle for JetBrains IDEs",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "uni-lang",
   "engines": {
     "vscode": "*"

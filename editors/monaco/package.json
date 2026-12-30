@@ -1,6 +1,6 @@
 {
   "name": "monaco-uni",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Monarch tokenizer and language configuration for Uni in the Monaco Editor",
   "type": "module",
   "main": "uni.monarch.js",

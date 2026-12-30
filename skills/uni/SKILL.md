@@ -7,7 +7,7 @@ description: Write, run, test, debug and review code in the Uni programming lang
 
 Uni is a language that compiles to C. It reads like TypeScript or Python, has no garbage
 collector, and checks ownership at compile time without borrow annotations. It is young
-(0.1): do not assume Rust, Go, Swift or TypeScript rules carry over. Check with the compiler.
+(0.2): do not assume Rust, Go, Swift or TypeScript rules carry over. Check with the compiler.
 
 ## Work loop
 

@@ -1,6 +1,6 @@
 {
   "name": "prism-uni",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Prism language component for Uni",
   "main": "prism-uni.js",
   "files": ["prism-uni.js"],

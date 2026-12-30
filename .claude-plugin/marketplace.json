@@ -9,7 +9,7 @@
       "name": "uni",
       "source": "./",
       "description": "The Uni skill, and an MCP server with the Uni docs and compiler.",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "category": "development"
     }
   ]
