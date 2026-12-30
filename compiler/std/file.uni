@@ -557,20 +557,27 @@ pub fn temp_root(): String {
     return root
 }
 
+/// `temp_root()` without symbolic links on the way: `/private/tmp` for macOS's `/tmp`.
+@blocking
+fn real_temp_root(): String {
+    return real_path(temp_root()) ?? temp_root()
+}
+
 /// Makes a new, empty directory in `temp_root()` that only this user can use, named `prefix`
-/// and six random characters, and gives its path. Remove it with `remove_all` when done.
+/// and six random characters, and gives its real path: the one `os.cwd` gives in it, and other
+/// programs show. Remove it with `remove_all` when done.
 @blocking
 pub fn temp_dir(prefix: str = "uni-"): Result<String> {
     check_prefix(prefix)?
-    return sys.temp_make("{temp_root()}/{prefix}", true)
+    return sys.temp_make("{real_temp_root()}/{prefix}", true)
 }
 
 /// Makes a new, empty file in `temp_root()` that only this user can read, named `prefix` and six
-/// random characters, and gives its path.
+/// random characters, and gives its real path.
 @blocking
 pub fn temp_file(prefix: str = "uni-"): Result<String> {
     check_prefix(prefix)?
-    return sys.temp_make("{temp_root()}/{prefix}", false)
+    return sys.temp_make("{real_temp_root()}/{prefix}", false)
 }
 
 /// Writes `text` as the whole of the file `path`, as `fs.write_text` does, with `mode` as its

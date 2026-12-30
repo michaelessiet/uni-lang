@@ -107,7 +107,7 @@ A `Writer` that is dropped without `flush` or `close` loses what its buffer hold
 | `file.real_path(path): Result<String>` | The absolute path with every symbolic link, `.` and `..` resolved (`realpath`); an error if it or a directory on the way is missing |
 | `file.copy(from, to): Result<i64>` | Copies contents and permission bits; gives the bytes copied. The copy replaces `to` as [`fs.write_bytes`](fs.md#replacing-a-file) does, so `to` is never seen half copied. An error, with nothing changed, when `to` is `from` itself or a link to it |
 | `file.remove_all(path)` | Removes a file or a whole tree, not following links, even one put in place of a folder while it runs: nothing outside the tree is removed. A missing path is not an error |
-| `file.temp_dir(prefix = "uni-"): Result<String>` | Makes a new private directory in `file.temp_root()` |
+| `file.temp_dir(prefix = "uni-"): Result<String>` | Makes a new private directory in `file.temp_root()`, and gives its real path, without symbolic links: the one `os.cwd` gives in it. macOS's temporary folders are behind a link |
 | `file.temp_file(prefix = "uni-"): Result<String>` | Makes a new empty private file there |
 | `file.temp_root(): String` | `TMPDIR`, or else `/tmp`, or `/data/local/tmp` on Android, which has no `/tmp` |
 
