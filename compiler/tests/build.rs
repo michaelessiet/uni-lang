@@ -2,6 +2,10 @@
 //! reproducible release builds, the `[build]` table of `uni.toml` and `--app` bundles. A test whose toolchain
 //! is missing says so and passes.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -65,7 +69,7 @@ fn sanitize_catches_use_after_free() {
     let out = uni_in(&dir, &["run", "--sanitize=address", "uaf.uni"]);
     let err = text(&out.stderr);
     if err.contains("cannot build with `--sanitize=address`") {
-        eprintln!("skipped: no C compiler here has AddressSanitizer's runtime:\n{}", err);
+        skipped!("no C compiler here has AddressSanitizer's runtime:\n{}", err);
         return;
     }
     assert!(!out.status.success(), "the program should fail under AddressSanitizer:\n{}", err);
@@ -104,7 +108,7 @@ fn sanitize_runs_tests_clean() {
     let out = uni_in(&dir, &["test", "--sanitize", "address,undefined", "t.uni"]);
     let err = text(&out.stderr);
     if err.contains("cannot build with") {
-        eprintln!("skipped: no C compiler here has the sanitizers' runtimes:\n{}", err);
+        skipped!("no C compiler here has the sanitizers' runtimes:\n{}", err);
         return;
     }
     assert!(out.status.success(), "{}{}", text(&out.stdout), err);
@@ -124,7 +128,7 @@ fn has_interpreter(exe: &Path) -> Option<bool> {
 #[test]
 fn static_executable() {
     if !cfg!(target_os = "linux") {
-        eprintln!("skipped: static executables are made on Linux only");
+        skipped!("static executables are made on Linux only");
         return;
     }
     let dir = scratch("static");
@@ -132,7 +136,7 @@ fn static_executable() {
     let out = uni_in(&dir, &["build", "--release", "--static", "hello.uni", "-o", "hello"]);
     let err = text(&out.stderr);
     if !out.status.success() && err.contains("cannot build a static program") {
-        eprintln!("skipped: this machine cannot link static programs:\n{}", err);
+        skipped!("this machine cannot link static programs:\n{}", err);
         return;
     }
     assert!(out.status.success(), "{}", err);
@@ -140,7 +144,7 @@ fn static_executable() {
     let exe = dir.join("hello");
     match has_interpreter(&exe) {
         Some(interp) => assert!(!interp, "a static executable has no ELF interpreter"),
-        None => eprintln!("readelf is missing; the executable's form is not checked"),
+        None => skipped!("readelf is missing; the executable's form is not checked"),
     }
     let ran = Command::new(&exe).output().unwrap();
     assert_eq!(text(&ran.stdout), "hello\n");
@@ -211,11 +215,11 @@ fn cross_build_for_aarch64() {
     // On an aarch64 Linux machine the target is the host, and `aarch64-linux-gnu-gcc` its own
     // compiler: there is nothing to cross.
     if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        eprintln!("skipped: this machine is aarch64-linux-gnu already");
+        skipped!("this machine is aarch64-linux-gnu already");
         return;
     }
     if !on_path("zig") && !on_path("aarch64-linux-gnu-gcc") {
-        eprintln!("skipped: no C compiler for aarch64-linux-gnu (zig or aarch64-linux-gnu-gcc)");
+        skipped!("no C compiler for aarch64-linux-gnu (zig or aarch64-linux-gnu-gcc)");
         return;
     }
     let dir = scratch("cross");
@@ -240,7 +244,7 @@ fn cross_build_for_aarch64() {
             let ran = Command::new("qemu-aarch64").arg("-L").arg(sysroot).arg(&exe).output().unwrap();
             assert_eq!(text(&ran.stdout), "6765\n", "{}", text(&ran.stderr));
         } else {
-            eprintln!("qemu-aarch64 is missing; the aarch64 executable was built but not run");
+            skipped!("qemu-aarch64 is missing; the aarch64 executable was built but not run");
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -276,7 +280,7 @@ fn android_programs() {
     if text(&probe.stderr).contains("no Android NDK was found") {
         // CI sets UNI_REQUIRE_ANDROID where it installs the NDK, so it cannot skip unnoticed.
         assert!(std::env::var("UNI_REQUIRE_ANDROID").is_err(), "UNI_REQUIRE_ANDROID is set and no Android NDK was found");
-        eprintln!("skipped: no Android NDK (set ANDROID_NDK_HOME)");
+        skipped!("no Android NDK (set ANDROID_NDK_HOME)");
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
@@ -311,7 +315,7 @@ fn android_programs() {
             assert_eq!(text(&ran.stdout), want, "{} for {}: {}", name, triple, text(&ran.stderr));
         }
         if runner.is_none() {
-            eprintln!("{}: built, not run (no way to run it here)", triple);
+            skipped!("{}: built, not run (no way to run it here)", triple);
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -344,7 +348,7 @@ fn macho_build_version(bytes: &[u8]) -> Option<(u32, String)> {
 fn ios_programs() {
     let has_sdk = Command::new("xcrun").args(["--sdk", "iphonesimulator", "--show-sdk-path"]).output().map(|o| o.status.success()).unwrap_or(false);
     if !has_sdk {
-        eprintln!("skipped: no Xcode with the iOS simulator's SDK (xcrun --sdk iphonesimulator)");
+        skipped!("no Xcode with the iOS simulator's SDK (xcrun --sdk iphonesimulator)");
         return;
     }
     let dir = scratch("ios");
@@ -401,7 +405,7 @@ fn ios_programs() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(macho_build_version(&std::fs::read(dir.join("fib-device")).unwrap()), Some((2, "16.0".to_string())));
     if device.is_none() {
-        eprintln!("{}: built, not run (set UNI_IOS_SIMULATOR to a booted simulator, such as `booted`)", triple);
+        skipped!("{}: built, not run (set UNI_IOS_SIMULATOR to a booted simulator, such as `booted`)", triple);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -484,7 +488,7 @@ fn android_import_c() {
     let out = uni_in(&dir, &["build", "--target", "android", "alog", "-o", "alog-android"]);
     if text(&out.stderr).contains("no Android NDK was found") {
         assert!(std::env::var("UNI_REQUIRE_ANDROID").is_err(), "UNI_REQUIRE_ANDROID is set and no Android NDK was found");
-        eprintln!("skipped: no Android NDK (set ANDROID_NDK_HOME)");
+        skipped!("no Android NDK (set ANDROID_NDK_HOME)");
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
@@ -552,7 +556,7 @@ fn release_build_says_where_and_how_large() {
 #[test]
 fn profile_keeps_symbols_and_strip_removes_them() {
     if !have("nm") {
-        eprintln!("skipped: nm is missing");
+        skipped!("nm is missing");
         return;
     }
     let dir = scratch("profile");
@@ -585,7 +589,7 @@ fn profile_keeps_symbols_and_strip_removes_them() {
 #[test]
 fn build_table_in_uni_toml() {
     if !have("nm") {
-        eprintln!("skipped: nm is missing");
+        skipped!("nm is missing");
         return;
     }
     let dir = scratch("toml");
@@ -614,7 +618,7 @@ fn build_table_in_uni_toml() {
 fn output_to_a_pipe_writes_into_it() {
     use std::os::unix::fs::FileTypeExt;
     if !have("mkfifo") && !on_path("mkfifo") {
-        eprintln!("skipped: mkfifo is missing");
+        skipped!("mkfifo is missing");
         return;
     }
     let dir = scratch("fifo-out");
@@ -652,6 +656,7 @@ fn main() {
 #[test]
 fn app_icon_problems() {
     if !cfg!(target_os = "macos") {
+        skipped!("Mac apps are made on macOS only");
         return;
     }
     let dir = scratch("app-icon");
@@ -689,6 +694,7 @@ fn app_bundle() {
         assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
         assert!(text(&out.stderr).contains("packages for macOS, iOS's simulator and Android so far"), "{}", text(&out.stderr));
         let _ = std::fs::remove_dir_all(&dir);
+        skipped!("Mac apps are made on macOS only; that uni says so was checked");
         return;
     }
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -759,6 +765,7 @@ fn app_signing_and_disk_images() {
         assert!(text(&out.stderr).contains("is for app bundles"), "{}: {}", flag, text(&out.stderr));
     }
     if !cfg!(target_os = "macos") {
+        skipped!("Mac apps are signed on macOS only");
         let _ = std::fs::remove_dir_all(&dir);
         return;
     }
@@ -881,7 +888,7 @@ fn android_app() {
     let project = android_project(&dir);
     let Some((build_tools, ndk)) = android_tools() else {
         assert!(std::env::var("UNI_REQUIRE_ANDROID").is_err(), "UNI_REQUIRE_ANDROID is set and no Android SDK and NDK were found");
-        eprintln!("skipped: no Android SDK and NDK (set ANDROID_HOME and ANDROID_NDK_HOME)");
+        skipped!("no Android SDK and NDK (set ANDROID_HOME and ANDROID_NDK_HOME)");
         let _ = std::fs::remove_dir_all(&dir);
         return;
     };
@@ -988,7 +995,7 @@ fn android_app() {
 #[test]
 fn android_app_on_a_device() {
     if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
-        eprintln!("skipped: no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
         return;
     }
     let dir = scratch("android-device");
@@ -1036,7 +1043,7 @@ fn android_app_on_a_device() {
 #[test]
 fn android_app_lives_on_a_device() {
     if std::env::var("UNI_ANDROID_DEVICE").map(|v| v != "1").unwrap_or(true) {
-        eprintln!("skipped: no device (UNI_ANDROID_DEVICE=1 says adb has one)");
+        skipped!("no device (UNI_ANDROID_DEVICE=1 says adb has one)");
         return;
     }
     let dir = scratch("android-live");

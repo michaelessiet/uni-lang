@@ -1,6 +1,10 @@
 //! Acceptance tests: the programs in `examples/` and `compiler/tests/programs/` must behave exactly as
 //! their companion files say (see examples/README.md).
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -432,7 +436,7 @@ fn sanitized_programs() {
             let got = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);
             if stderr.contains("cannot build with `--sanitize") {
-                eprintln!("skipped {}: {}", cc, stderr);
+                skipped!("{}: {}", cc, stderr);
                 break;
             }
             if !built.contains(&cc) {
