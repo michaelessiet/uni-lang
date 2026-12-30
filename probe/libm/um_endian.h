@@ -1,0 +1,2 @@
+#define __BYTE_ORDER 1234
+#define __LITTLE_ENDIAN 1234

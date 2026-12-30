@@ -1,0 +1,23 @@
+# A scratch branch: asks the same questions on each system. Never to be merged.
+name: Probe
+on:
+  push:
+    branches: [claude/same-on-both-probe]
+jobs:
+  probe:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: C
+        run: cd probe && sh build.sh && ./cO0 > O0.txt && ./cO3 | tee O3.txt && head -15 O0.txt
+      - name: Uni
+        run: |
+          (cd compiler && cargo build --release 2>&1 | tail -1)
+          cd probe && ../compiler/target/release/uni build probe.uni -o p 2>/dev/null
+          for s in errors_of_files programs network numbers clocks; do ./p $s 2>/dev/null || echo "ended $?"; done

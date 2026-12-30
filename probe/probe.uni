@@ -1,0 +1,250 @@
+import date
+import file
+import fs
+import math
+import net
+import os
+import process
+import time
+
+fn say<T>(what: str, r: Result<T>) {
+    eprint(what)
+    match r {
+        Ok(_) => print("{what}: ok"),
+        Err(e) => print("{what}: {e.message}"),
+    }
+}
+
+fn hidden(text: str, dir: str): String {
+    return text.replace(dir, "D")
+}
+
+@blocking
+fn errors_of_files(dir: str) {
+    print("-- files")
+    _ = fs.write_text("{dir}/a.txt", "one\n")
+    _ = fs.create_dir("{dir}/full/in")
+    const long = "x".repeat(300)
+    const tries: List<(String, String)> = [
+        ("read missing".copy(), text_of(fs.read_text("{dir}/none"))),
+        ("read a folder".copy(), text_of(fs.read_text(dir))),
+        ("read through a file".copy(), text_of(fs.read_text("{dir}/a.txt/b"))),
+        ("write in a missing folder".copy(), void_of(fs.write_text("{dir}/no/b", "x"))),
+        ("write over a folder".copy(), void_of(fs.write_text("{dir}/full", "x"))),
+        ("write a long name".copy(), void_of(fs.write_text("{dir}/{long}", "x"))),
+        ("write a name of 250".copy(), void_of(fs.write_text("{dir}/{"y".repeat(250)}", "x"))),
+        ("remove a full folder".copy(), void_of(fs.remove("{dir}/full"))),
+        ("remove missing".copy(), void_of(fs.remove("{dir}/none"))),
+        ("remove an empty folder".copy(), void_of(fs.remove("{dir}/full/in"))),
+        ("rename a folder over a file".copy(), void_of(fs.rename("{dir}/full", "{dir}/a.txt"))),
+        ("rename a file over a folder".copy(), void_of(fs.rename("{dir}/a.txt", "{dir}/full"))),
+        ("rename a folder into itself".copy(), void_of(fs.rename("{dir}/full", "{dir}/full/x"))),
+        ("create a folder over a file".copy(), void_of(fs.create_dir("{dir}/a.txt"))),
+        ("list a file".copy(), list_of(fs.list_dir("{dir}/a.txt"))),
+        ("append to a folder".copy(), void_of(fs.append_text("{dir}/full", "x"))),
+        ("read with a slash at the end".copy(), text_of(fs.read_text("{dir}/a.txt/"))),
+        ("name in another case".copy(), text_of(fs.read_text("{dir}/A.TXT"))),
+        ("remove a trailing slash".copy(), void_of(fs.remove("{dir}/a.txt/"))),
+        ("open /dev/null as a folder".copy(), list_of(fs.list_dir("/dev/null"))),
+        ("write to /".copy(), void_of(fs.write_text("/uni-probe", "x"))),
+    ]
+    for (what, got) in tries {
+        print("{what}: {hidden(got, dir)}")
+    }
+    say("symlink", file.symlink("{dir}/loop", "{dir}/loop"))
+    print("read a loop of links: {hidden(text_of(fs.read_text("{dir}/loop")), dir)}")
+    print("read a link that is a file: {hidden(text_of(file.read_link("{dir}/a.txt")), dir)}")
+    _ = fs.write_text("{dir}/caf\u{e9}", "composed")
+    print("decomposed name: {hidden(text_of(fs.read_text("{dir}/cafe\u{301}")), dir)}")
+    _ = fs.write_text("{dir}/b.txt", "b")
+    _ = fs.write_text("{dir}/B.txt", "B")
+    if const names = fs.list_dir(dir).ok() {
+        print("names: {names.len}")
+        for n in names {
+            if n.len < 40 {
+                print("  {n}")
+            }
+        }
+    }
+    print("temp root is its own real path: {(file.real_path(file.temp_root()).ok() ?? "?".copy()) == file.temp_root()}")
+    print("temp root: {file.temp_root()}")
+    print("temp dir length: {dir.len}")
+    if const i = file.info("{dir}/a.txt").ok() {
+        print("size {i.size}")
+    }
+    _ = file.set_mode("{dir}/a.txt", 0)
+    print("read with no permission: {hidden(text_of(fs.read_text("{dir}/a.txt")), dir)}")
+}
+
+fn text_of(r: Result<String>): String {
+    return match r {
+        Ok(t) => "ok {t.len}",
+        Err(e) => e.message.copy(),
+    }
+}
+
+fn void_of(r: Result<void>): String {
+    return match r {
+        Ok(_) => "ok".copy(),
+        Err(e) => e.message.copy(),
+    }
+}
+
+fn list_of(r: Result<List<String>>): String {
+    return match r {
+        Ok(l) => "ok {l.len}",
+        Err(e) => e.message.copy(),
+    }
+}
+
+@blocking
+fn sh(line: str) {
+    match process.command("sh", ["-c", line]).timeout_ms(8000).output_blocking() {
+        Ok(o) => print("sh {flat(line)}: {o.status} out={flat(o.text())} err={flat(o.error_text())}"),
+        Err(e) => print("sh {flat(line)}: {e.message}"),
+    }
+}
+
+@blocking
+fn programs(dir: str) {
+    print("-- programs")
+    say("missing program", process.output_blocking("no-such-program-here", []))
+    say("missing path", process.output_blocking("/no/such", []))
+    say("a folder", process.output_blocking("/tmp", []))
+    _ = fs.write_text("{dir}/plain", "echo hi\n")
+    say("not executable", process.output_blocking("{dir}/plain", []))
+    _ = file.set_mode("{dir}/plain", 493)
+    say("no #! line", process.output_blocking("{dir}/plain", []))
+    _ = fs.write_text("{dir}/bad", "#!/no/such/sh\n")
+    _ = file.set_mode("{dir}/bad", 493)
+    say("missing interpreter", process.output_blocking("{dir}/bad", []))
+    say("missing cwd", process.command("true", []).cwd("/no/such").output_blocking())
+    sh("echo -n x")
+    sh("echo 'a\\nb'")
+    sh("echo -e 'a\\tb'")
+    sh("exit 300")
+    sh("kill -9 $$")
+    sh("kill -11 $$")
+    sh("kill -USR1 $$")
+    sh("kill -l 10")
+    sh("kill -l 7")
+    sh("[ a == a ] && echo same")
+    sh("printf '%s' \"$0\"")
+    sh("nosuch")
+    sh("cat /no/such")
+    sh("ls /no/such")
+    sh("seq 3 | wc -l")
+    sh("printf 'a\\nb\\n' | sed -n '1p;2p' | tr '\\n' ,")
+    sh("printf 'aXb' | sed 's/x/-/I'")
+    sh("date -u -d @0 +%s")
+    sh("date -u -r 0 +%s")
+    sh("stat -c %s /etc/hosts >/dev/null && echo gnu")
+    sh("mktemp -d | cut -c1-5")
+    sh("readlink -f / ")
+    sh("which timeout setsid sha256sum md5sum shasum python3 perl jq")
+    sh("ulimit -n; ulimit -s; ulimit -u; ulimit -c")
+    sh("echo \"$\{PATH\}\"")
+    sh("umask")
+    sh("printf %s \"$LANG|$LC_ALL|$TZ|$HOME|$USER|$SHELL\"")
+    sh("printf '\\xc3\\xa9' | wc -m")
+    sh("sleep 0.1; echo slept")
+    sh("grep -P a /etc/hosts >/dev/null; echo $?")
+    sh("ps -o pid= -p $$ | wc -l")
+}
+
+@blocking
+fn network() {
+    print("-- network")
+    say("refused", net.connect_blocking("127.0.0.1", 1))
+    say("refused by name", net.connect_blocking("localhost", 1))
+    say("no such name", net.connect_blocking("no-such-host.invalid", 80, timeout_ms: 4000))
+    say("empty host", net.connect_blocking("", 1, timeout_ms: 4000))
+    say("bad address", net.connect_blocking("300.1.1.1", 80, timeout_ms: 4000))
+    say("listen on an address not ours", net.listen("203.0.113.7", 0))
+    say("listen on port 1", net.listen("127.0.0.1", 1))
+    say("0.0.0.0 port 1", net.connect_blocking("0.0.0.0", 1))
+    say("127.0.0.2", net.listen("127.0.0.2", 0))
+    const l = net.listen("127.0.0.1", 0).ok() ?? return
+    say("port taken", net.listen("127.0.0.1", l.port))
+    say("port taken on every address", net.listen("", l.port))
+    const c = net.connect_blocking("127.0.0.1", l.port).ok() ?? return
+    const s = l.accept_blocking().ok() ?? return
+    say("read timed out", c.with_timeout(50).read_blocking(10))
+    // What fits on the way to a reader that isn't reading.
+    const w = c.with_timeout(300)
+    var sent: i64 = 0
+    const block = "z".repeat(4096)
+    while sent < 64_000_000 {
+        const r = w.write_blocking(block)
+        if r.is_error() {
+            say("write to a full connection", r)
+            break
+        }
+        sent += 4096
+    }
+    print("sent before it was full: {sent / 1024} KiB")
+    s.close()
+    time.sleep_blocking(50)
+    say("write to a closed one", w.write_blocking("x"))
+    time.sleep_blocking(50)
+    say("write again", w.write_blocking("x"))
+    say("read from it", w.read_blocking(10))
+    l.close()
+}
+
+fn numbers() {
+    print("-- numbers")
+    var zero = 0.0
+    if os.args().len > 100 {
+        zero = 1.0
+    }
+    const nan = zero / zero
+    print("{nan} {-nan} {math.sqrt(-1.0 + zero)} {math.INF - math.INF} {nan:.2}")
+    print("{math.min(nan, 1.0)} {math.max(1.0, nan)} {math.min(0.0, -0.0)}")
+    const big = 1e300 + zero
+    print("{math.round(2.5 + zero)} {math.round(-0.5 + zero)} {math.pow(nan, 0.0)} {math.pow(1.0, nan)} {math.atan2(-0.0, -1.0)}")
+    print("{big} {5e-324 + zero} {0.1 + 0.2 + zero} {1.0 / 3.0 + zero:.20}")
+}
+
+@blocking
+fn clocks() {
+    print("-- time")
+    say("zone", date.zone("Europe/Lisbon"))
+    say("old name", date.zone("US/Pacific"))
+    say("no such zone", date.zone("Mars/Base"))
+    say("wrong case", date.zone("europe/lisbon"))
+    const a = time.now_ms()
+    time.sleep_blocking(1)
+    const b = time.now_ms()
+    print("a 1 ms sleep took under 5: {b - a < 5} ({b - a})")
+    if const z = date.zone("America/New_York").ok() {
+        print(date.from_unix_ms(4102444800000).in_zone(z))
+        print(date.from_unix_ms(-3000000000000).in_zone(z))
+    }
+}
+
+fn main() {
+    const only = if os.args().len > 1 { os.args()[1] } else { "" }
+    print("target {os.TARGET}")
+    const dir = file.temp_dir("probe-").ok() ?? return
+    if only == "" || only == "errors_of_files" {
+        errors_of_files(dir)
+    }
+    if only == "" || only == "programs" {
+        programs(dir)
+    }
+    if only == "" || only == "network" {
+        network()
+    }
+    if only == "" || only == "numbers" {
+        numbers()
+    }
+    if only == "" || only == "clocks" {
+        clocks()
+    }
+    _ = file.remove_all(dir)
+}
+
+fn flat(text: str): String {
+    return text.replace("\n", "|")
+}

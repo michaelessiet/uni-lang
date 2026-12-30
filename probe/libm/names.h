@@ -1,0 +1,17 @@
+#define sin um_sin
+#define cos um_cos
+#define tan um_tan
+#define exp um_exp
+#define log um_log
+#define pow um_pow
+#define atan2 um_atan2
+#define atan um_atan
+#define scalbn um_scalbn
+#define sinf um_sinf
+#define cosf um_cosf
+#define tanf um_tanf
+#define expf um_expf
+#define logf um_logf
+#define powf um_powf
+#define atan2f um_atan2f
+#define atanf um_atanf
