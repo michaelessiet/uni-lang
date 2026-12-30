@@ -409,6 +409,7 @@ pub enum StdFn {
     FsRename,
     OsEnv,
     OsExit,
+    TestingSkip,
     OsCwd,
     OsHome,
     OsCaches,

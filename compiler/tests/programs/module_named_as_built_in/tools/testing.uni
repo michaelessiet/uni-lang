@@ -1,0 +1,3 @@
+pub fn start(): String {
+    return "the program's own"
+}

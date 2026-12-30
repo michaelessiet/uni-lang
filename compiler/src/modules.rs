@@ -17,7 +17,7 @@ use crate::pkg::{Packages, Settings};
 use crate::source::{Source, Span};
 
 /// Modules of the standard library, which no file can replace.
-pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "sys", "dev", "bench"];
+pub const STD_MODULES: &[&str] = &["math", "os", "time", "io", "fs", "sys", "dev", "bench", "testing"];
 
 /// Modules of the standard library written in Uni, built into the compiler. Like the others,
 /// no file can replace them. They reach the operating system through the internal `sys` module.
@@ -111,7 +111,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
 /// Modules of the standard library whose whole API is experimental (docs/stability.md):
 /// importing one warns (W0003) unless the package turns on `[features] experimental` or the
 /// import is written `@experimental import NAME`.
-pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "diff", "protobuf", "grpc", "fuzzy", "jsonschema", "assets", "ui", "ui.testing", "ui.gpu", "ui.editor", "ui.markdown", "ui.term", "layout", "unicode", "font", "text", "image", "vector", "apple", "accessibility", "input", "screen", "treesitter"];
+pub const EXPERIMENTAL_MODULES: &[&str] = &["bench", "testing", "dev", "mongodb", "template", "signal", "sync", "watch", "ignore", "diff", "protobuf", "grpc", "fuzzy", "jsonschema", "assets", "ui", "ui.testing", "ui.gpu", "ui.editor", "ui.markdown", "ui.term", "layout", "unicode", "font", "text", "image", "vector", "apple", "accessibility", "input", "screen", "treesitter"];
 
 /// Parts of standard library modules for some systems, named for them as a program's files are
 /// (SPEC.md section 12.2): of `host.macos.uni` and `host.uni`, a module built for macOS takes

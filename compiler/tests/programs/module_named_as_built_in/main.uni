@@ -1,0 +1,7 @@
+// A module inside a folder may have the last name of one built into the compiler, as
+// `ui.testing` has that of `testing`: the name is the module this file imports.
+import tools.testing
+
+fn main() {
+    print(testing.start())
+}

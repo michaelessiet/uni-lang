@@ -86,6 +86,7 @@ The rules that hold across the library, in full in [api-guidelines.md](api-guide
 | [`args`](args.md) | Parsing command-line options |
 | [`log`](log.md) | Logging with levels |
 | [`template`](template.md) | Text and HTML templates over JSON values (experimental) |
+| [`testing`](testing.md) | `testing.skip(why)`: ends a test that can't check anything here, so that it isn't counted as passed (experimental) |
 | `dev` | Hooks for live reload: `dev.keep(value)` and `dev.checkpoint()`; see [live reload](../live-reload.md) and SPEC.md section 19 (experimental) |
 
 Modules marked experimental may still change in a minor release, and warn where they are
@@ -100,7 +101,7 @@ What the library does not have yet, and in what order it is coming, is in the
 
 ## Where each module comes from
 
-- `math`, `os`, `time`, `io`, `fs` and `dev` are built into the checker
+- `math`, `os`, `time`, `io`, `fs`, `testing` and `dev` are built into the checker
   (`std_fn` and its neighbours in `compiler/src/check.rs`) and call C functions in the
   runtime headers (`compiler/src/runtime_std.h`, `runtime_async.h`).
 - `random`, `date`, `json`, `encoding`, `crypto`, `regex`, `args`, `log`, `template`,

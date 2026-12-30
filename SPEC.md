@@ -2785,7 +2785,7 @@ A `test` block may be `@serial`, `@skip_waits` and `@timeout(SECONDS)`
 numbers and fixed strings, a named one written `name: value` as in a call. <!--§14/attribute-args-->
 
 **What may change.** An experimental part of the standard library warns
-where it is used: a whole module (`bench`, `dev`, `mongodb`, `template`,
+where it is used: a whole module (`bench`, `testing`, `dev`, `mongodb`, `template`,
 `signal`, `sync`, `watch`, `ignore`, `diff`, `fuzzy`, `protobuf`, `grpc`, `jsonschema`) at its import, an item marked
 `@experimental` at each use. A package accepts them all with
 `experimental = true` under `[features]` in its `uni.toml`, and a file
@@ -3388,6 +3388,35 @@ test "answers quickly" { ... }
 reaches its limit is stopped and reported as failed, with its name. With no
 limit a test may run for ever. <!--§20/timeout-->
 
+**Skipped tests.** A test that can't check here what it is for is shown as
+`skipped`, with why, and is not counted as passed. A test for other systems is
+one: a test with an `@target` that leaves this system out, or in a file named
+for others (section 12.2). It is not built. <!--§20/skipped-->
+
+```
+skipped the window opens: only for macos
+ok      plans are read
+1 passed, 0 failed, 1 skipped
+```
+
+`testing.skip(why)` ends the test that calls it, there or in a function it
+calls, and says the same of it. Its type fits any place, as `panic`'s does:
+<!--§20/skip-call-->
+
+```uni
+@experimental import testing
+
+test "a job is kept" {
+    const url = os.env("QUEUE_URL") ?? testing.skip("QUEUE_URL isn't set")
+    ...
+}
+```
+
+`@experimental import testing` brings it in, since the module is experimental
+(section 14). Outside a test, or on another thread, it is a panic. As after a
+failed `assert`, a `defer` it leaves behind does not run. A run whose tests
+were skipped still exits with status 0. <!--info-->
+
 **Skipping waits.** In a test marked `@skip_waits`, a sleep ends at once and
 the program's clocks go ahead by as much, so code that waits is tested in no
 time and still sees the time it asked for: <!--§20/skip-waits-->
@@ -3442,8 +3471,8 @@ or `--list`, and needs the build cache. <!--§20/changed-outside-->
 
 `--list` prints the tests, `FILE: NAME` for several files, without building
 anything. `--format json` prints one JSON object per line for each test
-(`type`, `file`, `name`, `result` of `ok`, `failed`, `timeout` or `ignored`,
-`duration_ms`, `stdout`, `stderr`) and a last one of `type` `summary`. With
+(`type`, `file`, `name`, `result` of `ok`, `failed`, `timeout`, `ignored` or
+`skipped`, `duration_ms`, `stdout`, `stderr`, and `why` when skipped) and a last one of `type` `summary`. With
 `--changed` a test left out has the `result` `unchanged`.
 `--format junit` prints JUnit XML, a `testsuite` per file, for CI systems. <!--§20/list-format-->
 

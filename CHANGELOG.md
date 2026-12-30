@@ -67,6 +67,11 @@ Everything since 0.1.0.
 - `date` takes a second of 60 only as a leap second, and keeps the seconds of old time zone
   offsets ([0032](docs/decisions/0032-date-offsets-leap-seconds-android.md)).
 
+**`uni test`**
+
+- `testing` is a module of the standard library. A `testing.uni` at a program's root has to be
+  renamed; one in a folder is not affected ([0038](docs/decisions/0038-skipped-tests.md)).
+
 ### Added
 
 - Code for one system: `@target(...)`, files such as `notify.macos.uni`, and `os.TARGET`
@@ -76,6 +81,10 @@ Everything since 0.1.0.
 - A test marked `@skip_waits` ends its sleeps at once and moves its clocks ahead by as much, so
   code that retries or times out is tested in milliseconds
   ([0036](docs/decisions/0036-skip-waits.md)).
+- A test that can't check anything here is `skipped`, with why, and not counted as passed: one
+  whose `@target` leaves this system out, and one that calls `testing.skip(why)`. A test with an
+  `@target` for another system used to shift the names of those after it, so that one could fail
+  and be reported as passed ([0038](docs/decisions/0038-skipped-tests.md)).
 - `uni test --changed` leaves out the tests whose code, all they can reach, has passed on this
   machine ([0037](docs/decisions/0037-test-changed.md)).
 - Apps: `uni build --app` makes a macOS app, which `--sign`, `--dmg` and `--notarize` finish,

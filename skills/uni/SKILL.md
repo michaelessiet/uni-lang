@@ -103,6 +103,8 @@ fn main(): Result<void> {
   `async fn main()`. Blocking std calls (`fs`, `io`) cannot be called from async functions.
 - Tests: `test "name" { assert cond }` blocks in any file; `uni test` runs them. `@skip_waits`
   above a test that sleeps ends its sleeps at once (no threads, programs or sockets in it).
+  A test that can't check anything here calls `testing.skip("why")` (`@experimental import
+  testing`) rather than returning, which would count as a pass.
 - Modules: one file is one module; `import a.b` loads `a/b.uni` from the project root
   (the folder with `uni.toml`); items need `pub` to be used from another file.
 - C: `import c "math.h" link "m"`, calls inside `unsafe { c.sqrt(2.0) }`, `text.to_c()` for
