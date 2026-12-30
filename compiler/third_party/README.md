@@ -13,6 +13,7 @@ machine, and nothing else of the compiler uses them.
 | tree-sitter | 0.26.13 | MIT ([tree-sitter/LICENSE](tree-sitter/LICENSE)); its Unicode headers from ICU under the Unicode licence ([tree-sitter/lib/src/unicode/LICENSE](tree-sitter/lib/src/unicode/LICENSE)) | `std treesitter`: parsing, incremental reparsing and queries | https://github.com/tree-sitter/tree-sitter, tag `v0.26.13`, commit `d97971e24500218865c05ed1febdee2acf41bae1` |
 | tree-sitter-json | 0.24.8 | MIT ([tree-sitter-json/LICENSE](tree-sitter-json/LICENSE)) | `std treesitter`: the JSON grammar it comes with | https://github.com/tree-sitter/tree-sitter-json, tag `v0.24.8`, commit `ee35a6ebefcef0c5c416c0d1ccec7370cfca5a24` |
 | Lucide | 1.87.0 | ISC ([lucide/LICENSE](lucide/LICENSE)) | `std ui`: its icons, as SVG path data in `compiler/std/ui/icons.uni` | https://github.com/lucide-icons/lucide, commit `63ca41480af7e4a76d8d3484b9f61fcf96d90f9a`, `icons/*.svg` |
+| musl | 1.2.4 | MIT ([musl/COPYRIGHT](musl/COPYRIGHT)) | `math`: `sin`, `cos`, `tan`, `atan2`, `exp`, `ln` and `pow`, as `compiler/src/runtime_math.h` | https://musl.libc.org, release archive `musl-1.2.4.tar.gz`, SHA-256 `7a35eae33d5372a7c0da1188de798726f68825513b7ae3ebe97aaaa52114f039` |
 | Noto Sans | 2.015 | SIL Open Font License 1.1 ([fonts/OFL.txt](fonts/OFL.txt)) | `std ui`: its default font | https://github.com/notofonts/notofonts.github.io, commit `2a83f656053d14731e6b5b1596639bffe67c5ef3`, `NotoSans-Regular.ttf` and `NotoSans-Bold.ttf` (SHA-256 in `fonts/make_fonts.py`) |
 
 Each copy is a part of its release, unchanged: the files that `std font` compiles
@@ -77,3 +78,8 @@ top, run it, run `cargo test --release --test font` and the `std_font_*` program
 and rasterization may change, and the snapshots with them), and `cargo test --release --test
 gpu` with the `ui_gpu` and `ui_render` programs for the Vulkan headers, and update the table
 above.
+
+- **musl**'s maths is not copied as files: [musl/make_math.py](musl/make_math.py) takes the 22
+  sources that seven functions of `math` need from the release archive, changes only their names,
+  and writes them as `compiler/src/runtime_math.h`, a part of the runtime. The code is by Sun
+  Microsystems and Arm, whose notices stay in it.

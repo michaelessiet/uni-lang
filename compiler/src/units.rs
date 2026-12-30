@@ -58,15 +58,22 @@ pub fn split_runtime() -> Runtime {
         all.push_str(part);
     }
     let (decls, defs) = externalize_runtime(&all).unwrap_or_else(|| (all.clone(), all.clone()));
+    // `runtime_math.h` has tables, which only the object file needs.
+    const MATH: &str = "double uni_m_sin(double x);\ndouble uni_m_cos(double x);\ndouble uni_m_tan(double x);\n\
+        double uni_m_atan2(double y, double x);\ndouble uni_m_exp(double x);\ndouble uni_m_log(double x);\n\
+        double uni_m_pow(double x, double y);\n";
     // `@skip_waits` is in it for every program, so that `uni run` and `uni test` share objects.
     const DEFINES: &str = "#define UNI_SPLIT 1\n#define UNI_SKIP_WAITS 1\n";
     let mut header = format!("/* The Uni runtime, shared by every C file of a program built in parts. */\n{}", DEFINES);
     header.push_str(&decls);
+    header.push_str(MATH);
     header.push_str(codegen::UNI_SYM_MACROS);
     // The program's own reads of the clock are noted, for `uni test`; those of the runtime, whose
     // event loop looks at it all the time, aren't.
     header.push_str("#define uni_now_ms() uni_time_now_ms()\n");
-    let object = format!("/* The Uni runtime's functions and state, for a program built in parts. */\n{}#define UNI_RUNTIME_TU 1\n{}", DEFINES, defs);
+    let mut object = format!("/* The Uni runtime's functions and state, for a program built in parts. */\n{}#define UNI_RUNTIME_TU 1\n{}", DEFINES, defs);
+    object.push_str("#define UNI_MATH\n");
+    object.push_str(codegen::RUNTIME_MATH);
     Runtime { header, object }
 }
 

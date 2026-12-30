@@ -1,7 +1,7 @@
 # `math`
 
-Floating-point functions and constants, from C's `<math.h>`. Built into the compiler, so
-each call is the C function itself.
+Floating-point functions and constants. Built into the compiler, so each call is a C function
+itself. The results are the same to the last bit on every system.
 
 ```uni
 import math
@@ -58,3 +58,7 @@ an `i64` when `n` is one, and the arguments must all be of it.
 | `math.INF` | Positive infinity |
 
 None of these fail or block. As in C, `math.sqrt(-1.0)` is NaN, not an error.
+
+`sin`, `cos`, `tan`, `atan2`, `exp`, `ln` and `pow` are uni's own copies rather than the system's,
+because each C library rounds the last bit its own way
+([0039](../decisions/0039-same-maths.md)). `import c "math.h"` still reaches the system's.

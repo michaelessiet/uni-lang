@@ -183,6 +183,10 @@ Everything since 0.1.0.
 
 ### Changed
 
+- `math.sin`, `cos`, `tan`, `atan2`, `exp`, `ln` and `pow` give the same result to the last bit on
+  every system. macOS and Linux gave others, so a program could print other digits on each. They
+  can differ in the last digit from what earlier versions gave, and on a Mac `sin` and `cos` take
+  about twice as long ([0039](docs/decisions/0039-same-maths.md)).
 - `ui`'s `ListView(scroll_to:)` scrolls to a row once, when it becomes another row, and then lets the
   wheel move the list. It held the row in view at every build. A program that set it back to `None`
   after a moment no longer needs to.

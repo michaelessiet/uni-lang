@@ -1,0 +1,51 @@
+// `math`'s results are the same to the last bit on every system. A C library's own are not: with
+// them macOS and Linux gave other bits for four in ten of `tan`'s, and so another line below.
+import math
+
+/// Folds the digits of `x`, which name its exact bits, into `hash`.
+fn mix(hash: u64, x: f64): u64 {
+    var h = hash
+    for b in "{x}".bytes() {
+        h = (h ^ (b as u64)) *% 1099511628211
+    }
+    return h
+}
+
+fn mix32(hash: u64, x: f32): u64 {
+    var h = hash
+    for b in "{x}".bytes() {
+        h = (h ^ (b as u64)) *% 1099511628211
+    }
+    return h
+}
+
+fn all(name: str, f: fn(f64, f64): f64, g: fn(f32, f32): f32) {
+    var h: u64 = 14695981039346656037
+    var h32 = h
+    var seed: u64 = 88172645463325252
+    for i in 0..4000 {
+        seed = seed *% 6364136223846793005 +% 1442695040888963407
+        const a = ((seed >> 33) as f64) / 1073741824.0 - 1.0
+        seed = seed *% 6364136223846793005 +% 1442695040888963407
+        const b = ((seed >> 33) as f64) / 1073741824.0 - 1.0
+        // Small, middling and large arguments, which take other paths.
+        const scale = if i % 3 == 0 { 0.7 } else if i % 3 == 1 { 30.0 } else { 90000.0 }
+        h = mix(h, f(a * scale, b * 12.0))
+        h32 = mix32(h32, g((a * scale) as f32, (b * 12.0) as f32))
+    }
+    print("{name} {h:016x} {h32:016x}")
+}
+
+fn main() {
+    all("sin", (x, _) => math.sin(x), (x, _) => math.sin(x))
+    all("cos", (x, _) => math.cos(x), (x, _) => math.cos(x))
+    all("tan", (x, _) => math.tan(x), (x, _) => math.tan(x))
+    all("atan2", (x, y) => math.atan2(x, y), (x, y) => math.atan2(x, y))
+    all("exp", (x, _) => math.exp(x), (x, _) => math.exp(x))
+    all("ln", (x, _) => math.ln(math.abs(x)), (x, _) => math.ln(math.abs(x)))
+    all("pow", (x, y) => math.pow(math.abs(x), y), (x, y) => math.pow(math.abs(x), y))
+    // What has no digits to compare, and the ends of the range.
+    print("{math.sin(math.INF)} {math.exp(-800.0)} {math.exp(800.0)} {math.ln(0.0)} {math.ln(-1.0)}")
+    print("{math.pow(0.0, -1.0)} {math.pow(-8.0, 3.0)} {math.pow(-8.0, 0.5)} {math.pow(2.0, 0.5)} {math.pow(0.0, 0.0)}")
+    print("{math.atan2(0.0, -1.0) == math.PI} {math.atan2(-0.0, -1.0) == -math.PI} {math.sin(1e22)} {math.cos(1e300)}")
+}
