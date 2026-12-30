@@ -1,0 +1,37 @@
+// What went wrong is said in the same words on every system, though `strerror` and
+// `gai_strerror` word it differently: macOS says "Can't assign requested address" and
+// "Operation timed out" where Linux says "Cannot assign requested address" and "Connection timed
+// out", and musl "Out of memory" and "I/O error". C code may set another language, too.
+import c "errno.h"
+import c "locale.h"
+import file
+import fs
+import net
+import process
+
+fn why<T>(r: Result<T>): String {
+    return match r {
+        Ok(_) => "no error".copy(),
+        Err(e) => (e.message.split(": ").last() ?? "").copy(),
+    }
+}
+
+@blocking
+fn main(): Result<void> {
+    // SAFETY: the text is a valid C string for the call.
+    unsafe {
+        const name = "de_DE.UTF-8".to_c()
+        _ = c.setlocale(6, name.ptr)
+        _ = c.setlocale(0, name.ptr)
+    }
+    // An address for documentation (RFC 5737), which no machine has.
+    print("not ours: {why(net.listen("203.0.113.7", 0))}")
+    print("refused: {why(net.connect_blocking("127.0.0.1", 1))}")
+    const l = net.listen("127.0.0.1", 0)?
+    print("taken: {why(net.listen("127.0.0.1", l.port))}")
+    const dir = file.temp_dir("uni-words-")?
+    defer fs.remove(dir)
+    print("a file: {why(fs.read_text("{dir}/none"))}")
+    print("a long name: {why(fs.write_text("{dir}/{"x".repeat(300)}", ""))}")
+    print("a program: {why(process.output_blocking("{dir}/none", []))}")
+}
