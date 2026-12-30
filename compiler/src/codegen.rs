@@ -14,6 +14,8 @@ pub const RUNTIME_ASYNC: &str = include_str!("runtime_async.h");
 pub const RUNTIME_SYNC: &str = include_str!("runtime_sync.h");
 pub const RUNTIME_MAP: &str = include_str!("runtime_map.h");
 pub const RUNTIME_STD: &str = include_str!("runtime_std.h");
+/// `math.sin` and the like, for a program that uses one (see `MathSin` in `builtin`).
+pub const RUNTIME_MATH: &str = include_str!("runtime_math.h");
 pub const RUNTIME_DEV: &str = include_str!("runtime_dev.h");
 
 // ---------- layout ----------
@@ -616,6 +618,7 @@ struct Gen<'a> {
     uses_map: bool,
     /// A function of `io`, `fs`, `os` or `process` is called.
     uses_std: bool,
+    uses_math: bool,
     uses_sync: bool,
     /// The names the program reaches through `import c` (`c.NAME` as a value or a call),
     /// which a header's macro may stand for: kept when the headers' other macros are undone.
@@ -855,6 +858,7 @@ fn gen_dev(p: &Program, src: &Source, opts: &Options, only: Option<&HashSet<Stri
         resume_points: 0,
         uses_map: false,
         uses_std: false,
+        uses_math: false,
         uses_sync: false,
         c_names: Default::default(),
         c_callbacks: false,
@@ -4204,6 +4208,10 @@ impl<'a> Gen<'a> {
         }
         if all || self.uses_std {
             runtime.push_str(RUNTIME_STD);
+        }
+        // Not for `all`: it has no state.
+        if self.uses_math {
+            runtime.push_str(RUNTIME_MATH);
         }
         if self.opts.dev {
             runtime.push_str(RUNTIME_DEV);
@@ -8767,19 +8775,24 @@ impl<'a> Gen<'a> {
                     Builtin::MathFloor => "floor",
                     Builtin::MathCeil => "ceil",
                     Builtin::MathRound => "round",
-                    Builtin::MathSin => "sin",
-                    Builtin::MathCos => "cos",
-                    Builtin::MathTan => "tan",
-                    Builtin::MathAtan2 => "atan2",
-                    Builtin::MathExp => "exp",
-                    Builtin::MathLn => "log",
-                    Builtin::MathPow => "pow",
+                    Builtin::MathSin => "uni_m_sin",
+                    Builtin::MathCos => "uni_m_cos",
+                    Builtin::MathTan => "uni_m_tan",
+                    Builtin::MathAtan2 => "uni_m_atan2",
+                    Builtin::MathExp => "uni_m_exp",
+                    Builtin::MathLn => "uni_m_log",
+                    Builtin::MathPow => "uni_m_pow",
                     Builtin::MathMin => "uni_min",
                     Builtin::MathMax => "uni_max",
                     _ => "uni_clamp",
                 };
                 let vals: Vec<String> = (0..args.len()).map(|i| arg(self, i)).collect();
+                // The C library's own differ in their last bits from system to system
+                // (runtime_math.h). One rounding more gives the same `f32` everywhere too.
+                let own = base.starts_with("uni_m_");
+                self.uses_math |= own;
                 match ty {
+                    Ty::F32 if own => format!("((float){}({}))", base, vals.join(", ")),
                     // Of integers only `min`, `max` and `clamp`, in 64 bits.
                     Ty::Int(k) => format!("(({}){}{}({}))", self.c_type(ty), base, if k.signed() { "i" } else { "u" }, vals.join(", ")),
                     Ty::F32 => format!("{}f({})", base, vals.join(", ")),
