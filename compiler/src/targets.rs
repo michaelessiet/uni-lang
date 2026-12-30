@@ -134,6 +134,14 @@ pub fn dropped(name: &str) -> Option<(Span, String)> {
     DROPPED.with(|d| d.borrow().get(name).cloned())
 }
 
+/// The systems a declaration is for, when they are not this build's: `macos, ios`. `None` for
+/// one without `@target`, one for this system, and one whose `@target` is an error, which the
+/// build reports. For tests, which have no name for `@target(else)` to be matched by.
+pub fn only_for(attrs: &[ast::Attr]) -> Option<String> {
+    let (systems, is_else) = systems(attrs.iter().find(|a| a.name == "target")?).ok()?;
+    (!is_else && !systems.contains(&current())).then(|| systems.join(", "))
+}
+
 /// Keeps the declarations of a file that are for this build's system, taking their `@target`
 /// away; the rest go.
 pub fn filter(program: &mut ast::Program, diags: &mut Vec<Diagnostic>) {

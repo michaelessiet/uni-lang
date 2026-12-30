@@ -45,6 +45,7 @@ replaces.
 | [0035](0035-a-panic-fails-its-request.md) | A panic in an HTTP server's handler fails that request with 500 and the server goes on; panics elsewhere still end the program | 2026-12-11 |
 | [0036](0036-skip-waits.md) | A test marked `@skip_waits` ends its sleeps at once and moves its clocks ahead by as much; it stops at another program, thread, socket or file watch | 2026-12-29 |
 | [0037](0037-test-changed.md) | `uni test --changed` leaves out a test when exactly the code it can reach has passed on this machine; plain `uni test` runs everything | 2026-12-29 |
+| [0038](0038-skipped-tests.md) | A test for other systems, and one that calls `testing.skip(why)`, is shown as skipped with why, and not counted as passed | 2026-12-30 |
 
 ## Writing one
 

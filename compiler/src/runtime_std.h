@@ -520,6 +520,25 @@ static UNI_NORETURN void uni_os_exit(int64_t code) {
     exit((int)(code & 255));
 }
 
+/* `testing.skip`: the test goes no further, and `uni test` counts it as skipped, not as passed,
+ * with `why`: the test's process leaves it in the file `UNI_TEST_SKIPPED` names. Like a failed
+ * `assert`, it goes back to the test at once. */
+static UNI_NORETURN void uni_test_skip(uni_str why) {
+    fflush(stdout);
+    if (!uni_test_active || !uni_is_main) {
+        fputs(uni_color_err() ? "\x1b[1;31mpanic:\x1b[0m " : "panic: ", stderr);
+        fputs(uni_test_active ? "`testing.skip` was called on a thread, which can't end the test that started it\n" : "`testing.skip` was called outside a test\n", stderr);
+        exit(101);
+    }
+    const char *path = getenv("UNI_TEST_SKIPPED");
+    FILE *f = path && *path ? fopen(path, "w") : NULL;
+    if (f) {
+        fwrite(why.ptr, 1, (size_t)why.len, f);
+        fclose(f);
+    }
+    longjmp(uni_test_jmp, 2);
+}
+
 /* ---------- `sys`: what the standard library's Uni modules ask of the operating system ---------- */
 
 #include <netdb.h>

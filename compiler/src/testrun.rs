@@ -345,6 +345,9 @@ enum Status {
     TimedOut,
     Ignored,
     /// Not run: `--fail-fast` stopped the run first.
+    NotRun,
+    /// It didn't check what it is for: it is for other systems (`@target`), or it said why it
+    /// can't here (`testing.skip`). The outcome's note says which.
     Skipped,
     /// Not run: with `--changed`, the same code has passed. Then it used files, the clock or
     /// another program, or not.
@@ -381,6 +384,11 @@ impl Queue {
     fn outside_note(&self, id: usize) -> PathBuf {
         self.dir.join(format!("{}.outside", id))
     }
+
+    /// The file a test leaves why it was skipped in (`uni_test_skip`).
+    fn skipped_note(&self, id: usize) -> PathBuf {
+        self.dir.join(format!("{}.skipped", id))
+    }
 }
 
 fn worker(q: Arc<Queue>, results: mpsc::Sender<(usize, Outcome)>) {
@@ -399,7 +407,7 @@ fn worker(q: Arc<Queue>, results: mpsc::Sender<(usize, Outcome)>) {
         };
         let Some((id, task)) = next else { return };
         if q.stop.load(Ordering::SeqCst) {
-            let _ = results.send((id, Outcome::of(Status::Skipped)));
+            let _ = results.send((id, Outcome::of(Status::NotRun)));
             continue;
         }
         let outcome = if task.serial {
@@ -438,6 +446,8 @@ fn execute(task: &Task, q: &Queue, id: usize) -> Outcome {
     if task.key.is_some() {
         cmd.env("UNI_TEST_OUTSIDE", q.outside_note(id));
     }
+    let skipped = q.skipped_note(id);
+    cmd.env("UNI_TEST_SKIPPED", &skipped);
     if task.color {
         cmd.env("FORCE_COLOR", "1");
     }
@@ -465,7 +475,7 @@ fn execute(task: &Task, q: &Queue, id: usize) -> Outcome {
         if q.stop.load(Ordering::SeqCst) {
             let _ = child.kill();
             let _ = child.wait();
-            break (Status::Skipped, None);
+            break (Status::NotRun, None);
         }
         std::thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(10));
@@ -475,7 +485,19 @@ fn execute(task: &Task, q: &Queue, id: usize) -> Outcome {
     let err = std::fs::read(&err_path).unwrap_or_default();
     let _ = std::fs::remove_file(&out_path);
     let _ = std::fs::remove_file(&err_path);
+    let (status, note) = match std::fs::read(&skipped) {
+        Ok(why) if status == Status::Passed => {
+            let _ = std::fs::remove_file(&skipped);
+            (Status::Skipped, Some(one_line(&String::from_utf8_lossy(&why))))
+        }
+        _ => (status, note),
+    };
     Outcome { status, out, err, took, note }
+}
+
+/// Text on one line: a reason is shown after its test's name.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn seconds(s: f64) -> String {
@@ -546,6 +568,8 @@ struct Record {
     took: Duration,
     out: String,
     err: String,
+    /// Why it was skipped.
+    why: String,
 }
 
 /// Prints events in order as their results come in.
@@ -567,6 +591,7 @@ struct Printer {
     passed: usize,
     failed: usize,
     ignored: usize,
+    skipped: usize,
     unchanged: usize,
     /// Those of them that used files, the clock or another program when they passed.
     unchanged_outside: usize,
@@ -577,6 +602,13 @@ struct Printer {
 }
 
 impl Printer {
+    /// A test with nothing to run, whose result is known.
+    fn settled(&mut self, file: &str, name: &str, outcome: Outcome) {
+        self.events.push(Event::Task(self.tasks.len()));
+        self.tasks.push(Arc::new(Task { file: file.to_string(), name: name.to_string(), exe: PathBuf::new(), only: None, serial: false, timeout: None, run: false, color: false, key: None }));
+        self.results.push(Some(outcome));
+    }
+
     /// Prints every event whose result is known; with `wait`, waits for them all.
     fn advance(&mut self, wait: bool) {
         while self.next < self.events.len() && !self.stopped {
@@ -599,7 +631,7 @@ impl Printer {
         let silent = match self.events[at] {
             Event::File(_) => true,
             Event::Broken(..) => false,
-            Event::Task(id) => matches!(self.results[id].as_ref().unwrap().status, Status::Skipped | Status::Unchanged { .. }),
+            Event::Task(id) => matches!(self.results[id].as_ref().unwrap().status, Status::NotRun | Status::Unchanged { .. }),
         };
         if let Some(f) = self.heading.take_if(|_| !silent) {
             println!("{}", if self.pretty { p.bold(&f) } else { f });
@@ -619,7 +651,7 @@ impl Printer {
                     Format::Text if self.pretty => println!("  {} {}", p.bold_red("✗"), p.red(&format!("{} did not build", what))),
                     Format::Text => {}
                     Format::Json => println!("{}", obj([("type", "build".into()), ("file", file.as_str().into()), ("name", what.as_str().into()), ("result", "failed".into())]).text()),
-                    Format::Junit => self.records.push(Record { file: file.clone(), name: format!("{} (build)", what), status: Status::Failed, took: Duration::ZERO, out: String::new(), err: "did not build".into() }),
+                    Format::Junit => self.records.push(Record { file: file.clone(), name: format!("{} (build)", what), status: Status::Failed, took: Duration::ZERO, out: String::new(), err: "did not build".into(), why: String::new() }),
                 }
                 if self.fail_fast {
                     self.stopped = true;
@@ -633,7 +665,8 @@ impl Printer {
                     Status::Passed => self.passed += 1,
                     Status::Failed | Status::TimedOut => self.failed += 1,
                     Status::Ignored => self.ignored += 1,
-                    Status::Skipped => return,
+                    Status::NotRun => return,
+                    Status::Skipped => self.skipped += 1,
                     Status::Unchanged { outside } => {
                         self.unchanged += 1;
                         self.unchanged_outside += outside as usize;
@@ -643,7 +676,8 @@ impl Printer {
                     }
                 }
                 let mut err = String::from_utf8_lossy(&o.err).to_string();
-                if let Some(n) = &o.note {
+                let why = if o.status == Status::Skipped { o.note.clone().unwrap_or_default() } else { String::new() };
+                if let Some(n) = o.note.as_ref().filter(|_| o.status != Status::Skipped) {
                     if !err.is_empty() && !err.ends_with('\n') {
                         err.push('\n');
                     }
@@ -656,6 +690,7 @@ impl Printer {
                         match o.status {
                             Status::Passed => println!("  {} {}{}", p.bold_green("✓"), task.name, time),
                             Status::Ignored => println!("  {} {}", p.dim("-"), p.dim(&format!("{}  ignored", task.name))),
+                            Status::Skipped => println!("  {} {}  {}", p.bold_yellow("-"), task.name, p.dim(&format!("skipped: {}", why))),
                             _ => {
                                 let why = if o.status == Status::TimedOut { p.red("  timed out") } else { String::new() };
                                 println!("  {} {}{}{}", p.bold_red("✗"), p.red(&task.name), time, why);
@@ -677,19 +712,22 @@ impl Printer {
                         let word = match o.status {
                             Status::Passed => "ok      ",
                             Status::Ignored => "ignored ",
+                            Status::Skipped => "skipped ",
                             _ => "FAILED  ",
                         };
-                        println!("{}{}", word, task.name);
+                        let why = if why.is_empty() { why } else { format!(": {}", why) };
+                        println!("{}{}{}", word, task.name, why);
                     }
                     Format::Json => {
                         let result = match o.status {
                             Status::Passed => "ok",
                             Status::Ignored => "ignored",
+                            Status::Skipped => "skipped",
                             Status::TimedOut => "timeout",
                             Status::Unchanged { .. } => "unchanged",
                             _ => "failed",
                         };
-                        let j = obj([
+                        let mut j = vec![
                             ("type", "test".into()),
                             ("file", task.file.as_str().into()),
                             ("name", task.name.as_str().into()),
@@ -697,10 +735,13 @@ impl Printer {
                             ("duration_ms", Json::Num((o.took.as_secs_f64() * 1e6).round() / 1e3)),
                             ("stdout", out.into()),
                             ("stderr", err.into()),
-                        ]);
-                        println!("{}", j.text());
+                        ];
+                        if o.status == Status::Skipped {
+                            j.push(("why", why.into()));
+                        }
+                        println!("{}", obj(j).text());
                     }
-                    Format::Junit => self.records.push(Record { file: task.file.clone(), name: task.name.clone(), status: o.status, took: o.took, out, err }),
+                    Format::Junit => self.records.push(Record { file: task.file.clone(), name: task.name.clone(), status: o.status, took: o.took, out, err, why }),
                 }
                 if self.fail_fast && matches!(o.status, Status::Failed | Status::TimedOut) {
                     self.stopped = true;
@@ -741,7 +782,7 @@ fn junit(records: &[Record], took: Duration) -> String {
     for f in files {
         let rs: Vec<&Record> = records.iter().filter(|r| r.file == f).collect();
         let time: f64 = rs.iter().map(|r| r.took.as_secs_f64()).sum();
-        let skipped = rs.iter().filter(|r| matches!(r.status, Status::Ignored | Status::Unchanged { .. })).count();
+        let skipped = rs.iter().filter(|r| matches!(r.status, Status::Ignored | Status::Skipped | Status::Unchanged { .. })).count();
         s.push_str(&format!("  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" skipped=\"{}\" time=\"{:.3}\">\n", xml(f), rs.len(), failures(&rs), skipped, time));
         for r in rs {
             s.push_str(&format!("    <testcase name=\"{}\" classname=\"{}\" time=\"{:.3}\"", xml(&r.name), xml(f), r.took.as_secs_f64()));
@@ -749,6 +790,7 @@ fn junit(records: &[Record], took: Duration) -> String {
                 Status::Failed => format!("      <failure message=\"failed\">{}</failure>\n", xml(&r.err)),
                 Status::TimedOut => format!("      <failure message=\"timed out\">{}</failure>\n", xml(&r.err)),
                 Status::Ignored => "      <skipped/>\n".to_string(),
+                Status::Skipped => format!("      <skipped message=\"{}\"/>\n", xml(&r.why)),
                 Status::Unchanged { .. } => "      <skipped message=\"unchanged\"/>\n".to_string(),
                 _ => String::new(),
             };
@@ -777,16 +819,21 @@ struct TestFile {
     root: Option<PathBuf>,
     text: String,
     std_module: Option<String>,
+    /// The systems its name says it is for (`notify.macos.uni`), when this one isn't among them.
+    only_for: Option<String>,
 }
 
 fn test_files(o: &Options) -> Vec<TestFile> {
     if o.std {
-        return crate::modules::std_sources().into_iter().map(|(n, t)| TestFile { path: format!("<std>/{}.uni", n), root: None, text: t.to_string(), std_module: Some(n.to_string()) }).collect();
+        return crate::modules::std_sources().into_iter().map(|(n, t)| TestFile { path: format!("<std>/{}.uni", n), root: None, text: t.to_string(), std_module: Some(n.to_string()), only_for: None }).collect();
     }
-    crate::uni_files_for_system(&o.paths)
+    crate::uni_files(&o.paths)
         .into_iter()
         .filter_map(|(path, root)| match std::fs::read_to_string(crate::entry_path(&path)) {
-            Ok(text) => Some(TestFile { path, root, text, std_module: None }),
+            Ok(text) => {
+                let only_for = crate::targets::systems_of_file(Path::new(&path)).filter(|(_, s)| !s.contains(&crate::targets::current())).map(|(_, s)| s.join(", "));
+                Some(TestFile { path, root, text, std_module: None, only_for })
+            }
             Err(e) => {
                 ui::error(&format!("cannot read {}: {}", path, e));
                 None
@@ -826,7 +873,7 @@ fn run_tests(o: &Options) -> i32 {
             .collect()
     };
     drop(tx);
-    let mut pr = Printer { format: o.format, pretty, single, fail_fast: o.fail_fast, events: vec![], next: 0, tasks: vec![], results: vec![], rx, files: 0, heading: None, passed: 0, failed: 0, ignored: 0, unchanged: 0, unchanged_outside: 0, broken_files: vec![], stopped: false, records: vec![] };
+    let mut pr = Printer { format: o.format, pretty, single, fail_fast: o.fail_fast, events: vec![], next: 0, tasks: vec![], results: vec![], rx, files: 0, heading: None, passed: 0, failed: 0, ignored: 0, skipped: 0, unchanged: 0, unchanged_outside: 0, broken_files: vec![], stopped: false, records: vec![] };
     // Built programs stay until their tests are done.
     let mut keep: Vec<crate::Artifact> = vec![];
     let mut count = 0;
@@ -838,7 +885,7 @@ fn run_tests(o: &Options) -> i32 {
             break;
         }
         // Files with nothing to run are not read further, built or counted.
-        let quick_tests = f.text.lines().any(|l| l.starts_with("test \"") && o.filter.as_deref().map(|x| l.contains(x)).unwrap_or(true));
+        let quick_tests = f.text.lines().any(|l| (l.starts_with("test \"") || (l.starts_with('@') && l.contains("test \""))) && o.filter.as_deref().map(|x| l.contains(x)).unwrap_or(true));
         let quick_docs = f.text.lines().any(|l| {
             let t = l.trim_start();
             (t.starts_with("///") || t.starts_with("//!")) && t.contains("```uni")
@@ -847,14 +894,28 @@ fn run_tests(o: &Options) -> i32 {
             continue;
         }
         let (ast, _) = crate::parser::parse_recovering(&f.text, 0, f.text.len());
-        let tests: Vec<(usize, &ast::TestDecl)> = ast.items.iter().filter_map(|i| if let ast::Item::Test(t) = i { Some(t) } else { None }).enumerate().filter(|(_, t)| wanted(&t.name)).collect();
-        let docs: Vec<DocTest> = doc_tests(&f.text, &ast, 0).into_iter().filter(|d| wanted(&d.name)).collect();
+        // Each test with its number in the program built from the file. One for other systems
+        // (`@target`, or the file's name) isn't in that program: it is shown as skipped.
+        let mut tests: Vec<(&ast::TestDecl, Result<usize, String>)> = vec![];
+        let mut built = 0;
+        for t in ast.items.iter().filter_map(|i| if let ast::Item::Test(t) = i { Some(t) } else { None }) {
+            let place = match f.only_for.clone().or_else(|| crate::targets::only_for(&t.attrs)) {
+                Some(systems) => Err(format!("only for {}", systems)),
+                None => {
+                    built += 1;
+                    Ok(built - 1)
+                }
+            };
+            tests.extend(wanted(&t.name).then_some((t, place)));
+        }
+        // The examples of a file for other systems use what only they have.
+        let docs: Vec<DocTest> = if f.only_for.is_some() { vec![] } else { doc_tests(&f.text, &ast, 0).into_iter().filter(|d| wanted(&d.name)).collect() };
         if tests.is_empty() && docs.is_empty() && !single {
             continue;
         }
         count += 1;
         if o.list {
-            for name in tests.iter().map(|(_, t)| t.name.as_str()).chain(docs.iter().map(|d| d.name.as_str())) {
+            for name in tests.iter().map(|(t, _)| t.name.as_str()).chain(docs.iter().map(|d| d.name.as_str())) {
                 listed.push((f.path.clone(), name.to_string()));
             }
             continue;
@@ -876,19 +937,29 @@ fn run_tests(o: &Options) -> i32 {
             queue.items.lock().unwrap().0.push_back((id, task));
             queue.ready.notify_one();
         };
-        if !tests.is_empty() {
+        let here: Vec<(usize, String)> = tests.iter().filter_map(|(t, place)| Some((*place.as_ref().ok()?, attributes(t)))).collect();
+        let made = if here.is_empty() {
+            None
+        } else {
             let l = if f.std_module.is_some() { load_virtual(&f.path, f.text.clone(), None) } else { crate::load_in(&f.path, f.root.as_deref()) };
-            let keyed: Vec<(usize, String)> = tests.iter().map(|(n, t)| (*n, attributes(t))).collect();
-            match build_for(&l, &opts, coverage.as_mut(), o.changed, &keyed) {
-                Some((exe, artifact, keys)) => {
-                    for ((n, t), key) in tests.iter().zip(keys) {
-                        let serial = t.attrs.iter().any(|a| a.name == "serial");
-                        let timeout = t.attrs.iter().find(|a| a.name == "timeout").and_then(|a| a.arg.as_deref()?.parse::<f64>().ok()).map(Duration::from_secs_f64).or(o.timeout);
-                        add(&mut pr, &exe, Some(*n), &t.name, serial, timeout, true, key);
-                    }
-                    keep.extend(artifact);
+            let made = build_for(&l, &opts, coverage.as_mut(), o.changed, &here);
+            if made.is_none() {
+                pr.events.push(Event::Broken(f.path.clone(), "the tests".into()));
+            }
+            made
+        };
+        let (exe, artifact, keys) = made.map_or((None, None, vec![]), |(exe, artifact, keys)| (Some(exe), artifact, keys));
+        keep.extend(artifact);
+        let mut keys = keys.into_iter();
+        for (t, place) in &tests {
+            match (place, &exe) {
+                (Err(why), _) => pr.settled(&f.path, &t.name, Outcome { note: Some(why.clone()), ..Outcome::of(Status::Skipped) }),
+                (Ok(n), Some(exe)) => {
+                    let serial = t.attrs.iter().any(|a| a.name == "serial");
+                    let timeout = t.attrs.iter().find(|a| a.name == "timeout").and_then(|a| a.arg.as_deref()?.parse::<f64>().ok()).map(Duration::from_secs_f64).or(o.timeout);
+                    add(&mut pr, exe, Some(*n), &t.name, serial, timeout, true, keys.next().flatten());
                 }
-                None => pr.events.push(Event::Broken(f.path.clone(), "the tests".into())),
+                (Ok(_), None) => {}
             }
         }
         if !docs.is_empty() {
@@ -904,10 +975,7 @@ fn run_tests(o: &Options) -> i32 {
             let mut shared_exe: Option<Option<(PathBuf, Vec<Option<String>>)>> = None;
             for d in &docs {
                 if d.ignore {
-                    let id = pr.tasks.len();
-                    pr.tasks.push(Arc::new(Task { file: f.path.clone(), name: d.name.clone(), exe: PathBuf::new(), only: None, serial: false, timeout: None, run: false, color, key: None }));
-                    pr.results.push(Some(Outcome::of(Status::Ignored)));
-                    pr.events.push(Event::Task(id));
+                    pr.settled(&f.path, &d.name, Outcome::of(Status::Ignored));
                     continue;
                 }
                 if d.has_main {
@@ -966,7 +1034,7 @@ fn run_tests(o: &Options) -> i32 {
     if pr.tasks.iter().any(|t| t.key.is_some()) {
         crate::cache::prune_tests();
     }
-    let (passed, failed, ignored, broken) = (pr.passed, pr.failed, pr.ignored, pr.broken_files.len());
+    let (passed, failed, ignored, skipped, broken) = (pr.passed, pr.failed, pr.ignored, pr.skipped, pr.broken_files.len());
     let count = if single { count } else { pr.files };
     let files = ui::plural(count, "file");
     let unchanged = match pr.unchanged_outside {
@@ -980,6 +1048,9 @@ fn run_tests(o: &Options) -> i32 {
             parts.push(if failed > 0 { p.bold_red(&format!("{} failed", failed)) } else { p.dim("0 failed") });
             if ignored > 0 {
                 parts.push(p.bold_yellow(&format!("{} ignored", ignored)));
+            }
+            if skipped > 0 {
+                parts.push(p.bold_yellow(&format!("{} skipped", skipped)));
             }
             if o.changed {
                 parts.push(p.dim(&unchanged));
@@ -997,6 +1068,9 @@ fn run_tests(o: &Options) -> i32 {
             if ignored > 0 {
                 line.push_str(&format!(", {} ignored", ignored));
             }
+            if skipped > 0 {
+                line.push_str(&format!(", {} skipped", skipped));
+            }
             if o.changed {
                 line.push_str(&format!(", {}", unchanged));
             }
@@ -1009,7 +1083,7 @@ fn run_tests(o: &Options) -> i32 {
             println!("{}", line);
         }
         Format::Json => {
-            let mut j = vec![("type", "summary".into()), ("passed", passed.into()), ("failed", failed.into()), ("ignored", ignored.into())];
+            let mut j = vec![("type", "summary".into()), ("passed", passed.into()), ("failed", failed.into()), ("ignored", ignored.into()), ("skipped", skipped.into())];
             if o.changed {
                 j.extend([("unchanged", pr.unchanged.into()), ("unchanged_outside", pr.unchanged_outside.into())]);
             }
