@@ -1,6 +1,10 @@
 //! Debugging by Uni line: a program built with `-g` is run under lldb and gdb, stopped at a
 //! line of the `.uni` file, and its locals are read. Skipped where a debugger is missing.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -52,7 +56,7 @@ fn main() {
 #[test]
 fn lldb_steps_through_uni_lines() {
     if !have("lldb") {
-        eprintln!("lldb is not installed; skipped");
+        skipped!("lldb is not installed");
         return;
     }
     let (dir, exe) = build("lldb", "values", VALUES);
@@ -78,7 +82,7 @@ fn lldb_steps_through_uni_lines() {
 #[test]
 fn gdb_steps_through_uni_lines() {
     if !have("gdb") {
-        eprintln!("gdb is not installed; skipped");
+        skipped!("gdb is not installed");
         return;
     }
     let (dir, exe) = build("gdb", "values", VALUES);
@@ -132,7 +136,7 @@ async fn main() {
 #[test]
 fn lldb_shows_async_frames_and_maps() {
     if !have("lldb") {
-        eprintln!("lldb is not installed; skipped");
+        skipped!("lldb is not installed");
         return;
     }
     let (dir, exe) = build("lldb-async", "tasks", ASYNC_VALUES);
@@ -156,7 +160,7 @@ fn lldb_shows_async_frames_and_maps() {
 #[test]
 fn gdb_shows_async_frames_and_maps() {
     if !have("gdb") {
-        eprintln!("gdb is not installed; skipped");
+        skipped!("gdb is not installed");
         return;
     }
     let (dir, exe) = build("gdb-async", "tasks", ASYNC_VALUES);

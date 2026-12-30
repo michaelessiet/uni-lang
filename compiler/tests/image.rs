@@ -7,6 +7,10 @@
 //! `compiler/target/pngsuite` (or set `UNI_PNGSUITE` to a folder that has them). Where they are
 //! missing, the test says so and passes.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -21,7 +25,7 @@ fn pngsuite() {
         None => root().join("compiler/target/pngsuite"),
     };
     if !dir.join("basn0g01.png").is_file() {
-        eprintln!("skipped: PngSuite is not in {}; compiler/tests/image/fetch_pngsuite.sh fetches it", dir.display());
+        skipped!("PngSuite is not in {}; compiler/tests/image/fetch_pngsuite.sh fetches it", dir.display());
         return;
     }
     let out = Command::new(env!("CARGO_BIN_EXE_uni"))

@@ -5,6 +5,10 @@
 #[path = "../src/json.rs"]
 mod json;
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use json::{obj, Json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1053,7 +1057,7 @@ fn coverage() {
     let s = Scratch::new("coverage", &[("lib.uni", lib), ("lib_test.uni", tests)]);
     let out = s.uni(&["test", "lib_test.uni", "--coverage", "--coverage-out", "cov.lcov"], &[]);
     if out.status.code() == Some(2) && text(&out.stderr).contains("--coverage` needs") {
-        eprintln!("skipped: {}", text(&out.stderr).trim());
+        skipped!("{}", text(&out.stderr).trim());
         return;
     }
     let stdout = text(&out.stdout);

@@ -126,9 +126,18 @@ jobs:
               echo "no Metal toolchain: shaders compile at run time, Metal golden images skipped on this runner"
             fi
           fi
+      # Each test says what it could not check here (compiler/tests/support/skipped.rs): on the
+      # other system, or for want of a tool. The run's page lists it, so that a green job does not
+      # claim more than it checked.
       - name: Tests
         working-directory: compiler
+        env:
+          UNI_TESTS_SKIPPED: ${{ runner.temp }}/skipped.txt
         run: cargo test --release --no-fail-fast
+      - name: What was not checked here
+        if: always()
+        run: |
+          { echo "### Not checked on ${{ matrix.os }}"; echo; sort -u "$RUNNER_TEMP/skipped.txt" 2>/dev/null | sed 's/^/- /'; } | tee -a "$GITHUB_STEP_SUMMARY"
       # The regression programs, examples and conformance suite again with GCC, which works out
       # a call's arguments in another order than Clang: the generated C must not depend on the
       # order C leaves unspecified (SPEC.md section 6, decision 0003).

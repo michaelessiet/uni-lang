@@ -11,6 +11,10 @@
 //! Database files it downloads into `compiler/target/ucd-18.0.0`, when they are there, and checks
 //! that it writes the tables that are checked in.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -52,7 +56,7 @@ fn driver() -> PathBuf {
 fn conformance(kind: &str, file: &str) {
     let path = tests_dir().join(file);
     if !path.is_file() {
-        eprintln!("skipped: {} is missing; compiler/tests/unicode/fetch_tests.sh fetches it", path.display());
+        skipped!("{} is missing; compiler/tests/unicode/fetch_tests.sh fetches it", path.display());
         return;
     }
     let out = Command::new(driver()).arg(kind).arg(&path).output().expect("run the conformance driver");
@@ -97,7 +101,7 @@ fn bidi_character_test() {
 fn tables_match_the_generator() {
     let ucd = root().join("compiler/target/ucd-18.0.0");
     if !ucd.join("LineBreak.txt").is_file() {
-        eprintln!("skipped: the UCD files are not in {}; std/unicode/gen/gen_tables.py downloads them", ucd.display());
+        skipped!("the UCD files are not in {}; std/unicode/gen/gen_tables.py downloads them", ucd.display());
         return;
     }
     let out_path = root().join("compiler/target/unicode-test/tables.uni");
@@ -105,7 +109,7 @@ fn tables_match_the_generator() {
     let run = match Command::new("python3").arg("compiler/std/unicode/gen/gen_tables.py").arg("--ucd").arg(&ucd).arg("-o").arg(&out_path).current_dir(root()).output() {
         Ok(run) => run,
         Err(e) => {
-            eprintln!("skipped: cannot run python3: {}", e);
+            skipped!("cannot run python3: {}", e);
             return;
         }
     };

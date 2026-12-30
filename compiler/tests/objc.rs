@@ -4,6 +4,10 @@
 //! On macOS many of them open AppKit windows at once, which takes over the screen of the Mac
 //! the tests run on; they run there only with `UNI_OBJC_TESTS=1`, as the CI's macOS job sets.
 
+#[path = "support/skipped.rs"]
+mod skipped;
+
+use skipped::skipped;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -37,7 +41,7 @@ fn programs() -> Vec<String> {
 #[test]
 fn objc_programs() {
     if cfg!(target_os = "macos") && std::env::var("UNI_OBJC_TESTS").as_deref() != Ok("1") {
-        eprintln!("skipped: these open AppKit windows; set UNI_OBJC_TESTS=1 to run them");
+        skipped!("these open AppKit windows; set UNI_OBJC_TESTS=1 to run them");
         return;
     }
     let mut failures = vec![];
@@ -62,4 +66,7 @@ fn objc_programs() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+    if !cfg!(target_os = "macos") {
+        skipped!("what the {} programs that use AppKit do, which only a Mac can run: they build, and stop at the first message", programs().len());
+    }
 }
